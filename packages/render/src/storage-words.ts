@@ -1,10 +1,11 @@
+import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 
 /** Writes `words` to a storage buffer, replacing `buffer` with a bigger one when they no longer fit. */
 export function uploadWords(
   session: GpuSession,
   label: string,
-  buffer: GPUBuffer | undefined,
+  buffer: Optional<GPUBuffer>,
   words: Uint32Array,
 ): GPUBuffer {
   let target = buffer;

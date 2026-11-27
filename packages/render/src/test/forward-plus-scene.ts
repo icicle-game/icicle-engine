@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import {
   type CapabilityTier,
   createGpuSession,
@@ -115,7 +116,7 @@ export interface ForwardPlusScene {
  */
 export async function forwardPlusScene(
   gpu: GPU,
-  tier: CapabilityTier | undefined,
+  tier: Optional<CapabilityTier>,
   models: ShadingModel[],
   size = 8,
   disable: readonly string[] = [],

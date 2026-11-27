@@ -1,4 +1,4 @@
-import { defineKind, type Kind } from "@icicle-engine/core";
+import { defineKind, type Kind, type Optional } from "@icicle-engine/core";
 import type { Material } from "./material.ts";
 import type { ShadingModel } from "./shading-model.ts";
 
@@ -25,7 +25,7 @@ export function drawBucket(
   pass: MaterialPass,
   model: ShadingModel,
   material: Material,
-): string | undefined {
+): Optional<string> {
   if (pass.requires?.some((name) => !model.functions.includes(name))) return undefined;
   if (model.participates?.(pass.id, material.params) === false) return undefined;
   const { alphaMode, doubleSided } = material.renderState;

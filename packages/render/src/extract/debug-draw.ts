@@ -2,6 +2,8 @@ import {
   type App,
   type InspectionMethod,
   inspectionMethod,
+  type Nullable,
+  type Optional,
   type Schema,
   schema,
 } from "@icicle-engine/core";
@@ -28,7 +30,7 @@ const style = {
 
 interface ShapeStyle {
   readonly color: number[];
-  readonly depthTest?: boolean | undefined;
+  readonly depthTest?: Optional<boolean>;
 }
 
 /** A line shape of Debug Draw, in world space. */
@@ -36,15 +38,15 @@ export type DebugShape =
   | (ShapeStyle & {
       readonly kind: "polyline";
       readonly points: number[][];
-      readonly closed?: boolean | undefined;
+      readonly closed?: Optional<boolean>;
     })
   | (ShapeStyle & {
       readonly kind: "arc";
       readonly center: number[];
       readonly x: number[];
       readonly y: number[];
-      readonly start?: number | undefined;
-      readonly end?: number | undefined;
+      readonly start?: Optional<number>;
+      readonly end?: Optional<number>;
     });
 
 const shapeSchema: Schema<DebugShape> = schema.union(
@@ -71,19 +73,19 @@ const shapeSchema: Schema<DebugShape> = schema.union(
 
 type DebugDrawParams = {
   layer: string;
-  shapes: DebugShape[] | null;
-  windows?: string[] | undefined;
+  shapes: Nullable<DebugShape[]>;
+  windows?: Optional<string[]>;
 };
 
 /** A layer's shapes, and the Windows whose Views draw them; every View's without. */
 interface Layer {
   readonly shapes: readonly DebugShape[];
-  readonly windows: ReadonlySet<string> | undefined;
+  readonly windows: Optional<ReadonlySet<string>>;
 }
 
 /** A layer's vertices in the line list: the Windows whose Views draw them, first vertex and count. */
 interface LayerRange {
-  readonly windows: ReadonlySet<string> | undefined;
+  readonly windows: Optional<ReadonlySet<string>>;
   readonly first: number;
   readonly count: number;
 }
@@ -129,7 +131,7 @@ export function lineList(layers: ReadonlyMap<string, Layer>): {
 }
 
 /** The ranges a View onto Window `window`, or onto an image when undefined, draws. */
-export function rangesFor(ranges: readonly LayerRange[], window: string | undefined): LayerRange[] {
+export function rangesFor(ranges: readonly LayerRange[], window: Optional<string>): LayerRange[] {
   return ranges.filter(
     (r) => r.count > 0 && (!r.windows || (window !== undefined && r.windows.has(window))),
   );
@@ -191,7 +193,7 @@ export function debugDraw(check: (app: App) => unknown): {
     } = { version: -1, ranges: [] };
     // Stands in for `icicle.sceneDepth` in Views whose Render Path has none, such as `icicle.2d`:
     // zero is the far plane, so it hides nothing.
-    let noDepth: GPUTexture | undefined;
+    let noDepth: Optional<GPUTexture>;
     return {
       id: "icicle.debug_draw",
       after: ["icicle.tonemap"],

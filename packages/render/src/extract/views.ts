@@ -7,6 +7,7 @@ import {
   Extract,
   IcicleError,
   type ObjectResource,
+  type Optional,
   objectResource,
   type Plugin,
   ResourceKind,
@@ -70,7 +71,7 @@ export function knownWindow(views: RenderViews, window: string, path = "window")
 
 /** The optional `window` param of the methods that act on one Window. */
 export const windowParam: {
-  readonly window: Schema<string | undefined> & { readonly optional: true };
+  readonly window: Schema<Optional<string>> & { readonly optional: true };
 } = {
   /** The id of a Window `render.view_info` lists; `main` by default. */
   window: schema.optional(schema.string()),

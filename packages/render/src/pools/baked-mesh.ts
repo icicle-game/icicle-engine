@@ -1,3 +1,4 @@
+import type { Nullable } from "@icicle-engine/core";
 import type { MeshData } from "./geometry-pool.ts";
 
 /** A Morph Target's name and its default weight. */
@@ -39,7 +40,7 @@ export interface BakedMesh extends MeshData {
   readonly weights?: Uint16Array;
   /** The source skin: each joint's Scene Id in the source's Scene (null outside it), and its inverse bind matrix. */
   readonly skin?: {
-    readonly joints: readonly (string | null)[];
+    readonly joints: readonly Nullable<string>[];
     /** Maps local joint indices to their indices in the Scene's Skeleton. */
     readonly skeletonIndices?: Uint32Array;
     /** Column-major 4×4 per joint. */

@@ -5,6 +5,7 @@ import {
   type InspectionMethod,
   inspectionMethod,
   type ObjectResource,
+  type Optional,
   schema,
   type World,
 } from "@icicle-engine/core";
@@ -17,15 +18,15 @@ import { knownWindow, RenderViews, viewsOf } from "./views.ts";
 
 type HighlightParams = {
   entities: Entity[];
-  color?: number[] | undefined;
-  windows?: string[] | undefined;
+  color?: Optional<number[]>;
+  windows?: Optional<string[]>;
 };
 
 const spriteBit = 0x80000000;
 const orange = [1, 0.5, 0, 1];
 
 /** A Resource of a Plugin the App may not have, such as SpritePool in a 3D-only App. */
-function optional<T>(world: World, resource: ObjectResource<T>): T | undefined {
+function optional<T>(world: World, resource: ObjectResource<T>): Optional<T> {
   try {
     return world.resource(resource);
   } catch {
@@ -118,7 +119,7 @@ function box(m: readonly number[], aabb: readonly number[], grow: number): numbe
  */
 function reach(
   view: CameraView,
-  corners: number[][] | undefined,
+  corners: Optional<number[][]>,
   screen: number,
 ): [number, number, number, number] {
   const [vx, vy, vw, vh] = view.viewport;
@@ -165,7 +166,7 @@ export function highlight(check: (app: App) => unknown): {
   let entities: readonly Entity[] = [];
   let color = orange;
   /** The Windows whose Views outline; every View's, an image's too, when undefined. */
-  let windows: ReadonlySet<string> | undefined;
+  let windows: Optional<ReadonlySet<string>>;
 
   const create = ({ session, world }: RenderFeatureContext) =>
     ({
@@ -183,7 +184,7 @@ export function highlight(check: (app: App) => unknown): {
          * World-space corners of what the highlighted Entities draw, Hull Outlines in meters included;
          * undefined once one may draw anywhere.
          */
-        let corners: number[][] | undefined = [];
+        let corners: Optional<number[][]> = [];
         /** The farthest a highlighted Hull Outline reaches in screen heights. */
         let screen = 0;
         for (const e of entities) {

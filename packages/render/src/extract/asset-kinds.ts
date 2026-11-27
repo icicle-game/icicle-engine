@@ -3,6 +3,7 @@ import {
   AssetKindKind,
   definePlugin,
   type JsonObject,
+  type Optional,
   type Plugin,
   parseDocument,
   type Registry,
@@ -78,7 +79,7 @@ export const MaterialAssetKind: AssetKind<Material> = {
       ) {
         ctx.load(ref);
       }
-      const evaluated = (field.json["x-icicle"] as JsonObject | undefined)?.evaluated !== false;
+      const evaluated = (field.json["x-icicle"] as Optional<JsonObject>)?.evaluated !== false;
       if (!evaluated && JSON.stringify(ref) !== JSON.stringify(defaultOf(field))) {
         unevaluated.push(`params.${name}`);
       }

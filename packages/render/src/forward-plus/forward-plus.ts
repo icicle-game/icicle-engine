@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type {
   Access,
   CachedPipeline,
@@ -77,7 +78,7 @@ export interface ForwardPlusOptions {
   readonly views: {
     readonly views: readonly CameraView[];
     readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
-    readonly modes?: ReadonlyMap<string, ViewMode> | undefined;
+    readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
   /** Edge of the square shadow map, in texels; 2048 by default. */
   readonly shadowMapSize?: number;
@@ -718,7 +719,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   const viewBuffers = new Map<string, GPUBuffer>();
-  let bases: GPUBuffer | undefined;
+  let bases: Optional<GPUBuffer>;
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
 

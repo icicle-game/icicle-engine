@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
@@ -25,7 +26,7 @@ export interface MeshData {
   /** Per vertex: the second UV set as two f32; reads zero when absent. */
   readonly uv1?: Float32Array;
   /** What a Deformer reads to pose the Mesh, such as its Skin and Morph Targets; absent when it has none. */
-  readonly deform?: Uint32Array | undefined;
+  readonly deform?: Optional<Uint32Array>;
 }
 
 /** Where a Mesh lives in the Geometry Pool. */
@@ -249,13 +250,13 @@ export class GeometryPool {
   #capacity = zero();
   #bases: number[] = [];
   #buffer!: GPUBuffer;
-  #budget: number | undefined;
+  #budget: Optional<number>;
 
   /**
    * `budget` is the pool's Residency Budget in bytes: it never grows past it, and a Mesh that would
    * make it throws from `add`. The buffer it starts with is made regardless.
    */
-  constructor(session: GpuSession, { budget }: { readonly budget?: number | undefined } = {}) {
+  constructor(session: GpuSession, { budget }: { readonly budget?: Optional<number> } = {}) {
     this.#session = session;
     this.#grow(firstCapacity);
     this.#budget = budget;
@@ -460,7 +461,7 @@ export class GeometryPool {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     device.queue.writeBuffer(buffer, 0, new Uint32Array(bases));
-    const old = this.#buffer as GPUBuffer | undefined;
+    const old = this.#buffer as Optional<GPUBuffer>;
     if (old) {
       const encoder = device.createCommandEncoder();
       streams.forEach((s, i) => {

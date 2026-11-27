@@ -17,6 +17,7 @@ import {
   type Logger,
   logger,
   type ObjectResource,
+  type Optional,
   objectResource,
   type Plugin,
   ResourceKind,
@@ -93,7 +94,7 @@ export interface ResidencyReport {
 export interface AssetResidency {
   readonly geometry: GeometryPool;
   /** Undefined while the Mesh is not resident. */
-  mesh(mesh: AssetHandle): ResidentMesh | undefined;
+  mesh(mesh: AssetHandle): Optional<ResidentMesh>;
   /** The Texture Handle a Texture samples through, white until it is resident; 0 for none. */
   textureHandle(texture: AssetHandle): number;
   /**
@@ -101,7 +102,7 @@ export interface AssetResidency {
    * effect, goes into it while its Shading Model takes part in one of the table's Material Passes.
    * Returns a Material's slot there, undefined while it has none.
    */
-  addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
+  addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number>;
   /**
    * Makes resident the Assets that took effect this Step, in request order; a released one gives
    * back what it held. One with no room within the device's limits and the Residency Budgets is
@@ -166,7 +167,7 @@ class Residency implements AssetResidency {
     };
   }
 
-  mesh(mesh: AssetHandle): ResidentMesh | undefined {
+  mesh(mesh: AssetHandle): Optional<ResidentMesh> {
     return this.#meshes.get(mesh);
   }
 
@@ -188,7 +189,7 @@ class Residency implements AssetResidency {
     return { groups, geometry: this.geometry.stats(), assets };
   }
 
-  addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined {
+  addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number> {
     const slots = new Map<AssetHandle, number>();
     this.#tables.set(table, slots);
     for (const [asset, material] of this.#materials) this.#write(table, slots, asset, material);
@@ -218,7 +219,7 @@ class Residency implements AssetResidency {
           }
           const baked = data as BakedTexture;
           let placed = baked;
-          let entry: TextureTableEntry | undefined;
+          let entry: Optional<TextureTableEntry>;
           let reason = "";
           // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
           for (;;) {
@@ -281,7 +282,7 @@ class Residency implements AssetResidency {
           break;
         }
         case "icicle.material": {
-          let resident: Material | undefined;
+          let resident: Optional<Material>;
           this.#placements.set(asset, { ref, placement: failed ? "placeholder" : "resident" });
           if (failed) this.#materials.delete(asset);
           else {
@@ -310,7 +311,7 @@ class Residency implements AssetResidency {
     table: MaterialTable,
     slots: Map<AssetHandle, number>,
     asset: AssetHandle,
-    material: Material | undefined,
+    material: Optional<Material>,
   ): void {
     const slot = slots.get(asset);
     if (material && table.takesPart(material)) {
@@ -327,8 +328,8 @@ class Residency implements AssetResidency {
 export function meshMaterialSlot(
   material: AssetHandle,
   overrides: Parameters<MeshExtractTarget["resolve"]>[2],
-  slotOf: (material: AssetHandle) => number | undefined,
-): number | undefined {
+  slotOf: (material: AssetHandle) => Optional<number>,
+): Optional<number> {
   const i = overrides?.from.indexOf(material) ?? -1;
   return (i < 0 ? undefined : slotOf(overrides?.to[i] ?? 0)) ?? slotOf(material);
 }
@@ -348,7 +349,7 @@ export function meshExtractTarget(
   return {
     session,
     instances,
-    resolve(mesh, material, overrides): ResolvedMesh | undefined {
+    resolve(mesh, material, overrides): Optional<ResolvedMesh> {
       const resident = residency.mesh(mesh);
       if (!resident) return undefined;
       const handles = material === 0 ? resident.materials : resident.materials.map(() => material);

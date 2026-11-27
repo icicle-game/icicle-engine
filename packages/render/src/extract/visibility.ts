@@ -14,6 +14,7 @@ import {
   InspectionMethodKind,
   inspectionMethod,
   type ObjectResource,
+  type Optional,
   objectResource,
   type Plugin,
   PostUpdate,
@@ -70,7 +71,7 @@ export const RenderHidden: ObjectResource<RenderHidden> = objectResource<RenderH
  */
 export function drawn(
   inherited: Readonly<InheritedVisibility>,
-  hidden: RenderHidden | undefined,
+  hidden: Optional<RenderHidden>,
   e: Entity,
 ): boolean {
   return inherited.state === "visible" && (!hidden || hidden.entities.has(e) === hidden.only);
@@ -102,7 +103,7 @@ const propagate: System = system(
     const hidden = new Map<Entity, boolean>();
     const hiddenOf = (e: Entity): boolean => {
       const chain: Entity[] = [];
-      let at: Entity | undefined = e;
+      let at: Optional<Entity> = e;
       let h = false;
       while (at !== undefined) {
         const known = hidden.get(at);
@@ -129,7 +130,7 @@ const propagate: System = system(
   },
 );
 
-type SetHiddenParams = { entities: EntityRef[]; only?: boolean | undefined };
+type SetHiddenParams = { entities: EntityRef[]; only?: Optional<boolean> };
 
 const setHidden: InspectionMethod<SetHiddenParams, Record<never, never>> = inspectionMethod({
   id: "render.set_hidden",
