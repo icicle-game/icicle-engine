@@ -3,7 +3,7 @@ import { createGpuSession, createRenderGraph, type ViewFeature } from "@icicle-e
 import { expect, test } from "vitest";
 import { camera2d, Projection } from "../extract/camera.ts";
 import { Sprite, SpritePlugin, SpritePool } from "../extract/sprites.ts";
-import { RenderViews, RenderViewsPlugin } from "../extract/views.ts";
+import { createRenderViews, RenderViews, RenderViewsPlugin } from "../extract/views.ts";
 import { unlitShadingModel } from "../forward-plus/shading-models.ts";
 import { readMaterial } from "../materials/material.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
@@ -23,10 +23,7 @@ test("culling 100000 Sprites packs exactly the visible ones in draw order, with 
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const path = { id: "acme.cull", features: ["icicle.sprite.cull", "acme.readback"] };
-  const views: RenderViews = {
-    targets: { windows: new Map([["main", target]]), paths: [path] },
-    views: [],
-  };
+  const views = createRenderViews({ windows: new Map([["main", target]]), paths: [path] });
   world.insertResource(RenderViews, views);
   // 64 pixels at 10 per meter: the View sees x and y within 3.2 m of the origin.
   const [camera, projection] = camera2d({ path: path.id });

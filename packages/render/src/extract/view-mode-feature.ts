@@ -5,7 +5,6 @@ import {
   defineRenderFeature,
   type RenderFeatureContext,
 } from "./render-feature.ts";
-import { viewModeOf } from "./view-mode.ts";
 import { RenderViews } from "./views.ts";
 
 const code = /* wgsl */ `
@@ -118,7 +117,7 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
       setup(graph, context) {
         const views = world.resource(RenderViews);
         const view = views?.views.find((v) => v.id === context.id);
-        const mode = view && views && viewModeOf(views, view.id);
+        const mode = view && views?.modeOf(view.id);
         if (!(view && (mode === "normals" || mode === "depth" || mode === "instances"))) return;
         const { entryPoint, reads } = modes[mode];
         let textures: GraphTexture[];
