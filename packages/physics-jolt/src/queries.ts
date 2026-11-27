@@ -1,4 +1,4 @@
-import { type Entity, IcicleError, type Nullable, type Optional } from "@icicle-engine/core";
+import type { Entity, Nullable, Optional } from "@icicle-engine/core";
 import type {
   PhysicsQueries,
   Pose,
@@ -123,7 +123,7 @@ const pose3d = (p: Pose2D): Pose => ({
  * them, since Jolt finds them in no fixed order. 2D queries run in the plane z = 0, where every 2D
  * body lies.
  */
-export function joltQueries(world: QueryWorld): PhysicsQueries {
+export function joltQueries(world: QueryWorld): Omit<PhysicsQueries, "body" | "stats"> {
   const { jolt: J, physicsSystem } = world;
   const npq = physicsSystem.GetNarrowPhaseQuery();
   const locks = physicsSystem.GetBodyLockInterfaceNoLock();
@@ -160,8 +160,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     use: (s: Jolt.Shape, m: Jolt.RMat44) => T,
   ): T => {
     if (!s)
-      throw new IcicleError(
-        "icicle.invalid_params",
+      throw new RangeError(
         "A polygon query shape needs at least three corners that are not on one line.",
       );
     const m = new J.RMat44();

@@ -41,7 +41,7 @@ import {
 import { physicsMethods } from "./methods.ts";
 import { PhysicsQueries } from "./queries.ts";
 
-export { type PhysicsBody, type PhysicsStats, physicsBody, physicsStats } from "./methods.ts";
+export type { PhysicsBody, PhysicsStats } from "./protocol.ts";
 export {
   PhysicsQueries,
   type Pose,

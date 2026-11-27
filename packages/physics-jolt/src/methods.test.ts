@@ -75,3 +75,25 @@ test("physics methods query and describe the Jolt Physics World", async () => {
   });
   await app.dispose();
 });
+
+test("physics methods refuse Edit Mode with icicle.bad_state under Jolt", async () => {
+  const app = createApp({
+    mode: "edit",
+    host: plain,
+    plugins: [InspectionPlugin, TransformPlugin, JoltPhysicsPlugin],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await expect(client.call("physics.stats")).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await expect(client.call("physics.body", { entity: 0 })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await expect(
+    client.call("physics.raycast", { origin: [0, 1, 0], direction: [0, -1, 0], maxDistance: 10 }),
+  ).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await app.dispose();
+});

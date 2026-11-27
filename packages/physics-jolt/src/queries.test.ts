@@ -155,4 +155,17 @@ test("2D queries see only 2D bodies, whatever their depth, and 3D queries only 3
   ).toEqual([]);
   expect(pq.pointQuery2d([6.2, 0.3])).toEqual([boxes[2]]);
   expect(pq.pointQuery([0, 0, 0])).toEqual([solid]);
+  expect(() =>
+    pq.overlap2d(
+      {
+        shape: "polygon",
+        vertices: [
+          [0, 0],
+          [1, 0],
+          [2, 0],
+        ],
+      },
+      { translation: [0, 0], angle: 0 },
+    ),
+  ).toThrow(RangeError);
 });
