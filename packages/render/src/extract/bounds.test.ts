@@ -10,8 +10,8 @@ import { expect, test } from "vitest";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshExtract, MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
+import { RenderPlugin } from "./render-plugin.ts";
 import { Sprite, SpritePlugin, SpritePool } from "./sprites.ts";
-import { ViewOverridePlugin } from "./view-override.ts";
 
 /** Mesh handle 7: a box from (0, -1, 0) to (2, 1, 0.5). */
 const box: GeometryMesh = {
@@ -24,7 +24,7 @@ const box: GeometryMesh = {
 };
 
 test("render.bounds is the world AABB around the resident Meshes of the given Entities", async () => {
-  const app = createApp({ plugins: [InspectionPlugin, MeshRendererPlugin, ViewOverridePlugin] });
+  const app = createApp({ plugins: [InspectionPlugin, MeshRendererPlugin, RenderPlugin] });
   await app.start();
   const { world } = app;
   world.insertResource(MeshExtract, {
@@ -61,7 +61,7 @@ test("render.bounds is the world AABB around the resident Meshes of the given En
 });
 
 test("render.bounds is the world AABB around the quads of the given Sprites", async () => {
-  const app = createApp({ plugins: [InspectionPlugin, SpritePlugin, ViewOverridePlugin] });
+  const app = createApp({ plugins: [InspectionPlugin, SpritePlugin, RenderPlugin] });
   await app.start();
   const { world } = app;
   (world.resource(SpritePool) as SpritePool).textureSize = (texture) =>

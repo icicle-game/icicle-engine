@@ -26,3 +26,8 @@ View Mode 是某个 View 改画成的调试画面：`lit`（默认）、`unlit`�
 - 两条 Render Path 各多出 feature；去掉它们的 Project 对应模式不生效，与 Highlight 相同。
 - `drawing()` 多一个 pipeline 覆盖参数；线框入口必须复用 `vertex()`，深度才能逐位相等。
 - 给 `render.set_view_override` 加按 Window 选择的参数时，`render.set_view_mode` 要同时加，状态键随之改变。
+
+## Implementation Notes
+
+- View Mode、View Override、Ground Grid 与提取出的 Camera View 状态已统一收敛至 `RenderViews`（`packages/render/src/extract/views.ts`，由 `RenderViewsPlugin` 注册，移除独立的 `ViewModePlugin` / `ViewOverridePlugin` 微插件），`viewModes` 定义于 `packages/render/src/protocol.ts`。
+- Extract 阶段合并为单个 `icicle.views.extract` System；`extract`、`setOverride`、`setMode` 与 `removeWindow` 共用同一解析路径同步刷新 `views`、`modes` 及显式覆盖集合（以 `isOverridden(id)` 替代对象身份比较），避免先 `render.set_view_mode` 后 `render.set_view_override` 时 `modes` 滞后。

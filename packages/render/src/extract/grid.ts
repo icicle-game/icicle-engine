@@ -1,65 +1,13 @@
-import {
-  defineMethod,
-  type MethodOf,
-  type Nullable,
-  type Optional,
-  type Schema,
-  schema,
-} from "@icicle-engine/core";
+import type { Optional } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { invert } from "../forward-plus/view-math.ts";
-import type { GridSettings } from "../protocol.ts";
 import { clipFromWorld } from "./camera.ts";
 import {
   type DefinedRenderFeature,
   defineRenderFeature,
   type RenderFeatureContext,
 } from "./render-feature.ts";
-import { knownWindow, RenderViews, viewsOf, windowParam } from "./views.ts";
-
-export type { GridSettings };
-
-const gridObject = schema.object({
-  plane: schema.enum("xz", "xy", "yz"),
-  cell: schema.optional(
-    schema.raw<number>({ type: "number", exclusiveMinimum: 0 }, (v, path) =>
-      typeof v === "number" && Number.isFinite(v) && v > 0
-        ? undefined
-        : { path, message: "must be a number above 0" },
-    ),
-  ),
-  subdivisions: schema.optional(
-    schema.raw<number>({ type: "integer", minimum: 2 }, (v, path) =>
-      Number.isSafeInteger(v) && (v as number) >= 2
-        ? undefined
-        : { path, message: "must be an integer of at least 2" },
-    ),
-  ),
-});
-
-/** A Ground Grid or null, checked as the object so that a bad field's path reaches the error. */
-export const gridSchema: Schema<Nullable<GridSettings>> = schema.raw(
-  { anyOf: [gridObject.json, { type: "null" }] },
-  (v, path) => (v === null ? undefined : gridObject.check(v, path)),
-);
-
-/** `render.set_grid`: sets or clears a Window's Ground Grid, kept in RenderViews' `grids`. */
-export const setGrid: MethodOf<"render.set_grid"> = defineMethod({
-  id: "render.set_grid",
-  summary:
-    "Sets or clears a Window's ground grid, the `main` Window by default: lines on a world plane through the origin every `cell` meters and every `cell·subdivisions^k`, fading by distance and pixel spacing, the axes through the origin in their axis colors, hidden behind the scene. Every View on that Window whose Render Path runs icicle.grid draws it from the next frame on; it changes neither the World nor any Camera; screenshots show it. null clears it.",
-  effect: "control",
-  params: schema.object({ ...windowParam, grid: gridSchema }),
-  result: schema.empty(),
-  handle({ window, grid }, app) {
-    const views = viewsOf(app);
-    const id = knownWindow(views, window ?? "main");
-    views.grids ??= new Map();
-    if (grid) views.grids.set(id, { cell: 1, subdivisions: 10, ...grid });
-    else views.grids.delete(id);
-    return {};
-  },
-});
+import { RenderViews } from "./views.ts";
 
 const code = /* wgsl */ `
 override decode_srgb: bool;

@@ -6,24 +6,22 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { Camera, camera3d } from "./camera.ts";
-import { ViewModePlugin } from "./view-mode.ts";
-import { ViewOverridePlugin } from "./view-override.ts";
-import { RenderViews } from "./views.ts";
+import { createRenderViews, RenderViews, RenderViewsPlugin } from "./views.ts";
 
 const texture = (width: number, height: number) => ({ width, height }) as GPUTexture;
 
-/** An App with View Override and View Mode over stand-in targets: a window and image 1. */
+/** An App with RenderViewsPlugin over stand-in targets: a window and image 1. */
 async function start() {
-  const app = createApp({ plugins: [InspectionPlugin, ViewOverridePlugin, ViewModePlugin] });
+  const app = createApp({ plugins: [InspectionPlugin, RenderViewsPlugin] });
   await app.start();
-  app.world.insertResource(RenderViews, {
-    targets: {
+  app.world.insertResource(
+    RenderViews,
+    createRenderViews({
       windows: new Map([["main", texture(4, 2)]]),
       images: new Map([[1, texture(2, 2)]]),
       paths: [{ id: "icicle.forwardPlus", features: [] }],
-    },
-    views: [],
-  });
+    }),
+  );
   const client = createInspectionClient(serveInspection(app));
   /** Each View's id and mode, as `render.view_info` reports them. */
   const modes = async () =>
@@ -93,6 +91,20 @@ test("the default View Mode reaches the View a View Override adds when no Camera
   await client.call("render.set_view_mode", { mode: "lighting" });
   expect(await modes()).toEqual([["view-override", "lighting"]]);
   app.step(0);
+  expect(await modes()).toEqual([["view-override", "lighting"]]);
+  await app.dispose();
+});
+
+test("setting View Mode before View Override on a camera-less Window reflects the mode immediately in view_info and views.modes", async () => {
+  const { app, client, modes } = await start();
+  await client.call("render.set_view_mode", { mode: "lighting" });
+  await client.call("render.set_view_override", {
+    override: {
+      transform: { translation: [0, 0, 5], rotation: [0, 0, 0, 1] },
+      projection: { kind: "perspective", near: 0.1, far: 100 },
+    },
+  });
+  expect(app.world.resource(RenderViews)?.modes?.get("view-override")).toBe("lighting");
   expect(await modes()).toEqual([["view-override", "lighting"]]);
   await app.dispose();
 });
