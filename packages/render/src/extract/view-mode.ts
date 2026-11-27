@@ -7,6 +7,7 @@ import {
   InspectionMethodKind,
   inspectionMethod,
   type ObjectResource,
+  type Optional,
   objectResource,
   type Plugin,
   ResourceKind,
@@ -42,7 +43,7 @@ export type ViewMode = (typeof viewModes)[number];
 
 /** The View Mode of View `id`. */
 export function viewModeOf(
-  views: { readonly modes?: ReadonlyMap<string, ViewMode> | undefined },
+  views: { readonly modes?: Optional<ReadonlyMap<string, ViewMode>> },
   id: string,
 ): ViewMode {
   return views.modes?.get(id) ?? "lit";
@@ -93,8 +94,8 @@ const apply = system("icicle.viewMode.apply", { world: world() }, ({ world }) =>
 });
 
 type SetViewModeParams = {
-  window?: string | undefined;
-  camera?: EntityRef | undefined;
+  window?: Optional<string>;
+  camera?: Optional<EntityRef>;
   mode: ViewMode;
 };
 

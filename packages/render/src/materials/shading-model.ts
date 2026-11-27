@@ -5,6 +5,7 @@ import {
   type Layout,
   layoutOf,
   type Migration,
+  type Optional,
 } from "@icicle-engine/core";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import {
@@ -87,7 +88,7 @@ export function defineShadingModel<const S extends Fields>(
 }
 
 /** Why `next` cannot shade the Materials written for `old`, or nothing when it can. */
-function replacementProblem(old: ShadingModel, next: ShadingModel): string | undefined {
+function replacementProblem(old: ShadingModel, next: ShadingModel): Optional<string> {
   const problems: string[] = [];
   if (next.version !== old.version) {
     problems.push(`it is version ${next.version}, not ${old.version}`);

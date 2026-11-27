@@ -6,6 +6,8 @@ import {
   type JsonObject,
   type JsonValue,
   type Layout,
+  type Nullable,
+  type Optional,
   u32,
   vec2f,
   vec2i,
@@ -69,7 +71,7 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
  * A texture as an asset reference such as `"icicle.texture:rocks.png"`, an image Cameras render to
  * as `"icicle.image:<image>"`, or null for none; stored as a u32 Texture Handle.
  */
-export const texture: Field<string | null> = {
+export const texture: Field<Nullable<string>> = {
   align: 4,
   size: 4,
   json: {
@@ -106,7 +108,7 @@ const wgslTypes = new Map<Field<unknown>, string>([
 ]);
 
 /** The WGSL type of a Material Schema field, or nothing when a Material Schema cannot hold it. */
-export function wgslTypeOf(field: Field<unknown>): string | undefined {
+export function wgslTypeOf(field: Field<unknown>): Optional<string> {
   const base = baseOf(field);
   return "enum" in base.json ? "u32" : wgslTypes.get(base);
 }

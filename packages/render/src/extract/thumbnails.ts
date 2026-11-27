@@ -9,6 +9,7 @@ import {
   type InspectionMethod,
   inspectionMethod,
   type Kind,
+  type Optional,
   parseAssetRef,
   type Schema,
   schema,
@@ -61,7 +62,7 @@ export interface Thumbnail {
   /** The Asset's generation the image shows, as `asset.info` counts. */
   readonly generation: number;
   /** The PNG file written; absent with `file: false`. */
-  readonly path?: string | undefined;
+  readonly path?: Optional<string>;
   readonly width: number;
   readonly height: number;
   readonly pixelHash: string;
@@ -69,19 +70,21 @@ export interface Thumbnail {
    * Drawn by an earlier call for the same size and generations of the Asset and the Assets it
    * depends on; absent when drawn now.
    */
-  readonly cached?: true | undefined;
+  readonly cached?: Optional<true>;
   /** With `inline: "preview"`: the image as a base64 PNG. */
-  readonly preview?:
-    | { readonly width: number; readonly height: number; readonly base64: string }
-    | undefined;
+  readonly preview?: Optional<{
+    readonly width: number;
+    readonly height: number;
+    readonly base64: string;
+  }>;
 }
 
 type ThumbnailParams = {
   ref: string;
-  size?: number | undefined;
-  path?: string | undefined;
-  inline?: "preview" | undefined;
-  file?: false | undefined;
+  size?: Optional<number>;
+  path?: Optional<string>;
+  inline?: Optional<"preview">;
+  file?: Optional<false>;
 };
 
 const side: Schema<number> = schema.raw(
@@ -99,7 +102,7 @@ const drawn = new WeakMap<AssetStore, Map<string, { generations: string; image: 
  * The generations of the Asset and of the Assets it depends on, however deep; undefined while one
  * of those has a request yet to take effect, as the image would show the data it replaces.
  */
-function generationsOf(store: AssetStore, asset: AssetHandle): string | undefined {
+function generationsOf(store: AssetStore, asset: AssetHandle): Optional<string> {
   const seen = new Set<AssetHandle>();
   const visit = (handle: AssetHandle): void => {
     if (seen.has(handle)) return;

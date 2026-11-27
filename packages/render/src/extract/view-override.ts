@@ -11,7 +11,9 @@ import {
   type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
+  type Nullable,
   type ObjectResource,
+  type Optional,
   objectResource,
   type Plugin,
   ResourceKind,
@@ -42,21 +44,21 @@ import {
 /** A View Override: where the overridden View looks from and how it projects. */
 export interface ViewOverride {
   /** The Camera whose View it replaces; the Window's lowest-order View's by default. */
-  readonly camera?: EntityRef | undefined;
+  readonly camera?: Optional<EntityRef>;
   /** World from view; scale is 1. */
   readonly transform: { readonly translation: number[]; readonly rotation: number[] };
   readonly projection: {
     readonly kind: "perspective" | "orthographic";
     /** Perspective: vertical field of view in radians; π/4 by default. */
-    readonly fovY?: number | undefined;
+    readonly fovY?: Optional<number>;
     /** Orthographic: meters visible vertically; 10 by default. */
-    readonly height?: number | undefined;
+    readonly height?: Optional<number>;
     readonly near: number;
     readonly far: number;
   };
 }
 
-type Override = Omit<ViewOverride, "camera"> & { readonly camera: Entity | undefined };
+type Override = Omit<ViewOverride, "camera"> & { readonly camera: Optional<Entity> };
 
 /** The View Overrides in effect by Window id, and the Views as Extract last listed them before them. */
 interface ViewOverrideState {
@@ -86,7 +88,7 @@ function cameraless(
   window: string,
   target: GPUTexture,
   { paths }: ViewTargets,
-): CameraView | undefined {
+): Optional<CameraView> {
   const path = paths.find((p) => p.id === "icicle.forwardPlus");
   return (
     path && {
@@ -164,10 +166,10 @@ const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({
 export interface ViewInfo {
   readonly id: string;
   /** Null for the View a View Override adds when no Camera renders to its Window. */
-  readonly camera: Entity | null;
+  readonly camera: Nullable<Entity>;
   readonly target: "window" | "image";
   /** The Window it renders to; null for a View onto an image. */
-  readonly window: string | null;
+  readonly window: Nullable<string>;
   /** The Render Path it runs. */
   readonly path: string;
   /** The target's width and height in pixels. */
@@ -205,7 +207,7 @@ export interface WindowInfo {
   /** Whether it presents to a canvas rather than a texture of its own. */
   readonly presented: boolean;
   /** As `render.set_grid` last left it, its defaults filled in. */
-  readonly grid: GridSettings | null;
+  readonly grid: Nullable<GridSettings>;
 }
 
 type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
@@ -271,7 +273,7 @@ const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspect
   },
 });
 
-type SetViewOverrideParams = { window?: string | undefined; override: ViewOverride | null };
+type SetViewOverrideParams = { window?: Optional<string>; override: Nullable<ViewOverride> };
 
 const setViewOverride: InspectionMethod<
   SetViewOverrideParams,
@@ -326,7 +328,7 @@ export interface Bounds {
   readonly max: number[];
 }
 
-const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspectionMethod({
+const bounds: InspectionMethod<{ entities: EntityRef[] }, Nullable<Bounds>> = inspectionMethod({
   id: "render.bounds",
   summary:
     "The world-space axis-aligned box around the resident Meshes and the Sprites the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
@@ -339,7 +341,7 @@ const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspe
     const meshes = has(MeshRenderer) ? world.resource(MeshExtract) : undefined;
     const sprites = has(Sprite) ? world.resource(SpritePool) : undefined;
     /** The local box an Entity draws, min then max corner: its Mesh's, or its Sprite's quad. */
-    const localBox = (entity: Entity): readonly number[] | undefined => {
+    const localBox = (entity: Entity): Optional<readonly number[]> => {
       const renderer = meshes && world.get(entity, MeshRenderer);
       if (renderer) return meshes?.resolve(renderer.mesh, renderer.material)?.mesh.aabb;
       const sprite = sprites && world.get(entity, Sprite);
@@ -348,7 +350,7 @@ const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspe
       const [ax, ay] = sprite.anchor;
       return [-ax * w, -ay * h, 0, (1 - ax) * w, (1 - ay) * h, 0];
     };
-    let box: Bounds | null = null;
+    let box: Nullable<Bounds> = null;
     entities.forEach((ref, i) => {
       const entity = resolveEntity(world, ref, `entities[${i}]`);
       const global = world.get(entity, GlobalTransform);
@@ -393,6 +395,6 @@ declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "render.view_info": { params: Record<never, never>; result: ViewInfoResult };
     "render.set_view_override": { params: SetViewOverrideParams; result: Record<never, never> };
-    "render.bounds": { params: { entities: EntityRef[] }; result: Bounds | null };
+    "render.bounds": { params: { entities: EntityRef[] }; result: Nullable<Bounds> };
   }
 }

@@ -13,6 +13,7 @@ import {
   GlobalTransform,
   MorphWeights,
   type ObjectResource,
+  type Optional,
   objectResource,
   PerfCounterKind,
   type Plugin,
@@ -93,11 +94,11 @@ export interface MeshExtractTarget {
     mesh: number,
     material: number,
     overrides?: { readonly from: readonly number[]; readonly to: readonly number[] },
-  ): ResolvedMesh | undefined;
+  ): Optional<ResolvedMesh>;
   /** Where deformed Entities get their exclusive regions; without it they draw undeformed. */
   readonly deformer?: Pick<Deformer, "place" | "free">;
   /** How far the Hull Outline of the Material in Material Table slot `material` reaches past its Mesh; undefined, or left out, when unknown. */
-  outlineReach?(material: number): OutlineReach | undefined;
+  outlineReach?(material: number): Optional<OutlineReach>;
 }
 
 export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
@@ -109,7 +110,7 @@ export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<Mes
 const terms = [read(GlobalTransform), read(MeshRenderer), read(InheritedVisibility)] as const;
 
 /** Targets Extract has placed every MeshRenderer in, and the Render Hiding version it placed them under. */
-const placed = new WeakMap<MeshExtractTarget, number | undefined>();
+const placed = new WeakMap<MeshExtractTarget, Optional<number>>();
 
 // Gaining or losing one moves the row to another Chunk, which the `changed` Queries below place again.
 const deforming = [Deformed, SkinnedMesh, MorphWeights];

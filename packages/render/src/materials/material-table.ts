@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { uploadWords } from "../storage-words.ts";
@@ -66,12 +67,12 @@ export class MaterialTable {
   readonly #models = new Map<string, ShadingModel>();
   readonly #passes: readonly MaterialPass[];
   readonly #textures: MaterialTableOptions["textures"];
-  readonly #slots: (Slot | undefined)[] = [];
+  readonly #slots: Optional<Slot>[] = [];
   readonly #images = new Map<number, readonly number[]>();
   readonly #free: number[] = [];
   readonly #bucketNumbers = new Map<string, number>();
   #dirty = true;
-  #buffer: GPUBuffer | undefined;
+  #buffer: Optional<GPUBuffer>;
 
   constructor({ models, passes, textures }: MaterialTableOptions) {
     if (passes.length > maxPasses) {
@@ -95,7 +96,7 @@ export class MaterialTable {
   }
 
   /** The Draw Bucket number of the Material in `slot` in the pass at index `pass` of `passes`; nothing when it takes no part there or the slot is empty. */
-  drawBucketOf(slot: number, pass: number): number | undefined {
+  drawBucketOf(slot: number, pass: number): Optional<number> {
     const bucket = this.#slots[slot]?.buckets[pass];
     return bucket === noDrawBucket ? undefined : bucket;
   }
@@ -110,7 +111,7 @@ export class MaterialTable {
    * How far the Hull Outline of the Material in `slot` reaches past its Mesh: nowhere when no
    * Material Pass requiring `outline_extent` draws it; undefined when that reach is unknown.
    */
-  outlineReach(slot: number): OutlineReach | undefined {
+  outlineReach(slot: number): Optional<OutlineReach> {
     const entry = this.#slots[slot];
     if (!entry) return undefined;
     const outlined = this.#passes.some(

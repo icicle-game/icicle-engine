@@ -17,7 +17,9 @@ import {
   type Kind,
   type LogLevel,
   logger,
+  type Nullable,
   type ObjectResource,
+  type Optional,
   objectResource,
   PerfCounterKind,
   type Plugin,
@@ -119,7 +121,7 @@ export interface Renderer {
   /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
   rebuilding: boolean;
   /** Why rebuilding after a device loss failed; no frame renders once it is set. */
-  failed: string | undefined;
+  failed: Optional<string>;
   /** Whether Steps render a frame, as `render.set_enabled` last left it; true at first. */
   enabled: boolean;
   /** How many frames Steps have rendered, as the perf counter `icicle.render.frames` reads. */
@@ -163,7 +165,7 @@ export interface Renderer {
   /** Whether the World changed since the last Step completed, so a capture of its frame lags it. */
   stale(): boolean;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
-  snapshot: GraphSnapshot | undefined;
+  snapshot: Optional<GraphSnapshot>;
   /** Every registered Render Feature id. */
   readonly features: readonly string[];
   /** Registered Render Features that publish `icicle.sceneId`, known once `graph` is built. */
@@ -172,7 +174,7 @@ export interface Renderer {
    * While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each,
    * then out of their `icicle.sceneDepth` where they publish one, 4 bytes each after those.
    */
-  pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
+  pick: Optional<{ readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] }>;
 }
 
 /** One Window of the App: a canvas the Host presents, or a texture of its own. */
@@ -180,21 +182,21 @@ export interface RenderWindow {
   readonly id: string;
   size: WindowSize;
   /** What render.set_window_size asked for, until the next frame takes it. */
-  resize: WindowSize | undefined;
+  resize: Optional<WindowSize>;
   /** As render.set_enabled {window} last left it; true at first. */
   enabled: boolean;
-  readonly presented: PresentationTarget | undefined;
+  readonly presented: Optional<PresentationTarget>;
   /** The texture of its own when nothing presents it; made again on each GPU Session. */
-  own: GPUTexture | undefined;
+  own: Optional<GPUTexture>;
   /** The texture its Views rendered to in the last frame; undefined when it had none. */
-  target: GPUTexture | undefined;
+  target: Optional<GPUTexture>;
 }
 
 /** An enabled Window that has rendered nothing yet. */
 const newWindow = (
   id: string,
   size: WindowSize,
-  presented: PresentationTarget | undefined,
+  presented: Optional<PresentationTarget>,
 ): RenderWindow => ({
   id,
   size,
@@ -211,7 +213,7 @@ export const maxWindows = 4;
 const windowId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** Configures a Window's canvas for the frames of `session`. */
-function present(presented: PresentationTarget | undefined, { device }: GpuSession): void {
+function present(presented: Optional<PresentationTarget>, { device }: GpuSession): void {
   const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
   presented?.configure({ device, format: "rgba8unorm", usage });
 }
@@ -235,7 +237,7 @@ declare module "@icicle-engine/gpu" {
 const spriteBit = 0x80000000;
 
 /** A texture View `view` published as `name`, or undefined when it has none. */
-function publishedIn(graph: GraphBuilder, name: string, view: string): GraphTexture | undefined {
+function publishedIn(graph: GraphBuilder, name: string, view: string): Optional<GraphTexture> {
   try {
     return graph.published(name, view) as GraphTexture;
   } catch {
@@ -294,7 +296,7 @@ function depthTexelPipeline(device: GPUDevice): GPURenderPipeline {
  * Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`, then out of its
  * `icicle.sceneDepth` where it has one, 0 where it has none.
  */
-const pickFeature = (renderer: () => Renderer | undefined): ViewFeature => ({
+const pickFeature = (renderer: () => Optional<Renderer>): ViewFeature => ({
   id: "icicle.pick",
   setup(graph) {
     const pick = renderer()?.pick;
@@ -502,8 +504,8 @@ function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
 function windowFor(
   app: App,
   renderer: Renderer,
-  view: CameraView | undefined,
-  window: string | undefined,
+  view: Optional<CameraView>,
+  window: Optional<string>,
 ): RenderWindow {
   if (view?.window !== undefined && window !== undefined && view.window !== window) {
     throw new IcicleError(
@@ -516,7 +518,7 @@ function windowFor(
 }
 
 /** What a capture's result adds when the World changed since the frame it shows. */
-function lag(app: App, renderer: Renderer): { stale: true; hint: string } | undefined {
+function lag(app: App, renderer: Renderer): Optional<{ stale: true; hint: string }> {
   if (!renderer.stale()) return undefined;
   const { frame } = app.world.resource(Time);
   // A Driver renders at its next frame: a Step, or a paused App's Redraw.
@@ -643,7 +645,7 @@ export interface Screenshot {
   readonly frame: number;
   readonly view: string;
   /** The Window it shows; null for a View onto an image. */
-  readonly window: string | null;
+  readonly window: Nullable<string>;
   readonly path: string;
   readonly width: number;
   readonly height: number;
@@ -656,23 +658,25 @@ export interface Screenshot {
    * The pipelines requested so far that failed, by Graph Snapshot key, with why; absent when none
    * did. What they draw is missing from the frame or drawn in the error color.
    */
-  readonly failedPipelines?: Readonly<Record<string, readonly ShaderDiagnostic[]>> | undefined;
+  readonly failedPipelines?: Optional<Readonly<Record<string, readonly ShaderDiagnostic[]>>>;
   /** The World changed since the frame; absent when it did not. */
-  readonly stale?: true | undefined;
+  readonly stale?: Optional<true>;
   /** What to do to see the World as it is now; given with `stale`. */
-  readonly hint?: string | undefined;
+  readonly hint?: Optional<string>;
   /** With `inline: "preview"`: the image scaled down to fit `previewSize`, as a base64 PNG. */
-  readonly preview?:
-    | { readonly width: number; readonly height: number; readonly base64: string }
-    | undefined;
+  readonly preview?: Optional<{
+    readonly width: number;
+    readonly height: number;
+    readonly base64: string;
+  }>;
 }
 
 type ScreenshotParams = {
-  name?: string | undefined;
-  path?: string | undefined;
-  view?: string | undefined;
-  window?: string | undefined;
-  inline?: "preview" | undefined;
+  name?: Optional<string>;
+  path?: Optional<string>;
+  view?: Optional<string>;
+  window?: Optional<string>;
+  inline?: Optional<"preview">;
 };
 
 const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: previewSize });
@@ -782,21 +786,21 @@ async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>>
  */
 export interface Picked {
   readonly entity: Entity;
-  readonly sceneId?: string | undefined;
-  readonly point?: [number, number, number] | undefined;
+  readonly sceneId?: Optional<string>;
+  readonly point?: Optional<[number, number, number]>;
 }
 
 /** A pick on a frame the World changed since: what the frame shows, `entity` null for nothing. */
 export interface StalePick {
-  readonly entity: Entity | null;
-  readonly sceneId?: string | undefined;
-  readonly point?: [number, number, number] | undefined;
+  readonly entity: Nullable<Entity>;
+  readonly sceneId?: Optional<string>;
+  readonly point?: Optional<[number, number, number]>;
   readonly stale: true;
   readonly hint: string;
 }
 
 /** The Entity whose slot `id` names, alive and still in that pool slot since the last Extract. */
-function pickedEntity(world: World, id: number): Picked | null {
+function pickedEntity(world: World, id: number): Nullable<Picked> {
   const slot = (id & ~spriteBit) - 1;
   const entity =
     id & spriteBit
@@ -807,7 +811,7 @@ function pickedEntity(world: World, id: number): Picked | null {
   return sceneId === undefined ? { entity } : { entity, sceneId };
 }
 
-type Pick = Picked | StalePick | null;
+type Pick = Nullable<Picked | StalePick>;
 
 /** x, y and z in meters, world space. */
 const hitPoint = schema.optional(
@@ -822,8 +826,8 @@ const hitPoint = schema.optional(
 type PickParams = {
   x: number;
   y: number;
-  window?: string | undefined;
-  view?: string | undefined;
+  window?: Optional<string>;
+  view?: Optional<string>;
 };
 
 const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
@@ -934,7 +938,7 @@ function checkSize(renderer: Renderer, size: WindowSize): WindowSize {
   return size;
 }
 
-type SetWindowSizeParams = WindowSize & { window?: string | undefined };
+type SetWindowSizeParams = WindowSize & { window?: Optional<string> };
 
 const setWindowSize: InspectionMethod<SetWindowSizeParams, Record<never, never>> = inspectionMethod(
   {
@@ -953,7 +957,7 @@ const setWindowSize: InspectionMethod<SetWindowSizeParams, Record<never, never>>
   },
 );
 
-type SetEnabledParams = { enabled: boolean; window?: string | undefined };
+type SetEnabledParams = { enabled: boolean; window?: Optional<string> };
 
 const setEnabled: InspectionMethod<SetEnabledParams, Record<never, never>> = inspectionMethod({
   id: "render.set_enabled",
@@ -970,7 +974,11 @@ const setEnabled: InspectionMethod<SetEnabledParams, Record<never, never>> = ins
   },
 });
 
-type AddWindowParams = { window: string; width?: number | undefined; height?: number | undefined };
+type AddWindowParams = {
+  window: string;
+  width?: Optional<number>;
+  height?: Optional<number>;
+};
 
 const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspectionMethod({
   id: "render.add_window",
@@ -1123,7 +1131,7 @@ const frameStats: InspectionMethod<Record<never, never>, RenderFrameStats> = ins
   },
 });
 
-type GpuProfilesParams = { since?: number | undefined; limit?: number | undefined };
+type GpuProfilesParams = { since?: Optional<number>; limit?: Optional<number> };
 type GpuProfiles = {
   /** Counts every GPU Frame Profile kept since the App started, across device losses. */
   cursor: number;
@@ -1187,7 +1195,7 @@ const pathSchema = {
 type PathParams = {
   id: string;
   features: string[];
-  options?: Record<string, unknown> | undefined;
+  options?: Optional<Record<string, unknown>>;
 };
 
 /** The Render Path `id` as `render.set_path` last left it, as JSON. */
@@ -1321,7 +1329,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
     const open = (session: GpuSession): Renderer => {
       const sceneIdFeatures = new Set<string>();
-      let graph: RenderGraph | undefined;
+      let graph: Optional<RenderGraph>;
       const buildGraph = (): RenderGraph => {
         const made = features.map(({ id, value, before, after }) => {
           const feature = "create" in value ? value.create({ session, world }) : value;
@@ -1517,7 +1525,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.add_window": { params: AddWindowParams; result: Record<never, never> };
     "render.remove_window": { params: { window: string }; result: Record<never, never> };
     "render.debug_draw": {
-      params: { layer: string; shapes: DebugShape[] | null; windows?: string[] | undefined };
+      params: { layer: string; shapes: Nullable<DebugShape[]>; windows?: Optional<string[]> };
       result: Record<never, never>;
     };
   }

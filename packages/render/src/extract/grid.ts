@@ -1,4 +1,11 @@
-import { type InspectionMethod, inspectionMethod, type Schema, schema } from "@icicle-engine/core";
+import {
+  type InspectionMethod,
+  inspectionMethod,
+  type Nullable,
+  type Optional,
+  type Schema,
+  schema,
+} from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { invert } from "../forward-plus/view-math.ts";
 import { clipFromWorld } from "./camera.ts";
@@ -10,9 +17,9 @@ export interface GridSettings {
   /** The world plane through the origin it lies in. */
   readonly plane: "xz" | "xy" | "yz";
   /** Meters between the finest lines that can show; 1 by default. */
-  readonly cell?: number | undefined;
+  readonly cell?: Optional<number>;
   /** How many cells one coarser level spans; 10 by default. */
-  readonly subdivisions?: number | undefined;
+  readonly subdivisions?: Optional<number>;
 }
 
 const gridObject = schema.object({
@@ -34,12 +41,12 @@ const gridObject = schema.object({
 });
 
 /** A Ground Grid or null, checked as the object so that a bad field's path reaches the error. */
-export const gridSchema: Schema<GridSettings | null> = schema.raw(
+export const gridSchema: Schema<Nullable<GridSettings>> = schema.raw(
   { anyOf: [gridObject.json, { type: "null" }] },
   (v, path) => (v === null ? undefined : gridObject.check(v, path)),
 );
 
-type SetGridParams = { window?: string | undefined; grid: GridSettings | null };
+type SetGridParams = { window?: Optional<string>; grid: Nullable<GridSettings> };
 
 /** `render.set_grid`: sets or clears a Window's Ground Grid, kept in RenderViews' `grids`. */
 export const setGrid: InspectionMethod<SetGridParams, Record<never, never>> = inspectionMethod({
@@ -174,7 +181,7 @@ export const gridFeature: RenderFeatureFactory = {
   id: "icicle.grid",
   create: ({ session, world }: RenderFeatureContext) => {
     // Stands in for `icicle.sceneDepth` in Views whose Render Path has none: it hides nothing.
-    let noDepth: GPUTexture | undefined;
+    let noDepth: Optional<GPUTexture>;
     return {
       id: "icicle.grid",
       after: ["icicle.view_mode"],

@@ -4,6 +4,7 @@ import {
   createApp,
   definePlugin,
   type Entity,
+  type Optional,
   query,
   system,
   Transform,
@@ -35,7 +36,7 @@ const mesh = (sections: number): MeshData => ({
 
 const Red = tag("acme.Red");
 const Blue = tag("acme.Blue");
-let moving: Entity | undefined;
+let moving: Optional<Entity>;
 const move = system("acme.move", { q: query([write(Transform)]) }, ({ q }) => {
   const row = moving === undefined ? undefined : q.get(moving);
   if (row) row[0].translation = [9, 9, 9];

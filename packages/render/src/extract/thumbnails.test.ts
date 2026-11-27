@@ -9,6 +9,7 @@ import {
   type Host,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -38,7 +39,7 @@ const halves = halvesOf(red, blue);
 
 /** A GPU-less App of the render Plugins over `halves.texture`, writing images to `written`. */
 async function start(...plugins: AnyPlugin[]) {
-  const written = new Map<string | undefined, Rgba>();
+  const written = new Map<Optional<string>, Rgba>();
   const host: Host = {
     sharedMemory: false,
     threads: false,

@@ -14,6 +14,7 @@ import {
   type Init,
   i32,
   mat4x4f,
+  type Optional,
   type Plugin,
   query,
   read,
@@ -203,12 +204,12 @@ export function clipFromWorld({
 export interface CameraView extends View {
   readonly camera: Entity;
   /** The Window it renders to; undefined for a View onto an image. */
-  readonly window: string | undefined;
+  readonly window: Optional<string>;
   readonly order: number;
   /** x, y, width and height in pixels, from the target's top-left corner. */
   readonly viewport: readonly [number, number, number, number];
   /** Premultiplied; undefined when the View keeps what earlier Views drew. */
-  readonly clearColor: [number, number, number, number] | undefined;
+  readonly clearColor: Optional<[number, number, number, number]>;
   readonly layers: number;
   /** Clip from view, column-major like a WGSL `mat4x4f`. */
   readonly projection: readonly number[];

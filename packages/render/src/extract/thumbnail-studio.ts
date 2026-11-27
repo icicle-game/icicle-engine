@@ -9,6 +9,8 @@ import {
   globalMatrix,
   IcicleError,
   type JsonObject,
+  type Nullable,
+  type Optional,
   type Plugin,
   type Scene,
   sceneInlineAsset,
@@ -102,7 +104,7 @@ interface Studio {
   readonly view: { views: CameraView[] };
   readonly instances: InstancePool;
   readonly path: CameraView["path"];
-  readonly slotOf: (material: AssetHandle) => number | undefined;
+  readonly slotOf: (material: AssetHandle) => Optional<number>;
   sphere?: GeometryMesh;
   /** The last render, which the next one waits for: they share the Instance Pool and the View. */
   queue: Promise<unknown>;
@@ -114,7 +116,7 @@ interface FlatStudio {
   readonly view: { views: CameraView[] };
   readonly pool: Pool;
   readonly path: CameraView["path"];
-  readonly slotOf: (material: AssetHandle) => number | undefined;
+  readonly slotOf: (material: AssetHandle) => Optional<number>;
   /** The last render, which the next one waits for: they share the Sprite Pool and the View. */
   queue: Promise<unknown>;
 }
@@ -562,19 +564,19 @@ export const StudioThumbnailersPlugin: Plugin = definePlugin({
   },
 });
 
-type SceneAssetValue = string | JsonObject | null;
+type SceneAssetValue = Nullable<string | JsonObject>;
 
 type SceneComponents = {
-  readonly "icicle.ChildOf"?: { readonly parent?: string | null };
+  readonly "icicle.ChildOf"?: { readonly parent?: Nullable<string> };
   readonly "icicle.MaterialOverrides"?: {
     readonly from?: readonly SceneAssetValue[];
     readonly to?: readonly SceneAssetValue[];
   };
   readonly "icicle.MeshRenderer"?: {
-    readonly mesh?: string | null;
+    readonly mesh?: Nullable<string>;
     readonly material?: SceneAssetValue;
   };
-  readonly "icicle.SceneInstance"?: { readonly scene?: string | null };
+  readonly "icicle.SceneInstance"?: { readonly scene?: Nullable<string> };
   readonly "icicle.Sorting"?: Partial<Sorting>;
   readonly "icicle.Sprite"?: Partial<Omit<Sprite, "texture" | "material">> & {
     readonly texture?: SceneAssetValue;
@@ -590,7 +592,7 @@ interface SceneDraw {
 
 interface ScenePlacement {
   readonly asset: AssetHandle;
-  readonly world?: readonly number[] | undefined;
+  readonly world?: Optional<readonly number[]>;
   readonly parent?: ScenePlacement;
 }
 
@@ -617,7 +619,7 @@ function sceneDraws(
   const draws: SceneDraw[] = [];
   const placements: ScenePlacement[] = [{ asset }];
   for (const placement of placements) {
-    const scene = store.get(placement.asset) as Scene | undefined;
+    const scene = store.get(placement.asset) as Optional<Scene>;
     if (scene === undefined && store.info(placement.asset).pending) {
       throw unready(app, asset, [placement.asset]);
     }
@@ -628,12 +630,12 @@ function sceneDraws(
       );
     }
     const byId = new Map(scene.entities.map((e) => [e.id, e.components as SceneComponents]));
-    const worlds = new Map<string, readonly number[] | undefined>();
-    const worldOf = (id: string): readonly number[] | undefined => {
+    const worlds = new Map<string, Optional<readonly number[]>>();
+    const worldOf = (id: string): Optional<readonly number[]> => {
       if (worlds.has(id)) return worlds.get(id);
-      const path = new Map<string, Partial<Transform> | undefined>();
-      let cursor: string | undefined = id;
-      let world: readonly number[] | undefined;
+      const path = new Map<string, Optional<Partial<Transform>>>();
+      let cursor: Optional<string> = id;
+      let world: Optional<readonly number[]>;
       // Collect ancestors first, then place from the nearest resolved ancestor down to id.
       while (cursor !== undefined) {
         if (worlds.has(cursor)) {
@@ -669,7 +671,7 @@ function sceneDraws(
       if (!ref) continue;
       const nested = handleOf(ref);
       for (
-        let ancestor: ScenePlacement | undefined = placement;
+        let ancestor: Optional<ScenePlacement> = placement;
         ancestor;
         ancestor = ancestor.parent
       ) {
@@ -692,7 +694,7 @@ const sceneThumbnailer: Thumbnailer = {
   async draw(app, asset, size) {
     const { renderer, residency } = live(app);
     const store = app.world.resource(AssetsResource) as AssetStore;
-    const handleOf = (ref: SceneAssetValue | undefined): AssetHandle => {
+    const handleOf = (ref: Optional<SceneAssetValue>): AssetHandle => {
       if (!ref) return 0;
       if (typeof ref !== "string") {
         const inline = sceneInlineAsset(ref);
@@ -752,9 +754,9 @@ const sceneThumbnailer: Thumbnailer = {
     ) {
       const studio = flatStudioOf(app, renderer, residency);
       const scene = store.get(asset) as Scene;
-      const layers = scene.resources?.[SortingLayers.id] as unknown as
-        | readonly SortingLayer[]
-        | undefined;
+      const layers = scene.resources?.[SortingLayers.id] as unknown as Optional<
+        readonly SortingLayer[]
+      >;
       return queued(studio, () => {
         const draws: SpriteDraw[] = [];
         for (const { components, world } of entities) {

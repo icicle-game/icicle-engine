@@ -165,6 +165,8 @@
                       "Layout",
                       "layoutOf",
                       "Migration",
+                      "Nullable",
+                      "Optional",
                       "u32",
                       "vec2f",
                       "vec2i",

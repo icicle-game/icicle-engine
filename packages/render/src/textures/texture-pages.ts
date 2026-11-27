@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import type { BakedTexture, TextureUsage } from "./baked-texture.ts";
@@ -122,8 +123,8 @@ export class TexturePages {
   #renderTargets: GPUTexture;
   // Stands in for a group with no Texture yet, and for the render-target group in a pass that renders into it.
   readonly #emptyPage: GPUTexture;
-  #white: TextureTableEntry | undefined;
-  #magenta: TextureTableEntry | undefined;
+  #white: Optional<TextureTableEntry>;
+  #magenta: Optional<TextureTableEntry>;
   /**
    * The Residency Budget in bytes of each group, by its `texturePageGroupKey`: a group never grows
    * past it, and one that would throws from `add`. The white and magenta placeholders fit regardless.
@@ -134,7 +135,7 @@ export class TexturePages {
    * placeholders included, into fresh pages: `moves` maps each image's entry to where it now lives,
    * for whoever placed it, like a Texture Table, to point there instead.
    */
-  onRepack: ((moves: ReadonlyMap<TextureTableEntry, TextureTableEntry>) => void) | undefined;
+  onRepack: Optional<(moves: ReadonlyMap<TextureTableEntry, TextureTableEntry>) => void>;
 
   constructor(
     session: GpuSession,
@@ -530,7 +531,7 @@ function shelve(
   layers: number,
   width: number,
   height: number,
-): Spot | undefined {
+): Optional<Spot> {
   let shelf = shelves.find((s) => s.height >= height && size - s.x >= width);
   if (!shelf) {
     let layer = tops.findIndex((top) => top + height <= size);

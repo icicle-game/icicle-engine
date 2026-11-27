@@ -10,6 +10,7 @@ import {
   Expressions,
   evaluateExpressions,
   hierarchy,
+  type Optional,
   opt,
   type ParamValues,
   type Plugin,
@@ -113,7 +114,7 @@ function blendRoot(
   input: readonly number[],
   from: readonly Entity[],
 ): void {
-  const data = vrm === 0 ? undefined : (assets.get(vrm) as Vrm | undefined);
+  const data = vrm === 0 ? undefined : (assets.get(vrm) as Optional<Vrm>);
   if (!data) return;
   const weights = evaluateExpressions(data, input);
   const binds = new Map<string, Bind[]>();
@@ -127,7 +128,7 @@ function blendRoot(
   const of = clones.get(root) ?? new Map<AssetHandle, AssetHandle>();
   for (const ref of new Set(data.expressions.flatMap((e) => movesOf(e).map((b) => b.material)))) {
     const material = assets.load(ref);
-    const base = assets.get(material) as Material | undefined;
+    const base = assets.get(material) as Optional<Material>;
     if (!base) continue;
     const next = blend(base, binds.get(ref) ?? []);
     const clone = of.get(material);
@@ -139,7 +140,7 @@ function blendRoot(
       clones.set(root, of);
       continue;
     }
-    const now = assets.get(clone) as Material | undefined;
+    const now = assets.get(clone) as Optional<Material>;
     if (!now || JSON.stringify(now) === JSON.stringify(next)) continue;
     // In place, so what draws with the clone changes this Step.
     assets.replace(clone, next);

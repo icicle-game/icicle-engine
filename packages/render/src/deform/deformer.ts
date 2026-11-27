@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { FrameFeature, GpuSession, GraphBuffer } from "@icicle-engine/gpu";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
 import {
@@ -16,7 +17,7 @@ import { ShaderLibraries } from "../shaders/shader-libraries.ts";
  * 3×4, then per vertex the first of its Morph deltas (one more for the end), and per delta its
  * Morph Target, position offset and normal offset. Undefined when the Mesh has neither.
  */
-export function deformData(mesh: BakedMesh): Uint32Array | undefined {
+export function deformData(mesh: BakedMesh): Optional<Uint32Array> {
   const { skin, joints, weights, morphDeltas: morph } = mesh;
   const skinned = skin && joints && weights ? skin : undefined;
   if (!skinned && !morph) return undefined;
@@ -61,9 +62,9 @@ export interface DeformPose {
   /** Row-major 3×4 world matrix, the layout GlobalTransform stores. */
   readonly world: ArrayLike<number>;
   /** Where its Skeleton's joints start in `joints`; absent to draw its Skin in the bind pose. */
-  readonly joints?: number | undefined;
+  readonly joints?: Optional<number>;
   /** Where its Morph Target weights start in `weights`; absent for none. */
-  readonly weights?: number | undefined;
+  readonly weights?: Optional<number>;
 }
 
 /** The poses one frame deforms with. */
@@ -88,7 +89,7 @@ export interface Deformer {
    * The vertex base of the Entity's exclusive region for `mesh`, made on first ask and again when
    * the Mesh changes; undefined when the Geometry Pool has no room for it.
    */
-  place(entity: number, mesh: GeometryMeshRef): number | undefined;
+  place(entity: number, mesh: GeometryMeshRef): Optional<number>;
   /** Gives back the Entity's exclusive region, if it has one. */
   free(entity: number): void;
   /** The Entities with an exclusive region. */

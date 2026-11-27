@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { type DebugShape, lineList, rangesFor } from "./debug-draw.ts";
 
@@ -29,7 +30,7 @@ test("each Debug Draw layer gets its own range of the line list, drawn by the Vi
   );
   // 2 vertices for the segment, 6 for the closed triangle's three lines, 2 more for the last layer.
   expect(data.length / 8).toBe(10);
-  const drawn = (window: string | undefined) =>
+  const drawn = (window: Optional<string>) =>
     rangesFor(ranges, window).map(({ first, count }) => [first, count]);
   expect(drawn("main")).toEqual([[0, 2]]);
   expect(drawn("b")).toEqual([
