@@ -186,6 +186,9 @@ export const viewModes = [
   "normals",
   "depth",
   "instances",
+  "clusters",
+  "lod",
+  "triangles",
 ] as const;
 
 /** What a View renders instead of its lit image; `lit` is the normal image. */

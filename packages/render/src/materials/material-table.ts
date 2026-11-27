@@ -15,23 +15,31 @@ export interface MaterialTableOptions {
   readonly textures: { handleOf(ref: string): number };
 }
 
+export interface ShadingBinSpec {
+  readonly key: string;
+  readonly modelId: string;
+  readonly switches: readonly string[];
+}
+
 interface Slot {
   readonly material: Material;
   readonly model: ShadingModel;
   /** Dense Draw Bucket number per Material Pass, or `noDrawBucket`. */
   readonly buckets: readonly number[];
+  /** Dense Shading Model + switch variant bin index for Visibility Buffer classification. */
+  readonly shadingBin: number;
 }
 
 const headerRows = 2;
-// The first header words hold the params row, the alpha cutoff and whether it is additive; the rest one Draw Bucket each.
+// Word 0: params row, word 1: alpha cutoff, word 2: flags (bit 0 additive, bit 1 doubleSided, bits 16..31 shadingBin); rest: Draw Buckets.
 const firstBucketWord = 3;
 const maxPasses = 4 * headerRows - firstBucketWord;
 const noDrawBucket = 0xffffffff;
 
 /**
  * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`,
- * the alpha cutoff and whether the Material is additive; `draw_bucket(&table, slot, pass_index)` the
- * Draw Bucket number, or `no_draw_bucket`.
+ * alpha cutoff, additive/double-sided flags and shading bin; `draw_bucket(&table, slot, pass_index)`
+ * the Draw Bucket number, or `no_draw_bucket`.
  */
 export const materialTableLibrary: ShaderLibrary = {
   name: "icicle_material_table",
@@ -44,11 +52,19 @@ struct MaterialHeader {
   params: u32,
   alpha_cutoff: f32,
   additive: bool,
+  double_sided: bool,
+  shading_bin: u32,
 }
 
 fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader {
   let row = (*table)[${headerRows}u * slot];
-  return MaterialHeader(row.x, bitcast<f32>(row.y), row.z != 0u);
+  return MaterialHeader(
+    row.x,
+    bitcast<f32>(row.y),
+    (row.z & 1u) != 0u,
+    (row.z & 2u) != 0u,
+    row.z >> 16u,
+  );
 }
 
 fn draw_bucket(table: ptr<storage, array<vec4u>, read>, slot: u32, pass_index: u32) -> u32 {
@@ -73,6 +89,8 @@ export class MaterialTable {
   readonly #bucketNumbers = new Map<string, number>();
   readonly #drawBuckets: string[] = [];
   readonly #drawBucketSpecs: DrawBucketSpec[] = [];
+  readonly #shadingBinNumbers = new Map<string, number>();
+  readonly #shadingBins: ShadingBinSpec[] = [];
   #bucketsVersion = 0;
   #dirty = true;
   #buffer: Optional<GPUBuffer>;
@@ -104,6 +122,16 @@ export class MaterialTable {
   /** Structured specs of the Draw Buckets, aligned by index with `drawBuckets`. */
   get drawBucketSpecs(): readonly DrawBucketSpec[] {
     return this.#drawBucketSpecs;
+  }
+
+  /** Unique `(modelId, switches)` bins for Visibility Buffer tile classification. */
+  get shadingBins(): readonly ShadingBinSpec[] {
+    return this.#shadingBins;
+  }
+
+  /** The shading bin index of the Material in `slot`, or undefined if empty. */
+  shadingBinOf(slot: number): Optional<number> {
+    return this.#slots[slot]?.shadingBin;
   }
 
   /** Monotonic version incremented whenever a slot's Draw Buckets may have changed. */
@@ -191,7 +219,15 @@ export class MaterialTable {
       }
       return number;
     });
-    return { material, model, buckets };
+    const activeSwitches = model.switches.filter((name) => Boolean(material.switches[name]));
+    const binKey = `${model.id}/${activeSwitches.join(",")}`;
+    let shadingBin = this.#shadingBinNumbers.get(binKey);
+    if (shadingBin === undefined) {
+      shadingBin = this.#shadingBins.length;
+      this.#shadingBinNumbers.set(binKey, shadingBin);
+      this.#shadingBins.push({ key: binKey, modelId: model.id, switches: activeSwitches });
+    }
+    return { material, model, buckets, shadingBin };
   }
 
   #pack(): Uint32Array {
@@ -218,7 +254,10 @@ export class MaterialTable {
       const base = bases.get(slot) ?? 0;
       words.u32[header] = base;
       words.f32[header + 1] = slot.material.renderState.alphaCutoff;
-      words.u32[header + 2] = Number(slot.material.renderState.additive);
+      words.u32[header + 2] =
+        Number(slot.material.renderState.additive) |
+        (Number(slot.material.renderState.doubleSided) << 1) |
+        ((slot.shadingBin & 0xffff) << 16);
       words.u32.set(slot.buckets, header + firstBucketWord);
       for (const [name, field] of Object.entries(slot.model.schema)) {
         const at = 4 * base + (slot.model.layout.offsets[name] ?? 0) / 4;

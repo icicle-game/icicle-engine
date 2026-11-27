@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { Access, GraphBuilder, GraphTexture, View, ViewFeature } from "@icicle-engine/gpu";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { CameraView } from "./camera.ts";
@@ -65,7 +66,7 @@ export function imageReads(
   images: Iterable<number>,
   frame: {
     readonly views: readonly CameraView[];
-    readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
+    readonly targets?: Optional<{ readonly images?: Optional<ReadonlyMap<number, GPUTexture>> }>;
   },
   handleOf: (ref: string) => number,
 ): Access[] {

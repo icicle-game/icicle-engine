@@ -122,12 +122,12 @@ test("Meshes in the Geometry Pool read back through their Clusters, also after t
     vertexCount: 4,
     aabb: [0, 0, 0, 2, 4, 4],
     bounds: [1, 2, 2, 3],
-    sections: [{ firstCluster: 0, clusterCount: 1 }],
+    sections: [{ firstCluster: 0, clusterCount: 1, leafClusterCount: 1 }],
   });
   expect(b.vertexBase).toBe(4);
   expect(b.sections).toEqual([
-    { firstCluster: 1, clusterCount: 1 },
-    { firstCluster: 2, clusterCount: 1 },
+    { firstCluster: 1, clusterCount: 1, leafClusterCount: 1 },
+    { firstCluster: 2, clusterCount: 1, leafClusterCount: 1 },
   ]);
   const expected = [
     ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
@@ -202,7 +202,7 @@ test("stats count each stream's live, made and largest free room, freed ranges a
 
   // Only the first quad is left: 4 vertices, 1 Cluster, 4 slots and 2 triangle words.
   expect(pool.stats()).toEqual({
-    bytes: { used: 4 * (10 + 16 * 4 + 12 * 1 + 4 + 2), capacity: 307240 },
+    bytes: { used: 4 * (11 + 16 * 4 + 24 * 1 + 4 + 2), capacity: 319532 },
     streams: {
       vertices: { used: 4, capacity: 4096, largestFree: 4092 },
       staticVertices: { used: 4, capacity: 4096, largestFree: 4092 },
@@ -332,9 +332,9 @@ test("reserveFor and batch coalesce writes across many Meshes into one writeBuff
 
   const added = pool.batch(() => batchMeshes.map((m) => pool.add(m)));
 
-  // 8 active streams (positions, normals, outlineNormals, attributes, clusters, clusterBounds, clusterVertices, triangles);
+  // 9 active streams (positions, normals, outlineNormals, attributes, clusters, clusterBounds, clusterVertices, triangles, clusterLod);
   // uv1 is skipped on fresh virgin tail memory and deform is absent.
-  expect(writeCalls).toBeLessThanOrEqual(9);
+  expect(writeCalls).toBeLessThanOrEqual(10);
   expect(added).toHaveLength(count);
   const firstAdded = added[0];
   const lastAdded = added[count - 1];
@@ -401,9 +401,9 @@ test("batch with reserve pre-allocates deformWords in one grow and coalesces def
     reserve: deformedMeshes,
   });
 
-  // One grow up front for all 512 deformWords, plus 1 header write + 9 active streams coalesced.
+  // One grow up front for all 512 deformWords, plus 1 header write + 10 active streams coalesced.
   expect(grows).toBe(1);
-  expect(writeCalls).toBeLessThanOrEqual(10);
+  expect(writeCalls).toBeLessThanOrEqual(11);
   expect(pool.stats().streams.deformWords).toEqual({
     used: count * wordsPerMesh,
     capacity: count * wordsPerMesh,
@@ -442,8 +442,8 @@ const offsets = array(${firstDeform}u, ${firstDeform + wordsPerMesh - 1}u, ${las
 
 test("batch with reserve skips growing when the combined reservation exceeds the Residency Budget, so add enforces per-Mesh limits", async () => {
   const session = await createGpuSession(navigator.gpu);
-  // Room for the initial 4096 vertices (307240 bytes) plus a small deform stream, but not a 5000-vertex Mesh.
-  const pool = new GeometryPool(session, { budget: 320_000 });
+  // Room for the initial 4096 vertices (319532 bytes) plus a small deform stream, but not a 5000-vertex Mesh.
+  const pool = new GeometryPool(session, { budget: 332_000 });
   const bigVerts = Array.from({ length: 5000 }, (_, i) => i);
   const oversized = mesh(bigVerts, {
     bounds: new Float32Array(6),
@@ -475,4 +475,60 @@ test("batch with reserve skips growing when the combined reservation exceeds the
   expect(kept.vertexBase).toBe(0);
   expect(pool.stats().streams.vertices.used).toBe(4);
   session.device.destroy();
+});
+
+test("cluster_lod reads explicit Stream 10 LOD records and backfills single-root defaults when omitted", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+
+  const explicitLod = new Uint32Array(12);
+  const explicitF32 = new Float32Array(explicitLod.buffer);
+  explicitF32.set([10, 20, 30, 4, 11, 21, 31, 8, 0.25, 1.5], 0);
+  explicitLod[10] = 2 | 0x200 | (7 << 16);
+  explicitLod[11] = 42;
+
+  const a = pool.add({ ...quad, clusterLod: explicitLod });
+  const b = pool.add(twoSections);
+
+  const main = /* wgsl */ `
+import icicle_geometry::cluster_lod;
+
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+const ids = array(${a.sections[0]?.firstCluster}u, ${b.sections[0]?.firstCluster}u, ${b.sections[1]?.firstCluster}u);
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  let l = cluster_lod(&geometry, ids[id.x]);
+  let o = 12u * id.x;
+  for (var k = 0u; k < 4u; k++) {
+    out[o + k] = l.lod_sphere[k];
+    out[o + 4u + k] = l.parent_sphere[k];
+  }
+  out[o + 8u] = l.lod_error;
+  out[o + 9u] = l.parent_error;
+  out[o + 10u] = f32(l.packed_meta);
+  out[o + 11u] = f32(l.reserved);
+}
+`;
+  const readback = await decode(session, [geometryLibrary], main, [pool.buffer], 3, 36);
+  session.device.destroy();
+
+  expect(readback.slice(0, 12)).toEqual([
+    10,
+    20,
+    30,
+    4,
+    11,
+    21,
+    31,
+    8,
+    0.25,
+    1.5,
+    2 | 0x200 | (7 << 16),
+    42,
+  ]);
+  // Backfilled defaults copy cullSphere to both lodSphere and parentSphere, lodError=0, parentError=-1, meta=isLeaf|isRoot (0x300).
+  expect(readback.slice(12, 24)).toEqual([11, 12, 13, 14, 11, 12, 13, 14, 0, -1, 0x300, 0]);
+  expect(readback.slice(24, 36)).toEqual([21, 22, 23, 24, 21, 22, 23, 24, 0, -1, 0x300, 0]);
 });

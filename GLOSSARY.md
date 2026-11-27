@@ -516,6 +516,60 @@ _Avoid_: Batch, Bin, Draw call, Phase item
 Material 或 Sprite 引用一张纹理（或其中一块矩形区域）用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
 _Avoid_: Texture ID, Bindless index, Texture slot
 
+### 虚拟几何体
+
+**Virtual Geometry**:
+以多级 Cluster DAG 与屏幕空间误差自适应切面驱动的高细节网格渲染方式，让几何细节随视角距离无缝切换。
+_Avoid_: Nanite（那是 UE5 的专有实现名）, Meshlet LOD, Micro-polygon
+
+**Cluster DAG**:
+同一 Section 各细节层级 Cluster 构成的有向无环图；相邻组在简化时锁定共享边界，使任意屏幕误差阈值都能切出无缝且无重画的可见 Cluster 集合。
+_Avoid_: LOD tree, Meshlet hierarchy, Cluster graph
+
+**Visibility Buffer**:
+先把可见像素对应的可见 Cluster 与三角形编号光栅到整数缓冲，再按 Shading Model 延迟重建顶点属性并着色的 Render Path。
+_Avoid_: VisBuffer（缩写只用于代码）, G-Buffer（那是存材质属性的）, Deferred shading
+
+**HZB**:
+对场景深度按 2 的幂逐级保守归约得到的层级深度金字塔（Reversed-Z 下取最小值），用于 GPU 遮挡剔除与两阶段补画。
+_Avoid_: Hi-Z, Depth pyramid, Occlusion mipmap
+
+### 粒子与特效
+
+**VFX Effect**:
+以 `.ivfx` 文件编写的复合粒子特效资产，包含一组有序的 Emitter，其中靠后的 Emitter 可由靠前 Emitter 的死亡或碰撞事件触发。
+_Avoid_: Particle asset, Niagara system, Effect preset
+
+**Emitter**:
+VFX Effect 中按自身发射、形状、初始化、更新与渲染配置驱动一组 GPU 粒子的独立单元。
+_Avoid_: Spawner, Particle layer, Particle channel
+
+**Particle System**:
+挂在 Entity 上、引用一份 VFX Effect 并以确定性时钟控制播放、循环、倍率与随机种子的 Component。
+_Avoid_: Particle emitter（Emitter 是资产内的单元）, VFX component, Particle controller
+
+**Particle Force Field**:
+挂在场景 Entity 上、在全局或局部形状范围内对 GPU 粒子施加风、吸引、排斥、旋涡或湍流加速度的 Component。
+_Avoid_: Wind zone, Force volume, Particle effector
+
+### 实时全局光照
+
+**Mesh SDF**:
+导入或烘焙阶段为网格生成的局部空间 3D 符号距离场，体素同时记录到表面的有符号距离与最近表面 UV。
+_Avoid_: Distance field mesh, Local SDF, Mesh distance volume
+
+**Global SDF**:
+围绕相机按多级联滚动合成的场景级 3D 符号距离场，供实时 GI 光线步进与 GPU 粒子世界碰撞共享。
+_Avoid_: World SDF, Scene SDF, Global distance field
+
+**Surface Voxel Cache**:
+与 Global SDF 同位的 3D 级联表面属性缓存，在体素注入时采样最近表面的反照率、粗糙度与自发光，供 GI 击中点求值光照。
+_Avoid_: Surface atlas（那是 2D 卡片图集）, Radiance cache, G-Buffer volume
+
+**DDGI Probe Cascade**:
+围绕相机按多级联环形滚动的动态漫反射全局光照探针网格，每个探针以八面体图集记录经滞后滤波的辐照度与可见性距离矩。
+_Avoid_: Light probe, Irradiance volume, GI grid
+
 ### 二次元（NPR）
 
 **Hull Outline**:

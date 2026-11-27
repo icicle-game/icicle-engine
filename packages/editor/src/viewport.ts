@@ -61,6 +61,9 @@ export const viewModeTitles = {
   normals: (msg: Messages): string => msg.commands.viewModeNormals,
   depth: (msg: Messages): string => msg.commands.viewModeDepth,
   instances: (msg: Messages): string => msg.commands.viewModeInstances,
+  clusters: (msg: Messages): string => msg.commands.viewModeClusters,
+  lod: (msg: Messages): string => msg.commands.viewModeLod,
+  triangles: (msg: Messages): string => msg.commands.viewModeTriangles,
 };
 
 /** What the viewport's View renders instead of its lit image; `lit` is the normal image. */

@@ -55,7 +55,7 @@ export async function decode(
   return Array.from(new Float32Array(readback.getMappedRange()));
 }
 
-const fields = 23;
+const fields = 25;
 const decodeInstances = /* wgsl */ `
 import icicle_instance_pool::Instance;
 
@@ -76,6 +76,8 @@ import icicle_instance_pool::Instance;
   out[o + 20u] = f32(i.deform_vertex_base);
   out[o + 21u] = f32(i.static_vertex_base);
   out[o + 22u] = f32(i.instance_data);
+  out[o + 23u] = f32(i.leaf_cluster_count);
+  out[o + 24u] = f32(i.sdf_id);
 }
 `;
 
@@ -105,6 +107,8 @@ export async function readInstances(
       deformVertexBase: r[20] as number,
       staticVertexBase: r[21] as number,
       instanceData: r[22] as number,
+      leafClusterCount: r[23] as number,
+      sdfId: r[24] as number,
     };
   });
 }

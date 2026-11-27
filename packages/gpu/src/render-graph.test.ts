@@ -21,6 +21,7 @@ interface FakeTexture {
   format: GPUTextureFormat;
   width: number;
   height: number;
+  mipLevelCount: number;
   usage: number;
   destroyed: boolean;
   createView(): { texture: FakeTexture };
@@ -73,7 +74,14 @@ function fakeSession() {
     pipelines: { entries: () => [] },
     createTexture(d: GPUTextureDescriptor & { label: string }) {
       const [width, height] = d.size as number[];
-      const texture = fakeTexture(d.label, d.format, width ?? 1, height ?? 1, d.usage);
+      const texture = fakeTexture(
+        d.label,
+        d.format,
+        width ?? 1,
+        height ?? 1,
+        d.usage,
+        d.mipLevelCount ?? 1,
+      );
       created.push(texture);
       return texture;
     },
@@ -92,12 +100,14 @@ function fakeTexture(
   width: number,
   height: number,
   usage: number,
+  mipLevelCount = 1,
 ): FakeTexture {
   const texture: FakeTexture = {
     label,
     format,
     width,
     height,
+    mipLevelCount,
     usage,
     destroyed: false,
     createView: () => ({ texture }),
@@ -709,4 +719,131 @@ test("Draw Buckets named one after another with no draw between share the next d
     draws: 2,
     drawBuckets: { "opaque|test.pbr|a": 1, "opaque|test.pbr|b": 1, "opaque|test.unlit|a": 1 },
   });
+});
+
+test("TextureDescriptor mipLevelCount passes through to transient and history textures and separates pool keys", () => {
+  const { session, created } = fakeSession();
+  let mips = 3;
+  const feature: RenderFeature = {
+    id: "test.hzb",
+    setup(graph, view) {
+      const a = graph.createTexture("a", {
+        format: "r32float",
+        size: [8, 8],
+        mipLevelCount: 1,
+      });
+      const b = graph.createTexture("b", {
+        format: "r32float",
+        size: [8, 8],
+        mipLevelCount: 4,
+      });
+      const { current } = graph.history("pyramid", {
+        format: "r32float",
+        size: [8, 8],
+        mipLevelCount: mips,
+      });
+      graph.computePass(
+        "build",
+        {
+          writes: [
+            [a, "storage"],
+            [b, "storage"],
+            [current, "storage"],
+          ],
+        },
+        () => {},
+      );
+      graph.rasterPass(
+        "present",
+        {
+          color: [view.target],
+          reads: [
+            [a, "sampled"],
+            [b, "sampled"],
+            [current, "sampled"],
+          ],
+        },
+        () => {},
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  graph.render([view(["test.hzb"])]);
+  expect(created.map((t) => [t.label, t.mipLevelCount])).toEqual([
+    ["main/a", 1],
+    ["main/b", 4],
+    ["main/pyramid#0", 3],
+    ["main/pyramid#1", 3],
+  ]);
+
+  // Changing history mipLevelCount destroys the old pair and creates a new one.
+  mips = 4;
+  graph.render([view(["test.hzb"])]);
+  expect(created.slice(2, 4).every((t) => t.destroyed)).toBe(true);
+  expect(created.slice(4).map((t) => [t.label, t.mipLevelCount])).toEqual([
+    ["main/pyramid#0", 4],
+    ["main/pyramid#1", 4],
+  ]);
+});
+
+test("depthReadOnly allows sampling the depth attachment in the same raster pass without load or store ops", () => {
+  const { session, log, renderPasses } = fakeSession();
+  const feature: RenderFeature = {
+    id: "test.soft",
+    setup(graph, view) {
+      const depth = graph.createTexture("depth", { format: "depth32float", clear: 0 });
+      graph.rasterPass("opaque", { color: [view.target], depth }, () => {});
+      graph.rasterPass(
+        "particles",
+        {
+          color: [view.target],
+          depth,
+          depthReadOnly: true,
+          reads: [[depth, "sampled"]],
+        },
+        () => {},
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  graph.render([view(["test.soft"])]);
+  expect(log.filter((l) => l.startsWith("render"))).toEqual([
+    "render main/opaque [canvas load/store, main/depth clear/store]",
+    "render main/particles [canvas load/store, main/depth -/-]",
+  ]);
+  expect(renderPasses[1]?.depthStencilAttachment).toMatchObject({ depthReadOnly: true });
+  expect(renderPasses[1]?.depthStencilAttachment).not.toHaveProperty("depthLoadOp");
+  expect(renderPasses[1]?.depthStencilAttachment).not.toHaveProperty("depthStoreOp");
+  const particleDepthAccess = graph
+    .snapshot()
+    .passes[1]?.accesses.find((a) => a.resource === "main/depth" && a.usage === "attachment");
+  expect(particleDepthAccess).toEqual({
+    resource: "main/depth",
+    usage: "attachment",
+    access: "read",
+  });
+});
+
+test("depthReadOnly still rejects combining depth attachment with a writable access in the same pass", () => {
+  const { session } = fakeSession();
+  const bad: RenderFeature = {
+    id: "test.bad",
+    setup(graph, view) {
+      const depth = graph.createTexture("depth", { format: "depth32float" });
+      graph.rasterPass(
+        "bad",
+        {
+          color: [view.target],
+          depth,
+          depthReadOnly: true,
+          writes: [[depth, "copy-dst"]],
+        },
+        () => {},
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [bad] });
+  expect(() => graph.render([view(["test.bad"])])).toThrow(
+    'Pass "main/bad" uses "main/depth" as attachment and copy-dst in one usage scope',
+  );
 });

@@ -38,6 +38,8 @@ export interface TextureDescriptor {
   readonly format: GPUTextureFormat;
   /** Width and height; the View's size when omitted. */
   readonly size?: readonly [number, number];
+  /** Number of mip levels; 1 when omitted. */
+  readonly mipLevelCount?: Optional<number>;
   /** The value the first pass rendering to it clears it to; zero, or depth 1, when omitted. */
   readonly clear?: GPUColor | number;
 }
@@ -50,6 +52,8 @@ export interface PassDeclaration {
 export interface RasterPassDeclaration extends PassDeclaration {
   readonly color?: readonly GraphTexture[];
   readonly depth?: GraphTexture;
+  /** Attaches `depth` read-only, omitting load/store ops so the same pass can also sample it. */
+  readonly depthReadOnly?: Optional<boolean>;
 }
 
 /** The GPU objects behind a pass's declared resources, valid while the pass encodes. */
@@ -275,6 +279,7 @@ interface ResourceNode {
   readonly history?: { readonly name: string; readonly previous: boolean };
   readonly format?: GPUTextureFormat;
   readonly size: readonly number[];
+  readonly mipLevelCount?: Optional<number>;
   readonly clear?: GPUColor | number;
   /** The usage flags an imported resource was created with. */
   readonly usage: number;
@@ -298,6 +303,7 @@ interface PassNode {
   readonly accesses: readonly AccessNode[];
   readonly color: readonly number[];
   readonly depth?: number;
+  readonly depthReadOnly?: Optional<boolean>;
   // biome-ignore lint/suspicious/noExplicitAny: each pass kind hands its execute its own encoder type
   readonly execute: (encoder: any, resources: PassResources) => void;
 }
@@ -312,8 +318,8 @@ interface Frame {
 interface Compiled {
   readonly live: readonly boolean[];
   readonly usage: readonly number[];
-  /** Per pass, the load and store op of each attachment, color first. */
-  readonly ops: readonly (readonly (readonly [GPULoadOp, GPUStoreOp])[])[];
+  /** Per pass, the load and store op of each attachment, color first; undefined for read-only depth. */
+  readonly ops: readonly (readonly Optional<readonly [GPULoadOp, GPUStoreOp]>[])[];
   readonly poolKey: readonly Optional<string>[];
   readonly poolSlot: readonly number[];
   readonly snapshot: Omit<GraphSnapshot, "pipelines">;
@@ -424,23 +430,33 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           execute: PassNode["execute"],
         ): void => {
           const color = (d.color ?? []).map((h) => h.index);
-          const attachments = d.depth ? [...color, d.depth.index] : color;
+          const depthReadOnly = Boolean(d.depth && d.depthReadOnly);
           frame.passes.push({
             id: `${scopeId}/${name}`,
             kind,
             feature: slot.id,
             view: scopeId,
             accesses: [
-              ...attachments.map((resource) => ({
+              ...color.map((resource) => ({
                 resource,
                 usage: "attachment" as const,
                 write: true,
               })),
+              ...(d.depth
+                ? [
+                    {
+                      resource: d.depth.index,
+                      usage: "attachment" as const,
+                      write: !depthReadOnly,
+                    },
+                  ]
+                : []),
               ...(d.reads ?? []).map(([h, usage]) => ({ resource: h.index, usage, write: false })),
               ...(d.writes ?? []).map(([h, usage]) => ({ resource: h.index, usage, write: true })),
             ],
             color,
             ...(d.depth ? { depth: d.depth.index } : {}),
+            ...(depthReadOnly ? { depthReadOnly: true } : {}),
             execute,
           });
         };
@@ -452,6 +468,9 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             kind: "transient" as const,
             format: d.format,
             size,
+            ...(d.mipLevelCount !== undefined && d.mipLevelCount > 1
+              ? { mipLevelCount: d.mipLevelCount }
+              : {}),
             ...(d.clear === undefined ? {} : { clear: d.clear }),
             usage: 0,
             output: false,
@@ -614,16 +633,28 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     });
     // A graph-owned texture, or an imported one given a clear value, is cleared by its first pass;
     // a transient is kept only while a later pass or an output needs it.
-    const ops = passes.map((p, i) =>
-      [...p.color, ...(p.depth === undefined ? [] : [p.depth])].map(
-        (r): readonly [GPULoadOp, GPUStoreOp] => {
-          const node = resources[r] as ResourceNode;
-          const clears = first[r] === i && (node.kind !== "imported" || node.clear !== undefined);
-          const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
-          return [clears ? "clear" : "load", keeps ? "store" : "discard"];
-        },
-      ),
-    );
+    const ops = passes.map((p, i) => [
+      ...p.color.map((r): readonly [GPULoadOp, GPUStoreOp] => {
+        const node = resources[r] as ResourceNode;
+        const clears = first[r] === i && (node.kind !== "imported" || node.clear !== undefined);
+        const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
+        return [clears ? "clear" : "load", keeps ? "store" : "discard"];
+      }),
+      ...(p.depth === undefined
+        ? []
+        : p.depthReadOnly
+          ? [undefined]
+          : [
+              ((): readonly [GPULoadOp, GPUStoreOp] => {
+                const r = p.depth;
+                const node = resources[r] as ResourceNode;
+                const clears =
+                  first[r] === i && (node.kind !== "imported" || node.clear !== undefined);
+                const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
+                return [clears ? "clear" : "load", keeps ? "store" : "discard"];
+              })(),
+            ]),
+    ]);
     // A texture only one pass renders to never leaves tile memory on GPUs that support it.
     resources.forEach((r, i) => {
       if (r.kind === "transient" && !r.output && usage[i] === 0x10 && first[i] === lastUse[i]) {
@@ -632,7 +663,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     });
     const poolKey = resources.map((r, i) =>
       r.kind === "transient" && first[i] !== undefined
-        ? JSON.stringify([r.type, r.format, r.size, usage[i]])
+        ? JSON.stringify([r.type, r.format, r.size, usage[i], r.mipLevelCount ?? 1])
         : undefined,
     );
     const perKey = new Map<string, number>();
@@ -709,13 +740,14 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             label,
             format: r.format as GPUTextureFormat,
             size: [...r.size],
+            ...(r.mipLevelCount === undefined ? {} : { mipLevelCount: r.mipLevelCount }),
             usage,
           })
         : session.createBuffer({ label, size: r.size[0] as number, usage });
     const objects = frame.resources.map((r, i) => {
       const usage = compiled.usage[i] ?? 0;
       if (r.history) {
-        const key = JSON.stringify([r.format, r.size, usage]);
+        const key = JSON.stringify([r.format, r.size, usage, r.mipLevelCount ?? 1]);
         let pair = histories.get(r.history.name);
         if (pair?.key !== key) {
           for (const t of pair?.textures ?? []) t.destroy();
@@ -887,15 +919,20 @@ function renderPass(
   p: PassNode,
   resources: readonly ResourceNode[],
   objects: readonly Optional<GPUTexture | GPUBuffer>[],
-  ops: readonly (readonly [GPULoadOp, GPUStoreOp])[],
+  ops: readonly Optional<readonly [GPULoadOp, GPUStoreOp]>[],
 ): GPURenderPassDescriptor {
   return {
     label: p.id,
     colorAttachments: p.color.map((r, k) => {
       const [loadOp, storeOp] = ops[k] as readonly [GPULoadOp, GPUStoreOp];
-      const clear = (resources[r] as ResourceNode).clear;
+      const node = resources[r] as ResourceNode;
+      const clear = node.clear;
+      const tex = objects[r] as GPUTexture;
       return {
-        view: (objects[r] as GPUTexture).createView(),
+        view:
+          (node.mipLevelCount ?? 1) > 1
+            ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 })
+            : tex.createView(),
         loadOp,
         storeOp,
         ...(loadOp === "clear" && clear !== undefined ? { clearValue: clear as GPUColor } : {}),
@@ -907,7 +944,8 @@ function renderPass(
           depthStencilAttachment: depthAttachment(
             resources[p.depth] as ResourceNode,
             objects[p.depth] as GPUTexture,
-            ops[p.color.length] as readonly [GPULoadOp, GPUStoreOp],
+            ops[p.color.length],
+            p.depthReadOnly,
           ),
         }),
   };
@@ -916,12 +954,25 @@ function renderPass(
 function depthAttachment(
   node: ResourceNode,
   texture: GPUTexture,
-  [loadOp, storeOp]: readonly [GPULoadOp, GPUStoreOp],
+  op: Optional<readonly [GPULoadOp, GPUStoreOp]>,
+  readOnly?: boolean,
 ): GPURenderPassDepthStencilAttachment {
   const format = node.format as GPUTextureFormat;
+  const view =
+    (node.mipLevelCount ?? 1) > 1
+      ? texture.createView({ baseMipLevel: 0, mipLevelCount: 1 })
+      : texture.createView();
+  if (readOnly) {
+    return {
+      view,
+      ...(format.startsWith("depth") ? { depthReadOnly: true } : {}),
+      ...(format.includes("stencil") ? { stencilReadOnly: true } : {}),
+    };
+  }
+  const [loadOp, storeOp] = op as readonly [GPULoadOp, GPUStoreOp];
   const depthClearValue = typeof node.clear === "number" ? node.clear : 1;
   return {
-    view: texture.createView(),
+    view,
     ...(format.startsWith("depth")
       ? {
           depthLoadOp: loadOp,

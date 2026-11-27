@@ -20,7 +20,7 @@ const box: GeometryMesh = {
   vertexCount: 4,
   bounds: [1, 0, 0.25, 1.5],
   aabb: [0, -1, 0, 2, 1, 0.5],
-  sections: [{ firstCluster: 0, clusterCount: 1 }],
+  sections: [{ firstCluster: 0, clusterCount: 1, leafClusterCount: 1 }],
 };
 
 test("render.bounds is the world AABB around the resident Meshes of the given Entities", async () => {

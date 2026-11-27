@@ -1,4 +1,4 @@
-import { MeshoptClusterizer } from "meshoptimizer/clusterizer";
+import { buildClusterDag } from "./cluster-dag.ts";
 import { bakeOutlineNormals } from "./outline-normals.ts";
 
 export interface MeshSourceSection {
@@ -18,6 +18,8 @@ export interface ClusteredSection {
   readonly material: string;
   readonly firstCluster: number;
   readonly clusterCount: number;
+  /** Number of LOD 0 leaf Clusters stored contiguously at `[firstCluster, firstCluster + leafClusterCount)`. */
+  readonly leafClusterCount: number;
 }
 
 export interface ClusteredMesh {
@@ -28,6 +30,8 @@ export interface ClusteredMesh {
   readonly clusters: Uint32Array;
   /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
   readonly clusterBounds: Float32Array;
+  /** Per Cluster (12 words = 48 B): lodSphere, parentSphere, lodError, parentError, packedMeta, reserved. */
+  readonly clusterLod: Uint32Array;
   /** Cluster-local vertex slots, each an index into the Mesh's vertex streams. */
   readonly clusterVertices: Uint32Array;
   /** Three Cluster-local vertex slots per triangle. */
@@ -39,9 +43,6 @@ export interface ClusteredMesh {
 export interface MeshBakeOptions {
   readonly outlineNormals?: boolean;
 }
-
-const maxClusterVertices = 128;
-const maxClusterTriangles = 128;
 
 export async function bakeMesh(
   source: MeshSource,
@@ -56,61 +57,13 @@ export async function bakeMesh(
       );
     }
   }
-  await MeshoptClusterizer.ready;
-  const parts = source.sections.map((s) => {
-    const m = MeshoptClusterizer.buildMeshlets(
-      s.indices,
-      source.positions,
-      3,
-      maxClusterVertices,
-      maxClusterTriangles,
-    );
-    return {
-      material: s.material,
-      m,
-      bounds: MeshoptClusterizer.computeMeshletBounds(m, source.positions, 3),
-    };
-  });
-  const clusters = new Uint32Array(parts.reduce((n, p) => n + p.m.meshletCount * 4, 0));
-  const clusterBounds = new Float32Array(clusters.length * 2);
-  const clusterVertices = new Uint32Array(parts.reduce((n, p) => n + p.m.vertices.length, 0));
-  const clusterTriangles = new Uint8Array(parts.reduce((n, p) => n + p.m.triangles.length, 0));
-  const sections: ClusteredSection[] = [];
-  let c = 0;
-  let v = 0;
-  let t = 0;
-  for (const { material, m, bounds } of parts) {
-    sections.push({ material, firstCluster: c, clusterCount: m.meshletCount });
-    // Section-local offsets become Mesh-wide ones.
-    clusters.set(
-      m.meshlets.map((x, k) => x + (k % 4 === 0 ? v : k % 4 === 1 ? t : 0)),
-      c * 4,
-    );
-    clusterBounds.set(
-      bounds.flatMap((b) => [
-        b.centerX,
-        b.centerY,
-        b.centerZ,
-        b.radius,
-        b.coneAxisX,
-        b.coneAxisY,
-        b.coneAxisZ,
-        b.coneCutoff,
-      ]),
-      c * 8,
-    );
-    clusterVertices.set(m.vertices, v);
-    clusterTriangles.set(m.triangles, t);
-    c += m.meshletCount;
-    v += m.vertices.length;
-    t += m.triangles.length;
-  }
+  const dag = await buildClusterDag(source);
   const axes = [0, 1, 2].map((k) => source.positions.filter((_, i) => i % 3 === k));
   const bounds = new Float32Array([
     ...axes.map((a) => a.reduce((min, x) => Math.min(min, x), Infinity)),
     ...axes.map((a) => a.reduce((max, x) => Math.max(max, x), -Infinity)),
   ]);
-  const mesh = { bounds, sections, clusters, clusterBounds, clusterVertices, clusterTriangles };
+  const mesh: ClusteredMesh = { bounds, ...dag };
   if (!options.outlineNormals) return mesh;
   const triangleLists = source.sections.map((s) => s.indices);
   return { ...mesh, outlineNormals: bakeOutlineNormals(source.positions, triangleLists) };

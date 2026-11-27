@@ -20,9 +20,14 @@ export interface InstanceRecord {
   readonly staticVertexBase: number;
   /** Word offset of the Shading Model's per-instance data; 0 is none. */
   readonly instanceData: number;
+  /** Number of LOD 0 leaf Clusters at [firstCluster, firstCluster + leafClusterCount); defaults to clusterCount. */
+  readonly leafClusterCount?: Optional<number>;
+  /** Mesh SDF descriptor index in MeshSdfPool; 0 when none. */
+  readonly sdfId?: Optional<number>;
 }
 
-const recordWords = 24;
+const recordWords = 28;
+const prevWorldWords = 12;
 
 /**
  * `array<Instance>` is the Instance Pool; `world` maps a local point as `vec4(p, 1) * world`.
@@ -46,6 +51,8 @@ struct Instance {
   deform_vertex_base: u32,
   static_vertex_base: u32,
   instance_data: u32,
+  leaf_cluster_count: u32,
+  sdf_id: u32,
 }
 `,
   },
@@ -54,6 +61,98 @@ struct Instance {
 interface Slots {
   readonly first: number;
   readonly count: number;
+}
+
+interface DirtyBitset {
+  bits: Uint32Array;
+  minWord: number;
+  maxWord: number;
+}
+
+const createDirtyBitset = (): DirtyBitset => ({
+  bits: new Uint32Array(0),
+  minWord: 0x7fffffff,
+  maxWord: -1,
+});
+
+function markDirtyBit(state: DirtyBitset, slot: number): void {
+  const word = slot >>> 5;
+  if (word >= state.bits.length) {
+    const next = new Uint32Array(Math.max((word + 1) * 2, 16));
+    next.set(state.bits);
+    state.bits = next;
+  }
+  state.bits[word] = (state.bits[word] as number) | (1 << (slot & 31));
+  if (word < state.minWord) state.minWord = word;
+  if (word > state.maxWord) state.maxWord = word;
+}
+
+function clearDirtyBits(state: DirtyBitset): void {
+  if (state.maxWord >= state.minWord) {
+    state.bits.fill(0, state.minWord, state.maxWord + 1);
+    state.minWord = 0x7fffffff;
+    state.maxWord = -1;
+  }
+}
+
+function uploadDirtyRuns(
+  session: GpuSession,
+  buffer: GPUBuffer,
+  data: Uint32Array | Float32Array,
+  strideWords: number,
+  state: DirtyBitset,
+): void {
+  if (state.maxWord < state.minWord) return;
+  const { bits, minWord: minW, maxWord: maxW } = state;
+  const maxSlot = data.length / strideWords;
+  let runStart = -1;
+  for (let w = minW; w <= maxW; w++) {
+    let mask = bits[w] as number;
+    if (mask === 0) {
+      if (runStart >= 0) {
+        const runEnd = w << 5;
+        session.device.queue.writeBuffer(
+          buffer,
+          runStart * strideWords * 4,
+          data.subarray(runStart * strideWords, runEnd * strideWords),
+        );
+        runStart = -1;
+      }
+      continue;
+    }
+    bits[w] = 0;
+    if (mask === 0xffffffff) {
+      if (runStart < 0) runStart = w << 5;
+      continue;
+    }
+    const base = w << 5;
+    for (let b = 0; b < 32; b++) {
+      if ((mask & 1) !== 0) {
+        if (runStart < 0) runStart = base + b;
+      } else if (runStart >= 0) {
+        const runEnd = base + b;
+        session.device.queue.writeBuffer(
+          buffer,
+          runStart * strideWords * 4,
+          data.subarray(runStart * strideWords, runEnd * strideWords),
+        );
+        runStart = -1;
+      }
+      mask >>>= 1;
+    }
+  }
+  if (runStart >= 0) {
+    const runEnd = Math.min((maxW + 1) << 5, maxSlot);
+    if (runEnd > runStart) {
+      session.device.queue.writeBuffer(
+        buffer,
+        runStart * strideWords * 4,
+        data.subarray(runStart * strideWords, runEnd * strideWords),
+      );
+    }
+  }
+  state.minWord = 0x7fffffff;
+  state.maxWord = -1;
 }
 
 /**
@@ -66,30 +165,25 @@ export class InstancePool {
   // shortcut: freed ranges are never merged, so many multi-Section frees fragment; merge when that shows.
   readonly #free: Slots[] = [];
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
-  #dirtyBits = new Uint32Array(0);
-  #dirtyMinWord = 0x7fffffff;
-  #dirtyMaxWord = -1;
+  #prevWorlds = new Float32Array(0);
+  readonly #dirty = createDirtyBitset();
+  readonly #prevDirty = createDirtyBitset();
+  readonly #freshSlots = new Set<number>();
+  readonly #stalePrevSlots = new Set<number>();
   readonly #clustersByMaterial = new Map<number, number>();
   #clustersVersion = 0;
   #buffer: Optional<GPUBuffer>;
+  #prevBuffer: Optional<GPUBuffer>;
 
-  #markDirty(slot: number): void {
-    const word = slot >>> 5;
-    if (word >= this.#dirtyBits.length) {
-      const next = new Uint32Array(Math.max((word + 1) * 2, 16));
-      next.set(this.#dirtyBits);
-      this.#dirtyBits = next;
-    }
-    this.#dirtyBits[word] = (this.#dirtyBits[word] as number) | (1 << (slot & 31));
-    if (word < this.#dirtyMinWord) this.#dirtyMinWord = word;
-    if (word > this.#dirtyMaxWord) this.#dirtyMaxWord = word;
-  }
-
-  #clearDirty(): void {
-    if (this.#dirtyMaxWord >= this.#dirtyMinWord) {
-      this.#dirtyBits.fill(0, this.#dirtyMinWord, this.#dirtyMaxWord + 1);
-      this.#dirtyMinWord = 0x7fffffff;
-      this.#dirtyMaxWord = -1;
+  #ensureCapacity(slot: number): void {
+    if (this.#words.u32.length < (slot + 1) * recordWords) {
+      const cap = 2 * (slot + 1);
+      const words = new Uint32Array(cap * recordWords);
+      words.set(this.#words.u32);
+      this.#words = { u32: words, f32: new Float32Array(words.buffer) };
+      const prev = new Float32Array(cap * prevWorldWords);
+      prev.set(this.#prevWorlds);
+      this.#prevWorlds = prev;
     }
   }
 
@@ -169,7 +263,11 @@ export class InstancePool {
       if (range.count === count) this.#free.splice(hole, 1);
       else this.#free[hole] = { first: first + count, count: range.count - count };
     }
-    for (let s = first; s < first + count; s++) this.#entities[s] = entity;
+    for (let s = first; s < first + count; s++) {
+      this.#entities[s] = entity;
+      this.#freshSlots.add(s);
+      this.#stalePrevSlots.delete(s);
+    }
     this.#slots.set(entity, { first, count });
     return first;
   }
@@ -190,7 +288,14 @@ export class InstancePool {
         if (oldClusters > 0) this.#adjustClusters(u32[at + 18] as number, -oldClusters);
         u32.fill(0, at, at + recordWords);
       }
-      this.#markDirty(s);
+      const prevAt = s * prevWorldWords;
+      if (prevAt + prevWorldWords <= this.#prevWorlds.length) {
+        this.#prevWorlds.fill(0, prevAt, prevAt + prevWorldWords);
+      }
+      this.#freshSlots.delete(s);
+      this.#stalePrevSlots.delete(s);
+      markDirtyBit(this.#dirty, s);
+      markDirtyBit(this.#prevDirty, s);
     }
   }
 
@@ -203,13 +308,34 @@ export class InstancePool {
     return this.#entities[slot];
   }
 
+  /** Previous-frame 3x4 world matrix stored for `slot`. */
+  prevWorldOf(slot: number): Float32Array {
+    const at = slot * prevWorldWords;
+    if (at + prevWorldWords > this.#prevWorlds.length) return new Float32Array(prevWorldWords);
+    return this.#prevWorlds.subarray(at, at + prevWorldWords);
+  }
+
+  /**
+   * Advances `prevWorlds` to the start of a new frame: slots moved in the prior frame catch up to
+   * their latest world matrix, and slots born in the prior frame stop overwriting `prevWorlds`.
+   */
+  advancePrevWorlds(): void {
+    this.#freshSlots.clear();
+    if (this.#stalePrevSlots.size === 0) return;
+    const { f32 } = this.#words;
+    for (const slot of this.#stalePrevSlots) {
+      const at = slot * recordWords;
+      if (at + prevWorldWords <= f32.length) {
+        this.#prevWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
+        markDirtyBit(this.#prevDirty, slot);
+      }
+    }
+    this.#stalePrevSlots.clear();
+  }
+
   /** Sets a slot's record; the next `upload` sends it. */
   write(slot: number, record: InstanceRecord): void {
-    if (this.#words.u32.length < (slot + 1) * recordWords) {
-      const words = new Uint32Array(2 * (slot + 1) * recordWords);
-      words.set(this.#words.u32);
-      this.#words = { u32: words, f32: new Float32Array(words.buffer) };
-    }
+    this.#ensureCapacity(slot);
     const { u32, f32 } = this.#words;
     const at = slot * recordWords;
     const oldClusters = u32[at + 17] as number;
@@ -227,7 +353,18 @@ export class InstancePool {
     u32[at + 20] = record.deformVertexBase;
     u32[at + 21] = record.staticVertexBase;
     u32[at + 22] = record.instanceData;
-    this.#markDirty(slot);
+    u32[at + 23] = record.leafClusterCount ?? record.clusterCount;
+    u32[at + 24] = record.sdfId ?? 0;
+    u32[at + 25] = 0;
+    u32[at + 26] = 0;
+    u32[at + 27] = 0;
+    if (this.#freshSlots.has(slot)) {
+      this.#prevWorlds.set(record.world, slot * prevWorldWords);
+      markDirtyBit(this.#prevDirty, slot);
+    } else {
+      this.#stalePrevSlots.add(slot);
+    }
+    markDirtyBit(this.#dirty, slot);
   }
 
   /** Updates only the 3x4 world matrix across `count` contiguous slots starting at `first`. */
@@ -260,7 +397,25 @@ export class InstancePool {
       f32[at + 9] = m9;
       f32[at + 10] = m10;
       f32[at + 11] = m11;
-      this.#markDirty(slot);
+      if (this.#freshSlots.has(slot)) {
+        const p = slot * prevWorldWords;
+        this.#prevWorlds[p] = m0;
+        this.#prevWorlds[p + 1] = m1;
+        this.#prevWorlds[p + 2] = m2;
+        this.#prevWorlds[p + 3] = m3;
+        this.#prevWorlds[p + 4] = m4;
+        this.#prevWorlds[p + 5] = m5;
+        this.#prevWorlds[p + 6] = m6;
+        this.#prevWorlds[p + 7] = m7;
+        this.#prevWorlds[p + 8] = m8;
+        this.#prevWorlds[p + 9] = m9;
+        this.#prevWorlds[p + 10] = m10;
+        this.#prevWorlds[p + 11] = m11;
+        markDirtyBit(this.#prevDirty, slot);
+      } else {
+        this.#stalePrevSlots.add(slot);
+      }
+      markDirtyBit(this.#dirty, slot);
     }
   }
 
@@ -280,63 +435,31 @@ export class InstancePool {
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       session.device.queue.writeBuffer(this.#buffer, 0, u32);
-      this.#clearDirty();
+      clearDirtyBits(this.#dirty);
       return this.#buffer;
     }
-    if (this.#dirtyMaxWord < this.#dirtyMinWord) return this.#buffer;
-
-    const bits = this.#dirtyBits;
-    const minW = this.#dirtyMinWord;
-    const maxW = this.#dirtyMaxWord;
-    const maxSlot = u32.length / recordWords;
-    let runStart = -1;
-    for (let w = minW; w <= maxW; w++) {
-      let mask = bits[w] as number;
-      if (mask === 0) {
-        if (runStart >= 0) {
-          const runEnd = w << 5;
-          session.device.queue.writeBuffer(
-            this.#buffer,
-            runStart * recordWords * 4,
-            u32.subarray(runStart * recordWords, runEnd * recordWords),
-          );
-          runStart = -1;
-        }
-        continue;
-      }
-      bits[w] = 0;
-      if (mask === 0xffffffff) {
-        if (runStart < 0) runStart = w << 5;
-        continue;
-      }
-      const base = w << 5;
-      for (let b = 0; b < 32; b++) {
-        if ((mask & 1) !== 0) {
-          if (runStart < 0) runStart = base + b;
-        } else if (runStart >= 0) {
-          const runEnd = base + b;
-          session.device.queue.writeBuffer(
-            this.#buffer,
-            runStart * recordWords * 4,
-            u32.subarray(runStart * recordWords, runEnd * recordWords),
-          );
-          runStart = -1;
-        }
-        mask >>>= 1;
-      }
-    }
-    if (runStart >= 0) {
-      const runEnd = Math.min((maxW + 1) << 5, maxSlot);
-      if (runEnd > runStart) {
-        session.device.queue.writeBuffer(
-          this.#buffer,
-          runStart * recordWords * 4,
-          u32.subarray(runStart * recordWords, runEnd * recordWords),
-        );
-      }
-    }
-    this.#dirtyMinWord = 0x7fffffff;
-    this.#dirtyMaxWord = -1;
+    uploadDirtyRuns(session, this.#buffer, u32, recordWords, this.#dirty);
     return this.#buffer;
+  }
+
+  /**
+   * Sends the previous-frame world matrices changed since the last upload, aligned 1:1 with slots
+   * as `array<mat3x4f>`.
+   */
+  uploadPrevWorlds(session: GpuSession): GPUBuffer {
+    const bytes = Math.max(prevWorldWords * 4, this.#prevWorlds.byteLength);
+    if (!this.#prevBuffer || this.#prevBuffer.size < bytes) {
+      this.#prevBuffer?.destroy();
+      this.#prevBuffer = session.createBuffer({
+        label: "icicle.prevWorlds",
+        size: bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      session.device.queue.writeBuffer(this.#prevBuffer, 0, this.#prevWorlds);
+      clearDirtyBits(this.#prevDirty);
+      return this.#prevBuffer;
+    }
+    uploadDirtyRuns(session, this.#prevBuffer, this.#prevWorlds, prevWorldWords, this.#prevDirty);
+    return this.#prevBuffer;
   }
 }

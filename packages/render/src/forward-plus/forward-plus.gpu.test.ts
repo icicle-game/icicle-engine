@@ -165,7 +165,7 @@ test("each Draw Bucket has room for just the Clusters of its Materials' instance
       "icicle.opaque/acme.flat/opaque": 3,
       "icicle.opaque/icicle.pbr/opaque": 1,
     },
-    bytes: [8 * 12],
+    bytes: [8 * 16],
   });
   expect(after).toEqual({
     buckets: {
@@ -174,7 +174,7 @@ test("each Draw Bucket has room for just the Clusters of its Materials' instance
       "icicle.opaque/acme.flat/opaque": 0,
       "icicle.opaque/icicle.pbr/opaque": 4,
     },
-    bytes: [8 * 12],
+    bytes: [8 * 16],
   });
 });
 

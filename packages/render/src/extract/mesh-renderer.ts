@@ -149,6 +149,7 @@ function place(
       bounds,
       firstCluster: section.firstCluster,
       clusterCount: section.clusterCount,
+      leafClusterCount: section.leafClusterCount,
       material: resolved.materials[i] ?? 0,
       flags: region === undefined ? 0 : instanceDeformed,
       deformVertexBase: region ?? vertexBase,
@@ -194,6 +195,7 @@ const extractMeshRenderers = defineSystem({
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
+    target.instances.advancePrevWorlds();
     const hidden = world.resource(RenderHidden);
     // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
     // touch any Entity, so every Entity is placed again.

@@ -12,6 +12,13 @@ import type {
   ShaderDiagnostic,
   ViewFeature,
 } from "@icicle-engine/gpu";
+import {
+  type ClusterStats,
+  createClusterCuller,
+  type ViewCullFrame,
+  type ViewCullState,
+  type VirtualGeometryOptions,
+} from "../cull/cluster-cull.ts";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
@@ -84,6 +91,8 @@ export interface ForwardPlusOptions {
   readonly shadowMapSize?: number;
   /** How far from the camera the shadow cascade reaches, in meters; 50 by default. */
   readonly shadowDistance?: number;
+  /** Virtual geometry culling thresholds and toggles. */
+  readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
 }
 
 /** A Draw Bucket and the state of its pipeline. */
@@ -107,15 +116,14 @@ export interface ForwardPlus {
   time: number;
   /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
   drawBuckets(): DrawBucketState[];
+  /** Reads back the latest GPU cluster culling statistics for `viewId`. */
+  readClusterStats(viewId: string): Promise<ClusterStats>;
   /** Resolves once every Draw Bucket's pipeline has settled. */
   ready(): Promise<void>;
 }
 
 const vertexStage = 1;
 const fragmentStage = 2;
-const computeStage = 4;
-// Unrolls to a triangle list of 128 triangles, the most a Cluster has.
-const verticesPerCluster = 384;
 // The fixed part of a Draw Bucket's dynamic offset at T0.
 const offsetAlignment = 256;
 const viewWords = 128;
@@ -231,74 +239,6 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
   let at = p.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
   return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow.y);
-}
-`;
-
-const cull = /* wgsl */ `
-import icicle_instance_pool::Instance;
-import icicle_material_table::{draw_bucket, no_draw_bucket};
-import icicle_forward_plus::draw::View;
-
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> instances: array<Instance>;
-@group(0) @binding(2) var<storage, read> materials: array<vec4u>;
-@group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read_write> visible: array<vec2u>;
-/**
- * Draw Bucket b's first visible Cluster at word ${offsetAlignment / 4} * b, where T0 binds it by
- * dynamic offset, then the slot of its indirect draw.
- */
-@group(0) @binding(5) var<storage, read> bases: array<u32>;
-
-const pass_count = ${materialPasses.length}u;
-const shadow_pass = ${materialPasses.indexOf(shadowMaterialPass)}u;
-
-fn base(b: u32) -> u32 { return bases[${offsetAlignment / 4}u * b]; }
-/** The first word of Draw Bucket b's indirect draw. */
-fn draw(b: u32) -> u32 { return 4u * bases[${offsetAlignment / 4}u * b + 1u]; }
-@if(icicle_tier_t0) fn first_instance(b: u32) -> u32 { return 0u; }
-@if(!icicle_tier_t0) fn first_instance(b: u32) -> u32 { return base(b); }
-
-/** Empties every Draw Bucket's indirect draw. */
-@compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
-  let b = id.x;
-  if (b >= view.counts.y) { return; }
-  atomicStore(&draws[draw(b)], ${verticesPerCluster}u);
-  atomicStore(&draws[draw(b) + 1u], 0u);
-  atomicStore(&draws[draw(b) + 2u], 0u);
-  atomicStore(&draws[draw(b) + 3u], first_instance(b));
-}
-
-fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
-  var p = planes;
-  for (var k = 0u; k < 6u; k++) {
-    if (dot(p[k].xyz, sphere.xyz) + p[k].w < -sphere.w) { return false; }
-  }
-  return true;
-}
-
-/** Appends each instance's Clusters to its Material's Draw Bucket in every pass that sees it. */
-@compute @workgroup_size(64) fn cull(@builtin(global_invocation_id) id: vec3u) {
-  let slot = id.x;
-  if (slot >= view.counts.x) { return; }
-  let inst = instances[slot];
-  if (inst.cluster_count == 0u) { return; }
-  let w = inst.world;
-  let scale = max(
-    length(vec3f(w[0].x, w[1].x, w[2].x)),
-    max(length(vec3f(w[0].y, w[1].y, w[2].y)), length(vec3f(w[0].z, w[1].z, w[2].z))),
-  );
-  let sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale);
-  let in_view = inside(view.camera_planes, sphere);
-  let in_cascade = inside(view.shadow_planes, sphere);
-  for (var p = 0u; p < pass_count; p++) {
-    let b = draw_bucket(&materials, inst.material, p);
-    if (b == no_draw_bucket || !select(in_view, in_cascade, p == shadow_pass)) { continue; }
-    let first = base(b) + atomicAdd(&draws[draw(b) + 1u], inst.cluster_count);
-    for (var k = 0u; k < inst.cluster_count; k++) {
-      visible[first + k] = vec2u(slot, inst.first_cluster + k);
-    }
-  }
 }
 `;
 
@@ -510,7 +450,6 @@ const passName = (pass: MaterialPass): string => pass.id.slice("icicle.".length)
 function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
   const modules: Record<string, string> = {
     "./draw.wesl": draw,
-    "./cull.wesl": cull,
     "./view_mode.wesl": viewMode,
     "./wireframe.wesl": wireframe,
   };
@@ -601,17 +540,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       { binding: 1, visibility: fragmentStage, sampler: { type: "comparison" } },
     ],
   });
-  const cullLayout = device.createBindGroupLayout({
-    label: "icicle.forwardPlus.cull",
-    entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      storage(1, computeStage),
-      storage(2, computeStage),
-      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
-      storage(5, computeStage),
-    ],
-  });
   const passLayouts: Record<string, GPUPipelineLayout> = {
     [prepassMaterialPass.id]: device.createPipelineLayout({
       bindGroupLayouts: [drawLayout, pages.layout],
@@ -635,15 +563,24 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
 
   const link = (root: string, conditions: Record<string, boolean> = {}) =>
     libraries.link({ root, tier, features: device.features, conditions });
-  const cullPipeline = (entryPoint: string) =>
-    session.pipelines.compute(`icicle.cull/${entryPoint}/${tier}`, {
-      shader: () => link("icicle_forward_plus::cull"),
-      descriptor: {
-        layout: device.createPipelineLayout({ bindGroupLayouts: [cullLayout] }),
-        compute: { entryPoint },
-      },
-    });
-  const culling = [cullPipeline("reset"), cullPipeline("cull")] as const;
+  const culler = createClusterCuller({
+    session,
+    geometry,
+    instances,
+    materials,
+    passes: {
+      passCount: materialPasses.length,
+      primaryPass: materialPasses.indexOf(prepassMaterialPass),
+      shadowPass: materialPasses.indexOf(shadowMaterialPass),
+      secondaryPassMask: 1 << materialPasses.indexOf(opaqueMaterialPass),
+      outlinePass: materialPasses.indexOf(outlineMaterialPass),
+    },
+    virtualGeometry: options.virtualGeometry,
+  });
+  const cullStates = new Map<
+    string,
+    { readonly frame: ViewCullFrame; readonly state: ViewCullState }
+  >();
 
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
   function pipelineOf(spec: DrawBucketSpec): CachedPipeline<GPURenderPipeline> {
@@ -762,13 +699,13 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   /**
-   * Writes each Draw Bucket's first visible Cluster, packed one after another by capacity, at its
-   * T0 dynamic offset, followed by its slot in `drawOrder`; returns the buffer and the visible
-   * Clusters of all Draw Buckets together.
+   * Writes each Draw Bucket's first visible Cluster for Pass 1 (`0..B-1`) and Pass 2 primary
+   * (`B..2B-1`), packed by capacity at its T0 dynamic offset, followed by its indirect draw slot.
    */
   function writeBases(room: readonly number[]): [GPUBuffer, number] {
     if (bases && !basesDirty) return [bases, cachedBasesTotal];
-    const size = offsetAlignment * Math.max(1, room.length);
+    const bucketCount = room.length;
+    const size = offsetAlignment * Math.max(2, bucketCount * 2);
     if (!bases || bases.size < size) {
       bases?.destroy();
       bases = session.createBuffer({
@@ -779,12 +716,19 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     }
     const words = new Uint32Array(size / 4);
     let total = 0;
+    const specs = materials.drawBucketSpecs;
     room.forEach((capacity, b) => {
       words[(offsetAlignment / 4) * b] = total;
       total += capacity;
     });
+    // Pass 2 primary buckets get disjoint slices of `visible` at indices `bucketCount + b`.
+    room.forEach((capacity, b) => {
+      words[(offsetAlignment / 4) * (bucketCount + b)] = total;
+      if (specs[b]?.passId === prepassMaterialPass.id) total += capacity;
+    });
     drawOrder.forEach((b, slot) => {
       words[(offsetAlignment / 4) * b + 1] = slot;
+      words[(offsetAlignment / 4) * (bucketCount + b) + 1] = bucketCount + slot;
     });
     device.queue.writeBuffer(bases, 0, words);
     cachedBasesTotal = total;
@@ -816,60 +760,43 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         basesDirty = true;
       }
       const [baseBuffer, total] = writeBases(capacities());
+      const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
       const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
+      const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
-      const offsets = graph.importBuffer("icicle.forwardPlus.bases", baseBuffer);
-      const draws = graph.createBuffer("icicle.drawBuckets", { size: Math.max(16, 16 * buckets) });
-      const visible = graph.createBuffer("icicle.visibleClusters", {
-        size: Math.max(16, 8 * total),
-      });
+      const t = view.transform;
+      const cullFrame: ViewCullFrame = {
+        viewId: view.id,
+        width: view.viewport[2],
+        height: view.viewport[3],
+        viewFromWorld,
+        projection: view.projection,
+        cameraPos: [t[3] as number, t[7] as number, t[11] as number],
+        cameraPlanes: frustumPlanes(clipFromWorld),
+        shadowPlanes: frustumPlanes(cascade.clipFromWorld),
+        shadowTexel: cascade.texel,
+        sunDirection: forwardPlus.lighting.sunDirection,
+        bucketCount: buckets,
+        totalCapacity: total,
+        basesBuffer: baseBuffer,
+        instanceBuffer,
+        materialBuffer,
+        geometryBuffer,
+      };
+      const cullState = culler.setupPass1(graph, cullFrame);
+      cullStates.set(view.id, { frame: cullFrame, state: cullState });
+
       graph.publish("icicle.view", uniforms);
-      graph.publish(
-        "icicle.geometryPool",
-        graph.importBuffer("icicle.geometryPool", geometry.buffer),
-      );
+      graph.publish("icicle.geometryPool", geometryBuffer);
       graph.publish("icicle.instancePool", instanceBuffer);
       graph.publish("icicle.materials", materialBuffer);
       graph.publish(
         "icicle.texturePages",
         graph.importBuffer("icicle.texturePages", textures.upload(session)),
       );
-      graph.publish("icicle.drawBuckets", draws);
-      graph.publish("icicle.visibleClusters", visible);
-      graph.computePass(
-        "cull",
-        {
-          reads: [
-            [uniforms, "uniform"],
-            [instanceBuffer, "storage"],
-            [materialBuffer, "storage"],
-            [offsets, "storage"],
-          ],
-          writes: [
-            [draws, "storage"],
-            [visible, "storage"],
-          ],
-        },
-        (pass, r) => {
-          const [reset, cull] = culling;
-          if (!reset.pipeline || !cull.pipeline || buckets === 0) return;
-          pass.setBindGroup(
-            0,
-            device.createBindGroup({
-              layout: cullLayout,
-              entries: [uniforms, instanceBuffer, materialBuffer, draws, visible, offsets].map(
-                (handle, binding) => ({ binding, resource: { buffer: r.buffer(handle) } }),
-              ),
-            }),
-          );
-          pass.setPipeline(reset.pipeline);
-          pass.dispatchWorkgroups(Math.ceil(buckets / 64));
-          if (instances.length === 0) return;
-          pass.setPipeline(cull.pipeline);
-          pass.dispatchWorkgroups(Math.ceil(instances.length / 64));
-        },
-      );
+      graph.publish("icicle.drawBuckets", cullState.draws);
+      graph.publish("icicle.visibleClusters", cullState.visible);
     },
   };
 
@@ -904,6 +831,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     id: string,
     pass: MaterialPass,
     pipeline?: CachedPipeline<GPURenderPipeline>,
+    pass2 = false,
   ) {
     const buffers = [
       "icicle.view",
@@ -916,7 +844,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     const table = graph.published("icicle.texturePages") as GraphBuffer;
     // The Draw Bucket bases icicle.cull wrote this frame.
     const offsets =
-      tier === "T0" && bases ? graph.importBuffer(`${pass.id}.bases`, bases) : undefined;
+      tier === "T0" && bases
+        ? graph.importBuffer(`${pass.id}${pass2 ? ".p2" : ""}.bases`, bases)
+        : undefined;
     const reads = [
       [buffers[0], "uniform"],
       ...buffers.slice(1).map((b) => [b, "storage"]),
@@ -926,7 +856,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       ...imageReads(graph, id, sampledImages(id, pass), views, (ref) => textures.handleOf(ref)),
     ] as Access[];
     const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
-      if (!culling[0].pipeline || !culling[1].pipeline) return;
       const group = device.createBindGroup({
         layout: drawLayout,
         entries: [
@@ -939,11 +868,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       encoder.setBindGroup(1, pages.bindGroup(r.buffer(table)));
       const specs = drawOrder.map((b) => materials.drawBucketSpecs[b] as DrawBucketSpec);
+      const bucketCount = specs.length;
       const ready = specs.map((spec) =>
         spec.passId === pass.id ? (pipeline ?? pipelineOf(spec)).pipeline : undefined,
       );
       const args = r.buffer(draws);
-      for (let slot = 0; slot < specs.length; ) {
+      for (let slot = 0; slot < bucketCount; ) {
         const current = ready[slot];
         if (!current) {
           slot++;
@@ -955,9 +885,11 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         while (tier === "T2" && ready[slot + count] === current) count++;
         for (const spec of specs.slice(slot, slot + count)) r.drawBucket(spec.key);
         encoder.setPipeline(current);
-        const base = offsetAlignment * (drawOrder[slot] as number);
+        const bucketIdx = (pass2 ? bucketCount : 0) + (drawOrder[slot] as number);
+        const base = offsetAlignment * bucketIdx;
         encoder.setBindGroup(0, group, offsets ? [base] : []);
-        session.multiDrawIndirect(encoder, args, 16 * slot, count);
+        const drawSlot = pass2 ? bucketCount + slot : slot;
+        session.multiDrawIndirect(encoder, args, 16 * drawSlot, count);
         slot += count;
       }
     };
@@ -990,7 +922,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const prepassFeature: ViewFeature = {
     id: "icicle.prepass",
     after: ["icicle.shadow"],
-    publishes: ["icicle.sceneDepth", "icicle.sceneNormal", "icicle.sceneId"],
+    publishes: ["icicle.sceneDepth", "icicle.sceneNormal", "icicle.sceneId", "icicle.hzb"],
     setup(graph, context) {
       const size = viewSize(context.id);
       const depth = graph.createTexture("icicle.sceneDepth", {
@@ -1000,8 +932,22 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       const normal = graph.createTexture("icicle.sceneNormal", { format: "rgba16float", size });
       const id = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
-      const { reads, encode } = drawing(graph, context.id, prepassMaterialPass);
-      graph.rasterPass("prepass", { color: [normal, id], depth, reads }, encode);
+      const pass1 = drawing(graph, context.id, prepassMaterialPass, undefined, false);
+      graph.rasterPass("prepass", { color: [normal, id], depth, reads: pass1.reads }, pass1.encode);
+
+      const entry = cullStates.get(context.id);
+      if (entry) {
+        culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
+        const pass2 = drawing(graph, context.id, prepassMaterialPass, undefined, true);
+        graph.rasterPass(
+          "prepass_pass2",
+          { color: [normal, id], depth, reads: pass2.reads },
+          pass2.encode,
+        );
+        culler.setupFinalHzb(graph, entry.state, depth);
+        graph.publish("icicle.hzb", entry.state.currentHzb);
+      }
+
       graph.publish("icicle.sceneDepth", depth);
       graph.publish("icicle.sceneNormal", normal);
       graph.publish("icicle.sceneId", id);
@@ -1078,7 +1024,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       if (mode !== "wireframe" && mode !== "litWireframe") return;
       const color = graph.published("icicle.sceneColor") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      // The prepass Draw Buckets cover every opaque Cluster, and the hull is not among them.
+      // Draws every visible opaque triangle's edges (Pass 1 + Pass 2 combined in primary buckets).
       const { reads, encode } = drawing(
         graph,
         context.id,
@@ -1136,9 +1082,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         return { drawBucket: spec.key, status, diagnostics, capacity: room[b] ?? 0 };
       });
     },
+    readClusterStats: (viewId) => culler.readStats(viewId),
     async ready() {
       forwardPlus.drawBuckets();
-      await session.pipelines.ready();
+      await culler.ready();
     },
   };
   return forwardPlus;
