@@ -93,6 +93,9 @@ export interface TexturePageGroupStats {
 }
 
 const firstPageBinding = 1 + samplerKinds.length;
+const fragmentStage = 2;
+const computeStage = 4;
+const pageVisibility = fragmentStage | computeStage;
 
 /** One white or magenta pixel, packed into an atlas; with no source size, a zero-sized Sprite of it stays invisible. */
 const solid = (color: readonly number[]): BakedTexture => ({
@@ -116,6 +119,8 @@ const solid = (color: readonly number[]): BakedTexture => ({
 export class TexturePages {
   /** Texture Table group index of the render-target group. */
   readonly renderTargetGroup: number;
+  /** Bind group layout matching `library`: the Texture Table buffer, samplers, and all page groups. */
+  readonly layout: GPUBindGroupLayout;
   /**
    * `icicle_texture::sample(handle, uv, ddx, ddy) -> vec4f` samples a Texture Handle's region with
    * explicit gradients; handle 0 samples as white.
@@ -129,6 +134,9 @@ export class TexturePages {
   readonly #emptyPage: GPUTexture;
   #white: Optional<TextureTableEntry>;
   #magenta: Optional<TextureTableEntry>;
+  #pagesVersion = 0;
+  #bindGroupsVersion = -1;
+  #bindGroups = new WeakMap<GPUBuffer, [Optional<GPUBindGroup>, Optional<GPUBindGroup>]>();
   /**
    * The Residency Budget in bytes of each group, by its `texturePageGroupKey`: a group never grows
    * past it, and one that would throws from `add`. The white and magenta placeholders fit regardless.
@@ -182,10 +190,26 @@ export class TexturePages {
         addressModeV: addressMode,
       });
     });
+    this.layout = session.device.createBindGroupLayout({
+      label: "icicle.texturePages",
+      entries: [
+        { binding: 0, visibility: pageVisibility, buffer: { type: "read-only-storage" } },
+        ...samplerKinds.map((_, i) => ({
+          binding: 1 + i,
+          visibility: pageVisibility,
+          sampler: { type: "filtering" as const },
+        })),
+        ...Array.from({ length: groups.length + 1 }, (_, i) => ({
+          binding: firstPageBinding + i,
+          visibility: pageVisibility,
+          texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
+        })),
+      ],
+    });
     this.library = sampleLibrary(groups.length + 1, bindGroup);
   }
 
-  /** The page groups' textures by Texture Table group index; growing replaces one, so rebuild bind groups after `add`. */
+  /** The page groups' textures by Texture Table group index; `bindGroup` rebuilds automatically after growth or repack. */
   get groups(): readonly GPUTexture[] {
     return [...this.#pages.map((p) => p.texture ?? this.#emptyPage), this.#renderTargets];
   }
@@ -257,6 +281,7 @@ export class TexturePages {
         usage: old.usage,
       });
       old.destroy();
+      this.#pagesVersion++;
     }
     return sizes.map(([width, height], layer) => ({
       group: this.renderTargetGroup,
@@ -311,29 +336,44 @@ export class TexturePages {
   }
 
   /**
-   * Binds the Texture Table buffer, the samplers and every page group for `library`. A pass that
-   * renders into a render-target page passes `sampleRenderTargets: false`, because a pass cannot
-   * sample a texture it renders into; render-target handles then sample as transparent black.
+   * Binds the Texture Table buffer, the samplers and every page group for `library` using `layout`,
+   * reusing the bind group until `table`, `sampleRenderTargets`, or any backing page texture
+   * changes. A pass that renders into a render-target page passes `sampleRenderTargets: false`,
+   * because a pass cannot sample a texture it renders into; render-target handles then sample as
+   * transparent black.
    */
   bindGroup(
-    layout: GPUBindGroupLayout,
     table: GPUBuffer,
     { sampleRenderTargets = true }: { readonly sampleRenderTargets?: boolean } = {},
   ): GPUBindGroup {
+    if (this.#bindGroupsVersion !== this.#pagesVersion) {
+      this.#bindGroups = new WeakMap();
+      this.#bindGroupsVersion = this.#pagesVersion;
+    }
+    let pair = this.#bindGroups.get(table);
+    if (!pair) {
+      pair = [undefined, undefined];
+      this.#bindGroups.set(table, pair);
+    }
+    const slot = sampleRenderTargets ? 1 : 0;
+    const cached = pair[slot];
+    if (cached) return cached;
     const groups = this.groups.slice(0, this.renderTargetGroup);
     groups.push(sampleRenderTargets ? this.#renderTargets : this.#emptyPage);
-    return this.#session.device.createBindGroup({
+    const group = this.#session.device.createBindGroup({
       label: "icicle.texturePages",
-      layout,
+      layout: this.layout,
       entries: [
         { binding: 0, resource: { buffer: table } },
         ...this.#samplers.map((resource, i) => ({ binding: 1 + i, resource })),
-        ...groups.map((group, i) => ({
+        ...groups.map((page, i) => ({
           binding: firstPageBinding + i,
-          resource: group.createView({ dimension: "2d-array" }),
+          resource: page.createView({ dimension: "2d-array" }),
         })),
       ],
     });
+    pair[slot] = group;
+    return group;
   }
 
   #addWhole(group: number, texture: BakedTexture): TextureTableEntry {
@@ -450,6 +490,7 @@ export class TexturePages {
     }
     pages.texture = texture;
     pages.capacity = capacity;
+    this.#pagesVersion++;
     return texture;
   }
 
@@ -507,6 +548,7 @@ export class TexturePages {
     this.#session.device.queue.submit([encoder.finish()]);
     pages.texture?.destroy();
     pages.texture = texture;
+    this.#pagesVersion++;
     pages.shelves.splice(0, Infinity, ...shelves);
     pages.tops.splice(0, Infinity, ...tops);
     pages.holes.length = 0;

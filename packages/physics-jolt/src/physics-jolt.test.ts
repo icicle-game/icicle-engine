@@ -14,10 +14,12 @@ import {
 } from "@icicle-engine/core";
 import {
   Collider,
+  ColliderFlags,
   ExternalForce,
   ExternalImpulse,
   Gravity,
   PhysicsHandle,
+  PhysicsQueries,
   RigidBody,
   Velocity,
 } from "@icicle-engine/physics";
@@ -381,3 +383,37 @@ test("turning interpolation off leaves the World Hash unchanged and shows each T
   for (const [shown, at] of off.ys) expect(shown).toBe(at);
   expect(on.ys.some(([shown, at]) => shown !== at)).toBe(true);
 });
+
+test.each([
+  ["singlethread", plain],
+  ["multithread", isolated],
+])(
+  "repeated start, step and dispose cycles do not leak the reused Wasm heap (%s)",
+  async (_, host) => {
+    const cycle = async () => {
+      const app = await started(host);
+      app.world.spawn(
+        [Transform, { translation: [0, -0.5, 0] }],
+        [RigidBody],
+        [Collider, { halfExtents: [5, 0.5, 5], flags: ColliderFlags.events }],
+      );
+      app.world.spawn(
+        [Transform, { translation: [0, 0.5, 0] }],
+        [RigidBody, { kind: "dynamic" }],
+        [Collider, { flags: ColliderFlags.events }],
+      );
+      app.step(1 / 60);
+      const pq = app.world.resource(PhysicsQueries) as PhysicsQueries;
+      pq.raycast([0, 5, 0], [0, -1, 0], 10);
+      const { heapBytes } = pq.stats();
+      await app.dispose();
+      return heapBytes;
+    };
+    // Warm up one cycle so one-time Wasm allocations settle before measuring.
+    await cycle();
+    const baseline = await cycle();
+    let last = baseline;
+    for (let i = 0; i < 15; i++) last = await cycle();
+    expect(last).toBe(baseline);
+  },
+);

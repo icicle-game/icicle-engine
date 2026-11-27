@@ -26,6 +26,7 @@ export {
   type ResidencyReport,
   type ResidentMesh,
 } from "./extract/asset-residency.ts";
+export type { Bounds } from "./extract/bounds.ts";
 export {
   Camera,
   CameraPlugin,
@@ -41,7 +42,6 @@ export {
 export type { DebugShape } from "./extract/debug-draw.ts";
 export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
-export type { GridSettings } from "./extract/grid.ts";
 export {
   Deformed,
   MaterialOverrides,
@@ -82,14 +82,19 @@ export {
   textureThumbnailer,
 } from "./extract/thumbnails.ts";
 export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
-export { type ViewMode, ViewModePlugin, viewModes } from "./extract/view-mode.ts";
 export {
-  type Bounds,
+  createRenderViews,
+  type GridSettings,
+  RenderViews,
+  RenderViewsPlugin,
+  type ResolvedViewOverride,
   type ViewInfo,
+  type ViewMode,
   type ViewOverride,
-  ViewOverridePlugin,
-} from "./extract/view-override.ts";
-export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+  viewModes,
+  type WindowInfo,
+  type WindowState,
+} from "./extract/views.ts";
 export {
   drawn,
   InheritedVisibility,
@@ -136,7 +141,13 @@ export {
   type RenderState,
   readMaterial,
 } from "./materials/material.ts";
-export { drawBucket, type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
+export {
+  type DrawBucketSpec,
+  drawBucket,
+  drawBucketSpec,
+  type MaterialPass,
+  MaterialPassKind,
+} from "./materials/material-pass.ts";
 export {
   type MaterialParams,
   type ParamOptions,

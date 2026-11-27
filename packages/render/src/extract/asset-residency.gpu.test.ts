@@ -920,3 +920,53 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
   });
   await app.dispose();
 });
+
+test("loading a batch of skinned Meshes in one Step grows the Geometry Pool once for their deform streams", async () => {
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const skinned: BakedMesh = {
+    ...crate,
+    sections: [{ material: "icicle.material:red.imaterial", firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 3, 1]),
+    clusterBounds: new Float32Array(8),
+    joints: new Uint16Array(12),
+    weights: new Uint16Array([65535, 0, 0, 0, 65535, 0, 0, 0, 65535, 0, 0, 0]),
+    skin: {
+      joints: ["root"],
+      skeletonIndices: new Uint32Array([0]),
+      inverseBindMatrices: new Float32Array(identity),
+    },
+  };
+  const count = 8;
+  const refs = Array.from({ length: count }, (_, i) => {
+    files[`skinned${i}.mesh`] = encodeBakedMesh(skinned);
+    return `icicle.mesh:skinned${i}.mesh`;
+  });
+  const app = await start([AssetResidencyPlugin]);
+  const { session } = app.world.resource(Renderer) as Renderer;
+  const residency = app.world.resource(AssetResidency) as AssetResidency;
+
+  let geometryGrows = 0;
+  const origCreateBuffer = session.createBuffer.bind(session);
+  session.createBuffer = ((...args: Parameters<typeof origCreateBuffer>) => {
+    if (args[0].label === "icicle.geometryPool") geometryGrows++;
+    return origCreateBuffer(...args);
+  }) as typeof origCreateBuffer;
+
+  const handles = refs.map((ref) => app.assets.load(ref));
+  await app.assets.settled();
+  app.step(0);
+
+  session.createBuffer = origCreateBuffer;
+
+  // Each skinned Mesh takes 2 + 4 * 3 + 13 * 1 = 27 deformWords; all 8 fit in one up-front grow.
+  expect(geometryGrows).toBe(1);
+  expect(residency.geometry.stats().streams.deformWords).toEqual({
+    used: count * 27,
+    capacity: count * 27,
+    largestFree: 0,
+  });
+  expect(handles.map((h) => residency.mesh(h)?.mesh.deform)).toEqual(
+    Array.from({ length: count }, (_, i) => i * 27),
+  );
+  await app.dispose();
+});

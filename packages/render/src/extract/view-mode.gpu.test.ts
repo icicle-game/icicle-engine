@@ -9,7 +9,7 @@ import {
 import { expect, test } from "vitest";
 import { camera3d } from "./camera.ts";
 import { RenderPlugins } from "./render-plugins.ts";
-import type { ViewMode } from "./view-mode.ts";
+import type { ViewMode } from "./views.ts";
 
 async function start() {
   const app = createApp({
