@@ -233,6 +233,28 @@ export {
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
 export {
+  createParticleSimulator,
+  EMITTER_CONFIG_BYTES,
+  EMITTER_COUNTER_BYTES,
+  EMITTER_INDIRECT_BYTES,
+  EVENTS_PER_EMITTER,
+  FORCE_FIELD_BYTES,
+  MAX_FORCE_FIELDS,
+  PARTICLE_BYTES,
+  type ParticleCounterSnapshot,
+  type ParticleEmitterFrameParams,
+  type ParticleEmitterHandle,
+  type ParticleForceFieldInput,
+  type ParticleSimulator,
+  type ParticleSimulatorOptions,
+  type ParticleSubEmitterLink,
+  particleCommonWesl,
+  particleSimLibrary,
+  RENDER_MODE_INDEX,
+  type ReadbackParticle,
+  SUB_EMITTER_EVENT_BYTES,
+} from "./particles/sim.ts";
+export {
   type BakedColorCurve,
   type BakedSizeCurve,
   bakeColorCurve,
