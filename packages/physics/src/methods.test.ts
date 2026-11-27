@@ -19,6 +19,25 @@ function connect({ queries = true, mode = "play" as AppMode } = {}) {
     point: Array(dims).fill(0),
     normal: Array(dims).fill(1),
   });
+  const sampleBody = {
+    entity: 7,
+    handle: 42,
+    sleeping: false,
+    mass: 2,
+    translation: [1, 2, 3],
+    rotation: [0, 0, 0, 1],
+    linear: [0, -1, 0],
+    angular: [0, 0, 0],
+  };
+  const sampleStats = {
+    bodies: 3,
+    activeBodies: 1,
+    contacts: 2,
+    droppedEvents: 0,
+    heapBytes: 1024,
+    build: "stub",
+    workerThreads: 0,
+  };
   const backend = definePlugin({
     name: "acme.physics",
     provides: "icicle.physics",
@@ -37,12 +56,22 @@ function connect({ queries = true, mode = "play" as AppMode } = {}) {
         raycastAll: record("raycastAll", () => [hit(3), hit(3)]),
         raycast2d: record("raycast2d", () => hit(2)),
         shapeCast: record("shapeCast", () => hit(3)),
+        shapeCast2d: record("shapeCast2d", () => hit(2)),
+        overlap: record("overlap", () => [7]),
         overlap2d: record("overlap2d", () => [3, 7]),
+        body: record("body", (entity) => (entity === 7 ? sampleBody : null)),
+        stats: record("stats", () => sampleStats),
       } as unknown as PhysicsQueries);
     },
   });
   const app = createApp({ mode, plugins: [InspectionPlugin, backend] });
-  return { app, calls, client: createInspectionClient(serveInspection(app)) };
+  return {
+    app,
+    calls,
+    sampleBody,
+    sampleStats,
+    client: createInspectionClient(serveInspection(app)),
+  };
 }
 
 const kindOf = (p: Promise<unknown>) =>
@@ -143,6 +172,18 @@ test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D"
       pose: { translation: [3, 4], angle: 0.5 },
     }),
   ).toEqual({ entities: [3, 7] });
+  await client.call("physics.overlap", {
+    dim: "2d",
+    shape: {
+      shape: "polygon",
+      vertices: [
+        [0, 0],
+        [2, 0],
+        [0, 2],
+      ],
+    },
+    pose: { translation: [1, 2] },
+  });
   const all = { mask: 2 ** 32 - 1 };
   expect(calls).toEqual([
     ["raycast", [0, 1, 0], [0, 0, -1], 50, { mask: 2, exclude: [4] }],
@@ -151,16 +192,24 @@ test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D"
     ["raycast2d", [0, 1], [1, 0], 5, all],
     [
       "shapeCast",
-      { shape: "sphere", radius: 0.5, halfHeight: 0.5, halfExtents: [0.5, 0.5, 0.5] },
+      { shape: "sphere", radius: 0.5 },
       { translation: [0, 2, 0], rotation: [0, 0, 0, 1] },
       [0, -1, 0],
       10,
       all,
     ],
+    ["overlap2d", { shape: "box", halfExtents: [1, 2] }, { translation: [3, 4], angle: 0.5 }, all],
     [
       "overlap2d",
-      { shape: "box", radius: 0.5, halfHeight: 0.5, halfExtents: [1, 2] },
-      { translation: [3, 4], angle: 0.5 },
+      {
+        shape: "polygon",
+        vertices: [
+          [0, 0],
+          [2, 0],
+          [0, 2],
+        ],
+      },
+      { translation: [1, 2], angle: 0 },
       all,
     ],
   ]);
@@ -169,7 +218,94 @@ test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D"
   );
 });
 
-test("physics methods answer icicle.bad_state without a started Backend, in Edit Mode, or for what the Backend does not describe", async () => {
+test("physics queries reject degenerate polygons and mismatched shapes before reaching the Backend", async () => {
+  const { app, calls, client } = connect();
+  await app.start();
+  const pose2d = { translation: [0, 0] };
+  const errOf = (p: Promise<unknown>) => p.catch((e: IcicleError) => e);
+
+  expect(
+    await errOf(
+      client.call("physics.overlap", { dim: "2d", shape: { shape: "polygon" }, pose: pose2d }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "shape.vertices" });
+  expect(
+    await errOf(
+      client.call("physics.overlap", {
+        dim: "2d",
+        shape: {
+          shape: "polygon",
+          vertices: [
+            [0, 0],
+            [1, 0],
+          ],
+        },
+        pose: pose2d,
+      }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "shape.vertices" });
+  expect(
+    await errOf(
+      client.call("physics.overlap", {
+        dim: "2d",
+        shape: {
+          shape: "polygon",
+          vertices: [
+            [0, 0],
+            [1, 0, 0],
+            [0, 1],
+          ],
+        },
+        pose: pose2d,
+      }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "shape.vertices[1]" });
+  expect(
+    await errOf(
+      client.call("physics.shape_cast", {
+        dim: "2d",
+        shape: {
+          shape: "polygon",
+          vertices: [
+            [0, 0],
+            [1, 0],
+            [2, 0],
+          ],
+        },
+        pose: pose2d,
+        direction: [1, 0],
+        maxDistance: 5,
+      }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "shape.vertices" });
+  expect(
+    await errOf(
+      client.call("physics.overlap", { dim: "2d", shape: { shape: "sphere" }, pose: pose2d }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "shape.shape" });
+  expect(
+    await errOf(
+      client.call("physics.overlap", {
+        shape: { shape: "box" },
+        pose: { translation: [0, 0, 0], rotation: [0, 0, 1] },
+      }),
+    ),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "pose.rotation" });
+  expect(calls).toEqual([]);
+});
+
+test("physics.body and physics.stats ask the Backend through PhysicsQueries", async () => {
+  const { app, calls, sampleBody, sampleStats, client } = connect();
+  await app.start();
+  expect(await client.call("physics.body", { entity: 7 })).toEqual(sampleBody);
+  expect(await client.call("physics.stats", {})).toEqual(sampleStats);
+  await expect(kindOf(client.call("physics.body", { entity: 999 }))).resolves.toBe(
+    "icicle.bad_state",
+  );
+  expect(calls).toEqual([["body", 7], ["stats"], ["body", 999]]);
+});
+
+test("physics methods answer icicle.bad_state without a started Backend or in Edit Mode", async () => {
   const ray = { origin: [0, 1, 0], direction: [0, 0, -1], maxDistance: 50 };
   const none = connect({ queries: false });
   await none.app.start();
@@ -182,4 +318,9 @@ test("physics methods answer icicle.bad_state without a started Backend, in Edit
   const edit = connect({ mode: "edit" });
   await edit.app.start();
   await expect(kindOf(edit.client.call("physics.raycast", ray))).resolves.toBe("icicle.bad_state");
+  await expect(kindOf(edit.client.call("physics.body", { entity: 7 }))).resolves.toBe(
+    "icicle.bad_state",
+  );
+  await expect(kindOf(edit.client.call("physics.stats", {}))).resolves.toBe("icicle.bad_state");
+  expect(edit.calls).toEqual([]);
 });
