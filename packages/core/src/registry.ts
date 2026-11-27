@@ -295,6 +295,7 @@ export const reservedNamespaces: readonly string[] = [
   "log",
   "perf",
   "render",
+  "gi",
   "physics",
   "input",
   "asset",

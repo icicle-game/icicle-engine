@@ -189,6 +189,9 @@ export const viewModes = [
   "clusters",
   "lod",
   "triangles",
+  "giIrradiance",
+  "giProbes",
+  "globalSdf",
 ] as const;
 
 /** What a View renders instead of its lit image; `lit` is the normal image. */
@@ -254,8 +257,28 @@ export interface Bounds {
   readonly max: number[];
 }
 
+/** Real-time Global Illumination state and pool metrics returned by `gi.stats`. */
+export interface GiStats {
+  readonly enabled: boolean;
+  readonly preset: "test" | "low" | "medium" | "high";
+  readonly frameIndex: number;
+  readonly cascadeCount: number;
+  readonly sdfResolution: number;
+  readonly cascadeRadii: number[];
+  readonly probeDims: number[];
+  readonly totalProbes: number;
+  readonly raysPerProbe: number;
+  readonly meshSdf: {
+    readonly descriptorsUsed: number;
+    readonly voxelsUsed: number;
+    readonly bytesUsed: number;
+    readonly bytesCapacity: number;
+  };
+}
+
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
+    "gi.stats": { params: Record<never, never>; result: GiStats };
     "render.screenshot": {
       params: {
         name?: Optional<string>;

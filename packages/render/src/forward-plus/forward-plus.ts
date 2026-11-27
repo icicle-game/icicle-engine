@@ -21,6 +21,7 @@ import {
 } from "../cull/cluster-cull.ts";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
+import { ddgiBindResources } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
@@ -246,7 +247,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 const viewMode = /* wgsl */ `
 import icicle_forward_plus::draw::{view, sun_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_hemisphere;
+import icicle::gi::set_gi_context;
 import icicle::pbr::{Surface, direct, indirect};
 
 ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
@@ -254,10 +255,11 @@ ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n"
 /** The Wireframe mode's dark base color, linear. */
 const wireframe_base = vec3f(0.05);
 
-/** A neutral surface's lit color: matte gray PBR under the hemisphere and the shadowed sun. */
+/** A neutral surface's lit color: matte gray PBR under GI and the shadowed sun. */
 fn neutral_lit(input: SurfaceInput, v: vec3f) -> vec3f {
-  let s = Surface(vec3f(0.6), 1.0, normalize(input.normal), 0.0, 0.8, vec3f(0.0), 1.0);
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  let n = normalize(input.normal);
+  let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
+  set_gi_context(input.position, n, v, view.sky.rgb, view.ground.rgb, true);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -278,10 +280,10 @@ const alphaTest = /* wgsl */ `
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 `;
 
-/** The model's lit color at a surface point: hemisphere GI plus the sun with its shadow. */
+/** The model's lit color at a surface point: GI plus the sun with its shadow. */
 const shade = /* wgsl */ `
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v, view.sky.rgb, view.ground.rgb, true);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -359,8 +361,10 @@ ${alphaTest}
 import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_hemisphere;
-import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, mode_wireframe, wireframe_base, neutral_lit};
+import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
+import icicle_forward_plus::view_mode::{
+  mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, wireframe_base, neutral_lit,
+};
 ${shade}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
@@ -378,6 +382,11 @@ ${shade}
   }
   if (mode == mode_lighting) { return vec4f(neutral_lit(input, v), 1.0); }
   if (mode == mode_wireframe) { return vec4f(wireframe_base, 1.0); }
+  if (mode == mode_gi_irradiance) {
+    let n = normalize(input.normal);
+    set_gi_context(input.position, n, v, view.sky.rgb, view.ground.rgb, true);
+    return vec4f(irradiance(n), 1.0);
+  }
   return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
 }
 `,
@@ -385,7 +394,7 @@ ${shade}
 import icicle_forward_plus::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::set_hemisphere;
+import icicle::gi::set_gi_context;
 import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 ${shade}
@@ -540,6 +549,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       { binding: 1, visibility: fragmentStage, sampler: { type: "comparison" } },
     ],
   });
+  const giRes = ddgiBindResources(session);
   const passLayouts: Record<string, GPUPipelineLayout> = {
     [prepassMaterialPass.id]: device.createPipelineLayout({
       bindGroupLayouts: [drawLayout, pages.layout],
@@ -548,10 +558,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       bindGroupLayouts: [drawLayout, pages.layout],
     }),
     [opaqueMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout],
+      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
     }),
     [outlineMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout],
+      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
     }),
   };
   const shadowSampler = device.createSampler({
@@ -963,6 +973,36 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       ],
     });
 
+  const ddgiBinding = (graph: GraphBuilder) => {
+    try {
+      const uniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
+      const irrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
+      const dist = graph.published("icicle.ddgiDistance") as GraphTexture;
+      const probes = graph.published("icicle.ddgiProbes") as GraphBuffer;
+      const reads: Access[] = [
+        [uniforms, "uniform"],
+        [irrad, "sampled"],
+        [dist, "sampled"],
+        [probes, "storage"],
+      ];
+      const bindGroup = (r: PassResources) =>
+        device.createBindGroup({
+          label: "icicle.gi.ddgi",
+          layout: giRes.layout,
+          entries: [
+            { binding: 0, resource: { buffer: r.buffer(uniforms) } },
+            { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
+            { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
+            { binding: 3, resource: giRes.sampler },
+            { binding: 4, resource: { buffer: r.buffer(probes) } },
+          ],
+        });
+      return { reads, bindGroup };
+    } catch {
+      return { reads: [] as Access[], bindGroup: () => giRes.dummyGroup };
+    }
+  };
+
   const opaqueFeature: ViewFeature = {
     id: "icicle.opaque",
     after: ["icicle.prepass"],
@@ -976,12 +1016,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
       const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const gi = ddgiBinding(graph);
       const { reads, encode } = drawing(graph, context.id, opaqueMaterialPass);
       graph.rasterPass(
         "opaque",
-        { color: [color], depth, reads: [...reads, [map, "sampled"]] },
+        { color: [color], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
           encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },
       );
@@ -1045,12 +1087,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const id = graph.published("icicle.sceneId") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
       const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const gi = ddgiBinding(graph);
       const { reads, encode } = drawing(graph, context.id, outlineMaterialPass);
       graph.rasterPass(
         "outline",
-        { color: [color, id], depth, reads: [...reads, [map, "sampled"]] },
+        { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
           encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },
       );

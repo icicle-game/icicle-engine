@@ -44,6 +44,7 @@ export {
 export type { DebugShape } from "./extract/debug-draw.ts";
 export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
+export { GiPlugin, GiRuntime, GlobalIllumination } from "./extract/gi-plugin.ts";
 export {
   Deformed,
   MaterialOverrides,
@@ -140,6 +141,33 @@ export {
   unlitShadingModel,
 } from "./forward-plus/shading-models.ts";
 export {
+  createDdgi,
+  type Ddgi,
+  type DdgiFrameParams,
+  type DdgiGraphHandles,
+  type DdgiOptions,
+  type DdgiStats,
+  type GiPreset,
+  type GiPresetSpec,
+  giPresets,
+} from "./gi/ddgi.ts";
+export {
+  createDdgiBindGroupLayout,
+  DDGI_DISTANCE_TILE,
+  DDGI_IRRADIANCE_TILE,
+  DDGI_UNIFORM_BYTES,
+  type DdgiBindResources,
+  ddgiBindResources,
+  ddgiCommonWesl,
+  deterministicRayRotation,
+  giModuleWesl,
+  octBorderSource,
+  octDecode,
+  octEncode,
+  slotToGrid,
+  toroidalSlot,
+} from "./gi/ddgi-binding.ts";
+export {
   extractGiMaterial,
   GiMaterialTable,
   type GiSurfaceMaterial,
@@ -212,6 +240,7 @@ export {
   meshSdfLibrary,
 } from "./pools/mesh-sdf-pool.ts";
 export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
+export type { GiStats } from "./protocol.ts";
 export type {
   LinkedShader,
   ShaderLibrary,
