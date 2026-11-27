@@ -1,0 +1,52 @@
+format = "icicle.vfx@1"
+boundsHalfExtent = [5.0, 4.0, 5.0]
+
+[[emitters]]
+name = "shards"
+capacity = 256
+simulationSpace = "world"
+duration = 4.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 42.0
+
+[[emitters.spawn.bursts]]
+time = 0.0
+count = 24
+cycles = 1
+interval = 1.0
+
+[emitters.shape]
+kind = "box"
+halfExtents = [0.6, 0.2, 0.6]
+
+[emitters.init]
+lifetime = [2.4, 3.6]
+speed = [1.2, 2.8]
+velocityBias = [-0.4, 1.2, 0.0]
+size = [0.22, 0.36]
+rotation = [0.0, 6.283185]
+angularVelocity = [-5.0, 5.0]
+color = [0.95, 0.72, 0.36, 1.0]
+colorB = [0.75, 0.85, 0.96, 1.0]
+
+[emitters.update]
+gravity = [0.0, -9.8, 0.0]
+drag = 0.12
+sizeOverLife = [[0.0, 0.9], [0.85, 1.0], [1.0, 0.0]]
+
+[emitters.update.collision]
+mode = "globalSdf"
+bounce = 0.55
+friction = 0.25
+killOnHit = false
+thickness = 0.12
+
+[emitters.render]
+mode = "mesh"
+blend = "alpha"
+mesh = "icicle.mesh:models/stage.glb#mesh/Debris"
+lit = true
+sortMode = "none"

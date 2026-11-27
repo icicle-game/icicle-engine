@@ -1,0 +1,155 @@
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.MeshRenderer" = 1
+"icicle.ParticleForceField" = 1
+"icicle.ParticleSystem" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+"vfx.WindSway" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "test"
+giIntensity = 1.25
+hysteresis = 0.9
+cascadeRadii = [10.0, 0.0, 0.0, 0.0]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.06, 0.08, 0.12, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 120.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.7, 6.4]
+rotation = [-0.14, 0.0, 0.0, 0.990152]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/floor.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [14.0, 0.2, 12.0]
+
+[[entities]]
+id = "pillar-center"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/pillar.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.95, 0.8, 0.45]
+scale = [0.8, 1.6, 0.8]
+
+[[entities]]
+id = "pillar-right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/pillar.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 0.5, 0.0]
+scale = [1.4, 1.0, 1.4]
+
+[[entities]]
+id = "pillar-left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/pillar.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [-1.4, 0.6, -1.2]
+scale = [0.9, 1.2, 0.9]
+
+[[entities]]
+id = "fountain"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/fountain.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 101
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.15, 0.0]
+
+[[entities]]
+id = "vortex"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/vortex_ribbon.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 202
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-2.7, 0.25, 0.2]
+
+[[entities]]
+id = "debris"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/debris.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 303
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 2.3, 0.0]
+
+[[entities]]
+id = "wind-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "wind"
+shape = "global"
+strength = 1.6
+direction = [1.0, 0.12, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.5, 0.0]
+
+[entities.components."vfx.WindSway"]
+speed = 0.75
+strength = 1.6
+
+[[entities]]
+id = "vortex-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "vortex"
+shape = "sphere"
+strength = 3.0
+radius = 3.2
+falloff = 1.0
+direction = [0.0, 1.0, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [-2.7, 1.4, 0.2]

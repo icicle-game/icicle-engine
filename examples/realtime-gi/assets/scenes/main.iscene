@@ -1,0 +1,179 @@
+format = "icicle.scene@1"
+
+[components]
+"atrium.Oscillate" = 1
+"atrium.Spin" = 1
+"icicle.Camera" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "low"
+giIntensity = 1.4
+hysteresis = 0.9
+normalBias = 0.2
+viewBias = 0.08
+bounceIntensity = 0.85
+relocationEnabled = true
+cascadeRadii = [8.0, 24.0, 0.0, 0.0]
+debugProbeRadius = 0.14
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.05, 0.06, 0.09, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 100.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.1, 5.0]
+rotation = [-0.075, 0.0, 0.0, 0.997184]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/neutral.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [6.4, 0.2, 6.4]
+
+[[entities]]
+id = "ceiling-back"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/neutral.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.1, -2.0]
+scale = [6.4, 0.2, 2.4]
+
+[[entities]]
+id = "ceiling-front"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/neutral.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.1, 2.0]
+scale = [6.4, 0.2, 2.4]
+
+[[entities]]
+id = "back-wall"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/neutral.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.0, -3.1]
+scale = [6.4, 4.2, 0.2]
+
+[[entities]]
+id = "left-red-wall"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/red_wall.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [-3.1, 2.0, 0.0]
+scale = [0.2, 4.2, 6.4]
+
+[[entities]]
+id = "right-green-wall"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/green_wall.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [3.1, 2.0, 0.0]
+scale = [0.2, 4.2, 6.4]
+
+[[entities]]
+id = "emissive-strip-left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/emissive_strip.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [-2.9, 3.4, -0.5]
+scale = [0.18, 0.2, 3.6]
+
+[[entities]]
+id = "emissive-strip-right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/emissive_strip.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [2.9, 3.4, -0.5]
+scale = [0.18, 0.2, 3.6]
+
+[[entities]]
+id = "moving-occluder"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
+material = "icicle.material:materials/occluder.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.6, -1.6]
+scale = [0.7, 3.2, 0.7]
+
+[entities.components."atrium.Oscillate"]
+originX = 0.0
+amplitude = 1.4
+speed = 0.85
+
+[[entities]]
+id = "matte-sphere"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
+material = "icicle.material:materials/matte_orb.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 0.65, 0.4]
+scale = [1.3, 1.3, 1.3]
+
+[[entities]]
+id = "chrome-sphere"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
+material = "icicle.material:materials/chrome.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [1.65, 0.65, 0.4]
+scale = [1.3, 1.3, 1.3]
+
+[[entities]]
+id = "toon-mascot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/mascot.glb#mesh/Mascot"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.7]
+
+[entities.components."atrium.Spin"]
+speed = 0.65

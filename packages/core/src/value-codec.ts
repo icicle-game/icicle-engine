@@ -357,6 +357,9 @@ export function decodeFields(
         ? v
         : fail(at, `must be a string of at most ${f.size} UTF-8 bytes`);
     }
+    if (json.type === "boolean") {
+      return typeof v === "boolean" ? v : fail(at, "must be a boolean");
+    }
     const ok =
       json.type === "integer"
         ? Number.isInteger(v) &&

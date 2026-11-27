@@ -1,0 +1,76 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 24
+call = "gi.stats"
+
+[steps.expect]
+enabled = true
+cascadeCount = { "$gte" = 1 }
+totalProbes = { "$gte" = 1 }
+frameIndex = { "$gte" = 10 }
+
+[[steps]]
+frame = 24
+call = "render.screenshot"
+
+[steps.params]
+name = "gi-lit"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 26
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "giIrradiance"
+
+[[steps]]
+frame = 27
+call = "render.screenshot"
+
+[steps.params]
+name = "gi-irradiance"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 28
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "giProbes"
+
+[[steps]]
+frame = 29
+call = "render.screenshot"
+
+[steps.params]
+name = "gi-probes"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 30
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "globalSdf"
+
+[[steps]]
+frame = 31
+call = "render.screenshot"
+
+[steps.params]
+name = "gi-global-sdf"
+
+[steps.expect]
+likelyBlank = false

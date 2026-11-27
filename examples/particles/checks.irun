@@ -1,0 +1,76 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 30
+call = "particles.stats"
+
+[steps.params]
+readback = true
+
+[steps.expect]
+systems = 3
+emitters = 7
+forceFields = 2
+
+[[steps]]
+frame = 30
+call = "particles.burst"
+
+[steps.params]
+entity = "fountain"
+emitter = "sparks"
+count = 48
+
+[steps.expect]
+queued = 48
+
+[[steps]]
+frame = 35
+call = "particles.stats"
+
+[steps.params]
+entity = "fountain"
+readback = true
+
+[steps.expect]
+systems = 3
+emitters = 7
+details = [
+  { sceneId = "fountain", playing = true, emitters = [
+    { name = "sparks", alive = { "$gte" = 1 }, collisionMode = "globalSdf" },
+    { name = "impact_rings" },
+    { name = "death_embers" },
+    { name = "smoke", alive = { "$gte" = 1 } },
+  ] },
+]
+
+[[steps]]
+frame = 35
+call = "render.screenshot"
+
+[steps.params]
+name = "particles-lit"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 37
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "globalSdf"
+
+[[steps]]
+frame = 38
+call = "render.screenshot"
+
+[steps.params]
+name = "particles-global-sdf"
+
+[steps.expect]
+likelyBlank = false

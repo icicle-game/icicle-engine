@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": ".tsbuild",
+    "types": ["@webgpu/types", "node"]
+  },
+  "include": ["src", "scripts", "vite.config.ts"],
+  "references": [
+    { "path": "../../packages/cli" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/host-browser" },
+    { "path": "../../packages/importers" },
+    { "path": "../../packages/render" },
+    { "path": "../../packages/vite" }
+  ]
+}
