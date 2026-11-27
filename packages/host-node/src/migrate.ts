@@ -37,9 +37,6 @@ const oldNames = /icicle\.json|\.(scene|material|import|run)\.json/;
 /** The old suffix of a Run Script file. */
 const oldRunScript = /\.run\.json$/;
 
-/** A line of Game code that mentions an old file name. */
-export type Mention = GameMention;
-
 export interface Migration {
   /**
    * Each file converted, as `[old, new]` paths relative to the Project root; a file whose
@@ -47,7 +44,7 @@ export interface Migration {
    */
   readonly moved: readonly (readonly [string, string])[];
   /** Lines of Game code that mention an old file name; they are left as they are. */
-  readonly mentions: readonly Mention[];
+  readonly mentions: readonly GameMention[];
 }
 
 /**

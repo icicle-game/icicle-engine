@@ -9,13 +9,16 @@ function parseEndpointUrl(text: string): Optional<string> {
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed === "object" && parsed !== null && "url" in parsed) {
       const value = (parsed as { url: unknown }).url;
-      return typeof value === "string" ? value : undefined;
+      return typeof value === "string" && value.length > 0 ? value : undefined;
     }
   } catch {
-    // Corrupt Endpoint File: treat as unknown owner rather than crashing cleanup.
+    // Corrupt Endpoint File: treat as missing rather than crashing.
   }
   return undefined;
 }
+
+const disconnectedHint =
+  "Start the Editor, a dev server or icicle serve --http on the Project, or give the url.";
 
 /**
  * `url` with a leading `auto` swapped for the endpoint in the Endpoint File of the Project
@@ -29,12 +32,16 @@ export async function endpointUrl(url: string, project: string): Promise<string>
     throw new IcicleError(
       "icicle.disconnected",
       `No server of the Project is running: ${e.message}`,
-      {
-        hint: "Start the Editor, a dev server or icicle serve --http on the Project, or give the url.",
-      },
+      { hint: disconnectedHint },
     );
   });
-  return `${(JSON.parse(text) as EndpointFile).url}${auto[1] ?? ""}`;
+  const base = parseEndpointUrl(text);
+  if (base === undefined) {
+    throw new IcicleError("icicle.disconnected", `The Endpoint File "${file}" has no valid url.`, {
+      hint: disconnectedHint,
+    });
+  }
+  return `${base}${auto[1] ?? ""}`;
 }
 
 export interface EndpointFileOptions {

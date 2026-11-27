@@ -252,12 +252,13 @@ function scanRefs(
   );
 }
 
-const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
+export const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
 
-const invalid = (key: string, message: string): IcicleError =>
+export const invalid = (key: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${key}" ${message}.`, { path: key });
 
-function param<T>(key: string, f: () => T): T {
+/** `f()`, failing with icicle.invalid_params at `key` when it throws. */
+export function param<T>(key: string, f: () => T): T {
   try {
     return f();
   } catch (e) {

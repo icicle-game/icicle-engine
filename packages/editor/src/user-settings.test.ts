@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 function setUp(
-  initial?: Optional<string>,
+  initial?: string,
   options: {
     systemLocales?: readonly string[];
     localeOverride?: Optional<Nullable<string>>;

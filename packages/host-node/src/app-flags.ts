@@ -73,17 +73,19 @@ export const appFlags = {
   config: { type: "string", multiple: true },
 } as const;
 
-/** Flags shared by every command that starts an App (`icicle run`, `icicle serve`, `icicle-mcp`). */
-export const serveAppFlags = {
-  mode: { type: "string" },
-  without: { type: "string", multiple: true },
-  config: { type: "string", multiple: true },
+const startFlags = {
   scene: { type: "string" },
   assets: { type: "string" },
   seed: { type: "string" },
   executor: { type: "string" },
   threads: { type: "string" },
 } as const;
+
+/** Flags shared by every command that starts an App (`icicle run`, `icicle serve`, `icicle-mcp`). */
+export const serveAppFlags: typeof appFlags & typeof startFlags = {
+  ...appFlags,
+  ...startFlags,
+};
 
 export interface AppFlagValues {
   readonly mode?: Optional<string>;

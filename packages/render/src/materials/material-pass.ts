@@ -60,15 +60,3 @@ export function drawBucketSpec(
     doubleSided,
   };
 }
-
-/**
- * The key of the Draw Bucket a Material falls into in a Material Pass, e.g.
- * `icicle.opaque/acme.hair+anisotropic/mask,doubleSided`; nothing when it does not take part.
- */
-export function drawBucket(
-  pass: MaterialPass,
-  model: ShadingModel,
-  material: Material,
-): Optional<string> {
-  return drawBucketSpec(pass, model, material)?.key;
-}

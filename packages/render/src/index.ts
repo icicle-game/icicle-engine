@@ -143,7 +143,6 @@ export {
 } from "./materials/material.ts";
 export {
   type DrawBucketSpec,
-  drawBucket,
   drawBucketSpec,
   type MaterialPass,
   MaterialPassKind,

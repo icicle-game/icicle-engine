@@ -115,7 +115,7 @@ export interface AssetWorkspace {
   /** Creates an empty folder in the active folder target and starts renaming it. */
   createFolder(base: string): string;
   /** Starts inline rename on `target` (defaults to the current target) if it is a file or folder. */
-  startRename(target?: Optional<AssetTarget>): void;
+  startRename(target?: AssetTarget): void;
   /** Ends inline rename without moving. */
   cancelRename(): void;
   /**
@@ -150,10 +150,7 @@ export interface AssetWorkspace {
  * Behavioral workspace over an `AssetBrowser` and its open `SceneFile`: owns view navigation,
  * empty-folder tracking, target resolution, and validated create/rename/move/delete workflows.
  */
-export function assetWorkspace(
-  browser: AssetBrowser,
-  scene?: Optional<AssetScene>,
-): AssetWorkspace {
+export function assetWorkspace(browser: AssetBrowser, scene?: AssetScene): AssetWorkspace {
   const openFolder = state("");
   const query = state("");
   const display = state<"list" | "grid">("list");
@@ -239,6 +236,13 @@ export function assetWorkspace(
     }
   };
 
+  const claimedFile = (has: "kind" | "importer"): Optional<string> => {
+    const t = target.get();
+    if (t?.kind !== "file") return undefined;
+    const claim = browser.claim(t.path);
+    return claim !== undefined && has in claim ? t.path : undefined;
+  };
+
   return {
     tree: () => folderTree(browser.paths(), folders.get()),
     folder,
@@ -277,11 +281,7 @@ export function assetWorkspace(
       return file && fileAsset(file);
     },
     canRename: () => named(target.get()) !== undefined,
-    canDuplicate: () => {
-      const t = target.get();
-      const claim = t?.kind === "file" ? browser.claim(t.path) : undefined;
-      return claim !== undefined && "kind" in claim;
-    },
+    canDuplicate: () => claimedFile("kind") !== undefined,
     canDelete: () => {
       const t = named(target.get());
       return t !== undefined && !holdsOpenSceneFor(t);
@@ -293,11 +293,7 @@ export function assetWorkspace(
       const t = target.get();
       return t?.kind === "asset" && browser.canExtract(t.assetKind as string);
     },
-    canReimport: () => {
-      const t = target.get();
-      const claim = t?.kind === "file" ? browser.claim(t.path) : undefined;
-      return claim !== undefined && "importer" in claim;
-    },
+    canReimport: () => claimedFile("importer") !== undefined,
     canDrop: (item, destFolder) => {
       const source = draggedSource(item);
       return source !== undefined && moveDestination(source, destFolder) !== undefined;
@@ -349,10 +345,9 @@ export function assetWorkspace(
       return undefined;
     },
     async duplicate() {
-      const t = target.get();
-      const claim = t?.kind === "file" ? browser.claim(t.path) : undefined;
-      if (t?.kind !== "file" || claim === undefined || !("kind" in claim)) return undefined;
-      const path = await browser.duplicate(t.path);
+      const src = claimedFile("kind");
+      if (src === undefined) return undefined;
+      const path = await browser.duplicate(src);
       await browser.select(path);
       return path;
     },
@@ -403,10 +398,9 @@ export function assetWorkspace(
       return path;
     },
     async reimport() {
-      const t = target.get();
-      const claim = t?.kind === "file" ? browser.claim(t.path) : undefined;
-      if (t?.kind !== "file" || claim === undefined || !("importer" in claim)) return;
-      await browser.reimport(t.path);
+      const src = claimedFile("importer");
+      if (src === undefined) return;
+      await browser.reimport(src);
     },
   };
 }

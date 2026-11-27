@@ -2,8 +2,6 @@ import type { App } from "./app.ts";
 import {
   type AssetHandle,
   AssetKindKind,
-  type AssetStore,
-  AssetsResource,
   authoredKindOf,
   enabledOf,
   parseAssetRef,
@@ -16,8 +14,11 @@ import {
   configureAsset,
   deleteAsset,
   extractAsset,
+  invalid,
   moveAsset,
+  param,
   readAssetDocument,
+  storeOf,
   writeAssetFile,
 } from "./asset-authoring.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
@@ -27,20 +28,6 @@ import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.
 import { closest } from "./registry.ts";
 import { schema } from "./schema.ts";
 import { isObject } from "./value-codec.ts";
-
-const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
-
-const invalid = (key: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${key}" ${message}.`, { path: key });
-
-/** `f()`, failing with icicle.invalid_params at `key` when it throws. */
-function param<T>(key: string, f: () => T): T {
-  try {
-    return f();
-  } catch (e) {
-    throw invalid(key, `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
-  }
-}
 
 const json = schema.raw<JsonValue>({});
 

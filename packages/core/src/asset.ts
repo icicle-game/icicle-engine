@@ -373,7 +373,7 @@ export interface AssetInfo {
   readonly warnings?: string[];
   /** Whether its data came from the Import Cache instead of an import. */
   readonly cached?: true;
-  /** Whether its data is from `preview`, not from its file. */
+  /** Whether its data is from a preview, not from its file. */
   readonly previewed?: true;
 }
 
@@ -394,12 +394,6 @@ export interface Assets {
    * It loads `loads`, the Assets its data depends on, as a decode loads its dependencies.
    */
   create(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
-  /**
-   * Gives the Asset of a source file `data` in place of its file's, requesting it if it was not; as
-   * a reload, it takes effect at the start of a Step under the same Handle, and the file stays as it
-   * is. Any later reload reads the file again. It loads `loads` as `create` does.
-   */
-  preview(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
   /**
    * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
    * the reference, and loading it again reuses the Handle.
@@ -534,7 +528,7 @@ interface Entry {
   held: Optional<{ data: unknown }>;
   /** While a release is pending: it, and what a load undoing it restores. */
   releasing: Optional<{ request: Request; generation: number; pending: boolean }>;
-  /** Whether its data is from `preview`. */
+  /** Whether its data is from a preview. */
   previewed: boolean;
 }
 
@@ -892,15 +886,6 @@ export function createAssets(
       const [entry] = bind(ref, true);
       entry.held = { data };
       request(entry, entry.state === "ready" || entry.state === "failed", { data, loads });
-      return entry.handle;
-    },
-    preview(ref, data, loads = []) {
-      if (parse(ref).path.includes("#")) {
-        throw new RangeError(`"${ref}" names no source file's own Asset, which a preview needs.`);
-      }
-      const [entry] = bind(ref);
-      const reload = entry.state === "ready" || entry.state === "failed";
-      request(entry, reload, { data, loads }, true);
       return entry.handle;
     },
     async previewJson(ref, json) {

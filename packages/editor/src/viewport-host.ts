@@ -142,7 +142,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
   };
   const error = (e: unknown) => deps.report(e as Error);
   /** Whether the Edit App has been listed yet: once it is, its leaving the list means it is gone. */
-  let listed = false;
+  const listed = state(false);
   let cellControls: readonly (() => Optional<ViewportControl>)[] = [];
   let playControl: Optional<() => Optional<ViewportControl>>;
   const activeControl = (): Optional<ViewportControl> =>
@@ -193,12 +193,11 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
     gamePercent: gamePercent.get,
     overlayState() {
       const list = deps.apps.apps();
-      listed ||= list.some((a) => a.appId === "edit");
       const app = list.find((a) => a.appId === deps.apps.shown());
       if (app) return app.mode === "play" ? { kind: "play", status: app.status } : { kind: "edit" };
       const failed = deps.openError();
       if (failed !== undefined) return { kind: "failed", message: failed };
-      return { kind: listed ? "gone" : "opening" };
+      return { kind: listed.get() ? "gone" : "opening" };
     },
     overlayError() {
       const shown = deps.apps.shown();
@@ -215,7 +214,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
 
       createEffect(() => [deps.apps.apps(), deps.apps.shown(), layout.get()] as const, {
         effect: ([apps, shown, currentLayout]) => {
-          listed ||= apps.some((a) => a.appId === "edit");
+          if (apps.some((a) => a.appId === "edit")) listed.set(true);
           const active = apps.some((a) => a.appId === shown) ? shown : undefined;
           const { split, focused: focusedCell } = currentLayout;
           // Cells keep their places while no App shows, so a canvas made then has its cell's size.

@@ -104,3 +104,19 @@ test("endpointUrl resolves auto and auto/<appId> from the Endpoint File and pass
   expect(await endpointUrl("auto/edit", root)).toBe("http://127.0.0.1:4107/__icicle/rpc/edit");
   await handle.close();
 });
+
+test("endpointUrl rejects with icicle.disconnected when the Endpoint File has corrupt JSON or no valid url", async () => {
+  const root = await tempDir();
+  const file = join(root, endpointFile);
+  await mkdir(join(root, ".icicle"), { recursive: true });
+
+  for (const contents of ["{not-valid-json", "", "null", "{}", '{"url":123}', '{"url":""}']) {
+    await writeFile(file, contents, "utf8");
+    await expect(endpointUrl("auto", root), JSON.stringify(contents)).rejects.toBeInstanceOf(
+      IcicleError,
+    );
+    await expect(endpointUrl("auto", root), JSON.stringify(contents)).rejects.toMatchObject({
+      kind: "icicle.disconnected",
+    });
+  }
+});
