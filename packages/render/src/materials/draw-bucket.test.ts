@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   defineShadingModel,
   drawBucket,
+  drawBucketSpec,
   type MaterialPass,
   type RenderState,
   readMaterial,
@@ -108,4 +109,53 @@ test("a Material takes part in a Material Pass only if its Shading Model defines
     "acme.outline/acme.toon/opaque",
   );
   expect(drawBucket(opaque, toon, material(toon))).toBe("icicle.opaque/acme.toon/opaque");
+});
+
+test("drawBucketSpec returns structured fields alongside the canonical key", () => {
+  expect(
+    drawBucketSpec(
+      opaque,
+      hair,
+      material(hair, {
+        renderState: { alphaMode: "mask", doubleSided: true },
+        switches: { wet: true, anisotropic: true },
+      }),
+    ),
+  ).toEqual({
+    key: "icicle.opaque/acme.hair+anisotropic+wet/mask,doubleSided",
+    passId: "icicle.opaque",
+    modelId: "acme.hair",
+    positionOnly: false,
+    switches: ["anisotropic", "wet"],
+    alphaMode: "mask",
+    doubleSided: true,
+  });
+
+  expect(
+    drawBucketSpec(
+      prepass,
+      hair,
+      material(hair, { renderState: { doubleSided: true }, switches: { wet: true } }),
+    ),
+  ).toEqual({
+    key: "icicle.prepass/icicle.positionOnly/opaque,doubleSided",
+    passId: "icicle.prepass",
+    modelId: "icicle.positionOnly",
+    positionOnly: true,
+    switches: [],
+    alphaMode: "opaque",
+    doubleSided: true,
+  });
+
+  expect(drawBucketSpec(prepass, flag, material(flag))).toEqual({
+    key: "icicle.prepass/acme.flag/opaque",
+    passId: "icicle.prepass",
+    modelId: "acme.flag",
+    positionOnly: false,
+    switches: [],
+    alphaMode: "opaque",
+    doubleSided: false,
+  });
+
+  expect(drawBucketSpec(outline, hair, material(hair))).toBeUndefined();
 });
