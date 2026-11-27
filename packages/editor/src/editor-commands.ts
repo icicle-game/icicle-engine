@@ -168,7 +168,7 @@ export type CommandId =
   | "language.enUS"
   | "language.zhCN";
 
-/** The Dock as Optional<commands work it. */
+/** The Dock as commands work it. */
 export interface DockControl {
   /** Opens the panel where it goes by default, or activates it, and focuses it. */
   showPanel(id: PanelId): void;
