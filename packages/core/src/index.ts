@@ -22,6 +22,7 @@ export { type App, type AppMode, type AppOptions, createApp, type RegistryReport
 export {
   type AssetChange,
   type AssetContext,
+  type AssetEntry,
   AssetEvent,
   type AssetHandle,
   type AssetInfo,
@@ -48,13 +49,33 @@ export {
   parseAssetRef,
 } from "./asset.ts";
 export {
+  type AuthorAssetOptions,
+  authorAssetBytes,
+  type BrokenAssetReason,
+  type BrokenAssetRef,
+  brokenAssetRefs,
+  type ConfigureAssetResult,
+  configureAsset,
+  type DeleteAssetOptions,
+  type DeleteAssetResult,
+  deleteAsset,
+  type ExtractAssetResult,
+  extractAsset,
+  type GameMention,
+  gameCodeMentions,
+  type MoveAssetResult,
+  moveAsset,
+  type ReloadedAsset,
+  readAssetDocument,
+  rewriteStrings,
+} from "./asset-authoring.ts";
+export {
   type AssetReferrer,
   assetReferences,
   assetReferrers,
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
-export { rewriteStrings } from "./asset-refs.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {

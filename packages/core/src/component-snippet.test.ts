@@ -357,7 +357,7 @@ unknown = 1
     kind: "icicle.invalid_params",
     path: "text.components.game.Player.unknown",
   });
-  expect(assetsOf(app.world as WorldData).refs()).toEqual([]);
+  expect(assetsOf(app.world as WorldData).entries()).toEqual([]);
 });
 
 test("pasting an inline Asset and an Object Component into several Entities commits the Asset once and gives each Entity its own object", async () => {
@@ -376,7 +376,7 @@ test("pasting an inline Asset and an Object Component into several Entities comm
   const noteC = other.app.world.get(c, Note)?.note ?? 0;
   expect(noteB).toBeGreaterThan(0);
   expect(noteC).toBe(noteB);
-  expect(assetsOf(other.app.world as WorldData).refs()).toHaveLength(1);
+  expect(assetsOf(other.app.world as WorldData).entries()).toHaveLength(1);
   const bagB = other.app.world.get(b, Bag) as { items: number[] };
   const bagC = other.app.world.get(c, Bag) as { items: number[] };
   expect(bagB).toEqual({ items: [1, 2] });

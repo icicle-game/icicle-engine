@@ -53,9 +53,9 @@ const thumbnail = defineMethod({
   }),
   result: schema.raw<unknown>({}),
   handle({ ref }, app) {
-    const handle = (app.world.resource(AssetsResource) as AssetStore).refs().indexOf(ref) + 1;
-    const info = handle > 0 ? app.assets.info(handle) : undefined;
-    if (info?.state !== "ready" || info.pending) {
+    const handle = (app.world.resource(AssetsResource) as AssetStore).lookup(ref);
+    const info = handle !== undefined ? app.assets.info(handle) : undefined;
+    if (handle === undefined || info?.state !== "ready" || info.pending) {
       throw new IcicleError("icicle.bad_state", "Not ready.");
     }
     const base64 = btoa(JSON.stringify(app.assets.get(handle)));

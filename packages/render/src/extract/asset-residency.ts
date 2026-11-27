@@ -415,11 +415,11 @@ const residentKinds = ["icicle.mesh:", "icicle.texture:", "icicle.material:"];
 async function restore(assets: AssetStore, residency: AssetResidency): Promise<void> {
   const took = () =>
     assets
-      .refs()
-      .flatMap((ref, i) =>
+      .entries()
+      .flatMap(({ handle, ref }) =>
         residentKinds.some((k) => ref.startsWith(k)) &&
-        ["ready", "failed"].includes(assets.info(i + 1).state)
-          ? [i + 1]
+        ["ready", "failed"].includes(assets.info(handle).state)
+          ? [handle]
           : [],
       );
   const read = new Map<AssetHandle, { readonly was: unknown; readonly data: unknown }>();

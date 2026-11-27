@@ -346,7 +346,9 @@ const countReady = defineSystem({
   params: { world: world() },
   run({ world }) {
     const assets = world.resource(AssetsResource) as AssetStore;
-    const count = assets.refs().filter((_, i) => assets.info(i + 1).state === "ready").length;
+    const count = assets
+      .entries()
+      .filter(({ handle }) => assets.info(handle).state === "ready").length;
     world.insertResource(Ready, { count });
   },
 });
