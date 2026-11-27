@@ -5,12 +5,10 @@ import {
   type AssetManifest,
   type AssetStore,
   AssetsResource,
+  brokenAssetRefs,
   createApp,
-  createInspectionClient,
   IcicleError,
-  InspectionPlugin,
   importSettingsSuffix,
-  serveInspection,
 } from "@icicle-engine/core";
 import { writeWhole } from "@icicle-engine/node-io";
 import { assetDirectory, fileAssetSource } from "./file-asset-source.ts";
@@ -51,16 +49,11 @@ export async function bake(
   // A manifest left from an earlier bake would describe files this one may not write.
   await rm(manifestFile, { force: true });
   const app = createApp({
-    plugins: [
-      InspectionPlugin,
-      assetDirectory(assets),
-      await loadGame(join(root, projectManifest.game)),
-    ],
+    plugins: [assetDirectory(assets), await loadGame(join(root, projectManifest.game))],
     host: nodeHost({ root }),
   });
   try {
-    const client = createInspectionClient(serveInspection(app));
-    const { broken } = await client.call("asset.broken_refs", {});
+    const broken = await brokenAssetRefs(app);
     if (broken.length > 0) {
       const problems = broken.map((b) => `${b.file}: "${b.ref}" ${reasons[b.reason]}.`);
       return { problems, assets: 0 };
