@@ -1,4 +1,4 @@
-import type { EntityRef } from "@icicle-engine/core/protocol-client";
+import type { EntityRef, Optional } from "@icicle-engine/core/protocol-client";
 import { entityRef, selfAndAncestors, type TreeEntity } from "./entity-tree.ts";
 import { keptWith, state } from "./state.ts";
 import type { UndoStack } from "./undo-stack.ts";
@@ -13,21 +13,21 @@ export interface RenderHiding {
   /** The Entities hidden, each with its descendants. */
   readonly hidden: () => ReadonlySet<EntityRef>;
   /** The Entities whose subtrees alone are shown, if any. */
-  readonly isolated: () => ReadonlySet<EntityRef> | undefined;
+  readonly isolated: () => Optional<ReadonlySet<EntityRef>>;
   /** Hides the Entity and its descendants, or takes its own mark off again. */
   toggle(ref: EntityRef): void;
   /** Shows the Entities' subtrees alone, or with none everything again. */
-  isolate(refs: readonly EntityRef[] | undefined): void;
+  isolate(refs: Optional<readonly EntityRef[]>): void;
   showAll(): void;
   /** Whether `e` is hidden by its own mark, an ancestor's, the isolation, or not at all. */
-  hiddenBy(e: TreeEntity, entities: Entities): "self" | "ancestor" | "isolation" | undefined;
+  hiddenBy(e: TreeEntity, entities: Entities): Optional<"self" | "ancestor" | "isolation">;
   /** The `render.set_hidden` params that hide what `hiddenBy` hides, by the tree's Entities. */
   setHiddenParams(entities: Entities): { entities: number[]; only?: true };
 }
 
 export function renderHiding(): RenderHiding {
   const hidden = state<ReadonlySet<EntityRef>>(new Set());
-  const isolated = state<ReadonlySet<EntityRef> | undefined>(undefined);
+  const isolated = state<Optional<ReadonlySet<EntityRef>>>(undefined);
   const hiddenBy: RenderHiding["hiddenBy"] = (e, entities) => {
     if (hidden.get().has(entityRef(e))) return "self";
     const roots = isolated.get();

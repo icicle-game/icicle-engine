@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { createEffect, createRoot, flush } from "solid-js";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { state } from "./state.ts";
@@ -49,7 +50,7 @@ test("logic called from an effect reads a value with no warning that it will not
   onTestFinished(() => warn.mockRestore());
   const source = state(1);
   const other = state("logic's own");
-  let read: string | undefined;
+  let read: Optional<string>;
   watch(source.get, () => {
     read = other.get();
   });

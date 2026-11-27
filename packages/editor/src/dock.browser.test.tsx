@@ -1,5 +1,6 @@
 // Restoring a Layout with popout windows in a browser whose popup blocker stops them.
 
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { type JSX, render } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
 import { flush, getOwner, type Owner } from "solid-js";
@@ -61,7 +62,7 @@ async function setUp(saved?: string) {
 /** Takes the group showing `id` out of the grid's JSON into a popout window's. */
 function popOut(json: SerializedDockview, id: PanelId, at: number) {
   type Node = { type: string; data: unknown };
-  let group: { id: string; views: string[] } | undefined;
+  let group: Optional<{ id: string; views: string[] }>;
   const without = (node: Node): Node => {
     if (node.type !== "branch") return node;
     const children = (node.data as Node[]).filter((child) => {

@@ -1,3 +1,4 @@
+import type { Nullable } from "@icicle-engine/core/protocol-client";
 import { expect, test } from "vitest";
 import type { TreeEntity } from "./entity-tree.ts";
 import { derived, dropAt, moveOps, reparentOps, takesChildren } from "./tree-drop.ts";
@@ -21,7 +22,7 @@ const entities = new Map(rows.map((e) => [e.entity, e]));
 const order = new Map(rows.map((e, i) => [e.entity, i]));
 const by = (name: string) => rows.find((e) => e.sceneId === name) as TreeEntity;
 const named = (...names: string[]) => names.map(by);
-const moveTo = (entity: string, parent: string | null, before: string | null) => ({
+const moveTo = (entity: string, parent: Nullable<string>, before: Nullable<string>) => ({
   op: "reparent",
   entity,
   parent,

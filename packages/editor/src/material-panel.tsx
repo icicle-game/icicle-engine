@@ -1,4 +1,9 @@
-import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type {
+  JsonObject,
+  JsonValue,
+  Nullable,
+  Optional,
+} from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
@@ -26,7 +31,7 @@ const css = `
 const editors = new WeakMap<Element, MaterialEditor>();
 
 /** The Material editor the focus is in, if it is in one. */
-export const focusedMaterialEditor = (doc: Document): MaterialEditor | undefined => {
+export const focusedMaterialEditor = (doc: Document): Optional<MaterialEditor> => {
   const holder = doc.activeElement?.closest("[data-material-editor]");
   return holder ? editors.get(holder) : undefined;
 };
@@ -36,8 +41,8 @@ type ShadingModels = { models: { id: string; schema: JsonObject }[]; default: st
 /** A shading model no Material is written with: it draws positions alone, for depth passes. */
 const internalModel = (id: string) => id.startsWith("icicle.positionOnly@");
 
-const propertiesOf = (schema: JsonObject | undefined, key: string): Record<string, JsonObject> =>
-  (((schema?.properties as JsonObject | undefined)?.[key] as JsonObject | undefined)?.properties ??
+const propertiesOf = (schema: Optional<JsonObject>, key: string): Record<string, JsonObject> =>
+  (((schema?.properties as Optional<JsonObject>)?.[key] as Optional<JsonObject>)?.properties ??
     {}) as Record<string, JsonObject>;
 
 /**
@@ -112,7 +117,7 @@ export function MaterialPanel(props: {
                 .filter((i) => i.path === path || i.path.startsWith(`${path}[`))
                 .map((i) => i.message);
             const value = () => {
-              const own = (editor.doc()?.[key] as JsonObject | undefined)?.[param];
+              const own = (editor.doc()?.[key] as Optional<JsonObject>)?.[param];
               return own === undefined ? (field.default ?? null) : own;
             };
             return (
@@ -149,7 +154,7 @@ export function MaterialPanel(props: {
       data-material-editor
       ref={root}
       onFocusOut={(event) => {
-        if (!root.contains(event.relatedTarget as Node | null)) commitNow();
+        if (!root.contains(event.relatedTarget as Nullable<Node>)) commitNow();
       }}
     >
       <style>{css}</style>

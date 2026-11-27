@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect } from "solid-js";
 import { m } from "../i18n/i18n.ts";
@@ -14,20 +15,20 @@ export function SliderField(props: {
   /** The number field's accessible name; the slider's is `sliderLabel`. */
   label: string;
   sliderLabel: string;
-  slider: { readonly min: number; readonly max: number; readonly step?: number | undefined };
+  slider: { readonly min: number; readonly max: number; readonly step?: Optional<number> };
   commit: (value: number, gesture?: object) => void;
-  id?: string | undefined;
-  integer?: boolean | undefined;
-  min?: number | undefined;
-  max?: number | undefined;
-  disabled?: boolean | undefined;
+  id?: Optional<string>;
+  integer?: Optional<boolean>;
+  min?: Optional<number>;
+  max?: Optional<number>;
+  disabled?: Optional<boolean>;
   /** Of Entities with different values: the slider stays at `value`, both named as mixed. */
-  mixed?: boolean | undefined;
+  mixed?: Optional<boolean>;
   /** What the slider's value reads as, such as a percentage. */
-  valueText?: ((value: number) => string) | undefined;
+  valueText?: Optional<(value: number) => string>;
 }): JSX.Element {
   let range!: HTMLInputElement;
-  let gesture: object | undefined;
+  let gesture: Optional<object>;
   // Set only when the value changes, so a slide under way is not put back by a stale read.
   createEffect(
     () => props.value,

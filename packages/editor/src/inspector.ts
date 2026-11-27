@@ -5,6 +5,7 @@ import {
   type EntityRef,
   IcicleError,
   type InspectionClient,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
@@ -12,13 +13,13 @@ export interface Inspector {
   /** The Selection in the order it was made; the last is the Active Entity. */
   readonly selection: () => readonly EntityInfo[];
   /** The Active Entity: the last of the Selection; what single-Entity actions (focus, Pose Preview) act on. */
-  readonly selected: () => EntityInfo | undefined;
+  readonly selected: () => Optional<EntityInfo>;
   /** The Active Entity's Components, with their values. */
   readonly components: () => ComponentValues;
   /** Every selected Entity's Components, by Entity. */
   readonly values: () => ReadonlyMap<number, ComponentValues>;
   /** Replaces the Selection; the last one given becomes the Active Entity. */
-  select(entities: EntityRef | readonly EntityRef[] | undefined): Promise<void>;
+  select(entities: Optional<EntityRef | readonly EntityRef[]>): Promise<void>;
   /** Rereads the selected Entities a read of the Change Feed touches. */
   apply(changes: Changes): Promise<void>;
 }
@@ -32,7 +33,7 @@ const gone = (e: unknown): undefined => {
   throw e;
 };
 
-const same = (a: EntityInfo | undefined, b: EntityInfo | undefined) =>
+const same = (a: Optional<EntityInfo>, b: Optional<EntityInfo>) =>
   a?.entity === b?.entity && a?.sceneId === b?.sceneId;
 
 /** The selected Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given. */

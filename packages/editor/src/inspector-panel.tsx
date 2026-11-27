@@ -2,6 +2,7 @@ import type {
   EntityInfo,
   JsonObject,
   JsonValue,
+  Optional,
   WorldOp,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
@@ -259,7 +260,7 @@ function ExpressionsSection(props: {
   const e = expressions(session, props.entity, { play });
   onCleanup(() => e.dispose());
   const looking = () =>
-    ((session.inspect.components()["icicle.vrm.LookAt"] as { mode?: string } | undefined)?.mode ??
+    ((session.inspect.components()["icicle.vrm.LookAt"] as Optional<{ mode?: string }>)?.mode ??
       "off") !== "off";
   return (
     <Show when={e.state()}>
@@ -306,7 +307,7 @@ function Section(props: {
   data?: boolean;
   icon?: JSX.Element;
   attrs?: Record<string, string>;
-  disabled?: boolean | undefined;
+  disabled?: Optional<boolean>;
   /** What sits at the header's end: its menu or actions. */
   menu?: JSX.Element;
   children: JSX.Element;

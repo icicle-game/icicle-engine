@@ -3,6 +3,7 @@ import {
   IcicleError,
   type InspectionClient,
   type JsonValue,
+  type Optional,
   type WorldOp,
 } from "@icicle-engine/core/protocol-client";
 import { type State, state } from "./state.ts";
@@ -12,7 +13,7 @@ export interface UndoStack {
   readonly undoable: () => boolean;
   readonly redoable: () => boolean;
   /** Why the last undo or redo is waiting for `resolve`: another client changed what it expects. */
-  readonly conflict: () => UndoConflict | undefined;
+  readonly conflict: () => Optional<UndoConflict>;
   /**
    * Writes `ops` in one `world.apply` as a new Undo Group; writes of the same `gesture` as the
    * last one join its Undo Group instead.
@@ -37,16 +38,16 @@ export type UndoConflict = { entity: string; component: string } | { error: stri
 /** An Undo Group: the ops that take it back, or for one undone, the ops that redo it. */
 interface Group {
   readonly ops: readonly WorldOp[];
-  readonly gesture?: object | undefined;
+  readonly gesture?: Optional<object>;
 }
 type Stack = State<readonly Group[]>;
 
 export function undoStack(client: InspectionClient): UndoStack {
   const done: Stack = state<readonly Group[]>([]);
   const undone: Stack = state<readonly Group[]>([]);
-  const conflict = state<UndoConflict | undefined>(undefined);
+  const conflict = state<Optional<UndoConflict>>(undefined);
   /** The step that met the conflict. */
-  let blocked: { from: Stack; to: Stack } | undefined;
+  let blocked: Optional<{ from: Stack; to: Stack }>;
 
   /** Applies the top Group of `from` and moves it to `to` as the ops that reverse that. */
   async function move(from: Stack, to: Stack, force = false): Promise<void> {

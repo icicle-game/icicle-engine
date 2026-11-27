@@ -1,4 +1,4 @@
-import type { InspectionMethods, JsonObject } from "@icicle-engine/core/protocol-client";
+import type { InspectionMethods, JsonObject, Optional } from "@icicle-engine/core/protocol-client";
 import { afterEach, expect, test } from "vitest";
 import type { Session } from "./app-sessions.ts";
 import { materialEditor, switchShadingModel } from "./material-editor.ts";
@@ -10,7 +10,7 @@ type Info = InspectionMethods["asset.info"]["result"];
 const info = (s: Session): Promise<Info> =>
   s.client.call("asset.info", { ref: "icicle.material:m.imaterial" });
 /** The JSON the preview image shows. */
-const previewed = (url: string | undefined) =>
+const previewed = (url: Optional<string>) =>
   url === undefined ? undefined : JSON.parse(atob(url.slice(url.indexOf(",") + 1)));
 
 test("opening a Material reads its file, then requests its Asset, and shows its preview", async () => {

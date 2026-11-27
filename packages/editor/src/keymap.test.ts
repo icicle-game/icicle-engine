@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { parse } from "smol-toml";
 import { afterEach, expect, test, vi } from "vitest";
 import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
@@ -179,10 +180,10 @@ test("one entry of keymap.toml that is no key combination is reported in the sin
 });
 
 /** keymap.toml in memory; a load while `gate` is set gives the text of then once it opens. */
-function keymapFile(text: string | undefined) {
+function keymapFile(text: Optional<string>) {
   const file = {
     text,
-    gate: undefined as Promise<void> | undefined,
+    gate: undefined as Optional<Promise<void>>,
     store: {
       load: async () => {
         const then = file.text;

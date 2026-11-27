@@ -1,4 +1,4 @@
-import { IcicleError } from "@icicle-engine/core/protocol-client";
+import { IcicleError, type Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
@@ -42,7 +42,7 @@ type Unit = State<"seconds" | "frames">;
  */
 export function TimelinePanel(props: {
   session: Session;
-  timeline: Timeline | undefined;
+  timeline: Optional<Timeline>;
   ui: CommandUi;
 }): JSX.Element {
   const unit = () => props.timeline?.settings.unit;
@@ -137,18 +137,14 @@ function Previewing(props: {
 }
 
 /** Play's Animation Player, followed as the Inspector reads it. */
-function Following(props: {
-  session: Session;
-  unit: Unit | undefined;
-  ui: CommandUi;
-}): JSX.Element {
+function Following(props: { session: Session; unit: Optional<Unit>; ui: CommandUi }): JSX.Element {
   const { session } = props;
   const slot = createMemo(() =>
     followedSlot(session.inspect.components()["icicle.AnimationPlayer"]),
   );
   const clip = createMemo(() => slot()?.clip);
-  const [duration, setDuration] = createSignal<number | undefined>(undefined);
-  const [keys, setKeys] = createSignal<TimelineKeys | undefined>(undefined);
+  const [duration, setDuration] = createSignal<Optional<number>>(undefined);
+  const [keys, setKeys] = createSignal<Optional<TimelineKeys>>(undefined);
   createEffect(clip, {
     effect: (ref) => {
       setDuration(undefined);
@@ -225,9 +221,9 @@ function Transport(props: { ui: CommandUi }): JSX.Element {
 
 /** The time and the Clip's length, in seconds or frames; a click shows the other. */
 function Readout(props: {
-  time: number | undefined;
-  duration: number | undefined;
-  unit: Unit | undefined;
+  time: Optional<number>;
+  duration: Optional<number>;
+  unit: Optional<Unit>;
 }): JSX.Element {
   const frames = () => props.unit?.get() === "frames";
   return (
@@ -280,14 +276,14 @@ export const rowY = (row: number, scroll: number): number =>
  * commands. The names scroll the rows, which the canvas draws as far as it shows.
  */
 function Sheet(props: {
-  time: number | undefined;
-  duration: number | undefined;
+  time: Optional<number>;
+  duration: Optional<number>;
   frames: boolean;
-  keys: TimelineKeys | undefined;
-  onScrub?: ((at: number) => void) | undefined;
+  keys: Optional<TimelineKeys>;
+  onScrub?: Optional<(at: number) => void>;
 }): JSX.Element {
   let canvas!: HTMLCanvasElement;
-  let names: HTMLDivElement | undefined;
+  let names: Optional<HTMLDivElement>;
   let dragging = false;
   const [scroll, setScroll] = createSignal(0);
   const scrubbing = () => props.onScrub !== undefined && props.duration !== undefined;
@@ -391,8 +387,8 @@ function drawSheet(
   { ctx: g, token }: CanvasDraw,
   width: number,
   height: number,
-  time: number | undefined,
-  duration: number | undefined,
+  time: Optional<number>,
+  duration: Optional<number>,
   frames: boolean,
   rows: readonly (readonly number[])[],
   scroll: number,

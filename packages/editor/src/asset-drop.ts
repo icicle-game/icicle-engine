@@ -1,4 +1,4 @@
-import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
+import type { JsonValue, Optional, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { Session } from "./app-sessions.ts";
 import type { AssetFile } from "./asset-browser.ts";
 import { assetRef, baseName, fileOf, nameOf, refPath } from "./asset-path.ts";
@@ -43,7 +43,7 @@ export function droppedAsset(kind: string, path: string): DroppedAsset {
 /** What dropping the source file drops: the file where it is an Asset itself, else its model's Scene, else its image. */
 export function fileAsset(
   file: Pick<AssetFile, "path" | "kind" | "assets">,
-): DroppedAsset | undefined {
+): Optional<DroppedAsset> {
   if (file.kind !== undefined) return droppedAsset(file.kind, file.path);
   const found =
     file.assets.find((a) => a.kind === "icicle.scene" && a.path.endsWith("#scene")) ??
@@ -59,7 +59,7 @@ export function assetMutation(
   asset: DroppedAsset,
   e: TreeEntity,
   schemas: Readonly<Record<string, unknown>>,
-): WorldOp | undefined {
+): Optional<WorldOp> {
   if (spawnOnly.has(asset.kind)) return undefined;
   for (const component of e.components) {
     const editor = fieldEditor(schemas[component]);
@@ -83,18 +83,18 @@ export interface AssetDropContext {
   /** `registry.schema` of each Component the App has. */
   readonly schemas: Readonly<Record<string, unknown>>;
   /** The Project path of the Scene the App has open. */
-  readonly scene: string | undefined;
+  readonly scene: Optional<string>;
   /** A Scene Id for a new Entity from a base name. */
   readonly sceneId: (name: string) => string;
 }
 
 export interface AssetDropTarget {
   /** The Entity dropped on: hit in the viewport, or the middle of its tree row. */
-  readonly on?: number | undefined;
+  readonly on?: Optional<number>;
   /** Where an Entity spawned goes: a root at a world point, or in the tree among `parent`'s children, before `before` or last. */
   readonly place:
     | { readonly at: readonly number[] }
-    | { readonly parent?: number | undefined; readonly before?: number | undefined };
+    | { readonly parent?: Optional<number>; readonly before?: Optional<number> };
 }
 
 /**
@@ -106,7 +106,7 @@ export function assetDropOps(
   asset: DroppedAsset,
   { on, place }: AssetDropTarget,
   ctx: AssetDropContext,
-): WorldOp[] | undefined {
+): Optional<WorldOp[]> {
   const target = on === undefined ? undefined : ctx.entities.get(on);
   const change = target && assetMutation(asset, target, ctx.schemas);
   if (change && target) {

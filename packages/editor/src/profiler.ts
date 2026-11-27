@@ -2,6 +2,7 @@
 import {
   IcicleError,
   type JsonObject,
+  type Optional,
   type StepProfileEntry,
 } from "@icicle-engine/core/protocol-client";
 import { createEffect } from "solid-js";
@@ -35,10 +36,10 @@ export interface Profiler {
   /** Oldest first, at most 2000, each Step once. */
   frames(): readonly ProfiledFrame[];
   /** The selected Step number: the newest frame while live; undefined once its frame is gone. */
-  selected(): number | undefined;
-  select(step: number | undefined): void;
+  selected(): Optional<number>;
+  select(step: Optional<number>): void;
   /** Why GPU times are missing for the whole App, or undefined when they can come. */
-  gpu(): "none" | "unsupported" | undefined;
+  gpu(): Optional<"none" | "unsupported">;
   clear(): void;
 }
 
@@ -70,14 +71,14 @@ type Subscribe = (
  * Profiles the App `session` gives, the one the viewport shows: a new one clears the history.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
-export function profiler(session: () => Session | undefined): Profiler {
+export function profiler(session: () => Optional<Session>): Profiler {
   const recording = state(false);
   const live = state(true);
   const timing = state(false);
   const frames = state<readonly ProfiledFrame[]>([]);
-  const chosen = state<number | undefined>(undefined);
-  const gpu = state<"none" | "unsupported" | undefined>(undefined);
-  let target: Session | undefined;
+  const chosen = state<Optional<number>>(undefined);
+  const gpu = state<Optional<"none" | "unsupported">>(undefined);
+  let target: Optional<Session>;
   /** No frame is left to select: the selection follows the newest to come. */
   const clear = () => {
     frames.set([]);
@@ -335,9 +336,9 @@ export interface TimelineBar {
   readonly width: number;
   readonly group: "fixed" | "simulation" | "render" | "gpu";
   /** A span's System or a pass's id; none for the GPU frame. */
-  readonly name: string | undefined;
+  readonly name: Optional<string>;
   /** A span's Schedule or a pass's Render Feature. */
-  readonly detail: string | undefined;
+  readonly detail: Optional<string>;
   readonly thread: TimelineThread;
   readonly ms: number;
   /** Whether it is wide enough to have its name drawn in it. */

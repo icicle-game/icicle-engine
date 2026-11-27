@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { within } from "@solidjs/testing-library";
 import { type JSX, render } from "@solidjs/web";
 import type { IDockviewPanel } from "dockview-core";
@@ -110,8 +111,7 @@ async function setUp({
 }
 
 /** A saved Layout file's content, untyped as JSON.parse's. */
-const read: (text: string | undefined) => ReturnType<typeof JSON.parse> = (text) =>
-  parse(text ?? "");
+const read: (text: Optional<string>) => ReturnType<typeof JSON.parse> = (text) => parse(text ?? "");
 
 /** Each group's panels, the active one starred, and its size. */
 const groups = (dock: Dock) =>

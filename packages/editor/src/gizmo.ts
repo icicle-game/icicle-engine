@@ -3,6 +3,7 @@
  * of one makes.
  */
 
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { ViewInfo } from "./editor-camera.ts";
 import { type SnapSteps, snapped } from "./snap.ts";
 import { color } from "./theme/tokens.ts";
@@ -89,8 +90,7 @@ const unit = (axis: number) => [0, 1, 2].map((i) => Number(i === axis));
 const worldAxes = [0, 1, 2].map(unit);
 /** The other two axes of `axis`, in the order whose cross product is it. */
 const others = (axis: number) => [(axis + 1) % 3, (axis + 2) % 3] as const;
-const same = (a: Handle | undefined, b: Handle | undefined) =>
-  JSON.stringify(a) === JSON.stringify(b);
+const same = (a: Optional<Handle>, b: Optional<Handle>) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The column-major 4×4 `m` times `v`. */
 const times = (m: readonly number[], v: Vec3) =>
@@ -167,7 +167,7 @@ export function localAxes(matrix: readonly number[]): Vec3[] {
  * The change of an Entity's translation that moves it `delta` in world space, under a parent with
  * the row-major 3×4 GlobalTransform `parent`, or none for a root. A parent scaled to nothing gives none.
  */
-export function parentDelta(parent: readonly number[] | undefined, delta: Vec3): number[] {
+export function parentDelta(parent: Optional<readonly number[]>, delta: Vec3): number[] {
   if (!parent) return [...delta];
   const [a = 0, b = 0, c = 0, , d = 0, e = 0, f = 0, , g = 0, h = 0, i = 0] = parent;
   const [x = 0, y = 0, z = 0] = delta;
@@ -335,8 +335,8 @@ function inside(p: Vec3, corners: Vec3[]): boolean {
 }
 
 /** The handle nearest `pixel` within `grabPixels` of it, among `candidates` drawn as window-pixel polylines. */
-function nearest(pixel: Vec3, candidates: [Handle, Vec3[]][]): Handle | undefined {
-  let hit: Handle | undefined;
+function nearest(pixel: Vec3, candidates: [Handle, Vec3[]][]): Optional<Handle> {
+  let hit: Optional<Handle>;
   let best = grabPixels;
   for (const [handle, points] of candidates) {
     for (let i = 1; i < points.length; i++) {
@@ -348,7 +348,7 @@ function nearest(pixel: Vec3, candidates: [Handle, Vec3[]][]): Handle | undefine
 }
 
 /** The handle `pixel` grabs, if any. */
-export function hitHandle(view: ViewInfo, g: Gizmo, pixel: Vec3): Handle | undefined {
+export function hitHandle(view: ViewInfo, g: Gizmo, pixel: Vec3): Optional<Handle> {
   const at = pixelOf(view, g.origin);
   const axisLines = g.ends.flatMap((end, axis): [Handle, Vec3[]][] =>
     g.shown[axis] ? [[{ kind: "axis", axis }, [at, pixelOf(view, end)]]] : [],
@@ -403,7 +403,7 @@ export function alongAxis(
 }
 
 /** Where the ray through `pixel` meets the plane through `origin` with the unit normal `n`, if it does. */
-function onPlane(view: ViewInfo, origin: Vec3, n: Vec3, pixel: Vec3): number[] | undefined {
+function onPlane(view: ViewInfo, origin: Vec3, n: Vec3, pixel: Vec3): Optional<number[]> {
   const { start, direction } = ray(view, pixel);
   const along = dot(direction, n);
   if (Math.abs(along) < 1e-12) return undefined;
@@ -489,7 +489,7 @@ function multiply([ax = 0, ay = 0, az = 0, aw = 1]: Vec3, [bx = 0, by = 0, bz = 
  */
 export function applyChange(
   start: Transform,
-  parent: readonly number[] | undefined,
+  parent: Optional<readonly number[]>,
   change: Change,
   fromPivot?: Vec3,
 ): Partial<Transform> {

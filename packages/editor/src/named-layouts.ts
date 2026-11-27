@@ -2,6 +2,7 @@
  * The user's named Layouts, kept in `layouts.toml` for every Project: `[[layouts]]`, each a Layout
  * file's table with its `name`, in the order the user saved them.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { parse, stringify } from "smol-toml";
 import { state } from "./state.ts";
 import type { UserFiles } from "./user-files.ts";
@@ -10,7 +11,7 @@ export interface NamedLayouts {
   /** Reactive; the names as last read or written. */
   readonly names: () => readonly string[];
   /** The Layout file's text kept under `name`, as last read or written. */
-  get(name: string): string | undefined;
+  get(name: string): Optional<string>;
   /** Reads `layouts.toml` again. */
   load(): Promise<void>;
   /** Keeps a Layout file's text under `name`, in place of one already under it. */
@@ -28,7 +29,7 @@ const entriesOf = (doc: Record<string, unknown>): unknown[] =>
   Array.isArray(doc.layouts) ? doc.layouts : [];
 
 /** The name the user typed, trimmed; none where it is empty or longer than 64 characters. */
-export function layoutName(typed: string): string | undefined {
+export function layoutName(typed: string): Optional<string> {
   const name = typed.trim();
   const length = [...name].length;
   return length > 0 && length <= 64 ? name : undefined;

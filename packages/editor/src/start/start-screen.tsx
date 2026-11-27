@@ -1,4 +1,5 @@
 /** What the Editor window shows when no Project is open: recent Projects, new Project, or open. */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import "../theme/theme.css";
 import "../ui/field.css";
 import "./start-screen.css";
@@ -42,9 +43,9 @@ export interface StartProjects {
 /** The Shell's calls the start screen makes. */
 export interface StartShell {
   /** A Project picked by its Project Manifest in a native dialog: its directory, none if cancelled. */
-  pickProject(text: { title: string; filterName: string }): Promise<string | undefined>;
+  pickProject(text: { title: string; filterName: string }): Promise<Optional<string>>;
   /** A directory picked in a native dialog, such as where to create a Project; none if cancelled. */
-  pickFolder(text: { title: string }): Promise<string | undefined>;
+  pickFolder(text: { title: string }): Promise<Optional<string>>;
   /** Shows `dir`'s Project in this window in place of the start screen. */
   openProject(dir: string): Promise<void>;
 }
@@ -82,11 +83,11 @@ export function showStartScreen(
   root: HTMLElement,
   options: {
     projects: StartProjects;
-    shell?: StartShell | undefined;
-    error?: StartError | undefined;
+    shell?: Optional<StartShell>;
+    error?: Optional<StartError>;
     userFiles: UserFileStore;
     /** Tells the Shell the theme, as the Editor does. */
-    setTheme?: ((theme: Theme) => void) | undefined;
+    setTheme?: Optional<(theme: Theme) => void>;
   },
 ): void {
   const { projects, shell, error } = options;
@@ -102,12 +103,11 @@ export function showStartScreen(
   const [name, setName] = createSignal(defaultProjectName);
   const [parent, setParent] = createSignal("");
   const [creating, setCreating] = createSignal(false);
-  const [formError, setFormError] = createSignal<
-    Extract<CreateProjectResponse, { error: string }> | undefined
-  >(undefined);
+  const [formError, setFormError] =
+    createSignal<Optional<Extract<CreateProjectResponse, { error: string }>>>(undefined);
 
-  let newProjectBtn: HTMLButtonElement | undefined;
-  let nameInput: HTMLInputElement | undefined;
+  let newProjectBtn: Optional<HTMLButtonElement>;
+  let nameInput: Optional<HTMLInputElement>;
   const recentBtns = new Map<string, HTMLButtonElement>();
   const radioBtns = new Map<ProjectTemplate, HTMLButtonElement>();
 

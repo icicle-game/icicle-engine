@@ -5,6 +5,7 @@ import {
   importSettingsSuffix,
   type JsonObject,
   type JsonValue,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import { assetRef, baseName, fileOf, nameOf, parentOf, splitExt } from "./asset-path.ts";
 import { morePatch } from "./field-editor.ts";
@@ -64,7 +65,7 @@ export const forbiddenChars = '/ \\ : " #';
 export function nameProblem(
   name: string,
   taken: ReadonlySet<string>,
-): "empty" | "invalid" | "taken" | undefined {
+): Optional<"empty" | "invalid" | "taken"> {
   if (name === "") return "empty";
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
   if (name === "." || name === ".." || /[/\\:"#\u0000-\u001f\u007f]/.test(name)) return "invalid";
@@ -93,13 +94,13 @@ export interface AssetView {
   /** Folders made in the panel that hold no file yet; they last as long as the browser. */
   readonly folders: State<ReadonlySet<string>>;
   /** The row the panel's commands act on: the one with the focus, or whose context menu is open. */
-  readonly target: State<AssetTarget | undefined>;
+  readonly target: State<Optional<AssetTarget>>;
   /** The file or folder whose name is being edited. */
-  readonly renaming: State<AssetTarget | undefined>;
+  readonly renaming: State<Optional<AssetTarget>>;
   /** What a deletion waiting for the user to confirm it deletes, as its dry run listed it. */
-  readonly deleting: State<(AssetTarget & DeleteResult) | undefined>;
+  readonly deleting: State<Optional<AssetTarget & DeleteResult>>;
   /** The file or folder cut, which a paste moves. */
-  readonly cut: State<AssetTarget | undefined>;
+  readonly cut: State<Optional<AssetTarget>>;
   /** Whether the details list the broken references, in place of the selected file. */
   readonly showingBroken: State<boolean>;
 }
@@ -113,10 +114,10 @@ export const assetView: (browser: AssetBrowser) => AssetView = keptWith<AssetBro
     display: state("list"),
     scroll: 0,
     folders: state<ReadonlySet<string>>(new Set()),
-    target: state<AssetTarget | undefined>(undefined),
-    renaming: state<AssetTarget | undefined>(undefined),
-    deleting: state<(AssetTarget & DeleteResult) | undefined>(undefined),
-    cut: state<AssetTarget | undefined>(undefined),
+    target: state<Optional<AssetTarget>>(undefined),
+    renaming: state<Optional<AssetTarget>>(undefined),
+    deleting: state<Optional<AssetTarget & DeleteResult>>(undefined),
+    cut: state<Optional<AssetTarget>>(undefined),
     showingBroken: state(false),
   }),
 );
@@ -125,11 +126,11 @@ export interface AssetBrowser {
   /** The Asset Paths of the source files, sorted; Import Settings files are left out. */
   readonly paths: () => readonly string[];
   /** The selected source file. */
-  readonly selected: () => string | undefined;
+  readonly selected: () => Optional<string>;
   /** The Importer that claims the selected file, if one does. */
-  readonly importer: () => ImporterInfo | undefined;
+  readonly importer: () => Optional<ImporterInfo>;
   /** The selected file's import: its Import Settings, and its Assets with their states. */
-  readonly file: () => AssetFile | undefined;
+  readonly file: () => Optional<AssetFile>;
   /** Each file's Import Settings changes not applied yet, as one JSON Merge Patch of those in effect. */
   readonly pending: () => ReadonlyMap<string, JsonObject>;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
@@ -137,7 +138,7 @@ export interface AssetBrowser {
   /** The references to files or Assets that are not there, as asset.broken_refs lists them. */
   readonly brokenRefs: () => readonly BrokenRef[];
   /** What claims the file, by its longest claimed ending, as of the last load. */
-  claim(path: string): FileClaim | undefined;
+  claim(path: string): Optional<FileClaim>;
   /** Whether an Asset of the Asset Kind can be written as a file of its own, as of the last load. */
   canExtract(kind: string): boolean;
   /** Lists the files, the Asset Kinds and the Importers again, and draws again the Thumbnails of the files in view. */
@@ -153,7 +154,7 @@ export interface AssetBrowser {
    * Asset the browser requested for it, unless something refers to it.
    */
   view(path: string, inView: boolean): Promise<void>;
-  select(path: string | undefined): Promise<void>;
+  select(path: Optional<string>): Promise<void>;
   /**
    * Changes the selected file's Import Settings by a JSON Merge Patch, as asset.configure takes it,
    * and waits until the imports again of the Assets of it the App has requested take effect. A
@@ -198,7 +199,7 @@ export interface AssetBrowser {
  */
 export function assetBrowser(
   inspected: InspectionClient,
-  writer?: () => InspectionClient | undefined,
+  writer?: () => Optional<InspectionClient>,
 ): AssetBrowser {
   let closed = false;
   /** The calls made and not answered yet. */
@@ -216,15 +217,15 @@ export function assetBrowser(
     },
   };
   const paths = state<readonly string[]>([]);
-  const selected = state<string | undefined>(undefined);
-  const importer = state<ImporterInfo | undefined>(undefined);
-  const file = state<AssetFile | undefined>(undefined);
+  const selected = state<Optional<string>>(undefined);
+  const importer = state<Optional<ImporterInfo>>(undefined);
+  const file = state<Optional<AssetFile>>(undefined);
   const thumbnails = state<ReadonlyMap<string, string>>(new Map());
   const pending = state<ReadonlyMap<string, JsonObject>>(new Map());
   let importers: readonly ImporterInfo[] = [];
   let kinds: InspectionMethods["asset.kinds"]["result"]["kinds"] = [];
-  const claim = (path: string): FileClaim | undefined => {
-    let found: { length: number; claim: FileClaim } | undefined;
+  const claim = (path: string): Optional<FileClaim> => {
+    let found: Optional<{ length: number; claim: FileClaim }>;
     const consider = (extensions: readonly string[], claim: FileClaim) => {
       for (const e of extensions) {
         if (path.endsWith(e) && e.length > (found?.length ?? 0))
@@ -257,7 +258,7 @@ export function assetBrowser(
   const applied = new Map<string, number>();
   const waiting = new Set<() => void>();
   /** The Instance Id of the App the generations are of, as app.info gave it at the last load. */
-  let instance: string | undefined;
+  let instance: Optional<string>;
   /** How many times the App was rebuilt under the browser. */
   let builds = 0;
   /**
@@ -290,7 +291,7 @@ export function assetBrowser(
   const brokenRefs = state<readonly BrokenRef[]>([]);
   const checkRefs = async () => brokenRefs.set((await client.call("asset.broken_refs", {})).broken);
   /** The check of references waiting for file changes to stop coming. */
-  let checkLater: ReturnType<typeof setTimeout> | undefined;
+  let checkLater: Optional<ReturnType<typeof setTimeout>>;
   const relist = async () => {
     list((await client.call("asset.list", {})).paths);
     await checkRefs();
@@ -337,7 +338,7 @@ export function assetBrowser(
       first,
     );
 
-  const show = (path: string, url: string | undefined) => {
+  const show = (path: string, url: Optional<string>) => {
     const next = new Map(thumbnails.get());
     if (url === undefined) next.delete(path);
     else next.set(path, url);
@@ -367,7 +368,7 @@ export function assetBrowser(
   }
 
   /** Draws the ready Asset, requesting it first for a new attempt. */
-  async function draw(path: string, ref: string, request = true): Promise<string | undefined> {
+  async function draw(path: string, ref: string, request = true): Promise<Optional<string>> {
     const build = builds;
     const { generation } = request ? await client.call("asset.load", { ref }) : { generation: 0 };
     try {

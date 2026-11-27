@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import "./empty-state.css";
@@ -6,7 +7,7 @@ import "./empty-state.css";
 export function EmptyState(props: {
   icon: JSX.Element;
   title: string;
-  hint?: string | undefined;
+  hint?: Optional<string>;
   /** At most one default Button. */
   children?: JSX.Element;
 }): JSX.Element {

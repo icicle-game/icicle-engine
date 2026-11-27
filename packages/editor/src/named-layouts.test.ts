@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { parse } from "smol-toml";
 import { expect, test, vi } from "vitest";
 import { serializeLayout } from "./layout.ts";
@@ -5,7 +6,7 @@ import { layoutName, namedLayouts } from "./named-layouts.ts";
 import { type UserFileStore, userFiles } from "./user-files.ts";
 
 function setUp(layouts?: string) {
-  const files: { "layouts.toml"?: string | undefined } = { "layouts.toml": layouts };
+  const files: { "layouts.toml"?: Optional<string> } = { "layouts.toml": layouts };
   const store: UserFileStore = {
     load: async (name) => (name === "layouts.toml" ? files["layouts.toml"] : undefined),
     save: async (_name, text) => {

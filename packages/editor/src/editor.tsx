@@ -2,7 +2,7 @@
 
 import "virtual:dockview.css";
 import "./theme/theme.css";
-import { IcicleError } from "@icicle-engine/core/protocol-client";
+import { IcicleError, type Optional } from "@icicle-engine/core/protocol-client";
 import { type JSX, Portal, render } from "@solidjs/web";
 import {
   createEffect,
@@ -102,31 +102,32 @@ export interface EditorOptions {
    * languages in order, as `navigator.languages` gives them; without it the language commands are
    * hidden.
    */
-  readonly language?:
-    | { readonly preference: LanguagePreference; readonly system: readonly string[] }
-    | undefined;
+  readonly language?: Optional<{
+    readonly preference: LanguagePreference;
+    readonly system: readonly string[];
+  }>;
   /** Native file dialogs, where the Editor has them. */
-  readonly pickScene?: PickScene | undefined;
+  readonly pickScene?: Optional<PickScene>;
   /** Picks a Project by its Project Manifest in a native dialog: its directory, none if cancelled. */
-  readonly pickProject?:
-    | ((text: { title: string; filterName: string }) => Promise<string | undefined>)
-    | undefined;
+  readonly pickProject?: Optional<
+    (text: { title: string; filterName: string }) => Promise<Optional<string>>
+  >;
   /** Switches this window to `dir`'s Project, or to the start screen without one. */
-  readonly openProject?: ((dir: string | undefined) => Promise<void>) | undefined;
+  readonly openProject?: Optional<(dir: Optional<string>) => Promise<void>>;
   /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
-  readonly setTheme?: ((theme: Theme) => void) | undefined;
+  readonly setTheme?: Optional<(theme: Theme) => void>;
   /** The Shell's developer tools, where the Editor has them. */
-  readonly toggleDevTools?: (() => void) | undefined;
+  readonly toggleDevTools?: Optional<() => void>;
   /** Which platform's key chords the Editor takes and shows: ⌘ on macOS, Ctrl elsewhere. */
-  readonly platform?: "mac" | "other" | undefined;
+  readonly platform?: Optional<"mac" | "other">;
   /** The Scene file to open instead of the start Scene, as on a reload. */
-  readonly scene?: string | undefined;
+  readonly scene?: Optional<string>;
   /** Whether to open the Scene's recovery Scene, if it has one, as after a crash. */
-  readonly recover?: boolean | ((recoveryPath: string) => Promise<boolean>) | undefined;
+  readonly recover?: Optional<boolean | ((recoveryPath: string) => Promise<boolean>)>;
   /** Hears which Scene file is open, so a reload can open it again. */
-  readonly sceneChanged?: ((path: string | undefined) => void) | undefined;
+  readonly sceneChanged?: Optional<(path: Optional<string>) => void>;
   /** Where the Dock's popped-out panel groups open their windows: an empty page of the page's origin. */
-  readonly popoutUrl?: string | undefined;
+  readonly popoutUrl?: Optional<string>;
 }
 
 export interface Viewport {
@@ -135,7 +136,7 @@ export interface Viewport {
    * `window`: the Edit App's Windows each in a cell of the viewport, another App's `viewport` over
    * the whole viewport and its `main` in the Game view; none for any other Window.
    */
-  canvas(appId: string, window: string): HTMLCanvasElement | undefined;
+  canvas(appId: string, window: string): Optional<HTMLCanvasElement>;
 }
 
 const css = `
@@ -277,7 +278,7 @@ export function startEditor(
   }: EditorOptions,
 ): Viewport {
   /** Why the Project did not open; none while it opens or once it has. */
-  const openError = state<string | undefined>(undefined);
+  const openError = state<Optional<string>>(undefined);
   const problem = state("");
   const log = consoleLog();
   const report = (e: Error) => {
@@ -300,27 +301,27 @@ export function startEditor(
   /** The scale the Game view's Fit comes to, in percent. */
   const gamePercent = state(100);
   const cells = viewportCells(root.ownerDocument, game);
-  let owner: Owner | undefined;
-  let dockHost: HTMLDivElement | undefined;
+  let owner: Optional<Owner>;
+  let dockHost: Optional<HTMLDivElement>;
   let panels: PanelDef[] = [];
-  const dock = state<Dock | undefined>(undefined);
+  const dock = state<Optional<Dock>>(undefined);
   /** Whether the viewport panel shows, as far as the Dock is laid out. */
   const viewportShown = () => dock.get()?.shown("viewport") ?? true;
   const axes = state<GizmoAxes>("world");
   const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
   /** The shown App's statistics while they are on. */
-  const shownStats = state<ViewportStats | undefined>(undefined);
+  const shownStats = state<Optional<ViewportStats>>(undefined);
   /**
    * The document the Command Palette, or another Quick Pick, is open in: the one the focus was last
    * in as it opened.
    */
-  const paletteOpen = state<{ doc: Document; pick?: QuickPickSpec } | undefined>(undefined);
+  const paletteOpen = state<Optional<{ doc: Document; pick?: QuickPickSpec }>>(undefined);
   const layouts = namedLayouts(prefs);
   void layouts.load();
   /** What a command last told the user it did, for a while. */
   const notice = state("");
-  let noticeShown: ReturnType<typeof setTimeout> | undefined;
+  let noticeShown: Optional<ReturnType<typeof setTimeout>>;
   const notify = (message: string) => {
     notice.set(message);
     clearTimeout(noticeShown);
@@ -474,7 +475,7 @@ export function startEditor(
       error,
     });
     /** The Edit App's Session each cell's Window was last added in; `main` it always has. */
-    const added = cellIndexes.map(() => state<Session | undefined>(undefined));
+    const added = cellIndexes.map(() => state<Optional<Session>>(undefined));
     // A cell's Window, added once it first shows and kept, disabled while the cell is hidden, for
     // as long as the Edit App lasts; a rebuild carries it over, and adding it again does nothing.
     createEffect(
@@ -597,7 +598,7 @@ export function startEditor(
     // `viewport` Window through an editor camera.
     const playSession = createMemo(() => (apps.shown() === "play" ? apps.session() : undefined));
     /** The Play App's Session its `viewport` Window was last added in. */
-    const playAdded = state<Session | undefined>(undefined);
+    const playAdded = state<Optional<Session>>(undefined);
     createEffect(playSession, {
       effect: (session) => {
         if (!session) return;

@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /**
  * The editor camera: an orbit around a pivot, sent to the Edit App as a View Override. Nothing of
  * it is in the World.
@@ -16,9 +17,9 @@ export interface ViewInfo {
 export interface Projection {
   readonly kind: "perspective" | "orthographic";
   /** Perspective: radians. */
-  readonly fovY?: number | undefined;
+  readonly fovY?: Optional<number>;
   /** Orthographic: meters visible vertically. */
-  readonly height?: number | undefined;
+  readonly height?: Optional<number>;
   readonly near: number;
   readonly far: number;
 }

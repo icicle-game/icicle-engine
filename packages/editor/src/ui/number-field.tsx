@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { dragNumber } from "../drag-number.ts";
@@ -23,18 +24,18 @@ export function NumberField(props: {
   /** The accessible name. */
   label: string;
   commit: (value: number, gesture?: object) => void;
-  id?: string | undefined;
-  integer?: boolean | undefined;
+  id?: Optional<string>;
+  integer?: Optional<boolean>;
   /** How much a pixel of dragging adds; 1 for an integer, 0.1 otherwise. */
-  step?: number | undefined;
+  step?: Optional<number>;
   /** The axis letter to show and drag by, in a vector. */
-  axis?: "x" | "y" | "z" | "w" | undefined;
+  axis?: Optional<"x" | "y" | "z" | "w">;
   /** Why typed text is no value of the field, as its tooltip. */
-  invalidText?: string | undefined;
-  disabled?: boolean | undefined;
-  min?: number | undefined;
-  max?: number | undefined;
-  mixed?: boolean | undefined;
+  invalidText?: Optional<string>;
+  disabled?: Optional<boolean>;
+  min?: Optional<number>;
+  max?: Optional<number>;
+  mixed?: Optional<boolean>;
 }): JSX.Element {
   let input!: HTMLInputElement;
   const [editing, setEditing] = createSignal(false);

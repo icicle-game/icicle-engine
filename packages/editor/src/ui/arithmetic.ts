@@ -1,8 +1,9 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /**
  * The number `text` works out to, with `+ - * / ( )` and `.` as the decimal point; undefined when
  * it is not such an expression or comes to no finite number.
  */
-export function arithmetic(text: string): number | undefined {
+export function arithmetic(text: string): Optional<number> {
   const tokens = text.match(/\d*\.?\d+(?:e[+-]?\d+)?|[-+*/()]|\S/gi) ?? [];
   let at = 0;
   const sum = (): number => {

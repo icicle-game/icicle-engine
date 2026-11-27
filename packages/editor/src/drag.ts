@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { type State, state } from "./state.ts";
 
 /** An Asset as a drop takes it. */
@@ -20,9 +21,9 @@ export type Dragged =
   | {
       readonly kind: "asset";
       readonly path: string;
-      readonly asset: Promise<DroppedAsset | undefined>;
+      readonly asset: Promise<Optional<DroppedAsset>>;
     }
   | { readonly kind: "folder"; readonly path: string }
   | { readonly kind: "entities"; readonly entities: readonly number[] };
 
-export const dragged: State<Dragged | undefined> = state(undefined);
+export const dragged: State<Optional<Dragged>> = state(undefined);

@@ -18,6 +18,7 @@ import {
   inspectionMethod,
   type JsonObject,
   memoryAssetSource,
+  type Optional,
   parseDocument,
   schema,
   serveInspection,
@@ -32,7 +33,7 @@ const material: AssetKind<JsonObject> = {
   extensions: [".imaterial"],
   decode(bytes) {
     const json = parseDocument(new TextDecoder().decode(bytes)) as JsonObject;
-    if ((json.params as JsonObject | undefined)?.bad !== undefined) {
+    if ((json.params as Optional<JsonObject>)?.bad !== undefined) {
       throw Object.assign(new Error("params.bad: is bad"), {
         issues: [{ path: "params.bad", message: "is bad" }],
       });
@@ -193,7 +194,7 @@ export async function materialApp(
   let mostInFlight = 0;
   /** The previews sent while the one before had yet to take effect. */
   let early = 0;
-  let previewing: number | undefined;
+  let previewing: Optional<number>;
   const client = createInspectionClient(async (message) => {
     const { method, params } = JSON.parse(message);
     calls.push({ method, params });
