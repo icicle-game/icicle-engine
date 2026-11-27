@@ -221,8 +221,8 @@ function statusWithHost(host: string): Promise<Optional<number>> {
 
 async function write(path: string, text: string) {
   const p = await page();
-  p.send("icicle:write", { id: 1, path, base64: btoa(text) });
-  return p.next("icicle:write");
+  p.send("icicle:file", { id: 1, op: "write", path, base64: btoa(text) });
+  return p.next("icicle:file");
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
@@ -235,9 +235,19 @@ test("writes of one file at once through the Relay leave one of them whole, neve
   const long = Buffer.alloc(4 << 20, "a");
   const short = Buffer.alloc(1 << 20, "b");
   for (let i = 0; i < 4; i++) {
-    p.send("icicle:write", { id: 1, path: "out/a.bin", base64: long.toString("base64") });
-    p.send("icicle:write", { id: 2, path: "out/a.bin", base64: short.toString("base64") });
-    await Promise.all([p.next("icicle:write"), p.next("icicle:write")]);
+    p.send("icicle:file", {
+      id: 1,
+      op: "write",
+      path: "out/a.bin",
+      base64: long.toString("base64"),
+    });
+    p.send("icicle:file", {
+      id: 2,
+      op: "write",
+      path: "out/a.bin",
+      base64: short.toString("base64"),
+    });
+    await Promise.all([p.next("icicle:file"), p.next("icicle:file")]);
     const file = await readFile(join(root, "out/a.bin"));
     expect(file.equals(long) || file.equals(short)).toBe(true);
   }
@@ -246,8 +256,8 @@ test("writes of one file at once through the Relay leave one of them whole, neve
 
 async function list(dir: string) {
   const p = await page();
-  p.send("icicle:list", { id: 2, dir });
-  return p.next("icicle:list");
+  p.send("icicle:file", { id: 2, op: "list", path: dir });
+  return p.next("icicle:file");
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
@@ -266,8 +276,8 @@ test("a page lists the files under a directory of the Project root through the R
 
 async function move(from: string, to: string) {
   const p = await page();
-  p.send("icicle:move", { id: 3, from, to });
-  return p.next("icicle:move");
+  p.send("icicle:file", { id: 3, op: "move", path: from, to });
+  return p.next("icicle:file");
 }
 
 test("a page moves a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
@@ -304,8 +314,8 @@ test("a move from or to outside the Project root is refused and moves nothing", 
 
 async function remove(path: string) {
   const p = await page();
-  p.send("icicle:remove", { id: 4, path });
-  return p.next("icicle:remove");
+  p.send("icicle:file", { id: 4, op: "remove", path });
+  return p.next("icicle:file");
 }
 
 test("a page deletes a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
@@ -411,7 +421,7 @@ test("files changing under the Project's asset root reach pages as one icicle:fi
   await rm(join(root, "assets", "b.png"));
   expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/b.png"] });
   // A write through the Relay goes by a temporary file, which no page hears of.
-  p.send("icicle:write", { id: 1, path: "assets/c.txt", base64: btoa("c") });
+  p.send("icicle:file", { id: 1, op: "write", path: "assets/c.txt", base64: btoa("c") });
   expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/c.txt"] });
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
