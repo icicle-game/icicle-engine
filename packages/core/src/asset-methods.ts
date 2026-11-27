@@ -31,9 +31,9 @@ import {
   type JsonValue,
 } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
-import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
+import { isObject } from "./value-codec.ts";
 import { mergePatch } from "./world-methods.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];

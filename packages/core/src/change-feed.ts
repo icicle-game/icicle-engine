@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AnyComponent, Entity } from "./component.ts";
 import { type Changes, IcicleError } from "./protocol-client.ts";
-import { SceneId } from "./scene.ts";
+import { SceneId } from "./value-codec.ts";
 import type { StructuralChange, World, WorldData } from "./world.ts";
 
 /** The World's changes by cursor: structural ones as recorded, value ones by Chunk change ticks. */

@@ -9,6 +9,7 @@ import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
+import { previews } from "./pose-preview-state.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { SpawnedScene } from "./scene-instance.ts";
 
@@ -575,6 +576,18 @@ test("a preview lasts while the instance's next Scene loads and ends when it spa
   const { scene } = await client.call("scene.save", {});
   await client.call("scene.load", { scene, mode: "replace" });
   expect(await read(b)).toEqual([{ preview: null, instance: null }]);
+});
+
+test("scene.load in replace mode immediately ends and clears an active pose preview before the next Step", async () => {
+  const { app, client } = await puppets();
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 1 });
+  expect(previews.has(app.world)).toBe(true);
+  const { scene } = await client.call("scene.save", {});
+  await client.call("scene.load", { scene, mode: "replace" });
+  expect(previews.has(app.world)).toBe(false);
+  expect((await client.call("animation.preview_state", {})).updates).toEqual([
+    { preview: null, instance: null },
+  ]);
 });
 
 /** Hips keys translation and rotation at partly the same times; the face keys its Morph weights at others. */
