@@ -238,6 +238,10 @@ declare module "@icicle-engine/gpu" {
      * Sprite Pool slot and clear for an Instance Pool slot.
      */
     "icicle.sceneId": GraphTexture;
+    /** r32float power-of-two Reversed-Z min-depth HZB pyramid, carried across frames via history. */
+    "icicle.hzb": GraphTexture;
+    /** r32uint hardware Visibility Buffer: 0 for background, else ((visibleClusterIdx << 7) | triIdx) + 1. */
+    "icicle.visBuffer": GraphTexture;
   }
 }
 
