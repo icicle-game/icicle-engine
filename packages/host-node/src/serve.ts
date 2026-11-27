@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import {
@@ -15,7 +15,7 @@ import {
   serveInspection,
   stopDriver,
 } from "@icicle-engine/core";
-import { writeEndpointFile } from "./endpoint.ts";
+import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
 import { type AppInputs, openProject, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
@@ -90,16 +90,12 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   });
   if (options.http) {
     const send = serveHost(host, serveInspection(app, { readOnly }), { readOnly });
-    let unlist = async () => {};
+    const endpoint = project ? createEndpointFile(project.root) : undefined;
     const serving = await serveHttp(send, options.http.port ?? 15710, app.instance, async () => {
-      await unlist();
+      await endpoint?.close();
       await dispose();
     });
-    if (project) {
-      const url = serving.url as string;
-      const endpoint = { format: "icicle.endpoint@1", url, apps: ["main"] } as const;
-      unlist = await writeEndpointFile(project.root, endpoint);
-    }
+    if (endpoint) await endpoint.write(serving.url as string, ["main"]);
     return serving;
   }
 
@@ -131,25 +127,24 @@ async function serveHttp(
   instance: string,
   dispose: () => Promise<void>,
 ): Promise<Serving> {
-  const server = createServer(async (req, res) => {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname;
-    // The Relay's endpoint shape, with the one App `main`.
-    const apps = path === "/__icicle/apps";
-    if (!apps && path !== "/__icicle/rpc" && path !== "/__icicle/rpc/main")
-      return reply(res, 404, "Not found; POST to /__icicle/rpc.");
-    if (!isLocal(req)) return reply(res, 403, "Only local clients may connect.");
-    if (apps) {
-      if (req.method !== "GET") return reply(res, 405, "Use GET.");
-      res.setHeader("Content-Type", "application/json");
-      return void res.end(JSON.stringify([{ appId: "main", instance }]));
-    }
-    if (req.method !== "POST") return reply(res, 405, "POST a JSON-RPC message.");
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    const response = await send(body);
-    if (response === undefined) return reply(res, 204);
-    res.setHeader("Content-Type", "application/json");
-    res.end(response);
+  const middleware = localInspectionMiddleware({
+    apps: () => [{ appId: "main", instance }],
+    async rpc(appId, body) {
+      if (appId !== undefined && appId !== "main") {
+        return {
+          kind: "error",
+          status: 404,
+          code: -32001,
+          errorKind: "icicle.unknown_name",
+          message: `No App "${appId}".`,
+          candidates: ["main"],
+        };
+      }
+      return { kind: "response", response: await send(body) };
+    },
+  });
+  const server = createServer((req, res) => {
+    void middleware(req, res);
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
@@ -163,25 +158,4 @@ async function serveHttp(
       await closed;
     },
   };
-}
-
-function reply(res: ServerResponse, status: number, text?: string): void {
-  res.statusCode = status;
-  res.end(text);
-}
-
-const localNames = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** Rejects other sites' pages and DNS rebinding: both Host and any Origin must name this machine. */
-function isLocal(req: IncomingMessage): boolean {
-  const local = (url: string) => {
-    try {
-      const { hostname } = new URL(url);
-      return localNames.has(hostname) || hostname.endsWith(".localhost");
-    } catch {
-      return false;
-    }
-  };
-  const { host, origin } = req.headers;
-  return host !== undefined && local(`http://${host}`) && (origin === undefined || local(origin));
 }

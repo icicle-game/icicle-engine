@@ -1,49 +1,52 @@
 import type { Optional } from "@icicle-engine/types";
-import { decodeInlineAsset } from "./asset.ts";
-import { changeFeed } from "./change-feed.ts";
-import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
+import {
+  type AnyComponent,
+  type Component,
+  ComponentKind,
+  type Entity,
+  type JsonValue,
+} from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
-import { restoreInvalidPreview } from "./pose-preview-state.ts";
-import { type ComponentValues, IcicleError, type WorldOp } from "./protocol-client.ts";
+import { IcicleError } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
+import { schema } from "./schema.ts";
+import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import {
-  assetsOf,
+  commitFieldAssets,
   coverage,
   decodeFields,
+  fillOmittedEntities,
   isObject,
-  mapLeaves,
   migrated,
-  noEntities,
-  refersToEntities,
+  NO_ENTITY,
+  prepareAsset,
   SceneError,
   SceneId,
   sceneIds,
   sceneValueJson,
   sceneValueSchema,
   versioned,
-} from "./scene.ts";
-import { schema } from "./schema.ts";
-import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
+} from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
-import { applyOps, entityRef, resolveEntity, worldOp } from "./world-methods.ts";
+import {
+  applyOps,
+  entityRef,
+  type PreparedInsertOp,
+  resolveEntity,
+  worldOp,
+} from "./world-methods.ts";
 
 const snippetFormat = "icicle.components@1";
 
 const invalid = (
   path: string,
   message: string,
-  extra: { candidates?: readonly string[]; hint?: string } = {},
+  extra: { candidates?: readonly string[] } = {},
 ): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, {
     path,
     ...extra,
-  });
-
-const fromSceneError = (e: SceneError): IcicleError =>
-  invalid(e.path, e.message.slice(e.path.length + 1), {
-    ...(e.candidates && { candidates: e.candidates }),
-    ...(e.hint !== undefined && { hint: e.hint }),
   });
 
 const copyComponents = defineMethod({
@@ -126,16 +129,22 @@ const copyComponents = defineMethod({
   },
 });
 
+type PreparedEntry =
+  | { readonly kind: "pod"; readonly component: Component; readonly value: Record<string, unknown> }
+  | { readonly kind: "object"; readonly component: AnyComponent; readonly perTarget: unknown[] };
+
 /**
- * The snippet's values to insert, as `world.apply` takes them, by Component id in id order;
- * Entity fields resolve here by Scene Id. Throws SceneError at a path under `text`.
+ * Validates and prepares the snippet's Component values without touching the World or AssetStore.
+ * Entity fields resolve here by Scene Id; Asset leaves stay prepared until all Components pass.
+ * Throws SceneError at a path under `text`.
  */
-function snippetValues(
+function prepareSnippet(
   w: WorldData,
   doc: Record<string, unknown>,
   names: Optional<readonly string[]>,
+  targetCount: number,
   unresolved: string[],
-): [string, JsonValue][] {
+): PreparedEntry[] {
   const found = versioned(
     doc.versions,
     "text.versions",
@@ -152,42 +161,34 @@ function snippetValues(
     if (!(id in given)) throw invalid(`components[${i}]`, "is not in the Component Snippet");
   });
   const live = sceneIds(w);
-  const assets = () => assetsOf(w);
-  return [...new Set(ids)].sort().map((id) => {
+  return [...new Set(ids)].sort().map((id): PreparedEntry => {
     const [x, version] = found.get(id) as [AnyComponent, number];
     const path = `text.components.${id}`;
-    const json = migrated(x, version, given[id]);
-    if (x.object) return [id, json as JsonValue];
+    const json = migrated(x, version, given[id]) as JsonValue;
+    if (x.object) {
+      if (!x.serialize) throw new SceneError(path, "has no JSON form, so it cannot be written");
+      const { load } = x.serialize;
+      const perTarget = Array.from({ length: targetCount }, () =>
+        json === null ? undefined : load(json),
+      );
+      return { kind: "object", component: x, perTarget };
+    }
     const value = decodeFields(
       x.fields,
       json,
       path,
       (v, at) => {
-        if (v === null || v === "") return null;
+        if (v === null || v === "") return NO_ENTITY;
         if (typeof v !== "string") throw new SceneError(at, "must be a Scene Id");
         const t = live.get(v);
         if (t === undefined) unresolved.push(at.slice("text.".length));
-        return t ?? null;
+        return t ?? NO_ENTITY;
       },
-      (ref, at, kind) => {
-        if (ref === null) return null;
-        try {
-          if (typeof ref === "string") return assets().canonical(ref);
-          const inline = decodeInlineAsset(w.registry, assets().canonical, kind, ref);
-          assets().loadInline(inline);
-          return inline.ref;
-        } catch (e) {
-          throw new SceneError(at, (e as Error).message);
-        }
-      },
+      (ref, at, kind) => prepareAsset(w, ref, at, kind),
     );
     // A snippet names an Entity only by its Scene Id, so a field of Entities it leaves out has none.
-    for (const [name, field] of Object.entries(x.fields)) {
-      if (!(name in value) && refersToEntities(field)) {
-        value[name] = mapLeaves(field, noEntities(field), () => null);
-      }
-    }
-    return [id, value as JsonValue];
+    fillOmittedEntities(x.fields, value);
+    return { kind: "pod", component: x, value };
   });
 }
 
@@ -219,25 +220,32 @@ const pasteComponents = defineMethod({
     if (!isObject(doc)) throw invalid("text", "is not a Component Snippet");
     if (doc.format !== snippetFormat) throw invalid("text.format", `must be "${snippetFormat}"`);
     const unresolved: string[] = [];
-    let values: [string, JsonValue][];
+    let prepared: PreparedEntry[];
     try {
-      values = snippetValues(w, doc, names, unresolved);
+      prepared = prepareSnippet(w, doc, names, targets.length, unresolved);
     } catch (e) {
-      if (e instanceof SceneError) throw fromSceneError(e);
+      if (e instanceof SceneError) throw e.toInvalidParams();
       throw e;
     }
-    const ops = targets.flatMap((entity) =>
-      values.map(
-        ([id, value]): WorldOp => ({
-          op: "insert",
-          entity,
-          components: { [id]: value } as ComponentValues,
-        }),
-      ),
+    const committed = prepared.map((entry) =>
+      entry.kind === "object"
+        ? entry
+        : {
+            kind: "pod" as const,
+            component: entry.component,
+            value: commitFieldAssets(w, entry.component.fields, entry.value),
+          },
     );
-    const { inverse } = applyOps(w, ops, () => "text");
-    restoreInvalidPreview(w);
-    return { inverse, cursor: changeFeed(w).cursor(), unresolved };
+    const ops: PreparedInsertOp[] = targets.map((entity, t) => ({
+      op: "insert_prepared",
+      entity,
+      entries: committed.map((entry) => [
+        entry.component,
+        entry.kind === "object" ? entry.perTarget[t] : entry.value,
+      ]),
+    }));
+    const { inverse, cursor } = applyOps(w, ops, () => "text");
+    return { inverse, cursor, unresolved };
   },
 });
 

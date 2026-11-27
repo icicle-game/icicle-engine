@@ -1,4 +1,5 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
+import type { App } from "./app.ts";
 import { changeFeed } from "./change-feed.ts";
 import {
   type AnyComponent,
@@ -6,11 +7,13 @@ import {
   type Entity,
   type Field,
   type Fields,
+  type JsonObject,
   type JsonValue,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import { MessageKind } from "./message.ts";
+import type { HostFiles } from "./plugin.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
 import {
   type Applied,
@@ -18,32 +21,36 @@ import {
   type EntityInfo,
   type EntityRef,
   IcicleError,
+  type Scene,
   type WorldOp,
 } from "./protocol-client.ts";
 import { closest, type Kind, type Verb } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
-import {
-  assetsOf,
-  decodeFields,
-  fieldJson,
-  isObject,
-  NO_ENTITY,
-  SceneError,
-  SceneId,
-  sceneIdPattern,
-  sceneIds,
-  worldDetail,
-  worldHash,
-} from "./scene.ts";
+import { loadScene, saveScene, sceneSchema, sceneText, worldDetail, worldHash } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
+import { parseDocument, TomlValueError } from "./toml.ts";
 import { globalMatrix, Transform, transformUnder } from "./transform.ts";
+import {
+  buildSubtreeSpawnOps,
+  collectSubtree,
+  commitFieldAssets,
+  decodeFields,
+  encodeValue,
+  isObject,
+  isSceneInstance,
+  NO_ENTITY,
+  prepareAsset,
+  restorable,
+  SceneError,
+  SceneId,
+  sceneIdOf,
+  sceneIdPattern,
+  sceneIds,
+} from "./value-codec.ts";
 import type { World, WorldData } from "./world.ts";
 
 const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
-
-const sceneIdOf = (w: WorldData, e: Entity): Optional<string> =>
-  w.alive(e) && w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : undefined;
 
 const describe = (w: WorldData, e: Entity): EntityInfo => {
   const sceneId = sceneIdOf(w, e);
@@ -99,7 +106,7 @@ const invalid = (path: string, message: string): IcicleError =>
 
 /**
  * Checks the fields a POD value's JSON gives; `target` resolves each Entity given by EntityRef,
- * and each Asset reference string loads to its Asset Handle.
+ * and each Asset reference string loads to its Asset Handle once all fields pass validation.
  */
 function decodeJson(
   w: WorldData,
@@ -109,42 +116,18 @@ function decodeJson(
   target: (ref: EntityRef, path: string) => Entity,
 ): Record<string, unknown> {
   try {
-    return decodeFields(
+    const prepared = decodeFields(
       fields,
       json,
       path,
       (v, at) => (v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at)),
-      (ref, at, kind) => {
-        if (ref === null) return 0;
-        if (typeof ref !== "string") {
-          throw new SceneError(at, `must be a "${kind}" reference, not ${JSON.stringify(ref)}`);
-        }
-        try {
-          return assetsOf(w).load(ref);
-        } catch (e) {
-          throw new SceneError(at, (e as Error).message);
-        }
-      },
+      (ref, at, kind) => prepareAsset(w, ref, at, kind, false),
     );
+    return commitFieldAssets(w, fields, prepared);
   } catch (e) {
     if (!(e instanceof SceneError)) throw e;
-    const { path: at, hint, candidates } = e;
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `Invalid params: "${at}" ${e.message.slice(at.length + 1)}.`,
-      { path: at, ...(hint !== undefined && { hint }), ...(candidates && { candidates }) },
-    );
+    throw e.toInvalidParams();
   }
-}
-
-/** A value as JSON; `ref` writes each Entity it refers to, and Assets are their reference strings. */
-function encode(w: WorldData, x: Valued, value: unknown, ref: (e: Entity) => JsonValue): JsonValue {
-  if (x.object) return value === undefined ? null : (x.serialize?.save(value) ?? null);
-  const out: Record<string, JsonValue> = {};
-  for (const [name, field] of Object.entries(x.fields)) {
-    out[name] = fieldJson(w, field, (value as Record<string, unknown>)[name], ref);
-  }
-  return out;
 }
 
 /** Whether two values of a field are stored as the same words. */
@@ -189,9 +172,6 @@ export function mergePatch(target: JsonValue, patch: JsonValue, path: string): J
   return out;
 }
 
-/** Whether a value is state that travels as JSON, so an inverse can restore and expect it. */
-const restorable = (c: AnyComponent): boolean => !c.derived && (!c.object || !!c.serialize);
-
 /** The Entity's Components and their values. */
 function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
   const [archetype] = w.locate(e);
@@ -232,15 +212,25 @@ function worldMatrixOf(w: World, e: Optional<Entity>): Optional<number[]> {
   return chain.reduceRight<Optional<number[]>>((m, t) => globalMatrix(t, m), undefined);
 }
 
+/** A pre-validated, pre-decoded insert op used to write prepared Component values without re-decoding. */
+export interface PreparedInsertOp {
+  readonly op: "insert_prepared";
+  readonly entity: Entity;
+  readonly entries: readonly (readonly [AnyComponent, unknown])[];
+}
+
+/** An op accepted by `applyOps`: either a protocol `WorldOp` or a pre-decoded insert. */
+export type ApplyOp = WorldOp | PreparedInsertOp;
+
 type Inverse = (base: number) => WorldOp[];
 
 /**
- * Applies a batch of ops in order, all or nothing, and returns the ops that undo it.
+ * Runs a batch of ops in order, rolling back all writes if any op throws.
  * `pathOf(i)` is where op `i` sits in the params, for errors.
  */
-export function applyOps(
+function applyBatch(
   w: WorldData,
-  ops: readonly WorldOp[],
+  ops: readonly ApplyOp[],
   pathOf: (i: number) => string,
 ): Omit<Applied, "cursor"> {
   /** The Entity each spawn op of this batch spawned, by op index. */
@@ -257,11 +247,10 @@ export function applyOps(
       { path },
     );
   };
-  const isInstance = (e: Entity) => w.locate(e)[0].components.some((c) => c.sceneInstance);
   /** Whether a Scene Instance made `e`: one is an ancestor of it. */
   const madeByInstance = (e: Entity): boolean => {
     for (let a = w.get(e, ChildOf)?.parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
-      if (isInstance(a)) return true;
+      if (isSceneInstance(w, a)) return true;
     }
     return false;
   };
@@ -313,7 +302,7 @@ export function applyOps(
   /** Whether a value holds the fields `want` gives, or for an Object value, equals it. */
   const holds = (c: Valued, value: unknown, want: JsonValue, path: string): boolean =>
     c.object
-      ? JSON.stringify(encode(w, c, value, ref)) === JSON.stringify(want)
+      ? JSON.stringify(encodeValue(w, c, value, ref)) === JSON.stringify(want)
       : Object.entries(decodeJson(w, c.fields, want, path, target)).every(([name, v]) =>
           sameValue(c.fields[name] as Field<unknown>, v, (value as Record<string, unknown>)[name]),
         );
@@ -338,7 +327,7 @@ export function applyOps(
           `Entity ${e} does not hold the expected ${name}.`,
           {
             path: at,
-            details: { expected: want, actual: has ? encode(w, c, value, ref) : null },
+            details: { expected: want, actual: has ? encodeValue(w, c, value, ref) : null },
           },
         );
       }
@@ -350,14 +339,71 @@ export function applyOps(
     to: (e: Entity) => EntityRef,
   ): Record<string, JsonValue> => {
     const out: Record<string, JsonValue> = {};
-    for (const [c, v] of values) if (restorable(c)) out[c.id] = encode(w, c, v, to);
+    for (const [c, v] of values) if (restorable(c)) out[c.id] = encodeValue(w, c, v, to);
     return out;
   };
 
+  // Writes between Steps count as one System run, so change detection sees them.
+  w.tick = (w.tick + 1) >>> 0;
+  const results: Nullable<EntityInfo>[] = [];
+  const inverses: Inverse[] = [];
+
+  /**
+   * Runs `write` on the Entity; its inverse removes the Components the write added and
+   * restores the old values of those it changed or removed. If `write` throws partway through,
+   * records the inverse of partial changes so batch rollback restores `e`.
+   */
+  const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
+    const before = snapshot(w, e);
+    const parent = w.get(e, ChildOf)?.parent;
+    const next = nextOf(w, e);
+    const buildInverse = (): Inverse => {
+      const after = snapshot(w, e);
+      // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
+      const moved = w.get(e, ChildOf)?.parent !== parent && next !== undefined;
+      const gained = [...after.keys()].filter((c) => !before.has(c));
+      return deferred((to) => {
+        const now = (c: AnyComponent) =>
+          after.has(c) ? encodeValue(w, c, after.get(c), to) : null;
+        const restored: Record<string, JsonValue> = {};
+        const expect: Record<string, JsonValue> = {};
+        for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
+        for (const [c, old] of before) {
+          const was = encodeValue(w, c, old, to);
+          if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
+          restored[c.id] = was;
+          expect[c.id] = now(c);
+        }
+        const entity = to(e);
+        const ops: WorldOp[] = [];
+        if (gained.length > 0) {
+          ops.push({ op: "remove", entity, components: gained.map((c) => c.id), expect });
+        }
+        if (Object.keys(restored).length > 0) {
+          ops.push({
+            op: "insert",
+            entity,
+            components: restored,
+            ...(ops.length === 0 && { expect }),
+          });
+        }
+        if (moved) ops.push(backTo(to, e, parent, next));
+        return ops;
+      });
+    };
+    try {
+      write();
+    } catch (err) {
+      inverses.push(buildInverse());
+      throw err;
+    }
+    return [describe(w, e), buildInverse()];
+  };
+
   /** Applies op `i`; returns its result and its inverse as a function of where that inverse starts in a batch. */
-  const applyOne = (op: WorldOp, i: number): [Nullable<EntityInfo>, Inverse] => {
+  const applyOne = (op: ApplyOp, i: number): [Nullable<EntityInfo>, Inverse] => {
     const path = pathOf(i);
-    if ("entity" in op && op.expect) {
+    if ("expect" in op && "entity" in op && op.expect) {
       expectValues(target(op.entity, join(path, "entity")), op.expect, join(path, "expect"));
     }
     switch (op.op) {
@@ -377,41 +423,17 @@ export function applyOps(
       case "despawn": {
         const e = target(op.entity, join(path, "entity"));
         // Breadth first, like despawn itself, so each parent respawns before its children.
-        const doomed = [e];
-        const { children } = w;
-        for (const d of doomed) {
-          // A Scene Instance spawns its subtree again, so the inverse leaves the subtree out.
-          if (!w.locate(d)[0].components.some((c) => c.sceneInstance)) doomed.push(...children(d));
-        }
+        const doomed = collectSubtree(w, e);
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
         const parent = w.get(e, ChildOf)?.parent;
         const next = nextOf(w, e);
         // A field pointing at an Entity respawned later goes in after every spawn.
-        const spawns = deferred((to) => {
-          const ops: WorldOp[] = [];
-          const inserts: WorldOp[] = [];
-          for (const [n, v] of values.entries()) {
-            const components: Record<string, JsonValue> = {};
-            const ahead: Record<string, JsonValue> = {};
-            for (const [c, value] of v) {
-              if (!restorable(c)) continue;
-              let later = false;
-              const json = encode(w, c, value, (x) => {
-                if (doomed.indexOf(x) >= n) later = true;
-                return to(x);
-              });
-              (later ? ahead : components)[c.id] = json;
-            }
-            ops.push({ op: "spawn", components });
-            if (Object.keys(ahead).length > 0) {
-              inserts.push({ op: "insert", entity: to(doomed[n] as Entity), components: ahead });
-            }
-          }
+        const spawns = deferred((to) => [
+          ...buildSubtreeSpawnOps(w, doomed, values, { refOf: to }),
           // A spawn goes last among its siblings, its old place only when it was last.
-          const place = next === undefined ? [] : [backTo(to, e, parent, next)];
-          return [...ops, ...inserts, ...place];
-        });
+          ...(next === undefined ? [] : [backTo(to, e, parent, next)]),
+        ]);
         w.despawn(e);
         const inverse: Inverse = (base) => {
           for (const [n, d] of doomed.entries()) respawns.set(d, base + n);
@@ -424,6 +446,11 @@ export function applyOps(
         const inits = decodeAll(op.components, join(path, "components"));
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
+        });
+      }
+      case "insert_prepared": {
+        return change(op.entity, () => {
+          for (const [c, value] of op.entries) insert(op.entity, c, value);
         });
       }
       case "remove": {
@@ -450,7 +477,7 @@ export function applyOps(
           const at = join(join(path, "components"), name);
           const c = componentNamed(w, name, at);
           if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
-          const current = encode(w, c, w.get(e, c as never), (x) => x);
+          const current = encodeValue(w, c, w.get(e, c as never), (x) => x);
           return [c, decode(c, mergePatch(current, patch, at), at)] as const;
         });
         return change(e, () => {
@@ -467,7 +494,7 @@ export function applyOps(
             "was made by a Scene Instance, whose Scene places it",
           );
         }
-        if (parent !== undefined && (isInstance(parent) || madeByInstance(parent))) {
+        if (parent !== undefined && (isSceneInstance(w, parent) || madeByInstance(parent))) {
           throw invalid(join(path, "parent"), "is a Scene Instance or was made by one");
         }
         for (let a = parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
@@ -512,8 +539,8 @@ export function applyOps(
                 {
                   op: "insert" as const,
                   entity: to(e),
-                  components: { [Transform.id]: encode(w, Transform, old, to) },
-                  expect: { [Transform.id]: encode(w, Transform, now, to) },
+                  components: { [Transform.id]: encodeValue(w, Transform, old, to) },
+                  expect: { [Transform.id]: encodeValue(w, Transform, now, to) },
                 },
               ]
             : []),
@@ -529,7 +556,7 @@ export function applyOps(
             `Resource ${r.id} does not hold the expected value.`,
             {
               path: join(path, "expect"),
-              details: { expected: op.expect, actual: encode(w, r, was, ref) },
+              details: { expected: op.expect, actual: encodeValue(w, r, was, ref) },
             },
           );
         }
@@ -539,8 +566,8 @@ export function applyOps(
           {
             op: "set_resource",
             resource: r.id,
-            value: encode(w, r, was, to),
-            expect: encode(w, r, is, to),
+            value: encodeValue(w, r, was, to),
+            expect: encodeValue(w, r, is, to),
           },
         ]);
         return [null, inverse];
@@ -548,53 +575,7 @@ export function applyOps(
     }
     throw new Error(`Unknown op "${(op as WorldOp).op}".`);
   };
-  /**
-   * Runs `write` on the Entity; its inverse removes the Components the write added and
-   * restores the old values of those it changed or removed.
-   */
-  const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
-    const before = snapshot(w, e);
-    const parent = w.get(e, ChildOf)?.parent;
-    const next = nextOf(w, e);
-    write();
-    const after = snapshot(w, e);
-    // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
-    const moved = w.get(e, ChildOf)?.parent !== parent && next !== undefined;
-    const gained = [...after.keys()].filter((c) => !before.has(c));
-    const inverse = deferred((to) => {
-      const now = (c: AnyComponent) => (after.has(c) ? encode(w, c, after.get(c), to) : null);
-      const restored: Record<string, JsonValue> = {};
-      const expect: Record<string, JsonValue> = {};
-      for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
-      for (const [c, old] of before) {
-        const was = encode(w, c, old, to);
-        if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
-        restored[c.id] = was;
-        expect[c.id] = now(c);
-      }
-      const entity = to(e);
-      const ops: WorldOp[] = [];
-      if (gained.length > 0) {
-        ops.push({ op: "remove", entity, components: gained.map((c) => c.id), expect });
-      }
-      if (Object.keys(restored).length > 0) {
-        ops.push({
-          op: "insert",
-          entity,
-          components: restored,
-          ...(ops.length === 0 && { expect }),
-        });
-      }
-      if (moved) ops.push(backTo(to, e, parent, next));
-      return ops;
-    });
-    return [describe(w, e), inverse];
-  };
 
-  // Writes between Steps count as one System run, so change detection sees them.
-  w.tick = (w.tick + 1) >>> 0;
-  const results: Nullable<EntityInfo>[] = [];
-  const inverses: Inverse[] = [];
   const undo = (): WorldOp[] => {
     const inverse: WorldOp[] = [];
     for (const of of inverses.reverse()) inverse.push(...of(inverse.length));
@@ -608,10 +589,24 @@ export function applyOps(
     });
   } catch (e) {
     // Undo the ops that went in, so a failed batch leaves the World as it was.
-    applyOps(w, undo(), () => "");
+    applyBatch(w, undo(), () => "");
     throw e;
   }
   return { results, inverse: undo() };
+}
+
+/**
+ * Applies a batch of ops in order, all or nothing, ends any pose preview invalidated by the
+ * write, and returns the results, inverse ops, and Change Feed cursor.
+ */
+export function applyOps(
+  w: WorldData,
+  ops: readonly ApplyOp[],
+  pathOf: (i: number) => string,
+): Applied {
+  const done = applyBatch(w, ops, pathOf);
+  restoreInvalidPreview(w);
+  return { ...done, cursor: changeFeed(w).cursor() };
 }
 
 /** An Entity number or a Scene Id, as Inspection Method params take Entities. */
@@ -683,10 +678,12 @@ const single = <K extends OpName>(op: K, id: string, summary: string): DefinedMe
     params: schema.object(opShapes[op]) as Schema<Record<string, unknown>>,
     result: schema.object({ ...entityShape, ...applied }) as never,
     handle(params, app) {
-      const w = app.world as WorldData;
-      const { results, inverse } = applyOps(w, [{ op, ...params } as WorldOp], () => "");
-      restoreInvalidPreview(w);
-      return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
+      const { results, inverse, cursor } = applyOps(
+        app.world as WorldData,
+        [{ op, ...params } as WorldOp],
+        () => "",
+      );
+      return { ...(results[0] as EntityInfo), inverse, cursor };
     },
   }) as unknown as DefinedMethod;
 
@@ -728,11 +725,7 @@ const worldApply = defineMethod({
     results: schema.array(schema.union(entityInfo, schema.null())),
     ...applied,
   }),
-  handle({ ops }, app) {
-    const done = applyOps(app.world as WorldData, ops, (i) => `ops[${i}]`);
-    restoreInvalidPreview(app.world);
-    return { ...done, cursor: changeFeed(app.world).cursor() };
-  },
+  handle: ({ ops }, app) => applyOps(app.world as WorldData, ops, (i) => `ops[${i}]`),
 });
 
 const worldSpawnEntity = single(
@@ -747,11 +740,8 @@ const worldSpawnEntity = single(
  * Scene Id gets `<id without -n>-<lowest free n>`. The copy goes right after the original.
  */
 function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
-  // Breadth first, so each parent spawns before its children; a Scene Instance spawns its own.
-  const subtree = [root];
-  for (const e of subtree) {
-    if (!w.locate(e)[0].components.some((c) => c.sceneInstance)) subtree.push(...w.children(e));
-  }
+  const subtree = collectSubtree(w, root);
+  const indexOf = new Map(subtree.map((e, i) => [e, i]));
   const taken = new Set(sceneIds(w).keys());
   const fresh = (id: string): string => {
     const base = id.replace(/-\d+$/, "");
@@ -760,29 +750,17 @@ function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
     taken.add(`${base}-${n}`);
     return `${base}-${n}`;
   };
-  const spawns: WorldOp[] = [];
-  const inserts: WorldOp[] = [];
-  subtree.forEach((e, i) => {
-    const components: Record<string, JsonValue> = {};
-    const ahead: Record<string, JsonValue> = {};
-    for (const [c, value] of snapshot(w, e)) {
-      if (!restorable(c) || c === SceneId) continue;
-      let later = false;
-      const json = encode(w, c, value, (x) => {
-        const j = subtree.indexOf(x);
-        if (j >= i) later = true;
-        return j < 0 ? x : `~${j}`;
-      });
-      (later ? ahead : components)[c.id] = json;
-    }
-    const sceneId = sceneIdOf(w, e);
-    spawns.push({
-      op: "spawn",
-      components,
-      ...(sceneId !== undefined && { sceneId: fresh(sceneId) }),
-    });
-    if (Object.keys(ahead).length > 0)
-      inserts.push({ op: "insert", entity: `~${i}`, components: ahead });
+  const snapshots = subtree.map((e) => snapshot(w, e));
+  const ops = buildSubtreeSpawnOps(w, subtree, snapshots, {
+    refOf: (x) => {
+      const j = indexOf.get(x);
+      return j === undefined ? x : `~${j}`;
+    },
+    includeSceneId: false,
+    sceneIdFor: (e) => {
+      const id = sceneIdOf(w, e);
+      return id === undefined ? undefined : fresh(id);
+    },
   });
   const place: WorldOp = {
     op: "reparent",
@@ -790,7 +768,7 @@ function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
     parent: w.get(root, ChildOf)?.parent ?? null,
     before: nextOf(w, root) ?? null,
   };
-  return [...spawns, ...inserts, place];
+  return [...ops, place];
 }
 
 const worldDuplicate = defineMethod({
@@ -803,9 +781,8 @@ const worldDuplicate = defineMethod({
   handle({ entity }, app) {
     const w = app.world as WorldData;
     const ops = duplicateOps(w, resolveEntity(w, entity, "entity"));
-    const { results, inverse } = applyOps(w, ops, () => "entity");
-    restoreInvalidPreview(w);
-    return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
+    const { results, inverse, cursor } = applyOps(w, ops, () => "entity");
+    return { ...(results[0] as EntityInfo), inverse, cursor };
   },
 });
 
@@ -818,7 +795,7 @@ function readComponents(
   const [archetype] = w.locate(e);
   const out: Record<string, JsonValue> = {};
   for (const c of only ?? archetype.components) {
-    if (archetype.has(c)) out[c.id] = encode(w, c, w.get(e, c as never), (x) => x);
+    if (archetype.has(c)) out[c.id] = encodeValue(w, c, w.get(e, c as never), (x) => x);
   }
   return out;
 }
@@ -902,7 +879,7 @@ const worldGetResources = defineMethod({
     ];
     return {
       resources: Object.fromEntries(
-        all.map((r) => [r.id, encode(w, r, w.resource(r as never), (x) => x)]),
+        all.map((r) => [r.id, encodeValue(w, r, w.resource(r as never), (x) => x)]),
       ),
     };
   },
@@ -918,8 +895,8 @@ const worldInsertResources = defineMethod({
     const ops = Object.entries(resources).map(
       ([resource, value]): WorldOp => ({ op: "set_resource", resource, value }),
     );
-    const { inverse } = applyOps(app.world as WorldData, ops, () => "resources");
-    return { inverse, cursor: changeFeed(app.world).cursor() };
+    const { inverse, cursor } = applyOps(app.world as WorldData, ops, () => "resources");
+    return { inverse, cursor };
   },
 });
 
@@ -1014,4 +991,98 @@ export const worldMethods: readonly DefinedMethod[] = [
   worldInsertResources,
   worldWriteMessages,
   worldChanges,
+] as never;
+
+const sceneJson = schema.raw<Scene>({ type: "object" }, (v, path) =>
+  isObject(v) ? undefined : { path, message: "must be an object" },
+);
+
+function filesOf(app: App): HostFiles {
+  const { files } = app.host;
+  if (files) return files;
+  throw new IcicleError("icicle.bad_state", "This Host has no files to read or write a Scene in.", {
+    hint: "Pass the Scene itself instead of a path.",
+  });
+}
+
+async function readSceneFile(app: App, path: string): Promise<Scene> {
+  const files = filesOf(app);
+  try {
+    return parseDocument(new TextDecoder().decode(await files.read(path))) as unknown as Scene;
+  } catch (e) {
+    const message = `Invalid params: cannot read the Scene "${path}": ${(e as Error).message}`;
+    throw new IcicleError("icicle.invalid_params", message, { path: "path" });
+  }
+}
+
+/** The `scene.*` Inspection Methods. */
+export const sceneMethods: readonly DefinedMethod[] = [
+  defineMethod({
+    id: "scene.schema",
+    summary: "Gives the JSON Schema of this App's Scene files.",
+    effect: "read",
+    params: schema.empty(),
+    result: schema.raw<JsonObject>({ type: "object" }),
+    handle: (_, app) => sceneSchema(app.registry),
+  }),
+  defineMethod({
+    id: "scene.save",
+    summary:
+      "Saves the World as a Scene, covering what the World Hash covers, and lists what it cannot cover.",
+    effect: "read",
+    params: schema.object({ path: schema.optional(schema.string()) }),
+    result: schema.object({
+      scene: schema.optional(sceneJson),
+      path: schema.optional(schema.string()),
+      uncovered: schema.array(schema.string()),
+    }),
+    async handle({ path }, app) {
+      let saved: ReturnType<typeof saveScene>;
+      let text: string;
+      try {
+        saved = saveScene(app.world);
+        if (path === undefined) return saved;
+        text = sceneText(saved.scene, app.registry);
+      } catch (e) {
+        if (!(e instanceof SceneError || e instanceof TomlValueError)) throw e;
+        throw new IcicleError("icicle.bad_state", `The World cannot be saved: ${e.message}.`, {
+          path: e.path,
+        });
+      }
+      await filesOf(app).write(path, new TextEncoder().encode(text));
+      return { path, uncovered: saved.uncovered };
+    },
+  }),
+  defineMethod({
+    id: "scene.load",
+    summary:
+      "Loads a Scene: replace despawns every Entity first, additive fails on a Scene Id already in use.",
+    effect: "write",
+    params: schema.object({
+      scene: schema.optional(sceneJson),
+      path: schema.optional(schema.string()),
+      mode: schema.enum("replace", "additive"),
+    }),
+    result: schema.object({ entities: schema.array(schema.integer()) }),
+    async handle({ scene: given, path, mode }, app) {
+      if ((given === undefined) === (path === undefined)) {
+        throw new IcicleError(
+          "icicle.invalid_params",
+          "Invalid params: give one of scene and path.",
+        );
+      }
+      const scene = given ?? (await readSceneFile(app, path as string));
+      const w = app.world as WorldData;
+      // Writes between Steps count as one System run, so change detection sees them.
+      w.tick = (w.tick + 1) >>> 0;
+      try {
+        const entities = loadScene(w, scene, mode);
+        restoreInvalidPreview(w);
+        return { entities };
+      } catch (e) {
+        if (!(e instanceof SceneError)) throw e;
+        throw e.toInvalidParams("scene");
+      }
+    },
+  }),
 ] as never;

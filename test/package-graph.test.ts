@@ -13,14 +13,15 @@ const allowedEdges: Record<string, readonly string[]> = {
   "physics-jolt": ["core", "physics"],
   importers: ["core", "render"],
   "host-browser": ["core"],
-  "host-node": ["core"],
-  cli: ["core", "host-node"],
+  "host-node": ["core", "node-io"],
+  "node-io": ["core"],
+  cli: ["core", "host-node", "node-io"],
   mcp: ["cli", "core", "host-node"],
-  vite: ["core"],
+  vite: ["core", "node-io"],
   editor: ["core"],
-  "editor-electron": ["core", "host-browser", "vite", "editor"],
+  "editor-electron": ["core", "host-browser", "node-io", "vite", "editor"],
 };
-const examplesMayNotUseAtRuntime = ["host-node", "cli", "mcp"];
+const examplesMayNotUseAtRuntime = ["host-node", "node-io", "cli", "mcp"];
 const scope = "@icicle-engine/";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -116,6 +117,11 @@ test("types has no runtime dependencies", () => {
 test("core's only third-party runtime dependency is its TOML parser", () => {
   const core = packages.find((p) => p.dir === "core");
   expect(core?.runtime.filter((d) => !d.startsWith(scope))).toEqual(["smol-toml"]);
+});
+
+test("node-io has no third-party runtime dependencies", () => {
+  const nodeIo = packages.find((p) => p.dir === "node-io");
+  expect(nodeIo?.runtime.filter((d) => !d.startsWith(scope))).toEqual([]);
 });
 
 test("webgpu is a dependency of host-node only", () => {

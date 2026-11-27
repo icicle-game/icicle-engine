@@ -13,6 +13,7 @@
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/editor": "workspace:^",
     "@icicle-engine/host-browser": "workspace:^",
+    "@icicle-engine/node-io": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@solidjs/vite-plugin": "catalog:",
     "smol-toml": "catalog:",

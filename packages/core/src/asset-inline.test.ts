@@ -14,8 +14,9 @@ import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
-import { loadScene, SceneError, SceneId, saveScene, sceneIds, worldHash } from "./scene.ts";
+import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
+import { SceneError, SceneId, sceneIds } from "./value-codec.ts";
 
 interface NoteData {
   readonly text: string;

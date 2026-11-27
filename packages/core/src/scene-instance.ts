@@ -1,7 +1,8 @@
-import type { Optional } from "@icicle-engine/types";
+import type { Nullable, Optional } from "@icicle-engine/types";
 import {
   AssetEvent,
   type AssetHandle,
+  type AssetStore,
   AssetsResource,
   applyAssetLoads,
   asset,
@@ -18,11 +19,15 @@ import {
   u32,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { isObject, loadScene, type Scene, sceneText } from "./scene.ts";
+import { IcicleError, type SceneInstanceState } from "./protocol-client.ts";
+import { loadScene, type Scene, sceneText } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { defineSystem, logger, type PlacedSystem, readMessages, world } from "./system.ts";
 import { parseDocument } from "./toml.ts";
-import type { WorldData } from "./world.ts";
+import { isObject } from "./value-codec.ts";
+import type { World, WorldData } from "./world.ts";
+
+export type { SceneInstanceState } from "./protocol-client.ts";
 
 const inlineAssets = new WeakMap<JsonObject, AssetHandle>();
 
@@ -160,3 +165,55 @@ export const spawnSceneInstances: PlacedSystem = defineSystem({
     }
   },
 });
+
+/** The state of the Scene Instance `e`, or null when it is not one. */
+function ownInstanceState(world: World, e: Entity): Nullable<SceneInstanceState> {
+  const scene = world.get(e, SceneInstance)?.scene;
+  if (scene === undefined) return null;
+  const unavailable = (reason: string) => ({ entity: e, state: "unavailable" as const, reason });
+  if (scene === 0) return unavailable(`Scene Instance ${e} has no Scene.`);
+  const spawned = world.get(e, SpawnedScene);
+  // A failed reload or a Release keeps the subtree spawned from the Scene.
+  if (spawned?.scene === scene && spawned.spawn !== 0) return { entity: e, state: "ready" };
+  const { ref, state, pending, error } = (world.resource(AssetsResource) as AssetStore).info(scene);
+  if (state === "failed" && !pending) return unavailable(`Scene ${ref} failed: ${error}`);
+  if (state === "released" && !pending) return unavailable(`Scene ${ref} is released.`);
+  if (spawned?.scene === scene && !pending) {
+    return unavailable(`Spawning Scene ${ref} failed; the log says why.`);
+  }
+  return { entity: e, state: "loading" };
+}
+
+/** The state of Scene Instance `root` and any nested Scene Instances under it, or null when `root` is not one. */
+export function instanceState(world: World, root: Entity): Nullable<SceneInstanceState> {
+  let state = ownInstanceState(world, root);
+  if (state?.state !== "ready") return state;
+  const pending: Entity[] = [...world.children(root)].reverse();
+  for (let child = pending.pop(); child !== undefined; child = pending.pop()) {
+    const nested = ownInstanceState(world, child);
+    if (nested?.state === "unavailable") return { ...nested, entity: root };
+    if (nested?.state === "loading") state = { entity: root, state: "loading" };
+    const children = world.children(child);
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i] as Entity);
+  }
+  return state;
+}
+
+/** Throws unless `root` is a Scene Instance that has spawned its Scene (and any nested Scene Instances). */
+export function readyInstance(world: World, root: Entity): void {
+  const instance = instanceState(world, root);
+  if (!instance) {
+    throw new IcicleError(
+      "icicle.invalid_params",
+      `Invalid params: "entity" is Entity ${root}, which is not a Scene Instance.`,
+      { path: "entity" },
+    );
+  }
+  if (instance.state !== "ready") {
+    throw new IcicleError(
+      "icicle.bad_state",
+      instance.reason ?? `Scene Instance ${root} has not spawned its Scene.`,
+      { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
+    );
+  }
+}

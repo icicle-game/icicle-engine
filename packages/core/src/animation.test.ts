@@ -21,10 +21,11 @@ import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
-import { SceneId, saveScene, worldHash } from "./scene.ts";
+import { saveScene, worldHash } from "./scene.ts";
 import { Last, PostUpdate } from "./schedule.ts";
 import { defineSystem, readMessages, SystemKind } from "./system.ts";
 import { Transform } from "./transform.ts";
+import { SceneId } from "./value-codec.ts";
 
 const HIPS = targetId("Hips");
 

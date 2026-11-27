@@ -14,13 +14,13 @@ import type {
 } from "@icicle-engine/gpu";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
-import { type ViewMode, viewModeOf, viewModes } from "../extract/view-mode.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
+import { type ViewMode, viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
@@ -730,7 +730,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
     words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
-    const mode = viewModes.indexOf(viewModeOf(views, view.id));
+    const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
     new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
     words[124] = forwardPlus.time;
     words[125] = view.viewport[2] / view.viewport[3];
@@ -1074,7 +1074,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     after: ["icicle.opaque"],
     before: ["icicle.outline"],
     setup(graph, context) {
-      const mode = viewModeOf(views, context.id);
+      const mode = views.modes?.get(context.id) ?? "lit";
       if (mode !== "wireframe" && mode !== "litWireframe") return;
       const color = graph.published("icicle.sceneColor") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
@@ -1094,7 +1094,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     after: ["icicle.opaque"],
     before: ["icicle.tonemap"],
     setup(graph, context) {
-      if (viewModeOf(views, context.id) === "wireframe") return;
+      if ((views.modes?.get(context.id) ?? "lit") === "wireframe") return;
       const color = graph.published("icicle.sceneColor") as GraphTexture;
       const id = graph.published("icicle.sceneId") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
