@@ -178,6 +178,7 @@ export {
   type MeshData,
 } from "./pools/geometry-pool.ts";
 export { InstancePool, type InstanceRecord, instancePoolLibrary } from "./pools/instance-pool.ts";
+export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
 export type {
   LinkedShader,
   ShaderLibrary,
