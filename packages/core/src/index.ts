@@ -256,6 +256,7 @@ export {
   type Query,
   type QuerySpec,
   query,
+  type RowLocation,
   read,
   type Term,
   type TermAccess,
