@@ -257,30 +257,29 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     }
     expect(app.world.get(cube, Transform)?.translation[0]).toBeGreaterThan(1.15);
 
-    // 3. Open Slide-Up Frosted-Glass Bottom Drawers via Floating Dock pills + Right Material LookDev tab.
-    clickNode("dock-pill-timeline");
+    // 3. Switch Unity Bottom Dock tabs (Timeline, VFX Graph, Profiler) and Right Material tab.
+    clickNode("dock-tab-bottom-group-timeline");
     expect(editorState.activeDrawer).toBe("timeline");
     clickNode("timeline-btn-key");
     expect(editorState.timeline.tracks.length).toBe(1);
 
-    clickNode("dock-pill-vfx-graph");
+    clickNode("dock-tab-bottom-group-vfx-graph");
     expect(editorState.activeDrawer).toBe("vfx-graph");
     expect(tree.findLayout("vfx-card-vfx-spawn")).toBeDefined();
 
-    clickNode("right-tab-material");
+    clickNode("dock-tab-inspector-group-material");
     expect(editorState.rightTab).toBe("material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
 
-    clickNode("dock-pill-profiler");
+    clickNode("dock-tab-bottom-group-profiler");
     expect(editorState.activeDrawer).toBe("profiler");
     expect(tree.findLayout("prof-frame")).toBeDefined();
     expect(tree.findLayout("prof-spark-box")).toBeDefined();
 
-    // Clicking active dock pill collapses the drawer back to full-bleed 3D canvas!
-    clickNode("dock-pill-profiler");
-    expect(editorState.activeDrawer).toBeNull();
+    clickNode("dock-tab-bottom-group-assets");
+    expect(editorState.activeDrawer).toBe("assets");
 
-    // 3b. Open & close Ctrl+K Command Palette + toggle Zen Focus Mode!
+    // 3b. Open & close Ctrl+K Command Palette + toggle Maximize Scene (Zen)!
     clickNode("editor-btn-cmd");
     expect(editorState.commandPaletteOpen).toBe(true);
     expect(tree.findLayout("editor-command-palette")).toBeDefined();
@@ -289,10 +288,10 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
 
     clickNode("editor-btn-zen");
     expect(editorState.zenMode).toBe(true);
-    expect(tree.findLayout("island-outliner")).toBeUndefined();
+    expect(tree.findLayout("editor-hierarchy-tree")).toBeUndefined();
     clickNode("editor-btn-zen");
     expect(editorState.zenMode).toBe(false);
-    expect(tree.findLayout("island-outliner")).toBeDefined();
+    expect(tree.findLayout("editor-hierarchy-tree")).toBeDefined();
 
     // 4. Open sleek Upscaler Popover, enable FSR2 Performance, and verify 3D upscaling NEVER affects Editor UI!
     clickNode("editor-btn-upscale-menu");
@@ -305,12 +304,14 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.upscaleQuality).toBe("performance");
     expect(editorState.errorBanner).toBeUndefined();
 
-    // Verify 3D view renders at reduced internal renderSize while the Editor HUD stays strictly native 960x540 with zero upscaling.
+    // Verify 3D Scene View renders inside the docked Scene pane at reduced internal renderSize,
+    // while the Editor HUD stays strictly native 960x540 with zero upscaling.
     const views = app.world.resource(RenderViews);
     const view3d = views?.views.find((v) => v.window === "main" && v.path.id !== "icicle.ui");
     const viewUi = views?.views.find((v) => v.window === "main" && v.path.id === "icicle.ui");
     expect(view3d?.upscaling?.backend).toBe("wgsl-fsr");
-    expect((view3d?.renderSize?.[0] ?? 960) < 960).toBe(true);
+    expect((view3d?.renderSize?.[0] ?? 960) < (view3d?.viewport[2] ?? 960)).toBe(true);
+    expect((view3d?.viewport[0] ?? 0) > 100).toBe(true);
     expect(viewUi?.upscaling).toBeUndefined();
     expect(viewUi?.renderSize).toBeUndefined();
     expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);

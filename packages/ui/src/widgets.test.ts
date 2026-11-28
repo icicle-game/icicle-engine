@@ -164,10 +164,10 @@ describe("engine editor GPU UI widget suite", () => {
         .sort((a, b) => a.y - b.y);
       expect(visibleRows.length).toBeGreaterThanOrEqual(8);
       for (let i = 0; i < visibleRows.length; i++) {
-        expect(visibleRows[i]?.height).toBe(28);
+        expect(visibleRows[i]?.height).toBe(22);
         if (i > 0) {
           const pitch = (visibleRows[i]?.y ?? 0) - (visibleRows[i - 1]?.y ?? 0);
-          expect(pitch).toBe(28);
+          expect(pitch).toBe(22);
         }
       }
     }

@@ -62,19 +62,19 @@ export function buildMaterialPanelUi(options: {
         alignItems: "stretch",
       },
       children: [
-        // Live 3D lit sphere preview pedestal card
+        // Live 3D lit sphere preview stage (Unity Material Inspector style)
         {
           id: "mat-preview-card",
           kind: "box",
           style: {
             width: "100%",
-            padding: 12,
+            padding: 10,
             gap: 12,
             flexDirection: "row",
             alignItems: "center",
-            borderRadius: theme.radiusMd,
+            borderRadius: theme.radiusSm,
             backgroundColor: theme.bgInput,
-            borderColor: theme.borderSubtle,
+            borderColor: theme.border,
             borderWidth: 1,
           },
           children: [
@@ -82,8 +82,8 @@ export function buildMaterialPanelUi(options: {
               id: "mat-swatch",
               kind: "box",
               style: {
-                width: 72,
-                height: 72,
+                width: 68,
+                height: 68,
                 backgroundColor: [state.baseColor[0], state.baseColor[1], state.baseColor[2], 1],
                 materialSphere: {
                   metallic: state.metallic,

@@ -16,7 +16,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import { Camera, MeshRenderer, RenderViews, type ViewMode, viewModes } from "@icicle-engine/render";
-import type { DockNode } from "./dock.ts";
+import { buildDockUi, type DockNode, setDockActiveTab } from "./dock.ts";
 import { buildTransformGizmoUi, type GizmoAxis, type GizmoMode } from "./editor-gizmo.ts";
 import {
   buildMaterialPanelUi,
@@ -44,10 +44,12 @@ import { type UiColor, type UiNode, UiTree } from "./ui-tree.ts";
 import {
   buildCheckbox,
   buildCollapsibleSection,
+  buildMenuBar,
   buildProfilerBar,
   buildScrollView,
   buildTreeView,
   buildVec3Field,
+  type MenuSpec,
   type TreeItemSpec,
 } from "./widgets.ts";
 
@@ -58,6 +60,7 @@ export type EditorWorkspaceMode = "scene" | "lookdev" | "vfx" | "anim";
 export type EditorDrawerTab = "assets" | "timeline" | "vfx-graph" | "profiler" | "console";
 export type EditorRightTab = "inspector" | "material";
 export type EditorEntityTypeFilter = "all" | "camera" | "mesh";
+export type EditorAssetFolder = "all" | "scenes" | "models" | "materials" | "vfx";
 
 export interface GpuEditorOptions {
   /** Window id hosting the GPU Editor; defaults to `"main"`. */
@@ -66,9 +69,9 @@ export interface GpuEditorOptions {
   readonly theme?: Optional<"dark" | "light">;
   /** Initial global UI scale factor (`0.75` .. `1.75`); defaults to `1.0`. */
   readonly uiScale?: Optional<number>;
-  /** Optional list of project asset labels shown in the Content Drawer grid. */
+  /** Optional list of project asset labels shown in the Project Browser. */
   readonly assetLabels?: Optional<readonly string[]>;
-  /** Optional custom spawn callback for the "+ Spawn" Outliner button. */
+  /** Optional custom spawn callback for the Hierarchy Create button. */
   readonly onSpawnEntity?: Optional<(world: World) => Entity>;
 }
 
@@ -78,6 +81,7 @@ export interface GpuEditorState {
   workspace: EditorWorkspaceMode;
   rightTab: EditorRightTab;
   activeDrawer: Nullable<EditorDrawerTab>;
+  assetFolder: EditorAssetFolder;
   openPopover: Nullable<"upscale" | "scale">;
   uiScale: number;
   physicalWidth: number;
@@ -108,6 +112,8 @@ export interface GpuEditorState {
   logs: string[];
   frameHistoryMs: number[];
   viewportRect: LayoutRect;
+  lastSyncedCamViewport: string;
+  lastMain3dViewportKey: string;
   width: number;
   height: number;
   tree: UiTree;
@@ -119,15 +125,73 @@ export interface GpuEditorState {
 export const GpuEditorStateResource: ObjectResource<GpuEditorState> =
   defineObjectResource<GpuEditorState>("icicle.GpuEditorState", { state: false });
 
-/** Preserved dock tree factory for custom docked extensions. */
+/**
+ * Authentic Unity 6 Default Dock Layout:
+ * - Left/Center (78%) split vertically into Top (70%: Hierarchy 22% | Scene/Game 78%)
+ *   and Bottom (30%: Project | Console | Animation | VFX | Profiler)
+ * - Right (22%, full height): Inspector | Material
+ */
 export function createDefaultEditorDock(): DockNode {
   return {
-    kind: "tabs",
-    id: "viewport-dock",
-    transparentBody: true,
-    tabs: [{ id: "viewport", title: "3D 视口" }],
-    activeTabId: "viewport",
+    kind: "split",
+    id: "root-h",
+    direction: "horizontal",
+    ratio: 0.77,
+    first: {
+      kind: "split",
+      id: "main-v",
+      direction: "vertical",
+      ratio: 0.69,
+      first: {
+        kind: "split",
+        id: "top-h",
+        direction: "horizontal",
+        ratio: 0.22,
+        first: {
+          kind: "tabs",
+          id: "hierarchy-group",
+          tabs: [{ id: "hierarchy", title: "层级 Hierarchy" }],
+          activeTabId: "hierarchy",
+        },
+        second: {
+          kind: "tabs",
+          id: "viewport-group",
+          transparentBody: true,
+          tabs: [
+            { id: "viewport", title: "场景 Scene" },
+            { id: "game", title: "游戏 Game" },
+          ],
+          activeTabId: "viewport",
+        },
+      },
+      second: {
+        kind: "tabs",
+        id: "bottom-group",
+        tabs: [
+          { id: "assets", title: "项目 Project" },
+          { id: "console", title: "控制台 Console" },
+          { id: "timeline", title: "时间轴 Animation" },
+          { id: "vfx-graph", title: "特效图 VFX" },
+          { id: "profiler", title: "性能 Profiler" },
+        ],
+        activeTabId: "assets",
+      },
+    },
+    second: {
+      kind: "tabs",
+      id: "inspector-group",
+      tabs: [
+        { id: "inspector", title: "检视器 Inspector" },
+        { id: "material", title: "材质 Material" },
+      ],
+      activeTabId: "inspector",
+    },
   };
+}
+
+function findActiveTabInGroup(root: DockNode, groupId: string): Optional<string> {
+  if (root.kind === "tabs") return root.id === groupId ? root.activeTabId : undefined;
+  return findActiveTabInGroup(root.first, groupId) ?? findActiveTabInGroup(root.second, groupId);
 }
 
 function collectEntityTreeItems(
@@ -195,42 +259,39 @@ function wrapToastMessage(text: string, maxCols = 48): string {
   return out.slice(0, 3).join("\n");
 }
 
-function glassSurfaceStyle(
-  theme: UiTheme,
-  radius: number,
-  shadowBlur = 20,
-): {
-  readonly backgroundColor: UiColor;
-  readonly backdropBlur: number;
-  readonly borderColor: UiColor;
-  readonly borderWidth: number;
-  readonly borderRadius: number;
-  readonly shadowBlur: number;
-  readonly shadowOffsetY: number;
-  readonly shadowColor: UiColor;
-  readonly topHighlight: number;
-} {
-  return {
-    backgroundColor: theme.glassBg,
-    backdropBlur: 1,
-    borderColor: theme.glassBorder,
-    borderWidth: 1,
-    borderRadius: radius,
-    shadowBlur,
-    shadowOffsetY: Math.round(shadowBlur * 0.25),
-    shadowColor: theme.shadowColor,
-    topHighlight: 0.07,
-  };
+function syncSceneCameraViewport(
+  w: World,
+  state: GpuEditorState,
+  vpRect: LayoutRect,
+  windowId: string,
+): void {
+  const views = w.resource(RenderViews);
+  const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
+  if (!main3d) return;
+  const cam = w.get(main3d.camera, Camera);
+  if (!cam) return;
+
+  const physW = Math.max(1, state.physicalWidth);
+  const physH = Math.max(1, state.physicalHeight);
+  const s = state.uiScale;
+  const fx = Math.max(0, Math.min(0.95, (vpRect.x * s) / physW));
+  const fy = Math.max(0, Math.min(0.95, (vpRect.y * s) / physH));
+  const fw = Math.max(0.05, Math.min(1 - fx, (vpRect.width * s) / physW));
+  const fh = Math.max(0.05, Math.min(1 - fy, (vpRect.height * s) / physH));
+  const key = `${fx.toFixed(4)},${fy.toFixed(4)},${fw.toFixed(4)},${fh.toFixed(4)}`;
+  if (key === state.lastSyncedCamViewport) return;
+  state.lastSyncedCamViewport = key;
+  w.insert(main3d.camera, Camera, { ...cam, viewport: [fx, fy, fw, fh] });
 }
 
 /**
- * Next-generation Floating Frosted-Glass Studio GPU Editor built on `@icicle-engine/ui`:
- * - 100% edge-to-edge full-bleed 3D canvas with real-time WebGPU Gaussian frosted glass islands
- * - 3 detached floating top glass capsules (Brand & Workspace Modes | Center Gizmo/Play | Render & Upscaler)
- * - Collapsible floating Left Outliner (live search + type filter chips + inset-pill zero-drift TreeView)
- * - Collapsible floating Right Inspector & Material LookDev island (live 3D analytical lit sphere)
- * - Floating macOS/UE5-style Bottom Dock pill with on-demand Slide-Up Frosted-Glass Drawers
- * - Centered `Ctrl+K` Command Palette & `F11` Zen Focus Mode
+ * Unity 6-inspired professional docked GPU Editor workbench built on `@icicle-engine/ui`:
+ * - Opaque high-contrast Unity Dark (`#383838` / `#282828` / `#2C5D87`) & Unity Light palettes
+ * - Top Menu Bar + Unity 6 Main Toolbar (centered Play/Pause/Step + clean Upscaler & UI Zoom popovers)
+ * - Draggable 4-Pane Dock Layout: Left Hierarchy (22px zebra tree) | Center Scene/Game (3D camera bound
+ *   strictly inside the Scene pane) | Bottom Project (2-column folder tree + tile grid) / Console /
+ *   Animation / VFX / Profiler | Full-Height Right Inspector (flat foldouts + bottom 3D Material preview)
+ * - Engine-level global HiDPI UI scaling (`75%–175%`) & strict native UI isolation from 3D upscaling
  */
 export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const windowId = options.window ?? "main";
@@ -238,11 +299,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     "scenes/main.iscene",
     "models/citadel.glb",
     "materials/pbr_hero.imaterial",
+    "materials/obsidian.imaterial",
     "vfx/campfire.ivfx",
     "vfx/explosion.ivfx",
     "vfx/magic_portal.ivfx",
     "vfx/weather_snow.ivfx",
-    "vfx/lightning_arc.ivfx",
   ];
 
   const applyTimelineToWorld = (w: World, state: GpuEditorState): void => {
@@ -263,18 +324,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const rebuildEditorUi = (w: World, state: GpuEditorState): void => {
     const theme = state.theme;
     const views = w.resource(RenderViews);
-    const compact = state.width < 1100;
-    const margin = compact ? 8 : 12;
-    const leftW = compact ? 206 : 248;
-    const rightW = compact ? 236 : 292;
-    const topBarY = margin;
-    const topBarH = 38;
-    const sideTop = topBarY + topBarH + 10;
-    const bottomDockH = 40;
-    const sideBottom = margin + bottomDockH + 10;
-    const sideH = Math.max(160, state.height - sideTop - sideBottom);
-
-    state.viewportRect = { x: 0, y: 0, width: state.width, height: state.height };
+    const compact = state.width < 1050;
+    const menuBarH = 24;
+    const toolbarH = 34;
+    const statusBarH = 22;
+    const topChromeH = menuBarH + toolbarH;
+    const dockBounds: LayoutRect = {
+      x: 0,
+      y: topChromeH,
+      width: state.width,
+      height: Math.max(120, state.height - topChromeH - statusBarH),
+    };
 
     const logMsg = (msg: string) => {
       state.logs.push(msg);
@@ -326,7 +386,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       state.height = Math.max(200, Math.round(state.physicalHeight / clamped));
       state.tree.setScale(clamped);
       state.tree.setViewport(state.width, state.height);
-      logMsg(`[UI] 编辑器界面缩放: ${Math.round(clamped * 100)}% (矢量原生渲染)`);
+      logMsg(`[UI] 编辑器界面缩放: ${Math.round(clamped * 100)}% (原生 HiDPI)`);
       state.dirty = true;
     };
 
@@ -341,7 +401,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         state.upscaleBackend = backend;
         state.upscaleQuality = quality;
         state.errorBanner = undefined;
-        logMsg(`[Upscale] 已切换至 ${backend} (${quality})`);
+        logMsg(`[Upscale] 3D 视口超分已切换至 ${backend} (${quality})`);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         state.errorBanner = msg;
@@ -382,23 +442,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       state.dirty = true;
     };
 
-    const switchWorkspace = (mode: EditorWorkspaceMode) => {
-      state.workspace = mode;
+    const activateBottomTab = (tab: EditorDrawerTab) => {
+      state.activeDrawer = tab;
+      state.dock = setDockActiveTab(state.dock, "bottom-group", tab);
       state.zenMode = false;
-      if (mode === "scene") {
-        state.rightTab = "inspector";
-        state.activeDrawer = null;
-        state.leftCollapsed = false;
-        state.rightCollapsed = false;
-      } else if (mode === "lookdev") {
-        state.rightTab = "material";
-        state.rightCollapsed = false;
-        state.activeDrawer = null;
-      } else if (mode === "vfx") {
-        state.activeDrawer = "vfx-graph";
-      } else if (mode === "anim") {
-        state.activeDrawer = "timeline";
-      }
+      state.dirty = true;
+    };
+
+    const activateRightTab = (tab: EditorRightTab) => {
+      state.rightTab = tab;
+      state.dock = setDockActiveTab(state.dock, "inspector-group", tab);
+      state.zenMode = false;
       state.dirty = true;
     };
 
@@ -410,90 +464,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     );
     const totalEntities = w.roots().length;
     const fps = state.lastDtMs > 0.1 ? Math.round(1000 / state.lastDtMs) : 60;
-
-    // ─── 1. Full-Bleed 3D Transform Gizmo directly over the 100% 3D Canvas ───
+    const uiScalePct = Math.round(state.uiScale * 100);
     const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
-    const gizmoNodes: UiNode[] = [];
-    if (main3d && state.selectedEntity !== null && w.alive(state.selectedEntity)) {
-      const selEntity = state.selectedEntity;
-      const selTx = w.get(selEntity, Transform);
-      if (selTx) {
-        gizmoNodes.push(
-          ...buildTransformGizmoUi({
-            view: main3d,
-            viewportRect: state.viewportRect,
-            mode: state.gizmoMode,
-            worldPosition: selTx.translation,
-            uiScale: state.uiScale,
-            theme,
-            onAxisDelta: (axis: GizmoAxis, delta: number) => {
-              const cur = w.get(selEntity, Transform);
-              if (!cur) return;
-              const idx = axis === "x" ? 0 : axis === "y" ? 1 : 2;
-              if (state.gizmoMode === "translate") {
-                const next: [number, number, number] = [...cur.translation];
-                next[idx] += delta;
-                mutateTransformUndoable(
-                  selEntity,
-                  `移动 ${axis.toUpperCase()}`,
-                  `gizmo-move-${selEntity}-${axis}`,
-                  {
-                    translation: next,
-                  },
-                );
-              } else if (state.gizmoMode === "scale") {
-                const next: [number, number, number] = [...cur.scale];
-                next[idx] = Math.max(0.05, next[idx] + delta);
-                mutateTransformUndoable(
-                  selEntity,
-                  `缩放 ${axis.toUpperCase()}`,
-                  `gizmo-scale-${selEntity}-${axis}`,
-                  {
-                    scale: next,
-                  },
-                );
-              } else {
-                const half = delta * 0.5;
-                const [x, y, z, qw] = cur.rotation;
-                const s = Math.sin(half);
-                const c = Math.cos(half);
-                const rot: [number, number, number, number] =
-                  axis === "y"
-                    ? [c * x + s * z, c * y + s * qw, c * z - s * x, c * qw - s * y]
-                    : axis === "x"
-                      ? [c * x + s * qw, c * y + s * z, c * z - s * y, c * qw - s * x]
-                      : [c * x - s * y, c * y + s * x, c * z + s * qw, c * qw - s * z];
-                mutateTransformUndoable(
-                  selEntity,
-                  `旋转 ${axis.toUpperCase()}`,
-                  `gizmo-rot-${selEntity}-${axis}`,
-                  {
-                    rotation: rot,
-                  },
-                );
-              }
-            },
-          }),
-        );
-      }
-    }
 
-    // ─── 2. Detached 3-Capsule Floating Frosted-Glass Top Bar ───
-    const workspaces: readonly { readonly id: EditorWorkspaceMode; readonly label: string }[] = [
-      { id: "scene", label: "场景" },
-      { id: "lookdev", label: "材质" },
-      { id: "vfx", label: "特效" },
-      { id: "anim", label: "动画" },
-    ];
-    const gizmoTools: readonly {
-      readonly id: GizmoMode;
-      readonly icon: EditorIconName;
-      readonly key: string;
-    }[] = [
-      { id: "translate", icon: "move", key: "W" },
-      { id: "rotate", icon: "rotate", key: "E" },
-      { id: "scale", icon: "scale", key: "R" },
-    ];
     const upscalerChoices: readonly {
       readonly id: "none" | "wgsl-fsr1" | "wgsl-fsr" | "fsr3" | "xess";
       readonly title: string;
@@ -520,805 +493,1434 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       (qualityChoices[1] as (typeof qualityChoices)[number]);
     const upscaleTriggerText =
       state.upscaleBackend === "none"
-        ? "超分 · 原生"
+        ? "超分: 原生"
         : `${activeUpscalerMeta.shortLabel} · ${activeQualityMeta.label}`;
-    const uiScalePct = Math.round(state.uiScale * 100);
 
-    const topLeftCapsule: UiNode = {
-      id: "top-capsule-brand",
-      kind: "box",
-      style: {
-        ...glassSurfaceStyle(theme, 11, 18),
-        height: topBarH,
-        padding: [0, 8, 0, 10],
-        gap: 6,
-        flexDirection: "row",
-        alignItems: "center",
-      },
-      children: [
-        buildIcon("editor-brand-ic", "brand", theme.accent, 15),
-        {
-          id: "editor-brand-lbl",
-          kind: "text",
-          text: "Icicle",
-          style: { fontSize: theme.fontSizeMd, fontWeight: "bold", color: theme.textPrimary },
-        },
-        {
-          id: "top-left-sep",
-          kind: "box",
-          style: { width: 1, height: 16, backgroundColor: theme.borderSubtle, margin: [0, 2] },
-        },
-        ...workspaces.map((ws): UiNode => {
-          const active = state.workspace === ws.id;
-          return {
-            id: `ws-mode-${ws.id}`,
-            kind: "button",
-            text: ws.label,
-            style: {
-              height: 24,
-              padding: [0, compact ? 7 : 9],
-              borderRadius: 6,
-              backgroundColor: active ? theme.accentMuted : [0, 0, 0, 0],
-              hoverBackgroundColor: active ? theme.accentMuted : theme.bgHover,
-              color: active ? theme.accentHover : theme.textSecondary,
-              fontSize: theme.fontSizeSm - 1,
-              fontWeight: active ? "semibold" : "normal",
+    // ─── 1. Unity 6 Top Menu Bar (24px) ───
+    const menus: readonly MenuSpec[] = [
+      {
+        id: "file",
+        label: "文件",
+        items: [
+          { id: "new-entity", label: "新建 3D 实体", shortcut: "Ctrl+N", onSelect: spawnNewEntity },
+          { id: "sep-f1", label: "", separator: true },
+          {
+            id: "reset-layout",
+            label: "恢复默认 Unity 布局",
+            onSelect: () => {
+              state.dock = createDefaultEditorDock();
+              state.zenMode = false;
+              state.dirty = true;
             },
-            onClick: () => switchWorkspace(ws.id),
-          };
-        }),
+          },
+        ],
+      },
+      {
+        id: "edit",
+        label: "编辑",
+        items: [
+          {
+            id: "undo",
+            label: "撤销",
+            shortcut: "Ctrl+Z",
+            disabled: !state.undo.canUndo,
+            onSelect: () => {
+              state.undo.undo();
+              state.dirty = true;
+            },
+          },
+          {
+            id: "redo",
+            label: "重做",
+            shortcut: "Ctrl+Y",
+            disabled: !state.undo.canRedo,
+            onSelect: () => {
+              state.undo.redo();
+              state.dirty = true;
+            },
+          },
+          { id: "sep-e1", label: "", separator: true },
+          {
+            id: "delete",
+            label: "删除选中实体",
+            shortcut: "Del",
+            disabled: state.selectedEntity === null,
+            onSelect: deleteSelectedEntity,
+          },
+        ],
+      },
+      {
+        id: "gameobject",
+        label: "实体",
+        items: [
+          { id: "go-empty", label: "新建空实体", onSelect: spawnNewEntity },
+          {
+            id: "go-reset",
+            label: "重置选中变换",
+            disabled: state.selectedEntity === null,
+            onSelect: () => {
+              if (state.selectedEntity !== null) {
+                mutateTransformUndoable(
+                  state.selectedEntity,
+                  "重置变换",
+                  `reset-${state.selectedEntity}`,
+                  { translation: [0, 0, 0], scale: [1, 1, 1] },
+                );
+              }
+            },
+          },
+        ],
+      },
+      {
+        id: "window",
+        label: "窗口",
+        items: [
+          { id: "win-assets", label: "项目 Project", onSelect: () => activateBottomTab("assets") },
+          {
+            id: "win-console",
+            label: "控制台 Console",
+            onSelect: () => activateBottomTab("console"),
+          },
+          {
+            id: "win-anim",
+            label: "时间轴 Animation",
+            onSelect: () => activateBottomTab("timeline"),
+          },
+          {
+            id: "win-vfx",
+            label: "特效图 VFX Graph",
+            onSelect: () => activateBottomTab("vfx-graph"),
+          },
+          { id: "win-prof", label: "性能 Profiler", onSelect: () => activateBottomTab("profiler") },
+          { id: "sep-w1", label: "", separator: true },
+          { id: "win-mat", label: "材质 Material", onSelect: () => activateRightTab("material") },
+          {
+            id: "win-zen",
+            label: state.zenMode ? "退出场景最大化" : "最大化场景视图",
+            shortcut: "F11",
+            onSelect: () => {
+              state.zenMode = !state.zenMode;
+              state.dirty = true;
+            },
+          },
+        ],
+      },
+      {
+        id: "theme",
+        label: "外观",
+        items: [
+          {
+            id: "theme-dark",
+            label: "Unity 深色主题 (Pro)",
+            checked: theme.name === "icicle-dark",
+            onSelect: () => {
+              state.theme = darkEditorTheme;
+              state.dirty = true;
+            },
+          },
+          {
+            id: "theme-light",
+            label: "Unity 浅色主题",
+            checked: theme.name === "icicle-light",
+            onSelect: () => {
+              state.theme = lightEditorTheme;
+              state.dirty = true;
+            },
+          },
+          { id: "sep-t1", label: "", separator: true },
+          {
+            id: "zoom-100",
+            label: "界面缩放 100%",
+            shortcut: "Ctrl+0",
+            onSelect: () => setUiScale(1),
+          },
+          { id: "zoom-125", label: "界面缩放 125%", onSelect: () => setUiScale(1.25) },
+        ],
+      },
+    ];
+
+    const menuBar = buildMenuBar({
+      id: "editor-menubar",
+      menus,
+      openMenuId: state.openMenuId,
+      onToggleMenu: (next) => {
+        state.openPopover = null;
+        state.openMenuId = next;
+        state.dirty = true;
+      },
+      brandNode: {
+        id: "editor-brand-box",
+        kind: "box",
+        style: { flexDirection: "row", alignItems: "center", gap: 5, padding: [0, 6, 0, 2] },
+        children: [
+          buildIcon("editor-brand-ic", "brand", theme.accent, 13),
+          {
+            id: "editor-brand-lbl",
+            kind: "text",
+            text: "Icicle",
+            style: { fontSize: theme.fontSizeSm, fontWeight: "bold", color: theme.textPrimary },
+          },
+        ],
+      },
+      rightItems: [
         {
           id: "editor-btn-cmd",
           kind: "button",
           style: {
-            height: 24,
+            height: 18,
             padding: [0, 7],
             gap: 4,
             flexDirection: "row",
             alignItems: "center",
-            borderRadius: 6,
+            borderRadius: 3,
             backgroundColor: theme.bgInput,
             hoverBackgroundColor: theme.bgHover,
-            borderColor: theme.borderSubtle,
+            borderColor: theme.border,
             borderWidth: 1,
           },
           children: [
-            buildIcon("editor-ic-cmd", "command", theme.textMuted, 11),
+            buildIcon("editor-ic-cmd", "search", theme.textMuted, 10),
             {
               id: "editor-lbl-cmd",
               kind: "text",
-              text: "K",
-              style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+              text: "快捷命令 Ctrl+K",
+              style: { fontSize: theme.fontSizeXs, color: theme.textSecondary },
             },
           ],
           onClick: () => {
+            state.openMenuId = null;
+            state.openPopover = null;
             state.commandPaletteOpen = !state.commandPaletteOpen;
             state.dirty = true;
           },
         },
       ],
-    };
+      theme,
+    });
 
-    const topCenterCapsule: UiNode = {
-      id: "top-capsule-transport",
-      kind: "box",
-      style: {
-        ...glassSurfaceStyle(theme, 11, 18),
-        height: topBarH,
-        padding: [0, 6],
-        gap: 4,
-        flexDirection: "row",
-        alignItems: "center",
-      },
-      children: [
-        ...gizmoTools.map((g): UiNode => {
-          const active = state.gizmoMode === g.id;
-          return {
-            id: `editor-gizmo-${g.id}`,
-            kind: "button",
-            style: {
-              height: 26,
-              padding: [0, compact ? 6 : 8],
-              gap: 4,
-              flexDirection: "row",
-              alignItems: "center",
-              borderRadius: 7,
-              backgroundColor: active ? theme.accent : [0, 0, 0, 0],
-              hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-            },
-            children: [
-              buildIcon(
-                `editor-gizmo-ic-${g.id}`,
-                g.icon,
-                active ? [1, 1, 1, 1] : theme.textSecondary,
-                12,
-              ),
-              {
-                id: `editor-gizmo-key-${g.id}`,
-                kind: "text",
-                text: g.key,
-                style: {
-                  fontSize: theme.fontSizeXs,
-                  fontFamily: "mono",
-                  color: active ? [1, 1, 1, 1] : theme.textMuted,
-                },
-              },
-            ],
-            onClick: () => {
-              state.gizmoMode = g.id;
-              state.dirty = true;
-            },
-          };
-        }),
-        {
-          id: "top-center-sep1",
-          kind: "box",
-          style: { width: 1, height: 16, backgroundColor: theme.borderSubtle, margin: [0, 2] },
-        },
-        {
-          id: "editor-btn-play",
-          kind: "button",
-          style: {
-            height: 26,
-            padding: [0, 10],
-            gap: 5,
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 7,
-            backgroundColor: state.playing ? theme.success : theme.bgSurface,
-            hoverBackgroundColor: state.playing ? theme.success : theme.bgHover,
-            topHighlight: 0.1,
-          },
-          children: [
-            buildIcon("editor-ic-play", state.playing ? "pause" : "play", [1, 1, 1, 1], 11),
-            {
-              id: "editor-lbl-play",
-              kind: "text",
-              text: state.playing ? "运行" : "播放",
-              style: {
-                fontSize: theme.fontSizeSm - 1,
-                fontWeight: "semibold",
-                color: [1, 1, 1, 1],
-              },
-            },
-          ],
-          onClick: () => {
-            state.playing = !state.playing;
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-undo",
-          kind: "button",
-          disabled: !state.undo.canUndo,
-          style: {
-            width: 26,
-            height: 26,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 7,
-            backgroundColor: [0, 0, 0, 0],
-            hoverBackgroundColor: theme.bgHover,
-            opacity: state.undo.canUndo ? 1 : 0.32,
-          },
-          children: [buildIcon("editor-ic-undo", "undo", theme.textSecondary, 12)],
-          onClick: () => {
-            state.undo.undo();
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-redo",
-          kind: "button",
-          disabled: !state.undo.canRedo,
-          style: {
-            width: 26,
-            height: 26,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 7,
-            backgroundColor: [0, 0, 0, 0],
-            hoverBackgroundColor: theme.bgHover,
-            opacity: state.undo.canRedo ? 1 : 0.32,
-          },
-          children: [buildIcon("editor-ic-redo", "redo", theme.textSecondary, 12)],
-          onClick: () => {
-            state.undo.redo();
-            state.dirty = true;
-          },
-        },
-        {
-          id: "top-center-sep2",
-          kind: "box",
-          style: { width: 1, height: 16, backgroundColor: theme.borderSubtle, margin: [0, 2] },
-        },
-        {
-          id: "vp-viewmode-btn",
-          kind: "button",
-          text: state.viewMode.toUpperCase(),
-          style: {
-            height: 26,
-            padding: [0, 8],
-            borderRadius: 7,
-            backgroundColor: theme.bgInput,
-            hoverBackgroundColor: theme.bgHover,
-            color: theme.textPrimary,
-            fontSize: theme.fontSizeXs,
-            fontFamily: "mono",
-          },
-          onClick: () => {
-            const idx = editorViewModes.indexOf(state.viewMode);
-            state.viewMode =
-              editorViewModes[(idx + 1) % Math.min(4, editorViewModes.length)] ?? "lit";
-            state.dirty = true;
-          },
-        },
-      ],
-    };
+    // ─── 2. Unity 6 Main Toolbar (34px): Tools Left | Play/Pause/Step Center | Render/Scale Right ───
+    const gizmoTools: readonly {
+      readonly id: GizmoMode;
+      readonly icon: EditorIconName;
+      readonly key: string;
+    }[] = [
+      { id: "translate", icon: "move", key: "W" },
+      { id: "rotate", icon: "rotate", key: "E" },
+      { id: "scale", icon: "scale", key: "R" },
+    ];
 
-    const topRightCapsule: UiNode = {
-      id: "top-capsule-render",
-      kind: "box",
-      style: {
-        ...glassSurfaceStyle(theme, 11, 18),
-        height: topBarH,
-        padding: [0, 6, 0, 10],
-        gap: 6,
-        flexDirection: "row",
-        alignItems: "center",
-      },
-      children: [
-        ...(!compact
-          ? [
-              {
-                id: "top-fps-dot",
-                kind: "box" as const,
-                style: {
-                  width: 7,
-                  height: 7,
-                  borderRadius: 4,
-                  backgroundColor: state.playing ? theme.success : theme.warning,
-                },
-              },
-              {
-                id: "top-fps-text",
-                kind: "text" as const,
-                text: `${fps} FPS`,
-                style: {
-                  fontSize: theme.fontSizeXs + 1,
-                  fontFamily: "mono" as const,
-                  color: theme.textSecondary,
-                },
-              },
-              {
-                id: "top-right-sep",
-                kind: "box" as const,
-                style: { width: 1, height: 16, backgroundColor: theme.borderSubtle },
-              },
-            ]
-          : []),
-        {
-          id: "editor-btn-upscale-menu",
-          kind: "button",
-          style: {
-            height: 26,
-            padding: [0, 8],
-            gap: 5,
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 7,
-            backgroundColor:
-              state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                ? theme.accentMuted
-                : theme.bgInput,
-            hoverBackgroundColor: theme.bgHover,
-            borderColor:
-              state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                ? [theme.accent[0], theme.accent[1], theme.accent[2], 0.45]
-                : theme.borderSubtle,
-            borderWidth: 1,
-          },
-          children: [
-            {
-              id: "editor-lbl-upscale-menu",
-              kind: "text",
-              text: upscaleTriggerText,
-              style: {
-                fontSize: theme.fontSizeXs + 1,
-                fontWeight: state.upscaleBackend !== "none" ? "semibold" : "normal",
-                color:
-                  state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                    ? theme.accentHover
-                    : theme.textPrimary,
-              },
-            },
-            buildIcon(
-              "editor-ic-upscale-chev",
-              "chevronDown",
-              state.openPopover === "upscale" ? theme.accentHover : theme.textMuted,
-              10,
-            ),
-          ],
-          onClick: () => {
-            state.openPopover = state.openPopover === "upscale" ? null : "upscale";
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-scale-menu",
-          kind: "button",
-          style: {
-            height: 26,
-            padding: [0, 8],
-            gap: 4,
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 7,
-            backgroundColor:
-              state.openPopover === "scale" || uiScalePct !== 100
-                ? theme.accentMuted
-                : theme.bgInput,
-            hoverBackgroundColor: theme.bgHover,
-            borderColor:
-              state.openPopover === "scale" || uiScalePct !== 100
-                ? [theme.accent[0], theme.accent[1], theme.accent[2], 0.45]
-                : theme.borderSubtle,
-            borderWidth: 1,
-          },
-          children: [
-            {
-              id: "editor-lbl-scale-menu",
-              kind: "text",
-              text: `${uiScalePct}%`,
-              style: {
-                fontSize: theme.fontSizeXs + 1,
-                fontFamily: "mono",
-                fontWeight: uiScalePct !== 100 ? "semibold" : "normal",
-                color:
-                  state.openPopover === "scale" || uiScalePct !== 100
-                    ? theme.accentHover
-                    : theme.textSecondary,
-              },
-            },
-            buildIcon(
-              "editor-ic-scale-chev",
-              "chevronDown",
-              state.openPopover === "scale" ? theme.accentHover : theme.textMuted,
-              10,
-            ),
-          ],
-          onClick: () => {
-            state.openPopover = state.openPopover === "scale" ? null : "scale";
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-zen",
-          kind: "button",
-          style: {
-            width: 26,
-            height: 26,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 7,
-            backgroundColor: state.zenMode ? theme.accent : [0, 0, 0, 0],
-            hoverBackgroundColor: state.zenMode ? theme.accent : theme.bgHover,
-          },
-          children: [
-            buildIcon(
-              "editor-ic-zen",
-              "focus",
-              state.zenMode ? [1, 1, 1, 1] : theme.textSecondary,
-              13,
-            ),
-          ],
-          onClick: () => {
-            state.zenMode = !state.zenMode;
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-theme",
-          kind: "button",
-          style: {
-            width: 26,
-            height: 26,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 7,
-            backgroundColor: [0, 0, 0, 0],
-            hoverBackgroundColor: theme.bgHover,
-          },
-          children: [
-            buildIcon(
-              "editor-ic-theme",
-              theme.name === "icicle-dark" ? "sun" : "moon",
-              theme.textSecondary,
-              13,
-            ),
-          ],
-          onClick: () => {
-            state.theme = state.theme.name === "icicle-dark" ? lightEditorTheme : darkEditorTheme;
-            state.dirty = true;
-          },
-        },
-      ],
-    };
-
-    const topBarRow: UiNode = {
+    const mainToolbar: UiNode = {
       id: "editor-topbar",
       kind: "box",
       style: {
-        position: "absolute",
-        left: 0,
-        top: topBarY,
         width: "100%",
-        height: topBarH,
-        padding: [0, margin],
+        height: toolbarH,
+        padding: [0, 8],
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        zIndex: 120,
+        backgroundColor: theme.bgHeader,
+        borderColor: theme.border,
+        borderWidth: 1,
       },
-      children: [topLeftCapsule, topCenterCapsule, topRightCapsule],
-    };
-
-    // ─── 3. Floating Left Outliner Frosted-Glass Island ───
-    const typeChips: readonly { readonly id: EditorEntityTypeFilter; readonly label: string }[] = [
-      { id: "all", label: "全部" },
-      { id: "camera", label: "相机" },
-      { id: "mesh", label: "网格" },
-    ];
-
-    let leftIsland: Optional<UiNode>;
-    if (!state.zenMode) {
-      if (state.leftCollapsed) {
-        leftIsland = {
-          id: "editor-expand-left",
-          kind: "button",
-          style: {
-            ...glassSurfaceStyle(theme, 10, 16),
-            position: "absolute",
-            left: margin,
-            top: sideTop,
-            width: 36,
-            height: 36,
-            alignItems: "center",
-            justifyContent: "center",
-            hoverBackgroundColor: theme.bgHover,
-            zIndex: 110,
-          },
-          children: [buildIcon("editor-expand-left-ic", "layers", theme.textPrimary, 15)],
-          onClick: () => {
-            state.leftCollapsed = false;
-            state.dirty = true;
-          },
-        };
-      } else {
-        const headerH = 38;
-        const filterAreaH = 62;
-        leftIsland = {
-          id: "island-outliner",
+      children: [
+        // Left: Unity Transform tools + Undo/Redo
+        {
+          id: "tb-left",
+          kind: "box",
+          style: { flexDirection: "row", alignItems: "center", gap: 6 },
+          children: [
+            {
+              id: "tb-gizmo-group",
+              kind: "box",
+              style: {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 1,
+                padding: 2,
+                borderRadius: theme.radiusSm,
+                backgroundColor: theme.bgInput,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+              children: gizmoTools.map((g): UiNode => {
+                const active = state.gizmoMode === g.id;
+                return {
+                  id: `editor-gizmo-${g.id}`,
+                  kind: "button",
+                  style: {
+                    height: 22,
+                    padding: [0, compact ? 5 : 7],
+                    gap: 4,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    borderRadius: 2,
+                    backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
+                    hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
+                  },
+                  children: [
+                    buildIcon(
+                      `editor-gizmo-ic-${g.id}`,
+                      g.icon,
+                      active ? [1, 1, 1, 1] : theme.textSecondary,
+                      12,
+                    ),
+                    {
+                      id: `editor-gizmo-key-${g.id}`,
+                      kind: "text",
+                      text: g.key,
+                      style: {
+                        fontSize: theme.fontSizeXs,
+                        fontFamily: "mono",
+                        color: active ? [1, 1, 1, 1] : theme.textMuted,
+                      },
+                    },
+                  ],
+                  onClick: () => {
+                    state.gizmoMode = g.id;
+                    state.dirty = true;
+                  },
+                };
+              }),
+            },
+            {
+              id: "tb-undo-group",
+              kind: "box",
+              style: {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 1,
+                padding: 2,
+                borderRadius: theme.radiusSm,
+                backgroundColor: theme.bgInput,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+              children: [
+                {
+                  id: "editor-btn-undo",
+                  kind: "button",
+                  disabled: !state.undo.canUndo,
+                  style: {
+                    width: 24,
+                    height: 22,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: 2,
+                    backgroundColor: [0, 0, 0, 0],
+                    hoverBackgroundColor: theme.bgHover,
+                    opacity: state.undo.canUndo ? 1 : 0.35,
+                  },
+                  children: [buildIcon("editor-ic-undo", "undo", theme.textSecondary, 11)],
+                  onClick: () => {
+                    state.undo.undo();
+                    state.dirty = true;
+                  },
+                },
+                {
+                  id: "editor-btn-redo",
+                  kind: "button",
+                  disabled: !state.undo.canRedo,
+                  style: {
+                    width: 24,
+                    height: 22,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: 2,
+                    backgroundColor: [0, 0, 0, 0],
+                    hoverBackgroundColor: theme.bgHover,
+                    opacity: state.undo.canRedo ? 1 : 0.35,
+                  },
+                  children: [buildIcon("editor-ic-redo", "redo", theme.textSecondary, 11)],
+                  onClick: () => {
+                    state.undo.redo();
+                    state.dirty = true;
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        // Center: Iconic Unity 6 Segmented Play / Pause / Step Transport Cluster
+        {
+          id: "tb-center-transport",
           kind: "box",
           style: {
-            ...glassSurfaceStyle(theme, theme.radiusLg, 22),
-            position: "absolute",
-            left: margin,
-            top: sideTop,
-            width: leftW,
-            height: sideH,
-            flexDirection: "column",
-            overflow: "clip",
-            zIndex: 110,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 1,
+            padding: 2,
+            borderRadius: theme.radiusSm,
+            backgroundColor: theme.bgInput,
+            borderColor: theme.border,
+            borderWidth: 1,
           },
           children: [
             {
-              id: "outliner-hdr",
-              kind: "box",
+              id: "editor-btn-play",
+              kind: "button",
               style: {
-                width: "100%",
-                height: headerH,
-                padding: [0, 10, 0, 12],
+                width: 34,
+                height: 22,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 2,
+                backgroundColor: state.playing ? theme.bgSelected : theme.bgSurface,
+                hoverBackgroundColor: state.playing ? theme.accent : theme.bgHover,
+              },
+              children: [
+                buildIcon(
+                  "editor-ic-play",
+                  "play",
+                  state.playing ? [1, 1, 1, 1] : theme.textPrimary,
+                  11,
+                ),
+              ],
+              onClick: () => {
+                state.playing = !state.playing;
+                state.dirty = true;
+              },
+            },
+            {
+              id: "editor-btn-pause",
+              kind: "button",
+              style: {
+                width: 30,
+                height: 22,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 2,
+                backgroundColor: !state.playing ? theme.bgSelected : theme.bgSurface,
+                hoverBackgroundColor: !state.playing ? theme.accent : theme.bgHover,
+              },
+              children: [
+                buildIcon(
+                  "editor-ic-pause",
+                  "pause",
+                  !state.playing ? [1, 1, 1, 1] : theme.textSecondary,
+                  11,
+                ),
+              ],
+              onClick: () => {
+                state.playing = false;
+                state.dirty = true;
+              },
+            },
+            {
+              id: "editor-btn-step",
+              kind: "button",
+              style: {
+                width: 28,
+                height: 22,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 2,
+                backgroundColor: theme.bgSurface,
+                hoverBackgroundColor: theme.bgHover,
+              },
+              children: [buildIcon("editor-ic-step", "chevronRight", theme.textSecondary, 11)],
+              onClick: () => {
+                state.timeline.time = (state.timeline.time + 1 / 60) % state.timeline.duration;
+                applyTimelineToWorld(w, state);
+                state.dirty = true;
+              },
+            },
+          ],
+        },
+        // Right: Sleek Upscaler Popover + UI Zoom Popover + Maximize + Theme
+        {
+          id: "tb-right",
+          kind: "box",
+          style: { flexDirection: "row", alignItems: "center", gap: 5 },
+          children: [
+            {
+              id: "editor-btn-upscale-menu",
+              kind: "button",
+              style: {
+                height: 24,
+                padding: [0, 8],
+                gap: 5,
                 flexDirection: "row",
                 alignItems: "center",
-                justifyContent: "space-between",
-                borderColor: theme.borderSubtle,
+                borderRadius: theme.radiusSm,
+                backgroundColor:
+                  state.openPopover === "upscale" || state.upscaleBackend !== "none"
+                    ? theme.bgSelected
+                    : theme.bgSurface,
+                hoverBackgroundColor:
+                  state.openPopover === "upscale" || state.upscaleBackend !== "none"
+                    ? theme.accent
+                    : theme.bgHover,
+                borderColor: theme.border,
                 borderWidth: 1,
-                flexShrink: 0,
               },
               children: [
                 {
-                  id: "outliner-hdr-left",
-                  kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 7 },
-                  children: [
-                    buildIcon("outliner-hdr-ic", "layers", theme.accentHover, 13),
-                    {
-                      id: "outliner-hdr-title",
-                      kind: "text",
-                      text: "场景大纲",
-                      style: {
-                        fontSize: theme.fontSizeSm,
-                        fontWeight: "semibold",
-                        color: theme.textPrimary,
-                      },
+                  id: "editor-lbl-upscale-menu",
+                  kind: "text",
+                  text: upscaleTriggerText,
+                  style: {
+                    fontSize: theme.fontSizeXs + 1,
+                    fontWeight: state.upscaleBackend !== "none" ? "semibold" : "normal",
+                    color:
+                      state.openPopover === "upscale" || state.upscaleBackend !== "none"
+                        ? [1, 1, 1, 1]
+                        : theme.textPrimary,
+                  },
+                },
+                buildIcon(
+                  "editor-ic-upscale-chev",
+                  "chevronDown",
+                  state.openPopover === "upscale" || state.upscaleBackend !== "none"
+                    ? [1, 1, 1, 0.9]
+                    : theme.textMuted,
+                  9,
+                ),
+              ],
+              onClick: () => {
+                state.openMenuId = null;
+                state.openPopover = state.openPopover === "upscale" ? null : "upscale";
+                state.dirty = true;
+              },
+            },
+            {
+              id: "editor-btn-scale-menu",
+              kind: "button",
+              style: {
+                height: 24,
+                padding: [0, 7],
+                gap: 4,
+                flexDirection: "row",
+                alignItems: "center",
+                borderRadius: theme.radiusSm,
+                backgroundColor:
+                  state.openPopover === "scale" || uiScalePct !== 100
+                    ? theme.bgSelected
+                    : theme.bgSurface,
+                hoverBackgroundColor:
+                  state.openPopover === "scale" || uiScalePct !== 100
+                    ? theme.accent
+                    : theme.bgHover,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+              children: [
+                {
+                  id: "editor-lbl-scale-menu",
+                  kind: "text",
+                  text: `${uiScalePct}%`,
+                  style: {
+                    fontSize: theme.fontSizeXs + 1,
+                    fontFamily: "mono",
+                    color:
+                      state.openPopover === "scale" || uiScalePct !== 100
+                        ? [1, 1, 1, 1]
+                        : theme.textPrimary,
+                  },
+                },
+                buildIcon(
+                  "editor-ic-scale-chev",
+                  "chevronDown",
+                  state.openPopover === "scale" || uiScalePct !== 100
+                    ? [1, 1, 1, 0.9]
+                    : theme.textMuted,
+                  9,
+                ),
+              ],
+              onClick: () => {
+                state.openMenuId = null;
+                state.openPopover = state.openPopover === "scale" ? null : "scale";
+                state.dirty = true;
+              },
+            },
+            {
+              id: "editor-btn-zen",
+              kind: "button",
+              style: {
+                width: 24,
+                height: 24,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: theme.radiusSm,
+                backgroundColor: state.zenMode ? theme.bgSelected : theme.bgSurface,
+                hoverBackgroundColor: state.zenMode ? theme.accent : theme.bgHover,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+              children: [
+                buildIcon(
+                  "editor-ic-zen",
+                  "focus",
+                  state.zenMode ? [1, 1, 1, 1] : theme.textSecondary,
+                  12,
+                ),
+              ],
+              onClick: () => {
+                state.zenMode = !state.zenMode;
+                state.dirty = true;
+              },
+            },
+            {
+              id: "editor-btn-theme",
+              kind: "button",
+              style: {
+                width: 24,
+                height: 24,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: theme.radiusSm,
+                backgroundColor: theme.bgSurface,
+                hoverBackgroundColor: theme.bgHover,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+              children: [
+                buildIcon(
+                  "editor-ic-theme",
+                  theme.name === "icicle-dark" ? "sun" : "moon",
+                  theme.textSecondary,
+                  12,
+                ),
+              ],
+              onClick: () => {
+                state.theme =
+                  state.theme.name === "icicle-dark" ? lightEditorTheme : darkEditorTheme;
+                state.dirty = true;
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    // ─── 3. Unity 6 Dockable 4-Pane Workspace ───
+    const renderPanel = (tabId: string, rect: LayoutRect): readonly UiNode[] => {
+      // ── 3a. Hierarchy (Unity Left Panel) ──
+      if (tabId === "hierarchy") {
+        const subBarH = 28;
+        const chipsH = 22;
+        const typeChips: readonly {
+          readonly id: EditorEntityTypeFilter;
+          readonly label: string;
+        }[] = [
+          { id: "all", label: "全部" },
+          { id: "camera", label: "相机" },
+          { id: "mesh", label: "网格" },
+        ];
+        return [
+          {
+            id: "hier-subbar",
+            kind: "box",
+            style: {
+              width: rect.width,
+              height: subBarH,
+              padding: [0, 6],
+              gap: 5,
+              flexDirection: "row",
+              alignItems: "center",
+              backgroundColor: theme.bgSurface,
+              borderColor: theme.border,
+              borderWidth: 1,
+              flexShrink: 0,
+            },
+            children: [
+              {
+                id: "hier-btn-spawn",
+                kind: "button",
+                style: {
+                  width: 22,
+                  height: 20,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: theme.radiusSm,
+                  backgroundColor: theme.bgInput,
+                  hoverBackgroundColor: theme.bgHover,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  flexShrink: 0,
+                },
+                children: [buildIcon("hier-ic-plus", "plus", theme.textPrimary, 10)],
+                onClick: spawnNewEntity,
+              },
+              {
+                id: "hier-search-wrap",
+                kind: "box",
+                style: {
+                  flexGrow: 1,
+                  height: 20,
+                  padding: [0, 6],
+                  gap: 4,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  borderRadius: 10,
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                },
+                children: [
+                  buildIcon("hier-search-ic", "search", theme.textMuted, 10),
+                  {
+                    id: "hier-search",
+                    kind: "input",
+                    text: state.hierarchyFilter,
+                    placeholder: "搜索...",
+                    style: {
+                      flexGrow: 1,
+                      height: 18,
+                      color: theme.textPrimary,
+                      fontSize: theme.fontSizeXs + 1,
                     },
-                    {
-                      id: "outliner-count",
-                      kind: "box",
-                      style: {
-                        height: 18,
-                        padding: [0, 6],
-                        borderRadius: 9,
-                        backgroundColor: theme.bgInput,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      },
-                      children: [
-                        {
-                          id: "outliner-count-txt",
-                          kind: "text",
-                          text: String(entityItems.length),
-                          style: {
-                            fontSize: theme.fontSizeXs,
-                            fontFamily: "mono",
-                            color: theme.textMuted,
-                          },
-                        },
-                      ],
+                    onChange: (next) => {
+                      state.hierarchyFilter = next;
+                      state.hierarchyScrollY = 0;
+                      state.dirty = true;
                     },
-                  ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "hier-filter-row",
+            kind: "box",
+            style: {
+              width: rect.width,
+              height: chipsH,
+              padding: [0, 6],
+              gap: 4,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              backgroundColor: theme.glassCard,
+              borderColor: theme.borderSubtle,
+              borderWidth: 1,
+              flexShrink: 0,
+            },
+            children: [
+              {
+                id: "hier-type-chips",
+                kind: "box",
+                style: { flexDirection: "row", alignItems: "center", gap: 3 },
+                children: typeChips.map((chip): UiNode => {
+                  const active = state.entityTypeFilter === chip.id;
+                  return {
+                    id: `hier-filter-${chip.id}`,
+                    kind: "button",
+                    text: chip.label,
+                    style: {
+                      height: 16,
+                      padding: [0, 6],
+                      borderRadius: 2,
+                      backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
+                      hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
+                      color: active ? [1, 1, 1, 1] : theme.textMuted,
+                      fontSize: theme.fontSizeXs,
+                    },
+                    onClick: () => {
+                      state.entityTypeFilter = chip.id;
+                      state.hierarchyScrollY = 0;
+                      state.dirty = true;
+                    },
+                  };
+                }),
+              },
+              {
+                id: "hier-count-lbl",
+                kind: "text",
+                text: `${entityItems.length}`,
+                style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+              },
+            ],
+          },
+          buildTreeView({
+            id: "editor-hierarchy-tree",
+            items: entityItems,
+            selectedId: state.selectedEntity !== null ? String(state.selectedEntity) : null,
+            width: rect.width,
+            height: Math.max(40, rect.height - subBarH - chipsH),
+            scrollY: state.hierarchyScrollY,
+            onScroll: (nextY) => {
+              state.hierarchyScrollY = nextY;
+              state.dirty = true;
+            },
+            onSelect: (id) => {
+              state.selectedEntity = Number(id) as Entity;
+              state.dirty = true;
+            },
+            theme,
+          }),
+        ];
+      }
+
+      // ── 3b. Scene / Game 3D Viewport (Unobstructed 3D Canvas + Compact Unity Scene Strip) ──
+      if (tabId === "viewport" || tabId === "game") {
+        const gizmoNodes: UiNode[] = [];
+        if (
+          tabId === "viewport" &&
+          main3d &&
+          state.selectedEntity !== null &&
+          w.alive(state.selectedEntity)
+        ) {
+          const selEntity = state.selectedEntity;
+          const selTx = w.get(selEntity, Transform);
+          if (selTx) {
+            gizmoNodes.push(
+              ...buildTransformGizmoUi({
+                view: main3d,
+                viewportRect: rect,
+                mode: state.gizmoMode,
+                worldPosition: selTx.translation,
+                uiScale: state.uiScale,
+                theme,
+                onAxisDelta: (axis: GizmoAxis, delta: number) => {
+                  const cur = w.get(selEntity, Transform);
+                  if (!cur) return;
+                  const idx = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+                  if (state.gizmoMode === "translate") {
+                    const next: [number, number, number] = [...cur.translation];
+                    next[idx] += delta;
+                    mutateTransformUndoable(
+                      selEntity,
+                      `移动 ${axis.toUpperCase()}`,
+                      `gizmo-move-${selEntity}-${axis}`,
+                      { translation: next },
+                    );
+                  } else if (state.gizmoMode === "scale") {
+                    const next: [number, number, number] = [...cur.scale];
+                    next[idx] = Math.max(0.05, next[idx] + delta);
+                    mutateTransformUndoable(
+                      selEntity,
+                      `缩放 ${axis.toUpperCase()}`,
+                      `gizmo-scale-${selEntity}-${axis}`,
+                      { scale: next },
+                    );
+                  } else {
+                    const half = delta * 0.5;
+                    const [x, y, z, qw] = cur.rotation;
+                    const s = Math.sin(half);
+                    const c = Math.cos(half);
+                    const rot: [number, number, number, number] =
+                      axis === "y"
+                        ? [c * x + s * z, c * y + s * qw, c * z - s * x, c * qw - s * y]
+                        : axis === "x"
+                          ? [c * x + s * qw, c * y + s * z, c * z - s * y, c * qw - s * x]
+                          : [c * x - s * y, c * y + s * x, c * z + s * qw, c * qw - s * z];
+                    mutateTransformUndoable(
+                      selEntity,
+                      `旋转 ${axis.toUpperCase()}`,
+                      `gizmo-rot-${selEntity}-${axis}`,
+                      { rotation: rot },
+                    );
+                  }
+                },
+              }),
+            );
+          }
+        }
+
+        const sceneBarBg: UiColor =
+          theme.name === "icicle-dark" ? [0.16, 0.16, 0.16, 0.92] : [0.8, 0.8, 0.8, 0.92];
+        const sceneOverlayBar: UiNode = {
+          id: "vp-scene-toolbar",
+          kind: "box",
+          style: {
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: rect.width,
+            height: 24,
+            padding: [0, 8],
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            backgroundColor: sceneBarBg,
+            borderColor: theme.border,
+            borderWidth: 1,
+            zIndex: 80,
+          },
+          children: [
+            {
+              id: "vp-bar-left",
+              kind: "box",
+              style: { flexDirection: "row", alignItems: "center", gap: 6 },
+              children: [
+                {
+                  id: "vp-viewmode-btn",
+                  kind: "button",
+                  text: `${state.viewMode.toUpperCase()} ▾`,
+                  style: {
+                    height: 18,
+                    padding: [0, 7],
+                    borderRadius: 2,
+                    backgroundColor: theme.bgSurface,
+                    hoverBackgroundColor: theme.bgHover,
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                    color: theme.textPrimary,
+                    fontSize: theme.fontSizeXs,
+                    fontFamily: "mono",
+                  },
+                  onClick: () => {
+                    const idx = editorViewModes.indexOf(state.viewMode);
+                    state.viewMode =
+                      editorViewModes[(idx + 1) % Math.min(4, editorViewModes.length)] ?? "lit";
+                    state.dirty = true;
+                  },
                 },
                 {
-                  id: "outliner-hdr-actions",
-                  kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 4 },
-                  children: [
-                    {
-                      id: "hier-btn-spawn",
-                      kind: "button",
-                      style: {
-                        width: 24,
-                        height: 24,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 6,
-                        backgroundColor: theme.accent,
-                        hoverBackgroundColor: theme.accentHover,
-                      },
-                      children: [buildIcon("hier-ic-plus", "plus", [1, 1, 1, 1], 11)],
-                      onClick: spawnNewEntity,
-                    },
-                    {
-                      id: "editor-collapse-left",
-                      kind: "button",
-                      style: {
-                        width: 24,
-                        height: 24,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 6,
-                        backgroundColor: [0, 0, 0, 0],
-                        hoverBackgroundColor: theme.bgHover,
-                      },
-                      children: [
-                        buildIcon("editor-collapse-left-ic", "chevronLeft", theme.textMuted, 11),
-                      ],
-                      onClick: () => {
-                        state.leftCollapsed = true;
-                        state.dirty = true;
-                      },
-                    },
-                  ],
+                  id: "vp-mode-tag",
+                  kind: "text",
+                  text: tabId === "game" ? "Game View" : "3D · Shaded · Gizmos",
+                  style: { fontSize: theme.fontSizeXs, color: theme.textMuted },
                 },
               ],
             },
             {
-              id: "outliner-filter-area",
+              id: "vp-bar-right",
               kind: "box",
-              style: {
-                width: "100%",
-                height: filterAreaH,
-                padding: [8, 8, 6, 8],
-                gap: 6,
-                flexDirection: "column",
-                flexShrink: 0,
-              },
+              style: { flexDirection: "row", alignItems: "center", gap: 8 },
               children: [
                 {
-                  id: "hier-search-wrap",
-                  kind: "box",
+                  id: "vp-res-badge",
+                  kind: "text",
+                  text: main3d?.upscaling
+                    ? `3D ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${main3d.viewport[2]}×${main3d.viewport[3]}`
+                    : `3D ${main3d?.viewport[2] ?? Math.round(rect.width * state.uiScale)}×${main3d?.viewport[3] ?? Math.round(rect.height * state.uiScale)}`,
                   style: {
-                    width: "100%",
-                    height: 24,
-                    padding: [0, 8],
-                    gap: 6,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    borderRadius: 7,
-                    backgroundColor: theme.bgInput,
-                    borderColor: theme.borderSubtle,
-                    borderWidth: 1,
+                    fontSize: theme.fontSizeXs,
+                    fontFamily: "mono",
+                    color: main3d?.upscaling ? theme.accentHover : theme.textMuted,
                   },
-                  children: [
-                    buildIcon("hier-search-ic", "search", theme.textMuted, 11),
-                    {
-                      id: "hier-search",
-                      kind: "input",
-                      text: state.hierarchyFilter,
-                      placeholder: "搜索实体...",
-                      style: {
-                        flexGrow: 1,
-                        height: 22,
-                        color: theme.textPrimary,
-                        fontSize: theme.fontSizeSm - 1,
-                      },
-                      onChange: (next) => {
-                        state.hierarchyFilter = next;
-                        state.hierarchyScrollY = 0;
-                        state.dirty = true;
-                      },
-                    },
-                  ],
                 },
                 {
-                  id: "hier-type-chips",
-                  kind: "box",
-                  style: { width: "100%", height: 20, flexDirection: "row", gap: 4 },
-                  children: typeChips.map((chip): UiNode => {
-                    const active = state.entityTypeFilter === chip.id;
-                    return {
-                      id: `hier-filter-${chip.id}`,
-                      kind: "button",
-                      text: chip.label,
-                      style: {
-                        flexGrow: 1,
-                        height: 20,
-                        borderRadius: 5,
-                        backgroundColor: active ? theme.accentMuted : theme.bgInput,
-                        hoverBackgroundColor: theme.bgHover,
-                        color: active ? theme.accentHover : theme.textMuted,
-                        fontSize: theme.fontSizeXs,
-                        fontWeight: active ? "semibold" : "normal",
-                        textAlign: "center",
-                      },
-                      onClick: () => {
-                        state.entityTypeFilter = chip.id;
-                        state.hierarchyScrollY = 0;
-                        state.dirty = true;
-                      },
-                    };
-                  }),
+                  id: "vp-fps-badge",
+                  kind: "text",
+                  text: `${fps} FPS`,
+                  style: {
+                    fontSize: theme.fontSizeXs,
+                    fontFamily: "mono",
+                    color: theme.success,
+                  },
                 },
               ],
             },
-            buildTreeView({
-              id: "editor-hierarchy-tree",
-              items: entityItems,
-              selectedId: state.selectedEntity !== null ? String(state.selectedEntity) : null,
-              width: leftW,
-              height: Math.max(40, sideH - headerH - filterAreaH - 6),
-              scrollY: state.hierarchyScrollY,
-              onScroll: (nextY) => {
-                state.hierarchyScrollY = nextY;
-                state.dirty = true;
-              },
-              onSelect: (id) => {
-                state.selectedEntity = Number(id) as Entity;
-                state.dirty = true;
-              },
-              theme,
-            }),
           ],
         };
-      }
-    }
 
-    // ─── 4. Floating Right Inspector / Material LookDev Frosted-Glass Island ───
-    let rightIsland: Optional<UiNode>;
-    if (!state.zenMode) {
-      if (state.rightCollapsed) {
-        rightIsland = {
-          id: "editor-expand-right",
-          kind: "button",
-          style: {
-            ...glassSurfaceStyle(theme, 10, 16),
-            position: "absolute",
-            right: margin,
-            top: sideTop,
-            width: 36,
-            height: 36,
-            alignItems: "center",
-            justifyContent: "center",
-            hoverBackgroundColor: theme.bgHover,
-            zIndex: 110,
+        return [...gizmoNodes, sceneOverlayBar];
+      }
+
+      // ── 3c. Unity Two-Column Project Browser (Bottom Panel) ──
+      if (tabId === "assets") {
+        const folderW = Math.min(164, Math.max(120, Math.round(rect.width * 0.2)));
+        const gridPaneW = Math.max(160, rect.width - folderW);
+        const folders: readonly {
+          readonly id: EditorAssetFolder;
+          readonly label: string;
+          readonly depth: number;
+        }[] = [
+          { id: "all", label: "Assets", depth: 0 },
+          { id: "scenes", label: "Scenes", depth: 1 },
+          { id: "models", label: "Models", depth: 1 },
+          { id: "materials", label: "Materials", depth: 1 },
+          { id: "vfx", label: "VFX", depth: 1 },
+        ];
+        const matchesFolder = (path: string): boolean => {
+          const ext = (path.split(".").pop() ?? "").toLowerCase();
+          if (state.assetFolder === "all") return true;
+          if (state.assetFolder === "scenes") return ext === "iscene" || ext === "hdr";
+          if (state.assetFolder === "models") return ext === "glb" || ext === "mesh";
+          if (state.assetFolder === "materials") return ext === "imaterial";
+          return ext === "ivfx";
+        };
+        const visibleAssets = assetLabels.filter(matchesFolder);
+        const tileW = 92;
+        const tileGap = 8;
+        const cols = Math.max(2, Math.floor((gridPaneW - 16 + tileGap) / (tileW + tileGap)));
+        const rows: UiNode[] = [];
+        for (let start = 0; start < visibleAssets.length; start += cols) {
+          const slice = visibleAssets.slice(start, start + cols);
+          rows.push({
+            id: `proj-row-${start}`,
+            kind: "box",
+            style: { width: "100%", flexDirection: "row", gap: tileGap },
+            children: slice.map((path, idx): UiNode => {
+              const ext = (path.split(".").pop() ?? "file").toUpperCase();
+              const fileName = path.split("/").pop() ?? path;
+              const shortName = fileName.length > 13 ? `${fileName.slice(0, 11)}…` : fileName;
+              const accentColor: UiColor =
+                ext === "IVFX"
+                  ? theme.warning
+                  : ext === "IMATERIAL"
+                    ? theme.accentHover
+                    : ext === "GLB" || ext === "MESH"
+                      ? theme.entityMesh
+                      : theme.entityCam;
+              return {
+                id: `asset-card-${start + idx}`,
+                kind: "button",
+                style: {
+                  width: tileW,
+                  height: 74,
+                  padding: 6,
+                  gap: 5,
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: theme.radiusSm,
+                  backgroundColor: theme.glassCard,
+                  hoverBackgroundColor: theme.bgHover,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  flexShrink: 0,
+                },
+                children: [
+                  {
+                    id: `asset-emblem-${start + idx}`,
+                    kind: "box",
+                    style: {
+                      width: 34,
+                      height: 34,
+                      borderRadius: 4,
+                      backgroundColor: [accentColor[0], accentColor[1], accentColor[2], 0.16],
+                      borderColor: [accentColor[0], accentColor[1], accentColor[2], 0.45],
+                      borderWidth: 1,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    },
+                    children: [
+                      buildIcon(
+                        `asset-ic-${start + idx}`,
+                        ext === "GLB" || ext === "MESH"
+                          ? "mesh"
+                          : ext === "IVFX"
+                            ? "nodes"
+                            : ext === "IMATERIAL"
+                              ? "layers"
+                              : "folder",
+                        accentColor,
+                        16,
+                      ),
+                    ],
+                  },
+                  {
+                    id: `asset-name-${start + idx}`,
+                    kind: "text",
+                    text: shortName,
+                    style: {
+                      fontSize: theme.fontSizeXs,
+                      color: theme.textPrimary,
+                      textAlign: "center",
+                    },
+                  },
+                ],
+                onClick: () => {
+                  if (ext === "IMATERIAL") activateRightTab("material");
+                  logMsg(`[Project] 选中资源: ${path}`);
+                },
+              };
+            }),
+          });
+        }
+
+        const activeFolderLabel =
+          folders.find((f) => f.id === state.assetFolder)?.label ?? "Assets";
+
+        return [
+          {
+            id: "proj-split",
+            kind: "box",
+            style: { width: rect.width, height: rect.height, flexDirection: "row" },
+            children: [
+              // Left Folder Tree
+              {
+                id: "proj-folders",
+                kind: "box",
+                style: {
+                  width: folderW,
+                  height: rect.height,
+                  padding: [4, 0],
+                  flexDirection: "column",
+                  backgroundColor: theme.glassCard,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  flexShrink: 0,
+                },
+                children: folders.map((f): UiNode => {
+                  const active = state.assetFolder === f.id;
+                  return {
+                    id: `proj-folder-${f.id}`,
+                    kind: "button",
+                    style: {
+                      width: "100%",
+                      height: 22,
+                      padding: [0, 8, 0, 8 + f.depth * 14],
+                      gap: 6,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
+                      hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
+                    },
+                    children: [
+                      buildIcon(
+                        `proj-folder-ic-${f.id}`,
+                        "folder",
+                        active ? [1, 1, 1, 0.95] : theme.textSecondary,
+                        12,
+                      ),
+                      {
+                        id: `proj-folder-lbl-${f.id}`,
+                        kind: "text",
+                        text: f.label,
+                        style: {
+                          fontSize: theme.fontSizeSm - 0.5,
+                          color: active ? [1, 1, 1, 1] : theme.textPrimary,
+                        },
+                      },
+                    ],
+                    onClick: () => {
+                      state.assetFolder = f.id;
+                      state.dirty = true;
+                    },
+                  };
+                }),
+              },
+              // Right Breadcrumb + Asset Tile Grid
+              {
+                id: "proj-right",
+                kind: "box",
+                style: {
+                  width: gridPaneW,
+                  height: rect.height,
+                  flexDirection: "column",
+                  overflow: "clip",
+                },
+                children: [
+                  {
+                    id: "proj-breadcrumb",
+                    kind: "box",
+                    style: {
+                      width: "100%",
+                      height: 22,
+                      padding: [0, 10],
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      backgroundColor: theme.bgSurface,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      flexShrink: 0,
+                    },
+                    children: [
+                      {
+                        id: "proj-crumb-txt",
+                        kind: "text",
+                        text:
+                          state.assetFolder === "all"
+                            ? "Assets"
+                            : `Assets  ›  ${activeFolderLabel}`,
+                        style: { fontSize: theme.fontSizeXs + 1, color: theme.textSecondary },
+                      },
+                      {
+                        id: "proj-crumb-cnt",
+                        kind: "text",
+                        text: `${visibleAssets.length} 项`,
+                        style: {
+                          fontSize: theme.fontSizeXs,
+                          fontFamily: "mono",
+                          color: theme.textMuted,
+                        },
+                      },
+                    ],
+                  },
+                  {
+                    id: "proj-grid-body",
+                    kind: "box",
+                    style: {
+                      width: "100%",
+                      flexGrow: 1,
+                      padding: 8,
+                      gap: 8,
+                      flexDirection: "column",
+                      overflow: "clip",
+                    },
+                    children: rows,
+                  },
+                ],
+              },
+            ],
           },
-          children: [buildIcon("editor-expand-right-ic", "chevronLeft", theme.textPrimary, 14)],
-          onClick: () => {
-            state.rightCollapsed = false;
+        ];
+      }
+
+      // ── 3d. Console ──
+      if (tabId === "console") {
+        const recent = state.logs.slice(-10);
+        return [
+          {
+            id: "console-bar",
+            kind: "box",
+            style: {
+              width: rect.width,
+              height: 24,
+              padding: [0, 8],
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              backgroundColor: theme.bgSurface,
+              borderColor: theme.border,
+              borderWidth: 1,
+              flexShrink: 0,
+            },
+            children: [
+              {
+                id: "console-btn-clear",
+                kind: "button",
+                text: "清空 Clear",
+                style: {
+                  height: 18,
+                  padding: [0, 8],
+                  borderRadius: 2,
+                  backgroundColor: theme.bgInput,
+                  hoverBackgroundColor: theme.bgHover,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  color: theme.textSecondary,
+                  fontSize: theme.fontSizeXs,
+                },
+                onClick: () => {
+                  state.logs = [];
+                  state.dirty = true;
+                },
+              },
+              {
+                id: "console-cnt",
+                kind: "text",
+                text: `${state.logs.length} 条日志`,
+                style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+              },
+            ],
+          },
+          {
+            id: "console-list",
+            kind: "box",
+            style: { width: rect.width, padding: [4, 8], gap: 3, flexDirection: "column" },
+            children: recent.map((line, i) => ({
+              id: `editor-log-${i}`,
+              kind: "text",
+              text: line,
+              style: {
+                fontSize: theme.fontSizeXs + 1,
+                fontFamily: "mono",
+                color: line.startsWith("[Error]")
+                  ? theme.danger
+                  : line.startsWith("[Upscale]")
+                    ? theme.accentHover
+                    : line.startsWith("[Scene]")
+                      ? theme.success
+                      : theme.textSecondary,
+              },
+            })),
+          },
+        ];
+      }
+
+      // ── 3e. Animation Timeline ──
+      if (tabId === "timeline") {
+        const sel = state.selectedEntity;
+        const canKey = sel !== null && w.alive(sel) && w.get(sel, Transform) !== undefined;
+        return buildTimelinePanelUi({
+          state: state.timeline,
+          rect,
+          canRecordKey: canKey,
+          theme,
+          onScrub: (nextTime) => {
+            state.timeline.time = nextTime;
+            applyTimelineToWorld(w, state);
             state.dirty = true;
           },
-        };
-      } else {
-        const headerH = 38;
-        const bodyH = Math.max(80, sideH - headerH);
-        const bodyRect: LayoutRect = { x: 0, y: 0, width: rightW, height: bodyH };
-        const rightBodyNodes: UiNode[] = [];
+          onTogglePlay: () => {
+            state.timeline.playing = !state.timeline.playing;
+            state.dirty = true;
+          },
+          onStop: () => {
+            state.timeline.playing = false;
+            state.timeline.time = 0;
+            applyTimelineToWorld(w, state);
+            state.dirty = true;
+          },
+          onRecordKey: () => {
+            if (sel === null || !w.alive(sel)) return;
+            const tx = w.get(sel, Transform);
+            if (!tx) return;
+            recordKeyframe(state.timeline, sel, state.timeline.time, tx.translation, tx.scale);
+            logMsg(`[Timeline] 已记录 Entity #${sel} 关键帧 @ ${state.timeline.time.toFixed(2)}s`);
+            state.dirty = true;
+          },
+        });
+      }
 
-        if (state.rightTab === "material") {
-          rightBodyNodes.push(
-            ...buildMaterialPanelUi({
-              state: state.material,
-              rect: bodyRect,
-              theme,
-              onChange: () => {
-                state.dirty = true;
+      // ── 3f. VFX Node Graph ──
+      if (tabId === "vfx-graph") {
+        return buildVfxGraphPanelUi({
+          state: state.vfxGraph,
+          rect,
+          theme,
+          onMutate: () => {
+            state.dirty = true;
+          },
+        });
+      }
+
+      // ── 3g. Profiler (40-Frame Sparkline + Pass Bars) ──
+      if (tabId === "profiler") {
+        const hist = state.frameHistoryMs;
+        const sparkBars: UiNode[] = hist.map((ms, i) => {
+          const ratio = Math.max(0.08, Math.min(1, ms / 25));
+          const col: UiColor = ms > 16.7 ? theme.danger : ms > 10 ? theme.warning : theme.success;
+          return {
+            id: `prof-spark-${i}`,
+            kind: "box",
+            style: {
+              flexGrow: 1,
+              height: Math.round(ratio * 46),
+              borderRadius: 1,
+              backgroundColor: col,
+            },
+          };
+        });
+        return [
+          {
+            id: "prof-wrap",
+            kind: "box",
+            style: { width: rect.width, padding: [8, 10], gap: 5, flexDirection: "column" },
+            children: [
+              {
+                id: "prof-spark-box",
+                kind: "box",
+                style: {
+                  width: "100%",
+                  height: 56,
+                  padding: [4, 6],
+                  gap: 2,
+                  flexDirection: "row",
+                  alignItems: "end",
+                  borderRadius: theme.radiusSm,
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                },
+                children: sparkBars,
               },
-            }),
-          );
-        } else {
-          const sections: UiNode[] = [];
-          const sel = state.selectedEntity;
-          if (sel === null || !w.alive(sel)) {
-            sections.push({
-              id: "insp-empty-card",
+              buildProfilerBar({
+                id: "prof-frame",
+                label: "帧总耗时 Frame",
+                valueMs: state.lastDtMs,
+                budgetMs: 16.67,
+                theme,
+              }),
+              buildProfilerBar({
+                id: "prof-ui",
+                label: "编辑器原生 UI",
+                valueMs: Math.min(state.lastDtMs * 0.1, 1.5),
+                budgetMs: 16.67,
+                theme,
+              }),
+              buildProfilerBar({
+                id: "prof-entities",
+                label: `场景实体 (${totalEntities})`,
+                valueMs: Math.min(8.0, totalEntities * 0.015),
+                budgetMs: 16.67,
+                theme,
+              }),
+            ],
+          },
+        ];
+      }
+
+      // ── 3h. Full Material Editor Tab ──
+      if (tabId === "material") {
+        return buildMaterialPanelUi({
+          state: state.material,
+          rect,
+          theme,
+          onChange: () => {
+            state.dirty = true;
+          },
+        });
+      }
+
+      // ── 3i. Full-Height Unity Inspector + Docked Bottom 3D Material Sphere Preview ──
+      const previewH = rect.height > 320 ? 106 : 0;
+      const scrollH = Math.max(80, rect.height - previewH);
+      const sections: UiNode[] = [];
+      const sel = state.selectedEntity;
+
+      if (sel === null || !w.alive(sel)) {
+        sections.push({
+          id: "insp-empty-card",
+          kind: "box",
+          style: {
+            width: "100%",
+            padding: 12,
+            gap: 4,
+            flexDirection: "column",
+            backgroundColor: theme.bgPanel,
+            borderColor: theme.border,
+            borderWidth: 1,
+            flexShrink: 0,
+          },
+          children: [
+            {
+              id: "insp-empty",
+              kind: "text",
+              text: "未选择实体",
+              style: {
+                fontSize: theme.fontSizeSm,
+                fontWeight: "semibold",
+                color: theme.textSecondary,
+              },
+            },
+            {
+              id: "insp-empty-hint",
+              kind: "text",
+              text: "在左侧 Hierarchy 中点击对象\n即可在此检视并编辑组件属性",
+              style: { fontSize: theme.fontSizeXs + 1, color: theme.textMuted },
+            },
+          ],
+        });
+      } else {
+        const isCam = w.get(sel, Camera) !== undefined;
+        const isMesh = w.get(sel, MeshRenderer) !== undefined;
+        sections.push({
+          id: "insp-entity-card",
+          kind: "box",
+          style: {
+            width: "100%",
+            padding: [8, 10],
+            gap: 6,
+            flexDirection: "column",
+            backgroundColor: theme.bgSurface,
+            borderColor: theme.border,
+            borderWidth: 1,
+            flexShrink: 0,
+          },
+          children: [
+            {
+              id: "insp-entity-top",
               kind: "box",
               style: {
                 width: "100%",
-                padding: 14,
-                gap: 6,
-                flexDirection: "column",
-                borderRadius: theme.radiusMd,
-                backgroundColor: theme.glassCard,
-                borderColor: theme.borderSubtle,
-                borderWidth: 1,
-                margin: [0, 0, 8, 0],
-                flexShrink: 0,
-              },
-              children: [
-                {
-                  id: "insp-empty",
-                  kind: "text",
-                  text: "未选择对象",
-                  style: {
-                    fontSize: theme.fontSizeSm,
-                    fontWeight: "semibold",
-                    color: theme.textSecondary,
-                  },
-                },
-                {
-                  id: "insp-empty-hint",
-                  kind: "text",
-                  text: "在左侧场景大纲中点击任意实体\n即可编辑变换并拖拽 3D Gizmo",
-                  style: { fontSize: theme.fontSizeXs + 1, color: theme.textMuted },
-                },
-              ],
-            });
-          } else {
-            const isCam = w.get(sel, Camera) !== undefined;
-            const isMesh = w.get(sel, MeshRenderer) !== undefined;
-            sections.push({
-              id: "insp-entity-card",
-              kind: "box",
-              style: {
-                width: "100%",
-                padding: [8, 10],
-                gap: 8,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                borderRadius: theme.radiusMd,
-                backgroundColor: theme.glassCard,
-                borderColor: theme.borderSubtle,
-                borderWidth: 1,
-                margin: [0, 0, 8, 0],
-                flexShrink: 0,
+                gap: 6,
               },
               children: [
                 {
                   id: "insp-entity-left",
                   kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 8 },
+                  style: { flexDirection: "row", alignItems: "center", gap: 7, flexGrow: 1 },
                   children: [
                     buildIcon(
                       "insp-entity-ic",
@@ -1327,33 +1929,51 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       15,
                     ),
                     {
-                      id: "insp-entity-title",
-                      kind: "text",
-                      text: `${isCam ? "Camera" : isMesh ? "Mesh" : "Entity"} #${sel}`,
+                      id: "insp-name-well",
+                      kind: "box",
                       style: {
-                        fontSize: theme.fontSizeMd,
-                        fontWeight: "semibold",
-                        color: theme.textPrimary,
+                        flexGrow: 1,
+                        height: 22,
+                        padding: [0, 7],
+                        justifyContent: "center",
+                        borderRadius: theme.radiusSm,
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.border,
+                        borderWidth: 1,
                       },
+                      children: [
+                        {
+                          id: "insp-entity-title",
+                          kind: "text",
+                          text: `${isCam ? "Camera" : isMesh ? "Mesh" : "Entity"} #${sel}`,
+                          style: {
+                            fontSize: theme.fontSizeSm,
+                            fontWeight: "semibold",
+                            color: theme.textPrimary,
+                          },
+                        },
+                      ],
                     },
                   ],
                 },
                 {
                   id: "insp-entity-actions",
                   kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 4 },
+                  style: { flexDirection: "row", alignItems: "center", gap: 3 },
                   children: [
                     {
                       id: "insp-btn-reset",
                       kind: "button",
                       style: {
-                        width: 24,
-                        height: 24,
+                        width: 22,
+                        height: 22,
                         alignItems: "center",
                         justifyContent: "center",
-                        borderRadius: 6,
+                        borderRadius: theme.radiusSm,
                         backgroundColor: theme.bgInput,
                         hoverBackgroundColor: theme.bgHover,
+                        borderColor: theme.border,
+                        borderWidth: 1,
                       },
                       children: [buildIcon("insp-ic-reset", "reset", theme.textSecondary, 11)],
                       onClick: () => {
@@ -1367,13 +1987,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       id: "hier-btn-delete",
                       kind: "button",
                       style: {
-                        width: 24,
-                        height: 24,
+                        width: 22,
+                        height: 22,
                         alignItems: "center",
                         justifyContent: "center",
-                        borderRadius: 6,
+                        borderRadius: theme.radiusSm,
                         backgroundColor: theme.bgInput,
                         hoverBackgroundColor: theme.danger,
+                        borderColor: theme.border,
+                        borderWidth: 1,
                       },
                       children: [buildIcon("hier-ic-del", "trash", theme.textSecondary, 11)],
                       onClick: deleteSelectedEntity,
@@ -1381,873 +2003,496 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   ],
                 },
               ],
-            });
-
-            const tx = w.get(sel, Transform);
-            if (tx) {
-              sections.push(
-                buildCollapsibleSection({
-                  id: "insp-sec-transform",
-                  title: "空间变换 Transform",
-                  expanded: state.transformExpanded,
-                  onToggle: () => {
-                    state.transformExpanded = !state.transformExpanded;
-                    state.dirty = true;
-                  },
-                  theme,
-                  children: [
-                    buildVec3Field({
-                      id: "insp-pos",
-                      label: "位置",
-                      value: tx.translation,
-                      step: 0.05,
-                      onChange: (next) => {
-                        mutateTransformUndoable(sel, "调整位置", `insp-pos-${sel}`, {
-                          translation: [next[0], next[1], next[2]],
-                        });
-                      },
-                      theme,
-                    }),
-                    buildVec3Field({
-                      id: "insp-scale",
-                      label: "缩放",
-                      value: tx.scale,
-                      step: 0.05,
-                      onChange: (next) => {
-                        mutateTransformUndoable(sel, "调整缩放", `insp-scale-${sel}`, {
-                          scale: [
-                            Math.max(0.05, next[0]),
-                            Math.max(0.05, next[1]),
-                            Math.max(0.05, next[2]),
-                          ],
-                        });
-                      },
-                      theme,
-                    }),
-                  ],
-                }),
-              );
-            }
-          }
-
-          sections.push(
-            buildCollapsibleSection({
-              id: "insp-sec-upscale",
-              title: "渲染管线与外观",
-              expanded: state.upscaleExpanded,
-              onToggle: () => {
-                state.upscaleExpanded = !state.upscaleExpanded;
-                state.dirty = true;
-              },
-              theme,
-              children: [
-                {
-                  id: "insp-upscale-summary",
-                  kind: "text",
-                  text:
-                    state.upscaleBackend === "none"
-                      ? "3D 超分: 原生渲染 (关闭)"
-                      : `3D 超分: ${activeUpscalerMeta.title} (${activeQualityMeta.label})`,
-                  style: {
-                    fontSize: theme.fontSizeXs + 1,
-                    fontFamily: "mono",
-                    color: theme.accentHover,
-                  },
-                },
-                {
-                  id: "insp-res-summary",
-                  kind: "text",
-                  text: main3d?.upscaling
-                    ? `3D 内部 ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${state.physicalWidth}×${state.physicalHeight}`
-                    : `3D 原生 ${state.physicalWidth}×${state.physicalHeight}`,
-                  style: {
-                    fontSize: theme.fontSizeXs + 1,
-                    fontFamily: "mono",
-                    color: theme.textMuted,
-                  },
-                },
-                {
-                  id: "insp-ui-native-summary",
-                  kind: "text",
-                  text: `UI 原生 ${state.physicalWidth}×${state.physicalHeight} · 缩放 ${uiScalePct}%`,
-                  style: {
-                    fontSize: theme.fontSizeXs + 1,
-                    fontFamily: "mono",
-                    color: theme.success,
-                  },
-                },
-                {
-                  id: "insp-scale-row",
-                  kind: "box",
-                  style: {
-                    width: "100%",
-                    height: 26,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                  },
-                  children: [
-                    {
-                      id: "insp-scale-lbl",
-                      kind: "text",
-                      text: "界面缩放",
-                      style: { fontSize: theme.fontSizeSm, color: theme.textPrimary },
-                    },
-                    {
-                      id: "insp-scale-stepper",
-                      kind: "box",
-                      style: {
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 2,
-                        padding: 2,
-                        borderRadius: 6,
-                        backgroundColor: theme.bgInput,
-                        borderColor: theme.borderSubtle,
-                        borderWidth: 1,
-                      },
-                      children: [
-                        {
-                          id: "insp-scale-dec",
-                          kind: "button",
-                          text: "-",
-                          style: {
-                            width: 22,
-                            height: 20,
-                            borderRadius: 4,
-                            backgroundColor: [0, 0, 0, 0],
-                            hoverBackgroundColor: theme.bgHover,
-                            color: theme.textPrimary,
-                            fontSize: theme.fontSizeSm,
-                            fontFamily: "mono",
-                            textAlign: "center",
-                          },
-                          onClick: () => setUiScale(state.uiScale - 0.1),
-                        },
-                        {
-                          id: "insp-scale-val",
-                          kind: "button",
-                          text: `${uiScalePct}%`,
-                          style: {
-                            width: 44,
-                            height: 20,
-                            borderRadius: 4,
-                            backgroundColor: [0, 0, 0, 0],
-                            hoverBackgroundColor: theme.bgHover,
-                            color: theme.accentHover,
-                            fontSize: theme.fontSizeXs + 1,
-                            fontFamily: "mono",
-                            textAlign: "center",
-                          },
-                          onClick: () => setUiScale(1.0),
-                        },
-                        {
-                          id: "insp-scale-inc",
-                          kind: "button",
-                          text: "+",
-                          style: {
-                            width: 22,
-                            height: 20,
-                            borderRadius: 4,
-                            backgroundColor: [0, 0, 0, 0],
-                            hoverBackgroundColor: theme.bgHover,
-                            color: theme.textPrimary,
-                            fontSize: theme.fontSizeSm,
-                            fontFamily: "mono",
-                            textAlign: "center",
-                          },
-                          onClick: () => setUiScale(state.uiScale + 0.1),
-                        },
-                      ],
-                    },
-                  ],
-                },
-                buildCheckbox({
-                  id: "insp-dark-theme",
-                  label: "深色毛玻璃主题",
-                  checked: state.theme.name === "icicle-dark",
-                  onChange: (dark) => {
-                    state.theme = dark ? darkEditorTheme : lightEditorTheme;
-                    state.dirty = true;
-                  },
-                  theme,
-                }),
-              ],
-            }),
-          );
-
-          rightBodyNodes.push(
-            buildScrollView({
-              id: "editor-inspector-scroll",
-              width: rightW,
-              height: bodyH,
-              contentHeight: 360,
-              scrollY: state.inspectorScrollY,
-              onScroll: (next) => {
-                state.inspectorScrollY = next;
-                state.dirty = true;
-              },
-              children: [
-                {
-                  id: "editor-inspector-pad",
-                  kind: "box",
-                  style: { width: "100%", padding: 10, flexDirection: "column" },
-                  children: sections,
-                },
-              ],
-              theme,
-            }),
-          );
-        }
-
-        rightIsland = {
-          id: "island-inspector",
-          kind: "box",
-          style: {
-            ...glassSurfaceStyle(theme, theme.radiusLg, 22),
-            position: "absolute",
-            right: margin,
-            top: sideTop,
-            width: rightW,
-            height: sideH,
-            flexDirection: "column",
-            overflow: "clip",
-            zIndex: 110,
-          },
-          children: [
+            },
             {
-              id: "right-hdr",
+              id: "insp-tag-row",
               kind: "box",
               style: {
                 width: "100%",
-                height: headerH,
-                padding: [0, 8],
-                gap: 6,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                borderColor: theme.borderSubtle,
+              },
+              children: [
+                {
+                  id: "insp-tag-lbl",
+                  kind: "text",
+                  text: `Tag: ${isCam ? "MainCamera" : isMesh ? "RenderMesh" : "Untagged"}`,
+                  style: { fontSize: theme.fontSizeXs, color: theme.textMuted },
+                },
+                {
+                  id: "insp-layer-lbl",
+                  kind: "text",
+                  text: "Layer: Default",
+                  style: { fontSize: theme.fontSizeXs, color: theme.textMuted },
+                },
+              ],
+            },
+          ],
+        });
+
+        const tx = w.get(sel, Transform);
+        if (tx) {
+          sections.push(
+            buildCollapsibleSection({
+              id: "insp-sec-transform",
+              title: "Transform",
+              expanded: state.transformExpanded,
+              onToggle: () => {
+                state.transformExpanded = !state.transformExpanded;
+                state.dirty = true;
+              },
+              theme,
+              children: [
+                buildVec3Field({
+                  id: "insp-pos",
+                  label: "位置",
+                  value: tx.translation,
+                  step: 0.05,
+                  onChange: (next) => {
+                    mutateTransformUndoable(sel, "调整位置", `insp-pos-${sel}`, {
+                      translation: [next[0], next[1], next[2]],
+                    });
+                  },
+                  theme,
+                }),
+                buildVec3Field({
+                  id: "insp-scale",
+                  label: "缩放",
+                  value: tx.scale,
+                  step: 0.05,
+                  onChange: (next) => {
+                    mutateTransformUndoable(sel, "调整缩放", `insp-scale-${sel}`, {
+                      scale: [
+                        Math.max(0.05, next[0]),
+                        Math.max(0.05, next[1]),
+                        Math.max(0.05, next[2]),
+                      ],
+                    });
+                  },
+                  theme,
+                }),
+              ],
+            }),
+          );
+        }
+      }
+
+      sections.push(
+        buildCollapsibleSection({
+          id: "insp-sec-upscale",
+          title: "渲染管线与界面缩放",
+          expanded: state.upscaleExpanded,
+          onToggle: () => {
+            state.upscaleExpanded = !state.upscaleExpanded;
+            state.dirty = true;
+          },
+          theme,
+          children: [
+            {
+              id: "insp-upscale-summary",
+              kind: "text",
+              text:
+                state.upscaleBackend === "none"
+                  ? "3D 超分: 原生渲染 (关闭)"
+                  : `3D 超分: ${activeUpscalerMeta.title} (${activeQualityMeta.label})`,
+              style: {
+                fontSize: theme.fontSizeXs + 1,
+                fontFamily: "mono",
+                color: theme.accentHover,
+              },
+            },
+            {
+              id: "insp-res-summary",
+              kind: "text",
+              text: main3d?.upscaling
+                ? `3D 内部 ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${main3d.viewport[2]}×${main3d.viewport[3]}`
+                : `3D 视口 ${main3d?.viewport[2] ?? state.physicalWidth}×${main3d?.viewport[3] ?? state.physicalHeight}`,
+              style: {
+                fontSize: theme.fontSizeXs + 1,
+                fontFamily: "mono",
+                color: theme.textMuted,
+              },
+            },
+            {
+              id: "insp-ui-native-summary",
+              kind: "text",
+              text: `UI 原生 ${state.physicalWidth}×${state.physicalHeight} (不受超分影响)`,
+              style: {
+                fontSize: theme.fontSizeXs + 1,
+                fontFamily: "mono",
+                color: theme.success,
+              },
+            },
+            {
+              id: "insp-scale-row",
+              kind: "box",
+              style: {
+                width: "100%",
+                height: 22,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+              },
+              children: [
+                {
+                  id: "insp-scale-lbl",
+                  kind: "text",
+                  text: "界面缩放",
+                  style: { fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
+                },
+                {
+                  id: "insp-scale-stepper",
+                  kind: "box",
+                  style: {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 1,
+                    padding: 1,
+                    borderRadius: theme.radiusSm,
+                    backgroundColor: theme.bgInput,
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                  },
+                  children: [
+                    {
+                      id: "insp-scale-dec",
+                      kind: "button",
+                      text: "-",
+                      style: {
+                        width: 22,
+                        height: 18,
+                        borderRadius: 2,
+                        backgroundColor: theme.bgSurface,
+                        hoverBackgroundColor: theme.bgHover,
+                        color: theme.textPrimary,
+                        fontSize: theme.fontSizeSm,
+                        fontFamily: "mono",
+                        textAlign: "center",
+                      },
+                      onClick: () => setUiScale(state.uiScale - 0.1),
+                    },
+                    {
+                      id: "insp-scale-val",
+                      kind: "button",
+                      text: `${uiScalePct}%`,
+                      style: {
+                        width: 44,
+                        height: 18,
+                        borderRadius: 2,
+                        backgroundColor: [0, 0, 0, 0],
+                        hoverBackgroundColor: theme.bgHover,
+                        color: theme.textPrimary,
+                        fontSize: theme.fontSizeXs + 1,
+                        fontFamily: "mono",
+                        textAlign: "center",
+                      },
+                      onClick: () => setUiScale(1.0),
+                    },
+                    {
+                      id: "insp-scale-inc",
+                      kind: "button",
+                      text: "+",
+                      style: {
+                        width: 22,
+                        height: 18,
+                        borderRadius: 2,
+                        backgroundColor: theme.bgSurface,
+                        hoverBackgroundColor: theme.bgHover,
+                        color: theme.textPrimary,
+                        fontSize: theme.fontSizeSm,
+                        fontFamily: "mono",
+                        textAlign: "center",
+                      },
+                      onClick: () => setUiScale(state.uiScale + 0.1),
+                    },
+                  ],
+                },
+              ],
+            },
+            buildCheckbox({
+              id: "insp-dark-theme",
+              label: "Unity 深色主题",
+              checked: state.theme.name === "icicle-dark",
+              onChange: (dark) => {
+                state.theme = dark ? darkEditorTheme : lightEditorTheme;
+                state.dirty = true;
+              },
+              theme,
+            }),
+          ],
+        }),
+      );
+
+      const matModelCode: 0 | 1 | 2 =
+        state.material.shadingModel === "icicle.unlit@1"
+          ? 1
+          : state.material.shadingModel === "icicle.toon@1"
+            ? 2
+            : 0;
+
+      const inspectorChildren: UiNode[] = [
+        buildScrollView({
+          id: "editor-inspector-scroll",
+          width: rect.width,
+          height: scrollH,
+          contentHeight: 340,
+          scrollY: state.inspectorScrollY,
+          onScroll: (next) => {
+            state.inspectorScrollY = next;
+            state.dirty = true;
+          },
+          children: sections,
+          theme,
+        }),
+      ];
+
+      if (previewH > 0) {
+        inspectorChildren.push({
+          id: "insp-preview-dock",
+          kind: "box",
+          style: {
+            width: rect.width,
+            height: previewH,
+            flexDirection: "column",
+            backgroundColor: theme.bgInput,
+            borderColor: theme.border,
+            borderWidth: 1,
+            flexShrink: 0,
+          },
+          children: [
+            {
+              id: "insp-preview-hdr",
+              kind: "box",
+              style: {
+                width: "100%",
+                height: 22,
+                padding: [0, 8],
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                backgroundColor: theme.bgSurface,
+                borderColor: theme.border,
                 borderWidth: 1,
                 flexShrink: 0,
               },
               children: [
                 {
-                  id: "right-seg-tabs",
-                  kind: "box",
+                  id: "insp-preview-title",
+                  kind: "text",
+                  text: state.material.name,
                   style: {
-                    flexGrow: 1,
-                    height: 26,
-                    padding: 2,
-                    gap: 2,
-                    flexDirection: "row",
-                    borderRadius: 7,
-                    backgroundColor: theme.bgInput,
+                    fontSize: theme.fontSizeXs + 1,
+                    fontWeight: "semibold",
+                    color: theme.textPrimary,
                   },
-                  children: [
-                    {
-                      id: "right-tab-inspector",
-                      kind: "button",
-                      text: "属性检视",
-                      style: {
-                        flexGrow: 1,
-                        height: 22,
-                        borderRadius: 5,
-                        backgroundColor:
-                          state.rightTab === "inspector" ? theme.accent : [0, 0, 0, 0],
-                        hoverBackgroundColor:
-                          state.rightTab === "inspector" ? theme.accent : theme.bgHover,
-                        color: state.rightTab === "inspector" ? [1, 1, 1, 1] : theme.textSecondary,
-                        fontSize: theme.fontSizeSm - 1,
-                        fontWeight: state.rightTab === "inspector" ? "semibold" : "normal",
-                        textAlign: "center",
-                      },
-                      onClick: () => {
-                        state.rightTab = "inspector";
-                        state.dirty = true;
-                      },
-                    },
-                    {
-                      id: "right-tab-material",
-                      kind: "button",
-                      text: "材质球",
-                      style: {
-                        flexGrow: 1,
-                        height: 22,
-                        borderRadius: 5,
-                        backgroundColor:
-                          state.rightTab === "material" ? theme.accent : [0, 0, 0, 0],
-                        hoverBackgroundColor:
-                          state.rightTab === "material" ? theme.accent : theme.bgHover,
-                        color: state.rightTab === "material" ? [1, 1, 1, 1] : theme.textSecondary,
-                        fontSize: theme.fontSizeSm - 1,
-                        fontWeight: state.rightTab === "material" ? "semibold" : "normal",
-                        textAlign: "center",
-                      },
-                      onClick: () => {
-                        state.rightTab = "material";
-                        state.dirty = true;
-                      },
-                    },
-                  ],
                 },
                 {
-                  id: "editor-collapse-right",
+                  id: "insp-preview-edit",
                   kind: "button",
+                  text: "编辑材质",
                   style: {
-                    width: 24,
-                    height: 24,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    backgroundColor: [0, 0, 0, 0],
+                    height: 16,
+                    padding: [0, 6],
+                    borderRadius: 2,
+                    backgroundColor: theme.bgInput,
                     hoverBackgroundColor: theme.bgHover,
-                    flexShrink: 0,
+                    color: theme.accentHover,
+                    fontSize: theme.fontSizeXs,
                   },
-                  children: [
-                    buildIcon("editor-collapse-right-ic", "chevronRight", theme.textMuted, 11),
-                  ],
-                  onClick: () => {
-                    state.rightCollapsed = true;
-                    state.dirty = true;
-                  },
+                  onClick: () => activateRightTab("material"),
                 },
               ],
             },
-            ...rightBodyNodes,
-          ],
-        };
-      }
-    }
-
-    // ─── 5. On-Demand Slide-Up Frosted-Glass Bottom Drawer ───
-    const drawerTabs: readonly {
-      readonly id: EditorDrawerTab;
-      readonly label: string;
-      readonly icon: EditorIconName;
-    }[] = [
-      { id: "assets", label: "内容资源", icon: "folder" },
-      { id: "timeline", label: "时间轴", icon: "timeline" },
-      { id: "vfx-graph", label: "特效图", icon: "nodes" },
-      { id: "profiler", label: "性能", icon: "activity" },
-      { id: "console", label: "控制台", icon: "terminal" },
-    ];
-
-    let slideUpDrawer: Optional<UiNode>;
-    if (!state.zenMode && state.activeDrawer !== null) {
-      const activeTab = state.activeDrawer;
-      const dLeft = !state.leftCollapsed ? margin + leftW + 10 : margin;
-      const dRight = !state.rightCollapsed ? margin + rightW + 10 : margin;
-      const dW = Math.max(380, state.width - dLeft - dRight);
-      const dH = Math.min(238, Math.max(176, Math.round(state.height * 0.27)));
-      const dHdrH = 32;
-      const dBodyRect: LayoutRect = {
-        x: dLeft,
-        y: state.height - sideBottom - dH + dHdrH,
-        width: dW,
-        height: dH - dHdrH,
-      };
-      const tabMeta = drawerTabs.find((t) => t.id === activeTab);
-      const drawerContent: UiNode[] = [];
-
-      if (activeTab === "assets") {
-        // Modern visual Asset Thumbnail Card Grid with uniform card width across every row
-        const cardsPerRow = Math.max(3, Math.floor((dW - 20) / 184));
-        const cardW = Math.floor((dW - 20 - 8 * (cardsPerRow - 1)) / cardsPerRow);
-        const rows: UiNode[] = [];
-        for (let start = 0; start < assetLabels.length; start += cardsPerRow) {
-          const slice = assetLabels.slice(start, start + cardsPerRow);
-          rows.push({
-            id: `asset-grid-row-${start}`,
-            kind: "box",
-            style: { width: "100%", flexDirection: "row", gap: 8 },
-            children: slice.map((path, idx): UiNode => {
-              const ext = (path.split(".").pop() ?? "file").toUpperCase();
-              const fileName = path.split("/").pop() ?? path;
-              const accentColor: UiColor =
-                ext === "IVFX"
-                  ? theme.warning
-                  : ext === "IMATERIAL"
-                    ? theme.accentHover
-                    : ext === "GLB" || ext === "MESH"
-                      ? theme.entityMesh
-                      : theme.entityCam;
-              return {
-                id: `asset-card-${start + idx}`,
-                kind: "button",
-                style: {
-                  width: cardW,
-                  height: 62,
-                  padding: 8,
-                  gap: 8,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  borderRadius: 8,
-                  backgroundColor: theme.glassCard,
-                  hoverBackgroundColor: theme.bgHover,
-                  borderColor: theme.borderSubtle,
-                  borderWidth: 1,
-                  flexShrink: 0,
-                },
-                children: [
-                  {
-                    id: `asset-emblem-${start + idx}`,
-                    kind: "box",
-                    style: {
-                      width: 36,
-                      height: 36,
-                      borderRadius: 8,
-                      backgroundColor: [accentColor[0], accentColor[1], accentColor[2], 0.16],
-                      borderColor: [accentColor[0], accentColor[1], accentColor[2], 0.35],
-                      borderWidth: 1,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
-                    },
-                    children: [
-                      buildIcon(
-                        `asset-ic-${start + idx}`,
-                        ext === "GLB" || ext === "MESH"
-                          ? "mesh"
-                          : ext === "IVFX"
-                            ? "nodes"
-                            : ext === "IMATERIAL"
-                              ? "layers"
-                              : "folder",
-                        accentColor,
-                        15,
-                      ),
-                    ],
-                  },
-                  {
-                    id: `asset-meta-${start + idx}`,
-                    kind: "box",
-                    style: { flexDirection: "column", gap: 3, flexGrow: 1, overflow: "clip" },
-                    children: [
-                      {
-                        id: `asset-name-${start + idx}`,
-                        kind: "text",
-                        text: fileName,
-                        style: {
-                          fontSize: theme.fontSizeSm - 1,
-                          fontWeight: "semibold",
-                          color: theme.textPrimary,
-                        },
-                      },
-                      {
-                        id: `asset-ext-${start + idx}`,
-                        kind: "text",
-                        text: ext,
-                        style: {
-                          fontSize: theme.fontSizeXs,
-                          fontFamily: "mono",
-                          color: accentColor,
-                        },
-                      },
-                    ],
-                  },
-                ],
-                onClick: () => {
-                  logMsg(`[Asset] 已选中资源: ${path}`);
-                },
-              };
-            }),
-          });
-        }
-        drawerContent.push({
-          id: "asset-grid-wrap",
-          kind: "box",
-          style: { width: "100%", padding: 10, gap: 8, flexDirection: "column" },
-          children: rows,
-        });
-      } else if (activeTab === "timeline") {
-        const sel = state.selectedEntity;
-        const canKey = sel !== null && w.alive(sel) && w.get(sel, Transform) !== undefined;
-        drawerContent.push(
-          ...buildTimelinePanelUi({
-            state: state.timeline,
-            rect: dBodyRect,
-            canRecordKey: canKey,
-            theme,
-            onScrub: (nextTime) => {
-              state.timeline.time = nextTime;
-              applyTimelineToWorld(w, state);
-              state.dirty = true;
-            },
-            onTogglePlay: () => {
-              state.timeline.playing = !state.timeline.playing;
-              state.dirty = true;
-            },
-            onStop: () => {
-              state.timeline.playing = false;
-              state.timeline.time = 0;
-              applyTimelineToWorld(w, state);
-              state.dirty = true;
-            },
-            onRecordKey: () => {
-              if (sel === null || !w.alive(sel)) return;
-              const tx = w.get(sel, Transform);
-              if (!tx) return;
-              recordKeyframe(state.timeline, sel, state.timeline.time, tx.translation, tx.scale);
-              logMsg(
-                `[Timeline] 已记录 Entity #${sel} 关键帧 @ ${state.timeline.time.toFixed(2)}s`,
-              );
-              state.dirty = true;
-            },
-          }),
-        );
-      } else if (activeTab === "vfx-graph") {
-        drawerContent.push(
-          ...buildVfxGraphPanelUi({
-            state: state.vfxGraph,
-            rect: dBodyRect,
-            theme,
-            onMutate: () => {
-              state.dirty = true;
-            },
-          }),
-        );
-      } else if (activeTab === "profiler") {
-        // Real-time 40-bar rolling frame-time sparkline histogram + pass bars
-        const hist = state.frameHistoryMs;
-        const sparkBars: UiNode[] = hist.map((ms, i) => {
-          const ratio = Math.max(0.08, Math.min(1, ms / 25));
-          const col: UiColor = ms > 16.7 ? theme.danger : ms > 10 ? theme.warning : theme.success;
-          return {
-            id: `prof-spark-${i}`,
-            kind: "box",
-            style: {
-              flexGrow: 1,
-              height: Math.round(ratio * 44),
-              borderRadius: 2,
-              backgroundColor: col,
-            },
-          };
-        });
-        drawerContent.push({
-          id: "prof-wrap",
-          kind: "box",
-          style: { width: "100%", padding: [8, 12], gap: 6, flexDirection: "column" },
-          children: [
             {
-              id: "prof-spark-box",
+              id: "insp-preview-stage",
               kind: "box",
               style: {
                 width: "100%",
-                height: 54,
-                padding: [4, 6],
-                gap: 3,
-                flexDirection: "row",
-                alignItems: "end",
-                borderRadius: 7,
-                backgroundColor: theme.bgInput,
-                borderColor: theme.borderSubtle,
-                borderWidth: 1,
-              },
-              children: sparkBars,
-            },
-            buildProfilerBar({
-              id: "prof-frame",
-              label: "帧总耗时 Frame",
-              valueMs: state.lastDtMs,
-              budgetMs: 16.67,
-              theme,
-            }),
-            buildProfilerBar({
-              id: "prof-ui",
-              label: "GPU 毛玻璃 UI",
-              valueMs: Math.min(state.lastDtMs * 0.14, 2.2),
-              budgetMs: 16.67,
-              theme,
-            }),
-            buildProfilerBar({
-              id: "prof-entities",
-              label: `活跃实体 (${totalEntities})`,
-              valueMs: Math.min(8.0, totalEntities * 0.015),
-              budgetMs: 16.67,
-              theme,
-            }),
-          ],
-        });
-      } else {
-        const recent = state.logs.slice(-8);
-        drawerContent.push({
-          id: "console-wrap",
-          kind: "box",
-          style: { width: "100%", padding: [8, 12], gap: 4, flexDirection: "column" },
-          children: recent.map((line, i) => ({
-            id: `editor-log-${i}`,
-            kind: "text",
-            text: line,
-            style: {
-              fontSize: theme.fontSizeXs + 1,
-              fontFamily: "mono",
-              color: line.startsWith("[Error]")
-                ? theme.danger
-                : line.startsWith("[Upscale]")
-                  ? theme.accentHover
-                  : line.startsWith("[Scene]")
-                    ? theme.success
-                    : theme.textSecondary,
-            },
-          })),
-        });
-      }
-
-      slideUpDrawer = {
-        id: "island-bottom-drawer",
-        kind: "box",
-        style: {
-          ...glassSurfaceStyle(theme, theme.radiusLg, 24),
-          position: "absolute",
-          left: dLeft,
-          bottom: sideBottom,
-          width: dW,
-          height: dH,
-          flexDirection: "column",
-          overflow: "clip",
-          zIndex: 115,
-        },
-        children: [
-          {
-            id: "drawer-hdr",
-            kind: "box",
-            style: {
-              width: "100%",
-              height: dHdrH,
-              padding: [0, 10, 0, 12],
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              borderColor: theme.borderSubtle,
-              borderWidth: 1,
-              flexShrink: 0,
-            },
-            children: [
-              {
-                id: "drawer-hdr-left",
-                kind: "box",
-                style: { flexDirection: "row", alignItems: "center", gap: 7 },
-                children: [
-                  ...(tabMeta
-                    ? [buildIcon("drawer-hdr-ic", tabMeta.icon, theme.accentHover, 13)]
-                    : []),
-                  {
-                    id: "drawer-hdr-title",
-                    kind: "text",
-                    text: tabMeta?.label ?? activeTab,
-                    style: {
-                      fontSize: theme.fontSizeSm,
-                      fontWeight: "semibold",
-                      color: theme.textPrimary,
-                    },
-                  },
-                ],
-              },
-              {
-                id: "drawer-btn-close",
-                kind: "button",
-                style: {
-                  width: 22,
-                  height: 22,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 6,
-                  backgroundColor: [0, 0, 0, 0],
-                  hoverBackgroundColor: theme.bgHover,
-                },
-                children: [buildIcon("drawer-close-ic", "close", theme.textMuted, 11)],
-                onClick: () => {
-                  state.activeDrawer = null;
-                  state.dirty = true;
-                },
-              },
-            ],
-          },
-          ...drawerContent,
-        ],
-      };
-    }
-
-    // ─── 6. Centered macOS / UE5 Floating Bottom Dock Capsule ───
-    const bottomDockRow: Optional<UiNode> = !state.zenMode
-      ? {
-          id: "editor-bottom-dock-row",
-          kind: "box",
-          style: {
-            position: "absolute",
-            left: 0,
-            bottom: margin,
-            width: "100%",
-            height: bottomDockH,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 130,
-          },
-          children: [
-            {
-              id: "editor-bottom-dock-pill",
-              kind: "box",
-              style: {
-                ...glassSurfaceStyle(theme, 12, 20),
-                height: bottomDockH,
-                padding: [0, 8],
-                gap: 4,
+                flexGrow: 1,
+                padding: [0, 12],
+                gap: 12,
                 flexDirection: "row",
                 alignItems: "center",
               },
               children: [
-                ...drawerTabs.map((t): UiNode => {
-                  const active = state.activeDrawer === t.id;
-                  return {
-                    id: `dock-pill-${t.id}`,
-                    kind: "button",
-                    style: {
-                      height: 28,
-                      padding: [0, compact ? 8 : 11],
-                      gap: 6,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      borderRadius: 8,
-                      backgroundColor: active ? theme.accent : [0, 0, 0, 0],
-                      hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-                      topHighlight: active ? 0.1 : 0,
-                    },
-                    children: [
-                      buildIcon(
-                        `dock-pill-ic-${t.id}`,
-                        t.icon,
-                        active ? [1, 1, 1, 1] : theme.textSecondary,
-                        13,
-                      ),
-                      {
-                        id: `dock-pill-lbl-${t.id}`,
-                        kind: "text",
-                        text: t.label,
-                        style: {
-                          fontSize: theme.fontSizeSm - 1,
-                          fontWeight: active ? "semibold" : "normal",
-                          color: active ? [1, 1, 1, 1] : theme.textSecondary,
-                        },
-                      },
-                    ],
-                    onClick: () => {
-                      state.activeDrawer = active ? null : t.id;
-                      state.dirty = true;
-                    },
-                  };
-                }),
                 {
-                  id: "dock-pill-sep",
+                  id: "insp-preview-sphere",
                   kind: "box",
                   style: {
-                    width: 1,
-                    height: 18,
-                    backgroundColor: theme.borderSubtle,
-                    margin: [0, 4],
+                    width: 64,
+                    height: 64,
+                    backgroundColor: [
+                      state.material.baseColor[0],
+                      state.material.baseColor[1],
+                      state.material.baseColor[2],
+                      1,
+                    ],
+                    materialSphere: {
+                      metallic: state.material.metallic,
+                      roughness: state.material.roughness,
+                      shadingModel: matModelCode,
+                    },
+                    flexShrink: 0,
                   },
                 },
                 {
-                  id: "dock-status-pill",
-                  kind: "text",
-                  text: `实体 ${totalEntities} · ${state.upscaleBackend.toUpperCase()}`,
-                  style: {
-                    padding: [0, 6],
-                    fontSize: theme.fontSizeXs,
-                    fontFamily: "mono",
-                    color: theme.textMuted,
-                  },
+                  id: "insp-preview-meta",
+                  kind: "box",
+                  style: { flexDirection: "column", gap: 3 },
+                  children: [
+                    {
+                      id: "insp-preview-shader",
+                      kind: "text",
+                      text: state.material.shadingModel,
+                      style: {
+                        fontSize: theme.fontSizeXs + 1,
+                        fontFamily: "mono",
+                        color: theme.textPrimary,
+                      },
+                    },
+                    {
+                      id: "insp-preview-pbr",
+                      kind: "text",
+                      text: `Metallic ${state.material.metallic.toFixed(2)}\nRoughness ${state.material.roughness.toFixed(2)}`,
+                      style: {
+                        fontSize: theme.fontSizeXs,
+                        fontFamily: "mono",
+                        color: theme.textMuted,
+                      },
+                    },
+                  ],
                 },
               ],
             },
           ],
+        });
+      }
+
+      return inspectorChildren;
+    };
+
+    const effectiveDock: DockNode = state.zenMode
+      ? {
+          kind: "tabs",
+          id: "viewport-group",
+          transparentBody: true,
+          tabs: [{ id: "viewport", title: "场景 Scene (最大化 · F11 恢复)" }],
+          activeTabId: "viewport",
         }
-      : undefined;
+      : state.dock;
 
-    // ─── 7. Centered Ctrl+K Frosted-Glass Command Palette Modal ───
-    const paletteActions: readonly {
-      readonly id: string;
-      readonly label: string;
-      readonly shortcut: string;
-      readonly icon: EditorIconName;
-      readonly run: () => void;
-    }[] = [
-      { id: "spawn", label: "新建 3D 实体", shortcut: "Ctrl+N", icon: "plus", run: spawnNewEntity },
-      {
-        id: "theme",
-        label: theme.name === "icicle-dark" ? "切换浅色毛玻璃主题" : "切换深色毛玻璃主题",
-        shortcut: "Theme",
-        icon: theme.name === "icicle-dark" ? "sun" : "moon",
-        run: () => {
-          state.theme = state.theme.name === "icicle-dark" ? lightEditorTheme : darkEditorTheme;
-        },
+    const dockLayout = buildDockUi({
+      root: effectiveDock,
+      bounds: dockBounds,
+      theme,
+      renderPanel,
+      onChange: (nextRoot) => {
+        if (!state.zenMode) {
+          state.dock = nextRoot;
+          const bTab = findActiveTabInGroup(nextRoot, "bottom-group") as Optional<EditorDrawerTab>;
+          if (bTab) state.activeDrawer = bTab;
+          const rTab = findActiveTabInGroup(
+            nextRoot,
+            "inspector-group",
+          ) as Optional<EditorRightTab>;
+          if (rTab) state.rightTab = rTab;
+        }
+        state.dirty = true;
       },
-      {
-        id: "zen",
-        label: state.zenMode ? "退出沉浸视口模式" : "进入沉浸视口模式 (Zen)",
-        shortcut: "F11",
-        icon: "focus",
-        run: () => {
-          state.zenMode = !state.zenMode;
-        },
-      },
-      {
-        id: "vfx",
-        label: "打开特效节点图抽屉",
-        shortcut: "VFX",
-        icon: "nodes",
-        run: () => switchWorkspace("vfx"),
-      },
-      {
-        id: "timeline",
-        label: "打开关键帧时间轴抽屉",
-        shortcut: "Anim",
-        icon: "timeline",
-        run: () => switchWorkspace("anim"),
-      },
-      {
-        id: "fsr2",
-        label: "开启 WGSL FSR 2 时域超分",
-        shortcut: "FSR2",
-        icon: "activity",
-        run: () => applyUpscaling("wgsl-fsr", state.upscaleQuality),
-      },
-      {
-        id: "zoom-in",
-        label: "放大编辑器界面 (+10%)",
-        shortcut: "Ctrl+=",
-        icon: "plus",
-        run: () => setUiScale(state.uiScale + 0.1),
-      },
-      {
-        id: "zoom-reset",
-        label: "重置编辑器界面缩放 (100%)",
-        shortcut: "Ctrl+0",
-        icon: "reset",
-        run: () => setUiScale(1.0),
-      },
-    ];
+    });
 
-    // ─── 7b. Floating Frosted-Glass Popovers (Upscaler Settings & Global UI Zoom) ───
-    const popoverBg: UiColor =
-      theme.name === "icicle-dark" ? [0.09, 0.105, 0.138, 0.94] : [0.96, 0.97, 0.99, 0.95];
+    const vpRect =
+      dockLayout.contentRects.get("viewport") ?? dockLayout.contentRects.get("game") ?? dockBounds;
+    state.viewportRect = vpRect;
+    syncSceneCameraViewport(w, state, vpRect, windowId);
+
+    // ─── 4. Unity 6 Bottom Status Bar (22px) ───
+    const latestLog = state.logs[state.logs.length - 1] ?? "Ready";
+    const statusBar: UiNode = {
+      id: "editor-statusbar",
+      kind: "box",
+      style: {
+        position: "absolute",
+        left: 0,
+        bottom: 0,
+        width: "100%",
+        height: statusBarH,
+        padding: [0, 8],
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        backgroundColor: theme.bgHeader,
+        borderColor: theme.border,
+        borderWidth: 1,
+        zIndex: 120,
+      },
+      children: [
+        {
+          id: "status-log-btn",
+          kind: "button",
+          style: {
+            height: 18,
+            gap: 6,
+            flexDirection: "row",
+            alignItems: "center",
+            backgroundColor: [0, 0, 0, 0],
+            hoverBackgroundColor: theme.bgHover,
+            padding: [0, 4],
+            borderRadius: 2,
+          },
+          children: [
+            {
+              id: "status-log-dot",
+              kind: "box",
+              style: {
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: latestLog.startsWith("[Error]") ? theme.danger : theme.success,
+              },
+            },
+            {
+              id: "status-log-txt",
+              kind: "text",
+              text: latestLog.length > 72 ? `${latestLog.slice(0, 70)}…` : latestLog,
+              style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textSecondary },
+            },
+          ],
+          onClick: () => activateBottomTab("console"),
+        },
+        {
+          id: "status-right-txt",
+          kind: "text",
+          text: `实体 ${totalEntities}  |  超分 ${activeUpscalerMeta.shortLabel}  |  UI 原生 ${state.physicalWidth}×${state.physicalHeight} (${uiScalePct}%)`,
+          style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+        },
+      ],
+    };
+
+    // ─── 5. Crisp Opaque Unity Popovers (Upscaler & UI Scale) ───
+    const inspPopW = Math.max(256, Math.min(324, Math.round(state.width * 0.23) - 4));
     let activePopoverNode: Optional<UiNode>;
     if (state.openPopover === "upscale") {
       activePopoverNode = {
         id: "editor-upscale-popover",
         kind: "box",
         style: {
-          ...glassSurfaceStyle(theme, 12, 26),
-          backgroundColor: popoverBg,
-          borderColor: [theme.accent[0], theme.accent[1], theme.accent[2], 0.32],
           position: "absolute",
-          right: margin,
-          top: sideTop,
-          width: rightW,
+          right: 2,
+          top: topChromeH + 2,
+          width: inspPopW,
           padding: 10,
-          gap: 8,
+          gap: 7,
           flexDirection: "column",
+          backgroundColor: theme.bgElevated,
+          borderColor: theme.borderFocus,
+          borderWidth: 1,
+          borderRadius: theme.radiusMd,
+          shadowBlur: 18,
+          shadowOffsetY: 6,
+          shadowColor: theme.shadowColor,
           zIndex: 350,
         },
         children: [
@@ -2275,11 +2520,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 id: "upscale-popover-close",
                 kind: "button",
                 style: {
-                  width: 20,
-                  height: 20,
+                  width: 18,
+                  height: 18,
                   alignItems: "center",
                   justifyContent: "center",
-                  borderRadius: 5,
+                  borderRadius: 2,
                   hoverBackgroundColor: theme.bgHover,
                 },
                 children: [buildIcon("upscale-pop-close-ic", "close", theme.textMuted, 10)],
@@ -2298,9 +2543,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               padding: [6, 8],
               gap: 3,
               flexDirection: "column",
-              borderRadius: 7,
+              borderRadius: theme.radiusSm,
               backgroundColor: theme.bgInput,
-              borderColor: theme.borderSubtle,
+              borderColor: theme.border,
               borderWidth: 1,
             },
             children: [
@@ -2308,8 +2553,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 id: "upscale-iso-3d",
                 kind: "text",
                 text: main3d?.upscaling
-                  ? `3D 视口: ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${state.physicalWidth}×${state.physicalHeight}`
-                  : `3D 视口: 原生 ${state.physicalWidth}×${state.physicalHeight}`,
+                  ? `3D 视口: ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${main3d.viewport[2]}×${main3d.viewport[3]}`
+                  : `3D 视口: 原生 ${main3d?.viewport[2] ?? state.physicalWidth}×${main3d?.viewport[3] ?? state.physicalHeight}`,
                 style: {
                   fontSize: theme.fontSizeXs,
                   fontFamily: "mono",
@@ -2320,17 +2565,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 id: "upscale-iso-ui",
                 kind: "text",
                 text: `编辑器 UI: 独立原生 ${state.physicalWidth}×${state.physicalHeight} (不受超分影响)`,
-                style: {
-                  fontSize: theme.fontSizeXs,
-                  color: theme.success,
-                },
+                style: { fontSize: theme.fontSizeXs, color: theme.success },
               },
             ],
           },
           {
             id: "upscale-backend-list",
             kind: "box",
-            style: { width: "100%", flexDirection: "column", gap: 3 },
+            style: { width: "100%", flexDirection: "column", gap: 2 },
             children: upscalerChoices.map((u): UiNode => {
               const active = state.upscaleBackend === u.id;
               return {
@@ -2338,33 +2580,29 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 kind: "button",
                 style: {
                   width: "100%",
-                  height: 28,
+                  height: 26,
                   padding: [0, 8],
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  borderRadius: 7,
+                  borderRadius: theme.radiusSm,
                   backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
                   hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
-                  borderColor: active
-                    ? [theme.accent[0], theme.accent[1], theme.accent[2], 0.4]
-                    : [0, 0, 0, 0],
-                  borderWidth: active ? 1 : 0,
                 },
                 children: [
                   {
                     id: `upscale-opt-l-${u.id}`,
                     kind: "box",
-                    style: { flexDirection: "row", alignItems: "center", gap: 8 },
+                    style: { flexDirection: "row", alignItems: "center", gap: 7 },
                     children: [
                       {
                         id: `upscale-opt-dot-${u.id}`,
                         kind: "box",
                         style: {
-                          width: 7,
-                          height: 7,
-                          borderRadius: 4,
-                          backgroundColor: active ? theme.accent : theme.border,
+                          width: 6,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: active ? [1, 1, 1, 1] : theme.textMuted,
                         },
                       },
                       {
@@ -2372,9 +2610,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         kind: "text",
                         text: u.title,
                         style: {
-                          fontSize: theme.fontSizeSm - 1,
+                          fontSize: theme.fontSizeSm - 0.5,
                           fontWeight: active ? "semibold" : "normal",
-                          color: active ? theme.textPrimary : theme.textSecondary,
+                          color: active ? [1, 1, 1, 1] : theme.textPrimary,
                         },
                       },
                     ],
@@ -2386,7 +2624,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     style: {
                       fontSize: theme.fontSizeXs,
                       fontFamily: "mono",
-                      color: active ? theme.accentHover : theme.textMuted,
+                      color: active ? [1, 1, 1, 0.85] : theme.textMuted,
                     },
                   },
                 ],
@@ -2408,9 +2646,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               padding: 2,
               gap: 2,
               flexDirection: "row",
-              borderRadius: 7,
+              borderRadius: theme.radiusSm,
               backgroundColor: theme.bgInput,
-              borderColor: theme.borderSubtle,
+              borderColor: theme.border,
               borderWidth: 1,
             },
             children: qualityChoices.map((q): UiNode => {
@@ -2421,9 +2659,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 text: q.label,
                 style: {
                   flexGrow: 1,
-                  height: 22,
-                  borderRadius: 5,
-                  backgroundColor: active ? theme.accent : [0, 0, 0, 0],
+                  height: 20,
+                  borderRadius: 2,
+                  backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
                   hoverBackgroundColor: active ? theme.accent : theme.bgHover,
                   color: active ? [1, 1, 1, 1] : theme.textSecondary,
                   fontSize: theme.fontSizeXs,
@@ -2449,16 +2687,20 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         id: "editor-scale-popover",
         kind: "box",
         style: {
-          ...glassSurfaceStyle(theme, 12, 26),
-          backgroundColor: popoverBg,
-          borderColor: [theme.accent[0], theme.accent[1], theme.accent[2], 0.32],
           position: "absolute",
-          right: margin,
-          top: sideTop,
-          width: rightW,
+          right: 2,
+          top: topChromeH + 2,
+          width: inspPopW,
           padding: 10,
-          gap: 8,
+          gap: 7,
           flexDirection: "column",
+          backgroundColor: theme.bgElevated,
+          borderColor: theme.borderFocus,
+          borderWidth: 1,
+          borderRadius: theme.radiusMd,
+          shadowBlur: 18,
+          shadowOffsetY: 6,
+          shadowColor: theme.shadowColor,
           zIndex: 350,
         },
         children: [
@@ -2486,11 +2728,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 id: "scale-popover-close",
                 kind: "button",
                 style: {
-                  width: 20,
-                  height: 20,
+                  width: 18,
+                  height: 18,
                   alignItems: "center",
                   justifyContent: "center",
-                  borderRadius: 5,
+                  borderRadius: 2,
                   hoverBackgroundColor: theme.bgHover,
                 },
                 children: [buildIcon("scale-pop-close-ic", "close", theme.textMuted, 10)],
@@ -2506,13 +2748,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             kind: "box",
             style: {
               width: "100%",
-              padding: 3,
-              gap: 4,
+              padding: 2,
+              gap: 3,
               flexDirection: "row",
               alignItems: "center",
-              borderRadius: 8,
+              borderRadius: theme.radiusSm,
               backgroundColor: theme.bgInput,
-              borderColor: theme.borderSubtle,
+              borderColor: theme.border,
               borderWidth: 1,
             },
             children: [
@@ -2522,9 +2764,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 text: "−",
                 style: {
                   width: 34,
-                  height: 26,
-                  borderRadius: 6,
-                  backgroundColor: theme.glassCard,
+                  height: 24,
+                  borderRadius: 2,
+                  backgroundColor: theme.bgSurface,
                   hoverBackgroundColor: theme.bgHover,
                   color: theme.textPrimary,
                   fontSize: theme.fontSizeMd,
@@ -2538,8 +2780,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 text: `${uiScalePct}%`,
                 style: {
                   flexGrow: 1,
-                  height: 26,
-                  borderRadius: 6,
+                  height: 24,
+                  borderRadius: 2,
                   backgroundColor: [0, 0, 0, 0],
                   hoverBackgroundColor: theme.bgHover,
                   color: theme.accentHover,
@@ -2556,9 +2798,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 text: "+",
                 style: {
                   width: 34,
-                  height: 26,
-                  borderRadius: 6,
-                  backgroundColor: theme.glassCard,
+                  height: 24,
+                  borderRadius: 2,
+                  backgroundColor: theme.bgSurface,
                   hoverBackgroundColor: theme.bgHover,
                   color: theme.textPrimary,
                   fontSize: theme.fontSizeMd,
@@ -2582,11 +2824,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   text: `${pct}%`,
                   style: {
                     flexGrow: 1,
-                    height: 24,
-                    borderRadius: 6,
-                    backgroundColor: active ? theme.accent : theme.bgInput,
+                    height: 22,
+                    borderRadius: theme.radiusSm,
+                    backgroundColor: active ? theme.bgSelected : theme.bgSurface,
                     hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-                    color: active ? [1, 1, 1, 1] : theme.textSecondary,
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                    color: active ? [1, 1, 1, 1] : theme.textPrimary,
                     fontSize: theme.fontSizeXs + 1,
                     fontFamily: "mono",
                     fontWeight: active ? "semibold" : "normal",
@@ -2607,19 +2851,82 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       };
     }
 
+    // ─── 6. Centered Ctrl+K Quick Search / Command Palette ───
+    const paletteActions: readonly {
+      readonly id: string;
+      readonly label: string;
+      readonly shortcut: string;
+      readonly icon: EditorIconName;
+      readonly run: () => void;
+    }[] = [
+      { id: "spawn", label: "新建 3D 实体", shortcut: "Ctrl+N", icon: "plus", run: spawnNewEntity },
+      {
+        id: "theme",
+        label: theme.name === "icicle-dark" ? "切换 Unity 浅色主题" : "切换 Unity 深色主题",
+        shortcut: "Theme",
+        icon: theme.name === "icicle-dark" ? "sun" : "moon",
+        run: () => {
+          state.theme = state.theme.name === "icicle-dark" ? lightEditorTheme : darkEditorTheme;
+        },
+      },
+      {
+        id: "zen",
+        label: state.zenMode ? "退出场景最大化" : "最大化场景视图",
+        shortcut: "F11",
+        icon: "focus",
+        run: () => {
+          state.zenMode = !state.zenMode;
+        },
+      },
+      {
+        id: "vfx",
+        label: "打开特效图 VFX Graph",
+        shortcut: "VFX",
+        icon: "nodes",
+        run: () => activateBottomTab("vfx-graph"),
+      },
+      {
+        id: "timeline",
+        label: "打开时间轴 Animation",
+        shortcut: "Anim",
+        icon: "timeline",
+        run: () => activateBottomTab("timeline"),
+      },
+      {
+        id: "zoom-in",
+        label: "放大编辑器界面 (+10%)",
+        shortcut: "Ctrl+=",
+        icon: "plus",
+        run: () => setUiScale(state.uiScale + 0.1),
+      },
+      {
+        id: "zoom-reset",
+        label: "重置界面缩放 (100%)",
+        shortcut: "Ctrl+0",
+        icon: "reset",
+        run: () => setUiScale(1.0),
+      },
+    ];
+
     const commandPalette: Optional<UiNode> = state.commandPaletteOpen
       ? {
           id: "editor-command-palette",
           kind: "box",
           style: {
-            ...glassSurfaceStyle(theme, 14, 30),
             position: "absolute",
             left: Math.max(16, Math.round((state.width - 420) * 0.5)),
-            top: Math.max(66, Math.round(state.height * 0.16)),
+            top: Math.max(topChromeH + 12, Math.round(state.height * 0.14)),
             width: Math.min(420, state.width - 32),
             padding: 8,
-            gap: 4,
+            gap: 3,
             flexDirection: "column",
+            backgroundColor: theme.bgElevated,
+            borderColor: theme.borderFocus,
+            borderWidth: 1,
+            borderRadius: theme.radiusMd,
+            shadowBlur: 24,
+            shadowOffsetY: 8,
+            shadowColor: theme.shadowColor,
             zIndex: 400,
           },
           children: [
@@ -2628,29 +2935,29 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               kind: "box",
               style: {
                 width: "100%",
-                height: 32,
+                height: 28,
                 padding: [0, 8],
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                borderColor: theme.borderSubtle,
+                borderColor: theme.border,
                 borderWidth: 1,
-                borderRadius: 7,
+                borderRadius: theme.radiusSm,
                 backgroundColor: theme.bgInput,
-                margin: [0, 0, 4, 0],
+                margin: [0, 0, 3, 0],
               },
               children: [
                 {
                   id: "cmd-hdr-left",
                   kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 7 },
+                  style: { flexDirection: "row", alignItems: "center", gap: 6 },
                   children: [
-                    buildIcon("cmd-hdr-ic", "command", theme.accentHover, 13),
+                    buildIcon("cmd-hdr-ic", "search", theme.accentHover, 12),
                     {
                       id: "cmd-hdr-title",
                       kind: "text",
-                      text: "快捷命令面板 Command Palette",
-                      style: { fontSize: theme.fontSizeSm, color: theme.textSecondary },
+                      text: "Unity Quick Search · 快捷命令",
+                      style: { fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
                     },
                   ],
                 },
@@ -2658,14 +2965,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   id: "cmd-btn-close",
                   kind: "button",
                   style: {
-                    width: 22,
-                    height: 22,
+                    width: 20,
+                    height: 20,
                     alignItems: "center",
                     justifyContent: "center",
-                    borderRadius: 5,
+                    borderRadius: 2,
                     hoverBackgroundColor: theme.bgHover,
                   },
-                  children: [buildIcon("cmd-close-ic", "close", theme.textMuted, 11)],
+                  children: [buildIcon("cmd-close-ic", "close", theme.textMuted, 10)],
                   onClick: () => {
                     state.commandPaletteOpen = false;
                     state.dirty = true;
@@ -2679,12 +2986,12 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 kind: "button",
                 style: {
                   width: "100%",
-                  height: 30,
-                  padding: [0, 10],
+                  height: 26,
+                  padding: [0, 8],
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  borderRadius: 7,
+                  borderRadius: theme.radiusSm,
                   backgroundColor: [0, 0, 0, 0],
                   hoverBackgroundColor: theme.bgSelected,
                 },
@@ -2692,14 +2999,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   {
                     id: `cmd-left-${act.id}`,
                     kind: "box",
-                    style: { flexDirection: "row", alignItems: "center", gap: 8 },
+                    style: { flexDirection: "row", alignItems: "center", gap: 7 },
                     children: [
-                      buildIcon(`cmd-ic-${act.id}`, act.icon, theme.accentHover, 13),
+                      buildIcon(`cmd-ic-${act.id}`, act.icon, theme.accentHover, 12),
                       {
                         id: `cmd-lbl-${act.id}`,
                         kind: "text",
                         text: act.label,
-                        style: { fontSize: theme.fontSizeSm, color: theme.textPrimary },
+                        style: { fontSize: theme.fontSizeSm - 0.5, color: theme.textPrimary },
                       },
                     ],
                   },
@@ -2725,26 +3032,31 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         }
       : undefined;
 
-    // ─── 8. Non-Blocking Top-Center Frosted-Glass Error Toast (Strict Zero-Fallback) ───
-    const toastW = Math.min(440, Math.max(280, state.width - margin * 2));
+    // ─── 7. Non-Blocking Top-Center Error Toast (Strict Zero-Fallback) ───
+    const toastW = Math.min(440, Math.max(280, state.width - 24));
     const errorNode: Optional<UiNode> = state.errorBanner
       ? {
           id: "editor-error-banner",
           kind: "button",
           style: {
-            ...glassSurfaceStyle(theme, 11, 24),
             position: "absolute",
-            left: Math.max(margin, Math.round((state.width - toastW) * 0.5)),
-            top: sideTop,
+            left: Math.max(12, Math.round((state.width - toastW) * 0.5)),
+            top: topChromeH + 56,
             width: toastW,
-            padding: [10, 12, 10, 16],
+            padding: [9, 12, 9, 15],
             gap: 10,
             flexDirection: "row",
             alignItems: "start",
             justifyContent: "space-between",
+            backgroundColor: theme.bgElevated,
             borderColor: theme.danger,
+            borderWidth: 1,
+            borderRadius: theme.radiusMd,
+            shadowBlur: 18,
+            shadowOffsetY: 5,
+            shadowColor: theme.shadowColor,
             overflow: "clip",
-            zIndex: 300,
+            zIndex: 380,
           },
           children: [
             {
@@ -2762,7 +3074,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             {
               id: "editor-error-col",
               kind: "box",
-              style: { flexGrow: 1, flexDirection: "column", gap: 4 },
+              style: { flexGrow: 1, flexDirection: "column", gap: 3 },
               children: [
                 {
                   id: "editor-error-title",
@@ -2778,14 +3090,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   id: "editor-error-msg",
                   kind: "text",
                   text: wrapToastMessage(state.errorBanner, 46),
-                  style: {
-                    fontSize: theme.fontSizeXs + 1,
-                    color: theme.textSecondary,
-                  },
+                  style: { fontSize: theme.fontSizeXs + 1, color: theme.textSecondary },
                 },
               ],
             },
-            buildIcon("editor-error-close", "close", theme.textMuted, 12),
+            buildIcon("editor-error-close", "close", theme.textMuted, 11),
           ],
           onClick: () => {
             state.errorBanner = undefined;
@@ -2797,14 +3106,19 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     state.tree.root = {
       id: "gpu-editor-root",
       kind: "box",
-      style: { position: "relative", width: "100%", height: "100%", backgroundColor: [0, 0, 0, 0] },
+      style: {
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        flexDirection: "column",
+        backgroundColor: [0, 0, 0, 0],
+      },
       children: [
-        ...gizmoNodes,
-        topBarRow,
-        ...(leftIsland ? [leftIsland] : []),
-        ...(rightIsland ? [rightIsland] : []),
-        ...(slideUpDrawer ? [slideUpDrawer] : []),
-        ...(bottomDockRow ? [bottomDockRow] : []),
+        menuBar.bar,
+        mainToolbar,
+        dockLayout.uiNode,
+        statusBar,
+        ...(menuBar.overlay ? [menuBar.overlay] : []),
         ...(activePopoverNode ? [activePopoverNode] : []),
         ...(commandPalette ? [commandPalette] : []),
         ...(errorNode ? [errorNode] : []),
@@ -2858,6 +3172,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         state.dirty = true;
       }
 
+      // If the 3D camera viewport resolved to new bounds after syncSceneCameraViewport, rebuild so
+      // 3D Transform Gizmo & Scene resolution badges align immediately.
+      const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
+      if (main3d) {
+        const vpKey = `${main3d.viewport[0]},${main3d.viewport[1]},${main3d.viewport[2]},${main3d.viewport[3]}:${main3d.renderSize?.[0] ?? 0}`;
+        if (vpKey !== state.lastMain3dViewportKey) {
+          state.lastMain3dViewportKey = vpKey;
+          state.dirty = true;
+        }
+      }
+
       if (state.dirty || state.frameCount % 15 === 1) {
         rebuildEditorUi(w, state);
       }
@@ -2883,7 +3208,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         theme: options.theme === "light" ? lightEditorTheme : darkEditorTheme,
         workspace: "scene",
         rightTab: "inspector",
-        activeDrawer: null,
+        activeDrawer: "assets",
+        assetFolder: "all",
         openPopover: null,
         uiScale,
         physicalWidth,
@@ -2912,10 +3238,12 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         upscaleQuality: "quality",
         errorBanner: undefined,
         logs: [
-          "[Editor] Icicle 浮窗毛玻璃工作台已就绪 (WebGPU Backdrop Blur · FreeType OFL · 独立原生渲染)",
+          "[Editor] Icicle Studio (Unity 6 Docked Layout · FreeType OFL · 独立原生 UI 渲染) 已就绪",
         ],
         frameHistoryMs: Array.from({ length: 40 }, () => 8.4),
         viewportRect: { x: 0, y: 0, width, height },
+        lastSyncedCamViewport: "",
+        lastMain3dViewportKey: "",
         width,
         height,
         tree: new UiTree(
@@ -2978,6 +3306,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ctrl?.registerShortcut("Ctrl+0", () => applyScaleShortcut(1.0));
         ctrl?.registerShortcut("Ctrl+K", () => {
           state.openPopover = null;
+          state.openMenuId = null;
           state.commandPaletteOpen = !state.commandPaletteOpen;
           state.dirty = true;
         });
@@ -2991,14 +3320,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           state.dirty = true;
         });
         ctrl?.registerShortcut("Escape", () => {
-          if (state.openPopover !== null) {
+          if (state.openMenuId !== null) {
+            state.openMenuId = null;
+            state.dirty = true;
+          } else if (state.openPopover !== null) {
             state.openPopover = null;
             state.dirty = true;
           } else if (state.commandPaletteOpen) {
             state.commandPaletteOpen = false;
-            state.dirty = true;
-          } else if (state.activeDrawer !== null) {
-            state.activeDrawer = null;
             state.dirty = true;
           }
         });

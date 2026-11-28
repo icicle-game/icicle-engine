@@ -140,12 +140,14 @@ export function buildTimelinePanelUi(options: {
     kind: "box",
     style: {
       width: rect.width,
-      height: 32,
-      padding: [0, 10],
+      height: 28,
+      padding: [0, 8],
       gap: 6,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: [0, 0, 0, 0],
+      backgroundColor: theme.bgHeader,
+      borderColor: theme.border,
+      borderWidth: 1,
     },
     children: [
       {

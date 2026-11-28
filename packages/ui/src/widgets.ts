@@ -46,20 +46,20 @@ export function buildMenuBar(options: {
       kind: "button",
       text: menu.label,
       style: {
-        height: 24,
-        padding: [0, 10],
-        borderRadius: theme.radiusSm,
+        height: 20,
+        padding: [0, 8],
+        borderRadius: 2,
         backgroundColor: isOpen ? theme.bgSelected : [0, 0, 0, 0],
-        hoverBackgroundColor: theme.bgHover,
-        color: isOpen ? theme.textPrimary : theme.textSecondary,
-        fontSize: theme.fontSizeSm,
-        fontWeight: isOpen ? "semibold" : "normal",
+        hoverBackgroundColor: isOpen ? theme.bgSelected : theme.bgHover,
+        color: isOpen ? [1, 1, 1, 1] : theme.textSecondary,
+        fontSize: theme.fontSizeSm - 1,
+        fontWeight: "normal",
       },
       onClick: () => options.onToggleMenu(isOpen ? null : menu.id),
     });
   });
 
-  const barHeight = 36;
+  const barHeight = 24;
   const bar: UiNode = {
     id: options.id,
     kind: "box",
@@ -69,11 +69,10 @@ export function buildMenuBar(options: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      padding: [0, 10],
+      padding: [0, 6],
       backgroundColor: theme.bgHeader,
-      borderColor: theme.borderSubtle,
+      borderColor: theme.border,
       borderWidth: 1,
-      topHighlight: 0.04,
     },
     children: [
       {
@@ -176,27 +175,25 @@ export function buildMenuBar(options: {
     };
   });
 
-  const leftOffset = (options.brandNode ? 98 : 10) + openIndex * 54;
+  const leftOffset = (options.brandNode ? 76 : 6) + openIndex * 46;
   const overlay: UiNode = {
     id: `${options.id}-dropdown-${openMenu.id}`,
     kind: "box",
     style: {
       position: "absolute",
       left: leftOffset,
-      top: barHeight + 4,
-      width: 224,
-      padding: 6,
+      top: barHeight + 1,
+      width: 214,
+      padding: 4,
       flexDirection: "column",
-      backgroundColor: theme.glassBg,
-      backdropBlur: 1,
-      borderColor: theme.glassBorder,
+      backgroundColor: theme.bgElevated,
+      borderColor: theme.border,
       borderWidth: 1,
-      borderRadius: theme.radiusLg,
-      shadowBlur: 22,
-      shadowOffsetY: 8,
+      borderRadius: theme.radiusMd,
+      shadowBlur: 14,
+      shadowOffsetY: 4,
       shadowColor: theme.shadowColor,
-      topHighlight: 0.08,
-      zIndex: 200,
+      zIndex: 360,
     },
     children: itemNodes,
   };
@@ -342,9 +339,6 @@ export function buildTreeView(options: {
   const visibleCount = Math.ceil(options.height / rowH) + 2;
   const endIdx = Math.min(options.items.length, firstIdx + visibleCount);
 
-  const insetX = 6;
-  const rowWidth = Math.max(20, contentWidth - insetX * 2);
-
   const rows: UiNode[] = [];
   for (let i = firstIdx; i < endIdx; i++) {
     const item = options.items[i] as TreeItemSpec;
@@ -369,30 +363,13 @@ export function buildTreeView(options: {
 
     const rowChildren: UiNode[] = [
       ...guideLines,
-      ...(selected
-        ? [
-            {
-              id: `${options.id}-selbar-${item.id}`,
-              kind: "box" as const,
-              style: {
-                position: "absolute" as const,
-                left: 0,
-                top: 5,
-                width: 3,
-                height: rowH - 10,
-                borderRadius: 2,
-                backgroundColor: theme.accent,
-              },
-            },
-          ]
-        : []),
       {
         id: `${options.id}-left-${item.id}`,
         kind: "box",
         style: {
           flexDirection: "row",
           alignItems: "center",
-          gap: 7,
+          gap: 6,
           flexShrink: 1,
         },
         children: [
@@ -401,8 +378,8 @@ export function buildTreeView(options: {
                 buildIcon(
                   `${options.id}-caret-${item.id}`,
                   item.expanded ? "chevronDown" : "chevronRight",
-                  theme.textMuted,
-                  10,
+                  selected ? [1, 1, 1, 0.9] : theme.textMuted,
+                  9,
                 ),
               ]
             : []),
@@ -411,8 +388,8 @@ export function buildTreeView(options: {
                 buildIcon(
                   `${options.id}-ic-${item.id}`,
                   item.icon,
-                  item.iconColor ?? (selected ? theme.accentHover : theme.textSecondary),
-                  13,
+                  selected ? [1, 1, 1, 0.95] : (item.iconColor ?? theme.textSecondary),
+                  12,
                 ),
               ]
             : []),
@@ -421,9 +398,9 @@ export function buildTreeView(options: {
             kind: "text",
             text: item.label,
             style: {
-              fontSize: theme.fontSizeSm,
+              fontSize: theme.fontSizeSm - 0.5,
               fontWeight: selected ? "semibold" : "normal",
-              color: selected ? theme.textPrimary : theme.textSecondary,
+              color: selected ? [1, 1, 1, 1] : theme.textPrimary,
             },
           },
         ],
@@ -437,7 +414,7 @@ export function buildTreeView(options: {
               style: {
                 fontSize: theme.fontSizeXs,
                 fontFamily: "mono" as const,
-                color: selected ? theme.accentHover : theme.textMuted,
+                color: selected ? ([1, 1, 1, 0.8] as const) : theme.textMuted,
                 flexShrink: 0,
               },
             },
@@ -450,25 +427,21 @@ export function buildTreeView(options: {
       kind: "button",
       style: {
         position: "absolute",
-        left: insetX,
+        left: 0,
         top: topPx,
-        width: rowWidth,
+        width: contentWidth,
         height: rowH,
-        borderRadius: 6,
+        borderRadius: 0,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        padding: [0, 10, 0, indent],
+        padding: [0, 8, 0, indent],
         backgroundColor: selected
           ? theme.bgSelected
           : i % 2 === 1
             ? theme.bgSurfaceAlt
             : [0, 0, 0, 0],
         hoverBackgroundColor: selected ? theme.bgSelected : theme.bgHover,
-        borderColor: selected
-          ? [theme.accent[0], theme.accent[1], theme.accent[2], 0.35]
-          : [0, 0, 0, 0],
-        borderWidth: selected ? 1 : 0,
       },
       children: rowChildren,
       onClick: () => {
@@ -546,7 +519,7 @@ export function buildTreeView(options: {
   };
 }
 
-/** Frosted collapsible Inspector card with clean header and vector chevron. */
+/** Unity 6-style flat Inspector Component foldout with crisp 1px horizontal divider. */
 export function buildCollapsibleSection(options: {
   readonly id: string;
   readonly title: string;
@@ -562,11 +535,11 @@ export function buildCollapsibleSection(options: {
     style: {
       width: "100%",
       flexDirection: "column",
-      backgroundColor: theme.glassCard,
-      borderColor: theme.borderSubtle,
+      backgroundColor: theme.bgPanel,
+      borderColor: theme.border,
       borderWidth: 1,
-      borderRadius: theme.radiusMd,
-      margin: [0, 0, 8, 0],
+      borderRadius: 0,
+      margin: [0, 0, 1, 0],
       overflow: "clip",
       flexShrink: 0,
     },
@@ -576,27 +549,27 @@ export function buildCollapsibleSection(options: {
         kind: "button",
         style: {
           width: "100%",
-          height: 30,
-          padding: [0, 10],
-          gap: 7,
+          height: 24,
+          padding: [0, 8],
+          gap: 6,
           flexDirection: "row",
           alignItems: "center",
-          backgroundColor: [0, 0, 0, 0],
+          backgroundColor: theme.bgSurface,
           hoverBackgroundColor: theme.bgHover,
         },
         children: [
           buildIcon(
             `${options.id}-chev`,
             options.expanded ? "chevronDown" : "chevronRight",
-            theme.textMuted,
-            10,
+            theme.textSecondary,
+            9,
           ),
           {
             id: `${options.id}-title`,
             kind: "text",
             text: options.title,
             style: {
-              fontSize: theme.fontSizeSm,
+              fontSize: theme.fontSizeSm - 0.5,
               fontWeight: "semibold",
               color: theme.textPrimary,
             },
@@ -611,8 +584,8 @@ export function buildCollapsibleSection(options: {
               kind: "box" as const,
               style: {
                 width: "100%" as const,
-                padding: [2, 10, 10, 10] as const,
-                gap: 8,
+                padding: [6, 10, 8, 10] as const,
+                gap: 6,
                 flexDirection: "column" as const,
               },
               children: [...options.children],
@@ -672,17 +645,17 @@ export function buildDragNumber(options: {
       position: "relative",
       ...(options.width !== undefined
         ? { width: options.width, flexShrink: 0 }
-        : { flexGrow: 1, flexBasis: 0, minWidth: 46 }),
-      height: 26,
+        : { flexGrow: 1, flexBasis: 0, minWidth: 44 }),
+      height: 22,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: hasRange && options.label ? "space-between" : "start",
-      gap: 5,
-      padding: [0, 7, 0, options.labelColor ? 10 : 8],
-      borderRadius: 6,
+      gap: 4,
+      padding: [0, 6, 0, options.labelColor ? 8 : 6],
+      borderRadius: theme.radiusSm,
       backgroundColor: theme.bgInput,
       hoverBackgroundColor: theme.bgHover,
-      borderColor: theme.borderSubtle,
+      borderColor: theme.border,
       borderWidth: 1,
       overflow: "clip",
       cursor: "ew-resize",
@@ -733,10 +706,10 @@ export function buildDragNumber(options: {
               style: {
                 position: "absolute" as const,
                 left: 3,
-                top: 5,
-                width: 2.5,
-                height: 16,
-                borderRadius: 2,
+                top: 4,
+                width: 2,
+                height: 14,
+                borderRadius: 1,
                 backgroundColor: options.labelColor,
               },
             },
@@ -833,7 +806,7 @@ export function buildVec3Field(options: {
   };
 }
 
-/** Tactile macOS / Studio toggle switch checkbox. */
+/** Unity 6-style crisp square Inspector checkbox. */
 export function buildCheckbox(options: {
   readonly id: string;
   readonly label: string;
@@ -851,9 +824,9 @@ export function buildCheckbox(options: {
       alignItems: "center",
       justifyContent: "space-between",
       gap: 8,
-      height: 26,
-      padding: [0, 4],
-      borderRadius: 6,
+      height: 22,
+      padding: [0, 2],
+      borderRadius: 2,
       backgroundColor: [0, 0, 0, 0],
       hoverBackgroundColor: theme.bgHover,
     },
@@ -863,36 +836,35 @@ export function buildCheckbox(options: {
         id: `${options.id}-lbl`,
         kind: "text",
         text: options.label,
-        style: { fontSize: theme.fontSizeSm, color: theme.textPrimary },
+        style: { fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
       },
       {
         id: `${options.id}-box`,
         kind: "box",
         style: {
-          position: "relative",
-          width: 30,
-          height: 16,
-          borderRadius: 8,
+          width: 15,
+          height: 15,
+          borderRadius: 3,
           backgroundColor: options.checked ? theme.accent : theme.bgInput,
           borderColor: options.checked ? theme.accentHover : theme.border,
           borderWidth: 1,
+          alignItems: "center",
+          justifyContent: "center",
           flexShrink: 0,
         },
-        children: [
-          {
-            id: `${options.id}-knob`,
-            kind: "box",
-            style: {
-              position: "absolute",
-              left: options.checked ? 15 : 2,
-              top: 2,
-              width: 12,
-              height: 12,
-              borderRadius: 6,
-              backgroundColor: [1, 1, 1, 0.96],
-            },
-          },
-        ],
+        vectorPaths: options.checked
+          ? [
+              {
+                points: [
+                  [3.2, 7.6],
+                  [6.2, 10.6],
+                  [11.8, 4.4],
+                ],
+                width: 1.8,
+                color: [1, 1, 1, 1],
+              },
+            ]
+          : undefined,
       },
     ],
   };
