@@ -223,6 +223,8 @@ export {
   definePluginGroup,
   type Host,
   type HostFiles,
+  type HostWindowControls,
+  type HostWindowResizeEdge,
   importPlugin,
   type Plugin,
   type PluginAddress,

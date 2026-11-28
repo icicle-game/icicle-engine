@@ -3,6 +3,9 @@ import { isUiFocusable, type LaidOutUiNode, type UiNode, type UiTree } from "./u
 
 export interface UiInputState {
   readonly hoveredId: Nullable<string>;
+  readonly tooltipId: Nullable<string>;
+  readonly pointerX: number;
+  readonly pointerY: number;
   readonly activeId: Nullable<string>;
   readonly capturedId: Nullable<string>;
   readonly focusedId: Nullable<string>;
@@ -41,6 +44,9 @@ function defaultCursorFor(node: Optional<UiNode>): string {
 export class UiInteractionController {
   readonly windowId: string;
   #hoveredId: Nullable<string> = null;
+  #tooltipId: Nullable<string> = null;
+  #pointerX = 0;
+  #pointerY = 0;
   #activeId: Nullable<string> = null;
   #capturedId: Nullable<string> = null;
   #dragStartX = 0;
@@ -71,6 +77,9 @@ export class UiInteractionController {
   get state(): UiInputState {
     return {
       hoveredId: this.#hoveredId,
+      tooltipId: this.#tooltipId,
+      pointerX: this.#pointerX,
+      pointerY: this.#pointerY,
       activeId: this.#activeId,
       capturedId: this.#capturedId,
       focusedId: this.#focusedId,
@@ -134,6 +143,9 @@ export class UiInteractionController {
         return this.#handleIme(tree, event, hostInput);
       case "focus":
         if (!event.focused) {
+          this.#tooltipId = null;
+          this.#capturedId = null;
+          this.#activeId = null;
           this.#setFocus(tree, null, hostInput);
         }
         return false;
@@ -174,56 +186,43 @@ export class UiInteractionController {
     event: Extract<HostInputEvent, { readonly kind: "pointer" }>,
     hostInput?: HostInput,
   ): boolean {
+    this.#pointerX = event.x;
+    this.#pointerY = event.y;
     if (this.#capturedId !== null) {
-      const captured = tree.findNode(this.#capturedId);
-      if (event.phase === "move") {
-        const dx = event.x - this.#dragLastX;
-        const dy = event.y - this.#dragLastY;
-        this.#dragLastX = event.x;
-        this.#dragLastY = event.y;
-        if (captured) {
-          this.#setCursor(defaultCursorFor(captured), hostInput);
-          captured.onDrag?.({
-            nodeId: captured.id,
-            x: event.x,
-            y: event.y,
-            dx,
-            dy,
-            startX: this.#dragStartX,
-            startY: this.#dragStartY,
-            button: this.#dragButton,
-            modifiers: event.modifiers,
-          });
-        }
-        return true;
-      }
-      if (event.phase === "up" || event.phase === "cancel") {
-        const capId = this.#capturedId;
+      if (event.phase === "move" && event.buttons === 0) {
+        // Pointer was released outside the window (for example after an OS WM drag/resize handoff).
         this.#capturedId = null;
         this.#activeId = null;
-        if (captured) {
-          captured.onPointerUp?.({
-            nodeId: capId,
-            x: event.x,
-            y: event.y,
-            button: event.button,
-            modifiers: event.modifiers,
-          });
-        }
-        const hitAfter = tree.hitTest(event.x, event.y);
-        this.#hoveredId = hitAfter?.node.id ?? null;
-        this.#setCursor(defaultCursorFor(hitAfter?.node), hostInput);
-        if (event.phase === "up" && hitAfter?.node.id === capId) {
-          if (event.button === 2) {
-            hitAfter.node.onRightClick?.({
-              nodeId: capId,
+      } else {
+        this.#tooltipId = null;
+        const captured = tree.findNode(this.#capturedId);
+        if (event.phase === "move") {
+          const dx = event.x - this.#dragLastX;
+          const dy = event.y - this.#dragLastY;
+          this.#dragLastX = event.x;
+          this.#dragLastY = event.y;
+          if (captured) {
+            this.#setCursor(defaultCursorFor(captured), hostInput);
+            captured.onDrag?.({
+              nodeId: captured.id,
               x: event.x,
               y: event.y,
-              button: event.button,
+              dx,
+              dy,
+              startX: this.#dragStartX,
+              startY: this.#dragStartY,
+              button: this.#dragButton,
               modifiers: event.modifiers,
             });
-          } else {
-            hitAfter.node.onClick?.({
+          }
+          return true;
+        }
+        if (event.phase === "up" || event.phase === "cancel") {
+          const capId = this.#capturedId;
+          this.#capturedId = null;
+          this.#activeId = null;
+          if (captured) {
+            captured.onPointerUp?.({
               nodeId: capId,
               x: event.x,
               y: event.y,
@@ -231,8 +230,30 @@ export class UiInteractionController {
               modifiers: event.modifiers,
             });
           }
+          const hitAfter = tree.hitTest(event.x, event.y);
+          this.#hoveredId = hitAfter?.node.id ?? null;
+          this.#setCursor(defaultCursorFor(hitAfter?.node), hostInput);
+          if (event.phase === "up" && hitAfter?.node.id === capId) {
+            if (event.button === 2) {
+              hitAfter.node.onRightClick?.({
+                nodeId: capId,
+                x: event.x,
+                y: event.y,
+                button: event.button,
+                modifiers: event.modifiers,
+              });
+            } else {
+              hitAfter.node.onClick?.({
+                nodeId: capId,
+                x: event.x,
+                y: event.y,
+                button: event.button,
+                modifiers: event.modifiers,
+              });
+            }
+          }
+          return true;
         }
-        return true;
       }
     }
 
@@ -240,8 +261,20 @@ export class UiInteractionController {
     this.#hoveredId = hit?.node.id ?? null;
     this.#setCursor(defaultCursorFor(hit?.node), hostInput);
 
+    if (event.phase === "move") {
+      this.#tooltipId =
+        event.buttons === 0 ? (tree.hitTestTooltip(event.x, event.y)?.node.id ?? null) : null;
+    }
+
     if (event.phase === "down") {
-      this.#activeId = hit?.node.id ?? null;
+      this.#tooltipId = null;
+      this.#capturedId = null;
+      const tracksUp =
+        hit !== undefined &&
+        Boolean(
+          hit.node.onClick || hit.node.onRightClick || hit.node.onDrag || hit.node.onPointerUp,
+        );
+      this.#activeId = tracksUp ? hit.node.id : null;
       if (hit) {
         if (isUiFocusable(hit.node)) {
           this.#setFocus(tree, hit, hostInput);
@@ -255,7 +288,7 @@ export class UiInteractionController {
           button: event.button,
           modifiers: event.modifiers,
         });
-        if (hit.node.onDrag || hit.node.onPointerDown) {
+        if (hit.node.onDrag || hit.node.onPointerUp) {
           this.#capturedId = hit.node.id;
           this.#dragStartX = event.x;
           this.#dragStartY = event.y;
@@ -299,6 +332,7 @@ export class UiInteractionController {
       this.#activeId = null;
       this.#capturedId = null;
       this.#hoveredId = null;
+      this.#tooltipId = null;
       this.#setCursor("default", hostInput);
     }
 
@@ -306,6 +340,7 @@ export class UiInteractionController {
   }
 
   #handleWheel(tree: UiTree, event: Extract<HostInputEvent, { readonly kind: "wheel" }>): boolean {
+    this.#tooltipId = null;
     const hit = tree.hitTest(event.x, event.y, (n) => n.onWheel !== undefined);
     if (!hit) return false;
     hit.node.onWheel?.({
@@ -340,6 +375,7 @@ export class UiInteractionController {
     hostInput?: HostInput,
   ): boolean {
     if (event.phase !== "down") return false;
+    this.#tooltipId = null;
 
     // Dispatch global editor shortcuts when not actively composing IME or typing unmodified keys in an input.
     const focusedNode = this.#focusedId !== null ? tree.findNode(this.#focusedId) : undefined;

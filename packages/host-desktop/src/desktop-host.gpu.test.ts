@@ -66,8 +66,46 @@ describe("desktop host GPU and multi-frame driver", () => {
       handle.host.input?.setCursor?.("main", "pointer");
       expect(Array.isArray(handle.host.input?.drain())).toBe(true);
 
+      // Frameless window controls work cleanly without throwing on headless desktop host.
+      expect(handle.host.windowControls).toBeDefined();
+      expect(typeof handle.host.windowControls?.isMaximized("main")).toBe("boolean");
+      handle.host.windowControls?.startMove("main");
+      handle.host.windowControls?.startResize("main", "se");
+      // Starting native move/resize emits synthetic pointer cancel events so UI never traps capture.
+      const drained = handle.host.input?.drain() ?? [];
+      expect(drained.filter((e) => e.kind === "pointer" && e.phase === "cancel").length).toBe(2);
+      // Native addon rejects invalid drag modes and unknown window IDs.
+      const addon = loadDesktopNativeAddon();
+      expect(addon.startWindowDrag?.(handle.window.id, "bogus" as "move")).toBe(false);
+      expect(addon.startWindowDrag?.("missing-window", "move")).toBe(false);
+      handle.host.windowControls?.minimize("main");
+      handle.host.windowControls?.toggleMaximize("main");
+      handle.host.windowControls?.close("main");
+      expect(handle.window.closeRequested).toBe(true);
+
       target.unconfigure();
       device.destroy();
+    } finally {
+      handle.dispose();
+    }
+    // Disposing the window scrubs its pending closeRequested/events so subsequent tests stay isolated.
+    const postDispose = loadDesktopNativeAddon().pollEvents();
+    expect(postDispose.closeRequested).not.toContain("gpu-host-main");
+  });
+
+  test("creates a frameless (decorated: false) desktop host cleanly", () => {
+    const handle = createDesktopHost({
+      id: "gpu-host-frameless",
+      width: 320,
+      height: 180,
+      decorated: false,
+      headless: true,
+      adapter: activeAdapter,
+    });
+    try {
+      expect(handle.window.width).toBeGreaterThan(0);
+      expect(handle.window.height).toBeGreaterThan(0);
+      expect(handle.host.windowControls).toBeDefined();
     } finally {
       handle.dispose();
     }

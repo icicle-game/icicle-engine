@@ -69,9 +69,24 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     { readonly width: number; readonly height: number; readonly data: Uint8Array }
   >();
   const baseHost = nodeHost({ adapter: activeAdapter });
+  const winActions: string[] = [];
+  let winMaximized = false;
+  let mockNowMs = 50;
   const host = {
     ...baseHost,
+    now: () => mockNowMs,
     input,
+    windowControls: {
+      minimize: (w: string) => winActions.push(`min:${w}`),
+      toggleMaximize: (w: string) => {
+        winMaximized = !winMaximized;
+        winActions.push(`max:${w}:${winMaximized}`);
+      },
+      isMaximized: () => winMaximized,
+      close: (w: string) => winActions.push(`close:${w}`),
+      startMove: (w: string) => winActions.push(`move:${w}`),
+      startResize: (w: string, edge: string) => winActions.push(`resize:${w}:${edge}`),
+    },
     async writeImage(
       path: string,
       image: { readonly width: number; readonly height: number; readonly data: Uint8Array },
@@ -89,7 +104,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       InspectionPlugin,
       RenderPlugins,
       EditorTestAssets,
-      createGpuEditorPlugin({ window: "main" }),
+      createGpuEditorPlugin({ window: "main", tooltipDelayMs: 0 }),
     ],
     host,
     configure: { "icicle.render": { width: 960, height: 540 } },
@@ -189,6 +204,96 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(app.world.get(cube, Visibility)?.mode).toBe("hidden");
     clickNode("insp-visible");
     expect(app.world.get(cube, Visibility)?.mode).toBe("inherited");
+
+    // Hovering English Inspector label ("Position") shows Chinese explanation tooltip clamped inside viewport!
+    const posRowLayout = tree.findLayout("insp-pos-label");
+    expect(posRowLayout).toBeDefined();
+    if (posRowLayout) {
+      const s = tree.scale || 1;
+      queue.push({
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x: (posRowLayout.x + posRowLayout.width / 2) * s,
+        y: (posRowLayout.y + posRowLayout.height / 2) * s,
+        button: -1,
+        buttons: 0,
+        modifiers: 0,
+      });
+      app.redraw();
+      tree.layout();
+      expect(editorState.activeTooltip?.tooltip.title).toContain("位置");
+      expect(editorState.activeTooltip?.tooltip.doc).toBe("Transform.translation");
+      const tipLayout = tree.findLayout("editor-tooltip");
+      expect(tipLayout).toBeDefined();
+      if (tipLayout) {
+        expect(tipLayout.x).toBeGreaterThanOrEqual(6);
+        expect(tipLayout.x + tipLayout.width).toBeLessThanOrEqual(editorState.width - 6);
+        expect(tipLayout.y).toBeGreaterThanOrEqual(6);
+        expect(tipLayout.y + tipLayout.height).toBeLessThanOrEqual(editorState.height - 6);
+      }
+
+      // Hovering bottom Status Bar flips tooltip strictly above the pointer & inside vertical bounds!
+      const statusLayout = tree.findLayout("status-right-txt");
+      expect(statusLayout).toBeDefined();
+      if (statusLayout) {
+        const sy = (statusLayout.y + statusLayout.height / 2) * s;
+        queue.push({
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: (statusLayout.x + statusLayout.width / 2) * s,
+          y: sy,
+          button: -1,
+          buttons: 0,
+          modifiers: 0,
+        });
+        app.redraw();
+        tree.layout((text, fontSize, family, weight) =>
+          ui.atlas.measureText(text, fontSize, family, weight, tree.scale),
+        );
+        const bottomTip = tree.findLayout("editor-tooltip");
+        expect(bottomTip).toBeDefined();
+        if (bottomTip) {
+          expect(bottomTip.y).toBeGreaterThanOrEqual(6);
+          expect(bottomTip.y + bottomTip.height).toBeLessThanOrEqual(editorState.height - 6);
+          expect(bottomTip.y + bottomTip.height).toBeLessThanOrEqual(
+            statusLayout.y + statusLayout.height / 2,
+          );
+        }
+      }
+      // Pressing pointer hides tooltip immediately.
+      queue.push({
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: (posRowLayout.x + posRowLayout.width / 2) * s,
+        y: (posRowLayout.y + posRowLayout.height / 2) * s,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      });
+      app.redraw();
+      tree.layout();
+      expect(editorState.activeTooltip).toBeNull();
+      expect(tree.findLayout("editor-tooltip")).toBeUndefined();
+      queue.push({
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: (posRowLayout.x + posRowLayout.width / 2) * s,
+        y: (posRowLayout.y + posRowLayout.height / 2) * s,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      });
+      app.redraw();
+      tree.layout();
+    }
 
     // Real Add Component button opens live ECS component picker!
     clickNode("insp-btn-add-comp");
@@ -417,12 +522,138 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
         }
         return diffPixels;
       };
-      // MenuBar, Left Hierarchy, Bottom Project, Right Inspector must be 100% pixel-identical (0 diffs)!
-      expect(checkRegionIdentical(0, 0, 960, 24)).toBe(0);
+      // Single-row 34px Studio Header (excluding the Upscaler status pill which intentionally changed
+      // from "Native" to "FSR2 · Perf"), Left Hierarchy, Bottom Project, and Right Inspector must be
+      // 100% pixel-identical (0 diffs)!
+      const upscalePill = tree.findLayout("editor-btn-upscale-menu");
+      const leftHeaderEnd = Math.max(400, Math.floor((upscalePill?.x ?? 600) - 2));
+      expect(checkRegionIdentical(0, 0, leftHeaderEnd, 34)).toBe(0);
       expect(checkRegionIdentical(0, 90, 150, 340)).toBe(0);
       expect(checkRegionIdentical(0, 420, 720, 515)).toBe(0);
       expect(checkRegionIdentical(760, 90, 955, 515)).toBe(0);
     }
+
+    // Verify integrated frameless single-row 34px header, titlebar drag/double-click,
+    // resize grips, non-overlap guarantees, and native window controls!
+    expect(tree.findLayout("editor-menubar")?.height).toBe(34);
+    expect(tree.findLayout("editor-topbar")).toBeUndefined();
+
+    // Transport cluster must NEVER overlap Undo/Redo at 960px width.
+    const redoRect = tree.findLayout("editor-btn-redo");
+    const transportRect = tree.findLayout("tb-center-transport");
+    expect(redoRect).toBeDefined();
+    expect(transportRect).toBeDefined();
+    if (redoRect && transportRect) {
+      expect(redoRect.x + redoRect.width).toBeLessThanOrEqual(transportRect.x);
+    }
+
+    // Corner resize grip `ne` must NOT overlap `editor-win-close`.
+    const closeRect = tree.findLayout("editor-win-close");
+    const neGrip = tree.findLayout("editor-win-resize-ne");
+    expect(closeRect).toBeDefined();
+    expect(neGrip).toBeDefined();
+    if (closeRect && neGrip) {
+      expect(closeRect.x + closeRect.width).toBeLessThanOrEqual(neGrip.x);
+    }
+
+    // All 8 resize grips exist while unmaximized.
+    for (const edge of ["n", "s", "e", "w", "nw", "ne", "sw", "se"]) {
+      expect(tree.findLayout(`editor-win-resize-${edge}`)).toBeDefined();
+    }
+
+    // Disabled Redo button must NOT fall through to titlebar drag.
+    if (redoRect) {
+      queue.push({
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: redoRect.x + redoRect.width / 2,
+        y: redoRect.y + redoRect.height / 2,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      });
+      app.step(1 / 60);
+      tree.layout();
+      expect(winActions).toEqual([]);
+    }
+
+    // First single-click on blank titlebar at early clock (mockNowMs = 50 < 340) must startMove, NOT toggleMaximize!
+    const blankHeaderX = transportRect ? transportRect.x + transportRect.width + 24 : 560;
+    queue.push({
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: blankHeaderX,
+      y: 16,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    app.step(1 / 60);
+    tree.layout();
+    expect(winActions).toEqual(["move:main"]);
+    expect(winMaximized).toBe(false);
+
+    // Quick second click within 340ms toggles maximize, updates icon/tooltip, and hides all 8 resize grips!
+    mockNowMs += 140;
+    queue.push({
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: blankHeaderX,
+      y: 16,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    app.step(1 / 60);
+    tree.layout();
+    expect(winMaximized).toBe(true);
+    expect(tree.findLayout("editor-win-max")?.node.tooltip?.title).toBe("还原窗口");
+    expect(tree.findLayout("editor-ic-win-max")?.node.vectorPaths?.length).toBe(2);
+    for (const edge of ["n", "s", "e", "w", "nw", "ne", "sw", "se"]) {
+      expect(tree.findLayout(`editor-win-resize-${edge}`)).toBeUndefined();
+    }
+
+    // Clicking maximize/restore button restores window, updates icon/tooltip, and restores resize grips!
+    clickNode("editor-win-max");
+    expect(winMaximized).toBe(false);
+    expect(tree.findLayout("editor-win-max")?.node.tooltip?.title).toBe("最大化窗口");
+    expect(tree.findLayout("editor-ic-win-max")?.node.vectorPaths?.length).toBe(1);
+    expect(tree.findLayout("editor-win-resize-se")).toBeDefined();
+
+    // Pressing resize grip `se` (without pointer-up, matching OS WM handoff) starts resize and does NOT swallow next clicks!
+    const seGrip = tree.findLayout("editor-win-resize-se");
+    expect(seGrip).toBeDefined();
+    if (seGrip) {
+      queue.push({
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: seGrip.x + 2,
+        y: seGrip.y + 2,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      });
+      app.step(1 / 60);
+      tree.layout();
+    }
+    clickNode("editor-win-min");
+    clickNode("editor-win-close");
+    expect(winActions).toEqual([
+      "move:main",
+      "max:main:true",
+      "max:main:false",
+      "resize:main:se",
+      "min:main",
+      "close:main",
+    ]);
 
     // Reopen popover and click unavailable XeSS -> strict red error banner, NO silent fallback!
     clickNode("editor-btn-upscale-menu");
@@ -507,4 +738,27 @@ test("icicle editor launches a real 3D Project on native GLFW with the self-host
   expect(result.host).toBe("desktop");
   expect(result.frames).toBe(2);
   expect(result.rendererName).toContain("glfw");
+});
+
+test("GPU Editor omits native window controls and resize grips when host has no windowControls", async () => {
+  const app = createApp({
+    plugins: [RenderPlugins, EditorTestAssets, createGpuEditorPlugin({ window: "main" })],
+    host: nodeHost({ adapter: activeAdapter }),
+    configure: { "icicle.render": { width: 960, height: 540 } },
+  });
+  try {
+    await app.start();
+    app.step(1 / 60);
+    const editorState = app.world.resource(GpuEditorStateResource);
+    expect(editorState).toBeDefined();
+    if (!editorState) return;
+    editorState.tree.layout();
+    expect(editorState.tree.findLayout("editor-menubar")?.height).toBe(34);
+    expect(editorState.tree.findLayout("editor-win-min")).toBeUndefined();
+    expect(editorState.tree.findLayout("editor-win-max")).toBeUndefined();
+    expect(editorState.tree.findLayout("editor-win-close")).toBeUndefined();
+    expect(editorState.tree.findLayout("editor-win-resize-se")).toBeUndefined();
+  } finally {
+    await app.dispose();
+  }
 });

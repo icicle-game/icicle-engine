@@ -1,11 +1,12 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import { buildIcon, type EditorIconName } from "./icons.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiColor, UiDragEvent, UiNode } from "./ui-tree.ts";
+import type { UiColor, UiDragEvent, UiNode, UiTooltip } from "./ui-tree.ts";
 
 export interface MenuItemSpec {
   readonly id: string;
   readonly label: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly shortcut?: Optional<string>;
   readonly checked?: Optional<boolean>;
   readonly disabled?: Optional<boolean>;
@@ -16,18 +17,24 @@ export interface MenuItemSpec {
 export interface MenuSpec {
   readonly id: string;
   readonly label: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly items: readonly MenuItemSpec[];
 }
 
-/** Top menu bar with optional brand, centered cluster, right slot, and floating dropdown overlay. */
+/** Unified top bar / menu bar with brand, menus, extra left/center/right slots, drag support, and dropdown overlay. */
 export function buildMenuBar(options: {
   readonly id: string;
   readonly menus: readonly MenuSpec[];
   readonly openMenuId: Nullable<string>;
   readonly onToggleMenu: (menuId: Nullable<string>) => void;
+  readonly height?: Optional<number>;
   readonly brandNode?: Optional<UiNode>;
+  readonly leftExtra?: Optional<readonly UiNode[]>;
   readonly centerItems?: Optional<readonly UiNode[]>;
+  readonly centerAbsolute?: Optional<UiNode>;
   readonly rightItems?: Optional<readonly UiNode[]>;
+  readonly bottomLine?: Optional<UiNode>;
+  readonly onBarPointerDown?: Optional<() => void>;
   readonly theme?: Optional<UiTheme>;
 }): { readonly bar: UiNode; readonly overlay?: Optional<UiNode> } {
   const theme = options.theme ?? darkEditorTheme;
@@ -45,24 +52,33 @@ export function buildMenuBar(options: {
       id: `${options.id}-menu-${menu.id}`,
       kind: "button",
       text: menu.label,
+      ...(menu.tooltip ? { tooltip: menu.tooltip } : {}),
       style: {
-        height: 20,
-        padding: [0, 8],
-        borderRadius: 2,
+        height: 22,
+        padding: [0, 7],
+        borderRadius: 3,
         backgroundColor: isOpen ? theme.bgSelected : [0, 0, 0, 0],
         hoverBackgroundColor: isOpen ? theme.bgSelected : theme.bgHover,
         color: isOpen ? [1, 1, 1, 1] : theme.textSecondary,
-        fontSize: theme.fontSizeSm - 1,
+        fontSize: theme.fontSizeSm - 0.5,
         fontWeight: "normal",
       },
       onClick: () => options.onToggleMenu(isOpen ? null : menu.id),
     });
   });
 
-  const barHeight = 24;
+  const barHeight = options.height ?? 24;
   const bar: UiNode = {
     id: options.id,
     kind: "box",
+    ...(options.onBarPointerDown
+      ? {
+          interactive: true,
+          onPointerDown: (ev) => {
+            if (ev.button === 0) options.onBarPointerDown?.();
+          },
+        }
+      : {}),
     style: {
       position: "relative",
       width: "100%",
@@ -70,15 +86,20 @@ export function buildMenuBar(options: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      padding: [0, 8],
-      backgroundColor: theme.bgCanvas,
+      padding: [0, 8, 0, 8],
+      backgroundColor: theme.bgHeader,
     },
     children: [
+      ...(options.bottomLine ? [options.bottomLine] : []),
       {
         id: `${options.id}-left`,
         kind: "box",
-        style: { flexDirection: "row", alignItems: "center", gap: 4 },
-        children: [...(options.brandNode ? [options.brandNode] : []), ...menuButtons],
+        style: { flexDirection: "row", alignItems: "center", gap: 3 },
+        children: [
+          ...(options.brandNode ? [options.brandNode] : []),
+          ...menuButtons,
+          ...(options.leftExtra ?? []),
+        ],
       },
       ...(options.centerItems && options.centerItems.length > 0
         ? [
@@ -90,10 +111,11 @@ export function buildMenuBar(options: {
             },
           ]
         : []),
+      ...(options.centerAbsolute ? [options.centerAbsolute] : []),
       {
         id: `${options.id}-right`,
         kind: "box",
-        style: { flexDirection: "row", alignItems: "center", gap: 6 },
+        style: { flexDirection: "row", alignItems: "center", gap: 4 },
         children: [...(options.rightItems ?? [])],
       },
     ],
@@ -114,6 +136,7 @@ export function buildMenuBar(options: {
       id: `${options.id}-item-${item.id}`,
       kind: "button",
       disabled: item.disabled,
+      ...(item.tooltip ? { tooltip: item.tooltip } : {}),
       style: {
         width: "100%",
         height: 26,
@@ -174,7 +197,11 @@ export function buildMenuBar(options: {
     };
   });
 
-  const leftOffset = (options.brandNode ? 76 : 6) + openIndex * 46;
+  let leftOffset = options.brandNode ? 68 : 8;
+  for (let i = 0; i < openIndex; i++) {
+    const prev = options.menus[i];
+    leftOffset += Math.max(36, Math.round((prev?.label.length ?? 4) * 6.0 + 16)) + 3;
+  }
   const overlay: UiNode = {
     id: `${options.id}-dropdown-${openMenu.id}`,
     kind: "box",
@@ -259,7 +286,7 @@ export function buildScrollView(options: {
               kind: "box" as const,
               style: {
                 position: "absolute" as const,
-                right: 1,
+                right: 3,
                 top: 0,
                 width: barWidth,
                 height: options.height,
@@ -271,7 +298,7 @@ export function buildScrollView(options: {
                   interactive: true,
                   style: {
                     position: "absolute" as const,
-                    left: 1,
+                    left: 0,
                     top: thumbY,
                     width: 4,
                     height: thumbH,
@@ -522,6 +549,7 @@ export function buildTreeView(options: {
 export function buildCollapsibleSection(options: {
   readonly id: string;
   readonly title: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly icon?: Optional<EditorIconName>;
   readonly iconColor?: Optional<UiColor>;
   readonly expanded: boolean;
@@ -548,6 +576,7 @@ export function buildCollapsibleSection(options: {
       {
         id: `${options.id}-header`,
         kind: "button",
+        ...(options.tooltip ? { tooltip: options.tooltip } : {}),
         style: {
           width: "100%",
           height: 25,
@@ -614,6 +643,7 @@ export function buildCollapsibleSection(options: {
 export function buildDragNumber(options: {
   readonly id: string;
   readonly label?: Optional<string>;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly labelColor?: Optional<UiColor>;
   readonly value: number;
   readonly step?: Optional<number>;
@@ -652,6 +682,7 @@ export function buildDragNumber(options: {
     id: options.id,
     kind: "box",
     interactive: true,
+    ...(options.tooltip ? { tooltip: options.tooltip } : {}),
     style: {
       position: "relative",
       ...(options.width !== undefined
@@ -741,6 +772,7 @@ export function buildDragNumber(options: {
 export function buildVec3Field(options: {
   readonly id: string;
   readonly label: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly value: readonly [number, number, number];
   readonly step?: Optional<number>;
   readonly precision?: Optional<number>;
@@ -752,6 +784,7 @@ export function buildVec3Field(options: {
   return {
     id: options.id,
     kind: "box",
+    ...(options.tooltip ? { tooltip: options.tooltip } : {}),
     style: {
       width: "100%",
       flexDirection: "row",
@@ -764,7 +797,12 @@ export function buildVec3Field(options: {
         id: `${options.id}-label`,
         kind: "text",
         text: options.label,
-        style: { width: 42, fontSize: theme.fontSizeSm, color: theme.textSecondary, flexShrink: 0 },
+        style: {
+          width: 52,
+          fontSize: theme.fontSizeSm - 0.5,
+          color: theme.textSecondary,
+          flexShrink: 0,
+        },
       },
       buildDragNumber({
         id: `${options.id}-x`,
@@ -804,6 +842,7 @@ export function buildVec3Field(options: {
 export function buildCheckbox(options: {
   readonly id: string;
   readonly label: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly checked: boolean;
   readonly onChange: (next: boolean) => void;
   readonly theme?: Optional<UiTheme>;
@@ -812,6 +851,7 @@ export function buildCheckbox(options: {
   return {
     id: options.id,
     kind: "button",
+    ...(options.tooltip ? { tooltip: options.tooltip } : {}),
     style: {
       width: "100%",
       flexDirection: "row",
@@ -868,6 +908,7 @@ export function buildCheckbox(options: {
 export function buildProfilerBar(options: {
   readonly id: string;
   readonly label: string;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly valueMs: number;
   readonly budgetMs?: Optional<number>;
   readonly theme?: Optional<UiTheme>;
@@ -881,6 +922,7 @@ export function buildProfilerBar(options: {
   return {
     id: options.id,
     kind: "box",
+    ...(options.tooltip ? { tooltip: options.tooltip } : {}),
     style: {
       width: "100%",
       height: 24,

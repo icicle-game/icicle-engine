@@ -8,6 +8,7 @@ import {
   type HostImeState,
   type HostInputEvent,
   type HostRasterizedGlyph,
+  type HostWindowResizeEdge,
   IcicleError,
   type Nullable,
   type Optional,
@@ -99,6 +100,7 @@ export interface NativeWindowOptions {
   readonly width?: Optional<number>;
   readonly height?: Optional<number>;
   readonly resizable?: Optional<boolean>;
+  readonly decorated?: Optional<boolean>;
   readonly highDpi?: Optional<boolean>;
   readonly hidden?: Optional<boolean>;
   readonly vulkan?: Optional<boolean>;
@@ -232,6 +234,11 @@ export interface DesktopNativeAddon {
   setWindowTitle?(windowId: string, title: string): boolean;
   setWindowSize?(windowId: string, width: number, height: number): boolean;
   focusWindow?(windowId: string): boolean;
+  minimizeWindow?(windowId: string): boolean;
+  toggleMaximizeWindow?(windowId: string): boolean;
+  isWindowMaximized?(windowId: string): boolean;
+  closeWindow?(windowId: string): boolean;
+  startWindowDrag?(windowId: string, mode: "move" | HostWindowResizeEdge): boolean;
   getClipboardText?(windowId: string): string;
   setClipboardText?(windowId: string, text: string): boolean;
   pollEvents(): NativePollResult;

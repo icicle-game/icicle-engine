@@ -34,7 +34,10 @@ export type EditorIconName =
   | "hand"
   | "stepForward"
   | "sliders"
-  | "grid";
+  | "grid"
+  | "minimize"
+  | "maximize"
+  | "restore";
 
 /**
  * Crisp geometric vector icon paths designed on a normalized 14x14 grid and rendered as
@@ -938,6 +941,52 @@ export function iconStrokes(
             [11.8, 7],
           ],
           1.15,
+        ),
+      ];
+    case "minimize":
+      return [
+        stroke(
+          [
+            [2.8, 7.5],
+            [11.2, 7.5],
+          ],
+          1.35,
+        ),
+      ];
+    case "maximize":
+      return [
+        stroke(
+          [
+            [2.8, 2.8],
+            [11.2, 2.8],
+            [11.2, 11.2],
+            [2.8, 11.2],
+          ],
+          1.25,
+          true,
+        ),
+      ];
+    case "restore":
+      return [
+        stroke(
+          [
+            [4.4, 4.4],
+            [4.4, 2.4],
+            [11.6, 2.4],
+            [11.6, 9.6],
+            [9.6, 9.6],
+          ],
+          1.2,
+        ),
+        stroke(
+          [
+            [2.4, 4.4],
+            [9.6, 4.4],
+            [9.6, 11.6],
+            [2.4, 11.6],
+          ],
+          1.2,
+          true,
         ),
       ];
   }

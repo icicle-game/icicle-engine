@@ -88,12 +88,25 @@ export interface UiWheelEvent {
   readonly modifiers: number;
 }
 
+/** Hover explanation / documentation tooltip attached to any UI node. */
+export interface UiTooltip {
+  /** Short localized term or title shown in the tooltip header. */
+  readonly title: string;
+  /** Concise explanation or usage hint shown below the title. */
+  readonly description?: Optional<string>;
+  /** Optional keyboard shortcut badge (e.g. `"W"`, `"F5"`, `"Ctrl+Z"`). */
+  readonly shortcut?: Optional<string>;
+  /** Optional engine API / component / documentation reference. */
+  readonly doc?: Optional<string>;
+}
+
 export interface UiNode {
   readonly id: string;
   readonly kind: UiNodeKind;
   style?: Optional<UiStyle>;
   text?: Optional<string>;
   placeholder?: Optional<string>;
+  tooltip?: Optional<UiTooltip>;
   texture?: Optional<GPUTexture>;
   /** Optional GPU anti-aliased vector strokes drawn inside this node's bounds. */
   vectorPaths?: Optional<readonly UiVectorStroke[]>;
@@ -116,6 +129,7 @@ export interface UiNode {
 
 export interface LaidOutUiNode {
   readonly node: UiNode;
+  readonly parent: Nullable<LaidOutUiNode>;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -236,6 +250,7 @@ export class UiTree {
 
     const collect = (
       node: UiNode,
+      parent: Nullable<LaidOutUiNode>,
       box: ComputedLayout,
       parentOpacity: number,
       inheritedZ: number,
@@ -245,6 +260,7 @@ export class UiTree {
       const zIndex = node.style?.zIndex ?? inheritedZ;
       const entry: LaidOutUiNode = {
         node,
+        parent,
         x: box.x,
         y: box.y,
         width: box.width,
@@ -264,11 +280,11 @@ export class UiTree {
       for (let i = 0; i < children.length; i++) {
         const child = children[i];
         const childBox = box.children[i];
-        if (child && childBox) collect(child, childBox, opacity, zIndex);
+        if (child && childBox) collect(child, entry, childBox, opacity, zIndex);
       }
     };
 
-    collect(this.root, computed, 1, 0);
+    collect(this.root, null, computed, 1, 0);
     flat.sort((a, b) => a.zIndex - b.zIndex || a.treeOrder - b.treeOrder);
     this.#paintList = flat;
     this.#byId = byId;
@@ -304,6 +320,46 @@ export class UiTree {
       if (predicate ? !predicate(entry.node) : !isUiInteractive(entry.node)) continue;
       if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) continue;
       if (pointInRect(x, y, entry)) return entry;
+    }
+    return undefined;
+  }
+
+  /**
+   * Resolves the tooltip-bearing node under `(x, y)` by finding the top-most visible visual or
+   * interactive element (respecting clip bounds and opaque z-index blockers) and walking up its
+   * ancestor chain for the nearest `tooltip`. Includes disabled buttons and non-interactive labels.
+   */
+  hitTestTooltip(x: number, y: number): Optional<LaidOutUiNode> {
+    const hasNonInteractiveAncestor = (entry: LaidOutUiNode): boolean => {
+      let cur: Nullable<LaidOutUiNode> = entry;
+      while (cur !== null) {
+        if (cur.node.interactive === false) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+    for (let i = this.#paintList.length - 1; i >= 0; i--) {
+      const entry = this.#paintList[i] as LaidOutUiNode;
+      const node = entry.node;
+      if (node.visible === false || entry.effectiveOpacity <= 0) continue;
+      if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) continue;
+      if (!pointInRect(x, y, entry)) continue;
+      if (hasNonInteractiveAncestor(entry)) continue;
+      const bgAlpha = node.style?.backgroundColor?.[3] ?? 0;
+      const blocks =
+        node.tooltip !== undefined ||
+        node.kind === "text" ||
+        node.kind === "button" ||
+        node.kind === "input" ||
+        node.interactive === true ||
+        bgAlpha >= 0.05;
+      if (!blocks) continue;
+      let cur: Nullable<LaidOutUiNode> = entry;
+      while (cur !== null) {
+        if (cur.node.tooltip !== undefined) return cur;
+        cur = cur.parent;
+      }
+      return undefined;
     }
     return undefined;
   }

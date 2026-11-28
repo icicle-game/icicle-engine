@@ -465,6 +465,7 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
         fixedDt: seconds("dt", values.dt),
         width: integer("width", values.width),
         height: integer("height", values.height),
+        decorated: !withEditor,
         title: values.title ?? (withEditor ? "Icicle GPU Editor" : undefined),
         extraPlugins: withEditor ? [createGpuEditorPlugin(defined({ theme, uiScale }))] : undefined,
         shouldStepSimulation: withEditor ? consumeEditorSimulationTick : undefined,

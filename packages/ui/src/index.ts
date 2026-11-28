@@ -45,6 +45,7 @@ export {
   type VfxGraphState,
 } from "./editor-vfx-graph.ts";
 export {
+  type ActiveEditorTooltip,
   consumeEditorSimulationTick,
   createDefaultEditorDock,
   createGpuEditorPlugin,
@@ -118,6 +119,7 @@ export {
   type UiNodeKind,
   type UiPointerEvent,
   type UiStyle,
+  type UiTooltip,
   UiTree,
   type UiVectorStroke,
   type UiWheelEvent,

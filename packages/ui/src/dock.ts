@@ -2,7 +2,7 @@ import type { Optional } from "@icicle-engine/core";
 import { buildIcon, type EditorIconName } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiNode } from "./ui-tree.ts";
+import type { UiNode, UiTooltip } from "./ui-tree.ts";
 
 export type DockDirection = "horizontal" | "vertical";
 export type DockDropZone = "center" | "left" | "right" | "top" | "bottom";
@@ -11,6 +11,7 @@ export interface DockTab {
   readonly id: string;
   readonly title: string;
   readonly icon?: Optional<EditorIconName>;
+  readonly tooltip?: Optional<UiTooltip>;
   readonly closable?: Optional<boolean>;
 }
 
@@ -304,6 +305,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
       return {
         id: `dock-tab-${node.id}-${tab.id}`,
         kind: "button",
+        ...(tab.tooltip ? { tooltip: tab.tooltip } : {}),
         style: {
           position: "relative",
           flexDirection: "row",

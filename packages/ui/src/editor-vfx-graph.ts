@@ -1,7 +1,7 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiColor, UiNode, UiVectorStroke } from "./ui-tree.ts";
+import type { UiColor, UiNode, UiTooltip, UiVectorStroke } from "./ui-tree.ts";
 import { buildDragNumber } from "./widgets.ts";
 
 export interface VfxGraphNode {
@@ -30,7 +30,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
     nodes: [
       {
         id: "vfx-spawn",
-        title: "发射源",
+        title: "Spawn",
         stage: "spawn",
         x: 16,
         y: 18,
@@ -38,7 +38,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-shape",
-        title: "形状",
+        title: "Shape",
         stage: "shape",
         x: 184,
         y: 18,
@@ -46,7 +46,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-forces",
-        title: "力场",
+        title: "Forces",
         stage: "forces",
         x: 352,
         y: 18,
@@ -54,7 +54,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-collision",
-        title: "碰撞",
+        title: "Collision",
         stage: "collision",
         x: 520,
         y: 18,
@@ -62,7 +62,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-render",
-        title: "渲染输出",
+        title: "Output",
         stage: "render",
         x: 688,
         y: 18,
@@ -90,6 +90,21 @@ function stageAccent(stage: VfxGraphNode["stage"], theme: UiTheme): UiColor {
       return theme.danger;
     case "render":
       return [0.68, 0.44, 0.98, 1];
+  }
+}
+
+function stageTooltip(stage: VfxGraphNode["stage"]): UiTooltip {
+  switch (stage) {
+    case "spawn":
+      return { title: "发射源 (Spawn)", description: "控制每秒持续发射速率与瞬时爆发粒子数。" };
+    case "shape":
+      return { title: "发射形状 (Shape)", description: "定义粒子初始生成区域半径与锥角扩散范围。" };
+    case "forces":
+      return { title: "力场 (Forces)", description: "施加重力加速度与卷曲噪声湍流扰动。" };
+    case "collision":
+      return { title: "碰撞 (Collision)", description: "基于全局 SDF 场执行弹性反弹与表面摩擦。" };
+    case "render":
+      return { title: "渲染输出 (Output)", description: "控制软粒子深度淡出与速度方向拉伸。" };
   }
 }
 
@@ -156,6 +171,7 @@ export function buildVfxGraphPanelUi(options: {
       id: `vfx-card-${node.id}`,
       kind: "box",
       interactive: true,
+      tooltip: stageTooltip(node.stage),
       style: {
         position: "absolute",
         left: Math.round(node.x),

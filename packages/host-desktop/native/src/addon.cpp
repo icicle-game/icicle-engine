@@ -315,6 +315,7 @@ napi_value fnCreateWindow(napi_env env, napi_callback_info info) {
       opts.width = readIntProp(env, args[0], "width", opts.width);
       opts.height = readIntProp(env, args[0], "height", opts.height);
       opts.resizable = readBoolProp(env, args[0], "resizable", opts.resizable);
+      opts.decorated = readBoolProp(env, args[0], "decorated", opts.decorated);
       opts.highDpi = readBoolProp(env, args[0], "highDpi", opts.highDpi);
       opts.hidden = readBoolProp(env, args[0], "hidden", opts.hidden);
       opts.vulkan = readBoolProp(env, args[0], "vulkan", opts.vulkan);
@@ -542,6 +543,47 @@ napi_value fnFocusWindow(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
   return makeBool(env, focusDesktopWindow(winId));
+}
+
+napi_value fnMinimizeWindow(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, minimizeDesktopWindow(winId));
+}
+
+napi_value fnToggleMaximizeWindow(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, toggleMaximizeDesktopWindow(winId));
+}
+
+napi_value fnIsWindowMaximized(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, isDesktopWindowMaximized(winId));
+}
+
+napi_value fnCloseWindow(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, closeDesktopWindow(winId));
+}
+
+napi_value fnStartWindowDrag(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  std::string mode = argc >= 2 ? readString(env, args[1], "") : "move";
+  return makeBool(env, startDesktopWindowDrag(winId, mode));
 }
 
 napi_value fnGetClipboardText(napi_env env, napi_callback_info info) {
@@ -775,6 +817,11 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "setWindowTitle", fnSetWindowTitle);
   exportFn(env, exports, "setWindowSize", fnSetWindowSize);
   exportFn(env, exports, "focusWindow", fnFocusWindow);
+  exportFn(env, exports, "minimizeWindow", fnMinimizeWindow);
+  exportFn(env, exports, "toggleMaximizeWindow", fnToggleMaximizeWindow);
+  exportFn(env, exports, "isWindowMaximized", fnIsWindowMaximized);
+  exportFn(env, exports, "closeWindow", fnCloseWindow);
+  exportFn(env, exports, "startWindowDrag", fnStartWindowDrag);
   exportFn(env, exports, "getClipboardText", fnGetClipboardText);
   exportFn(env, exports, "setClipboardText", fnSetClipboardText);
   exportFn(env, exports, "pollEvents", fnPollEvents);

@@ -164,6 +164,10 @@ export function buildTimelinePanelUi(options: {
       {
         id: "timeline-btn-play",
         kind: "button",
+        tooltip: {
+          title: state.playing ? "暂停时间轴" : "播放时间轴",
+          description: "按关键帧插值驱动已录制实体的 Transform 动画预览。",
+        },
         style: {
           height: 22,
           padding: [0, 8],
@@ -184,7 +188,7 @@ export function buildTimelinePanelUi(options: {
           {
             id: "timeline-lbl-play",
             kind: "text",
-            text: state.playing ? "暂停" : "播放",
+            text: state.playing ? "Pause" : "Play",
             style: {
               fontSize: theme.fontSizeSm - 1,
               color: state.playing ? [1, 1, 1, 1] : theme.textPrimary,
@@ -196,6 +200,10 @@ export function buildTimelinePanelUi(options: {
       {
         id: "timeline-btn-stop",
         kind: "button",
+        tooltip: {
+          title: "停止并归零",
+          description: "停止动画播放并将播放头重置到 0.00s。",
+        },
         style: {
           width: 24,
           height: 22,
@@ -212,6 +220,12 @@ export function buildTimelinePanelUi(options: {
         id: "timeline-btn-key",
         kind: "button",
         disabled: !options.canRecordKey,
+        tooltip: {
+          title: "记录关键帧",
+          description: options.canRecordKey
+            ? "在当前时间点为选中实体记录位置与缩放关键帧。"
+            : "请先在 Hierarchy 中选择一个带 Transform 的实体。",
+        },
         style: {
           height: 22,
           padding: [0, 9],
@@ -233,7 +247,7 @@ export function buildTimelinePanelUi(options: {
           {
             id: "timeline-lbl-key",
             kind: "text",
-            text: "记录关键帧",
+            text: "Key",
             style: {
               fontSize: theme.fontSizeSm - 1,
               color: options.canRecordKey ? [1, 1, 1, 1] : theme.textMuted,
@@ -245,7 +259,7 @@ export function buildTimelinePanelUi(options: {
       {
         id: "timeline-time-label",
         kind: "text",
-        text: `${state.time.toFixed(2)}s / ${state.duration.toFixed(1)}s  ·  轨道 ${state.tracks.length}`,
+        text: `${state.time.toFixed(2)}s / ${state.duration.toFixed(1)}s  ·  ${state.tracks.length} tracks`,
         style: {
           fontSize: theme.fontSizeSm - 1,
           fontFamily: "mono",
@@ -283,7 +297,11 @@ export function buildTimelinePanelUi(options: {
       {
         id: "timeline-ruler-corner",
         kind: "text",
-        text: "轨道",
+        text: "Track",
+        tooltip: {
+          title: "动画轨道",
+          description: "列出当前包含关键帧的实体轨道；在右侧时间尺上拖拽可实时预览。",
+        },
         style: {
           width: labelW,
           padding: [0, 10],

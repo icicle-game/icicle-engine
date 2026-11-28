@@ -13,6 +13,7 @@ struct WindowCreateOptions {
   int width = 1280;
   int height = 720;
   bool resizable = true;
+  bool decorated = true;
   bool highDpi = true;
   bool hidden = false;
   bool vulkan = true;
@@ -122,6 +123,11 @@ bool getDesktopWindowMetrics(const std::string& windowId, WindowMetrics& out, st
 bool setDesktopWindowTitle(const std::string& windowId, const std::string& title);
 bool setDesktopWindowSize(const std::string& windowId, int width, int height);
 bool focusDesktopWindow(const std::string& windowId);
+bool minimizeDesktopWindow(const std::string& windowId);
+bool toggleMaximizeDesktopWindow(const std::string& windowId);
+bool isDesktopWindowMaximized(const std::string& windowId);
+bool closeDesktopWindow(const std::string& windowId);
+bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode);
 std::string getDesktopClipboardText(const std::string& windowId);
 bool setDesktopClipboardText(const std::string& windowId, const std::string& text);
 PollEventsResult pollDesktopEvents();

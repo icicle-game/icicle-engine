@@ -15,6 +15,7 @@
 #include <clocale>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -685,9 +686,18 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   if (g_windowsById.count(opts.id) > 0) {
     destroyDesktopWindow(opts.id);
   }
+  g_pendingPoll.quit = false;
+  for (auto it = g_pendingPoll.closeRequested.begin(); it != g_pendingPoll.closeRequested.end();) {
+    if (*it == opts.id) {
+      it = g_pendingPoll.closeRequested.erase(it);
+    } else {
+      ++it;
+    }
+  }
 
   glfwDefaultWindowHints();
   glfwWindowHint(GLFW_RESIZABLE, opts.resizable ? GLFW_TRUE : GLFW_FALSE);
+  glfwWindowHint(GLFW_DECORATED, opts.decorated ? GLFW_TRUE : GLFW_FALSE);
   glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
   glfwWindowHint(GLFW_SCALE_TO_MONITOR, opts.highDpi ? GLFW_TRUE : GLFW_FALSE);
 
@@ -712,6 +722,7 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
     // Retry with GLFW_NO_API if OpenGL 3.3 Core context creation fails on exotic headless setups.
     glfwDefaultWindowHints();
     glfwWindowHint(GLFW_RESIZABLE, opts.resizable ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_DECORATED, opts.decorated ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     win = glfwCreateWindow(
@@ -766,6 +777,74 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   return true;
 }
 
+void scrubPendingPollForWindow(const std::string& windowId) {
+  auto& ev = g_pendingPoll.events;
+  ev.erase(
+      std::remove_if(
+          ev.begin(),
+          ev.end(),
+          [&](const HostInputEventData& item) { return item.window == windowId; }),
+      ev.end());
+  auto& rz = g_pendingPoll.resized;
+  rz.erase(
+      std::remove_if(
+          rz.begin(),
+          rz.end(),
+          [&](const WindowResizeEvent& item) { return item.window == windowId; }),
+      rz.end());
+  auto& df = g_pendingPoll.droppedFiles;
+  df.erase(
+      std::remove_if(
+          df.begin(),
+          df.end(),
+          [&](const DroppedFilesEvent& item) { return item.window == windowId; }),
+      df.end());
+  auto& cr = g_pendingPoll.closeRequested;
+  cr.erase(std::remove(cr.begin(), cr.end(), windowId), cr.end());
+}
+
+enum class WindowDragMode { Move, NW, N, NE, E, SE, S, SW, W };
+
+bool parseWindowDragMode(const std::string& mode, WindowDragMode& out) {
+  if (mode == "move") {
+    out = WindowDragMode::Move;
+    return true;
+  }
+  if (mode == "nw") {
+    out = WindowDragMode::NW;
+    return true;
+  }
+  if (mode == "n") {
+    out = WindowDragMode::N;
+    return true;
+  }
+  if (mode == "ne") {
+    out = WindowDragMode::NE;
+    return true;
+  }
+  if (mode == "e") {
+    out = WindowDragMode::E;
+    return true;
+  }
+  if (mode == "se") {
+    out = WindowDragMode::SE;
+    return true;
+  }
+  if (mode == "s") {
+    out = WindowDragMode::S;
+    return true;
+  }
+  if (mode == "sw") {
+    out = WindowDragMode::SW;
+    return true;
+  }
+  if (mode == "w") {
+    out = WindowDragMode::W;
+    return true;
+  }
+  return false;
+}
+
 bool destroyDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end()) return false;
@@ -788,6 +867,10 @@ bool destroyDesktopWindow(const std::string& windowId) {
     it->second.handle = nullptr;
   }
   g_windowsById.erase(it);
+  scrubPendingPollForWindow(windowId);
+  if (g_windowsById.empty()) {
+    g_pendingPoll.quit = false;
+  }
   return true;
 }
 
@@ -821,6 +904,144 @@ bool focusDesktopWindow(const std::string& windowId) {
   if (it == g_windowsById.end() || !it->second.handle) return false;
   glfwFocusWindow(it->second.handle);
   return true;
+}
+
+bool minimizeDesktopWindow(const std::string& windowId) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  glfwIconifyWindow(it->second.handle);
+  return true;
+}
+
+bool toggleMaximizeDesktopWindow(const std::string& windowId) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  if (glfwGetWindowAttrib(it->second.handle, GLFW_MAXIMIZED) == GLFW_TRUE) {
+    glfwRestoreWindow(it->second.handle);
+  } else {
+    glfwMaximizeWindow(it->second.handle);
+  }
+  return true;
+}
+
+bool isDesktopWindowMaximized(const std::string& windowId) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  return glfwGetWindowAttrib(it->second.handle, GLFW_MAXIMIZED) == GLFW_TRUE;
+}
+
+bool closeDesktopWindow(const std::string& windowId) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  glfwSetWindowShouldClose(it->second.handle, GLFW_TRUE);
+  auto& cr = g_pendingPoll.closeRequested;
+  if (std::find(cr.begin(), cr.end(), windowId) == cr.end()) {
+    cr.push_back(windowId);
+  }
+  return true;
+}
+
+bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode) {
+  WindowDragMode parsed = WindowDragMode::Move;
+  if (!parseWindowDragMode(mode, parsed)) return false;
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+
+  auto emitPointerCancel = [&]() {
+    it->second.buttonMask = 0;
+    HostInputEventData cancelEv{};
+    cancelEv.kind = "pointer";
+    cancelEv.window = windowId;
+    cancelEv.phase = "cancel";
+    cancelEv.pointerId = 1;
+    cancelEv.x = it->second.lastCursorX;
+    cancelEv.y = it->second.lastCursorY;
+    cancelEv.button = 0;
+    cancelEv.buttons = 0;
+    cancelEv.modifiers = 0;
+    g_pendingPoll.events.push_back(std::move(cancelEv));
+  };
+
+  if (g_activePlatform == GLFW_PLATFORM_NULL) {
+    emitPointerCancel();
+    return true;
+  }
+
+#if defined(__linux__)
+  if (g_activePlatform == GLFW_PLATFORM_X11) {
+    long dir = 8;  // _NET_WM_MOVERESIZE_MOVE
+    switch (parsed) {
+      case WindowDragMode::NW: dir = 0; break;
+      case WindowDragMode::N: dir = 1; break;
+      case WindowDragMode::NE: dir = 2; break;
+      case WindowDragMode::E: dir = 3; break;
+      case WindowDragMode::SE: dir = 4; break;
+      case WindowDragMode::S: dir = 5; break;
+      case WindowDragMode::SW: dir = 6; break;
+      case WindowDragMode::W: dir = 7; break;
+      case WindowDragMode::Move: dir = 8; break;
+    }
+
+    Display* dpy = glfwGetX11Display();
+    Window xwin = glfwGetX11Window(it->second.handle);
+    if (!dpy || !xwin) return false;
+    Atom moveResizeAtom = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+    if (moveResizeAtom == None) return false;
+    Window root = DefaultRootWindow(dpy);
+    Window rootRet = 0;
+    Window childRet = 0;
+    int rootX = 0;
+    int rootY = 0;
+    int winX = 0;
+    int winY = 0;
+    unsigned int mask = 0;
+    if (!XQueryPointer(dpy, root, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask)) {
+      return false;
+    }
+
+    emitPointerCancel();
+    XUngrabPointer(dpy, CurrentTime);
+    XEvent ev{};
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = xwin;
+    ev.xclient.message_type = moveResizeAtom;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = rootX;
+    ev.xclient.data.l[1] = rootY;
+    ev.xclient.data.l[2] = dir;
+    ev.xclient.data.l[3] = Button1;
+    ev.xclient.data.l[4] = 1;
+    XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(dpy);
+    return true;
+  }
+  return false;
+#elif defined(_WIN32)
+  HWND hwnd = glfwGetWin32Window(it->second.handle);
+  if (!hwnd) return false;
+  WPARAM hit = HTCAPTION;
+  switch (parsed) {
+    case WindowDragMode::NW: hit = HTTOPLEFT; break;
+    case WindowDragMode::N: hit = HTTOP; break;
+    case WindowDragMode::NE: hit = HTTOPRIGHT; break;
+    case WindowDragMode::E: hit = HTRIGHT; break;
+    case WindowDragMode::SE: hit = HTBOTTOMRIGHT; break;
+    case WindowDragMode::S: hit = HTBOTTOM; break;
+    case WindowDragMode::SW: hit = HTBOTTOMLEFT; break;
+    case WindowDragMode::W: hit = HTLEFT; break;
+    case WindowDragMode::Move: hit = HTCAPTION; break;
+  }
+  POINT pt{};
+  GetCursorPos(&pt);
+  emitPointerCancel();
+  ReleaseCapture();
+  SendMessage(hwnd, WM_NCLBUTTONDOWN, hit, MAKELPARAM(pt.x, pt.y));
+  return true;
+#else
+  (void)parsed;
+  (void)emitPointerCancel;
+  return false;
+#endif
 }
 
 std::string getDesktopClipboardText(const std::string& windowId) {

@@ -3,6 +3,7 @@ import type {
   HostImeState,
   HostInput,
   HostInputEvent,
+  HostWindowControls,
   Nullable,
   Optional,
   PresentationTarget,
@@ -24,6 +25,8 @@ export interface DesktopHostOptions extends Omit<NodeHostOptions, "adapter"> {
   readonly width?: Optional<number>;
   readonly height?: Optional<number>;
   readonly resizable?: Optional<boolean>;
+  /** When false, creates a frameless OS window without a native titlebar; defaults to `true`. */
+  readonly decorated?: Optional<boolean>;
   readonly highDpi?: Optional<boolean>;
   /** When true, runs GLFW on its built-in null platform and hides the native window. */
   readonly headless?: Optional<boolean>;
@@ -116,6 +119,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     width: options.width ?? 1280,
     height: options.height ?? 720,
     resizable: options.resizable ?? true,
+    decorated: options.decorated ?? true,
     highDpi: options.highDpi ?? true,
     hidden: headless,
     vulkan: !headless,
@@ -357,6 +361,29 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
 
   const presentationTargets = new Map<string, PresentationTarget>([["main", presentationTarget]]);
 
+  const windowControls: HostWindowControls = {
+    minimize(_window: string): void {
+      if (!disposed) addon.minimizeWindow?.(nativeWindowId);
+    },
+    toggleMaximize(_window: string): void {
+      if (!disposed) addon.toggleMaximizeWindow?.(nativeWindowId);
+    },
+    isMaximized(_window: string): boolean {
+      return !disposed && (addon.isWindowMaximized?.(nativeWindowId) ?? false);
+    },
+    close(_window: string): void {
+      if (disposed) return;
+      closeRequested = true;
+      addon.closeWindow?.(nativeWindowId);
+    },
+    startMove(_window: string): void {
+      if (!disposed) addon.startWindowDrag?.(nativeWindowId, "move");
+    },
+    startResize(_window: string, edge): void {
+      if (!disposed) addon.startWindowDrag?.(nativeWindowId, edge);
+    },
+  };
+
   const host: Host = {
     name: "desktop",
     sharedMemory: base.sharedMemory,
@@ -373,6 +400,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     },
     presentationTargets,
     input,
+    windowControls,
     ...(addon.rasterizeGlyph
       ? {
           rasterizeGlyph: (codePoint, fontSize, family, weight) =>

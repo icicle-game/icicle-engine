@@ -34,6 +34,21 @@ export type PresentationTarget = Pick<
   present?(): void;
 };
 
+/** Resize edge or corner for interactive frameless window resizing. */
+export type HostWindowResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+/** Optional native desktop window controls for integrated frameless titlebars; omitted on Web. */
+export interface HostWindowControls {
+  minimize(window: string): void;
+  toggleMaximize(window: string): void;
+  isMaximized(window: string): boolean;
+  close(window: string): void;
+  /** Initiates an interactive OS window move (titlebar drag). */
+  startMove(window: string): void;
+  /** Initiates an interactive OS window edge/corner resize. */
+  startResize(window: string, edge: HostWindowResizeEdge): void;
+}
+
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
 export interface Host {
   /** Which Host this is, such as `browser` or `node`; `app.info` reports it. */
@@ -82,6 +97,8 @@ export interface Host {
   readonly input?: Optional<HostInput>;
   /** Optional native TrueType/OpenType glyph rasterizer for crisp high-DPI GPU UI typography. */
   readonly rasterizeGlyph?: Optional<HostGlyphRasterizer>;
+  /** Optional native desktop window controls for frameless integrated titlebars; omitted on Web. */
+  readonly windowControls?: Optional<HostWindowControls>;
 }
 
 /** One end of a message channel between the App Thread and a Task Pool Worker. */

@@ -264,4 +264,341 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(ctrl.state.focusedId).toBeNull();
     expect(hostInput.imeStates.get("main")).toBeNull();
   });
+
+  test("hitTestTooltip resolves ancestor tooltips, disabled buttons, and non-interactive labels while blocking fall-through behind opaque overlays", () => {
+    const root: UiNode = {
+      id: "root",
+      kind: "box",
+      style: { width: 320, height: 220 },
+      children: [
+        {
+          id: "row",
+          kind: "box",
+          tooltip: { title: "位置", description: "对象空间坐标", doc: "Transform.translation" },
+          style: {
+            position: "absolute",
+            left: 10,
+            top: 10,
+            width: 140,
+            height: 24,
+            flexDirection: "row",
+          },
+          children: [
+            {
+              id: "row-label",
+              kind: "text",
+              text: "Position",
+              style: { width: 60, height: 24 },
+            },
+            {
+              id: "row-dot",
+              kind: "box",
+              style: { width: 10, height: 10, backgroundColor: [1, 1, 1, 1] },
+            },
+          ],
+        },
+        {
+          id: "disabled-undo",
+          kind: "button",
+          disabled: true,
+          tooltip: { title: "撤销", shortcut: "Ctrl+Z" },
+          style: { position: "absolute", left: 10, top: 50, width: 60, height: 24 },
+        },
+        {
+          id: "covered-btn",
+          kind: "button",
+          tooltip: { title: "被遮挡按钮" },
+          style: { position: "absolute", left: 160, top: 10, width: 100, height: 40, zIndex: 1 },
+        },
+        {
+          id: "opaque-popover",
+          kind: "box",
+          style: {
+            position: "absolute",
+            left: 150,
+            top: 5,
+            width: 120,
+            height: 80,
+            backgroundColor: [0.2, 0.2, 0.2, 1],
+            zIndex: 200,
+          },
+          children: [
+            {
+              id: "popover-opt",
+              kind: "button",
+              tooltip: { title: "弹层选项" },
+              style: { position: "absolute", left: 10, top: 45, width: 80, height: 22 },
+            },
+          ],
+        },
+        {
+          id: "floating-tooltip",
+          kind: "box",
+          interactive: false,
+          style: {
+            position: "absolute",
+            left: 10,
+            top: 10,
+            width: 100,
+            height: 24,
+            backgroundColor: [0.15, 0.15, 0.15, 1],
+            zIndex: 500,
+          },
+          children: [
+            {
+              id: "floating-tooltip-text",
+              kind: "text",
+              text: "Tooltip",
+              style: { width: 80, height: 16 },
+            },
+          ],
+        },
+      ],
+    };
+
+    const tree = new UiTree(root, 320, 220);
+    tree.layout();
+
+    // Non-interactive label & inner opaque dot resolve up to ancestor `row` tooltip,
+    // even when an `interactive: false` floating tooltip overlay sits above it (zero self-occlusion flicker!).
+    expect(tree.hitTestTooltip(25, 20)?.node.id).toBe("row");
+    expect(tree.hitTestTooltip(74, 15)?.node.id).toBe("row");
+    // Disabled button still exposes its tooltip on hover.
+    expect(tree.hitTestTooltip(30, 60)?.node.id).toBe("disabled-undo");
+    // Opaque popover blocks tooltip fall-through to `covered-btn` behind it.
+    expect(tree.hitTestTooltip(180, 20)).toBeUndefined();
+    // Interactive option inside popover resolves its own tooltip.
+    expect(tree.hitTestTooltip(180, 60)?.node.id).toBe("popover-opt");
+
+    const ctrl = new UiInteractionController("main");
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 25,
+      y: 20,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBe("row");
+    expect(ctrl.state.pointerX).toBe(25);
+    expect(ctrl.state.pointerY).toBe(20);
+
+    // Drag move (`buttons !== 0`) clears tooltip immediately.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 26,
+      y: 20,
+      button: -1,
+      buttons: 1,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBeNull();
+
+    // Re-hover then keydown (e.g. shortcut) clears tooltip immediately.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 25,
+      y: 20,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBe("row");
+    ctrl.dispatchEvent(tree, {
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "KeyK",
+      key: "k",
+      repeat: false,
+      modifiers: 2,
+    });
+    expect(ctrl.state.tooltipId).toBeNull();
+
+    // Re-hover then window blur clears tooltip immediately.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 25,
+      y: 20,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBe("row");
+    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
+    expect(ctrl.state.tooltipId).toBeNull();
+
+    // Re-hover then pressing pointer clears tooltip immediately.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 25,
+      y: 20,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBe("row");
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: 25,
+      y: 20,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    expect(ctrl.state.tooltipId).toBeNull();
+  });
+
+  test("pure onPointerDown OS handoff nodes do not trap capture/active state and unpressed moves clear stale captures", () => {
+    const events: string[] = [];
+    const root: UiNode = {
+      id: "root",
+      kind: "box",
+      style: { width: 320, height: 120 },
+      children: [
+        {
+          id: "titlebar",
+          kind: "box",
+          interactive: true,
+          style: { position: "absolute", left: 0, top: 0, width: 320, height: 34 },
+          onPointerDown: () => events.push("startMove"),
+          children: [
+            {
+              id: "close-btn",
+              kind: "button",
+              tooltip: { title: "关闭" },
+              style: { position: "absolute", right: 8, top: 5, width: 28, height: 24 },
+              onClick: () => events.push("close"),
+            },
+          ],
+        },
+        {
+          id: "scrubber",
+          kind: "box",
+          interactive: true,
+          style: { position: "absolute", left: 10, top: 50, width: 80, height: 24 },
+          onDrag: () => events.push("drag"),
+        },
+      ],
+    };
+    const tree = new UiTree(root, 320, 120);
+    tree.layout();
+    const ctrl = new UiInteractionController("main");
+
+    // 1. Pressing blank titlebar starts OS WM move without ever receiving pointer-up.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: 100,
+      y: 16,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    expect(events).toEqual(["startMove"]);
+    expect(ctrl.state.capturedId).toBeNull();
+    expect(ctrl.state.activeId).toBeNull();
+
+    // Hovering and clicking Close immediately works (tooltip + click not swallowed).
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 298,
+      y: 16,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.hoveredId).toBe("close-btn");
+    expect(ctrl.state.tooltipId).toBe("close-btn");
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: 298,
+      y: 16,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "up",
+      pointerId: 1,
+      x: 298,
+      y: 16,
+      button: 0,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(events).toEqual(["startMove", "close"]);
+
+    // 2. If a drag node loses mouse-up outside the window, an unpressed move or blur clears capture.
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: 30,
+      y: 60,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    expect(ctrl.state.capturedId).toBe("scrubber");
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 298,
+      y: 16,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    expect(ctrl.state.capturedId).toBeNull();
+    expect(ctrl.state.activeId).toBeNull();
+    expect(ctrl.state.tooltipId).toBe("close-btn");
+
+    ctrl.dispatchEvent(tree, {
+      kind: "pointer",
+      window: "main",
+      phase: "down",
+      pointerId: 1,
+      x: 30,
+      y: 60,
+      button: 0,
+      buttons: 1,
+      modifiers: 0,
+    });
+    expect(ctrl.state.capturedId).toBe("scrubber");
+    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
+    expect(ctrl.state.capturedId).toBeNull();
+    expect(ctrl.state.activeId).toBeNull();
+  });
 });
