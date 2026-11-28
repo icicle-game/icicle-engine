@@ -4,11 +4,26 @@ import { isUiFocusable, type LaidOutUiNode, type UiNode, type UiTree } from "./u
 export interface UiInputState {
   readonly hoveredId: Nullable<string>;
   readonly activeId: Nullable<string>;
+  readonly capturedId: Nullable<string>;
   readonly focusedId: Nullable<string>;
   readonly caret: number;
   readonly imeComposing: boolean;
   readonly imePreedit: string;
   readonly imeCursor: number;
+}
+
+/** Normalized keyboard shortcut descriptor (`"Ctrl+S"`, `"Shift+F5"`, `"Delete"`, etc.). */
+export type UiShortcutHandler = () => void;
+
+function formatShortcutCombo(key: string, modifiers: number): string {
+  const parts: string[] = [];
+  if (modifiers & 2) parts.push("Ctrl");
+  if (modifiers & 1) parts.push("Shift");
+  if (modifiers & 4) parts.push("Alt");
+  if (modifiers & 8) parts.push("Meta");
+  const normKey = key.length === 1 ? key.toUpperCase() : key;
+  parts.push(normKey);
+  return parts.join("+");
 }
 
 function defaultCursorFor(node: Optional<UiNode>): string {
@@ -27,21 +42,37 @@ export class UiInteractionController {
   readonly windowId: string;
   #hoveredId: Nullable<string> = null;
   #activeId: Nullable<string> = null;
+  #capturedId: Nullable<string> = null;
+  #dragStartX = 0;
+  #dragStartY = 0;
+  #dragLastX = 0;
+  #dragLastY = 0;
+  #dragButton = 0;
   #focusedId: Nullable<string> = null;
   #caret = 0;
   #imeComposing = false;
   #imePreedit = "";
   #imeCursor = 0;
   #lastCursor = "";
+  readonly #shortcuts = new Map<string, UiShortcutHandler>();
 
   constructor(windowId = "main") {
     this.windowId = windowId;
+  }
+
+  /** Registers a global keyboard shortcut (e.g. `"Ctrl+S"`, `"Ctrl+Z"`, `"F5"`, `"Delete"`). */
+  registerShortcut(combo: string, handler: UiShortcutHandler): () => void {
+    this.#shortcuts.set(combo, handler);
+    return () => {
+      if (this.#shortcuts.get(combo) === handler) this.#shortcuts.delete(combo);
+    };
   }
 
   get state(): UiInputState {
     return {
       hoveredId: this.#hoveredId,
       activeId: this.#activeId,
+      capturedId: this.#capturedId,
       focusedId: this.#focusedId,
       caret: this.#caret,
       imeComposing: this.#imeComposing,
@@ -142,14 +173,95 @@ export class UiInteractionController {
     event: Extract<HostInputEvent, { readonly kind: "pointer" }>,
     hostInput?: HostInput,
   ): boolean {
+    if (this.#capturedId !== null) {
+      const captured = tree.findNode(this.#capturedId);
+      if (event.phase === "move") {
+        const dx = event.x - this.#dragLastX;
+        const dy = event.y - this.#dragLastY;
+        this.#dragLastX = event.x;
+        this.#dragLastY = event.y;
+        if (captured) {
+          this.#setCursor(defaultCursorFor(captured), hostInput);
+          captured.onDrag?.({
+            nodeId: captured.id,
+            x: event.x,
+            y: event.y,
+            dx,
+            dy,
+            startX: this.#dragStartX,
+            startY: this.#dragStartY,
+            button: this.#dragButton,
+            modifiers: event.modifiers,
+          });
+        }
+        return true;
+      }
+      if (event.phase === "up" || event.phase === "cancel") {
+        const capId = this.#capturedId;
+        this.#capturedId = null;
+        this.#activeId = null;
+        if (captured) {
+          captured.onPointerUp?.({
+            nodeId: capId,
+            x: event.x,
+            y: event.y,
+            button: event.button,
+            modifiers: event.modifiers,
+          });
+        }
+        const hitAfter = tree.hitTest(event.x, event.y);
+        this.#hoveredId = hitAfter?.node.id ?? null;
+        this.#setCursor(defaultCursorFor(hitAfter?.node), hostInput);
+        if (event.phase === "up" && hitAfter?.node.id === capId) {
+          if (event.button === 2) {
+            hitAfter.node.onRightClick?.({
+              nodeId: capId,
+              x: event.x,
+              y: event.y,
+              button: event.button,
+              modifiers: event.modifiers,
+            });
+          } else {
+            hitAfter.node.onClick?.({
+              nodeId: capId,
+              x: event.x,
+              y: event.y,
+              button: event.button,
+              modifiers: event.modifiers,
+            });
+          }
+        }
+        return true;
+      }
+    }
+
     const hit = tree.hitTest(event.x, event.y);
     this.#hoveredId = hit?.node.id ?? null;
     this.#setCursor(defaultCursorFor(hit?.node), hostInput);
 
     if (event.phase === "down") {
       this.#activeId = hit?.node.id ?? null;
-      if (hit && isUiFocusable(hit.node)) {
-        this.#setFocus(tree, hit, hostInput);
+      if (hit) {
+        if (isUiFocusable(hit.node)) {
+          this.#setFocus(tree, hit, hostInput);
+        } else {
+          this.#setFocus(tree, null, hostInput);
+        }
+        hit.node.onPointerDown?.({
+          nodeId: hit.node.id,
+          x: event.x,
+          y: event.y,
+          button: event.button,
+          modifiers: event.modifiers,
+        });
+        if (hit.node.onDrag || hit.node.onPointerDown) {
+          this.#capturedId = hit.node.id;
+          this.#dragStartX = event.x;
+          this.#dragStartY = event.y;
+          this.#dragLastX = event.x;
+          this.#dragLastY = event.y;
+          this.#dragButton = event.button;
+        }
       } else {
         this.#setFocus(tree, null, hostInput);
       }
@@ -160,13 +272,23 @@ export class UiInteractionController {
       const wasActive = this.#activeId;
       this.#activeId = null;
       if (hit && wasActive === hit.node.id) {
-        hit.node.onClick?.({
-          nodeId: hit.node.id,
-          x: event.x,
-          y: event.y,
-          button: event.button,
-          modifiers: event.modifiers,
-        });
+        if (event.button === 2) {
+          hit.node.onRightClick?.({
+            nodeId: hit.node.id,
+            x: event.x,
+            y: event.y,
+            button: event.button,
+            modifiers: event.modifiers,
+          });
+        } else {
+          hit.node.onClick?.({
+            nodeId: hit.node.id,
+            x: event.x,
+            y: event.y,
+            button: event.button,
+            modifiers: event.modifiers,
+          });
+        }
         return true;
       }
       return false;
@@ -174,6 +296,7 @@ export class UiInteractionController {
 
     if (event.phase === "cancel") {
       this.#activeId = null;
+      this.#capturedId = null;
       this.#hoveredId = null;
       this.#setCursor("default", hostInput);
     }
@@ -195,13 +318,46 @@ export class UiInteractionController {
     return true;
   }
 
+  #cycleFocus(tree: UiTree, backwards: boolean, hostInput?: HostInput): boolean {
+    const focusables = tree.paintList.filter((e) => isUiFocusable(e.node));
+    if (focusables.length === 0) return false;
+    const currentIdx = focusables.findIndex((e) => e.node.id === this.#focusedId);
+    const nextIdx =
+      currentIdx === -1
+        ? backwards
+          ? focusables.length - 1
+          : 0
+        : (currentIdx + (backwards ? -1 : 1) + focusables.length) % focusables.length;
+    const next = focusables[nextIdx] ?? null;
+    this.#setFocus(tree, next, hostInput);
+    return next !== null;
+  }
+
   #handleKey(
     tree: UiTree,
     event: Extract<HostInputEvent, { readonly kind: "key" }>,
     hostInput?: HostInput,
   ): boolean {
-    if (event.phase !== "down" || this.#focusedId === null) return false;
-    const node = tree.findNode(this.#focusedId);
+    if (event.phase !== "down") return false;
+
+    // Dispatch global editor shortcuts when not actively composing IME or typing unmodified keys in an input.
+    const focusedNode = this.#focusedId !== null ? tree.findNode(this.#focusedId) : undefined;
+    const isTypingInInput = focusedNode?.kind === "input" && (event.modifiers & (2 | 4 | 8)) === 0;
+    if (!this.#imeComposing && !isTypingInInput) {
+      const combo = formatShortcutCombo(event.key, event.modifiers);
+      const shortcut = this.#shortcuts.get(combo);
+      if (shortcut) {
+        shortcut();
+        return true;
+      }
+    }
+
+    if (event.key === "Tab" && !this.#imeComposing) {
+      return this.#cycleFocus(tree, (event.modifiers & 1) !== 0, hostInput);
+    }
+
+    if (this.#focusedId === null) return false;
+    const node = focusedNode;
     if (!node) return false;
 
     if (event.key === "Escape") {

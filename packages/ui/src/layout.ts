@@ -43,6 +43,8 @@ export interface LayoutStyle {
   readonly bottom?: Optional<DimensionValue>;
   readonly left?: Optional<DimensionValue>;
   readonly overflow?: Optional<OverflowMode>;
+  /** Optional `[scrollX, scrollY]` content scroll offset applied to flow children. */
+  readonly scrollOffset?: Optional<readonly [number, number]>;
 }
 
 export interface LayoutNode {
@@ -456,9 +458,11 @@ function layoutNode(
         crossOffset = containerCross - crossSize - mCrossEnd;
       }
 
+      const scrollX = style.scrollOffset?.[0] ?? 0;
+      const scrollY = style.scrollOffset?.[1] ?? 0;
       const mainPos = cursor + mMainStart;
-      const cx = contentX + (isRow ? mainPos : crossOffset);
-      const cy = contentY + (isRow ? crossOffset : mainPos);
+      const cx = contentX + (isRow ? mainPos : crossOffset) - scrollX;
+      const cy = contentY + (isRow ? crossOffset : mainPos) - scrollY;
       const cw = isRow ? item.mainSize : crossSize;
       const ch = isRow ? crossSize : item.mainSize;
 

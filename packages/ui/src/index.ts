@@ -1,11 +1,30 @@
 export {
+  type BuildDockUiOptions,
+  buildDockUi,
+  closeDockTab,
+  type DockDirection,
+  type DockDropZone,
+  type DockLayoutResult,
+  type DockNode,
+  type DockSplitNode,
+  type DockTab,
+  type DockTabsNode,
+  moveDockTab,
+  setDockActiveTab,
+  setDockSplitRatio,
+} from "./dock.ts";
+export {
   GlyphAtlas,
   type GlyphAtlasOptions,
   type GlyphEntry,
   type GlyphRasterizer,
   type RasterizedGlyph,
 } from "./glyph-atlas.ts";
-export { type UiInputState, UiInteractionController } from "./interaction.ts";
+export {
+  type UiInputState,
+  UiInteractionController,
+  type UiShortcutHandler,
+} from "./interaction.ts";
 export {
   type AlignItems,
   type AlignSelf,
@@ -28,6 +47,7 @@ export {
   raycastUiQuad,
   type UiRayHit,
 } from "./raycast-ui.ts";
+export { darkEditorTheme, lightEditorTheme, type UiTheme } from "./theme.ts";
 export {
   UiPlugin,
   UiRuntime,
@@ -50,6 +70,7 @@ export {
   type LaidOutUiNode,
   type TextMeasurer,
   type UiColor,
+  type UiDragEvent,
   type UiNineSlice,
   type UiNode,
   type UiNodeKind,
@@ -58,3 +79,16 @@ export {
   UiTree,
   type UiWheelEvent,
 } from "./ui-tree.ts";
+export {
+  buildCheckbox,
+  buildCollapsibleSection,
+  buildDragNumber,
+  buildMenuBar,
+  buildProfilerBar,
+  buildScrollView,
+  buildTreeView,
+  buildVec3Field,
+  type MenuItemSpec,
+  type MenuSpec,
+  type TreeItemSpec,
+} from "./widgets.ts";

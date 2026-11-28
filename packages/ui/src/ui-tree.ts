@@ -48,6 +48,13 @@ export interface UiPointerEvent {
   readonly modifiers: number;
 }
 
+export interface UiDragEvent extends UiPointerEvent {
+  readonly dx: number;
+  readonly dy: number;
+  readonly startX: number;
+  readonly startY: number;
+}
+
 export interface UiWheelEvent {
   readonly nodeId: string;
   readonly x: number;
@@ -70,6 +77,10 @@ export interface UiNode {
   visible?: Optional<boolean>;
   children?: Optional<UiNode[]>;
   onClick?: Optional<(event: UiPointerEvent) => void>;
+  onRightClick?: Optional<(event: UiPointerEvent) => void>;
+  onPointerDown?: Optional<(event: UiPointerEvent) => void>;
+  onPointerUp?: Optional<(event: UiPointerEvent) => void>;
+  onDrag?: Optional<(event: UiDragEvent) => void>;
   onWheel?: Optional<(event: UiWheelEvent) => void>;
   onChange?: Optional<(value: string) => void>;
   onSubmit?: Optional<(value: string) => void>;
@@ -114,7 +125,14 @@ export const defaultMeasureText: TextMeasurer = (text, fontSize) => {
 export function isUiInteractive(node: UiNode): boolean {
   if (node.visible === false || node.disabled === true) return false;
   if (node.interactive !== undefined) return node.interactive;
-  return node.kind === "button" || node.kind === "input";
+  return (
+    node.kind === "button" ||
+    node.kind === "input" ||
+    node.onClick !== undefined ||
+    node.onRightClick !== undefined ||
+    node.onPointerDown !== undefined ||
+    node.onDrag !== undefined
+  );
 }
 
 /** Whether a UI node can hold keyboard/IME focus. */
