@@ -129,7 +129,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let dst_pos = vec2f(gid.xy) + 0.5;
   let uv = dst_pos * params.inv_display_size;
   let render_pos = uv * params.render_size;
-  let center_i = vec2i(floor(render_pos));
+  let center_i = vec2i(floor(render_pos + params.jitter_px));
 
   // 3x3 neighborhood: closest-depth MV dilation, jitter-aware Lanczos2 reconstruction, YCoCg variance stats.
   var best_depth = -1.0;
@@ -199,7 +199,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let mv_render = textureLoad(src_motion, best_px, 0).xy;
   let mv_display = mv_render * (params.display_size / max(params.render_size, vec2f(1.0)));
   let prev_pos = dst_pos + mv_display;
-  let in_bounds = all(prev_pos >= vec2f(0.5)) && all(prev_pos <= params.display_size - vec2f(0.5));
+  let in_bounds = all(prev_pos >= vec2f(0.0)) && all(prev_pos <= params.display_size);
 
   if (!in_bounds) {
     textureStore(dst_history, gid.xy, vec4f(curr_rgb, curr_a));
@@ -217,8 +217,12 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let reactive = max(center_reactive, max_reactive * 0.5);
   let mv_len = length(mv_display);
   let depth_edge = saturate((best_depth - min_depth) * 16.0);
+  let motion_factor = saturate(mv_len * 0.25);
 
-  let gamma = mix(1.25, 0.85, saturate(mv_len * 0.2 + reactive + depth_edge * 0.25));
+  // Relax variance clamping on static non-reactive pixels so thin lines and checkerboard grids lock
+  // stably across Halton jitter phases, while tightening immediately under motion or reactivity.
+  let dynamic_factor = saturate(motion_factor + reactive + motion_factor * depth_edge * 0.35);
+  let gamma = mix(2.0, 0.85, dynamic_factor);
   let box_min = clamp(mu - sigma * gamma, min_yc, max_yc);
   let box_max = clamp(mu + sigma * gamma, min_yc, max_yc);
   let clipped_yc = clip_aabb(hist_yc, mu, box_min, box_max);
@@ -226,12 +230,15 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   // Disocclusion weight increases when reprojected history lies far outside the current neighborhood.
   let clip_delta = length(clipped_yc - hist_yc) / max(length(sigma) + 0.04, 0.04);
   let scale_ratio = params.display_size.x / max(params.render_size.x, 1.0);
-  let base_alpha = clamp(1.0 / (8.0 * scale_ratio * scale_ratio), 0.05, 0.14);
+  let static_alpha = clamp(1.0 / (16.0 * scale_ratio * scale_ratio), 0.025, 0.06);
+  let moving_alpha = clamp(1.0 / (6.0 * scale_ratio * scale_ratio), 0.07, 0.16);
+  let base_alpha = mix(static_alpha, moving_alpha, motion_factor);
 
   let center_delta = (vec2f(center_clamped) + 0.5 - params.jitter_px) - render_pos;
   let subpixel_hit = exp(-2.5 * dot(center_delta, center_delta));
-  var alpha = mix(base_alpha, min(0.25, base_alpha * 2.0), subpixel_hit);
-  alpha = max(alpha, saturate(clip_delta * 0.22));
+  var alpha = mix(base_alpha * 0.75, min(0.18, base_alpha * 1.4), subpixel_hit);
+  let clip_boost = mix(0.04, 0.28, saturate(motion_factor + reactive));
+  alpha = max(alpha, saturate(max(clip_delta - 0.15, 0.0) * clip_boost));
   alpha = mix(alpha, 0.92, reactive);
 
   let clipped_tone = max(ycocg_to_rgb(clipped_yc), vec3f(0.0));
@@ -258,6 +265,7 @@ const temporalFsrShader: ShaderSource = {
 
 /** Per-frame dispatch arguments for the pure WGSL temporal upscaler. */
 export interface WgslFsrDispatch {
+  readonly viewId?: string;
   readonly color: GraphTexture;
   readonly depth: GraphTexture;
   readonly motionVectors: GraphTexture;
@@ -296,6 +304,9 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
     addressModeV: "clamp-to-edge",
   });
   const sharedRcas = rcas ?? createWgslRcas(session);
+  // Track which views have actually executed a compiled accumulation pass so a resetHistory frame
+  // skipped during async pipeline compilation is re-applied on the first real compiled frame.
+  const seededViews = new Set<string>();
 
   return {
     warmUp() {
@@ -310,6 +321,11 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
         size: [dw, dh],
       });
 
+      const viewKey = `${dispatch.viewId ?? "default"}:${dw}x${dh}`;
+      if (dispatch.resetHistory) seededViews.delete(viewKey);
+      const effectiveReset = dispatch.resetHistory || !seededViews.has(viewKey);
+      if (accumulatePipe.pipeline) seededViews.add(viewKey);
+
       const data = new ArrayBuffer(48);
       const floats = new Float32Array(data);
       const uints = new Uint32Array(data);
@@ -321,7 +337,7 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
       floats[5] = dispatch.jitterPx[1];
       floats[6] = 1 / Math.max(1, dw);
       floats[7] = 1 / Math.max(1, dh);
-      uints[8] = dispatch.resetHistory ? 1 : 0;
+      uints[8] = effectiveReset ? 1 : 0;
       uints[9] = 0;
       uints[10] = 0;
       uints[11] = 0;

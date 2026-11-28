@@ -116,7 +116,7 @@ export function rangesFor(ranges: readonly LayerRange[], window: Optional<string
 }
 
 const code = /* wgsl */ `
-struct View { clip_from_world: mat4x4f, viewport: vec4f }
+struct View { clip_from_world: mat4x4f, viewport: vec4f, jitter: vec4f }
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
@@ -133,9 +133,9 @@ struct Out {
 
 // Depth is reversed, so a fragment behind the scene has the smaller depth.
 @fragment fn fs(in: Out) -> @location(0) vec4f {
-  let depth_dims = textureDimensions(scene_depth);
+  let depth_dims = vec2f(textureDimensions(scene_depth));
   let uv = (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2f(1.0));
-  let texel = clamp(vec2i(uv * vec2f(depth_dims)), vec2i(0), vec2i(depth_dims) - vec2i(1));
+  let texel = clamp(vec2i(floor(uv * depth_dims + view.jitter.xy)), vec2i(0), vec2i(depth_dims) - vec2i(1));
   if (in.depth_test > 0.5 && in.position.z < textureLoad(scene_depth, texel, 0)) { discard; }
   return in.color;
 }
@@ -239,10 +239,11 @@ export function debugDraw(): {
             },
           },
         });
-        const uniform = graph.createBuffer("debugDrawView", { size: 80 });
-        const data = new Float32Array(20);
+        const uniform = graph.createBuffer("debugDrawView", { size: 96 });
+        const data = new Float32Array(24);
         data.set(clipFromWorld(view));
         data.set(view.viewport, 16);
+        data.set([view.jitterPx?.[0] ?? 0, view.jitterPx?.[1] ?? 0, 0, 0], 20);
         graph.copyPass("debugDrawView", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
           r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
         });

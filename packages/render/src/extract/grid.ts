@@ -22,6 +22,8 @@ struct Params {
   grid: vec4f,
   /** The two in-plane axes, then the plane's normal axis. */
   axes: vec4u,
+  /** xy: canonical render-pixel geometry jitter of scene_depth; zw: unused. */
+  jitter: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -54,8 +56,11 @@ fn coverage(d: vec2f, width: f32) -> f32 {
   let t = -near[axes.z] / select(along, 1e-30, along == 0.0);
   let hit = near + ray * t;
   let uv = vec2f(hit[axes.x], hit[axes.y]);
-  // Meters per pixel along each in-plane axis; taken before any discard.
+  let clip = params.clip_from_world * vec4f(hit, 1.0);
+  let grid_z = clip.z / select(clip.w, 1e-30, abs(clip.w) < 1e-30);
+  // Meters per pixel and grid depth slope per display pixel; taken before any discard.
   let fw = max(fwidth(uv), vec2f(1e-12));
+  let depth_slope = fwidth(grid_z);
 
   let facing = abs(along) / length(ray);
   if (t <= 0.0 || facing < 0.05) { discard; }
@@ -93,15 +98,38 @@ fn coverage(d: vec2f, width: f32) -> f32 {
   if (alpha <= 0.0) { discard; }
 
   // Hidden where the scene is nearer; zero depth is the far plane.
-  let clip = params.clip_from_world * vec4f(hit, 1.0);
-  let depth_dims = textureDimensions(scene_depth);
+  // When upscaling or temporal jitter is active, align lookup with jittered low-resolution
+  // scene_depth, use 2x2 bilinear visibility to avoid silhouette popping, and apply a slope-scaled
+  // depth bias so surfaces coplanar with the grid plane never flicker across Halton jitter phases.
+  let depth_dims = vec2f(textureDimensions(scene_depth));
+  let max_texel = vec2i(depth_dims) - vec2i(1);
   let depth_uv = local / max(params.viewport.zw, vec2f(1.0));
-  let depth_at = clamp(vec2i(depth_uv * vec2f(depth_dims)), vec2i(0), vec2i(depth_dims) - vec2i(1));
-  if (clip.z / clip.w < textureLoad(scene_depth, depth_at, 0)) { discard; }
+  let scale = max(
+    params.viewport.z / max(depth_dims.x, 1.0),
+    params.viewport.w / max(depth_dims.y, 1.0),
+  );
+  let is_upscaled = scale > 1.001 || any(params.jitter.xy != vec2f(0.0));
+  var visibility = 1.0;
+  if (is_upscaled) {
+    let depth_px = depth_uv * depth_dims + params.jitter.xy;
+    let base_f = floor(depth_px - 0.5);
+    let frac = clamp(depth_px - 0.5 - base_f, vec2f(0.0), vec2f(1.0));
+    let base = vec2i(base_f);
+    let z_test = grid_z + 0.75 * scale * depth_slope + 1e-5;
+    let v00 = f32(z_test >= textureLoad(scene_depth, clamp(base + vec2i(0, 0), vec2i(0), max_texel), 0));
+    let v10 = f32(z_test >= textureLoad(scene_depth, clamp(base + vec2i(1, 0), vec2i(0), max_texel), 0));
+    let v01 = f32(z_test >= textureLoad(scene_depth, clamp(base + vec2i(0, 1), vec2i(0), max_texel), 0));
+    let v11 = f32(z_test >= textureLoad(scene_depth, clamp(base + vec2i(1, 1), vec2i(0), max_texel), 0));
+    visibility = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+    if (visibility <= 0.0) { discard; }
+  } else {
+    let depth_at = clamp(vec2i(depth_uv * depth_dims), vec2i(0), max_texel);
+    if (grid_z < textureLoad(scene_depth, depth_at, 0)) { discard; }
+  }
 
   // A display color as the target stores it: the hardware encodes an sRGB target itself.
   let linear = select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
-  return vec4f(select(color, linear, decode_srgb), alpha);
+  return vec4f(select(color, linear, decode_srgb), alpha * visibility);
 }
 `;
 const shader: ShaderSource = {
@@ -179,7 +207,7 @@ export const gridFeature: DefinedRenderFeature = defineRenderFeature({
         const height =
           p[15] === 0 ? Math.abs(eye[axes[2]] as number) : 2 / Math.abs(p[5] as number);
         const cell = grid.cell ?? 1;
-        const data = new ArrayBuffer(192);
+        const data = new ArrayBuffer(208);
         const floats = new Float32Array(data);
         floats.set(invert([...clip]), 0);
         floats.set(clip, 16);
@@ -187,6 +215,7 @@ export const gridFeature: DefinedRenderFeature = defineRenderFeature({
         floats.set([...eye, Math.max(100 * cell, 30 * height)], 36);
         floats.set([cell, grid.subdivisions ?? 10], 40);
         new Uint32Array(data).set(axes, 44);
+        floats.set([view.jitterPx?.[0] ?? 0, view.jitterPx?.[1] ?? 0, 0, 0], 48);
         const buffer = graph.createBuffer("gridParams", { size: data.byteLength });
         graph.copyPass("gridParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
           r.device.queue.writeBuffer(r.buffer(buffer), 0, data);

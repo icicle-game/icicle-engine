@@ -592,4 +592,98 @@ describe("upscaling pipeline", () => {
     frame0Tex?.destroy();
     await app.dispose();
   });
+
+  test("ground grid coplanar with a y=0 floor stays stable without flicker under wgsl-fsr jitter", async () => {
+    const { app, client, cam, red, blue, images } = await startScene({ width: 128, height: 72 });
+    // Pitch camera slightly downward looking across the y = 0 ground plane.
+    app.world.insert(cam, Transform, {
+      translation: [0, 2.2, 5.0],
+      rotation: [-0.22, 0, 0, Math.sqrt(1 - 0.22 * 0.22)],
+    });
+    // Lay the red quad flat on y = 0 (rotated -90 deg around X) so it is exact-coplanar with the xz grid.
+    const halfSin = Math.SQRT1_2;
+    app.world.insert(red, Transform, {
+      translation: [0, 0, 0],
+      rotation: [-halfSin, 0, 0, halfSin],
+      scale: [6, 6, 1],
+    });
+    // Place the blue quad standing upright above the floor in front of the grid so it must still occlude it.
+    app.world.insert(blue, Transform, {
+      translation: [0, 1.0, 1.5],
+      rotation: [0, 0, 0, 1],
+      scale: [0.9, 0.9, 1],
+    });
+
+    await client.call("render.set_grid", { grid: { plane: "xz", cell: 1, subdivisions: 10 } });
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr",
+      quality: "quality",
+      sharpness: 0.35,
+    });
+
+    // Warm up pipelines before accumulating temporal history.
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    for (let i = 0; i < 16; i++) app.step(1 / 60);
+    await client.call("render.screenshot", { path: "grid-fsr-a.png" });
+    app.step(1 / 60);
+    await client.call("render.screenshot", { path: "grid-fsr-b.png" });
+    app.step(1 / 60);
+    await client.call("render.screenshot", { path: "grid-fsr-c.png" });
+
+    const a = images.get("grid-fsr-a.png")?.data;
+    const b = images.get("grid-fsr-b.png")?.data;
+    const c = images.get("grid-fsr-c.png")?.data;
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    expect(c).toBeDefined();
+    if (!(a && b && c)) return;
+
+    // Temporal history must be seeded cleanly (no alpha drift from uninitialized zero history).
+    expect(a[3]).toBe(255);
+    expect(b[3]).toBe(255);
+
+    expect(meanAbsDiff(a, b)).toBeLessThan(0.5);
+    expect(meanAbsDiff(b, c)).toBeLessThan(0.5);
+
+    // Count pixels that change noticeably between consecutive jitter phases (flickering grid lines jump by > 15).
+    const flickeringRatio = (p: Uint8Array, q: Uint8Array): number => {
+      let changed = 0;
+      const pixels = p.length / 4;
+      for (let i = 0; i < p.length; i += 4) {
+        const d = Math.max(
+          Math.abs((p[i] as number) - (q[i] as number)),
+          Math.abs((p[i + 1] as number) - (q[i + 1] as number)),
+          Math.abs((p[i + 2] as number) - (q[i + 2] as number)),
+        );
+        if (d > 15) changed++;
+      }
+      return changed / pixels;
+    };
+    expect(flickeringRatio(a, b)).toBeLessThan(0.005);
+    expect(flickeringRatio(b, c)).toBeLessThan(0.005);
+
+    // Compare against the same scene with the grid turned off:
+    // - On the coplanar y = 0 floor, the grid must be clearly visible (not discarded by depth bias).
+    // - Behind the upright occluder quad at the screen center, the grid must remain occluded.
+    await client.call("render.set_grid", { grid: null });
+    await client.call("render.screenshot", { path: "grid-fsr-off.png" });
+    const off = images.get("grid-fsr-off.png")?.data;
+    expect(off).toBeDefined();
+    if (!off) return;
+
+    // Center pixel hits the upright quad standing in front of the grid: occluded -> matches grid-off.
+    const center = (36 * 128 + 64) * 4;
+    expect([...a.slice(center, center + 3)]).toEqual([...off.slice(center, center + 3)]);
+
+    // Lower-center pixel hits the Z-axis grid line on the coplanar y = 0 floor: grid must be visible.
+    const onFloorAxis = (60 * 128 + 64) * 4;
+    const axisBoost =
+      Math.abs((a[onFloorAxis] as number) - (off[onFloorAxis] as number)) +
+      Math.abs((a[onFloorAxis + 1] as number) - (off[onFloorAxis + 1] as number)) +
+      Math.abs((a[onFloorAxis + 2] as number) - (off[onFloorAxis + 2] as number));
+    expect(axisBoost).toBeGreaterThan(80);
+    await app.dispose();
+  });
 });

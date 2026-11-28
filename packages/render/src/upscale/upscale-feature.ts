@@ -241,6 +241,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
       }
 
       const out = fsr.encode(graph, {
+        viewId: view.id,
         color: sceneColor,
         depth: sceneDepth,
         motionVectors,
