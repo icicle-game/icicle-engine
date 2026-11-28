@@ -367,6 +367,15 @@ fn ddgi_select_cascade(cfg: DdgiUniforms, world_pos: vec3f) -> u32 {
   return ddgi_select_cascade_ex(cfg, world_pos, false);
 }
 
+fn ddgi_probe_is_active(w: f32) -> bool {
+  return w < 0.5 || (w > 1.5 && w < 2.5);
+}
+
+fn ddgi_sd_round_box(p: vec3f, b: vec3f, r: f32) -> f32 {
+  let q = abs(p) - b;
+  return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
 fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) -> f32 {
   let dims = vec3i(cfg.grid_dims.xyz);
   let half_dims = dims / 2;
@@ -375,13 +384,17 @@ fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) ->
   let min_w = vec3f(origin_i - half_dims) * spacing;
   let max_w = vec3f(origin_i - half_dims + dims - vec3i(1)) * spacing;
   let center = 0.5 * (min_w + max_w);
-  let half_ext = max(0.5 * (max_w - min_w), vec3f(1e-4));
-  let rel = abs(world_pos - center) / half_ext;
-  let edge = max(rel.x, max(rel.y, rel.z));
-  return saturate((edge - 0.85) / 0.15);
+  let half_ext = max(0.5 * (max_w - min_w), vec3f(spacing));
+  let margin = min(0.5 * spacing, min(half_ext.x, min(half_ext.y, half_ext.z)) * 0.25);
+  let inner_ext = max(half_ext - vec3f(margin), vec3f(0.0));
+  let d = ddgi_sd_round_box(world_pos - center, inner_ext, 0.0);
+  return saturate(d / max(margin, 1e-4));
 }
 
-/** Direct single-cascade Chebyshev-weighted DDGI evaluation (used by both shading and multi-bounce trace). */
+/**
+ * Direct single-cascade Chebyshev-weighted DDGI evaluation returning unscaled physical irradiance
+ * (without \`giIntensity\`) so multi-bounce trace remains energy-conserving.
+ */
 fn ddgi_sample_cascade_ex(
   cfg: DdgiUniforms,
   irrad_tex: texture_2d_array<f32>,
@@ -411,6 +424,9 @@ fn ddgi_sample_cascade_ex(
 
   var sum_irrad = vec3f(0.0);
   var sum_w = 0.0;
+  var non_dir_irrad = vec3f(0.0);
+  var non_dir_w_sum = 0.0;
+  var fallback_count = 0u;
 
   for (var k = 0u; k < 8u; k++) {
     let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
@@ -420,48 +436,76 @@ fn ddgi_sample_cascade_ex(
     let row = u32(slot.y);
     let p_idx = cascade * cfg.grid_dims.w + row * cols + col;
     let p_state = (*probes)[p_idx];
-    if (p_state.w > 0.5) { continue; }
 
-    let probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
+    var sample_col = col;
+    var sample_row = row;
+    var use_cheb = true;
+    var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
+    if (!ddgi_probe_is_active(p_state.w)) {
+      if (p_state.w >= 2.5) { continue; }
+      fallback_count += 1u;
+      sample_col = u32(round(p_state.x));
+      sample_row = u32(round(p_state.y));
+      use_cheb = p_state.z <= 1.01;
+      let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
+      let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
+      let fb_idx = cascade * cfg.grid_dims.w + sample_row * cols + sample_col;
+      let fb_state = (*probes)[fb_idx];
+      probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
+    }
+
     let to_unbiased = probe_pos - world_pos;
     let to_biased = probe_pos - p_bias;
-    let dist_biased = length(to_biased);
+    let dist_biased = length(to_biased) * 0.95;
     let dir_unbiased = to_unbiased / max(length(to_unbiased), 1e-5);
-    let dir_biased = to_biased / max(dist_biased, 1e-5);
+    let dir_biased = to_biased / max(length(to_biased), 1e-5);
 
     let wrap = (dot(normal, dir_unbiased) + 1.0) * 0.5;
-    var w = wrap * wrap + 0.2;
+    let base_w = wrap * wrap + 0.2;
+    var w = base_w;
 
-    let dist_uv = ddgi_atlas_uv(col, row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
-    let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
-    let mean = moments.x;
-    let mean_sq = moments.y;
-    var cheb = 1.0;
-    if (dist_biased > mean) {
-      let variance = abs(mean_sq - mean * mean);
-      let diff = dist_biased - mean;
-      let v = variance / max(variance + diff * diff, 1e-5);
-      cheb = max(v * v * v, 0.0);
+    if (use_cheb) {
+      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
+      let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
+      let mean = moments.x;
+      let mean_sq = moments.y;
+      var cheb = 1.0;
+      if (dist_biased > mean) {
+        let variance = abs(mean_sq - mean * mean);
+        let diff = dist_biased - mean;
+        let v = variance / max(variance + diff * diff, 1e-5);
+        cheb = max(v * v, 0.0);
+      }
+      w *= cheb;
     }
-    w *= max(cheb, 0.0001);
+
+    w = max(w, 0.001);
     if (w < 0.2) {
-      w *= (w * w) / 0.04;
+      w *= w / 0.2;
     }
+    w = max(w, 1e-5);
 
     let trilin = mix(vec3f(1.0) - alpha, alpha, vec3f(off));
-    w *= trilin.x * trilin.y * trilin.z;
-    if (w <= 1e-6) { continue; }
+    let tri_w = saturate(trilin.x * trilin.y * trilin.z * 2.0);
+    w *= tri_w;
+    let nd_w = base_w * tri_w;
 
-    let irrad_uv = ddgi_atlas_uv(col, row, cols, rows, ${DDGI_IRRADIANCE_TILE}u, sample_dir);
-    let enc = textureSampleLevel(irrad_tex, samp, irrad_uv, cascade, 0.0).rgb;
-    sum_irrad += w * enc;
+    let irrad_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_IRRADIANCE_TILE}u, sample_dir);
+    let lin = max(textureSampleLevel(irrad_tex, samp, irrad_uv, cascade, 0.0).rgb, vec3f(0.0));
+    let perceptual = sqrt(lin);
+    sum_irrad += w * perceptual;
     sum_w += w;
+    non_dir_irrad += nd_w * perceptual;
+    non_dir_w_sum += nd_w;
   }
 
-  if (sum_w <= 1e-5) { return vec4f(0.0); }
-  let avg = sum_irrad / sum_w;
-  let decoded = pow(max(avg, vec3f(0.0)), vec3f(cfg.tuning.x)) * cfg.params.w;
-  return vec4f(decoded, sum_w);
+  if (non_dir_w_sum <= 1e-5) { return vec4f(0.0); }
+  let dir_avg = sum_irrad / max(sum_w, 1e-6);
+  let non_dir_avg = non_dir_irrad / non_dir_w_sum;
+  let blend_dir = select(smoothstep(0.0002, 0.008, sum_w), 0.0, fallback_count >= 5u);
+  let avg = mix(non_dir_avg, dir_avg, blend_dir);
+  let decoded = avg * avg;
+  return vec4f(decoded, max(sum_w, non_dir_w_sum));
 }
 
 fn ddgi_sample_cascade(
@@ -509,8 +553,12 @@ var<private> gi_cage_cascade: u32;
 var<private> gi_cage_cols: u32;
 var<private> gi_cage_rows: u32;
 var<private> gi_cage_slots: array<vec2u, 8>;
+var<private> gi_cage_valid: array<bool, 8>;
 var<private> gi_cage_weights: array<f32, 8>;
+var<private> gi_cage_nondir_weights: array<f32, 8>;
 var<private> gi_cage_weight_sum: f32;
+var<private> gi_cage_nondir_sum: f32;
+var<private> gi_cage_fallback_count: u32;
 var<private> gi_cage_blend: f32;
 
 /** Sets hemisphere-only GI (used by unlit mode or passes without world position context). */
@@ -532,6 +580,8 @@ fn set_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
 
 fn prepare_probe_cage() {
   gi_cage_weight_sum = 0.0;
+  gi_cage_nondir_sum = 0.0;
+  gi_cage_fallback_count = 0u;
   gi_cage_blend = 1.0;
   let ci = ddgi_select_cascade(ddgi, gi_world_pos);
   gi_cage_cascade = ci;
@@ -555,6 +605,8 @@ fn prepare_probe_cage() {
   let alpha = grid_f - vec3f(base_local);
 
   var sum_w = 0.0;
+  var non_dir_sum = 0.0;
+  var fb_count = 0u;
   for (var k = 0u; k < 8u; k++) {
     let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
     let g_coord = min_grid + base_local + off;
@@ -562,45 +614,77 @@ fn prepare_probe_cage() {
     let col = u32(slot.x + slot.z * dims.x);
     let row = u32(slot.y);
     gi_cage_slots[k] = vec2u(col, row);
+    gi_cage_valid[k] = false;
     gi_cage_weights[k] = 0.0;
+    gi_cage_nondir_weights[k] = 0.0;
 
     let p_idx = ci * ddgi.grid_dims.w + row * cols + col;
     let p_state = ddgi_probes[p_idx];
-    if (p_state.w > 0.5) { continue; }
 
-    let probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
+    var sample_col = col;
+    var sample_row = row;
+    var use_cheb = true;
+    var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
+    if (!ddgi_probe_is_active(p_state.w)) {
+      if (p_state.w >= 2.5) { continue; }
+      fb_count += 1u;
+      sample_col = u32(round(p_state.x));
+      sample_row = u32(round(p_state.y));
+      use_cheb = p_state.z <= 1.01;
+      let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
+      let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
+      let fb_idx = ci * ddgi.grid_dims.w + sample_row * cols + sample_col;
+      let fb_state = ddgi_probes[fb_idx];
+      probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
+    }
+    gi_cage_slots[k] = vec2u(sample_col, sample_row);
+    gi_cage_valid[k] = true;
+
     let to_unbiased = probe_pos - gi_world_pos;
     let to_biased = probe_pos - p_bias;
-    let dist_biased = length(to_biased);
+    let dist_biased = length(to_biased) * 0.95;
     let dir_unbiased = to_unbiased / max(length(to_unbiased), 1e-5);
-    let dir_biased = to_biased / max(dist_biased, 1e-5);
+    let dir_biased = to_biased / max(length(to_biased), 1e-5);
 
     let wrap = (dot(gi_normal, dir_unbiased) + 1.0) * 0.5;
-    var w = wrap * wrap + 0.2;
+    let base_w = wrap * wrap + 0.2;
+    var w = base_w;
 
-    let dist_uv = ddgi_atlas_uv(col, row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
-    let moments = textureSampleLevel(ddgi_distance, ddgi_sampler, dist_uv, ci, 0.0).rg;
-    let mean = moments.x;
-    let mean_sq = moments.y;
-    var cheb = 1.0;
-    if (dist_biased > mean) {
-      let variance = abs(mean_sq - mean * mean);
-      let diff = dist_biased - mean;
-      let v = variance / max(variance + diff * diff, 1e-5);
-      cheb = max(v * v * v, 0.0);
+    if (use_cheb) {
+      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
+      let moments = textureSampleLevel(ddgi_distance, ddgi_sampler, dist_uv, ci, 0.0).rg;
+      let mean = moments.x;
+      let mean_sq = moments.y;
+      var cheb = 1.0;
+      if (dist_biased > mean) {
+        let variance = abs(mean_sq - mean * mean);
+        let diff = dist_biased - mean;
+        let v = variance / max(variance + diff * diff, 1e-5);
+        cheb = max(v * v, 0.0);
+      }
+      w *= cheb;
     }
-    w *= max(cheb, 0.0001);
+
+    w = max(w, 0.001);
     if (w < 0.2) {
-      w *= (w * w) / 0.04;
+      w *= w / 0.2;
     }
+    w = max(w, 1e-5);
 
     let trilin = mix(vec3f(1.0) - alpha, alpha, vec3f(off));
-    w *= trilin.x * trilin.y * trilin.z;
+    let tri_w = saturate(trilin.x * trilin.y * trilin.z * 2.0);
+    w *= tri_w;
+    let nd_w = base_w * tri_w;
+
     gi_cage_weights[k] = w;
+    gi_cage_nondir_weights[k] = nd_w;
     sum_w += w;
+    non_dir_sum += nd_w;
   }
 
   gi_cage_weight_sum = sum_w;
+  gi_cage_nondir_sum = non_dir_sum;
+  gi_cage_fallback_count = fb_count;
   gi_cage_blend = ddgi_cascade_edge_blend(ddgi, ci, gi_world_pos);
 }
 
@@ -612,19 +696,25 @@ fn irradiance(dir: vec3f) -> vec3f {
     prepare_probe_cage();
     gi_cage_ready = true;
   }
-  if (gi_cage_weight_sum <= 1e-5) { return hemi; }
+  if (gi_cage_nondir_sum <= 1e-5) { return hemi; }
 
   var sum_irrad = vec3f(0.0);
+  var non_dir_irrad = vec3f(0.0);
   for (var k = 0u; k < 8u; k++) {
-    let w = gi_cage_weights[k];
-    if (w <= 1e-6) { continue; }
+    if (!gi_cage_valid[k]) { continue; }
     let s = gi_cage_slots[k];
     let uv = ddgi_atlas_uv(s.x, s.y, gi_cage_cols, gi_cage_rows, ${DDGI_IRRADIANCE_TILE}u, dir);
-    let enc = textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, gi_cage_cascade, 0.0).rgb;
-    sum_irrad += w * enc;
+    let lin = max(textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, gi_cage_cascade, 0.0).rgb, vec3f(0.0));
+    let perceptual = sqrt(lin);
+    sum_irrad += gi_cage_weights[k] * perceptual;
+    non_dir_irrad += gi_cage_nondir_weights[k] * perceptual;
   }
-  let avg = sum_irrad / gi_cage_weight_sum;
-  let primary = pow(max(avg, vec3f(0.0)), vec3f(ddgi.tuning.x)) * ddgi.params.w;
+  let dir_avg = sum_irrad / max(gi_cage_weight_sum, 1e-6);
+  let non_dir_avg = non_dir_irrad / gi_cage_nondir_sum;
+  let blend_dir = select(smoothstep(0.0002, 0.008, gi_cage_weight_sum), 0.0, gi_cage_fallback_count >= 5u);
+  let avg = mix(non_dir_avg, dir_avg, blend_dir);
+  let ddgi_primary = (avg * avg) * ddgi.params.w;
+  let primary = mix(hemi, ddgi_primary, smoothstep(1e-5, 0.01, gi_cage_nondir_sum));
 
   if (gi_cage_blend > 0.0) {
     if (gi_cage_cascade + 1u < ddgi.info.x) {
@@ -640,7 +730,8 @@ fn irradiance(dir: vec3f) -> vec3f {
         gi_view,
         dir,
       );
-      let fallback = select(hemi, outer.rgb, outer.w > 1e-5);
+      let outer_scaled = outer.rgb * ddgi.params.w;
+      let fallback = mix(hemi, outer_scaled, smoothstep(1e-5, 0.01, outer.w));
       return mix(primary, fallback, gi_cage_blend);
     }
     return mix(primary, hemi, gi_cage_blend);

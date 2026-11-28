@@ -43,6 +43,7 @@ export interface GlobalSdfOptions {
 
 export interface GlobalSdfUpdateParams {
   readonly cameraPos: readonly [number, number, number];
+  readonly cameraForward?: Optional<readonly [number, number, number]>;
   readonly frameIndex: number;
 }
 
@@ -81,7 +82,7 @@ const computeStage = 4;
 
 const injectShader = /* wgsl */ `
 import icicle_instance_pool::Instance;
-import icicle_mesh_sdf::sample_mesh_sdf;
+import icicle_mesh_sdf::{mesh_sdf_header, sample_mesh_sdf};
 import icicle_gi_material::GiMaterial;
 import icicle_texture::sample;
 import icicle_global_sdf_local::GlobalSdfUniforms;
@@ -128,7 +129,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     if (world_r < min_radius) { continue; }
 
     let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
-    if (length(world_p - world_center) - world_r >= best_d) { continue; }
+    if (length(world_p - world_center) - world_r >= max(best_d, 0.0)) { continue; }
 
     let c0 = cross(r1, r2);
     let c1 = cross(r2, r0);
@@ -138,9 +139,28 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
 
     let q = world_p - vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     let local_p = (c0 * q.x + c1 * q.y + c2 * q.z) / det;
-    let res = sample_mesh_sdf(&mesh_sdf, inst.sdf_id, local_p);
-    let world_d = res.x * min_scale;
-    if (world_d < best_d) {
+    let h = mesh_sdf_header(&mesh_sdf, inst.sdf_id);
+    let local_clamped = clamp(local_p, h.aabb_min, h.aabb_max);
+    let world_clamped = vec4f(local_clamped, 1.0) * inst.world;
+    let d_vol = length(world_p - world_clamped);
+    let res = sample_mesh_sdf(&mesh_sdf, inst.sdf_id, local_clamped);
+    let d_in = res.x * min_scale;
+    var world_d = d_in;
+    if (d_vol > 0.0) {
+      let d_pos = max(d_in, 0.0);
+      world_d = max(d_vol, sqrt(d_pos * d_pos + d_vol * d_vol));
+    }
+
+    var take = false;
+    if (best_d < 0.0 && world_d < 0.0) {
+      // Overlapping interiors keep the shallower negative distance for stable escape gradients.
+      if (world_d > best_d) {
+        take = true;
+      }
+    } else if (world_d < best_d) {
+      take = true;
+    }
+    if (take) {
       best_d = world_d;
       best_inst = i;
       best_uv = res.yz;
@@ -151,7 +171,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
   var emissive = vec3f(0.0);
   var roughness = 1.0;
 
-  if (best_inst != 0xffffffffu && abs(best_d) <= 2.0 * voxel_size) {
+  if (best_inst != 0xffffffffu && abs(best_d) <= 2.5 * voxel_size) {
     let mat = gi_materials[instances[best_inst].material];
     let uv_scale = unpack2x16float(mat.textures_uv.z);
     let uv_offset = unpack2x16float(mat.textures_uv.w);
@@ -189,6 +209,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   let resolution = Math.max(8, Math.min(maxResFor(cascadeCount), options.resolution ?? 32));
   let cascadeRadii = normalizeRadii(cascadeCount, options.cascadeRadii);
   let cameraPos: readonly [number, number, number] = [0, 0, 0];
+  let cameraForward: readonly [number, number, number] = [0, 0, 0];
   let frameIndex = 0;
 
   const libraries = new ShaderLibraries();
@@ -286,9 +307,10 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
       const radius = cascadeRadii[Math.min(c, cascadeRadii.length - 1)] ?? DEFAULT_RADII[c] ?? 8;
       const voxelSize = (2 * radius) / resolution;
       const snap = 4 * voxelSize;
-      const ox = Math.floor(cameraPos[0] / snap) * snap;
-      const oy = Math.floor(cameraPos[1] / snap) * snap;
-      const oz = Math.floor(cameraPos[2] / snap) * snap;
+      const shift = 0.45 * radius;
+      const ox = Math.round((cameraPos[0] + cameraForward[0] * shift) / snap) * snap;
+      const oy = Math.round((cameraPos[1] + cameraForward[1] * shift * 0.5) / snap) * snap;
+      const oz = Math.round((cameraPos[2] + cameraForward[2] * shift) / snap) * snap;
       const base = 4 + c * 4;
       f32[base] = ox;
       f32[base + 1] = oy;
@@ -392,6 +414,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     feature,
     update(params) {
       cameraPos = params.cameraPos;
+      cameraForward = params.cameraForward ?? [0, 0, 0];
       frameIndex = params.frameIndex;
     },
     reconfigure(config) {

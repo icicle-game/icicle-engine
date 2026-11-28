@@ -19,6 +19,17 @@ function translationMatrix(x: number, y: number, z: number): Float32Array {
   return new Float32Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z]);
 }
 
+function trsMatrix(
+  tx: number,
+  ty: number,
+  tz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): Float32Array {
+  return new Float32Array([sx, 0, 0, tx, 0, sy, 0, ty, 0, 0, sz, tz]);
+}
+
 test("Global SDF builds multi-cascade signed distance & surface cache, traces rays accurately, and tracks dynamic movers", async () => {
   const session = await createGpuSession(navigator.gpu);
   try {
@@ -412,6 +423,180 @@ import icicle::global_sdf::{GlobalSdfUniforms, sample_global_surface};
     expect(data[4]).toBeGreaterThan(1.5);
     expect(data[5]).toBeGreaterThan(0.5);
     expect(data[6]).toBeLessThan(0.2);
+
+    outBuf.destroy();
+    readBuf.destroy();
+  } finally {
+    session.device.destroy();
+  }
+});
+
+test("Global SDF preserves accurate world-space external distance for non-uniformly scaled slabs and keeps a 1.6m skylight open", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  try {
+    const pages = new TexturePages(session, {
+      renderTargets: { format: "rgba8unorm-srgb", size: 64, layers: 1 },
+      bindGroup: 1,
+    });
+    const textures = new TextureTable(pages.white);
+    const materials = new MaterialTable({
+      models: [pbrShadingModel, unlitShadingModel],
+      passes: materialPasses,
+      textures,
+    });
+    const neutralMat = materials.add(
+      readMaterial(
+        {
+          shadingModel: "icicle.pbr@2",
+          params: { baseColorFactor: [0.85, 0.85, 0.85, 1], roughnessFactor: 0.8 },
+        },
+        [pbrShadingModel, unlitShadingModel],
+      ),
+    );
+
+    const meshSdf = new MeshSdfPool(session);
+    const unitBoxId = meshSdf.add(null, [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]);
+
+    const instances = new InstancePool();
+    // Two ceiling slabs [6.4, 0.2, 2.4] at z = -2.0 and z = +2.0 leaving a 1.6m skylight opening for z in (-0.8, +0.8).
+    const slabBack = instances.allocate(1, 1);
+    instances.write(slabBack, {
+      world: trsMatrix(0, 4.1, -2.0, 6.4, 0.2, 2.4),
+      bounds: [0, 0, 0, Math.sqrt(0.75)],
+      firstCluster: 0,
+      clusterCount: 1,
+      material: neutralMat,
+      flags: 0,
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+      instanceData: 0,
+      sdfId: unitBoxId,
+    });
+    const slabFront = instances.allocate(2, 1);
+    instances.write(slabFront, {
+      world: trsMatrix(0, 4.1, 2.0, 6.4, 0.2, 2.4),
+      bounds: [0, 0, 0, Math.sqrt(0.75)],
+      firstCluster: 0,
+      clusterCount: 1,
+      material: neutralMat,
+      flags: 0,
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+      instanceData: 0,
+      sdfId: unitBoxId,
+    });
+
+    const globalSdf = createGlobalSdf({
+      session,
+      instances,
+      meshSdf,
+      materials,
+      pages,
+      textures,
+      cascadeCount: 1,
+      resolution: 48,
+      cascadeRadii: [8],
+    });
+    globalSdf.update({ cameraPos: [0, 2, 0], frameIndex: 0 });
+    await globalSdf.ready();
+
+    const libs = new ShaderLibraries();
+    libs.register(icicleLibrary);
+    libs.register({
+      name: "probe_slab",
+      edition: "2026_pre",
+      modules: {
+        "./main.wesl": /* wgsl */ `
+import icicle::global_sdf::{
+  GlobalSdfUniforms,
+  sample_global_sdf,
+  trace_global_sdf,
+};
+
+@group(0) @binding(0) var<uniform> cfg: GlobalSdfUniforms;
+@group(0) @binding(1) var sdf_tex: texture_3d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<storage, read_write> out: array<f32, 4>;
+
+@compute @workgroup_size(1) fn main() {
+  // 0: distance at skylight center (0, 4.1, 0) -> should be ~0.8m from both slab edges at z = +-0.8.
+  out[0] = sample_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, 4.1, 0.0));
+  // 1: upward ray through skylight center should pass through without hitting.
+  let sky_hit = trace_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, 2.0, 0.0), vec3f(0.0, 1.0, 0.0), 0.02, 10.0, 48u);
+  out[1] = select(0.0, 1.0, sky_hit.hit);
+  // 2: upward ray under the solid ceiling slab (0, 2.0, -2.0) should hit near y = 4.0 (t ~ 2.0).
+  let slab_hit = trace_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, 2.0, -2.0), vec3f(0.0, 1.0, 0.0), 0.02, 10.0, 48u);
+  out[2] = select(0.0, 1.0, slab_hit.hit);
+  // 3: ray starting very close to the slab underside pointing downward should NOT self-intersect at step 0.
+  let away_hit = trace_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, 3.94, -2.0), vec3f(0.0, -1.0, 0.0), 0.02, 10.0, 48u);
+  out[3] = select(0.0, 1.0, away_hit.hit);
+}
+`,
+      },
+    });
+    const linked = libs.link({
+      root: "probe_slab::main",
+      tier: session.tier,
+      features: session.device.features,
+    });
+    const pipe = await session.device.createComputePipelineAsync({
+      layout: "auto",
+      compute: {
+        module: session.device.createShaderModule({ code: linked.code }),
+        entryPoint: "main",
+      },
+    });
+    const outBuf = session.createBuffer({
+      label: "test.globalSdf.slabOut",
+      size: 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readBuf = session.createBuffer({
+      label: "test.globalSdf.slabRead",
+      size: 16,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const sampler = session.device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge",
+    });
+
+    const graph = createRenderGraph(session, { features: [globalSdf.feature] });
+    graph.render([]);
+    const enc = session.device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipe);
+    pass.setBindGroup(
+      0,
+      session.device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: globalSdf.uniformBuffer } },
+          { binding: 1, resource: globalSdf.sdfTexture.createView() },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: { buffer: outBuf } },
+        ],
+      }),
+    );
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16);
+    session.device.queue.submit([enc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(readBuf.getMappedRange().slice(0));
+    readBuf.unmap();
+
+    // Skylight center must report real ~0.8m distance minus half-voxel trilinear offset (~0.63m), not compressed ~0.07m.
+    expect(data[0]).toBeGreaterThan(0.55);
+    expect(data[0]).toBeLessThan(0.95);
+    expect(data[1]).toBe(0);
+    // Solid ceiling slab must still block upward rays.
+    expect(data[2]).toBe(1);
+    // Ray departing from near the slab surface must not self-intersect at step 0.
+    expect(data[3]).toBe(0);
 
     outBuf.destroy();
     readBuf.destroy();
