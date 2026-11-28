@@ -320,7 +320,10 @@ async function schema(args: string[], io: Io): Promise<number> {
   return 0;
 }
 
-const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
+const defaultTemplateRoots: readonly string[] = [
+  fileURLToPath(new URL("../../../templates/", import.meta.url)),
+  fileURLToPath(new URL("../../../examples/", import.meta.url)),
+];
 
 /**
  * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
@@ -329,7 +332,7 @@ const templates = fileURLToPath(new URL("../../../templates/", import.meta.url))
 export async function newProject(
   args: string[],
   io: Io,
-  from: string = templates,
+  from: string | readonly string[] = defaultTemplateRoots,
 ): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -345,9 +348,12 @@ export async function newProject(
   if (!copied.ok) {
     if (copied.reason === "not-empty") throw usage(`"${given}" is not empty.`);
     const near = closest(template, [...copied.available]);
-    throw usage(
-      `Unknown template "${template}"; use ${(near.length > 0 ? near : copied.available).join(" or ")}.`,
-    );
+    const choices = near.length > 0 ? near : copied.available;
+    const list =
+      choices.length > 2
+        ? `${choices.slice(0, -1).join(", ")} or ${choices.at(-1)}`
+        : choices.join(" or ");
+    throw usage(`Unknown template "${template}"; use ${list}.`);
   }
   const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
   io.stdout.write(`${JSON.stringify({ ok: true, dir: copied.dir, template, next })}\n`);

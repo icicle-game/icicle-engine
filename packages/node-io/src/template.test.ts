@@ -81,3 +81,50 @@ test("copyProjectTemplate rejects non-empty targets and allows existing empty di
   expect(await copyProjectTemplate(templates, "3d", empty)).toEqual({ ok: true, dir: empty });
   expect(await readFile(join(empty, "project.iproject"), "utf8")).toBe("template");
 });
+
+test("multi-root template discovery skips non-project packages and turns monorepo examples into standalone Projects", async () => {
+  const base = await tempDir();
+  const templates = join(base, "templates");
+  const examples = join(base, "examples");
+  await mkdir(join(templates, "3d"), { recursive: true });
+  await writeFile(join(templates, "3d", "project.iproject"), "t3d");
+  // Non-project example (has package.json, no project.iproject) is skipped.
+  await mkdir(join(examples, "hello"), { recursive: true });
+  await writeFile(join(examples, "hello", "package.json"), "{}");
+  // Project example (has both package.json and project.iproject) is included and sanitized on copy.
+  const exFiles = [
+    "project.iproject",
+    "index.html",
+    "src/game.ts",
+    "assets/scenes/main.iscene",
+    "package.json",
+    "vite.config.ts",
+    "tsconfig.json",
+    "scripts/generate-assets.ts",
+    "__golden__/end.png",
+    ".tsbuild/info",
+    ".icicle/cache/x",
+    "dist/out.js",
+  ];
+  for (const file of exFiles) {
+    await mkdir(dirname(join(examples, "particles", file)), { recursive: true });
+    await writeFile(join(examples, "particles", file), file);
+  }
+
+  expect(await listProjectTemplates([templates, examples])).toEqual(["3d", "particles"]);
+
+  const dest = join(base, "out-particles");
+  const copied = await copyProjectTemplate([templates, examples], "particles", dest);
+  expect(copied).toEqual({ ok: true, dir: dest });
+  expect((await readdir(dest)).sort()).toEqual([
+    "assets",
+    "index.html",
+    "project.iproject",
+    "src",
+    "tsconfig.json",
+  ]);
+  expect(JSON.parse(await readFile(join(dest, "tsconfig.json"), "utf8"))).toEqual({
+    extends: "./.icicle/tsconfig.json",
+    include: ["src"],
+  });
+});

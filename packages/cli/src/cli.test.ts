@@ -913,7 +913,11 @@ test("new names the templates when none is near an unknown one, in name order", 
   const { code, stdout } = await icicle("new", join(dir, "a"), "--template", "zzzzzzzzzz");
   expect(code).toBe(2);
   expect(JSON.parse(stdout).errors).toMatchObject([
-    { kind: "icicle.invalid_input", message: 'Unknown template "zzzzzzzzzz"; use 2d or 3d.' },
+    {
+      kind: "icicle.invalid_input",
+      message:
+        'Unknown template "zzzzzzzzzz"; use 2d, 3d, particles, realtime-gi, showcase or virtual-geometry.',
+    },
   ]);
 });
 

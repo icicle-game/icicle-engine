@@ -23,4 +23,5 @@ export {
   type CopyProjectTemplateResult,
   copyProjectTemplate,
   listProjectTemplates,
+  type TemplateRoots,
 } from "./template.ts";

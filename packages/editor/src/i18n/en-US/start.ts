@@ -24,6 +24,18 @@ export const start = {
   template3dHint: "A camera and a spinning cube, drawn by the Forward+ path.",
   template2d: "2D",
   template2dHint: "An orthographic camera and a spinning sprite, drawn by the 2D path.",
+  templateVirtualGeometry: "Virtual Geometry",
+  templateVirtualGeometryHint:
+    "Cluster DAG sculptures, two-pass HZB occlusion culling, and the Visibility Buffer path.",
+  templateRealtimeGi: "Real-Time GI",
+  templateRealtimeGiHint:
+    "Dynamic sunlight atrium with Global SDF, Surface Voxel Cache, and multi-bounce DDGI.",
+  templateParticles: "Particles & VFX",
+  templateParticlesHint:
+    "GPU particle emitters with depth/SDF collisions, sub-emitters, bitonic sort, and soft lit smoke.",
+  templateShowcase: "Showcase",
+  templateShowcaseHint:
+    "Full engine demo combining PBR, Toon, skeletal animation, physics, and 2D overlays.",
   name: "Name",
   location: "Location",
   browse: "Browse…",

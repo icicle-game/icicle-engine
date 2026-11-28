@@ -20,6 +20,17 @@ export const start: Messages["start"] = {
   template3dHint: "一个相机和一个旋转的立方体，用 Forward+ 渲染路径绘制。",
   template2d: "2D",
   template2dHint: "一个正交相机和一个旋转的精灵，用 2D 渲染路径绘制。",
+  templateVirtualGeometry: "虚拟几何体",
+  templateVirtualGeometryHint:
+    "多级 Cluster DAG 雕塑阵列、两阶段 HZB 遮挡剔除与 Visibility Buffer 路径。",
+  templateRealtimeGi: "实时全局光照",
+  templateRealtimeGiHint:
+    "动态日光中庭，展示 Global SDF、表面体素缓存与多反弹 DDGI 实时漫反射 GI。",
+  templateParticles: "粒子与特效",
+  templateParticlesHint:
+    "GPU 粒子发射器、深度与 SDF 碰撞、子发射器、Bitonic 排序与受光软粒子烟雾。",
+  templateShowcase: "综合演示",
+  templateShowcaseHint: "综合展示 PBR、卡通渲染、骨骼动画、物理模拟与 2D 叠加层。",
   name: "名称",
   location: "位置",
   browse: "浏览…",

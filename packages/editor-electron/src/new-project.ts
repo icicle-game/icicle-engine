@@ -30,6 +30,11 @@ export type CreateProjectResult =
   | { error: "bad-template" | "bad-name" | "bad-parent" | "exists" }
   | { error: "failed"; message: string };
 
+const defaultTemplateRoots = (): readonly string[] => [
+  fileURLToPath(new URL("templates/", engineRoot)),
+  fileURLToPath(new URL("examples/", engineRoot)),
+];
+
 /**
  * Creates a Project named `request.name` (trimmed) in the existing directory `request.parent`, by
  * copying the Project Template `request.template` of `templates` there. Nothing is written unless
@@ -37,10 +42,15 @@ export type CreateProjectResult =
  */
 export async function createProject(
   request: { parent: string; name: string; template: string },
-  templates: URL = new URL("templates/", engineRoot),
+  templates?: URL | readonly URL[],
 ): Promise<CreateProjectResult> {
-  const templatesDir = fileURLToPath(templates);
-  if (!(await listProjectTemplates(templatesDir)).includes(request.template)) {
+  const roots =
+    templates === undefined
+      ? defaultTemplateRoots()
+      : templates instanceof URL
+        ? fileURLToPath(templates)
+        : templates.map((u) => fileURLToPath(u));
+  if (!(await listProjectTemplates(roots)).includes(request.template)) {
     return { error: "bad-template" };
   }
   const name = request.name.trim();
@@ -49,7 +59,7 @@ export async function createProject(
   if (!isAbsolute(parent) || !(await isDirectory(parent))) return { error: "bad-parent" };
   const dir = join(parent, name);
   try {
-    const result = await copyProjectTemplate(templatesDir, request.template, dir);
+    const result = await copyProjectTemplate(roots, request.template, dir);
     if (!result.ok) return { error: result.reason === "bad-template" ? "bad-template" : "exists" };
     return { dir: result.dir };
   } catch (e) {
