@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.20)
+project(icicle_host_desktop LANGUAGES CXX)
+
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
+  execute_process(
+    COMMAND node -p "require('path').resolve(process.execPath, '../../include/node')"
+    OUTPUT_VARIABLE NODE_INCLUDE_DIR
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE NODE_INC_RES
+  )
+  if(NOT NODE_INC_RES EQUAL 0)
+    message(FATAL_ERROR "Failed to locate Node.js N-API headers; pass -DNODE_INCLUDE_DIR=<path>.")
+  endif()
+endif()
+
+set(ICICLE_DESKTOP_SOURCES
+  src/addon.cpp
+  src/window_sdl3.cpp
+  src/vulkan_probe.cpp
+  src/upscaler_registry.cpp
+  src/upscaler_xess.cpp
+  src/upscaler_dlss.cpp
+  src/upscaler_fsr.cpp
+)
+
+if(APPLE)
+  list(APPEND ICICLE_DESKTOP_SOURCES src/upscaler_metalfx.mm)
+endif()
+
+add_library(icicle_desktop SHARED ${ICICLE_DESKTOP_SOURCES})
+
+target_include_directories(icicle_desktop PRIVATE
+  "${NODE_INCLUDE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_compile_definitions(icicle_desktop PRIVATE
+  NAPI_VERSION=9
+  VK_NO_PROTOTYPES
+)
+
+set_target_properties(icicle_desktop PROPERTIES
+  OUTPUT_NAME "icicle-desktop"
+  PREFIX ""
+  SUFFIX ".node"
+  POSITION_INDEPENDENT_CODE ON
+)
+
+if(MSVC)
+  target_compile_options(icicle_desktop PRIVATE /W4 /EHsc)
+else()
+  target_compile_options(icicle_desktop PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(UNIX AND NOT APPLE)
+  target_link_libraries(icicle_desktop PRIVATE dl)
+elseif(APPLE)
+  target_link_options(icicle_desktop PRIVATE "-undefined" "dynamic_lookup")
+  target_link_libraries(icicle_desktop PRIVATE
+    "-framework Metal"
+    "-framework MetalFX"
+    "-framework Foundation"
+  )
+elseif(WIN32)
+  target_compile_definitions(icicle_desktop PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(icicle_desktop PRIVATE d3d12 dxgi)
+  if(DEFINED NODE_LIB_PATH AND NOT "${NODE_LIB_PATH}" STREQUAL "")
+    target_link_libraries(icicle_desktop PRIVATE "${NODE_LIB_PATH}")
+  endif()
+endif()

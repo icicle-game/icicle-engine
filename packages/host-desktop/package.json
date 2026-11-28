@@ -1,0 +1,22 @@
+{
+  "name": "@icicle-engine/host-desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build:native": "node scripts/build-native.ts",
+    "package:desktop": "node scripts/package-desktop.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/host-node": "workspace:^",
+    "@icicle-engine/node-io": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

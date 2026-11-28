@@ -11,7 +11,9 @@ import {
   InspectionPlugin,
   type Optional,
   serveInspection,
+  type UpscalerKind,
 } from "@icicle-engine/core";
+import { type RunDesktopAppOptions, runDesktopApp } from "@icicle-engine/host-desktop";
 import {
   appFlags,
   bake,
@@ -52,8 +54,9 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "migrate") return await migrate(rest, io);
     if (command === "bake") return await bakeCommand(rest, io);
     if (command === "new") return await newProject(rest, io);
+    if (command === "desktop") return await desktopCommand(rest, io);
     throw usage(
-      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake or new.`,
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new or desktop.`,
     );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
@@ -358,4 +361,84 @@ export async function newProject(
   const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
   io.stdout.write(`${JSON.stringify({ ok: true, dir: copied.dir, template, next })}\n`);
   return 0;
+}
+
+const desktopUpscalerChoices = [
+  "auto",
+  "none",
+  "wgsl-fsr1",
+  "wgsl-fsr",
+  "dlss",
+  "fsr3",
+  "fsr4",
+  "xess",
+  "directsr",
+  "metalfx",
+] as const;
+
+async function desktopCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: withHttpDefault(args),
+    allowPositionals: true,
+    options: {
+      ...serveAppFlags,
+      adapter: { type: "string" },
+      headless: { type: "boolean" },
+      upscaler: { type: "string" },
+      frames: { type: "string" },
+      dt: { type: "string" },
+      width: { type: "string" },
+      height: { type: "string" },
+      title: { type: "string" },
+      http: { type: "string" },
+      "read-only": { type: "boolean" },
+    },
+  });
+  const adapter = oneOf("adapter", values.adapter, ["hardware", "software"]);
+  const upscaler = oneOf("upscaler", values.upscaler, desktopUpscalerChoices) as Optional<
+    "auto" | UpscalerKind
+  >;
+  const port = values.http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(values.http)?.[1];
+  if (values.http !== undefined && port === undefined) {
+    throw usage(`--http takes [host:]port, not "${values.http}".`);
+  }
+  const appInputs = parseAppInputs(values, gameOf(positionals));
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop).once("SIGTERM", stop);
+  try {
+    const result = await runDesktopApp(
+      defined<RunDesktopAppOptions>({
+        game: appInputs.game,
+        scene: appInputs.scene,
+        seed: appInputs.seed,
+        mode: appInputs.mode,
+        without: appInputs.without,
+        configure: appInputs.configure,
+        assets: appInputs.assets,
+        baked: appInputs.baked,
+        root: appInputs.root,
+        adapter,
+        headless: values.headless,
+        upscaler,
+        maxFrames: integer("frames", values.frames),
+        fixedDt: seconds("dt", values.dt),
+        width: integer("width", values.width),
+        height: integer("height", values.height),
+        title: values.title,
+        http: port === undefined ? undefined : { port: Number(port) },
+        readOnly: values["read-only"],
+        signal: controller.signal,
+        onListening(url) {
+          io.stderr.write(
+            `${JSON.stringify({ level: "info", source: "cli", msg: `Desktop inspection at ${url}`, url })}\n`,
+          );
+        },
+      }),
+    );
+    io.stdout.write(`${JSON.stringify(result)}\n`);
+    return 0;
+  } finally {
+    process.off("SIGINT", stop).off("SIGTERM", stop);
+  }
 }

@@ -9,3 +9,4 @@ dist/
 test/golden/*.actual.png
 test/golden/*.diff.png
 benchmarks/output/
+packages/host-desktop/native/build/

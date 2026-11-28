@@ -957,7 +957,8 @@ test("an unknown command's hint names every command, new included", async () => 
   expect(JSON.parse(stdout).errors).toMatchObject([
     {
       kind: "icicle.invalid_input",
-      message: 'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake or new.',
+      message:
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new or desktop.',
     },
   ]);
 });
@@ -1270,5 +1271,40 @@ describe("a Task Pool Worker whose thread ends", () => {
       status: "paused",
       lastError: expect.stringMatching(paused),
     });
+  });
+});
+
+describe("desktop command", () => {
+  test("runs a Game on the native desktop Host in headless mode with bounded frames", async () => {
+    const { code, stdout } = await icicle(
+      "desktop",
+      game,
+      "--headless",
+      "--adapter",
+      "software",
+      "--upscaler",
+      "auto",
+      "--frames",
+      "3",
+      "--dt",
+      "1/60",
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(stdout);
+    expect(parsed).toMatchObject({
+      ok: true,
+      host: "desktop",
+      adapter: "software",
+      frames: 3,
+      upscalerPreference: "auto",
+    });
+    expect(parsed.probe.upscalers.backends.length).toBeGreaterThanOrEqual(5);
+  });
+
+  test("rejects unknown --adapter or --upscaler values with exit code 2", async () => {
+    const badAdapter = await icicle("desktop", game, "--adapter", "quantum");
+    expect(badAdapter.code).toBe(2);
+    const badUpscaler = await icicle("desktop", game, "--upscaler", "unknown-sdk");
+    expect(badUpscaler.code).toBe(2);
   });
 });

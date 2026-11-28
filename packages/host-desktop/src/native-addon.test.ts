@@ -1,0 +1,135 @@
+import { describe, expect, test } from "vitest";
+import { loadDesktopNativeAddon } from "./native-addon.ts";
+
+describe("desktop native N-API addon", () => {
+  test("loads addon and reports runtime metadata and SDL3 availability", () => {
+    process.env.SDL_VIDEODRIVER ??= "dummy";
+    const addon = loadDesktopNativeAddon();
+    const version = addon.getVersion();
+    expect(version.addonVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(version.napiVersion).toBeGreaterThanOrEqual(8);
+    expect(version.platform).toBe(process.platform);
+    expect(version.arch).toBe(process.arch);
+    expect(version.sdlLoaded).toBe(true);
+    expect(version.sdlVersion).toMatch(/^3\./);
+  });
+
+  test("manages a headless SDL3 dummy window lifecycle, IME, cursor, polling and presentation", () => {
+    process.env.SDL_VIDEODRIVER = "dummy";
+    const addon = loadDesktopNativeAddon();
+    const win = addon.createWindow({
+      id: "test-main",
+      title: "Icicle Desktop Headless Test",
+      width: 640,
+      height: 360,
+      resizable: true,
+      highDpi: true,
+      hidden: true,
+      vulkan: false,
+    });
+    try {
+      expect(win.id).toBe("test-main");
+      expect(win.sdlWindowId).toBeGreaterThan(0);
+      expect(win.width).toBe(640);
+      expect(win.height).toBe(360);
+      expect(win.pixelWidth).toBeGreaterThanOrEqual(640);
+      expect(win.pixelHeight).toBeGreaterThanOrEqual(360);
+      expect(win.scaleFactor).toBeGreaterThan(0);
+
+      const metrics = addon.getWindowMetrics("test-main");
+      expect(metrics.width).toBe(640);
+      expect(metrics.height).toBe(360);
+
+      expect(
+        addon.setImeState("test-main", {
+          rect: [12, 24, 240, 28],
+          text: "nihao",
+          selection: [0, 5],
+        }),
+      ).toBe(true);
+      expect(addon.setImeState("test-main", null)).toBe(true);
+
+      expect(addon.setCursor("test-main", "pointer")).toBe(true);
+      expect(addon.setCursor("test-main", "text")).toBe(true);
+      expect(addon.setCursor("test-main", "default")).toBe(true);
+
+      const poll = addon.pollEvents();
+      expect(Array.isArray(poll.events)).toBe(true);
+      expect(Array.isArray(poll.resized)).toBe(true);
+      expect(Array.isArray(poll.closeRequested)).toBe(true);
+      expect(typeof poll.quit).toBe("boolean");
+
+      const presented = addon.presentFrame("test-main", {
+        width: win.pixelWidth,
+        height: win.pixelHeight,
+        frameIndex: 1,
+      });
+      expect(presented.presented).toBe(true);
+      expect(presented.frameCount).toBe(1);
+    } finally {
+      expect(addon.destroyWindow("test-main")).toBe(true);
+      expect(addon.destroyWindow("test-main")).toBe(false);
+    }
+  });
+
+  test("probes Vulkan physical devices and hardware capabilities", () => {
+    const addon = loadDesktopNativeAddon();
+    const probe = addon.probeVulkan();
+    expect(probe.available).toBe(true);
+    expect(probe.devices.length).toBeGreaterThan(0);
+    const intel = probe.devices.find((d) => d.vendorId === 0x8086);
+    if (intel) {
+      expect(intel.apiVersion).toMatch(/^1\.[34]\./);
+      expect(intel.cooperativeMatrix).toBe(true);
+      expect(intel.cooperativeMatrixConfigs.length).toBeGreaterThanOrEqual(4);
+      expect(intel.dp4a).toBe(true);
+      expect(intel.externalMemoryFd).toBe(true);
+    }
+  });
+
+  test("probes all four vendor upscaler backends with canonical sign, scale and mip-bias contracts", () => {
+    const addon = loadDesktopNativeAddon();
+    const report = addon.probeUpscalers();
+    expect(report.platform).toBe(process.platform);
+
+    const byKind = new Map(report.backends.map((b) => [b.kind, b]));
+    const xess = byKind.get("xess");
+    const dlss = byKind.get("dlss");
+    const fsr4 = byKind.get("fsr4");
+    const fsr3 = byKind.get("fsr3");
+    const metalfx = byKind.get("metalfx");
+
+    expect(xess).toBeDefined();
+    expect(dlss).toBeDefined();
+    expect(fsr4).toBeDefined();
+    expect(fsr3).toBeDefined();
+    expect(metalfx).toBeDefined();
+
+    // Canonical jitter sign and mip-bias offsets per vendor specification.
+    expect(dlss?.jitterSign).toBe(-1);
+    expect(dlss?.mvScaleMode).toBe("normalized");
+    expect(dlss?.mipBiasOffset).toBe(-1);
+
+    expect(xess?.jitterSign).toBe(1);
+    expect(xess?.mvScaleMode).toBe("pixels");
+    expect(xess?.mipBiasOffset).toBe(0);
+
+    expect(fsr4?.jitterSign).toBe(1);
+    expect(fsr4?.mvScaleMode).toBe("pixels");
+    expect(fsr4?.mipBiasOffset).toBe(-1);
+    expect(fsr4?.supportsSharpness).toBe(true);
+
+    expect(fsr3?.jitterSign).toBe(1);
+    expect(fsr3?.mipBiasOffset).toBe(-1);
+
+    expect(metalfx?.jitterSign).toBe(1);
+    expect(metalfx?.mipBiasOffset).toBe(0);
+
+    if (process.platform === "linux") {
+      // Intel does not publish a native Linux libxess.so; probing safely reports unavailable.
+      expect(xess?.available).toBe(false);
+      expect(xess?.reason.length).toBeGreaterThan(0);
+      expect(metalfx?.available).toBe(false);
+    }
+  });
+});

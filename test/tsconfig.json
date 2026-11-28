@@ -12,6 +12,7 @@
     { "path": "../packages/gpu" },
     { "path": "../packages/host-browser" },
     { "path": "../packages/host-node" },
+    { "path": "../packages/host-desktop" },
     { "path": "../packages/importers" },
     { "path": "../packages/physics" },
     { "path": "../packages/physics-jolt" },
