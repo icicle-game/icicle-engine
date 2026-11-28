@@ -1,5 +1,12 @@
 /** The discriminated message protocol between the Page Bridge and each App Worker. */
-import type { AppMode, ExecutorAddress, Optional } from "@icicle-engine/core";
+import type {
+  AppMode,
+  ExecutorAddress,
+  HostImeState,
+  HostInputEvent,
+  Nullable,
+  Optional,
+} from "@icicle-engine/core";
 
 export type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
@@ -45,7 +52,9 @@ export type PageToWorker =
   | { readonly kind: "add-window"; readonly window: string; readonly canvas: OffscreenCanvas }
   | { readonly kind: "remove-window"; readonly window: string }
   | ({ readonly kind: "file-reply" } & FileReply)
-  | { readonly kind: "files-changed"; readonly paths: readonly string[] };
+  | { readonly kind: "files-changed"; readonly paths: readonly string[] }
+  | { readonly kind: "input-events"; readonly events: readonly HostInputEvent[] }
+  | { readonly kind: "window-scale"; readonly window: string; readonly scaleFactor: number };
 
 /** Every message an App Worker sends to the Page Bridge. */
 export type WorkerToPage =
@@ -60,4 +69,6 @@ export type WorkerToPage =
       readonly paused?: Optional<boolean>;
       readonly lastError?: Optional<string>;
     }
-  | { readonly kind: "file-request"; readonly id: number; readonly request: FileRequest };
+  | { readonly kind: "file-request"; readonly id: number; readonly request: FileRequest }
+  | { readonly kind: "ime-state"; readonly window: string; readonly state: Nullable<HostImeState> }
+  | { readonly kind: "cursor"; readonly window: string; readonly cursor: string };

@@ -6,9 +6,12 @@ import {
   addressedInspectionPlugin,
   createApp,
   drive,
+  type HostInput,
+  type HostInputEvent,
   importExecutor,
   importPlugin,
   type Optional,
+  type PresentationTarget,
   serveInspection,
 } from "@icicle-engine/core";
 import { describe, located } from "./errors.ts";
@@ -19,9 +22,38 @@ import type { PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol
 // A dedicated worker's global scope talks to the page like a MessagePort.
 const scope = globalThis as unknown as WorkerMessageScope;
 
+interface MutablePresentationTarget extends PresentationTarget {
+  scaleFactor?: number;
+}
+
+function wrapTarget(context: GPUCanvasContext, scaleFactor?: number): MutablePresentationTarget {
+  const wrapped: MutablePresentationTarget = {
+    canvas: context.canvas,
+    configure: (config) => context.configure(config),
+    unconfigure: () => context.unconfigure(),
+    getCurrentTexture: () => context.getCurrentTexture(),
+    ...(scaleFactor !== undefined ? { scaleFactor } : {}),
+  };
+  return wrapped;
+}
+
 /** Set once the App has started; until then an error nothing catches fails the start. */
 let started: Optional<App>;
-let targets: Optional<Map<string, GPUCanvasContext>>;
+let targets: Optional<Map<string, MutablePresentationTarget>>;
+const windowScales = new Map<string, number>();
+const pendingInput: HostInputEvent[] = [];
+const workerInput: HostInput = {
+  drain() {
+    if (pendingInput.length === 0) return [];
+    return pendingInput.splice(0, pendingInput.length);
+  },
+  setImeState(window, state) {
+    post({ kind: "ime-state", window, state });
+  },
+  setCursor(window, cursor) {
+    post({ kind: "cursor", window, cursor });
+  },
+};
 let inspect = false;
 let startRequested = false;
 
@@ -63,9 +95,9 @@ async function handleStart(data: StartMessage): Promise<void> {
       post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
-    const appTargets = new Map<string, GPUCanvasContext>();
+    const appTargets = new Map<string, MutablePresentationTarget>();
     const context = data.canvas?.getContext("webgpu");
-    if (context) appTargets.set("main", context);
+    if (context) appTargets.set("main", wrapTarget(context, windowScales.get("main")));
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -75,7 +107,7 @@ async function handleStart(data: StartMessage): Promise<void> {
           : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught),
+      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, workerInput),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),
@@ -118,7 +150,8 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
     case "add-window": {
       const port = event.ports[0];
       if (!port || !targets) return;
-      targets.set(data.window, data.canvas.getContext("webgpu") as GPUCanvasContext);
+      const ctx = data.canvas.getContext("webgpu") as GPUCanvasContext;
+      targets.set(data.window, wrapTarget(ctx, windowScales.get(data.window)));
       port.postMessage({});
       break;
     }
@@ -126,7 +159,17 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
       const port = event.ports[0];
       if (!port || !targets) return;
       targets.delete(data.window);
+      windowScales.delete(data.window);
       port.postMessage({});
+      break;
+    }
+    case "input-events":
+      if (data.events.length > 0) pendingInput.push(...data.events);
+      break;
+    case "window-scale": {
+      windowScales.set(data.window, data.scaleFactor);
+      const target = targets?.get(data.window);
+      if (target) target.scaleFactor = data.scaleFactor;
       break;
     }
     case "open-port": {

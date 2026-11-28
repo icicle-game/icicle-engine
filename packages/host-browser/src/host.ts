@@ -1,6 +1,7 @@
 import type {
   Host,
   HostFiles,
+  HostInput,
   Optional,
   PresentationTarget,
   TaskWorker,
@@ -24,6 +25,7 @@ export function browserHost(
   presentationTargets?: ReadonlyMap<string, PresentationTarget>,
   files?: HostFiles,
   onUncaught?: (message: string) => void,
+  input?: HostInput,
 ): Host {
   const isolated = scope.crossOriginIsolated;
   const { gpu } = scope.navigator;
@@ -86,6 +88,7 @@ export function browserHost(
     }),
     ...(gpu && { gpu }),
     ...(presentationTargets && { presentationTargets }),
+    ...(input && { input }),
     ...(threads && { spawnTaskWorker }),
     ...(files && {
       files,

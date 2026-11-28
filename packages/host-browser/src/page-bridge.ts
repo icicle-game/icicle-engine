@@ -20,6 +20,7 @@ import {
 import { located } from "./errors.ts";
 import { fetchFile } from "./fetch-asset-source.ts";
 import { toBase64 } from "./files.ts";
+import { attachCanvasInput, type InputBridgeCanvas } from "./input-bridge.ts";
 import type {
   Executor,
   FileReply,
@@ -366,6 +367,38 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     return set;
   }
 
+  const inputHandles = new WeakMap<BridgeWorker, Map<string, () => void>>();
+
+  function bindCanvasInput(
+    worker: BridgeWorker,
+    window: string,
+    canvas: Optional<HTMLCanvasElement>,
+  ): void {
+    if (!canvas) return;
+    const bridgeCanvas = canvas as unknown as InputBridgeCanvas;
+    if (typeof bridgeCanvas.addEventListener !== "function") return;
+    let map = inputHandles.get(worker);
+    if (!map) {
+      map = new Map();
+      inputHandles.set(worker, map);
+    }
+    map.get(window)?.();
+    const handle = attachCanvasInput(worker, window, bridgeCanvas);
+    const cleanup = () => {
+      handle.dispose();
+      map?.delete(window);
+    };
+    map.set(window, cleanup);
+    stops(worker).add(cleanup);
+  }
+
+  function unbindCanvasInput(worker: BridgeWorker, window: string): void {
+    const cleanup = inputHandles.get(worker)?.get(window);
+    if (!cleanup) return;
+    stops(worker).delete(cleanup);
+    cleanup();
+  }
+
   function stopWorker(worker: BridgeWorker): void {
     worker.terminate();
     for (const fail of onStop.get(worker) ?? []) fail();
@@ -429,6 +462,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         reply.badExecutor ? reply.error : `The Game ${url} failed to start: ${reply.error}`,
       );
     }
+    bindCanvasInput(worker, "main", options.canvas);
     return { worker, kind: reply.executor, instance: reply.instance };
   }
 
@@ -671,6 +705,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     }
     try {
       await clientOf(worker).call("render.add_window", { window, ...size });
+      bindCanvasInput(worker, window, canvas);
     } catch (e) {
       if (canvas) await tell(worker, { kind: "remove-window", window });
       throw e;
@@ -707,6 +742,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       const canvas = app.windows.get(window);
       app.windows.delete(window);
       if (canvas) {
+        unbindCanvasInput(app.worker, window);
         await tell(app.worker, { kind: "remove-window", window });
         untaken(canvas);
       }

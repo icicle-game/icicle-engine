@@ -1,0 +1,255 @@
+import type { Nullable, Optional } from "@icicle-engine/core";
+import {
+  type ComputedLayout,
+  computeLayout,
+  type LayoutNode,
+  type LayoutRect,
+  type LayoutStyle,
+} from "./layout.ts";
+
+/** sRGB RGBA color with components in `[0, 1]`. */
+export type UiColor = readonly [number, number, number, number];
+
+export type UiNodeKind = "box" | "text" | "image" | "button" | "input";
+
+/** Nine-slice border insets in pixels relative to the source texture. */
+export interface UiNineSlice {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly texWidth?: Optional<number>;
+  readonly texHeight?: Optional<number>;
+}
+
+export interface UiStyle extends LayoutStyle {
+  readonly backgroundColor?: Optional<UiColor>;
+  readonly hoverBackgroundColor?: Optional<UiColor>;
+  readonly activeBackgroundColor?: Optional<UiColor>;
+  readonly focusBorderColor?: Optional<UiColor>;
+  readonly borderColor?: Optional<UiColor>;
+  readonly borderWidth?: Optional<number>;
+  readonly borderRadius?: Optional<number>;
+  readonly opacity?: Optional<number>;
+  readonly zIndex?: Optional<number>;
+  readonly color?: Optional<UiColor>;
+  readonly fontSize?: Optional<number>;
+  readonly lineHeight?: Optional<number>;
+  readonly cursor?: Optional<string>;
+  readonly nineSlice?: Optional<UiNineSlice>;
+  readonly uvRect?: Optional<readonly [number, number, number, number]>;
+}
+
+export interface UiPointerEvent {
+  readonly nodeId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly button: number;
+  readonly modifiers: number;
+}
+
+export interface UiWheelEvent {
+  readonly nodeId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly dx: number;
+  readonly dy: number;
+  readonly modifiers: number;
+}
+
+export interface UiNode {
+  readonly id: string;
+  readonly kind: UiNodeKind;
+  style?: Optional<UiStyle>;
+  text?: Optional<string>;
+  placeholder?: Optional<string>;
+  texture?: Optional<GPUTexture>;
+  interactive?: Optional<boolean>;
+  focusable?: Optional<boolean>;
+  disabled?: Optional<boolean>;
+  visible?: Optional<boolean>;
+  children?: Optional<UiNode[]>;
+  onClick?: Optional<(event: UiPointerEvent) => void>;
+  onWheel?: Optional<(event: UiWheelEvent) => void>;
+  onChange?: Optional<(value: string) => void>;
+  onSubmit?: Optional<(value: string) => void>;
+  onFocus?: Optional<() => void>;
+  onBlur?: Optional<() => void>;
+}
+
+export interface LaidOutUiNode {
+  readonly node: UiNode;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly contentX: number;
+  readonly contentY: number;
+  readonly contentWidth: number;
+  readonly contentHeight: number;
+  readonly clipRect: Nullable<LayoutRect>;
+  readonly effectiveOpacity: number;
+  readonly zIndex: number;
+  readonly treeOrder: number;
+}
+
+export type TextMeasurer = (text: string, fontSize: number) => readonly [number, number];
+
+/** Default monospace-ish text measurement used when no font measurer is provided. */
+export const defaultMeasureText: TextMeasurer = (text, fontSize) => {
+  if (text.length === 0) return [0, fontSize];
+  const lines = text.split("\n");
+  let maxUnits = 0;
+  for (const line of lines) {
+    let units = 0;
+    for (const ch of line) {
+      units += (ch.codePointAt(0) ?? 0) > 0xff ? 1.0 : 0.6;
+    }
+    if (units > maxUnits) maxUnits = units;
+  }
+  return [maxUnits * fontSize, lines.length * fontSize * 1.25];
+};
+
+/** Whether a UI node receives pointer events by default or explicitly. */
+export function isUiInteractive(node: UiNode): boolean {
+  if (node.visible === false || node.disabled === true) return false;
+  if (node.interactive !== undefined) return node.interactive;
+  return node.kind === "button" || node.kind === "input";
+}
+
+/** Whether a UI node can hold keyboard/IME focus. */
+export function isUiFocusable(node: UiNode): boolean {
+  if (node.visible === false || node.disabled === true) return false;
+  if (node.focusable !== undefined) return node.focusable;
+  return node.kind === "input" || node.kind === "button";
+}
+
+function pointInRect(x: number, y: number, rect: LayoutRect): boolean {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+/**
+ * Retained UI node hierarchy with deterministic Flexbox layout, paint-order flattening, and
+ * clip-aware hit testing.
+ */
+export class UiTree {
+  root: UiNode;
+  width: number;
+  height: number;
+  #paintList: LaidOutUiNode[] = [];
+  #byId: Map<string, LaidOutUiNode> = new Map();
+
+  constructor(root: UiNode, width = 0, height = 0) {
+    this.root = root;
+    this.width = width;
+    this.height = height;
+  }
+
+  setViewport(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
+  }
+
+  get paintList(): readonly LaidOutUiNode[] {
+    return this.#paintList;
+  }
+
+  layout(measureText: TextMeasurer = defaultMeasureText): readonly LaidOutUiNode[] {
+    const mapToLayout = (node: UiNode): LayoutNode => {
+      const hasText = node.kind === "text" || node.kind === "button" || node.kind === "input";
+      const measure =
+        hasText && (node.children === undefined || node.children.length === 0)
+          ? () => {
+              const fontSize = node.style?.fontSize ?? 16;
+              const str = node.text ?? node.placeholder ?? "";
+              return measureText(str, fontSize);
+            }
+          : undefined;
+      return {
+        id: node.id,
+        style: node.style,
+        visible: node.visible,
+        ...(measure ? { measure } : {}),
+        children: node.children?.map(mapToLayout),
+      };
+    };
+
+    const computed = computeLayout(mapToLayout(this.root), this.width, this.height);
+    const flat: LaidOutUiNode[] = [];
+    const byId = new Map<string, LaidOutUiNode>();
+    let order = 0;
+
+    const collect = (
+      node: UiNode,
+      box: ComputedLayout,
+      parentOpacity: number,
+      inheritedZ: number,
+    ): void => {
+      if (node.visible === false) return;
+      const opacity = parentOpacity * (node.style?.opacity ?? 1);
+      const zIndex = node.style?.zIndex ?? inheritedZ;
+      const entry: LaidOutUiNode = {
+        node,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height,
+        contentX: box.contentX,
+        contentY: box.contentY,
+        contentWidth: box.contentWidth,
+        contentHeight: box.contentHeight,
+        clipRect: box.clipRect,
+        effectiveOpacity: opacity,
+        zIndex,
+        treeOrder: order++,
+      };
+      flat.push(entry);
+      byId.set(node.id, entry);
+      const children = node.children ?? [];
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const childBox = box.children[i];
+        if (child && childBox) collect(child, childBox, opacity, zIndex);
+      }
+    };
+
+    collect(this.root, computed, 1, 0);
+    flat.sort((a, b) => a.zIndex - b.zIndex || a.treeOrder - b.treeOrder);
+    this.#paintList = flat;
+    this.#byId = byId;
+    return flat;
+  }
+
+  findLayout(id: string): Optional<LaidOutUiNode> {
+    return this.#byId.get(id);
+  }
+
+  findNode(id: string): Optional<UiNode> {
+    const laid = this.#byId.get(id);
+    if (laid) return laid.node;
+    const walk = (n: UiNode): Optional<UiNode> => {
+      if (n.id === id) return n;
+      for (const c of n.children ?? []) {
+        const found = walk(c);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    return walk(this.root);
+  }
+
+  /**
+   * Returns the top-most interactive UI node at `(x, y)` in reverse paint order, respecting
+   * ancestor `overflow: "clip"` rectangles.
+   */
+  hitTest(x: number, y: number, predicate?: (node: UiNode) => boolean): Optional<LaidOutUiNode> {
+    for (let i = this.#paintList.length - 1; i >= 0; i--) {
+      const entry = this.#paintList[i] as LaidOutUiNode;
+      if (entry.node.visible === false || entry.node.disabled === true) continue;
+      if (predicate ? !predicate(entry.node) : !isUiInteractive(entry.node)) continue;
+      if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) continue;
+      if (pointInRect(x, y, entry)) return entry;
+    }
+    return undefined;
+  }
+}

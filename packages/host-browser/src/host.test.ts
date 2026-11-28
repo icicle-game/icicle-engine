@@ -1,3 +1,4 @@
+import { createHostInputQueue } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { browserHost } from "./host.ts";
 
@@ -32,4 +33,12 @@ test("the Host hands out the scope's WebGPU entry point and presents to the targ
   expect(host.gpu).toBe(gpu);
   expect(host.presentationTargets).toBe(targets);
   expect(browserHost(scope)).not.toHaveProperty("presentationTargets");
+});
+
+test("the Host exposes the provided HostInput bridge when supplied", () => {
+  const scope = { crossOriginIsolated: true, navigator: { hardwareConcurrency: 2 } };
+  const input = createHostInputQueue();
+  const host = browserHost(scope, undefined, undefined, undefined, input);
+  expect(host.input).toBe(input);
+  expect(browserHost(scope)).not.toHaveProperty("input");
 });
