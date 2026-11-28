@@ -248,6 +248,7 @@ export {
 export {
   createParticleSimulator,
   type DepthHistoryCamera,
+  type DepthHistoryTarget,
   EMITTER_CONFIG_BYTES,
   EMITTER_COUNTER_BYTES,
   EMITTER_INDIRECT_BYTES,

@@ -75,13 +75,6 @@ function nextPow2(n: number): number {
 }
 
 const sortCommonWesl = /* wgsl */ `
-struct SortEntry {
-  key: u32,
-  slot: u32,
-  emitter: u32,
-  pad: u32,
-}
-
 struct SortViewUniform {
   camera_pos_ortho: vec4f,
   camera_fwd_pad: vec4f,
@@ -100,14 +93,14 @@ struct SortBatchDesc {
 }
 
 struct SortStepUniform {
-  a: u32,
-  b: u32,
-  c: u32,
-  d: u32,
-  e: u32,
-  f: u32,
-  g: u32,
-  h: u32,
+  sort_offset: u32,
+  padded_n: u32,
+  k_or_mode: u32,
+  j: u32,
+  emitter_list_offset: u32,
+  emitter_count: u32,
+  prefix_offset: u32,
+  pad: u32,
 }
 
 fn float_to_ordered_u32(v: f32) -> u32 {
@@ -160,11 +153,11 @@ fn prepare_batches(@builtin(global_invocation_id) id: vec3u) {
 
 const initLocalWesl = /* wgsl */ `
 import icicle_particles_common::{
-  Particle, EmitterCountersRead, EmitterGpuConfig,
+  Particle, SortEntry, EmitterCountersRead, EmitterGpuConfig,
   PARTICLE_FLAG_LOCAL_SPACE, transform_point
 };
 import icicle_particles_sort::{
-  SortEntry, SortViewUniform, SortStepUniform, float_to_desc_key, sort_less
+  SortViewUniform, SortStepUniform, float_to_desc_key, sort_less
 };
 
 @group(0) @binding(0) var<uniform> sort_view: SortViewUniform;
@@ -201,12 +194,12 @@ fn bitonic_init_local(
   @builtin(local_invocation_id) lid: vec3u,
 ) {
   let tid = lid.x;
-  let sort_offset = step.a;
-  let padded_n = step.b;
-  let sort_mode = step.c;
-  let emitter_list_offset = step.d;
-  let emitter_count = step.e;
-  let prefix_offset = step.f;
+  let sort_offset = step.sort_offset;
+  let padded_n = step.padded_n;
+  let sort_mode = step.k_or_mode;
+  let emitter_list_offset = step.emitter_list_offset;
+  let emitter_count = step.emitter_count;
+  let prefix_offset = step.prefix_offset;
 
   let block_base = wg_id.x * ${SORT_LOCAL_BLOCK}u;
   let total_alive = batch_runtime[prefix_offset + emitter_count];
@@ -285,7 +278,8 @@ fn bitonic_init_local(
 `;
 
 const mergeWesl = /* wgsl */ `
-import icicle_particles_sort::{SortEntry, SortStepUniform, sort_less};
+import icicle_particles_common::{SortEntry};
+import icicle_particles_sort::{SortStepUniform, sort_less};
 
 @group(0) @binding(0) var<storage, read_write> sort_entries: array<SortEntry>;
 @group(1) @binding(0) var<uniform> step: SortStepUniform;
@@ -296,10 +290,10 @@ var<workgroup> s_emitters: array<u32, ${SORT_LOCAL_BLOCK}>;
 
 @compute @workgroup_size(${SORT_WORKGROUP_SIZE})
 fn bitonic_global_step(@builtin(global_invocation_id) id: vec3u) {
-  let sort_offset = step.a;
-  let padded_n = step.b;
-  let k = step.c;
-  let j = step.d;
+  let sort_offset = step.sort_offset;
+  let padded_n = step.padded_n;
+  let k = step.k_or_mode;
+  let j = step.j;
 
   let t = id.x;
   if (t >= (padded_n >> 1u)) { return; }
@@ -324,9 +318,9 @@ fn bitonic_local_merge(
   @builtin(local_invocation_id) lid: vec3u,
 ) {
   let tid = lid.x;
-  let sort_offset = step.a;
-  let padded_n = step.b;
-  let k = step.c;
+  let sort_offset = step.sort_offset;
+  let padded_n = step.padded_n;
+  let k = step.k_or_mode;
   let block_base = wg_id.x * ${SORT_LOCAL_BLOCK}u;
   let asc = (block_base & k) == 0u;
 
@@ -549,16 +543,20 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
       }
 
       // Build dynamic step uniform records for all batches.
+      interface StepRecord {
+        readonly sortOffset: number;
+        readonly paddedN: number;
+        readonly kOrMode: number;
+        readonly j: number;
+        readonly emitterListOffset: number;
+        readonly emitterCount: number;
+        readonly prefixOffset: number;
+      }
       const dispatches: StepDispatch[] = [];
-      const stepWords: number[][] = [];
-      const pushStep = (
-        kind: StepDispatch["kind"],
-        workgroups: number,
-        vals: readonly [number, number, number, number, number, number, number, number],
-      ) => {
-        const stepSlot = stepWords.length;
-        stepWords.push([...vals]);
-        dispatches.push({ kind, stepSlot, workgroups });
+      const stepRecords: StepRecord[] = [];
+      const pushStep = (kind: StepDispatch["kind"], workgroups: number, record: StepRecord) => {
+        dispatches.push({ kind, stepSlot: stepRecords.length, workgroups });
+        stepRecords.push(record);
       };
 
       for (let b = 0; b < batches.length; b++) {
@@ -566,16 +564,15 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
         const plan = planned[b] as PlannedSortBatch;
         const o = b * BATCH_DESC_WORDS;
         const initBlocks = Math.ceil(plan.paddedN / SORT_LOCAL_BLOCK);
-        pushStep("init", initBlocks, [
-          plan.sortOffset >>> 0,
-          plan.paddedN >>> 0,
-          SORT_MODE_INDEX[spec.sortMode],
-          descData[o + 0] as number,
-          spec.emitters.length >>> 0,
-          descData[o + 7] as number,
-          0,
-          0,
-        ]);
+        pushStep("init", initBlocks, {
+          sortOffset: plan.sortOffset,
+          paddedN: plan.paddedN,
+          kOrMode: SORT_MODE_INDEX[spec.sortMode],
+          j: 0,
+          emitterListOffset: descData[o + 0] as number,
+          emitterCount: spec.emitters.length,
+          prefixOffset: descData[o + 7] as number,
+        });
 
         if (plan.paddedN > SORT_LOCAL_BLOCK) {
           const halfThreads = plan.paddedN >> 1;
@@ -583,27 +580,25 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
           const mergeBlocks = plan.paddedN / SORT_LOCAL_BLOCK;
           for (let k = SORT_LOCAL_BLOCK * 2; k <= plan.paddedN; k <<= 1) {
             for (let j = k >> 1; j >= SORT_LOCAL_BLOCK; j >>= 1) {
-              pushStep("global", globalWgs, [
-                plan.sortOffset >>> 0,
-                plan.paddedN >>> 0,
-                k >>> 0,
-                j >>> 0,
-                0,
-                0,
-                0,
-                0,
-              ]);
+              pushStep("global", globalWgs, {
+                sortOffset: plan.sortOffset,
+                paddedN: plan.paddedN,
+                kOrMode: k,
+                j,
+                emitterListOffset: 0,
+                emitterCount: 0,
+                prefixOffset: 0,
+              });
             }
-            pushStep("localMerge", mergeBlocks, [
-              plan.sortOffset >>> 0,
-              plan.paddedN >>> 0,
-              k >>> 0,
-              0,
-              0,
-              0,
-              0,
-              0,
-            ]);
+            pushStep("localMerge", mergeBlocks, {
+              sortOffset: plan.sortOffset,
+              paddedN: plan.paddedN,
+              kOrMode: k,
+              j: 0,
+              emitterListOffset: 0,
+              emitterCount: 0,
+              prefixOffset: 0,
+            });
           }
         }
       }
@@ -621,11 +616,18 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
       viewF32[7] = 0;
       viewU32[8] = batches.length >>> 0;
 
-      const stepData = new Uint32Array((stepWords.length * SORT_STEP_STRIDE) / 4);
-      for (let i = 0; i < stepWords.length; i++) {
+      const stepData = new Uint32Array((stepRecords.length * SORT_STEP_STRIDE) / 4);
+      for (let i = 0; i < stepRecords.length; i++) {
         const w = (i * SORT_STEP_STRIDE) / 4;
-        const vals = stepWords[i] as number[];
-        for (let k = 0; k < 8; k++) stepData[w + k] = (vals[k] as number) >>> 0;
+        const r = stepRecords[i] as StepRecord;
+        stepData[w + 0] = r.sortOffset >>> 0;
+        stepData[w + 1] = r.paddedN >>> 0;
+        stepData[w + 2] = r.kOrMode >>> 0;
+        stepData[w + 3] = r.j >>> 0;
+        stepData[w + 4] = r.emitterListOffset >>> 0;
+        stepData[w + 5] = r.emitterCount >>> 0;
+        stepData[w + 6] = r.prefixOffset >>> 0;
+        stepData[w + 7] = 0;
       }
 
       const sortViewBuf = graph.createBuffer(`${passName}.view`, { size: SORT_VIEW_BYTES });

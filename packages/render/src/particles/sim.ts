@@ -130,6 +130,13 @@ struct Particle {
   seed_ribbon: u32,
 }
 
+struct SortEntry {
+  key: u32,
+  slot: u32,
+  emitter: u32,
+  pad: u32,
+}
+
 struct EmitterCounters {
   alive_in: u32,
   ping_pong: u32,
@@ -944,65 +951,62 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
           let cam_pos = depth_col.prev_camera_pos_valid.xyz;
           let cam_fwd = depth_col.prev_camera_fwd.xyz;
           let is_ortho = depth_col.dims_params.z > 0.5;
-          let to_part = w_pos - cam_pos;
-          let ray_len = length(to_part);
-          let ray_dir = select(
-            select(cam_fwd, to_part / ray_len, ray_len > 1e-5),
-            cam_fwd,
-            is_ortho,
-          );
-          let dist_part = dot(to_part, ray_dir);
-          let dist_surf = dot(surf_w - cam_pos, ray_dir);
-          let dist_prev = dot(world_pos0 - cam_pos, ray_dir);
-          let penetration = dist_part - dist_surf;
+
+          let px_l = vec2i(max(px.x - 1, 0), px.y);
+          let px_r = vec2i(min(px.x + 1, max_px.x), px.y);
+          let px_u = vec2i(px.x, max(px.y - 1, 0));
+          let px_d = vec2i(px.x, min(px.y + 1, max_px.y));
+
+          let z_l = textureLoad(prev_depth, px_l, 0);
+          let z_r = textureLoad(prev_depth, px_r, 0);
+          let z_u = textureLoad(prev_depth, px_u, 0);
+          let z_d = textureLoad(prev_depth, px_d, 0);
+
+          let use_r = (px_r.x != px.x) && (z_r > 0.0) &&
+            ((px_l.x == px.x) || (z_l <= 0.0) || (abs(z_r - scene_z) < abs(z_l - scene_z)));
+          let use_d = (px_d.y != px.y) && (z_d > 0.0) &&
+            ((px_u.y == px.y) || (z_u <= 0.0) || (abs(z_d - scene_z) < abs(z_u - scene_z)));
+
+          var dx = vec3f(0.0);
+          if (use_r) {
+            dx = unproject_depth(px_r, z_r, dims) - surf_w;
+          } else if (px_l.x != px.x && z_l > 0.0) {
+            dx = surf_w - unproject_depth(px_l, z_l, dims);
+          }
+          var dy = vec3f(0.0);
+          if (use_d) {
+            dy = unproject_depth(px_d, z_d, dims) - surf_w;
+          } else if (px_u.y != px.y && z_u > 0.0) {
+            dy = surf_w - unproject_depth(px_u, z_u, dims);
+          }
+
+          let to_cam_raw = select(cam_pos - surf_w, -cam_fwd, is_ortho);
+          let to_cam = select(vec3f(0.0, 0.0, 1.0), normalize(to_cam_raw), length(to_cam_raw) > 1e-5);
+          let raw_n = cross(dx, dy);
+          let n_len = length(raw_n);
+          var n = select(to_cam, raw_n / n_len, n_len > 1e-6);
+          if (dot(n, to_cam) < 0.0) {
+            n = -n;
+          }
+
+          // Measure penetration along the surface normal so grazing-angle floors/ramps do not inflate depth error.
+          let signed_d = dot(w_pos - surf_w, n);
+          let prev_d = dot(world_pos0 - surf_w, n);
+          let n_pen = -signed_d;
           let thick = max(thickness, 0.01);
           let max_pen = thick + length(w_vel) * dt;
-          if (penetration > -thick && penetration <= max_pen && (dist_prev - dist_surf) <= thick) {
-            let px_l = vec2i(max(px.x - 1, 0), px.y);
-            let px_r = vec2i(min(px.x + 1, max_px.x), px.y);
-            let px_u = vec2i(px.x, max(px.y - 1, 0));
-            let px_d = vec2i(px.x, min(px.y + 1, max_px.y));
-
-            let z_l = textureLoad(prev_depth, px_l, 0);
-            let z_r = textureLoad(prev_depth, px_r, 0);
-            let z_u = textureLoad(prev_depth, px_u, 0);
-            let z_d = textureLoad(prev_depth, px_d, 0);
-
-            let use_r = (px_r.x != px.x) && (z_r > 0.0) &&
-              ((px_l.x == px.x) || (z_l <= 0.0) || (abs(z_r - scene_z) < abs(z_l - scene_z)));
-            let use_d = (px_d.y != px.y) && (z_d > 0.0) &&
-              ((px_u.y == px.y) || (z_u <= 0.0) || (abs(z_d - scene_z) < abs(z_u - scene_z)));
-
-            var dx = vec3f(0.0);
-            if (use_r) {
-              dx = unproject_depth(px_r, z_r, dims) - surf_w;
-            } else if (px_l.x != px.x && z_l > 0.0) {
-              dx = surf_w - unproject_depth(px_l, z_l, dims);
+          if (
+            n_pen > -thick &&
+            n_pen <= max_pen &&
+            prev_d >= -thick &&
+            (n_pen > 0.0 || dot(w_vel, n) < 0.0)
+          ) {
+            let push = thick - signed_d;
+            if (push > 0.0) {
+              w_pos += n * push;
             }
-            var dy = vec3f(0.0);
-            if (use_d) {
-              dy = unproject_depth(px_d, z_d, dims) - surf_w;
-            } else if (px_u.y != px.y && z_u > 0.0) {
-              dy = surf_w - unproject_depth(px_u, z_u, dims);
-            }
-
-            let to_cam_raw = select(cam_pos - surf_w, -cam_fwd, is_ortho);
-            let to_cam = select(vec3f(0.0, 0.0, 1.0), normalize(to_cam_raw), length(to_cam_raw) > 1e-5);
-            let raw_n = cross(dx, dy);
-            let n_len = length(raw_n);
-            var n = select(to_cam, raw_n / n_len, n_len > 1e-6);
-            if (dot(n, to_cam) < 0.0) {
-              n = -n;
-            }
-
-            if (penetration > 0.0 || dot(w_vel, n) < 0.0) {
-              let push = dot(surf_w - w_pos, n) + thick;
-              if (push > 0.0) {
-                w_pos += n * push;
-              }
-              hit = true;
-              hit_normal = n;
-            }
+            hit = true;
+            hit_normal = n;
           }
         }
       }
@@ -1147,10 +1151,13 @@ export interface ReadbackParticle {
   readonly seedRibbon: number;
 }
 
-export interface DepthHistoryCamera {
+export interface DepthHistoryTarget {
   readonly viewId: string;
   readonly width: number;
   readonly height: number;
+}
+
+export interface DepthHistoryCamera extends DepthHistoryTarget {
   readonly clipFromWorld: readonly number[];
   readonly worldFromClip: readonly number[];
   readonly cameraPos: readonly [number, number, number];
@@ -1175,8 +1182,7 @@ export interface ParticleSimulator {
   readonly countersBuffer: GPUBuffer;
   readonly indirectBuffer: GPUBuffer;
   readonly configsBuffer: GPUBuffer;
-  readonly depthHistoryViewId: Optional<string>;
-  readonly depthHistorySize: Optional<readonly [number, number]>;
+  readonly depthHistoryTarget: Optional<DepthHistoryTarget>;
   allocate(capacity: number): ParticleEmitterHandle;
   free(handle: ParticleEmitterHandle): void;
   setEmitter(handle: ParticleEmitterHandle, params: ParticleEmitterFrameParams): void;
@@ -1420,10 +1426,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   const depthColCpu = new Float32Array(DEPTH_COL_UNIFORM_BYTES / 4);
   let currentDepthCamera: Optional<DepthHistoryCamera>;
   let prevDepthCamera: Optional<DepthHistoryCamera>;
-  let wroteDepthThisFrame = false;
   let wroteDepthDims: Optional<readonly [number, number]>;
-  let activeDepthViewId: Optional<string>;
-  let activeDepthSize: Optional<readonly [number, number]>;
+  let activeDepthTarget: Optional<DepthHistoryTarget>;
 
   const createDispatchUniforms = (eCap: number): GPUBuffer => {
     const buf = session.createBuffer({
@@ -1830,8 +1834,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   }
 
   function markDepthHistoryWritten(viewId: string, width: number, height: number): void {
-    if (viewId !== activeDepthViewId) return;
-    wroteDepthThisFrame = true;
+    if (viewId !== activeDepthTarget?.viewId) return;
     wroteDepthDims = [width, height];
   }
 
@@ -1894,17 +1897,13 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     ],
     setup(graph: GraphBuilder) {
       if (activeEmitters.size === 0) {
-        wroteDepthThisFrame = false;
         wroteDepthDims = undefined;
         prevDepthCamera = undefined;
-        activeDepthViewId = undefined;
-        activeDepthSize = undefined;
+        activeDepthTarget = undefined;
         return;
       }
 
-      const prevWroteDepth = wroteDepthThisFrame;
       const prevWroteDims = wroteDepthDims;
-      wroteDepthThisFrame = false;
       wroteDepthDims = undefined;
 
       const hasDepthCol = anyDepthCollision();
@@ -1924,12 +1923,14 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
         });
         prevDepthH = hist.previous;
         curDepthH = hist.current;
-        activeDepthViewId = depthCam.viewId;
-        activeDepthSize = [depthCam.width, depthCam.height];
+        activeDepthTarget = {
+          viewId: depthCam.viewId,
+          width: depthCam.width,
+          height: depthCam.height,
+        };
         graph.publish("icicle.particleDepthHistory", curDepthH);
       } else {
-        activeDepthViewId = undefined;
-        activeDepthSize = undefined;
+        activeDepthTarget = undefined;
       }
 
       const particlesH = graph.importBuffer("particlePool", arena.particles);
@@ -1963,7 +1964,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       const depthValid = Boolean(
         prevDepthH &&
           depthCam &&
-          prevWroteDepth &&
           prevDepthCamera &&
           prevWroteDims &&
           prevWroteDims[0] === depthCam.width &&
@@ -2344,11 +2344,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     get configsBuffer() {
       return arena.configs;
     },
-    get depthHistoryViewId() {
-      return activeDepthViewId;
-    },
-    get depthHistorySize() {
-      return activeDepthSize;
+    get depthHistoryTarget() {
+      return activeDepthTarget;
     },
     allocate,
     free,

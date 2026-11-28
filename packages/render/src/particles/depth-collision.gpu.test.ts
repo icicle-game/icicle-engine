@@ -584,7 +584,149 @@ blend = "premultiplied"
   // Redraw via render.screenshot preserves depth history without error.
   const shot = await client.call("render.screenshot", { name: "vb-depth-col" });
   expect(shot.pixelHash).toMatch(/^[0-9a-f]+$/);
-  expect(app.world.resource(ParticleRuntime)?.simulator.depthHistoryViewId).toBeDefined();
+  expect(app.world.resource(ParticleRuntime)?.simulator.depthHistoryTarget).toBeDefined();
 
   await app.dispose();
+});
+
+test("depthBuffer collision bounces particles off a grazing-angle floor without tunneling", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  const target = session.createTexture({
+    label: "grazing floor target",
+    size: [64, 64],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const pages = new TexturePages(session, {
+    renderTargets: { format: "rgba8unorm-srgb", size: 64, layers: 1 },
+    bindGroup: 1,
+  });
+  const textures = new TextureTable(pages.white);
+  const geometry = new GeometryPool(session);
+  const instances = new InstancePool();
+  const path: RenderPath = {
+    ...forwardPlusPath,
+    features: [
+      "icicle.cull",
+      "icicle.shadow",
+      "icicle.prepass",
+      "icicle.opaque",
+      "icicle.wireframe",
+      "icicle.outline",
+      "icicle.particles.render",
+      "icicle.tonemap",
+    ],
+  };
+
+  // Camera at (0, 1.5, 6) looking slightly downward (~14 deg) at a horizontal y = 0 floor.
+  const pitch = -0.24;
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const view: CameraView = {
+    ...makeCamera(target, path, 6),
+    transform: [1, 0, 0, 0, 0, cp, -sp, 1.5, 0, sp, cp, 6],
+  };
+  const views = { views: [view] };
+  const fp = createForwardPlus({
+    session,
+    models: [pbrShadingModel],
+    geometry,
+    instances,
+    textures,
+    pages,
+    views,
+  });
+
+  // Horizontal floor quad at y = 0 covering [-6, 6] x [-6, 6].
+  const s = 6;
+  const floorMesh = geometry.add({
+    bounds: new Float32Array([-s, -0.01, -s, s, 0.01, s]),
+    sections: [{ firstCluster: 0, clusterCount: 1, leafClusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 4, 2]),
+    clusterBounds: new Float32Array([0, 0, 0, s * 1.5, 0, 0, 1, -1]),
+    clusterVertices: new Uint32Array([0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 2, 1, 0, 3, 2]),
+    positions: new Float32Array([-s, 0, -s, s, 0, -s, s, 0, s, -s, 0, s]),
+    normals: new Float32Array(Array.from({ length: 4 }, () => [0, 1, 0, 1, 0, 0, 1]).flat()),
+    attributes: new Uint32Array(12).fill(0xffffffff),
+  });
+  const matSlot = fp.materials.add(
+    readMaterial(
+      { shadingModel: "icicle.pbr@2", params: { baseColorFactor: [0.5, 0.5, 0.5, 1] } },
+      [pbrShadingModel],
+    ),
+  );
+  const sec = floorMesh.sections[0];
+  if (!sec) throw new Error("missing floor section");
+  instances.write(instances.allocate(1, 1), {
+    world: new Float32Array(identityWorld),
+    bounds: [0, 0, 0, 9],
+    firstCluster: sec.firstCluster,
+    clusterCount: sec.clusterCount,
+    material: matSlot,
+    flags: 0,
+    deformVertexBase: floorMesh.vertexBase,
+    staticVertexBase: floorMesh.staticVertexBase,
+    instanceData: 0,
+  });
+
+  const sim = createParticleSimulator({ session });
+  const pr = createParticleRenderer({ session, simulator: sim, pages, textures, geometry, views });
+  const comp = compositeFeature(session, views);
+  const graph = createRenderGraph(session, {
+    features: [sim.feature, ...fp.features, pr.renderFeature, comp],
+  });
+
+  const em = readVfxEffect({
+    format: "icicle.vfx@1",
+    emitters: [
+      {
+        name: "floor_drop",
+        capacity: 8,
+        shape: { kind: "point", offset: [0, 0.1, 0] },
+        init: { lifetime: [3, 3], speed: [0, 0], velocityBias: [0, -6, 0], size: [0.1, 0.1] },
+        update: {
+          collision: { mode: "depthBuffer", bounce: 0.8, friction: 0, thickness: 0.06 },
+        },
+      },
+    ],
+  }).emitters[0] as VfxEmitter;
+  const h = sim.allocate(8);
+  pr.setDraws([{ handle: h, renderMode: "billboard", blendMode: "premultiplied" }]);
+
+  const step = async (spawnCount: number, dt: number, stepCount: number) => {
+    sim.setEmitter(h, {
+      emitter: em,
+      world: identityWorld,
+      seed: 7,
+      spawnCount,
+      spawnSeqBase: 0,
+      stepCount,
+      dt,
+      elapsed: stepCount * dt,
+    });
+    sim.setDepthHistoryCamera(depthCameraFromView(view));
+    graph.render([view]);
+    await device.queue.onSubmittedWorkDone();
+  };
+
+  await step(0, 0, 0);
+  await Promise.all([fp.ready(), sim.ready(), pr.ready(), session.pipelines.ready()]);
+  await step(0, 0, 0);
+
+  // Drop from y=0.1 at vy=-6 for dt=0.05 (reaches y=-0.2): grazing ray penetration (~0.73m) exceeds
+  // step length (0.36m), but normal-space penetration (0.2m) is within thin-shell sweep -> bounces!
+  await step(2, 0.05, 1);
+  const after = await sim.readParticles(h);
+  expect(after).toHaveLength(2);
+  for (const p of after) {
+    expect(p.vy).toBeGreaterThan(3.5);
+    expect(p.y).toBeGreaterThan(-0.02);
+  }
+
+  pr.destroy();
+  sim.destroy();
+  target.destroy();
+  device.destroy();
 });
