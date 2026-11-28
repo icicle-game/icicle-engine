@@ -50,6 +50,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   List,
+  Sparkles,
   TriangleAlert,
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
@@ -143,11 +144,13 @@ function FileKindIcon(props: { browser: AssetBrowser; path: string }): JSX.Eleme
       ? Clapperboard
       : kind === "icicle.material"
         ? Circle
-        : produces.includes("icicle.mesh")
-          ? Box
-          : produces.includes("icicle.texture")
-            ? ImageIcon
-            : FileIcon;
+        : kind === "icicle.vfx"
+          ? Sparkles
+          : produces.includes("icicle.mesh")
+            ? Box
+            : produces.includes("icicle.texture")
+              ? ImageIcon
+              : FileIcon;
   return <Icon />;
 }
 
@@ -288,6 +291,8 @@ export function AssetsPanel(props: {
   ui: CommandUi;
   /** Where Materials are edited: the Edit App's Session, and the other Apps' that preview edits too. */
   materials?: Optional<MaterialSessions>;
+  /** Opens a `.ivfx` asset in the VFX Graph Dock panel. */
+  onOpenVfx?: Optional<(path: string) => void>;
   /** Tells the user what a move did, where it does not show. */
   notify: (message: string) => void;
   /** Reactive; whether files may move: not during Play. */
@@ -499,6 +504,12 @@ export function AssetsPanel(props: {
               aria-current={row.path === browser.selected() ? "true" : "false"}
               data-cut={workspace.isCut("file", row.path) ? "" : undefined}
               onClick={() => browser.select(row.path).catch(report)}
+              onDblClick={() => {
+                const claim = browser.claim(row.path);
+                if (claim && "kind" in claim && claim.kind === "icicle.vfx") {
+                  props.onOpenVfx?.(row.path);
+                }
+              }}
               {...dragFrom(() => ({
                 kind: "asset",
                 path: row.path,
@@ -744,6 +755,7 @@ export function AssetsPanel(props: {
                 report={report}
                 rowMenu={rowMenu}
                 materials={props.materials}
+                onOpenVfx={props.onOpenVfx}
               />
             )}
           </Show>
@@ -801,18 +813,29 @@ function Details(props: {
   browser: AssetBrowser;
   report: Session["report"];
   materials?: Optional<MaterialSessions>;
+  onOpenVfx?: Optional<(path: string) => void>;
   /** What an Asset's row does with the keys that open its context menu, and with a context click. */
   rowMenu: (target: () => AssetTarget) => JSX.HTMLAttributes<HTMLButtonElement>;
 }): JSX.Element {
-  const material = () => {
+  const claimKind = () => {
     const claim = props.browser.claim(props.path);
-    return claim !== undefined && "kind" in claim && claim.kind === "icicle.material";
+    return claim !== undefined && "kind" in claim ? claim.kind : undefined;
   };
-  const edit = () => (material() ? props.materials?.edit() : undefined);
+  const edit = () => (claimKind() === "icicle.material" ? props.materials?.edit() : undefined);
   return (
     <>
       <h3 translate="no">{baseName(props.path)}</h3>
       <p translate="no">{props.path}</p>
+      <Show when={claimKind() === "icicle.vfx" && props.onOpenVfx}>
+        {(openVfx) => (
+          <p>
+            <Button variant="primary" onClick={() => openVfx()(props.path)}>
+              <Sparkles />
+              {m().assets.openInVfxGraph}
+            </Button>
+          </p>
+        )}
+      </Show>
       <Show when={edit()} keyed fallback={<Import {...props} />}>
         {(session) => (
           <Show when={props.path} keyed>

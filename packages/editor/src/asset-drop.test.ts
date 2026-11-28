@@ -247,3 +247,29 @@ test("an Asset dropped on an Entity whose plugin Component has a field of its ki
   ]);
   expect(assetDropOps(sound, { on: shelf.entity, place: at }, context())).toBeUndefined();
 });
+
+test("a VFX asset dropped on empty space spawns a ParticleSystem Entity, and on one mutates its effect", () => {
+  const vfx = droppedAsset("icicle.vfx", "vfx/sparks.ivfx");
+  const ps: TreeEntity = { entity: 7, components: ["icicle.ParticleSystem"] };
+  const withPs = context({
+    entities: new Map([...entities, [ps.entity, ps]]),
+    schemas: { ...schemas, "icicle.ParticleSystem": takes({ effect: "icicle.vfx" }) },
+  });
+  expect(assetDropOps(vfx, { place: at }, withPs)).toEqual([
+    {
+      op: "spawn",
+      components: {
+        "icicle.ParticleSystem": { effect: vfx.ref },
+        "icicle.Transform": { translation: [1, 2, 3] },
+      },
+      sceneId: "sparks-1",
+    },
+  ]);
+  expect(assetDropOps(vfx, { on: ps.entity, place: at }, withPs)).toEqual([
+    {
+      op: "mutate",
+      entity: ps.entity,
+      components: { "icicle.ParticleSystem": { effect: vfx.ref } },
+    },
+  ]);
+});

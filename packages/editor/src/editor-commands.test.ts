@@ -283,6 +283,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.game",
       "view.showPanel.profiler",
       "view.showPanel.timeline",
+      "view.showPanel.vfx",
       "view.showPanel.keymap",
       "view.mode.lit",
       "view.mode.unlit",
@@ -341,6 +342,7 @@ test("Mod+1… show the panels in order, the profiler on Mod+7; Keyboard Shortcu
     ["Mod+6"],
     ["Mod+7"],
     ["Mod+8"],
+    ["Mod+9"],
     [],
   ]);
 });
@@ -834,6 +836,7 @@ test("each panel's show command has its place in the View menu, Mod through the 
     ["view.showPanel.game", ["Mod+6"]],
     ["view.showPanel.profiler", ["Mod+7"]],
     ["view.showPanel.timeline", ["Mod+8"]],
+    ["view.showPanel.vfx", ["Mod+9"]],
     ["view.showPanel.keymap", []],
   ]);
 });

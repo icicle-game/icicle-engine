@@ -32,6 +32,7 @@ export const assets = {
   nameTaken: "Something here already has this name.",
   /** The names a new file or folder starts with; a number follows one that is taken. */
   newMaterialName: "New Material",
+  newVfxName: "New VFX",
   newSceneName: "New Scene",
   newFolderName: "New Folder",
   deleteFile: (p: { name: string }): string => `Delete ${p.name}? This cannot be undone.`,
@@ -57,4 +58,5 @@ export const assets = {
   brokenMissingAsset: "Not in the file",
   brokenUnknownKind: "Unknown Asset Kind",
   extractToEdit: "An imported Material is edited once extracted to a file.",
+  openInVfxGraph: "Open in VFX Graph",
 };

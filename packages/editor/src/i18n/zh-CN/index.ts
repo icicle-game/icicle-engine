@@ -39,6 +39,7 @@
  * | Threads (Profiler tab)               | 线程                           |
  * | App Thread / Worker                  | 应用线程 / 工作线程            |
  * | Step (its number) / System / Schedule / Pass | 不译                   |
+ * | VFX Graph / Emitter / Sub-emitter / Burst | VFX 节点图 / 发射器 / 子发射器 / 爆发 |
  *
  * Style: full-width punctuation within sentences (，。：；“”) and `…` for an ellipsis; a half-width
  * space between Han characters and Latin letters or digits, none around full-width punctuation.
@@ -59,6 +60,7 @@ import { shell } from "./shell.ts";
 import { start } from "./start.ts";
 import { timeline } from "./timeline.ts";
 import { tree } from "./tree.ts";
+import { vfx } from "./vfx.ts";
 import { viewport } from "./viewport.ts";
 
 export const zhCN: Messages = {
@@ -72,6 +74,7 @@ export const zhCN: Messages = {
   console,
   timeline,
   profiler,
+  vfx,
   commands,
   keys,
   keymap,

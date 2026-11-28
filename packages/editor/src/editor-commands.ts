@@ -34,6 +34,8 @@ import {
   themes,
   type UserSettings,
 } from "./user-settings.ts";
+import type { VfxEditor } from "./vfx-editor.ts";
+import { defaultVfxDoc, serializeVfxDoc } from "./vfx-graph.ts";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import type { ViewportHost } from "./viewport-host.ts";
 
@@ -115,6 +117,7 @@ export const commandIds = [
   "run.step",
   "assets.refresh",
   "assets.newMaterial",
+  "assets.newVfx",
   "assets.newScene",
   "assets.newFolder",
   "assets.rename",
@@ -238,6 +241,8 @@ export interface CommandContext {
     focusedComponent(): Optional<string>;
     /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
     focusedMaterial(): Optional<MaterialEditor>;
+    /** The VFX editor that holds the focus, if one does: Undo and Redo act on its file's history. */
+    focusedVfx?: Optional<() => Optional<VfxEditor>>;
     report(error: Error): void;
   };
   readonly shell: {
@@ -507,6 +512,7 @@ export const assetSubAssetMenu: readonly MenuItemId[] = [
 /** The context menu of a folder's row in the asset panel. */
 export const assetFolderMenu: readonly MenuItemId[] = [
   "assets.newMaterial",
+  "assets.newVfx",
   "assets.newScene",
   "assets.newFolder",
   "-",
@@ -520,6 +526,7 @@ export const assetFolderMenu: readonly MenuItemId[] = [
 /** The context menu of the asset panel outside its rows. */
 export const assetBackgroundMenu: readonly MenuItemId[] = [
   "assets.newMaterial",
+  "assets.newVfx",
   "assets.newScene",
   "assets.newFolder",
   "-",
@@ -545,6 +552,7 @@ const panelDigits: Readonly<Partial<Record<PanelId, number>>> = {
   game: 6,
   profiler: 7,
   timeline: 8,
+  vfx: 9,
 };
 
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
@@ -797,12 +805,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.editUndo,
       keys: ["Mod+Z"],
       enabled: () => {
-        const material = ui.focusedMaterial();
-        return material ? material.undoable() : (apps.session()?.undo.undoable() ?? false);
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        return focused ? focused.undoable() : (apps.session()?.undo.undoable() ?? false);
       },
       run: async () => {
-        const material = ui.focusedMaterial();
-        await (material ? material.undo() : (apps.session() as Session).undo.undo());
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        await (focused ? focused.undo() : (apps.session() as Session).undo.undo());
       },
     },
     {
@@ -811,12 +819,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+Shift+Z", "Ctrl+Y"],
       mac: ["Mod+Shift+Z"],
       enabled: () => {
-        const material = ui.focusedMaterial();
-        return material ? material.redoable() : (apps.session()?.undo.redoable() ?? false);
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        return focused ? focused.redoable() : (apps.session()?.undo.redoable() ?? false);
       },
       run: async () => {
-        const material = ui.focusedMaterial();
-        await (material ? material.redo() : (apps.session() as Session).undo.redo());
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        await (focused ? focused.redo() : (apps.session() as Session).undo.redo());
       },
     },
     {
@@ -1118,6 +1126,19 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           shadingModel: models.default,
         });
       }),
+    },
+    {
+      id: "assets.newVfx",
+      title: (msg) => msg.commands.assetsNewVfx,
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      run: shown((s) =>
+        assetWorkspaceOf(s).createFile(
+          m().assets.newVfxName,
+          ".ivfx",
+          serializeVfxDoc(defaultVfxDoc()),
+        ),
+      ),
     },
     {
       id: "assets.newScene",

@@ -10,6 +10,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { requiredBy } from "./add-component.ts";
 import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
+import { refPath } from "./asset-path.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
 import { expressions } from "./expressions.ts";
@@ -24,13 +25,16 @@ import {
   ChevronRight,
   Ellipsis,
   FaceSlightlySmiling,
+  Sparkles,
   SquareMousePointer,
 } from "./theme/icons.ts";
+import { Button } from "./ui/button.tsx";
 import { EmptyState } from "./ui/empty-state.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
 import "./inspector-panel.css";
 
 const VRM_MODEL = "icicle.vrm.Model";
+const PARTICLE_SYSTEM = "icicle.ParticleSystem";
 
 /**
  * The Components every selected Entity has, each a section of its fields. A field the Entities
@@ -40,6 +44,7 @@ export function InspectorPanel(props: {
   session: Session;
   ui: CommandUi;
   clipboard: ComponentClipboard;
+  onOpenVfx?: Optional<(path: string, entity: number) => void>;
 }): JSX.Element {
   const { undo, tree, inspect, schemas, report } = props.session;
   const { clipboard } = props;
@@ -189,6 +194,34 @@ export function InspectorPanel(props: {
                         );
                       })
                     )}
+                    <Show
+                      when={
+                        name === PARTICLE_SYSTEM &&
+                        inspect.selection().length === 1 &&
+                        props.onOpenVfx
+                      }
+                    >
+                      {(openVfx) => {
+                        const effectPath = () => {
+                          const raw = value().effect;
+                          return typeof raw === "string" && raw.startsWith("icicle.vfx:")
+                            ? refPath(raw)
+                            : undefined;
+                        };
+                        return (
+                          <Button
+                            disabled={effectPath() === undefined}
+                            onClick={() => {
+                              const path = effectPath();
+                              if (path !== undefined) openVfx()(path, selected().entity);
+                            }}
+                          >
+                            <Sparkles />
+                            {m().inspector.openVfxGraph}
+                          </Button>
+                        );
+                      }}
+                    </Show>
                   </Section>
                 );
                 return (

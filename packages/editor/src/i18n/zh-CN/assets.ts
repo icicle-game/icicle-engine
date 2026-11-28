@@ -33,6 +33,7 @@ export const assets: Messages["assets"] = {
   nameInvalid: (p) => `名称不能包含 ${p.chars}。`,
   nameTaken: "这里已有同名项。",
   newMaterialName: "新建材质",
+  newVfxName: "新建 VFX",
   newSceneName: "新建场景",
   newFolderName: "新建文件夹",
   deleteFile: (p) => `删除 ${p.name}？此操作无法撤销。`,
@@ -56,4 +57,5 @@ export const assets: Messages["assets"] = {
   brokenMissingAsset: "文件中没有这个资产",
   brokenUnknownKind: "未知的资产种类",
   extractToEdit: "导入的材质需先提取才能编辑。",
+  openInVfxGraph: "在 VFX 节点图中打开",
 };

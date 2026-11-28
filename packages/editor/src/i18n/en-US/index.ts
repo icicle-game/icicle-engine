@@ -17,6 +17,7 @@ import { shell } from "./shell.ts";
 import { start } from "./start.ts";
 import { timeline } from "./timeline.ts";
 import { tree } from "./tree.ts";
+import { vfx } from "./vfx.ts";
 import { viewport } from "./viewport.ts";
 
 export const enUS: {
@@ -30,6 +31,7 @@ export const enUS: {
   console: typeof console;
   timeline: typeof timeline;
   profiler: typeof profiler;
+  vfx: typeof vfx;
   commands: typeof commands;
   keys: typeof keys;
   keymap: typeof keymap;
@@ -45,6 +47,7 @@ export const enUS: {
   console,
   profiler,
   timeline,
+  vfx,
   commands,
   keys,
   keymap,

@@ -58,4 +58,5 @@ export const inspector: Messages["inspector"] = {
   overrideBlink: "眨眼",
   overrideLookAt: "视线",
   drivenByLookAt: "由 Look At 驱动",
+  openVfxGraph: "打开 VFX 节点图",
 };
