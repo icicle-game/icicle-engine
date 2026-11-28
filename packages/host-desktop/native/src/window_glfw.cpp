@@ -12,6 +12,7 @@
 #elif defined(__linux__)
 #define GLFW_EXPOSE_NATIVE_X11
 #include <GLFW/glfw3native.h>
+#include <clocale>
 #endif
 
 #include <cmath>
@@ -184,6 +185,10 @@ struct GlfwWindowRecord {
   double lastCursorY = 0.0;
   int buttonMask = 0;
   ImeStateInput imeState{};
+#if defined(__linux__)
+  XIM xim = nullptr;
+  XIC xic = nullptr;
+#endif
 };
 
 bool g_glfwInitialized = false;
@@ -764,6 +769,16 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
 bool destroyDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end()) return false;
+#if defined(__linux__)
+  if (it->second.xic) {
+    XDestroyIC(it->second.xic);
+    it->second.xic = nullptr;
+  }
+  if (it->second.xim) {
+    XCloseIM(it->second.xim);
+    it->second.xim = nullptr;
+  }
+#endif
   if (it->second.handle) {
     if (it->second.hasGlContext && it->second.gl.ready) {
       glfwMakeContextCurrent(it->second.handle);
@@ -834,7 +849,43 @@ PollEventsResult pollDesktopEvents() {
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle) return false;
-  it->second.imeState = state;
+  auto& rec = it->second;
+  rec.imeState = state;
+#if defined(__linux__)
+  if (g_activePlatform == GLFW_PLATFORM_X11) {
+    Display* dpy = glfwGetX11Display();
+    Window xwin = glfwGetX11Window(rec.handle);
+    if (dpy && xwin) {
+      if (!rec.xim) {
+        std::setlocale(LC_CTYPE, "");
+        XSetLocaleModifiers("");
+        rec.xim = XOpenIM(dpy, nullptr, nullptr, nullptr);
+      }
+      if (rec.xim && !rec.xic) {
+        rec.xic = XCreateIC(
+            rec.xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, xwin,
+            XNFocusWindow, xwin, nullptr);
+      }
+      if (rec.xic) {
+        if (state.active) {
+          WindowMetrics m = queryMetricsFor(rec.handle);
+          const float invScale = (m.scaleFactor > 0.0f) ? (1.0f / m.scaleFactor) : 1.0f;
+          XPoint spot{};
+          spot.x = static_cast<short>(std::lround(state.x * invScale));
+          spot.y = static_cast<short>(std::lround((state.y + state.h) * invScale));
+          XVaNestedList preeditAttr = XVaCreateNestedList(0, XNSpotLocation, &spot, nullptr);
+          if (preeditAttr) {
+            XSetICValues(rec.xic, XNPreeditAttributes, preeditAttr, nullptr);
+            XFree(preeditAttr);
+          }
+          XSetICFocus(rec.xic);
+        } else {
+          XUnsetICFocus(rec.xic);
+        }
+      }
+    }
+  }
+#endif
   return true;
 }
 

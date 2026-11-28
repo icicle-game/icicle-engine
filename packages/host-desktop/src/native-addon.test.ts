@@ -1,4 +1,6 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -110,7 +112,7 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     }
   });
 
-  test("refuses untrusted external FSR3 shared libraries without valid SHA-256 pin or safe permissions", () => {
+  test("enforces SHA-256 pin and safe permissions on external FSR3 libraries (refuses untrusted, accepts verified)", () => {
     const addon = loadDesktopNativeAddon();
     const dir = mkdtempSync(join(tmpdir(), "icicle-fsr3-trust-"));
     const fakeLib = join(dir, "libfake_fsr3.so");
@@ -133,6 +135,42 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       const fsr3BadSha = reportBadSha.backends.find((b) => b.kind === "fsr3");
       expect(fsr3BadSha?.available).toBe(false);
       expect(fsr3BadSha?.reason).toContain("SHA-256 mismatch");
+
+      // 3. World-writable file must be refused even if SHA-256 matches.
+      if (process.platform === "linux") {
+        const fakeSha = createHash("sha256").update(readFileSync(fakeLib)).digest("hex");
+        chmodSync(fakeLib, 0o666);
+        process.env.ICICLE_FSR3_SHA256 = fakeSha;
+        const reportWritable = addon.probeUpscalers();
+        const fsr3Writable = reportWritable.backends.find((b) => b.kind === "fsr3");
+        expect(fsr3Writable?.available).toBe(false);
+        expect(fsr3Writable?.reason).toContain("group/world-writable");
+
+        // 4. Positive case: compiled shared library with 0o644 + matching SHA-256 + 5 ffx* C symbols loads cleanly.
+        const mockC = join(dir, "mock_ffx.c");
+        const mockSo = join(dir, "libmock_ffx_fsr3_vk.so");
+        writeFileSync(
+          mockC,
+          [
+            "#include <stdint.h>",
+            "uint32_t ffxCreateContext(void** a, void* b, const void* c) { (void)a; (void)b; (void)c; return 0; }",
+            "uint32_t ffxDestroyContext(void** a, const void* b) { (void)a; (void)b; return 0; }",
+            "uint32_t ffxConfigure(void** a, const void* b) { (void)a; (void)b; return 0; }",
+            "uint32_t ffxQuery(void** a, void* b) { (void)a; (void)b; return 0; }",
+            "uint32_t ffxDispatch(void** a, const void* b) { (void)a; (void)b; return 0; }",
+            "",
+          ].join("\n"),
+        );
+        execFileSync("cc", ["-shared", "-fPIC", "-O2", "-o", mockSo, mockC]);
+        chmodSync(mockSo, 0o644);
+        const goodSha = createHash("sha256").update(readFileSync(mockSo)).digest("hex");
+        process.env.ICICLE_FSR3_SO = mockSo;
+        process.env.ICICLE_FSR3_SHA256 = goodSha;
+        const reportOk = addon.probeUpscalers();
+        const fsr3Ok = reportOk.backends.find((b) => b.kind === "fsr3");
+        expect(fsr3Ok?.available).toBe(true);
+        expect(fsr3Ok?.reason).toContain("SHA-256 verified");
+      }
     } finally {
       if (prevSo === undefined) delete process.env.ICICLE_FSR3_SO;
       else process.env.ICICLE_FSR3_SO = prevSo;

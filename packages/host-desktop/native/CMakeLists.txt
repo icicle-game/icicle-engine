@@ -87,7 +87,8 @@ endif()
 target_link_libraries(icicle_desktop PRIVATE glfw)
 
 if(UNIX AND NOT APPLE)
-  target_link_libraries(icicle_desktop PRIVATE dl)
+  find_package(X11 REQUIRED)
+  target_link_libraries(icicle_desktop PRIVATE dl ${X11_LIBRARIES})
 elseif(APPLE)
   target_link_options(icicle_desktop PRIVATE "-undefined" "dynamic_lookup")
   target_link_libraries(icicle_desktop PRIVATE
