@@ -178,6 +178,13 @@ export {
   MaterialMapperKind,
 } from "./importer.ts";
 export {
+  createHostInputQueue,
+  type HostImeState,
+  type HostInput,
+  type HostInputEvent,
+  InputModifier,
+} from "./input.ts";
+export {
   addressedInspectionPlugin,
   type Connection,
   type DefinedMethod,
@@ -418,6 +425,26 @@ export {
   transform2d,
   transformUnder,
 } from "./transform.ts";
+export {
+  applyProjectionJitter,
+  defaultScaleDivisor,
+  haltonJitterPx,
+  jitterPhaseCount,
+  type NativeUpscaler,
+  type NativeUpscalerConfig,
+  type NativeUpscalerContext,
+  type NativeUpscalerDispatchInputs,
+  queryDefaultUpscaleResolution,
+  recommendedMipBias,
+  type UpscaleQuality,
+  type UpscaleResolutionQuery,
+  type UpscaleResolutionResult,
+  type UpscalerCapabilities,
+  type UpscalerKind,
+  type UpscalingOptions,
+  vendorJitterSign,
+  vendorMotionVectorScale,
+} from "./upscale.ts";
 export { SceneError, SceneId, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {
   ExpressionPreview,

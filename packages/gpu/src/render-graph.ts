@@ -117,6 +117,15 @@ export interface GraphBuilder {
     declaration: PassDeclaration,
     execute: (encoder: GPUCommandEncoder, resources: PassResources) => void,
   ): void;
+  /**
+   * An external GPU pass (such as a native upscaler): flushes prior encoded commands, invokes
+   * `execute` directly against the declared resources, and resumes on a fresh command encoder.
+   */
+  externalPass(
+    name: string,
+    declaration: PassDeclaration,
+    execute: (resources: PassResources) => void,
+  ): void;
 }
 
 interface FeatureBase {
@@ -184,21 +193,28 @@ export interface RenderGraphOptions {
   readonly validate?: boolean;
 }
 
+export interface RenderFrameOptions {
+  readonly stats?: Optional<FrameStatsCollector>;
+  readonly step?: Optional<number>;
+  /**
+   * Keeps all cross-frame history textures unflipped and intact (used by capture/pick redraws so
+   * temporal buffers are never corrupted).
+   */
+  readonly preserveHistory?: Optional<boolean>;
+}
+
 export interface RenderGraph {
   /**
-   * Builds, compiles and executes one frame covering `views`, in order, with one submit; `frame`
-   * records Frame Stats and, when `step` is given, keeps a GPU Frame Profile under that Step
-   * number, outside the Graph Snapshot.
+   * Builds, compiles and executes one frame covering `views`, in order; `frame` optionally records
+   * Frame Stats, keeps a GPU Frame Profile under `step`, or preserves temporal history across a
+   * non-advancing capture redraw.
    */
-  render(
-    views: readonly View[],
-    frame?: { readonly stats: FrameStatsCollector; readonly step?: Optional<number> },
-  ): void;
+  render(views: readonly View[], frame?: RenderFrameOptions): void;
   /** The Graph Snapshot of the last rendered frame. */
   snapshot(): GraphSnapshot;
 }
 
-export type PassKind = "raster" | "compute" | "copy";
+export type PassKind = "raster" | "compute" | "copy" | "external";
 
 export interface SnapshotAccess {
   readonly resource: string;
@@ -544,6 +560,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           rasterPass: (name, d, execute) => pass(name, "raster", d, execute),
           computePass: (name, d, execute) => pass(name, "compute", d, execute),
           copyPass: (name, d, execute) => pass(name, "copy", d, execute),
+          externalPass: (name, d, execute) =>
+            pass(name, "external", d, (_encoder, resources) => execute(resources)),
         };
         if (feature.scope === "frame") feature.setup(graph);
         else feature.setup(graph, context as ViewContext);
@@ -619,8 +637,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           );
         }
       }
-      // A compute pass is one usage scope per dispatch, which declarations per pass cannot see.
-      if (validate && p.kind !== "compute") checkUsageScope(p, resources);
+      // Compute and external passes manage their own sub-pass / native synchronization scopes.
+      if (validate && p.kind !== "compute" && p.kind !== "external") {
+        checkUsageScope(p, resources);
+      }
     });
     // Each frame swaps the two textures of a history pair, so both need the usage of either.
     const historyUsage = new Map<string, number>();
@@ -728,11 +748,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return { live, usage, ops, poolKey, poolSlot, snapshot };
   }
 
-  function execute(
-    frame: Frame,
-    compiled: Compiled,
-    timing?: { readonly stats: FrameStatsCollector; readonly step?: Optional<number> },
-  ): PassCount[] {
+  function execute(frame: Frame, compiled: Compiled, timing?: RenderFrameOptions): PassCount[] {
     const used = new Map<string, number>();
     const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
       r.type === "texture"
@@ -789,15 +805,21 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       };
     };
     const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
-    const encoder = device.createCommandEncoder({ label: "render graph" });
+    let encoder = device.createCommandEncoder({ label: "render graph" });
     const encode = (
       passTiming?: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
-    ) => {
+    ): GPUCommandEncoder => {
       frame.passes.forEach((p, i) => {
         if (!compiled.live[i]) return;
         const count = counts[i] as PassCount;
         if (p.kind === "copy") {
           p.execute(encoder, resourcesFor(p, count));
+          return;
+        }
+        if (p.kind === "external") {
+          device.queue.submit([encoder.finish()]);
+          p.execute(undefined, resourcesFor(p, count));
+          encoder = device.createCommandEncoder({ label: "render graph" });
           return;
         }
         const tw = passTiming?.({ id: p.id, feature: p.feature, view: p.view });
@@ -811,11 +833,12 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         p.execute(counting(pass, count), resourcesFor(p, count));
         pass.end();
       });
+      return encoder;
     };
     const submit = () => device.queue.submit([encoder.finish()]);
-    if (timing) {
+    if (timing?.stats) {
       const timedPasses = frame.passes.filter(
-        (p, i) => compiled.live[i] && p.kind !== "copy",
+        (p, i) => compiled.live[i] && p.kind !== "copy" && p.kind !== "external",
       ).length;
       recordFrame(timing.stats, encoder, timedPasses, timing.step, encode, submit);
     } else {
@@ -827,8 +850,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
       if (list.length === 0) pool.delete(key);
     }
+    const preserveHistory = timing?.preserveHistory === true;
     for (const [name, pair] of histories) {
-      if (pair.used) {
+      if (preserveHistory) {
+        pair.used = false;
+      } else if (pair.used) {
         pair.flip = 1 - pair.flip;
         pair.used = false;
       } else {
