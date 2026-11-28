@@ -37,6 +37,7 @@
     "@icicle-engine/editor": "workspace:^",
     "@icicle-engine/gpu": "workspace:^",
     "@icicle-engine/host-browser": "workspace:^",
+    "@icicle-engine/host-desktop": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
     "@icicle-engine/importers": "workspace:^",
     "@icicle-engine/mcp": "workspace:^",

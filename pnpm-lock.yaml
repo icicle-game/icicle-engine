@@ -298,6 +298,9 @@ importers:
       '@icicle-engine/host-browser':
         specifier: workspace:^
         version: link:packages/host-browser
+      '@icicle-engine/host-desktop':
+        specifier: workspace:^
+        version: link:packages/host-desktop
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:packages/host-node
@@ -506,6 +509,9 @@ importers:
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:../core
+      '@icicle-engine/host-desktop':
+        specifier: workspace:^
+        version: link:../host-desktop
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:../host-node
@@ -641,6 +647,25 @@ importers:
         specifier: workspace:^
         version: link:../core
     devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
+
+  packages/host-desktop:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
+      '@icicle-engine/host-node':
+        specifier: workspace:^
+        version: link:../host-node
+      '@icicle-engine/node-io':
+        specifier: workspace:^
+        version: link:../node-io
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))

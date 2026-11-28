@@ -6,5 +6,10 @@
     "types": ["node", "@webgpu/types"]
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../host-node" }, { "path": "../node-io" }]
+  "references": [
+    { "path": "../core" },
+    { "path": "../host-desktop" },
+    { "path": "../host-node" },
+    { "path": "../node-io" }
+  ]
 }
