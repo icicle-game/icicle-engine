@@ -32,6 +32,7 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { downloadArtifact } from "@electron/get";
+import { copyProjectTemplate, listProjectTemplates } from "@icicle-engine/node-io";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 
 export type Platform = "linux" | "win32";
@@ -346,6 +347,25 @@ async function build(
     "pnpm-lock.yaml",
   ]) {
     rmSync(join(app, file), { recursive: true, force: true });
+  }
+  // Ship Project examples (those with a Project Manifest) alongside templates/, stripped to
+  // standalone Projects after pnpm install so they do not enter the frozen workspace lock check.
+  if (output("git", ["ls-tree", "--name-only", rev, "examples"])) {
+    const staged = join(out, ".examples-stage");
+    const examplesTar = join(out, "examples.tar");
+    mkdirSync(staged, { recursive: true });
+    run("git", ["archive", "-o", examplesTar, rev, "examples"]);
+    run("tar", ["-xf", examplesTar, "-C", staged]);
+    rmSync(examplesTar);
+    const stagedExamples = join(staged, "examples");
+    for (const example of await listProjectTemplates(stagedExamples)) {
+      const target = join(app, "templates", example);
+      if (!existsSync(target)) {
+        const copied = await copyProjectTemplate(stagedExamples, example, target);
+        if (!copied.ok) fail([`Could not stage example template "${example}": ${copied.reason}`]);
+      }
+    }
+    rmSync(staged, { recursive: true, force: true });
   }
   const main = "packages/editor-electron/src/electron-main.ts";
   const manifest = { name: "icicle-editor", productName: "icicle editor", version, private: true };

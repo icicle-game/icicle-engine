@@ -155,13 +155,23 @@ describe("structure", () => {
     });
 
     test(`the ${platform} artifact ships the Project Templates, and the WebGPU types a Project's IDE needs`, () => {
-      for (const file of [
-        "templates/3d/project.iproject",
-        "templates/2d/project.iproject",
-        "node_modules/@webgpu/types/package.json",
+      for (const template of [
+        "3d",
+        "2d",
+        "virtual-geometry",
+        "realtime-gi",
+        "particles",
+        "showcase",
       ]) {
-        expect(existsSync(join(app(artifact()), file)), file).toBe(true);
+        const manifest = `templates/${template}/project.iproject`;
+        expect(existsSync(join(app(artifact()), manifest)), manifest).toBe(true);
+        const pkg = `templates/${template}/package.json`;
+        expect(existsSync(join(app(artifact()), pkg)), pkg).toBe(false);
       }
+      expect(
+        existsSync(join(app(artifact()), "node_modules/@webgpu/types/package.json")),
+        "node_modules/@webgpu/types/package.json",
+      ).toBe(true);
     });
   }
 
@@ -287,6 +297,36 @@ describe("running on Linux", () => {
     expect(varied(await screenshot(page, "linux-new-2d.png"))).toBe(true);
   }, 120_000);
 
+  test("creating a Particles example Project from the start screen opens and renders non-blank", async () => {
+    const where = await mkdtemp(join(tmpdir(), "icicle-artifact-new-particles-"));
+    onTestFinished(() => rm(where, { recursive: true, force: true }));
+    const { page } = await launchArtifact({ pageQuery: "locale=en-US" });
+    await page.getByRole("button", { name: enUS.start.newProject }).click();
+    await page.getByRole("radio", { name: new RegExp(`^${enUS.start.templateParticles}`) }).click();
+    await page.getByLabel(enUS.start.location).fill(where);
+    await page.getByLabel(enUS.start.name).fill("vfx-demo");
+    await page.getByRole("button", { name: enUS.start.create }).click();
+
+    const ui = editorUi(page);
+    await expect
+      .poll(() => ui.tab(enUS.viewport.title).isVisible(), { timeout: 60_000 })
+      .toBe(true);
+    const base = new URL(page.url()).origin;
+    await expect.poll(() => announced(base), { timeout: 60_000 }).toContain("edit");
+    await expect
+      .poll(
+        async () =>
+          (
+            await relayCall(base, "edit", "render.screenshot", {
+              path: ".icicle/out/new-particles.png",
+            })
+          ).likelyBlank,
+        { timeout: 60_000 },
+      )
+      .toBe(false);
+    expect(varied(await screenshot(page, "linux-new-particles.png"))).toBe(true);
+  }, 120_000);
+
   test("a Project outside the repository opens in the Editor, whose viewport shows its Game", async () => {
     const project = await outsideProject();
     const endpointFile = join(project, ".icicle", "endpoint.json");
@@ -317,19 +357,11 @@ describe("running on Linux", () => {
     expect(existsSync(endpointFile)).toBe(false);
   });
 
-  test("the showcase, with no package.json or Vite config of its own, opens and renders", async () => {
+  test("the showcase, copied outside the repository with its own tsconfig.json, opens and renders", async () => {
     const project = await mkdtemp(join(tmpdir(), "icicle-showcase-"));
     onTestFinished(() => rm(project, { recursive: true, force: true }));
     const showcase = join(repo, "examples", "showcase");
-    // Its tsconfig.json extends the repository's, which is not there.
-    const left = new Set([
-      "package.json",
-      "vite.config.ts",
-      "tsconfig.json",
-      "node_modules",
-      ".icicle",
-      "dist",
-    ]);
+    const left = new Set(["package.json", "vite.config.ts", "node_modules", ".icicle", "dist"]);
     await cp(showcase, project, {
       recursive: true,
       filter: (file) => dirname(file) !== showcase || !left.has(basename(file)),

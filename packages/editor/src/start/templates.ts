@@ -1,4 +1,11 @@
-/** Project Templates offered on the start screen, matching the directories under `templates/`. */
-export const projectTemplates = ["3d", "2d"] as const;
+/** Project Templates offered on the start screen, matching `templates/` and bundled Project examples. */
+export const projectTemplates = [
+  "3d",
+  "2d",
+  "virtual-geometry",
+  "realtime-gi",
+  "particles",
+  "showcase",
+] as const;
 
 export type ProjectTemplate = (typeof projectTemplates)[number];

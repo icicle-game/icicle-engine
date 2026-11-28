@@ -172,9 +172,13 @@ test("new Project form defaults, template selection, live preview, folder browse
   expect(locationInput.value).toBe("/home/me/games");
   expect(screen.getByText("Creates /home/me/games/my-game")).toBeTruthy();
 
-  // Template radiogroup defaults to 3D and switches with arrow keys.
-  const radio3d = screen.getByRole("radio", { name: /3D/ });
-  const radio2d = screen.getByRole("radio", { name: /2D/ });
+  // Template radiogroup defaults to 3D, lists all built-in example templates, and switches with arrow keys.
+  const radio3d = screen.getByRole("radio", { name: /^3D/ });
+  const radio2d = screen.getByRole("radio", { name: /^2D/ });
+  expect(screen.getByRole("radio", { name: /Virtual Geometry/ })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: /Real-Time GI/ })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: /Particles & VFX/ })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: /Showcase/ })).toBeTruthy();
   expect(radio3d.getAttribute("aria-checked")).toBe("true");
   expect(radio2d.getAttribute("aria-checked")).toBe("false");
   fireEvent.keyDown(radio3d, { key: "ArrowRight" });

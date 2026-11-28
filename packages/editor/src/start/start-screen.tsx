@@ -57,7 +57,7 @@ export type StartError =
 
 /** A name, the same in every language. */
 const productName = "icicle editor";
-const productVersion = "v0.5.0";
+const productVersion = "v0.6.1";
 const defaultProjectName = "my-game";
 
 /** Splits a path so CSS can ellipsize its middle while keeping the leaf directory name visible. */
@@ -247,11 +247,39 @@ export function showStartScreen(
     return undefined;
   };
 
-  const templateTitle = (tpl: ProjectTemplate) =>
-    tpl === "3d" ? m().start.template3d : m().start.template2d;
+  const templateTitle = (tpl: ProjectTemplate) => {
+    switch (tpl) {
+      case "3d":
+        return m().start.template3d;
+      case "2d":
+        return m().start.template2d;
+      case "virtual-geometry":
+        return m().start.templateVirtualGeometry;
+      case "realtime-gi":
+        return m().start.templateRealtimeGi;
+      case "particles":
+        return m().start.templateParticles;
+      case "showcase":
+        return m().start.templateShowcase;
+    }
+  };
 
-  const templateHint = (tpl: ProjectTemplate) =>
-    tpl === "3d" ? m().start.template3dHint : m().start.template2dHint;
+  const templateHint = (tpl: ProjectTemplate) => {
+    switch (tpl) {
+      case "3d":
+        return m().start.template3dHint;
+      case "2d":
+        return m().start.template2dHint;
+      case "virtual-geometry":
+        return m().start.templateVirtualGeometryHint;
+      case "realtime-gi":
+        return m().start.templateRealtimeGiHint;
+      case "particles":
+        return m().start.templateParticlesHint;
+      case "showcase":
+        return m().start.templateShowcaseHint;
+    }
+  };
 
   const canCreate = () => !creating() && name().trim().length > 0 && parent().trim().length > 0;
 

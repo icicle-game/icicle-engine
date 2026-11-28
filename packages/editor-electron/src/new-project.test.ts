@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectTemplates } from "@icicle-engine/editor/templates";
+import { listProjectTemplates } from "@icicle-engine/node-io";
 import { expect, onTestFinished, test } from "vitest";
 import { createProject } from "./new-project.ts";
 import { tree } from "./test/tree.ts";
 
 const templates = new URL("../../../templates/", import.meta.url);
+const examples = new URL("../../../examples/", import.meta.url);
 
 /** A new directory to create Projects in, removed when the test ends. */
 async function parent() {
@@ -139,13 +141,26 @@ test("the templates are those of `templates`, and what the Editor or a release b
   });
 });
 
-test("the start screen's template list matches the directories under templates/", async () => {
-  const entries = await readdir(fileURLToPath(templates), { withFileTypes: true });
-  const dirs = entries
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name)
-    .sort();
+test("the start screen's template list matches the available templates and Project examples", async () => {
+  const dirs = await listProjectTemplates([fileURLToPath(templates), fileURLToPath(examples)]);
   expect([...projectTemplates].sort()).toEqual(dirs);
+});
+
+test("creating a Project from a built-in example strips monorepo scaffolding and writes a standalone tsconfig", async () => {
+  const where = await parent();
+  const created = await createProject({ parent: where, name: "vfx-demo", template: "particles" });
+  expect(created).toEqual({ dir: join(where, "vfx-demo") });
+  const files = await readdir(join(where, "vfx-demo"));
+  expect(files).toContain("project.iproject");
+  expect(files).toContain("src");
+  expect(files).toContain("assets");
+  expect(files).not.toContain("package.json");
+  expect(files).not.toContain("vite.config.ts");
+  expect(files).not.toContain("scripts");
+  expect(JSON.parse(await readFile(join(where, "vfx-demo", "tsconfig.json"), "utf8"))).toEqual({
+    extends: "./.icicle/tsconfig.json",
+    include: ["src"],
+  });
 });
 
 test("a template is copied whole wherever the templates are, such as under a `node_modules` directory of their own", async () => {

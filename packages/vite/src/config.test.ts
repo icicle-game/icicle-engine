@@ -50,3 +50,24 @@ test("a cacheDir the config gives stays as it is", async () => {
   );
   expect(config.cacheDir).toBe(cacheDir);
 });
+
+test("every example's tsconfig.json is self-contained when copied outside the repository", async () => {
+  const { cp, readdir, readFile } = await import("node:fs/promises");
+  const examplesDir = fileURLToPath(new URL("../../../examples", import.meta.url));
+  const entries = await readdir(examplesDir, { withFileTypes: true });
+  const temp = await mkdtemp(join(tmpdir(), "icicle-example-tsconfig-"));
+  try {
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const src = join(examplesDir, entry.name);
+      const dest = join(temp, entry.name);
+      await cp(join(src, "tsconfig.json"), join(dest, "tsconfig.json"));
+      const json = JSON.parse(await readFile(join(dest, "tsconfig.json"), "utf8")) as {
+        extends?: string;
+      };
+      expect(json.extends, entry.name).toBeUndefined();
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
