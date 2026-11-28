@@ -92,6 +92,9 @@ struct ImeStateInput {
 struct PresentResult {
   bool presented = false;
   uint64_t frameCount = 0;
+  bool uploadedPixels = false;
+  uint64_t uploadedFrames = 0;
+  std::string rendererName;
 };
 
 bool ensureSdl3Loaded(std::string& versionOut, std::string& errorOut);
@@ -101,6 +104,14 @@ bool getDesktopWindowMetrics(const std::string& windowId, WindowMetrics& out, st
 PollEventsResult pollDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
-PresentResult presentDesktopFrame(const std::string& windowId, int width, int height, uint64_t frameIndex);
+PresentResult presentDesktopFrame(
+    const std::string& windowId,
+    int width,
+    int height,
+    uint64_t frameIndex,
+    const uint8_t* pixels = nullptr,
+    size_t byteLength = 0,
+    int bytesPerRow = 0,
+    bool isBgra = false);
 
 }  // namespace icicle::desktop

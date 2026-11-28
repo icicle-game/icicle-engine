@@ -482,6 +482,10 @@ napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
   int width = 0;
   int height = 0;
   uint64_t frameIndex = 0;
+  const uint8_t* pixels = nullptr;
+  size_t byteLength = 0;
+  int bytesPerRow = 0;
+  bool isBgra = false;
   if (argc >= 2) {
     napi_valuetype t = napi_undefined;
     napi_typeof(env, args[1], &t);
@@ -491,13 +495,35 @@ napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
       double rawFrame = readDoubleProp(env, args[1], "frameIndex", 0.0);
       frameIndex =
           (std::isfinite(rawFrame) && rawFrame >= 0.0) ? static_cast<uint64_t>(rawFrame) : 0;
+      bytesPerRow = readIntProp(env, args[1], "bytesPerRow", width > 0 ? width * 4 : 0);
+      std::string format = readStringProp(env, args[1], "format", "rgba8unorm");
+      isBgra = format.rfind("bgra", 0) == 0;
+      napi_value pixelsVal = nullptr;
+      if (readProp(env, args[1], "pixels", &pixelsVal)) {
+        bool isTyped = false;
+        if (napi_is_typedarray(env, pixelsVal, &isTyped) == napi_ok && isTyped) {
+          napi_typedarray_type arrType{};
+          size_t len = 0;
+          void* data = nullptr;
+          if (napi_get_typedarray_info(env, pixelsVal, &arrType, &len, &data, nullptr, nullptr) ==
+                  napi_ok &&
+              arrType == napi_uint8_array && data != nullptr) {
+            pixels = static_cast<const uint8_t*>(data);
+            byteLength = len;
+          }
+        }
+      }
     }
   }
-  PresentResult res = presentDesktopFrame(winId, width, height, frameIndex);
+  PresentResult res =
+      presentDesktopFrame(winId, width, height, frameIndex, pixels, byteLength, bytesPerRow, isBgra);
   napi_value obj = nullptr;
   napi_create_object(env, &obj);
   setProp(env, obj, "presented", makeBool(env, res.presented));
   setProp(env, obj, "frameCount", makeDouble(env, static_cast<double>(res.frameCount)));
+  setProp(env, obj, "uploadedPixels", makeBool(env, res.uploadedPixels));
+  setProp(env, obj, "uploadedFrames", makeDouble(env, static_cast<double>(res.uploadedFrames)));
+  setProp(env, obj, "rendererName", makeString(env, res.rendererName));
   return obj;
 }
 

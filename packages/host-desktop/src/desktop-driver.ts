@@ -70,6 +70,8 @@ export interface RunDesktopAppResult {
   readonly adapter: "hardware" | "software";
   readonly frames: number;
   readonly presentedFrames: number;
+  readonly uploadedFrames: number;
+  readonly rendererName: string;
   readonly upscalerPreference: "auto" | UpscalerKind;
   readonly upscalerDiagnostic: DesktopUpscalerDiagnostic;
   readonly probe: DesktopUpscalerProbeSummary;
@@ -262,6 +264,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
         await new Promise<void>((r) => setTimeout(r, 1));
       }
     }
+    await desktop.flushPresent();
 
     return {
       ok: true,
@@ -269,6 +272,8 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       adapter,
       frames,
       presentedFrames: desktop.window.presentedFrames,
+      uploadedFrames: desktop.window.uploadedFrames,
+      rendererName: desktop.window.rendererName,
       upscalerPreference,
       upscalerDiagnostic,
       probe,

@@ -146,11 +146,20 @@ export interface NativePresentInfo {
   readonly width: number;
   readonly height: number;
   readonly frameIndex: number;
+  /** Optional RGBA8/BGRA8 pixel buffer copied from the WebGPU presentation texture. */
+  readonly pixels?: Optional<Uint8Array>;
+  /** Row stride in bytes (must be >= width * 4 when `pixels` is supplied). */
+  readonly bytesPerRow?: Optional<number>;
+  /** WebGPU texture format (`rgba8unorm`, `bgra8unorm`, etc.). */
+  readonly format?: Optional<string>;
 }
 
 export interface NativePresentResult {
   readonly presented: boolean;
   readonly frameCount: number;
+  readonly uploadedPixels?: Optional<boolean>;
+  readonly uploadedFrames?: Optional<number>;
+  readonly rendererName?: Optional<string>;
 }
 
 export interface NativeUpscalerContextConfig {

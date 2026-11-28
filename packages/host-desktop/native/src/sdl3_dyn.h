@@ -5,6 +5,8 @@
 namespace icicle::desktop {
 
 struct SDL_Window;
+struct SDL_Renderer;
+struct SDL_Texture;
 struct SDL_Cursor;
 using SDL_WindowID = uint32_t;
 using SDL_PropertiesID = uint32_t;
@@ -17,6 +19,18 @@ struct SDL_Rect {
   int w;
   int h;
 };
+
+struct SDL_FRect {
+  float x;
+  float y;
+  float w;
+  float h;
+};
+
+// Little-endian byte-order RGBA32 (SDL_PIXELFORMAT_ABGR8888) and BGRA32 (SDL_PIXELFORMAT_ARGB8888).
+constexpr uint32_t ICICLE_SDL_PIXELFORMAT_RGBA32 = 0x16762004u;
+constexpr uint32_t ICICLE_SDL_PIXELFORMAT_BGRA32 = 0x16362004u;
+constexpr int ICICLE_SDL_TEXTUREACCESS_STREAMING = 1;
 
 constexpr SDL_InitFlags ICICLE_SDL_INIT_VIDEO = 0x00000020u;
 
@@ -197,6 +211,15 @@ struct Sdl3Api {
   void* (*Metal_CreateView)(SDL_Window* window) = nullptr;
   void (*Metal_DestroyView)(void* view) = nullptr;
   void* (*Metal_GetLayer)(void* view) = nullptr;
+  SDL_Renderer* (*CreateRenderer)(SDL_Window* window, const char* name) = nullptr;
+  void (*DestroyRenderer)(SDL_Renderer* renderer) = nullptr;
+  const char* (*GetRendererName)(SDL_Renderer* renderer) = nullptr;
+  SDL_Texture* (*CreateTexture)(SDL_Renderer* renderer, uint32_t format, int access, int w, int h) = nullptr;
+  void (*DestroyTexture)(SDL_Texture* texture) = nullptr;
+  bool (*UpdateTexture)(SDL_Texture* texture, const SDL_Rect* rect, const void* pixels, int pitch) = nullptr;
+  bool (*RenderClear)(SDL_Renderer* renderer) = nullptr;
+  bool (*RenderTexture)(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_FRect* srcrect, const SDL_FRect* dstrect) = nullptr;
+  bool (*RenderPresent)(SDL_Renderer* renderer) = nullptr;
 };
 
 }  // namespace icicle::desktop

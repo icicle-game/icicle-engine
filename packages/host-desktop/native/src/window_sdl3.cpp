@@ -15,7 +15,14 @@ struct WindowRecord {
   SDL_Window* handle = nullptr;
   SDL_WindowID sdlId = 0;
   void* metalView = nullptr;
+  SDL_Renderer* renderer = nullptr;
+  SDL_Texture* frameTexture = nullptr;
+  int texWidth = 0;
+  int texHeight = 0;
+  uint32_t texFormat = 0;
+  std::string rendererName;
   uint64_t frameCount = 0;
+  uint64_t uploadedFrames = 0;
 };
 
 DynLibHandle g_sdlLib = nullptr;
@@ -231,6 +238,15 @@ bool ensureSdl3Loaded(std::string& versionOut, std::string& errorOut) {
     g_sdl.Metal_CreateView = loadDynSym<decltype(g_sdl.Metal_CreateView)>(g_sdlLib, "SDL_Metal_CreateView");
     g_sdl.Metal_DestroyView = loadDynSym<decltype(g_sdl.Metal_DestroyView)>(g_sdlLib, "SDL_Metal_DestroyView");
     g_sdl.Metal_GetLayer = loadDynSym<decltype(g_sdl.Metal_GetLayer)>(g_sdlLib, "SDL_Metal_GetLayer");
+    g_sdl.CreateRenderer = loadDynSym<decltype(g_sdl.CreateRenderer)>(g_sdlLib, "SDL_CreateRenderer");
+    g_sdl.DestroyRenderer = loadDynSym<decltype(g_sdl.DestroyRenderer)>(g_sdlLib, "SDL_DestroyRenderer");
+    g_sdl.GetRendererName = loadDynSym<decltype(g_sdl.GetRendererName)>(g_sdlLib, "SDL_GetRendererName");
+    g_sdl.CreateTexture = loadDynSym<decltype(g_sdl.CreateTexture)>(g_sdlLib, "SDL_CreateTexture");
+    g_sdl.DestroyTexture = loadDynSym<decltype(g_sdl.DestroyTexture)>(g_sdlLib, "SDL_DestroyTexture");
+    g_sdl.UpdateTexture = loadDynSym<decltype(g_sdl.UpdateTexture)>(g_sdlLib, "SDL_UpdateTexture");
+    g_sdl.RenderClear = loadDynSym<decltype(g_sdl.RenderClear)>(g_sdlLib, "SDL_RenderClear");
+    g_sdl.RenderTexture = loadDynSym<decltype(g_sdl.RenderTexture)>(g_sdlLib, "SDL_RenderTexture");
+    g_sdl.RenderPresent = loadDynSym<decltype(g_sdl.RenderPresent)>(g_sdlLib, "SDL_RenderPresent");
 
     if (!g_sdl.Init || !g_sdl.CreateWindow || !g_sdl.DestroyWindow || !g_sdl.PollEvent ||
         !g_sdl.GetVersion || !g_sdl.GetWindowSize || !g_sdl.GetWindowSizeInPixels) {
@@ -298,6 +314,16 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   rec.id = opts.id;
   rec.handle = win;
   rec.sdlId = sdlId;
+  if (g_sdl.CreateRenderer) {
+    rec.renderer = g_sdl.CreateRenderer(win, nullptr);
+    if (!rec.renderer) {
+      rec.renderer = g_sdl.CreateRenderer(win, "software");
+    }
+    if (rec.renderer && g_sdl.GetRendererName) {
+      const char* rname = g_sdl.GetRendererName(rec.renderer);
+      if (rname) rec.rendererName = rname;
+    }
+  }
 
   WindowMetrics metrics = queryMetricsFor(win);
   out.id = opts.id;
@@ -317,6 +343,14 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
 bool destroyDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end()) return false;
+  if (it->second.frameTexture && g_sdl.DestroyTexture) {
+    g_sdl.DestroyTexture(it->second.frameTexture);
+    it->second.frameTexture = nullptr;
+  }
+  if (it->second.renderer && g_sdl.DestroyRenderer) {
+    g_sdl.DestroyRenderer(it->second.renderer);
+    it->second.renderer = nullptr;
+  }
   if (it->second.metalView != nullptr && g_sdl.Metal_DestroyView) {
     g_sdl.Metal_DestroyView(it->second.metalView);
     it->second.metalView = nullptr;
@@ -491,13 +525,50 @@ bool setDesktopCursor(const std::string& windowId, const std::string& cursorName
 }
 
 PresentResult presentDesktopFrame(
-    const std::string& windowId, int /*width*/, int /*height*/, uint64_t /*frameIndex*/) {
+    const std::string& windowId,
+    int width,
+    int height,
+    uint64_t /*frameIndex*/,
+    const uint8_t* pixels,
+    size_t byteLength,
+    int bytesPerRow,
+    bool isBgra) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle) {
-    return PresentResult{false, 0};
+    return PresentResult{false, 0, false, 0, ""};
   }
-  it->second.frameCount += 1;
-  return PresentResult{true, it->second.frameCount};
+  auto& rec = it->second;
+  rec.frameCount += 1;
+
+  bool uploaded = false;
+  if (pixels != nullptr && width > 0 && height > 0 && bytesPerRow >= width * 4 &&
+      byteLength >= static_cast<size_t>(bytesPerRow) * static_cast<size_t>(height) &&
+      rec.renderer != nullptr && g_sdl.CreateTexture && g_sdl.UpdateTexture &&
+      g_sdl.RenderTexture && g_sdl.RenderPresent) {
+    uint32_t desiredFormat =
+        isBgra ? ICICLE_SDL_PIXELFORMAT_BGRA32 : ICICLE_SDL_PIXELFORMAT_RGBA32;
+    if (!rec.frameTexture || rec.texWidth != width || rec.texHeight != height ||
+        rec.texFormat != desiredFormat) {
+      if (rec.frameTexture && g_sdl.DestroyTexture) {
+        g_sdl.DestroyTexture(rec.frameTexture);
+        rec.frameTexture = nullptr;
+      }
+      rec.frameTexture = g_sdl.CreateTexture(
+          rec.renderer, desiredFormat, ICICLE_SDL_TEXTUREACCESS_STREAMING, width, height);
+      rec.texWidth = width;
+      rec.texHeight = height;
+      rec.texFormat = desiredFormat;
+    }
+    if (rec.frameTexture && g_sdl.UpdateTexture(rec.frameTexture, nullptr, pixels, bytesPerRow)) {
+      if (g_sdl.RenderClear) g_sdl.RenderClear(rec.renderer);
+      g_sdl.RenderTexture(rec.renderer, rec.frameTexture, nullptr, nullptr);
+      g_sdl.RenderPresent(rec.renderer);
+      rec.uploadedFrames += 1;
+      uploaded = true;
+    }
+  }
+
+  return PresentResult{true, rec.frameCount, uploaded, rec.uploadedFrames, rec.rendererName};
 }
 
 }  // namespace icicle::desktop

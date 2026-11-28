@@ -66,6 +66,36 @@ describe("desktop native N-API addon", () => {
       });
       expect(presented.presented).toBe(true);
       expect(presented.frameCount).toBe(1);
+      expect(presented.uploadedPixels).toBe(false);
+
+      // Upload a real RGBA8 pixel frame to the SDL3 renderer streaming texture (including resize).
+      const rgba = new Uint8Array(win.pixelWidth * win.pixelHeight * 4);
+      rgba.fill(180);
+      const uploaded = addon.presentFrame("test-main", {
+        width: win.pixelWidth,
+        height: win.pixelHeight,
+        frameIndex: 2,
+        pixels: rgba,
+        bytesPerRow: win.pixelWidth * 4,
+        format: "rgba8unorm",
+      });
+      expect(uploaded.presented).toBe(true);
+      expect(uploaded.uploadedPixels).toBe(true);
+      expect(uploaded.uploadedFrames).toBe(1);
+      expect(uploaded.rendererName).toBeTruthy();
+
+      // Resized BGRA frame must recreate the SDL3 streaming texture cleanly.
+      const bgra = new Uint8Array(64 * 48 * 4);
+      const resized = addon.presentFrame("test-main", {
+        width: 64,
+        height: 48,
+        frameIndex: 3,
+        pixels: bgra,
+        bytesPerRow: 64 * 4,
+        format: "bgra8unorm",
+      });
+      expect(resized.uploadedPixels).toBe(true);
+      expect(resized.uploadedFrames).toBe(2);
     } finally {
       expect(addon.destroyWindow("test-main")).toBe(true);
       expect(addon.destroyWindow("test-main")).toBe(false);

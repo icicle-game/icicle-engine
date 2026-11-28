@@ -98,6 +98,9 @@ test("desktopHost drives RenderPlugins with upscaling enabled, falling back clea
     expect(activeView?.upscaling?.backend).toBe("wgsl-fsr");
     expect(activeView?.renderSize?.[0]).toBeLessThan(320);
     expect(handle.window.presentedFrames).toBeGreaterThanOrEqual(4);
+    await handle.flushPresent();
+    expect(handle.window.uploadedFrames).toBeGreaterThanOrEqual(1);
+    expect(handle.window.rendererName.length).toBeGreaterThan(0);
   } finally {
     await app.dispose();
     handle.dispose();

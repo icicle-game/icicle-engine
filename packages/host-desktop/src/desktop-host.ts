@@ -42,6 +42,8 @@ export interface DesktopWindowHandle {
   readonly height: number;
   readonly scaleFactor: number;
   readonly presentedFrames: number;
+  readonly uploadedFrames: number;
+  readonly rendererName: string;
   readonly closeRequested: boolean;
 }
 
@@ -50,8 +52,27 @@ export interface DesktopHostHandle {
   readonly window: DesktopWindowHandle;
   /** Polls SDL3 events, updates window metrics/close state, and queues HostInput events. */
   pollEvents(): NativePollResult;
+  /** Waits for pending GPU readback slots and uploads the latest rendered frame to SDL3. */
+  flushPresent(): Promise<void>;
   /** Releases GPU backing textures and destroys the SDL3 native window. */
   dispose(): void;
+}
+
+interface StagingSlot {
+  buffer: GPUBuffer;
+  width: number;
+  height: number;
+  bytesPerRow: number;
+  pending: boolean;
+  inFlight: Optional<Promise<void>>;
+}
+
+interface UploadedFrameBuffer {
+  readonly pixels: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly bytesPerRow: number;
+  readonly format: GPUTextureFormat;
 }
 
 interface BackingTextureState {
@@ -61,7 +82,19 @@ interface BackingTextureState {
   texture: Optional<GPUTexture>;
   width: number;
   height: number;
+  slots: StagingSlot[];
+  latest: Optional<UploadedFrameBuffer>;
+  latestSeq: number;
+  uploadedSeq: number;
 }
+
+const align256 = (bytes: number): number => Math.ceil(bytes / 256) * 256;
+
+const isFourByteColorFormat = (format: GPUTextureFormat): boolean =>
+  format === "rgba8unorm" ||
+  format === "rgba8unorm-srgb" ||
+  format === "bgra8unorm" ||
+  format === "bgra8unorm-srgb";
 
 /**
  * Creates a native desktop Host combining Node 24 (`worker_threads`, Dawn WebGPU, `node-io`),
@@ -104,10 +137,121 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
   };
   let scaleFactor = created.scaleFactor > 0 ? created.scaleFactor : 1;
   let presentedFrames = 0;
+  let uploadedFrames = 0;
+  let rendererName = "";
   let closeRequested = false;
   let disposed = false;
   let backing: Optional<BackingTextureState>;
   const pendingEvents: HostInputEvent[] = [];
+
+  const destroyBacking = (state: Optional<BackingTextureState>): void => {
+    if (!state) return;
+    state.texture?.destroy();
+    for (const slot of state.slots) {
+      slot.buffer.destroy();
+    }
+    state.slots = [];
+    state.latest = undefined;
+  };
+
+  const enqueueReadback = (state: BackingTextureState): void => {
+    const tex = state.texture;
+    if (!tex || !isFourByteColorFormat(state.format)) return;
+    const w = state.width;
+    const h = state.height;
+    if (w <= 0 || h <= 0) return;
+    const bytesPerRow = align256(w * 4);
+    const byteLength = bytesPerRow * h;
+
+    let slot = state.slots.find((s) => !s.pending);
+    if (!slot) {
+      if (state.slots.length >= 2) return;
+      slot = {
+        buffer: state.device.createBuffer({
+          label: `desktop.present.staging.${state.slots.length}`,
+          size: byteLength,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        }),
+        width: w,
+        height: h,
+        bytesPerRow,
+        pending: false,
+        inFlight: undefined,
+      };
+      state.slots.push(slot);
+    } else if (slot.width !== w || slot.height !== h || slot.bytesPerRow !== bytesPerRow) {
+      slot.buffer.destroy();
+      slot.buffer = state.device.createBuffer({
+        label: "desktop.present.staging",
+        size: byteLength,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      slot.width = w;
+      slot.height = h;
+      slot.bytesPerRow = bytesPerRow;
+    }
+
+    const enc = state.device.createCommandEncoder({ label: "desktop.present.readback" });
+    enc.copyTextureToBuffer(
+      { texture: tex },
+      { buffer: slot.buffer, bytesPerRow, rowsPerImage: h },
+      { width: w, height: h },
+    );
+    state.device.queue.submit([enc.finish()]);
+
+    const activeSlot = slot;
+    activeSlot.pending = true;
+    activeSlot.inFlight = activeSlot.buffer.mapAsync(GPUMapMode.READ).then(
+      () => {
+        if (!disposed && backing === state) {
+          const pixels = new Uint8Array(activeSlot.buffer.getMappedRange()).slice();
+          state.latest = { pixels, width: w, height: h, bytesPerRow, format: state.format };
+          state.latestSeq += 1;
+        }
+        try {
+          activeSlot.buffer.unmap();
+        } catch {
+          // Buffer may already be destroyed on dispose or resize.
+        }
+        activeSlot.pending = false;
+        activeSlot.inFlight = undefined;
+      },
+      () => {
+        activeSlot.pending = false;
+        activeSlot.inFlight = undefined;
+      },
+    );
+  };
+
+  const uploadLatestToSdl = (incrementFrame: boolean): void => {
+    if (disposed) return;
+    const latest = backing?.latest;
+    const hasPixels =
+      latest !== undefined && latest.width === canvas.width && latest.height === canvas.height;
+    if (!incrementFrame && (!hasPixels || !backing || backing.uploadedSeq >= backing.latestSeq)) {
+      return;
+    }
+    const res = addon.presentFrame(nativeWindowId, {
+      width: canvas.width,
+      height: canvas.height,
+      frameIndex: incrementFrame ? presentedFrames + 1 : Math.max(1, presentedFrames),
+      ...(hasPixels
+        ? { pixels: latest.pixels, bytesPerRow: latest.bytesPerRow, format: latest.format }
+        : {}),
+    });
+    if (res.presented && incrementFrame) {
+      presentedFrames = res.frameCount;
+    }
+    if (res.uploadedFrames !== undefined) {
+      uploadedFrames = res.uploadedFrames;
+    }
+    if (res.uploadedPixels && backing) {
+      backing.uploadedSeq = backing.latestSeq;
+    }
+    if (res.rendererName) {
+      rendererName = res.rendererName;
+    }
+  };
 
   const ensureBackingTexture = (): GPUTexture => {
     if (!backing) {
@@ -121,7 +265,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
         label: `desktop.present.${nativeWindowId}`,
         size: [w, h],
         format: backing.format,
-        usage: backing.usage,
+        usage: backing.usage | GPUTextureUsage.COPY_SRC,
       });
       backing.width = w;
       backing.height = h;
@@ -135,19 +279,25 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
       return scaleFactor;
     },
     configure(config: GPUCanvasConfiguration): undefined {
-      backing?.texture?.destroy();
+      destroyBacking(backing);
       backing = {
         device: config.device,
         format: config.format,
-        usage: config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        usage:
+          (config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC) |
+          GPUTextureUsage.COPY_SRC,
         texture: undefined,
         width: 0,
         height: 0,
+        slots: [],
+        latest: undefined,
+        latestSeq: 0,
+        uploadedSeq: 0,
       };
       return undefined;
     },
     unconfigure(): undefined {
-      backing?.texture?.destroy();
+      destroyBacking(backing);
       backing = undefined;
       return undefined;
     },
@@ -156,14 +306,8 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     },
     present(): void {
       if (disposed) return;
-      const res = addon.presentFrame(nativeWindowId, {
-        width: canvas.width,
-        height: canvas.height,
-        frameIndex: presentedFrames + 1,
-      });
-      if (res.presented) {
-        presentedFrames = res.frameCount;
-      }
+      if (backing) enqueueReadback(backing);
+      uploadLatestToSdl(true);
     },
   };
 
@@ -246,6 +390,12 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     get presentedFrames(): number {
       return presentedFrames;
     },
+    get uploadedFrames(): number {
+      return uploadedFrames;
+    },
+    get rendererName(): string {
+      return rendererName;
+    },
     get closeRequested(): boolean {
       return closeRequested;
     },
@@ -255,6 +405,14 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     host,
     window: windowHandle,
     pollEvents,
+    async flushPresent(): Promise<void> {
+      if (disposed || !backing) return;
+      const inFlight = backing.slots.flatMap((s) => (s.inFlight ? [s.inFlight] : []));
+      if (inFlight.length > 0) {
+        await Promise.allSettled(inFlight);
+      }
+      uploadLatestToSdl(false);
+    },
     dispose(): void {
       if (disposed) return;
       disposed = true;
