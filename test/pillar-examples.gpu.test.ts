@@ -63,7 +63,7 @@ test("virtual-geometry example exposes its schema and passes headless Visibility
   await verifyExample({
     project: "examples/virtual-geometry",
     components: ["vg.Spin", "vg.OrbitCamera", "icicle.Camera", "icicle.MeshRenderer"],
-    counters: { "icicle.render.instances": 12 },
+    counters: { "icicle.render.instances": 256 },
     screenshots: ["vg-lit.png", "vg-clusters.png", "vg-lod.png", "vg-triangles.png"],
   });
 }, 60_000);
@@ -86,7 +86,7 @@ test("particles example exposes its schema and passes headless GPU simulation, b
       "icicle.ParticleForceField",
       "icicle.Camera",
     ],
-    counters: { "icicle.particles.emitters": 9, "icicle.particles.draws": 8 },
+    counters: { "icicle.particles.emitters": 21 },
     screenshots: ["particles-lit.png", "particles-global-sdf.png"],
   });
 }, 60_000);

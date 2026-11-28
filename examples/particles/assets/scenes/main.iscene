@@ -17,24 +17,24 @@ enabled = true
 preset = "test"
 giIntensity = 1.25
 hysteresis = 0.9
-cascadeRadii = [10.0, 0.0, 0.0, 0.0]
+cascadeRadii = [16.0, 0.0, 0.0, 0.0]
 
 [[entities]]
 id = "camera"
 
 [entities.components."icicle.Camera"]
-clearColor = [0.06, 0.08, 0.12, 1.0]
+clearColor = [0.04, 0.06, 0.1, 1.0]
 path = "icicle.forwardPlus"
 
 [entities.components."icicle.Projection"]
 kind = "perspective"
 fovY = 0.85
 near = 0.1
-far = 120.0
+far = 160.0
 
 [entities.components."icicle.Transform"]
-translation = [0.0, 2.7, 6.4]
-rotation = [-0.14, 0.0, 0.0, 0.990152]
+translation = [0.0, 4.2, 10.6]
+rotation = [-0.15, 0.0, 0.0, 0.988686]
 
 [[entities]]
 id = "floor"
@@ -44,8 +44,8 @@ mesh = "icicle.mesh:models/stage.glb#mesh/Box"
 material = "icicle.material:materials/floor.imaterial"
 
 [entities.components."icicle.Transform"]
-translation = [0.0, -0.1, 0.0]
-scale = [14.0, 0.2, 12.0]
+translation = [0.0, -0.1, -1.5]
+scale = [24.0, 0.2, 18.0]
 
 [[entities]]
 id = "pillar-center"
@@ -81,6 +81,28 @@ translation = [-1.4, 0.6, -1.2]
 scale = [0.9, 1.2, 0.9]
 
 [[entities]]
+id = "pedestal-campfire"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/pillar.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [-5.8, 0.25, -2.5]
+scale = [1.8, 0.5, 1.8]
+
+[[entities]]
+id = "pedestal-lightning"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/stage.glb#mesh/Box"
+material = "icicle.material:materials/pillar.imaterial"
+
+[entities.components."icicle.Transform"]
+translation = [5.8, 0.55, -2.5]
+scale = [1.4, 1.1, 1.4]
+
+[[entities]]
 id = "fountain"
 
 [entities.components."icicle.ParticleSystem"]
@@ -106,7 +128,7 @@ seed = 202
 emissionScale = 1.0
 
 [entities.components."icicle.Transform"]
-translation = [-2.7, 0.25, 0.2]
+translation = [-2.9, 0.25, 0.4]
 
 [[entities]]
 id = "debris"
@@ -121,6 +143,76 @@ emissionScale = 1.0
 
 [entities.components."icicle.Transform"]
 translation = [2.4, 2.3, 0.0]
+
+[[entities]]
+id = "campfire"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/campfire.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 404
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-5.8, 0.55, -2.5]
+
+[[entities]]
+id = "explosion"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/explosion.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 505
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.9, -4.8]
+
+[[entities]]
+id = "magic_portal"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/magic_portal.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 606
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.4, -4.8]
+
+[[entities]]
+id = "weather_snow"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/weather_snow.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 707
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.6, -1.5]
+
+[[entities]]
+id = "lightning_arc"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:vfx/lightning_arc.ivfx"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 808
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [5.8, 1.45, -2.5]
 
 [[entities]]
 id = "wind-field"
@@ -152,4 +244,19 @@ direction = [0.0, 1.0, 0.0]
 enabled = 1
 
 [entities.components."icicle.Transform"]
-translation = [-2.7, 1.4, 0.2]
+translation = [-2.9, 1.4, 0.4]
+
+[[entities]]
+id = "portal-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "vortex"
+shape = "sphere"
+strength = 4.0
+radius = 2.8
+falloff = 0.8
+direction = [0.0, 1.0, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 1.4, -4.8]

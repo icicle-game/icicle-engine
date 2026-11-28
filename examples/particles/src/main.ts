@@ -5,11 +5,31 @@ import type { ViewMode } from "@icicle-engine/render";
 const status = document.querySelector<HTMLParagraphElement>("#status");
 const canvas = document.querySelector<HTMLCanvasElement>("#view") ?? undefined;
 const burstFountainBtn = document.querySelector<HTMLButtonElement>("#burst-fountain");
+const burstExplosionBtn = document.querySelector<HTMLButtonElement>("#burst-explosion");
+const burstLightningBtn = document.querySelector<HTMLButtonElement>("#burst-lightning");
 const burstDebrisBtn = document.querySelector<HTMLButtonElement>("#burst-debris");
 const pauseBtn = document.querySelector<HTMLButtonElement>("#toggle-pause");
 const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-mode]"));
+const upscaleButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>("button[data-upscale]"),
+);
+const camButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-cam]"));
 const show = (text: string) => {
   if (status) status.textContent = text;
+};
+
+const camPresets: Record<
+  string,
+  {
+    readonly translation: [number, number, number];
+    readonly rotation: [number, number, number, number];
+  }
+> = {
+  overview: { translation: [0.0, 4.2, 10.6], rotation: [-0.15, 0.0, 0.0, 0.988686] },
+  campfire: { translation: [-5.8, 2.3, 1.8], rotation: [-0.14, 0.0, 0.0, 0.990152] },
+  explosion: { translation: [0.0, 2.6, 0.2], rotation: [-0.12, 0.0, 0.0, 0.992774] },
+  portal: { translation: [-3.2, 2.4, -0.4], rotation: [-0.14, 0.0, 0.0, 0.990152] },
+  lightning: { translation: [5.8, 2.6, 1.8], rotation: [-0.12, 0.0, 0.0, 0.992774] },
 };
 
 try {
@@ -28,6 +48,21 @@ try {
   burstFountainBtn?.addEventListener("click", () => {
     void app
       .call("particles.burst", { entity: "fountain", emitter: "sparks", count: 64 })
+      .catch((e) => show(String(e)));
+  });
+
+  burstExplosionBtn?.addEventListener("click", () => {
+    void app
+      .call("particles.burst", { entity: "explosion", emitter: "shrapnel", count: 96 })
+      .catch((e) => show(String(e)));
+    void app
+      .call("particles.burst", { entity: "explosion", emitter: "fireball", count: 48 })
+      .catch((e) => show(String(e)));
+  });
+
+  burstLightningBtn?.addEventListener("click", () => {
+    void app
+      .call("particles.burst", { entity: "lightning_arc", emitter: "arc_bolts", count: 48 })
       .catch((e) => show(String(e)));
   });
 
@@ -50,6 +85,33 @@ try {
     });
   }
 
+  for (const button of upscaleButtons) {
+    button.addEventListener("click", () => {
+      const backend = button.dataset.upscale ?? "none";
+      for (const b of upscaleButtons) b.classList.toggle("active", b === button);
+      const params =
+        backend === "none"
+          ? { enabled: false }
+          : { enabled: true, backend: backend as "wgsl-fsr", quality: "quality" as const };
+      void app.call("render.set_upscaling", params).catch((e) => show(String(e)));
+    });
+  }
+
+  for (const button of camButtons) {
+    button.addEventListener("click", () => {
+      const key = button.dataset.cam ?? "overview";
+      const preset = camPresets[key];
+      if (!preset) return;
+      for (const b of camButtons) b.classList.toggle("active", b === button);
+      void app
+        .call("world.mutate_components", {
+          entity: "camera",
+          components: { "icicle.Transform": preset },
+        })
+        .catch((e) => show(String(e)));
+    });
+  }
+
   const report = async () => {
     const [stats, perf] = await Promise.all([
       app.call("particles.stats", { readback: true }),
@@ -68,7 +130,7 @@ try {
     }
     const gpuKb = (stats.gpuBytes / 1024).toFixed(1);
     show(
-      `frame ${perf.frame} | ${stats.systems} systems, ${stats.emitters} emitters, ` +
+      `frame ${perf.frame} | ${stats.systems} VFX systems, ${stats.emitters} emitters, ` +
         `${alive}/${stats.totalCapacity} alive | draws ${perf.counters["icicle.particles.draws"] ?? 0} | ` +
         `forces ${stats.forceFields} | arena ${gpuKb} KB`,
     );

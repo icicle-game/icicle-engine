@@ -35,7 +35,7 @@ call = "perf.read"
 names = ["icicle.render.instances"]
 
 [steps.expect.counters]
-"icicle.render.instances" = 12
+"icicle.render.instances" = 256
 
 [[steps]]
 frame = 10

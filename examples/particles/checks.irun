@@ -12,9 +12,9 @@ call = "particles.stats"
 readback = true
 
 [steps.expect]
-systems = 3
-emitters = 9
-forceFields = 2
+systems = 8
+emitters = 21
+forceFields = 3
 
 [[steps]]
 frame = 30
@@ -29,6 +29,18 @@ count = 48
 queued = 48
 
 [[steps]]
+frame = 31
+call = "particles.burst"
+
+[steps.params]
+entity = "explosion"
+emitter = "shrapnel"
+count = 64
+
+[steps.expect]
+queued = 64
+
+[[steps]]
 frame = 35
 call = "particles.stats"
 
@@ -37,8 +49,8 @@ entity = "fountain"
 readback = true
 
 [steps.expect]
-systems = 3
-emitters = 9
+systems = 8
+emitters = 21
 details = [
   { sceneId = "fountain", playing = true, emitters = [
     { name = "sparks", alive = { "$gte" = 1 }, collisionMode = "globalSdf" },

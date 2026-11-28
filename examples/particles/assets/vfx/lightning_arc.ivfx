@@ -1,0 +1,95 @@
+format = "icicle.vfx@1"
+boundsHalfExtent = [4.5, 4.5, 4.5]
+
+[[emitters]]
+name = "arc_bolts"
+capacity = 512
+simulationSpace = "world"
+duration = 2.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 160.0
+
+[[emitters.spawn.bursts]]
+time = 0.0
+count = 36
+cycles = 2
+interval = 0.85
+
+[emitters.shape]
+kind = "sphere"
+radius = 0.22
+
+[emitters.init]
+lifetime = [0.16, 0.34]
+speed = [6.5, 11.5]
+size = [0.06, 0.13]
+color = [0.65, 0.95, 1.0, 1.0]
+colorB = [0.35, 0.65, 1.0, 1.0]
+
+[emitters.update]
+gravity = [0.0, 0.0, 0.0]
+drag = 1.6
+alignToVelocity = true
+sizeOverLife = [[0.0, 1.2], [0.5, 0.9], [1.0, 0.0]]
+colorOverLife = [[0.0, 2.4, 3.4, 4.0, 1.0], [0.6, 0.8, 2.0, 3.6, 0.9], [1.0, 0.2, 0.6, 1.8, 0.0]]
+
+[emitters.update.turbulence]
+strength = 7.5
+frequency = 3.2
+scrollSpeed = 4.0
+
+[emitters.render]
+mode = "stretchedBillboard"
+blend = "additive"
+texture = "icicle.texture:textures/spark.png"
+softParticleFade = 0.12
+lit = false
+sortMode = "none"
+velocityStretch = 0.14
+minStretchLength = 0.14
+
+[[emitters]]
+name = "plasma_sparks"
+capacity = 512
+simulationSpace = "world"
+duration = 2.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 75.0
+
+[emitters.shape]
+kind = "sphere"
+radius = 0.35
+
+[emitters.init]
+lifetime = [0.45, 0.9]
+speed = [2.2, 4.8]
+size = [0.05, 0.09]
+color = [0.75, 0.92, 1.0, 1.0]
+colorB = [0.9, 0.55, 1.0, 1.0]
+
+[emitters.update]
+gravity = [0.0, -5.5, 0.0]
+drag = 0.8
+sizeOverLife = [[0.0, 1.0], [1.0, 0.0]]
+colorOverLife = [[0.0, 2.2, 2.8, 3.6, 1.0], [1.0, 0.4, 0.2, 1.2, 0.0]]
+
+[emitters.update.collision]
+mode = "globalSdf"
+bounce = 0.7
+friction = 0.15
+killOnHit = false
+thickness = 0.07
+
+[emitters.render]
+mode = "billboard"
+blend = "additive"
+texture = "icicle.texture:textures/spark.png"
+softParticleFade = 0.15
+lit = false
+sortMode = "none"
