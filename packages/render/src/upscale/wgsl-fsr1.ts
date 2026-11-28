@@ -186,17 +186,40 @@ fn luma(c: vec3f) -> f32 {
   return c.g * 0.5 + (c.r + c.b) * 0.25;
 }
 
+// 10x10 shared tile (8x8 workgroup + 1-pixel halo) avoids redundant 5-tap VRAM reads per pixel.
+var<workgroup> rcas_tile: array<vec4f, 100>;
+
 @compute @workgroup_size(8, 8)
-fn rcas(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x >= params.display_size.x || gid.y >= params.display_size.y) { return; }
+fn rcas(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+  @builtin(workgroup_id) wgid: vec3u,
+) {
   let dims = vec2i(params.display_size);
-  let p = vec2i(gid.xy);
-  let e_full = textureLoad(src_tex, p, 0);
-  let bt = tone(textureLoad(src_tex, clamp(p + vec2i(0, -1), vec2i(0), dims - vec2i(1)), 0).rgb);
-  let dt = tone(textureLoad(src_tex, clamp(p + vec2i(-1, 0), vec2i(0), dims - vec2i(1)), 0).rgb);
-  let et = tone(e_full.rgb);
-  let ft = tone(textureLoad(src_tex, clamp(p + vec2i(1, 0), vec2i(0), dims - vec2i(1)), 0).rgb);
-  let ht = tone(textureLoad(src_tex, clamp(p + vec2i(0, 1), vec2i(0), dims - vec2i(1)), 0).rgb);
+  let max_coord = dims - vec2i(1);
+  let tile_origin = vec2i(wgid.xy * 8u) - vec2i(1);
+  let flat_id = lid.y * 8u + lid.x;
+
+  // Cooperatively populate all 100 texels (10x10) across 64 threads before synchronizing.
+  for (var idx = flat_id; idx < 100u; idx += 64u) {
+    let tx = i32(idx % 10u);
+    let ty = i32(idx / 10u);
+    let sample_coord = clamp(tile_origin + vec2i(tx, ty), vec2i(0), max_coord);
+    let raw = textureLoad(src_tex, sample_coord, 0);
+    rcas_tile[idx] = vec4f(tone(raw.rgb), raw.a);
+  }
+  workgroupBarrier();
+
+  if (gid.x >= params.display_size.x || gid.y >= params.display_size.y) { return; }
+
+  let cx = lid.x + 1u;
+  let cy = lid.y + 1u;
+  let e_full = rcas_tile[cy * 10u + cx];
+  let bt = rcas_tile[(cy - 1u) * 10u + cx].rgb;
+  let dt = rcas_tile[cy * 10u + (cx - 1u)].rgb;
+  let et = e_full.rgb;
+  let ft = rcas_tile[cy * 10u + (cx + 1u)].rgb;
+  let ht = rcas_tile[(cy + 1u) * 10u + cx].rgb;
 
   let bL = luma(bt); let dL = luma(dt); let eL = luma(et); let fL = luma(ft); let hL = luma(ht);
   let mn4 = min(min(bL, dL), min(fL, hL));

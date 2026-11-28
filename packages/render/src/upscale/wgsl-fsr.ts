@@ -26,6 +26,8 @@ struct TemporalParams {
 @group(0) @binding(5) var prev_history: texture_2d<f32>;
 @group(0) @binding(6) var linear_sampler: sampler;
 @group(0) @binding(7) var dst_history: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var prev_depth_history: texture_2d<f32>;
+@group(0) @binding(9) var dst_depth_history: texture_storage_2d<r32float, write>;
 
 const PI = 3.14159265359;
 
@@ -185,6 +187,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
   let center_clamped = clamp(center_i, vec2i(0), render_dims - vec2i(1));
   let center_col = textureLoad(src_color, center_clamped, 0);
+  let center_depth = textureLoad(src_depth, center_clamped, 0);
   let curr_rgb = select(
     max(center_col.rgb, vec3f(0.0)),
     clamp(recon_rgb / max(recon_w, 1e-5), min_rgb, max_rgb),
@@ -194,6 +197,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
   if (params.flags.x != 0u) {
     textureStore(dst_history, gid.xy, vec4f(curr_rgb, curr_a));
+    textureStore(dst_depth_history, gid.xy, vec4f(center_depth, 0.0, 0.0, 0.0));
     return;
   }
 
@@ -204,11 +208,25 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
   if (!in_bounds) {
     textureStore(dst_history, gid.xy, vec4f(curr_rgb, curr_a));
+    textureStore(dst_depth_history, gid.xy, vec4f(center_depth, 0.0, 0.0, 0.0));
     return;
   }
 
   let hist = sample_catmull_rom(prev_history, linear_sampler, prev_pos, params.display_size);
   let hist_yc = rgb_to_ycocg(karis_forward(hist.rgb));
+
+  // Depth-based disocclusion detection: when a nearer foreground object moves away (or enters),
+  // reject stale history promptly so revealed background pixels do not ghost.
+  let prev_depth_px = clamp(vec2i(floor(prev_pos)), vec2i(0), vec2i(dst_dims) - vec2i(1));
+  let prev_depth = textureLoad(prev_depth_history, prev_depth_px, 0).r;
+  let max_d = max(prev_depth, center_depth);
+  let depth_diff = abs(prev_depth - center_depth);
+  let depth_thresh = max(0.015, 0.12 * max_d);
+  let disocclusion = select(
+    0.0,
+    saturate((depth_diff - depth_thresh) / max(depth_thresh, 1e-4)),
+    max_d > 1e-4,
+  );
 
   let mu = m1 * (1.0 / 9.0);
   let variance = max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0));
@@ -221,9 +239,11 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let motion_factor = saturate(mv_len * 0.25);
 
   // Relax variance clamping on static non-reactive pixels so thin lines and checkerboard grids lock
-  // stably across Halton jitter phases, while tightening immediately under motion or reactivity.
-  let dynamic_factor = saturate(motion_factor + reactive + motion_factor * depth_edge * 0.35);
-  let gamma = mix(2.0, 0.85, dynamic_factor);
+  // stably across Halton jitter phases, while tightening immediately under motion, disocclusion or reactivity.
+  let dynamic_factor = saturate(
+    motion_factor + reactive + disocclusion + motion_factor * depth_edge * 0.35,
+  );
+  let gamma = mix(2.0, 0.65, dynamic_factor);
   let box_min = clamp(mu - sigma * gamma, min_yc, max_yc);
   let box_max = clamp(mu + sigma * gamma, min_yc, max_yc);
   let clipped_yc = clip_aabb(hist_yc, mu, box_min, box_max);
@@ -238,8 +258,9 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let center_delta = (vec2f(center_clamped) + 0.5 - params.jitter_px) - render_pos;
   let subpixel_hit = exp(-2.5 * dot(center_delta, center_delta));
   var alpha = mix(base_alpha * 0.75, min(0.18, base_alpha * 1.4), subpixel_hit);
-  let clip_boost = mix(0.04, 0.28, saturate(motion_factor + reactive));
+  let clip_boost = mix(0.04, 0.28, saturate(motion_factor + reactive + disocclusion));
   alpha = max(alpha, saturate(max(clip_delta - 0.15, 0.0) * clip_boost));
+  alpha = max(alpha, disocclusion * 0.92);
   alpha = mix(alpha, 0.92, reactive);
 
   let clipped_tone = max(ycocg_to_rgb(clipped_yc), vec3f(0.0));
@@ -249,6 +270,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let out_a = clamp(mix(hist.a, curr_a, alpha), 0.0, 1.0);
 
   textureStore(dst_history, gid.xy, vec4f(out_rgb, out_a));
+  textureStore(dst_depth_history, gid.xy, vec4f(center_depth, 0.0, 0.0, 0.0));
 }
 `;
 
@@ -321,6 +343,10 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
         format: "rgba16float",
         size: [dw, dh],
       });
+      const depthHistory = graph.history("icicle.upscaleDepthHistory", {
+        format: "r32float",
+        size: [dw, dh],
+      });
 
       const viewKey = `${dispatch.viewId ?? "default"}:${dw}x${dh}`;
       if (dispatch.resetHistory) seededViews.delete(viewKey);
@@ -355,10 +381,17 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
         [dispatch.motionVectors, "sampled"],
         [dispatch.reactiveMask, "sampled"],
         [history.previous, "sampled"],
+        [depthHistory.previous, "sampled"],
       ];
       graph.computePass(
         "upscale.fsr.accumulate",
-        { reads, writes: [[history.current, "storage"]] },
+        {
+          reads,
+          writes: [
+            [history.current, "storage"],
+            [depthHistory.current, "storage"],
+          ],
+        },
         (pass, r) => {
           const pipe = accumulatePipe.pipeline;
           if (!pipe) return;
@@ -376,6 +409,8 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
                 { binding: 5, resource: r.texture(history.previous).createView() },
                 { binding: 6, resource: linearSampler },
                 { binding: 7, resource: r.texture(history.current).createView() },
+                { binding: 8, resource: r.texture(depthHistory.previous).createView() },
+                { binding: 9, resource: r.texture(depthHistory.current).createView() },
               ],
             }),
           );
