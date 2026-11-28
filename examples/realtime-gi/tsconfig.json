@@ -13,19 +13,7 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "isolatedDeclarations": true,
-    "composite": true,
-    "emitDeclarationOnly": true,
-    "skipLibCheck": true,
-    "rootDir": ".",
-    "outDir": ".tsbuild"
+    "skipLibCheck": true
   },
-  "include": ["src", "scripts", "vite.config.ts"],
-  "references": [
-    { "path": "../../packages/cli" },
-    { "path": "../../packages/core" },
-    { "path": "../../packages/host-browser" },
-    { "path": "../../packages/importers" },
-    { "path": "../../packages/render" },
-    { "path": "../../packages/vite" }
-  ]
+  "include": ["src", "scripts", "vite.config.ts"]
 }
