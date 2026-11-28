@@ -22,6 +22,7 @@
     { "path": "examples/particles/tsconfig.workspace.json" },
     { "path": "examples/realtime-gi/tsconfig.workspace.json" },
     { "path": "examples/showcase/tsconfig.workspace.json" },
+    { "path": "examples/ui-upscale/tsconfig.workspace.json" },
     { "path": "examples/virtual-geometry/tsconfig.workspace.json" },
     { "path": "test" }
   ]

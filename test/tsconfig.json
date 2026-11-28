@@ -16,6 +16,8 @@
     { "path": "../packages/importers" },
     { "path": "../packages/physics" },
     { "path": "../packages/physics-jolt" },
-    { "path": "../packages/render" }
+    { "path": "../packages/render" },
+    { "path": "../packages/ui" },
+    { "path": "../examples/ui-upscale/tsconfig.workspace.json" }
   ]
 }

@@ -233,6 +233,16 @@ export class UiRuntimeState {
     this.#cameraSurfaces.set(camera, surface);
   }
 
+  /** Returns the UI surface bound to Window `windowId`, if any. */
+  windowSurface(windowId: string): Optional<UiSurface> {
+    return this.#windowSurfaces.get(windowId);
+  }
+
+  /** Returns the UI surface bound to offscreen `icicle.image:<image>`, if any. */
+  imageSurface(image: number): Optional<UiSurface> {
+    return this.#imageSurfaces.get(image);
+  }
+
   removeWindowUi(windowId: string): void {
     this.#windowSurfaces.delete(windowId);
   }
