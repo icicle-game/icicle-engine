@@ -124,7 +124,15 @@ const cluster_lod_meta_word = 10u;
 @fragment fn triangles(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let vis = textureLoad(vis_buffer, texel(position), 0).r;
   if (vis == 0u) { return display(vec3f(0.0)); }
-  return display(hash_color(vis));
+  let payload = vis - 1u;
+  let entry = visible[payload >> 7u];
+  let tri = payload & 0x7fu;
+  var h = (entry.x + 1u) * 0x9e3779b9u;
+  h ^= (entry.y + 1u) * 0x85ebca6bu;
+  h ^= h >> 16u;
+  h *= 0x85ebca6bu;
+  h ^= (tri + 1u) * 0xc2b2ae35u;
+  return display(hash_color(h));
 }
 `;
 const shader: ShaderSource = {
@@ -169,7 +177,7 @@ const modes = {
   triangles: {
     entryPoint: "triangles",
     textures: ["icicle.visBuffer"] as const,
-    buffers: [] as const,
+    buffers: ["icicle.visibleClusters"] as const,
   },
 } as const;
 const bindings: Record<string, number> = {
