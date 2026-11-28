@@ -15,6 +15,7 @@ import {
   type MenuItemId,
   presetTitles,
   snapMenu,
+  upscalingMenu,
   viewModeMenu,
 } from "./editor-commands.ts";
 import { fmt, m } from "./i18n/i18n.ts";
@@ -40,7 +41,12 @@ import {
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
-import { viewModes, viewModeTitles } from "./viewport.ts";
+import {
+  upscalingBackends,
+  upscalingBackendTitles,
+  viewModes,
+  viewModeTitles,
+} from "./viewport.ts";
 import type { ViewportState } from "./viewport-host.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
@@ -327,6 +333,26 @@ function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
   );
 }
 
+/** A button showing the Upscaling backend, opening a menu to switch backend and quality preset. */
+function UpscalingMenu(props: { ui: CommandUi }): JSX.Element {
+  const backend = () =>
+    upscalingBackends.find((b) => props.ui.commands.get(`view.upscaling.${b}`).checked?.()) ??
+    "off";
+  const text = () =>
+    backend() === "off" ? m().viewport.upscaling : upscalingBackendTitles[backend()](m());
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={upscalingMenu}
+      first="view.upscaling.off"
+      menuLabel={m().viewport.upscaling}
+      label={m().viewport.upscalingButton({ mode: upscalingBackendTitles[backend()](m()) })}
+    >
+      {text()}
+    </HeaderMenu>
+  );
+}
+
 /**
  * The viewport's actions, in its Dock group's header while it is the group's active panel: tools
  * on the left, display options on the right, the statistics rightmost.
@@ -360,6 +386,7 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       <LayoutMenu ui={props.ui} />
       <CameraMenu ui={props.ui} />
       <ViewModeMenu ui={props.ui} />
+      <UpscalingMenu ui={props.ui} />
       <CommandButton ui={props.ui} id="view.stats">
         <Gauge />
       </CommandButton>

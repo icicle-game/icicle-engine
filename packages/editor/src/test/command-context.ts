@@ -11,7 +11,7 @@ import type { Profiler } from "../profiler.ts";
 import { state } from "../state.ts";
 import { userFiles } from "../user-files.ts";
 import { createUserSettings, type UserSettings } from "../user-settings.ts";
-import type { ViewMode } from "../viewport.ts";
+import { defaultViewportUpscaling, type ViewMode, type ViewportUpscaling } from "../viewport.ts";
 
 export interface TestCommandContextOptions {
   readonly apps?: Optional<Partial<AppSessions>>;
@@ -72,6 +72,7 @@ export function createTestCommandContext(options: TestCommandContextOptions = {}
       axes: state<GizmoAxes>("world"),
       gizmo: state<GizmoMode>("translate"),
       viewMode: state<ViewMode>("lit"),
+      upscaling: state<ViewportUpscaling>(defaultViewportUpscaling),
       layout: state<ViewportLayout>(defaultViewportLayout),
       stats: state(false),
       ready: () => false,

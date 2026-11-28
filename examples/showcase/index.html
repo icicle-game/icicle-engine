@@ -3,9 +3,101 @@
   <head>
     <meta charset="utf-8" />
     <title>icicle-engine: showcase</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 12px 16px;
+        background: #14161a;
+        color: #e6e9ef;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 12px;
+        background: #1e222a;
+        border: 1px solid #2e3440;
+        border-radius: 6px;
+        font-size: 13px;
+      }
+      .controls label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .controls select,
+      .controls input[type="range"] {
+        background: #14161a;
+        color: #e6e9ef;
+        border: 1px solid #3b4252;
+        border-radius: 4px;
+        padding: 3px 6px;
+      }
+      #view {
+        display: block;
+        width: 100%;
+        max-width: 1280px;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border-radius: 6px;
+      }
+      #status {
+        margin: 0;
+        font-family: ui-monospace, monospace;
+        font-size: 12px;
+        color: #9aa4b2;
+      }
+    </style>
   </head>
   <body>
-    <canvas id="view" width="640" height="360"></canvas>
+    <div class="controls" role="toolbar" aria-label="Rendering controls">
+      <label>
+        Upscaler
+        <select id="upscaler">
+          <option value="off">Off</option>
+          <option value="auto">Auto</option>
+          <option value="wgsl-fsr">FSR 2/3 (WGSL)</option>
+          <option value="wgsl-fsr1">FSR 1 (WGSL)</option>
+        </select>
+      </label>
+      <label>
+        Quality
+        <select id="quality">
+          <option value="nativeAA">Native AA (1.0x)</option>
+          <option value="ultraQuality">Ultra Quality (1.3x)</option>
+          <option value="quality" selected>Quality (1.5x)</option>
+          <option value="balanced">Balanced (1.7x)</option>
+          <option value="performance">Performance (2.0x)</option>
+          <option value="ultraPerformance">Ultra Perf (3.0x)</option>
+        </select>
+      </label>
+      <label>
+        Sharpness
+        <input id="sharpness" type="range" min="0" max="1" step="0.05" value="0.35" />
+        <span id="sharpness-value">0.35</span>
+      </label>
+      <label>
+        View Mode
+        <select id="view-mode">
+          <option value="lit">Lit</option>
+          <option value="motionVectors">Motion Vectors</option>
+          <option value="reactiveMask">Reactive Mask</option>
+          <option value="depth">Depth</option>
+          <option value="normals">Normals</option>
+          <option value="wireframe">Wireframe</option>
+          <option value="clusters">Clusters</option>
+        </select>
+      </label>
+    </div>
+    <canvas id="view" width="1280" height="720"></canvas>
     <p id="status"></p>
     <script type="module" src="./src/main.ts"></script>
   </body>

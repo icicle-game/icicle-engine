@@ -1,4 +1,4 @@
-import type { Optional, WorldOp } from "@icicle-engine/core/protocol-client";
+import type { Optional, UpscaleQuality, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { assetMutation } from "./asset-drop.ts";
 import { assetWorkspaceOf } from "./asset-workspace.ts";
@@ -36,7 +36,16 @@ import {
 } from "./user-settings.ts";
 import type { VfxEditor } from "./vfx-editor.ts";
 import { defaultVfxDoc, serializeVfxDoc } from "./vfx-graph.ts";
-import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
+import {
+  type UpscalingBackendChoice,
+  upscalingBackends,
+  upscalingBackendTitles,
+  upscalingQualities,
+  upscalingQualityTitles,
+  type ViewMode,
+  viewModes,
+  viewModeTitles,
+} from "./viewport.ts";
 import type { ViewportHost } from "./viewport-host.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
@@ -157,6 +166,8 @@ export type CommandId =
   | (typeof commandIds)[number]
   | `view.showPanel.${PanelId}`
   | `view.mode.${ViewMode}`
+  | `view.upscaling.${UpscalingBackendChoice}`
+  | `view.upscalingQuality.${UpscaleQuality}`
   | `view.split.${Split}`
   | `view.camera.${Preset}`
   | `theme.${Theme}`
@@ -203,7 +214,15 @@ export interface DockControl {
 /** The ViewportHost slice that Editor Commands read and invoke. */
 export type ViewportCommands = Pick<
   ViewportHost,
-  "axes" | "gizmo" | "viewMode" | "layout" | "stats" | "ready" | "focusSelection" | "place"
+  | "axes"
+  | "gizmo"
+  | "viewMode"
+  | "upscaling"
+  | "layout"
+  | "stats"
+  | "ready"
+  | "focusSelection"
+  | "place"
 >;
 
 /** What the commands act on: Sessions and the Host through the Apps, the Shell, and UI state. */
@@ -447,6 +466,13 @@ export const viewModeMenu: readonly MenuItemId[] = [
   "view.mode.reactiveMask",
 ];
 
+/** The viewport header's Upscaling menu: backend mode, then quality preset. */
+export const upscalingMenu: readonly MenuItemId[] = [
+  ...upscalingBackends.map((backend): CommandId => `view.upscaling.${backend}`),
+  "-",
+  ...upscalingQualities.map((quality): CommandId => `view.upscalingQuality.${quality}`),
+];
+
 /** The commands moving the Selection in the tree, keyed as VS Code moves lines and Godot nodes. */
 const moves: readonly {
   how: Move;
@@ -560,7 +586,7 @@ const panelDigits: Readonly<Partial<Record<PanelId, number>>> = {
 
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const { apps, dock, viewport, settings, profiler, layouts, clipboard, keymap, ui, shell } = ctx;
-  const { axes, gizmo, stats, viewMode, layout: viewportLayout } = viewport;
+  const { axes, gizmo, stats, viewMode, upscaling, layout: viewportLayout } = viewport;
   /** The items whose label holds what is typed, whatever its case. */
   const matching = (query: string, items: readonly QuickPickItem[]) => {
     const typed = query.trim().toLocaleLowerCase();
@@ -624,6 +650,23 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
     run: () => viewMode.set(mode),
+  });
+  const setUpscalingBackend = (backend: UpscalingBackendChoice): EditorCommand => ({
+    id: `view.upscaling.${backend}`,
+    title: upscalingBackendTitles[backend],
+    scope: ["viewport"],
+    checked: () => upscaling.get().backend === backend,
+    radio: true,
+    run: () => upscaling.set({ ...upscaling.get(), backend }),
+  });
+  const setUpscalingQuality = (quality: UpscaleQuality): EditorCommand => ({
+    id: `view.upscalingQuality.${quality}`,
+    title: upscalingQualityTitles[quality],
+    scope: ["viewport"],
+    enabled: () => upscaling.get().backend !== "off",
+    checked: () => upscaling.get().quality === quality,
+    radio: true,
+    run: () => upscaling.set({ ...upscaling.get(), quality }),
   });
   // The number pad's keys in Blender and Godot; the digits above the letters work alike.
   const presetKeys: Readonly<Record<Preset, string>> = {
@@ -937,6 +980,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => settings.viewport.set({ grid: !settings.viewport.grid() }),
     },
     ...viewModes.map(setViewMode),
+    ...upscalingBackends.map(setUpscalingBackend),
+    ...upscalingQualities.map(setUpscalingQuality),
     ...splits.map(setSplit),
     ...presets.map(setPreset),
     {

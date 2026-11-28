@@ -6,6 +6,7 @@ import {
   type InspectionClient,
   type Nullable,
   type Optional,
+  type UpscaleQuality,
 } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
@@ -75,6 +76,45 @@ export const viewModeTitles = {
 export type ViewMode = keyof typeof viewModeTitles;
 
 export const viewModes = Object.keys(viewModeTitles) as ViewMode[];
+
+/** Each Upscaling backend option shown in the Viewport header menu. */
+export const upscalingBackendTitles = {
+  off: (msg: Messages): string => msg.commands.viewUpscalingOff,
+  auto: (msg: Messages): string => msg.commands.viewUpscalingAuto,
+  wgslFsr: (msg: Messages): string => msg.commands.viewUpscalingWgslFsr,
+  wgslFsr1: (msg: Messages): string => msg.commands.viewUpscalingWgslFsr1,
+};
+
+export type UpscalingBackendChoice = keyof typeof upscalingBackendTitles;
+export const upscalingBackends = Object.keys(upscalingBackendTitles) as UpscalingBackendChoice[];
+
+const backendRpcName: Readonly<Record<Exclude<UpscalingBackendChoice, "off">, string>> = {
+  auto: "auto",
+  wgslFsr: "wgsl-fsr",
+  wgslFsr1: "wgsl-fsr1",
+};
+
+/** Each Upscaling quality preset shown in the Viewport header menu. */
+export const upscalingQualityTitles: Readonly<Record<UpscaleQuality, (msg: Messages) => string>> = {
+  nativeAA: (msg: Messages): string => msg.commands.viewUpscalingQualityNativeAA,
+  ultraQuality: (msg: Messages): string => msg.commands.viewUpscalingQualityUltraQuality,
+  quality: (msg: Messages): string => msg.commands.viewUpscalingQualityQuality,
+  balanced: (msg: Messages): string => msg.commands.viewUpscalingQualityBalanced,
+  performance: (msg: Messages): string => msg.commands.viewUpscalingQualityPerformance,
+  ultraPerformance: (msg: Messages): string => msg.commands.viewUpscalingQualityUltraPerformance,
+};
+
+export const upscalingQualities = Object.keys(upscalingQualityTitles) as UpscaleQuality[];
+
+export interface ViewportUpscaling {
+  readonly backend: UpscalingBackendChoice;
+  readonly quality: UpscaleQuality;
+}
+
+export const defaultViewportUpscaling: ViewportUpscaling = {
+  backend: "off",
+  quality: "quality",
+};
 
 export interface ViewportControl {
   /** The editor camera, none until the user first moves it. */
@@ -192,6 +232,7 @@ export function controlViewport(
     mode,
     preset,
     viewMode,
+    upscaling,
     snap,
     grid,
     carried,
@@ -205,6 +246,7 @@ export function controlViewport(
     mode: () => GizmoMode;
     preset: () => Preset;
     viewMode: () => ViewMode;
+    upscaling?: () => ViewportUpscaling;
     snap: (keys: PointerEvent) => Optional<SnapSteps>;
     grid: () => boolean;
     carried?: Optional<EditorCamera>;
@@ -408,6 +450,30 @@ export function controlViewport(
     },
     error,
   });
+  let upscalingTouched = false;
+  if (upscaling) {
+    createEffect(upscaling, {
+      effect: (setting) => {
+        if (!upscalingTouched && setting.backend === "off") return;
+        upscalingTouched = true;
+        client
+          .call(
+            "render.set_upscaling",
+            setting.backend === "off"
+              ? { window, enabled: false }
+              : {
+                  window,
+                  enabled: true,
+                  backend: backendRpcName[setting.backend],
+                  quality: setting.quality,
+                  sharpness: 0.35,
+                },
+          )
+          .catch(report);
+      },
+      error,
+    });
+  }
   let redrawing: Optional<ReturnType<typeof setTimeout>>;
   onCleanup(() => clearTimeout(redrawing));
 

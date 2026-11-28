@@ -171,6 +171,7 @@ function header(listed: HostApp[]) {
     gizmo: ctx.viewport.gizmo,
     stats: ctx.viewport.stats,
     viewMode: ctx.viewport.viewMode,
+    upscaling: ctx.viewport.upscaling,
     layout: ctx.viewport.layout,
     setApps: (a: HostApp[]) => {
       setApps(a);
@@ -286,7 +287,7 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
   const { container, viewMode } = header([hostApp("edit")]);
   const button = screen.getByRole("button", { name: "View Mode: Lit" });
   const buttons = [...container.querySelectorAll("button")];
-  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 2);
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 3);
   expect(button.getAttribute("aria-haspopup")).toBe("menu");
   expect(button.textContent).toBe("Lit");
 
@@ -329,11 +330,33 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
   );
 });
 
+test("the viewport header's Upscaling menu switches backend and quality preset", () => {
+  const { container, upscaling } = header([hostApp("edit")]);
+  const button = screen.getByRole("button", { name: "Upscaling: Off" });
+  const buttons = [...container.querySelectorAll("button")];
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 2);
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+
+  fireEvent.click(button);
+  flush();
+  screen.getByRole("menu", { name: "Upscaling" });
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "FSR 2/3 (WGSL)" }));
+  flush();
+  expect(upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
+  expect(button.getAttribute("aria-label")).toBe("Upscaling: FSR 2/3 (WGSL)");
+
+  fireEvent.click(button);
+  flush();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Performance (2.0×)" }));
+  flush();
+  expect(upscaling.get()).toEqual({ backend: "wgslFsr", quality: "performance" });
+});
+
 test("the viewport header's Layout menu, before the Camera's, shows the split and sets another, in Edit alone", () => {
   const { container, layout, setApps } = header([hostApp("edit")]);
   const button = screen.getByRole("button", { name: "Viewport Layout: One Viewport" });
   const buttons = [...container.querySelectorAll("button")];
-  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 4);
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 5);
   expect(button.getAttribute("aria-haspopup")).toBe("menu");
 
   fireEvent.click(button);
@@ -363,7 +386,7 @@ test("the viewport header's Camera menu, between the Layout's and the View Mode'
   const { container, layout, setApps } = header([hostApp("edit")]);
   const button = screen.getByRole("button", { name: "Camera: Perspective" });
   const buttons = [...container.querySelectorAll("button")];
-  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 3);
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 4);
   expect(button.textContent).toBe("Perspective");
 
   layout.set({ ...defaultViewportLayout, split: 4, focused: 2 });

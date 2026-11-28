@@ -17,10 +17,12 @@ import { type State, state } from "./state.ts";
 import type { ViewportSettings } from "./user-settings.ts";
 import {
   controlViewport,
+  defaultViewportUpscaling,
   fitWindow,
   showSelection,
   type ViewMode,
   type ViewportControl,
+  type ViewportUpscaling,
   viewModeTitles,
 } from "./viewport.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
@@ -72,6 +74,8 @@ export interface ViewportHost {
   readonly layout: State<ViewportLayout>;
   /** The focused cell's View Mode. */
   readonly viewMode: State<ViewMode>;
+  /** The focused cell's Upscaling backend and quality preset. */
+  readonly upscaling: State<ViewportUpscaling>;
   readonly axes: State<GizmoAxes>;
   readonly gizmo: State<GizmoMode>;
   readonly stats: State<boolean>;
@@ -99,6 +103,7 @@ export interface ViewportHost {
 export function createViewportHost(doc: Document, deps: ViewportHostDeps): ViewportHost {
   const layout = state(defaultViewportLayout);
   const viewModes = cellIndexes.map(() => state<ViewMode>("lit"));
+  const upscalings = cellIndexes.map(() => state<ViewportUpscaling>(defaultViewportUpscaling));
   const axes = state<GizmoAxes>("world");
   const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
@@ -164,6 +169,10 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
     viewMode: {
       get: () => (viewModes[focused()] as State<ViewMode>).get(),
       set: (mode) => viewModes[focused()]?.set(mode),
+    },
+    upscaling: {
+      get: () => (upscalings[focused()] as State<ViewportUpscaling>).get(),
+      set: (next) => upscalings[focused()]?.set(next),
     },
     canvas(appId, window) {
       const parent =
@@ -296,6 +305,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
             mode: gizmo.get,
             preset,
             viewMode: () => viewModes[i]?.get() ?? "lit",
+            upscaling: () => upscalings[i]?.get() ?? defaultViewportUpscaling,
             snap: (keys) => activeSnap(deps.settings.snap(), deps.settings.steps(), keys, deps.mac),
             grid: deps.settings.grid,
             carried,
@@ -420,6 +430,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
           mode: gizmo.get,
           preset: () => layout.get().presets[focused()] ?? "perspective",
           viewMode: () => viewModes[focused()]?.get() ?? "lit",
+          upscaling: () => upscalings[focused()]?.get() ?? defaultViewportUpscaling,
           snap: (keys) => activeSnap(deps.settings.snap(), deps.settings.steps(), keys, deps.mac),
           grid: deps.settings.grid,
           carried: previousPlay?.camera() ?? cell?.looking(),
