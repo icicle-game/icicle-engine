@@ -211,4 +211,140 @@ describe("desktop native N-API addon", () => {
     ).toThrow(RangeError);
     expect(() => raw.destroyUpscalerContext?.(-5)).toThrow(RangeError);
   });
+
+  test("executes real Vulkan Compute SPIR-V temporal upscaling on hardware GPU via fsr3 context", () => {
+    const addon = loadDesktopNativeAddon();
+    const report = addon.probeUpscalers();
+    const fsr3 = report.backends.find((b) => b.kind === "fsr3");
+    if (!fsr3?.available || !fsr3.hardwareMatch) return;
+
+    const rw = 32;
+    const rh = 18;
+    const dw = 64;
+    const dh = 36;
+    const ctxId = addon.createUpscalerContext({
+      kind: "fsr3",
+      renderWidth: rw,
+      renderHeight: rh,
+      displayWidth: dw,
+      displayHeight: dh,
+      quality: "performance",
+      hdr: true,
+      depthInverted: true,
+    });
+    expect(ctxId).toBeGreaterThan(0);
+
+    try {
+      const src1 = new Float32Array(rw * rh * 4);
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) {
+          const i = (y * rw + x) * 4;
+          src1[i] = x / (rw - 1);
+          src1[i + 1] = y / (rh - 1);
+          src1[i + 2] = 0.5;
+          src1[i + 3] = 1.0;
+        }
+      }
+      const out1 = new Float32Array(dw * dh * 4);
+      const r1 = addon.evaluateUpscaler(ctxId, {
+        renderWidth: rw,
+        renderHeight: rh,
+        displayWidth: dw,
+        displayHeight: dh,
+        jitterX: 0,
+        jitterY: 0,
+        motionScaleX: 1,
+        motionScaleY: 1,
+        deltaTimeMs: 16.6667,
+        preExposure: 1,
+        exposureScale: 1,
+        resetHistory: true,
+        cameraNear: 0.1,
+        cameraFar: 1000,
+        cameraFovY: Math.PI / 4,
+        sharpness: 0.2,
+        colorData: src1,
+        outputData: out1,
+      });
+      expect(r1.ok).toBe(true);
+      expect(r1.executed).toBe(true);
+      expect(r1.reason).toContain("Vulkan Compute");
+
+      // Center pixel should reproduce the smooth horizontal/vertical gradient and alpha = 1.
+      const mid = (Math.floor(dh / 2) * dw + Math.floor(dw / 2)) * 4;
+      expect(out1[mid]).toBeGreaterThan(0.4);
+      expect(out1[mid]).toBeLessThan(0.6);
+      expect(out1[mid + 1]).toBeGreaterThan(0.4);
+      expect(out1[mid + 1]).toBeLessThan(0.6);
+      expect(out1[mid + 2]).toBeCloseTo(0.5, 3);
+      expect(out1[mid + 3]).toBeCloseTo(1.0, 3);
+
+      // Frame 2 with uniform bright color and resetHistory=false verifies temporal accumulation + neighborhood clamp.
+      const src2 = new Float32Array(rw * rh * 4);
+      for (let i = 0; i < src2.length; i += 4) {
+        src2[i] = 0.8;
+        src2[i + 1] = 0.8;
+        src2[i + 2] = 0.8;
+        src2[i + 3] = 1.0;
+      }
+      const out2 = new Float32Array(dw * dh * 4);
+      const r2 = addon.evaluateUpscaler(ctxId, {
+        renderWidth: rw,
+        renderHeight: rh,
+        displayWidth: dw,
+        displayHeight: dh,
+        jitterX: 0.125,
+        jitterY: -0.125,
+        motionScaleX: 1,
+        motionScaleY: 1,
+        deltaTimeMs: 16.6667,
+        preExposure: 1,
+        exposureScale: 1,
+        resetHistory: false,
+        cameraNear: 0.1,
+        cameraFar: 1000,
+        cameraFovY: Math.PI / 4,
+        sharpness: 0.2,
+        colorData: src2,
+        outputData: out2,
+      });
+      expect(r2.ok).toBe(true);
+      expect(r2.executed).toBe(true);
+      expect(out2[mid]).toBeCloseTo(0.8, 3);
+
+      // Dynamic resolution resize must reallocate storage buffers and update descriptors cleanly.
+      const rw2 = 40;
+      const rh2 = 22;
+      const dw2 = 80;
+      const dh2 = 44;
+      const src3 = new Float32Array(rw2 * rh2 * 4);
+      src3.fill(0.25);
+      const out3 = new Float32Array(dw2 * dh2 * 4);
+      const r3 = addon.evaluateUpscaler(ctxId, {
+        renderWidth: rw2,
+        renderHeight: rh2,
+        displayWidth: dw2,
+        displayHeight: dh2,
+        jitterX: 0,
+        jitterY: 0,
+        motionScaleX: 1,
+        motionScaleY: 1,
+        deltaTimeMs: 16.6667,
+        preExposure: 1,
+        exposureScale: 1,
+        resetHistory: true,
+        cameraNear: 0.1,
+        cameraFar: 1000,
+        cameraFovY: Math.PI / 4,
+        sharpness: 0,
+        colorData: src3,
+        outputData: out3,
+      });
+      expect(r3.ok).toBe(true);
+      expect(r3.executed).toBe(true);
+      expect(out3[0]).toBeCloseTo(0.25, 3);
+    } finally {
+      expect(addon.destroyUpscalerContext(ctxId)).toBe(true);
+    }
+  });
 });

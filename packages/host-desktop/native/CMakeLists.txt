@@ -25,6 +25,7 @@ set(ICICLE_DESKTOP_SOURCES
   src/addon.cpp
   src/window_sdl3.cpp
   src/vulkan_probe.cpp
+  src/vulkan_compute_upscaler.cpp
   src/upscaler_registry.cpp
   src/upscaler_xess.cpp
   src/upscaler_dlss.cpp

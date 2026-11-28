@@ -65,6 +65,10 @@ struct UpscalerEvaluateParams {
   float cameraFar = 1000.0f;
   float cameraFovY = 0.785398f;
   float sharpness = 0.0f;
+  const float* colorData = nullptr;
+  size_t colorFloatCount = 0;
+  float* outputData = nullptr;
+  size_t outputFloatCount = 0;
 };
 
 struct UpscalerEvaluateResult {

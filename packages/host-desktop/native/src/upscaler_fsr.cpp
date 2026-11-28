@@ -1,6 +1,7 @@
 #include "upscaler_common.h"
 
 #include "dynlib.h"
+#include "vulkan_compute_upscaler.h"
 
 #include <cstdlib>
 #include <sstream>
@@ -139,6 +140,35 @@ class FsrContext final : public INativeUpscalerContext {
   ffxContext ctx_ = nullptr;
 };
 
+class VulkanComputeFsrContext final : public INativeUpscalerContext {
+ public:
+  explicit VulkanComputeFsrContext(std::unique_ptr<VulkanComputeUpscaler> upscaler)
+      : upscaler_(std::move(upscaler)) {}
+
+  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
+    if (!params.colorData || !params.outputData) {
+      return UpscalerEvaluateResult{
+          true,
+          false,
+          "Vulkan Compute FSR 3 context ready on " + upscaler_->deviceName() +
+              "; pass RGBA32F colorData and outputData buffers to dispatch",
+      };
+    }
+    std::string err;
+    if (!upscaler_->evaluate(params, err)) {
+      return UpscalerEvaluateResult{false, false, err};
+    }
+    return UpscalerEvaluateResult{
+        true,
+        true,
+        "Vulkan Compute dispatched on " + upscaler_->deviceName(),
+    };
+  }
+
+ private:
+  std::unique_ptr<VulkanComputeUpscaler> upscaler_;
+};
+
 class FsrBackend final : public INativeUpscalerBackend {
  public:
   explicit FsrBackend(bool fsr4) : fsr4_(fsr4) {}
@@ -148,11 +178,11 @@ class FsrBackend final : public INativeUpscalerBackend {
   UpscalerProbeEntry probe(const VulkanProbeReport& vk) const override {
     UpscalerProbeEntry e{};
     e.kind = kind();
-    e.displayName = fsr4_ ? "AMD FSR 4 (FidelityFX SDK)" : "AMD FSR 3.1 (FidelityFX SDK)";
+    e.displayName = fsr4_ ? "AMD FSR 4 (FidelityFX SDK)" : "AMD FSR 3.1 (Vulkan Compute)";
 #if defined(_WIN32)
     e.libraryName = "amd_fidelityfx_loader_vk.dll / amd_fidelityfx_loader_dx12.dll";
 #else
-    e.libraryName = fsr4_ ? "amd_fidelityfx_loader_dx12.dll (Windows-only)" : "libicicle_fsr3_vk.so";
+    e.libraryName = fsr4_ ? "amd_fidelityfx_loader_dx12.dll (Windows-only)" : "builtin-vulkan-compute";
 #endif
     e.jitterSign = 1;
     e.mipBiasOffset = -1.0;  // FSR recommends -log2(scale) - 1.0.
@@ -176,6 +206,11 @@ class FsrBackend final : public INativeUpscalerBackend {
           ? "Ready (" + api.loadedPath + ")"
           : "FidelityFX loader present but hardware requirements not met";
       closeDynLib(api.lib);
+    } else if (!fsr4_ && e.hardwareMatch) {
+      e.libraryName = "builtin-vulkan-compute";
+      e.libraryPath = "vulkan-compute-spirv";
+      e.available = true;
+      e.reason = "Ready (native Vulkan Compute temporal upscaler on " + e.hardwareDetails + ")";
     } else {
       e.available = false;
       e.reason = reason;
@@ -186,8 +221,19 @@ class FsrBackend final : public INativeUpscalerBackend {
   std::unique_ptr<INativeUpscalerContext> createContext(
       const UpscalerCreateParams& params, std::string& errorOut) const override {
     FfxApi api{};
-    if (!tryLoadFfx(fsr4_, api, errorOut)) return nullptr;
-    return std::make_unique<FsrContext>(std::move(api), params);
+    std::string ffxErr;
+    if (tryLoadFfx(fsr4_, api, ffxErr)) {
+      return std::make_unique<FsrContext>(std::move(api), params);
+    }
+    if (!fsr4_) {
+      auto vkUpscaler = VulkanComputeUpscaler::create(
+          params.renderWidth, params.renderHeight, params.displayWidth, params.displayHeight,
+          errorOut);
+      if (!vkUpscaler) return nullptr;
+      return std::make_unique<VulkanComputeFsrContext>(std::move(vkUpscaler));
+    }
+    errorOut = ffxErr;
+    return nullptr;
   }
 
  private:

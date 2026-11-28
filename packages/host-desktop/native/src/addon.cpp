@@ -599,6 +599,37 @@ napi_value fnEvaluateUpscaler(napi_env env, napi_callback_info info) {
   params.cameraFovY = static_cast<float>(readDoubleProp(env, args[1], "cameraFovY", 0.785398));
   params.sharpness = static_cast<float>(readDoubleProp(env, args[1], "sharpness", 0.0));
 
+  napi_value colorVal = nullptr;
+  if (readProp(env, args[1], "colorData", &colorVal)) {
+    bool isTyped = false;
+    if (napi_is_typedarray(env, colorVal, &isTyped) == napi_ok && isTyped) {
+      napi_typedarray_type arrType{};
+      size_t len = 0;
+      void* data = nullptr;
+      if (napi_get_typedarray_info(env, colorVal, &arrType, &len, &data, nullptr, nullptr) ==
+              napi_ok &&
+          arrType == napi_float32_array && data != nullptr) {
+        params.colorData = static_cast<const float*>(data);
+        params.colorFloatCount = len;
+      }
+    }
+  }
+  napi_value outVal = nullptr;
+  if (readProp(env, args[1], "outputData", &outVal)) {
+    bool isTyped = false;
+    if (napi_is_typedarray(env, outVal, &isTyped) == napi_ok && isTyped) {
+      napi_typedarray_type arrType{};
+      size_t len = 0;
+      void* data = nullptr;
+      if (napi_get_typedarray_info(env, outVal, &arrType, &len, &data, nullptr, nullptr) ==
+              napi_ok &&
+          arrType == napi_float32_array && data != nullptr) {
+        params.outputData = static_cast<float*>(data);
+        params.outputFloatCount = len;
+      }
+    }
+  }
+
   UpscalerEvaluateResult res = evaluateNativeUpscalerContext(id, params);
   napi_value obj = nullptr;
   napi_create_object(env, &obj);

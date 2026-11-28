@@ -162,6 +162,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           });
           const reads: Access[] = [
             [sceneColor, "sampled"],
+            [sceneColor, "copy-src"],
             [sceneDepth, "sampled"],
             [motionVectors, "sampled"],
             ...(reactiveMask ? ([[reactiveMask, "sampled"]] as Access[]) : []),
@@ -172,47 +173,57 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           const resetHistory = Boolean(view.resetHistory) || contextReset;
           const viewId = view.id;
 
-          graph.externalPass("upscale.native", { reads, writes: [[output, "storage"]] }, (r) => {
-            let executed = false;
-            try {
-              const result = activeCtx.evaluate({
-                color: r.texture(sceneColor),
-                depth: r.texture(sceneDepth),
-                motionVectors: r.texture(motionVectors),
-                ...(reactiveMask ? { reactiveMask: r.texture(reactiveMask) } : {}),
-                output: r.texture(output),
-                renderSize,
-                displaySize,
-                jitterPx: view.jitterPx ?? [0, 0],
-                motionVectorScale: [1, 1],
-                deltaTimeMs,
-                preExposure: 1,
-                exposureScale: 1,
-                resetHistory,
-                cameraNear: near,
-                cameraFar: far,
-                cameraFovY: fovY,
-                sharpness: cfg.sharpness,
-              });
-              executed = result !== false;
-            } catch {
-              executed = false;
-            }
-            if (!executed) {
-              failedNativeKeys.set(viewId, nativeKey);
-              if (nativeContexts.get(viewId)?.context === activeCtx) {
-                destroyNativeFor(viewId);
+          graph.externalPass(
+            "upscale.native",
+            {
+              reads,
+              writes: [
+                [output, "storage"],
+                [output, "copy-dst"],
+              ],
+            },
+            (r) => {
+              let executed = false;
+              try {
+                const result = activeCtx.evaluate({
+                  color: r.texture(sceneColor),
+                  depth: r.texture(sceneDepth),
+                  motionVectors: r.texture(motionVectors),
+                  ...(reactiveMask ? { reactiveMask: r.texture(reactiveMask) } : {}),
+                  output: r.texture(output),
+                  renderSize,
+                  displaySize,
+                  jitterPx: view.jitterPx ?? [0, 0],
+                  motionVectorScale: [1, 1],
+                  deltaTimeMs,
+                  preExposure: 1,
+                  exposureScale: 1,
+                  resetHistory,
+                  cameraNear: near,
+                  cameraFar: far,
+                  cameraFovY: fovY,
+                  sharpness: cfg.sharpness,
+                });
+                executed = result !== false;
+              } catch {
+                executed = false;
               }
-              fsr.warmUp();
-              fsr1.dispatchFallback(
-                r.device,
-                r.texture(sceneColor),
-                r.texture(output),
-                renderSize,
-                displaySize,
-              );
-            }
-          });
+              if (!executed) {
+                failedNativeKeys.set(viewId, nativeKey);
+                if (nativeContexts.get(viewId)?.context === activeCtx) {
+                  destroyNativeFor(viewId);
+                }
+                fsr.warmUp();
+                fsr1.dispatchFallback(
+                  r.device,
+                  r.texture(sceneColor),
+                  r.texture(output),
+                  renderSize,
+                  displaySize,
+                );
+              }
+            },
+          );
           graph.publish("icicle.upscaledColor", output);
           return;
         }

@@ -190,6 +190,10 @@ export interface NativeUpscalerEvaluateParams {
   readonly cameraFar: number;
   readonly cameraFovY: number;
   readonly sharpness: number;
+  /** Optional RGBA32F render-resolution input pixels for native compute dispatch. */
+  readonly colorData?: Optional<Float32Array>;
+  /** Optional RGBA32F display-resolution output buffer filled by native compute dispatch. */
+  readonly outputData?: Optional<Float32Array>;
 }
 
 export interface NativeUpscalerEvaluateResult {

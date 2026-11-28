@@ -7,7 +7,11 @@ import {
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
-import { createDesktopHost, runDesktopApp } from "@icicle-engine/host-desktop";
+import {
+  createDesktopHost,
+  probeDesktopUpscalers,
+  runDesktopApp,
+} from "@icicle-engine/host-desktop";
 import {
   type BakedMesh,
   camera3d,
@@ -49,7 +53,13 @@ const DesktopSceneAssets = definePlugin({
   ],
 });
 
-test("desktopHost drives RenderPlugins with upscaling enabled, falling back cleanly to WGSL FSR and presenting frames", async () => {
+test("desktopHost drives RenderPlugins with upscaling enabled, dispatching native Vulkan Compute on hardware or WGSL FSR on software", async () => {
+  const probe = probeDesktopUpscalers();
+  const expectedBackend =
+    activeAdapter === "hardware" && probe.upscalers.preferredNative
+      ? probe.upscalers.preferredNative
+      : "wgsl-fsr";
+
   const handle = createDesktopHost({
     id: "upscale-e2e",
     title: "Icicle Desktop Upscale E2E",
@@ -85,22 +95,35 @@ test("desktopHost drives RenderPlugins with upscaling enabled, falling back clea
       quality: "quality",
       sharpness: 0.2,
     });
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       handle.pollEvents();
       app.step(1 / 60);
+      await new Promise((r) => setTimeout(r, 10));
     }
     await client.call("render.ready", {});
 
     const snap = await client.call("render.graph_snapshot", {});
     expect(snap.passes.some((p) => p.feature === "icicle.upscale")).toBe(true);
+    if (expectedBackend === "fsr3") {
+      expect(snap.passes.some((p) => p.kind === "external" && p.feature === "icicle.upscale")).toBe(
+        true,
+      );
+    }
     const views = app.world.resource(RenderViews);
     const activeView = views?.views[0];
-    expect(activeView?.upscaling?.backend).toBe("wgsl-fsr");
+    expect(activeView?.upscaling?.backend).toBe(expectedBackend);
     expect(activeView?.renderSize?.[0]).toBeLessThan(320);
-    expect(handle.window.presentedFrames).toBeGreaterThanOrEqual(4);
+    expect(handle.window.presentedFrames).toBeGreaterThanOrEqual(6);
     await handle.flushPresent();
     expect(handle.window.uploadedFrames).toBeGreaterThanOrEqual(1);
     expect(handle.window.rendererName.length).toBeGreaterThan(0);
+
+    // Screenshot confirms the rendered quad survived upscaling + tonemapping without blank frames.
+    const shot = await client.call("render.screenshot", {});
+    expect(shot.width).toBe(320);
+    expect(shot.height).toBe(180);
+    expect(shot.likelyBlank).toBe(false);
+    expect(shot.failedPipelines).toBeUndefined();
   } finally {
     await app.dispose();
     handle.dispose();
