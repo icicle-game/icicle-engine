@@ -412,6 +412,169 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
   await app.dispose();
 });
 
+function twoClusterMesh(): MeshData {
+  // Two stacked non-overlapping quads: cluster 0 below y=0, cluster 1 above y=0 (2 triangles each).
+  const positions = new Float32Array([
+    -0.65, -0.75, 0, 0.65, -0.75, 0, 0.65, -0.05, 0, -0.65, -0.05, 0, -0.65, 0.05, 0, 0.65, 0.05, 0,
+    0.65, 0.75, 0, -0.65, 0.75, 0,
+  ]);
+  const normals = new Float32Array(Array.from({ length: 8 }, () => [0, 0, 1, 1, 0, 0, 1]).flat());
+  const attributes = new Uint32Array(24);
+  const uv = new Float32Array(attributes.buffer);
+  const quadUvs = [0, 1, 1, 1, 1, 0, 0, 0];
+  for (let i = 0; i < 8; i++) {
+    uv[i * 3] = quadUvs[(i % 4) * 2] as number;
+    uv[i * 3 + 1] = quadUvs[(i % 4) * 2 + 1] as number;
+    attributes[i * 3 + 2] = 0xffffffff;
+  }
+  const clusterLod = new Uint32Array(24);
+  const lodF = new Float32Array(clusterLod.buffer);
+  lodF.set([0, -0.4, 0, 1.0, 0, -0.4, 0, 1.0, 0, -1], 0);
+  clusterLod[10] = 0x300;
+  lodF.set([0, 0.4, 0, 1.0, 0, 0.4, 0, 1.0, 0, -1], 12);
+  clusterLod[22] = 0x300;
+  return {
+    bounds: new Float32Array([-0.65, -0.75, -0.01, 0.65, 0.75, 0.01]),
+    sections: [{ firstCluster: 0, clusterCount: 2, leafClusterCount: 2 }],
+    clusters: new Uint32Array([0, 0, 4, 2, 4, 6, 4, 2]),
+    clusterBounds: new Float32Array([0, -0.4, 0, 1.0, 0, 0, 1, 0.1, 0, 0.4, 0, 1.0, 0, 0, 1, 0.1]),
+    clusterLod,
+    clusterVertices: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3]),
+    positions,
+    normals,
+    attributes,
+  };
+}
+
+test("triangles View Mode produces stable per-triangle colors across stationary frames and visible-cluster index shifts", async () => {
+  const size = 64;
+  const written = new Map<string, Uint8Array>();
+  const meshBytes = encodeBakedMesh({
+    ...twoClusterMesh(),
+    sections: [
+      {
+        material: "icicle.material:mat.imaterial",
+        firstCluster: 0,
+        clusterCount: 2,
+        leafClusterCount: 2,
+      },
+    ],
+  });
+  const matBytes = new TextEncoder().encode(
+    JSON.stringify({
+      shadingModel: "icicle.pbr@1",
+      params: { baseColorFactor: [0.8, 0.3, 0.2, 1] },
+    }),
+  );
+  const Scene = definePlugin({
+    name: "vis.triangles",
+    register: [
+      memoryAssetSource("vis.triangles.files", {
+        "two-cluster.mesh": meshBytes,
+        "mat.imaterial": matBytes,
+      }),
+    ],
+  });
+
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, Scene],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      async writeImage(path, image) {
+        written.set(path, new Uint8Array(image.data));
+      },
+    },
+    configure: { "icicle.render": { width: size, height: size } },
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  app.world.spawn(...camera3d({ path: "icicle.visibilityBuffer" }), [
+    Transform,
+    { translation: [0, 0, 5] },
+  ]);
+  const meshHandle = app.assets.load("icicle.mesh:two-cluster.mesh");
+  // Spawn decoy first so culling it shifts visible-cluster indices of the stationary instances.
+  const decoy = app.world.spawn(
+    [MeshRenderer, { mesh: meshHandle }],
+    [Transform, { translation: [0, 1.65, 0] }],
+  );
+  app.world.spawn([MeshRenderer, { mesh: meshHandle }], [Transform, { translation: [-1, 0, 0] }]);
+  app.world.spawn([MeshRenderer, { mesh: meshHandle }], [Transform, { translation: [1, 0, 0] }]);
+
+  await app.assets.settled();
+  await client.call("render.set_view_mode", { mode: "triangles" });
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+
+  const capture = async (name: string) => {
+    const shot = await client.call("render.screenshot", { name });
+    expect(shot.likelyBlank).toBe(false);
+    return { hash: shot.pixelHash, pixels: written.get(shot.path) as Uint8Array };
+  };
+
+  // Stationary multi-frame stability: consecutive frames must produce identical pixel hashes.
+  const first = await capture("frame-0");
+  for (let frame = 1; frame <= 3; frame++) {
+    app.step(1 / 60);
+    const next = await capture(`frame-${frame}`);
+    expect(next.hash).toBe(first.hash);
+  }
+
+  const rgbAt = (pixels: Uint8Array, x: number, y: number): string => {
+    const o = (y * size + x) * 4;
+    return `${pixels[o]},${pixels[o + 1]},${pixels[o + 2]}`;
+  };
+
+  // Sample all 4 triangles (2 clusters x 2 triangles) on left and right instances.
+  const leftSamples: readonly (readonly [number, number])[] = [
+    [10, 23], // cluster 1, tri 1
+    [24, 29], // cluster 1, tri 0
+    [10, 35], // cluster 0, tri 1
+    [24, 41], // cluster 0, tri 0
+  ];
+  const rightSamples: readonly (readonly [number, number])[] = [
+    [40, 23],
+    [54, 29],
+    [40, 35],
+    [54, 41],
+  ];
+  const leftColors = leftSamples.map(([x, y]) => rgbAt(first.pixels, x, y));
+  const rightColors = rightSamples.map(([x, y]) => rgbAt(first.pixels, x, y));
+
+  for (const c of [...leftColors, ...rightColors]) {
+    expect(c).not.toBe("0,0,0");
+  }
+  // All 4 triangles of an instance have distinct colors, and the second instance gets distinct colors.
+  expect(new Set(leftColors).size).toBe(4);
+  expect(new Set(rightColors).size).toBe(4);
+  for (let i = 0; i < 4; i++) {
+    expect(leftColors[i]).not.toBe(rightColors[i]);
+  }
+
+  // Move decoy outside the frustum to shift visible-cluster indices; stationary instances must keep exact colors.
+  app.world.insert(decoy, Transform, { translation: [100, 0, 0] });
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const afterShift = await capture("after-shift");
+
+  const leftAfter = leftSamples.map(([x, y]) => rgbAt(afterShift.pixels, x, y));
+  const rightAfter = rightSamples.map(([x, y]) => rgbAt(afterShift.pixels, x, y));
+  expect(leftAfter).toEqual(leftColors);
+  expect(rightAfter).toEqual(rightColors);
+
+  // Entire lower band containing both stationary instances must remain bit-for-bit unchanged.
+  const bandStart = 20 * size * 4;
+  expect(afterShift.pixels.subarray(bandStart)).toEqual(first.pixels.subarray(bandStart));
+
+  await app.dispose();
+});
+
 test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occlusion/disocclusion", async () => {
   const session = await createGpuSession(navigator.gpu);
   const { device } = session;
