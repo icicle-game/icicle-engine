@@ -171,11 +171,12 @@ fn trace_global_sdf(
     if (ci >= count) { break; }
     let voxel = cfg.cascades[ci].w;
     let d = sample_global_sdf_cascade(sdf_tex, sdf_sampler, cfg, ci, p);
-    if (d <= 0.25 * voxel) {
-      let hit_t = max(t + d, t_min);
-      return SdfHit(true, d < -0.25 * voxel, hit_t, origin + dir * hit_t, ci);
+    let min_thick = 0.5 * voxel * saturate(t / voxel);
+    if (d < min_thick) {
+      let hit_t = max(t + d - min_thick, t_min);
+      return SdfHit(true, false, hit_t, origin + dir * hit_t, ci);
     }
-    t += max(d, 0.35 * voxel);
+    t += max(d, 0.25 * voxel);
   }
   return SdfHit(false, false, t_max, origin + dir * t_max, count - 1u);
 }

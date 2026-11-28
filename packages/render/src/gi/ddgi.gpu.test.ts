@@ -502,16 +502,24 @@ test("Chebyshev visibility prevents light leaking through a thin opaque wall and
     readBuf.destroy();
 
     let relocatedCount = 0;
+    let inactiveWithFallback = 0;
     let maxAbsOffset = 0;
     for (let i = 0; i < states.length; i += 4) {
       const ox = states[i] ?? 0;
       const oy = states[i + 1] ?? 0;
       const oz = states[i + 2] ?? 0;
+      const w = states[i + 3] ?? 0;
+      const isActive = w < 0.5 || (w > 1.5 && w < 2.5);
+      if (!isActive) {
+        if (w >= 0.5 && w < 1.5) inactiveWithFallback++;
+        continue;
+      }
       const maxAxis = Math.max(Math.abs(ox), Math.abs(oy), Math.abs(oz));
       if (maxAxis > maxAbsOffset) maxAbsOffset = maxAxis;
       if (maxAxis > 0.01) relocatedCount++;
     }
     expect(relocatedCount).toBeGreaterThan(0);
+    expect(inactiveWithFallback).toBeGreaterThan(0);
     expect(maxAbsOffset).toBeLessThanOrEqual(0.451);
   } finally {
     await app.dispose();
@@ -644,6 +652,183 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
     const stats = await client.call("gi.stats", {});
     expect(stats.enabled).toBe(true);
     expect(stats.meshSdf.descriptorsUsed).toBeGreaterThanOrEqual(1);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("DDGI converges without divergence at high giIntensity, keeps relocated probes stationary, avoids dark corners, and renders giProbes cleanly", async () => {
+  const files: Record<string, Uint8Array | string> = {
+    "cube.mesh": unitCubeMesh("icicle.material:neutral.imaterial"),
+    "neutral.imaterial": pbrMat([0.88, 0.88, 0.88, 1]),
+    "red.imaterial": pbrMat([0.92, 0.12, 0.1, 1]),
+    "green.imaterial": pbrMat([0.12, 0.85, 0.15, 1]),
+    "strip.imaterial": pbrMat([1.0, 0.95, 0.85, 1], [6.0, 5.0, 3.5]),
+  };
+
+  const app = await createGiTestApp(files, [64, 48]);
+  try {
+    const mesh = app.assets.load("icicle.mesh:cube.mesh");
+    const neutral = app.assets.load("icicle.material:neutral.imaterial");
+    const red = app.assets.load("icicle.material:red.imaterial");
+    const green = app.assets.load("icicle.material:green.imaterial");
+    const strip = app.assets.load("icicle.material:strip.imaterial");
+    await app.assets.settled();
+
+    const fp = app.world.resource(ForwardPlus);
+    if (fp) {
+      fp.lighting = {
+        sunDirection: [0.3, 0.9, 0.25],
+        sunColor: [4.0, 3.8, 3.4],
+        sky: [0.25, 0.45, 0.9],
+        ground: [0.05, 0.05, 0.05],
+      };
+    }
+
+    const spawnBox = (
+      pos: [number, number, number],
+      scale: [number, number, number],
+      material: number,
+    ) => {
+      const e = app.world.spawn();
+      app.world.insert(e, Transform, { translation: pos, scale });
+      app.world.insert(e, MeshRenderer, { mesh, material });
+      return e;
+    };
+
+    // Cornell-style room with thin walls and skylight opening.
+    spawnBox([0, -0.1, 0], [6.4, 0.2, 6.4], neutral); // floor
+    spawnBox([0, 4.1, -2.0], [6.4, 0.2, 2.4], neutral); // ceiling-back
+    spawnBox([0, 4.1, 2.0], [6.4, 0.2, 2.4], neutral); // ceiling-front
+    spawnBox([0, 2.0, -3.1], [6.4, 4.2, 0.2], neutral); // back wall
+    spawnBox([-3.1, 2.0, 0], [0.2, 4.2, 6.4], red); // left wall
+    spawnBox([3.1, 2.0, 0], [0.2, 4.2, 6.4], green); // right wall
+    spawnBox([-2.85, 3.4, -0.5], [0.2, 0.2, 3.2], strip); // emissive strip
+
+    app.world.spawn(
+      ...camera3d(),
+      [Projection, { fovY: 0.85, near: 0.1, far: 100 }],
+      [
+        Transform,
+        {
+          translation: [0, 2.1, 5.0],
+          rotation: lookAtQuat([0, 2.1, 5.0], [0, 1.8, -3.0]),
+        },
+      ],
+    );
+
+    // Deliberately set giIntensity = 2.0 (> 1.0) + bounceIntensity = 0.9 to test energy conservation.
+    app.world.insertResource(GlobalIllumination, {
+      ...app.world.resource(GlobalIllumination),
+      enabled: true,
+      preset: "low",
+      giIntensity: 2.0,
+      hysteresis: 0.95,
+      normalBias: 0.04,
+      viewBias: 0.1,
+      bounceIntensity: 0.9,
+      relocationEnabled: true,
+      debugProbeRadius: 0.16,
+    });
+
+    const renderer = app.world.resource(Renderer);
+    const runtime = app.world.resource(GiRuntime);
+    if (!renderer || !runtime) throw new Error("Renderer/GiRuntime missing");
+    const client = createInspectionClient(serveInspection(app));
+
+    const readProbeStates = async (): Promise<Float32Array> => {
+      const ddgi = runtime.ddgi;
+      if (!ddgi) throw new Error("DDGI missing");
+      const probeBuf = ddgi.probeBuffer;
+      const readBuf = renderer.session.createBuffer({
+        label: "test.ddgi.steadyProbes",
+        size: probeBuf.size,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const enc = renderer.session.device.createCommandEncoder();
+      enc.copyBufferToBuffer(probeBuf, 0, readBuf, 0, probeBuf.size);
+      renderer.session.device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(readBuf.getMappedRange().slice(0));
+      readBuf.unmap();
+      readBuf.destroy();
+      return out;
+    };
+
+    // Warm up to steady state.
+    const f15 = await renderFrames(app, 15);
+    const probesA = await readProbeStates();
+    const f50 = await renderFrames(app, 35);
+    const probesB = await readProbeStates();
+    const f51 = await renderFrames(app, 1);
+
+    // 1) Relocated probes must remain 100% stationary in a static scene (zero oscillation).
+    let maxProbeDelta = 0;
+    for (let i = 0; i < probesA.length; i++) {
+      const d = Math.abs((probesB[i] ?? 0) - (probesA[i] ?? 0));
+      if (d > maxProbeDelta) maxProbeDelta = d;
+    }
+    expect(maxProbeDelta).toBe(0);
+
+    // 2) Energy conservation: mean brightness at frame 50 stays bounded and does not blow up vs frame 15.
+    const lumaMean = (px: Uint8Array) => {
+      let s = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        s += 0.2126 * (px[i] ?? 0) + 0.7152 * (px[i + 1] ?? 0) + 0.0722 * (px[i + 2] ?? 0);
+      }
+      return s / (px.length / 4);
+    };
+    const l15 = lumaMean(f15);
+    const l50 = lumaMean(f50);
+    expect(l50).toBeLessThan(240);
+    expect(l50).toBeLessThan(l15 * 1.55 + 15);
+
+    // 3) Frame-to-frame stability at steady state: no abrupt cliff flickering.
+    let maxPixDiff = 0;
+    let sumPixDiff = 0;
+    for (let i = 0; i < f50.length; i += 4) {
+      const dr = Math.abs((f51[i] ?? 0) - (f50[i] ?? 0));
+      const dg = Math.abs((f51[i + 1] ?? 0) - (f50[i + 1] ?? 0));
+      const db = Math.abs((f51[i + 2] ?? 0) - (f50[i + 2] ?? 0));
+      const m = Math.max(dr, dg, db);
+      if (m > maxPixDiff) maxPixDiff = m;
+      sumPixDiff += (dr + dg + db) / 3;
+    }
+    const meanPixDiff = sumPixDiff / (f50.length / 4);
+    expect(maxPixDiff).toBeLessThanOrEqual(5);
+    expect(meanPixDiff).toBeLessThan(0.6);
+
+    // 4) Corner & interior giIrradiance check: no pure-black corner hole or blue hemi spill.
+    await client.call("render.set_view_mode", { mode: "giIrradiance" });
+    const irrad = await renderFrames(app, 2);
+    const cornerLeft = meanRegionRgb(irrad, 64, 18, 6, 26, 14);
+    const cornerRight = meanRegionRgb(irrad, 64, 38, 6, 46, 14);
+    expect(cornerLeft[0] + cornerLeft[1] + cornerLeft[2]).toBeGreaterThan(60);
+    expect(cornerRight[0] + cornerRight[1] + cornerRight[2]).toBeGreaterThan(60);
+    // Neither corner should fall back to strong blue sky hemisphere (B >> R & G).
+    expect(cornerLeft[2]).toBeLessThan(Math.max(cornerLeft[0], cornerLeft[1]) + 25);
+    expect(cornerRight[2]).toBeLessThan(Math.max(cornerRight[0], cornerRight[1]) + 25);
+
+    // 5) giProbes debug View Mode must compile cleanly (zero failedPipelines) and draw probe spheres distinct from lit.
+    await client.call("render.set_view_mode", { mode: "lit" });
+    const litRef = await renderFrames(app, 1);
+    await client.call("render.set_view_mode", { mode: "giProbes" });
+    const probesImg = await renderFrames(app, 2);
+    const failedPipelines = renderer.session.pipelines
+      .entries()
+      .filter(([, entry]) => entry.status === "failed")
+      .map(([key, entry]) => ({ key, diagnostics: entry.diagnostics }));
+    expect(failedPipelines).toEqual([]);
+    let diffPixels = 0;
+    for (let i = 0; i < litRef.length; i += 4) {
+      const m = Math.max(
+        Math.abs((probesImg[i] ?? 0) - (litRef[i] ?? 0)),
+        Math.abs((probesImg[i + 1] ?? 0) - (litRef[i + 1] ?? 0)),
+        Math.abs((probesImg[i + 2] ?? 0) - (litRef[i + 2] ?? 0)),
+      );
+      if (m > 12) diffPixels++;
+    }
+    expect(diffPixels).toBeGreaterThan(25);
   } finally {
     await app.dispose();
   }

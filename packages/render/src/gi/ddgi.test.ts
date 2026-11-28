@@ -108,10 +108,14 @@ describe("DDGI octahedral and toroidal math", () => {
     }
   });
 
-  test("all GI presets fit within Core WebGPU maxTextureDimension3D (256)", () => {
+  test("all GI presets fit within Core WebGPU maxTextureDimension3D (256) and use upgraded ray counts", () => {
     for (const spec of Object.values(giPresets)) {
       expect(spec.sdfResolution % 4).toBe(0);
       expect(spec.sdfResolution * spec.cascadeCount).toBeLessThanOrEqual(256);
     }
+    expect(giPresets.test.raysPerProbe).toBe(32);
+    expect(giPresets.low.raysPerProbe).toBe(96);
+    expect(giPresets.medium.raysPerProbe).toBe(128);
+    expect(giPresets.high.raysPerProbe).toBe(192);
   });
 });

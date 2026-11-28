@@ -197,9 +197,14 @@ function distanceAt(viewFromClip: readonly number[], d: number): number {
 
 const displayFnWesl = /* wgsl */ `
 fn display(c: vec3f) -> vec4f {
-  let mapped = c / (vec3f(1.0) + c);
-  let linear = select(pow((mapped + 0.055) / 1.055, vec3f(2.4)), mapped / 12.92, mapped <= vec3f(0.04045));
-  return vec4f(select(mapped, linear, decode_srgb), 1.0);
+  let hdr = max(c, vec3f(0.0));
+  let mapped = hdr / (vec3f(1.0) + hdr);
+  let srgb = select(
+    1.055 * pow(mapped, vec3f(1.0 / 2.4)) - 0.055,
+    mapped * 12.92,
+    mapped <= vec3f(0.0031308),
+  );
+  return vec4f(select(srgb, mapped, decode_srgb), 1.0);
 }
 `;
 
@@ -271,6 +276,7 @@ ${displayFnWesl}
       "./gi_probes.wesl": /* wgsl */ `
 import icicle_gi_debug_ddgi::{
   DdgiUniforms,
+  ddgi_probe_is_active,
   ddgi_slot_to_grid,
   ddgi_atlas_uv,
 };
@@ -306,7 +312,7 @@ const oct_verts = array<vec3f, 24>(
 struct ProbeOut {
   @builtin(position) clip: vec4f,
   @location(0) normal: vec3f,
-  @location(1) @interpolate(flat) meta: vec4u,
+  @location(1) @interpolate(flat) probe_meta: vec4u,
 }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> ProbeOut {
@@ -322,11 +328,12 @@ struct ProbeOut {
   let spacing = ddgi.cascade_origins[cascade].w;
   let grid_coord = ddgi_slot_to_grid(slot, origin_i - dims / 2, dims);
   let p_state = probes[inst];
-  let center = vec3f(grid_coord) * spacing + p_state.xyz;
+  let is_inactive = !ddgi_probe_is_active(p_state.w);
+  let center = vec3f(grid_coord) * spacing + select(p_state.xyz, vec3f(0.0), is_inactive);
 
   let local_n = normalize(oct_verts[v]);
   let world_p = center + local_n * params.radius.x;
-  let inactive = select(0u, 1u, p_state.w > 0.5);
+  let inactive = select(0u, 1u, is_inactive);
   return ProbeOut(
     params.clip_from_world * vec4f(world_p, 1.0),
     local_n,
@@ -337,13 +344,13 @@ ${displayFnWesl}
 @fragment fn fs(in: ProbeOut) -> @location(0) vec4f {
   let at = vec2i(in.clip.xy - params.viewport.xy);
   if (in.clip.z < textureLoad(scene_depth, at, 0)) { discard; }
-  if (in.meta.w != 0u) { return display(vec3f(1.0, 0.1, 0.1)); }
+  if (in.probe_meta.w != 0u) { return display(vec3f(0.95, 0.12, 0.12)); }
   let dims = vec3u(ddgi.grid_dims.xyz);
   let cols = dims.x * dims.z;
   let rows = dims.y;
-  let uv = ddgi_atlas_uv(in.meta.x, in.meta.y, cols, rows, ${DDGI_IRRADIANCE_TILE}u, normalize(in.normal));
-  let enc = textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, in.meta.z, 0.0).rgb;
-  let irrad = pow(max(enc, vec3f(0.0)), vec3f(ddgi.tuning.x)) * ddgi.params.w;
+  let uv = ddgi_atlas_uv(in.probe_meta.x, in.probe_meta.y, cols, rows, ${DDGI_IRRADIANCE_TILE}u, normalize(in.normal));
+  let lin = max(textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, in.probe_meta.z, 0.0).rgb, vec3f(0.0));
+  let irrad = lin * ddgi.params.w;
   return display(irrad);
 }
 `,

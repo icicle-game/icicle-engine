@@ -107,6 +107,14 @@ const extractGi = defineSystem({
     const cameraPos: readonly [number, number, number] = t
       ? [t[3] as number, t[7] as number, t[11] as number]
       : [0, 0, 0];
+    let cameraForward: readonly [number, number, number] = [0, 0, 0];
+    if (t) {
+      const fx = -(t[2] as number);
+      const fy = -(t[6] as number);
+      const fz = -(t[10] as number);
+      const fl = Math.hypot(fx, fy, fz);
+      if (fl > 1e-5) cameraForward = [fx / fl, fy / fl, fz / fl];
+    }
     const forwardPlus = world.resource(ForwardPlus);
     const lighting = forwardPlus?.lighting ?? {
       sunDirection: [0.4, 1, 0.3],
@@ -117,9 +125,10 @@ const extractGi = defineSystem({
     const frameIndex = runtime.giFrameIndex++;
     // Keep deterministic frame progression independent of wall-clock; Time.frame informs callers.
     void world.resource(Time);
-    globalSdf.update({ cameraPos, frameIndex });
+    globalSdf.update({ cameraPos, cameraForward, frameIndex });
     ddgi.update({
       cameraPos,
+      cameraForward,
       lighting,
       frameIndex,
       giIntensity: cfg.giIntensity,
@@ -167,8 +176,9 @@ const giStatsMethod = defineMethod({
 });
 
 /**
- * Registers `icicle.GlobalIllumination`, the frame-scoped `icicle.gi` 4-pass compute feature
- * (`gi.global_sdf` -> `gi.ddgi_trace` -> `gi.ddgi_update` -> `gi.ddgi_relocate`), and `gi.stats`.
+ * Registers `icicle.GlobalIllumination`, the frame-scoped `icicle.gi` compute feature
+ * (`gi.global_sdf` -> `gi.ddgi_relocate` -> `gi.ddgi_fallback` -> `gi.ddgi_trace` -> `gi.ddgi_update`),
+ * and `gi.stats`.
  */
 export const GiPlugin: Plugin = definePlugin({
   name: "icicle.gi",
