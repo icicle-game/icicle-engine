@@ -2,11 +2,13 @@ import {
   createInspectionClient,
   startScenePath,
   type UpscaleQuality,
+  type UpscalerKind,
 } from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 import type { ViewMode } from "@icicle-engine/render";
 
 const status = document.querySelector<HTMLParagraphElement>("#status");
+const upscalerError = document.querySelector<HTMLParagraphElement>("#upscaler-error");
 const canvas = document.querySelector<HTMLCanvasElement>("#view") ?? undefined;
 const upscalerSelect = document.querySelector<HTMLSelectElement>("#upscaler");
 const qualitySelect = document.querySelector<HTMLSelectElement>("#quality");
@@ -15,6 +17,16 @@ const sharpnessValue = document.querySelector<HTMLSpanElement>("#sharpness-value
 const viewModeSelect = document.querySelector<HTMLSelectElement>("#view-mode");
 const show = (text: string) => {
   if (status) status.textContent = text;
+};
+const showUpscalerError = (message?: string) => {
+  if (!upscalerError) return;
+  if (!message) {
+    upscalerError.hidden = true;
+    upscalerError.textContent = "";
+    return;
+  }
+  upscalerError.hidden = false;
+  upscalerError.textContent = message;
 };
 
 // Hosts the Project and runs its Game on the start Scene; agents reach it through the Relay.
@@ -30,24 +42,42 @@ try {
   // A status line from the App itself, which a production build, with no Relay, still has.
   const app = createInspectionClient(connect("main"));
 
+  let lastValidBackend = "off";
+  const syncControlDisabled = (backend: string) => {
+    if (qualitySelect) qualitySelect.disabled = backend === "off";
+    if (sharpnessInput) sharpnessInput.disabled = backend === "off";
+  };
+
   const applyUpscaling = async () => {
     const backend = upscalerSelect?.value ?? "off";
     const quality = (qualitySelect?.value ?? "quality") as UpscaleQuality;
     const sharpness = Number(sharpnessInput?.value ?? "0.35");
     if (sharpnessValue) sharpnessValue.textContent = sharpness.toFixed(2);
-    if (qualitySelect) qualitySelect.disabled = backend === "off";
-    if (sharpnessInput) sharpnessInput.disabled = backend === "off";
-    if (backend === "off") {
-      await app.call("render.set_upscaling", { window: "main", enabled: false });
-      return;
+    syncControlDisabled(backend);
+    try {
+      if (backend === "off") {
+        await app.call("render.set_upscaling", { window: "main", enabled: false });
+      } else {
+        await app.call("render.set_upscaling", {
+          window: "main",
+          enabled: true,
+          backend: backend as "auto" | UpscalerKind,
+          quality,
+          sharpness,
+        });
+      }
+      lastValidBackend = backend;
+      showUpscalerError();
+    } catch (e) {
+      // Do not fall back silently: revert the selector to the last active backend and prompt re-selection.
+      if (upscalerSelect) {
+        upscalerSelect.value = lastValidBackend;
+        upscalerSelect.focus();
+      }
+      syncControlDisabled(lastValidBackend);
+      const msg = e instanceof Error ? e.message : String(e);
+      showUpscalerError(msg);
     }
-    await app.call("render.set_upscaling", {
-      window: "main",
-      enabled: true,
-      backend: backend as "auto" | "wgsl-fsr" | "wgsl-fsr1",
-      quality,
-      sharpness,
-    });
   };
 
   const applyViewMode = async () => {

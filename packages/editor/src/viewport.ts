@@ -8,7 +8,7 @@ import {
   type Optional,
   type UpscaleQuality,
 } from "@icicle-engine/core/protocol-client";
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, onCleanup, untrack } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { dropAsset } from "./asset-drop.ts";
 import { type DroppedAsset, dragged } from "./drag.ts";
@@ -83,6 +83,12 @@ export const upscalingBackendTitles = {
   auto: (msg: Messages): string => msg.commands.viewUpscalingAuto,
   wgslFsr: (msg: Messages): string => msg.commands.viewUpscalingWgslFsr,
   wgslFsr1: (msg: Messages): string => msg.commands.viewUpscalingWgslFsr1,
+  xess: (msg: Messages): string => msg.commands.viewUpscalingXess,
+  dlss: (msg: Messages): string => msg.commands.viewUpscalingDlss,
+  fsr4: (msg: Messages): string => msg.commands.viewUpscalingFsr4,
+  fsr3: (msg: Messages): string => msg.commands.viewUpscalingFsr3,
+  directsr: (msg: Messages): string => msg.commands.viewUpscalingDirectsr,
+  metalfx: (msg: Messages): string => msg.commands.viewUpscalingMetalfx,
 };
 
 export type UpscalingBackendChoice = keyof typeof upscalingBackendTitles;
@@ -92,6 +98,12 @@ const backendRpcName: Readonly<Record<Exclude<UpscalingBackendChoice, "off">, st
   auto: "auto",
   wgslFsr: "wgsl-fsr",
   wgslFsr1: "wgsl-fsr1",
+  xess: "xess",
+  dlss: "dlss",
+  fsr4: "fsr4",
+  fsr3: "fsr3",
+  directsr: "directsr",
+  metalfx: "metalfx",
 };
 
 /** Each Upscaling quality preset shown in the Viewport header menu. */
@@ -233,6 +245,8 @@ export function controlViewport(
     preset,
     viewMode,
     upscaling,
+    onUpscalingApplied,
+    onUpscalingError,
     snap,
     grid,
     carried,
@@ -247,6 +261,8 @@ export function controlViewport(
     preset: () => Preset;
     viewMode: () => ViewMode;
     upscaling?: () => ViewportUpscaling;
+    onUpscalingApplied?: () => void;
+    onUpscalingError?: (previous: ViewportUpscaling, error: Error) => void;
     snap: (keys: PointerEvent) => Optional<SnapSteps>;
     grid: () => boolean;
     carried?: Optional<EditorCamera>;
@@ -451,11 +467,21 @@ export function controlViewport(
     error,
   });
   let upscalingTouched = false;
+  let lastAppliedUpscaling: ViewportUpscaling = upscaling
+    ? untrack(upscaling)
+    : defaultViewportUpscaling;
+  let revertingUpscaling = false;
+  let upscalingSeq = 0;
   if (upscaling) {
     createEffect(upscaling, {
       effect: (setting) => {
+        if (revertingUpscaling) {
+          revertingUpscaling = false;
+          return;
+        }
         if (!upscalingTouched && setting.backend === "off") return;
         upscalingTouched = true;
+        const seq = ++upscalingSeq;
         client
           .call(
             "render.set_upscaling",
@@ -469,7 +495,22 @@ export function controlViewport(
                   sharpness: 0.35,
                 },
           )
-          .catch(report);
+          .then(
+            () => {
+              lastAppliedUpscaling = setting;
+              if (seq === upscalingSeq) onUpscalingApplied?.();
+            },
+            (e) => {
+              if (seq !== upscalingSeq) return;
+              const err = e instanceof Error ? e : new Error(String(e));
+              if (onUpscalingError) {
+                revertingUpscaling = true;
+                onUpscalingError(lastAppliedUpscaling, err);
+              } else {
+                report(err);
+              }
+            },
+          );
       },
       error,
     });

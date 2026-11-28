@@ -758,3 +758,55 @@ test("hides, replaces and rebinds live DOM clones when the Host swaps taken canv
   editClone.dispatchEvent(contextMenu);
   expect(contextMenu.defaultPrevented).toBe(true);
 });
+
+test("rejecting an unavailable upscaler reverts selection, surfaces an overlay error, and clears on valid re-selection", async () => {
+  const { host, appsList, editSession, report } = setUp();
+  const edit = fakeSession(report);
+  const baseCall = edit.session.client.call;
+  edit.session.client.call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "render.set_upscaling" && (params as { backend?: string }).backend === "xess") {
+      throw new IcicleError(
+        "icicle.bad_state",
+        'Upscaler "xess" is unavailable. Please choose another upscaler.',
+      );
+    }
+    return baseCall(method, params as never);
+  }) as unknown as typeof baseCall;
+
+  host.canvas("edit", "main");
+  appsList.set([hostApp("edit")]);
+  editSession.set(edit.session);
+  flush();
+
+  // First select a valid backend and let its RPC settle.
+  host.upscaling.set({ backend: "wgslFsr", quality: "quality" });
+  flush();
+  await vi.waitFor(() =>
+    expect(edit.calls.some((c) => c.method === "render.set_upscaling")).toBe(true),
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  expect(host.upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
+  expect(host.overlayError()).toBeUndefined();
+
+  // Now select an unavailable native backend: must revert to wgslFsr and show the error without falling back.
+  host.upscaling.set({ backend: "xess", quality: "quality" });
+  flush();
+  await vi.waitFor(() => {
+    expect(host.upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
+    expect(host.overlayError()).toEqual({
+      appId: "edit",
+      message: 'Upscaler "xess" is unavailable. Please choose another upscaler.',
+    });
+  });
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining("xess") }),
+  );
+
+  // Re-selecting a supported backend clears the overlay error.
+  host.upscaling.set({ backend: "wgslFsr1", quality: "balanced" });
+  flush();
+  await vi.waitFor(() => {
+    expect(host.upscaling.get()).toEqual({ backend: "wgslFsr1", quality: "balanced" });
+    expect(host.overlayError()).toBeUndefined();
+  });
+});

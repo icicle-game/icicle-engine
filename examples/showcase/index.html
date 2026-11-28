@@ -55,6 +55,18 @@
         font-size: 12px;
         color: #9aa4b2;
       }
+      #upscaler-error {
+        margin: 0;
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid #bf616a;
+        background: #3b1d22;
+        color: #f8d7da;
+        font-size: 13px;
+      }
+      #upscaler-error[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
@@ -64,8 +76,18 @@
         <select id="upscaler">
           <option value="off">Off</option>
           <option value="auto">Auto</option>
-          <option value="wgsl-fsr">FSR 2/3 (WGSL)</option>
-          <option value="wgsl-fsr1">FSR 1 (WGSL)</option>
+          <optgroup label="Cross-Platform (WGSL)">
+            <option value="wgsl-fsr">FSR 2/3 (WGSL)</option>
+            <option value="wgsl-fsr1">FSR 1 (WGSL)</option>
+          </optgroup>
+          <optgroup label="Native (Desktop)">
+            <option value="xess">Intel XeSS</option>
+            <option value="dlss">NVIDIA DLSS</option>
+            <option value="fsr4">AMD FSR 4</option>
+            <option value="fsr3">AMD FSR 3</option>
+            <option value="directsr">Microsoft DirectSR</option>
+            <option value="metalfx">Apple MetalFX</option>
+          </optgroup>
         </select>
       </label>
       <label>
@@ -97,6 +119,7 @@
         </select>
       </label>
     </div>
+    <p id="upscaler-error" role="alert" hidden></p>
     <canvas id="view" width="1280" height="720"></canvas>
     <p id="status"></p>
     <script type="module" src="./src/main.ts"></script>

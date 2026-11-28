@@ -468,7 +468,18 @@ export const viewModeMenu: readonly MenuItemId[] = [
 
 /** The viewport header's Upscaling menu: backend mode, then quality preset. */
 export const upscalingMenu: readonly MenuItemId[] = [
-  ...upscalingBackends.map((backend): CommandId => `view.upscaling.${backend}`),
+  "view.upscaling.off",
+  "view.upscaling.auto",
+  "-",
+  "view.upscaling.wgslFsr",
+  "view.upscaling.wgslFsr1",
+  "-",
+  "view.upscaling.xess",
+  "view.upscaling.dlss",
+  "view.upscaling.fsr4",
+  "view.upscaling.fsr3",
+  "view.upscaling.directsr",
+  "view.upscaling.metalfx",
   "-",
   ...upscalingQualities.map((quality): CommandId => `view.upscalingQuality.${quality}`),
 ];

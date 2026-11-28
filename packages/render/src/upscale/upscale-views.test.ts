@@ -219,3 +219,41 @@ test("render.set_upscaling and render.view_info expose renderSize and upscaler m
 
   await app.dispose();
 });
+
+test("explicit unavailable backend rejects without fallback and preserves previous upscaling", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, RenderViewsPlugin] });
+  await app.start();
+  const views = createRenderViews({
+    windows: new Map([["main", texture(640, 360)]]),
+    paths: [{ id: "icicle.forwardPlus", features: [] }],
+  });
+  app.world.insertResource(RenderViews, views);
+  app.world.spawn(...camera3d());
+  app.step(1 / 60);
+
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("render.set_upscaling", {
+    enabled: true,
+    backend: "wgsl-fsr",
+    quality: "quality",
+  });
+  expect(views.views[0]?.upscaling?.backend).toBe("wgsl-fsr");
+
+  for (const unavailable of ["xess", "dlss", "fsr4", "fsr3", "directsr", "metalfx"] as const) {
+    await expect(
+      client.call("render.set_upscaling", {
+        enabled: true,
+        backend: unavailable,
+        quality: "quality",
+      }),
+    ).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+      path: "backend",
+    });
+  }
+
+  // Previous valid selection must stay untouched (no silent fallback or reset).
+  expect(views.views[0]?.upscaling?.backend).toBe("wgsl-fsr");
+
+  await app.dispose();
+});

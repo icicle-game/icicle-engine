@@ -196,6 +196,49 @@ interface TemporalViewState {
   forceReset: boolean;
 }
 
+function availableUpscalersOf(
+  nativeUpscaler: Optional<NativeUpscaler>,
+  adapterInfo: Optional<GPUAdapterInfo>,
+): UpscalerKind[] {
+  const list: UpscalerKind[] = [];
+  if (nativeUpscaler?.isSupported(adapterInfo)) list.push(nativeUpscaler.kind);
+  list.push("wgsl-fsr", "wgsl-fsr1");
+  return list;
+}
+
+function assertUpscalerAvailable(
+  requested: "auto" | UpscalerKind,
+  nativeUpscaler: Optional<NativeUpscaler>,
+  adapterInfo: Optional<GPUAdapterInfo>,
+): void {
+  if (
+    requested === "auto" ||
+    requested === "none" ||
+    requested === "wgsl-fsr" ||
+    requested === "wgsl-fsr1"
+  ) {
+    return;
+  }
+  const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
+  if (nativeReady && nativeUpscaler && nativeUpscaler.kind === requested) {
+    return;
+  }
+  const available = availableUpscalersOf(nativeUpscaler, adapterInfo);
+  const reason = !nativeUpscaler
+    ? "no native upscaler is loaded on this host"
+    : nativeUpscaler.kind !== requested
+      ? `loaded native backend is "${nativeUpscaler.kind}"${nativeReady ? "" : " (unsupported on current GPU/OS)"}`
+      : "not supported on the current GPU/OS environment";
+  throw new IcicleError(
+    "icicle.bad_state",
+    `Upscaler "${requested}" is unavailable (${reason}). Available backends: ${available.join(", ")}. Please choose another upscaler.`,
+    {
+      path: "backend",
+      hint: `Choose one of: ${available.join(", ")}, or "auto".`,
+    },
+  );
+}
+
 function resolveUpscalingFor(
   options: Optional<UpscalingOptions>,
   width: number,
@@ -216,11 +259,10 @@ function resolveUpscalingFor(
     backend = requested;
   } else if (requested === "auto") {
     backend = nativeReady && nativeUpscaler ? nativeUpscaler.kind : "wgsl-fsr";
+  } else if (nativeReady && nativeUpscaler && nativeUpscaler.kind === requested) {
+    backend = nativeUpscaler.kind;
   } else {
-    backend =
-      nativeReady && nativeUpscaler && nativeUpscaler.kind === requested
-        ? nativeUpscaler.kind
-        : "wgsl-fsr";
+    return undefined;
   }
 
   const quality: UpscaleQuality = options.quality ?? "quality";
@@ -434,8 +476,12 @@ export function createRenderViews(
     },
     setUpscaling(window, next, camera) {
       const key = camera === undefined ? `window:${window}` : `camera:${camera}`;
-      if (!next?.enabled || next.backend === "none") upscalingSettings.delete(key);
-      else upscalingSettings.set(key, next);
+      if (!next?.enabled || next.backend === "none") {
+        upscalingSettings.delete(key);
+      } else {
+        assertUpscalerAvailable(next.backend ?? "auto", options?.upscaler, options?.adapterInfo);
+        upscalingSettings.set(key, next);
+      }
       resolve();
     },
     hasOverride(window) {

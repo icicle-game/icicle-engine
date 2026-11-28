@@ -109,6 +109,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
   const stats = state(false);
   const gamePercent = state(100);
   const shownStats = state<Optional<ViewportStats>>(undefined);
+  const upscalingError = state<Optional<ViewportError>>(undefined);
 
   const viewportElement = doc.createElement("div");
   viewportElement.className = "frames";
@@ -214,6 +215,8 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
     },
     overlayError() {
       const shown = deps.apps.shown();
+      const upscaleErr = upscalingError.get();
+      if (upscaleErr && upscaleErr.appId === shown) return upscaleErr;
       const message = deps.apps.apps().find((a) => a.appId === shown)?.lastError;
       return message === undefined ? undefined : { appId: shown, message };
     },
@@ -306,6 +309,12 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
             preset,
             viewMode: () => viewModes[i]?.get() ?? "lit",
             upscaling: () => upscalings[i]?.get() ?? defaultViewportUpscaling,
+            onUpscalingApplied: () => upscalingError.set(undefined),
+            onUpscalingError: (previous, err) => {
+              upscalings[i]?.set(previous);
+              upscalingError.set({ appId: "edit", message: err.message });
+              deps.report(err);
+            },
             snap: (keys) => activeSnap(deps.settings.snap(), deps.settings.steps(), keys, deps.mac),
             grid: deps.settings.grid,
             carried,
@@ -431,6 +440,12 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
           preset: () => layout.get().presets[focused()] ?? "perspective",
           viewMode: () => viewModes[focused()]?.get() ?? "lit",
           upscaling: () => upscalings[focused()]?.get() ?? defaultViewportUpscaling,
+          onUpscalingApplied: () => upscalingError.set(undefined),
+          onUpscalingError: (previous, err) => {
+            upscalings[focused()]?.set(previous);
+            upscalingError.set({ appId: "play", message: err.message });
+            deps.report(err);
+          },
           snap: (keys) => activeSnap(deps.settings.snap(), deps.settings.steps(), keys, deps.mac),
           grid: deps.settings.grid,
           carried: previousPlay?.camera() ?? cell?.looking(),

@@ -340,6 +340,16 @@ test("the viewport header's Upscaling menu switches backend and quality preset",
   fireEvent.click(button);
   flush();
   screen.getByRole("menu", { name: "Upscaling" });
+  for (const label of [
+    "Intel XeSS",
+    "NVIDIA DLSS",
+    "AMD FSR 4",
+    "AMD FSR 3",
+    "Microsoft DirectSR",
+    "Apple MetalFX",
+  ]) {
+    screen.getByRole("menuitemradio", { name: label });
+  }
   fireEvent.click(screen.getByRole("menuitemradio", { name: "FSR 2/3 (WGSL)" }));
   flush();
   expect(upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
