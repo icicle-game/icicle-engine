@@ -239,6 +239,7 @@ export {
 } from "./materials/shading-model.ts";
 export {
   createParticleRenderer,
+  depthCameraFromView,
   type ParticleDrawEntry,
   type ParticleMeshBinding,
   type ParticleRenderer,
@@ -246,6 +247,7 @@ export {
 } from "./particles/render.ts";
 export {
   createParticleSimulator,
+  type DepthHistoryCamera,
   EMITTER_CONFIG_BYTES,
   EMITTER_COUNTER_BYTES,
   EMITTER_INDIRECT_BYTES,
@@ -266,6 +268,16 @@ export {
   type ReadbackParticle,
   SUB_EMITTER_EVENT_BYTES,
 } from "./particles/sim.ts";
+export {
+  createParticleBitonicSorter,
+  type ParticleBitonicSorter,
+  type PlannedSortBatch,
+  SORT_ENTRY_BYTES,
+  SORT_LOCAL_BLOCK,
+  SORT_WORKGROUP_SIZE,
+  type SortBatchSpec,
+  type SortCamera,
+} from "./particles/sort.ts";
 export {
   type BakedColorCurve,
   type BakedSizeCurve,

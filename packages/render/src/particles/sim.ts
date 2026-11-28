@@ -35,6 +35,8 @@ declare module "@icicle-engine/gpu" {
     "icicle.particleIndirect": GraphBuffer;
     /** Per-emitter 640B packed simulation & rendering config records (`array<EmitterGpuConfig>`). */
     "icicle.particleConfigs": GraphBuffer;
+    /** Primary 3D View depth texture carried across frames for screen-space particle collision. */
+    "icicle.particleDepthHistory": GraphTexture;
   }
 }
 
@@ -512,6 +514,14 @@ struct DispatchEmitterUniform {
   pad2: u32,
 }
 
+struct DepthCollisionUniform {
+  prev_clip_from_world: mat4x4f,
+  prev_world_from_clip: mat4x4f,
+  prev_camera_pos_valid: vec4f,
+  dims_params: vec4f,
+  prev_camera_fwd: vec4f,
+}
+
 @group(0) @binding(0) var<uniform> sim_frame: SimFrameUniform;
 @group(0) @binding(1) var<storage, read> configs: array<EmitterGpuConfig>;
 @group(0) @binding(2) var<storage, read> force_fields: array<ForceFieldGpu>;
@@ -525,6 +535,16 @@ struct DispatchEmitterUniform {
 @group(1) @binding(2) var global_sdf_sampler: sampler;
 
 @group(2) @binding(0) var<uniform> dispatch_em: DispatchEmitterUniform;
+
+@group(3) @binding(0) var<uniform> depth_col: DepthCollisionUniform;
+@group(3) @binding(1) var prev_depth: texture_depth_2d;
+
+fn unproject_depth(px: vec2i, z: f32, dims: vec2f) -> vec3f {
+  let uv = (vec2f(px) + vec2f(0.5)) / dims;
+  let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+  let h = depth_col.prev_world_from_clip * ndc;
+  return h.xyz / h.w;
+}
 
 @compute @workgroup_size(${WORKGROUP_SIZE}) fn init_dead(@builtin(global_invocation_id) id: vec3u) {
   let e = dispatch_em.emitter_index;
@@ -890,7 +910,6 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
   p.rotation += p.angular_vel * dt;
 
   // Collision (evaluated in world space, mapped back to local space when needed)
-  // shortcut: depthBuffer collision mode (2u) is a no-op until a previous-frame depth history pass is wired.
   let col_mode = cfg.shape_meta.z;
   let bounce = cfg.collision_params.x;
   let friction = cfg.collision_params.y;
@@ -908,6 +927,85 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
       w_pos -= n * d;
       hit = true;
       hit_normal = n;
+    }
+  } else if (col_mode == 2u && depth_col.prev_camera_pos_valid.w > 0.5) {
+    // Screen-space collision against previous frame's Reversed-Z depth buffer
+    let clip = depth_col.prev_clip_from_world * vec4f(w_pos, 1.0);
+    if (clip.w > 1e-5) {
+      let ndc = clip.xyz / clip.w;
+      let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+      if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0 && ndc.z > 0.0 && ndc.z < 1.0) {
+        let dims = depth_col.dims_params.xy;
+        let max_px = vec2i(dims) - vec2i(1);
+        let px = clamp(vec2i(floor(uv * dims)), vec2i(0), max_px);
+        let scene_z = textureLoad(prev_depth, px, 0);
+        if (scene_z > 0.0) {
+          let surf_w = unproject_depth(px, scene_z, dims);
+          let cam_pos = depth_col.prev_camera_pos_valid.xyz;
+          let cam_fwd = depth_col.prev_camera_fwd.xyz;
+          let is_ortho = depth_col.dims_params.z > 0.5;
+          let to_part = w_pos - cam_pos;
+          let ray_len = length(to_part);
+          let ray_dir = select(
+            select(cam_fwd, to_part / ray_len, ray_len > 1e-5),
+            cam_fwd,
+            is_ortho,
+          );
+          let dist_part = dot(to_part, ray_dir);
+          let dist_surf = dot(surf_w - cam_pos, ray_dir);
+          let dist_prev = dot(world_pos0 - cam_pos, ray_dir);
+          let penetration = dist_part - dist_surf;
+          let thick = max(thickness, 0.01);
+          let max_pen = thick + length(w_vel) * dt;
+          if (penetration > -thick && penetration <= max_pen && (dist_prev - dist_surf) <= thick) {
+            let px_l = vec2i(max(px.x - 1, 0), px.y);
+            let px_r = vec2i(min(px.x + 1, max_px.x), px.y);
+            let px_u = vec2i(px.x, max(px.y - 1, 0));
+            let px_d = vec2i(px.x, min(px.y + 1, max_px.y));
+
+            let z_l = textureLoad(prev_depth, px_l, 0);
+            let z_r = textureLoad(prev_depth, px_r, 0);
+            let z_u = textureLoad(prev_depth, px_u, 0);
+            let z_d = textureLoad(prev_depth, px_d, 0);
+
+            let use_r = (px_r.x != px.x) && (z_r > 0.0) &&
+              ((px_l.x == px.x) || (z_l <= 0.0) || (abs(z_r - scene_z) < abs(z_l - scene_z)));
+            let use_d = (px_d.y != px.y) && (z_d > 0.0) &&
+              ((px_u.y == px.y) || (z_u <= 0.0) || (abs(z_d - scene_z) < abs(z_u - scene_z)));
+
+            var dx = vec3f(0.0);
+            if (use_r) {
+              dx = unproject_depth(px_r, z_r, dims) - surf_w;
+            } else if (px_l.x != px.x && z_l > 0.0) {
+              dx = surf_w - unproject_depth(px_l, z_l, dims);
+            }
+            var dy = vec3f(0.0);
+            if (use_d) {
+              dy = unproject_depth(px_d, z_d, dims) - surf_w;
+            } else if (px_u.y != px.y && z_u > 0.0) {
+              dy = surf_w - unproject_depth(px_u, z_u, dims);
+            }
+
+            let to_cam_raw = select(cam_pos - surf_w, -cam_fwd, is_ortho);
+            let to_cam = select(vec3f(0.0, 0.0, 1.0), normalize(to_cam_raw), length(to_cam_raw) > 1e-5);
+            let raw_n = cross(dx, dy);
+            let n_len = length(raw_n);
+            var n = select(to_cam, raw_n / n_len, n_len > 1e-6);
+            if (dot(n, to_cam) < 0.0) {
+              n = -n;
+            }
+
+            if (penetration > 0.0 || dot(w_vel, n) < 0.0) {
+              let push = dot(surf_w - w_pos, n) + thick;
+              if (push > 0.0) {
+                w_pos += n * push;
+              }
+              hit = true;
+              hit_normal = n;
+            }
+          }
+        }
+      }
     }
   } else if (col_mode == 3u && sdf_cfg.info.x > 0u) {
     // Global SDF 3D collision
@@ -1049,6 +1147,17 @@ export interface ReadbackParticle {
   readonly seedRibbon: number;
 }
 
+export interface DepthHistoryCamera {
+  readonly viewId: string;
+  readonly width: number;
+  readonly height: number;
+  readonly clipFromWorld: readonly number[];
+  readonly worldFromClip: readonly number[];
+  readonly cameraPos: readonly [number, number, number];
+  readonly cameraForward: readonly [number, number, number];
+  readonly isOrtho: boolean;
+}
+
 export interface ParticleSimulatorOptions {
   readonly session: GpuSession;
   readonly initialParticleCapacity?: Optional<number>;
@@ -1066,10 +1175,14 @@ export interface ParticleSimulator {
   readonly countersBuffer: GPUBuffer;
   readonly indirectBuffer: GPUBuffer;
   readonly configsBuffer: GPUBuffer;
+  readonly depthHistoryViewId: Optional<string>;
+  readonly depthHistorySize: Optional<readonly [number, number]>;
   allocate(capacity: number): ParticleEmitterHandle;
   free(handle: ParticleEmitterHandle): void;
   setEmitter(handle: ParticleEmitterHandle, params: ParticleEmitterFrameParams): void;
   setForceFields(fields: readonly ParticleForceFieldInput[]): void;
+  setDepthHistoryCamera(camera: Optional<DepthHistoryCamera>): void;
+  markDepthHistoryWritten(viewId: string, width: number, height: number): void;
   markReset(handle: ParticleEmitterHandle): void;
   readCounters(handle: ParticleEmitterHandle): Promise<ParticleCounterSnapshot>;
   readParticles(handle: ParticleEmitterHandle): Promise<ReadbackParticle[]>;
@@ -1087,6 +1200,7 @@ interface EmitterSlotState {
   topoDepth: number;
   needsInit: boolean;
   isRibbon: boolean;
+  hasDepthCollision: boolean;
 }
 
 function packEmitterConfig(
@@ -1302,6 +1416,15 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   let forceFieldCount = 0;
   let forceFieldsDirty = false;
 
+  const DEPTH_COL_UNIFORM_BYTES = 176; // 2 * mat4x4f + 3 * vec4f
+  const depthColCpu = new Float32Array(DEPTH_COL_UNIFORM_BYTES / 4);
+  let currentDepthCamera: Optional<DepthHistoryCamera>;
+  let prevDepthCamera: Optional<DepthHistoryCamera>;
+  let wroteDepthThisFrame = false;
+  let wroteDepthDims: Optional<readonly [number, number]>;
+  let activeDepthViewId: Optional<string>;
+  let activeDepthSize: Optional<readonly [number, number]>;
+
   const createDispatchUniforms = (eCap: number): GPUBuffer => {
     const buf = session.createBuffer({
       label: "icicle.particles.dispatchUniforms",
@@ -1391,6 +1514,17 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     addressModeV: "clamp-to-edge",
     addressModeW: "clamp-to-edge",
   });
+  const depthCollisionUniform = session.createBuffer({
+    label: "icicle.particles.depthCollisionUniform",
+    size: DEPTH_COL_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const dummyDepthTex = session.createTexture({
+    label: "icicle.particles.dummyDepthTex",
+    format: "depth32float",
+    size: [1, 1, 1],
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
 
   // Shader compilation
   const libraries = new ShaderLibraries();
@@ -1439,6 +1573,17 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       { binding: 0, visibility: computeStage, buffer: { type: "uniform", hasDynamicOffset: true } },
     ],
   });
+  const depthGroup3Layout = device.createBindGroupLayout({
+    label: "icicle.particles.sim.g3",
+    entries: [
+      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      {
+        binding: 1,
+        visibility: computeStage,
+        texture: { sampleType: "depth", viewDimension: "2d" },
+      },
+    ],
+  });
 
   const dummySdfGroup = device.createBindGroup({
     label: "icicle.particles.dummySdfGroup",
@@ -1449,6 +1594,14 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       { binding: 2, resource: sdfSampler },
     ],
   });
+  const dummyDepthGroup = device.createBindGroup({
+    label: "icicle.particles.dummyDepthGroup",
+    layout: depthGroup3Layout,
+    entries: [
+      { binding: 0, resource: { buffer: depthCollisionUniform } },
+      { binding: 1, resource: dummyDepthTex.createView() },
+    ],
+  });
 
   const controlPipeLayout = device.createPipelineLayout({
     label: "icicle.particles.controlLayout",
@@ -1456,7 +1609,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   });
   const simPipeLayout = device.createPipelineLayout({
     label: "icicle.particles.simLayout",
-    bindGroupLayouts: [simGroup0Layout, sdfGroup1Layout, dispatchGroup2Layout],
+    bindGroupLayouts: [simGroup0Layout, sdfGroup1Layout, dispatchGroup2Layout, depthGroup3Layout],
   });
 
   const pipePrepareSpawn = session.pipelines.compute(`icicle.particles.prepare_spawn/${tier}`, {
@@ -1630,7 +1783,13 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     const emitterSlot = freeEmitterSlots.pop() as number;
     const particleBase = allocateRange(cap);
     const handle: ParticleEmitterHandle = { emitterSlot, particleBase, capacity: cap };
-    activeEmitters.set(emitterSlot, { handle, topoDepth: 0, needsInit: true, isRibbon: false });
+    activeEmitters.set(emitterSlot, {
+      handle,
+      topoDepth: 0,
+      needsInit: true,
+      isRibbon: false,
+      hasDepthCollision: false,
+    });
     totalAllocatedCapacity += cap;
     return handle;
   }
@@ -1653,6 +1812,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     if (!slot) return;
     slot.topoDepth = params.emitter.topoDepth;
     slot.isRibbon = params.emitter.render.mode === "ribbon";
+    slot.hasDepthCollision = params.emitter.update.collision.mode === "depthBuffer";
     if (params.reset) slot.needsInit = true;
     packEmitterConfig(
       configF32,
@@ -1663,6 +1823,23 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     );
     configsDirty = true;
     pendingSim = true;
+  }
+
+  function setDepthHistoryCamera(camera: Optional<DepthHistoryCamera>): void {
+    currentDepthCamera = camera;
+  }
+
+  function markDepthHistoryWritten(viewId: string, width: number, height: number): void {
+    if (viewId !== activeDepthViewId) return;
+    wroteDepthThisFrame = true;
+    wroteDepthDims = [width, height];
+  }
+
+  function anyDepthCollision(): boolean {
+    for (const s of activeEmitters.values()) {
+      if (s.hasDepthCollision) return true;
+    }
+    return false;
   }
 
   function markReset(handle: ParticleEmitterHandle): void {
@@ -1713,9 +1890,47 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       "icicle.particleCounters",
       "icicle.particleIndirect",
       "icicle.particleConfigs",
+      "icicle.particleDepthHistory",
     ],
     setup(graph: GraphBuilder) {
-      if (activeEmitters.size === 0) return;
+      if (activeEmitters.size === 0) {
+        wroteDepthThisFrame = false;
+        wroteDepthDims = undefined;
+        prevDepthCamera = undefined;
+        activeDepthViewId = undefined;
+        activeDepthSize = undefined;
+        return;
+      }
+
+      const prevWroteDepth = wroteDepthThisFrame;
+      const prevWroteDims = wroteDepthDims;
+      wroteDepthThisFrame = false;
+      wroteDepthDims = undefined;
+
+      const hasDepthCol = anyDepthCollision();
+      const depthCam =
+        hasDepthCol &&
+        currentDepthCamera &&
+        currentDepthCamera.width > 0 &&
+        currentDepthCamera.height > 0
+          ? currentDepthCamera
+          : undefined;
+      let prevDepthH: Optional<GraphTexture>;
+      let curDepthH: Optional<GraphTexture>;
+      if (depthCam) {
+        const hist = graph.history("icicle.particleDepthHistory", {
+          format: "depth32float",
+          size: [depthCam.width, depthCam.height],
+        });
+        prevDepthH = hist.previous;
+        curDepthH = hist.current;
+        activeDepthViewId = depthCam.viewId;
+        activeDepthSize = [depthCam.width, depthCam.height];
+        graph.publish("icicle.particleDepthHistory", curDepthH);
+      } else {
+        activeDepthViewId = undefined;
+        activeDepthSize = undefined;
+      }
 
       const particlesH = graph.importBuffer("particlePool", arena.particles);
       const listsH = graph.importBuffer("particleLists", arena.lists);
@@ -1726,6 +1941,17 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
 
       // Re-renders without a new Extract (e.g. render.screenshot / pick) republish buffers without re-simulating.
       if (!pendingSim) {
+        if (prevDepthH && curDepthH) {
+          // Keep the history pair's usage mask identical across redraws so RenderGraph does not recreate it.
+          graph.copyPass(
+            "particles.depthHistoryKeep",
+            {
+              reads: [[prevDepthH, "sampled"]],
+              writes: [[curDepthH, "copy-dst"]],
+            },
+            () => {},
+          );
+        }
         graph.publish("icicle.particlePool", particlesH);
         graph.publish("icicle.particleLists", listsH);
         graph.publish("icicle.particleCounters", countersH);
@@ -1733,6 +1959,37 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
         graph.publish("icicle.particleConfigs", configsH);
         return;
       }
+
+      const depthValid = Boolean(
+        prevDepthH &&
+          depthCam &&
+          prevWroteDepth &&
+          prevDepthCamera &&
+          prevWroteDims &&
+          prevWroteDims[0] === depthCam.width &&
+          prevWroteDims[1] === depthCam.height &&
+          prevDepthCamera.width === depthCam.width &&
+          prevDepthCamera.height === depthCam.height,
+      );
+      depthColCpu.fill(0);
+      if (depthValid && prevDepthCamera) {
+        depthColCpu.set(prevDepthCamera.clipFromWorld, 0);
+        depthColCpu.set(prevDepthCamera.worldFromClip, 16);
+        depthColCpu[32] = prevDepthCamera.cameraPos[0];
+        depthColCpu[33] = prevDepthCamera.cameraPos[1];
+        depthColCpu[34] = prevDepthCamera.cameraPos[2];
+        depthColCpu[35] = 1.0;
+        depthColCpu[36] = prevDepthCamera.width;
+        depthColCpu[37] = prevDepthCamera.height;
+        depthColCpu[38] = prevDepthCamera.isOrtho ? 1.0 : 0.0;
+        depthColCpu[39] = 0.0;
+        depthColCpu[40] = prevDepthCamera.cameraForward[0];
+        depthColCpu[41] = prevDepthCamera.cameraForward[1];
+        depthColCpu[42] = prevDepthCamera.cameraForward[2];
+        depthColCpu[43] = 0.0;
+      }
+      device.queue.writeBuffer(depthCollisionUniform, 0, depthColCpu);
+      prevDepthCamera = depthCam;
 
       // Optional Global SDF collision handles published by `icicle.gi`.
       let sdfTexH: Optional<GraphTexture>;
@@ -1796,6 +2053,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
         [indirectH, "indirect"],
         ...(sdfTexH ? ([[sdfTexH, "sampled"]] as Access[]) : []),
         ...(sdfUniformH ? ([[sdfUniformH, "uniform"]] as Access[]) : []),
+        ...(prevDepthH ? ([[prevDepthH, "sampled"]] as Access[]) : []),
       ];
       const writes: Access[] = [
         [particlesH, "storage"],
@@ -1870,6 +2128,16 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
               { binding: 0, resource: { buffer: arena.dispatchUniforms, offset: 0, size: 16 } },
             ],
           });
+          const depthGroup3 = prevDepthH
+            ? device.createBindGroup({
+                label: "icicle.particles.depth.bg3",
+                layout: depthGroup3Layout,
+                entries: [
+                  { binding: 0, resource: { buffer: depthCollisionUniform } },
+                  { binding: 1, resource: resources.texture(prevDepthH).createView() },
+                ],
+              })
+            : dummyDepthGroup;
 
           // Pass 0: initialize dead list for newly allocated or reset emitters.
           let boundSim = false;
@@ -1879,6 +2147,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
               pass.setPipeline(pInit);
               pass.setBindGroup(0, simGroup0);
               pass.setBindGroup(1, sdfGroup1);
+              pass.setBindGroup(3, depthGroup3);
               boundSim = true;
             }
             pass.setBindGroup(2, dispatchGroup2, [
@@ -1904,6 +2173,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
             pass.setPipeline(pSpawn);
             pass.setBindGroup(0, simGroup0);
             pass.setBindGroup(1, sdfGroup1);
+            pass.setBindGroup(3, depthGroup3);
             for (const slot of depthEmitters) {
               const e = slot.handle.emitterSlot;
               pass.setBindGroup(2, dispatchGroup2, [e * EMITTER_DISPATCH_STRIDE]);
@@ -1919,6 +2189,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
             pass.setPipeline(pSim);
             pass.setBindGroup(0, simGroup0);
             pass.setBindGroup(1, sdfGroup1);
+            pass.setBindGroup(3, depthGroup3);
             for (const slot of depthEmitters) {
               const e = slot.handle.emitterSlot;
               pass.setBindGroup(2, dispatchGroup2, [e * EMITTER_DISPATCH_STRIDE]);
@@ -2073,10 +2344,18 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     get configsBuffer() {
       return arena.configs;
     },
+    get depthHistoryViewId() {
+      return activeDepthViewId;
+    },
+    get depthHistorySize() {
+      return activeDepthSize;
+    },
     allocate,
     free,
     setEmitter,
     setForceFields,
+    setDepthHistoryCamera,
+    markDepthHistoryWritten,
     markReset,
     readCounters,
     readParticles,
@@ -2102,6 +2381,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       forceFieldsBuf.destroy();
       dummySdfUniform.destroy();
       dummySdfTex.destroy();
+      depthCollisionUniform.destroy();
+      dummyDepthTex.destroy();
     },
   };
 }

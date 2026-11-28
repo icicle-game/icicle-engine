@@ -13,7 +13,7 @@ readback = true
 
 [steps.expect]
 systems = 3
-emitters = 7
+emitters = 9
 forceFields = 2
 
 [[steps]]
@@ -38,13 +38,15 @@ readback = true
 
 [steps.expect]
 systems = 3
-emitters = 7
+emitters = 9
 details = [
   { sceneId = "fountain", playing = true, emitters = [
     { name = "sparks", alive = { "$gte" = 1 }, collisionMode = "globalSdf" },
     { name = "impact_rings" },
     { name = "death_embers" },
     { name = "smoke", alive = { "$gte" = 1 } },
+    { name = "mist", alive = { "$gte" = 1 } },
+    { name = "droplets", alive = { "$gte" = 1 }, collisionMode = "depthBuffer" },
   ] },
 ]
 

@@ -8,6 +8,10 @@ ECS 侧由 `icicle.ParticleSystem`（控制播放、循环、倍速、发射倍�
 
 GPU 模拟以 `scope: "frame"` 的 `icicle.particles.simulate` 统一运行在池化 Arena（64 字节 `Particle`、三合一 `lists`（DeadList/AliveA/AliveB）、兼作 Indirect Args 的 64 字节 `counters`、`events`、`emitterConfigs`、`forceFields`），Compute 阶段仅占 6 个 storage buffer（≤ 8 上限），全部按 `dispatchWorkgroupsIndirect` 与 `drawIndirect` 驱动，支持 `none` / `plane` / `depthBuffer` / `globalSdf` 四档碰撞以及无 `subgroups` 依赖的 Bitonic 排序。渲染阶段在 `icicle.opaque`/`icicle.outline` 之后、`icicle.tonemap` 之前运行；`RenderGraph` 为 `RasterPassDeclaration` 增补可选 `depthReadOnly`，允许同一 Raster Pass 同时用 `icicle.sceneDepth` 做只读硬件深度测试并 `textureLoad` 计算零拷贝软粒子淡出。
 
+深度缓冲历史碰撞（`collision.mode = "depthBuffer"`）按需由 `icicle.particles.simulate` 声明 Frame 级历史纹理 `graph.history("icicle.particleDepthHistory", { format: "depth32float", size: [w, h] })`，并仅在存在活跃 `depthBuffer` 发射器与主 3D View（优先 `window = "main"` 的 Forward+ 或 Visibility Buffer View）时发布；主 3D View 在 `icicle.particles.render` 中通过 `copyPass` 将 `icicle.sceneDepth` 拷贝至 `current`，无 `depthBuffer` 发射器时零额外 Pass 与显存。模拟着色器在 `@group(3)` 只读绑定上一帧深度图与投影/反投影矩阵（不增加 storage buffer），通过 Reversed-Z 反投影、薄壳与步长扫掠厚度容差（避免高速穿透与误撞前景遮挡物）及保边 4 邻域有限差分重建世界法线，直接复用反弹、摩擦、`killOnHit` 与 `onCollision` 子发射器逻辑；首帧、缩放、无主 3D View、设备丢失或非模拟重绘（`render.screenshot` / `render.pick`）均安全降级并保持历史纹理使用掩码一致而不误销毁。
+
+半透明粒子深度排序（`render.sortMode = "byDistance" | "byAge"`）在 Per-View 阶段运行于 `particles.render` 之前，只读消费 `lists`/`particles`/`counters` 并写入每 View 瞬态 `SortEntry`（16 字节：`key/slot/emitter/pad`）与 `drawIndirect` 缓冲，确保多相机互不干扰且模拟结果完全确定。排序内核以 `WORKGROUP_SIZE = 256`、`LOCAL_BLOCK = 512`（6 KiB 共享内存 ≪ 16 KiB 上限，零 `subgroups` 依赖，严格满足 WGSL uniformity 规则）执行块内排序，并在容量超过 512 时按 2 的幂填充执行全局步进 + 块内合并；键编码按由远及近（透视距离平方或正交沿前向深度）或由老到新生成确定性降序 `u32` 键，平局按 `(emitter, slot)` 破平，越界槽位填 `0xffffffffu`。`billboard`/`stretchedBillboard`/`horizontalBillboard` 的 `alpha` 与 `premultiplied` 发射器统一复用预乘混合管线（`one / one-minus-src-alpha`），按 `sortMode` 合并为跨发射器全局交错排序与单次 `drawIndirect`；`mesh` 与 `additive` 需排序发射器走单发射器排序，`sortMode = "none"` 与 `ribbon` 零排序开销。
+
 ## Considered Options
 
 - **节点图字节码 VM 或运行时拼接 WGSL JIT（Niagara / VFX Graph / Bevy Hanabi 路线）**：拒绝。在零构建 TypeScript/WebGPU 引擎中复杂度过高，且每次改表达式都会触发着色器重编译与管线卡顿，不利于 agent 迭代与热重载。

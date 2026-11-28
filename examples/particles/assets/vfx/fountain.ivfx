@@ -174,3 +174,92 @@ texture = "icicle.texture:textures/smoke.png"
 softParticleFade = 0.55
 lit = true
 sortMode = "byDistance"
+
+[[emitters]]
+name = "mist"
+capacity = 192
+simulationSpace = "world"
+duration = 4.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 18.0
+
+[emitters.shape]
+kind = "circle"
+radius = 0.55
+
+[emitters.init]
+lifetime = [1.8, 2.8]
+speed = [0.4, 1.0]
+velocityBias = [0.0, 0.65, 0.0]
+size = [0.55, 0.95]
+rotation = [0.0, 6.283185]
+angularVelocity = [-0.4, 0.4]
+color = [0.95, 0.68, 0.45, 0.35]
+
+[emitters.update]
+gravity = [0.0, 0.25, 0.0]
+drag = 0.9
+sizeOverLife = [[0.0, 0.5], [0.5, 1.15], [1.0, 1.65]]
+colorOverLife = [[0.0, 0.95, 0.72, 0.5, 0.0], [0.25, 0.92, 0.68, 0.45, 0.38], [1.0, 0.75, 0.55, 0.42, 0.0]]
+
+[emitters.update.turbulence]
+strength = 0.7
+frequency = 0.9
+scrollSpeed = 0.35
+
+[emitters.render]
+mode = "billboard"
+blend = "alpha"
+texture = "icicle.texture:textures/smoke.png"
+softParticleFade = 0.45
+lit = true
+sortMode = "byDistance"
+
+[[emitters]]
+name = "droplets"
+capacity = 256
+simulationSpace = "world"
+duration = 4.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 48.0
+
+[emitters.shape]
+kind = "cone"
+radius = 0.18
+angle = 0.5
+thickness = 1.0
+
+[emitters.init]
+lifetime = [1.4, 2.2]
+speed = [3.0, 4.8]
+velocityBias = [0.4, 1.4, 0.2]
+size = [0.08, 0.13]
+color = [0.45, 0.85, 1.0, 0.9]
+colorB = [0.75, 0.95, 1.0, 0.9]
+
+[emitters.update]
+gravity = [0.0, -9.8, 0.0]
+drag = 0.15
+sizeOverLife = [[0.0, 1.0], [0.8, 0.85], [1.0, 0.2]]
+colorOverLife = [[0.0, 0.6, 0.9, 1.0, 0.95], [1.0, 0.35, 0.7, 0.95, 0.0]]
+
+[emitters.update.collision]
+mode = "depthBuffer"
+bounce = 0.58
+friction = 0.16
+killOnHit = false
+thickness = 0.08
+
+[emitters.render]
+mode = "billboard"
+blend = "premultiplied"
+texture = "icicle.texture:textures/spark.png"
+softParticleFade = 0.2
+lit = false
+sortMode = "none"
