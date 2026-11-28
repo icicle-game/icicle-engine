@@ -1,0 +1,217 @@
+import {
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  type HostInput,
+  type HostInputEvent,
+  InspectionPlugin,
+  memoryAssetSource,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
+import { nodeHost } from "@icicle-engine/host-node";
+import {
+  type BakedMesh,
+  camera3d,
+  encodeBakedMesh,
+  MeshRenderer,
+  RenderPlugins,
+} from "@icicle-engine/render";
+import { createGpuEditorPlugin, GpuEditorStateResource, UiRuntime } from "@icicle-engine/ui";
+import { expect, test } from "vitest";
+
+const activeAdapter: "hardware" | "software" =
+  process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
+
+function makeBoxMesh(materialRef: string): BakedMesh {
+  const s = 0.7;
+  return {
+    bounds: new Float32Array([-s, -s, -0.01, s, s, 0.01]),
+    sections: [{ material: materialRef, firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 4, 2]),
+    clusterBounds: new Float32Array([0, 0, 0, s * 1.5, 0, 0, 1, 0.1]),
+    clusterVertices: new Uint32Array([0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3]),
+    positions: new Float32Array([-s, -s, 0, s, -s, 0, s, s, 0, -s, s, 0]),
+    normals: new Float32Array(Array.from({ length: 4 }, () => [0, 0, 1, 1, 0, 0, 1]).flat()),
+    attributes: new Uint32Array(12),
+  };
+}
+
+const EditorTestAssets = definePlugin({
+  name: "game.gpu_editor_assets",
+  register: [
+    memoryAssetSource("game.editorFiles", {
+      "cube.mesh": encodeBakedMesh(makeBoxMesh("icicle.material:cube.imaterial")),
+      "cube.imaterial": JSON.stringify({
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [0.25, 0.72, 0.96, 1] },
+      }),
+    }),
+  ],
+});
+
+test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scrubber, enforces strict no-fallback upscaler errors, and renders cleanly", async () => {
+  const queue: HostInputEvent[] = [];
+  const input: HostInput = {
+    drain: () => queue.splice(0, queue.length),
+  };
+  const baseHost = nodeHost({ adapter: activeAdapter });
+  const host = { ...baseHost, input };
+
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      RenderPlugins,
+      EditorTestAssets,
+      createGpuEditorPlugin({ window: "main" }),
+    ],
+    host,
+    configure: { "icicle.render": { width: 960, height: 540 } },
+  });
+
+  try {
+    await app.start();
+    const mesh = app.assets.load("icicle.mesh:cube.mesh");
+    app.world.spawn(...camera3d({ clearColor: [0.05, 0.07, 0.11, 1] }), [
+      Transform,
+      { translation: [0, 0, 4] },
+    ]);
+    const cube = app.world.spawn(
+      [MeshRenderer, { mesh }],
+      [Transform, { translation: [1.0, 0.5, 0.0], scale: [1, 1, 1] }],
+    );
+
+    const client = createInspectionClient(serveInspection(app));
+    await app.assets.settled();
+    app.step(1 / 60);
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+
+    const editorState = app.world.resource(GpuEditorStateResource);
+    const ui = app.world.resource(UiRuntime);
+    expect(editorState).toBeDefined();
+    expect(ui).toBeDefined();
+    if (!editorState || !ui) return;
+
+    const tree = editorState.tree;
+    tree.layout();
+
+    const clickNode = (id: string) => {
+      const laid = tree.findLayout(id);
+      expect(laid).toBeDefined();
+      if (!laid) return;
+      const cx = laid.x + laid.width / 2;
+      const cy = laid.y + laid.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: cx,
+          y: cy,
+          button: -1,
+          buttons: 0,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: cx,
+          y: cy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: cx,
+          y: cy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      app.step(1 / 60);
+      tree.layout();
+    };
+
+    // 1. Select the 3D cube entity inside the GPU Hierarchy TreeView.
+    clickNode(`editor-hierarchy-tree-row-${cube}`);
+    expect(editorState.selectedEntity).toBe(cube);
+
+    // 2. Scrub Position.X in the GPU Inspector Vec3Field -> mutates real ECS Transform!
+    const posX = tree.findLayout("insp-pos-x");
+    expect(posX).toBeDefined();
+    if (posX) {
+      const sx = posX.x + posX.width / 2;
+      const sy = posX.y + posX.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: sx,
+          y: sy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: sx + 40,
+          y: sy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: sx + 40,
+          y: sy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      app.step(1 / 60);
+      tree.layout();
+    }
+    const tx = app.world.get(cube, Transform);
+    expect(tx?.translation[0]).toBeGreaterThan(2.5);
+
+    // 3. Switch Bottom Dock tab from Assets -> Profiler.
+    clickNode("dock-tab-bottom-dock-profiler");
+    expect(tree.findLayout("prof-frame")).toBeDefined();
+
+    // 4. Enable FSR2 via toolbar, then click unavailable XeSS -> strict red error banner, NO silent fallback!
+    clickNode("editor-upscale-wgsl-fsr");
+    expect(editorState.upscaleBackend).toBe("wgsl-fsr");
+    expect(editorState.errorBanner).toBeUndefined();
+
+    clickNode("editor-upscale-xess");
+    expect(editorState.upscaleBackend).toBe("wgsl-fsr");
+    expect(editorState.errorBanner).toContain("xess");
+    expect(tree.findLayout("editor-error-banner")).toBeDefined();
+
+    // 5. Render final WebGPU frame of the full GPU Editor workbench and verify non-blank output.
+    const shot = await client.call("render.screenshot", {});
+    expect(shot.likelyBlank).toBe(false);
+    expect(shot.failedPipelines).toBeUndefined();
+  } finally {
+    await app.dispose();
+  }
+});

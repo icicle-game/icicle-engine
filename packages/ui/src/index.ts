@@ -14,6 +14,13 @@ export {
   setDockSplitRatio,
 } from "./dock.ts";
 export {
+  createDefaultEditorDock,
+  createGpuEditorPlugin,
+  type GpuEditorOptions,
+  type GpuEditorState,
+  GpuEditorStateResource,
+} from "./editor-workbench.ts";
+export {
   GlyphAtlas,
   type GlyphAtlasOptions,
   type GlyphEntry,
