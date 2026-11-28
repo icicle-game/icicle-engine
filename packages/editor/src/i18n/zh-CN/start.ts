@@ -31,6 +31,8 @@ export const start: Messages["start"] = {
     "GPU 粒子发射器、深度与 SDF 碰撞、子发射器、Bitonic 排序与受光软粒子烟雾。",
   templateShowcase: "综合演示",
   templateShowcaseHint: "综合展示 PBR、卡通渲染、骨骼动画、物理模拟与 2D 叠加层。",
+  templateUiUpscale: "GPU UI 与超分",
+  templateUiUpscaleHint: "全引擎自绘原生 2D HUD、3D 世界空间交互面板与实时超分切换。",
   name: "名称",
   location: "位置",
   browse: "浏览…",

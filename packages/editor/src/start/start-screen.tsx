@@ -261,6 +261,8 @@ export function showStartScreen(
         return m().start.templateParticles;
       case "showcase":
         return m().start.templateShowcase;
+      case "ui-upscale":
+        return m().start.templateUiUpscale;
     }
   };
 
@@ -278,6 +280,8 @@ export function showStartScreen(
         return m().start.templateParticlesHint;
       case "showcase":
         return m().start.templateShowcaseHint;
+      case "ui-upscale":
+        return m().start.templateUiUpscaleHint;
     }
   };
 

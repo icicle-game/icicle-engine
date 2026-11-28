@@ -2,6 +2,7 @@ import {
   AssetsResource,
   type ComponentOf,
   defineComponent,
+  defineObjectResource,
   definePlugin,
   defineSystem,
   f32,
@@ -189,10 +190,13 @@ interface DemoState {
   qualityButtons: Map<UpscaleQuality, UiNode>;
 }
 
+const DemoStateResource = defineObjectResource<DemoState>("uiupscale.demoState");
+
 const activeBg: UiColor = [0.16, 0.48, 0.88, 0.96];
 const idleBg: UiColor = [0.14, 0.17, 0.24, 0.9];
 const errorBg: UiColor = [0.68, 0.14, 0.18, 0.96];
 const worldIdleBg: UiColor = [0.22, 0.55, 0.92, 1];
+const worldHoverBg: UiColor = [0.32, 0.68, 1, 1];
 const worldActiveBg: UiColor = [0.12, 0.78, 0.52, 1];
 
 const AssetsPlugin = definePlugin({
@@ -220,24 +224,26 @@ const AssetsPlugin = definePlugin({
   ],
 });
 
-const demo: DemoState = {
-  backend: "wgsl-fsr",
-  quality: "quality",
-  errorText: undefined,
-  worldClicks: 0,
-  hudWidth: 1280,
-  hudHeight: 720,
-  hudTree: undefined,
-  worldTree: undefined,
-  statusNode: undefined,
-  errorNode: undefined,
-  worldCounterNode: undefined,
-  worldButtonNode: undefined,
-  backendButtons: new Map(),
-  qualityButtons: new Map(),
-};
+function createDemoState(hudWidth: number, hudHeight: number): DemoState {
+  return {
+    backend: "wgsl-fsr",
+    quality: "quality",
+    errorText: undefined,
+    worldClicks: 0,
+    hudWidth,
+    hudHeight,
+    hudTree: undefined,
+    worldTree: undefined,
+    statusNode: undefined,
+    errorNode: undefined,
+    worldCounterNode: undefined,
+    worldButtonNode: undefined,
+    backendButtons: new Map(),
+    qualityButtons: new Map(),
+  };
+}
 
-function syncButtonStyles(): void {
+function syncButtonStyles(demo: DemoState): void {
   for (const [choice, btn] of demo.backendButtons) {
     btn.style = {
       ...btn.style,
@@ -257,6 +263,7 @@ function syncButtonStyles(): void {
 }
 
 function buildHudTree(
+  demo: DemoState,
   width: number,
   height: number,
   onSelectBackend: (b: BackendChoice) => void,
@@ -347,7 +354,7 @@ function buildHudTree(
     },
     onClick: () => {
       demo.errorText = undefined;
-      syncButtonStyles();
+      syncButtonStyles(demo);
     },
   };
   demo.errorNode = errorNode;
@@ -383,7 +390,7 @@ function buildHudTree(
               {
                 id: "hud-title",
                 kind: "text",
-                text: "ICICLE GPU UI + UPSCALE",
+                text: "ICICLE GPU UI 超分演示",
                 style: { fontSize: 15, color: [1, 1, 1, 1] },
               },
               statusNode,
@@ -404,7 +411,7 @@ function buildHudTree(
   return new UiTree(root, width, height);
 }
 
-function buildWorldUiTree(): UiTree {
+function buildWorldUiTree(demo: DemoState): UiTree {
   const counterNode: UiNode = {
     id: "world-counter",
     kind: "text",
@@ -416,12 +423,13 @@ function buildWorldUiTree(): UiTree {
   const actionBtn: UiNode = {
     id: "world-pulse-btn",
     kind: "button",
-    text: "CLICK 3D BUTTON +1",
+    text: "点击 3D 按钮 +1",
     style: {
       width: 280,
       height: 76,
       borderRadius: 12,
       backgroundColor: worldIdleBg,
+      hoverBackgroundColor: worldHoverBg,
       color: [1, 1, 1, 1],
       fontSize: 20,
     },
@@ -458,7 +466,7 @@ function buildWorldUiTree(): UiTree {
       {
         id: "world-heading",
         kind: "text",
-        text: "WORLD-SPACE 3D UI",
+        text: "世界空间 3D UI 面板",
         style: { fontSize: 24, color: [0.55, 0.85, 1, 1] },
       },
       counterNode,
@@ -477,6 +485,7 @@ const orbitAndSync = defineSystem({
     w: world(),
   },
   run({ q, time, w }) {
+    const demo = w.resource(DemoStateResource);
     q.forEach(({ radius, speed, phase }, t) => {
       const a = time.elapsed * speed + phase;
       const x = Math.cos(a) * radius;
@@ -486,6 +495,7 @@ const orbitAndSync = defineSystem({
       t.rotation = [0, Math.sin(half), 0, Math.cos(half)];
     });
 
+    if (!demo) return;
     const views = w.resource(RenderViews);
     const main3d = views?.views.find(
       (v) => v.window === "main" && v.path.id === "icicle.forwardPlus",
@@ -516,12 +526,12 @@ const orbitAndSync = defineSystem({
 const game: Plugin = definePlugin({
   name: "uiupscale",
   requires: [[RenderPlugin, { width: 1280, height: 720 }], RenderPlugins, UiPlugin, AssetsPlugin],
-  register: [OrbitOccluder, orbitAndSync],
+  register: [DemoStateResource, OrbitOccluder, orbitAndSync],
   start({ world: w }) {
-    demo.backend = "wgsl-fsr";
-    demo.quality = "quality";
-    demo.errorText = undefined;
-    demo.worldClicks = 0;
+    const views = w.resource(RenderViews);
+    const winSize = views?.targets.windows.get("main");
+    const demo = createDemoState(winSize?.width ?? 1280, winSize?.height ?? 720);
+    w.insertResource(DemoStateResource, demo);
 
     const assets = w.resource(AssetsResource);
     if (!assets) return;
@@ -556,13 +566,13 @@ const game: Plugin = definePlugin({
     w.spawn(...uiHudCamera(), [Transform, {}]);
 
     const applyUpscaling = (backend: BackendChoice, quality: UpscaleQuality) => {
-      const views = w.resource(RenderViews);
-      if (!views) return;
+      const rv = w.resource(RenderViews);
+      if (!rv) return;
       try {
         if (backend === "none") {
-          views.setUpscaling("main", { enabled: false });
+          rv.setUpscaling("main", { enabled: false });
         } else {
-          views.setUpscaling("main", { enabled: true, backend, quality, sharpness: 0.3 });
+          rv.setUpscaling("main", { enabled: true, backend, quality, sharpness: 0.3 });
         }
         demo.backend = backend;
         demo.quality = quality;
@@ -571,23 +581,19 @@ const game: Plugin = definePlugin({
         // Never fall back silently: keep previous active backend and show an in-engine error banner.
         demo.errorText = e instanceof Error ? e.message : String(e);
       }
-      syncButtonStyles();
+      syncButtonStyles(demo);
     };
-
-    const views = w.resource(RenderViews);
-    const winSize = views?.targets.windows.get("main");
-    demo.hudWidth = winSize?.width ?? 1280;
-    demo.hudHeight = winSize?.height ?? 720;
 
     const ui = w.resource(UiRuntime);
     if (ui) {
       demo.hudTree = buildHudTree(
+        demo,
         demo.hudWidth,
         demo.hudHeight,
         (b) => applyUpscaling(b, demo.quality),
         (q) => applyUpscaling(demo.backend, q),
       );
-      demo.worldTree = buildWorldUiTree();
+      demo.worldTree = buildWorldUiTree(demo);
       ui.setWindowUi("main", demo.hudTree);
       ui.setImageUi(0, demo.worldTree);
       ui.registerWorldSurface("ui-upscale-panel", {

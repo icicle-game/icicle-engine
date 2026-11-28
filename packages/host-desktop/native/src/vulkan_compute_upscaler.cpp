@@ -197,8 +197,10 @@ struct VulkanComputeUpscaler::Impl {
   }
 
   bool ensureBuffers(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, std::string& errOut) {
-    if (rw == 0 || rh == 0 || dw == 0 || dh == 0) {
-      errOut = "Upscaler dimensions must be non-zero";
+    constexpr uint32_t kMaxDim = 16384u;
+    if (rw == 0 || rh == 0 || dw == 0 || dh == 0 || rw > kMaxDim || rh > kMaxDim ||
+        dw > kMaxDim || dh > kMaxDim) {
+      errOut = "Upscaler dimensions must be in range 1..16384";
       return false;
     }
     const VkDeviceSize srcBytes = static_cast<VkDeviceSize>(rw) * rh * 4u * sizeof(float);
@@ -222,9 +224,13 @@ struct VulkanComputeUpscaler::Impl {
     if (needDst) {
       destroyMappedBuffer(histBuf[0]);
       destroyMappedBuffer(histBuf[1]);
-      if (!createMappedBuffer(dstBytes, histBuf[0], errOut)) return false;
+      if (!createMappedBuffer(dstBytes, histBuf[0], errOut)) {
+        if (needSrc) destroyMappedBuffer(srcBuf);
+        return false;
+      }
       if (!createMappedBuffer(dstBytes, histBuf[1], errOut)) {
         destroyMappedBuffer(histBuf[0]);
+        if (needSrc) destroyMappedBuffer(srcBuf);
         return false;
       }
       hasHistory = false;

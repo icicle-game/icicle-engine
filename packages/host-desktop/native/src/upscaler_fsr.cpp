@@ -59,6 +59,7 @@ bool tryLoadFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
   if (const char* envPath = std::getenv("ICICLE_FSR3_SO"); envPath && envPath[0] != '\0') {
     candidates.emplace_back(envPath);
   }
+  candidates.emplace_back("libffx_fsr3_vk.so");
   candidates.emplace_back("libicicle_fsr3_vk.so");
   for (const auto& path : candidates) {
     api.lib = openDynLib(path.c_str());
@@ -209,6 +210,10 @@ class FsrBackend final : public INativeUpscalerBackend {
     } else if (!fsr4_ && e.hardwareMatch) {
       e.libraryName = "builtin-vulkan-compute";
       e.libraryPath = "vulkan-compute-spirv";
+      e.supportsReactiveMask = false;
+      e.supportsExposureTexture = false;
+      e.supportsAutoExposure = false;
+      e.supportsSharpness = true;
       e.available = true;
       e.reason = "Ready (native Vulkan Compute temporal upscaler on " + e.hardwareDetails + ")";
     } else {

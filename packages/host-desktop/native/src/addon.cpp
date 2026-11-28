@@ -96,6 +96,26 @@ bool readBoolProp(napi_env env, napi_value obj, const char* key, bool def) {
   return out;
 }
 
+template <typename T>
+bool readTypedArrayProp(
+    napi_env env, napi_value obj, const char* key, napi_typedarray_type expectedType,
+    T*& dataOut, size_t& lenOut) {
+  napi_value val = nullptr;
+  if (!readProp(env, obj, key, &val)) return false;
+  bool isTyped = false;
+  if (napi_is_typedarray(env, val, &isTyped) != napi_ok || !isTyped) return false;
+  napi_typedarray_type arrType{};
+  size_t len = 0;
+  void* data = nullptr;
+  if (napi_get_typedarray_info(env, val, &arrType, &len, &data, nullptr, nullptr) != napi_ok ||
+      arrType != expectedType || data == nullptr) {
+    return false;
+  }
+  dataOut = static_cast<T*>(data);
+  lenOut = len;
+  return true;
+}
+
 bool isPlainObject(napi_env env, napi_value val) {
   napi_valuetype t = napi_undefined;
   return val != nullptr && napi_typeof(env, val, &t) == napi_ok && t == napi_object;
@@ -495,24 +515,12 @@ napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
       double rawFrame = readDoubleProp(env, args[1], "frameIndex", 0.0);
       frameIndex =
           (std::isfinite(rawFrame) && rawFrame >= 0.0) ? static_cast<uint64_t>(rawFrame) : 0;
-      bytesPerRow = readIntProp(env, args[1], "bytesPerRow", width > 0 ? width * 4 : 0);
+      const int defaultStride = (width > 0 && width <= 16384) ? width * 4 : 0;
+      bytesPerRow = readIntProp(env, args[1], "bytesPerRow", defaultStride);
       std::string format = readStringProp(env, args[1], "format", "rgba8unorm");
       isBgra = format.rfind("bgra", 0) == 0;
-      napi_value pixelsVal = nullptr;
-      if (readProp(env, args[1], "pixels", &pixelsVal)) {
-        bool isTyped = false;
-        if (napi_is_typedarray(env, pixelsVal, &isTyped) == napi_ok && isTyped) {
-          napi_typedarray_type arrType{};
-          size_t len = 0;
-          void* data = nullptr;
-          if (napi_get_typedarray_info(env, pixelsVal, &arrType, &len, &data, nullptr, nullptr) ==
-                  napi_ok &&
-              arrType == napi_uint8_array && data != nullptr) {
-            pixels = static_cast<const uint8_t*>(data);
-            byteLength = len;
-          }
-        }
-      }
+      readTypedArrayProp<const uint8_t>(
+          env, args[1], "pixels", napi_uint8_array, pixels, byteLength);
     }
   }
   PresentResult res =
@@ -599,36 +607,10 @@ napi_value fnEvaluateUpscaler(napi_env env, napi_callback_info info) {
   params.cameraFovY = static_cast<float>(readDoubleProp(env, args[1], "cameraFovY", 0.785398));
   params.sharpness = static_cast<float>(readDoubleProp(env, args[1], "sharpness", 0.0));
 
-  napi_value colorVal = nullptr;
-  if (readProp(env, args[1], "colorData", &colorVal)) {
-    bool isTyped = false;
-    if (napi_is_typedarray(env, colorVal, &isTyped) == napi_ok && isTyped) {
-      napi_typedarray_type arrType{};
-      size_t len = 0;
-      void* data = nullptr;
-      if (napi_get_typedarray_info(env, colorVal, &arrType, &len, &data, nullptr, nullptr) ==
-              napi_ok &&
-          arrType == napi_float32_array && data != nullptr) {
-        params.colorData = static_cast<const float*>(data);
-        params.colorFloatCount = len;
-      }
-    }
-  }
-  napi_value outVal = nullptr;
-  if (readProp(env, args[1], "outputData", &outVal)) {
-    bool isTyped = false;
-    if (napi_is_typedarray(env, outVal, &isTyped) == napi_ok && isTyped) {
-      napi_typedarray_type arrType{};
-      size_t len = 0;
-      void* data = nullptr;
-      if (napi_get_typedarray_info(env, outVal, &arrType, &len, &data, nullptr, nullptr) ==
-              napi_ok &&
-          arrType == napi_float32_array && data != nullptr) {
-        params.outputData = static_cast<float*>(data);
-        params.outputFloatCount = len;
-      }
-    }
-  }
+  readTypedArrayProp<const float>(
+      env, args[1], "colorData", napi_float32_array, params.colorData, params.colorFloatCount);
+  readTypedArrayProp<float>(
+      env, args[1], "outputData", napi_float32_array, params.outputData, params.outputFloatCount);
 
   UpscalerEvaluateResult res = evaluateNativeUpscalerContext(id, params);
   napi_value obj = nullptr;

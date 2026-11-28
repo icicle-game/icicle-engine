@@ -362,12 +362,21 @@ export function createDesktopNativeUpscaler(
       let latestColorF32 = new Float32Array(0);
       let latestRw = 0;
       let latestRh = 0;
+      let latestJitterX = 0;
+      let latestJitterY = 0;
       let hasLatestColor = false;
       let outputF32 = new Float32Array(0);
       let outputF16 = new Uint16Array(0);
       let destroyed = false;
 
-      const scheduleColorReadback = (colorTex: GPUTexture, rw: number, rh: number): void => {
+      const scheduleColorReadback = (
+        colorTex: GPUTexture,
+        rw: number,
+        rh: number,
+        jitterX: number,
+        jitterY: number,
+      ): void => {
+        if (colorTex.format !== "rgba16float") return;
         const bytesPerRow = align256(rw * 8);
         const neededBytes = bytesPerRow * rh;
         let slot = slots.find((s) => !s.busy);
@@ -423,9 +432,15 @@ export function createDesktopNativeUpscaler(
               }
               latestRw = rw;
               latestRh = rh;
+              latestJitterX = jitterX;
+              latestJitterY = jitterY;
               hasLatestColor = true;
             } finally {
-              activeSlot.buffer.unmap();
+              try {
+                activeSlot.buffer.unmap();
+              } catch {
+                // Buffer may already have been destroyed on context disposal.
+              }
               activeSlot.busy = false;
             }
           })
@@ -468,7 +483,11 @@ export function createDesktopNativeUpscaler(
             return res.ok && res.executed;
           }
 
-          scheduleColorReadback(inputs.color, rw, rh);
+          if (inputs.color.format !== "rgba16float" || inputs.output.format !== "rgba16float") {
+            return false;
+          }
+
+          scheduleColorReadback(inputs.color, rw, rh, inputs.jitterPx[0], inputs.jitterPx[1]);
 
           if (!hasLatestColor || latestRw !== rw || latestRh !== rh) {
             dispatchWarmupBlit(device, inputs.color, inputs.output);
@@ -482,6 +501,8 @@ export function createDesktopNativeUpscaler(
           }
           const res = addon.evaluateUpscaler(contextId, {
             ...baseParams,
+            jitterX: latestJitterX,
+            jitterY: latestJitterY,
             colorData: latestColorF32,
             outputData: outputF32,
           });
@@ -502,7 +523,7 @@ export function createDesktopNativeUpscaler(
           if (destroyed) return;
           destroyed = true;
           for (const slot of slots) {
-            if (!slot.busy) slot.buffer.destroy();
+            slot.buffer.destroy();
           }
           slots.length = 0;
           addon.destroyUpscalerContext(contextId);

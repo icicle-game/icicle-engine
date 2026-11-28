@@ -6,6 +6,7 @@ export const projectTemplates = [
   "realtime-gi",
   "particles",
   "showcase",
+  "ui-upscale",
 ] as const;
 
 export type ProjectTemplate = (typeof projectTemplates)[number];

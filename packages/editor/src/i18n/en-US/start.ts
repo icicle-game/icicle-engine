@@ -36,6 +36,9 @@ export const start = {
   templateShowcase: "Showcase",
   templateShowcaseHint:
     "Full engine demo combining PBR, Toon, skeletal animation, physics, and 2D overlays.",
+  templateUiUpscale: "GPU UI & Upscaling",
+  templateUiUpscaleHint:
+    "Engine-rendered native 2D HUD, interactive 3D world-space UI panel, and live upscaler controls.",
   name: "Name",
   location: "Location",
   browse: "Browse…",

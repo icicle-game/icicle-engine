@@ -167,13 +167,9 @@ def build_spirv() -> list[int]:
 
     # Input pointer for GlobalInvocationId
     t_ptr_in_uvec3 = new_id()
-    t_ptr_in_u32 = new_id()
     types += inst(OP_TYPE_POINTER, t_ptr_in_uvec3, SC_INPUT, t_uvec3)
-    types += inst(OP_TYPE_POINTER, t_ptr_in_u32, SC_INPUT, t_u32)
 
     # Constants
-    c_u0 = new_id()
-    c_u1 = new_id()
     c_i0 = new_id()
     c_i1 = new_id()
     c_i2 = new_id()
@@ -181,11 +177,11 @@ def build_spirv() -> list[int]:
     c_i4 = new_id()
     c_i5 = new_id()
     c_i6 = new_id()
+    c_i7 = new_id()
     c_f0 = new_id()
+    c_f025 = new_id()
     c_f05 = new_id()
     c_f1 = new_id()
-    types += inst(OP_CONSTANT, t_u32, c_u0, 0)
-    types += inst(OP_CONSTANT, t_u32, c_u1, 1)
     types += inst(OP_CONSTANT, t_i32, c_i0, 0)
     types += inst(OP_CONSTANT, t_i32, c_i1, 1)
     types += inst(OP_CONSTANT, t_i32, c_i2, 2)
@@ -193,7 +189,9 @@ def build_spirv() -> list[int]:
     types += inst(OP_CONSTANT, t_i32, c_i4, 4)
     types += inst(OP_CONSTANT, t_i32, c_i5, 5)
     types += inst(OP_CONSTANT, t_i32, c_i6, 6)
+    types += inst(OP_CONSTANT, t_i32, c_i7, 7)
     types += inst(OP_CONSTANT, t_f32, c_f0, f32_bits(0.0))
+    types += inst(OP_CONSTANT, t_f32, c_f025, f32_bits(0.25))
     types += inst(OP_CONSTANT, t_f32, c_f05, f32_bits(0.5))
     types += inst(OP_CONSTANT, t_f32, c_f1, f32_bits(1.0))
 
@@ -273,6 +271,7 @@ def build_spirv() -> list[int]:
     jitter_x = load_pc_f32(c_i4)
     jitter_y = load_pc_f32(c_i5)
     blend_alpha = load_pc_f32(c_i6)
+    sharpness_raw = load_pc_f32(c_i7)
 
     def u2f(val: int) -> int:
         r = new_id()
@@ -375,8 +374,27 @@ def build_spirv() -> list[int]:
     body += inst(OP_ACCESS_CHAIN, t_ptr_sb_vec4, p_hist, v_hist, c_i0, dst_idx)
     body += inst(OP_LOAD, t_vec4, prev, p_hist)
 
+    # Contrast-adaptive unsharp detail boost clamped to 2x2 neighborhood AABB
+    sharpness = glsl(GLSL_FCLAMP, t_f32, sharpness_raw, c_f0, c_f1)
+    sum0 = new_id()
+    sum1 = new_id()
+    sum4 = new_id()
+    avg4 = new_id()
+    detail = new_id()
+    sharp_scale = fbin(OP_F_MUL, sharpness, c_f05)
+    boost = new_id()
+    sharpened_raw = new_id()
+    body += inst(OP_F_ADD, t_vec4, sum0, c00, c10)
+    body += inst(OP_F_ADD, t_vec4, sum1, c01, c11)
+    body += inst(OP_F_ADD, t_vec4, sum4, sum0, sum1)
+    body += inst(OP_VECTOR_TIMES_SCALAR, t_vec4, avg4, sum4, c_f025)
+    body += inst(OP_F_SUB, t_vec4, detail, curr, avg4)
+    body += inst(OP_VECTOR_TIMES_SCALAR, t_vec4, boost, detail, sharp_scale)
+    body += inst(OP_F_ADD, t_vec4, sharpened_raw, curr, boost)
+    sharpened = glsl(GLSL_FCLAMP, t_vec4, sharpened_raw, mn4, mx4)
+
     clamped_prev = glsl(GLSL_FCLAMP, t_vec4, prev, mn4, mx4)
-    out_val = vmix(clamped_prev, curr, blend_alpha)
+    out_val = vmix(clamped_prev, sharpened, blend_alpha)
 
     p_dst = new_id()
     body += inst(OP_ACCESS_CHAIN, t_ptr_sb_vec4, p_dst, v_dst, c_i0, dst_idx)

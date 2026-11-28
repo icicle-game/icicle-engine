@@ -410,10 +410,14 @@ PollEventsResult pollDesktopEvents() {
         HostInputEventData e{};
         e.kind = "pointer";
         e.window = lookupWindowId(ev.motion.windowID);
+        auto it = g_windowsById.find(e.window);
+        const double sf = (it != g_windowsById.end() && it->second.handle)
+                              ? queryMetricsFor(it->second.handle).scaleFactor
+                              : 1.0;
         e.phase = "move";
         e.pointerId = 1;
-        e.x = ev.motion.x;
-        e.y = ev.motion.y;
+        e.x = ev.motion.x * sf;
+        e.y = ev.motion.y * sf;
         e.button = -1;
         e.buttons = translateButtonMask(ev.motion.state);
         e.modifiers = 0;
@@ -425,10 +429,14 @@ PollEventsResult pollDesktopEvents() {
         HostInputEventData e{};
         e.kind = "pointer";
         e.window = lookupWindowId(ev.button.windowID);
+        auto it = g_windowsById.find(e.window);
+        const double sf = (it != g_windowsById.end() && it->second.handle)
+                              ? queryMetricsFor(it->second.handle).scaleFactor
+                              : 1.0;
         e.phase = (ev.type == ICICLE_SDL_EVENT_MOUSE_BUTTON_DOWN) ? "down" : "up";
         e.pointerId = 1;
-        e.x = ev.button.x;
-        e.y = ev.button.y;
+        e.x = ev.button.x * sf;
+        e.y = ev.button.y * sf;
         e.button = translateButton(ev.button.button);
         e.buttons = ev.button.down ? buttonMaskForSdlButton(ev.button.button) : 0;
         e.modifiers = 0;
@@ -439,8 +447,12 @@ PollEventsResult pollDesktopEvents() {
         HostInputEventData e{};
         e.kind = "wheel";
         e.window = lookupWindowId(ev.wheel.windowID);
-        e.x = ev.wheel.mouse_x;
-        e.y = ev.wheel.mouse_y;
+        auto it = g_windowsById.find(e.window);
+        const double sf = (it != g_windowsById.end() && it->second.handle)
+                              ? queryMetricsFor(it->second.handle).scaleFactor
+                              : 1.0;
+        e.x = ev.wheel.mouse_x * sf;
+        e.y = ev.wheel.mouse_y * sf;
         e.dx = ev.wheel.x;
         e.dy = ev.wheel.y;
         e.modifiers = 0;
@@ -541,10 +553,12 @@ PresentResult presentDesktopFrame(
   rec.frameCount += 1;
 
   bool uploaded = false;
-  if (pixels != nullptr && width > 0 && height > 0 && bytesPerRow >= width * 4 &&
-      byteLength >= static_cast<size_t>(bytesPerRow) * static_cast<size_t>(height) &&
-      rec.renderer != nullptr && g_sdl.CreateTexture && g_sdl.UpdateTexture &&
-      g_sdl.RenderTexture && g_sdl.RenderPresent) {
+  const bool validDims = width > 0 && height > 0 && width <= 16384 && height <= 16384 &&
+                         bytesPerRow > 0 &&
+                         static_cast<size_t>(bytesPerRow) >= static_cast<size_t>(width) * 4u &&
+                         byteLength >= static_cast<size_t>(bytesPerRow) * static_cast<size_t>(height);
+  if (pixels != nullptr && validDims && rec.renderer != nullptr && g_sdl.CreateTexture &&
+      g_sdl.UpdateTexture && g_sdl.RenderTexture && g_sdl.RenderPresent) {
     uint32_t desiredFormat =
         isBgra ? ICICLE_SDL_PIXELFORMAT_BGRA32 : ICICLE_SDL_PIXELFORMAT_RGBA32;
     if (!rec.frameTexture || rec.texWidth != width || rec.texHeight != height ||
