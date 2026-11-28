@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type { DesktopNativeAddon, NativeUpscalerEvaluateParams } from "./native-addon.ts";
-import { createDesktopNativeUpscaler, probeDesktopUpscalers } from "./native-upscaler.ts";
+import {
+  createDesktopNativeUpscaler,
+  diagnoseDesktopUpscaler,
+  probeDesktopUpscalers,
+} from "./native-upscaler.ts";
 
 function makeMockAddon(
   availableKind: "dlss" | "xess" | "directsr",
@@ -284,5 +288,40 @@ describe("desktop native upscaler adapter", () => {
     expect(evaluated[0]?.motionScaleX).toBe(1);
     expect(evaluated[0]?.motionScaleY).toBe(1);
     ctx.destroy();
+  });
+
+  test("diagnoseDesktopUpscaler rejects unavailable explicit backends without fallback and succeeds on available ones", () => {
+    const { addon } = makeMockAddon("xess");
+    const probe = probeDesktopUpscalers(addon);
+
+    const okXess = diagnoseDesktopUpscaler("xess", probe);
+    expect(okXess).toMatchObject({
+      requested: "xess",
+      available: true,
+      resolved: "xess",
+      libraryName: "libxess.dll",
+    });
+    expect(okXess.availableBackends).toContain("xess");
+    expect(okXess.availableBackends).toContain("wgsl-fsr");
+
+    const badDlss = diagnoseDesktopUpscaler("dlss", probe);
+    expect(badDlss.available).toBe(false);
+    expect(badDlss.resolved).toBeUndefined();
+    expect(badDlss.reason).toContain("dlss");
+    expect(badDlss.reason).toContain("sl.interposer.dll");
+    expect(badDlss.reason).toContain("wgsl-fsr");
+
+    const okAuto = diagnoseDesktopUpscaler("auto", probe);
+    expect(okAuto).toMatchObject({ requested: "auto", available: true, resolved: "xess" });
+
+    // Live host probe: metalfx is never available on Linux/Windows; wgsl-fsr is always available.
+    const liveProbe = probeDesktopUpscalers();
+    const liveWgsl = diagnoseDesktopUpscaler("wgsl-fsr", liveProbe);
+    expect(liveWgsl).toMatchObject({ available: true, resolved: "wgsl-fsr" });
+    if (process.platform === "linux") {
+      const liveXess = diagnoseDesktopUpscaler("xess", liveProbe);
+      expect(liveXess.available).toBe(false);
+      expect(liveXess.reason).toContain("libxess.dll");
+    }
   });
 });

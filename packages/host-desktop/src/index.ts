@@ -37,7 +37,9 @@ export {
 export {
   createDesktopNativeUpscaler,
   type DesktopNativeUpscalerOptions,
+  type DesktopUpscalerDiagnostic,
   type DesktopUpscalerProbeSummary,
+  diagnoseDesktopUpscaler,
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
 export {

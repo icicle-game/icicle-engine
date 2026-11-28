@@ -9,6 +9,7 @@ import {
   addressedInspectionPlugin,
   bakedAssetSource,
   createApp,
+  createInspectionClient,
   definePlugin,
   hostMethods,
   IcicleError,
@@ -21,12 +22,18 @@ import {
   type Scene,
   serveHost,
   serveInspection,
+  type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
 import { fileAssetSource, loadGame, openProject, projectInputs } from "@icicle-engine/host-node";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
 import { createDesktopHost, type DesktopHostOptions } from "./desktop-host.ts";
-import { type DesktopUpscalerProbeSummary, probeDesktopUpscalers } from "./native-upscaler.ts";
+import {
+  type DesktopUpscalerDiagnostic,
+  type DesktopUpscalerProbeSummary,
+  diagnoseDesktopUpscaler,
+  probeDesktopUpscalers,
+} from "./native-upscaler.ts";
 
 export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly game: AnyPlugin | string;
@@ -43,6 +50,10 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly fixedDt?: Optional<number>;
   /** Calls `presentationTarget.present()` after each step even if no RenderPlugin presented. */
   readonly presentEachFrame?: Optional<boolean>;
+  /** Optional upscaling quality preset applied when upscaling is configured. */
+  readonly upscaleQuality?: Optional<UpscaleQuality>;
+  /** Optional upscaling sharpening strength in `[0, 1]` applied when upscaling is configured. */
+  readonly upscaleSharpness?: Optional<number>;
   /** Optional local HTTP Inspection Protocol server (writes `.icicle/endpoint.json` for Projects). */
   readonly http?: Optional<{ readonly port?: Optional<number> }>;
   /** Restricts the Inspection Protocol endpoint to read-only methods. */
@@ -60,6 +71,7 @@ export interface RunDesktopAppResult {
   readonly frames: number;
   readonly presentedFrames: number;
   readonly upscalerPreference: "auto" | UpscalerKind;
+  readonly upscalerDiagnostic: DesktopUpscalerDiagnostic;
   readonly probe: DesktopUpscalerProbeSummary;
   readonly url?: Optional<string>;
 }
@@ -88,13 +100,25 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
 
   const adapter = options.adapter ?? "hardware";
   const upscalerPreference = options.upscaler ?? "auto";
+  const probe = probeDesktopUpscalers(options.addon ?? undefined);
+  const upscalerDiagnostic = diagnoseDesktopUpscaler(upscalerPreference, probe);
+  if (!upscalerDiagnostic.available) {
+    throw new IcicleError(
+      "icicle.bad_state",
+      upscalerDiagnostic.reason ??
+        `Upscaler "${upscalerPreference}" is unavailable on this desktop host.`,
+      {
+        path: "upscaler",
+        hint: `Choose one of: ${upscalerDiagnostic.availableBackends.join(", ")}, or "auto".`,
+      },
+    );
+  }
   const desktop = createDesktopHost({
     ...options,
     adapter,
     upscaler: upscalerPreference,
     ...(resolved.root !== undefined ? { root: resolved.root } : {}),
   });
-  const probe = probeDesktopUpscalers(options.addon ?? undefined);
 
   const assetPlugin = resolved.assets
     ? definePlugin({
@@ -129,6 +153,32 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
   try {
     await app.start();
     if (loadedScene) loadScene(app.world, loadedScene as never);
+
+    if (
+      options.upscaler !== undefined ||
+      options.upscaleQuality !== undefined ||
+      options.upscaleSharpness !== undefined
+    ) {
+      const client = createInspectionClient(serveInspection(app));
+      try {
+        if (upscalerPreference === "none") {
+          await client.call("render.set_upscaling", { window: "main", enabled: false });
+        } else {
+          await client.call("render.set_upscaling", {
+            window: "main",
+            enabled: true,
+            backend: upscalerPreference,
+            ...(options.upscaleQuality !== undefined ? { quality: options.upscaleQuality } : {}),
+            ...(options.upscaleSharpness !== undefined
+              ? { sharpness: options.upscaleSharpness }
+              : {}),
+          });
+        }
+      } catch (e) {
+        // Games without RenderPlugins do not expose render.set_upscaling; ignore method-not-found only.
+        if (!(e instanceof IcicleError && e.kind === "icicle.method_not_found")) throw e;
+      }
+    }
 
     if (options.http) {
       const readOnly = options.readOnly ?? false;
@@ -220,6 +270,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       frames,
       presentedFrames: desktop.window.presentedFrames,
       upscalerPreference,
+      upscalerDiagnostic,
       probe,
       ...(url !== undefined ? { url } : {}),
     };

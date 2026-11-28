@@ -128,7 +128,7 @@ bool tryLoadXeSS(XeSSApi& api, std::string& reasonOut) {
 #else
   (void)api;
   reasonOut =
-      "Intel XeSS SDK does not ship a native Linux/macOS dynamic library (Windows libxess.dll only); automatic fallback to WGSL/FSR";
+      "Intel XeSS SDK does not ship a native Linux/macOS dynamic library (Windows libxess.dll only)";
   return false;
 #endif
 }

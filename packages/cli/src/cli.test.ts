@@ -1301,10 +1301,38 @@ describe("desktop command", () => {
     expect(parsed.probe.upscalers.backends.length).toBeGreaterThanOrEqual(5);
   });
 
-  test("rejects unknown --adapter or --upscaler values with exit code 2", async () => {
+  test("rejects unknown --adapter, --upscaler, --quality or --sharpness values with exit code 2", async () => {
     const badAdapter = await icicle("desktop", game, "--adapter", "quantum");
     expect(badAdapter.code).toBe(2);
     const badUpscaler = await icicle("desktop", game, "--upscaler", "unknown-sdk");
     expect(badUpscaler.code).toBe(2);
+    const badQuality = await icicle("desktop", game, "--quality", "hyper");
+    expect(badQuality.code).toBe(2);
+    const badSharpness = await icicle("desktop", game, "--sharpness", "1.5");
+    expect(badSharpness.code).toBe(2);
+  });
+
+  test("rejects an explicitly requested unavailable native upscaler without silent fallback", async () => {
+    const unavailable = await icicle(
+      "desktop",
+      game,
+      "--headless",
+      "--adapter",
+      "software",
+      "--upscaler",
+      "metalfx",
+      "--frames",
+      "1",
+    );
+    expect(unavailable.code).not.toBe(0);
+    const err = JSON.parse(unavailable.stdout) as {
+      ok: boolean;
+      errors: { kind: string; message: string; path?: string }[];
+    };
+    expect(err.ok).toBe(false);
+    expect(err.errors[0]?.kind).toBe("icicle.bad_state");
+    expect(err.errors[0]?.path).toBe("upscaler");
+    expect(err.errors[0]?.message).toContain("metalfx");
+    expect(err.errors[0]?.message).toContain("wgsl-fsr");
   });
 });

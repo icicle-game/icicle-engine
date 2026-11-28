@@ -11,6 +11,7 @@ import {
   InspectionPlugin,
   type Optional,
   serveInspection,
+  type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
 import { type RunDesktopAppOptions, runDesktopApp } from "@icicle-engine/host-desktop";
@@ -376,6 +377,15 @@ const desktopUpscalerChoices = [
   "metalfx",
 ] as const;
 
+const desktopUpscaleQualityChoices = [
+  "nativeAA",
+  "ultraQuality",
+  "quality",
+  "balanced",
+  "performance",
+  "ultraPerformance",
+] as const;
+
 async function desktopCommand(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args: withHttpDefault(args),
@@ -385,6 +395,8 @@ async function desktopCommand(args: string[], io: Io): Promise<number> {
       adapter: { type: "string" },
       headless: { type: "boolean" },
       upscaler: { type: "string" },
+      quality: { type: "string" },
+      sharpness: { type: "string" },
       frames: { type: "string" },
       dt: { type: "string" },
       width: { type: "string" },
@@ -398,6 +410,19 @@ async function desktopCommand(args: string[], io: Io): Promise<number> {
   const upscaler = oneOf("upscaler", values.upscaler, desktopUpscalerChoices) as Optional<
     "auto" | UpscalerKind
   >;
+  const upscaleQuality = oneOf(
+    "quality",
+    values.quality,
+    desktopUpscaleQualityChoices,
+  ) as Optional<UpscaleQuality>;
+  let upscaleSharpness: Optional<number>;
+  if (values.sharpness !== undefined) {
+    const parsed = Number(values.sharpness);
+    if (!(Number.isFinite(parsed) && parsed >= 0 && parsed <= 1)) {
+      throw usage(`--sharpness must be a number in [0, 1], not "${values.sharpness}".`);
+    }
+    upscaleSharpness = parsed;
+  }
   const port = values.http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(values.http)?.[1];
   if (values.http !== undefined && port === undefined) {
     throw usage(`--http takes [host:]port, not "${values.http}".`);
@@ -421,6 +446,8 @@ async function desktopCommand(args: string[], io: Io): Promise<number> {
         adapter,
         headless: values.headless,
         upscaler,
+        upscaleQuality,
+        upscaleSharpness,
         maxFrames: integer("frames", values.frames),
         fixedDt: seconds("dt", values.dt),
         width: integer("width", values.width),

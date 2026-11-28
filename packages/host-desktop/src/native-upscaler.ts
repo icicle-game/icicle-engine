@@ -20,6 +20,17 @@ export interface DesktopUpscalerProbeSummary {
   readonly upscalers: UpscalerProbeReport;
 }
 
+/** Diagnostic summary for a requested upscaler backend against the live desktop probe. */
+export interface DesktopUpscalerDiagnostic {
+  readonly requested: "auto" | UpscalerKind;
+  readonly available: boolean;
+  readonly resolved?: Optional<UpscalerKind>;
+  readonly availableBackends: readonly UpscalerKind[];
+  readonly reason?: Optional<string>;
+  readonly libraryName?: Optional<string>;
+  readonly hardwareSummary?: Optional<string>;
+}
+
 export interface DesktopNativeUpscalerOptions {
   /** Preferred backend; `auto` picks the highest-priority available native backend. */
   readonly preference?: Optional<"auto" | UpscalerKind>;
@@ -81,6 +92,83 @@ export function probeDesktopUpscalers(addon?: DesktopNativeAddon): DesktopUpscal
   return {
     vulkan: native.probeVulkan(),
     upscalers: native.probeUpscalers(),
+  };
+}
+
+function summarizeHardware(vulkan: VulkanProbeResult): Optional<string> {
+  const primary =
+    vulkan.devices.find((d) => d.deviceType === "discrete") ??
+    vulkan.devices.find((d) => d.deviceType === "integrated") ??
+    vulkan.devices[0];
+  if (!primary) return undefined;
+  const caps: string[] = [];
+  if (primary.cooperativeMatrix) {
+    caps.push(`CooperativeMatrix(${primary.cooperativeMatrixConfigs.length})`);
+  }
+  if (primary.dp4a) caps.push("DP4a");
+  return caps.length > 0 ? `${primary.deviceName} [${caps.join(", ")}]` : primary.deviceName;
+}
+
+/**
+ * Evaluates whether `preference` can run on the current desktop host without silent fallback.
+ * `"auto"` always succeeds by selecting the preferred available native backend or `"wgsl-fsr"`.
+ * Explicit native backends (`xess`, `dlss`, `fsr4`, `fsr3`, `directsr`, `metalfx`) fail with
+ * hardware and library diagnostics when unavailable so callers can report the error and re-select.
+ */
+export function diagnoseDesktopUpscaler(
+  preference: "auto" | UpscalerKind,
+  probe: DesktopUpscalerProbeSummary,
+): DesktopUpscalerDiagnostic {
+  const availableBackends: UpscalerKind[] = [];
+  for (const backend of probe.upscalers.backends) {
+    if (backend.available) availableBackends.push(backend.kind);
+  }
+  availableBackends.push("wgsl-fsr", "wgsl-fsr1");
+  const hardwareSummary = summarizeHardware(probe.vulkan);
+
+  if (preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1") {
+    return {
+      requested: preference,
+      available: true,
+      resolved: preference,
+      availableBackends,
+      ...(hardwareSummary ? { hardwareSummary } : {}),
+    };
+  }
+  if (preference === "auto") {
+    return {
+      requested: "auto",
+      available: true,
+      resolved: probe.upscalers.preferredNative ?? "wgsl-fsr",
+      availableBackends,
+      ...(hardwareSummary ? { hardwareSummary } : {}),
+    };
+  }
+
+  const entry = probe.upscalers.backends.find((b) => b.kind === preference);
+  if (entry?.available) {
+    return {
+      requested: preference,
+      available: true,
+      resolved: entry.kind,
+      availableBackends,
+      ...(entry.libraryName ? { libraryName: entry.libraryName } : {}),
+      ...(hardwareSummary ? { hardwareSummary } : {}),
+    };
+  }
+
+  const baseReason =
+    entry?.reason ||
+    `Backend "${preference}" is not supported on platform "${probe.upscalers.platform}".`;
+  const libDetail = entry?.libraryName ? ` (expected library: ${entry.libraryName})` : "";
+  const hwDetail = hardwareSummary ? ` on ${hardwareSummary}` : "";
+  return {
+    requested: preference,
+    available: false,
+    availableBackends,
+    reason: `Upscaler "${preference}" is unavailable${hwDetail}: ${baseReason}${libDetail}. Available backends: ${availableBackends.join(", ")}. Please choose another upscaler.`,
+    ...(entry?.libraryName ? { libraryName: entry.libraryName } : {}),
+    ...(hardwareSummary ? { hardwareSummary } : {}),
   };
 }
 
