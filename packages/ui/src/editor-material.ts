@@ -138,13 +138,11 @@ export function buildMaterialPanelUi(options: {
           kind: "box",
           style: {
             width: "100%",
-            padding: 3,
-            gap: 3,
+            padding: 2,
+            gap: 2,
             flexDirection: "row",
-            borderRadius: 7,
+            borderRadius: 4,
             backgroundColor: theme.bgInput,
-            borderColor: theme.borderSubtle,
-            borderWidth: 1,
           },
           children: models.map((m) => ({
             id: `mat-model-${m.id}`,
@@ -152,9 +150,9 @@ export function buildMaterialPanelUi(options: {
             text: m.label,
             style: {
               flexGrow: 1,
-              height: 24,
-              borderRadius: 5,
-              backgroundColor: state.shadingModel === m.id ? theme.accent : [0, 0, 0, 0],
+              height: 22,
+              borderRadius: 3,
+              backgroundColor: state.shadingModel === m.id ? theme.bgSelected : [0, 0, 0, 0],
               hoverBackgroundColor: state.shadingModel === m.id ? theme.accent : theme.bgHover,
               color: state.shadingModel === m.id ? [1, 1, 1, 1] : theme.textSecondary,
               fontSize: theme.fontSizeSm - 1,
@@ -167,7 +165,7 @@ export function buildMaterialPanelUi(options: {
             },
           })),
         },
-        // PBR parameters card
+        // PBR parameters block
         {
           id: "mat-params-card",
           kind: "box",
@@ -176,10 +174,8 @@ export function buildMaterialPanelUi(options: {
             padding: 10,
             gap: 8,
             flexDirection: "column",
-            borderRadius: theme.radiusMd,
-            backgroundColor: theme.glassCard,
-            borderColor: theme.borderSubtle,
-            borderWidth: 1,
+            borderRadius: theme.radiusSm,
+            backgroundColor: theme.bgSubtle,
           },
           children: [
             buildVec3Field({
@@ -199,7 +195,7 @@ export function buildMaterialPanelUi(options: {
             }),
             buildDragNumber({
               id: "mat-metallic",
-              label: "金属度 Metallic",
+              label: "金属度",
               value: state.metallic,
               min: 0,
               max: 1,
@@ -213,7 +209,7 @@ export function buildMaterialPanelUi(options: {
             }),
             buildDragNumber({
               id: "mat-roughness",
-              label: "粗糙度 Roughness",
+              label: "粗糙度",
               value: state.roughness,
               min: 0.04,
               max: 1,

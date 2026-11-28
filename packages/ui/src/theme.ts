@@ -12,13 +12,8 @@ export interface UiTheme {
   readonly bgHeader: UiColor;
   readonly bgSurface: UiColor;
   readonly bgSurfaceAlt: UiColor;
+  readonly bgSubtle: UiColor;
   readonly bgElevated: UiColor;
-  /** Elevated popover/menu surface fill. */
-  readonly glassBg: UiColor;
-  /** Crisp outer border for popovers and floating dialogs. */
-  readonly glassBorder: UiColor;
-  /** Subtle grouped section well inside panels. */
-  readonly glassCard: UiColor;
   readonly bgInput: UiColor;
   readonly bgHover: UiColor;
   readonly bgActive: UiColor;
@@ -64,10 +59,8 @@ export const darkEditorTheme: UiTheme = {
   bgHeader: [0.157, 0.157, 0.157, 1], // #282828 tab bars & main toolbar
   bgSurface: [0.243, 0.243, 0.243, 1], // #3E3E3E component foldout headers & buttons
   bgSurfaceAlt: [0.204, 0.204, 0.204, 1], // #343434 subtle zebra tree row
+  bgSubtle: [0.196, 0.196, 0.196, 1], // #323232 flat grouped sub-area
   bgElevated: [0.184, 0.184, 0.184, 1], // #2F2F2F popovers, menus & node cards
-  glassBg: [0.184, 0.184, 0.184, 0.98],
-  glassBorder: [0.09, 0.09, 0.09, 1],
-  glassCard: [0.196, 0.196, 0.196, 1], // #323232 flat grouped sub-area
   bgInput: [0.165, 0.165, 0.165, 1], // #2A2A2A crisp sunken numeric & search field
   bgHover: [0.278, 0.278, 0.278, 1], // #474747 clean hover state
   bgActive: [0.173, 0.365, 0.529, 1], // #2C5D87 Unity pressed/active blue
@@ -114,10 +107,8 @@ export const lightEditorTheme: UiTheme = {
   bgHeader: [0.745, 0.745, 0.745, 1], // #BEBEBE tab bar & toolbar
   bgSurface: [0.845, 0.845, 0.845, 1], // #D7D7D7 foldout headers & buttons
   bgSurfaceAlt: [0.775, 0.775, 0.775, 1], // #C6C6C6 subtle zebra row
+  bgSubtle: [0.835, 0.835, 0.835, 1],
   bgElevated: [0.87, 0.87, 0.87, 1],
-  glassBg: [0.87, 0.87, 0.87, 0.98],
-  glassBorder: [0.52, 0.52, 0.52, 1],
-  glassCard: [0.835, 0.835, 0.835, 1],
   bgInput: [0.94, 0.94, 0.94, 1], // #F0F0F0 crisp white-tinted input
   bgHover: [0.73, 0.73, 0.73, 1],
   bgActive: [0.227, 0.447, 0.69, 1],

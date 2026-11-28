@@ -30,7 +30,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
     nodes: [
       {
         id: "vfx-spawn",
-        title: "Spawn 发射源",
+        title: "发射源",
         stage: "spawn",
         x: 16,
         y: 18,
@@ -38,7 +38,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-shape",
-        title: "Shape 形状",
+        title: "形状",
         stage: "shape",
         x: 184,
         y: 18,
@@ -46,7 +46,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-forces",
-        title: "Forces 力场",
+        title: "力场",
         stage: "forces",
         x: 352,
         y: 18,
@@ -54,7 +54,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-collision",
-        title: "Collision 碰撞",
+        title: "碰撞",
         stage: "collision",
         x: 520,
         y: 18,
@@ -62,7 +62,7 @@ export function createDefaultVfxGraph(): VfxGraphState {
       },
       {
         id: "vfx-render",
-        title: "Output 渲染",
+        title: "渲染输出",
         stage: "render",
         x: 688,
         y: 18,

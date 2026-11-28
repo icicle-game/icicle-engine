@@ -18,8 +18,14 @@ import {
   MeshRenderer,
   RenderPlugins,
   RenderViews,
+  Visibility,
 } from "@icicle-engine/render";
-import { createGpuEditorPlugin, GpuEditorStateResource, UiRuntime } from "@icicle-engine/ui";
+import {
+  consumeEditorSimulationTick,
+  createGpuEditorPlugin,
+  GpuEditorStateResource,
+  UiRuntime,
+} from "@icicle-engine/ui";
 import { expect, test } from "vitest";
 
 const activeAdapter: "hardware" | "software" =
@@ -58,8 +64,25 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
   const input: HostInput = {
     drain: () => queue.splice(0, queue.length),
   };
+  const images = new Map<
+    string,
+    { readonly width: number; readonly height: number; readonly data: Uint8Array }
+  >();
   const baseHost = nodeHost({ adapter: activeAdapter });
-  const host = { ...baseHost, input };
+  const host = {
+    ...baseHost,
+    input,
+    async writeImage(
+      path: string,
+      image: { readonly width: number; readonly height: number; readonly data: Uint8Array },
+    ) {
+      images.set(path, {
+        width: image.width,
+        height: image.height,
+        data: new Uint8Array(image.data),
+      });
+    },
+  };
 
   const app = createApp({
     plugins: [
@@ -146,9 +169,60 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       tree.layout();
     };
 
+    // 0. Editor starts in Edit Mode (simulation frozen, camera stationary across redraws),
+    //    Play starts live simulation, and stopping restores Edit Mode Transform snapshot!
+    expect(editorState.playMode).toBe("edit");
+    expect(consumeEditorSimulationTick(app.world)).toBe(false);
+    expect(app.redraw()).toBe(true);
+    expect(app.world.get(cube, Transform)?.translation[0]).toBeCloseTo(1.0, 4);
+
     // 1. Select the 3D cube entity inside the GPU Hierarchy TreeView.
     clickNode(`editor-hierarchy-tree-row-${cube}`);
     expect(editorState.selectedEntity).toBe(cube);
+    // Verify Inspector renders real MeshRenderer + Transform Euler Rotation + Visibility + Add Component.
+    expect(tree.findLayout("insp-sec-mesh")).toBeDefined();
+    expect(tree.findLayout("insp-rot-x")).toBeDefined();
+    expect(tree.findLayout("vp-axis-compass")).toBeDefined();
+
+    // Real Visibility checkbox toggles ECS Visibility component on the selected MeshRenderer!
+    clickNode("insp-visible");
+    expect(app.world.get(cube, Visibility)?.mode).toBe("hidden");
+    clickNode("insp-visible");
+    expect(app.world.get(cube, Visibility)?.mode).toBe("inherited");
+
+    // Real Add Component button opens live ECS component picker!
+    clickNode("insp-btn-add-comp");
+    expect(editorState.openPopover).toBe("add-component");
+    expect(tree.findLayout("insp-add-comp-menu")).toBeDefined();
+    clickNode("insp-btn-add-comp");
+    expect(editorState.openPopover).toBeNull();
+
+    // Scene View shading mode overlay drives RenderViews.setMode on the 3D Scene camera!
+    const preViews = app.world.resource(RenderViews);
+    const preView3d = preViews?.views.find((v) => v.window === "main" && v.path.id !== "icicle.ui");
+    expect(preView3d).toBeDefined();
+    clickNode("vp-viewmode-btn");
+    expect(editorState.viewMode).not.toBe("lit");
+    if (preView3d) expect(preViews?.modeOf(preView3d.id)).toBe(editorState.viewMode);
+    // Cycle back to lit.
+    while (editorState.viewMode !== "lit") {
+      clickNode("vp-viewmode-btn");
+    }
+    if (preView3d) expect(preViews?.modeOf(preView3d.id)).toBe("lit");
+
+    // Enter Play Mode -> mutate cube -> Stop Play Mode -> restores Edit Mode Transform!
+    clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("playing");
+    expect(consumeEditorSimulationTick(app.world)).toBe(true);
+    app.world.insert(cube, Transform, {
+      translation: [9.5, 4.2, -3.0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("edit");
+    expect(consumeEditorSimulationTick(app.world)).toBe(false);
+    expect(app.world.get(cube, Transform)?.translation[0]).toBeCloseTo(1.0, 4);
 
     // 2. Scrub Position.X in the GPU Inspector Vec3Field -> mutates real ECS Transform!
     const posX = tree.findLayout("insp-pos-x");
@@ -259,25 +333,21 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
 
     // 3. Switch Unity Bottom Dock tabs (Timeline, VFX Graph, Profiler) and Right Material tab.
     clickNode("dock-tab-bottom-group-timeline");
-    expect(editorState.activeDrawer).toBe("timeline");
     clickNode("timeline-btn-key");
     expect(editorState.timeline.tracks.length).toBe(1);
 
     clickNode("dock-tab-bottom-group-vfx-graph");
-    expect(editorState.activeDrawer).toBe("vfx-graph");
     expect(tree.findLayout("vfx-card-vfx-spawn")).toBeDefined();
 
     clickNode("dock-tab-inspector-group-material");
-    expect(editorState.rightTab).toBe("material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
 
     clickNode("dock-tab-bottom-group-profiler");
-    expect(editorState.activeDrawer).toBe("profiler");
     expect(tree.findLayout("prof-frame")).toBeDefined();
     expect(tree.findLayout("prof-spark-box")).toBeDefined();
 
     clickNode("dock-tab-bottom-group-assets");
-    expect(editorState.activeDrawer).toBe("assets");
+    expect(tree.findLayout("proj-split")).toBeDefined();
 
     // 3b. Open & close Ctrl+K Command Palette + toggle Maximize Scene (Zen)!
     clickNode("editor-btn-cmd");
@@ -293,7 +363,11 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.zenMode).toBe(false);
     expect(tree.findLayout("editor-hierarchy-tree")).toBeDefined();
 
-    // 4. Open sleek Upscaler Popover, enable FSR2 Performance, and verify 3D upscaling NEVER affects Editor UI!
+    // 4. Capture Editor UI pixels before upscaling, then enable FSR2 Performance (0.5x) on the 3D Scene
+    //    and prove that Editor UI panels (Hierarchy, Inspector, Project, MenuBar) remain bit-for-bit identical!
+    app.redraw();
+    await client.call("render.screenshot", { path: "editor-native.png" });
+
     clickNode("editor-btn-upscale-menu");
     expect(editorState.openPopover).toBe("upscale");
     expect(tree.findLayout("editor-upscale-popover")).toBeDefined();
@@ -316,7 +390,42 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(viewUi?.renderSize).toBeUndefined();
     expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);
 
-    // Click unavailable XeSS inside popover -> strict red error banner, NO silent fallback!
+    // Close popover, render upscaled frame, and verify ZERO pixel delta across Hierarchy, Inspector, Project & MenuBar!
+    clickNode("upscale-popover-close");
+    expect(editorState.openPopover).toBeNull();
+    app.redraw();
+    await client.call("render.screenshot", { path: "editor-fsr2-perf.png" });
+
+    const nativeImg = images.get("editor-native.png");
+    const fsrImg = images.get("editor-fsr2-perf.png");
+    expect(nativeImg).toBeDefined();
+    expect(fsrImg).toBeDefined();
+    if (nativeImg && fsrImg) {
+      const checkRegionIdentical = (x0: number, y0: number, x1: number, y1: number) => {
+        let diffPixels = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const idx = (y * nativeImg.width + x) * 4;
+            if (
+              nativeImg.data[idx] !== fsrImg.data[idx] ||
+              nativeImg.data[idx + 1] !== fsrImg.data[idx + 1] ||
+              nativeImg.data[idx + 2] !== fsrImg.data[idx + 2]
+            ) {
+              diffPixels++;
+            }
+          }
+        }
+        return diffPixels;
+      };
+      // MenuBar, Left Hierarchy, Bottom Project, Right Inspector must be 100% pixel-identical (0 diffs)!
+      expect(checkRegionIdentical(0, 0, 960, 24)).toBe(0);
+      expect(checkRegionIdentical(0, 90, 150, 340)).toBe(0);
+      expect(checkRegionIdentical(0, 420, 720, 515)).toBe(0);
+      expect(checkRegionIdentical(760, 90, 955, 515)).toBe(0);
+    }
+
+    // Reopen popover and click unavailable XeSS -> strict red error banner, NO silent fallback!
+    clickNode("editor-btn-upscale-menu");
     clickNode("editor-upscale-xess");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
     expect(editorState.errorBanner).toContain("xess");

@@ -1,5 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
-import { buildIcon } from "./icons.ts";
+import { buildIcon, type EditorIconName } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
 import type { UiNode } from "./ui-tree.ts";
@@ -10,6 +10,7 @@ export type DockDropZone = "center" | "left" | "right" | "top" | "bottom";
 export interface DockTab {
   readonly id: string;
   readonly title: string;
+  readonly icon?: Optional<EditorIconName>;
   readonly closable?: Optional<boolean>;
 }
 
@@ -257,12 +258,22 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
               },
             ]
           : []),
+        ...(tab.icon
+          ? [
+              buildIcon(
+                `dock-tab-ic-${node.id}-${tab.id}`,
+                tab.icon,
+                isActive ? theme.textPrimary : theme.textMuted,
+                11,
+              ),
+            ]
+          : []),
         {
           id: `dock-tab-label-${node.id}-${tab.id}`,
           kind: "text",
           text: tab.title,
           style: {
-            fontSize: theme.fontSizeSm,
+            fontSize: theme.fontSizeSm - 0.5,
             fontWeight: isActive ? "semibold" : "normal",
             color: isActive ? theme.textPrimary : theme.textMuted,
           },
@@ -273,16 +284,16 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           id: `dock-tab-close-${node.id}-${tab.id}`,
           kind: "button",
           style: {
-            width: 16,
-            height: 16,
-            borderRadius: 3,
+            width: 15,
+            height: 15,
+            borderRadius: 2,
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: [0, 0, 0, 0],
             hoverBackgroundColor: theme.bgHover,
           },
           children: [
-            buildIcon(`dock-tab-close-ic-${node.id}-${tab.id}`, "close", theme.textMuted, 10),
+            buildIcon(`dock-tab-close-ic-${node.id}-${tab.id}`, "close", theme.textMuted, 9),
           ],
           onClick: () => {
             const next = closeDockTab(options.root, tab.id);
@@ -297,15 +308,12 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           position: "relative",
           flexDirection: "row",
           alignItems: "center",
-          gap: 6,
+          gap: 5,
           height: headerH,
-          padding: [0, 12],
+          padding: [0, 10],
           borderRadius: 0,
           backgroundColor: isActive ? theme.bgPanel : [0, 0, 0, 0],
           hoverBackgroundColor: isActive ? theme.bgPanel : theme.bgHover,
-          borderColor: isActive ? theme.border : [0, 0, 0, 0],
-          borderWidth: isActive ? 1 : 0,
-          topHighlight: 0,
         },
         children,
         onClick: () => {
@@ -318,18 +326,31 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
       id: `dock-header-${node.id}`,
       kind: "box",
       style: {
+        position: "relative",
         width: rect.width,
         height: headerH,
         flexDirection: "row",
         alignItems: "end",
         gap: 1,
-        padding: [0, 2],
+        padding: [0, 2, 0, 0],
         backgroundColor: theme.bgHeader,
-        borderColor: theme.border,
-        borderWidth: 1,
         overflow: "clip",
       },
-      children: tabNodes,
+      children: [
+        {
+          id: `dock-header-line-${node.id}`,
+          kind: "box",
+          style: {
+            position: "absolute",
+            left: 0,
+            bottom: 0,
+            width: "100%",
+            height: 1,
+            backgroundColor: theme.border,
+          },
+        },
+        ...tabNodes,
+      ],
     };
 
     const bodyChildren = options.renderPanel(node.activeTabId, bodyRect);
@@ -354,9 +375,6 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         width: rect.width,
         height: rect.height,
         flexDirection: "column",
-        borderRadius: 0,
-        borderColor: theme.border,
-        borderWidth: 1,
         overflow: "clip",
       },
       children: [headerNode, bodyNode],

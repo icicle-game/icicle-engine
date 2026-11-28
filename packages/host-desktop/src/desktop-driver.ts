@@ -24,6 +24,7 @@ import {
   serveInspection,
   type UpscaleQuality,
   type UpscalerKind,
+  type World,
 } from "@icicle-engine/core";
 import { fileAssetSource, loadGame, openProject, projectInputs } from "@icicle-engine/host-node";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
@@ -60,6 +61,12 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly readOnly?: Optional<boolean>;
   /** Optional extra Plugins appended to the App (e.g. the self-hosted GPU Editor workbench). */
   readonly extraPlugins?: Optional<readonly AnyPlugin[]>;
+  /**
+   * Optional simulation gate evaluated each frame after initial Startup: returning `false` calls
+   * `app.redraw()` (Edit Mode: input, UI, transform propagation, and rendering stay live while
+   * `Update` and `FixedUpdate` simulation systems remain frozen).
+   */
+  readonly shouldStepSimulation?: Optional<(world: World) => boolean>;
   /** Optional abort signal to stop the real-time loop cleanly. */
   readonly signal?: Optional<AbortSignal>;
   /** Optional callback invoked once the HTTP inspection server is listening. */
@@ -261,7 +268,14 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       lastTime = now;
 
       const beforePresented = desktop.window.presentedFrames;
-      app.step(dt);
+      if (frames === 0 && options.shouldStepSimulation) {
+        // Run Startup once with dt=0 so procedural scenes spawn without advancing simulation time.
+        app.step(0);
+      } else if (options.shouldStepSimulation && !options.shouldStepSimulation(app.world)) {
+        app.redraw();
+      } else {
+        app.step(dt);
+      }
       frames++;
       if (options.presentEachFrame && desktop.window.presentedFrames === beforePresented) {
         target?.present?.();

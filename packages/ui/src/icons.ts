@@ -30,7 +30,11 @@ export type EditorIconName =
   | "activity"
   | "terminal"
   | "reset"
-  | "layers";
+  | "layers"
+  | "hand"
+  | "stepForward"
+  | "sliders"
+  | "grid";
 
 /**
  * Crisp geometric vector icon paths designed on a normalized 14x14 grid and rendered as
@@ -808,6 +812,132 @@ export function iconStrokes(
             [11.6, 9.8],
           ],
           1.3,
+        ),
+      ];
+    case "hand":
+      return [
+        stroke(
+          [
+            [5.2, 7.2],
+            [5.2, 3.2],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [7.2, 6.8],
+            [7.2, 2.4],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [9.2, 7.2],
+            [9.2, 3.4],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [3.2, 6.5],
+            [3.2, 9.2],
+            [5.2, 11.8],
+            [9.6, 11.8],
+            [11.2, 9.2],
+            [11.2, 5.2],
+          ],
+          1.35,
+        ),
+      ];
+    case "stepForward":
+      return [
+        stroke(
+          [
+            [3.2, 3],
+            [8.8, 7],
+            [3.2, 11],
+          ],
+          1.5,
+          true,
+        ),
+        stroke(
+          [
+            [10.6, 3],
+            [10.6, 11],
+          ],
+          1.8,
+        ),
+      ];
+    case "sliders":
+      return [
+        stroke(
+          [
+            [2.2, 4],
+            [11.8, 4],
+          ],
+          1.25,
+        ),
+        stroke(
+          [
+            [2.2, 7],
+            [11.8, 7],
+          ],
+          1.25,
+        ),
+        stroke(
+          [
+            [2.2, 10],
+            [11.8, 10],
+          ],
+          1.25,
+        ),
+        stroke(
+          [
+            [5, 2.8],
+            [5, 5.2],
+          ],
+          2.0,
+        ),
+        stroke(
+          [
+            [9.2, 5.8],
+            [9.2, 8.2],
+          ],
+          2.0,
+        ),
+        stroke(
+          [
+            [6.2, 8.8],
+            [6.2, 11.2],
+          ],
+          2.0,
+        ),
+      ];
+    case "grid":
+      return [
+        stroke(
+          [
+            [2.2, 2.2],
+            [11.8, 2.2],
+            [11.8, 11.8],
+            [2.2, 11.8],
+          ],
+          1.2,
+          true,
+        ),
+        stroke(
+          [
+            [7, 2.2],
+            [7, 11.8],
+          ],
+          1.15,
+        ),
+        stroke(
+          [
+            [2.2, 7],
+            [11.8, 7],
+          ],
+          1.15,
         ),
       ];
   }

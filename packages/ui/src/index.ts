@@ -45,8 +45,10 @@ export {
   type VfxGraphState,
 } from "./editor-vfx-graph.ts";
 export {
+  consumeEditorSimulationTick,
   createDefaultEditorDock,
   createGpuEditorPlugin,
+  type EditorPlayMode,
   editorViewModes,
   type GpuEditorOptions,
   type GpuEditorState,

@@ -139,6 +139,7 @@ export function buildTimelinePanelUi(options: {
     id: "timeline-toolbar",
     kind: "box",
     style: {
+      position: "relative",
       width: rect.width,
       height: 28,
       padding: [0, 8],
@@ -146,10 +147,20 @@ export function buildTimelinePanelUi(options: {
       flexDirection: "row",
       alignItems: "center",
       backgroundColor: theme.bgHeader,
-      borderColor: theme.border,
-      borderWidth: 1,
     },
     children: [
+      {
+        id: "timeline-toolbar-sep",
+        kind: "box",
+        style: {
+          position: "absolute",
+          left: 0,
+          bottom: 0,
+          width: "100%",
+          height: 1,
+          backgroundColor: theme.border,
+        },
+      },
       {
         id: "timeline-btn-play",
         kind: "button",
@@ -249,19 +260,30 @@ export function buildTimelinePanelUi(options: {
     id: "timeline-ruler-row",
     kind: "box",
     style: {
+      position: "relative",
       width: rect.width,
       height: 24,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.glassCard,
-      borderColor: theme.borderSubtle,
-      borderWidth: 1,
+      backgroundColor: theme.bgSubtle,
     },
     children: [
       {
+        id: "timeline-ruler-sep",
+        kind: "box",
+        style: {
+          position: "absolute",
+          left: 0,
+          bottom: 0,
+          width: "100%",
+          height: 1,
+          backgroundColor: theme.border,
+        },
+      },
+      {
         id: "timeline-ruler-corner",
         kind: "text",
-        text: "轨道 Track",
+        text: "轨道",
         style: {
           width: labelW,
           padding: [0, 10],

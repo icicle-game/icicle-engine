@@ -64,15 +64,14 @@ export function buildMenuBar(options: {
     id: options.id,
     kind: "box",
     style: {
+      position: "relative",
       width: "100%",
       height: barHeight,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      padding: [0, 6],
-      backgroundColor: theme.bgHeader,
-      borderColor: theme.border,
-      borderWidth: 1,
+      padding: [0, 8],
+      backgroundColor: theme.bgCanvas,
     },
     children: [
       {
@@ -519,10 +518,12 @@ export function buildTreeView(options: {
   };
 }
 
-/** Unity 6-style flat Inspector Component foldout with crisp 1px horizontal divider. */
+/** Unity 6-style flat Inspector Component foldout with single 1px top hairline & component icon. */
 export function buildCollapsibleSection(options: {
   readonly id: string;
   readonly title: string;
+  readonly icon?: Optional<EditorIconName>;
+  readonly iconColor?: Optional<UiColor>;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly children: readonly UiNode[];
@@ -536,20 +537,20 @@ export function buildCollapsibleSection(options: {
       width: "100%",
       flexDirection: "column",
       backgroundColor: theme.bgPanel,
-      borderColor: theme.border,
-      borderWidth: 1,
-      borderRadius: 0,
-      margin: [0, 0, 1, 0],
-      overflow: "clip",
       flexShrink: 0,
     },
     children: [
+      {
+        id: `${options.id}-top-line`,
+        kind: "box",
+        style: { width: "100%", height: 1, backgroundColor: theme.border },
+      },
       {
         id: `${options.id}-header`,
         kind: "button",
         style: {
           width: "100%",
-          height: 24,
+          height: 25,
           padding: [0, 8],
           gap: 6,
           flexDirection: "row",
@@ -561,9 +562,19 @@ export function buildCollapsibleSection(options: {
           buildIcon(
             `${options.id}-chev`,
             options.expanded ? "chevronDown" : "chevronRight",
-            theme.textSecondary,
+            theme.textMuted,
             9,
           ),
+          ...(options.icon
+            ? [
+                buildIcon(
+                  `${options.id}-ic`,
+                  options.icon,
+                  options.iconColor ?? theme.accentHover,
+                  12,
+                ),
+              ]
+            : []),
           {
             id: `${options.id}-title`,
             kind: "text",
@@ -584,7 +595,7 @@ export function buildCollapsibleSection(options: {
               kind: "box" as const,
               style: {
                 width: "100%" as const,
-                padding: [6, 10, 8, 10] as const,
+                padding: [7, 10, 9, 12] as const,
                 gap: 6,
                 flexDirection: "column" as const,
               },
@@ -646,13 +657,13 @@ export function buildDragNumber(options: {
       ...(options.width !== undefined
         ? { width: options.width, flexShrink: 0 }
         : { flexGrow: 1, flexBasis: 0, minWidth: 44 }),
-      height: 22,
+      height: 21,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: hasRange && options.label ? "space-between" : "start",
       gap: 4,
-      padding: [0, 6, 0, options.labelColor ? 8 : 6],
-      borderRadius: theme.radiusSm,
+      padding: [0, 5],
+      borderRadius: 3,
       backgroundColor: theme.bgInput,
       hoverBackgroundColor: theme.bgHover,
       borderColor: theme.border,
@@ -698,23 +709,6 @@ export function buildDragNumber(options: {
             },
           ]
         : []),
-      ...(options.labelColor
-        ? [
-            {
-              id: `${options.id}-strip`,
-              kind: "box" as const,
-              style: {
-                position: "absolute" as const,
-                left: 3,
-                top: 4,
-                width: 2,
-                height: 14,
-                borderRadius: 1,
-                backgroundColor: options.labelColor,
-              },
-            },
-          ]
-        : []),
       ...(options.label
         ? [
             {
@@ -723,8 +717,8 @@ export function buildDragNumber(options: {
               text: options.label,
               style: {
                 fontSize: theme.fontSizeXs,
-                fontWeight: "bold" as const,
-                color: options.labelColor ?? theme.textSecondary,
+                fontWeight: "semibold" as const,
+                color: options.labelColor ?? theme.textMuted,
               },
             },
           ]
@@ -734,7 +728,7 @@ export function buildDragNumber(options: {
         kind: "text",
         text: options.value.toFixed(precision),
         style: {
-          fontSize: theme.fontSizeSm - 1,
+          fontSize: theme.fontSizeXs + 1,
           fontFamily: "mono",
           color: theme.textPrimary,
         },
@@ -876,7 +870,6 @@ export function buildProfilerBar(options: {
   readonly label: string;
   readonly valueMs: number;
   readonly budgetMs?: Optional<number>;
-  readonly barWidth?: Optional<number>;
   readonly theme?: Optional<UiTheme>;
 }): UiNode {
   const theme = options.theme ?? darkEditorTheme;
@@ -912,7 +905,7 @@ export function buildProfilerBar(options: {
         id: `${options.id}-track`,
         kind: "box",
         style: {
-          ...(options.barWidth !== undefined ? { width: options.barWidth } : { flexGrow: 1 }),
+          flexGrow: 1,
           height: 7,
           borderRadius: 4,
           backgroundColor: theme.bgInput,
