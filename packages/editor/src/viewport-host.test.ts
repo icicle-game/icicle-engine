@@ -705,3 +705,56 @@ test("shownStats polls the shown App's Session while stats is on and switches ac
   flush();
   expect(host.shownStats()).toBeUndefined();
 });
+
+test("hides, replaces and rebinds live DOM clones when the Host swaps taken canvases on dispose or rebuild", async () => {
+  const { host, appsList, editSession, playSession, report } = setUp();
+  const playViewportSelector = 'canvas[data-app="play"][data-window="viewport"]';
+  const playMainSelector = 'canvas[data-app="play"][data-window="main"]';
+  const edit1 = fakeSession(report);
+  const editCanvas1 = host.canvas("edit", "main") as HTMLCanvasElement;
+  appsList.set([hostApp("edit")]);
+  editSession.set(edit1.session);
+  flush();
+
+  // Play adds main and viewport canvases; when Play stops, the Host replaces taken canvases in place with clones.
+  const play1 = fakeSession(report);
+  const playMain1 = host.canvas("play", "main") as HTMLCanvasElement;
+  appsList.set([hostApp("edit"), hostApp("play")]);
+  playSession.set(play1.session);
+  flush();
+  const playViewport1 = await vi.waitFor(() => {
+    const found = host.viewportElement.querySelector<HTMLCanvasElement>(playViewportSelector);
+    expect(found).not.toBeNull();
+    return found as HTMLCanvasElement;
+  });
+  const playViewportClone = playViewport1.cloneNode() as HTMLCanvasElement;
+  playViewport1.replaceWith(playViewportClone);
+  const playMainClone = playMain1.cloneNode() as HTMLCanvasElement;
+  playMain1.replaceWith(playMainClone);
+
+  // Stopping Play must hide live clones in both containers, and starting Play again must remove them.
+  playSession.set(undefined);
+  appsList.set([hostApp("edit")]);
+  flush();
+  expect(playViewportClone.hidden).toBe(true);
+  expect(playMainClone.hidden).toBe(true);
+
+  const playViewport2 = host.canvas("play", "viewport") as HTMLCanvasElement;
+  const playMain2 = host.canvas("play", "main") as HTMLCanvasElement;
+  expect(host.viewportElement.querySelectorAll(playViewportSelector)).toHaveLength(1);
+  expect(host.gameElement.querySelectorAll(playMainSelector)).toHaveLength(1);
+  expect(playViewport2.isConnected).toBe(true);
+  expect(playViewportClone.isConnected).toBe(false);
+  expect(playMain2.isConnected).toBe(true);
+  expect(playMainClone.isConnected).toBe(false);
+
+  // Rebuilding Edit swaps the main canvas in place with a clone; the new Session binds listeners to the live clone.
+  const editClone = editCanvas1.cloneNode() as HTMLCanvasElement;
+  editCanvas1.replaceWith(editClone);
+  const edit2 = fakeSession(report);
+  editSession.set(edit2.session);
+  flush();
+  const contextMenu = new MouseEvent("contextmenu", { cancelable: true });
+  editClone.dispatchEvent(contextMenu);
+  expect(contextMenu.defaultPrevented).toBe(true);
+});

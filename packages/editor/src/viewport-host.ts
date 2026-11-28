@@ -132,9 +132,15 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
   viewportElement.addEventListener("pointerdown", focus, { capture: true });
   viewportElement.addEventListener("focusin", focus);
 
-  const canvases = new Map<string, HTMLCanvasElement>();
-  const canvasKey = (appId: string, window: string) => `${appId}\0${window}`;
-  const canvasOf = (appId: string, window: string) => canvases.get(canvasKey(appId, window));
+  // The Host replaces a taken canvas in place with a clone on dispose or rebuild, so always query the live DOM.
+  const allCanvases = (): HTMLCanvasElement[] => [
+    ...viewportElement.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),
+    ...gameElement.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),
+  ];
+  const canvasesOf = (appId: string, window: string): HTMLCanvasElement[] =>
+    allCanvases().filter((c) => c.dataset.app === appId && c.dataset.window === window);
+  const canvasOf = (appId: string, window: string): Optional<HTMLCanvasElement> =>
+    canvasesOf(appId, window)[0];
   const focused = () => layout.get().focused;
   const listedShown = (): Optional<string> => {
     const shown = deps.apps.shown();
@@ -167,8 +173,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
             ? viewportElement
             : window === "main" && gameElement;
       if (!parent) return undefined;
-      const key = canvasKey(appId, window);
-      canvases.get(key)?.remove();
+      for (const old of canvasesOf(appId, window)) old.remove();
       const canvas = doc.createElement("canvas");
       canvas.dataset.app = appId;
       canvas.dataset.window = window;
@@ -180,7 +185,6 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
       canvas.width = Math.max(1, Math.round(parent.clientWidth * dpr));
       canvas.height = Math.max(1, Math.round(parent.clientHeight * dpr));
       parent.append(canvas);
-      canvases.set(key, canvas);
       return canvas;
     },
     ready: () => activeControl() !== undefined,
@@ -226,7 +230,7 @@ export function createViewportHost(doc: Document, deps: ViewportHostDeps): Viewp
             if (split > 1 && i === focusedCell) cell.dataset.focused = "";
             else delete cell.dataset.focused;
           });
-          for (const canvas of canvases.values()) canvas.hidden = canvas.dataset.app !== active;
+          for (const canvas of allCanvases()) canvas.hidden = canvas.dataset.app !== active;
         },
         error,
       });
