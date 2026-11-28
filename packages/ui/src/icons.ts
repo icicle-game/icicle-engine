@@ -12,6 +12,7 @@ export type EditorIconName =
   | "search"
   | "chevronDown"
   | "chevronRight"
+  | "chevronLeft"
   | "undo"
   | "redo"
   | "sun"
@@ -20,7 +21,16 @@ export type EditorIconName =
   | "mesh"
   | "node"
   | "close"
-  | "brand";
+  | "brand"
+  | "command"
+  | "focus"
+  | "folder"
+  | "timeline"
+  | "nodes"
+  | "activity"
+  | "terminal"
+  | "reset"
+  | "layers";
 
 /**
  * Crisp geometric vector icon paths designed on a normalized 14x14 grid and rendered as
@@ -49,9 +59,9 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [4, 2.5],
-            [11.5, 7],
-            [4, 11.5],
+            [4.2, 2.5],
+            [11.4, 7],
+            [4.2, 11.5],
           ],
           1.6,
           true,
@@ -61,15 +71,15 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [4.5, 3],
-            [4.5, 11],
+            [4.6, 3],
+            [4.6, 11],
           ],
           2.1,
         ),
         stroke(
           [
-            [9.5, 3],
-            [9.5, 11],
+            [9.4, 3],
+            [9.4, 11],
           ],
           2.1,
         ),
@@ -78,10 +88,10 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [3.5, 3.5],
-            [10.5, 3.5],
-            [10.5, 10.5],
-            [3.5, 10.5],
+            [3.6, 3.6],
+            [10.4, 3.6],
+            [10.4, 10.4],
+            [3.6, 10.4],
           ],
           1.6,
           true,
@@ -292,6 +302,17 @@ export function iconStrokes(
           1.5,
         ),
       ];
+    case "chevronLeft":
+      return [
+        stroke(
+          [
+            [8.8, 3.6],
+            [5.2, 7],
+            [8.8, 10.4],
+          ],
+          1.5,
+        ),
+      ];
     case "undo":
       return [
         stroke(
@@ -334,6 +355,30 @@ export function iconStrokes(
             [7.2, 10.8],
           ],
           1.4,
+        ),
+      ];
+    case "reset":
+      return [
+        stroke(
+          [
+            [3.4, 5.6],
+            [4.5, 3.2],
+            [7.2, 2.5],
+            [10.2, 3.8],
+            [11.3, 7],
+            [10, 10.2],
+            [7, 11.4],
+            [4, 10.1],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [2.6, 3.4],
+            [3.2, 6],
+            [5.8, 5.4],
+          ],
+          1.35,
         ),
       ];
     case "sun":
@@ -512,7 +557,6 @@ export function iconStrokes(
       ];
     case "brand":
       return [
-        // Stylized crystalline Icicle diamond prism mark.
         stroke(
           [
             [7, 1.5],
@@ -537,6 +581,233 @@ export function iconStrokes(
             [7, 12.6],
           ],
           1.15,
+        ),
+      ];
+    case "command":
+      return [
+        stroke(
+          [
+            [5, 5],
+            [9, 5],
+            [9, 9],
+            [5, 9],
+          ],
+          1.3,
+          true,
+        ),
+        stroke(
+          [
+            [5, 5],
+            [5, 3],
+            [3, 3],
+            [3, 5],
+            [5, 5],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [9, 5],
+            [9, 3],
+            [11, 3],
+            [11, 5],
+            [9, 5],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [5, 9],
+            [5, 11],
+            [3, 11],
+            [3, 9],
+            [5, 9],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [9, 9],
+            [9, 11],
+            [11, 11],
+            [11, 9],
+            [9, 9],
+          ],
+          1.3,
+        ),
+      ];
+    case "focus":
+      return [
+        stroke(
+          [
+            [2.4, 5],
+            [2.4, 2.4],
+            [5, 2.4],
+          ],
+          1.45,
+        ),
+        stroke(
+          [
+            [9, 2.4],
+            [11.6, 2.4],
+            [11.6, 5],
+          ],
+          1.45,
+        ),
+        stroke(
+          [
+            [11.6, 9],
+            [11.6, 11.6],
+            [9, 11.6],
+          ],
+          1.45,
+        ),
+        stroke(
+          [
+            [5, 11.6],
+            [2.4, 11.6],
+            [2.4, 9],
+          ],
+          1.45,
+        ),
+      ];
+    case "folder":
+      return [
+        stroke(
+          [
+            [2, 4.2],
+            [5.4, 4.2],
+            [6.6, 5.4],
+            [12, 5.4],
+            [12, 11],
+            [2, 11],
+          ],
+          1.35,
+          true,
+        ),
+      ];
+    case "timeline":
+      return [
+        stroke(
+          [
+            [2, 4],
+            [12, 4],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [2, 7.5],
+            [8.5, 7.5],
+          ],
+          1.5,
+        ),
+        stroke(
+          [
+            [5.5, 10.8],
+            [12, 10.8],
+          ],
+          1.5,
+        ),
+        stroke(
+          [
+            [7, 2.2],
+            [7, 12],
+          ],
+          1.25,
+        ),
+      ];
+    case "nodes":
+      return [
+        stroke(
+          [
+            [2, 3],
+            [5.5, 3],
+            [5.5, 6.2],
+            [2, 6.2],
+          ],
+          1.3,
+          true,
+        ),
+        stroke(
+          [
+            [8.5, 7.8],
+            [12, 7.8],
+            [12, 11],
+            [8.5, 11],
+          ],
+          1.3,
+          true,
+        ),
+        stroke(
+          [
+            [5.5, 4.6],
+            [7.2, 4.6],
+            [7.2, 9.4],
+            [8.5, 9.4],
+          ],
+          1.3,
+        ),
+      ];
+    case "activity":
+      return [
+        stroke(
+          [
+            [1.8, 7.5],
+            [4.2, 7.5],
+            [5.8, 3.2],
+            [8.2, 11.2],
+            [9.8, 7.5],
+            [12.2, 7.5],
+          ],
+          1.45,
+        ),
+      ];
+    case "terminal":
+      return [
+        stroke(
+          [
+            [2.6, 4.2],
+            [6.2, 7],
+            [2.6, 9.8],
+          ],
+          1.5,
+        ),
+        stroke(
+          [
+            [7.2, 10.2],
+            [11.6, 10.2],
+          ],
+          1.5,
+        ),
+      ];
+    case "layers":
+      return [
+        stroke(
+          [
+            [7, 2.4],
+            [12, 5],
+            [7, 7.6],
+            [2, 5],
+          ],
+          1.3,
+          true,
+        ),
+        stroke(
+          [
+            [2.4, 7.6],
+            [7, 10],
+            [11.6, 7.6],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [2.4, 9.8],
+            [7, 12.2],
+            [11.6, 9.8],
+          ],
+          1.3,
         ),
       ];
   }

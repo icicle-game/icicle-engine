@@ -105,8 +105,9 @@ export class UiInteractionController {
     }
     const text = laid.node.text ?? "";
     const pos = Math.min(Math.max(0, this.#caret), text.length);
+    const s = tree.scale || 1;
     hostInput.setImeState(this.windowId, {
-      rect: [laid.x, laid.y, laid.width, laid.height],
+      rect: [laid.x * s, laid.y * s, laid.width * s, laid.height * s],
       text,
       selection: [pos, pos],
     });

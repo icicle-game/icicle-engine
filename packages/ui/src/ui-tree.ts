@@ -43,6 +43,14 @@ export interface UiStyle extends LayoutStyle {
   readonly shadowColor?: Optional<UiColor>;
   /** Subtle top-edge inner highlight intensity `[0, 1]` for tactile studio buttons and panels. */
   readonly topHighlight?: Optional<number>;
+  /** Real-time GPU frosted-glass backdrop blur strength `[0, 1]` over the live 3D framebuffer. */
+  readonly backdropBlur?: Optional<number>;
+  /** Analytical 3D lit sphere preview parameters (`shadingModel`: 0=PBR, 1=Unlit, 2=Toon). */
+  readonly materialSphere?: Optional<{
+    readonly metallic: number;
+    readonly roughness: number;
+    readonly shadingModel: 0 | 1 | 2;
+  }>;
   readonly opacity?: Optional<number>;
   readonly zIndex?: Optional<number>;
   readonly color?: Optional<UiColor>;
@@ -177,18 +185,24 @@ export class UiTree {
   root: UiNode;
   width: number;
   height: number;
+  scale: number;
   #paintList: LaidOutUiNode[] = [];
   #byId: Map<string, LaidOutUiNode> = new Map();
 
-  constructor(root: UiNode, width = 0, height = 0) {
+  constructor(root: UiNode, width = 0, height = 0, scale = 1) {
     this.root = root;
     this.width = width;
     this.height = height;
+    this.scale = Math.max(0.5, Math.min(2.5, scale));
   }
 
   setViewport(width: number, height: number): void {
     this.width = width;
     this.height = height;
+  }
+
+  setScale(scale: number): void {
+    this.scale = Math.max(0.5, Math.min(2.5, scale));
   }
 
   get paintList(): readonly LaidOutUiNode[] {

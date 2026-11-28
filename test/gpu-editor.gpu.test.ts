@@ -17,6 +17,7 @@ import {
   encodeBakedMesh,
   MeshRenderer,
   RenderPlugins,
+  RenderViews,
 } from "@icicle-engine/render";
 import { createGpuEditorPlugin, GpuEditorStateResource, UiRuntime } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
@@ -102,8 +103,10 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       const laid = tree.findLayout(id);
       expect(laid).toBeDefined();
       if (!laid) return;
-      const cx = laid.x + laid.width / 2;
-      const cy = laid.y + laid.height / 2;
+      // Convert logical UI center back to physical window pixels so clicks test true UI scale mapping!
+      const s = tree.scale || 1;
+      const cx = (laid.x + laid.width / 2) * s;
+      const cy = (laid.y + laid.height / 2) * s;
       queue.push(
         {
           kind: "pointer",
@@ -254,31 +257,101 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     }
     expect(app.world.get(cube, Transform)?.translation[0]).toBeGreaterThan(1.15);
 
-    // 3. Switch Bottom Dock tabs: Timeline (+Keyframe), VFX Graph, Profiler, and Right Dock Material tab.
-    clickNode("dock-tab-bottom-dock-timeline");
+    // 3. Open Slide-Up Frosted-Glass Bottom Drawers via Floating Dock pills + Right Material LookDev tab.
+    clickNode("dock-pill-timeline");
+    expect(editorState.activeDrawer).toBe("timeline");
     clickNode("timeline-btn-key");
     expect(editorState.timeline.tracks.length).toBe(1);
 
-    clickNode("dock-tab-bottom-dock-vfx-graph");
+    clickNode("dock-pill-vfx-graph");
+    expect(editorState.activeDrawer).toBe("vfx-graph");
     expect(tree.findLayout("vfx-card-vfx-spawn")).toBeDefined();
 
-    clickNode("dock-tab-right-dock-material");
+    clickNode("right-tab-material");
+    expect(editorState.rightTab).toBe("material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
 
-    clickNode("dock-tab-bottom-dock-profiler");
+    clickNode("dock-pill-profiler");
+    expect(editorState.activeDrawer).toBe("profiler");
     expect(tree.findLayout("prof-frame")).toBeDefined();
+    expect(tree.findLayout("prof-spark-box")).toBeDefined();
 
-    // 4. Enable FSR2 via toolbar, then click unavailable XeSS -> strict red error banner, NO silent fallback!
+    // Clicking active dock pill collapses the drawer back to full-bleed 3D canvas!
+    clickNode("dock-pill-profiler");
+    expect(editorState.activeDrawer).toBeNull();
+
+    // 3b. Open & close Ctrl+K Command Palette + toggle Zen Focus Mode!
+    clickNode("editor-btn-cmd");
+    expect(editorState.commandPaletteOpen).toBe(true);
+    expect(tree.findLayout("editor-command-palette")).toBeDefined();
+    clickNode("cmd-btn-close");
+    expect(editorState.commandPaletteOpen).toBe(false);
+
+    clickNode("editor-btn-zen");
+    expect(editorState.zenMode).toBe(true);
+    expect(tree.findLayout("island-outliner")).toBeUndefined();
+    clickNode("editor-btn-zen");
+    expect(editorState.zenMode).toBe(false);
+    expect(tree.findLayout("island-outliner")).toBeDefined();
+
+    // 4. Open sleek Upscaler Popover, enable FSR2 Performance, and verify 3D upscaling NEVER affects Editor UI!
+    clickNode("editor-btn-upscale-menu");
+    expect(editorState.openPopover).toBe("upscale");
+    expect(tree.findLayout("editor-upscale-popover")).toBeDefined();
+
+    clickNode("editor-quality-performance");
     clickNode("editor-upscale-wgsl-fsr");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
+    expect(editorState.upscaleQuality).toBe("performance");
     expect(editorState.errorBanner).toBeUndefined();
 
+    // Verify 3D view renders at reduced internal renderSize while the Editor HUD stays strictly native 960x540 with zero upscaling.
+    const views = app.world.resource(RenderViews);
+    const view3d = views?.views.find((v) => v.window === "main" && v.path.id !== "icicle.ui");
+    const viewUi = views?.views.find((v) => v.window === "main" && v.path.id === "icicle.ui");
+    expect(view3d?.upscaling?.backend).toBe("wgsl-fsr");
+    expect((view3d?.renderSize?.[0] ?? 960) < 960).toBe(true);
+    expect(viewUi?.upscaling).toBeUndefined();
+    expect(viewUi?.renderSize).toBeUndefined();
+    expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);
+
+    // Click unavailable XeSS inside popover -> strict red error banner, NO silent fallback!
     clickNode("editor-upscale-xess");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
     expect(editorState.errorBanner).toContain("xess");
     expect(tree.findLayout("editor-error-banner")).toBeDefined();
+    clickNode("upscale-popover-close");
+    expect(editorState.openPopover).toBeNull();
 
-    // 4b. Toggle Light / Dark theme via top-bar button and verify clean theme switch.
+    // 4b. Open Global UI Scale Popover, scale editor cleanly to 125%, click scaled button, then reset via Ctrl+0!
+    clickNode("editor-btn-scale-menu");
+    expect(editorState.openPopover).toBe("scale");
+    expect(tree.findLayout("editor-scale-popover")).toBeDefined();
+    clickNode("editor-scale-preset-125");
+    expect(editorState.uiScale).toBe(1.25);
+    expect(editorState.tree.scale).toBe(1.25);
+    expect(editorState.width).toBe(Math.round(960 / 1.25));
+    expect(editorState.height).toBe(Math.round(540 / 1.25));
+    // Verify physical pointer hit-testing works accurately while scaled at 125% by closing the popover!
+    clickNode("scale-popover-close");
+    expect(editorState.openPopover).toBeNull();
+
+    // Ctrl+0 resets global UI scale back to 100%.
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "Digit0",
+      key: "0",
+      repeat: false,
+      modifiers: 2,
+    });
+    app.step(1 / 60);
+    tree.layout();
+    expect(editorState.uiScale).toBe(1);
+    expect(editorState.width).toBe(960);
+
+    // 4c. Toggle Light / Dark theme via top-bar button and verify clean theme switch.
     clickNode("editor-btn-theme");
     expect(editorState.theme.name).toBe("icicle-light");
     clickNode("editor-btn-theme");

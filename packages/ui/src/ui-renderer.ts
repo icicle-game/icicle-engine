@@ -60,17 +60,18 @@ const uiShaderCode = /* wgsl */ `
 override decode_srgb: bool;
 
 struct UiUniforms {
-  viewport: vec4f, // x, y, width, height
+  viewport: vec4f, // x, y, logicalW, logicalH
+  flags: vec4f,    // x: hasBackdrop (0 or 1), y: uiScale, zw: unused
 }
 
 struct UiInstance {
-  rect: vec4f,         // kind 0..3,5: x, y, w, h; kind 4 (vector capsule): x0, y0, x1, y1
+  rect: vec4f,         // kind 0..3,5,6: x, y, w, h; kind 4 (vector capsule): x0, y0, x1, y1
   uv_rect: vec4f,      // u0, v0, u1, v1
-  color: vec4f,        // sRGB RGBA
-  border_color: vec4f, // sRGB RGBA
-  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow), w: topHighlight
+  color: vec4f,        // sRGB RGBA (or sphere albedo for kind 6)
+  border_color: vec4f, // sRGB RGBA (or sphere metallic, roughness, shadingModel, 0 for kind 6)
+  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow,6=sphere), w: topHighlight
   nine_slice: vec4f,   // left, top, right, bottom (px)
-  tex_size: vec4f,     // texW, texH, shadowBlur, shadowOffsetY
+  tex_size: vec4f,     // texW, texH, shadowBlur or backdropBlur, shadowOffsetY
 }
 
 @group(0) @binding(0) var<uniform> u_view: UiUniforms;
@@ -78,12 +79,14 @@ struct UiInstance {
 @group(0) @binding(2) var glyph_tex: texture_2d<f32>;
 @group(0) @binding(3) var icon_tex: texture_2d<f32>;
 @group(0) @binding(4) var ui_sampler: sampler;
+@group(0) @binding(5) var backdrop_tex: texture_2d<f32>;
 
 struct Varyings {
   @builtin(position) position: vec4f,
   @location(0) local_pos: vec2f,
   @location(1) uv: vec2f,
-  @location(2) @interpolate(flat) idx: u32,
+  @location(2) screen_uv: vec2f,
+  @location(3) @interpolate(flat) idx: u32,
 }
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
@@ -102,14 +105,12 @@ struct Varyings {
   var local_pos = vec2f(0.0);
 
   if (kind == 4u) {
-    // Vector line segment capsule from rect.xy to rect.zw with stroke width params.x.
     let pad = inst.params.x * 0.5 + 2.0;
     let bmin = min(inst.rect.xy, inst.rect.zw) - vec2f(pad);
     let bmax = max(inst.rect.xy, inst.rect.zw) + vec2f(pad);
     px = mix(bmin, bmax, c);
     local_pos = px;
   } else if (kind == 5u) {
-    // Soft analytical rounded-box drop shadow expanded by shadowBlur.
     let blur = max(inst.tex_size.z, 1.0);
     let bmin = inst.rect.xy - vec2f(blur) + vec2f(0.0, inst.tex_size.w);
     let bmax = inst.rect.xy + inst.rect.zw + vec2f(blur) + vec2f(0.0, inst.tex_size.w);
@@ -120,16 +121,22 @@ struct Varyings {
     local_pos = c * inst.rect.zw;
   }
 
-  let ndc = vec2f(
-    (px.x / max(u_view.viewport.z, 1.0)) * 2.0 - 1.0,
-    1.0 - (px.y / max(u_view.viewport.w, 1.0)) * 2.0,
+  let screen_uv = vec2f(
+    px.x / max(u_view.viewport.z, 1.0),
+    px.y / max(u_view.viewport.w, 1.0),
   );
+  let ndc = vec2f(screen_uv.x * 2.0 - 1.0, 1.0 - screen_uv.y * 2.0);
   let uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, c);
-  return Varyings(vec4f(ndc, 0.0, 1.0), local_pos, uv, i);
+  return Varyings(vec4f(ndc, 0.0, 1.0), local_pos, uv, screen_uv, i);
 }
 
 fn srgb_to_linear(c: vec3f) -> vec3f {
   return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+fn linear_to_srgb(c: vec3f) -> vec3f {
+  let clamped = max(c, vec3f(0.0));
+  return select(1.055 * pow(clamped, vec3f(1.0 / 2.4)) - 0.055, clamped * 12.92, clamped <= vec3f(0.0031308));
 }
 
 fn sd_rounded_box(p: vec2f, half_size: vec2f, radius: f32) -> f32 {
@@ -165,26 +172,24 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
   let kind = u32(inst.params.z + 0.5);
   let half_size = inst.rect.zw * 0.5;
   let box_d = sd_rounded_box(in.local_pos - half_size, half_size, inst.params.x);
-  let aa = max(fwidth(box_d), 0.5);
+  let aa = max(fwidth(box_d), 0.5 / max(u_view.flags.y, 1.0));
   var out_color = vec4f(0.0);
 
   if (kind == 1u) {
-    // Glyph atlas single-channel alpha tinted by inst.color.
     let cov = textureSampleLevel(glyph_tex, ui_sampler, in.uv, 0.0).r;
     if (cov <= 0.002) {
       discard;
     }
     out_color = vec4f(inst.color.rgb, inst.color.a * cov);
   } else if (kind == 4u) {
-    // Anti-aliased vector capsule line segment.
     let d = sd_segment(in.local_pos, inst.rect.xy, inst.rect.zw) - inst.params.x * 0.5;
-    let cov = 1.0 - smoothstep(-0.65, 0.65, d);
+    let px_aa = 0.65 / max(u_view.flags.y, 0.5);
+    let cov = 1.0 - smoothstep(-px_aa, px_aa, d);
     if (cov <= 0.002) {
       discard;
     }
     out_color = vec4f(inst.color.rgb, inst.color.a * cov);
   } else if (kind == 5u) {
-    // Soft drop shadow around rounded box.
     let blur = max(inst.tex_size.z, 1.0);
     let t = clamp(1.0 - (box_d + blur * 0.15) / blur, 0.0, 1.0);
     let cov = t * t * (3.0 - 2.0 * t);
@@ -192,6 +197,45 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
       discard;
     }
     out_color = vec4f(inst.color.rgb, inst.color.a * cov);
+  } else if (kind == 6u) {
+    // Analytical 3D lit material preview sphere (PBR / Unlit / Toon).
+    let r = min(half_size.x, half_size.y);
+    let p = (in.local_pos - half_size) / max(r, 1.0);
+    let dist = length(p);
+    let edge = 1.0 - smoothstep(1.0 - 1.5 / max(r, 1.0), 1.0 + 0.5 / max(r, 1.0), dist);
+    if (edge <= 0.002) {
+      discard;
+    }
+    let nz = sqrt(max(0.0, 1.0 - dot(p, p)));
+    let n = normalize(vec3f(p.x, -p.y, nz));
+    let v = vec3f(0.0, 0.0, 1.0);
+    let l = normalize(vec3f(-0.48, 0.62, 0.62));
+    let h = normalize(l + v);
+    let albedo = inst.color.rgb;
+    let metallic = clamp(inst.border_color.r, 0.0, 1.0);
+    let rough = clamp(inst.border_color.g, 0.05, 1.0);
+    let model = u32(inst.border_color.b + 0.5);
+
+    var lit = albedo;
+    if (model == 0u) {
+      let ndotl = max(dot(n, l), 0.0);
+      let ndoth = max(dot(n, h), 0.0);
+      let fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+      let shininess = mix(96.0, 6.0, rough * rough);
+      let spec_strength = mix(0.28, 1.15, metallic) * (1.0 - rough * 0.6);
+      let spec_col = mix(vec3f(1.0), albedo, metallic);
+      let env_sky = mix(vec3f(0.11, 0.13, 0.18), vec3f(0.45, 0.56, 0.72), n.y * 0.5 + 0.5);
+      let diffuse = albedo * (1.0 - metallic * 0.75) * (0.24 + 0.85 * ndotl);
+      let spec = spec_col * pow(ndoth, shininess) * spec_strength;
+      let rim = mix(vec3f(0.65, 0.8, 1.0), albedo, metallic) * fresnel * (0.35 + 0.45 * (1.0 - rough));
+      lit = clamp(diffuse + env_sky * metallic * (0.45 - 0.25 * rough) + spec + rim, vec3f(0.0), vec3f(1.0));
+    } else if (model == 2u) {
+      let ndotl = max(dot(n, l), 0.0);
+      let band = select(select(0.32, 0.68, ndotl > 0.25), 1.0, ndotl > 0.66);
+      let rim = smoothstep(0.55, 0.8, 1.0 - max(dot(n, v), 0.0)) * 0.28;
+      lit = clamp(albedo * band + vec3f(rim), vec3f(0.0), vec3f(1.0));
+    }
+    out_color = vec4f(lit, inst.color.a * edge);
   } else {
     let fill_cov = 1.0 - smoothstep(-aa, aa, box_d);
     if (fill_cov <= 0.001) {
@@ -211,26 +255,38 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
       var fill_rgb = inst.color.rgb;
       let sheen = inst.params.w;
       if (sheen > 0.001) {
-        // Subtle 1px studio top-edge specular highlight + gentle vertical surface lift.
         let top_band = 1.0 - smoothstep(0.0, 2.0, in.local_pos.y);
         let grad = (1.0 - clamp(in.local_pos.y / max(inst.rect.w, 1.0), 0.0, 1.0)) * 0.35;
-        fill_rgb = clamp(fill_rgb + vec3f(sheen * (top_band * 0.65 + grad * 0.25)), vec3f(0.0), vec3f(1.0));
+        fill_rgb = clamp(fill_rgb + vec3f(sheen * (top_band * 0.72 + grad * 0.25)), vec3f(0.0), vec3f(1.0));
       }
+
+      let use_blur = inst.tex_size.z > 0.001 && u_view.flags.x > 0.5;
+      var effective_fill = fill_rgb;
+      var effective_alpha = inst.color.a;
+      if (use_blur) {
+        // Real-time frosted-glass backdrop composite: sample blurred 3D framebuffer & tint cleanly.
+        let bg_sample = textureSampleLevel(backdrop_tex, ui_sampler, clamp(in.screen_uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+        let bg_srgb = select(bg_sample, linear_to_srgb(bg_sample), decode_srgb);
+        let glass_mix = clamp(inst.color.a, 0.15, 0.96);
+        effective_fill = mix(bg_srgb, fill_rgb, glass_mix);
+        effective_alpha = 1.0;
+      }
+
       let bw = inst.params.y;
       if (bw > 0.0 && inst.border_color.a > 0.0) {
         let inner_cov = 1.0 - smoothstep(-aa, aa, box_d + bw);
         let border_mix = clamp(fill_cov - inner_cov, 0.0, 1.0);
-        let fill_a = inst.color.a * inner_cov;
+        let fill_a = effective_alpha * inner_cov;
         let border_a = inst.border_color.a * border_mix;
         let total_a = fill_a + border_a;
         let rgb = select(
           vec3f(0.0),
-          (fill_rgb * fill_a + inst.border_color.rgb * border_a) / total_a,
+          (effective_fill * fill_a + inst.border_color.rgb * border_a) / total_a,
           total_a > 0.0001,
         );
         out_color = vec4f(rgb, total_a);
       } else {
-        out_color = vec4f(fill_rgb, inst.color.a * fill_cov);
+        out_color = vec4f(effective_fill, effective_alpha * fill_cov);
       }
     }
   }
@@ -240,12 +296,56 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
 }
 `;
 
+const uiBlurShaderCode = /* wgsl */ `
+struct BlurUniforms {
+  direction: vec2f, // (1/w, 0) or (0, 1/h)
+  _pad: vec2f,
+}
+
+@group(0) @binding(0) var<uniform> u_blur: BlurUniforms;
+@group(0) @binding(1) var src_tex: texture_2d<f32>;
+@group(0) @binding(2) var blur_sampler: sampler;
+
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
+  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
+  return Out(vec4f(p, 0.0, 1.0), vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5));
+}
+
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  // 9-tap separable Gaussian blur tuned for smooth visionOS/macOS-style frosted glass.
+  let step = u_blur.direction;
+  var acc = textureSampleLevel(src_tex, blur_sampler, in.uv, 0.0).rgb * 0.227027;
+  acc += textureSampleLevel(src_tex, blur_sampler, clamp(in.uv + step * 1.384615, vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.316216;
+  acc += textureSampleLevel(src_tex, blur_sampler, clamp(in.uv - step * 1.384615, vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.316216;
+  acc += textureSampleLevel(src_tex, blur_sampler, clamp(in.uv + step * 3.230769, vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.070270;
+  acc += textureSampleLevel(src_tex, blur_sampler, clamp(in.uv - step * 3.230769, vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.070270;
+  return vec4f(acc, 1.0);
+}
+`;
+
 const uiShader: ShaderSource = {
   code: uiShaderCode,
   locate: (offset) => {
     const before = uiShaderCode.slice(0, offset);
     return {
       module: "icicle.ui.render",
+      line: before.split("\n").length,
+      column: offset - before.lastIndexOf("\n"),
+    };
+  },
+};
+
+const uiBlurShader: ShaderSource = {
+  code: uiBlurShaderCode,
+  locate: (offset) => {
+    const before = uiBlurShaderCode.slice(0, offset);
+    return {
+      module: "icicle.ui.backdropBlur",
       line: before.split("\n").length,
       column: offset - before.lastIndexOf("\n"),
     };
@@ -305,10 +405,18 @@ function buildUiInstances(
   viewportW: number,
   viewportH: number,
   clearColor: Optional<readonly [number, number, number, number]>,
-): { readonly data: Float32Array; readonly batches: readonly DrawBatch[]; readonly count: number } {
+  uiScale = 1,
+): {
+  readonly data: Float32Array;
+  readonly batches: readonly DrawBatch[];
+  readonly count: number;
+  readonly usesBackdropBlur: boolean;
+} {
+  const s = Math.max(0.5, Math.min(2.5, uiScale));
+  const snapPx = (v: number): number => Math.round(v * s) / s;
   surface.tree.setViewport(viewportW, viewportH);
   const paintList = surface.tree.layout((text, fontSize, family, weight) =>
-    atlas.measureText(text, fontSize, family, weight),
+    atlas.measureText(text, fontSize, family, weight, s),
   );
   const ctrl = surface.controller;
   const inputState = ctrl?.state;
@@ -316,6 +424,7 @@ function buildUiInstances(
   const floats: number[] = [];
   const batches: DrawBatch[] = [];
   let count = 0;
+  let usesBackdropBlur = false;
 
   const pushInstance = (
     scissor: Nullable<LayoutRect>,
@@ -326,7 +435,7 @@ function buildUiInstances(
     borderColor: UiColor,
     radius: number,
     borderWidth: number,
-    kind: 0 | 1 | 2 | 3 | 4 | 5,
+    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6,
     nineSlice: readonly [number, number, number, number] = [0, 0, 0, 0],
     texSize: readonly [number, number, number, number] = [1, 1, 0, 0],
     topHighlight = 0,
@@ -408,6 +517,8 @@ function buildUiInstances(
     const borderWidth = style.borderWidth ?? 0;
     const radius = style.borderRadius ?? 0;
     const shadowBlur = style.shadowBlur ?? 0;
+    const backdropBlur = style.backdropBlur ?? 0;
+    if (backdropBlur > 0) usesBackdropBlur = true;
 
     if (shadowBlur > 0) {
       const shadowColor = applyOpacity(
@@ -429,7 +540,20 @@ function buildUiInstances(
       );
     }
 
-    if (node.kind === "image" && node.texture) {
+    if (style.materialSphere) {
+      const ms = style.materialSphere;
+      pushInstance(
+        clipRect,
+        null,
+        [x, y, width, height],
+        [0, 0, 1, 1],
+        applyOpacity(bg ?? [0.5, 0.7, 0.95, 1], effectiveOpacity),
+        [ms.metallic, ms.roughness, ms.shadingModel, 1],
+        0,
+        0,
+        6,
+      );
+    } else if (node.kind === "image" && node.texture) {
       const tint = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
       const uv = style.uvRect ?? ([0, 0, 1, 1] as const);
       if (style.nineSlice) {
@@ -460,7 +584,7 @@ function buildUiInstances(
           2,
         );
       }
-    } else if (bg || borderWidth > 0) {
+    } else if (bg || borderWidth > 0 || backdropBlur > 0) {
       pushInstance(
         clipRect,
         null,
@@ -472,7 +596,7 @@ function buildUiInstances(
         borderWidth,
         0,
         [0, 0, 0, 0],
-        [1, 1, 0, 0],
+        [1, 1, backdropBlur, 0],
         style.topHighlight ?? 0,
       );
     }
@@ -515,6 +639,7 @@ function buildUiInstances(
       displayText.length > 0
     ) {
       const fontSize = Math.max(6, Math.round(style.fontSize ?? 14));
+      const physFontSize = Math.max(6, Math.round(fontSize * s));
       const family = style.fontFamily ?? "sans";
       const weight = style.fontWeight ?? "normal";
       const lineHeight = style.lineHeight ?? Math.ceil(fontSize * 1.35);
@@ -525,41 +650,41 @@ function buildUiInstances(
           : baseColor,
         effectiveOpacity,
       );
-      const refGlyph = atlas.getGlyph(0x48, fontSize, family, weight); // 'H' for optical cap height & ascent
-      const ascent = refGlyph.ascent;
-      const capHeight = refGlyph.bearingY > 0 ? refGlyph.bearingY : Math.round(fontSize * 0.72);
+      const refGlyph = atlas.getGlyph(0x48, physFontSize, family, weight);
+      const ascent = refGlyph.ascent / s;
+      const capHeight = refGlyph.bearingY > 0 ? refGlyph.bearingY / s : Math.round(fontSize * 0.72);
       const lines = displayText.split("\n");
       const align = style.textAlign ?? "left";
 
       for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
         const line = lines[lineIdx] as string;
-        const [lineW] = align === "left" ? [0] : atlas.measureText(line, fontSize, family, weight);
+        const [lineW] =
+          align === "left" ? [0] : atlas.measureText(line, fontSize, family, weight, s);
         const offsetX =
           align === "center"
-            ? Math.max(0, Math.floor((item.contentWidth - lineW) * 0.5))
+            ? Math.max(0, (item.contentWidth - lineW) * 0.5)
             : align === "right"
-              ? Math.max(0, Math.floor(item.contentWidth - lineW))
+              ? Math.max(0, item.contentWidth - lineW)
               : 0;
-        let penX = Math.round(contentX + offsetX);
-        // Optical single-line vertical centering using true cap height; top-aligned multi-line flow.
+        let penX = snapPx(contentX + offsetX);
         const baselineY =
           lines.length === 1 && item.contentHeight > capHeight
-            ? Math.round(contentY + (item.contentHeight + capHeight) * 0.5)
-            : Math.round(contentY + lineIdx * lineHeight + ascent);
+            ? snapPx(contentY + (item.contentHeight + capHeight) * 0.5)
+            : snapPx(contentY + lineIdx * lineHeight + ascent);
 
         for (const ch of line) {
           const cp = ch.codePointAt(0);
           if (cp === undefined) continue;
-          const g = atlas.getGlyph(cp, fontSize, family, weight);
+          const g = atlas.getGlyph(cp, physFontSize, family, weight);
           if (g.width > 0 && g.height > 0) {
             pushInstance(
               clipRect,
               null,
               [
-                Math.round(penX + g.bearingX),
-                Math.round(baselineY - g.bearingY),
-                g.width,
-                g.height,
+                snapPx(penX + g.bearingX / s),
+                snapPx(baselineY - g.bearingY / s),
+                g.width / s,
+                g.height / s,
               ],
               [g.u0, g.v0, g.u1, g.v1],
               textColor,
@@ -569,7 +694,7 @@ function buildUiInstances(
               1,
             );
           }
-          penX += g.advance;
+          penX += g.advance / s;
         }
       }
     }
@@ -580,14 +705,14 @@ function buildUiInstances(
       const family = style.fontFamily ?? "sans";
       const weight = style.fontWeight ?? "normal";
       const prefix = (node.text ?? "").slice(0, inputState.caret);
-      const [caretOffset] = atlas.measureText(prefix, fontSize, family, weight);
+      const [caretOffset] = atlas.measureText(prefix, fontSize, family, weight, s);
       const caretColor = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
       const caretH = Math.min(item.contentHeight, Math.ceil(fontSize * 1.2));
-      const caretY = Math.round(contentY + Math.max(0, (item.contentHeight - caretH) * 0.5));
+      const caretY = snapPx(contentY + Math.max(0, (item.contentHeight - caretH) * 0.5));
       pushInstance(
         clipRect,
         null,
-        [Math.round(contentX + caretOffset), caretY, 1.5, caretH],
+        [snapPx(contentX + caretOffset), caretY, 1.5, caretH],
         [0, 0, 1, 1],
         caretColor,
         [0, 0, 0, 0],
@@ -598,11 +723,12 @@ function buildUiInstances(
     }
   }
 
-  return { data: new Float32Array(floats), batches, count };
+  return { data: new Float32Array(floats), batches, count, usesBackdropBlur };
 }
 
 /**
- * Creates the unified WebGPU instanced UI renderer and its `icicle.ui.render` Render Feature.
+ * Creates the unified WebGPU instanced UI renderer and its `icicle.ui.render` Render Feature,
+ * including real-time 2-pass GPU frosted-glass backdrop blur, SDF vector strokes, and shadows.
  */
 export function createUiRenderer({
   session,
@@ -637,7 +763,11 @@ export function createUiRenderer({
   const bindGroupLayout = device.createBindGroupLayout({
     label: "icicle.ui.layout",
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: "uniform" },
+      },
       {
         binding: 1,
         visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
@@ -646,11 +776,25 @@ export function createUiRenderer({
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
     ],
   });
   const pipelineLayout = device.createPipelineLayout({
     label: "icicle.ui.pipelineLayout",
     bindGroupLayouts: [bindGroupLayout],
+  });
+
+  const blurBindGroupLayout = device.createBindGroupLayout({
+    label: "icicle.ui.blurLayout",
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+    ],
+  });
+  const blurPipelineLayout = device.createPipelineLayout({
+    label: "icicle.ui.blurPipelineLayout",
+    bindGroupLayouts: [blurBindGroupLayout],
   });
 
   function uiPipelineFor(format: GPUTextureFormat) {
@@ -665,6 +809,21 @@ export function createUiRenderer({
           entryPoint: "fs",
           targets: [{ format, blend: { color: premulOver, alpha: premulOver } }],
           constants: { decode_srgb: Number(decodeSrgb) },
+        },
+      },
+    });
+  }
+
+  function blurPipelineFor(format: GPUTextureFormat) {
+    return session.pipelines.render(`icicle.ui.blur/${format}`, {
+      shader: () => uiBlurShader,
+      descriptor: {
+        label: `icicle.ui.blur/${format}`,
+        layout: blurPipelineLayout,
+        vertex: { entryPoint: "vs" },
+        fragment: {
+          entryPoint: "fs",
+          targets: [{ format }],
         },
       },
     });
@@ -697,12 +856,35 @@ export function createUiRenderer({
       const [vx, vy, vw, vh] = view.viewport;
       if (vw <= 0 || vh <= 0) return;
 
-      const built = buildUiInstances(surface, atlas, vw, vh, view.clearColor);
-      const uniformBuf = graph.createBuffer("uiUniform", { size: 16 });
+      const uiScale = Math.max(0.5, Math.min(2.5, surface.tree.scale || 1));
+      const logicalW = Math.max(1, Math.round(vw / uiScale));
+      const logicalH = Math.max(1, Math.round(vh / uiScale));
+      const scaleX = vw / logicalW;
+      const scaleY = vh / logicalH;
+
+      const built = buildUiInstances(surface, atlas, logicalW, logicalH, view.clearColor, uiScale);
+      const wantSeparate = Boolean(surface.separateOutput || surface.publishOverlay);
+      const canBlurBackdrop =
+        built.usesBackdropBlur &&
+        !wantSeparate &&
+        (view.target.usage & GPUTextureUsage.COPY_SRC) !== 0 &&
+        view.target.width > 0 &&
+        view.target.height > 0;
+
+      const uniformBuf = graph.createBuffer("uiUniform", { size: 32 });
       const instanceBuf = graph.createBuffer("uiInstances", {
         size: Math.max(INSTANCE_BYTES, built.count * INSTANCE_BYTES),
       });
-      const uniformData = new Float32Array([vx, vy, vw, vh]);
+      const uniformData = new Float32Array([
+        0,
+        0,
+        logicalW,
+        logicalH,
+        canBlurBackdrop ? 1 : 0,
+        uiScale,
+        0,
+        0,
+      ]);
 
       graph.copyPass(
         "uiUpload",
@@ -726,16 +908,132 @@ export function createUiRenderer({
         },
       );
 
+      const targetFormat = view.target.format;
+      let blurredBackdrop: Optional<GraphTexture>;
+
+      if (canBlurBackdrop) {
+        const blurFormat: GPUTextureFormat = targetFormat.endsWith("-srgb")
+          ? "rgba8unorm-srgb"
+          : "rgba8unorm";
+        const blurW = Math.max(1, Math.ceil(view.target.width / 4));
+        const blurH = Math.max(1, Math.ceil(view.target.height / 4));
+        const backdropSrc = graph.createTexture("uiBackdropSrc", {
+          format: targetFormat,
+          size: [view.target.width, view.target.height],
+        });
+        const blurTmp = graph.createTexture("uiBackdropBlurH", {
+          format: blurFormat,
+          size: [blurW, blurH],
+        });
+        const blurOut = graph.createTexture("uiBackdropBlurV", {
+          format: blurFormat,
+          size: [blurW, blurH],
+        });
+        const blurBufH = graph.createBuffer("uiBlurUniformH", { size: 16 });
+        const blurBufV = graph.createBuffer("uiBlurUniformV", { size: 16 });
+
+        graph.copyPass(
+          "uiBackdropCopy",
+          {
+            reads: [[context.target, "copy-src"]],
+            writes: [
+              [backdropSrc, "copy-dst"],
+              [blurBufH, "copy-dst"],
+              [blurBufV, "copy-dst"],
+            ],
+          },
+          (encoder, r) => {
+            encoder.copyTextureToTexture(
+              { texture: r.texture(context.target) },
+              { texture: r.texture(backdropSrc) },
+              [view.target.width, view.target.height],
+            );
+            device.queue.writeBuffer(
+              r.buffer(blurBufH),
+              0,
+              new Float32Array([1.5 / blurW, 0, 0, 0]),
+            );
+            device.queue.writeBuffer(
+              r.buffer(blurBufV),
+              0,
+              new Float32Array([0, 1.5 / blurH, 0, 0]),
+            );
+          },
+        );
+
+        const blurPipe = blurPipelineFor(blurFormat);
+        graph.rasterPass(
+          "uiBlurH",
+          {
+            color: [blurTmp],
+            reads: [
+              [blurBufH, "uniform"],
+              [backdropSrc, "sampled"],
+            ],
+          },
+          (pass, r) => {
+            if (!blurPipe.pipeline) return;
+            pass.setViewport(0, 0, blurW, blurH, 0, 1);
+            pass.setPipeline(blurPipe.pipeline);
+            pass.setBindGroup(
+              0,
+              device.createBindGroup({
+                layout: blurBindGroupLayout,
+                entries: [
+                  { binding: 0, resource: { buffer: r.buffer(blurBufH) } },
+                  { binding: 1, resource: r.texture(backdropSrc).createView() },
+                  { binding: 2, resource: sampler },
+                ],
+              }),
+            );
+            pass.draw(3);
+          },
+        );
+
+        graph.rasterPass(
+          "uiBlurV",
+          {
+            color: [blurOut],
+            reads: [
+              [blurBufV, "uniform"],
+              [blurTmp, "sampled"],
+            ],
+          },
+          (pass, r) => {
+            if (!blurPipe.pipeline) return;
+            pass.setViewport(0, 0, blurW, blurH, 0, 1);
+            pass.setPipeline(blurPipe.pipeline);
+            pass.setBindGroup(
+              0,
+              device.createBindGroup({
+                layout: blurBindGroupLayout,
+                entries: [
+                  { binding: 0, resource: { buffer: r.buffer(blurBufV) } },
+                  { binding: 1, resource: r.texture(blurTmp).createView() },
+                  { binding: 2, resource: sampler },
+                ],
+              }),
+            );
+            pass.draw(3);
+          },
+        );
+
+        blurredBackdrop = blurOut;
+      }
+
       const glyphGpuTex = atlas.syncTexture(device);
       const glyphView = glyphGpuTex.createView();
-      const targetFormat = view.target.format;
 
       const encodeDraws = (
         pass: GPURenderPassEncoder,
-        resources: { buffer(h: typeof uniformBuf): GPUBuffer },
+        resources: {
+          buffer(h: typeof uniformBuf): GPUBuffer;
+          texture(h: GraphTexture): GPUTexture;
+        },
         cached: ReturnType<typeof uiPipelineFor>,
         originX: number,
         originY: number,
+        backdropHandle?: GraphTexture,
       ): void => {
         const { pipeline } = cached;
         if (!pipeline || built.batches.length === 0) return;
@@ -743,6 +1041,9 @@ export function createUiRenderer({
         pass.setPipeline(pipeline);
         const uBuf = resources.buffer(uniformBuf);
         const iBuf = resources.buffer(instanceBuf);
+        const backdropView = backdropHandle
+          ? resources.texture(backdropHandle).createView()
+          : whiteView;
         const groups = new Map<Nullable<GPUTexture>, GPUBindGroup>();
         const groupFor = (tex: Nullable<GPUTexture>): GPUBindGroup => {
           let g = groups.get(tex);
@@ -755,6 +1056,7 @@ export function createUiRenderer({
                 { binding: 2, resource: glyphView },
                 { binding: 3, resource: tex ? tex.createView() : whiteView },
                 { binding: 4, resource: sampler },
+                { binding: 5, resource: backdropView },
               ],
             });
             groups.set(tex, g);
@@ -768,15 +1070,15 @@ export function createUiRenderer({
           let sw = Math.floor(vw);
           let sh = Math.floor(vh);
           if (batch.scissor !== null) {
-            const x0 = Math.max(originX, Math.floor(originX + batch.scissor.x));
-            const y0 = Math.max(originY, Math.floor(originY + batch.scissor.y));
+            const x0 = Math.max(originX, Math.floor(originX + batch.scissor.x * scaleX));
+            const y0 = Math.max(originY, Math.floor(originY + batch.scissor.y * scaleY));
             const x1 = Math.min(
               originX + vw,
-              Math.ceil(originX + batch.scissor.x + batch.scissor.width),
+              Math.ceil(originX + (batch.scissor.x + batch.scissor.width) * scaleX),
             );
             const y1 = Math.min(
               originY + vh,
-              Math.ceil(originY + batch.scissor.y + batch.scissor.height),
+              Math.ceil(originY + (batch.scissor.y + batch.scissor.height) * scaleY),
             );
             sx = x0;
             sy = y0;
@@ -790,7 +1092,6 @@ export function createUiRenderer({
         }
       };
 
-      const wantSeparate = Boolean(surface.separateOutput || surface.publishOverlay);
       if (wantSeparate) {
         const overlayFormat = surface.separateOutput?.format ?? targetFormat;
         const overlayPipe = uiPipelineFor(overlayFormat);
@@ -862,9 +1163,10 @@ export function createUiRenderer({
           reads: [
             [uniformBuf, "uniform"],
             [instanceBuf, "storage"],
+            ...(blurredBackdrop ? ([[blurredBackdrop, "sampled"]] as const) : []),
           ],
         },
-        (pass, resources) => encodeDraws(pass, resources, targetPipe, vx, vy),
+        (pass, resources) => encodeDraws(pass, resources, targetPipe, vx, vy, blurredBackdrop),
       );
     },
   };

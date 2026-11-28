@@ -53,6 +53,8 @@ export interface TransformGizmoUiOptions {
   readonly mode: GizmoMode;
   readonly worldPosition: readonly [number, number, number];
   readonly onAxisDelta: (axis: GizmoAxis, worldDelta: number) => void;
+  /** Active UI scale factor (`physicalPx / logicalPx`); defaults to `1`. */
+  readonly uiScale?: Optional<number>;
   readonly theme?: Optional<UiTheme>;
 }
 
@@ -78,10 +80,11 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     { axis: "z", dir: [0, 0, 1], color: theme.axisZ, label: "Z" },
   ];
 
+  const s = Math.max(0.5, Math.min(2.5, options.uiScale ?? 1));
   const nodes: UiNode[] = [];
   const vectorStrokes: UiVectorStroke[] = [];
-  const ox = origin.x - options.viewportRect.x;
-  const oy = origin.y - options.viewportRect.y;
+  const ox = origin.x / s - options.viewportRect.x;
+  const oy = origin.y / s - options.viewportRect.y;
 
   // Rotation mode displays a crisp subtle outer ring around the pivot.
   if (options.mode === "rotate") {
@@ -109,8 +112,8 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     const tip = projectWorldPoint(options.view, tipWorld);
     if (!tip.visible) continue;
 
-    const rawVx = tip.x - origin.x;
-    const rawVy = tip.y - origin.y;
+    const rawVx = (tip.x - origin.x) / s;
+    const rawVy = (tip.y - origin.y) / s;
     const rawPixelLen = Math.hypot(rawVx, rawVy);
     if (rawPixelLen < 4) continue;
     const ux = rawVx / rawPixelLen;

@@ -794,4 +794,266 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
 
     await app.dispose();
   });
+
+  test("renders frosted-glass backdropBlur over 3D scene, analytical 3D materialSphere, and SDF vectorPaths", async () => {
+    const width = 128;
+    const height = 96;
+    const images = new Map<
+      string,
+      { readonly width: number; readonly height: number; readonly data: Uint8Array }
+    >();
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      async writeImage(path, image) {
+        images.set(path, {
+          width: image.width,
+          height: image.height,
+          data: new Uint8Array(image.data),
+        });
+      },
+    };
+
+    const app = createApp({
+      plugins: [InspectionPlugin, RenderPlugins, UiPlugin, WorldUiAssetsPlugin],
+      host,
+      configure: { "icicle.render": { width, height } },
+    });
+    await app.start();
+
+    const occMesh = app.assets.load("icicle.mesh:occluder.mesh");
+    app.world.spawn(...camera3d({ clearColor: [0.02, 0.04, 0.1, 1] }), [
+      Transform,
+      { translation: [0, 0, 2.2] },
+    ]);
+    // Bright green 3D quad centered on screen behind our frosted-glass panel
+    app.world.spawn([MeshRenderer, { mesh: occMesh }], [Transform, { translation: [-0.35, 0, 0] }]);
+    app.world.spawn(...uiHudCamera(), [Transform, {}]);
+
+    const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
+    uiRuntime.setWindowUi(
+      "main",
+      new UiTree(
+        {
+          id: "root",
+          kind: "box",
+          style: { width: "100%", height: "100%" },
+          children: [
+            {
+              id: "frosted",
+              kind: "box",
+              style: {
+                position: "absolute",
+                left: 8,
+                top: 16,
+                width: 52,
+                height: 64,
+                borderRadius: 10,
+                backgroundColor: [0.08, 0.1, 0.14, 0.55],
+                borderColor: [1, 1, 1, 0.2],
+                borderWidth: 1,
+                backdropBlur: 1,
+              },
+            },
+            {
+              id: "sphere",
+              kind: "box",
+              style: {
+                position: "absolute",
+                left: 72,
+                top: 16,
+                width: 48,
+                height: 48,
+                backgroundColor: [0.25, 0.65, 0.98, 1],
+                materialSphere: { metallic: 0.3, roughness: 0.25, shadingModel: 0 },
+              },
+            },
+            {
+              id: "vec",
+              kind: "box",
+              style: { position: "absolute", left: 72, top: 70, width: 48, height: 16 },
+              vectorPaths: [
+                {
+                  points: [
+                    [2, 8],
+                    [46, 8],
+                  ],
+                  width: 3,
+                  color: [1, 0.35, 0.2, 1],
+                },
+              ],
+            },
+          ],
+        },
+        width,
+        height,
+      ),
+    );
+
+    const client = createInspectionClient(serveInspection(app));
+    await app.assets.settled();
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    const shot = await client.call("render.screenshot", { path: "glass-sphere.png" });
+    expect(shot.likelyBlank).toBe(false);
+    const data = images.get("glass-sphere.png")?.data as Uint8Array;
+
+    // 1. Frosted panel over bright green 3D occluder shows diffused green bleeding through dark glass.
+    const glassPx = pixelAt(data, width, 40, 48);
+    expect(glassPx[1]).toBeGreaterThan(glassPx[0] + 15);
+    expect(glassPx[1]).toBeGreaterThan(55);
+
+    // 2. Analytical 3D sphere: upper-left key highlight is significantly brighter than lower-right shadow,
+    // and corner outside the circular silhouette stays dark background.
+    const litPx = pixelAt(data, width, 88, 32);
+    const shadowPx = pixelAt(data, width, 108, 52);
+    const cornerPx = pixelAt(data, width, 73, 17);
+    expect(litPx[2]).toBeGreaterThan(180);
+    expect(litPx[0] + litPx[1] + litPx[2]).toBeGreaterThan(
+      shadowPx[0] + shadowPx[1] + shadowPx[2] + 90,
+    );
+    expect(cornerPx[2]).toBeLessThan(110);
+
+    // 3. Vector line stroke at y=78 is crisp orange-red.
+    const linePx = pixelAt(data, width, 96, 78);
+    expect(linePx[0]).toBeGreaterThan(200);
+    expect(linePx[2]).toBeLessThan(90);
+
+    await app.dispose();
+  });
+
+  test("global UiTree.scale renders HiDPI UI at exact scaled physical coordinates and isolates HUD from 0.5x 3D upscaling", async () => {
+    const width = 120;
+    const height = 90;
+    const images = new Map<
+      string,
+      { readonly width: number; readonly height: number; readonly data: Uint8Array }
+    >();
+    const hostInput = createHostInputQueue();
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      input: hostInput,
+      async writeImage(path, image) {
+        images.set(path, {
+          width: image.width,
+          height: image.height,
+          data: new Uint8Array(image.data),
+        });
+      },
+    };
+
+    const app = createApp({
+      plugins: [InspectionPlugin, RenderPlugins, UiPlugin, WorldUiAssetsPlugin],
+      host,
+      configure: { "icicle.render": { width, height } },
+    });
+    await app.start();
+
+    const occMesh = app.assets.load("icicle.mesh:occluder.mesh");
+    app.world.spawn(...camera3d({ clearColor: [0.02, 0.03, 0.08, 1] }), [
+      Transform,
+      { translation: [0, 0, 4] },
+    ]);
+    app.world.spawn([MeshRenderer, { mesh: occMesh }], [Transform, { translation: [0, 0, 0] }]);
+    app.world.spawn(...uiHudCamera(), [Transform, {}]);
+
+    // Logical button at (10, 10, w=20, h=12) at 1.5x UI scale -> physical rect (15..45, 15..33)!
+    let clicked = false;
+    const tree = new UiTree(
+      {
+        id: "root",
+        kind: "box",
+        style: { width: "100%", height: "100%" },
+        children: [
+          {
+            id: "scaledBtn",
+            kind: "button",
+            text: "A",
+            style: {
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 20,
+              height: 12,
+              backgroundColor: [0.95, 0.2, 0.25, 1],
+              color: [1, 1, 1, 1],
+              fontSize: 10,
+            },
+            onClick: () => {
+              clicked = true;
+            },
+          },
+        ],
+      },
+      Math.round(width / 1.5),
+      Math.round(height / 1.5),
+      1.5,
+    );
+
+    const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
+    uiRuntime.setWindowUi("main", tree);
+
+    const client = createInspectionClient(serveInspection(app));
+    await app.assets.settled();
+    // Aggressively drop 3D renderScale to 0.5x; HUD must remain crisp native display resolution.
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr1",
+      renderScale: 0.5,
+      sharpness: 0,
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    // Click at physical (38, 28) -> outside unscaled (10..30, 10..22), INSIDE 1.5x scaled (15..45, 15..33)!
+    hostInput.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: 38,
+        y: 28,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: 38,
+        y: 28,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+    );
+    app.step(1 / 60);
+    expect(clicked).toBe(true);
+
+    const shot = await client.call("render.screenshot", { path: "scaled-ui-isolated.png" });
+    expect(shot.likelyBlank).toBe(false);
+    const data = images.get("scaled-ui-isolated.png")?.data as Uint8Array;
+
+    // Physical pixel (38, 28) inside 1.5x button is vivid red; physical pixel (48, 28) just outside is dark!
+    const insideScaled = pixelAt(data, width, 38, 28);
+    const outsideScaled = pixelAt(data, width, 48, 28);
+    expect(insideScaled[0]).toBeGreaterThan(200);
+    expect(insideScaled[1]).toBeLessThan(80);
+    expect(outsideScaled[0]).toBeLessThan(90);
+
+    await app.dispose();
+  });
 });

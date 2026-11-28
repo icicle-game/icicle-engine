@@ -423,9 +423,11 @@ export class GlyphAtlas {
     fontSize: number,
     family: HostFontFamily = "sans",
     weight: HostFontWeight = "normal",
+    scale = 1,
   ): readonly [number, number] {
-    const quantized = Math.max(6, Math.round(fontSize));
-    const lineHeight = Math.ceil(quantized * 1.35);
+    const s = Math.max(0.5, Math.min(2.5, scale));
+    const quantized = Math.max(6, Math.round(fontSize * s));
+    const lineHeight = Math.ceil(fontSize * 1.35);
     if (text.length === 0) return [0, lineHeight];
     const lines = text.split("\n");
     let maxW = 0;
@@ -438,7 +440,7 @@ export class GlyphAtlas {
       }
       if (lineW > maxW) maxW = lineW;
     }
-    return [maxW, lines.length * lineHeight];
+    return [maxW / s, lines.length * lineHeight];
   }
 
   /** Ensures the GPU `r8unorm` texture exists on `device` and uploads any newly packed glyphs. */

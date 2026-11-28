@@ -291,8 +291,13 @@ export class UiRuntimeState {
     if (events.length === 0) return;
     for (const event of events) {
       const windowSurface = this.#windowSurfaces.get(event.window);
+      const scale = windowSurface?.tree.scale ?? 1;
+      const hudEvent: HostInputEvent =
+        scale !== 1 && (event.kind === "pointer" || event.kind === "wheel")
+          ? { ...event, x: event.x / scale, y: event.y / scale }
+          : event;
       const consumedByHud =
-        windowSurface?.controller?.dispatchEvent(windowSurface.tree, event, input) ?? false;
+        windowSurface?.controller?.dispatchEvent(windowSurface.tree, hudEvent, input) ?? false;
       if (this.#worldSurfaces.size === 0) continue;
       if (event.kind === "pointer" || event.kind === "wheel") {
         if (!consumedByHud) {

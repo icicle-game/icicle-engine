@@ -32,40 +32,40 @@ export function createDefaultVfxGraph(): VfxGraphState {
         id: "vfx-spawn",
         title: "发射源 Spawn",
         stage: "spawn",
-        x: 18,
-        y: 22,
+        x: 16,
+        y: 26,
         params: { rate: 120, burst: 48 },
       },
       {
         id: "vfx-shape",
         title: "锥形分布 Shape",
         stage: "shape",
-        x: 196,
-        y: 22,
+        x: 182,
+        y: 26,
         params: { radius: 0.35, angle: 0.45 },
       },
       {
         id: "vfx-forces",
         title: "湍流力场 Forces",
         stage: "forces",
-        x: 374,
-        y: 22,
+        x: 348,
+        y: 26,
         params: { gravityY: -9.8, turbulence: 2.2 },
       },
       {
         id: "vfx-collision",
         title: "SDF 碰撞 Hit",
         stage: "collision",
-        x: 552,
-        y: 22,
+        x: 514,
+        y: 26,
         params: { bounce: 0.62, friction: 0.18 },
       },
       {
         id: "vfx-render",
         title: "柔边渲染 Render",
         stage: "render",
-        x: 730,
-        y: 22,
+        x: 680,
+        y: 26,
         params: { softFade: 0.25, stretch: 0.09 },
       },
     ],
@@ -129,7 +129,7 @@ export function buildVfxGraphPanelUi(options: {
 }): readonly UiNode[] {
   const theme = options.theme ?? darkEditorTheme;
   const { state, rect } = options;
-  const nodeW = 154;
+  const nodeW = 144;
   const nodeH = 88;
   const byId = new Map(state.nodes.map((n) => [n.id, n]));
 
@@ -258,7 +258,7 @@ export function buildVfxGraphPanelUi(options: {
         position: "relative",
         width: rect.width,
         height: rect.height,
-        backgroundColor: theme.bgCanvas,
+        backgroundColor: [0, 0, 0, 0],
         overflow: "clip",
       },
       vectorPaths: wireStrokes,

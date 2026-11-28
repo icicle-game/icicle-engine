@@ -19,16 +19,16 @@ export function createDefaultMaterialState(): EditorMaterialState {
   return {
     name: "pbr_hero.imaterial",
     shadingModel: "icicle.pbr@1",
-    baseColor: [0.25, 0.72, 0.96],
-    metallic: 0.15,
-    roughness: 0.42,
+    baseColor: [0.28, 0.72, 0.98],
+    metallic: 0.25,
+    roughness: 0.34,
     emissive: [0.0, 0.0, 0.0],
   };
 }
 
 /**
- * Builds a clean vertical-stack GPU Material Editor panel tailored for narrow Inspector docks
- * (Unreal / Godot / Blender style: color preview banner, segmented shading model bar, PBR controls).
+ * Tactile LookDev Material Editor with real-time GPU analytical 3D lit sphere preview
+ * (PBR specular + Fresnel rim / Unlit / Toon cel bands) and Blender-style filled PBR sliders.
  */
 export function buildMaterialPanelUi(options: {
   readonly state: EditorMaterialState;
@@ -38,11 +38,16 @@ export function buildMaterialPanelUi(options: {
 }): readonly UiNode[] {
   const theme = options.theme ?? darkEditorTheme;
   const { state, rect } = options;
-  const models: readonly { readonly id: EditorShadingModel; readonly label: string }[] = [
-    { id: "icicle.pbr@1", label: "PBR" },
-    { id: "icicle.unlit@1", label: "Unlit" },
-    { id: "icicle.toon@1", label: "Toon" },
+  const models: readonly {
+    readonly id: EditorShadingModel;
+    readonly label: string;
+    readonly code: 0 | 1 | 2;
+  }[] = [
+    { id: "icicle.pbr@1", label: "PBR", code: 0 },
+    { id: "icicle.unlit@1", label: "Unlit", code: 1 },
+    { id: "icicle.toon@1", label: "Toon", code: 2 },
   ];
+  const modelCode = models.find((m) => m.id === state.shadingModel)?.code ?? 0;
 
   return [
     {
@@ -57,18 +62,18 @@ export function buildMaterialPanelUi(options: {
         alignItems: "stretch",
       },
       children: [
-        // Preview header card
+        // Live 3D lit sphere preview pedestal card
         {
           id: "mat-preview-card",
           kind: "box",
           style: {
             width: "100%",
-            padding: 8,
-            gap: 10,
+            padding: 12,
+            gap: 12,
             flexDirection: "row",
             alignItems: "center",
             borderRadius: theme.radiusMd,
-            backgroundColor: theme.bgHeader,
+            backgroundColor: theme.bgInput,
             borderColor: theme.borderSubtle,
             borderWidth: 1,
           },
@@ -77,20 +82,21 @@ export function buildMaterialPanelUi(options: {
               id: "mat-swatch",
               kind: "box",
               style: {
-                width: 48,
-                height: 48,
-                borderRadius: 24,
+                width: 72,
+                height: 72,
                 backgroundColor: [state.baseColor[0], state.baseColor[1], state.baseColor[2], 1],
-                borderColor: theme.border,
-                borderWidth: 2,
-                topHighlight: 0.25,
+                materialSphere: {
+                  metallic: state.metallic,
+                  roughness: state.roughness,
+                  shadingModel: modelCode,
+                },
                 flexShrink: 0,
               },
             },
             {
               id: "mat-meta-col",
               kind: "box",
-              style: { flexDirection: "column", gap: 3, flexGrow: 1 },
+              style: { flexDirection: "column", gap: 4, flexGrow: 1 },
               children: [
                 {
                   id: "mat-name",
@@ -106,6 +112,16 @@ export function buildMaterialPanelUi(options: {
                   id: "mat-model-sub",
                   kind: "text",
                   text: state.shadingModel,
+                  style: {
+                    fontSize: theme.fontSizeXs,
+                    fontFamily: "mono",
+                    color: theme.accentHover,
+                  },
+                },
+                {
+                  id: "mat-summary",
+                  kind: "text",
+                  text: `M ${state.metallic.toFixed(2)} · R ${state.roughness.toFixed(2)}`,
                   style: {
                     fontSize: theme.fontSizeXs,
                     fontFamily: "mono",
@@ -125,7 +141,7 @@ export function buildMaterialPanelUi(options: {
             padding: 3,
             gap: 3,
             flexDirection: "row",
-            borderRadius: theme.radiusSm,
+            borderRadius: 7,
             backgroundColor: theme.bgInput,
             borderColor: theme.borderSubtle,
             borderWidth: 1,
@@ -136,8 +152,8 @@ export function buildMaterialPanelUi(options: {
             text: m.label,
             style: {
               flexGrow: 1,
-              height: 22,
-              borderRadius: theme.radiusSm - 1,
+              height: 24,
+              borderRadius: 5,
               backgroundColor: state.shadingModel === m.id ? theme.accent : [0, 0, 0, 0],
               hoverBackgroundColor: state.shadingModel === m.id ? theme.accent : theme.bgHover,
               color: state.shadingModel === m.id ? [1, 1, 1, 1] : theme.textSecondary,
@@ -151,34 +167,44 @@ export function buildMaterialPanelUi(options: {
             },
           })),
         },
-        // PBR parameters
-        buildVec3Field({
-          id: "mat-albedo",
-          label: "基础色",
-          value: state.baseColor,
-          step: 0.01,
-          onChange: (next) => {
-            state.baseColor = [
-              Math.max(0, Math.min(1, next[0])),
-              Math.max(0, Math.min(1, next[1])),
-              Math.max(0, Math.min(1, next[2])),
-            ];
-            options.onChange();
-          },
-          theme,
-        }),
+        // PBR parameters card
         {
-          id: "mat-pbr-row",
+          id: "mat-params-card",
           kind: "box",
-          style: { width: "100%", flexDirection: "row", justifyContent: "space-between", gap: 8 },
+          style: {
+            width: "100%",
+            padding: 10,
+            gap: 8,
+            flexDirection: "column",
+            borderRadius: theme.radiusMd,
+            backgroundColor: theme.glassCard,
+            borderColor: theme.borderSubtle,
+            borderWidth: 1,
+          },
           children: [
+            buildVec3Field({
+              id: "mat-albedo",
+              label: "反照率",
+              value: state.baseColor,
+              step: 0.01,
+              onChange: (next) => {
+                state.baseColor = [
+                  Math.max(0, Math.min(1, next[0])),
+                  Math.max(0, Math.min(1, next[1])),
+                  Math.max(0, Math.min(1, next[2])),
+                ];
+                options.onChange();
+              },
+              theme,
+            }),
             buildDragNumber({
               id: "mat-metallic",
-              label: "金属",
+              label: "金属度 Metallic",
               value: state.metallic,
               min: 0,
               max: 1,
-              step: 0.02,
+              step: 0.01,
+              width: "100%",
               onChange: (v) => {
                 state.metallic = v;
                 options.onChange();
@@ -187,11 +213,12 @@ export function buildMaterialPanelUi(options: {
             }),
             buildDragNumber({
               id: "mat-roughness",
-              label: "粗糙",
+              label: "粗糙度 Roughness",
               value: state.roughness,
               min: 0.04,
               max: 1,
-              step: 0.02,
+              step: 0.01,
+              width: "100%",
               onChange: (v) => {
                 state.roughness = v;
                 options.onChange();

@@ -145,9 +145,7 @@ export function buildTimelinePanelUi(options: {
       gap: 6,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgHeader,
-      borderColor: theme.borderSubtle,
-      borderWidth: 1,
+      backgroundColor: [0, 0, 0, 0],
     },
     children: [
       {
@@ -253,7 +251,7 @@ export function buildTimelinePanelUi(options: {
       height: 24,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgPanel,
+      backgroundColor: theme.glassCard,
       borderColor: theme.borderSubtle,
       borderWidth: 1,
     },

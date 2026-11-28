@@ -405,6 +405,7 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
       height: { type: "string" },
       title: { type: "string" },
       theme: { type: "string" },
+      "ui-scale": { type: "string" },
       http: { type: "string" },
       "read-only": { type: "boolean" },
     },
@@ -426,6 +427,14 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
       throw usage(`--sharpness must be a number in [0, 1], not "${values.sharpness}".`);
     }
     upscaleSharpness = parsed;
+  }
+  let uiScale: Optional<number>;
+  if (values["ui-scale"] !== undefined) {
+    const parsed = Number(values["ui-scale"]);
+    if (!(Number.isFinite(parsed) && parsed >= 0.75 && parsed <= 1.75)) {
+      throw usage(`--ui-scale must be a number in [0.75, 1.75], not "${values["ui-scale"]}".`);
+    }
+    uiScale = parsed;
   }
   const port = values.http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(values.http)?.[1];
   if (values.http !== undefined && port === undefined) {
@@ -457,7 +466,7 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
         width: integer("width", values.width),
         height: integer("height", values.height),
         title: values.title ?? (withEditor ? "Icicle GPU Editor" : undefined),
-        extraPlugins: withEditor ? [createGpuEditorPlugin(theme ? { theme } : {})] : undefined,
+        extraPlugins: withEditor ? [createGpuEditorPlugin(defined({ theme, uiScale }))] : undefined,
         http: port === undefined ? undefined : { port: Number(port) },
         readOnly: values["read-only"],
         signal: controller.signal,

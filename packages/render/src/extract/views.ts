@@ -368,10 +368,21 @@ export function createRenderViews(
         (lowest ? modeSettings.get(`window:${v.window}`) : undefined);
       if (mode) nextModes.set(v.id, mode);
 
-      const is3dPerspective = v.path.id !== "icicle.2d" && v.projection[11] === -1;
+      const is3dPerspective =
+        v.path.id !== "icicle.2d" && v.path.id !== "icicle.ui" && v.projection[11] === -1;
+      const lowest3d =
+        is3dPerspective &&
+        v.window !== undefined &&
+        ordered.find(
+          (o) =>
+            o.window === v.window &&
+            o.path.id !== "icicle.2d" &&
+            o.path.id !== "icicle.ui" &&
+            o.projection[11] === -1,
+        ) === v;
       const requested = is3dPerspective
         ? (upscalingSettings.get(`camera:${v.camera}`) ??
-          (lowest ? upscalingSettings.get(`window:${v.window}`) : undefined))
+          (lowest3d ? upscalingSettings.get(`window:${v.window}`) : undefined))
         : undefined;
       const [, , displayW, displayH] = v.viewport;
       const resolved = resolveUpscalingFor(
