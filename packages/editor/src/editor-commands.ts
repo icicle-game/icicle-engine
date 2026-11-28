@@ -442,6 +442,9 @@ export const viewModeMenu: readonly MenuItemId[] = [
   "view.mode.giIrradiance",
   "view.mode.giProbes",
   "view.mode.globalSdf",
+  "-",
+  "view.mode.motionVectors",
+  "view.mode.reactiveMask",
 ];
 
 /** The commands moving the Selection in the tree, keyed as VS Code moves lines and Godot nodes. */

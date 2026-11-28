@@ -94,7 +94,10 @@ fn coverage(d: vec2f, width: f32) -> f32 {
 
   // Hidden where the scene is nearer; zero depth is the far plane.
   let clip = params.clip_from_world * vec4f(hit, 1.0);
-  if (clip.z / clip.w < textureLoad(scene_depth, vec2i(local), 0)) { discard; }
+  let depth_dims = textureDimensions(scene_depth);
+  let depth_uv = local / max(params.viewport.zw, vec2f(1.0));
+  let depth_at = clamp(vec2i(depth_uv * vec2f(depth_dims)), vec2i(0), vec2i(depth_dims) - vec2i(1));
+  if (clip.z / clip.w < textureLoad(scene_depth, depth_at, 0)) { discard; }
 
   // A display color as the target stores it: the hardware encodes an sRGB target itself.
   let linear = select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));

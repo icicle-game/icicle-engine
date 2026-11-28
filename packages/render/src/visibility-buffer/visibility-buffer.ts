@@ -187,7 +187,21 @@ fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   set_time(view.frame.x);
   let n = select(-in.normal, in.normal, front);
-  return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.uv1, dpdx(in.uv1), dpdy(in.uv1), in.color, in.slot, front);
+  let g = view.frame.z;
+  return SurfaceInput(
+    in.world,
+    n,
+    in.tangent,
+    in.uv,
+    dpdx(in.uv) * g,
+    dpdy(in.uv) * g,
+    in.uv1,
+    dpdx(in.uv1) * g,
+    dpdy(in.uv1) * g,
+    in.color,
+    in.slot,
+    front,
+  );
 }
 
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
@@ -535,19 +549,20 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   let t2 = vec4f(vec4f(t2_raw.xyz, 0.0) * inst.world, t2_raw.w);
   let tan_interp = t0 * l.x + t1 * l.y + t2 * l.z;
 
+  let grad_scale = view.frame.z;
   let u0 = uv(&geometry, s0);
   let u1 = uv(&geometry, s1);
   let u2 = uv(&geometry, s2);
   let uv0_val = u0 * l.x + u1 * l.y + u2 * l.z;
-  let uv0_ddx = u0 * b.ddx.x + u1 * b.ddx.y + u2 * b.ddx.z;
-  let uv0_ddy = u0 * b.ddy.x + u1 * b.ddy.y + u2 * b.ddy.z;
+  let uv0_ddx = (u0 * b.ddx.x + u1 * b.ddx.y + u2 * b.ddx.z) * grad_scale;
+  let uv0_ddy = (u0 * b.ddy.x + u1 * b.ddy.y + u2 * b.ddy.z) * grad_scale;
 
   let u1_0 = uv1(&geometry, s0);
   let u1_1 = uv1(&geometry, s1);
   let u1_2 = uv1(&geometry, s2);
   let uv1_val = u1_0 * l.x + u1_1 * l.y + u1_2 * l.z;
-  let uv1_ddx = u1_0 * b.ddx.x + u1_1 * b.ddx.y + u1_2 * b.ddx.z;
-  let uv1_ddy = u1_0 * b.ddy.x + u1_1 * b.ddy.y + u1_2 * b.ddy.z;
+  let uv1_ddx = (u1_0 * b.ddx.x + u1_1 * b.ddx.y + u1_2 * b.ddx.z) * grad_scale;
+  let uv1_ddy = (u1_0 * b.ddy.x + u1_1 * b.ddy.y + u1_2 * b.ddy.z) * grad_scale;
 
   let col0 = color(&geometry, s0);
   let col1 = color(&geometry, s1);
@@ -633,6 +648,8 @@ export const visibilityBufferPath: RenderPath = {
     "icicle.visRaster",
     "icicle.visResolve",
     "icicle.visOutline",
+    "icicle.motion_vectors",
+    "icicle.upscale",
     "icicle.tonemap",
     "icicle.view_mode",
     "icicle.grid",
@@ -905,15 +922,23 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   let cachedBasesTotal = 0;
   let basesDirty = true;
 
+  const viewSizeOf = (view: CameraView): [number, number] =>
+    view.renderSize
+      ? [view.renderSize[0], view.renderSize[1]]
+      : [view.viewport[2], view.viewport[3]];
+
   function viewMatrices(view: CameraView) {
     const viewFromWorld = invert(fromAffine(view.transform));
-    const clipFromWorld = multiply(view.projection, viewFromWorld);
-    const cascade = fitCascade(clipFromWorld, instance.lighting.sunDirection, {
+    const unjitteredClipFromWorld = multiply(view.projection, viewFromWorld);
+    const clipFromWorld = view.jitteredProjection
+      ? multiply(view.jitteredProjection, viewFromWorld)
+      : unjitteredClipFromWorld;
+    const cascade = fitCascade(unjitteredClipFromWorld, instance.lighting.sunDirection, {
       distance: shadowDistance,
       casters: shadowDistance,
       size: shadowMapSize,
     });
-    return { viewFromWorld, clipFromWorld, cascade };
+    return { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade };
   }
 
   function writeView(view: CameraView, buckets: number): GPUBuffer {
@@ -926,7 +951,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       });
       viewBuffers.set(view.id, buffer);
     }
-    const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
+    const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
     const { sunDirection, sunColor, sky, ground } = instance.lighting;
     const words = new Float32Array(viewWords);
     const t = view.transform;
@@ -934,11 +959,15 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     words.set([t[3], t[7], t[11], 1] as number[], 48);
     words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
-    words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
+    words.set(
+      [...frustumPlanes(unjitteredClipFromWorld), ...frustumPlanes(cascade.clipFromWorld)],
+      72,
+    );
     const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
     new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
     words[124] = instance.time;
     words[125] = view.viewport[2] / view.viewport[3];
+    words[126] = view.upscaling ? view.upscaling.renderScale : 1;
     device.queue.writeBuffer(buffer, 0, words);
     return buffer;
   }
@@ -1095,6 +1124,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       "icicle.view",
       "icicle.geometryPool",
       "icicle.instancePool",
+      "icicle.prevWorlds",
       "icicle.materials",
       "icicle.texturePages",
       "icicle.drawBuckets",
@@ -1117,20 +1147,21 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       for (const bin of materials.shadingBins) resolvePipelineOf(bin);
 
       const [baseBuffer, total] = writeBases(capacities());
-      const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
+      const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
       const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
       const t = view.transform;
+      const [renderW, renderH] = viewSizeOf(view);
       const cullFrame: ViewCullFrame = {
         viewId: view.id,
-        width: view.viewport[2],
-        height: view.viewport[3],
+        width: renderW,
+        height: renderH,
         viewFromWorld,
         projection: view.projection,
         cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: frustumPlanes(clipFromWorld),
+        cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
         shadowPlanes: frustumPlanes(cascade.clipFromWorld),
         shadowTexel: cascade.texel,
         sunDirection: instance.lighting.sunDirection,
@@ -1147,6 +1178,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       graph.publish("icicle.view", uniforms);
       graph.publish("icicle.geometryPool", geometryBuffer);
       graph.publish("icicle.instancePool", instanceBuffer);
+      graph.publish("icicle.prevWorlds", cullState.prevWorlds);
       graph.publish("icicle.materials", materialBuffer);
       graph.publish(
         "icicle.texturePages",
@@ -1180,7 +1212,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     publishes: ["icicle.visBuffer", "icicle.sceneDepth", "icicle.hzb"],
     setup(graph, context) {
       const view = cameraView(views, context.id);
-      const size: [number, number] = [view.viewport[2], view.viewport[3]];
+      const size = viewSizeOf(view);
       const depth = graph.createTexture("icicle.sceneDepth", {
         format: "depth32float",
         size,
@@ -1223,8 +1255,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     publishes: ["icicle.sceneColor", "icicle.sceneNormal", "icicle.sceneId"],
     setup(graph, context) {
       const view = cameraView(views, context.id);
-      const width = view.viewport[2];
-      const height = view.viewport[3];
+      const [width, height] = viewSizeOf(view);
       const size: [number, number] = [width, height];
       const tilesX = Math.ceil(width / 8);
       const tilesY = Math.ceil(height / 8);

@@ -54,6 +54,7 @@ const SKIP_VIEW_MODES = new Set<ViewMode>([
   "giIrradiance",
   "giProbes",
   "globalSdf",
+  "motionVectors",
 ]);
 
 const renderCommonWesl = /* wgsl */ `
@@ -216,11 +217,21 @@ fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
   // Both premultiplied and alpha blend share the premultiplied (one, one-minus-src-alpha) pipeline.
   return vec4f(rgb * alpha, alpha);
 }
+struct ParticleReactiveOut {
+  @location(0) color: vec4f,
+  @location(1) reactive: vec4f,
+}
+
+fn particle_reactive_value(c: vec4f) -> f32 {
+  let luma = dot(max(c.rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  return saturate(c.a * 0.9 + min(luma, 1.0) * 0.6);
+}
 `;
 
 const billboardWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, configs, resolve_particle_slot, Varyings, flipbook_uv, shade_particle
+  view, particles, configs, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
+  ParticleReactiveOut, particle_reactive_value
 };
 import icicle_particles_common::{
   PARTICLE_FLAG_LOCAL_SPACE, sample_size_curve, sample_color_curve, transform_point, transform_vector
@@ -294,11 +305,17 @@ import icicle_particles_common::{
 @fragment fn fs(in: Varyings) -> @location(0) vec4f {
   return shade_particle(in, false);
 }
+
+@fragment fn fs_reactive(in: Varyings) -> ParticleReactiveOut {
+  let c = shade_particle(in, false);
+  return ParticleReactiveOut(c, vec4f(particle_reactive_value(c), 0.0, 0.0, 1.0));
+}
 `;
 
 const ribbonWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, configs, counters, draw_em, Varyings, shade_particle
+  view, particles, configs, counters, draw_em, Varyings, shade_particle,
+  ParticleReactiveOut, particle_reactive_value
 };
 import icicle_particles_common::{
   Particle, EmitterGpuConfig,
@@ -388,11 +405,17 @@ fn ribbon_side(tangent: vec3f, world_pos: vec3f) -> vec3f {
 @fragment fn fs(in: Varyings) -> @location(0) vec4f {
   return shade_particle(in, false);
 }
+
+@fragment fn fs_reactive(in: Varyings) -> ParticleReactiveOut {
+  let c = shade_particle(in, false);
+  return ParticleReactiveOut(c, vec4f(particle_reactive_value(c), 0.0, 0.0, 1.0));
+}
 `;
 
 const meshWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, configs, geometry, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle
+  view, particles, configs, geometry, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
+  ParticleReactiveOut, particle_reactive_value
 };
 import icicle_particles_common::{
   PARTICLE_FLAG_LOCAL_SPACE, PARTICLE_FLAG_ALIGN_TO_VELOCITY,
@@ -475,6 +498,11 @@ fn deterministic_axis(seed: u32) -> vec3f {
 @fragment fn fs(in: Varyings) -> @location(0) vec4f {
   return shade_particle(in, true);
 }
+
+@fragment fn fs_reactive(in: Varyings) -> ParticleReactiveOut {
+  let c = shade_particle(in, true);
+  return ParticleReactiveOut(c, vec4f(particle_reactive_value(c), 0.0, 0.0, 1.0));
+}
 `;
 
 const particleRenderLibrary: ShaderLibrary = {
@@ -543,14 +571,17 @@ function writeViewUniform(
   shadowDistance: number,
   shadowMapSize: number,
 ): void {
-  const clip = clipFromWorld(view);
-  const invProj = invert(view.projection);
+  const unjitteredClip = clipFromWorld(view);
+  const clip = view.jitteredProjection
+    ? clipFromWorld({ projection: view.jitteredProjection, transform: view.transform })
+    : unjitteredClip;
+  const invProj = invert(view.jitteredProjection ?? view.projection);
 
   let lightClip: ArrayLike<number>;
   let texelMeters = 0.05;
   let depthPerMeter = 0.01;
   if (hasShadow) {
-    const cascade = fitCascade(Array.from(clip), lighting.sunDirection, {
+    const cascade = fitCascade(Array.from(unjitteredClip), lighting.sunDirection, {
       distance: shadowDistance,
       casters: shadowDistance,
       size: shadowMapSize,
@@ -647,10 +678,12 @@ export function depthCameraFromView(view: CameraView): DepthHistoryCamera {
   const clip = Array.from(clipFromWorld(view));
   const invClip = invert(clip);
   const sortCam = sortCameraFromView(view);
+  const width = view.renderSize ? view.renderSize[0] : view.target.width;
+  const height = view.renderSize ? view.renderSize[1] : view.target.height;
   return {
     viewId: view.id,
-    width: view.target.width,
-    height: view.target.height,
+    width,
+    height,
     clipFromWorld: clip,
     worldFromClip: invClip,
     ...sortCam,
@@ -748,6 +781,10 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
     alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
   };
+  const reactiveMaxBlend: GPUBlendState = {
+    color: { operation: "max", srcFactor: "one", dstFactor: "one" },
+    alpha: { operation: "max", srcFactor: "one", dstFactor: "one" },
+  };
 
   type ShaderKind = "billboard" | "ribbon" | "mesh";
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
@@ -758,12 +795,22 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     return "billboard";
   }
 
-  function pipelineFor(mode: VfxRenderMode, withDepth: boolean): CachedPipeline<GPURenderPipeline> {
+  function pipelineFor(
+    mode: VfxRenderMode,
+    withDepth: boolean,
+    withReactive = false,
+  ): CachedPipeline<GPURenderPipeline> {
     const kind = shaderKindOf(mode);
     const depthKey = withDepth ? "3d" : "2d";
-    const key = `icicle.particles.render/${kind}/${depthKey}/${tier}`;
+    const key = `icicle.particles.render/${kind}/${depthKey}${withReactive ? "/reactive" : ""}/${tier}`;
     let cached = pipelines.get(key);
     if (cached) return cached;
+    const targets: GPUColorTargetState[] = withReactive
+      ? [
+          { format: "rgba16float", blend: premulBlend },
+          { format: "r8unorm", blend: reactiveMaxBlend },
+        ]
+      : [{ format: "rgba16float", blend: premulBlend }];
     cached = session.pipelines.render(key, {
       shader: () => link(`icicle_particles_render::${kind}`),
       descriptor: {
@@ -771,8 +818,8 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         layout: pipelineLayout,
         vertex: { entryPoint: "vs" },
         fragment: {
-          entryPoint: "fs",
-          targets: [{ format: "rgba16float", blend: premulBlend }],
+          entryPoint: withReactive ? "fs_reactive" : "fs",
+          targets,
         },
         primitive: {
           topology: "triangle-list",
@@ -802,12 +849,15 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     sceneDepth: Optional<GraphTexture>,
   ): void {
     const target = simulator.depthHistoryTarget;
+    const view = viewOf(context);
+    const depthW = view?.renderSize ? view.renderSize[0] : context.width;
+    const depthH = view?.renderSize ? view.renderSize[1] : context.height;
     if (
       !sceneDepth ||
       !target ||
       target.viewId !== context.id ||
-      target.width !== context.width ||
-      target.height !== context.height
+      target.width !== depthW ||
+      target.height !== depthH
     ) {
       return;
     }
@@ -856,6 +906,15 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     if (activeDraws.length === 0) return;
 
     const sceneColor = graph.published("icicle.sceneColor") as GraphTexture;
+    let reactiveMask: Optional<GraphTexture>;
+    if (is3d) {
+      try {
+        reactiveMask = graph.published("icicle.reactiveMask") as GraphTexture;
+      } catch {
+        reactiveMask = undefined;
+      }
+    }
+    const withReactive = Boolean(reactiveMask);
     let shadowMap: Optional<GraphTexture>;
     if (is3d) {
       try {
@@ -911,7 +970,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       const isSortable = sortMode !== "none" && d.renderMode !== "ribbon";
       if (!isSortable) {
         plannedDraws.push({
-          pipeline: pipelineFor(d.renderMode, is3d),
+          pipeline: pipelineFor(d.renderMode, is3d, withReactive),
           bucket: `icicle.particles/${d.renderMode}/${d.blendMode}`,
           emitterSlot: d.handle.emitterSlot,
           ...(d.mesh ? { mesh: d.mesh } : {}),
@@ -934,7 +993,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
             clusterCount: 1,
           });
           plannedDraws.push({
-            pipeline: pipelineFor("billboard", is3d),
+            pipeline: pipelineFor("billboard", is3d, withReactive),
             bucket: `icicle.particles/billboard/sorted-${sortMode}`,
             emitterSlot: d.handle.emitterSlot,
             sortBatchIndex: batchIdx,
@@ -953,7 +1012,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
           clusterCount: d.renderMode === "mesh" ? Math.max(1, d.mesh?.clusterCount ?? 1) : 1,
         });
         plannedDraws.push({
-          pipeline: pipelineFor(d.renderMode, is3d),
+          pipeline: pipelineFor(d.renderMode, is3d, withReactive),
           bucket: `icicle.particles/${d.renderMode}/${d.blendMode}`,
           emitterSlot: d.handle.emitterSlot,
           ...(d.mesh ? { mesh: d.mesh } : {}),
@@ -1047,7 +1106,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     graph.rasterPass(
       is3d ? "particles.render" : "particles.render2d",
       {
-        color: [sceneColor],
+        color: reactiveMask ? [sceneColor, reactiveMask] : [sceneColor],
         ...(sceneDepth ? { depth: sceneDepth, depthReadOnly: true } : {}),
         reads,
       },
@@ -1118,8 +1177,14 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
 
   const renderFeature: ViewFeature = {
     id: "icicle.particles.render",
-    after: ["icicle.opaque", "icicle.outline", "icicle.visResolve", "icicle.visOutline"],
-    before: ["icicle.tonemap"],
+    after: [
+      "icicle.opaque",
+      "icicle.outline",
+      "icicle.visResolve",
+      "icicle.visOutline",
+      "icicle.motion_vectors",
+    ],
+    before: ["icicle.upscale", "icicle.tonemap"],
     setup(graph, context) {
       setupPass(graph, context, true);
     },

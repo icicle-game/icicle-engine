@@ -32,14 +32,14 @@ interface Slot {
 }
 
 const headerRows = 2;
-// Word 0: params row, word 1: alpha cutoff, word 2: flags (bit 0 additive, bit 1 doubleSided, bits 16..31 shadingBin); rest: Draw Buckets.
+// Word 0: params row, word 1: alpha cutoff, word 2: flags (bit 0 additive, bit 1 doubleSided, bit 2 reactive, bits 16..31 shadingBin); rest: Draw Buckets.
 const firstBucketWord = 3;
 const maxPasses = 4 * headerRows - firstBucketWord;
 const noDrawBucket = 0xffffffff;
 
 /**
  * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`,
- * alpha cutoff, additive/double-sided flags and shading bin; `draw_bucket(&table, slot, pass_index)`
+ * alpha cutoff, additive/double-sided/reactive flags and shading bin; `draw_bucket(&table, slot, pass_index)`
  * the Draw Bucket number, or `no_draw_bucket`.
  */
 export const materialTableLibrary: ShaderLibrary = {
@@ -54,6 +54,7 @@ struct MaterialHeader {
   alpha_cutoff: f32,
   additive: bool,
   double_sided: bool,
+  reactive: bool,
   shading_bin: u32,
 }
 
@@ -64,6 +65,7 @@ fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader 
     bitcast<f32>(row.y),
     (row.z & 1u) != 0u,
     (row.z & 2u) != 0u,
+    (row.z & 4u) != 0u,
     row.z >> 16u,
   );
 }
@@ -261,9 +263,11 @@ export class MaterialTable {
       const base = bases.get(slot) ?? 0;
       words.u32[header] = base;
       words.f32[header + 1] = slot.material.renderState.alphaCutoff;
+      const reactive = Boolean(slot.material.renderState.reactive) || this.#images.has(index);
       words.u32[header + 2] =
         Number(slot.material.renderState.additive) |
         (Number(slot.material.renderState.doubleSided) << 1) |
+        (Number(reactive) << 2) |
         ((slot.shadingBin & 0xffff) << 16);
       words.u32.set(slot.buckets, header + firstBucketWord);
       for (const [name, field] of Object.entries(slot.model.schema)) {

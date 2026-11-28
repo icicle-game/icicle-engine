@@ -62,6 +62,8 @@ import type {
 } from "../protocol.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
+import { createMotionVectorsFeature } from "../upscale/motion-vectors.ts";
+import { createUpscaleFeature } from "../upscale/upscale-feature.ts";
 import { boundsMethod } from "./bounds.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { debugDraw } from "./debug-draw.ts";
@@ -449,8 +451,14 @@ const renderFrame = defineSystem({
     for (const w of state.windows.values()) w.target = views.targets.windows.get(w.id);
     state.graph.render(
       withImageCopies(views.views, state.images),
-      redraw ? { stats: state.frameStats } : { stats: state.frameStats, step },
+      redraw
+        ? { stats: state.frameStats, preserveHistory: true }
+        : { stats: state.frameStats, step },
     );
+    for (const w of state.windows.values()) {
+      if (w.target) w.presented?.present?.();
+    }
+    if (!redraw) views.advanceTemporal();
     state.frames++;
     state.draws = state.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     state.snapshot = undefined;
@@ -619,7 +627,7 @@ function renderAgain(state: RendererState, window: RenderWindow, pick?: PickRequ
         },
       ]
     : [];
-  graph.render([...withImageCopies(again, state.images), ...extra]);
+  graph.render([...withImageCopies(again, state.images), ...extra], { preserveHistory: true });
   return texture;
 }
 
@@ -1222,6 +1230,24 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       outline.method,
       viewModeFeature,
       gridFeature,
+      defineRenderFeature({
+        id: "icicle.motion_vectors",
+        create: ({ session, world }) =>
+          createMotionVectorsFeature(session, world.resource(RenderViews) as RenderViews),
+      }),
+      defineRenderFeature({
+        id: "icicle.upscale",
+        create: ({ session, world, host }) =>
+          createUpscaleFeature({
+            session,
+            views: world.resource(RenderViews) as RenderViews,
+            upscaler: host?.upscaler,
+            deltaTimeMs: () => {
+              const dt = world.resource(Time)?.dt;
+              return dt && dt > 0 ? dt * 1000 : 1000 / 60;
+            },
+          }),
+      }),
       boundsMethod,
       screenshot,
       pick,
@@ -1290,7 +1316,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       let graph: Optional<RenderGraph>;
       const buildGraph = (): RenderGraph => {
         const made = features.map(({ id, value, before, after }) => {
-          const feature = "create" in value ? value.create({ session, world }) : value;
+          const feature = "create" in value ? value.create({ session, world, host }) : value;
           if (feature.publishes?.includes("icicle.sceneId")) sceneIdFeatures.add(id);
           return {
             ...feature,
@@ -1461,7 +1487,12 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     current = open(await createGpuSession(gpu));
     world.insertResource(
       RenderViews,
-      createRenderViews({ windows: new Map(), paths: [] }, windows),
+      createRenderViews({ windows: new Map(), paths: [] }, windows, {
+        upscaler: host.upscaler,
+        adapterInfo: (
+          current.session.device as GPUDevice & { readonly adapterInfo?: GPUAdapterInfo }
+        ).adapterInfo,
+      }),
     );
     world.insertResource(Renderer, current.renderer);
     // A Renderer that submits no frames never holds the Driver back.

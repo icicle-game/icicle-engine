@@ -45,6 +45,7 @@ export {
   extractViews,
   Projection,
   projectionMatrix,
+  type ResolvedUpscaling,
   type ViewTargets,
 } from "./extract/camera.ts";
 export type { DebugShape } from "./extract/debug-draw.ts";
@@ -116,11 +117,13 @@ export {
   createRenderViews,
   type GridSettings,
   RenderViews,
+  type RenderViewsOptions,
   RenderViewsPlugin,
   type ResolvedViewOverride,
   type ViewInfo,
   type ViewMode,
   type ViewOverride,
+  type ViewUpscalerInfo,
   viewModes,
   type WindowInfo,
   type WindowState,
@@ -399,6 +402,22 @@ export {
   type TextureTableEntry,
   type UvRect,
 } from "./textures/texture-table.ts";
+export {
+  createMotionVectorsFeature,
+  type MotionVectorsViewSource,
+} from "./upscale/motion-vectors.ts";
+export {
+  cameraParamsFromProjection,
+  createUpscaleFeature,
+  type UpscaleFeatureOptions,
+} from "./upscale/upscale-feature.ts";
+export { createWgslFsr, type WgslFsr, type WgslFsrDispatch } from "./upscale/wgsl-fsr.ts";
+export {
+  createWgslFsr1,
+  createWgslRcas,
+  type WgslFsr1,
+  type WgslRcas,
+} from "./upscale/wgsl-fsr1.ts";
 export { barycentricsLibrary } from "./visibility-buffer/barycentrics.wesl.ts";
 export {
   createVisibilityBuffer,

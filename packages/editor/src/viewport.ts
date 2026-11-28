@@ -67,6 +67,8 @@ export const viewModeTitles = {
   giIrradiance: (msg: Messages): string => msg.commands.viewModeGiIrradiance,
   giProbes: (msg: Messages): string => msg.commands.viewModeGiProbes,
   globalSdf: (msg: Messages): string => msg.commands.viewModeGlobalSdf,
+  motionVectors: (msg: Messages): string => msg.commands.viewModeMotionVectors,
+  reactiveMask: (msg: Messages): string => msg.commands.viewModeReactiveMask,
 };
 
 /** What the viewport's View renders instead of its lit image; `lit` is the normal image. */

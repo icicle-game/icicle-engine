@@ -2,8 +2,10 @@ import {
   type Anchors,
   type DefinedEntry,
   defineKind,
+  type Host,
   type Kind,
   type ObjectResource,
+  type Optional,
   type World,
 } from "@icicle-engine/core";
 import type { GpuSession, RenderFeature, RenderPath } from "@icicle-engine/gpu";
@@ -12,6 +14,7 @@ import type { GpuSession, RenderFeature, RenderPath } from "@icicle-engine/gpu";
 export interface RenderFeatureContext {
   readonly session: GpuSession;
   readonly world: World;
+  readonly host?: Optional<Host>;
 }
 
 /**
