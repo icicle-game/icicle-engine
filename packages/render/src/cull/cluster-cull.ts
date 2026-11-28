@@ -44,6 +44,17 @@ export interface ClusterCullerPassConfig {
   readonly outlinePass: number;
 }
 
+/** Consumer of per-frame GPU streaming page feedback (USED bit + requested child page priority). */
+export interface PageFeedbackSink {
+  recordFeedbackCopy(
+    graph: GraphBuilder,
+    viewId: string,
+    cullWork: GraphBuffer,
+    feedbackBaseWord: number,
+    pageCount: number,
+  ): void;
+}
+
 export interface ClusterCullerOptions {
   readonly session: GpuSession;
   readonly geometry: GeometryPool;
@@ -51,6 +62,7 @@ export interface ClusterCullerOptions {
   readonly materials: MaterialTable;
   readonly passes: ClusterCullerPassConfig;
   readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
+  readonly feedbackSink?: Optional<PageFeedbackSink>;
 }
 
 export interface ViewCullFrame {
@@ -101,6 +113,8 @@ export interface ClusterCuller {
   setupFinalHzb(graph: GraphBuilder, state: ViewCullState, sceneDepth: GraphTexture): void;
   /** Reads back the latest GPU cluster culling counters for `viewId` (on-demand async copy). */
   readStats(viewId: string): Promise<ClusterStats>;
+  /** Reads back the latest GPU streaming page feedback words for `viewId` (on-demand async copy). */
+  readPageFeedback(viewId: string): Promise<Uint32Array>;
   /** Clears per-View HZB history validity (e.g. after camera cut or test reset). */
   resetHistory(viewId?: string): void;
   readonly ready: () => Promise<void>;
@@ -121,7 +135,7 @@ const FLAG_ENABLE_CONE = 1 << 4;
 const FLAG_ENABLE_LOD = 1 << 5;
 
 const cullShader = /* wgsl */ `
-import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_root};
+import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_leaf, cluster_lod_is_root, no_page_base};
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 
@@ -146,7 +160,7 @@ struct CullUniforms {
   limits: vec4u,
   /** x = primaryPass, y = shadowPass (0xffffffff none), z = secondaryPassMask, w = outlinePass (0xffffffff none). */
   passes: vec4u,
-  /** x = chunkBaseWord, y = occludedBaseWord, z = reserved, w = reserved. */
+  /** x = chunkBaseWord, y = occludedBaseWord, z = feedbackBaseWord, w = feedbackPageCount. */
   work_layout: vec4u,
 }
 
@@ -372,6 +386,9 @@ fn hzb_occluded(
       atomicStore(&work[s], 0u);
     }
   }
+  if (idx < cull.work_layout.w) {
+    atomicStore(&work[cull.work_layout.z + idx], 0u);
+  }
   if (idx >= total_draws) { return; }
   let d = draw_word_of(&bases, idx);
   atomicStore(&draws[d], vertices_per_cluster);
@@ -397,8 +414,9 @@ fn hzb_occluded(
   let enable_lod = (flags & flag_enable_lod) != 0u;
   let enable_occ = (flags & flag_enable_occlusion) != 0u && (flags & flag_hzb_valid) != 0u;
   let is_deformed = (inst.flags & instance_deformed) != 0u;
+  let is_streamed = inst.page_base != no_page_base;
   let leaf_count = select(inst.leaf_cluster_count, inst.cluster_count, inst.leaf_cluster_count == 0u);
-  let count = select(inst.cluster_count, leaf_count, is_deformed || !enable_lod);
+  let count = select(inst.cluster_count, leaf_count, is_deformed || (!enable_lod && !is_streamed));
 
   var inst_hzb_occ = false;
   if (in_view && enable_occ && inst.bounds.w > 0.0) {
@@ -442,11 +460,14 @@ fn hzb_occluded(
 `;
 
 const clusterPass1Shader = /* wgsl */ `
-import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_root};
+import icicle_geometry::{
+  cluster_bounds, cluster_lod, cluster_lod_is_leaf, cluster_lod_is_root,
+  page_is_resident, no_page_base,
+};
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{
-  CullUniforms, base_of, draw_word_of, sphere_inside, max_world_scale, cluster_on_cut,
+  CullUniforms, base_of, draw_word_of, sphere_inside, max_world_scale, projected_error_px, cluster_on_cut,
   cone_backfacing, hzb_occluded, flag_is_ortho, flag_prev_is_ortho, flag_hzb_valid,
   flag_enable_occlusion, flag_enable_cone, flag_enable_lod,
   stat_candidate, stat_pass1, stat_frustum, stat_cone, stat_lod_base, work_occluded_count,
@@ -464,9 +485,55 @@ import icicle_cluster_cull::{
 @group(0) @binding(8) var<storage, read_write> work: array<atomic<u32>>;
 @group(0) @binding(9) var prev_hzb: texture_2d<f32>;
 
+const feedback_used_bit = 0x80000000u;
+const feedback_priority_mask = 0x7fffffffu;
+
 fn append_bucket(b: u32, slot: u32, c: u32) {
   let pos = base_of(&bases, b) + atomicAdd(&draws[draw_word_of(&bases, b) + 1u], 1u);
   visible[pos] = vec2u(slot, c);
+}
+
+/**
+ * Residency-aware cut evaluation for a resident streamed Cluster.
+ * Returns vec2u(on_cut ? 1u : 0u, missing_child_priority).
+ */
+fn streamed_cut(
+  lod_sphere: vec4f,
+  parent_sphere: vec4f,
+  lod_error: f32,
+  parent_error: f32,
+  packed_meta: u32,
+  page_base: u32,
+  child_local: u32,
+  w: mat3x4f,
+  scale: f32,
+  cam_pos: vec3f,
+  proj_scale: f32,
+  z_near: f32,
+  is_ortho: bool,
+  threshold_px: f32,
+  enable_lod: bool,
+) -> vec2u {
+  let is_root = (packed_meta & cluster_lod_is_root) != 0u || parent_error < 0.0;
+  let is_leaf = (packed_meta & cluster_lod_is_leaf) != 0u;
+  let par_s = vec4f(vec4f(parent_sphere.xyz, 1.0) * w, parent_sphere.w * scale);
+  let parent_splits = !enable_lod || is_root ||
+    projected_error_px(par_s, parent_error * scale, cam_pos, proj_scale, z_near, is_ortho) > threshold_px;
+  if (!parent_splits) {
+    return vec2u(0u, 0u);
+  }
+  let lod_s = vec4f(vec4f(lod_sphere.xyz, 1.0) * w, lod_sphere.w * scale);
+  let self_err_px = projected_error_px(lod_s, lod_error * scale, cam_pos, proj_scale, z_near, is_ortho);
+  let self_wants_split = !is_leaf && (!enable_lod || self_err_px > threshold_px);
+  if (!self_wants_split) {
+    return vec2u(1u, 0u);
+  }
+  if (child_local != 0xffffu && !page_is_resident(&geometry, page_base + child_local)) {
+    let raw_prio = u32(min(self_err_px * 16.0, f32(feedback_priority_mask)));
+    let prio = select(feedback_priority_mask, max(1u, raw_prio), enable_lod);
+    return vec2u(1u, prio);
+  }
+  return vec2u(0u, 0u);
 }
 
 @compute @workgroup_size(64) fn cull_clusters_pass1(
@@ -494,14 +561,35 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
 
   let cb = cluster_bounds(&geometry, c);
   let lod = cluster_lod(&geometry, c);
+  let is_streamed = !is_deformed && inst.page_base != no_page_base;
+  var self_page = 0u;
+  var child_local = 0xffffu;
+  if (is_streamed) {
+    let local_page = lod.packed_pages & 0xffffu;
+    child_local = (lod.packed_pages >> 16u) & 0xffffu;
+    self_page = inst.page_base + local_page;
+    if (!page_is_resident(&geometry, self_page)) { return; }
+  }
   let mat_h = header(&materials, inst.material);
 
   // Main camera view culling.
   if ((mask & mask_view) != 0u) {
-    let on_cut = is_deformed || !enable_lod || cluster_on_cut(
-      lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-      w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y,
-    );
+    var on_cut = false;
+    var missing_priority = 0u;
+    if (is_streamed) {
+      let cut = streamed_cut(
+        lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+        inst.page_base, child_local, w, scale,
+        cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, enable_lod,
+      );
+      on_cut = cut.x != 0u;
+      missing_priority = cut.y;
+    } else {
+      on_cut = is_deformed || !enable_lod || cluster_on_cut(
+        lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+        w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y,
+      );
+    }
     if (on_cut) {
       atomicAdd(&work[stat_candidate], 1u);
       let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
@@ -513,6 +601,19 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
       if (has_cluster_sphere && !sphere_inside(cull.camera_planes, ws)) {
         atomicAdd(&work[stat_frustum], 1u);
       } else {
+        if (is_streamed) {
+          let fb_base = cull.work_layout.z;
+          let fb_count = cull.work_layout.w;
+          if (self_page < fb_count) {
+            atomicOr(&work[fb_base + self_page], feedback_used_bit);
+          }
+          if (missing_priority > 0u) {
+            let child_page = inst.page_base + child_local;
+            if (child_page < fb_count) {
+              atomicMax(&work[fb_base + child_page], missing_priority);
+            }
+          }
+        }
         // Hull Outline renders back faces, so enqueue outline before backface cone culling.
         if (cull.passes.w != 0xffffffffu) {
           let ob = draw_bucket(&materials, inst.material, cull.passes.w);
@@ -564,14 +665,23 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     }
   }
 
-  // Shadow cascade culling (orthographic error projection with coarser texel threshold).
+  // Shadow cascade culling (orthographic error projection with coarser texel threshold, zero-hole clamp, no feedback).
   if ((mask & mask_shadow) != 0u && cull.passes.y != 0xffffffffu) {
     let shb = draw_bucket(&materials, inst.material, cull.passes.y);
     if (shb != no_draw_bucket) {
-      let sh_cut = is_deformed || !enable_lod || cluster_on_cut(
-        lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-        w, scale, cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w,
-      );
+      var sh_cut = false;
+      if (is_streamed) {
+        sh_cut = streamed_cut(
+          lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+          inst.page_base, child_local, w, scale,
+          cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w, enable_lod,
+        ).x != 0u;
+      } else {
+        sh_cut = is_deformed || !enable_lod || cluster_on_cut(
+          lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+          w, scale, cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w,
+        );
+      }
       if (sh_cut) {
         let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
         let ws = vec4f(vec4f(cb.sphere.xyz, 1.0) * w, cb.sphere.w * scale);
@@ -687,7 +797,7 @@ function projectionInfo(p: readonly number[]): {
  * HZB occlusion culling used by both `icicle.forwardPlus` and `icicle.visibilityBuffer`.
  */
 export function createClusterCuller(options: ClusterCullerOptions): ClusterCuller {
-  const { session, instances, passes } = options;
+  const { session, geometry, instances, passes, feedbackSink } = options;
   const { device, tier } = session;
   const vg = options.virtualGeometry;
   const lodErrorThreshold = vg?.lodErrorThreshold ?? 1.0;
@@ -800,7 +910,14 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
   const uniformBuffers = new Map<string, GPUBuffer>();
   const workBuffers = new Map<
     string,
-    { buffer: GPUBuffer; maxChunks: number; maxOccluded: number }
+    {
+      buffer: GPUBuffer;
+      maxChunks: number;
+      maxOccluded: number;
+      maxFeedbackPages: number;
+      lastFeedbackBase: number;
+      lastFeedbackCount: number;
+    }
   >();
   const history = new Map<string, PrevViewHistory>();
 
@@ -817,21 +934,42 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     return buf;
   }
 
-  function getWorkBuffer(viewId: string, totalClusters: number, instanceCount: number) {
+  function getWorkBuffer(
+    viewId: string,
+    totalClusters: number,
+    instanceCount: number,
+    feedbackPages: number,
+  ) {
     const neededChunks = Math.max(64, instanceCount + Math.ceil(totalClusters / CHUNK_SIZE));
     const neededOccluded = Math.max(64, totalClusters);
     let entry = workBuffers.get(viewId);
-    if (!entry || entry.maxChunks < neededChunks || entry.maxOccluded < neededOccluded) {
+    if (
+      !entry ||
+      entry.maxChunks < neededChunks ||
+      entry.maxOccluded < neededOccluded ||
+      entry.maxFeedbackPages < feedbackPages
+    ) {
       entry?.buffer.destroy();
       const maxChunks = Math.max(neededChunks, (entry?.maxChunks ?? 0) * 2);
       const maxOccluded = Math.max(neededOccluded, (entry?.maxOccluded ?? 0) * 2);
-      const totalWords = WORK_HEADER_WORDS + maxChunks * 4 + maxOccluded * 2;
+      const maxFeedbackPages =
+        feedbackPages === 0
+          ? (entry?.maxFeedbackPages ?? 0)
+          : Math.max(feedbackPages, (entry?.maxFeedbackPages ?? 0) * 2, 64);
+      const totalWords = WORK_HEADER_WORDS + maxChunks * 4 + maxOccluded * 2 + maxFeedbackPages;
       const buffer = session.createBuffer({
         label: `icicle.cullWork.${viewId}`,
         size: 4 * totalWords,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
       });
-      entry = { buffer, maxChunks, maxOccluded };
+      entry = {
+        buffer,
+        maxChunks,
+        maxOccluded,
+        maxFeedbackPages,
+        lastFeedbackBase: 0,
+        lastFeedbackCount: 0,
+      };
       workBuffers.set(viewId, entry);
     }
     return entry;
@@ -852,10 +990,19 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
         prev !== undefined && prev.hzbWidth === hzbDims.width && prev.hzbHeight === hzbDims.height;
       const curProj = projectionInfo(frame.projection);
 
-      // Compute total clusters across all instances to bound chunk/occluded scratch space.
-      const workEntry = getWorkBuffer(frame.viewId, Math.max(64, totalCapacity), instances.length);
+      // Compute total clusters across all instances to bound chunk/occluded/feedback scratch space.
+      const feedbackPageCount = geometry.usedPages;
+      const workEntry = getWorkBuffer(
+        frame.viewId,
+        Math.max(64, totalCapacity),
+        instances.length,
+        feedbackPageCount,
+      );
       const chunkBaseWord = WORK_HEADER_WORDS;
       const occludedBaseWord = WORK_HEADER_WORDS + workEntry.maxChunks * 4;
+      const feedbackBaseWord = occludedBaseWord + workEntry.maxOccluded * 2;
+      workEntry.lastFeedbackBase = feedbackBaseWord;
+      workEntry.lastFeedbackCount = feedbackPageCount;
 
       const uBuf = getUniformBuffer(frame.viewId);
       const words = new Float32Array(CULL_UNIFORM_WORDS);
@@ -908,8 +1055,8 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       u32[139] = passes.outlinePass < 0 ? 0xffffffff : passes.outlinePass;
       u32[140] = chunkBaseWord;
       u32[141] = occludedBaseWord;
-      u32[142] = 0;
-      u32[143] = 0;
+      u32[142] = feedbackBaseWord;
+      u32[143] = feedbackPageCount;
       device.queue.writeBuffer(uBuf, 0, words);
 
       // Update stored history for the next frame.
@@ -974,7 +1121,8 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
           });
           pass.setBindGroup(0, stageAGroup);
           pass.setPipeline(resetPipe.pipeline);
-          pass.dispatchWorkgroups(Math.max(1, Math.ceil((bucketCount * 2) / 64)));
+          const resetItems = Math.max(bucketCount * 2, feedbackPageCount);
+          pass.dispatchWorkgroups(Math.max(1, Math.ceil(resetItems / 64)));
 
           if (instances.length === 0 || bucketCount === 0) return;
           pass.setPipeline(instPipe.pipeline);
@@ -1027,6 +1175,16 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
           pass.dispatchWorkgroupsIndirect(r.buffer(cullDispatch), 0);
         },
       );
+
+      if (feedbackPageCount > 0 && feedbackSink) {
+        feedbackSink.recordFeedbackCopy(
+          graph,
+          frame.viewId,
+          cullWork,
+          feedbackBaseWord,
+          feedbackPageCount,
+        );
+      }
 
       return {
         draws,
@@ -1200,6 +1358,25 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
         culledHzb: data[5] ?? 0,
         lodDistribution: Array.from(data.subarray(6, 14)),
       };
+    },
+
+    async readPageFeedback(viewId) {
+      const entry = workBuffers.get(viewId);
+      if (!entry || entry.lastFeedbackCount === 0) return new Uint32Array(0);
+      const bytes = entry.lastFeedbackCount * 4;
+      const readback = device.createBuffer({
+        label: "icicle.pageFeedback.readback",
+        size: bytes,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const enc = device.createCommandEncoder({ label: "icicle.pageFeedback" });
+      enc.copyBufferToBuffer(entry.buffer, entry.lastFeedbackBase * 4, readback, 0, bytes);
+      device.queue.submit([enc.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const data = new Uint32Array(readback.getMappedRange().slice(0));
+      readback.unmap();
+      readback.destroy();
+      return data;
     },
 
     resetHistory(viewId) {

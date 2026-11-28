@@ -468,6 +468,117 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
   const pixels = await readRgba(device, target);
   const center = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
   expect(pixels[center + 2]).toBeGreaterThan(200);
+
+  // 4. Test residency-aware streamed cut clamping + GPU page feedback (USED bit and priority).
+  instances.free(3);
+  instances.free(4);
+  const streamedLod = new Uint32Array(36);
+  const sf32 = new Float32Array(streamedLod.buffer);
+  // Cluster 0: LOD 1 root in Page 0, childPage = 1, lodError = 0.08.
+  sf32.set([0, 0, 0, 1.5, 0, 0, 0, 1.5, 0.08, -1], 0);
+  streamedLod[10] = 1 | 0x200; // level 1, isRoot
+  streamedLod[11] = 0 | (1 << 16); // localPage = 0, childPage = 1
+  // Clusters 1 & 2: LOD 0 leaves in Page 1, childPage = 0xffff, parentError = 0.08.
+  for (let i = 0; i < 2; i++) {
+    const o = (i + 1) * 12;
+    sf32.set([0, 0, 0, 1.5, 0, 0, 0, 1.5, 0, 0.08], o);
+    streamedLod[o + 10] = 0 | 0x100; // level 0, isLeaf
+    streamedLod[o + 11] = 1 | (0xffff << 16); // localPage = 1, childPage = none
+  }
+  const streamedMesh = geometry.addStreamed({
+    bounds: [-1, -1, 0, 1, 1, 0],
+    sections: [{ firstCluster: 0, clusterCount: 3, leafClusterCount: 2 }],
+    clusters: new Uint32Array([0, 0, 4, 2, 0, 0, 4, 2, 0, 0, 4, 2]),
+    clusterBounds: new Float32Array([
+      0, 0, 0, 1.5, 0, 0, 1, 1, 0, 0, 0, 1.5, 0, 0, 1, 1, 0, 0, 0, 1.5, 0, 0, 1, 1,
+    ]),
+    clusterLod: streamedLod,
+    clusterVertices: new Uint32Array([0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3]),
+    positions: new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]),
+    normals: new Float32Array(28).fill(0).map((_, i) => (i % 7 === 2 ? 1 : 0)),
+    attributes: new Uint32Array(12).fill(0xffffffff),
+    streaming: {
+      pages: [
+        { section: 0, clusterOffset: 0, clusterCount: 1, vertexCount: 4, deps: [], chunkId: "" },
+        {
+          section: 0,
+          clusterOffset: 1,
+          clusterCount: 2,
+          vertexCount: 4,
+          deps: [0],
+          chunkId: "mesh/streamed/page-1.bin",
+        },
+      ],
+    },
+  });
+  const sStream = instances.allocate(5, 1);
+  instances.write(sStream, {
+    world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+    bounds: streamedMesh.bounds,
+    firstCluster: streamedMesh.sections[0]?.firstCluster ?? 0,
+    clusterCount: 3,
+    leafClusterCount: 2,
+    material: redMat,
+    flags: 0,
+    deformVertexBase: streamedMesh.vertexBase,
+    staticVertexBase: streamedMesh.staticVertexBase,
+    instanceData: 0,
+    pageBase: streamedMesh.pageBase,
+  });
+
+  // Close camera with only Page 0 resident: clamps cut to LOD 1 root (zero holes) and requests Page 1.
+  viewList[0] = makeCamera(target, 3, width, height);
+  instances.advancePrevWorlds();
+  graph.render([viewList[0]]);
+  const clampedStats = await fp.readClusterStats("main");
+  const fbClamped = await fp.readPageFeedback("main");
+  const pb = streamedMesh.pageBase ?? 0;
+  expect(clampedStats.lodDistribution[1]).toBe(1);
+  expect(clampedStats.lodDistribution[0]).toBe(0);
+  expect(((fbClamped[pb] ?? 0) & 0x80000000) !== 0).toBe(true);
+  expect((fbClamped[pb + 1] ?? 0) & 0x7fffffff).toBeGreaterThan(0);
+
+  // Mount Page 1: cut descends seamlessly to both LOD 0 leaves, marking Page 1 USED and Page 0 unused.
+  const page1Alloc = geometry.mountPage(streamedMesh, 1, {
+    positions: new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]),
+    normals: new Float32Array(28).fill(0).map((_, i) => (i % 7 === 2 ? 1 : 0)),
+    attributes: new Uint32Array(12).fill(0xffffffff),
+    clusterVertices: new Uint32Array([0, 1, 2, 3, 0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3]),
+    clusterOffsets: new Uint32Array([0, 0, 4, 2, 4, 6, 4, 2]),
+  });
+  instances.advancePrevWorlds();
+  graph.render([viewList[0]]);
+  const fineStats = await fp.readClusterStats("main");
+  const fbFine = await fp.readPageFeedback("main");
+  expect(fineStats.lodDistribution[0]).toBe(2);
+  expect(fineStats.lodDistribution[1]).toBe(0);
+  expect(fbFine[pb]).toBe(0);
+  expect(((fbFine[pb + 1] ?? 0) & 0x80000000) !== 0).toBe(true);
+
+  // Far camera: cut returns to Page 0, leaving Page 1 unused (evictable).
+  viewList[0] = makeCamera(target, 60, width, height);
+  instances.advancePrevWorlds();
+  graph.render([viewList[0]]);
+  const streamedFarStats = await fp.readClusterStats("main");
+  const fbFar = await fp.readPageFeedback("main");
+  expect(streamedFarStats.lodDistribution[1]).toBe(1);
+  expect(streamedFarStats.lodDistribution[0]).toBe(0);
+  expect(((fbFar[pb] ?? 0) & 0x80000000) !== 0).toBe(true);
+  expect(fbFar[pb + 1]).toBe(0);
+
+  // Unmount Page 1 and return close: clamps back to Page 0 with zero holes and requests Page 1 again.
+  geometry.unmountPage(streamedMesh, 1);
+  geometry.releasePage(page1Alloc);
+  viewList[0] = makeCamera(target, 3, width, height);
+  instances.advancePrevWorlds();
+  graph.render([viewList[0]]);
+  const fallbackStats = await fp.readClusterStats("main");
+  const fbFallback = await fp.readPageFeedback("main");
+  expect(fallbackStats.lodDistribution[1]).toBe(1);
+  expect(fallbackStats.lodDistribution[0]).toBe(0);
+  expect((fbFallback[pb + 1] ?? 0) & 0x7fffffff).toBeGreaterThan(0);
   expect(pixels[center]).toBeLessThan(50);
   device.destroy();
 });

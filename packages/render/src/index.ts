@@ -1,6 +1,10 @@
 import "./protocol.ts";
 
-export type { ClusterStats, VirtualGeometryOptions } from "./cull/cluster-cull.ts";
+export type {
+  ClusterStats,
+  PageFeedbackSink,
+  VirtualGeometryOptions,
+} from "./cull/cluster-cull.ts";
 export { type HzbDimensions, hzbDimensions } from "./cull/hzb.ts";
 export {
   createDeformer,
@@ -25,6 +29,7 @@ export {
   type AssetResidencyOptions,
   AssetResidencyPlugin,
   createAssetResidency,
+  type GeometryStreamingStats,
   meshExtractTarget,
   type ResidencyReport,
   type ResidentMesh,
@@ -307,21 +312,35 @@ export {
 } from "./particles/vfx-asset.ts";
 export {
   type BakedMesh,
+  type BakedMeshPage,
+  type BakedMeshPageMeta,
   type BakedMeshSdf,
+  type BakedMeshStreaming,
   type BakedMorphDeltas,
   type BakedMorphTarget,
   decodeBakedMesh,
+  decodeMeshPage,
   encodeBakedMesh,
+  encodeMeshPage,
 } from "./pools/baked-mesh.ts";
 export {
   type GeometryMesh,
+  type GeometryPageAllocation,
   GeometryPool,
   type GeometryPoolStats,
   type GeometryRegion,
   type GeometryStreamStats,
   geometryLibrary,
   type MeshData,
+  NO_STREAMING_PAGE_BASE,
+  PAGE_FLAG_PINNED,
+  PAGE_FLAG_RESIDENT,
+  type StreamedMeshData,
 } from "./pools/geometry-pool.ts";
+export {
+  GeometryStreamer,
+  type GeometryStreamerOptions,
+} from "./pools/geometry-streamer.ts";
 export { InstancePool, type InstanceRecord, instancePoolLibrary } from "./pools/instance-pool.ts";
 export {
   MeshSdfPool,

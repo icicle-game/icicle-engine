@@ -13,6 +13,7 @@ views = [{ path = "icicle.visibilityBuffer" }]
 passes = [
   { id = "camera-0/cull_instances", culled = { "$null" = true } },
   { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/cull_feedback", culled = { "$null" = true } },
   { id = "camera-0/visShadow", culled = { "$null" = true } },
   { id = "camera-0/visRaster", culled = { "$null" = true } },
   { id = "camera-0/hzb_mid", culled = { "$null" = true } },
@@ -86,6 +87,15 @@ call = "render.set_view_mode"
 
 [steps.params]
 mode = "triangles"
+
+[[steps]]
+frame = 26
+call = "render.residency"
+
+[steps.expect.streaming.pages]
+total = { "$gte" = 8 }
+pinned = { "$gte" = 2 }
+resident = { "$gte" = 3 }
 
 [[steps]]
 frame = 26

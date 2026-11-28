@@ -34,8 +34,11 @@ const pair = defineImporter({
   async import(ctx) {
     imports.count++;
     if (ctx.settings.fail) throw new Error("This pair is set to fail.");
-    const [left = "", right = ""] = new TextDecoder().decode(await ctx.read(ctx.path)).split("|");
+    const [left = "", right = "", chunk] = new TextDecoder()
+      .decode(await ctx.read(ctx.path))
+      .split("|");
     const utf8 = new TextEncoder();
+    if (chunk !== undefined) ctx.emitChunk?.("extra/page-1.bin", utf8.encode(chunk));
     return { left: utf8.encode(left), right: utf8.encode(right) };
   },
 });

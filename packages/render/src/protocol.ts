@@ -33,11 +33,33 @@ export interface AssetPlacement {
   readonly reason?: Optional<string>;
 }
 
+/** Virtual Geometry streaming page residency and activity counters reported by `render.residency`. */
+export interface GeometryStreamingStats {
+  readonly pages: {
+    readonly total: number;
+    readonly resident: number;
+    readonly pinned: number;
+    readonly loading: number;
+    readonly requested: number;
+  };
+  readonly bytes: {
+    readonly resident: number;
+    readonly budget?: Optional<number>;
+  };
+  readonly counters: {
+    readonly loads: number;
+    readonly evictions: number;
+    readonly hits: number;
+  };
+}
+
 /** What an asset residency holds on the GPU, against its Residency Budgets. */
 export interface ResidencyReport {
   /** Each asset Texture Page Group, by Texture Table group index. */
   readonly groups: TexturePageGroupStats[];
   readonly geometry: GeometryPoolStats;
+  /** Streaming geometry page residency and counters; present when at least one streamed Mesh is resident. */
+  readonly streaming?: Optional<GeometryStreamingStats>;
   /** Each Mesh, Texture and Material a load or release took effect for, sorted by reference. */
   readonly assets: AssetPlacement[];
 }

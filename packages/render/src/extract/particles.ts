@@ -201,13 +201,19 @@ function resolveMeshBinding(
   if (!resident || resident.mesh.sections.length === 0) return undefined;
   const firstSec = resident.mesh.sections[0];
   if (!firstSec) return undefined;
-  // Draw only the finest-LOD leaf clusters of the section (not coarser DAG parents).
-  const leafCount = firstSec.leafClusterCount ?? firstSec.clusterCount;
+  // Draw leaf clusters on single-page meshes, or pinned Page 0 root clusters on streamed meshes.
+  let clusterCount = firstSec.leafClusterCount ?? firstSec.clusterCount;
+  if (resident.mesh.pageBase !== undefined && resident.mesh.streaming) {
+    const firstNonRootSec0 = resident.mesh.streaming.pages.find(
+      (p, idx) => idx > 0 && p.section === 0,
+    );
+    clusterCount = firstNonRootSec0 ? firstNonRootSec0.clusterOffset : firstSec.clusterCount;
+  }
   return {
     vertexBase: resident.mesh.vertexBase,
     staticVertexBase: resident.mesh.staticVertexBase,
     firstCluster: firstSec.firstCluster,
-    clusterCount: Math.max(1, leafCount),
+    clusterCount: Math.max(1, clusterCount),
   };
 }
 

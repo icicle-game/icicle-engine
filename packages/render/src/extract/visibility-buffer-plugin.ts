@@ -84,6 +84,7 @@ export const VisibilityBufferPlugin: Plugin = definePlugin({
         pages,
         materials: forwardPlus.materials,
         views: world.resource(RenderViews) as RenderViews,
+        feedbackSink: residency.streamer,
       });
       vb.lighting = forwardPlus.lighting;
       world.insertResource(VisibilityBuffer, vb);

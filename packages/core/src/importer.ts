@@ -16,6 +16,8 @@ export interface ImportContext<S> {
   read(path: string): Promise<Uint8Array>;
   /** Records something the import lost or approximated; the Asset still loads. */
   warn(message: string): void;
+  /** Emits an auxiliary on-demand binary chunk stored alongside the import, excluded from `assets` and `subAssets`. */
+  emitChunk?(id: string, bytes: Uint8Array): void;
   /** The enabled Material Mappers, for Importers of formats that carry materials. */
   readonly materialMappers: readonly MaterialMapper[];
 }
@@ -101,6 +103,10 @@ export interface ImportResult {
   readonly settings: unknown;
   /** Baked Data by the name after `#`. */
   readonly assets: Readonly<Record<string, Uint8Array>>;
+  /** Auxiliary on-demand chunks emitted during this import; absent on cache hits where chunks stay on disk. */
+  readonly chunks?: Optional<Readonly<Record<string, Uint8Array>>>;
+  /** Identifiers of all auxiliary chunks emitted for this import (present on both fresh imports and cache hits). */
+  readonly chunkIds?: Optional<readonly string[]>;
   /** What the import lost or approximated, in the order it warned. */
   readonly warnings: readonly string[];
 }
@@ -180,6 +186,8 @@ export async function importAsset<S>(
   const reads: string[] = [];
   const warnings: string[] = [];
   const files: Promise<Uint8Array>[] = [];
+  const chunks: Record<string, Uint8Array> = {};
+  let hasChunks = false;
   const ctx: ImportContext<S> = {
     path,
     settings,
@@ -191,6 +199,10 @@ export async function importAsset<S>(
       return bytes;
     },
     warn: (message) => void warnings.push(message),
+    emitChunk(id, bytes) {
+      chunks[id] = bytes;
+      hasChunks = true;
+    },
     materialMappers,
   };
   const assets = await importer.import(ctx);
@@ -203,5 +215,12 @@ export async function importAsset<S>(
     bakedVersion,
     inputs,
   );
-  return { key: key ?? "", reads, settings, assets, warnings };
+  return {
+    key: key ?? "",
+    reads,
+    settings,
+    assets,
+    ...(hasChunks ? { chunks, chunkIds: Object.keys(chunks) } : {}),
+    warnings,
+  };
 }

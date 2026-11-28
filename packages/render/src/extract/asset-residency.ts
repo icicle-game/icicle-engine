@@ -20,6 +20,8 @@ import {
   type ObjectResource,
   type Optional,
   type Plugin,
+  RedrawRequest,
+  Render,
   readMessages,
   type Schema,
   schema,
@@ -31,9 +33,10 @@ import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { type GeometryMesh, GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
+import { GeometryStreamer } from "../pools/geometry-streamer.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
-import type { AssetPlacement, ResidencyReport } from "../protocol.ts";
+import type { AssetPlacement, GeometryStreamingStats, ResidencyReport } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import {
   defaultTexturePageGroups,
@@ -51,7 +54,7 @@ import {
   RenderPlugin,
 } from "./render-plugin.ts";
 
-export type { AssetPlacement, ResidencyReport };
+export type { AssetPlacement, GeometryStreamingStats, ResidencyReport };
 
 /** A Mesh as it is resident in the Geometry Pool, and each Section's default Material. */
 export interface ResidentMesh {
@@ -68,6 +71,8 @@ export interface ResidentMesh {
  */
 export interface AssetResidency {
   readonly geometry: GeometryPool;
+  /** On-demand Virtual Geometry page streamer; present on the engine's asset residency. */
+  readonly streamer?: Optional<GeometryStreamer>;
   /** Resident Mesh SDF pool; present on the engine's asset residency. */
   readonly meshSdf?: Optional<MeshSdfPool>;
   /** Undefined while the Mesh is not resident. */
@@ -89,6 +94,12 @@ export interface AssetResidency {
     events: readonly { readonly asset: AssetHandle; readonly event: string }[],
     log?: Logger,
   ): void;
+  /** Runs synchronous Extract-stage streaming maintenance (retire + LRU evict + mount ready pages). */
+  tick?(): void;
+  /** Runs immediately after a frame's GPU commands are submitted to start non-blocking feedback readback. */
+  afterRender?(): void;
+  /** Cleans up GPU readback resources (e.g. when replaced on device loss). */
+  dispose?(): void;
   /** What it holds, for `render.residency`; without it, that method fails with `icicle.bad_state`. */
   report?(): ResidencyReport;
 }
@@ -106,6 +117,8 @@ export interface AssetResidencyOptions {
   readonly textures: TextureTable;
   /** Residency Budgets in bytes: each Texture Page Group's by its `texturePageGroupKey`, the Geometry Pool's as `geometry`. */
   readonly budgets?: Readonly<Record<string, number>>;
+  /** Called when asynchronous streaming page work is ready for the next Extract mount. */
+  readonly onStreamingWorkReady?: Optional<() => void>;
 }
 
 /**
@@ -119,6 +132,7 @@ export function createAssetResidency(options: AssetResidencyOptions): AssetResid
 
 class Residency implements AssetResidency {
   readonly geometry: GeometryPool;
+  readonly streamer: GeometryStreamer;
   readonly meshSdf: MeshSdfPool;
   readonly #options: AssetResidencyOptions;
   readonly #textures = new Map<AssetHandle, TextureTableEntry>();
@@ -132,6 +146,12 @@ class Residency implements AssetResidency {
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
     this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
+    this.streamer = new GeometryStreamer({
+      session: options.session,
+      geometry: this.geometry,
+      readChunk: (handle, chunkId) => options.assets.readChunk(handle, chunkId),
+      onWorkReady: options.onStreamingWorkReady,
+    });
     this.meshSdf = new MeshSdfPool(options.session);
     if (options.budgets) options.pages.budgets = options.budgets;
     options.pages.onRepack = (moves) => {
@@ -154,6 +174,18 @@ class Residency implements AssetResidency {
     return texture === 0 ? 0 : textures.handleOf(assets.info(texture).ref);
   }
 
+  tick(): void {
+    this.streamer.tick();
+  }
+
+  afterRender(): void {
+    this.streamer.onSubmitted();
+  }
+
+  dispose(): void {
+    this.streamer.dispose();
+  }
+
   report(): ResidencyReport {
     const groups = [...this.#options.pages.stats()];
     // Where a Texture is comes from its entry, which a repack moves.
@@ -164,7 +196,13 @@ class Residency implements AssetResidency {
       return { ref, placement, group, layer: entry.layer, ...why };
     });
     assets.sort((a, b) => (a.ref < b.ref ? -1 : 1));
-    return { groups, geometry: this.geometry.stats(), assets };
+    const streaming = this.streamer.stats();
+    return {
+      groups,
+      geometry: this.geometry.stats(),
+      ...(streaming.pages.total > 0 && { streaming }),
+      assets,
+    };
   }
 
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number> {
@@ -247,6 +285,7 @@ class Residency implements AssetResidency {
             case "icicle.mesh": {
               const old = this.#meshes.get(asset);
               if (old) {
+                this.streamer.unregisterMesh(asset);
                 this.geometry.release(old.mesh);
                 for (const sdfId of old.sdfIds ?? []) this.meshSdf.release(sdfId);
               }
@@ -267,6 +306,7 @@ class Residency implements AssetResidency {
                 this.#placements.set(asset, { ref, placement: "refused", reason });
                 break;
               }
+              if (mesh.streaming) this.streamer.registerMesh(asset, mesh);
               const sdfIds = baked.sections.map((_, i) => {
                 try {
                   return this.meshSdf.add(baked.sdfs?.[i] ?? null, mesh.aabb);
@@ -390,22 +430,35 @@ const applyAssets = defineSystem({
   on: Extract,
   params: { world: world(), loaded: readMessages(AssetEvent), log: logger() },
   run({ world, loaded, log }) {
+    const residency = world.resource(AssetResidency);
     const events = [...loaded];
-    if (events.length === 0) return;
-    // Releasing an Asset something still refers to is allowed; the log says so, to find the mistake.
-    const released = new Set(events.filter((e) => e.event === "released").map((e) => e.asset));
-    if (released.size > 0) {
-      const assets = world.resource(AssetsResource) as AssetStore;
-      const references = assetReferences(world);
-      for (const asset of released) {
-        const count = references.get(asset)?.length;
-        if (count === undefined) continue;
-        const { ref } = assets.info(asset);
-        const who = count === 1 ? "1 referrer" : `${count} referrers`;
-        log.warn(`${ref} was released while it still has ${who}.`, { ref, referrers: count });
+    if (events.length > 0) {
+      // Releasing an Asset something still refers to is allowed; the log says so, to find the mistake.
+      const released = new Set(events.filter((e) => e.event === "released").map((e) => e.asset));
+      if (released.size > 0) {
+        const assets = world.resource(AssetsResource) as AssetStore;
+        const references = assetReferences(world);
+        for (const asset of released) {
+          const count = references.get(asset)?.length;
+          if (count === undefined) continue;
+          const { ref } = assets.info(asset);
+          const who = count === 1 ? "1 referrer" : `${count} referrers`;
+          log.warn(`${ref} was released while it still has ${who}.`, { ref, referrers: count });
+        }
       }
+      residency?.apply(events, log);
     }
-    world.resource(AssetResidency)?.apply(events, log);
+    residency?.tick?.();
+  },
+});
+
+const afterRenderAssets = defineSystem({
+  id: "icicle.assetResidency.afterRender",
+  on: Render,
+  after: ["icicle.render.frame"],
+  params: { world: world() },
+  run({ world }) {
+    world.resource(AssetResidency)?.afterRender?.();
   },
 });
 
@@ -487,6 +540,7 @@ const residencyMethod = defineMethod({
         slots: streamSchema,
         triangleWords: streamSchema,
         deformWords: streamSchema,
+        pages: streamSchema,
       }),
       regions: schema.object({
         count: schema.integer(),
@@ -494,6 +548,26 @@ const residencyMethod = defineMethod({
         bytes: schema.integer(),
       }),
     }),
+    streaming: schema.optional(
+      schema.object({
+        pages: schema.object({
+          total: schema.integer(),
+          resident: schema.integer(),
+          pinned: schema.integer(),
+          loading: schema.integer(),
+          requested: schema.integer(),
+        }),
+        bytes: schema.object({
+          resident: schema.integer(),
+          budget: schema.optional(schema.integer()),
+        }),
+        counters: schema.object({
+          loads: schema.integer(),
+          evictions: schema.integer(),
+          hits: schema.integer(),
+        }),
+      }),
+    ),
     assets: schema.array(
       schema.object({
         ref: schema.string(),
@@ -604,11 +678,13 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
               pages,
               textures,
               budgets: config.budgets,
+              onStreamingWorkReady: () => world.resource(RedrawRequest)?.request(),
             });
           },
         }),
         residencyMethod,
         applyAssets,
+        afterRenderAssets,
       ];
     },
     async start({ world, registry }) {
@@ -620,9 +696,13 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
         .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
       const assets = world.resource(AssetsResource) as AssetStore;
       await renderer.onSession(async ({ session }) => {
+        world.resource(AssetResidency)?.dispose?.();
         const residency = value.create({ session, world });
         await restore(assets, residency);
         world.insertResource(AssetResidency, residency);
       });
+    },
+    dispose({ world }) {
+      world.resource(AssetResidency)?.dispose?.();
     },
   });

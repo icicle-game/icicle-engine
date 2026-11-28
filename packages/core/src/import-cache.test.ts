@@ -247,3 +247,100 @@ test("the Assets of one file loaded at once share one import", async () => {
   expect(infos.map((i) => i.state)).toEqual(refs.map(() => "ready"));
   expect(runs.count).toBe(1);
 });
+
+test("emitted chunks stay out of subAssets, cache in separate files, and read via AssetStore.readChunk without AssetEvents", async () => {
+  const files = memoryFiles();
+  const readLog: string[] = [];
+  const trackedFiles: HostFiles = {
+    read: async (p) => {
+      readLog.push(p);
+      return files.read(p);
+    },
+    write: (p, b) => files.write(p, b),
+    list: (p) => files.list(p),
+  };
+  let runs = 0;
+  const chunkImporter: Importer<{ scale: number }> = {
+    id: "game.chunked",
+    version: 1,
+    extensions: [".pack"],
+    produces: ["game.bytes"],
+    settings: schema.object({ scale: schema.number() }),
+    defaults: { scale: 1 },
+    async import(ctx) {
+      runs++;
+      const raw = await ctx.read(ctx.path);
+      ctx.emitChunk?.("mesh/0/page-1.bin", new Uint8Array([10, 20, 30]));
+      ctx.emitChunk?.("mesh/0/page-2.bin", new Uint8Array([40, 50, 60]));
+      return { "": raw, "mesh/0": raw.subarray(0, 2) };
+    },
+  };
+  const { AssetEvent, AssetsResource, worldHash } = await import("./index.ts");
+  const makeApp = () => {
+    const plugin = definePlugin({
+      name: "game",
+      register: [
+        AssetKindKind.define(bytesKind),
+        ImporterKind.define(chunkImporter),
+        AssetSourceKind.define(
+          memoryAssetSource("game.mem", { "x.pack": new Uint8Array([1, 2, 3]) }),
+        ),
+      ],
+    });
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      files: trackedFiles,
+    };
+    return createApp({ plugins: [plugin], host });
+  };
+
+  // Cold import caches main record and separate chunk files.
+  const app1 = makeApp();
+  await app1.start();
+  const store1 = app1.world.resource(AssetsResource);
+  if (!store1) throw new Error("AssetsResource missing");
+  const h1 = store1.load("game.bytes:x.pack#mesh/0");
+  await store1.settled();
+  app1.step(0);
+  expect(runs).toBe(1);
+  expect(store1.info(h1).subAssets).toEqual(["mesh/0"]);
+  const cachedPaths = [...files.files.keys()].sort();
+  expect(cachedPaths.some((p) => p.includes(".chunks/"))).toBe(true);
+
+  // Warm load from cache reads ONLY the main record, not the chunk files.
+  readLog.length = 0;
+  const app2 = makeApp();
+  await app2.start();
+  const store2 = app2.world.resource(AssetsResource);
+  if (!store2) throw new Error("AssetsResource missing");
+  const h2 = store2.load("game.bytes:x.pack#mesh/0");
+  await store2.settled();
+  app2.step(0);
+  expect(runs).toBe(1);
+  expect(store2.info(h2).cached).toBe(true);
+  expect(readLog.some((p) => p.includes(".chunks/"))).toBe(false);
+
+  // On-demand chunk read loads from separate file, emits zero AssetEvents, and leaves World Hash untouched.
+  const hashBefore = worldHash(app2.world);
+  const infoBefore = store2.info(h2);
+  const chunk1 = await store2.readChunk(h2, "mesh/0/page-1.bin");
+  expect(chunk1).toEqual(new Uint8Array([10, 20, 30]));
+  expect(readLog.some((p) => p.includes(".chunks/"))).toBe(true);
+  expect(store2.apply()).toEqual([]);
+  expect(store2.info(h2)).toEqual(infoBefore);
+  expect(worldHash(app2.world)).toEqual(hashBefore);
+  expect(AssetEvent).toBeDefined();
+
+  // Deleting a cached chunk file recovers cleanly by re-importing on demand.
+  for (const key of [...files.files.keys()]) {
+    if (key.includes(".chunks/")) files.files.delete(key);
+  }
+  const chunk2 = await store2.readChunk(h2, "mesh/0/page-2.bin");
+  expect(chunk2).toEqual(new Uint8Array([40, 50, 60]));
+  expect(runs).toBe(2);
+  await app1.dispose();
+  await app2.dispose();
+});

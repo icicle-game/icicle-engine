@@ -202,7 +202,7 @@ test("stats count each stream's live, made and largest free room, freed ranges a
 
   // Only the first quad is left: 4 vertices, 1 Cluster, 4 slots and 2 triangle words.
   expect(pool.stats()).toEqual({
-    bytes: { used: 4 * (11 + 16 * 4 + 24 * 1 + 4 + 2), capacity: 319532 },
+    bytes: { used: 4 * (12 + 16 * 4 + 24 * 1 + 4 + 2), capacity: 319536 },
     streams: {
       vertices: { used: 4, capacity: 4096, largestFree: 4092 },
       staticVertices: { used: 4, capacity: 4096, largestFree: 4092 },
@@ -210,6 +210,7 @@ test("stats count each stream's live, made and largest free room, freed ranges a
       slots: { used: 4, capacity: 4096, largestFree: 4092 },
       triangleWords: { used: 2, capacity: 4096, largestFree: 4094 },
       deformWords: { used: 0, capacity: 0, largestFree: 0 },
+      pages: { used: 0, capacity: 0, largestFree: 0 },
     },
     regions: { count: 0, vertices: 0, bytes: 0 },
   });
@@ -508,7 +509,7 @@ const ids = array(${a.sections[0]?.firstCluster}u, ${b.sections[0]?.firstCluster
   out[o + 8u] = l.lod_error;
   out[o + 9u] = l.parent_error;
   out[o + 10u] = f32(l.packed_meta);
-  out[o + 11u] = f32(l.reserved);
+  out[o + 11u] = f32(l.packed_pages);
 }
 `;
   const readback = await decode(session, [geometryLibrary], main, [pool.buffer], 3, 36);
@@ -531,4 +532,105 @@ const ids = array(${a.sections[0]?.firstCluster}u, ${b.sections[0]?.firstCluster
   // Backfilled defaults copy cullSphere to both lodSphere and parentSphere, lodError=0, parentError=-1, meta=isLeaf|isRoot (0x300).
   expect(readback.slice(12, 24)).toEqual([11, 12, 13, 14, 11, 12, 13, 14, 0, -1, 0x300, 0]);
   expect(readback.slice(24, 36)).toEqual([21, 22, 23, 24, 21, 22, 23, 24, 0, -1, 0x300, 0]);
+});
+
+test("addStreamed, mountPage, unmountPage, releasePage, and vertex_bases manage Stream 11 pages cleanly", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+
+  // Two-cluster streamed mesh: Cluster 0 in Page 0 (root), Cluster 1 in Page 1 (child).
+  const clusterLod = new Uint32Array(24);
+  const lodF32 = new Float32Array(clusterLod.buffer);
+  lodF32.set([0, 0, 0, 2, 0, 0, 0, 2, 1.0, -1], 0);
+  clusterLod[10] = 1 | 0x200; // level 1, isRoot
+  clusterLod[11] = 0 | (1 << 16); // localPage=0, childPage=1
+  lodF32.set([0, 0, 0, 1, 0, 0, 0, 2, 0, 1.0], 12);
+  clusterLod[22] = 0 | 0x100; // level 0, isLeaf
+  clusterLod[23] = 1 | (0xffff << 16); // localPage=1, childPage=none
+
+  const resident = pool.addStreamed({
+    bounds: [0, 0, 0, 5, 5, 0],
+    sections: [{ firstCluster: 0, clusterCount: 2, leafClusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 3, 1, 0, 0, 3, 1]),
+    clusterBounds: new Float32Array([0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0]),
+    clusterLod,
+    clusterVertices: new Uint32Array([0, 1, 2]),
+    clusterTriangles: new Uint8Array([0, 1, 2]),
+    positions: new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+    normals: new Float32Array(21).fill(1),
+    attributes: new Uint32Array(9),
+    streaming: {
+      pages: [
+        { section: 0, clusterOffset: 0, clusterCount: 1, vertexCount: 3, deps: [], chunkId: "" },
+        {
+          section: 0,
+          clusterOffset: 1,
+          clusterCount: 1,
+          vertexCount: 3,
+          deps: [0],
+          chunkId: "mesh/0/page-1.bin",
+        },
+      ],
+    },
+  });
+
+  expect(resident.pageBase).toBe(0);
+  expect(resident.pageCount).toBe(2);
+  expect(pool.usedPages).toBe(2);
+
+  const probeShader = (clusterIdx: number) => /* wgsl */ `
+import icicle_geometry::{cluster, cluster_vertex, position, page_is_resident, vertex_bases};
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main() {
+  out[0] = select(0.0, 1.0, page_is_resident(&geometry, ${resident.pageBase}u));
+  out[1] = select(0.0, 1.0, page_is_resident(&geometry, ${(resident.pageBase ?? 0) + 1}u));
+  let c = cluster(&geometry, ${clusterIdx}u);
+  let vb = vertex_bases(&geometry, ${clusterIdx}u, ${resident.pageBase}u, ${resident.vertexBase}u, ${resident.staticVertexBase}u);
+  let p = position(&geometry, vb.x + cluster_vertex(&geometry, c, 0u));
+  out[2] = p.x;
+  out[3] = p.y;
+  out[4] = p.z;
+}
+`;
+
+  // Before mounting Page 1: Page 0 is resident, Page 1 is not, Cluster 0 reads Page 0 vertex 0 = (1, 2, 3).
+  const before = await decode(session, [geometryLibrary], probeShader(0), [pool.buffer], 1, 5);
+  expect(before).toEqual([1, 0, 1, 2, 3]);
+
+  // Mount Page 1 with distinct vertex positions (10, 20, 30).
+  const page1 = {
+    positions: new Float32Array([10, 20, 30, 11, 21, 31, 12, 22, 32]),
+    normals: new Float32Array(21).fill(1),
+    attributes: new Uint32Array(9),
+    clusterVertices: new Uint32Array([0, 1, 2]),
+    clusterTriangles: new Uint8Array([0, 1, 2]),
+    clusterOffsets: new Uint32Array([0, 0, 3, 1]),
+  };
+  expect(pool.wouldFitPage(page1)).toBe(true);
+  const alloc = pool.mountPage(resident, 1, page1);
+  expect(alloc.bytes).toBe(4 * (16 * 3 + 3 + 1));
+  expect(pool.stats().streams.vertices.used).toBe(6);
+
+  // After mounting Page 1: both pages are resident and Cluster 1 reads Page 1 vertex 0 = (10, 20, 30).
+  const afterMount = await decode(session, [geometryLibrary], probeShader(1), [pool.buffer], 1, 5);
+  expect(afterMount).toEqual([1, 1, 10, 20, 30]);
+
+  // Unmount Page 1: immediately marked non-resident on GPU; bytes stay allocated until releasePage.
+  pool.unmountPage(resident, 1);
+  const afterUnmount = await decode(
+    session,
+    [geometryLibrary],
+    probeShader(0),
+    [pool.buffer],
+    1,
+    5,
+  );
+  expect(afterUnmount).toEqual([1, 0, 1, 2, 3]);
+  expect(pool.stats().streams.vertices.used).toBe(6);
+
+  // Deferred release frees Page 1's ranges back to the pool.
+  pool.releasePage(alloc);
+  expect(pool.stats().streams.vertices.used).toBe(3);
+  session.device.destroy();
 });

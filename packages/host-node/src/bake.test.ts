@@ -145,6 +145,56 @@ test("a second bake takes every import from the Import Cache", async () => {
   expect(imports.count).toBe(0);
 });
 
+test("bake writes emitted chunks into manifest.chunks without polluting assets, and bakedAssetSource reads them back", async () => {
+  await project(dir, {
+    ...assets,
+    "words.pair": "hello|world|chunk-payload",
+  });
+  const out = join(dir, "out");
+  expect(await bake(dir, { out })).toEqual({ problems: [], assets: 4 });
+  const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
+  expect(Object.keys(manifest.assets).sort()).toEqual([
+    "notes.txt",
+    "scenes/main.iscene",
+    "words.pair#left",
+    "words.pair#right",
+  ]);
+  expect(manifest.chunks).toEqual({
+    "words.pair#extra/page-1.bin": contentName("chunk-payload"),
+  });
+
+  // A second warm-cache bake still writes all chunks into the manifest.
+  imports.count = 0;
+  const out2 = join(dir, "out2");
+  expect(await bake(dir, { out: out2 })).toEqual({ problems: [], assets: 4 });
+  expect(imports.count).toBe(0);
+  const manifest2 = JSON.parse(await readFile(join(out2, "baked", "manifest.json"), "utf8"));
+  expect(manifest2.chunks).toEqual(manifest.chunks);
+
+  // Loading through bakedAssetSource + AssetStore.readChunk returns the exact chunk bytes without importing.
+  const { AssetsResource, bakedAssetSource, createApp, definePlugin } = await import(
+    "@icicle-engine/core"
+  );
+  const { default: game } = await import("./test/game-pair.ts");
+  const source = bakedAssetSource("test.baked", (file) => readFile(join(out, "baked", file)));
+  const app = createApp({
+    plugins: [game, definePlugin({ name: "test.source", register: [source] })],
+  });
+  try {
+    await app.start();
+    const store = app.world.resource(AssetsResource);
+    if (!store) throw new Error("AssetsResource missing");
+    const handle = store.load("game.text:words.pair#left");
+    await store.settled();
+    app.step(0);
+    const bytes = await store.readChunk(handle, "extra/page-1.bin");
+    expect(new TextDecoder().decode(bytes)).toBe("chunk-payload");
+    expect(imports.count).toBe(0);
+  } finally {
+    await app.dispose();
+  }
+});
+
 test.each([
   {
     what: "a reference to a missing file",

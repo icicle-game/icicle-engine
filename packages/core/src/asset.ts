@@ -8,7 +8,7 @@ import {
   u32,
 } from "./component.ts";
 import { createHasher, hash64 } from "./hash.ts";
-import { importCached } from "./import-cache.ts";
+import { importCached, readCachedChunk, reimportToCache } from "./import-cache.ts";
 import {
   type Importer,
   ImporterKind,
@@ -98,6 +98,8 @@ export interface AssetSource {
   move?(from: string, to: string): Promise<void>;
   /** Serves Baked Data: `read` gets Asset Paths with their `#` name, and no Importer runs. */
   readonly baked?: boolean;
+  /** Reads an auxiliary baked chunk by `<sourceFile>#<chunkId>`, returning undefined when absent. */
+  readChunk?(path: string): Promise<Optional<Uint8Array>>;
   /** Deletes a file, then each directory it leaves empty; NotFoundError when it does not exist. */
   remove?(path: string): Promise<void>;
 }
@@ -314,15 +316,27 @@ export function memoryAssetSource(
 export interface AssetManifest {
   readonly format: "icicle.assetManifest@1";
   readonly assets: Readonly<Record<string, string>>;
+  /** Auxiliary baked chunks indexed by `"<sourceFile>#<chunkId>" -> "<sha256>.bin"`. */
+  readonly chunks?: Optional<Readonly<Record<string, string>>>;
 }
 
-/** The files of an Asset Manifest's text by Asset Path; throws when it is not an "icicle.assetManifest@1". */
-export function parseAssetManifest(text: string): AssetManifest["assets"] {
+function parseAssetManifestFull(text: string): {
+  readonly assets: AssetManifest["assets"];
+  readonly chunks: Readonly<Record<string, string>>;
+} {
   const json = JSON.parse(text) as Nullable<AssetManifest>;
   if (json?.format !== "icicle.assetManifest@1" || typeof json.assets !== "object") {
     throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
   }
-  return json.assets;
+  return {
+    assets: json.assets,
+    chunks: json.chunks && typeof json.chunks === "object" ? json.chunks : {},
+  };
+}
+
+/** The files of an Asset Manifest's text by Asset Path; throws when it is not an "icicle.assetManifest@1". */
+export function parseAssetManifest(text: string): AssetManifest["assets"] {
+  return parseAssetManifestFull(text).assets;
 }
 
 /**
@@ -333,21 +347,31 @@ export function bakedAssetSource(
   id: string,
   read: (file: string) => Promise<Uint8Array>,
 ): DefinedAssetSource {
-  let manifest: Optional<Promise<AssetManifest["assets"]>>;
-  const assets = () =>
+  let manifest: Optional<
+    Promise<{
+      readonly assets: AssetManifest["assets"];
+      readonly chunks: Readonly<Record<string, string>>;
+    }>
+  >;
+  const load = () =>
     (manifest ??= read("manifest.json").then((bytes) =>
-      parseAssetManifest(new TextDecoder().decode(bytes)),
+      parseAssetManifestFull(new TextDecoder().decode(bytes)),
     ));
   return defineAssetSource({
     id,
     prefix: "",
     baked: true,
     async read(path) {
-      const all = await assets();
-      if (!Object.hasOwn(all, path)) throw new NotFoundError(`No Baked Data for "${path}".`);
-      return read(all[path] as string);
+      const { assets } = await load();
+      if (!Object.hasOwn(assets, path)) throw new NotFoundError(`No Baked Data for "${path}".`);
+      return read(assets[path] as string);
     },
-    list: async () => Object.keys(await assets()).filter((p) => !p.includes("#")),
+    async readChunk(path) {
+      const { chunks } = await load();
+      if (!Object.hasOwn(chunks, path)) return undefined;
+      return read(chunks[path] as string);
+    },
+    list: async () => Object.keys((await load()).assets).filter((p) => !p.includes("#")),
   });
 }
 
@@ -468,6 +492,7 @@ export interface AssetStore extends Assets {
       importer: Importer;
       settings?: unknown;
       result?: ImportResult;
+      readChunk?: Optional<(chunkId: string) => Promise<Uint8Array>>;
       error?: string;
     }>
   >;
@@ -475,6 +500,11 @@ export interface AssetStore extends Assets {
   replace(handle: AssetHandle, data: unknown): void;
   /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
   reread(handle: AssetHandle): Promise<unknown>;
+  /**
+   * Reads an auxiliary chunk emitted alongside `handle`'s source file, emitting no AssetEvent
+   * and leaving the Asset's handle state and World Hash unchanged.
+   */
+  readChunk(handle: AssetHandle, chunkId: string): Promise<Uint8Array>;
   /**
    * An anonymous Asset's latest data, from `create` or `replace` and before it takes effect too, as
    * its kind's inline JSON; undefined for an Asset with a source file, once released, or when its
@@ -633,24 +663,58 @@ export function createAssets(
   const bakedVersion = (kind: string) => kinds.get(kind)?.bakedVersion ?? 0;
   /** The imports under way, by Importer and source file; the Assets of one file share its import. */
   const importing = new Map<string, ReturnType<typeof importCached>>();
+  /** In-memory chunks kept only when no `host.files` Import Cache is attached. */
+  const ephemeralChunks = new Map<string, Readonly<Record<string, Uint8Array>>>();
+  const cacheInputs = (importer: Importer<unknown>) => ({
+    importer,
+    read: readFile,
+    materialMappers,
+    bakedVersion,
+    ...(host.files && { files: host.files }),
+    warn: host.warn ?? (() => {}),
+  });
   const imported = (importer: Importer<unknown>, file: string) => {
     const id = `${importer.id}\0${file}`;
     let running = importing.get(id);
     if (!running) {
-      const started = importCached(file, {
-        importer,
-        read: readFile,
-        materialMappers,
-        bakedVersion,
-        ...(host.files && { files: host.files }),
-        warn: host.warn ?? (() => {}),
-      }).finally(() => {
-        if (importing.get(id) === started) importing.delete(id);
-      });
+      const started = importCached(file, cacheInputs(importer))
+        .then((res) => {
+          if (!host.files && res.result.chunks) ephemeralChunks.set(file, res.result.chunks);
+          return res;
+        })
+        .finally(() => {
+          if (importing.get(id) === started) importing.delete(id);
+        });
       running = started;
       importing.set(id, running);
     }
     return running;
+  };
+  const readFileChunk = async (
+    file: string,
+    importer: Optional<Importer<unknown>>,
+    chunkId: string,
+  ): Promise<Uint8Array> => {
+    const source = mount(file);
+    if (source?.readChunk) {
+      const rel = `${file.slice(source.prefix.length)}#${chunkId}`;
+      const bytes = await source.readChunk(rel);
+      if (bytes !== undefined) return bytes;
+      if (source.baked) throw new NotFoundError(`No Baked Chunk "${file}#${chunkId}".`);
+    }
+    const mem = ephemeralChunks.get(file)?.[chunkId];
+    if (mem !== undefined) return mem.slice();
+    if (host.files) {
+      const cached = await readCachedChunk(file, chunkId, host.files);
+      if (cached !== undefined) return cached;
+    }
+    if (importer) {
+      const fresh = await reimportToCache(file, cacheInputs(importer));
+      if (!host.files && fresh.chunks) ephemeralChunks.set(file, fresh.chunks);
+      const found = fresh.chunks?.[chunkId];
+      if (found !== undefined) return found.slice();
+    }
+    throw new NotFoundError(`No chunk "${chunkId}" for "${file}".`);
   };
   const baked = async (entry: Entry): Promise<[Uint8Array, Imported]> => {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
@@ -788,6 +852,7 @@ export function createAssets(
     const handles: AssetHandle[] = [];
     // Imports under way may have read the old bytes; later requests import afresh.
     importing.clear();
+    for (const p of paths) ephemeralChunks.delete(p);
     for (const entry of entries) {
       if (entry.path.startsWith("#") || entry.releasing || entry.state === "released") continue;
       if (reloaded.has(entry)) continue;
@@ -957,6 +1022,12 @@ export function createAssets(
       const [bytes] = await baked(entry);
       return entry.kind.decode(bytes, makeContext(entry.path));
     },
+    async readChunk(handle, chunkId) {
+      const entry = entryOf(handle);
+      const [file] = entry.path.split("#") as [string];
+      if (file === "") throw new NotFoundError(`Anonymous Asset "${entry.ref}" has no chunks.`);
+      return readFileChunk(file, importerOf(entry.kind.id, file), chunkId);
+    },
     canonical: (ref) => parse(ref).ref,
     lookup: (ref) => byRef.get(parse(ref).ref)?.handle,
     entries: () => entries.map(({ handle, ref }) => ({ handle, ref })),
@@ -967,7 +1038,12 @@ export function createAssets(
       const settings = await importSettings(importer, file, readFile).catch(() => undefined);
       try {
         const { result } = await imported(importer, file);
-        return { importer, settings, result };
+        return {
+          importer,
+          settings,
+          result,
+          readChunk: (chunkId: string) => readFileChunk(file, importer, chunkId),
+        };
       } catch (e) {
         return { importer, settings, error: e instanceof Error ? e.message : String(e) };
       }

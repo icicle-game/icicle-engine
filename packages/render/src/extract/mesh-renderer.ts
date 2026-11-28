@@ -158,6 +158,7 @@ function place(
       staticVertexBase,
       instanceData: 0,
       sdfId: resolved.sdfIds?.[i] ?? 0,
+      pageBase: region === undefined ? resolved.mesh.pageBase : undefined,
     });
   });
 }

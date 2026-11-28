@@ -37,7 +37,7 @@ import {
   targetId,
 } from "@icicle-engine/core";
 import { type BakedMesh, encodeBakedMesh, type SamplerKind } from "@icicle-engine/render";
-import { bakeMesh } from "./bake-mesh.ts";
+import { bakeMesh, buildStreamedBakedMesh } from "./bake-mesh.ts";
 import { bakeWrappedTexture } from "./image-importer.ts";
 
 /** Import Settings of a glTF, GLB or VRM file. */
@@ -519,7 +519,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 7,
+  version: 8,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -703,11 +703,19 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
         attributes[v * 3 + 2] = color;
       }
       const skinned = primitives.some((p) => p.getAttribute("JOINTS_0"));
+      const name = meshNames[i]!;
+      const nodes = meshNodes.get(mesh) ?? [];
+      const inScene = nodes.filter((n) => ids.has(n));
+      const skins = [...new Set(inScene.map((n) => n.getSkin()).filter((s) => s !== null))];
+      const primary = skins[0] ?? nodes.find((n) => n.getSkin())?.getSkin();
+      const canStream = !skinned && targetCount === 0 && skins.length === 0 && !primary;
+      const clustered = await bakeMesh(
+        { positions, uvs: new Float32Array(streams.uvs), sections },
+        { outlineNormals, sdfResolution: ctx.settings.sdfResolution, streaming: canStream },
+      );
+      const { pages, ...clusteredData } = clustered;
       const baked: BakedMesh = {
-        ...(await bakeMesh(
-          { positions, uvs: new Float32Array(streams.uvs), sections },
-          { outlineNormals, sdfResolution: ctx.settings.sdfResolution },
-        )),
+        ...clusteredData,
         positions,
         normals: new Float32Array(streams.normals),
         attributes,
@@ -731,14 +739,17 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
           },
         }),
       };
-      const name = meshNames[i]!;
-      const nodes = meshNodes.get(mesh) ?? [];
-      const inScene = nodes.filter((n) => ids.has(n));
-      const skins = [...new Set(inScene.map((n) => n.getSkin()).filter((s) => s !== null))];
-      const primary = skins[0] ?? nodes.find((n) => n.getSkin())?.getSkin();
-      assets[name] = encodeBakedMesh(
-        primary ? { ...baked, skin: bakedSkin(primary, ids, jointIndices) } : baked,
-      );
+      if (pages && pages.length > 1) {
+        const { mesh: streamed, pageChunks } = buildStreamedBakedMesh(baked, pages, name);
+        for (const [chunkId, bytes] of Object.entries(pageChunks)) {
+          ctx.emitChunk?.(chunkId, bytes);
+        }
+        assets[name] = encodeBakedMesh(streamed);
+      } else {
+        assets[name] = encodeBakedMesh(
+          primary ? { ...baked, skin: bakedSkin(primary, ids, jointIndices) } : baked,
+        );
+      }
       const skinNames = new Map<Skin, string>();
       // Mesh geometry may be reused with different glTF palettes. Keep the base Asset for the first one.
       for (const [i, skin] of skins.entries()) {

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/style/noNonNullAssertion: typed arrays are indexed within their lengths.
 import { expect, test } from "vitest";
-import { buildClusterDag, CLUSTER_LOD_WORDS } from "./cluster-dag.ts";
+import { buildClusterDag, CLUSTER_LOD_WORDS, PAGE_CHILD_NONE } from "./cluster-dag.ts";
 
 /** Generates a closed UV sphere with a UV seam along longitude 0 (duplicate positions). */
 function uvSphere(
@@ -224,4 +224,204 @@ test("disconnected triangle soup terminates cleanly via stall protection", async
     decodeLod(dag.clusterLod, c),
   ).filter((l) => l.isRoot);
   expect(roots.length).toBeGreaterThan(0);
+});
+
+test("streaming paging partitions high-poly DAG into coarse-to-fine acyclic group-atomic pages with zero-hole cuts", async () => {
+  const { positions, indices } = uvSphere(48, 64);
+  const dag = await buildClusterDag(
+    { positions, sections: [{ material: "m", indices }] },
+    { streaming: true, pageClusterTarget: 24, rootPageClusterLimit: 16 },
+  );
+  const pages = dag.pages;
+  expect(pages).toBeDefined();
+  expect(pages!.length).toBeGreaterThanOrEqual(3);
+
+  // Page 0 has no dependencies and contains all root clusters.
+  expect(pages![0]!.deps).toEqual([]);
+  const totalClusters = dag.clusters.length / 4;
+  const packedWord11 = (c: number) => dag.clusterLod[c * CLUSTER_LOD_WORDS + 11]!;
+  const localPageOf = (c: number) => packedWord11(c) & 0xffff;
+  const childPageOf = (c: number) => (packedWord11(c) >>> 16) & 0xffff;
+
+  // Acyclic dependency invariant: every q in deps[p] satisfies q < p.
+  for (let p = 0; p < pages!.length; p++) {
+    const page = pages![p]!;
+    for (let i = 0; i < page.deps.length; i++) {
+      expect(page.deps[i]!).toBeLessThan(p);
+      if (i > 0) expect(page.deps[i]!).toBeGreaterThan(page.deps[i - 1]!);
+    }
+    if (p > 0) {
+      // Every non-root page is a single contiguous cluster slice in Stream 4.
+      for (let c = page.clusterOffset; c < page.clusterOffset + page.clusterCount; c++) {
+        expect(localPageOf(c)).toBe(p);
+      }
+      // Every cluster in page p references vertices within [0, page.sourceVertices.length).
+      for (let k = 0; k < page.clusterVertices.length; k++) {
+        expect(page.clusterVertices[k]!).toBeLessThan(page.sourceVertices.length);
+      }
+    }
+  }
+
+  const lods = Array.from({ length: totalClusters }, (_, c) => decodeLod(dag.clusterLod, c));
+  for (let c = 0; c < totalClusters; c++) {
+    const l = lods[c]!;
+    if (l.isRoot) expect(localPageOf(c)).toBe(0);
+    if (l.isLeaf) expect(childPageOf(c)).toBe(PAGE_CHILD_NONE);
+    else {
+      const cp = childPageOf(c);
+      expect(cp).toBeLessThan(pages!.length);
+      expect(cp).toBeGreaterThanOrEqual(localPageOf(c));
+    }
+  }
+
+  // Verify zero-hole & zero-overdraw residency-clamped cut across multiple dependency-closed subsets.
+  const camPos = [0, 0, 6];
+  const projError = (sphere: readonly number[], err: number): number => {
+    const d = Math.max(dist3(sphere, camPos) - sphere[3]!, 0.1);
+    return (err * 500) / d;
+  };
+  const evalCut = (resident: ReadonlySet<number>, threshold: number): number[] => {
+    const active: number[] = [];
+    for (let c = 0; c < totalClusters; c++) {
+      const lp = localPageOf(c);
+      if (!resident.has(lp)) continue;
+      const l = lods[c]!;
+      const parentSplits = l.isRoot || projError(l.parentSphere, l.parentError) > threshold;
+      if (!parentSplits) continue;
+      const selfWantsSplit = !l.isLeaf && projError(l.lodSphere, l.lodError) > threshold;
+      const cp = childPageOf(c);
+      const childResident = cp !== PAGE_CHILD_NONE && resident.has(cp);
+      if (!selfWantsSplit || !childResident) active.push(c);
+    }
+    return active;
+  };
+
+  // Build parent -> child-group mapping directly from matching (sphere, error) keys so we can verify
+  // that every root-to-leaf path hits the active cut at exactly one cluster (zero holes & zero overlap).
+  const keyOf = (sphere: readonly number[], err: number): string =>
+    `${sphere[0]},${sphere[1]},${sphere[2]},${sphere[3]},${err}`;
+  const childrenByParentKey = new Map<string, number[]>();
+  const roots: number[] = [];
+  for (let c = 0; c < totalClusters; c++) {
+    const l = lods[c]!;
+    if (l.isRoot) {
+      roots.push(c);
+    } else {
+      const k = keyOf(l.parentSphere, l.parentError);
+      let list = childrenByParentKey.get(k);
+      if (!list) {
+        list = [];
+        childrenByParentKey.set(k, list);
+      }
+      list.push(c);
+    }
+  }
+  const assertZeroHoleZeroOverlapCut = (resident: ReadonlySet<number>, threshold: number) => {
+    const cut = new Set(evalCut(resident, threshold));
+    expect(cut.size).toBeGreaterThan(0);
+    // Every cluster on the cut must belong to a resident page.
+    for (const c of cut) expect(resident.has(localPageOf(c))).toBe(true);
+    // Every root-to-leaf path must intersect `cut` at exactly one cluster.
+    const verifySubtree = (c: number, ancestorOnCut: boolean): void => {
+      const selfOnCut = cut.has(c);
+      if (ancestorOnCut) expect(selfOnCut).toBe(false);
+      const l = lods[c]!;
+      if (l.isLeaf) {
+        expect(ancestorOnCut || selfOnCut).toBe(true);
+        return;
+      }
+      const children = childrenByParentKey.get(keyOf(l.lodSphere, l.lodError)) ?? [];
+      expect(children.length).toBeGreaterThan(0);
+      for (const ch of children) verifySubtree(ch, ancestorOnCut || selfOnCut);
+    };
+    for (const r of roots) verifySubtree(r, false);
+    return [...cut];
+  };
+
+  // Helper to compute the minimal dependency-closed resident set containing Page 0 and `seed`.
+  const closeUnderDeps = (seed: readonly number[]): Set<number> => {
+    const out = new Set<number>([0]);
+    const stack = [...seed];
+    while (stack.length > 0) {
+      const p = stack.pop()!;
+      if (out.has(p)) continue;
+      out.add(p);
+      for (const dep of pages![p]!.deps) stack.push(dep);
+    }
+    return out;
+  };
+
+  // 1. Every dependency-closed prefix {0..k} produces a zero-hole, zero-overlap cut whose triangle
+  // count increases monotonically to the full LOD 0 mesh at threshold 0.
+  const fullTris = indices.length / 3;
+  let prevTris = 0;
+  for (let k = 0; k < pages!.length; k++) {
+    const resident = new Set(Array.from({ length: k + 1 }, (_, i) => i));
+    const cut = assertZeroHoleZeroOverlapCut(resident, 0);
+    const tris = cut.reduce((acc, c) => acc + dag.clusters[c * 4 + 3]!, 0);
+    expect(tris).toBeGreaterThanOrEqual(prevTris);
+    prevTris = tris;
+  }
+  expect(prevTris).toBe(fullTris);
+
+  // 2. Arbitrary non-prefix dependency-closed subsets (single-branch closures and disjoint pairs)
+  // satisfy zero-hole & zero-overlap across multiple error thresholds.
+  const nonPrefixSubsets: Set<number>[] = [];
+  for (let p = 1; p < pages!.length; p++) {
+    nonPrefixSubsets.push(closeUnderDeps([p]));
+  }
+  if (pages!.length >= 4) {
+    nonPrefixSubsets.push(closeUnderDeps([1, pages!.length - 1]));
+    nonPrefixSubsets.push(closeUnderDeps([2, pages!.length - 1]));
+  }
+  for (const resident of nonPrefixSubsets) {
+    for (const threshold of [0, 0.5, 5, 1e6]) {
+      assertZeroHoleZeroOverlapCut(resident, threshold);
+    }
+  }
+
+  // Small mesh stays single-page non-streamed.
+  const small = await buildClusterDag(
+    {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      sections: [{ material: "m", indices: new Uint32Array([0, 1, 2]) }],
+    },
+    { streaming: true },
+  );
+  expect(small.pages).toBeUndefined();
+});
+
+test("streaming paging is deterministic and preserves multi-section seams", async () => {
+  const { positions, indices } = uvSphere(40, 48);
+  const half = Math.floor(indices.length / 6) * 3;
+  const source = {
+    positions,
+    sections: [
+      { material: "north", indices: indices.subarray(0, half) },
+      { material: "south", indices: indices.subarray(half) },
+    ],
+  };
+  const a = await buildClusterDag(source, {
+    streaming: true,
+    pageClusterTarget: 20,
+    rootPageClusterLimit: 12,
+  });
+  const b = await buildClusterDag(source, {
+    streaming: true,
+    pageClusterTarget: 20,
+    rootPageClusterLimit: 12,
+  });
+  expect(a.pages).toBeDefined();
+  expect(a.pages!.length).toBeGreaterThan(2);
+  expect(a).toEqual(b);
+  // Every non-root page belongs to a single section.
+  for (let p = 1; p < a.pages!.length; p++) {
+    const pg = a.pages![p]!;
+    expect(pg.section === 0 || pg.section === 1).toBe(true);
+    const sec = a.sections[pg.section]!;
+    expect(pg.clusterOffset).toBeGreaterThanOrEqual(sec.firstCluster);
+    expect(pg.clusterOffset + pg.clusterCount).toBeLessThanOrEqual(
+      sec.firstCluster + sec.clusterCount,
+    );
+  }
 });

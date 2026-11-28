@@ -17,6 +17,7 @@ import {
   type BakedMesh,
   decodeBakedMesh,
   decodeBakedTexture,
+  decodeMeshPage,
   MeshRendererPlugin,
   RenderAssetsPlugin,
   ToonPlugin,
@@ -835,7 +836,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   ]);
   // The remapped Material is still imported, so what refers to it keeps working.
   expect(result.assets["material/Red"]).toBeDefined();
-  expect(gltfImporter.version).toBe(7);
+  expect(gltfImporter.version).toBe(8);
   expect(gltfImporter.remap?.("material/Red", "icicle.material:m.imaterial")).toEqual({
     materials: { Red: "icicle.material:m.imaterial" },
   });
@@ -1407,4 +1408,84 @@ test("glTF JSON reads its external buffers and images through the Asset Source",
   const result = await run(files, "props/panel.gltf");
   expect(result.reads).toEqual(["props/panel.gltf", "props/panel.bin", "props/baseColor.png"]);
   expect(Object.keys(result.assets)).toContain("texture/0");
+});
+
+test("high-poly static glTF meshes emit streaming page chunks while skinned meshes stay single-page", async () => {
+  const doc = new Document();
+  doc.createBuffer();
+  const side = 48;
+  const verts = (side + 1) * (side + 1);
+  const positions = new Float32Array(verts * 3);
+  const normals = new Float32Array(verts * 3);
+  for (let y = 0; y <= side; y++) {
+    for (let x = 0; x <= side; x++) {
+      const i = y * (side + 1) + x;
+      positions[i * 3] = x / side;
+      positions[i * 3 + 1] = y / side;
+      positions[i * 3 + 2] = Math.sin(x * 0.2) * Math.cos(y * 0.2) * 0.1;
+      normals[i * 3 + 2] = 1;
+    }
+  }
+  const indices = new Uint32Array(side * side * 6);
+  let k = 0;
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const a = y * (side + 1) + x;
+      const b = a + 1;
+      const c = a + (side + 1);
+      const d = c + 1;
+      indices[k++] = a;
+      indices[k++] = b;
+      indices[k++] = d;
+      indices[k++] = a;
+      indices[k++] = d;
+      indices[k++] = c;
+    }
+  }
+  const joints = new Uint16Array(verts * 4);
+  const weights = new Float32Array(verts * 4);
+  for (let i = 0; i < verts; i++) weights[i * 4] = 1;
+
+  const staticMesh = doc.createMesh("Statue").addPrimitive(
+    doc
+      .createPrimitive()
+      .setAttribute("POSITION", accessor(doc, "VEC3", positions))
+      .setAttribute("NORMAL", accessor(doc, "VEC3", normals))
+      .setIndices(accessor(doc, "SCALAR", indices)),
+  );
+  const skinnedMesh = doc.createMesh("Rigged").addPrimitive(
+    doc
+      .createPrimitive()
+      .setAttribute("POSITION", accessor(doc, "VEC3", positions))
+      .setAttribute("NORMAL", accessor(doc, "VEC3", normals))
+      .setAttribute("JOINTS_0", accessor(doc, "VEC4", joints))
+      .setAttribute("WEIGHTS_0", accessor(doc, "VEC4", weights))
+      .setIndices(accessor(doc, "SCALAR", indices)),
+  );
+  const root = doc.createNode("Root");
+  const bone = doc.createNode("Bone");
+  const skin = doc.createSkin().addJoint(bone);
+  root.addChild(bone);
+  doc
+    .createScene("Main")
+    .addChild(root)
+    .addChild(doc.createNode("StatueNode").setMesh(staticMesh))
+    .addChild(doc.createNode("RiggedNode").setMesh(skinnedMesh).setSkin(skin));
+
+  const result = await run({ "statues.glb": await glb(doc) }, "statues.glb");
+  const statue = decodeBakedMesh(result.assets["mesh/Statue"]!);
+  const rigged = decodeBakedMesh(result.assets["mesh/Rigged"]!);
+
+  expect(statue.streaming).toBeDefined();
+  expect(statue.streaming!.pages.length).toBeGreaterThan(1);
+  expect(rigged.streaming).toBeUndefined();
+  expect(result.chunks).toBeDefined();
+  for (const page of statue.streaming!.pages) {
+    if (page.chunkId.length === 0) continue;
+    expect(result.assets[page.chunkId]).toBeUndefined();
+    const bytes = result.chunks![page.chunkId];
+    expect(bytes).toBeDefined();
+    expect(decodeMeshPage(bytes!).positions.length).toBe(page.vertexCount * 3);
+  }
+  expect(Object.keys(result.chunks!).every((id) => id.startsWith("mesh/Statue/"))).toBe(true);
 });

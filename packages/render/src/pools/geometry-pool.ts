@@ -1,6 +1,14 @@
 import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import type { BakedMeshPage, BakedMeshStreaming } from "./baked-mesh.ts";
+
+/** Page base sentinel for non-streamed or deformed instances. */
+export const NO_STREAMING_PAGE_BASE = 0xffffffff;
+/** Stream 11 (`pages`) flag bit 0: page geometry is mounted and readable on the GPU. */
+export const PAGE_FLAG_RESIDENT = 1;
+/** Stream 11 (`pages`) flag bit 1: page is permanently pinned (Page 0 root) and never evicted. */
+export const PAGE_FLAG_PINNED = 2;
 
 /** A Mesh's Baked Data with its vertex streams; every stream goes to the GPU in one write. */
 export interface MeshData {
@@ -16,7 +24,7 @@ export interface MeshData {
   readonly clusters: Uint32Array;
   /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
   readonly clusterBounds: Float32Array;
-  /** Per Cluster (12 words = 48 B): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), reserved(u32). */
+  /** Per Cluster (12 words = 48 B): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), packedPages(u32). */
   readonly clusterLod?: Optional<Uint32Array>;
   /** Cluster-local vertex slots, each a vertex index of this Mesh. */
   readonly clusterVertices: Uint32Array;
@@ -34,6 +42,24 @@ export interface MeshData {
   readonly uv1?: Float32Array;
   /** What a Deformer reads to pose the Mesh, such as its Skin and Morph Targets; absent when it has none. */
   readonly deform?: Optional<Uint32Array>;
+  /** Streaming page table when the Mesh is split into an inline root page and on-demand page chunks. */
+  readonly streaming?: Optional<BakedMeshStreaming>;
+}
+
+/** A `MeshData` whose streaming page table is present (uploaded via `addStreamed`). */
+export type StreamedMeshData = MeshData & { readonly streaming: BakedMeshStreaming };
+
+/** GPU stream allocation owned by one mounted streaming page (`localPage >= 1`). */
+export interface GeometryPageAllocation {
+  readonly vertices: number;
+  readonly staticVertices: number;
+  readonly slots: number;
+  readonly triangleWords: number;
+  readonly vertexCount: number;
+  readonly slotCount: number;
+  readonly triangleWordCount: number;
+  /** Exact live GPU byte footprint across all geometry streams of this page. */
+  readonly bytes: number;
 }
 
 /** Where a Mesh lives in the Geometry Pool. */
@@ -55,6 +81,14 @@ export interface GeometryMesh {
     readonly clusterCount: number;
     readonly leafClusterCount: number;
   }[];
+  /** First Cluster index of this Mesh in the pool. */
+  readonly firstCluster?: Optional<number>;
+  /** First page index in Stream 11 (`pages`); absent for non-streamed Meshes. */
+  readonly pageBase?: Optional<number>;
+  /** Number of page slots allocated in Stream 11 (`pages`); absent for non-streamed Meshes. */
+  readonly pageCount?: Optional<number>;
+  /** Streaming page table when uploaded via `addStreamed`. */
+  readonly streaming?: Optional<BakedMeshStreaming>;
 }
 
 /** An exclusive region: vertices of the streams a Deformer rewrites that one instance owns. */
@@ -64,7 +98,7 @@ export interface GeometryRegion {
 
 /**
  * What Meshes take room in, counted in vertices of the streams a Deformer may rewrite, vertices of
- * the static streams, Clusters, Cluster vertex slots and words of Cluster triangles.
+ * the static streams, Clusters, Cluster vertex slots, words of Cluster triangles, deform words, and streaming pages.
  */
 type Counter =
   | "vertices"
@@ -72,7 +106,8 @@ type Counter =
   | "clusters"
   | "slots"
   | "triangleWords"
-  | "deformWords";
+  | "deformWords"
+  | "pages";
 
 /** How much of one of the Geometry Pool's streams is in use and made, and its largest free run. */
 export interface GeometryStreamStats {
@@ -99,6 +134,7 @@ const counters: readonly Counter[] = [
   "slots",
   "triangleWords",
   "deformWords",
+  "pages",
 ];
 interface Range {
   at: number;
@@ -124,6 +160,7 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "deformWords", words: 1 }, // what Deformers read
   { counter: "staticVertices", words: 2 }, // the second UV set
   { counter: "clusters", words: 12 }, // Cluster LOD hierarchy metadata
+  { counter: "pages", words: 4 }, // Streaming geometry page descriptors
 ];
 /** Words a vertex of an exclusive region takes. */
 const regionWords = 11;
@@ -139,6 +176,7 @@ const zero = (): Record<Counter, number> => ({
   slots: 0,
   triangleWords: 0,
   deformWords: 0,
+  pages: 0,
 });
 const needOf = (mesh: MeshData): Record<Counter, number> => {
   const vertices = mesh.positions.length / 3;
@@ -149,8 +187,23 @@ const needOf = (mesh: MeshData): Record<Counter, number> => {
     slots: mesh.clusterVertices.length,
     triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
     deformWords: mesh.deform?.length ?? 0,
+    pages: mesh.streaming ? mesh.streaming.pages.length : 0,
   };
 };
+const pageNeedOf = (page: BakedMeshPage): Record<Counter, number> => {
+  const vertices = page.positions.length / 3;
+  return {
+    vertices,
+    staticVertices: vertices,
+    clusters: 0,
+    slots: page.clusterVertices.length,
+    triangleWords: Math.ceil(page.clusterTriangles.length / 4),
+    deformWords: 0,
+    pages: 0,
+  };
+};
+const pageBytesOf = (need: Record<Counter, number>): number =>
+  4 * (11 * need.vertices + 5 * need.staticVertices + need.slots + need.triangleWords);
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
   staticVertices: 4096,
@@ -158,6 +211,7 @@ const firstCapacity: Record<Counter, number> = {
   slots: 4096,
   triangleWords: 4096,
   deformWords: 0,
+  pages: 0,
 };
 
 /**
@@ -188,11 +242,21 @@ struct ClusterLod {
   lod_error: f32,
   parent_error: f32,
   packed_meta: u32,
-  reserved: u32,
+  packed_pages: u32,
 }
 
 const cluster_lod_is_leaf = 0x100u;
 const cluster_lod_is_root = 0x200u;
+const page_flag_resident = ${PAGE_FLAG_RESIDENT}u;
+const page_flag_pinned = ${PAGE_FLAG_PINNED}u;
+const no_page_base = ${NO_STREAMING_PAGE_BASE}u;
+
+struct GeometryPage {
+  vertex_base: u32,
+  static_vertex_base: u32,
+  flags: u32,
+  reserved: u32,
+}
 
 fn word(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> u32 {
   return (*g)[(*g)[stream] + i];
@@ -200,6 +264,31 @@ fn word(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> u32 {
 
 fn float(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> f32 {
   return bitcast<f32>(word(g, stream, i));
+}
+
+fn geometry_page(g: ptr<storage, array<u32>, read>, p: u32) -> GeometryPage {
+  let i = 4u * p;
+  return GeometryPage(word(g, 11u, i), word(g, 11u, i + 1u), word(g, 11u, i + 2u), word(g, 11u, i + 3u));
+}
+
+fn page_is_resident(g: ptr<storage, array<u32>, read>, p: u32) -> bool {
+  return (word(g, 11u, 4u * p + 2u) & page_flag_resident) != 0u;
+}
+
+/** Resolves (deform/position vertex base, static vertex base) for Cluster \`cluster_idx\`, supporting both non-streamed and paged Meshes. */
+fn vertex_bases(
+  g: ptr<storage, array<u32>, read>,
+  cluster_idx: u32,
+  page_base: u32,
+  deform_base: u32,
+  static_base: u32,
+) -> vec2u {
+  if (page_base == no_page_base) {
+    return vec2u(deform_base, static_base);
+  }
+  let local_page = word(g, 10u, 12u * cluster_idx + 11u) & 0xffffu;
+  let pg = geometry_page(g, page_base + local_page);
+  return vec2u(pg.vertex_base, pg.static_vertex_base);
 }
 
 fn cluster(g: ptr<storage, array<u32>, read>, c: u32) -> Cluster {
@@ -297,6 +386,7 @@ export class GeometryPool {
     slots: [],
     triangleWords: [],
     deformWords: [],
+    pages: [],
   };
   readonly #ranges = new WeakMap<
     GeometryMesh | GeometryRegion,
@@ -325,6 +415,27 @@ export class GeometryPool {
   /** Replaced by a bigger buffer when a Mesh does not fit. */
   get buffer(): GPUBuffer {
     return this.#buffer;
+  }
+
+  /** High-water count of Stream 11 (`pages`) slots allocated so far. */
+  get usedPages(): number {
+    return this.#used.pages;
+  }
+
+  /** Residency Budget in bytes when configured; undefined otherwise. */
+  get budget(): Optional<number> {
+    return this.#budget;
+  }
+
+  /** Whether `page` fits in the Geometry Pool without exceeding the device limit or Residency Budget. */
+  wouldFitPage(page: BakedMeshPage): boolean {
+    const need = pageNeedOf(page);
+    const { capacity, grow } = this.#planGrow(need);
+    if (!grow) return true;
+    const bytes = 4 * wordsFor(capacity);
+    if (bytes > this.#session.device.limits.maxStorageBufferBindingSize) return false;
+    if (this.#budget !== undefined && bytes > this.#budget) return false;
+    return true;
   }
 
   /**
@@ -414,17 +525,93 @@ export class GeometryPool {
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
   add(mesh: MeshData): GeometryMesh {
-    const need = needOf(mesh);
-    const vertexCount = need.vertices;
+    if (mesh.streaming) return this.addStreamed(mesh as StreamedMeshData);
+    return this.#addInternal(mesh, false);
+  }
+
+  /**
+   * Uploads a streamed Mesh: Page 0's vertices/slots/triangles, all Clusters' metadata, and
+   * Stream 11 (`pages`) entries with Page 0 marked `RESIDENT | PINNED` and Pages `1..N-1` unmounted.
+   */
+  addStreamed(mesh: StreamedMeshData): GeometryMesh {
+    if (mesh.streaming.pages.length === 0) {
+      throw new RangeError("Streamed Mesh must have at least Page 0.");
+    }
+    return this.#addInternal(mesh, true);
+  }
+
+  #validateVertexStreams(
+    streams: {
+      readonly normals: Float32Array;
+      readonly outlineNormals?: Optional<Uint32Array>;
+      readonly attributes: Uint32Array;
+      readonly uv1?: Optional<Float32Array>;
+    },
+    vertexCount: number,
+    prefix: string,
+  ): void {
     const perVertex = { normals: 7, outlineNormals: 1, attributes: 3, uv1: 2 } as const;
     for (const [name, words] of Object.entries(perVertex)) {
-      const stream = mesh[name as keyof typeof perVertex];
+      const stream = streams[name as keyof typeof perVertex];
       if (stream && stream.length !== words * vertexCount) {
         throw new RangeError(
-          `${name} hold ${stream.length / words} vertices, but positions hold ${vertexCount}.`,
+          `${prefix}${name} hold ${stream.length / words} vertices, but positions hold ${vertexCount}.`,
         );
       }
     }
+  }
+
+  #writeGeometryStreams(
+    at: {
+      readonly vertices: number;
+      readonly staticVertices: number;
+      readonly slots: number;
+      readonly triangleWords: number;
+    },
+    vertexCount: number,
+    triangleWordCount: number,
+    reusedStaticVertices: boolean,
+    data: {
+      readonly positions: Float32Array;
+      readonly normals: Float32Array;
+      readonly outlineNormals?: Optional<Uint32Array>;
+      readonly attributes: Uint32Array;
+      readonly uv1?: Optional<Float32Array>;
+      readonly clusterVertices: Uint32Array;
+      readonly clusterTriangles: Uint8Array;
+    },
+  ): void {
+    // writeBuffer takes whole words.
+    let triangles: Uint8Array;
+    if (data.clusterTriangles.byteLength === 4 * triangleWordCount) {
+      triangles = data.clusterTriangles;
+    } else {
+      triangles = new Uint8Array(4 * triangleWordCount);
+      triangles.set(data.clusterTriangles);
+    }
+    this.#writeStream(0, 3 * at.vertices, 3 * vertexCount, data.positions);
+    this.#writeStream(1, 7 * at.vertices, 7 * vertexCount, data.normals);
+    if (data.outlineNormals) {
+      this.#writeStream(2, at.vertices, vertexCount, data.outlineNormals);
+    } else {
+      this.#fillStream(2, at.vertices, vertexCount, noOutlineNormal);
+    }
+    this.#writeStream(3, 3 * at.staticVertices, 3 * vertexCount, data.attributes);
+    this.#writeStream(6, at.slots, data.clusterVertices.length, data.clusterVertices);
+    this.#writeStream(7, at.triangleWords, triangleWordCount, triangles);
+    if (data.uv1) {
+      this.#writeStream(9, 2 * at.staticVertices, 2 * vertexCount, data.uv1);
+    } else if (reusedStaticVertices) {
+      // Fresh WebGPU tail bytes are already zero; only a reused freed range may hold old UV1 data.
+      this.#fillStream(9, 2 * at.staticVertices, 2 * vertexCount, 0);
+    }
+  }
+
+  #addInternal(mesh: MeshData, streamed: boolean): GeometryMesh {
+    const need = needOf(mesh);
+    if (!streamed) need.pages = 0;
+    const vertexCount = need.vertices;
+    this.#validateVertexStreams(mesh, vertexCount, "");
     if (mesh.clusterLod && mesh.clusterLod.length !== 12 * need.clusters) {
       throw new RangeError(
         `clusterLod holds ${mesh.clusterLod.length / 12} clusters, but clusters holds ${need.clusters}.`,
@@ -433,17 +620,17 @@ export class GeometryPool {
     const { at, reusedStaticVertices } = this.#take(need);
 
     const clusters = mesh.clusters.slice();
-    for (let i = 0; i < clusters.length; i += 4) {
-      clusters[i] = (clusters[i] as number) + at.slots;
-      clusters[i + 1] = (clusters[i + 1] as number) + 4 * at.triangleWords;
-    }
-    // writeBuffer takes whole words.
-    let triangles: Uint8Array;
-    if (mesh.clusterTriangles.byteLength === 4 * need.triangleWords) {
-      triangles = mesh.clusterTriangles;
-    } else {
-      triangles = new Uint8Array(4 * need.triangleWords);
-      triangles.set(mesh.clusterTriangles);
+    for (let c = 0; c < need.clusters; c++) {
+      // For streamed meshes, only Page 0 clusters have live slot/triangle offsets on initial upload.
+      if (
+        streamed &&
+        mesh.clusterLod &&
+        ((mesh.clusterLod[12 * c + 11] as number) & 0xffff) !== 0
+      ) {
+        continue;
+      }
+      clusters[4 * c] = (clusters[4 * c] as number) + at.slots;
+      clusters[4 * c + 1] = (clusters[4 * c + 1] as number) + 4 * at.triangleWords;
     }
     let clusterLod: Uint32Array;
     if (mesh.clusterLod) {
@@ -473,28 +660,21 @@ export class GeometryPool {
         clusterLod[o + 11] = 0;
       }
     }
-    this.#writeStream(0, 3 * at.vertices, 3 * vertexCount, mesh.positions);
-    this.#writeStream(1, 7 * at.vertices, 7 * vertexCount, mesh.normals);
-    if (mesh.outlineNormals) {
-      this.#writeStream(2, at.vertices, vertexCount, mesh.outlineNormals);
-    } else {
-      this.#fillStream(2, at.vertices, vertexCount, noOutlineNormal);
-    }
-    this.#writeStream(3, 3 * at.staticVertices, 3 * vertexCount, mesh.attributes);
+    this.#writeGeometryStreams(at, vertexCount, need.triangleWords, reusedStaticVertices, mesh);
     this.#writeStream(4, 4 * at.clusters, clusters.length, clusters);
     this.#writeStream(5, 8 * at.clusters, mesh.clusterBounds.length, mesh.clusterBounds);
-    this.#writeStream(6, at.slots, mesh.clusterVertices.length, mesh.clusterVertices);
-    this.#writeStream(7, at.triangleWords, need.triangleWords, triangles);
     if (mesh.deform && need.deformWords > 0) {
       this.#writeStream(8, at.deformWords, need.deformWords, mesh.deform);
     }
-    if (mesh.uv1) {
-      this.#writeStream(9, 2 * at.staticVertices, 2 * vertexCount, mesh.uv1);
-    } else if (reusedStaticVertices) {
-      // Fresh WebGPU tail bytes are already zero; only a reused freed range may hold old UV1 data.
-      this.#fillStream(9, 2 * at.staticVertices, 2 * vertexCount, 0);
-    }
     this.#writeStream(10, 12 * at.clusters, clusterLod.length, clusterLod);
+    if (streamed && need.pages > 0) {
+      const pageWords = new Uint32Array(4 * need.pages);
+      pageWords[0] = at.vertices;
+      pageWords[1] = at.staticVertices;
+      pageWords[2] = PAGE_FLAG_RESIDENT | PAGE_FLAG_PINNED;
+      pageWords[3] = 0;
+      this.#writeStream(11, 4 * at.pages, pageWords.length, pageWords);
+    }
     const b = Array.from(mesh.bounds);
     const min = b.slice(0, 3);
     const max = b.slice(3, 6);
@@ -513,9 +693,94 @@ export class GeometryPool {
         clusterCount: s.clusterCount,
         leafClusterCount: s.leafClusterCount ?? s.clusterCount,
       })),
+      ...(streamed &&
+        mesh.streaming && {
+          firstCluster: at.clusters,
+          pageBase: at.pages,
+          pageCount: need.pages,
+          streaming: mesh.streaming,
+        }),
     };
     this.#ranges.set(resident, { at, need });
     return resident;
+  }
+
+  /**
+   * Mounts streaming page `localPage` (>= 1) of `mesh`: allocates vertex/slot/triangle ranges,
+   * uploads geometry, patches Stream 4 (`clusters`) in one contiguous slice, and marks Stream 11 resident.
+   */
+  mountPage(mesh: GeometryMesh, localPage: number, page: BakedMeshPage): GeometryPageAllocation {
+    if (
+      mesh.pageBase === undefined ||
+      mesh.pageCount === undefined ||
+      mesh.firstCluster === undefined ||
+      !mesh.streaming
+    ) {
+      throw new RangeError("Cannot mount a page on a non-streamed GeometryMesh.");
+    }
+    if (localPage < 1 || localPage >= mesh.pageCount) {
+      throw new RangeError(
+        `Streaming page ${localPage} is out of range [1, ${mesh.pageCount - 1}].`,
+      );
+    }
+    const meta = mesh.streaming.pages[localPage];
+    if (!meta) throw new RangeError(`Missing metadata for streaming page ${localPage}.`);
+    const need = pageNeedOf(page);
+    const vertexCount = need.vertices;
+    if (page.clusterOffsets.length !== 4 * meta.clusterCount) {
+      throw new RangeError(
+        `Page ${localPage} clusterOffsets hold ${page.clusterOffsets.length / 4} clusters, expected ${meta.clusterCount}.`,
+      );
+    }
+    this.#validateVertexStreams(page, vertexCount, `Page ${localPage} `);
+
+    const { at, reusedStaticVertices } = this.#take(need);
+    const relocated = page.clusterOffsets.slice();
+    for (let i = 0; i < relocated.length; i += 4) {
+      relocated[i] = (relocated[i] as number) + at.slots;
+      relocated[i + 1] = (relocated[i + 1] as number) + 4 * at.triangleWords;
+    }
+
+    this.#writeGeometryStreams(at, vertexCount, need.triangleWords, reusedStaticVertices, page);
+    this.#writeStream(4, 4 * (mesh.firstCluster + meta.clusterOffset), relocated.length, relocated);
+    const descriptor = new Uint32Array([at.vertices, at.staticVertices, PAGE_FLAG_RESIDENT, 0]);
+    this.#writeStream(11, 4 * (mesh.pageBase + localPage), 4, descriptor);
+
+    return {
+      vertices: at.vertices,
+      staticVertices: at.staticVertices,
+      slots: at.slots,
+      triangleWords: at.triangleWords,
+      vertexCount,
+      slotCount: need.slots,
+      triangleWordCount: need.triangleWords,
+      bytes: pageBytesOf(need),
+    };
+  }
+
+  /** Marks streaming page `localPage` (>= 1) non-resident in Stream 11; call `releasePage` once in-flight GPU work finishes. */
+  unmountPage(mesh: GeometryMesh, localPage: number): void {
+    if (mesh.pageBase === undefined || mesh.pageCount === undefined) return;
+    if (localPage < 1 || localPage >= mesh.pageCount) {
+      throw new RangeError(`Cannot unmount streaming page ${localPage}.`);
+    }
+    const cleared = new Uint32Array([0, 0, 0, 0]);
+    this.#writeStream(11, 4 * (mesh.pageBase + localPage), 4, cleared);
+  }
+
+  /** Returns a previously unmounted page's stream ranges back to the free lists. */
+  releasePage(alloc: GeometryPageAllocation): void {
+    if (this.#batchDepth > 0) this.#flush();
+    const pairs: readonly (readonly [Counter, number, number])[] = [
+      ["vertices", alloc.vertices, alloc.vertexCount],
+      ["staticVertices", alloc.staticVertices, alloc.vertexCount],
+      ["slots", alloc.slots, alloc.slotCount],
+      ["triangleWords", alloc.triangleWords, alloc.triangleWordCount],
+    ];
+    for (const [c, at, count] of pairs) {
+      if (count === 0) continue;
+      this.#freeRange(c, at, count);
+    }
   }
 
   #writeStream(stream: number, offsetWords: number, words: number, data: ArrayBufferView): void {
@@ -594,6 +859,20 @@ export class GeometryPool {
     }
   }
 
+  #freeRange(c: Counter, at: number, count: number): void {
+    const free = this.#free[c];
+    free.push({ at, count });
+    free.sort((x, y) => x.at - y.at);
+    // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
+    for (let i = free.length - 1; i > 0; i--) {
+      const [before, after] = [free[i - 1] as Range, free[i] as Range];
+      if (before.at + before.count === after.at) {
+        before.count += after.count;
+        free.splice(i, 1);
+      }
+    }
+  }
+
   /** Frees a Mesh's or exclusive region's ranges for later ones; it must no longer be drawn. */
   release(mesh: GeometryMesh | GeometryRegion): void {
     const ranges = this.#ranges.get(mesh);
@@ -603,26 +882,16 @@ export class GeometryPool {
     this.#regions.delete(mesh);
     for (const c of counters) {
       if (ranges.need[c] === 0) continue;
-      const free = this.#free[c];
-      free.push({ at: ranges.at[c], count: ranges.need[c] });
-      free.sort((x, y) => x.at - y.at);
-      // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
-      for (let i = free.length - 1; i > 0; i--) {
-        const [before, after] = [free[i - 1] as Range, free[i] as Range];
-        if (before.at + before.count === after.at) {
-          before.count += after.count;
-          free.splice(i, 1);
-        }
-      }
+      this.#freeRange(c, ranges.at[c], ranges.need[c]);
     }
   }
 
-  /** Takes each counter's first free range that fits `need`, or the end of what is used, growing the pool if needed. */
-  #take(need: Record<Counter, number>): {
-    readonly at: Record<Counter, number>;
-    readonly reusedStaticVertices: boolean;
+  #planGrow(need: Record<Counter, number>): {
+    readonly fit: Record<Counter, number>;
+    readonly top: Record<Counter, number>;
+    readonly capacity: Record<Counter, number>;
+    readonly grow: boolean;
   } {
-    // Each stream takes its first free range that fits, or the end of what is used.
     const fit = {} as Record<Counter, number>;
     const top = { ...this.#used };
     for (const c of counters) {
@@ -637,13 +906,19 @@ export class GeometryPool {
         grow = true;
       }
     }
-    if (grow) {
-      // Without room in the budget to double, it grows just enough.
-      if (this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
-        for (const c of counters) capacity[c] = Math.max(this.#capacity[c], top[c]);
-      }
-      this.#grow(capacity);
+    if (grow && this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
+      for (const c of counters) capacity[c] = Math.max(this.#capacity[c], top[c]);
     }
+    return { fit, top, capacity, grow };
+  }
+
+  /** Takes each counter's first free range that fits `need`, or the end of what is used, growing the pool if needed. */
+  #take(need: Record<Counter, number>): {
+    readonly at: Record<Counter, number>;
+    readonly reusedStaticVertices: boolean;
+  } {
+    const { fit, top, capacity, grow } = this.#planGrow(need);
+    if (grow) this.#grow(capacity);
     const at = {} as Record<Counter, number>;
     for (const c of counters) {
       const range = this.#free[c][fit[c]];
