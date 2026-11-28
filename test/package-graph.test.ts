@@ -9,6 +9,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   core: ["types"],
   gpu: ["types"],
   render: ["core", "gpu"],
+  ui: ["core", "gpu", "render"],
   physics: ["core"],
   "physics-jolt": ["core", "physics"],
   importers: ["core", "render"],

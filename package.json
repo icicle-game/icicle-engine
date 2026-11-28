@@ -45,6 +45,7 @@
     "@icicle-engine/physics-jolt": "workspace:^",
     "@icicle-engine/render": "workspace:^",
     "@icicle-engine/types": "workspace:^",
+    "@icicle-engine/ui": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@modelcontextprotocol/client": "catalog:",
     "@solidjs/vite-plugin": "catalog:",

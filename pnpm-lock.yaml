@@ -322,6 +322,9 @@ importers:
       '@icicle-engine/types':
         specifier: workspace:^
         version: link:packages/types
+      '@icicle-engine/ui':
+        specifier: workspace:^
+        version: link:packages/ui
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:packages/vite
@@ -801,6 +804,22 @@ importers:
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
   packages/types:
+    devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
+
+  packages/ui:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
+      '@icicle-engine/gpu':
+        specifier: workspace:^
+        version: link:../gpu
+      '@icicle-engine/render':
+        specifier: workspace:^
+        version: link:../render
     devDependencies:
       vitest:
         specifier: 'catalog:'

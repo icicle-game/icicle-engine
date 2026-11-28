@@ -4,6 +4,7 @@
     { "path": "packages/core" },
     { "path": "packages/gpu" },
     { "path": "packages/render" },
+    { "path": "packages/ui" },
     { "path": "packages/physics" },
     { "path": "packages/physics-jolt" },
     { "path": "packages/host-browser" },

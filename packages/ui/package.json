@@ -1,0 +1,17 @@
+{
+  "name": "@icicle-engine/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/gpu": "workspace:^",
+    "@icicle-engine/render": "workspace:^"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
+  }
+}
