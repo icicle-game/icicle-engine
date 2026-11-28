@@ -156,7 +156,7 @@ struct View {
   shadow_planes: array<vec4f, 6>,
   /** x: Instance Pool slots, y: Draw Buckets, z: View Mode. */
   counts: vec4u,
-  /** x: icicle::frame::time, y: viewport width over height. */
+  /** x: icicle::frame::time, y: viewport width over height, z: texture gradient scale (renderScale). */
   frame: vec4f,
 }
 
@@ -238,7 +238,21 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   set_time(view.frame.x);
   // Back faces reach a pass only on double-sided Materials, whose normals then face the viewer.
   let n = select(-in.normal, in.normal, front);
-  return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.uv1, dpdx(in.uv1), dpdy(in.uv1), in.color, in.slot, front);
+  let g = view.frame.z;
+  return SurfaceInput(
+    in.world,
+    n,
+    in.tangent,
+    in.uv,
+    dpdx(in.uv) * g,
+    dpdy(in.uv) * g,
+    in.uv1,
+    dpdx(in.uv1) * g,
+    dpdy(in.uv1) * g,
+    in.color,
+    in.slot,
+    front,
+  );
 }
 
 /** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */
@@ -493,6 +507,8 @@ export const forwardPlusPath: RenderPath = {
     "icicle.opaque",
     "icicle.wireframe",
     "icicle.outline",
+    "icicle.motion_vectors",
+    "icicle.upscale",
     "icicle.tonemap",
     "icicle.view_mode",
     "icicle.grid",
@@ -656,16 +672,19 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   let cachedBasesTotal = 0;
   let basesDirty = true;
 
-  /** The View's matrices and the sun's shadow cascade fit to it. */
+  /** The View's matrices (jittered for main camera, unjittered for shadows and frustum culling). */
   function viewMatrices(view: CameraView) {
     const viewFromWorld = invert(fromAffine(view.transform));
-    const clipFromWorld = multiply(view.projection, viewFromWorld);
-    const cascade = fitCascade(clipFromWorld, forwardPlus.lighting.sunDirection, {
+    const unjitteredClipFromWorld = multiply(view.projection, viewFromWorld);
+    const clipFromWorld = view.jitteredProjection
+      ? multiply(view.jitteredProjection, viewFromWorld)
+      : unjitteredClipFromWorld;
+    const cascade = fitCascade(unjitteredClipFromWorld, forwardPlus.lighting.sunDirection, {
       distance: shadowDistance,
       casters: shadowDistance,
       size: shadowMapSize,
     });
-    return { viewFromWorld, clipFromWorld, cascade };
+    return { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade };
   }
 
   /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
@@ -679,7 +698,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       viewBuffers.set(view.id, buffer);
     }
-    const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
+    const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
     const { sunDirection, sunColor, sky, ground } = forwardPlus.lighting;
     const words = new Float32Array(viewWords);
     const t = view.transform;
@@ -687,11 +706,15 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([t[3], t[7], t[11], 1] as number[], 48);
     words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
-    words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
+    words.set(
+      [...frustumPlanes(unjitteredClipFromWorld), ...frustumPlanes(cascade.clipFromWorld)],
+      72,
+    );
     const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
     new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
     words[124] = forwardPlus.time;
     words[125] = view.viewport[2] / view.viewport[3];
+    words[126] = view.upscaling ? view.upscaling.renderScale : 1;
     device.queue.writeBuffer(buffer, 0, words);
     return buffer;
   }
@@ -763,6 +786,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       "icicle.view",
       "icicle.geometryPool",
       "icicle.instancePool",
+      "icicle.prevWorlds",
       "icicle.materials",
       "icicle.texturePages",
       "icicle.drawBuckets",
@@ -781,20 +805,21 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         basesDirty = true;
       }
       const [baseBuffer, total] = writeBases(capacities());
-      const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
+      const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
       const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
       const t = view.transform;
+      const [renderW, renderH] = viewSize(view.id);
       const cullFrame: ViewCullFrame = {
         viewId: view.id,
-        width: view.viewport[2],
-        height: view.viewport[3],
+        width: renderW,
+        height: renderH,
         viewFromWorld,
         projection: view.projection,
         cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: frustumPlanes(clipFromWorld),
+        cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
         shadowPlanes: frustumPlanes(cascade.clipFromWorld),
         shadowTexel: cascade.texel,
         sunDirection: forwardPlus.lighting.sunDirection,
@@ -811,6 +836,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       graph.publish("icicle.view", uniforms);
       graph.publish("icicle.geometryPool", geometryBuffer);
       graph.publish("icicle.instancePool", instanceBuffer);
+      graph.publish("icicle.prevWorlds", cullState.prevWorlds);
       graph.publish("icicle.materials", materialBuffer);
       graph.publish(
         "icicle.texturePages",
@@ -918,7 +944,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   const viewSize = (id: string): [number, number] => {
-    const [, , width, height] = cameraView(views, id).viewport;
+    const view = cameraView(views, id);
+    if (view.renderSize) return [view.renderSize[0], view.renderSize[1]];
+    const [, , width, height] = view.viewport;
     return [width, height];
   };
 
@@ -995,7 +1023,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const view = cameraView(views, context.id);
       const color = graph.createTexture("icicle.sceneColor", {
         format: "rgba16float",
-        size: [view.viewport[2], view.viewport[3]],
+        size: viewSize(context.id),
         clear: view.clearColor ?? [0, 0, 0, 0],
       });
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;

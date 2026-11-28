@@ -58,6 +58,8 @@ export const commands = {
   viewModeGiIrradiance: "GI Irradiance",
   viewModeGiProbes: "GI Probes",
   viewModeGlobalSdf: "Global SDF",
+  viewModeMotionVectors: "Motion Vectors",
+  viewModeReactiveMask: "Reactive Mask",
   viewSplit1: "One Viewport",
   viewSplit2: "Two Viewports",
   viewSplit4: "Four Viewports",

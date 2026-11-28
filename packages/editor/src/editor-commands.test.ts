@@ -299,6 +299,8 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.mode.giIrradiance",
       "view.mode.giProbes",
       "view.mode.globalSdf",
+      "view.mode.motionVectors",
+      "view.mode.reactiveMask",
       "view.split.1",
       "view.split.2",
       "view.split.4",

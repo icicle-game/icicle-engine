@@ -58,6 +58,8 @@ export const commands: Messages["commands"] = {
   viewModeGiIrradiance: "GI 辐照度",
   viewModeGiProbes: "GI 探针",
   viewModeGlobalSdf: "全局距离场",
+  viewModeMotionVectors: "运动矢量",
+  viewModeReactiveMask: "反应掩码",
   viewSplit1: "单视口",
   viewSplit2: "双视口",
   viewSplit4: "四视口",

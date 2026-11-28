@@ -1,5 +1,6 @@
 import {
   type App,
+  applyProjectionJitter,
   closest,
   defineMethod,
   defineObjectResource,
@@ -10,16 +11,24 @@ import {
   Extract,
   entityRef,
   globalMatrix,
+  haltonJitterPx,
   IcicleError,
+  jitterPhaseCount,
   type MethodOf,
+  type NativeUpscaler,
   type Nullable,
   type ObjectResource,
   type Optional,
   type Plugin,
+  queryDefaultUpscaleResolution,
+  recommendedMipBias,
   resolveEntity,
   type Schema,
   schema,
   type Tuple,
+  type UpscaleQuality,
+  type UpscalerKind,
+  type UpscalingOptions,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -29,6 +38,7 @@ import {
   type ViewInfo,
   type ViewMode,
   type ViewOverride,
+  type ViewUpscalerInfo,
   viewModes,
   type WindowInfo,
 } from "../protocol.ts";
@@ -38,14 +48,17 @@ import {
   type CameraView,
   extractViews,
   projectionMatrix,
+  type ResolvedUpscaling,
   type ViewTargets,
 } from "./camera.ts";
 
 export {
   type GridSettings,
+  type ResolvedUpscaling,
   type ViewInfo,
   type ViewMode,
   type ViewOverride,
+  type ViewUpscalerInfo,
   viewModes,
   type WindowInfo,
 };
@@ -63,10 +76,17 @@ export interface WindowState {
   readonly presented: unknown;
 }
 
+/** Optional host-level capabilities used when resolving upscaling settings. */
+export interface RenderViewsOptions {
+  readonly upscaler?: Optional<NativeUpscaler>;
+  readonly adapterInfo?: Optional<GPUAdapterInfo>;
+}
+
 /**
  * The render side's Views and per-Window / per-View render state: extracted Camera Views, View
- * Overrides, View Modes, and Ground Grids. Every mutation resolves `views`, `modes`, and override
- * status together through one path so they never fall out of sync.
+ * Overrides, View Modes, Ground Grids, and per-View upscaling and temporal state. Every mutation
+ * resolves `views`, `modes`, `upscaling`, and override status together through one path so they
+ * never fall out of sync.
  */
 export interface RenderViews {
   targets: ViewTargets;
@@ -87,14 +107,23 @@ export interface RenderViews {
   setMode(window: string, mode: ViewMode, camera?: Entity): void;
   /** Sets or clears a Window's Ground Grid, filling in default spacing. */
   setGrid(window: string, grid: Nullable<GridSettings>): void;
+  /** Sets or clears a Window's default or a Camera's upscaling configuration. */
+  setUpscaling(window: string, options: Nullable<UpscalingOptions>, camera?: Entity): void;
   /** Whether `window` currently has a View Override set. */
   hasOverride(window: string): boolean;
-  /** Drops a Window's View Override, View Mode, Ground Grid, and Views, re-resolving state at once. */
+  /** Drops a Window's View Override, View Mode, Ground Grid, upscaling, and Views, re-resolving state at once. */
   removeWindow(window: string): void;
   /** The resolved View Mode of View `id` ("lit" when unset). */
   modeOf(id: string): ViewMode;
+  /** The resolved upscaling settings of View `id`, or undefined when upscaling is off. */
+  upscalingOf(id: string): Optional<ResolvedUpscaling>;
   /** Whether View `id` was replaced or added by a View Override. */
   isOverridden(id: string): boolean;
+  /**
+   * Advances per-View temporal jitter phases and previous-frame matrices after a real Step render.
+   * Non-advancing capture/pick redraws must never call this.
+   */
+  advanceTemporal(): void;
 }
 
 /** The `camera` of the View a View Override adds when no Camera renders to the window. */
@@ -155,22 +184,113 @@ function withOverride(
   return { ...view, transform: worldMatrix, projection };
 }
 
-/** Creates a RenderViews holding extracted Views, View Overrides, View Modes, and Ground Grids. */
+interface TemporalViewState {
+  frameIndex: number;
+  prevTransform?: Optional<readonly number[]>;
+  prevProjection?: Optional<readonly number[]>;
+  prevRenderSize?: Optional<readonly [number, number]>;
+  prevDisplaySize?: Optional<readonly [number, number]>;
+  prevBackend?: Optional<UpscalerKind>;
+  prevCamera?: Optional<number>;
+  prevOverridden?: Optional<boolean>;
+  forceReset: boolean;
+}
+
+function resolveUpscalingFor(
+  options: Optional<UpscalingOptions>,
+  width: number,
+  height: number,
+  nativeUpscaler: Optional<NativeUpscaler>,
+  adapterInfo: Optional<GPUAdapterInfo>,
+): Optional<{
+  readonly renderSize: readonly [number, number];
+  readonly upscaling: ResolvedUpscaling;
+}> {
+  if (!options?.enabled) return undefined;
+  const requested = options.backend ?? "auto";
+  if (requested === "none") return undefined;
+
+  const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
+  let backend: UpscalerKind;
+  if (requested === "wgsl-fsr" || requested === "wgsl-fsr1") {
+    backend = requested;
+  } else if (requested === "auto") {
+    backend = nativeReady && nativeUpscaler ? nativeUpscaler.kind : "wgsl-fsr";
+  } else {
+    backend =
+      nativeReady && nativeUpscaler && nativeUpscaler.kind === requested
+        ? nativeUpscaler.kind
+        : "wgsl-fsr";
+  }
+
+  const quality: UpscaleQuality = options.quality ?? "quality";
+  const sharpness = Math.max(0, Math.min(1, options.sharpness ?? 0));
+  let renderWidth: number;
+  let renderHeight: number;
+  let mipBias: number;
+  let phaseCount: number;
+
+  if (options.renderScale !== undefined) {
+    const scale = Math.max(0.1, Math.min(1, options.renderScale));
+    renderWidth = Math.max(1, Math.min(width, Math.round(width * scale)));
+    renderHeight = Math.max(1, Math.min(height, Math.round(height * scale)));
+    mipBias = recommendedMipBias(renderWidth, width, backend);
+    phaseCount = jitterPhaseCount(renderWidth, width);
+  } else {
+    const query = { outputWidth: width, outputHeight: height, quality };
+    const result =
+      nativeReady && nativeUpscaler && nativeUpscaler.kind === backend
+        ? nativeUpscaler.queryOptimalResolution(query)
+        : queryDefaultUpscaleResolution(query, backend);
+    renderWidth = Math.max(1, Math.min(width, Math.round(result.renderWidth)));
+    renderHeight = Math.max(1, Math.min(height, Math.round(result.renderHeight)));
+    mipBias = result.recommendedMipBias;
+    phaseCount = result.jitterPhaseCount;
+  }
+
+  const renderScale = renderWidth / Math.max(1, width);
+  const temporal =
+    backend === "wgsl-fsr1"
+      ? false
+      : nativeUpscaler && backend === nativeUpscaler.kind
+        ? nativeUpscaler.capabilities.temporal
+        : true;
+
+  return {
+    renderSize: [renderWidth, renderHeight],
+    upscaling: {
+      backend,
+      quality,
+      renderScale,
+      sharpness,
+      mipBias,
+      jitterPhaseCount: phaseCount,
+      temporal,
+    },
+  };
+}
+
+/** Creates a RenderViews holding extracted Views, View Overrides, View Modes, Ground Grids, and upscaling state. */
 export function createRenderViews(
   initialTargets: ViewTargets,
   windows?: ReadonlyMap<string, WindowState>,
+  options?: RenderViewsOptions,
 ): RenderViews {
   let targets = initialTargets;
   let extracted: readonly CameraView[] = [];
   const overrides = new Map<string, ResolvedViewOverride>();
   /** Non-lit View Modes by `camera:<e>` or `window:<id>`. */
   const modeSettings = new Map<string, ViewMode>();
+  /** Upscaling options by `camera:<e>` or `window:<id>`. */
+  const upscalingSettings = new Map<string, UpscalingOptions>();
   const grids = new Map<string, GridSettings>();
+  const temporalByView = new Map<string, TemporalViewState>();
   let views: readonly CameraView[] = [];
   let overridden = new Set<string>();
   let modes = new Map<string, ViewMode>();
+  let resolvedUpscaling = new Map<string, ResolvedUpscaling>();
 
-  /** Recomputes `views`, `overridden`, and `modes` together from the stored inputs. */
+  /** Recomputes `views`, `overridden`, `modes`, and temporal/upscaling metadata from stored inputs. */
   function resolve(): void {
     const nextViews = [...extracted];
     const nextOverridden = new Set<string>();
@@ -196,18 +316,74 @@ export function createRenderViews(
     }
     const order = [...targets.windows.keys()];
     const rank = (v: CameraView) => order.indexOf(v.window as string);
-    views = [...nextViews, ...added.sort((a, b) => rank(a) - rank(b))];
-    overridden = nextOverridden;
+    const ordered = [...nextViews, ...added.sort((a, b) => rank(a) - rank(b))];
 
     const nextModes = new Map<string, ViewMode>();
-    for (const v of views) {
-      const lowest = v.window !== undefined && views.find((o) => o.window === v.window) === v;
+    const nextUpscaling = new Map<string, ResolvedUpscaling>();
+    const enriched = ordered.map((v): CameraView => {
+      const lowest = v.window !== undefined && ordered.find((o) => o.window === v.window) === v;
       const mode =
         modeSettings.get(`camera:${v.camera}`) ??
         (lowest ? modeSettings.get(`window:${v.window}`) : undefined);
       if (mode) nextModes.set(v.id, mode);
-    }
+
+      const is3dPerspective = v.path.id !== "icicle.2d" && v.projection[11] === -1;
+      const requested = is3dPerspective
+        ? (upscalingSettings.get(`camera:${v.camera}`) ??
+          (lowest ? upscalingSettings.get(`window:${v.window}`) : undefined))
+        : undefined;
+      const [, , displayW, displayH] = v.viewport;
+      const resolved = resolveUpscalingFor(
+        requested,
+        displayW,
+        displayH,
+        options?.upscaler,
+        options?.adapterInfo,
+      );
+      if (resolved) nextUpscaling.set(v.id, resolved.upscaling);
+
+      let temporal = temporalByView.get(v.id);
+      if (!temporal) {
+        temporal = { frameIndex: 0, forceReset: true };
+        temporalByView.set(v.id, temporal);
+      }
+      const effRenderSize: readonly [number, number] = resolved?.renderSize ?? [displayW, displayH];
+      const isOver = nextOverridden.has(v.id);
+      const resetHistory =
+        temporal.forceReset ||
+        temporal.prevTransform === undefined ||
+        temporal.prevProjection === undefined ||
+        temporal.prevRenderSize?.[0] !== effRenderSize[0] ||
+        temporal.prevRenderSize?.[1] !== effRenderSize[1] ||
+        temporal.prevDisplaySize?.[0] !== displayW ||
+        temporal.prevDisplaySize?.[1] !== displayH ||
+        temporal.prevBackend !== resolved?.upscaling.backend ||
+        temporal.prevCamera !== v.camera ||
+        temporal.prevOverridden !== isOver;
+
+      let jitterPx: Optional<readonly [number, number]>;
+      let jitteredProjection: Optional<readonly number[]>;
+      if (resolved?.upscaling.temporal) {
+        jitterPx = haltonJitterPx(temporal.frameIndex, resolved.upscaling.jitterPhaseCount);
+        jitteredProjection = Array.from(
+          applyProjectionJitter(new Float32Array(v.projection), jitterPx, resolved.renderSize),
+        );
+      }
+
+      return {
+        ...v,
+        ...(resolved ? { renderSize: resolved.renderSize, upscaling: resolved.upscaling } : {}),
+        ...(jitterPx ? { jitterPx, jitteredProjection } : {}),
+        ...(temporal.prevTransform ? { prevTransform: temporal.prevTransform } : {}),
+        ...(temporal.prevProjection ? { prevProjection: temporal.prevProjection } : {}),
+        resetHistory,
+      };
+    });
+
+    views = enriched;
+    overridden = nextOverridden;
     modes = nextModes;
+    resolvedUpscaling = nextUpscaling;
   }
 
   return {
@@ -230,11 +406,13 @@ export function createRenderViews(
     windows,
     extract(world) {
       extracted = extractViews(world, targets);
-      // A Camera's mode goes with it, so an Entity given a Camera again starts lit.
-      for (const key of modeSettings.keys()) {
-        const entity = key.startsWith("camera:") ? Number(key.slice(7)) : undefined;
-        if (entity !== undefined && !(world.alive(entity) && world.get(entity, Camera))) {
-          modeSettings.delete(key);
+      // A Camera's mode and upscaling go with it, so an Entity given a Camera again starts fresh.
+      for (const map of [modeSettings, upscalingSettings]) {
+        for (const key of map.keys()) {
+          const entity = key.startsWith("camera:") ? Number(key.slice(7)) : undefined;
+          if (entity !== undefined && !(world.alive(entity) && world.get(entity, Camera))) {
+            map.delete(key);
+          }
         }
       }
       resolve();
@@ -254,14 +432,28 @@ export function createRenderViews(
       if (grid) grids.set(window, { cell: 1, subdivisions: 10, ...grid });
       else grids.delete(window);
     },
+    setUpscaling(window, next, camera) {
+      const key = camera === undefined ? `window:${window}` : `camera:${camera}`;
+      if (!next?.enabled || next.backend === "none") upscalingSettings.delete(key);
+      else upscalingSettings.set(key, next);
+      resolve();
+    },
     hasOverride(window) {
       return overrides.has(window);
     },
     removeWindow(window) {
       overrides.delete(window);
       modeSettings.delete(`window:${window}`);
+      upscalingSettings.delete(`window:${window}`);
       for (const v of extracted) {
-        if (v.window === window) modeSettings.delete(`camera:${v.camera}`);
+        if (v.window === window) {
+          modeSettings.delete(`camera:${v.camera}`);
+          upscalingSettings.delete(`camera:${v.camera}`);
+          temporalByView.delete(v.id);
+        }
+      }
+      for (const v of views) {
+        if (v.window === window) temporalByView.delete(v.id);
       }
       grids.delete(window);
       extracted = extracted.filter((v) => v.window !== window);
@@ -270,8 +462,30 @@ export function createRenderViews(
     modeOf(id) {
       return modes.get(id) ?? "lit";
     },
+    upscalingOf(id) {
+      return resolvedUpscaling.get(id);
+    },
     isOverridden(id) {
       return overridden.has(id);
+    },
+    advanceTemporal() {
+      for (const v of views) {
+        let temporal = temporalByView.get(v.id);
+        if (!temporal) {
+          temporal = { frameIndex: 0, forceReset: false };
+          temporalByView.set(v.id, temporal);
+        }
+        const [, , displayW, displayH] = v.viewport;
+        temporal.prevTransform = [...v.transform];
+        temporal.prevProjection = [...v.projection];
+        temporal.prevRenderSize = v.renderSize ? [...v.renderSize] : [displayW, displayH];
+        temporal.prevDisplaySize = [displayW, displayH];
+        temporal.prevBackend = v.upscaling?.backend;
+        temporal.prevCamera = v.camera;
+        temporal.prevOverridden = overridden.has(v.id);
+        temporal.forceReset = false;
+        if (v.upscaling?.temporal) temporal.frameIndex += 1;
+      }
     },
   };
 }
@@ -381,10 +595,32 @@ const gridSchema: Schema<Nullable<GridSettings>> = schema.raw(
   (v, path) => (v === null ? undefined : gridObject.check(v, path)),
 );
 
+const upscaleBackends = [
+  "auto",
+  "none",
+  "wgsl-fsr1",
+  "wgsl-fsr",
+  "dlss",
+  "fsr3",
+  "fsr4",
+  "xess",
+  "directsr",
+  "metalfx",
+] as const;
+
+const upscaleQualities = [
+  "nativeAA",
+  "ultraQuality",
+  "quality",
+  "balanced",
+  "performance",
+  "ultraPerformance",
+] as const;
+
 const viewInfo = defineMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode (a Window disabled with render.set_enabled has none, as when the Editor hides its panel); and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
+    "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, View Mode, and optional upscaling metadata (a Window disabled with render.set_enabled has none, as when the Editor hides its panel); and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
   effect: "read",
   params: schema.empty(),
   result: schema.object({
@@ -401,6 +637,25 @@ const viewInfo = defineMethod({
         view: numbers,
         projection: numbers,
         mode: schema.enum(...viewModes),
+        renderSize: schema.optional(numbers),
+        upscaler: schema.optional(
+          schema.object({
+            backend: schema.enum(
+              "none",
+              "wgsl-fsr1",
+              "wgsl-fsr",
+              "dlss",
+              "fsr3",
+              "fsr4",
+              "xess",
+              "directsr",
+              "metalfx",
+            ),
+            quality: schema.enum(...upscaleQualities),
+            renderScale: schema.number(),
+            sharpness: schema.number(),
+          }),
+        ),
       }),
     ),
     windows: schema.array(
@@ -428,6 +683,17 @@ const viewInfo = defineMethod({
         view: invert(fromAffine(v.transform)),
         projection: [...v.projection],
         mode: rendered.modeOf(v.id),
+        ...(v.renderSize ? { renderSize: [...v.renderSize] } : {}),
+        ...(v.upscaling
+          ? {
+              upscaler: {
+                backend: v.upscaling.backend,
+                quality: v.upscaling.quality,
+                renderScale: v.upscaling.renderScale,
+                sharpness: v.upscaling.sharpness,
+              },
+            }
+          : {}),
       })),
       windows: [...windowsOf(rendered)].map(([id, { size, enabled, presented }]) => ({
         id,
@@ -517,6 +783,58 @@ const setGrid: MethodOf<"render.set_grid"> = defineMethod({
   },
 });
 
+const setUpscaling: MethodOf<"render.set_upscaling"> = defineMethod({
+  id: "render.set_upscaling",
+  summary:
+    "Configures or disables temporal/spatial upscaling on a Window's lowest-order 3D View (or a named Camera on the main Window). Changes take effect from the next frame without modifying the World.",
+  effect: "control",
+  params: schema.object({
+    ...windowParam,
+    camera: schema.optional(entityRef),
+    enabled: schema.boolean(),
+    backend: schema.optional(schema.enum(...upscaleBackends)),
+    quality: schema.optional(schema.enum(...upscaleQualities)),
+    renderScale: schema.optional(schema.number()),
+    sharpness: schema.optional(schema.number()),
+  }),
+  result: schema.empty(),
+  handle({ window, camera, enabled, backend, quality, renderScale, sharpness }, app) {
+    const views = viewsOf(app);
+    const id = knownWindow(views, window ?? "main");
+    const entity = camera === undefined ? undefined : windowCamera(app.world, id, camera, "camera");
+    if (
+      renderScale !== undefined &&
+      !(Number.isFinite(renderScale) && renderScale > 0 && renderScale <= 1)
+    ) {
+      throw new IcicleError("icicle.invalid_params", "renderScale must be in (0, 1].", {
+        path: "renderScale",
+      });
+    }
+    if (
+      sharpness !== undefined &&
+      !(Number.isFinite(sharpness) && sharpness >= 0 && sharpness <= 1)
+    ) {
+      throw new IcicleError("icicle.invalid_params", "sharpness must be in [0, 1].", {
+        path: "sharpness",
+      });
+    }
+    views.setUpscaling(
+      id,
+      enabled
+        ? {
+            enabled: true,
+            ...(backend !== undefined ? { backend } : {}),
+            ...(quality !== undefined ? { quality } : {}),
+            ...(renderScale !== undefined ? { renderScale } : {}),
+            ...(sharpness !== undefined ? { sharpness } : {}),
+          }
+        : null,
+      entity,
+    );
+    return {};
+  },
+});
+
 const extract = defineSystem({
   id: "icicle.views.extract",
   on: Extract,
@@ -527,9 +845,9 @@ const extract = defineSystem({
   },
 });
 
-/** Lists every Camera's View and resolves View Overrides, View Modes, and Ground Grids. */
+/** Lists every Camera's View and resolves View Overrides, View Modes, Ground Grids, and upscaling state. */
 export const RenderViewsPlugin: Plugin = definePlugin({
   name: "icicle.renderViews",
   requires: [CameraPlugin],
-  register: [RenderViews, extract, viewInfo, setViewOverride, setViewMode, setGrid],
+  register: [RenderViews, extract, viewInfo, setViewOverride, setViewMode, setGrid, setUpscaling],
 });

@@ -214,6 +214,8 @@ export const viewModes = [
   "giIrradiance",
   "giProbes",
   "globalSdf",
+  "motionVectors",
+  "reactiveMask",
 ] as const;
 
 /** What a View renders instead of its lit image; `lit` is the normal image. */
@@ -234,6 +236,35 @@ export interface ViewOverride {
     readonly near: number;
     readonly far: number;
   };
+}
+
+/** Upscaler backend identifier reported by `render.view_info` and accepted by `render.set_upscaling`. */
+export type ProtocolUpscalerKind =
+  | "none"
+  | "wgsl-fsr1"
+  | "wgsl-fsr"
+  | "dlss"
+  | "fsr3"
+  | "fsr4"
+  | "xess"
+  | "directsr"
+  | "metalfx";
+
+/** Upscaling quality preset reported by `render.view_info` and accepted by `render.set_upscaling`. */
+export type ProtocolUpscaleQuality =
+  | "nativeAA"
+  | "ultraQuality"
+  | "quality"
+  | "balanced"
+  | "performance"
+  | "ultraPerformance";
+
+/** Active upscaler metadata reported per View by `render.view_info`. */
+export interface ViewUpscalerInfo {
+  readonly backend: ProtocolUpscalerKind;
+  readonly quality: ProtocolUpscaleQuality;
+  readonly renderScale: number;
+  readonly sharpness: number;
 }
 
 /** One View of the last frame, of a Step or a Redraw, for a client that projects and unprojects points. */
@@ -258,6 +289,10 @@ export interface ViewInfo {
   readonly projection: readonly number[];
   /** The View Mode it renders in. */
   readonly mode: ViewMode;
+  /** Internal 3D render dimensions `[width, height]` when upscaling is active. */
+  readonly renderSize?: Optional<readonly number[]>;
+  /** Resolved upscaler metadata when upscaling is active on this View. */
+  readonly upscaler?: Optional<ViewUpscalerInfo>;
 }
 
 /** One Window of the App, as `render.view_info` lists it. */
@@ -427,6 +462,18 @@ declare module "@icicle-engine/core/protocol-client" {
     };
     "render.set_view_mode": {
       params: { window?: Optional<string>; camera?: Optional<EntityRef>; mode: ViewMode };
+      result: Record<never, never>;
+    };
+    "render.set_upscaling": {
+      params: {
+        window?: Optional<string>;
+        camera?: Optional<EntityRef>;
+        enabled: boolean;
+        backend?: Optional<"auto" | ProtocolUpscalerKind>;
+        quality?: Optional<ProtocolUpscaleQuality>;
+        renderScale?: Optional<number>;
+        sharpness?: Optional<number>;
+      };
       result: Record<never, never>;
     };
     "render.view_info": {

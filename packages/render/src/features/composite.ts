@@ -73,7 +73,12 @@ export function compositeFeature(
     setup(graph, context) {
       const view = source.views.find((v) => v.id === context.id);
       if (!view) throw new Error(`View "${context.id}" is not in the extracted View list`);
-      const scene = graph.published("icicle.sceneColor");
+      let scene: GraphTexture;
+      try {
+        scene = graph.published("icicle.upscaledColor") as GraphTexture;
+      } catch {
+        scene = graph.published("icicle.sceneColor");
+      }
       const { format } = view.target;
       const neutral = context.options.tonemap === "pbrNeutral";
       const cached = session.pipelines.render(`icicle.tonemap/${format}/${neutral}`, {

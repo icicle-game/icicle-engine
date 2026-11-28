@@ -36,14 +36,17 @@ struct Params {
 @group(0) @binding(4) var vis_buffer: texture_2d<u32>;
 @group(0) @binding(5) var<storage, read> visible: array<vec2u>;
 @group(0) @binding(6) var<storage, read> geometry: array<u32>;
+@group(0) @binding(7) var motion_vectors: texture_2d<f32>;
+@group(0) @binding(8) var reactive_mask: texture_2d<f32>;
 
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
   return vec4f(p, 0.0, 1.0);
 }
 
-fn texel(position: vec4f) -> vec2i {
-  return vec2i(position.xy - params.viewport.xy);
+fn texel_for(position: vec4f, dims: vec2u) -> vec2i {
+  let uv = (position.xy - params.viewport.xy) / max(params.viewport.zw, vec2f(1.0));
+  return clamp(vec2i(uv * vec2f(dims)), vec2i(0), vec2i(dims) - vec2i(1));
 }
 
 /** A display color as the target stores it: the hardware encodes an sRGB target itself. */
@@ -53,9 +56,9 @@ fn display(c: vec3f) -> vec4f {
 }
 
 @fragment fn normals(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let at = texel(position);
+  let at = texel_for(position, textureDimensions(depth));
   if (textureLoad(depth, at, 0) == 0.0) { return display(vec3f(0.0)); }
-  let n = textureLoad(normal, at, 0).xyz;
+  let n = textureLoad(normal, texel_for(position, textureDimensions(normal)), 0).xyz;
   let r = params.world_from_view;
   let world = normalize(vec3f(dot(r[0].xyz, n), dot(r[1].xyz, n), dot(r[2].xyz, n)));
   return display(world * 0.5 + 0.5);
@@ -63,7 +66,7 @@ fn display(c: vec3f) -> vec4f {
 
 /** Bright near, dark far: the distance's log between the near and far planes. */
 @fragment fn depths(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let at = texel(position);
+  let at = texel_for(position, textureDimensions(depth));
   let d = textureLoad(depth, at, 0);
   if (d == 0.0) { return display(vec3f(0.0)); }
   let ndc = vec2f(position.xy - params.viewport.xy) / params.viewport.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
@@ -86,7 +89,7 @@ fn hash_color(id: u32) -> vec3f {
 }
 
 @fragment fn instances(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let id = textureLoad(scene_id, texel(position), 0).r;
+  let id = textureLoad(scene_id, texel_for(position, textureDimensions(scene_id)), 0).r;
   if (id == 0u) { return display(vec3f(0.0)); }
   var h = id * 0x9e3779b9u;
   h ^= h >> 16u;
@@ -94,7 +97,7 @@ fn hash_color(id: u32) -> vec3f {
 }
 
 @fragment fn clusters(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let vis = textureLoad(vis_buffer, texel(position), 0).r;
+  let vis = textureLoad(vis_buffer, texel_for(position, textureDimensions(vis_buffer)), 0).r;
   if (vis == 0u) { return display(vec3f(0.0)); }
   let cluster_id = visible[(vis - 1u) >> 7u].y;
   return display(hash_color(cluster_id + 1u));
@@ -105,7 +108,7 @@ const cluster_lod_stride = 12u;
 const cluster_lod_meta_word = 10u;
 
 @fragment fn lods(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let vis = textureLoad(vis_buffer, texel(position), 0).r;
+  let vis = textureLoad(vis_buffer, texel_for(position, textureDimensions(vis_buffer)), 0).r;
   if (vis == 0u) { return display(vec3f(0.0)); }
   let cluster_id = visible[(vis - 1u) >> 7u].y;
   let lod_base = geometry[cluster_lod_stream];
@@ -122,7 +125,7 @@ const cluster_lod_meta_word = 10u;
 }
 
 @fragment fn triangles(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let vis = textureLoad(vis_buffer, texel(position), 0).r;
+  let vis = textureLoad(vis_buffer, texel_for(position, textureDimensions(vis_buffer)), 0).r;
   if (vis == 0u) { return display(vec3f(0.0)); }
   let payload = vis - 1u;
   let entry = visible[payload >> 7u];
@@ -133,6 +136,18 @@ const cluster_lod_meta_word = 10u;
   h *= 0x85ebca6bu;
   h ^= (tri + 1u) * 0xc2b2ae35u;
   return display(hash_color(h));
+}
+
+@fragment fn motion_vectors_vis(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let mv = textureLoad(motion_vectors, texel_for(position, textureDimensions(motion_vectors)), 0).xy;
+  let mag = saturate(length(mv) * 0.05);
+  let rg = clamp(mv * 0.05 + vec2f(0.5), vec2f(0.0), vec2f(1.0));
+  return display(vec3f(rg.x, rg.y, mag));
+}
+
+@fragment fn reactive_mask_vis(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let r = textureLoad(reactive_mask, texel_for(position, textureDimensions(reactive_mask)), 0).r;
+  return display(vec3f(r));
 }
 `;
 const shader: ShaderSource = {
@@ -179,6 +194,16 @@ const modes = {
     textures: ["icicle.visBuffer"] as const,
     buffers: ["icicle.visibleClusters"] as const,
   },
+  motionVectors: {
+    entryPoint: "motion_vectors_vis",
+    textures: ["icicle.motionVectors"] as const,
+    buffers: [] as const,
+  },
+  reactiveMask: {
+    entryPoint: "reactive_mask_vis",
+    textures: ["icicle.reactiveMask"] as const,
+    buffers: [] as const,
+  },
 } as const;
 const bindings: Record<string, number> = {
   "icicle.sceneDepth": 1,
@@ -187,6 +212,8 @@ const bindings: Record<string, number> = {
   "icicle.visBuffer": 4,
   "icicle.visibleClusters": 5,
   "icicle.geometryPool": 6,
+  "icicle.motionVectors": 7,
+  "icicle.reactiveMask": 8,
 };
 
 /** The distance ahead of the View to depth `d` on its axis; `viewFromClip` is column-major. */
@@ -342,7 +369,9 @@ struct ProbeOut {
 }
 ${displayFnWesl}
 @fragment fn fs(in: ProbeOut) -> @location(0) vec4f {
-  let at = vec2i(in.clip.xy - params.viewport.xy);
+  let depth_dims = textureDimensions(scene_depth);
+  let depth_uv = (in.clip.xy - params.viewport.xy) / max(params.viewport.zw, vec2f(1.0));
+  let at = clamp(vec2i(depth_uv * vec2f(depth_dims)), vec2i(0), vec2i(depth_dims) - vec2i(1));
   if (in.clip.z < textureLoad(scene_depth, at, 0)) { discard; }
   if (in.probe_meta.w != 0u) { return display(vec3f(0.95, 0.12, 0.12)); }
   let dims = vec3u(ddgi.grid_dims.xyz);

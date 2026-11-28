@@ -12,6 +12,8 @@ import {
   type Init,
   i32,
   mat4x4f,
+  type NativeUpscaler,
+  type NativeUpscalerContext,
   type Optional,
   type Plugin,
   query,
@@ -19,11 +21,15 @@ import {
   Transform,
   TransformPlugin,
   type Tuple,
+  type UpscaleQuality,
+  type UpscalerKind,
   u32,
   vec4f,
   type World,
 } from "@icicle-engine/core";
 import type { RenderPath, View } from "@icicle-engine/gpu";
+
+export type { NativeUpscaler, NativeUpscalerContext };
 
 /**
  * How a Camera maps view space to clip space, independent of the Render Path it runs. View space
@@ -194,6 +200,17 @@ export function clipFromWorld({
   return out;
 }
 
+/** Resolved upscaling configuration active on a 3D CameraView this frame. */
+export interface ResolvedUpscaling {
+  readonly backend: UpscalerKind;
+  readonly quality: UpscaleQuality;
+  readonly renderScale: number;
+  readonly sharpness: number;
+  readonly mipBias: number;
+  readonly jitterPhaseCount: number;
+  readonly temporal: boolean;
+}
+
 /** One Camera's View this frame, as the render side keeps it after Extract. */
 export interface CameraView extends View {
   readonly camera: Entity;
@@ -205,10 +222,24 @@ export interface CameraView extends View {
   /** Premultiplied; undefined when the View keeps what earlier Views drew. */
   readonly clearColor: Optional<[number, number, number, number]>;
   readonly layers: number;
-  /** Clip from view, column-major like a WGSL `mat4x4f`. */
+  /** Unjittered clip from view, column-major like a WGSL `mat4x4f`. */
   readonly projection: readonly number[];
   /** World from view: the Camera's GlobalTransform, row-major 3x4. */
   readonly transform: readonly number[];
+  /** Internal 3D render dimensions `[width, height]` when upscaling is active; omitted otherwise. */
+  readonly renderSize?: Optional<readonly [number, number]>;
+  /** Canonical sub-pixel Halton geometry offset `[jx, jy]` in render pixels; omitted when unjittered. */
+  readonly jitterPx?: Optional<readonly [number, number]>;
+  /** Jittered clip-from-view projection matrix used by main 3D raster and resolve passes. */
+  readonly jitteredProjection?: Optional<readonly number[]>;
+  /** Previous rendered Step's world-from-view transform (row-major 3x4). */
+  readonly prevTransform?: Optional<readonly number[]>;
+  /** Previous rendered Step's unjittered clip-from-view projection matrix. */
+  readonly prevProjection?: Optional<readonly number[]>;
+  /** True on the first frame, after a size or backend change, or after a camera cut. */
+  readonly resetHistory?: Optional<boolean>;
+  /** Resolved upscaling settings for this View when upscaling is enabled. */
+  readonly upscaling?: Optional<ResolvedUpscaling>;
 }
 
 export interface ViewTargets {

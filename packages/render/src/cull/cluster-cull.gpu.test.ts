@@ -276,6 +276,8 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
     features: [
       ...fp.features,
       compositeFeature(session, viewsObj),
+      { id: "icicle.motion_vectors", setup() {} },
+      { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },
       { id: "icicle.highlight", setup() {} },

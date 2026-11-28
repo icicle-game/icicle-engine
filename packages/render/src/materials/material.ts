@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue } from "@icicle-engine/core";
+import type { JsonObject, JsonValue, Optional } from "@icicle-engine/core";
 import { defaultOf } from "./material-schema.ts";
 import type { ShadingModel } from "./shading-model.ts";
 
@@ -14,6 +14,11 @@ export interface RenderState {
    * Material's header, so it never splits a Draw Bucket.
    */
   readonly additive: boolean;
+  /**
+   * Marks pixels drawn with this Material as temporally reactive (automatically set when a Material
+   * samples an offscreen `icicle.image:*` target).
+   */
+  readonly reactive?: Optional<boolean>;
 }
 
 const object = (properties: JsonObject): JsonObject => ({

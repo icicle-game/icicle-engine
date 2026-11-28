@@ -1,0 +1,448 @@
+import {
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  type Host,
+  InspectionPlugin,
+  memoryAssetSource,
+  type NativeUpscaler,
+  type NativeUpscalerConfig,
+  type NativeUpscalerDispatchInputs,
+  type PresentationTarget,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
+import { describe, expect, test, vi } from "vitest";
+import { camera3d } from "../extract/camera.ts";
+import { MeshRenderer } from "../extract/mesh-renderer.ts";
+import { RenderPlugins } from "../extract/render-plugins.ts";
+import { RenderViews } from "../extract/views.ts";
+import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
+
+/** Encodes a front-facing quad mesh referencing `materialRef`. */
+function makeQuadMesh(materialRef: string, halfSize = 1.4): BakedMesh {
+  const s = halfSize;
+  return {
+    bounds: new Float32Array([-s, -s, -0.01, s, s, 0.01]),
+    sections: [{ material: materialRef, firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 4, 2]),
+    clusterBounds: new Float32Array([0, 0, 0, s * 1.5, 0, 0, 1, 0.1]),
+    clusterVertices: new Uint32Array([0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3]),
+    positions: new Float32Array([-s, -s, 0, s, -s, 0, s, s, 0, -s, s, 0]),
+    normals: new Float32Array(Array.from({ length: 4 }, () => [0, 0, 1, 1, 0, 0, 1]).flat()),
+    attributes: new Uint32Array(12),
+  };
+}
+
+const TestAssetsPlugin = definePlugin({
+  name: "acme.upscaleAssets",
+  register: [
+    memoryAssetSource("acme.upscaleFiles", {
+      "red.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:red.imaterial", 1.2)),
+      "blue.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:blue.imaterial", 1.2)),
+      "red.imaterial": JSON.stringify({
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [0.9, 0.25, 0.15, 1] },
+      }),
+      "blue.imaterial": JSON.stringify({
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [0.15, 0.45, 0.95, 1] },
+      }),
+    }),
+  ],
+});
+
+async function startScene(options?: {
+  readonly width?: number;
+  readonly height?: number;
+  readonly upscaler?: NativeUpscaler;
+  readonly presented?: PresentationTarget;
+}) {
+  const width = options?.width ?? 64;
+  const height = options?.height ?? 64;
+  const images = new Map<
+    string,
+    { readonly width: number; readonly height: number; readonly data: Uint8Array }
+  >();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    ...(options?.upscaler ? { upscaler: options.upscaler } : {}),
+    ...(options?.presented ? { presentationTargets: new Map([["main", options.presented]]) } : {}),
+    async writeImage(path, image) {
+      images.set(path, {
+        width: image.width,
+        height: image.height,
+        data: new Uint8Array(image.data),
+      });
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, TestAssetsPlugin],
+    host,
+    configure: { "icicle.render": { width, height } },
+  });
+  await app.start();
+
+  const redMesh = app.assets.load("icicle.mesh:red.mesh");
+  const blueMesh = app.assets.load("icicle.mesh:blue.mesh");
+  const cam = app.world.spawn(...camera3d({ clearColor: [0.04, 0.06, 0.1, 1] }), [
+    Transform,
+    { translation: [0, 0, 4] },
+  ]);
+  // Two quads at slightly different positions so edges fall across sub-pixel boundaries.
+  const red = app.world.spawn(
+    [MeshRenderer, { mesh: redMesh }],
+    [Transform, { translation: [-0.8, 0.0, 0], scale: [0.6, 0.8, 1] }],
+  );
+  const blue = app.world.spawn(
+    [MeshRenderer, { mesh: blueMesh }],
+    [Transform, { translation: [0.85, 0.05, 0.2], scale: [0.55, 0.75, 1] }],
+  );
+  const client = createInspectionClient(serveInspection(app));
+
+  await app.assets.settled();
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+  return { app, client, cam, red, blue, images };
+}
+
+function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += Math.abs((a[i] as number) - (b[i] as number));
+  return sum / a.length;
+}
+
+describe("upscaling pipeline", () => {
+  test("disabled upscaling incurs zero passes and calls PresentationTarget.present() on presented windows", async () => {
+    const present = vi.fn();
+    let tex: GPUTexture | undefined;
+    const target: PresentationTarget = {
+      canvas: { width: 32, height: 32 } as HTMLCanvasElement,
+      configure(cfg) {
+        tex?.destroy();
+        tex = cfg.device.createTexture({
+          size: [32, 32],
+          format: cfg.format,
+          usage: cfg.usage ?? GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+      },
+      unconfigure() {
+        tex?.destroy();
+        tex = undefined;
+      },
+      getCurrentTexture() {
+        return tex as GPUTexture;
+      },
+      present,
+    };
+
+    const { app, client } = await startScene({ width: 32, height: 32, presented: target });
+    expect(present).toHaveBeenCalled();
+
+    const snap = await client.call("render.graph_snapshot", {});
+    expect(snap.passes.some((p) => p.feature === "icicle.motion_vectors")).toBe(false);
+    expect(snap.passes.some((p) => p.feature === "icicle.upscale")).toBe(false);
+
+    tex?.destroy();
+    await app.dispose();
+  });
+
+  test("wgsl-fsr1 upscales from half renderScale with optional RCAS sharpening", async () => {
+    const { app, client, images } = await startScene({ width: 64, height: 64 });
+
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr1",
+      renderScale: 0.5,
+      sharpness: 0,
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    const soft = await client.call("render.screenshot", { path: "fsr1-soft.png" });
+    expect(soft.likelyBlank).toBe(false);
+    expect(soft.width).toBe(64);
+    expect(soft.height).toBe(64);
+    const snap = await client.call("render.graph_snapshot", {});
+    expect(snap.passes.some((p) => p.id.includes("upscale.fsr1.easu"))).toBe(true);
+    expect(snap.passes.some((p) => p.id.includes("upscale.rcas"))).toBe(false);
+
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr1",
+      renderScale: 0.5,
+      sharpness: 0.7,
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    const sharp = await client.call("render.screenshot", { path: "fsr1-sharp.png" });
+    expect(sharp.likelyBlank).toBe(false);
+    const sharpSnap = await client.call("render.graph_snapshot", {});
+    expect(sharpSnap.passes.some((p) => p.id.includes("upscale.rcas"))).toBe(true);
+
+    const softData = images.get("fsr1-soft.png")?.data;
+    const sharpData = images.get("fsr1-sharp.png")?.data;
+    expect(softData).toBeDefined();
+    expect(sharpData).toBeDefined();
+    expect(meanAbsDiff(softData as Uint8Array, sharpData as Uint8Array)).toBeGreaterThan(0.05);
+
+    await app.dispose();
+  });
+
+  test("wgsl-fsr converges over multi-frame jitter, stays stable, resets cleanly and preserves history on screenshot", async () => {
+    const { app, client, images } = await startScene({ width: 64, height: 64 });
+
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr",
+      renderScale: 0.5,
+      sharpness: 0.2,
+    });
+
+    // Warm up temporal pipelines.
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+
+    // Accumulate 8 jittered frames on a static scene.
+    for (let i = 0; i < 8; i++) app.step(1 / 60);
+    const shotA = await client.call("render.screenshot", { path: "fsr-a.png" });
+    expect(shotA.likelyBlank).toBe(false);
+
+    // Calling screenshot must NOT advance jitter phase or mutate temporal history.
+    const viewsRes = app.world.resource(RenderViews);
+    expect(viewsRes).toBeDefined();
+    const jitterBeforeShot = viewsRes?.views[0]?.jitterPx;
+    const shotRepeat = await client.call("render.screenshot", { path: "fsr-a-repeat.png" });
+    expect(viewsRes?.views[0]?.jitterPx).toEqual(jitterBeforeShot);
+    expect(shotRepeat.pixelHash).toBe(shotA.pixelHash);
+
+    // One more real Step on the converged static scene should remain highly stable.
+    app.step(1 / 60);
+    expect(viewsRes?.views[0]?.jitterPx).not.toEqual(jitterBeforeShot);
+    await client.call("render.screenshot", { path: "fsr-b.png" });
+    const imgA = images.get("fsr-a.png")?.data as Uint8Array;
+    const imgB = images.get("fsr-b.png")?.data as Uint8Array;
+    const diff = meanAbsDiff(imgA, imgB);
+    expect(diff).toBeLessThan(3.0);
+
+    // Reconfiguring triggers resetHistory cleanly without error or blank frame.
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr",
+      quality: "quality",
+      sharpness: 0,
+    });
+    expect(viewsRes?.views[0]?.resetHistory).toBe(true);
+    app.step(1 / 60);
+    const shotReset = await client.call("render.screenshot", { path: "fsr-reset.png" });
+    expect(shotReset.likelyBlank).toBe(false);
+
+    await app.dispose();
+  });
+
+  test("Host.upscaler uses externalPass with canonical dispatch inputs and falls back to wgsl-fsr when unsupported", async () => {
+    let supported = true;
+    const createdConfigs: NativeUpscalerConfig[] = [];
+    const dispatches: NativeUpscalerDispatchInputs[] = [];
+    let deviceRef: GPUDevice | undefined;
+
+    let clearPipe: GPUComputePipeline | undefined;
+    const mockNative: NativeUpscaler = {
+      kind: "xess",
+      capabilities: {
+        kind: "xess",
+        displayName: "Mock Native Upscaler",
+        temporal: true,
+        supportsDynamicResolution: true,
+        supportsReactiveMask: true,
+        supportsExposureTexture: false,
+        supportsAutoExposure: false,
+        supportsSharpness: true,
+        preservesAlpha: true,
+        requiresCameraParams: true,
+      },
+      isSupported: () => supported,
+      queryOptimalResolution: ({ outputWidth, outputHeight }) => ({
+        renderWidth: Math.max(1, Math.round(outputWidth * 0.5)),
+        renderHeight: Math.max(1, Math.round(outputHeight * 0.5)),
+        minRenderWidth: 1,
+        minRenderHeight: 1,
+        maxRenderWidth: outputWidth,
+        maxRenderHeight: outputHeight,
+        recommendedMipBias: -1,
+        jitterPhaseCount: 16,
+      }),
+      createContext(device, config) {
+        deviceRef = device;
+        createdConfigs.push(config);
+        return {
+          evaluate(inputs) {
+            dispatches.push(inputs);
+            clearPipe ??= device.createComputePipeline({
+              layout: "auto",
+              compute: {
+                module: device.createShaderModule({
+                  code: /* wgsl */ `
+                    @group(0) @binding(0) var dst: texture_storage_2d<rgba16float, write>;
+                    @compute @workgroup_size(8, 8)
+                    fn main(@builtin(global_invocation_id) id: vec3u) {
+                      let d = textureDimensions(dst);
+                      if (id.x < d.x && id.y < d.y) {
+                        textureStore(dst, id.xy, vec4f(0.1, 0.7, 0.3, 1.0));
+                      }
+                    }
+                  `,
+                }),
+                entryPoint: "main",
+              },
+            });
+            const enc = device.createCommandEncoder({ label: "mock-native-upscale" });
+            const pass = enc.beginComputePass();
+            pass.setPipeline(clearPipe);
+            pass.setBindGroup(
+              0,
+              device.createBindGroup({
+                layout: clearPipe.getBindGroupLayout(0),
+                entries: [{ binding: 0, resource: inputs.output.createView() }],
+              }),
+            );
+            pass.dispatchWorkgroups(
+              Math.ceil(inputs.displaySize[0] / 8),
+              Math.ceil(inputs.displaySize[1] / 8),
+            );
+            pass.end();
+            device.queue.submit([enc.finish()]);
+          },
+          destroy: vi.fn(),
+        };
+      },
+    };
+
+    const { app, client } = await startScene({ width: 64, height: 64, upscaler: mockNative });
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "performance",
+      sharpness: 0.3,
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    expect(deviceRef).toBeDefined();
+    expect(createdConfigs).toHaveLength(1);
+    expect(createdConfigs[0]).toMatchObject({
+      renderSize: [32, 32],
+      displaySize: [64, 64],
+      colorFormat: "rgba16float",
+      depthFormat: "depth32float",
+      motionFormat: "rg16float",
+      hdr: true,
+      depthInverted: true,
+    });
+    expect(dispatches.length).toBeGreaterThanOrEqual(2);
+    const last = dispatches.at(-1);
+    expect(last).toBeDefined();
+    if (!last) return;
+    expect(last.renderSize).toEqual([32, 32]);
+    expect(last.displaySize).toEqual([64, 64]);
+    expect(last.motionVectorScale).toEqual([1, 1]);
+    expect(last.cameraNear).toBeCloseTo(0.1, 3);
+    expect(last.cameraFar).toBeCloseTo(1000, 1);
+    expect(last.cameraFovY).toBeCloseTo(Math.PI / 4, 3);
+    expect(last.sharpness).toBeCloseTo(0.3, 4);
+    expect(last.reactiveMask).toBeDefined();
+
+    const snap = await client.call("render.graph_snapshot", {});
+    expect(snap.passes.some((p) => p.kind === "external" && p.feature === "icicle.upscale")).toBe(
+      true,
+    );
+    await app.dispose();
+
+    // Unsupported native upscaler must fall back to wgsl-fsr without calling createContext.
+    supported = false;
+    const prevCreated = createdConfigs.length;
+    const fallbackScene = await startScene({ width: 64, height: 64, upscaler: mockNative });
+    await fallbackScene.client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "performance",
+    });
+    fallbackScene.app.step(1 / 60);
+    await fallbackScene.client.call("render.ready", {});
+    fallbackScene.app.step(1 / 60);
+    expect(createdConfigs.length).toBe(prevCreated);
+    const fbSnap = await fallbackScene.client.call("render.graph_snapshot", {});
+    expect(fbSnap.passes.some((p) => p.id.includes("upscale.fsr.accumulate"))).toBe(true);
+    await fallbackScene.app.dispose();
+  });
+
+  test("grid, debug_draw and view_mode (including motionVectors & reactiveMask) align cleanly at renderScale < 1", async () => {
+    const { app, client, images } = await startScene({ width: 64, height: 64 });
+
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "wgsl-fsr",
+      renderScale: 0.5,
+    });
+    await client.call("render.set_grid", { grid: { plane: "xz", cell: 1, subdivisions: 10 } });
+    await client.call("render.debug_draw", {
+      layer: "axes",
+      shapes: [
+        {
+          kind: "polyline",
+          points: [
+            [-2, -1, 0],
+            [2, 1, 0],
+          ],
+          color: [0, 1, 0, 1],
+          depthTest: true,
+        },
+      ],
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    // Depth view mode must cover the full 64x64 display (the right-hand blue quad extends into x > 32, y > 32).
+    await client.call("render.set_view_mode", { mode: "depth" });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    await client.call("render.screenshot", { path: "depth-scaled.png" });
+    const depthImg = images.get("depth-scaled.png")?.data;
+    expect(depthImg).toBeDefined();
+    // Sample a pixel in the lower-right quadrant on the blue quad (x=42, y=38) — must be non-black!
+    const brOffset = (38 * 64 + 42) * 4;
+    expect(depthImg?.[brOffset] as number).toBeGreaterThan(20);
+
+    // MotionVectors and ReactiveMask debug modes must render cleanly without validation errors.
+    await client.call("render.set_view_mode", { mode: "motionVectors" });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    const mvShot = await client.call("render.screenshot", { path: "mv-scaled.png" });
+    expect(mvShot.failedPipelines).toBeUndefined();
+    // Neutral zero motion encodes to ~0.5 (128 sRGB / ~188 encoded) in R and G.
+    expect(mvShot.meanColor[0] as number).toBeGreaterThan(80);
+    expect(mvShot.meanColor[1] as number).toBeGreaterThan(80);
+
+    await client.call("render.set_view_mode", { mode: "reactiveMask" });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    const reactShot = await client.call("render.screenshot", { path: "reactive-scaled.png" });
+    expect(reactShot.failedPipelines).toBeUndefined();
+
+    await app.dispose();
+  });
+});
