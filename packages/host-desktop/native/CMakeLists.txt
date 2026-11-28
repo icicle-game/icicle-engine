@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(icicle_host_desktop LANGUAGES CXX)
+project(icicle_host_desktop LANGUAGES C CXX)
 
 if(APPLE)
   enable_language(OBJCXX)
@@ -8,6 +8,27 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+include(FetchContent)
+
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+if(UNIX AND NOT APPLE)
+  set(GLFW_BUILD_X11 ON CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+endif()
+
+FetchContent_Declare(
+  glfw
+  GIT_REPOSITORY https://github.com/glfw/glfw.git
+  GIT_TAG 3.4
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(glfw)
 
 if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
   execute_process(
@@ -23,7 +44,7 @@ endif()
 
 set(ICICLE_DESKTOP_SOURCES
   src/addon.cpp
-  src/window_sdl3.cpp
+  src/window_glfw.cpp
   src/vulkan_probe.cpp
   src/vulkan_compute_upscaler.cpp
   src/upscaler_registry.cpp
@@ -62,6 +83,8 @@ if(MSVC)
 else()
   target_compile_options(icicle_desktop PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+target_link_libraries(icicle_desktop PRIVATE glfw)
 
 if(UNIX AND NOT APPLE)
   target_link_libraries(icicle_desktop PRIVATE dl)

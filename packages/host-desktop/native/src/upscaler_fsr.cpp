@@ -1,15 +1,22 @@
 #include "upscaler_common.h"
 
 #include "dynlib.h"
+#include "sha256.h"
 #include "vulkan_compute_upscaler.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <sstream>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 namespace icicle::desktop {
 namespace {
 
-// AMD FidelityFX SDK 2.4.0 (FSR 4.1.2 / 3.1.6) 5-function C API.
+// Official AMD FidelityFX SDK 2.4.0 (FSR 4.1.2 / 3.1.6) 5-function C API.
+// External shared libraries are ONLY loaded after canonical-path, permission, and SHA-256 verification.
 using ffxReturnCode_t = uint32_t;
 using ffxContext = void*;
 constexpr ffxReturnCode_t FFX_API_RETURN_OK = 0;
@@ -23,6 +30,7 @@ using PFN_ffxDispatch = ffxReturnCode_t (*)(ffxContext*, const void*);
 struct FfxApi {
   DynLibHandle lib = nullptr;
   std::string loadedPath;
+  std::string verifiedSha256;
   PFN_ffxCreateContext createContext = nullptr;
   PFN_ffxDestroyContext destroyContext = nullptr;
   PFN_ffxConfigure configure = nullptr;
@@ -30,46 +38,84 @@ struct FfxApi {
   PFN_ffxDispatch dispatch = nullptr;
 };
 
-bool tryLoadFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
+bool verifyTrustedSharedLibrary(
+    const std::string& rawPath,
+    const std::string& expectedSha256,
+    std::string& canonicalOut,
+    std::string& computedShaOut,
+    std::string& reasonOut) {
+  if (rawPath.empty()) {
+    reasonOut = "Empty FSR3 library path";
+    return false;
+  }
+  if (expectedSha256.size() != 64) {
+    reasonOut =
+        "Refused untrusted external FSR3 library (" + rawPath +
+        "): explicit 64-hex SHA-256 pin (ICICLE_FSR3_SHA256) is required";
+    return false;
+  }
+
+  std::error_code ec;
+  std::filesystem::path p(rawPath);
+  if (!p.is_absolute()) {
+    reasonOut = "Refused untrusted external FSR3 library (" + rawPath +
+                "): absolute canonical path required";
+    return false;
+  }
+  std::filesystem::path canonical = std::filesystem::canonical(p, ec);
+  if (ec || !std::filesystem::is_regular_file(canonical, ec)) {
+    reasonOut = "External FSR3 library not found or not a regular file: " + rawPath;
+    return false;
+  }
+
+#if !defined(_WIN32)
+  struct stat st {};
+  if (stat(canonical.c_str(), &st) != 0) {
+    reasonOut = "Unable to stat external FSR3 library: " + canonical.string();
+    return false;
+  }
+  if ((st.st_mode & 0022) != 0) {
+    reasonOut = "Refused untrusted external FSR3 library (" + canonical.string() +
+                "): file must not be group/world-writable";
+    return false;
+  }
+#endif
+
+  std::string actualHex;
+  if (!sha256FileHex(canonical.string(), actualHex, reasonOut)) {
+    return false;
+  }
+  if (!constantTimeHexEquals(actualHex, expectedSha256)) {
+    reasonOut = "Refused untrusted external FSR3 library (" + canonical.string() +
+                "): SHA-256 mismatch (got " + actualHex + ")";
+    return false;
+  }
+
+  canonicalOut = canonical.string();
+  computedShaOut = actualHex;
+  return true;
+}
+
+bool tryLoadVerifiedFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
 #if defined(_WIN32)
-  std::vector<std::string> candidates;
-  if (const char* envPath = std::getenv("ICICLE_FSR_DLL"); envPath && envPath[0] != '\0') {
-    candidates.emplace_back(envPath);
-  }
-  candidates.emplace_back("amd_fidelityfx_loader_vk.dll");
-  candidates.emplace_back("amd_fidelityfx_loader_dx12.dll");
-  for (const auto& path : candidates) {
-    api.lib = openDynLib(path.c_str());
-    if (api.lib) {
-      api.loadedPath = path;
-      break;
-    }
-  }
-  if (!api.lib) {
-    reasonOut = "AMD FidelityFX loader DLL (amd_fidelityfx_loader_vk.dll / _dx12.dll) not found";
+  const char* envLib = std::getenv("ICICLE_FSR_DLL");
+  const char* envSha = std::getenv("ICICLE_FSR3_SHA256");
+  if (!envLib || envLib[0] == '\0') {
+    reasonOut =
+        "No pinned external AMD FidelityFX DLL configured (set ICICLE_FSR_DLL + ICICLE_FSR3_SHA256)";
     return false;
   }
 #elif defined(__linux__)
   if (requireFsr4) {
     reasonOut =
-        "AMD FSR 4 signed binaries are Windows-only; use FSR 3.1.6 (libicicle_fsr3_vk.so) or WGSL FSR on Linux";
+        "AMD FSR 4 signed binaries are Windows-only; use built-in Vulkan Compute FSR 3 or WGSL FSR on Linux";
     return false;
   }
-  std::vector<std::string> candidates;
-  if (const char* envPath = std::getenv("ICICLE_FSR3_SO"); envPath && envPath[0] != '\0') {
-    candidates.emplace_back(envPath);
-  }
-  candidates.emplace_back("libffx_fsr3_vk.so");
-  candidates.emplace_back("libicicle_fsr3_vk.so");
-  for (const auto& path : candidates) {
-    api.lib = openDynLib(path.c_str());
-    if (api.lib) {
-      api.loadedPath = path;
-      break;
-    }
-  }
-  if (!api.lib) {
-    reasonOut = "libicicle_fsr3_vk.so not present; falling back to built-in WGSL FSR";
+  const char* envLib = std::getenv("ICICLE_FSR3_SO");
+  const char* envSha = std::getenv("ICICLE_FSR3_SHA256");
+  if (!envLib || envLib[0] == '\0') {
+    reasonOut =
+        "No pinned external FidelityFX library configured; using built-in Vulkan Compute FSR 3";
     return false;
   }
 #else
@@ -79,13 +125,28 @@ bool tryLoadFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
   return false;
 #endif
 
+  std::string canonical;
+  std::string sha;
+  if (!verifyTrustedSharedLibrary(
+          envLib, envSha ? std::string(envSha) : std::string(), canonical, sha, reasonOut)) {
+    return false;
+  }
+
+  api.lib = openDynLib(canonical.c_str());
+  if (!api.lib) {
+    reasonOut = "Failed to load verified FidelityFX library (" + canonical + "): " + lastDynLibError();
+    return false;
+  }
+  api.loadedPath = canonical;
+  api.verifiedSha256 = sha;
+
   api.createContext = loadDynSym<PFN_ffxCreateContext>(api.lib, "ffxCreateContext");
   api.destroyContext = loadDynSym<PFN_ffxDestroyContext>(api.lib, "ffxDestroyContext");
   api.configure = loadDynSym<PFN_ffxConfigure>(api.lib, "ffxConfigure");
   api.query = loadDynSym<PFN_ffxQuery>(api.lib, "ffxQuery");
   api.dispatch = loadDynSym<PFN_ffxDispatch>(api.lib, "ffxDispatch");
   if (!api.createContext || !api.destroyContext || !api.dispatch || !api.query || !api.configure) {
-    reasonOut = "FidelityFX library missing required ffx* C entry points";
+    reasonOut = "Verified FidelityFX library missing required ffx* C entry points";
     closeDynLib(api.lib);
     api.lib = nullptr;
     return false;
@@ -94,7 +155,8 @@ bool tryLoadFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
   return true;
 }
 
-std::string summarizeFsrHardware(const VulkanProbeReport& vk, bool requireAmd, bool& hardwareMatchOut) {
+std::string summarizeFsrHardware(
+    const VulkanProbeReport& vk, bool requireAmd, bool& hardwareMatchOut) {
   hardwareMatchOut = false;
   for (const auto& d : vk.devices) {
     if (d.deviceType == "cpu") continue;
@@ -131,7 +193,8 @@ class FsrContext final : public INativeUpscalerContext {
     return UpscalerEvaluateResult{
         true,
         false,
-        "FidelityFX loader ready; awaiting native Vulkan/D3D12 command buffer binding",
+        "SHA-256 verified FidelityFX loader ready (" + api_.verifiedSha256.substr(0, 12) +
+            "...); awaiting native Vulkan/D3D12 command buffer binding",
     };
   }
 
@@ -181,7 +244,7 @@ class FsrBackend final : public INativeUpscalerBackend {
     e.kind = kind();
     e.displayName = fsr4_ ? "AMD FSR 4 (FidelityFX SDK)" : "AMD FSR 3.1 (Vulkan Compute)";
 #if defined(_WIN32)
-    e.libraryName = "amd_fidelityfx_loader_vk.dll / amd_fidelityfx_loader_dx12.dll";
+    e.libraryName = "amd_fidelityfx_loader_vk.dll (SHA-256 verified)";
 #else
     e.libraryName = fsr4_ ? "amd_fidelityfx_loader_dx12.dll (Windows-only)" : "builtin-vulkan-compute";
 #endif
@@ -200,14 +263,14 @@ class FsrBackend final : public INativeUpscalerBackend {
 
     FfxApi api{};
     std::string reason;
-    if (tryLoadFfx(fsr4_, api, reason)) {
+    if (tryLoadVerifiedFfx(fsr4_, api, reason)) {
       e.libraryPath = api.loadedPath;
       e.available = e.hardwareMatch;
       e.reason = e.available
-          ? "Ready (" + api.loadedPath + ")"
-          : "FidelityFX loader present but hardware requirements not met";
+          ? "Ready (SHA-256 verified " + api.loadedPath + ")"
+          : "Verified FidelityFX loader present but hardware requirements not met";
       closeDynLib(api.lib);
-    } else if (!fsr4_ && e.hardwareMatch) {
+    } else if (!fsr4_ && e.hardwareMatch && reason.rfind("Refused untrusted", 0) != 0) {
       e.libraryName = "builtin-vulkan-compute";
       e.libraryPath = "vulkan-compute-spirv";
       e.supportsReactiveMask = false;
@@ -215,7 +278,7 @@ class FsrBackend final : public INativeUpscalerBackend {
       e.supportsAutoExposure = false;
       e.supportsSharpness = true;
       e.available = true;
-      e.reason = "Ready (native Vulkan Compute temporal upscaler on " + e.hardwareDetails + ")";
+      e.reason = "Ready (built-in Vulkan Compute temporal upscaler on " + e.hardwareDetails + ")";
     } else {
       e.available = false;
       e.reason = reason;
@@ -227,8 +290,12 @@ class FsrBackend final : public INativeUpscalerBackend {
       const UpscalerCreateParams& params, std::string& errorOut) const override {
     FfxApi api{};
     std::string ffxErr;
-    if (tryLoadFfx(fsr4_, api, ffxErr)) {
+    if (tryLoadVerifiedFfx(fsr4_, api, ffxErr)) {
       return std::make_unique<FsrContext>(std::move(api), params);
+    }
+    if (ffxErr.rfind("Refused untrusted", 0) == 0) {
+      errorOut = ffxErr;
+      return nullptr;
     }
     if (!fsr4_) {
       auto vkUpscaler = VulkanComputeUpscaler::create(

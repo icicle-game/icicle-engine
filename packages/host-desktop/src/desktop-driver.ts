@@ -79,7 +79,7 @@ export interface RunDesktopAppResult {
 }
 
 /**
- * Boots an App on the native desktop Host, runs its real-time SDL3 event + step + present loop,
+ * Boots an App on the native desktop Host, runs its real-time GLFW event + step + present loop,
  * and optionally exposes the Inspection Protocol over local HTTP (writing `.icicle/endpoint.json`)
  * so the Editor and MCP clients can attach to the running native desktop process.
  */

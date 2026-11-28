@@ -18,14 +18,14 @@ import {
 import { createDesktopNativeUpscaler } from "./native-upscaler.ts";
 
 export interface DesktopHostOptions extends Omit<NodeHostOptions, "adapter"> {
-  /** Native SDL3 window registry id; defaults to `"main"`. */
+  /** Native GLFW window registry id; defaults to `"main"`. */
   readonly id?: Optional<string>;
   readonly title?: Optional<string>;
   readonly width?: Optional<number>;
   readonly height?: Optional<number>;
   readonly resizable?: Optional<boolean>;
   readonly highDpi?: Optional<boolean>;
-  /** When true, runs SDL3 in headless dummy mode and hides the native window. */
+  /** When true, runs GLFW on its built-in null platform and hides the native window. */
   readonly headless?: Optional<boolean>;
   /** WebGPU adapter selection; defaults to `"hardware"` for real desktop GPU execution. */
   readonly adapter?: Optional<"hardware" | "software">;
@@ -45,16 +45,20 @@ export interface DesktopWindowHandle {
   readonly uploadedFrames: number;
   readonly rendererName: string;
   readonly closeRequested: boolean;
+  setTitle(title: string): boolean;
+  setSize(width: number, height: number): boolean;
+  getClipboardText(): string;
+  setClipboardText(text: string): boolean;
 }
 
 export interface DesktopHostHandle {
   readonly host: Host;
   readonly window: DesktopWindowHandle;
-  /** Polls SDL3 events, updates window metrics/close state, and queues HostInput events. */
+  /** Polls GLFW events, updates window metrics/close state, and queues HostInput events. */
   pollEvents(): NativePollResult;
-  /** Waits for pending GPU readback slots and uploads the latest rendered frame to SDL3. */
+  /** Waits for pending GPU readback slots and uploads the latest rendered frame to GLFW. */
   flushPresent(): Promise<void>;
-  /** Releases GPU backing textures and destroys the SDL3 native window. */
+  /** Releases GPU backing textures and destroys the GLFW native window. */
   dispose(): void;
 }
 
@@ -98,14 +102,11 @@ const isFourByteColorFormat = (format: GPUTextureFormat): boolean =>
 
 /**
  * Creates a native desktop Host combining Node 24 (`worker_threads`, Dawn WebGPU, `node-io`),
- * an SDL3 native window (`PresentationTarget` + `HostInput` + IME/Cursor), and the cross-vendor
- * native upscaler adapter.
+ * a GLFW 3.4 native window (`PresentationTarget` + `HostInput` + clipboard/cursor/IME), and
+ * the cross-vendor native upscaler adapter.
  */
 export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHostHandle {
   const headless = options.headless ?? false;
-  if (headless && !process.env.SDL_VIDEODRIVER) {
-    process.env.SDL_VIDEODRIVER = "dummy";
-  }
 
   const addon = options.addon ?? loadDesktopNativeAddon();
   const nativeWindowId = options.id ?? "main";
@@ -223,7 +224,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     );
   };
 
-  const uploadLatestToSdl = (incrementFrame: boolean): void => {
+  const uploadLatestToGlfw = (incrementFrame: boolean): void => {
     if (disposed) return;
     const latest = backing?.latest;
     const hasPixels =
@@ -307,7 +308,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     present(): void {
       if (disposed) return;
       if (backing) enqueueReadback(backing);
-      uploadLatestToSdl(true);
+      uploadLatestToGlfw(true);
     },
   };
 
@@ -399,6 +400,22 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     get closeRequested(): boolean {
       return closeRequested;
     },
+    setTitle(title: string): boolean {
+      if (disposed) return false;
+      return addon.setWindowTitle?.(nativeWindowId, title) ?? false;
+    },
+    setSize(width: number, height: number): boolean {
+      if (disposed) return false;
+      return addon.setWindowSize?.(nativeWindowId, width, height) ?? false;
+    },
+    getClipboardText(): string {
+      if (disposed) return "";
+      return addon.getClipboardText?.(nativeWindowId) ?? "";
+    },
+    setClipboardText(text: string): boolean {
+      if (disposed) return false;
+      return addon.setClipboardText?.(nativeWindowId, text) ?? false;
+    },
   };
 
   return {
@@ -411,7 +428,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
       if (inFlight.length > 0) {
         await Promise.allSettled(inFlight);
       }
-      uploadLatestToSdl(false);
+      uploadLatestToGlfw(false);
     },
     dispose(): void {
       if (disposed) return;

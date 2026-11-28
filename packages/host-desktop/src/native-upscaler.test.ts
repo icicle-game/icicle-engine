@@ -23,8 +23,9 @@ function makeMockAddon(
       napiVersion: 9,
       platform: "win32",
       arch: "x64",
-      sdlLoaded: true,
-      sdlVersion: "3.4.2",
+      glfwLoaded: true,
+      glfwVersion: "3.4.0",
+      glfwPlatform: "win32",
     }),
     probeVulkan: () => ({ available: true, loaderPath: "vulkan-1.dll", error: "", devices: [] }),
     probeUpscalers: () => ({

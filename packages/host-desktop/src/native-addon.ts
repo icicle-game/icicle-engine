@@ -17,8 +17,9 @@ export interface NativeAddonVersion {
   readonly napiVersion: number;
   readonly platform: string;
   readonly arch: string;
-  readonly sdlLoaded: boolean;
-  readonly sdlVersion: string;
+  readonly glfwLoaded: boolean;
+  readonly glfwVersion: string;
+  readonly glfwPlatform: string;
 }
 
 export interface VulkanCooperativeMatrixConfig {
@@ -101,7 +102,7 @@ export interface NativeWindowOptions {
 }
 
 export interface NativeWindowHandleInfo {
-  readonly kind: "win32" | "x11" | "wayland" | "cocoa" | "dummy" | "unknown";
+  readonly kind: "win32" | "x11" | "wayland" | "cocoa" | "null" | "unknown";
   readonly displayHandle: string;
   readonly windowHandle: string;
   readonly metalLayerHandle: string;
@@ -109,7 +110,7 @@ export interface NativeWindowHandleInfo {
 
 export interface NativeWindowInfo {
   readonly id: string;
-  readonly sdlWindowId: number;
+  readonly windowId: number;
   readonly width: number;
   readonly height: number;
   readonly pixelWidth: number;
@@ -135,9 +136,15 @@ export interface NativeWindowResize {
   readonly scaleFactor: number;
 }
 
+export interface NativeDroppedFiles {
+  readonly window: string;
+  readonly paths: readonly string[];
+}
+
 export interface NativePollResult {
   readonly events: readonly HostInputEvent[];
   readonly resized: readonly NativeWindowResize[];
+  readonly droppedFiles?: Optional<readonly NativeDroppedFiles[]>;
   readonly closeRequested: readonly string[];
   readonly quit: boolean;
 }
@@ -209,6 +216,11 @@ export interface DesktopNativeAddon {
   createWindow(options?: NativeWindowOptions): NativeWindowInfo;
   destroyWindow(windowId: string): boolean;
   getWindowMetrics(windowId: string): NativeWindowMetrics;
+  setWindowTitle?(windowId: string, title: string): boolean;
+  setWindowSize?(windowId: string, width: number, height: number): boolean;
+  focusWindow?(windowId: string): boolean;
+  getClipboardText?(windowId: string): string;
+  setClipboardText?(windowId: string, text: string): boolean;
   pollEvents(): NativePollResult;
   setImeState(windowId: string, state: Nullable<HostImeState>): boolean;
   setCursor(windowId: string, cursor: string): boolean;

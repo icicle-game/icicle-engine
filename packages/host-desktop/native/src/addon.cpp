@@ -2,7 +2,7 @@
 
 #include "upscaler_common.h"
 #include "vulkan_probe.h"
-#include "window_sdl3.h"
+#include "window_glfw.h"
 
 #include <cmath>
 #include <cstdint>
@@ -181,18 +181,20 @@ std::string archName() {
 }
 
 napi_value fnGetVersion(napi_env env, napi_callback_info /*info*/) {
-  std::string sdlVer;
-  std::string sdlErr;
-  bool sdlOk = ensureSdl3Loaded(sdlVer, sdlErr);
+  std::string glfwVer;
+  std::string glfwPlat;
+  std::string glfwErr;
+  bool glfwOk = ensureGlfwReady(true, glfwVer, glfwPlat, glfwErr);
 
   napi_value obj = nullptr;
   napi_create_object(env, &obj);
-  setProp(env, obj, "addonVersion", makeString(env, "0.1.0"));
+  setProp(env, obj, "addonVersion", makeString(env, "0.2.0"));
   setProp(env, obj, "napiVersion", makeInt32(env, NAPI_VERSION));
   setProp(env, obj, "platform", makeString(env, platformName()));
   setProp(env, obj, "arch", makeString(env, archName()));
-  setProp(env, obj, "sdlLoaded", makeBool(env, sdlOk));
-  setProp(env, obj, "sdlVersion", makeString(env, sdlOk ? sdlVer : ""));
+  setProp(env, obj, "glfwLoaded", makeBool(env, glfwOk));
+  setProp(env, obj, "glfwVersion", makeString(env, glfwOk ? glfwVer : ""));
+  setProp(env, obj, "glfwPlatform", makeString(env, glfwOk ? glfwPlat : ""));
   return obj;
 }
 
@@ -327,7 +329,7 @@ napi_value fnCreateWindow(napi_env env, napi_callback_info info) {
   napi_value obj = nullptr;
   napi_create_object(env, &obj);
   setProp(env, obj, "id", makeString(env, created.id));
-  setProp(env, obj, "sdlWindowId", makeUint32(env, created.sdlWindowId));
+  setProp(env, obj, "windowId", makeUint32(env, created.windowId));
   setProp(env, obj, "width", makeInt32(env, created.width));
   setProp(env, obj, "height", makeInt32(env, created.height));
   setProp(env, obj, "pixelWidth", makeInt32(env, created.pixelWidth));
@@ -435,6 +437,23 @@ napi_value fnPollEvents(napi_env env, napi_callback_info /*info*/) {
   }
   setProp(env, obj, "resized", resizedArr);
 
+  napi_value droppedArr = nullptr;
+  napi_create_array_with_length(env, res.droppedFiles.size(), &droppedArr);
+  for (size_t i = 0; i < res.droppedFiles.size(); ++i) {
+    const auto& d = res.droppedFiles[i];
+    napi_value item = nullptr;
+    napi_create_object(env, &item);
+    setProp(env, item, "window", makeString(env, d.window));
+    napi_value pathsArr = nullptr;
+    napi_create_array_with_length(env, d.paths.size(), &pathsArr);
+    for (size_t j = 0; j < d.paths.size(); ++j) {
+      napi_set_element(env, pathsArr, static_cast<uint32_t>(j), makeString(env, d.paths[j]));
+    }
+    setProp(env, item, "paths", pathsArr);
+    napi_set_element(env, droppedArr, static_cast<uint32_t>(i), item);
+  }
+  setProp(env, obj, "droppedFiles", droppedArr);
+
   napi_value closeArr = nullptr;
   napi_create_array_with_length(env, res.closeRequested.size(), &closeArr);
   for (size_t i = 0; i < res.closeRequested.size(); ++i) {
@@ -494,37 +513,76 @@ napi_value fnSetCursor(napi_env env, napi_callback_info info) {
   return makeBool(env, setDesktopCursor(winId, cursor));
 }
 
+napi_value fnSetWindowTitle(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  std::string title = argc >= 2 ? readString(env, args[1], "") : "";
+  return makeBool(env, setDesktopWindowTitle(winId, title));
+}
+
+napi_value fnSetWindowSize(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3] = {nullptr, nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  int32_t w = 0;
+  int32_t h = 0;
+  if (argc >= 2) napi_get_value_int32(env, args[1], &w);
+  if (argc >= 3) napi_get_value_int32(env, args[2], &h);
+  return makeBool(env, setDesktopWindowSize(winId, w, h));
+}
+
+napi_value fnFocusWindow(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, focusDesktopWindow(winId));
+}
+
+napi_value fnGetClipboardText(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeString(env, getDesktopClipboardText(winId));
+}
+
+napi_value fnSetClipboardText(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  std::string text = argc >= 2 ? readString(env, args[1], "") : "";
+  return makeBool(env, setDesktopClipboardText(winId, text));
+}
+
 napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2] = {nullptr, nullptr};
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  int width = 0;
-  int height = 0;
-  uint64_t frameIndex = 0;
-  const uint8_t* pixels = nullptr;
-  size_t byteLength = 0;
-  int bytesPerRow = 0;
-  bool isBgra = false;
+  PresentFrameInput frame{};
   if (argc >= 2) {
     napi_valuetype t = napi_undefined;
     napi_typeof(env, args[1], &t);
     if (t == napi_object) {
-      width = readIntProp(env, args[1], "width", 0);
-      height = readIntProp(env, args[1], "height", 0);
+      frame.width = readIntProp(env, args[1], "width", 0);
+      frame.height = readIntProp(env, args[1], "height", 0);
       double rawFrame = readDoubleProp(env, args[1], "frameIndex", 0.0);
-      frameIndex =
+      frame.frameIndex =
           (std::isfinite(rawFrame) && rawFrame >= 0.0) ? static_cast<uint64_t>(rawFrame) : 0;
-      const int defaultStride = (width > 0 && width <= 16384) ? width * 4 : 0;
-      bytesPerRow = readIntProp(env, args[1], "bytesPerRow", defaultStride);
+      const int defaultStride = (frame.width > 0 && frame.width <= 16384) ? frame.width * 4 : 0;
+      frame.bytesPerRow = readIntProp(env, args[1], "bytesPerRow", defaultStride);
       std::string format = readStringProp(env, args[1], "format", "rgba8unorm");
-      isBgra = format.rfind("bgra", 0) == 0;
+      frame.isBgra = format.rfind("bgra", 0) == 0;
       readTypedArrayProp<const uint8_t>(
-          env, args[1], "pixels", napi_uint8_array, pixels, byteLength);
+          env, args[1], "pixels", napi_uint8_array, frame.pixels, frame.byteLength);
     }
   }
-  PresentResult res =
-      presentDesktopFrame(winId, width, height, frameIndex, pixels, byteLength, bytesPerRow, isBgra);
+  PresentResult res = presentDesktopFrame(winId, frame);
   napi_value obj = nullptr;
   napi_create_object(env, &obj);
   setProp(env, obj, "presented", makeBool(env, res.presented));
@@ -653,6 +711,11 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "createWindow", fnCreateWindow);
   exportFn(env, exports, "destroyWindow", fnDestroyWindow);
   exportFn(env, exports, "getWindowMetrics", fnGetWindowMetrics);
+  exportFn(env, exports, "setWindowTitle", fnSetWindowTitle);
+  exportFn(env, exports, "setWindowSize", fnSetWindowSize);
+  exportFn(env, exports, "focusWindow", fnFocusWindow);
+  exportFn(env, exports, "getClipboardText", fnGetClipboardText);
+  exportFn(env, exports, "setClipboardText", fnSetClipboardText);
   exportFn(env, exports, "pollEvents", fnPollEvents);
   exportFn(env, exports, "setImeState", fnSetImeState);
   exportFn(env, exports, "setCursor", fnSetCursor);

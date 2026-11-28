@@ -8,7 +8,7 @@ const activeAdapter: "hardware" | "software" =
   process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
 
 describe("desktop host GPU and multi-frame driver", () => {
-  test("creates a headless SDL3 desktop host with WebGPU PresentationTarget, HostInput and native upscaler", async () => {
+  test("creates a headless GLFW desktop host with WebGPU PresentationTarget, HostInput, clipboard and native upscaler", async () => {
     const handle = createDesktopHost({
       id: "gpu-host-main",
       title: "Icicle Desktop GPU Test",

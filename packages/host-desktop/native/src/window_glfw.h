@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,7 +27,7 @@ struct NativeWindowHandle {
 
 struct WindowInfo {
   std::string id;
-  uint32_t sdlWindowId = 0;
+  uint32_t windowId = 0;
   int width = 0;
   int height = 0;
   int pixelWidth = 0;
@@ -73,9 +74,15 @@ struct WindowResizeEvent {
   float scaleFactor = 1.0f;
 };
 
+struct DroppedFilesEvent {
+  std::string window;
+  std::vector<std::string> paths;
+};
+
 struct PollEventsResult {
   std::vector<HostInputEventData> events;
   std::vector<WindowResizeEvent> resized;
+  std::vector<DroppedFilesEvent> droppedFiles;
   std::vector<std::string> closeRequested;
   bool quit = false;
 };
@@ -89,6 +96,16 @@ struct ImeStateInput {
   int cursor = 0;
 };
 
+struct PresentFrameInput {
+  int width = 0;
+  int height = 0;
+  uint64_t frameIndex = 0;
+  const uint8_t* pixels = nullptr;
+  size_t byteLength = 0;
+  int bytesPerRow = 0;
+  bool isBgra = false;
+};
+
 struct PresentResult {
   bool presented = false;
   uint64_t frameCount = 0;
@@ -97,21 +114,19 @@ struct PresentResult {
   std::string rendererName;
 };
 
-bool ensureSdl3Loaded(std::string& versionOut, std::string& errorOut);
+bool ensureGlfwReady(
+    bool preferHeadless, std::string& versionOut, std::string& platformOut, std::string& errorOut);
 bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::string& errorOut);
 bool destroyDesktopWindow(const std::string& windowId);
 bool getDesktopWindowMetrics(const std::string& windowId, WindowMetrics& out, std::string& errorOut);
+bool setDesktopWindowTitle(const std::string& windowId, const std::string& title);
+bool setDesktopWindowSize(const std::string& windowId, int width, int height);
+bool focusDesktopWindow(const std::string& windowId);
+std::string getDesktopClipboardText(const std::string& windowId);
+bool setDesktopClipboardText(const std::string& windowId, const std::string& text);
 PollEventsResult pollDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
-PresentResult presentDesktopFrame(
-    const std::string& windowId,
-    int width,
-    int height,
-    uint64_t frameIndex,
-    const uint8_t* pixels = nullptr,
-    size_t byteLength = 0,
-    int bytesPerRow = 0,
-    bool isBgra = false);
+PresentResult presentDesktopFrame(const std::string& windowId, const PresentFrameInput& frame);
 
 }  // namespace icicle::desktop

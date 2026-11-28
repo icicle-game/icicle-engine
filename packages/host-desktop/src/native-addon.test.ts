@@ -1,21 +1,23 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { loadDesktopNativeAddon } from "./native-addon.ts";
 
-describe("desktop native N-API addon", () => {
-  test("loads addon and reports runtime metadata and SDL3 availability", () => {
-    process.env.SDL_VIDEODRIVER ??= "dummy";
+describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
+  test("loads addon and reports runtime metadata and static GLFW 3.4 availability", () => {
     const addon = loadDesktopNativeAddon();
     const version = addon.getVersion();
     expect(version.addonVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect(version.napiVersion).toBeGreaterThanOrEqual(8);
     expect(version.platform).toBe(process.platform);
     expect(version.arch).toBe(process.arch);
-    expect(version.sdlLoaded).toBe(true);
-    expect(version.sdlVersion).toMatch(/^3\./);
+    expect(version.glfwLoaded).toBe(true);
+    expect(version.glfwVersion).toMatch(/^3\.4\./);
+    expect(version.glfwPlatform.length).toBeGreaterThan(0);
   });
 
-  test("manages a headless SDL3 dummy window lifecycle, IME, cursor, polling and presentation", () => {
-    process.env.SDL_VIDEODRIVER = "dummy";
+  test("manages a headless GLFW window lifecycle, title, resize, clipboard, IME, cursor, polling and presentation", () => {
     const addon = loadDesktopNativeAddon();
     const win = addon.createWindow({
       id: "test-main",
@@ -29,16 +31,21 @@ describe("desktop native N-API addon", () => {
     });
     try {
       expect(win.id).toBe("test-main");
-      expect(win.sdlWindowId).toBeGreaterThan(0);
+      expect(win.windowId).toBeGreaterThan(0);
       expect(win.width).toBe(640);
       expect(win.height).toBe(360);
       expect(win.pixelWidth).toBeGreaterThanOrEqual(640);
       expect(win.pixelHeight).toBeGreaterThanOrEqual(360);
       expect(win.scaleFactor).toBeGreaterThan(0);
 
+      expect(addon.setWindowTitle?.("test-main", "Updated GLFW Title")).toBe(true);
+      expect(addon.setWindowSize?.("test-main", 800, 450)).toBe(true);
       const metrics = addon.getWindowMetrics("test-main");
-      expect(metrics.width).toBe(640);
-      expect(metrics.height).toBe(360);
+      expect(metrics.width).toBe(800);
+      expect(metrics.height).toBe(450);
+
+      expect(addon.setClipboardText?.("test-main", "icicle-glfw-clipboard")).toBe(true);
+      expect(typeof addon.getClipboardText?.("test-main")).toBe("string");
 
       expect(
         addon.setImeState("test-main", {
@@ -51,40 +58,41 @@ describe("desktop native N-API addon", () => {
 
       expect(addon.setCursor("test-main", "pointer")).toBe(true);
       expect(addon.setCursor("test-main", "text")).toBe(true);
+      expect(addon.setCursor("test-main", "ew-resize")).toBe(true);
       expect(addon.setCursor("test-main", "default")).toBe(true);
 
       const poll = addon.pollEvents();
       expect(Array.isArray(poll.events)).toBe(true);
       expect(Array.isArray(poll.resized)).toBe(true);
+      expect(Array.isArray(poll.droppedFiles)).toBe(true);
       expect(Array.isArray(poll.closeRequested)).toBe(true);
       expect(typeof poll.quit).toBe("boolean");
 
       const presented = addon.presentFrame("test-main", {
-        width: win.pixelWidth,
-        height: win.pixelHeight,
+        width: metrics.pixelWidth,
+        height: metrics.pixelHeight,
         frameIndex: 1,
       });
       expect(presented.presented).toBe(true);
       expect(presented.frameCount).toBe(1);
       expect(presented.uploadedPixels).toBe(false);
 
-      // Upload a real RGBA8 pixel frame to the SDL3 renderer streaming texture (including resize).
-      const rgba = new Uint8Array(win.pixelWidth * win.pixelHeight * 4);
+      // Upload a real RGBA8 pixel frame to GLFW presenter (including resize & BGRA).
+      const rgba = new Uint8Array(metrics.pixelWidth * metrics.pixelHeight * 4);
       rgba.fill(180);
       const uploaded = addon.presentFrame("test-main", {
-        width: win.pixelWidth,
-        height: win.pixelHeight,
+        width: metrics.pixelWidth,
+        height: metrics.pixelHeight,
         frameIndex: 2,
         pixels: rgba,
-        bytesPerRow: win.pixelWidth * 4,
+        bytesPerRow: metrics.pixelWidth * 4,
         format: "rgba8unorm",
       });
       expect(uploaded.presented).toBe(true);
       expect(uploaded.uploadedPixels).toBe(true);
       expect(uploaded.uploadedFrames).toBe(1);
-      expect(uploaded.rendererName).toBeTruthy();
+      expect(uploaded.rendererName).toMatch(/^glfw-/);
 
-      // Resized BGRA frame must recreate the SDL3 streaming texture cleanly.
       const bgra = new Uint8Array(64 * 48 * 4);
       const resized = addon.presentFrame("test-main", {
         width: 64,
@@ -99,6 +107,38 @@ describe("desktop native N-API addon", () => {
     } finally {
       expect(addon.destroyWindow("test-main")).toBe(true);
       expect(addon.destroyWindow("test-main")).toBe(false);
+    }
+  });
+
+  test("refuses untrusted external FSR3 shared libraries without valid SHA-256 pin or safe permissions", () => {
+    const addon = loadDesktopNativeAddon();
+    const dir = mkdtempSync(join(tmpdir(), "icicle-fsr3-trust-"));
+    const fakeLib = join(dir, "libfake_fsr3.so");
+    writeFileSync(fakeLib, "not-a-trusted-binary");
+    chmodSync(fakeLib, 0o644);
+    const prevSo = process.env.ICICLE_FSR3_SO;
+    const prevSha = process.env.ICICLE_FSR3_SHA256;
+    try {
+      // 1. Missing SHA-256 pin must be refused (never blindly dlopen).
+      process.env.ICICLE_FSR3_SO = fakeLib;
+      delete process.env.ICICLE_FSR3_SHA256;
+      const reportNoPin = addon.probeUpscalers();
+      const fsr3NoPin = reportNoPin.backends.find((b) => b.kind === "fsr3");
+      expect(fsr3NoPin?.available).toBe(false);
+      expect(fsr3NoPin?.reason).toContain("Refused untrusted external FSR3 library");
+
+      // 2. Wrong SHA-256 digest must be refused.
+      process.env.ICICLE_FSR3_SHA256 = "0".repeat(64);
+      const reportBadSha = addon.probeUpscalers();
+      const fsr3BadSha = reportBadSha.backends.find((b) => b.kind === "fsr3");
+      expect(fsr3BadSha?.available).toBe(false);
+      expect(fsr3BadSha?.reason).toContain("SHA-256 mismatch");
+    } finally {
+      if (prevSo === undefined) delete process.env.ICICLE_FSR3_SO;
+      else process.env.ICICLE_FSR3_SO = prevSo;
+      if (prevSha === undefined) delete process.env.ICICLE_FSR3_SHA256;
+      else process.env.ICICLE_FSR3_SHA256 = prevSha;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

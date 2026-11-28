@@ -36,10 +36,11 @@ function vendorLibrariesFor(platform: DesktopTargetPlatform): readonly VendorLib
   if (platform === "win32") {
     return [
       {
-        vendor: "SDL3",
-        library: "SDL3.dll",
+        vendor: "GLFW 3.4",
+        library: "statically linked in icicle-desktop.node",
         required: true,
-        notes: "Native windowing, input, DPI and IME runtime",
+        notes:
+          "Native Win32 windowing, OpenGL/Vulkan presentation, input, clipboard and DPI runtime",
       },
       {
         vendor: "Intel XeSS-SR",
@@ -57,16 +58,17 @@ function vendorLibrariesFor(platform: DesktopTargetPlatform): readonly VendorLib
         vendor: "AMD FSR 4 / 3.1",
         library: "amd_fidelityfx_loader_vk.dll",
         required: false,
-        notes: "Optional AMD FidelityFX loader (or amd_fidelityfx_loader_dx12.dll)",
+        notes:
+          "Optional SHA-256 verified AMD FidelityFX loader (ICICLE_FSR_DLL + ICICLE_FSR3_SHA256)",
       },
     ];
   }
   return [
     {
-      vendor: "SDL3",
-      library: "libSDL3.so.0",
+      vendor: "GLFW 3.4",
+      library: "statically linked in icicle-desktop.node",
       required: true,
-      notes: "System or bundled SDL3 shared library",
+      notes: "Statically linked GLFW 3.4 X11/Null windowing and GL3 pixel presentation runtime",
     },
     {
       vendor: "NVIDIA DLSS-SR",
@@ -76,9 +78,10 @@ function vendorLibrariesFor(platform: DesktopTargetPlatform): readonly VendorLib
     },
     {
       vendor: "AMD FSR 3.1",
-      library: "libicicle_fsr3_vk.so",
+      library: "builtin-vulkan-compute (or SHA-256 pinned libffx_fsr3_vk.so)",
       required: false,
-      notes: "Optional source-built MIT FSR 3.1.6 Vulkan shared library",
+      notes:
+        "Built-in SPIR-V Vulkan Compute upscaler; external FidelityFX SO requires ICICLE_FSR3_SHA256 pin",
     },
   ];
 }
