@@ -23,13 +23,20 @@ import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
 import {
+  type DepthHistoryCamera,
   EMITTER_DISPATCH_STRIDE,
   EMITTER_INDIRECT_BYTES,
   type ParticleEmitterHandle,
   type ParticleSimulator,
   particleSimLibrary,
 } from "./sim.ts";
-import type { VfxBlendMode, VfxRenderMode } from "./vfx-asset.ts";
+import {
+  createParticleBitonicSorter,
+  type PlannedSortBatch,
+  type SortBatchSpec,
+  type SortCamera,
+} from "./sort.ts";
+import type { VfxBlendMode, VfxRenderMode, VfxSortMode } from "./vfx-asset.ts";
 
 const vertexStage = 1;
 const fragmentStage = 2;
@@ -51,7 +58,7 @@ const SKIP_VIEW_MODES = new Set<ViewMode>([
 
 const renderCommonWesl = /* wgsl */ `
 import icicle_particles_common::{
-  Particle, EmitterCountersRead, EmitterGpuConfig,
+  Particle, SortEntry, EmitterCountersRead, EmitterGpuConfig,
   PARTICLE_FLAG_LOCAL_SPACE, PARTICLE_FLAG_ALIGN_TO_VELOCITY,
   pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
 };
@@ -80,7 +87,7 @@ struct EmitterDrawUniform {
   mesh_first_cluster: u32,
   mesh_cluster_count: u32,
   unlit_override: u32,
-  pad0: u32,
+  sort_offset: u32,
   pad1: u32,
 }
 
@@ -93,6 +100,7 @@ struct EmitterDrawUniform {
 @group(0) @binding(6) var scene_depth: texture_depth_2d;
 @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(8) var shadow_sampler: sampler_comparison;
+@group(0) @binding(9) var<storage, read> sort_entries: array<SortEntry>;
 
 @group(2) @binding(0) var<uniform> draw_em: EmitterDrawUniform;
 
@@ -103,6 +111,24 @@ struct Varyings {
   @location(2) uv: vec2f,
   @location(3) color: vec4f,
   @location(4) quad_uv: vec2f,
+  @location(5) @interpolate(flat) emitter_index: u32,
+}
+
+/** Resolves (emitter_index, particle_slot) from either sorted entries or alive list; returns x=0xffffffffu if inactive. */
+fn resolve_particle_slot(particle_idx: u32) -> vec2u {
+  if (draw_em.sort_offset != 0xffffffffu) {
+    let entry = sort_entries[draw_em.sort_offset + particle_idx];
+    if (entry.key == 0xffffffffu) { return vec2u(0xffffffffu, 0u); }
+    return vec2u(entry.emitter, entry.slot);
+  }
+  let e = draw_em.emitter_index;
+  let cnt = counters[e];
+  if (particle_idx >= cnt.alive_in) { return vec2u(0xffffffffu, 0u); }
+  let cfg0 = configs[e];
+  let base = cfg0.pool.x;
+  let cap = cfg0.pool.y;
+  let alive_base = select(3u * base + cap, 3u * base + 2u * cap, cnt.ping_pong != 0u);
+  return vec2u(e, lists[alive_base + particle_idx]);
 }
 
 fn flipbook_uv(cfg: EmitterGpuConfig, base_uv: vec2f, age: f32, life: f32, seed: u32) -> vec2f {
@@ -152,7 +178,7 @@ fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
 }
 
 fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
-  let cfg = configs[draw_em.emitter_index];
+  let cfg = configs[in.emitter_index];
   let tex_handle = cfg.shape_meta.w;
   let texel = select(vec4f(1.0), sample(tex_handle, in.uv, dpdx(in.uv), dpdy(in.uv)), tex_handle != 0u);
   let base_col = texel * in.color;
@@ -183,22 +209,18 @@ fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
   }
 
   let blend_kind = u32(cfg.render_params.w) & 3u;
-  if (blend_kind == 1u) {
-    // alpha blend
-    return vec4f(rgb, alpha);
-  }
   if (blend_kind == 2u) {
     // additive encoded in premultiplied pipeline via alpha = 0
     return vec4f(rgb * alpha, 0.0);
   }
-  // premultiplied
+  // Both premultiplied and alpha blend share the premultiplied (one, one-minus-src-alpha) pipeline.
   return vec4f(rgb * alpha, alpha);
 }
 `;
 
 const billboardWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, lists, configs, counters, draw_em, Varyings, flipbook_uv, shade_particle
+  view, particles, configs, resolve_particle_slot, Varyings, flipbook_uv, shade_particle
 };
 import icicle_particles_common::{
   PARTICLE_FLAG_LOCAL_SPACE, sample_size_curve, sample_color_curve, transform_point, transform_vector
@@ -206,15 +228,11 @@ import icicle_particles_common::{
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> Varyings {
   var out: Varyings;
-  let e = draw_em.emitter_index;
+  let resolved = resolve_particle_slot(inst);
+  if (resolved.x == 0xffffffffu) { return out; }
+  let e = resolved.x;
+  let slot = resolved.y;
   let cfg = configs[e];
-  let cnt = counters[e];
-  if (inst >= cnt.alive_in) { return out; }
-
-  let base = cfg.pool.x;
-  let cap = cfg.pool.y;
-  let alive_base = select(3u * base + cap, 3u * base + 2u * cap, cnt.ping_pong != 0u);
-  let slot = lists[alive_base + inst];
   let p = particles[slot];
 
   let local_space = (cfg.pool.z & PARTICLE_FLAG_LOCAL_SPACE) != 0u;
@@ -269,6 +287,7 @@ import icicle_particles_common::{
   out.uv = flipbook_uv(cfg, q_uv, p.pos_age.w, p.vel_life.w, p.seed_ribbon);
   out.color = col;
   out.quad_uv = q_uv;
+  out.emitter_index = e;
   return out;
 }
 
@@ -362,6 +381,7 @@ fn ribbon_side(tangent: vec3f, world_pos: vec3f) -> vec3f {
   out.uv = vec2f(uv_u, uv_v);
   out.color = col;
   out.quad_uv = vec2f(along, uv_v);
+  out.emitter_index = e;
   return out;
 }
 
@@ -372,7 +392,7 @@ fn ribbon_side(tangent: vec3f, world_pos: vec3f) -> vec3f {
 
 const meshWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, lists, configs, counters, geometry, draw_em, Varyings, flipbook_uv, shade_particle
+  view, particles, configs, geometry, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle
 };
 import icicle_particles_common::{
   PARTICLE_FLAG_LOCAL_SPACE, PARTICLE_FLAG_ALIGN_TO_VELOCITY,
@@ -397,21 +417,18 @@ fn deterministic_axis(seed: u32) -> vec3f {
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> Varyings {
   var out: Varyings;
-  let e = draw_em.emitter_index;
-  let cfg = configs[e];
-  let cnt = counters[e];
   let clusters = max(draw_em.mesh_cluster_count, 1u);
   let p_idx = inst / clusters;
-  if (p_idx >= cnt.alive_in) { return out; }
+  let resolved = resolve_particle_slot(p_idx);
+  if (resolved.x == 0xffffffffu) { return out; }
+  let e = resolved.x;
+  let slot = resolved.y;
+  let cfg = configs[e];
 
   let cluster_idx = draw_em.mesh_first_cluster + (inst % clusters);
   let c = cluster(&geometry, cluster_idx);
   if (v / 3u >= c.triangle_count) { return out; }
 
-  let base = cfg.pool.x;
-  let cap = cfg.pool.y;
-  let alive_base = select(3u * base + cap, 3u * base + 2u * cap, cnt.ping_pong != 0u);
-  let slot = lists[alive_base + p_idx];
   let p = particles[slot];
 
   let local_space = (cfg.pool.z & PARTICLE_FLAG_LOCAL_SPACE) != 0u;
@@ -451,6 +468,7 @@ fn deterministic_axis(seed: u32) -> vec3f {
   out.uv = flipbook_uv(cfg, l_uv, p.pos_age.w, p.vel_life.w, p.seed_ribbon);
   out.color = col;
   out.quad_uv = l_uv;
+  out.emitter_index = e;
   return out;
 }
 
@@ -481,6 +499,7 @@ export interface ParticleDrawEntry {
   readonly handle: ParticleEmitterHandle;
   readonly renderMode: VfxRenderMode;
   readonly blendMode: VfxBlendMode;
+  readonly sortMode?: Optional<VfxSortMode>;
   readonly mesh?: Optional<ParticleMeshBinding>;
 }
 
@@ -604,6 +623,40 @@ function writeViewUniform(
   out[67] = hasShadow ? 1 : 0;
 }
 
+function sortCameraFromView(view: CameraView): SortCamera {
+  const fx = -(view.transform[2] as number);
+  const fy = -(view.transform[6] as number);
+  const fz = -(view.transform[10] as number);
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  const isOrtho =
+    Math.abs(view.projection[11] as number) < 1e-5 &&
+    Math.abs((view.projection[15] as number) - 1) < 1e-5;
+  return {
+    cameraPos: [
+      view.transform[3] as number,
+      view.transform[7] as number,
+      view.transform[11] as number,
+    ],
+    cameraForward: [fx / fLen, fy / fLen, fz / fLen],
+    isOrtho,
+  };
+}
+
+/** Extracts depth-buffer history projection & camera metadata from a 3D `CameraView`. */
+export function depthCameraFromView(view: CameraView): DepthHistoryCamera {
+  const clip = Array.from(clipFromWorld(view));
+  const invClip = invert(clip);
+  const sortCam = sortCameraFromView(view);
+  return {
+    viewId: view.id,
+    width: view.target.width,
+    height: view.target.height,
+    clipFromWorld: clip,
+    worldFromClip: invClip,
+    ...sortCam,
+  };
+}
+
 /** Creates 3D (`icicle.particles.render`) and 2D (`icicle.particles.render2d`) particle render features. */
 export function createParticleRenderer(options: ParticleRendererOptions): ParticleRenderer {
   const { session, simulator, pages, textures, geometry, views } = options;
@@ -614,6 +667,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   let lighting: Lighting = DEFAULT_LIGHTING;
   let drawList: ParticleDrawEntry[] = [];
   let drawsLastFrame = 0;
+  const sorter = createParticleBitonicSorter(session);
 
   const libraries = new ShaderLibraries();
   libraries.register(icicleLibrary);
@@ -647,6 +701,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         texture: { sampleType: "depth", viewDimension: "2d-array" },
       },
       { binding: 8, visibility: fragmentStage, sampler: { type: "comparison" } },
+      { binding: 9, visibility: vertexStage, buffer: { type: "read-only-storage" } },
     ],
   });
   const drawGroup2Layout = device.createBindGroupLayout({
@@ -693,10 +748,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
     alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
   };
-  const alphaBlend: GPUBlendState = {
-    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
-  };
 
   type ShaderKind = "billboard" | "ribbon" | "mesh";
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
@@ -707,15 +758,10 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     return "billboard";
   }
 
-  function pipelineFor(
-    mode: VfxRenderMode,
-    blend: VfxBlendMode,
-    withDepth: boolean,
-  ): CachedPipeline<GPURenderPipeline> {
+  function pipelineFor(mode: VfxRenderMode, withDepth: boolean): CachedPipeline<GPURenderPipeline> {
     const kind = shaderKindOf(mode);
-    const blendKey = blend === "alpha" ? "alpha" : "premul";
     const depthKey = withDepth ? "3d" : "2d";
-    const key = `icicle.particles.render/${kind}/${blendKey}/${depthKey}/${tier}`;
+    const key = `icicle.particles.render/${kind}/${depthKey}/${tier}`;
     let cached = pipelines.get(key);
     if (cached) return cached;
     cached = session.pipelines.render(key, {
@@ -726,12 +772,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         vertex: { entryPoint: "vs" },
         fragment: {
           entryPoint: "fs",
-          targets: [
-            {
-              format: "rgba16float",
-              blend: blend === "alpha" ? alphaBlend : premulBlend,
-            },
-          ],
+          targets: [{ format: "rgba16float", blend: premulBlend }],
         },
         primitive: {
           topology: "triangle-list",
@@ -755,7 +796,55 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   const viewOf = (context: ViewContext): Optional<CameraView> =>
     views.views.find((v) => v.id === context.id);
 
+  function copyDepthHistoryIfActive(
+    graph: GraphBuilder,
+    context: ViewContext,
+    sceneDepth: Optional<GraphTexture>,
+  ): void {
+    const target = simulator.depthHistoryTarget;
+    if (
+      !sceneDepth ||
+      !target ||
+      target.viewId !== context.id ||
+      target.width !== context.width ||
+      target.height !== context.height
+    ) {
+      return;
+    }
+    let curDepthH: Optional<GraphTexture>;
+    try {
+      curDepthH = graph.published("icicle.particleDepthHistory") as GraphTexture;
+    } catch {
+      return;
+    }
+    graph.copyPass(
+      "particles.depthHistory",
+      {
+        reads: [[sceneDepth, "copy-src"]],
+        writes: [[curDepthH, "copy-dst"]],
+      },
+      (encoder, resources) => {
+        const src = resources.texture(sceneDepth);
+        const dst = resources.texture(curDepthH);
+        if (src.width !== dst.width || src.height !== dst.height) return;
+        encoder.copyTextureToTexture({ texture: src }, { texture: dst }, [src.width, src.height]);
+        simulator.markDepthHistoryWritten(context.id, src.width, src.height);
+      },
+    );
+  }
+
   function setupPass(graph: GraphBuilder, context: ViewContext, is3d: boolean): void {
+    let sceneDepth: Optional<GraphTexture>;
+    if (is3d) {
+      try {
+        sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
+      } catch {
+        sceneDepth = undefined;
+      }
+      // Always capture primary 3D View depth history when active, even if particles are hidden or in a debug ViewMode.
+      copyDepthHistoryIfActive(graph, context, sceneDepth);
+    }
+
     if (drawList.length === 0 || simulator.activeEmitterCount === 0) return;
     const view = viewOf(context);
     if (!view) return;
@@ -765,17 +854,10 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     // Request all needed pipelines up front so `ready()` settles them before first draw.
     const activeDraws = is3d ? drawList : drawList.filter((d) => d.renderMode !== "mesh");
     if (activeDraws.length === 0) return;
-    const resolvedPipelines = activeDraws.map((d) => pipelineFor(d.renderMode, d.blendMode, is3d));
 
     const sceneColor = graph.published("icicle.sceneColor") as GraphTexture;
-    let sceneDepth: Optional<GraphTexture>;
     let shadowMap: Optional<GraphTexture>;
     if (is3d) {
-      try {
-        sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
-      } catch {
-        sceneDepth = undefined;
-      }
       try {
         shadowMap = graph.published("icicle.shadowMap") as GraphTexture;
       } catch {
@@ -807,11 +889,95 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       }
     }
 
+    // Plan draw commands: interleave sorted alpha/premultiplied billboards into unified batches
+    // (grouped by sortMode), sort other non-ribbon sorted emitters per emitter, and keep unsorted
+    // / ribbon emitters on the zero-overhead fast path.
+    interface PlannedDraw {
+      readonly pipeline: CachedPipeline<GPURenderPipeline>;
+      readonly bucket: string;
+      readonly emitterSlot: number;
+      readonly mesh?: Optional<ParticleMeshBinding>;
+      readonly sortBatchIndex?: Optional<number>;
+    }
+    const sortSpecs: SortBatchSpec[] = [];
+    const unifiedAlphaBatches = new Map<
+      "byDistance" | "byAge",
+      { readonly emitters: { readonly emitterSlot: number; readonly capacity: number }[] }
+    >();
+    const plannedDraws: PlannedDraw[] = [];
+
+    for (const d of activeDraws) {
+      const sortMode = d.sortMode ?? "none";
+      const isSortable = sortMode !== "none" && d.renderMode !== "ribbon";
+      if (!isSortable) {
+        plannedDraws.push({
+          pipeline: pipelineFor(d.renderMode, is3d),
+          bucket: `icicle.particles/${d.renderMode}/${d.blendMode}`,
+          emitterSlot: d.handle.emitterSlot,
+          ...(d.mesh ? { mesh: d.mesh } : {}),
+        });
+        continue;
+      }
+
+      const isAlphaBillboard =
+        d.renderMode !== "mesh" && (d.blendMode === "alpha" || d.blendMode === "premultiplied");
+      if (isAlphaBillboard) {
+        let group = unifiedAlphaBatches.get(sortMode);
+        if (!group) {
+          const batchIdx = sortSpecs.length;
+          group = { emitters: [] };
+          unifiedAlphaBatches.set(sortMode, group);
+          sortSpecs.push({
+            emitters: group.emitters,
+            sortMode,
+            vertexCount: 6,
+            clusterCount: 1,
+          });
+          plannedDraws.push({
+            pipeline: pipelineFor("billboard", is3d),
+            bucket: `icicle.particles/billboard/sorted-${sortMode}`,
+            emitterSlot: d.handle.emitterSlot,
+            sortBatchIndex: batchIdx,
+          });
+        }
+        group.emitters.push({
+          emitterSlot: d.handle.emitterSlot,
+          capacity: d.handle.capacity,
+        });
+      } else {
+        const batchIdx = sortSpecs.length;
+        sortSpecs.push({
+          emitters: [{ emitterSlot: d.handle.emitterSlot, capacity: d.handle.capacity }],
+          sortMode,
+          vertexCount: d.renderMode === "mesh" ? 384 : 6,
+          clusterCount: d.renderMode === "mesh" ? Math.max(1, d.mesh?.clusterCount ?? 1) : 1,
+        });
+        plannedDraws.push({
+          pipeline: pipelineFor(d.renderMode, is3d),
+          bucket: `icicle.particles/${d.renderMode}/${d.blendMode}`,
+          emitterSlot: d.handle.emitterSlot,
+          ...(d.mesh ? { mesh: d.mesh } : {}),
+          sortBatchIndex: batchIdx,
+        });
+      }
+    }
+
+    const sortRes =
+      sortSpecs.length > 0
+        ? sorter.encode(
+            graph,
+            is3d ? "particles.sort" : "particles.sort2d",
+            sortSpecs,
+            sortCameraFromView(view),
+            { particles: poolH, lists: listsH, configs: configsH, counters: countersH },
+          )
+        : undefined;
+
     const viewBuf = graph.createBuffer(is3d ? "particleView" : "particleView2d", {
       size: VIEW_UNIFORM_BYTES,
     });
     const drawBuf = graph.createBuffer(is3d ? "particleDraws" : "particleDraws2d", {
-      size: activeDraws.length * DRAW_UNIFORM_STRIDE,
+      size: plannedDraws.length * DRAW_UNIFORM_STRIDE,
     });
     const viewData = new Float32Array(VIEW_UNIFORM_BYTES / 4);
     writeViewUniform(
@@ -823,18 +989,20 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       shadowDistance,
       shadowMapSize,
     );
-    const drawData = new Uint32Array((activeDraws.length * DRAW_UNIFORM_STRIDE) / 4);
+    const drawData = new Uint32Array((plannedDraws.length * DRAW_UNIFORM_STRIDE) / 4);
     const unlitOverride = viewMode === "unlit" ? 1 : 0;
-    for (let i = 0; i < activeDraws.length; i++) {
-      const d = activeDraws[i] as ParticleDrawEntry;
+    for (let i = 0; i < plannedDraws.length; i++) {
+      const d = plannedDraws[i] as PlannedDraw;
       const o = (i * DRAW_UNIFORM_STRIDE) / 4;
-      drawData[o + 0] = d.handle.emitterSlot >>> 0;
+      const batch: Optional<PlannedSortBatch> =
+        d.sortBatchIndex !== undefined ? sortRes?.batches[d.sortBatchIndex] : undefined;
+      drawData[o + 0] = d.emitterSlot >>> 0;
       drawData[o + 1] = (d.mesh?.vertexBase ?? 0) >>> 0;
       drawData[o + 2] = (d.mesh?.staticVertexBase ?? 0) >>> 0;
       drawData[o + 3] = (d.mesh?.firstCluster ?? 0) >>> 0;
       drawData[o + 4] = Math.max(1, d.mesh?.clusterCount ?? 1) >>> 0;
       drawData[o + 5] = unlitOverride;
-      drawData[o + 6] = 0;
+      drawData[o + 6] = batch ? batch.sortOffset >>> 0 : 0xffffffff;
       drawData[o + 7] = 0;
     }
     graph.copyPass(
@@ -864,6 +1032,12 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       [configsH, "storage"],
       [countersH, "storage"],
       [indirectH, "indirect"],
+      ...(sortRes
+        ? ([
+            [sortRes.sortEntries, "storage"],
+            [sortRes.sortIndirect, "indirect"],
+          ] as Access[])
+        : []),
       ...(geomH ? ([[geomH, "storage"]] as Access[]) : []),
       ...(sceneDepth ? ([[sceneDepth, "sampled"]] as Access[]) : []),
       ...(shadowMap ? ([[shadowMap, "sampled"]] as Access[]) : []),
@@ -899,6 +1073,12 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
               }),
             },
             { binding: 8, resource: shadowSampler },
+            {
+              binding: 9,
+              resource: {
+                buffer: sortRes ? resources.buffer(sortRes.sortEntries) : sorter.dummySortEntries,
+              },
+            },
           ],
         });
         const drawGroup2 = device.createBindGroup({
@@ -914,15 +1094,21 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         pass.setBindGroup(3, giBinding.bindGroup(resources));
 
         const indirectBuf = resources.buffer(indirectH);
+        const sortIndirectBuf = sortRes ? resources.buffer(sortRes.sortIndirect) : undefined;
         let draws = 0;
-        for (let i = 0; i < activeDraws.length; i++) {
-          const entry = activeDraws[i] as ParticleDrawEntry;
-          const pipe = resolvedPipelines[i]?.pipeline;
+        for (let i = 0; i < plannedDraws.length; i++) {
+          const entry = plannedDraws[i] as PlannedDraw;
+          const pipe = entry.pipeline.pipeline;
           if (!pipe) continue;
           pass.setPipeline(pipe);
           pass.setBindGroup(2, drawGroup2, [i * DRAW_UNIFORM_STRIDE]);
-          resources.drawBucket(`icicle.particles/${entry.renderMode}/${entry.blendMode}`);
-          pass.drawIndirect(indirectBuf, entry.handle.emitterSlot * EMITTER_INDIRECT_BYTES + 16);
+          resources.drawBucket(entry.bucket);
+          if (entry.sortBatchIndex !== undefined && sortIndirectBuf && sortRes) {
+            const batch = sortRes.batches[entry.sortBatchIndex] as PlannedSortBatch;
+            pass.drawIndirect(sortIndirectBuf, batch.indirectByteOffset);
+          } else {
+            pass.drawIndirect(indirectBuf, entry.emitterSlot * EMITTER_INDIRECT_BYTES + 16);
+          }
           draws++;
         }
         drawsLastFrame = draws;
@@ -965,7 +1151,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       if (drawList.length === 0) drawsLastFrame = 0;
     },
     async ready() {
-      await session.pipelines.ready();
+      await Promise.all([session.pipelines.ready(), sorter.ready()]);
       for (const p of pipelines.values()) {
         if (p.status === "failed") {
           const msg = p.diagnostics.map((d) => d.message).join("\n");
@@ -974,6 +1160,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       }
     },
     destroy() {
+      sorter.destroy();
       dummyDepth.destroy();
       dummyShadow.destroy();
       dummyGeom.destroy();

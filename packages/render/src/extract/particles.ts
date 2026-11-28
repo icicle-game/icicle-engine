@@ -31,6 +31,7 @@ import {
 import type { RenderFeature } from "@icicle-engine/gpu";
 import {
   createParticleRenderer,
+  depthCameraFromView,
   type ParticleDrawEntry,
   type ParticleMeshBinding,
   type ParticleRenderer,
@@ -47,6 +48,7 @@ import { countIntervalSpawns, type VfxEffect, type VfxEmitter } from "../particl
 import type { ParticleEmitterStats, ParticleSystemStats, ParticlesStats } from "../protocol.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
+import type { CameraView } from "./camera.ts";
 import { ForwardPlus } from "./forward-plus-plugin.ts";
 import {
   ParticleEcsPlugin,
@@ -229,6 +231,12 @@ function resolveTextureHandle(
   return residency.textureHandle(handle);
 }
 
+function selectPrimary3dView(views: readonly CameraView[]): Optional<CameraView> {
+  const is3d = (v: CameraView) =>
+    v.path.id === "icicle.forwardPlus" || v.path.id === "icicle.visibilityBuffer";
+  return views.find((v) => v.window === "main" && is3d(v)) ?? views.find(is3d);
+}
+
 const extractParticles = defineSystem({
   id: "icicle.particles.extract",
   on: Extract,
@@ -253,6 +261,11 @@ const extractParticles = defineSystem({
     const vb = world.resource(VisibilityBuffer);
     if (fp) renderer.lighting = fp.lighting;
     else if (vb) renderer.lighting = vb.lighting;
+
+    // Select primary 3D View for previous-frame depth-buffer particle collision.
+    const renderViews = world.resource(RenderViews);
+    const primary3d = renderViews ? selectPrimary3dView(renderViews.views) : undefined;
+    simulator.setDepthHistoryCamera(primary3d ? depthCameraFromView(primary3d) : undefined);
 
     // Reclaim GPU slots for removed ParticleSystem entities.
     for (const msg of removedSystems) {
@@ -440,6 +453,7 @@ const extractParticles = defineSystem({
             handle,
             renderMode: em.render.mode,
             blendMode: em.render.blend,
+            sortMode: em.render.sortMode,
             ...(meshBinding ? { mesh: meshBinding } : {}),
           });
         }

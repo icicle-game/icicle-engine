@@ -86,7 +86,7 @@ test("particles example exposes its schema and passes headless GPU simulation, b
       "icicle.ParticleForceField",
       "icicle.Camera",
     ],
-    counters: { "icicle.particles.emitters": 7, "icicle.particles.draws": 7 },
+    counters: { "icicle.particles.emitters": 9, "icicle.particles.draws": 8 },
     screenshots: ["particles-lit.png", "particles-global-sdf.png"],
   });
 }, 60_000);
