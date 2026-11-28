@@ -23,7 +23,7 @@ import type { PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol
 const scope = globalThis as unknown as WorkerMessageScope;
 
 interface MutablePresentationTarget extends PresentationTarget {
-  scaleFactor?: number;
+  scaleFactor?: Optional<number>;
 }
 
 function wrapTarget(context: GPUCanvasContext, scaleFactor?: number): MutablePresentationTarget {

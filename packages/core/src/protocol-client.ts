@@ -1,8 +1,9 @@
 /** The client side of the Inspection Protocol; it imports nothing else from the engine at runtime. */
 
 import type { Nullable, Optional } from "@icicle-engine/types";
+import type { UpscaleQuality, UpscalerKind } from "./upscale.ts";
 
-export type { Nullable, Optional };
+export type { Nullable, Optional, UpscaleQuality, UpscalerKind };
 
 /**
  * Params and result of each Inspection Method, by name. Packages that register methods add theirs:

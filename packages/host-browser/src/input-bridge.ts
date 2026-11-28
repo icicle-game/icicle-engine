@@ -42,10 +42,10 @@ export interface CanvasInputHandle {
 }
 
 interface DomModifierEvent {
-  readonly shiftKey?: boolean;
-  readonly ctrlKey?: boolean;
-  readonly altKey?: boolean;
-  readonly metaKey?: boolean;
+  readonly shiftKey?: Optional<boolean>;
+  readonly ctrlKey?: Optional<boolean>;
+  readonly altKey?: Optional<boolean>;
+  readonly metaKey?: Optional<boolean>;
 }
 
 function modifiersOf(event: DomModifierEvent): number {

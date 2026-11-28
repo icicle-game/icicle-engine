@@ -1,4 +1,4 @@
-import { definePlugin, defineSystem } from "@icicle-engine/core";
+import { definePlugin, defineSystem, type Optional } from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
 import { runDesktopApp } from "./desktop-driver.ts";
 import { createDesktopHost } from "./desktop-host.ts";
@@ -74,7 +74,7 @@ describe("desktop host GPU and multi-frame driver", () => {
   });
 
   test("steps a multi-frame WebGPU App through runDesktopApp and presents each frame", async () => {
-    let device: GPUDevice | undefined;
+    let device: Optional<GPUDevice>;
     let stepped = 0;
     const gpuDemoPlugin = definePlugin({
       name: "game.desktop_gpu_demo",

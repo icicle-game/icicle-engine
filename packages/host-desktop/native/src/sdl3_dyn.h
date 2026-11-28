@@ -195,6 +195,7 @@ struct Sdl3Api {
   const char* (*GetScancodeName)(uint32_t scancode) = nullptr;
   const char* (*GetKeyName)(uint32_t key) = nullptr;
   void* (*Metal_CreateView)(SDL_Window* window) = nullptr;
+  void (*Metal_DestroyView)(void* view) = nullptr;
   void* (*Metal_GetLayer)(void* view) = nullptr;
 };
 

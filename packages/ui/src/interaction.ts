@@ -61,7 +61,7 @@ export class UiInteractionController {
   }
 
   /** Synchronizes the Host IME candidate rectangle with the currently focused input node. */
-  syncIme(tree: UiTree, hostInput?: Optional<HostInput>): void {
+  syncIme(tree: UiTree, hostInput?: HostInput): void {
     if (!hostInput?.setImeState) return;
     if (this.#focusedId === null) {
       hostInput.setImeState(this.windowId, null);
@@ -81,18 +81,14 @@ export class UiInteractionController {
     });
   }
 
-  processEvents(
-    tree: UiTree,
-    events: readonly HostInputEvent[],
-    hostInput?: Optional<HostInput>,
-  ): void {
+  processEvents(tree: UiTree, events: readonly HostInputEvent[], hostInput?: HostInput): void {
     for (const event of events) {
       if (event.window !== this.windowId) continue;
       this.dispatchEvent(tree, event, hostInput);
     }
   }
 
-  dispatchEvent(tree: UiTree, event: HostInputEvent, hostInput?: Optional<HostInput>): boolean {
+  dispatchEvent(tree: UiTree, event: HostInputEvent, hostInput?: HostInput): boolean {
     switch (event.kind) {
       case "pointer":
         return this.#handlePointer(tree, event, hostInput);
@@ -112,13 +108,13 @@ export class UiInteractionController {
     }
   }
 
-  #setCursor(cursor: string, hostInput?: Optional<HostInput>): void {
+  #setCursor(cursor: string, hostInput?: HostInput): void {
     if (cursor === this.#lastCursor) return;
     this.#lastCursor = cursor;
     hostInput?.setCursor?.(this.windowId, cursor);
   }
 
-  #setFocus(tree: UiTree, next: Nullable<LaidOutUiNode>, hostInput?: Optional<HostInput>): void {
+  #setFocus(tree: UiTree, next: Nullable<LaidOutUiNode>, hostInput?: HostInput): void {
     const nextId = next?.node.id ?? null;
     if (nextId === this.#focusedId) {
       if (next?.node.kind === "input") this.syncIme(tree, hostInput);
@@ -144,7 +140,7 @@ export class UiInteractionController {
   #handlePointer(
     tree: UiTree,
     event: Extract<HostInputEvent, { readonly kind: "pointer" }>,
-    hostInput?: Optional<HostInput>,
+    hostInput?: HostInput,
   ): boolean {
     const hit = tree.hitTest(event.x, event.y);
     this.#hoveredId = hit?.node.id ?? null;
@@ -202,7 +198,7 @@ export class UiInteractionController {
   #handleKey(
     tree: UiTree,
     event: Extract<HostInputEvent, { readonly kind: "key" }>,
-    hostInput?: Optional<HostInput>,
+    hostInput?: HostInput,
   ): boolean {
     if (event.phase !== "down" || this.#focusedId === null) return false;
     const node = tree.findNode(this.#focusedId);
@@ -271,7 +267,7 @@ export class UiInteractionController {
     }
   }
 
-  #insertText(tree: UiTree, inserted: string, hostInput?: Optional<HostInput>): boolean {
+  #insertText(tree: UiTree, inserted: string, hostInput?: HostInput): boolean {
     if (this.#focusedId === null || inserted.length === 0) return false;
     const node = tree.findNode(this.#focusedId);
     if (node?.kind !== "input") return false;
@@ -285,7 +281,7 @@ export class UiInteractionController {
     return true;
   }
 
-  #handleText(tree: UiTree, text: string, hostInput?: Optional<HostInput>): boolean {
+  #handleText(tree: UiTree, text: string, hostInput?: HostInput): boolean {
     if (this.#imeComposing) return false;
     return this.#insertText(tree, text, hostInput);
   }
@@ -293,7 +289,7 @@ export class UiInteractionController {
   #handleIme(
     tree: UiTree,
     event: Extract<HostInputEvent, { readonly kind: "ime" }>,
-    hostInput?: Optional<HostInput>,
+    hostInput?: HostInput,
   ): boolean {
     if (this.#focusedId === null) return false;
     const node = tree.findNode(this.#focusedId);

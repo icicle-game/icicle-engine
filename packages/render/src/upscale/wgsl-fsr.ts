@@ -272,6 +272,8 @@ export interface WgslFsrDispatch {
 /** Pure WGSL FSR 2/3-class temporal upscaler using Core-WebGPU `rgba16float` history ping-pong. */
 export interface WgslFsr {
   encode(graph: GraphBuilder, dispatch: WgslFsrDispatch): GraphTexture;
+  /** Begins compiling the accumulation pipeline so a fallback frame never stalls or blanks. */
+  warmUp(): void;
 }
 
 /** Creates the Core-WebGPU pure WGSL temporal upscaler (`wgsl-fsr`). */
@@ -296,6 +298,9 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
   const sharedRcas = rcas ?? createWgslRcas(session);
 
   return {
+    warmUp() {
+      getAccumulatePipe();
+    },
     encode(graph, dispatch) {
       const accumulatePipe = getAccumulatePipe();
       const [rw, rh] = dispatch.renderSize;

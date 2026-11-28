@@ -1,6 +1,6 @@
 # 桌面原生宿主（`@icicle-engine/host-desktop`）：Node 24 + C++ N-API + SDL3 与多厂商原生超分桥接
 
-为在桌面端绕开浏览器安全沙箱与 Chromium 多进程隔离、原生调用显卡厂商超分 SDK 并支持无 Electron/CEF 的原生游戏发行，新增严格隔离的桌面宿主包 `@icicle-engine/host-desktop`（包图依赖边 `["core", "node-io"]`，并在 `test/package-graph.test.ts` 中禁止示例与浏览器端直接引用）。
+为在桌面端绕开浏览器安全沙箱与 Chromium 多进程隔离、原生调用显卡厂商超分 SDK 并支持无 Electron/CEF 的原生游戏发行，新增严格隔离的桌面宿主包 `@icicle-engine/host-desktop`（包图依赖边 `["core", "host-node", "node-io"]`，并在 `test/package-graph.test.ts` 中禁止示例与浏览器端直接引用）。
 
 运行时统一沿用仓库既有的 **Node.js 24（V8）**，不引入 Bun/Deno 双 JS 引擎分叉：多线程 Task Pool 直接复用 `node:worker_threads` 与 `SharedArrayBuffer`，避免 Electron V8 memory cage 对 Dawn 外部内存的限制，全链路（开发、测试、CI、Agent、桌面发行）共享同一 V8/WASM 行为。桌面宿主通过 CMake + Ninja 构建的跨平台 C++ N-API 插件（`icicle-desktop.node`）提供两项原生能力：
 1. **窗口、呈现与输入（SDL3）**：通过零 `-dev` 头文件动态加载（Linux `dlopen("libSDL3.so.0")`、Windows `LoadLibrary("SDL3.dll")`、macOS `dlopen("libSDL3.0.dylib")`）创建原生窗口、派发键鼠/手柄/高 DPI/中文 IME 事件（支持 `SDL_VIDEODRIVER=dummy` 无头自动化测试），并向 `PresentationTarget` 提供显式 `present()` 与 `scaleFactor`。

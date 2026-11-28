@@ -92,6 +92,7 @@ std::unique_ptr<INativeUpscalerBackend> createXeSSBackend();
 std::unique_ptr<INativeUpscalerBackend> createDlssBackend();
 std::unique_ptr<INativeUpscalerBackend> createFsr4Backend();
 std::unique_ptr<INativeUpscalerBackend> createFsr3Backend();
+std::unique_ptr<INativeUpscalerBackend> createDirectSrBackend();
 std::unique_ptr<INativeUpscalerBackend> createMetalFxBackend();
 
 UpscalerProbeReport probeAllUpscalers();

@@ -6,6 +6,8 @@ import {
   type Host,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
+  type PresentationTarget,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -536,6 +538,260 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     expect(centerPx[2]).toBeGreaterThan(200);
 
     nineTex.destroy();
+    await app.dispose();
+  });
+
+  test("renders UI cleanly onto a bgra8unorm target with an rgba8unorm separateOutput without format mismatch", async () => {
+    const width = 64;
+    const height = 64;
+    let targetTex: Optional<GPUTexture>;
+    const presented: PresentationTarget = {
+      canvas: { width, height } as HTMLCanvasElement,
+      configure(cfg) {
+        targetTex?.destroy();
+        targetTex = cfg.device.createTexture({
+          label: "test.bgraTarget",
+          size: [width, height],
+          format: "bgra8unorm",
+          usage:
+            GPUTextureUsage.RENDER_ATTACHMENT |
+            GPUTextureUsage.COPY_SRC |
+            GPUTextureUsage.TEXTURE_BINDING,
+        });
+      },
+      unconfigure() {
+        targetTex?.destroy();
+        targetTex = undefined;
+      },
+      getCurrentTexture() {
+        return targetTex as GPUTexture;
+      },
+    };
+
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      presentationTargets: new Map([["main", presented]]),
+    };
+
+    const app = createApp({
+      plugins: [InspectionPlugin, RenderPlugins, UiPlugin],
+      host,
+      configure: { "icicle.render": { width, height } },
+    });
+    await app.start();
+
+    app.world.spawn(...uiHudCamera({ clear: "color", clearColor: [0, 0, 0, 1] }), [Transform, {}]);
+
+    const renderer = app.world.resource(Renderer) as Renderer;
+    const separateTex = renderer.session.createTexture({
+      label: "test.separateRgba",
+      size: [width, height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
+    uiRuntime.setWindowUi(
+      "main",
+      new UiTree(
+        {
+          id: "root",
+          kind: "box",
+          style: { width: "100%", height: "100%" },
+          children: [
+            {
+              id: "redBox",
+              kind: "box",
+              style: {
+                position: "absolute",
+                left: 8,
+                top: 8,
+                width: 48,
+                height: 48,
+                backgroundColor: [0.95, 0.1, 0.15, 1],
+              },
+            },
+          ],
+        },
+        width,
+        height,
+      ),
+      { separateOutput: separateTex, publishOverlay: true },
+    );
+
+    const client = createInspectionClient(serveInspection(app));
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+
+    // Read back the rgba8unorm separateOutput texture and confirm red channel is bright, blue is low.
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const readback = renderer.session.device.createBuffer({
+      size: bytesPerRow * height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const enc = renderer.session.device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: separateTex }, { buffer: readback, bytesPerRow }, [
+      width,
+      height,
+    ]);
+    renderer.session.device.queue.submit([enc.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(readback.getMappedRange());
+    const off = 32 * bytesPerRow + 32 * 4;
+    expect(bytes[off] as number).toBeGreaterThan(210);
+    expect(bytes[off + 1] as number).toBeLessThan(60);
+    expect(bytes[off + 2] as number).toBeLessThan(80);
+    expect(bytes[off + 3] as number).toBe(255);
+    readback.unmap();
+    readback.destroy();
+
+    separateTex.destroy();
+    targetTex?.destroy();
+    await app.dispose();
+  });
+
+  test("UiRuntime.registerWorldSurface automatically forwards Host.input pointer and wheel events to 3D world-space UI via raycastUiQuad", async () => {
+    const width = 96;
+    const height = 96;
+    const hostInput = createHostInputQueue();
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      input: hostInput,
+    };
+
+    const app = createApp({
+      plugins: [InspectionPlugin, RenderPlugins, UiPlugin, WorldUiAssetsPlugin],
+      host,
+      configure: { "icicle.render": { width, height } },
+    });
+    await app.start();
+
+    const panelMesh = app.assets.load("icicle.mesh:panel.mesh");
+    app.world.spawn(...uiWorldCamera(0, 128, 96), [Transform, {}]);
+    app.world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+      Transform,
+      { translation: [0, 0, 3.2] },
+    ]);
+    const panelEntity = app.world.spawn(
+      [MeshRenderer, { mesh: panelMesh }],
+      [Transform, { translation: [0, 0, 0] }],
+    );
+
+    let clicks = 0;
+    let wheelDy = 0;
+    const worldTree = new UiTree(
+      {
+        id: "worldRoot",
+        kind: "box",
+        style: { width: "100%", height: "100%", backgroundColor: [0.2, 0.2, 0.3, 1] },
+        children: [
+          {
+            id: "worldBtn",
+            kind: "button",
+            style: { position: "absolute", left: 24, top: 18, width: 80, height: 60 },
+            onClick: () => {
+              clicks++;
+            },
+            onWheel: (ev) => {
+              wheelDy += ev.dy;
+            },
+          },
+        ],
+      },
+      128,
+      96,
+    );
+
+    const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
+    uiRuntime.setImageUi(0, worldTree);
+    uiRuntime.registerWorldSurface("panel-0", {
+      image: 0,
+      entity: panelEntity,
+      width: 2.4,
+      height: 1.8,
+    });
+
+    const client = createInspectionClient(serveInspection(app));
+    await app.assets.settled();
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+
+    // Click and scroll at window center (48, 48) -> casts ray along -Z onto panel center -> hits worldBtn!
+    hostInput.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: 48,
+        y: 48,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: 48,
+        y: 48,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+      {
+        kind: "wheel",
+        window: "main",
+        x: 48,
+        y: 48,
+        dx: 0,
+        dy: -120,
+        modifiers: 0,
+      },
+    );
+    app.step(1 / 60);
+    expect(clicks).toBe(1);
+    expect(wheelDy).toBe(-120);
+
+    // Unregistering stops forwarding events.
+    expect(uiRuntime.unregisterWorldSurface("panel-0")).toBe(true);
+    expect(uiRuntime.unregisterWorldSurface("panel-0")).toBe(false);
+    hostInput.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: 48,
+        y: 48,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: 48,
+        y: 48,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+    );
+    app.step(1 / 60);
+    expect(clicks).toBe(1);
+
     await app.dispose();
   });
 });

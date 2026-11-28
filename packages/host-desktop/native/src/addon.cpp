@@ -4,7 +4,9 @@
 #include "vulkan_probe.h"
 #include "window_sdl3.h"
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace {
@@ -92,6 +94,50 @@ bool readBoolProp(napi_env env, napi_value obj, const char* key, bool def) {
   bool out = def;
   napi_get_value_bool(env, v, &out);
   return out;
+}
+
+bool isPlainObject(napi_env env, napi_value val) {
+  napi_valuetype t = napi_undefined;
+  return val != nullptr && napi_typeof(env, val, &t) == napi_ok && t == napi_object;
+}
+
+bool readNonNegativeUint32Prop(
+    napi_env env, napi_value obj, const char* key, uint32_t def, uint32_t& out,
+    std::string& errOut) {
+  napi_value v = nullptr;
+  if (!readProp(env, obj, key, &v)) {
+    out = def;
+    return true;
+  }
+  napi_valuetype t = napi_undefined;
+  if (napi_typeof(env, v, &t) != napi_ok || t != napi_number) {
+    errOut = std::string(key) + " must be a non-negative integer";
+    return false;
+  }
+  double d = 0.0;
+  if (napi_get_value_double(env, v, &d) != napi_ok || !std::isfinite(d) || d < 0.0 ||
+      d > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+    errOut = std::string(key) + " must be a non-negative 32-bit integer";
+    return false;
+  }
+  out = static_cast<uint32_t>(d);
+  return true;
+}
+
+bool readNonNegativeHandle(napi_env env, napi_value val, uint64_t& out, bool& isTypeErrorOut) {
+  isTypeErrorOut = false;
+  napi_valuetype t = napi_undefined;
+  if (val == nullptr || napi_typeof(env, val, &t) != napi_ok || t != napi_number) {
+    isTypeErrorOut = true;
+    return false;
+  }
+  double d = 0.0;
+  if (napi_get_value_double(env, val, &d) != napi_ok || !std::isfinite(d) || d < 0.0 ||
+      d > 9007199254740991.0) {
+    return false;
+  }
+  out = static_cast<uint64_t>(d);
+  return true;
 }
 
 std::string platformName() {
@@ -442,7 +488,9 @@ napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
     if (t == napi_object) {
       width = readIntProp(env, args[1], "width", 0);
       height = readIntProp(env, args[1], "height", 0);
-      frameIndex = static_cast<uint64_t>(readDoubleProp(env, args[1], "frameIndex", 0.0));
+      double rawFrame = readDoubleProp(env, args[1], "frameIndex", 0.0);
+      frameIndex =
+          (std::isfinite(rawFrame) && rawFrame >= 0.0) ? static_cast<uint64_t>(rawFrame) : 0;
     }
   }
   PresentResult res = presentDesktopFrame(winId, width, height, frameIndex);
@@ -457,16 +505,20 @@ napi_value fnCreateUpscalerContext(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc < 1) {
+  if (argc < 1 || !isPlainObject(env, args[0])) {
     napi_throw_type_error(env, nullptr, "createUpscalerContext requires a config object");
     return nullptr;
   }
   UpscalerCreateParams params{};
   params.kind = readStringProp(env, args[0], "kind", "");
-  params.renderWidth = static_cast<uint32_t>(readIntProp(env, args[0], "renderWidth", 0));
-  params.renderHeight = static_cast<uint32_t>(readIntProp(env, args[0], "renderHeight", 0));
-  params.displayWidth = static_cast<uint32_t>(readIntProp(env, args[0], "displayWidth", 0));
-  params.displayHeight = static_cast<uint32_t>(readIntProp(env, args[0], "displayHeight", 0));
+  std::string dimErr;
+  if (!readNonNegativeUint32Prop(env, args[0], "renderWidth", 0, params.renderWidth, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[0], "renderHeight", 0, params.renderHeight, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[0], "displayWidth", 0, params.displayWidth, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[0], "displayHeight", 0, params.displayHeight, dimErr)) {
+    napi_throw_range_error(env, nullptr, dimErr.c_str());
+    return nullptr;
+  }
   params.quality = readStringProp(env, args[0], "quality", "quality");
   params.hdr = readBoolProp(env, args[0], "hdr", true);
   params.depthInverted = readBoolProp(env, args[0], "depthInverted", true);
@@ -484,19 +536,30 @@ napi_value fnEvaluateUpscaler(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2] = {nullptr, nullptr};
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc < 2) {
+  if (argc < 2 || !isPlainObject(env, args[1])) {
     napi_throw_type_error(env, nullptr, "evaluateUpscaler requires (contextId, params)");
     return nullptr;
   }
-  double rawId = 0.0;
-  napi_get_value_double(env, args[0], &rawId);
-  uint64_t id = static_cast<uint64_t>(rawId);
+  uint64_t id = 0;
+  bool isTypeErr = false;
+  if (!readNonNegativeHandle(env, args[0], id, isTypeErr)) {
+    if (isTypeErr) {
+      napi_throw_type_error(env, nullptr, "evaluateUpscaler contextId must be a number");
+    } else {
+      napi_throw_range_error(env, nullptr, "evaluateUpscaler contextId must be a non-negative integer");
+    }
+    return nullptr;
+  }
 
   UpscalerEvaluateParams params{};
-  params.renderWidth = static_cast<uint32_t>(readIntProp(env, args[1], "renderWidth", 0));
-  params.renderHeight = static_cast<uint32_t>(readIntProp(env, args[1], "renderHeight", 0));
-  params.displayWidth = static_cast<uint32_t>(readIntProp(env, args[1], "displayWidth", 0));
-  params.displayHeight = static_cast<uint32_t>(readIntProp(env, args[1], "displayHeight", 0));
+  std::string dimErr;
+  if (!readNonNegativeUint32Prop(env, args[1], "renderWidth", 0, params.renderWidth, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[1], "renderHeight", 0, params.renderHeight, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[1], "displayWidth", 0, params.displayWidth, dimErr) ||
+      !readNonNegativeUint32Prop(env, args[1], "displayHeight", 0, params.displayHeight, dimErr)) {
+    napi_throw_range_error(env, nullptr, dimErr.c_str());
+    return nullptr;
+  }
   params.jitterX = static_cast<float>(readDoubleProp(env, args[1], "jitterX", 0.0));
   params.jitterY = static_cast<float>(readDoubleProp(env, args[1], "jitterY", 0.0));
   params.motionScaleX = static_cast<float>(readDoubleProp(env, args[1], "motionScaleX", 1.0));
@@ -523,9 +586,19 @@ napi_value fnDestroyUpscalerContext(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  double rawId = 0.0;
-  if (argc >= 1) napi_get_value_double(env, args[0], &rawId);
-  return makeBool(env, destroyNativeUpscalerContext(static_cast<uint64_t>(rawId)));
+  if (argc < 1) return makeBool(env, false);
+  uint64_t id = 0;
+  bool isTypeErr = false;
+  if (!readNonNegativeHandle(env, args[0], id, isTypeErr)) {
+    if (isTypeErr) {
+      napi_throw_type_error(env, nullptr, "destroyUpscalerContext contextId must be a number");
+    } else {
+      napi_throw_range_error(
+          env, nullptr, "destroyUpscalerContext contextId must be a non-negative integer");
+    }
+    return nullptr;
+  }
+  return makeBool(env, destroyNativeUpscalerContext(id));
 }
 
 void exportFn(napi_env env, napi_value exports, const char* name, napi_callback cb) {

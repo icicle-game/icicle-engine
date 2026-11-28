@@ -87,7 +87,7 @@ describe("desktop native N-API addon", () => {
     }
   });
 
-  test("probes all four vendor upscaler backends with canonical sign, scale and mip-bias contracts", () => {
+  test("probes all registered vendor upscaler backends including DirectSR with canonical sign, scale and mip-bias contracts", () => {
     const addon = loadDesktopNativeAddon();
     const report = addon.probeUpscalers();
     expect(report.platform).toBe(process.platform);
@@ -97,12 +97,14 @@ describe("desktop native N-API addon", () => {
     const dlss = byKind.get("dlss");
     const fsr4 = byKind.get("fsr4");
     const fsr3 = byKind.get("fsr3");
+    const directsr = byKind.get("directsr");
     const metalfx = byKind.get("metalfx");
 
     expect(xess).toBeDefined();
     expect(dlss).toBeDefined();
     expect(fsr4).toBeDefined();
     expect(fsr3).toBeDefined();
+    expect(directsr).toBeDefined();
     expect(metalfx).toBeDefined();
 
     // Canonical jitter sign and mip-bias offsets per vendor specification.
@@ -122,14 +124,61 @@ describe("desktop native N-API addon", () => {
     expect(fsr3?.jitterSign).toBe(1);
     expect(fsr3?.mipBiasOffset).toBe(-1);
 
+    expect(directsr?.jitterSign).toBe(-1);
+    expect(directsr?.mvScaleMode).toBe("pixels");
+    expect(directsr?.mipBiasOffset).toBe(-1);
+
     expect(metalfx?.jitterSign).toBe(1);
     expect(metalfx?.mipBiasOffset).toBe(0);
 
     if (process.platform === "linux") {
-      // Intel does not publish a native Linux libxess.so; probing safely reports unavailable.
+      // Intel does not publish a native Linux libxess.so; DirectSR and MetalFX are Windows/macOS-only.
       expect(xess?.available).toBe(false);
       expect(xess?.reason.length).toBeGreaterThan(0);
+      expect(directsr?.available).toBe(false);
+      expect(directsr?.reason.length).toBeGreaterThan(0);
       expect(metalfx?.available).toBe(false);
     }
+  });
+
+  test("rejects non-object configs and negative dimensions or handles at the N-API boundary", () => {
+    const addon = loadDesktopNativeAddon();
+    const raw = addon as unknown as Record<string, (...args: unknown[]) => unknown>;
+
+    expect(() => raw.createUpscalerContext?.(null)).toThrow(TypeError);
+    expect(() => raw.createUpscalerContext?.("invalid")).toThrow(TypeError);
+    expect(() =>
+      raw.createUpscalerContext?.({
+        kind: "xess",
+        renderWidth: -1,
+        renderHeight: 540,
+        displayWidth: 1920,
+        displayHeight: 1080,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      raw.createUpscalerContext?.({
+        kind: "xess",
+        renderWidth: 960,
+        renderHeight: 540,
+        displayWidth: 1920,
+        displayHeight: -8,
+      }),
+    ).toThrow(RangeError);
+
+    expect(() => raw.evaluateUpscaler?.(1, null)).toThrow(TypeError);
+    expect(() => raw.evaluateUpscaler?.(1, 123)).toThrow(TypeError);
+    expect(() => raw.evaluateUpscaler?.(-1, { renderWidth: 64, renderHeight: 64 })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      raw.evaluateUpscaler?.(1, {
+        renderWidth: -16,
+        renderHeight: 64,
+        displayWidth: 128,
+        displayHeight: 128,
+      }),
+    ).toThrow(RangeError);
+    expect(() => raw.destroyUpscalerContext?.(-5)).toThrow(RangeError);
   });
 });

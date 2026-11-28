@@ -2,13 +2,17 @@ import { describe, expect, test } from "vitest";
 import type { DesktopNativeAddon, NativeUpscalerEvaluateParams } from "./native-addon.ts";
 import { createDesktopNativeUpscaler, probeDesktopUpscalers } from "./native-upscaler.ts";
 
-function makeMockAddon(availableKind: "dlss" | "xess"): {
+function makeMockAddon(
+  availableKind: "dlss" | "xess" | "directsr",
+  options?: { readonly executed?: boolean },
+): {
   addon: DesktopNativeAddon;
   evaluated: NativeUpscalerEvaluateParams[];
   destroyed: number[];
 } {
   const evaluated: NativeUpscalerEvaluateParams[] = [];
   const destroyed: number[] = [];
+  const executed = options?.executed ?? true;
   const addon: DesktopNativeAddon = {
     getVersion: () => ({
       addonVersion: "0.1.0",
@@ -65,6 +69,27 @@ function makeMockAddon(availableKind: "dlss" | "xess"): {
           requiresCameraParams: false,
           hardwareDetails: "Mock Intel Arc GPU",
         },
+        {
+          kind: "directsr",
+          displayName: "Microsoft DirectSR (DX12)",
+          available: availableKind === "directsr",
+          reason: availableKind === "directsr" ? "Ready" : "Not present",
+          libraryName: "DirectSR.dll",
+          libraryPath: availableKind === "directsr" ? "DirectSR.dll" : "",
+          hardwareMatch: availableKind === "directsr",
+          jitterSign: -1,
+          mipBiasOffset: -1,
+          mvScaleMode: "pixels",
+          temporal: true,
+          supportsDynamicResolution: true,
+          supportsReactiveMask: true,
+          supportsExposureTexture: true,
+          supportsAutoExposure: true,
+          supportsSharpness: false,
+          preservesAlpha: false,
+          requiresCameraParams: true,
+          hardwareDetails: "Mock DX12 GPU",
+        },
       ],
     }),
     createWindow: () => {
@@ -81,7 +106,7 @@ function makeMockAddon(availableKind: "dlss" | "xess"): {
     createUpscalerContext: () => 42,
     evaluateUpscaler: (_id, params) => {
       evaluated.push(params);
-      return { ok: true, executed: true, reason: "" };
+      return { ok: true, executed, reason: executed ? "" : "Awaiting interop" };
     },
     destroyUpscalerContext: (id) => {
       destroyed.push(id);
@@ -94,14 +119,14 @@ function makeMockAddon(availableKind: "dlss" | "xess"): {
 describe("desktop native upscaler adapter", () => {
   test("probes the live host and reports unavailable native SDKs cleanly for WGSL fallback", () => {
     const report = probeDesktopUpscalers();
-    expect(report.upscalers.backends.length).toBeGreaterThanOrEqual(5);
+    expect(report.upscalers.backends.length).toBeGreaterThanOrEqual(6);
     const upscaler = createDesktopNativeUpscaler({ preference: "auto" });
     if (report.upscalers.preferredNative === null) {
       expect(upscaler.isSupported()).toBe(false);
     }
   });
 
-  test("flips canonical geometry jitter and normalizes motion vector scale for DLSS", () => {
+  test("forwards canonical geometry jitter and motion vector scale verbatim to native DLSS without double negation", () => {
     const { addon, evaluated, destroyed } = makeMockAddon("dlss");
     const upscaler = createDesktopNativeUpscaler({ preference: "auto", addon });
     expect(upscaler.kind).toBe("dlss");
@@ -133,7 +158,7 @@ describe("desktop native upscaler adapter", () => {
       hdr: true,
       depthInverted: true,
     });
-    ctx.evaluate({
+    const ran = ctx.evaluate({
       color: {} as GPUTexture,
       depth: {} as GPUTexture,
       motionVectors: {} as GPUTexture,
@@ -150,14 +175,64 @@ describe("desktop native upscaler adapter", () => {
       cameraFar: 1000,
       cameraFovY: Math.PI / 3,
     });
+    expect(ran).toBe(true);
     expect(evaluated).toHaveLength(1);
-    expect(evaluated[0]?.jitterX).toBeCloseTo(-0.25, 6);
-    expect(evaluated[0]?.jitterY).toBeCloseTo(0.125, 6);
-    expect(evaluated[0]?.motionScaleX).toBeCloseTo(1 / 960, 6);
-    expect(evaluated[0]?.motionScaleY).toBeCloseTo(1 / 540, 6);
+    // Native C++ DLSS backend applies its single camera-jitter sign flip and Streamline MV scale.
+    expect(evaluated[0]?.jitterX).toBeCloseTo(0.25, 6);
+    expect(evaluated[0]?.jitterY).toBeCloseTo(-0.125, 6);
+    expect(evaluated[0]?.motionScaleX).toBe(1);
+    expect(evaluated[0]?.motionScaleY).toBe(1);
 
     ctx.destroy();
     expect(destroyed).toEqual([42]);
+  });
+
+  test("returns false from evaluate() when native addon did not execute, and supports DirectSR selection", () => {
+    const { addon, evaluated } = makeMockAddon("directsr", { executed: false });
+    const upscaler = createDesktopNativeUpscaler({ preference: "auto", addon });
+    expect(upscaler.kind).toBe("directsr");
+    expect(upscaler.isSupported()).toBe(true);
+
+    const res = upscaler.queryOptimalResolution({
+      outputWidth: 1920,
+      outputHeight: 1080,
+      quality: "performance",
+    });
+    expect(res.recommendedMipBias).toBeCloseTo(-2.0, 4);
+
+    const ctx = upscaler.createContext({} as GPUDevice, {
+      renderSize: [960, 540],
+      displaySize: [1920, 1080],
+      colorFormat: "rgba16float",
+      depthFormat: "depth32float",
+      motionFormat: "rg16float",
+      quality: "performance",
+      hdr: true,
+      depthInverted: true,
+    });
+    const ran = ctx.evaluate({
+      color: {} as GPUTexture,
+      depth: {} as GPUTexture,
+      motionVectors: {} as GPUTexture,
+      output: {} as GPUTexture,
+      renderSize: [960, 540],
+      displaySize: [1920, 1080],
+      jitterPx: [-0.3, 0.2],
+      motionVectorScale: [1, 1],
+      deltaTimeMs: 16.6,
+      preExposure: 1,
+      exposureScale: 1,
+      resetHistory: false,
+      cameraNear: 0.1,
+      cameraFar: 1000,
+      cameraFovY: Math.PI / 3,
+    });
+    expect(ran).toBe(false);
+    expect(evaluated[0]?.jitterX).toBeCloseTo(-0.3, 6);
+    expect(evaluated[0]?.jitterY).toBeCloseTo(0.2, 6);
+    expect(evaluated[0]?.motionScaleX).toBe(1);
+    expect(evaluated[0]?.motionScaleY).toBe(1);
+    ctx.destroy();
   });
 
   test("preserves geometry jitter sign, pixel motion scale, and -log2(s) mip bias for XeSS", () => {

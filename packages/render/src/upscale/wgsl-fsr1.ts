@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type {
   Access,
   GpuSession,
@@ -303,6 +304,14 @@ export interface WgslFsr1 {
     displaySize: readonly [number, number],
     sharpness: number,
   ): GraphTexture;
+  /** Runs an immediate EASU dispatch into `output` when an external native upscaler declines execution. */
+  dispatchFallback(
+    device: GPUDevice,
+    input: GPUTexture,
+    output: GPUTexture,
+    renderSize: readonly [number, number],
+    displaySize: readonly [number, number],
+  ): void;
 }
 
 /** Creates the Core-WebGPU pure WGSL FSR 1 spatial upscaler. */
@@ -317,9 +326,64 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
         compute: { entryPoint: "easu" },
       },
     });
+  let fallbackPipe: Optional<GPUComputePipeline>;
+  let fallbackUniform: Optional<GPUBuffer>;
   const sharedRcas = rcas ?? createWgslRcas(session);
 
   return {
+    dispatchFallback(device, input, output, renderSize, displaySize) {
+      let pipe = getEasuPipe().pipeline;
+      if (!pipe) {
+        if (!fallbackPipe) {
+          fallbackPipe = device.createComputePipeline({
+            label: "icicle.upscale.fsr1.easu.fallback",
+            layout: "auto",
+            compute: {
+              module: device.createShaderModule({ code: easuCode }),
+              entryPoint: "easu",
+            },
+          });
+        }
+        pipe = fallbackPipe;
+      }
+      const [rw, rh] = renderSize;
+      const [dw, dh] = displaySize;
+      const params = new Float32Array([
+        rw,
+        rh,
+        dw,
+        dh,
+        1 / Math.max(1, rw),
+        1 / Math.max(1, rh),
+        1 / Math.max(1, dw),
+        1 / Math.max(1, dh),
+      ]);
+      if (!fallbackUniform) {
+        fallbackUniform = device.createBuffer({
+          label: "icicle.upscale.fsr1.easu.fallbackParams",
+          size: params.byteLength,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+      }
+      device.queue.writeBuffer(fallbackUniform, 0, params);
+      const encoder = device.createCommandEncoder({ label: "upscale.native.fallback" });
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipe);
+      pass.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: pipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: fallbackUniform } },
+            { binding: 1, resource: input.createView() },
+            { binding: 2, resource: output.createView() },
+          ],
+        }),
+      );
+      pass.dispatchWorkgroups(Math.ceil(dw / 8), Math.ceil(dh / 8));
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    },
     encode(graph, input, renderSize, displaySize, sharpness) {
       const easuPipe = getEasuPipe();
       const [rw, rh] = renderSize;
