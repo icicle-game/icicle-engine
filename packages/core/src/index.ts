@@ -179,9 +179,13 @@ export {
 } from "./importer.ts";
 export {
   createHostInputQueue,
+  type HostFontFamily,
+  type HostFontWeight,
+  type HostGlyphRasterizer,
   type HostImeState,
   type HostInput,
   type HostInputEvent,
+  type HostRasterizedGlyph,
   InputModifier,
 } from "./input.ts";
 export {

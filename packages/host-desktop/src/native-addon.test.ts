@@ -180,6 +180,34 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     }
   });
 
+  test("rasterizes Latin, Monospace, and Simplified Chinese glyphs with FreeType grayscale anti-aliasing", () => {
+    const addon = loadDesktopNativeAddon();
+    const status = addon.getFontStatus?.();
+    expect(status?.available).toBe(true);
+    expect(status?.freetypeVersion).toMatch(/^\d+\.\d+\.\d+$/);
+
+    const latinA = addon.rasterizeGlyph?.("A".codePointAt(0) ?? 65, 16, "sans", "normal");
+    expect(latinA).toBeDefined();
+    expect(latinA?.width).toBeGreaterThan(5);
+    expect(latinA?.height).toBeGreaterThan(8);
+    expect(latinA?.ascent).toBeGreaterThan(8);
+    // Genuine anti-aliased FreeType output contains intermediate grayscale coverage values (0 < a < 255).
+    const hasLatinAA = Array.from(latinA?.alpha ?? []).some((v) => v > 0 && v < 255);
+    expect(hasLatinAA).toBe(true);
+
+    const mono0 = addon.rasterizeGlyph?.("0".codePointAt(0) ?? 48, 14, "mono", "normal");
+    expect(mono0).toBeDefined();
+    expect(mono0?.width).toBeGreaterThan(4);
+
+    // Simplified Chinese glyph from Noto Sans CJK SC / OS CJK fallback.
+    const cjk = addon.rasterizeGlyph?.("层".codePointAt(0) ?? 0x5c42, 16, "sans", "normal");
+    expect(cjk).toBeDefined();
+    expect(cjk?.width).toBeGreaterThan(8);
+    expect(cjk?.height).toBeGreaterThan(8);
+    const hasCjkAA = Array.from(cjk?.alpha ?? []).some((v) => v > 0 && v < 255);
+    expect(hasCjkAA).toBe(true);
+  });
+
   test("probes Vulkan physical devices and hardware capabilities", () => {
     const addon = loadDesktopNativeAddon();
     const probe = addon.probeVulkan();

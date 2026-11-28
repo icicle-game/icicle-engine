@@ -1,4 +1,4 @@
-import type { Nullable, Optional } from "@icicle-engine/core";
+import type { HostFontFamily, HostFontWeight, Nullable, Optional } from "@icicle-engine/core";
 import {
   type ComputedLayout,
   computeLayout,
@@ -11,6 +11,14 @@ import {
 export type UiColor = readonly [number, number, number, number];
 
 export type UiNodeKind = "box" | "text" | "image" | "button" | "input";
+
+/** Anti-aliased GPU vector polyline stroke drawn in node-local coordinates `(0..width, 0..height)`. */
+export interface UiVectorStroke {
+  readonly points: readonly (readonly [number, number])[];
+  readonly width?: Optional<number>;
+  readonly color?: Optional<UiColor>;
+  readonly closed?: Optional<boolean>;
+}
 
 /** Nine-slice border insets in pixels relative to the source texture. */
 export interface UiNineSlice {
@@ -30,10 +38,18 @@ export interface UiStyle extends LayoutStyle {
   readonly borderColor?: Optional<UiColor>;
   readonly borderWidth?: Optional<number>;
   readonly borderRadius?: Optional<number>;
+  readonly shadowBlur?: Optional<number>;
+  readonly shadowOffsetY?: Optional<number>;
+  readonly shadowColor?: Optional<UiColor>;
+  /** Subtle top-edge inner highlight intensity `[0, 1]` for tactile studio buttons and panels. */
+  readonly topHighlight?: Optional<number>;
   readonly opacity?: Optional<number>;
   readonly zIndex?: Optional<number>;
   readonly color?: Optional<UiColor>;
   readonly fontSize?: Optional<number>;
+  readonly fontFamily?: Optional<HostFontFamily>;
+  readonly fontWeight?: Optional<HostFontWeight>;
+  readonly textAlign?: Optional<"left" | "center" | "right">;
   readonly lineHeight?: Optional<number>;
   readonly cursor?: Optional<string>;
   readonly nineSlice?: Optional<UiNineSlice>;
@@ -71,6 +87,8 @@ export interface UiNode {
   text?: Optional<string>;
   placeholder?: Optional<string>;
   texture?: Optional<GPUTexture>;
+  /** Optional GPU anti-aliased vector strokes drawn inside this node's bounds. */
+  vectorPaths?: Optional<readonly UiVectorStroke[]>;
   interactive?: Optional<boolean>;
   focusable?: Optional<boolean>;
   disabled?: Optional<boolean>;
@@ -104,7 +122,12 @@ export interface LaidOutUiNode {
   readonly treeOrder: number;
 }
 
-export type TextMeasurer = (text: string, fontSize: number) => readonly [number, number];
+export type TextMeasurer = (
+  text: string,
+  fontSize: number,
+  family?: HostFontFamily,
+  weight?: HostFontWeight,
+) => readonly [number, number];
 
 /** Default monospace-ish text measurement used when no font measurer is provided. */
 export const defaultMeasureText: TextMeasurer = (text, fontSize) => {
@@ -178,9 +201,9 @@ export class UiTree {
       const measure =
         hasText && (node.children === undefined || node.children.length === 0)
           ? () => {
-              const fontSize = node.style?.fontSize ?? 16;
+              const fontSize = node.style?.fontSize ?? 14;
               const str = node.text ?? node.placeholder ?? "";
-              return measureText(str, fontSize);
+              return measureText(str, fontSize, node.style?.fontFamily, node.style?.fontWeight);
             }
           : undefined;
       return {

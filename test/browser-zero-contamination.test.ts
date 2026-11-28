@@ -10,8 +10,8 @@ const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const forbiddenDesktopSymbols = [
   "@icicle-engine/host-desktop",
   "icicle-desktop.node",
-  "libSDL3",
-  "SDL3.dll",
+  "glfwInit",
+  "FT_Init_FreeType",
   "libxess",
   "nvngx_dlss",
   "sl.interposer",

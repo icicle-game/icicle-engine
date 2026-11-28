@@ -1,0 +1,553 @@
+import type { UiColor, UiNode, UiVectorStroke } from "./ui-tree.ts";
+
+export type EditorIconName =
+  | "play"
+  | "pause"
+  | "stop"
+  | "move"
+  | "rotate"
+  | "scale"
+  | "plus"
+  | "trash"
+  | "search"
+  | "chevronDown"
+  | "chevronRight"
+  | "undo"
+  | "redo"
+  | "sun"
+  | "moon"
+  | "camera"
+  | "mesh"
+  | "node"
+  | "close"
+  | "brand";
+
+/**
+ * Crisp geometric vector icon paths designed on a normalized 14x14 grid and rendered as
+ * GPU analytical SDF anti-aliased capsules (Blender 4 / Unreal 5 / Lucide minimalist aesthetic).
+ */
+export function iconStrokes(
+  name: EditorIconName,
+  size = 14,
+  color?: UiColor,
+): readonly UiVectorStroke[] {
+  const s = size / 14;
+  const pt = (x: number, y: number): readonly [number, number] => [x * s, y * s];
+  const stroke = (
+    points: readonly (readonly [number, number])[],
+    width = 1.45,
+    closed = false,
+  ): UiVectorStroke => ({
+    points: points.map(([x, y]) => pt(x, y)),
+    width: width * Math.max(0.85, s),
+    ...(color ? { color } : {}),
+    ...(closed ? { closed } : {}),
+  });
+
+  switch (name) {
+    case "play":
+      return [
+        stroke(
+          [
+            [4, 2.5],
+            [11.5, 7],
+            [4, 11.5],
+          ],
+          1.6,
+          true,
+        ),
+      ];
+    case "pause":
+      return [
+        stroke(
+          [
+            [4.5, 3],
+            [4.5, 11],
+          ],
+          2.1,
+        ),
+        stroke(
+          [
+            [9.5, 3],
+            [9.5, 11],
+          ],
+          2.1,
+        ),
+      ];
+    case "stop":
+      return [
+        stroke(
+          [
+            [3.5, 3.5],
+            [10.5, 3.5],
+            [10.5, 10.5],
+            [3.5, 10.5],
+          ],
+          1.6,
+          true,
+        ),
+      ];
+    case "move":
+      return [
+        stroke(
+          [
+            [7, 2],
+            [7, 12],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [2, 7],
+            [12, 7],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [5.2, 3.8],
+            [7, 2],
+            [8.8, 3.8],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [5.2, 10.2],
+            [7, 12],
+            [8.8, 10.2],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [3.8, 5.2],
+            [2, 7],
+            [3.8, 8.8],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [10.2, 5.2],
+            [12, 7],
+            [10.2, 8.8],
+          ],
+          1.35,
+        ),
+      ];
+    case "rotate":
+      return [
+        stroke(
+          [
+            [11.2, 5.4],
+            [9.8, 3.1],
+            [7, 2.3],
+            [4.2, 3.2],
+            [2.6, 5.8],
+            [2.8, 8.8],
+            [4.8, 11.1],
+            [7.8, 11.6],
+            [10.4, 10.1],
+          ],
+          1.4,
+        ),
+        stroke(
+          [
+            [9.4, 5.6],
+            [11.4, 5.6],
+            [11.4, 3.5],
+          ],
+          1.4,
+        ),
+      ];
+    case "scale":
+      return [
+        stroke(
+          [
+            [2.5, 5.5],
+            [8.5, 5.5],
+            [8.5, 11.5],
+            [2.5, 11.5],
+          ],
+          1.35,
+          true,
+        ),
+        stroke(
+          [
+            [6.5, 7.5],
+            [11.5, 2.5],
+          ],
+          1.4,
+        ),
+        stroke(
+          [
+            [8.2, 2.5],
+            [11.5, 2.5],
+            [11.5, 5.8],
+          ],
+          1.4,
+        ),
+      ];
+    case "plus":
+      return [
+        stroke(
+          [
+            [7, 2.8],
+            [7, 11.2],
+          ],
+          1.55,
+        ),
+        stroke(
+          [
+            [2.8, 7],
+            [11.2, 7],
+          ],
+          1.55,
+        ),
+      ];
+    case "trash":
+      return [
+        stroke(
+          [
+            [2.5, 4],
+            [11.5, 4],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [5.2, 2.3],
+            [8.8, 2.3],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [3.8, 4],
+            [4.5, 11.5],
+            [9.5, 11.5],
+            [10.2, 4],
+          ],
+          1.35,
+        ),
+        stroke(
+          [
+            [6, 6.2],
+            [6, 9.6],
+          ],
+          1.2,
+        ),
+        stroke(
+          [
+            [8, 6.2],
+            [8, 9.6],
+          ],
+          1.2,
+        ),
+      ];
+    case "search":
+      return [
+        stroke(
+          [
+            [6.2, 2.6],
+            [8.5, 3.4],
+            [9.5, 5.8],
+            [8.6, 8.2],
+            [6.2, 9.2],
+            [3.8, 8.2],
+            [2.8, 5.8],
+            [3.8, 3.4],
+          ],
+          1.35,
+          true,
+        ),
+        stroke(
+          [
+            [8.8, 8.6],
+            [11.8, 11.6],
+          ],
+          1.55,
+        ),
+      ];
+    case "chevronDown":
+      return [
+        stroke(
+          [
+            [3.6, 5.2],
+            [7, 8.8],
+            [10.4, 5.2],
+          ],
+          1.5,
+        ),
+      ];
+    case "chevronRight":
+      return [
+        stroke(
+          [
+            [5.2, 3.6],
+            [8.8, 7],
+            [5.2, 10.4],
+          ],
+          1.5,
+        ),
+      ];
+    case "undo":
+      return [
+        stroke(
+          [
+            [4.5, 4.2],
+            [2.4, 6.3],
+            [4.5, 8.4],
+          ],
+          1.4,
+        ),
+        stroke(
+          [
+            [2.8, 6.3],
+            [8.8, 6.3],
+            [11, 7.6],
+            [11, 9.6],
+            [9.2, 10.8],
+            [6.8, 10.8],
+          ],
+          1.4,
+        ),
+      ];
+    case "redo":
+      return [
+        stroke(
+          [
+            [9.5, 4.2],
+            [11.6, 6.3],
+            [9.5, 8.4],
+          ],
+          1.4,
+        ),
+        stroke(
+          [
+            [11.2, 6.3],
+            [5.2, 6.3],
+            [3, 7.6],
+            [3, 9.6],
+            [4.8, 10.8],
+            [7.2, 10.8],
+          ],
+          1.4,
+        ),
+      ];
+    case "sun":
+      return [
+        stroke(
+          [
+            [7, 4.5],
+            [8.8, 5.2],
+            [9.5, 7],
+            [8.8, 8.8],
+            [7, 9.5],
+            [5.2, 8.8],
+            [4.5, 7],
+            [5.2, 5.2],
+          ],
+          1.35,
+          true,
+        ),
+        stroke(
+          [
+            [7, 1.8],
+            [7, 3],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [7, 11],
+            [7, 12.2],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [1.8, 7],
+            [3, 7],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [11, 7],
+            [12.2, 7],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [3.3, 3.3],
+            [4.2, 4.2],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [9.8, 9.8],
+            [10.7, 10.7],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [10.7, 3.3],
+            [9.8, 4.2],
+          ],
+          1.3,
+        ),
+        stroke(
+          [
+            [4.2, 9.8],
+            [3.3, 10.7],
+          ],
+          1.3,
+        ),
+      ];
+    case "moon":
+      return [
+        stroke(
+          [
+            [8.8, 2.5],
+            [5.8, 3.2],
+            [3.6, 5.6],
+            [3.6, 8.8],
+            [5.8, 11.2],
+            [9.2, 11.4],
+            [11.4, 9.5],
+            [8.8, 9.3],
+            [7.1, 7.6],
+            [7.1, 4.9],
+          ],
+          1.4,
+          true,
+        ),
+      ];
+    case "camera":
+      return [
+        stroke(
+          [
+            [2, 4.2],
+            [8.6, 4.2],
+            [8.6, 9.8],
+            [2, 9.8],
+          ],
+          1.35,
+          true,
+        ),
+        stroke(
+          [
+            [8.8, 6],
+            [12, 4.2],
+            [12, 9.8],
+            [8.8, 8],
+          ],
+          1.35,
+        ),
+      ];
+    case "mesh":
+      return [
+        stroke(
+          [
+            [7, 2],
+            [11.8, 4.6],
+            [11.8, 9.6],
+            [7, 12.2],
+            [2.2, 9.6],
+            [2.2, 4.6],
+          ],
+          1.3,
+          true,
+        ),
+        stroke(
+          [
+            [2.2, 4.6],
+            [7, 7.2],
+            [11.8, 4.6],
+          ],
+          1.2,
+        ),
+        stroke(
+          [
+            [7, 7.2],
+            [7, 12.2],
+          ],
+          1.2,
+        ),
+      ];
+    case "node":
+      return [
+        stroke(
+          [
+            [7, 2.4],
+            [11.6, 7],
+            [7, 11.6],
+            [2.4, 7],
+          ],
+          1.35,
+          true,
+        ),
+      ];
+    case "close":
+      return [
+        stroke(
+          [
+            [3.8, 3.8],
+            [10.2, 10.2],
+          ],
+          1.5,
+        ),
+        stroke(
+          [
+            [10.2, 3.8],
+            [3.8, 10.2],
+          ],
+          1.5,
+        ),
+      ];
+    case "brand":
+      return [
+        // Stylized crystalline Icicle diamond prism mark.
+        stroke(
+          [
+            [7, 1.5],
+            [11.8, 5.6],
+            [7, 12.6],
+            [2.2, 5.6],
+          ],
+          1.5,
+          true,
+        ),
+        stroke(
+          [
+            [2.4, 5.6],
+            [7, 7.4],
+            [11.6, 5.6],
+          ],
+          1.2,
+        ),
+        stroke(
+          [
+            [7, 1.5],
+            [7, 12.6],
+          ],
+          1.15,
+        ),
+      ];
+  }
+}
+
+/** Builds a lightweight fixed-size vector icon box node. */
+export function buildIcon(id: string, name: EditorIconName, color: UiColor, size = 14): UiNode {
+  return {
+    id,
+    kind: "box",
+    style: { width: size, height: size, flexShrink: 0 },
+    vectorPaths: iconStrokes(name, size, color),
+  };
+}

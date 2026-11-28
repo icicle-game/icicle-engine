@@ -152,8 +152,26 @@ describe("engine editor GPU UI widget suite", () => {
     };
 
     const t1 = makeTree();
-    // 240px / 24px = 10 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
-    expect(t1.paintList.length).toBeLessThan(80);
+    // 240px / 26px = ~10 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
+    expect(t1.paintList.length).toBeLessThan(120);
+
+    // Regression: row height and inter-row spacing must remain strictly invariant across all scroll offsets.
+    for (const offset of [0, 11, 137, 1200, 18000]) {
+      scrollY = offset;
+      const scrolled = makeTree();
+      const visibleRows = scrolled.paintList
+        .filter((entry) => entry.node.id.startsWith("scene-tree-row-"))
+        .sort((a, b) => a.y - b.y);
+      expect(visibleRows.length).toBeGreaterThanOrEqual(8);
+      for (let i = 0; i < visibleRows.length; i++) {
+        expect(visibleRows[i]?.height).toBe(26);
+        if (i > 0) {
+          const pitch = (visibleRows[i]?.y ?? 0) - (visibleRows[i - 1]?.y ?? 0);
+          expect(pitch).toBe(26);
+        }
+      }
+    }
+    scrollY = 0;
 
     const ctrl = new UiInteractionController("main");
     ctrl.dispatchEvent(t1, {

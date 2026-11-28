@@ -30,6 +30,21 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(glfw)
 
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+  freetype
+  GIT_REPOSITORY https://github.com/freetype/freetype.git
+  GIT_TAG VER-2-13-3
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(freetype)
+
 if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
   execute_process(
     COMMAND node -p "require('path').resolve(process.execPath, '../../include/node')"
@@ -44,6 +59,7 @@ endif()
 
 set(ICICLE_DESKTOP_SOURCES
   src/addon.cpp
+  src/font_rasterizer.cpp
   src/window_glfw.cpp
   src/vulkan_probe.cpp
   src/vulkan_compute_upscaler.cpp
@@ -84,7 +100,7 @@ else()
   target_compile_options(icicle_desktop PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-target_link_libraries(icicle_desktop PRIVATE glfw)
+target_link_libraries(icicle_desktop PRIVATE glfw freetype)
 
 if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)

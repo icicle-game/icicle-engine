@@ -373,6 +373,12 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     },
     presentationTargets,
     input,
+    ...(addon.rasterizeGlyph
+      ? {
+          rasterizeGlyph: (codePoint, fontSize, family, weight) =>
+            addon.rasterizeGlyph?.(codePoint, fontSize, family, weight),
+        }
+      : {}),
     ...(upscaler ? { upscaler } : {}),
   };
 

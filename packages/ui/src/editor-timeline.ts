@@ -1,7 +1,8 @@
 import type { Entity, Optional } from "@icicle-engine/core";
+import { buildIcon } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiNode } from "./ui-tree.ts";
+import type { UiNode, UiVectorStroke } from "./ui-tree.ts";
 
 export interface TimelineKeyframe {
   readonly time: number;
@@ -101,7 +102,7 @@ export function evaluateTimelineTrack(
   return { translation: last.translation, scale: last.scale };
 }
 
-/** Builds the GPU-rendered Timeline sequencer panel with transport controls, ruler scrubber, and keyframe diamonds. */
+/** Builds the studio Timeline sequencer panel with vector transport controls, ruler ticks, and diamond keyframes. */
 export function buildTimelinePanelUi(options: {
   readonly state: TimelineState;
   readonly rect: LayoutRect;
@@ -114,74 +115,132 @@ export function buildTimelinePanelUi(options: {
 }): readonly UiNode[] {
   const theme = options.theme ?? darkEditorTheme;
   const { state, rect } = options;
-  const labelW = 110;
-  const rulerW = Math.max(80, rect.width - labelW - 16);
+  const labelW = 128;
+  const rulerW = Math.max(100, rect.width - labelW - 12);
   const playheadX = Math.round((state.time / Math.max(0.1, state.duration)) * rulerW);
+
+  // Subtle vector second/sub-second ruler ticks.
+  const tickStrokes: UiVectorStroke[] = [];
+  const totalTicks = Math.max(5, Math.round(state.duration * 4));
+  for (let i = 0; i <= totalTicks; i++) {
+    const tx = Math.round((i / totalTicks) * rulerW);
+    const major = i % 4 === 0;
+    tickStrokes.push({
+      points: [
+        [tx, major ? 6 : 14],
+        [tx, 22],
+      ],
+      width: 1,
+      color: major ? theme.border : theme.borderSubtle,
+    });
+  }
 
   const toolbar: UiNode = {
     id: "timeline-toolbar",
     kind: "box",
     style: {
       width: rect.width,
-      height: 28,
-      padding: [3, 8],
+      height: 32,
+      padding: [0, 10],
       gap: 6,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgSurfaceAlt,
+      backgroundColor: theme.bgHeader,
+      borderColor: theme.borderSubtle,
+      borderWidth: 1,
     },
     children: [
       {
         id: "timeline-btn-play",
         kind: "button",
-        text: state.playing ? "Pause" : "Play",
         style: {
-          height: 20,
-          padding: [2, 8],
+          height: 22,
+          padding: [0, 8],
+          gap: 5,
+          flexDirection: "row",
+          alignItems: "center",
           borderRadius: theme.radiusSm,
           backgroundColor: state.playing ? theme.success : theme.bgSurface,
-          hoverBackgroundColor: theme.accentHover,
-          color: theme.textPrimary,
-          fontSize: theme.fontSizeSm,
+          hoverBackgroundColor: theme.bgHover,
         },
+        children: [
+          buildIcon(
+            "timeline-ic-play",
+            state.playing ? "pause" : "play",
+            state.playing ? [1, 1, 1, 1] : theme.textPrimary,
+            11,
+          ),
+          {
+            id: "timeline-lbl-play",
+            kind: "text",
+            text: state.playing ? "暂停" : "播放",
+            style: {
+              fontSize: theme.fontSizeSm - 1,
+              color: state.playing ? [1, 1, 1, 1] : theme.textPrimary,
+            },
+          },
+        ],
         onClick: options.onTogglePlay,
       },
       {
         id: "timeline-btn-stop",
         kind: "button",
-        text: "Stop",
         style: {
-          height: 20,
-          padding: [2, 8],
+          width: 24,
+          height: 22,
+          alignItems: "center",
+          justifyContent: "center",
           borderRadius: theme.radiusSm,
           backgroundColor: theme.bgSurface,
           hoverBackgroundColor: theme.bgHover,
-          color: theme.textPrimary,
-          fontSize: theme.fontSizeSm,
         },
+        children: [buildIcon("timeline-ic-stop", "stop", theme.textSecondary, 11)],
         onClick: options.onStop,
       },
       {
         id: "timeline-btn-key",
         kind: "button",
-        text: "+ Keyframe",
         disabled: !options.canRecordKey,
         style: {
-          height: 20,
-          padding: [2, 8],
+          height: 22,
+          padding: [0, 9],
+          gap: 5,
+          flexDirection: "row",
+          alignItems: "center",
           borderRadius: theme.radiusSm,
-          backgroundColor: theme.accent,
+          backgroundColor: options.canRecordKey ? theme.accent : theme.bgSurface,
           hoverBackgroundColor: theme.accentHover,
-          color: theme.textPrimary,
-          fontSize: theme.fontSizeSm,
+          opacity: options.canRecordKey ? 1 : 0.45,
         },
+        children: [
+          buildIcon(
+            "timeline-ic-key",
+            "plus",
+            options.canRecordKey ? [1, 1, 1, 1] : theme.textMuted,
+            11,
+          ),
+          {
+            id: "timeline-lbl-key",
+            kind: "text",
+            text: "记录关键帧",
+            style: {
+              fontSize: theme.fontSizeSm - 1,
+              color: options.canRecordKey ? [1, 1, 1, 1] : theme.textMuted,
+            },
+          },
+        ],
         onClick: options.onRecordKey,
       },
       {
         id: "timeline-time-label",
         kind: "text",
-        text: `${state.time.toFixed(2)}s / ${state.duration.toFixed(1)}s | Tracks: ${state.tracks.length}`,
-        style: { fontSize: theme.fontSizeSm, color: theme.textSecondary },
+        text: `${state.time.toFixed(2)}s / ${state.duration.toFixed(1)}s  ·  轨道 ${state.tracks.length}`,
+        style: {
+          fontSize: theme.fontSizeSm - 1,
+          fontFamily: "mono",
+          color: theme.textSecondary,
+          margin: [0, 0, 0, 8],
+        },
       },
     ],
   };
@@ -191,10 +250,10 @@ export function buildTimelinePanelUi(options: {
     kind: "box",
     style: {
       width: rect.width,
-      height: 22,
+      height: 24,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgHeader,
+      backgroundColor: theme.bgPanel,
       borderColor: theme.borderSubtle,
       borderWidth: 1,
     },
@@ -202,11 +261,11 @@ export function buildTimelinePanelUi(options: {
       {
         id: "timeline-ruler-corner",
         kind: "text",
-        text: "Track",
+        text: "轨道 Track",
         style: {
           width: labelW,
-          padding: [2, 8],
-          fontSize: theme.fontSizeSm,
+          padding: [0, 10],
+          fontSize: theme.fontSizeXs,
           color: theme.textMuted,
         },
       },
@@ -217,10 +276,11 @@ export function buildTimelinePanelUi(options: {
         style: {
           position: "relative",
           width: rulerW,
-          height: 20,
+          height: 22,
           backgroundColor: theme.bgInput,
           cursor: "ew-resize",
         },
+        vectorPaths: tickStrokes,
         onPointerDown: (ev) => {
           const relX = ev.x - (rect.x + labelW);
           options.onScrub(Math.max(0, Math.min(state.duration, (relX / rulerW) * state.duration)));
@@ -235,11 +295,11 @@ export function buildTimelinePanelUi(options: {
             kind: "box",
             style: {
               position: "absolute",
-              left: Math.max(0, Math.min(rulerW - 4, playheadX)),
+              left: Math.max(0, Math.min(rulerW - 3, playheadX)),
               top: 0,
-              width: 3,
-              height: 20,
-              backgroundColor: theme.danger,
+              width: 2.5,
+              height: 22,
+              backgroundColor: theme.warning,
             },
           },
         ],
@@ -247,16 +307,15 @@ export function buildTimelinePanelUi(options: {
     ],
   };
 
-  const trackRows: UiNode[] = state.tracks.slice(0, 6).map((track) => ({
+  const trackRows: UiNode[] = state.tracks.slice(0, 6).map((track, idx) => ({
     id: `timeline-track-${track.entity}`,
     kind: "box",
     style: {
       width: rect.width,
-      height: 22,
+      height: 24,
       flexDirection: "row",
       alignItems: "center",
-      borderColor: theme.borderSubtle,
-      borderWidth: 1,
+      backgroundColor: idx % 2 === 1 ? theme.bgSurfaceAlt : [0, 0, 0, 0],
     },
     children: [
       {
@@ -265,28 +324,45 @@ export function buildTimelinePanelUi(options: {
         text: `Entity #${track.entity}`,
         style: {
           width: labelW,
-          padding: [2, 8],
-          fontSize: theme.fontSizeSm,
+          padding: [0, 10],
+          fontSize: theme.fontSizeSm - 1,
+          fontFamily: "mono",
           color: theme.textSecondary,
         },
       },
       {
         id: `timeline-track-lane-${track.entity}`,
         kind: "box",
-        style: { position: "relative", width: rulerW, height: 20, backgroundColor: theme.bgPanel },
-        children: track.keyframes.map((kf, idx) => ({
-          id: `timeline-kf-${track.entity}-${idx}`,
-          kind: "box",
-          style: {
-            position: "absolute",
-            left: Math.round((kf.time / Math.max(0.1, state.duration)) * rulerW) - 4,
-            top: 6,
-            width: 8,
-            height: 8,
-            borderRadius: 2,
-            backgroundColor: theme.warning,
+        style: { position: "relative", width: rulerW, height: 22, backgroundColor: theme.bgPanel },
+        children: [
+          {
+            id: `timeline-track-needle-${track.entity}`,
+            kind: "box",
+            style: {
+              position: "absolute",
+              left: Math.max(0, Math.min(rulerW - 2, playheadX)),
+              top: 0,
+              width: 1.5,
+              height: 22,
+              backgroundColor: [theme.warning[0], theme.warning[1], theme.warning[2], 0.45],
+            },
           },
-        })),
+          ...track.keyframes.map((kf, kfIdx) => ({
+            id: `timeline-kf-${track.entity}-${kfIdx}`,
+            kind: "box" as const,
+            style: {
+              position: "absolute" as const,
+              left: Math.round((kf.time / Math.max(0.1, state.duration)) * rulerW) - 4,
+              top: 7,
+              width: 8,
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: theme.warning,
+              borderColor: theme.bgCanvas,
+              borderWidth: 1,
+            },
+          })),
+        ],
       },
     ],
   }));

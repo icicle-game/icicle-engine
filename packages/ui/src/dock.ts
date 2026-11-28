@@ -1,4 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
+import { buildIcon } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
 import type { UiNode } from "./ui-tree.ts";
@@ -240,13 +241,30 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
     const tabNodes: UiNode[] = node.tabs.map((tab) => {
       const isActive = tab.id === node.activeTabId;
       const children: UiNode[] = [
+        ...(isActive
+          ? [
+              {
+                id: `dock-tab-accent-${node.id}-${tab.id}`,
+                kind: "box" as const,
+                style: {
+                  position: "absolute" as const,
+                  left: 0,
+                  top: 0,
+                  width: "100%" as const,
+                  height: 2,
+                  backgroundColor: theme.accent,
+                },
+              },
+            ]
+          : []),
         {
           id: `dock-tab-label-${node.id}-${tab.id}`,
           kind: "text",
           text: tab.title,
           style: {
             fontSize: theme.fontSizeSm,
-            color: isActive ? theme.textPrimary : theme.textSecondary,
+            fontWeight: isActive ? "semibold" : "normal",
+            color: isActive ? theme.textPrimary : theme.textMuted,
           },
         },
       ];
@@ -254,17 +272,18 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         children.push({
           id: `dock-tab-close-${node.id}-${tab.id}`,
           kind: "button",
-          text: "x",
           style: {
             width: 16,
             height: 16,
             borderRadius: 3,
+            alignItems: "center",
+            justifyContent: "center",
             backgroundColor: [0, 0, 0, 0],
-            hoverBackgroundColor: theme.danger,
-            color: theme.textMuted,
-            fontSize: 10,
-            padding: [1, 4],
+            hoverBackgroundColor: theme.bgHover,
           },
+          children: [
+            buildIcon(`dock-tab-close-ic-${node.id}-${tab.id}`, "close", theme.textMuted, 10),
+          ],
           onClick: () => {
             const next = closeDockTab(options.root, tab.id);
             if (next) options.onChange(next);
@@ -275,16 +294,16 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         id: `dock-tab-${node.id}-${tab.id}`,
         kind: "button",
         style: {
+          position: "relative",
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
-          height: headerH - 4,
-          padding: [4, 10],
-          borderRadius: theme.radiusSm,
-          backgroundColor: isActive ? theme.bgPanel : theme.bgHeader,
-          hoverBackgroundColor: theme.bgHover,
-          borderColor: isActive ? theme.accent : theme.borderSubtle,
-          borderWidth: 1,
+          height: headerH,
+          padding: [0, 12],
+          borderRadius: isActive ? 3 : 0,
+          backgroundColor: isActive ? theme.bgPanel : [0, 0, 0, 0],
+          hoverBackgroundColor: isActive ? theme.bgPanel : theme.bgHover,
+          topHighlight: isActive ? 0.05 : 0,
         },
         children,
         onClick: () => {
@@ -300,12 +319,10 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         width: rect.width,
         height: headerH,
         flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        padding: [2, 6],
+        alignItems: "end",
+        gap: 2,
+        padding: [0, 6],
         backgroundColor: theme.bgHeader,
-        borderColor: theme.borderSubtle,
-        borderWidth: 1,
         overflow: "clip",
       },
       children: tabNodes,
@@ -316,11 +333,10 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
       id: `dock-body-${node.id}`,
       kind: "box",
       style: {
+        position: "relative",
         width: rect.width,
         height: bodyRect.height,
         backgroundColor: node.transparentBody ? [0, 0, 0, 0] : theme.bgPanel,
-        borderColor: theme.borderSubtle,
-        borderWidth: 1,
         overflow: "clip",
         flexDirection: "column",
       },
@@ -334,6 +350,9 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         width: rect.width,
         height: rect.height,
         flexDirection: "column",
+        borderRadius: theme.radiusSm,
+        borderColor: theme.borderSubtle,
+        borderWidth: 1,
         overflow: "clip",
       },
       children: [headerNode, bodyNode],

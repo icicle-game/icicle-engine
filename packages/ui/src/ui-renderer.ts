@@ -64,13 +64,13 @@ struct UiUniforms {
 }
 
 struct UiInstance {
-  rect: vec4f,         // x, y, w, h (target-local pixels)
+  rect: vec4f,         // kind 0..3,5: x, y, w, h; kind 4 (vector capsule): x0, y0, x1, y1
   uv_rect: vec4f,      // u0, v0, u1, v1
   color: vec4f,        // sRGB RGBA
   border_color: vec4f, // sRGB RGBA
-  params: vec4f,       // x: radius, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice), w: unused
+  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow), w: topHighlight
   nine_slice: vec4f,   // left, top, right, bottom (px)
-  tex_size: vec4f,     // texW, texH, 0, 0
+  tex_size: vec4f,     // texW, texH, shadowBlur, shadowOffsetY
 }
 
 @group(0) @binding(0) var<uniform> u_view: UiUniforms;
@@ -96,14 +96,36 @@ struct Varyings {
     vec2f(1.0, 1.0),
   );
   let inst = instances[i];
+  let kind = u32(inst.params.z + 0.5);
   let c = corners[v];
-  let px = inst.rect.xy + c * inst.rect.zw;
+  var px = vec2f(0.0);
+  var local_pos = vec2f(0.0);
+
+  if (kind == 4u) {
+    // Vector line segment capsule from rect.xy to rect.zw with stroke width params.x.
+    let pad = inst.params.x * 0.5 + 2.0;
+    let bmin = min(inst.rect.xy, inst.rect.zw) - vec2f(pad);
+    let bmax = max(inst.rect.xy, inst.rect.zw) + vec2f(pad);
+    px = mix(bmin, bmax, c);
+    local_pos = px;
+  } else if (kind == 5u) {
+    // Soft analytical rounded-box drop shadow expanded by shadowBlur.
+    let blur = max(inst.tex_size.z, 1.0);
+    let bmin = inst.rect.xy - vec2f(blur) + vec2f(0.0, inst.tex_size.w);
+    let bmax = inst.rect.xy + inst.rect.zw + vec2f(blur) + vec2f(0.0, inst.tex_size.w);
+    px = mix(bmin, bmax, c);
+    local_pos = px - (inst.rect.xy + vec2f(0.0, inst.tex_size.w));
+  } else {
+    px = inst.rect.xy + c * inst.rect.zw;
+    local_pos = c * inst.rect.zw;
+  }
+
   let ndc = vec2f(
     (px.x / max(u_view.viewport.z, 1.0)) * 2.0 - 1.0,
     1.0 - (px.y / max(u_view.viewport.w, 1.0)) * 2.0,
   );
   let uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, c);
-  return Varyings(vec4f(ndc, 0.0, 1.0), c * inst.rect.zw, uv, i);
+  return Varyings(vec4f(ndc, 0.0, 1.0), local_pos, uv, i);
 }
 
 fn srgb_to_linear(c: vec3f) -> vec3f {
@@ -114,6 +136,14 @@ fn sd_rounded_box(p: vec2f, half_size: vec2f, radius: f32) -> f32 {
   let r = min(radius, min(half_size.x, half_size.y));
   let q = abs(p) - half_size + vec2f(r);
   return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fn sd_segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let pa = p - a;
+  let ba = b - a;
+  let denom = max(dot(ba, ba), 1e-6);
+  let h = clamp(dot(pa, ba) / denom, 0.0, 1.0);
+  return length(pa - ba * h);
 }
 
 fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f32) -> f32 {
@@ -134,16 +164,36 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
   let inst = instances[in.idx];
   let kind = u32(inst.params.z + 0.5);
   let half_size = inst.rect.zw * 0.5;
-  let d = sd_rounded_box(in.local_pos - half_size, half_size, inst.params.x);
-  let aa = max(fwidth(d), 0.5);
+  let box_d = sd_rounded_box(in.local_pos - half_size, half_size, inst.params.x);
+  let aa = max(fwidth(box_d), 0.5);
   var out_color = vec4f(0.0);
 
   if (kind == 1u) {
     // Glyph atlas single-channel alpha tinted by inst.color.
     let cov = textureSampleLevel(glyph_tex, ui_sampler, in.uv, 0.0).r;
+    if (cov <= 0.002) {
+      discard;
+    }
+    out_color = vec4f(inst.color.rgb, inst.color.a * cov);
+  } else if (kind == 4u) {
+    // Anti-aliased vector capsule line segment.
+    let d = sd_segment(in.local_pos, inst.rect.xy, inst.rect.zw) - inst.params.x * 0.5;
+    let cov = 1.0 - smoothstep(-0.65, 0.65, d);
+    if (cov <= 0.002) {
+      discard;
+    }
+    out_color = vec4f(inst.color.rgb, inst.color.a * cov);
+  } else if (kind == 5u) {
+    // Soft drop shadow around rounded box.
+    let blur = max(inst.tex_size.z, 1.0);
+    let t = clamp(1.0 - (box_d + blur * 0.15) / blur, 0.0, 1.0);
+    let cov = t * t * (3.0 - 2.0 * t);
+    if (cov <= 0.002) {
+      discard;
+    }
     out_color = vec4f(inst.color.rgb, inst.color.a * cov);
   } else {
-    let fill_cov = 1.0 - smoothstep(-aa, aa, d);
+    let fill_cov = 1.0 - smoothstep(-aa, aa, box_d);
     if (fill_cov <= 0.001) {
       discard;
     }
@@ -158,21 +208,29 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
       let tex = textureSampleLevel(icon_tex, ui_sampler, uv9, 0.0);
       out_color = vec4f(tex.rgb * inst.color.rgb, tex.a * inst.color.a * fill_cov);
     } else {
+      var fill_rgb = inst.color.rgb;
+      let sheen = inst.params.w;
+      if (sheen > 0.001) {
+        // Subtle 1px studio top-edge specular highlight + gentle vertical surface lift.
+        let top_band = 1.0 - smoothstep(0.0, 2.0, in.local_pos.y);
+        let grad = (1.0 - clamp(in.local_pos.y / max(inst.rect.w, 1.0), 0.0, 1.0)) * 0.35;
+        fill_rgb = clamp(fill_rgb + vec3f(sheen * (top_band * 0.65 + grad * 0.25)), vec3f(0.0), vec3f(1.0));
+      }
       let bw = inst.params.y;
       if (bw > 0.0 && inst.border_color.a > 0.0) {
-        let inner_cov = 1.0 - smoothstep(-aa, aa, d + bw);
+        let inner_cov = 1.0 - smoothstep(-aa, aa, box_d + bw);
         let border_mix = clamp(fill_cov - inner_cov, 0.0, 1.0);
         let fill_a = inst.color.a * inner_cov;
         let border_a = inst.border_color.a * border_mix;
         let total_a = fill_a + border_a;
         let rgb = select(
           vec3f(0.0),
-          (inst.color.rgb * fill_a + inst.border_color.rgb * border_a) / total_a,
+          (fill_rgb * fill_a + inst.border_color.rgb * border_a) / total_a,
           total_a > 0.0001,
         );
         out_color = vec4f(rgb, total_a);
       } else {
-        out_color = vec4f(inst.color.rgb, inst.color.a * fill_cov);
+        out_color = vec4f(fill_rgb, inst.color.a * fill_cov);
       }
     }
   }
@@ -249,7 +307,9 @@ function buildUiInstances(
   clearColor: Optional<readonly [number, number, number, number]>,
 ): { readonly data: Float32Array; readonly batches: readonly DrawBatch[]; readonly count: number } {
   surface.tree.setViewport(viewportW, viewportH);
-  const paintList = surface.tree.layout((text, fontSize) => atlas.measureText(text, fontSize));
+  const paintList = surface.tree.layout((text, fontSize, family, weight) =>
+    atlas.measureText(text, fontSize, family, weight),
+  );
   const ctrl = surface.controller;
   const inputState = ctrl?.state;
 
@@ -266,11 +326,12 @@ function buildUiInstances(
     borderColor: UiColor,
     radius: number,
     borderWidth: number,
-    kind: 0 | 1 | 2 | 3,
+    kind: 0 | 1 | 2 | 3 | 4 | 5,
     nineSlice: readonly [number, number, number, number] = [0, 0, 0, 0],
-    texSize: readonly [number, number] = [1, 1],
+    texSize: readonly [number, number, number, number] = [1, 1, 0, 0],
+    topHighlight = 0,
   ): void => {
-    if (rect[2] <= 0 || rect[3] <= 0) return;
+    if (kind !== 4 && (rect[2] <= 0 || rect[3] <= 0)) return;
     const prev = batches[batches.length - 1];
     if (prev && prev.texture === texture && sameScissor(prev.scissor, scissor)) {
       prev.count++;
@@ -297,15 +358,15 @@ function buildUiInstances(
       radius,
       borderWidth,
       kind,
-      0,
+      topHighlight,
       nineSlice[0],
       nineSlice[1],
       nineSlice[2],
       nineSlice[3],
       texSize[0],
       texSize[1],
-      0,
-      0,
+      texSize[2],
+      texSize[3],
     );
     count++;
   };
@@ -346,6 +407,27 @@ function buildUiInstances(
         : (style.borderColor ?? ([0, 0, 0, 0] as const));
     const borderWidth = style.borderWidth ?? 0;
     const radius = style.borderRadius ?? 0;
+    const shadowBlur = style.shadowBlur ?? 0;
+
+    if (shadowBlur > 0) {
+      const shadowColor = applyOpacity(
+        style.shadowColor ?? ([0, 0, 0, 0.42] as const),
+        effectiveOpacity,
+      );
+      pushInstance(
+        clipRect,
+        null,
+        [x, y, width, height],
+        [0, 0, 1, 1],
+        shadowColor,
+        [0, 0, 0, 0],
+        radius,
+        0,
+        5,
+        [0, 0, 0, 0],
+        [1, 1, shadowBlur, style.shadowOffsetY ?? Math.round(shadowBlur * 0.25)],
+      );
+    }
 
     if (node.kind === "image" && node.texture) {
       const tint = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
@@ -363,7 +445,7 @@ function buildUiInstances(
           0,
           3,
           [ns.left, ns.top, ns.right, ns.bottom],
-          [ns.texWidth ?? node.texture.width, ns.texHeight ?? node.texture.height],
+          [ns.texWidth ?? node.texture.width, ns.texHeight ?? node.texture.height, 0, 0],
         );
       } else {
         pushInstance(
@@ -389,10 +471,42 @@ function buildUiInstances(
         radius,
         borderWidth,
         0,
+        [0, 0, 0, 0],
+        [1, 1, 0, 0],
+        style.topHighlight ?? 0,
       );
     }
 
-    // Render text for text, button, or input nodes.
+    // Crisp GPU analytical SDF vector strokes (icons, gizmo shafts, node-graph wires).
+    if (node.vectorPaths && node.vectorPaths.length > 0) {
+      const defaultStrokeColor = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
+      for (const stroke of node.vectorPaths) {
+        const pts = stroke.points;
+        if (pts.length < 2) continue;
+        const strokeW = stroke.width ?? 1.5;
+        const strokeColor = stroke.color
+          ? applyOpacity(stroke.color, effectiveOpacity)
+          : defaultStrokeColor;
+        const segCount = stroke.closed ? pts.length : pts.length - 1;
+        for (let s = 0; s < segCount; s++) {
+          const a = pts[s] as readonly [number, number];
+          const b = pts[(s + 1) % pts.length] as readonly [number, number];
+          pushInstance(
+            clipRect,
+            null,
+            [x + a[0], y + a[1], x + b[0], y + b[1]],
+            [0, 0, 1, 1],
+            strokeColor,
+            [0, 0, 0, 0],
+            strokeW,
+            0,
+            4,
+          );
+        }
+      }
+    }
+
+    // Render baseline-aligned, integer-pixel-snapped text for text, button, or input nodes.
     const rawText = ctrl ? ctrl.displayTextFor(node) : (node.text ?? "");
     const displayText = rawText.length > 0 ? rawText : (node.placeholder ?? "");
     const usingPlaceholder = rawText.length === 0 && (node.placeholder?.length ?? 0) > 0;
@@ -400,53 +514,80 @@ function buildUiInstances(
       (node.kind === "text" || node.kind === "button" || node.kind === "input") &&
       displayText.length > 0
     ) {
-      const fontSize = Math.max(6, Math.round(style.fontSize ?? 16));
-      const lineHeight = style.lineHeight ?? Math.ceil(fontSize * 1.25);
+      const fontSize = Math.max(6, Math.round(style.fontSize ?? 14));
+      const family = style.fontFamily ?? "sans";
+      const weight = style.fontWeight ?? "normal";
+      const lineHeight = style.lineHeight ?? Math.ceil(fontSize * 1.35);
       const baseColor = style.color ?? ([1, 1, 1, 1] as const);
       const textColor = applyOpacity(
         usingPlaceholder
-          ? [baseColor[0], baseColor[1], baseColor[2], baseColor[3] * 0.5]
+          ? [baseColor[0], baseColor[1], baseColor[2], baseColor[3] * 0.48]
           : baseColor,
         effectiveOpacity,
       );
-      let penX = contentX;
-      let penY = contentY;
-      for (const ch of displayText) {
-        if (ch === "\n") {
-          penX = contentX;
-          penY += lineHeight;
-          continue;
+      const refGlyph = atlas.getGlyph(0x48, fontSize, family, weight); // 'H' for optical cap height & ascent
+      const ascent = refGlyph.ascent;
+      const capHeight = refGlyph.bearingY > 0 ? refGlyph.bearingY : Math.round(fontSize * 0.72);
+      const lines = displayText.split("\n");
+      const align = style.textAlign ?? "left";
+
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const line = lines[lineIdx] as string;
+        const [lineW] = align === "left" ? [0] : atlas.measureText(line, fontSize, family, weight);
+        const offsetX =
+          align === "center"
+            ? Math.max(0, Math.floor((item.contentWidth - lineW) * 0.5))
+            : align === "right"
+              ? Math.max(0, Math.floor(item.contentWidth - lineW))
+              : 0;
+        let penX = Math.round(contentX + offsetX);
+        // Optical single-line vertical centering using true cap height; top-aligned multi-line flow.
+        const baselineY =
+          lines.length === 1 && item.contentHeight > capHeight
+            ? Math.round(contentY + (item.contentHeight + capHeight) * 0.5)
+            : Math.round(contentY + lineIdx * lineHeight + ascent);
+
+        for (const ch of line) {
+          const cp = ch.codePointAt(0);
+          if (cp === undefined) continue;
+          const g = atlas.getGlyph(cp, fontSize, family, weight);
+          if (g.width > 0 && g.height > 0) {
+            pushInstance(
+              clipRect,
+              null,
+              [
+                Math.round(penX + g.bearingX),
+                Math.round(baselineY - g.bearingY),
+                g.width,
+                g.height,
+              ],
+              [g.u0, g.v0, g.u1, g.v1],
+              textColor,
+              [0, 0, 0, 0],
+              0,
+              0,
+              1,
+            );
+          }
+          penX += g.advance;
         }
-        const cp = ch.codePointAt(0);
-        if (cp === undefined) continue;
-        const g = atlas.getGlyph(cp, fontSize);
-        if (g.width > 0 && g.height > 0) {
-          pushInstance(
-            clipRect,
-            null,
-            [penX + g.bearingX, penY, g.width, g.height],
-            [g.u0, g.v0, g.u1, g.v1],
-            textColor,
-            [0, 0, 0, 0],
-            0,
-            0,
-            1,
-          );
-        }
-        penX += g.advance;
       }
     }
 
     // Focused input caret bar.
     if (node.kind === "input" && isFocused && inputState) {
-      const fontSize = Math.max(6, Math.round(style.fontSize ?? 16));
+      const fontSize = Math.max(6, Math.round(style.fontSize ?? 14));
+      const family = style.fontFamily ?? "sans";
+      const weight = style.fontWeight ?? "normal";
       const prefix = (node.text ?? "").slice(0, inputState.caret);
-      const [caretOffset] = atlas.measureText(prefix, fontSize);
+      const [caretOffset] = atlas.measureText(prefix, fontSize, family, weight);
       const caretColor = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
+      const caretH = Math.min(item.contentHeight, Math.ceil(fontSize * 1.2));
+      const caretY = Math.round(contentY + Math.max(0, (item.contentHeight - caretH) * 0.5));
       pushInstance(
         clipRect,
         null,
-        [contentX + caretOffset, contentY, 2, fontSize],
+        [Math.round(contentX + caretOffset), caretY, 1.5, caretH],
         [0, 0, 1, 1],
         caretColor,
         [0, 0, 0, 0],

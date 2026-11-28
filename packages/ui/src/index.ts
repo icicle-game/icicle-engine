@@ -59,6 +59,7 @@ export {
   type GlyphRasterizer,
   type RasterizedGlyph,
 } from "./glyph-atlas.ts";
+export { buildIcon, type EditorIconName, iconStrokes } from "./icons.ts";
 export {
   type UiInputState,
   UiInteractionController,
@@ -116,6 +117,7 @@ export {
   type UiPointerEvent,
   type UiStyle,
   UiTree,
+  type UiVectorStroke,
   type UiWheelEvent,
 } from "./ui-tree.ts";
 export {

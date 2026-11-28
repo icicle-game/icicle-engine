@@ -3,8 +3,11 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type HostFontFamily,
+  type HostFontWeight,
   type HostImeState,
   type HostInputEvent,
+  type HostRasterizedGlyph,
   IcicleError,
   type Nullable,
   type Optional,
@@ -209,6 +212,16 @@ export interface NativeUpscalerEvaluateResult {
   readonly reason: string;
 }
 
+export interface NativeFontStatus {
+  readonly available: boolean;
+  readonly freetypeVersion: string;
+  readonly sansRegular: string;
+  readonly sansBold: string;
+  readonly mono: string;
+  readonly cjkRegular: string;
+  readonly cjkBold: string;
+}
+
 export interface DesktopNativeAddon {
   getVersion(): NativeAddonVersion;
   probeVulkan(): VulkanProbeResult;
@@ -231,6 +244,13 @@ export interface DesktopNativeAddon {
     params: NativeUpscalerEvaluateParams,
   ): NativeUpscalerEvaluateResult;
   destroyUpscalerContext(contextId: number): boolean;
+  getFontStatus?(): NativeFontStatus;
+  rasterizeGlyph?(
+    codePoint: number,
+    fontSize: number,
+    family?: HostFontFamily,
+    weight?: HostFontWeight,
+  ): Optional<HostRasterizedGlyph>;
 }
 
 const require = createRequire(import.meta.url);

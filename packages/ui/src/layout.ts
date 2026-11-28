@@ -311,6 +311,10 @@ function layoutNode(
       basis = isRow ? iw : ih;
     }
     const clampedBasis = clampSize(basis, minMain, maxMain);
+    const isScrollAxis =
+      style.scrollOffset !== undefined &&
+      ((isRow && style.scrollOffset[0] !== undefined) ||
+        (!isRow && style.scrollOffset[1] !== undefined));
     flexItems.push({
       child,
       index: i,
@@ -319,7 +323,8 @@ function layoutNode(
       minMain,
       maxMain,
       grow: cs.flexGrow ?? 0,
-      shrink: cs.flexShrink ?? 1,
+      // Scroll containers must never compress their children along the scrollable axis.
+      shrink: isScrollAxis ? 0 : (cs.flexShrink ?? 1),
       mainSize: clampedBasis,
       frozen: false,
     });

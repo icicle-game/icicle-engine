@@ -87,4 +87,35 @@ describe("dynamic glyph atlas", () => {
     expect(overflow2).not.toBe(overflow1);
     expect(calls).toBe(3);
   });
+
+  test("tracks font family and weight separately in cache and exposes baseline ascent metrics", () => {
+    const seen: string[] = [];
+    const atlas = new GlyphAtlas({
+      width: 256,
+      height: 256,
+      rasterizer: (codePoint, fontSize, family, weight) => {
+        seen.push(`${family}:${weight}:${codePoint}:${fontSize}`);
+        const w = family === "mono" ? 8 : 7;
+        const h = 11;
+        return {
+          width: w,
+          height: h,
+          advance: w + 1,
+          bearingX: 1,
+          bearingY: 9,
+          ascent: 11,
+          descent: 3,
+          alpha: new Uint8Array(w * h).fill(200),
+        };
+      },
+    });
+    const sans = atlas.getGlyph(cp("A"), 13, "sans", "normal");
+    const bold = atlas.getGlyph(cp("A"), 13, "sans", "bold");
+    const mono = atlas.getGlyph(cp("A"), 13, "mono", "normal");
+    expect(sans.ascent).toBe(11);
+    expect(sans.descent).toBe(3);
+    expect(bold.u0).not.toBe(sans.u0);
+    expect(mono.width).toBe(8);
+    expect(seen).toEqual(["sans:normal:65:13", "sans:bold:65:13", "mono:normal:65:13"]);
+  });
 });

@@ -2,7 +2,7 @@ import type { Optional } from "@icicle-engine/core";
 import type { CameraView } from "@icicle-engine/render";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiColor, UiNode } from "./ui-tree.ts";
+import type { UiColor, UiNode, UiVectorStroke } from "./ui-tree.ts";
 
 export type GizmoMode = "translate" | "rotate" | "scale";
 export type GizmoAxis = "x" | "y" | "z";
@@ -57,8 +57,8 @@ export interface TransformGizmoUiOptions {
 }
 
 /**
- * Renders an interactive GPU-drawn 3D Transform Gizmo (X/Y/Z axis stems & draggable handles)
- * over the active 3D Viewport, projecting pointer drag deltas cleanly onto each world axis.
+ * Renders a studio-grade GPU-drawn 3D Transform Gizmo (smooth analytical SDF anti-aliased shafts,
+ * directional arrowheads, pivot halo, and constant screen-space draggable X/Y/Z axis handles).
  */
 export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonly UiNode[] {
   const theme = options.theme ?? darkEditorTheme;
@@ -79,26 +79,26 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
   ];
 
   const nodes: UiNode[] = [];
+  const vectorStrokes: UiVectorStroke[] = [];
   const ox = origin.x - options.viewportRect.x;
   const oy = origin.y - options.viewportRect.y;
 
-  // Center pivot handle.
-  nodes.push({
-    id: "gizmo-pivot",
-    kind: "box",
-    style: {
-      position: "absolute",
-      left: Math.round(ox - 5),
-      top: Math.round(oy - 5),
-      width: 10,
-      height: 10,
-      borderRadius: 5,
-      backgroundColor: [1, 1, 1, 0.92],
-      borderColor: theme.bgCanvas,
-      borderWidth: 1,
-      zIndex: 60,
-    },
-  });
+  // Rotation mode displays a crisp subtle outer ring around the pivot.
+  if (options.mode === "rotate") {
+    const ringPts: (readonly [number, number])[] = [];
+    const r = 48;
+    const segs = 28;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      ringPts.push([ox + Math.cos(a) * r, oy + Math.sin(a) * r]);
+    }
+    vectorStrokes.push({
+      points: ringPts,
+      width: 1.5,
+      color: [0.95, 0.96, 1, 0.35],
+      closed: true,
+    });
+  }
 
   for (const item of axes) {
     const tipWorld: readonly [number, number, number] = [
@@ -115,35 +115,51 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     if (rawPixelLen < 4) continue;
     const ux = rawVx / rawPixelLen;
     const uy = rawVy / rawPixelLen;
-    // Constant ergonomic screen-space arm length (36..64px), while preserving exact 1:1 world-per-pixel tracking.
-    const visualLen = Math.min(64, Math.max(36, rawPixelLen));
-    const vx = ux * visualLen;
-    const vy = uy * visualLen;
-    const tx = ox + vx;
-    const ty = oy + vy;
+    // Constant ergonomic screen-space arm length (40..66px) with exact 1:1 world-per-pixel tracking.
+    const visualLen = Math.min(66, Math.max(40, rawPixelLen));
+    const tx = ox + ux * visualLen;
+    const ty = oy + uy * visualLen;
     const worldPerPixel = axisWorldLen / rawPixelLen;
 
-    // Draw axis stem using discrete anti-aliased dots/segments along the projected ray.
-    const steps = Math.max(4, Math.min(10, Math.floor(visualLen / 7)));
-    for (let s = 1; s < steps; s++) {
-      const t = s / steps;
-      nodes.push({
-        id: `gizmo-stem-${item.axis}-${s}`,
-        kind: "box",
-        style: {
-          position: "absolute",
-          left: Math.round(ox + vx * t - 2),
-          top: Math.round(oy + vy * t - 2),
-          width: 4,
-          height: 4,
-          borderRadius: 2,
-          backgroundColor: item.color,
-          zIndex: 55,
-        },
+    // Dark outline shadow under the shaft for clean legibility against bright 3D highlights.
+    vectorStrokes.push({
+      points: [
+        [ox, oy],
+        [tx, ty],
+      ],
+      width: 4.5,
+      color: [0.02, 0.03, 0.05, 0.55],
+    });
+    // Crisp colored axis shaft.
+    vectorStrokes.push({
+      points: [
+        [ox, oy],
+        [tx, ty],
+      ],
+      width: 2.4,
+      color: item.color,
+    });
+
+    // Arrow chevron near tip in translate mode.
+    if (options.mode === "translate") {
+      const px = -uy;
+      const py = ux;
+      const baseX = tx - ux * 14;
+      const baseY = ty - uy * 14;
+      const tipX = tx - ux * 7;
+      const tipY = ty - uy * 7;
+      vectorStrokes.push({
+        points: [
+          [baseX + px * 5, baseY + py * 5],
+          [tipX, tipY],
+          [baseX - px * 5, baseY - py * 5],
+        ],
+        width: 2.2,
+        color: item.color,
       });
     }
 
-    // Draggable axis tip handle.
+    // Draggable axis tip handle pill.
     const handleSize = options.mode === "scale" ? 18 : 20;
     nodes.push({
       id: `gizmo-axis-${item.axis}`,
@@ -155,12 +171,18 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
         top: Math.round(ty - handleSize / 2),
         width: handleSize,
         height: handleSize,
-        borderRadius: options.mode === "scale" ? 3 : handleSize / 2,
-        padding: [2, 5],
+        borderRadius: options.mode === "scale" ? 4 : handleSize / 2,
         backgroundColor: item.color,
         hoverBackgroundColor: [1, 1, 1, 1],
-        color: [0.05, 0.06, 0.08, 1],
-        fontSize: 11,
+        borderColor: [0.04, 0.05, 0.08, 0.85],
+        borderWidth: 1.5,
+        shadowBlur: 6,
+        shadowOffsetY: 2,
+        shadowColor: [0, 0, 0, 0.5],
+        color: [0.04, 0.05, 0.08, 1],
+        fontSize: 10,
+        fontWeight: "bold",
+        textAlign: "center",
         cursor: "grab",
         zIndex: 65,
       },
@@ -172,5 +194,40 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     });
   }
 
-  return nodes;
+  // Single non-interactive overlay layer holding all anti-aliased vector axis shafts.
+  const vectorLayer: UiNode = {
+    id: "gizmo-vectors",
+    kind: "box",
+    style: {
+      position: "absolute",
+      left: 0,
+      top: 0,
+      width: options.viewportRect.width,
+      height: options.viewportRect.height,
+      zIndex: 55,
+    },
+    vectorPaths: vectorStrokes,
+  };
+
+  // Center pivot ring handle.
+  const pivotNode: UiNode = {
+    id: "gizmo-pivot",
+    kind: "box",
+    style: {
+      position: "absolute",
+      left: Math.round(ox - 6),
+      top: Math.round(oy - 6),
+      width: 12,
+      height: 12,
+      borderRadius: 6,
+      backgroundColor: [0.96, 0.97, 1, 0.95],
+      borderColor: [0.06, 0.08, 0.12, 0.9],
+      borderWidth: 2,
+      shadowBlur: 6,
+      shadowColor: [0, 0, 0, 0.45],
+      zIndex: 60,
+    },
+  };
+
+  return [vectorLayer, pivotNode, ...nodes];
 }

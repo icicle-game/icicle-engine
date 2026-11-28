@@ -15,6 +15,29 @@ export interface HostImeState {
   readonly selection?: Optional<readonly [number, number]>;
 }
 
+export type HostFontFamily = "sans" | "mono";
+export type HostFontWeight = "normal" | "semibold" | "bold";
+
+/** Single-channel anti-aliased glyph bitmap and baseline metrics provided by a native Host. */
+export interface HostRasterizedGlyph {
+  readonly width: number;
+  readonly height: number;
+  readonly advance: number;
+  readonly bearingX: number;
+  readonly bearingY: number;
+  readonly ascent?: Optional<number>;
+  readonly descent?: Optional<number>;
+  readonly alpha: Uint8Array;
+}
+
+/** Optional Host-provided TrueType/OpenType glyph rasterizer (e.g. native FreeType on desktop). */
+export type HostGlyphRasterizer = (
+  codePoint: number,
+  fontSize: number,
+  family?: HostFontFamily,
+  weight?: HostFontWeight,
+) => Optional<HostRasterizedGlyph>;
+
 /** Normalized input event delivered from a Host (browser page bridge, SDL3 desktop or test). */
 export type HostInputEvent =
   | {

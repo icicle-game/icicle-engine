@@ -1,7 +1,7 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, type UiTheme } from "./theme.ts";
-import type { UiColor, UiNode } from "./ui-tree.ts";
+import type { UiColor, UiNode, UiVectorStroke } from "./ui-tree.ts";
 import { buildDragNumber } from "./widgets.ts";
 
 export interface VfxGraphNode {
@@ -30,42 +30,42 @@ export function createDefaultVfxGraph(): VfxGraphState {
     nodes: [
       {
         id: "vfx-spawn",
-        title: "Spawn Emitter",
+        title: "发射源 Spawn",
         stage: "spawn",
-        x: 16,
-        y: 18,
+        x: 18,
+        y: 22,
         params: { rate: 120, burst: 48 },
       },
       {
         id: "vfx-shape",
-        title: "Cone Shape",
+        title: "锥形分布 Shape",
         stage: "shape",
-        x: 176,
-        y: 18,
+        x: 196,
+        y: 22,
         params: { radius: 0.35, angle: 0.45 },
       },
       {
         id: "vfx-forces",
-        title: "Forces & Curl",
+        title: "湍流力场 Forces",
         stage: "forces",
-        x: 336,
-        y: 18,
+        x: 374,
+        y: 22,
         params: { gravityY: -9.8, turbulence: 2.2 },
       },
       {
         id: "vfx-collision",
-        title: "Global SDF Hit",
+        title: "SDF 碰撞 Hit",
         stage: "collision",
-        x: 496,
-        y: 18,
+        x: 552,
+        y: 22,
         params: { bounce: 0.62, friction: 0.18 },
       },
       {
         id: "vfx-render",
-        title: "Additive Sprite",
+        title: "柔边渲染 Render",
         stage: "render",
-        x: 656,
-        y: 18,
+        x: 730,
+        y: 22,
         params: { softFade: 0.25, stretch: 0.09 },
       },
     ],
@@ -89,11 +89,38 @@ function stageAccent(stage: VfxGraphNode["stage"], theme: UiTheme): UiColor {
     case "collision":
       return theme.danger;
     case "render":
-      return [0.68, 0.42, 0.96, 1];
+      return [0.68, 0.44, 0.98, 1];
   }
 }
 
-/** Builds an interactive GPU VFX node-graph editor panel with draggable module cards and live parameter scrubbers. */
+/** Evaluates a smooth cubic Bezier curve between two node sockets for crisp SDF wire rendering. */
+function sampleBezierWire(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  steps = 14,
+): readonly (readonly [number, number])[] {
+  const dx = Math.max(32, Math.abs(bx - ax) * 0.5);
+  const c1x = ax + dx;
+  const c1y = ay;
+  const c2x = bx - dx;
+  const c2y = by;
+  const pts: (readonly [number, number])[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    const x = u * u * u * ax + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * bx;
+    const y = u * u * u * ay + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * by;
+    pts.push([x, y]);
+  }
+  return pts;
+}
+
+/**
+ * Builds a Blender / Unreal Niagara-style GPU VFX node graph with smooth anti-aliased Bezier
+ * connection wires, shadow-elevated cards, socket pins, and tabular numeric scrubbers.
+ */
 export function buildVfxGraphPanelUi(options: {
   readonly state: VfxGraphState;
   readonly rect: LayoutRect;
@@ -102,53 +129,25 @@ export function buildVfxGraphPanelUi(options: {
 }): readonly UiNode[] {
   const theme = options.theme ?? darkEditorTheme;
   const { state, rect } = options;
-  const nodeW = 138;
-  const nodeH = 74;
+  const nodeW = 154;
+  const nodeH = 88;
   const byId = new Map(state.nodes.map((n) => [n.id, n]));
 
-  const canvasChildren: UiNode[] = [];
-
-  // Render orthogonal connector wires between linked VFX stages.
-  for (let i = 0; i < state.edges.length; i++) {
-    const edge = state.edges[i] as VfxGraphEdge;
+  const wireStrokes: UiVectorStroke[] = [];
+  for (const edge of state.edges) {
     const a = byId.get(edge.from);
     const b = byId.get(edge.to);
     if (!a || !b) continue;
     const ax = a.x + nodeW;
-    const ay = a.y + 34;
+    const ay = a.y + 42;
     const bx = b.x;
-    const by = b.y + 34;
-    const minX = Math.min(ax, bx);
-    const spanX = Math.max(4, Math.abs(bx - ax));
-    canvasChildren.push({
-      id: `vfx-edge-h-${i}`,
-      kind: "box",
-      style: {
-        position: "absolute",
-        left: Math.round(minX),
-        top: Math.round(ay),
-        width: Math.round(spanX),
-        height: 2,
-        backgroundColor: theme.accent,
-      },
-    });
-    if (Math.abs(by - ay) > 2) {
-      canvasChildren.push({
-        id: `vfx-edge-v-${i}`,
-        kind: "box",
-        style: {
-          position: "absolute",
-          left: Math.round(bx - 1),
-          top: Math.round(Math.min(ay, by)),
-          width: 2,
-          height: Math.round(Math.abs(by - ay)),
-          backgroundColor: theme.accent,
-        },
-      });
-    }
+    const by = b.y + 42;
+    const curve = sampleBezierWire(ax, ay, bx, by);
+    wireStrokes.push({ points: curve, width: 4.5, color: [0.02, 0.03, 0.05, 0.55] });
+    wireStrokes.push({ points: curve, width: 2.0, color: stageAccent(a.stage, theme) });
   }
 
-  // Render draggable VFX module cards.
+  const canvasChildren: UiNode[] = [];
   for (const node of state.nodes) {
     const selected = state.selectedNodeId === node.id;
     const accent = stageAccent(node.stage, theme);
@@ -164,9 +163,12 @@ export function buildVfxGraphPanelUi(options: {
         width: nodeW,
         height: nodeH,
         borderRadius: theme.radiusMd,
-        backgroundColor: theme.bgSurface,
+        backgroundColor: theme.bgElevated,
         borderColor: selected ? theme.borderFocus : theme.border,
-        borderWidth: selected ? 2 : 1,
+        borderWidth: selected ? 1.5 : 1,
+        shadowBlur: selected ? 14 : 8,
+        shadowOffsetY: 3,
+        shadowColor: theme.shadowColor,
         flexDirection: "column",
         overflow: "clip",
         cursor: "grab",
@@ -176,26 +178,37 @@ export function buildVfxGraphPanelUi(options: {
         options.onMutate();
       },
       onDrag: (ev) => {
-        node.x = Math.max(4, node.x + ev.dx);
-        node.y = Math.max(4, node.y + ev.dy);
+        node.x = Math.max(6, node.x + ev.dx);
+        node.y = Math.max(6, node.y + ev.dy);
         options.onMutate();
       },
       children: [
+        {
+          id: `vfx-card-bar-${node.id}`,
+          kind: "box",
+          style: { width: "100%", height: 3, backgroundColor: accent },
+        },
         {
           id: `vfx-card-hdr-${node.id}`,
           kind: "box",
           style: {
             width: "100%",
-            height: 20,
-            padding: [3, 6],
-            backgroundColor: accent,
+            height: 24,
+            padding: [0, 8],
+            flexDirection: "row",
+            alignItems: "center",
+            backgroundColor: theme.bgHeader,
           },
           children: [
             {
               id: `vfx-card-title-${node.id}`,
               kind: "text",
               text: node.title,
-              style: { fontSize: theme.fontSizeSm, color: [0.05, 0.06, 0.08, 1] },
+              style: {
+                fontSize: theme.fontSizeSm - 1,
+                fontWeight: "semibold",
+                color: theme.textPrimary,
+              },
             },
           ],
         },
@@ -205,8 +218,8 @@ export function buildVfxGraphPanelUi(options: {
             kind: "box",
             style: {
               width: "100%",
-              height: 24,
-              padding: [2, 6],
+              height: 28,
+              padding: [2, 8],
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
@@ -216,14 +229,14 @@ export function buildVfxGraphPanelUi(options: {
                 id: `vfx-card-k-${node.id}-${k}`,
                 kind: "text",
                 text: k,
-                style: { fontSize: 10, color: theme.textSecondary },
+                style: { fontSize: theme.fontSizeXs, color: theme.textSecondary },
               },
               buildDragNumber({
                 id: `vfx-param-${node.id}-${k}`,
                 value: v,
                 step: Math.abs(v) > 10 ? 1 : 0.05,
                 precision: Math.abs(v) > 10 ? 1 : 2,
-                width: 58,
+                width: 62,
                 onChange: (next) => {
                   node.params[k] = next;
                   options.onMutate();
@@ -248,6 +261,7 @@ export function buildVfxGraphPanelUi(options: {
         backgroundColor: theme.bgCanvas,
         overflow: "clip",
       },
+      vectorPaths: wireStrokes,
       children: canvasChildren,
     },
   ];

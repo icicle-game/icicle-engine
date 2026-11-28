@@ -278,6 +278,12 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.errorBanner).toContain("xess");
     expect(tree.findLayout("editor-error-banner")).toBeDefined();
 
+    // 4b. Toggle Light / Dark theme via top-bar button and verify clean theme switch.
+    clickNode("editor-btn-theme");
+    expect(editorState.theme.name).toBe("icicle-light");
+    clickNode("editor-btn-theme");
+    expect(editorState.theme.name).toBe("icicle-dark");
+
     // 5. Render final WebGPU frame of the full GPU Editor workbench and verify non-blank output.
     const shot = await client.call("render.screenshot", {});
     expect(shot.likelyBlank).toBe(false);

@@ -368,7 +368,9 @@ export class UiRuntimeState {
 
     if (!best) return;
     if (best.surface.tree.paintList.length === 0) {
-      best.surface.tree.layout((text, fontSize) => this.atlas.measureText(text, fontSize));
+      best.surface.tree.layout((text, fontSize, family, weight) =>
+        this.atlas.measureText(text, fontSize, family, weight),
+      );
     }
     const rayInput: RayUiPointerInput =
       event.kind === "pointer"
@@ -436,7 +438,8 @@ export const UiPlugin: Plugin = definePlugin({
     drainUiInputSystem,
   ],
   async start({ world: w, host }) {
-    const runtime = new UiRuntimeState({ hostInput: host.input, world: w });
+    const atlas = new GlyphAtlas(host.rasterizeGlyph ? { rasterizer: host.rasterizeGlyph } : {});
+    const runtime = new UiRuntimeState({ atlas, hostInput: host.input, world: w });
     w.insertResource(UiRuntime, runtime);
     await w.resource(Renderer)?.onSession(({ session }) => {
       const views = w.resource(RenderViews) as RenderViews;

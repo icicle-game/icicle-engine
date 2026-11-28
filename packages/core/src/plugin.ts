@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { JsonObject } from "./component.ts";
-import type { HostInput } from "./input.ts";
+import type { HostGlyphRasterizer, HostInput } from "./input.ts";
 import {
   type Anchors,
   AppBuildError,
@@ -80,6 +80,8 @@ export interface Host {
   readonly upscaler?: Optional<NativeUpscaler>;
   /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */
   readonly input?: Optional<HostInput>;
+  /** Optional native TrueType/OpenType glyph rasterizer for crisp high-DPI GPU UI typography. */
+  readonly rasterizeGlyph?: Optional<HostGlyphRasterizer>;
 }
 
 /** One end of a message channel between the App Thread and a Task Pool Worker. */
