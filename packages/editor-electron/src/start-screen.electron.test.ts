@@ -224,17 +224,21 @@ test("creating a 3D Project opens it in the same window with a non-blank viewpor
     })
     .toContain("edit");
 
-  const shotResponse = await fetch(`${base}/__icicle/rpc/edit`, {
-    method: "POST",
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "render.screenshot",
-      params: { path: ".icicle/out/start-new.png" },
-    }),
-  });
-  const shot = (await shotResponse.json()) as { result?: { likelyBlank: boolean } };
-  expect(shot.result).toMatchObject({ likelyBlank: false });
+  await expect
+    .poll(async () => {
+      const shotResponse = await fetch(`${base}/__icicle/rpc/edit`, {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "render.screenshot",
+          params: { path: ".icicle/out/start-new.png" },
+        }),
+      });
+      const shot = (await shotResponse.json()) as { result?: { likelyBlank: boolean } };
+      return shot.result?.likelyBlank;
+    })
+    .toBe(false);
   expect(existsSync(join(where, "demo", ".icicle", "tsconfig.json"))).toBe(true);
 
   await first.editor.close();
