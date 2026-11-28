@@ -53,6 +53,7 @@ const views = {
   assets: view("assets"),
   console: view("console"),
   timeline: view("timeline"),
+  vfx: view("vfx"),
   keymap: view("keymap"),
   profiler: view("profiler"),
   viewportActions: () => <button type="button">viewport action</button>,
@@ -401,6 +402,7 @@ test("the layout is saved once it has stayed put for half a second", async () =>
       "console",
       "profiler",
       "timeline",
+      "vfx",
       "keymap",
     ],
   });

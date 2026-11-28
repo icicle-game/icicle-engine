@@ -24,6 +24,7 @@ export const panelShowTitles = {
   game: (msg: Messages): string => msg.commands.viewShowPanelGame,
   profiler: (msg: Messages): string => msg.commands.viewShowPanelProfiler,
   timeline: (msg: Messages): string => msg.commands.viewShowPanelTimeline,
+  vfx: (msg: Messages): string => msg.commands.viewShowPanelVfx,
   keymap: (msg: Messages): string => msg.commands.viewShowPanelKeymap,
 };
 
@@ -165,6 +166,16 @@ export function editorPanels(
       minHeight: 120,
       home: { near: ["console", "assets"], direction: "within", size: 220 },
       defaultOpen: true,
+    },
+    {
+      id: "vfx",
+      title: (msg) => msg.vfx.title,
+      view: views.vfx,
+      closable: true,
+      minWidth: 420,
+      minHeight: 240,
+      home: { near: ["viewport", "assets"], direction: "below", size: 320 },
+      defaultOpen: false,
     },
     {
       id: "keymap",

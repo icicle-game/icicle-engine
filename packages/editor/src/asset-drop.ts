@@ -13,6 +13,7 @@ const spawned: Readonly<Record<string, { component: string; field: string; name:
   "icicle.scene": { component: "icicle.SceneInstance", field: "scene", name: "Scene" },
   "icicle.mesh": { component: "icicle.MeshRenderer", field: "mesh", name: "Mesh" },
   "icicle.texture": { component: "icicle.Sprite", field: "texture", name: "Sprite" },
+  "icicle.vfx": { component: "icicle.ParticleSystem", field: "effect", name: "Vfx" },
 };
 
 /** The kinds of Asset a drop always spawns an Entity of, even on an Entity with a field that takes them. */

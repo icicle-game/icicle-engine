@@ -103,6 +103,10 @@ export interface EditorUi {
   focusedPanel(): Promise<Nullable<string>>;
   /** The Timeline panel; its tab must be the one shown. */
   timelinePanel(): Locator;
+  /** The VFX Graph panel; its tab must be the one shown. */
+  vfxPanel(): Locator;
+  /** A stage node inside the VFX Graph panel by `emitterIndex` and `stage`. */
+  vfxNode(emitterIndex: number, stage: string): Locator;
   /** The Profiler panel; the tables of its tabs are in its tab panel. */
   profiler(): Locator;
   /** The Profiler's line about the selected frame. */
@@ -166,6 +170,7 @@ export function editorUi(page: Page): EditorUi {
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
   const timeline = page.locator("[data-panel=timeline]");
+  const vfx = page.locator("[data-panel=vfx]");
   const toolbar = page.locator("[data-region=toolbar]");
   const status = page.locator("[data-region=status]");
   const commandButtons = page.locator("button[data-command]");
@@ -299,6 +304,8 @@ export function editorUi(page: Page): EditorUi {
         () => document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel") ?? null,
       ),
     timelinePanel: () => timeline,
+    vfxPanel: () => vfx,
+    vfxNode: (emitterIndex, stage) => vfx.locator(`[data-node-id="e${emitterIndex}:${stage}"]`),
     clipPicker: () => timeline.getByRole("combobox", { name: enUS.timeline.clipLabel }),
     timeline: () => timeline.getByRole("slider", { name: enUS.timeline.timeLabel }),
     shownTime: () => timeline.locator(".icicle-timeline-readout"),

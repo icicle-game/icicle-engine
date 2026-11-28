@@ -60,4 +60,5 @@ export const inspector = {
   overrideBlink: "blink",
   overrideLookAt: "look at",
   drivenByLookAt: "Driven by Look At",
+  openVfxGraph: "Open VFX Graph",
 };

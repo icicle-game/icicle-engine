@@ -1,0 +1,398 @@
+.dockview-theme-icicle .icicle-panel[data-panel="vfx"] {
+  padding: 0;
+  overflow: hidden;
+}
+
+.icicle-vfx {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.icicle-vfx-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.icicle-vfx-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.icicle-vfx-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  flex: none;
+}
+
+.icicle-vfx-path {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  color: var(--text-secondary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icicle-vfx-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-6);
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  font-weight: var(--weight-medium);
+}
+
+.icicle-vfx-zoom {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  color: var(--text-secondary);
+  min-width: 38px;
+  text-align: center;
+}
+
+.icicle-vfx-time {
+  width: 68px;
+}
+
+.icicle-vfx-stats {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.icicle-vfx-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.icicle-vfx-banners .icicle-banner {
+  border-radius: 0;
+  padding-block: var(--space-4);
+}
+
+.icicle-vfx-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(280px, 340px);
+}
+
+.icicle-vfx-canvas {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--bg-frame);
+  background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
+  background-size: 20px 20px;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.icicle-vfx-canvas[data-panning] {
+  cursor: grabbing;
+}
+
+.icicle-vfx-world {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.icicle-vfx-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.icicle-vfx-edge {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2;
+}
+
+.icicle-vfx-edge[data-kind="onDeath"] {
+  stroke: var(--chart-render);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 3;
+}
+
+.icicle-vfx-edge[data-kind="onCollision"] {
+  stroke: var(--chart-gpu);
+  stroke-width: 2.5;
+  stroke-dasharray: 4 3;
+}
+
+.icicle-vfx-edge-draft {
+  fill: none;
+  stroke: var(--accent-fg);
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+}
+
+.icicle-vfx-emitter-header {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 26px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-control);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  font-weight: var(--weight-semibold);
+  pointer-events: auto;
+}
+
+.icicle-vfx-emitter-index {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.icicle-vfx-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-overlay);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-control);
+  border-top-width: 3px;
+  box-shadow: var(--shadow-drag);
+  color: var(--text-primary);
+  text-align: start;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.icicle-vfx-node:hover {
+  border-color: var(--border-strong);
+}
+
+.icicle-vfx-node[data-selected] {
+  border-color: var(--focus-ring);
+  box-shadow:
+    0 0 0 1px var(--focus-ring),
+    var(--shadow-overlay);
+}
+
+.icicle-vfx-node[data-stage="spawn"] {
+  border-top-color: var(--chart-fixed);
+}
+.icicle-vfx-node[data-stage="shape"] {
+  border-top-color: var(--axis-z);
+}
+.icicle-vfx-node[data-stage="init"] {
+  border-top-color: var(--chart-simulation);
+}
+.icicle-vfx-node[data-stage="update"] {
+  border-top-color: var(--chart-render);
+}
+.icicle-vfx-node[data-stage="collision"] {
+  border-top-color: var(--chart-gpu);
+}
+.icicle-vfx-node[data-stage="render"] {
+  border-top-color: var(--success-fg);
+}
+
+.icicle-vfx-node-title {
+  font-size: var(--font-sm);
+  line-height: var(--line-sm);
+  font-weight: var(--weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icicle-vfx-node-summary {
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icicle-vfx-port {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--bg-panel);
+  background: var(--border-strong);
+  cursor: crosshair;
+  pointer-events: auto;
+}
+
+.icicle-vfx-port[data-port-in] {
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--chart-fixed);
+}
+
+.icicle-vfx-port[data-port-out="onDeath"] {
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+  background: var(--chart-render);
+}
+
+.icicle-vfx-port[data-port-out="onCollision"] {
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+  background: var(--chart-gpu);
+}
+
+.icicle-vfx-port:hover {
+  transform: translateX(-50%) scale(1.25);
+}
+
+.icicle-vfx-port[data-port-in]:hover {
+  transform: translateY(-50%) scale(1.25);
+}
+
+.icicle-vfx-inspector {
+  overflow: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-8) var(--space-12);
+  border-inline-start: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.icicle-vfx-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0;
+  padding: var(--space-8) 0 0;
+  min-width: 0;
+}
+
+.icicle-vfx-section:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.icicle-vfx-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  font-size: var(--font-sm);
+  line-height: var(--line-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.icicle-vfx-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.icicle-vfx-curve-svg {
+  width: 100%;
+  height: 64px;
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  border: 1px solid var(--border-control);
+  display: block;
+}
+
+.icicle-vfx-gradient-bar {
+  width: 100%;
+  height: 24px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-control);
+}
+
+.icicle-vfx-stop-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.icicle-vfx-stop-row > .icicle-number {
+  width: 64px;
+  flex: 0 0 64px;
+}
+
+.icicle-vfx-stop-row > .icicle-color-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.icicle-vfx-burst-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  border-radius: var(--radius-control);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+}
+
+.icicle-vfx-empty-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  align-items: center;
+  margin-top: var(--space-8);
+}
+
+.icicle-vfx-empty-list ul {
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.icicle-vfx-muted {
+  margin: 0;
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  color: var(--text-muted);
+}

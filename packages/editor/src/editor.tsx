@@ -57,6 +57,8 @@ import { EmptyState } from "./ui/empty-state.tsx";
 import { QuickPick, type QuickPickSpec } from "./ui/quick-pick.tsx";
 import type { UserFiles } from "./user-files.ts";
 import { applyTheme, type UserSettings } from "./user-settings.ts";
+import { vfxWorkspaceOf } from "./vfx-editor.ts";
+import { focusedVfxEditor, VfxPanel } from "./vfx-panel.tsx";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { createViewportHost } from "./viewport-host.ts";
 
@@ -328,6 +330,7 @@ export function startEditor(
         root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
       focusedComponent: () => focusedComponent(activeDocument),
       focusedMaterial: () => focusedMaterialEditor(activeDocument),
+      focusedVfx: () => focusedVfxEditor(activeDocument),
       report,
     },
     shell: {
@@ -375,6 +378,11 @@ export function startEditor(
       return s.kind === "play" ? s.status : undefined;
     };
     const showConsole = () => commands.execute("view.showPanel.console");
+    const openVfx = (path: string, entity?: number) => {
+      const editSession = apps.edit();
+      if (editSession) vfxWorkspaceOf(editSession).open(path, entity);
+      dock.get()?.showPanel("vfx");
+    };
     createEffect(locale, (lang) => {
       const html = root.ownerDocument.documentElement;
       html.lang = lang;
@@ -486,7 +494,7 @@ export function startEditor(
       ),
       inspector: () => (
         <Show when={session()} keyed>
-          {(s) => <InspectorPanel session={s} ui={ui} clipboard={clipboard} />}
+          {(s) => <InspectorPanel session={s} ui={ui} clipboard={clipboard} onOpenVfx={openVfx} />}
         </Show>
       ),
       assets: () => (
@@ -498,6 +506,7 @@ export function startEditor(
               notify={notify}
               filesChangeable={() => apps.shown() === "edit"}
               materials={materials}
+              onOpenVfx={openVfx}
             />
           )}
         </Show>
@@ -520,6 +529,11 @@ export function startEditor(
       timeline: () => (
         <Show when={session()} keyed>
           {(s) => <TimelinePanel session={s} timeline={edit()?.timeline} ui={ui} />}
+        </Show>
+      ),
+      vfx: () => (
+        <Show when={edit()} keyed>
+          {(s) => <VfxPanel sessions={{ edit: s, others: materials.others }} ui={ui} />}
         </Show>
       ),
       keymap: () => <KeymapPanel ui={ui} keymap={keymap} confirming={confirmingKeys} />,
