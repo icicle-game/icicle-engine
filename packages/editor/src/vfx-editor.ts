@@ -57,8 +57,7 @@ export interface VfxEditor {
 export interface VfxWorkspace {
   readonly openPath: () => Optional<string>;
   readonly boundEntity: () => Optional<number>;
-  open(path: Optional<string>, entity?: Optional<number>): void;
-  setBoundEntity(entity: Optional<number>): void;
+  open(path: Optional<string>, entity?: number): void;
   positionsOf(path: string): Readonly<Record<string, VfxPoint>>;
   setPositions(path: string, next: Readonly<Record<string, VfxPoint>>): void;
 }
@@ -73,7 +72,7 @@ export interface VfxPreviewController {
   togglePlay(): Promise<void>;
   scrub(time: number): Promise<void>;
   reset(): Promise<void>;
-  burst(emitter?: Optional<number | string>, count?: number): Promise<void>;
+  burst(emitter?: number | string, count?: number): Promise<void>;
   refreshStats(): Promise<void>;
   dispose(): void;
 }
@@ -93,11 +92,10 @@ const workspaces = keptWith<object, VfxWorkspace>(() => {
     openPath: openPath.get,
     boundEntity: boundEntity.get,
     open(path, entity) {
+      const switched = path !== openPath.get();
       openPath.set(path);
       if (entity !== undefined) boundEntity.set(entity);
-    },
-    setBoundEntity(entity) {
-      boundEntity.set(entity);
+      else if (switched) boundEntity.set(undefined);
     },
     positionsOf(path) {
       return positionsByPath.get().get(path) ?? {};
@@ -331,6 +329,7 @@ export function vfxEditor(
     redoable: () => depth.get() >= 0 && history.undone.length > 0,
     async close() {
       await opened;
+      await commit();
       closed = true;
       for (const check of [...waiting]) check();
       for (const stop of await unsubscribe) stop();
@@ -356,10 +355,17 @@ const nowMs = (): number => {
   return performance.now();
 };
 
+interface PreviewReply {
+  readonly active: boolean;
+  readonly time: number;
+  readonly playing: boolean;
+}
+
 /**
  * Drives `particles.preview`, `particles.burst`, and `particles.stats` for the VFX panel.
- * While playing in Edit Mode, advances preview time smoothly via animation frames
- * (coalesced to one in-flight RPC at a time) and polls GPU stats at ~4 Hz.
+ * While playing in Edit Mode, requests redraw frames via `particles.preview({ entity, playing: true })`
+ * (coalesced to one in-flight RPC at a time) so the renderer advances time without double-stepping,
+ * and polls GPU stats at ~4 Hz.
  */
 export function vfxPreview(
   session: Pick<Session, "client" | "inspect" | "report">,
@@ -373,7 +379,6 @@ export function vfxPreview(
 
   let disposed = false;
   let cancelFrame: Optional<() => void>;
-  let lastFrameMs = 0;
   let lastStatsMs = 0;
   let inFlight = false;
 
@@ -397,18 +402,26 @@ export function vfxPreview(
     error instanceof IcicleError &&
     (error.kind === "icicle.unknown_method" || error.kind === "icicle.bad_state");
 
-  async function refreshStats(): Promise<void> {
-    if (disposed) return;
+  async function safeCall<T>(run: () => Promise<T>): Promise<Optional<T>> {
     try {
-      const entity = targetEntity();
-      const result = (await client.call("particles.stats", {
-        ...(entity !== undefined ? { entity } : {}),
-        readback: true,
-      })) as VfxStatsResult;
-      if (!disposed) stats.set(result);
+      return await run();
     } catch (error) {
       if (!isUnsupported(error)) report(error as Error);
+      return undefined;
     }
+  }
+
+  async function refreshStats(): Promise<void> {
+    if (disposed) return;
+    const entity = targetEntity();
+    const result = await safeCall(
+      () =>
+        client.call("particles.stats", {
+          ...(entity !== undefined ? { entity } : {}),
+          readback: true,
+        }) as Promise<VfxStatsResult>,
+    );
+    if (!disposed && result !== undefined) stats.set(result);
   }
 
   function stopLoop(): void {
@@ -424,16 +437,13 @@ export function vfxPreview(
       stopLoop();
       return;
     }
-    const dt = lastFrameMs > 0 ? Math.min(0.1, Math.max(0, (now - lastFrameMs) / 1000)) : 0;
-    lastFrameMs = now;
-    const nextTime = time.get() + dt;
-    time.set(nextTime);
     if (!inFlight) {
       inFlight = true;
-      void client
-        .call("particles.preview", { entity, time: nextTime, playing: true })
-        .catch((error) => {
-          if (!isUnsupported(error)) report(error as Error);
+      void safeCall(
+        () => client.call("particles.preview", { entity, playing: true }) as Promise<PreviewReply>,
+      )
+        .then((reply) => {
+          if (!disposed && reply !== undefined) time.set(reply.time);
         })
         .finally(() => {
           inFlight = false;
@@ -450,14 +460,12 @@ export function vfxPreview(
     const entity = targetEntity();
     if (entity === undefined || disposed) return;
     playing.set(true);
-    try {
-      await client.call("particles.preview", { entity, time: time.get(), playing: true });
-    } catch (error) {
-      if (!isUnsupported(error)) report(error as Error);
-    }
+    const reply = await safeCall(
+      () => client.call("particles.preview", { entity, playing: true }) as Promise<PreviewReply>,
+    );
+    if (!disposed && reply !== undefined) time.set(reply.time);
     if (!disposed && playing.get()) {
-      lastFrameMs = nowMs();
-      lastStatsMs = lastFrameMs;
+      lastStatsMs = nowMs();
       stopLoop();
       cancelFrame = scheduleFrame(tick);
     }
@@ -468,12 +476,8 @@ export function vfxPreview(
     stopLoop();
     const entity = targetEntity();
     if (entity === undefined || disposed) return;
-    try {
-      await client.call("particles.preview", { entity, playing: false });
-      await refreshStats();
-    } catch (error) {
-      if (!isUnsupported(error)) report(error as Error);
-    }
+    await safeCall(() => client.call("particles.preview", { entity, playing: false }));
+    await refreshStats();
   }
 
   async function scrub(nextTime: number): Promise<void> {
@@ -481,39 +485,31 @@ export function vfxPreview(
     time.set(clamped);
     const entity = targetEntity();
     if (entity === undefined || disposed) return;
-    try {
-      await client.call("particles.preview", { entity, time: clamped });
-      await refreshStats();
-    } catch (error) {
-      if (!isUnsupported(error)) report(error as Error);
-    }
+    await safeCall(() => client.call("particles.preview", { entity, time: clamped }));
+    await refreshStats();
   }
 
   async function reset(): Promise<void> {
     time.set(0);
     const entity = targetEntity();
     if (entity === undefined || disposed) return;
-    try {
-      await client.call("particles.preview", { entity, reset: true });
-      await refreshStats();
-    } catch (error) {
-      if (!isUnsupported(error)) report(error as Error);
-    }
+    await safeCall(() => client.call("particles.preview", { entity, reset: true }));
+    await refreshStats();
   }
 
-  async function burst(emitter?: Optional<number | string>, count = 16): Promise<void> {
+  async function burst(emitter?: number | string, count = 16): Promise<void> {
     const entity = targetEntity();
     if (entity === undefined || disposed) return;
-    try {
-      await client.call("particles.burst", {
+    await safeCall(() =>
+      client.call("particles.burst", {
         entity,
         ...(emitter !== undefined ? { emitter } : {}),
         count: Math.max(1, Math.round(count)),
-      });
-      await refreshStats();
-    } catch (error) {
-      if (!isUnsupported(error)) report(error as Error);
-    }
+      }),
+    );
+    // Request a redraw so the queued burst renders and updates stats immediately while paused.
+    await safeCall(() => client.call("particles.preview", { entity }));
+    await refreshStats();
   }
 
   return {
@@ -531,12 +527,11 @@ export function vfxPreview(
     dispose() {
       disposed = true;
       stopLoop();
-      if (playing.get()) {
-        playing.set(false);
-        const entity = targetEntity();
-        if (entity !== undefined) {
-          void client.call("particles.preview", { entity, playing: false }).catch(() => {});
-        }
+      const wasPlaying = playing.get();
+      playing.set(false);
+      if (wasPlaying || targetEntity() !== undefined) {
+        // Omit `entity` so the renderer clears `preview.active` cleanly.
+        void client.call("particles.preview", { playing: false }).catch(() => {});
       }
     },
   };

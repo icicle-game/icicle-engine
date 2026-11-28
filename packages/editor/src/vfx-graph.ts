@@ -327,10 +327,19 @@ const bool = (v: unknown, fallback: boolean): boolean => (typeof v === "boolean"
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
   typeof v === "string" && allowed.includes(v as T) ? (v as T) : fallback;
 
+const clampRange = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));
+
 const vec2 = (v: unknown, fallback: Vec2): Vec2 =>
   Array.isArray(v) && v.length === 2
     ? [num(v[0], fallback[0]), num(v[1], fallback[1])]
     : [...fallback];
+
+const range2 = (v: unknown, fallback: Vec2, min?: number): Vec2 => {
+  const [rawA, rawB] = vec2(v, fallback);
+  const a = min !== undefined ? Math.max(min, rawA) : rawA;
+  const b = min !== undefined ? Math.max(min, rawB) : rawB;
+  return [a, Math.max(a, b)];
+};
 
 const vec3 = (v: unknown, fallback: Vec3): Vec3 =>
   Array.isArray(v) && v.length === 3
@@ -381,17 +390,19 @@ function readColorCurve(raw: unknown): readonly VfxColorKey[] {
 export function normalizeVfxDoc(raw: unknown): VfxDoc {
   if (!isRecord(raw)) return defaultVfxDoc();
   const boundsHalfExtent = vec3(raw.boundsHalfExtent, [2, 2, 2]);
-  const rawEmitters = Array.isArray(raw.emitters) && raw.emitters.length > 0 ? raw.emitters : [{}];
-  const emitters: VfxEmitterDoc[] = rawEmitters.slice(0, MAX_VFX_EMITTERS).map((entry, i) => {
+  const rawEmitters = (
+    Array.isArray(raw.emitters) && raw.emitters.length > 0 ? raw.emitters : [{}]
+  ).slice(0, MAX_VFX_EMITTERS);
+  const emitters: VfxEmitterDoc[] = rawEmitters.map((entry, i) => {
     const def = defaultEmitterDoc(`emitter_${i}`);
     if (!isRecord(entry)) return def;
     const sp = isRecord(entry.spawn) ? entry.spawn : {};
     const bursts: VfxBurstDoc[] = Array.isArray(sp.bursts)
       ? sp.bursts.filter(isRecord).map((b) => ({
-          time: num(b.time, 0),
-          count: int(b.count, 1),
-          cycles: int(b.cycles, 1),
-          interval: num(b.interval, 0),
+          time: Math.max(0, num(b.time, 0)),
+          count: clampRange(int(b.count, 1), 0, MAX_VFX_CAPACITY),
+          cycles: Math.max(0, int(b.cycles, 1)),
+          interval: Math.max(0, num(b.interval, 0)),
         }))
       : [];
     let subEmitter: Optional<VfxSubEmitterDoc>;
@@ -401,8 +412,8 @@ export function normalizeVfxDoc(raw: unknown): VfxDoc {
         subEmitter = {
           source,
           trigger: oneOf(sp.subEmitter.trigger, VFX_SUB_TRIGGERS, "onDeath"),
-          count: Math.max(1, int(sp.subEmitter.count, 1)),
-          inheritVelocity: Math.max(0, num(sp.subEmitter.inheritVelocity, 0)),
+          count: clampRange(int(sp.subEmitter.count, 1), 1, 1024),
+          inheritVelocity: clampRange(num(sp.subEmitter.inheritVelocity, 0), 0, 10),
           inheritColor: bool(sp.subEmitter.inheritColor, false),
         };
       }
@@ -422,16 +433,16 @@ export function normalizeVfxDoc(raw: unknown): VfxDoc {
     const flipbook = vec2(rn.flipbook, def.render.flipbook);
     const ribbon: Optional<VfxRibbonDoc> = isRecord(rn.ribbon)
       ? {
-          width: num(rn.ribbon.width, 0.15),
+          width: Math.max(1e-4, num(rn.ribbon.width, 0.15)),
           uvMode: oneOf(rn.ribbon.uvMode, VFX_RIBBON_UV_MODES, "stretch"),
-          uvTileLength: num(rn.ribbon.uvTileLength, 1.0),
-          minVertexDistance: num(rn.ribbon.minVertexDistance, 0.05),
+          uvTileLength: Math.max(1e-4, num(rn.ribbon.uvTileLength, 1.0)),
+          minVertexDistance: Math.max(0, num(rn.ribbon.minVertexDistance, 0.05)),
         }
       : undefined;
 
     return {
       name: typeof entry.name === "string" && entry.name.length > 0 ? entry.name : def.name,
-      capacity: Math.min(MAX_VFX_CAPACITY, Math.max(1, int(entry.capacity, def.capacity))),
+      capacity: clampRange(int(entry.capacity, def.capacity), 1, MAX_VFX_CAPACITY),
       simulationSpace: oneOf(entry.simulationSpace, VFX_SIMULATION_SPACES, def.simulationSpace),
       duration: Math.max(1e-4, num(entry.duration, def.duration)),
       looping: bool(entry.looping, def.looping),
@@ -445,21 +456,21 @@ export function normalizeVfxDoc(raw: unknown): VfxDoc {
       shape: {
         kind: oneOf(sh.kind, VFX_SHAPE_KINDS, def.shape.kind),
         radius: Math.max(0, num(sh.radius, def.shape.radius)),
-        angle: num(sh.angle, def.shape.angle),
-        thickness: num(sh.thickness, def.shape.thickness),
+        angle: clampRange(num(sh.angle, def.shape.angle), 0, Math.PI),
+        thickness: clampRange(num(sh.thickness, def.shape.thickness), 0, 1),
         halfExtents: vec3(sh.halfExtents, def.shape.halfExtents),
         offset: vec3(sh.offset, def.shape.offset),
       },
       init: {
-        lifetime: vec2(ini.lifetime, def.init.lifetime),
-        speed: vec2(ini.speed, def.init.speed),
+        lifetime: range2(ini.lifetime, def.init.lifetime, 1e-4),
+        speed: range2(ini.speed, def.init.speed),
         velocityBias: vec3(ini.velocityBias, def.init.velocityBias),
-        size: vec2(ini.size, def.init.size),
-        rotation: vec2(ini.rotation, def.init.rotation),
-        angularVelocity: vec2(ini.angularVelocity, def.init.angularVelocity),
+        size: range2(ini.size, def.init.size, 0),
+        rotation: range2(ini.rotation, def.init.rotation),
+        angularVelocity: range2(ini.angularVelocity, def.init.angularVelocity),
         color,
         ...(colorB ? { colorB } : {}),
-        flipbookFrame: vec2(ini.flipbookFrame, def.init.flipbookFrame),
+        flipbookFrame: range2(ini.flipbookFrame, def.init.flipbookFrame, 0),
       },
       update: {
         gravity: vec3(up.gravity, def.update.gravity),
@@ -479,14 +490,14 @@ export function normalizeVfxDoc(raw: unknown): VfxDoc {
           center: vec3(lf.center, def.update.localForce.center),
           axis: vec3(lf.axis, def.update.localForce.axis),
           strength: num(lf.strength, def.update.localForce.strength),
-          falloff: Math.max(0, num(lf.falloff, def.update.localForce.falloff)),
+          falloff: clampRange(num(lf.falloff, def.update.localForce.falloff), 0, 4),
         },
         collision: {
           mode: oneOf(col.mode, VFX_COLLISION_MODES, def.update.collision.mode),
           planeNormal: vec3(col.planeNormal, def.update.collision.planeNormal),
           planeDistance: num(col.planeDistance, def.update.collision.planeDistance),
-          bounce: num(col.bounce, def.update.collision.bounce),
-          friction: num(col.friction, def.update.collision.friction),
+          bounce: clampRange(num(col.bounce, def.update.collision.bounce), 0, 1),
+          friction: clampRange(num(col.friction, def.update.collision.friction), 0, 1),
           killOnHit: bool(col.killOnHit, def.update.collision.killOnHit),
           thickness: Math.max(0, num(col.thickness, def.update.collision.thickness)),
         },

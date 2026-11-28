@@ -1,7 +1,7 @@
 import type { Messages } from "../en-US/index.ts";
 import { formatters } from "../format.ts";
 
-const { number } = formatters("zh-CN");
+const { number, unit } = formatters("zh-CN");
 const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 const dec = { maximumFractionDigits: 2 } as const;
 
@@ -100,8 +100,8 @@ export const vfx: Messages["vfx"] = {
   localForceFalloff: "衰减",
   sizeOverLife: "生命周期尺寸曲线",
   colorOverLife: "生命周期颜色渐变",
-  addStop: "添加停靠点",
-  removeStop: "删除停靠点",
+  addStop: "添加控制点",
+  removeStop: "删除控制点",
   stopTime: "时间",
   stopValue: "数值",
   collisionMode: "碰撞模式",
@@ -128,5 +128,6 @@ export const vfx: Messages["vfx"] = {
   ribbonMinVertexDistance: "最小顶点间距",
   summaryRate: (p) => `${number(p.rate, dec)} / 秒`,
   summaryBursts: (p) => `${number(p.count)} 次爆发`,
-  summaryStops: (p) => `${number(p.count)} 个停靠点`,
+  summaryLifetime: (p) => `${number(p.min, dec)}–${unit(p.max, "second", dec)}`,
+  summaryStops: (p) => `${number(p.count)} 个控制点`,
 };

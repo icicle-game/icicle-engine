@@ -1,6 +1,6 @@
 import { formatters } from "../format.ts";
 
-const { number } = formatters("en-US");
+const { number, plural, unit } = formatters("en-US");
 const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 const dec = { maximumFractionDigits: 2 } as const;
 
@@ -26,7 +26,7 @@ export const vfx = {
   previewTime: "Preview time",
   noPreviewEntity: "Select an Entity with ParticleSystem to preview.",
   statsSummary: (p: { emitters: number; alive: number; capacity: number; kb: number }): string =>
-    `${number(p.emitters)} emitters · ${number(p.alive)} / ${number(p.capacity)} alive · ${number(p.kb, dec)} KB`,
+    `${plural(p.emitters, { one: "# emitter", other: "# emitters" })} · ${number(p.alive)} / ${number(p.capacity)} alive · ${number(p.kb, dec)} KB`,
   cycleError: "Sub-emitter link rejected: connecting these emitters would form a cycle.",
   canvasLabel: "VFX node graph",
   inspectorLabel: "Stage inspector",
@@ -127,6 +127,10 @@ export const vfx = {
   ribbonUvTileLength: "UV tile length",
   ribbonMinVertexDistance: "Min vertex distance",
   summaryRate: (p: { rate: number }): string => `${number(p.rate, dec)} / s`,
-  summaryBursts: (p: { count: number }): string => `${number(p.count)} bursts`,
-  summaryStops: (p: { count: number }): string => `${number(p.count)} stops`,
+  summaryBursts: (p: { count: number }): string =>
+    plural(p.count, { one: "# burst", other: "# bursts" }),
+  summaryLifetime: (p: { min: number; max: number }): string =>
+    `${number(p.min, dec)}–${unit(p.max, "second", dec)}`,
+  summaryStops: (p: { count: number }): string =>
+    plural(p.count, { one: "# stop", other: "# stops" }),
 };

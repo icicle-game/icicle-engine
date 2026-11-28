@@ -34,6 +34,7 @@ const same = [
   "timeline.timeValue",
   "inspector.expressionPercent",
   "vfx.zoomPercent",
+  "vfx.summaryLifetime",
   "shell.windowTitle",
   "viewport.cellLabel",
   // The name of a color space.

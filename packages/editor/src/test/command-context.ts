@@ -113,6 +113,7 @@ export function createTestCommandContext(options: TestCommandContextOptions = {}
       focusMenuBar: vi.fn(),
       focusedComponent: () => undefined,
       focusedMaterial: () => undefined,
+      focusedVfx: () => undefined,
       report,
       ...options.ui,
     },

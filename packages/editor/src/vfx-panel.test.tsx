@@ -1,193 +1,29 @@
-import {
-  asset,
-  createApp,
-  createInspectionClient,
-  defineAssetKind,
-  defineComponent,
-  defineMethod,
-  definePlugin,
-  drive,
-  InspectionPlugin,
-  type JsonObject,
-  memoryAssetSource,
-  parseDocument,
-  schema,
-  serveInspection,
-  stopDriver,
-  tomlText,
-} from "@icicle-engine/core";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, expect, test, vi } from "vitest";
-import type { Session } from "./app-sessions.ts";
-import { assetBrowser } from "./asset-browser.ts";
+import { afterEach, expect, test } from "vitest";
 import { createEditorCommands } from "./editor-commands.ts";
-import { entityTree } from "./entity-tree.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
-import { inspector } from "./inspector.ts";
 import { attachKeymap } from "./keymap.ts";
 import { createTestCommandContext } from "./test/command-context.ts";
+import { stopVfxApps, vfxTestApp } from "./test/vfx-app.ts";
 import { vfxWorkspaceOf } from "./vfx-editor.ts";
-import { defaultVfxDoc, serializeVfxDoc } from "./vfx-graph.ts";
 import { focusedVfxEditor, VfxPanel } from "./vfx-panel.tsx";
 
-const stops: (() => void)[] = [];
 afterEach(async () => {
   cleanup();
-  for (const stop of stops.splice(0)) stop();
+  stopVfxApps();
   await setLocale("en-US");
 });
 
-const ParticleSystem = defineComponent("icicle.ParticleSystem", {
-  effect: asset("icicle.vfx"),
-});
-
-const vfxKind = defineAssetKind<JsonObject>({
-  id: "icicle.vfx",
-  extensions: [".ivfx"],
-  decode(bytes) {
-    return parseDocument(new TextDecoder().decode(bytes)) as JsonObject;
-  },
-  author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
-});
-
-interface Call {
-  readonly method: string;
-  readonly params: Record<string, unknown>;
-}
-
 async function setupVfxPanel(options: { open?: boolean; entity?: number } = {}) {
   const { open = true, entity = 1 } = options;
-  const files: Record<string, string> = {
-    "vfx/fire.ivfx": tomlText(serializeVfxDoc(defaultVfxDoc())),
-  };
-  let previewPlaying = false;
-  let previewTime = 0;
-
-  const plugin = definePlugin({
-    name: "icicle.test_vfx_panel",
-    register: [
-      vfxKind,
-      ParticleSystem,
-      memoryAssetSource("icicle.test_vfx_panel_files", files),
-      defineMethod({
-        id: "particles.preview",
-        summary: "Preview particles",
-        effect: "control",
-        params: schema.object({
-          entity: schema.optional(schema.union(schema.integer(), schema.string())),
-          time: schema.optional(schema.number()),
-          playing: schema.optional(schema.boolean()),
-          reset: schema.optional(schema.boolean()),
-        }),
-        result: schema.raw<unknown>({}),
-        handle(p) {
-          if (p.reset) previewTime = 0;
-          if (p.time !== undefined) previewTime = p.time;
-          if (p.playing !== undefined) previewPlaying = p.playing;
-          return { active: true, entity: 1, time: previewTime, playing: previewPlaying };
-        },
-      }),
-      defineMethod({
-        id: "particles.burst",
-        summary: "Burst particles",
-        effect: "write",
-        params: schema.object({
-          entity: schema.union(schema.integer(), schema.string()),
-          emitter: schema.optional(schema.union(schema.string(), schema.integer())),
-          count: schema.integer(),
-        }),
-        result: schema.raw<unknown>({}),
-        handle({ count }) {
-          return { queued: count };
-        },
-      }),
-      defineMethod({
-        id: "particles.stats",
-        summary: "Stats",
-        effect: "read",
-        params: schema.object({
-          entity: schema.optional(schema.union(schema.integer(), schema.string())),
-          readback: schema.optional(schema.boolean()),
-        }),
-        result: schema.raw<unknown>({}),
-        handle() {
-          return {
-            systems: 1,
-            emitters: 1,
-            totalCapacity: 256,
-            spawnedLastStep: 12,
-            gpuBytes: 8192,
-            forceFields: 0,
-            details: [
-              {
-                entity: 1,
-                sceneId: "fire",
-                effect: "icicle.vfx:vfx/fire.ivfx",
-                playing: previewPlaying,
-                time: previewTime,
-                emitters: [
-                  {
-                    name: "emitter_0",
-                    capacity: 256,
-                    spawnedLastStep: 12,
-                    alive: 18,
-                    renderMode: "billboard",
-                    collisionMode: "none",
-                  },
-                ],
-              },
-            ],
-          };
-        },
-      }),
-    ],
-  });
-
-  const app = createApp({ plugins: [InspectionPlugin, plugin] });
-  await app.start();
-  drive(app, (step) => setTimeout(() => step(performance.now()), 1));
-  stops.push(() => stopDriver(app));
-
-  const listeners = new Map<number, (result: unknown) => void>();
-  const send = serveInspection(app, {
-    notify(message) {
-      const { params } = JSON.parse(message);
-      listeners.get(params.subscription)?.(params.result);
-    },
-  });
-  const calls: Call[] = [];
-  const client = createInspectionClient(async (message) => {
-    const { method, params } = JSON.parse(message);
-    calls.push({ method, params: params ?? {} });
-    return send(message);
-  });
-
-  const assets = assetBrowser(client);
-  await assets.load();
-  const undo = { undoable: () => true, redoable: () => true, undo: vi.fn(), redo: vi.fn() };
-  const session = {
-    client,
-    tree: entityTree(client),
-    inspect: inspector(client),
-    assets,
-    undo,
-    report: (e: Error) => {
-      throw e;
-    },
-    async subscribe(method: string, listener: (result: unknown) => void) {
-      const { subscription } = await client.call("rpc.subscribe", { method });
-      listeners.set(subscription, listener);
-      return () => listeners.delete(subscription);
-    },
-  } as unknown as Session;
-
-  if (open) vfxWorkspaceOf(session).open("vfx/fire.ivfx", entity);
+  const env = await vfxTestApp(undefined, { throwOnReport: true });
+  if (open) vfxWorkspaceOf(env.session).open("vfx/fire.ivfx", entity);
 
   const commands = createEditorCommands(
     createTestCommandContext({
-      apps: { session: () => session, edit: () => session },
+      apps: { session: () => env.session, edit: () => env.session },
       ui: {
         focusedVfx: () => focusedVfxEditor(document),
         report: (e: Error) => {
@@ -199,7 +35,7 @@ async function setupVfxPanel(options: { open?: boolean; entity?: number } = {}) 
 
   const rendered = render(() => (
     <section data-panel="vfx">
-      <VfxPanel sessions={{ edit: session, others: () => [] }} ui={{ commands, mac: false }} />
+      <VfxPanel sessions={{ edit: env.session, others: () => [] }} ui={{ commands, mac: false }} />
     </section>
   ));
 
@@ -210,21 +46,13 @@ async function setupVfxPanel(options: { open?: boolean; entity?: number } = {}) 
   }
   flush();
 
-  return {
-    ...rendered,
-    session,
-    commands,
-    calls,
-    undo,
-    called: (method: string) => calls.filter((c) => c.method === method),
-  };
+  return { ...rendered, ...env, commands };
 }
 
 test("opens a .ivfx asset, edits stage parameters via asset.preview, saves via asset.write, and supports Mod+Z undo", async () => {
   const env = await setupVfxPanel();
   const detach = attachKeymap(document, env.commands, false);
   try {
-    // Select Spawn stage and change rate.
     const rateInput = screen.getByLabelText("Rate") as HTMLInputElement;
     expect(rateInput.value).toBe("10");
     rateInput.value = "42";
@@ -235,7 +63,6 @@ test("opens a .ivfx asset, edits stage parameters via asset.preview, saves via a
     expect(env.called("asset.write")).toEqual([]);
     expect(env.container.querySelector("[data-dirty]")).not.toBeNull();
 
-    // Save writes canonical file.
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await expect.poll(() => env.called("asset.write").length).toBe(1);
     const written = env.called("asset.write")[0]?.params.json as {
@@ -243,7 +70,6 @@ test("opens a .ivfx asset, edits stage parameters via asset.preview, saves via a
     };
     expect(written.emitters[0]?.spawn.rate).toBe(42);
 
-    // Mod+Z inside VFX panel undoes the .ivfx file, leaving World undo untouched.
     const loopingBox = screen.getByRole("checkbox", { name: "Looping" });
     loopingBox.focus();
     fireEvent.keyDown(loopingBox, { key: "z", code: "KeyZ", ctrlKey: true });
@@ -258,15 +84,17 @@ test("opens a .ivfx asset, edits stage parameters via asset.preview, saves via a
   }
 });
 
-test("adds an emitter, connects a sub-emitter edge, disables cyclic targets, and drives Burst/Reset/Play preview RPCs", async () => {
+test("adds emitters, links and switches sub-emitter target cleanly without leaking old links, prevents cycles, and drives preview RPCs", async () => {
   const env = await setupVfxPanel();
 
-  // Add second emitter.
-  fireEvent.click(screen.getByRole("button", { name: "Add Emitter" }));
+  // Add emitter 1 and emitter 2.
+  const addBtn = screen.getByRole("button", { name: "Add Emitter" });
+  fireEvent.click(addBtn);
+  fireEvent.click(addBtn);
   flush();
-  await expect.poll(() => env.container.querySelector('[data-node-id="e1:spawn"]')).not.toBeNull();
+  await expect.poll(() => env.container.querySelector('[data-node-id="e2:spawn"]')).not.toBeNull();
 
-  // Select emitter 0's Update stage and link onDeath -> emitter 1.
+  // Link emitter 0 onDeath -> emitter 1, then switch to emitter 2: old edge to emitter 1 must be removed.
   const e0Update = env.container.querySelector('[data-node-id="e0:update"]');
   if (!e0Update) throw new Error("Missing e0:update node");
   fireEvent.click(e0Update);
@@ -277,13 +105,23 @@ test("adds an emitter, connects a sub-emitter edge, disables cyclic targets, and
   targetSelect.value = "1";
   fireEvent.change(targetSelect);
   flush();
+  await expect
+    .poll(() => env.container.querySelectorAll('path[data-kind="onDeath"]').length)
+    .toBe(1);
 
-  await expect.poll(() => env.container.querySelector('path[data-kind="onDeath"]')).not.toBeNull();
+  targetSelect.value = "2";
+  fireEvent.change(targetSelect);
+  flush();
+  await expect
+    .poll(() => env.container.querySelector('path[data-edge-id="sub:0:onDeath->2"]'))
+    .not.toBeNull();
+  expect(env.container.querySelectorAll('path[data-kind="onDeath"]').length).toBe(1);
+  expect(targetSelect.value).toBe("2");
 
-  // Selecting emitter 1's Update stage shows emitter 0 disabled to prevent cycles.
-  const e1Update = env.container.querySelector('[data-node-id="e1:update"]');
-  if (!e1Update) throw new Error("Missing e1:update node");
-  fireEvent.click(e1Update);
+  // Selecting emitter 2's Update stage disables emitter 0 to prevent cycles.
+  const e2Update = env.container.querySelector('[data-node-id="e2:update"]');
+  if (!e2Update) throw new Error("Missing e2:update node");
+  fireEvent.click(e2Update);
   flush();
   const targetSelectChild = screen.getByRole("combobox", {
     name: "Target emitter",

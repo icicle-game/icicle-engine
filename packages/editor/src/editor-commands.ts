@@ -242,7 +242,7 @@ export interface CommandContext {
     /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
     focusedMaterial(): Optional<MaterialEditor>;
     /** The VFX editor that holds the focus, if one does: Undo and Redo act on its file's history. */
-    focusedVfx?: Optional<() => Optional<VfxEditor>>;
+    focusedVfx(): Optional<VfxEditor>;
     report(error: Error): void;
   };
   readonly shell: {
@@ -805,11 +805,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.editUndo,
       keys: ["Mod+Z"],
       enabled: () => {
-        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx();
         return focused ? focused.undoable() : (apps.session()?.undo.undoable() ?? false);
       },
       run: async () => {
-        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx();
         await (focused ? focused.undo() : (apps.session() as Session).undo.undo());
       },
     },
@@ -819,11 +819,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+Shift+Z", "Ctrl+Y"],
       mac: ["Mod+Shift+Z"],
       enabled: () => {
-        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx();
         return focused ? focused.redoable() : (apps.session()?.undo.redoable() ?? false);
       },
       run: async () => {
-        const focused = ui.focusedMaterial() ?? ui.focusedVfx?.();
+        const focused = ui.focusedMaterial() ?? ui.focusedVfx();
         await (focused ? focused.redo() : (apps.session() as Session).undo.redo());
       },
     },

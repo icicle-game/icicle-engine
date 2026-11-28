@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { expect, test } from "vitest";
 import {
   addColorStop,
@@ -77,7 +78,7 @@ test("normalizeVfxDoc fills schema defaults for sparse TOML/JSON documents and m
   expect(em.render.flipbook).toEqual([1, 1]);
 });
 
-const must = <T>(v: T | undefined): T => {
+const must = <T>(v: Optional<T>): T => {
   if (v === undefined) throw new Error("Expected defined value");
   return v;
 };
