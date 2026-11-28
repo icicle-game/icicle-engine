@@ -137,7 +137,7 @@ async function buildTargetLayout(
   );
 
   // Node 24 Single Executable Application (SEA) configuration.
-  const seaBlob = platform === "win32" ? `${appName}.blob` : `${appName}.blob`;
+  const seaBlob = `${appName}.blob`;
   const seaConfigPath = join(outputDir, "sea-config.json");
   await writeFile(
     seaConfigPath,

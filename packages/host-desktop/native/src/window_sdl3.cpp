@@ -49,19 +49,34 @@ int translateModifiers(uint16_t mod) {
 }
 
 int translateButton(uint8_t sdlButton) {
-  // SDL: 1=left, 2=middle, 3=right -> DOM/HostInput: 0=left, 1=middle, 2=right
+  // SDL: 1=left, 2=middle, 3=right, 4=X1, 5=X2 -> DOM/HostInput: 0=left, 1=middle, 2=right, 3=X1, 4=X2
   if (sdlButton == 1) return 0;
   if (sdlButton == 2) return 1;
   if (sdlButton == 3) return 2;
+  if (sdlButton == 4) return 3;
+  if (sdlButton == 5) return 4;
   return static_cast<int>(sdlButton);
 }
 
 int translateButtonMask(uint32_t sdlState) {
+  // DOM MouseEvent.buttons bitmask: left=1, right=2, middle=4, X1=8, X2=16.
   int mask = 0;
-  if (sdlState & (1u << 0)) mask |= 1;  // left
-  if (sdlState & (1u << 2)) mask |= 2;  // right
-  if (sdlState & (1u << 1)) mask |= 4;  // middle
+  if (sdlState & (1u << 0)) mask |= 1;   // left
+  if (sdlState & (1u << 2)) mask |= 2;   // right
+  if (sdlState & (1u << 1)) mask |= 4;   // middle
+  if (sdlState & (1u << 3)) mask |= 8;   // X1
+  if (sdlState & (1u << 4)) mask |= 16;  // X2
   return mask;
+}
+
+int buttonMaskForSdlButton(uint8_t sdlButton) {
+  if (sdlButton == 0 || sdlButton >= 32) return 0;
+  if (sdlButton == 1) return 1;   // left
+  if (sdlButton == 3) return 2;   // right
+  if (sdlButton == 2) return 4;   // middle
+  if (sdlButton == 4) return 8;   // X1
+  if (sdlButton == 5) return 16;  // X2
+  return static_cast<int>(1u << (sdlButton - 1u));
 }
 
 SDL_SystemCursor mapSystemCursor(const std::string& name) {
@@ -214,10 +229,11 @@ bool ensureSdl3Loaded(std::string& versionOut, std::string& errorOut) {
     g_sdl.GetScancodeName = loadDynSym<decltype(g_sdl.GetScancodeName)>(g_sdlLib, "SDL_GetScancodeName");
     g_sdl.GetKeyName = loadDynSym<decltype(g_sdl.GetKeyName)>(g_sdlLib, "SDL_GetKeyName");
     g_sdl.Metal_CreateView = loadDynSym<decltype(g_sdl.Metal_CreateView)>(g_sdlLib, "SDL_Metal_CreateView");
+    g_sdl.Metal_DestroyView = loadDynSym<decltype(g_sdl.Metal_DestroyView)>(g_sdlLib, "SDL_Metal_DestroyView");
     g_sdl.Metal_GetLayer = loadDynSym<decltype(g_sdl.Metal_GetLayer)>(g_sdlLib, "SDL_Metal_GetLayer");
 
     if (!g_sdl.Init || !g_sdl.CreateWindow || !g_sdl.DestroyWindow || !g_sdl.PollEvent ||
-        !g_sdl.GetVersion) {
+        !g_sdl.GetVersion || !g_sdl.GetWindowSize || !g_sdl.GetWindowSizeInPixels) {
       errorOut = "SDL3 library is missing required core entry points";
       closeDynLib(g_sdlLib);
       g_sdlLib = nullptr;
@@ -301,6 +317,10 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
 bool destroyDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end()) return false;
+  if (it->second.metalView != nullptr && g_sdl.Metal_DestroyView) {
+    g_sdl.Metal_DestroyView(it->second.metalView);
+    it->second.metalView = nullptr;
+  }
   if (it->second.handle && g_sdl.DestroyWindow) {
     g_sdl.DestroyWindow(it->second.handle);
   }
@@ -376,7 +396,7 @@ PollEventsResult pollDesktopEvents() {
         e.x = ev.button.x;
         e.y = ev.button.y;
         e.button = translateButton(ev.button.button);
-        e.buttons = ev.button.down ? (1 << e.button) : 0;
+        e.buttons = ev.button.down ? buttonMaskForSdlButton(ev.button.button) : 0;
         e.modifiers = 0;
         result.events.push_back(std::move(e));
         break;

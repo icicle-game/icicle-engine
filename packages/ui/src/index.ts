@@ -34,6 +34,7 @@ export {
   UiRuntimeState,
   uiHudCamera,
   uiWorldCamera,
+  type WorldUiSurfaceOptions,
 } from "./ui-plugin.ts";
 export {
   createUiRenderer,

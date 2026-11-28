@@ -8,6 +8,7 @@ import {
   type NativeUpscaler,
   type NativeUpscalerConfig,
   type NativeUpscalerDispatchInputs,
+  type Optional,
   type PresentationTarget,
   serveInspection,
   Transform,
@@ -54,10 +55,10 @@ const TestAssetsPlugin = definePlugin({
 });
 
 async function startScene(options?: {
-  readonly width?: number;
-  readonly height?: number;
-  readonly upscaler?: NativeUpscaler;
-  readonly presented?: PresentationTarget;
+  readonly width?: Optional<number>;
+  readonly height?: Optional<number>;
+  readonly upscaler?: Optional<NativeUpscaler>;
+  readonly presented?: Optional<PresentationTarget>;
 }) {
   const width = options?.width ?? 64;
   const height = options?.height ?? 64;
@@ -121,7 +122,7 @@ function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
 describe("upscaling pipeline", () => {
   test("disabled upscaling incurs zero passes and calls PresentationTarget.present() on presented windows", async () => {
     const present = vi.fn();
-    let tex: GPUTexture | undefined;
+    let tex: Optional<GPUTexture>;
     const target: PresentationTarget = {
       canvas: { width: 32, height: 32 } as HTMLCanvasElement,
       configure(cfg) {
@@ -253,9 +254,9 @@ describe("upscaling pipeline", () => {
     let supported = true;
     const createdConfigs: NativeUpscalerConfig[] = [];
     const dispatches: NativeUpscalerDispatchInputs[] = [];
-    let deviceRef: GPUDevice | undefined;
+    let deviceRef: Optional<GPUDevice>;
 
-    let clearPipe: GPUComputePipeline | undefined;
+    let clearPipe: Optional<GPUComputePipeline>;
     const mockNative: NativeUpscaler = {
       kind: "xess",
       capabilities: {
@@ -443,6 +444,152 @@ describe("upscaling pipeline", () => {
     const reactShot = await client.call("render.screenshot", { path: "reactive-scaled.png" });
     expect(reactShot.failedPipelines).toBeUndefined();
 
+    await app.dispose();
+  });
+
+  test("falls back safely to WGSL without black frames when native evaluate() returns false or throws, and destroys stale native contexts", async () => {
+    let mode: "returnFalse" | "throw" | "ok" = "returnFalse";
+    const destroyedCount = { value: 0 };
+    const evalCalls = { value: 0 };
+
+    const makeMock = (): NativeUpscaler => ({
+      kind: "xess",
+      capabilities: {
+        kind: "xess",
+        displayName: "Unbound Native Upscaler",
+        temporal: true,
+        supportsDynamicResolution: true,
+        supportsReactiveMask: true,
+        supportsExposureTexture: false,
+        supportsAutoExposure: false,
+        supportsSharpness: false,
+        preservesAlpha: false,
+        requiresCameraParams: true,
+      },
+      isSupported: () => true,
+      queryOptimalResolution: ({ outputWidth, outputHeight }) => ({
+        renderWidth: Math.max(1, Math.round(outputWidth * 0.5)),
+        renderHeight: Math.max(1, Math.round(outputHeight * 0.5)),
+        minRenderWidth: 1,
+        minRenderHeight: 1,
+        maxRenderWidth: outputWidth,
+        maxRenderHeight: outputHeight,
+        recommendedMipBias: -1,
+        jitterPhaseCount: 16,
+      }),
+      createContext: () => ({
+        evaluate() {
+          evalCalls.value++;
+          if (mode === "throw") throw new Error("native dispatch failed");
+          if (mode === "returnFalse") return false;
+          return true;
+        },
+        destroy() {
+          destroyedCount.value++;
+        },
+      }),
+    });
+
+    // 1. evaluate() returning false must NOT produce a black frame on frame 0 and must switch to WGSL FSR afterwards.
+    let frame0Tex: Optional<GPUTexture>;
+    let frame0Device: Optional<GPUDevice>;
+    const frame0Target: PresentationTarget = {
+      canvas: { width: 64, height: 64 } as HTMLCanvasElement,
+      configure(cfg) {
+        frame0Tex?.destroy();
+        frame0Device = cfg.device;
+        frame0Tex = cfg.device.createTexture({
+          size: [64, 64],
+          format: cfg.format,
+          usage: (cfg.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC,
+        });
+      },
+      unconfigure() {
+        frame0Tex?.destroy();
+        frame0Tex = undefined;
+      },
+      getCurrentTexture() {
+        return frame0Tex as GPUTexture;
+      },
+    };
+    const { app, client } = await startScene({
+      width: 64,
+      height: 64,
+      upscaler: makeMock(),
+      presented: frame0Target,
+    });
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "performance",
+    });
+    app.step(1 / 60);
+    expect(destroyedCount.value).toBeGreaterThanOrEqual(1);
+
+    // Read back frame 0 directly from the presented target: dispatchFallback must have written non-black pixels.
+    expect(frame0Device).toBeDefined();
+    expect(frame0Tex).toBeDefined();
+    if (frame0Device && frame0Tex) {
+      const readback = frame0Device.createBuffer({
+        size: 256 * 64,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const enc = frame0Device.createCommandEncoder();
+      enc.copyTextureToBuffer(
+        { texture: frame0Tex },
+        { buffer: readback, bytesPerRow: 256 },
+        [64, 64],
+      );
+      frame0Device.queue.submit([enc.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const raw = new Uint8Array(readback.getMappedRange());
+      // Top-center background pixel (32, 4) has clearColor [0.04, 0.06, 0.1, 1] -> non-zero blue channel.
+      const bgB = raw[4 * 256 + 32 * 4 + 2] as number;
+      expect(bgB).toBeGreaterThan(40);
+      readback.unmap();
+      readback.destroy();
+    }
+
+    await client.call("render.ready", {});
+    const shotFirst = await client.call("render.screenshot", { path: "native-false-first.png" });
+    expect(shotFirst.likelyBlank).toBe(false);
+    expect(shotFirst.meanColor[2] as number).toBeGreaterThan(20);
+
+    // Next step switches cleanly to WGSL FSR without retrying the failed native context.
+    const callsAfterFallback = evalCalls.value;
+    app.step(1 / 60);
+    expect(evalCalls.value).toBe(callsAfterFallback);
+    const snap = await client.call("render.graph_snapshot", {});
+    expect(snap.passes.some((p) => p.id.includes("upscale.fsr.accumulate"))).toBe(true);
+    const shotNext = await client.call("render.screenshot", { path: "native-false-next.png" });
+    expect(shotNext.likelyBlank).toBe(false);
+
+    // 2. Throwing evaluate() also falls back cleanly when reconfigured.
+    mode = "throw";
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "quality",
+    });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    const shotThrow = await client.call("render.screenshot", { path: "native-throw.png" });
+    expect(shotThrow.likelyBlank).toBe(false);
+
+    // 3. Disabling upscaling or removing a view destroys its active native context.
+    mode = "ok";
+    const beforeDisable = destroyedCount.value;
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "balanced",
+    });
+    app.step(1 / 60);
+    await client.call("render.set_upscaling", { enabled: false });
+    app.step(1 / 60);
+    expect(destroyedCount.value).toBeGreaterThan(beforeDisable);
+
+    frame0Tex?.destroy();
     await app.dispose();
   });
 });

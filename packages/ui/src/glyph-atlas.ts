@@ -284,13 +284,17 @@ export class GlyphAtlas {
     let u1 = 0;
     let v1 = 0;
 
-    if (rasterized.width > 0 && rasterized.height > 0) {
+    let packed = rasterized.width === 0 || rasterized.height === 0;
+    if (!packed) {
       if (this.#cursorX + rasterized.width + 1 > this.width) {
         this.#cursorX = 1;
         this.#cursorY += this.#rowHeight + 1;
         this.#rowHeight = 0;
       }
-      if (this.#cursorY + rasterized.height + 1 <= this.height) {
+      if (
+        this.#cursorX + rasterized.width + 1 <= this.width &&
+        this.#cursorY + rasterized.height + 1 <= this.height
+      ) {
         const ox = this.#cursorX;
         const oy = this.#cursorY;
         for (let row = 0; row < rasterized.height; row++) {
@@ -308,6 +312,7 @@ export class GlyphAtlas {
         this.#cursorX += rasterized.width + 1;
         if (rasterized.height > this.#rowHeight) this.#rowHeight = rasterized.height;
         this.#dirty = true;
+        packed = true;
       }
     }
 
@@ -324,7 +329,9 @@ export class GlyphAtlas {
       u1,
       v1,
     };
-    this.#entries.set(key, entry);
+    if (packed) {
+      this.#entries.set(key, entry);
+    }
     return entry;
   }
 

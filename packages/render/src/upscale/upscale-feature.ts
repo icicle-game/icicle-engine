@@ -46,6 +46,29 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
     string,
     { readonly key: string; readonly context: NativeUpscalerContext }
   >();
+  const failedNativeKeys = new Map<string, string>();
+
+  const destroyNativeFor = (viewId: string): void => {
+    const entry = nativeContexts.get(viewId);
+    if (entry) {
+      entry.context.destroy();
+      nativeContexts.delete(viewId);
+    }
+  };
+
+  const pruneInactiveContexts = (): void => {
+    if (nativeContexts.size === 0 && failedNativeKeys.size === 0) return;
+    const activeIds = new Set(views.views.map((v) => v.id));
+    for (const [id, entry] of nativeContexts) {
+      if (!activeIds.has(id)) {
+        entry.context.destroy();
+        nativeContexts.delete(id);
+      }
+    }
+    for (const id of failedNativeKeys.keys()) {
+      if (!activeIds.has(id)) failedNativeKeys.delete(id);
+    }
+  };
 
   return {
     id: "icicle.upscale",
@@ -60,9 +83,14 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
     before: ["icicle.tonemap"],
     publishes: ["icicle.upscaledColor"],
     setup(graph, context) {
+      pruneInactiveContexts();
       const view = views.views.find((v) => v.id === context.id);
       const cfg = view?.upscaling;
-      if (!view || !cfg || cfg.backend === "none") return;
+      if (!view || !cfg || cfg.backend === "none") {
+        destroyNativeFor(context.id);
+        failedNativeKeys.delete(context.id);
+        return;
+      }
 
       let sceneColor: GraphTexture;
       try {
@@ -74,8 +102,14 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
       const displaySize: readonly [number, number] = [view.viewport[2], view.viewport[3]];
       const renderSize: readonly [number, number] = view.renderSize ?? displaySize;
 
+      const nativeKey = upscaler
+        ? `${session.generation}:${upscaler.kind}:${renderSize[0]}x${renderSize[1]}:${displaySize[0]}x${displaySize[1]}:${cfg.quality}`
+        : "";
       const useNative = Boolean(
-        upscaler && upscaler.kind === cfg.backend && upscaler.isSupported(adapterInfo),
+        upscaler &&
+          upscaler.kind === cfg.backend &&
+          upscaler.isSupported(adapterInfo) &&
+          failedNativeKeys.get(view.id) !== nativeKey,
       );
       if (useNative && upscaler) {
         let sceneDepth: GraphTexture;
@@ -93,70 +127,97 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           reactiveMask = undefined;
         }
 
-        const key = `${session.generation}:${upscaler.kind}:${renderSize[0]}x${renderSize[1]}:${displaySize[0]}x${displaySize[1]}:${cfg.quality}`;
         let entry = nativeContexts.get(view.id);
         let contextReset = false;
-        if (entry?.key !== key) {
+        let createdOk = true;
+        if (entry?.key !== nativeKey) {
           entry?.context.destroy();
-          entry = {
-            key,
-            context: upscaler.createContext(device, {
-              renderSize,
-              displaySize,
-              colorFormat: "rgba16float",
-              depthFormat: "depth32float",
-              motionFormat: "rg16float",
-              quality: cfg.quality,
-              hdr: true,
-              depthInverted: true,
-            }),
-          };
-          nativeContexts.set(view.id, entry);
-          contextReset = true;
+          nativeContexts.delete(view.id);
+          try {
+            entry = {
+              key: nativeKey,
+              context: upscaler.createContext(device, {
+                renderSize,
+                displaySize,
+                colorFormat: "rgba16float",
+                depthFormat: "depth32float",
+                motionFormat: "rg16float",
+                quality: cfg.quality,
+                hdr: true,
+                depthInverted: true,
+              }),
+            };
+            nativeContexts.set(view.id, entry);
+            contextReset = true;
+          } catch {
+            failedNativeKeys.set(view.id, nativeKey);
+            createdOk = false;
+          }
         }
 
-        const output = graph.createTexture("icicle.upscaledColor", {
-          format: "rgba16float",
-          size: [displaySize[0], displaySize[1]],
-        });
-        const reads: Access[] = [
-          [sceneColor, "sampled"],
-          [sceneDepth, "sampled"],
-          [motionVectors, "sampled"],
-          ...(reactiveMask ? ([[reactiveMask, "sampled"]] as Access[]) : []),
-        ];
-        const { near, far, fovY } = cameraParamsFromProjection(view.projection);
-        const mvScale: readonly [number, number] =
-          upscaler.kind === "dlss"
-            ? [1 / Math.max(1, renderSize[0]), 1 / Math.max(1, renderSize[1])]
-            : [1, 1];
-        const activeCtx = entry.context;
-        const deltaTimeMs = options.deltaTimeMs?.() ?? 1000 / 60;
-        const resetHistory = Boolean(view.resetHistory) || contextReset;
-
-        graph.externalPass("upscale.native", { reads, writes: [[output, "storage"]] }, (r) => {
-          activeCtx.evaluate({
-            color: r.texture(sceneColor),
-            depth: r.texture(sceneDepth),
-            motionVectors: r.texture(motionVectors),
-            ...(reactiveMask ? { reactiveMask: r.texture(reactiveMask) } : {}),
-            output: r.texture(output),
-            renderSize,
-            displaySize,
-            jitterPx: view.jitterPx ?? [0, 0],
-            motionVectorScale: mvScale,
-            deltaTimeMs,
-            preExposure: 1,
-            exposureScale: 1,
-            resetHistory,
-            cameraNear: near,
-            cameraFar: far,
-            cameraFovY: fovY,
-            sharpness: cfg.sharpness,
+        if (createdOk && entry) {
+          const output = graph.createTexture("icicle.upscaledColor", {
+            format: "rgba16float",
+            size: [displaySize[0], displaySize[1]],
           });
-        });
-        graph.publish("icicle.upscaledColor", output);
-        return;
+          const reads: Access[] = [
+            [sceneColor, "sampled"],
+            [sceneDepth, "sampled"],
+            [motionVectors, "sampled"],
+            ...(reactiveMask ? ([[reactiveMask, "sampled"]] as Access[]) : []),
+          ];
+          const { near, far, fovY } = cameraParamsFromProjection(view.projection);
+          const activeCtx = entry.context;
+          const deltaTimeMs = options.deltaTimeMs?.() ?? 1000 / 60;
+          const resetHistory = Boolean(view.resetHistory) || contextReset;
+          const viewId = view.id;
+
+          graph.externalPass("upscale.native", { reads, writes: [[output, "storage"]] }, (r) => {
+            let executed = false;
+            try {
+              const result = activeCtx.evaluate({
+                color: r.texture(sceneColor),
+                depth: r.texture(sceneDepth),
+                motionVectors: r.texture(motionVectors),
+                ...(reactiveMask ? { reactiveMask: r.texture(reactiveMask) } : {}),
+                output: r.texture(output),
+                renderSize,
+                displaySize,
+                jitterPx: view.jitterPx ?? [0, 0],
+                motionVectorScale: [1, 1],
+                deltaTimeMs,
+                preExposure: 1,
+                exposureScale: 1,
+                resetHistory,
+                cameraNear: near,
+                cameraFar: far,
+                cameraFovY: fovY,
+                sharpness: cfg.sharpness,
+              });
+              executed = result !== false;
+            } catch {
+              executed = false;
+            }
+            if (!executed) {
+              failedNativeKeys.set(viewId, nativeKey);
+              if (nativeContexts.get(viewId)?.context === activeCtx) {
+                destroyNativeFor(viewId);
+              }
+              fsr.warmUp();
+              fsr1.dispatchFallback(
+                r.device,
+                r.texture(sceneColor),
+                r.texture(output),
+                renderSize,
+                displaySize,
+              );
+            }
+          });
+          graph.publish("icicle.upscaledColor", output);
+          return;
+        }
+      } else {
+        destroyNativeFor(view.id);
       }
 
       if (cfg.backend === "wgsl-fsr1") {

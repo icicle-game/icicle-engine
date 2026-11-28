@@ -158,12 +158,20 @@ VulkanProbeReport probeVulkanDevices() {
 
   std::vector<VkPhysicalDevice> physDevices(deviceCount);
   if (deviceCount > 0) {
-    enumDevices(instance, &deviceCount, physDevices.data());
+    VkResult enumRes = enumDevices(instance, &deviceCount, physDevices.data());
+    if (enumRes != ICICLE_VK_SUCCESS && enumRes != 5 /* VK_INCOMPLETE */) {
+      report.error = "vkEnumeratePhysicalDevices failed with VkResult " + std::to_string(enumRes);
+      if (destroyInstance) destroyInstance(instance, nullptr);
+      closeDynLib(lib);
+      return report;
+    }
+    physDevices.resize(deviceCount);
   }
 
   report.available = true;
   for (uint32_t i = 0; i < deviceCount; ++i) {
     VkPhysicalDevice pd = physDevices[i];
+    if (!pd) continue;
     VulkanDeviceProbe info{};
     info.index = i;
 

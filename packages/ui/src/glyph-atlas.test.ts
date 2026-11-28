@@ -56,4 +56,35 @@ describe("dynamic glyph atlas", () => {
     expect(w2).toBeGreaterThan(w1);
     expect(h2).toBeGreaterThan(h1);
   });
+
+  test("does not cache degenerate (0,0,0,0) glyph entries when the atlas is full", () => {
+    let calls = 0;
+    const rasterizer: GlyphRasterizer = () => {
+      calls++;
+      return {
+        width: 12,
+        height: 12,
+        advance: 14,
+        bearingX: 0,
+        bearingY: 12,
+        alpha: new Uint8Array(12 * 12).fill(255),
+      };
+    };
+    const atlas = new GlyphAtlas({ width: 16, height: 16, rasterizer });
+    // First glyph (12x12) fits inside 16x16 and is cached.
+    const first = atlas.getGlyph(cp("A"), 12);
+    expect(first.u1).toBeGreaterThan(first.u0);
+    expect(atlas.getGlyph(cp("A"), 12)).toBe(first);
+    expect(calls).toBe(1);
+
+    // Second glyph (12x12) overflows the 16x16 atlas and must NOT be cached with degenerate UVs.
+    const overflow1 = atlas.getGlyph(cp("B"), 12);
+    expect(overflow1.u0).toBe(0);
+    expect(overflow1.v0).toBe(0);
+    expect(overflow1.u1).toBe(0);
+    expect(overflow1.v1).toBe(0);
+    const overflow2 = atlas.getGlyph(cp("B"), 12);
+    expect(overflow2).not.toBe(overflow1);
+    expect(calls).toBe(3);
+  });
 });

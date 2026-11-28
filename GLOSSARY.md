@@ -35,7 +35,7 @@ _Avoid_: Re-render, Refresh, Repaint
 _Avoid_: Throttle, Frame limiter
 
 **Host**:
-App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host 和 Node Host 两种。
+App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host、Node Host 和 Desktop Host 三种。
 _Avoid_: Platform, Environment, Target, Backend
 
 **Browser Host**:

@@ -4,11 +4,14 @@ import {
   defineSystem,
   type Entity,
   First,
+  GlobalTransform,
   type HostInput,
+  type HostInputEvent,
   type Init,
   type ObjectResource,
   type Optional,
   type Plugin,
+  type World,
   world,
 } from "@icicle-engine/core";
 import {
@@ -23,8 +26,95 @@ import {
 } from "@icicle-engine/render";
 import { GlyphAtlas } from "./glyph-atlas.ts";
 import { UiInteractionController } from "./interaction.ts";
+import {
+  forwardRayPointerToUi,
+  type RayUiPointerInput,
+  raycastUiQuad,
+  type UiRayHit,
+} from "./raycast-ui.ts";
 import { createUiRenderer, type UiRenderer, type UiSurface, uiRenderPath } from "./ui-renderer.ts";
 import type { UiTree } from "./ui-tree.ts";
+
+/** Registration descriptor for an interactive 3D world-space UI quad panel. */
+export interface WorldUiSurfaceOptions {
+  /** Offscreen `icicle.image:<image>` channel bound via `setImageUi`, or a direct `UiSurface`. */
+  readonly image?: Optional<number>;
+  readonly surface?: Optional<UiSurface>;
+  /** Entity carrying `GlobalTransform` for the 3D panel (or supply `transform`). */
+  readonly entity?: Optional<Entity>;
+  /** Explicit row-major 3x4 affine world transform used when `entity` is omitted. */
+  readonly transform?: Optional<readonly number[]>;
+  /** Quad dimensions in world meters. */
+  readonly width: number;
+  readonly height: number;
+  /** Window whose 3D CameraView casts rays onto this panel; defaults to `"main"`. */
+  readonly window?: Optional<string>;
+  /** Specific 3D Camera Entity to raycast from; defaults to the window's first non-UI View. */
+  readonly camera?: Optional<Entity>;
+  /** Whether rays hitting the back (-Z) face are accepted; defaults to `false`. */
+  readonly doubleSided?: Optional<boolean>;
+}
+
+function unprojectWindowRay(
+  view: CameraView,
+  x: number,
+  y: number,
+): Optional<{
+  readonly origin: readonly [number, number, number];
+  readonly dir: readonly [number, number, number];
+}> {
+  const [vx, vy, vw, vh] = view.viewport;
+  if (vw <= 0 || vh <= 0 || x < vx || x > vx + vw || y < vy || y > vy + vh) return undefined;
+  const ndcX = ((x - vx) / vw) * 2 - 1;
+  const ndcY = 1 - ((y - vy) / vh) * 2;
+  const p = view.projection;
+  const p0 = p[0] ?? 1;
+  const p5 = p[5] ?? 1;
+  if (Math.abs(p0) < 1e-9 || Math.abs(p5) < 1e-9) return undefined;
+
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
+  let dx = 0;
+  let dy = 0;
+  const dz = -1;
+  if ((p[11] ?? 0) === -1) {
+    dx = (ndcX + (p[8] ?? 0)) / p0;
+    dy = (ndcY + (p[9] ?? 0)) / p5;
+  } else {
+    ox = (ndcX - (p[12] ?? 0)) / p0;
+    oy = (ndcY - (p[13] ?? 0)) / p5;
+    oz = 0;
+  }
+
+  const m = view.transform;
+  const m0 = m[0] as number;
+  const m1 = m[1] as number;
+  const m2 = m[2] as number;
+  const tx = m[3] as number;
+  const m4 = m[4] as number;
+  const m5 = m[5] as number;
+  const m6 = m[6] as number;
+  const ty = m[7] as number;
+  const m8 = m[8] as number;
+  const m9 = m[9] as number;
+  const m10 = m[10] as number;
+  const tz = m[11] as number;
+
+  const worldOx = m0 * ox + m1 * oy + m2 * oz + tx;
+  const worldOy = m4 * ox + m5 * oy + m6 * oz + ty;
+  const worldOz = m8 * ox + m9 * oy + m10 * oz + tz;
+
+  const rdx = m0 * dx + m1 * dy + m2 * dz;
+  const rdy = m4 * dx + m5 * dy + m6 * dz;
+  const rdz = m8 * dx + m9 * dy + m10 * dz;
+  const len = Math.hypot(rdx, rdy, rdz);
+  if (len < 1e-9) return undefined;
+  return {
+    origin: [worldOx, worldOy, worldOz],
+    dir: [rdx / len, rdy / len, rdz / len],
+  };
+}
 
 /**
  * Spawns a screen-space 2D HUD Camera rendered at native display resolution after `icicle.tonemap`.
@@ -75,17 +165,21 @@ export class UiRuntimeState {
   readonly #windowSurfaces: Map<string, UiSurface> = new Map();
   readonly #imageSurfaces: Map<number, UiSurface> = new Map();
   readonly #cameraSurfaces: Map<Entity, UiSurface> = new Map();
+  readonly #worldSurfaces: Map<string, WorldUiSurfaceOptions> = new Map();
   readonly #hostInput: Optional<HostInput>;
+  readonly #world: Optional<World>;
   #renderer: Optional<UiRenderer>;
 
   constructor(
     options: {
       readonly atlas?: Optional<GlyphAtlas>;
       readonly hostInput?: Optional<HostInput>;
+      readonly world?: Optional<World>;
     } = {},
   ) {
     this.atlas = options.atlas ?? new GlyphAtlas();
     this.#hostInput = options.hostInput;
+    this.#world = options.world;
   }
 
   get renderer(): Optional<UiRenderer> {
@@ -151,6 +245,19 @@ export class UiRuntimeState {
     this.#cameraSurfaces.delete(camera);
   }
 
+  /**
+   * Registers an interactive 3D world-space UI quad panel so unconsumed `Host.input` pointer and
+   * wheel events are automatically raycasted and forwarded to it.
+   */
+  registerWorldSurface(id: string, options: WorldUiSurfaceOptions): void {
+    this.#worldSurfaces.set(id, options);
+  }
+
+  /** Unregisters a previously registered 3D world-space UI quad panel. */
+  unregisterWorldSurface(id: string): boolean {
+    return this.#worldSurfaces.delete(id);
+  }
+
   /** Resolves the bound UI surface for `view` (camera > window > image). */
   surfaceFor(
     view: CameraView,
@@ -166,15 +273,110 @@ export class UiRuntimeState {
     return undefined;
   }
 
-  /** Drains pending Host input events and dispatches them to bound window UI controllers. */
-  drainHostInput(overrideInput?: Optional<HostInput>): void {
+  /** Drains pending Host input events and dispatches them to bound 2D HUD and 3D world UI controllers. */
+  drainHostInput(overrideInput?: HostInput): void {
     const input = overrideInput ?? this.#hostInput;
     if (!input) return;
     const events = input.drain();
     if (events.length === 0) return;
-    for (const surface of this.#windowSurfaces.values()) {
-      surface.controller?.processEvents(surface.tree, events, input);
+    for (const event of events) {
+      const windowSurface = this.#windowSurfaces.get(event.window);
+      const consumedByHud =
+        windowSurface?.controller?.dispatchEvent(windowSurface.tree, event, input) ?? false;
+      if (this.#worldSurfaces.size === 0) continue;
+      if (event.kind === "pointer" || event.kind === "wheel") {
+        if (!consumedByHud) {
+          this.#dispatchWorldPointerOrWheel(event, input);
+        }
+      } else if (!consumedByHud) {
+        for (const reg of this.#worldSurfaces.values()) {
+          if ((reg.window ?? "main") !== event.window) continue;
+          const surface = this.#resolveWorldSurface(reg);
+          if (surface?.controller && surface.controller.state.focusedId !== null) {
+            surface.controller.dispatchEvent(surface.tree, event, input);
+          }
+        }
+      }
     }
+  }
+
+  #resolveWorldSurface(reg: WorldUiSurfaceOptions): Optional<UiSurface> {
+    if (reg.surface) return reg.surface;
+    if (reg.image !== undefined) return this.#imageSurfaces.get(reg.image);
+    return undefined;
+  }
+
+  #dispatchWorldPointerOrWheel(
+    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
+    input: HostInput,
+  ): void {
+    const views = this.#world?.resource(RenderViews)?.views;
+    if (!views || views.length === 0) return;
+
+    let best: Optional<{
+      readonly hit: UiRayHit;
+      readonly surface: UiSurface;
+      readonly controller: UiInteractionController;
+    }>;
+
+    for (const reg of this.#worldSurfaces.values()) {
+      const targetWindow = reg.window ?? "main";
+      if (targetWindow !== event.window) continue;
+      const surface = this.#resolveWorldSurface(reg);
+      const controller = surface?.controller;
+      if (!surface || !controller) continue;
+
+      const panelTransform =
+        reg.entity !== undefined
+          ? this.#world?.get(reg.entity, GlobalTransform)?.matrix
+          : reg.transform;
+      if (!panelTransform) continue;
+
+      const view =
+        reg.camera !== undefined
+          ? views.find((v) => v.window === targetWindow && v.camera === reg.camera)
+          : views.find((v) => v.window === targetWindow && v.path.id !== "icicle.ui");
+      if (!view) continue;
+
+      const ray = unprojectWindowRay(view, event.x, event.y);
+      if (!ray) continue;
+
+      const hit = raycastUiQuad(
+        ray.origin,
+        ray.dir,
+        panelTransform,
+        reg.width,
+        reg.height,
+        surface.tree.width,
+        surface.tree.height,
+        reg.doubleSided ?? false,
+      );
+      if (hit && (!best || hit.distance < best.hit.distance)) {
+        best = { hit, surface, controller };
+      }
+    }
+
+    if (!best) return;
+    if (best.surface.tree.paintList.length === 0) {
+      best.surface.tree.layout((text, fontSize) => this.atlas.measureText(text, fontSize));
+    }
+    const rayInput: RayUiPointerInput =
+      event.kind === "pointer"
+        ? {
+            kind: "pointer",
+            phase: event.phase,
+            pointerId: event.pointerId,
+            button: event.button,
+            buttons: event.buttons,
+            modifiers: event.modifiers,
+          }
+        : {
+            kind: "wheel",
+            dx: event.dx,
+            dy: event.dy,
+            modifiers: event.modifiers,
+          };
+    forwardRayPointerToUi(best.hit, best.surface.tree, best.controller, rayInput, input);
   }
 
   destroy(): void {
@@ -224,7 +426,7 @@ export const UiPlugin: Plugin = definePlugin({
     drainUiInputSystem,
   ],
   async start({ world: w, host }) {
-    const runtime = new UiRuntimeState({ hostInput: host.input });
+    const runtime = new UiRuntimeState({ hostInput: host.input, world: w });
     w.insertResource(UiRuntime, runtime);
     await w.resource(Renderer)?.onSession(({ session }) => {
       const views = w.resource(RenderViews) as RenderViews;

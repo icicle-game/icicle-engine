@@ -6,8 +6,6 @@ import {
   queryDefaultUpscaleResolution,
   type UpscalerCapabilities,
   type UpscalerKind,
-  vendorJitterSign,
-  vendorMotionVectorScale,
 } from "@icicle-engine/core";
 import {
   type DesktopNativeAddon,
@@ -29,7 +27,14 @@ export interface DesktopNativeUpscalerOptions {
   readonly addon?: Optional<DesktopNativeAddon>;
 }
 
-const autoPriority: readonly UpscalerKind[] = ["dlss", "xess", "fsr4", "fsr3", "metalfx"];
+const autoPriority: readonly UpscalerKind[] = [
+  "dlss",
+  "xess",
+  "fsr4",
+  "fsr3",
+  "directsr",
+  "metalfx",
+];
 
 const fallbackCapabilities: UpscalerCapabilities = {
   kind: "none",
@@ -65,6 +70,7 @@ function adapterMatchesVendor(kind: UpscalerKind, info: Optional<GPUAdapterInfo>
   const vendor = (info.vendor ?? "").toLowerCase();
   if (kind === "dlss") return vendor.includes("nvidia");
   if (kind === "fsr4") return vendor.includes("amd") || vendor.includes("ati");
+  if (kind === "directsr") return process.platform === "win32";
   if (kind === "metalfx") return process.platform === "darwin";
   return true;
 }
@@ -108,7 +114,7 @@ export function createDesktopNativeUpscaler(
   return {
     kind,
     capabilities,
-    isSupported(adapterInfo?: Optional<GPUAdapterInfo>): boolean {
+    isSupported(adapterInfo?: GPUAdapterInfo): boolean {
       if (!selected?.available) return false;
       if (preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1") {
         return false;
@@ -129,23 +135,22 @@ export function createDesktopNativeUpscaler(
         hdr: config.hdr,
         depthInverted: config.depthInverted,
       });
-      const sign = vendorJitterSign(kind);
       let destroyed = false;
       return {
         evaluate(inputs) {
-          if (destroyed) return;
+          if (destroyed) return false;
           const [rw, rh] = inputs.renderSize;
           const [dw, dh] = inputs.displaySize;
-          const [mvScaleX, mvScaleY] = vendorMotionVectorScale(kind, rw, rh);
-          addon.evaluateUpscaler(contextId, {
+          // Forward canonical jitter and MV scale verbatim; each C++ backend applies its own convention once.
+          const res = addon.evaluateUpscaler(contextId, {
             renderWidth: rw,
             renderHeight: rh,
             displayWidth: dw,
             displayHeight: dh,
-            jitterX: inputs.jitterPx[0] * sign,
-            jitterY: inputs.jitterPx[1] * sign,
-            motionScaleX: mvScaleX,
-            motionScaleY: mvScaleY,
+            jitterX: inputs.jitterPx[0],
+            jitterY: inputs.jitterPx[1],
+            motionScaleX: inputs.motionVectorScale[0],
+            motionScaleY: inputs.motionVectorScale[1],
             deltaTimeMs: inputs.deltaTimeMs,
             preExposure: inputs.preExposure,
             exposureScale: inputs.exposureScale,
@@ -155,6 +160,7 @@ export function createDesktopNativeUpscaler(
             cameraFovY: inputs.cameraFovY,
             sharpness: inputs.sharpness ?? 0,
           });
+          return res.ok && res.executed;
         },
         destroy() {
           if (destroyed) return;

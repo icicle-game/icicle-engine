@@ -3,6 +3,8 @@ import type {
   JsonObject,
   Nullable,
   Optional,
+  UpscaleQuality,
+  UpscalerKind,
 } from "@icicle-engine/core/protocol-client";
 import type {
   CapabilityTier,
@@ -239,30 +241,15 @@ export interface ViewOverride {
 }
 
 /** Upscaler backend identifier reported by `render.view_info` and accepted by `render.set_upscaling`. */
-export type ProtocolUpscalerKind =
-  | "none"
-  | "wgsl-fsr1"
-  | "wgsl-fsr"
-  | "dlss"
-  | "fsr3"
-  | "fsr4"
-  | "xess"
-  | "directsr"
-  | "metalfx";
+export type ProtocolUpscalerKind = UpscalerKind;
 
 /** Upscaling quality preset reported by `render.view_info` and accepted by `render.set_upscaling`. */
-export type ProtocolUpscaleQuality =
-  | "nativeAA"
-  | "ultraQuality"
-  | "quality"
-  | "balanced"
-  | "performance"
-  | "ultraPerformance";
+export type ProtocolUpscaleQuality = UpscaleQuality;
 
 /** Active upscaler metadata reported per View by `render.view_info`. */
 export interface ViewUpscalerInfo {
-  readonly backend: ProtocolUpscalerKind;
-  readonly quality: ProtocolUpscaleQuality;
+  readonly backend: UpscalerKind;
+  readonly quality: UpscaleQuality;
   readonly renderScale: number;
   readonly sharpness: number;
 }

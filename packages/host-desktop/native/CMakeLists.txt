@@ -29,10 +29,12 @@ set(ICICLE_DESKTOP_SOURCES
   src/upscaler_xess.cpp
   src/upscaler_dlss.cpp
   src/upscaler_fsr.cpp
+  src/upscaler_directsr.cpp
 )
 
 if(APPLE)
   list(APPEND ICICLE_DESKTOP_SOURCES src/upscaler_metalfx.mm)
+  set_source_files_properties(src/upscaler_metalfx.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
 add_library(icicle_desktop SHARED ${ICICLE_DESKTOP_SOURCES})

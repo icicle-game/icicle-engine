@@ -44,11 +44,12 @@ class UnsupportedMetalFxBackend final : public INativeUpscalerBackend {
 std::vector<std::unique_ptr<INativeUpscalerBackend>>& registryBackends() {
   static std::vector<std::unique_ptr<INativeUpscalerBackend>> backends = [] {
     std::vector<std::unique_ptr<INativeUpscalerBackend>> list;
-    // Priority order matches cross-vendor auto selection: DLSS -> XeSS -> FSR 4 -> FSR 3 -> MetalFX.
+    // Priority order matches cross-vendor auto selection: DLSS -> XeSS -> FSR 4 -> FSR 3 -> DirectSR -> MetalFX.
     list.push_back(createDlssBackend());
     list.push_back(createXeSSBackend());
     list.push_back(createFsr4Backend());
     list.push_back(createFsr3Backend());
+    list.push_back(createDirectSrBackend());
     list.push_back(createMetalFxBackend());
     return list;
   }();

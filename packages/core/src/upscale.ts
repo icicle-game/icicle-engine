@@ -107,7 +107,12 @@ export interface NativeUpscalerDispatchInputs {
 
 /** Active native upscaler instance owned by a View for one GPU Session. */
 export interface NativeUpscalerContext {
-  evaluate(inputs: NativeUpscalerDispatchInputs): void;
+  /**
+   * Executes native upscaling into `inputs.output`. Returning `false` indicates native execution
+   * did not run so the renderer falls back to WGSL upscaling without emitting a blank frame.
+   */
+  // biome-ignore lint/suspicious/noConfusingVoidType: native implementations may return void or boolean
+  evaluate(inputs: NativeUpscalerDispatchInputs): boolean | void;
   destroy(): void;
 }
 
@@ -118,7 +123,7 @@ export interface NativeUpscalerContext {
 export interface NativeUpscaler {
   readonly kind: UpscalerKind;
   readonly capabilities: UpscalerCapabilities;
-  isSupported(adapterInfo?: Optional<GPUAdapterInfo>): boolean;
+  isSupported(adapterInfo?: GPUAdapterInfo): boolean;
   queryOptimalResolution(query: UpscaleResolutionQuery): UpscaleResolutionResult;
   createContext(device: GPUDevice, config: NativeUpscalerConfig): NativeUpscalerContext;
 }

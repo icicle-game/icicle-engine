@@ -124,7 +124,7 @@ export function forwardRayPointerToUi(
   tree: UiTree,
   controller: UiInteractionController,
   input: RayUiPointerInput,
-  hostInput?: Optional<HostInput>,
+  hostInput?: HostInput,
 ): boolean {
   const x = hit.uv[0] * tree.width;
   const y = hit.uv[1] * tree.height;

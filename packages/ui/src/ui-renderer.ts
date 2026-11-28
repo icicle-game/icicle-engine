@@ -588,11 +588,11 @@ export function createUiRenderer({
       const glyphGpuTex = atlas.syncTexture(device);
       const glyphView = glyphGpuTex.createView();
       const targetFormat = view.target.format;
-      const cached = uiPipelineFor(targetFormat);
 
       const encodeDraws = (
         pass: GPURenderPassEncoder,
         resources: { buffer(h: typeof uniformBuf): GPUBuffer },
+        cached: ReturnType<typeof uiPipelineFor>,
         originX: number,
         originY: number,
       ): void => {
@@ -602,10 +602,9 @@ export function createUiRenderer({
         pass.setPipeline(pipeline);
         const uBuf = resources.buffer(uniformBuf);
         const iBuf = resources.buffer(instanceBuf);
-        const groups = new Map<GPUTextureView, GPUBindGroup>();
+        const groups = new Map<Nullable<GPUTexture>, GPUBindGroup>();
         const groupFor = (tex: Nullable<GPUTexture>): GPUBindGroup => {
-          const texView = tex ? tex.createView() : whiteView;
-          let g = groups.get(texView);
+          let g = groups.get(tex);
           if (!g) {
             g = device.createBindGroup({
               layout: bindGroupLayout,
@@ -613,11 +612,11 @@ export function createUiRenderer({
                 { binding: 0, resource: { buffer: uBuf } },
                 { binding: 1, resource: { buffer: iBuf } },
                 { binding: 2, resource: glyphView },
-                { binding: 3, resource: texView },
+                { binding: 3, resource: tex ? tex.createView() : whiteView },
                 { binding: 4, resource: sampler },
               ],
             });
-            groups.set(texView, g);
+            groups.set(tex, g);
           }
           return g;
         };
@@ -652,8 +651,10 @@ export function createUiRenderer({
 
       const wantSeparate = Boolean(surface.separateOutput || surface.publishOverlay);
       if (wantSeparate) {
+        const overlayFormat = surface.separateOutput?.format ?? targetFormat;
+        const overlayPipe = uiPipelineFor(overlayFormat);
         const overlay = graph.createTexture("uiOverlay", {
-          format: targetFormat,
+          format: overlayFormat,
           size: [vw, vh],
           clear: [0, 0, 0, 0],
         });
@@ -666,7 +667,7 @@ export function createUiRenderer({
               [instanceBuf, "storage"],
             ],
           },
-          (pass, resources) => encodeDraws(pass, resources, 0, 0),
+          (pass, resources) => encodeDraws(pass, resources, overlayPipe, 0, 0),
         );
         if (surface.publishOverlay) {
           graph.publish("icicle.uiOverlay", overlay);
@@ -712,6 +713,7 @@ export function createUiRenderer({
         return;
       }
 
+      const targetPipe = uiPipelineFor(targetFormat);
       graph.rasterPass(
         "uiDraw",
         {
@@ -721,7 +723,7 @@ export function createUiRenderer({
             [instanceBuf, "storage"],
           ],
         },
-        (pass, resources) => encodeDraws(pass, resources, vx, vy),
+        (pass, resources) => encodeDraws(pass, resources, targetPipe, vx, vy),
       );
     },
   };
