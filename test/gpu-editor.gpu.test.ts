@@ -193,7 +193,77 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     const tx = app.world.get(cube, Transform);
     expect(tx?.translation[0]).toBeGreaterThan(2.5);
 
-    // 3. Switch Bottom Dock tab from Assets -> Profiler.
+    // 2b. Ctrl+Z undoes the Inspector drag back to original translation.x === 1.0!
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "KeyZ",
+      key: "z",
+      repeat: false,
+      modifiers: 2,
+    });
+    app.step(1 / 60);
+    tree.layout();
+    expect(app.world.get(cube, Transform)?.translation[0]).toBeCloseTo(1.0, 2);
+
+    // 2c. Drag the live 3D Transform Gizmo X axis handle over the 3D Viewport!
+    const gizmoX = tree.findLayout("gizmo-axis-x");
+    expect(gizmoX).toBeDefined();
+    if (gizmoX) {
+      const gx = gizmoX.x + gizmoX.width / 2;
+      const gy = gizmoX.y + gizmoX.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: gx,
+          y: gy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: gx + 35,
+          y: gy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: gx + 35,
+          y: gy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      app.step(1 / 60);
+      tree.layout();
+    }
+    expect(app.world.get(cube, Transform)?.translation[0]).toBeGreaterThan(1.15);
+
+    // 3. Switch Bottom Dock tabs: Timeline (+Keyframe), VFX Graph, Profiler, and Right Dock Material tab.
+    clickNode("dock-tab-bottom-dock-timeline");
+    clickNode("timeline-btn-key");
+    expect(editorState.timeline.tracks.length).toBe(1);
+
+    clickNode("dock-tab-bottom-dock-vfx-graph");
+    expect(tree.findLayout("vfx-card-vfx-spawn")).toBeDefined();
+
+    clickNode("dock-tab-right-dock-material");
+    expect(tree.findLayout("mat-swatch")).toBeDefined();
+
     clickNode("dock-tab-bottom-dock-profiler");
     expect(tree.findLayout("prof-frame")).toBeDefined();
 

@@ -15,8 +15,27 @@ import {
   type World,
   world,
 } from "@icicle-engine/core";
-import { Camera, MeshRenderer, RenderViews, type ViewMode } from "@icicle-engine/render";
+import { Camera, MeshRenderer, RenderViews, type ViewMode, viewModes } from "@icicle-engine/render";
 import { buildDockUi, type DockNode } from "./dock.ts";
+import { buildTransformGizmoUi, type GizmoAxis, type GizmoMode } from "./editor-gizmo.ts";
+import {
+  buildMaterialPanelUi,
+  createDefaultMaterialState,
+  type EditorMaterialState,
+} from "./editor-material.ts";
+import {
+  buildTimelinePanelUi,
+  createTimelineState,
+  evaluateTimelineTrack,
+  recordKeyframe,
+  type TimelineState,
+} from "./editor-timeline.ts";
+import { EditorUndoStack } from "./editor-undo.ts";
+import {
+  buildVfxGraphPanelUi,
+  createDefaultVfxGraph,
+  type VfxGraphState,
+} from "./editor-vfx-graph.ts";
 import type { LayoutRect } from "./layout.ts";
 import { darkEditorTheme, lightEditorTheme, type UiTheme } from "./theme.ts";
 import { UiPlugin, UiRuntime, uiHudCamera } from "./ui-plugin.ts";
@@ -32,6 +51,9 @@ import {
   type MenuSpec,
   type TreeItemSpec,
 } from "./widgets.ts";
+
+/** View Modes offered by the self-hosted GPU Editor, matching `@icicle-engine/render`. */
+export const editorViewModes: readonly ViewMode[] = viewModes;
 
 export interface GpuEditorOptions {
   /** Window id hosting the GPU Editor; defaults to `"main"`. */
@@ -49,6 +71,11 @@ export interface GpuEditorState {
   theme: UiTheme;
   openMenuId: Nullable<string>;
   selectedEntity: Nullable<Entity>;
+  gizmoMode: GizmoMode;
+  undo: EditorUndoStack;
+  timeline: TimelineState;
+  vfxGraph: VfxGraphState;
+  material: EditorMaterialState;
   hierarchyScrollY: number;
   inspectorScrollY: number;
   bottomScrollY: number;
@@ -77,7 +104,7 @@ export function createDefaultEditorDock(): DockNode {
     kind: "split",
     id: "main-vertical",
     direction: "vertical",
-    ratio: 0.72,
+    ratio: 0.68,
     first: {
       kind: "split",
       id: "top-horizontal",
@@ -104,7 +131,10 @@ export function createDefaultEditorDock(): DockNode {
         second: {
           kind: "tabs",
           id: "right-dock",
-          tabs: [{ id: "inspector", title: "检查器 Inspector" }],
+          tabs: [
+            { id: "inspector", title: "检查器 Inspector" },
+            { id: "material", title: "材质 Material" },
+          ],
           activeTabId: "inspector",
         },
       },
@@ -114,6 +144,8 @@ export function createDefaultEditorDock(): DockNode {
       id: "bottom-dock",
       tabs: [
         { id: "assets", title: "资源 Assets" },
+        { id: "timeline", title: "时间轴 Timeline" },
+        { id: "vfx-graph", title: "特效图 VFX Graph" },
         { id: "profiler", title: "性能 Profiler" },
         { id: "console", title: "控制台 Console" },
       ],
@@ -150,7 +182,8 @@ function collectEntityTreeItems(w: World): readonly TreeItemSpec[] {
 
 /**
  * Self-hosted 100% GPU-rendered Engine Editor plugin built exclusively on `@icicle-engine/ui`
- * (zero DOM, zero SolidJS, zero Electron). Designed to run natively on GLFW 3.4 Desktop or WebGPU Browser.
+ * (zero DOM, zero SolidJS, zero Electron), including 3D Transform Gizmo, Undo/Redo, Timeline,
+ * VFX Node Graph, Material Editor, Asset Browser, Profiler, and strict Upscaler controls.
  */
 export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const windowId = options.window ?? "main";
@@ -161,7 +194,24 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     "vfx/campfire.ivfx",
     "vfx/explosion.ivfx",
     "vfx/magic_portal.ivfx",
+    "vfx/weather_snow.ivfx",
+    "vfx/lightning_arc.ivfx",
   ];
+
+  const applyTimelineToWorld = (w: World, state: GpuEditorState): void => {
+    for (const track of state.timeline.tracks) {
+      if (!w.alive(track.entity)) continue;
+      const cur = w.get(track.entity, Transform);
+      if (!cur) continue;
+      const evaled = evaluateTimelineTrack(track, state.timeline.time);
+      if (!evaled) continue;
+      w.insert(track.entity, Transform, {
+        ...cur,
+        translation: [evaled.translation[0], evaled.translation[1], evaled.translation[2]],
+        scale: [evaled.scale[0], evaled.scale[1], evaled.scale[2]],
+      });
+    }
+  };
 
   const rebuildEditorUi = (w: World, state: GpuEditorState): void => {
     const theme = state.theme;
@@ -171,6 +221,42 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       state.logs.push(msg);
       if (state.logs.length > 60) state.logs.shift();
       state.dirty = true;
+    };
+
+    const mutateTransformUndoable = (
+      entity: Entity,
+      label: string,
+      mergeKey: string,
+      nextFields: Partial<{
+        readonly translation: [number, number, number];
+        readonly rotation: [number, number, number, number];
+        readonly scale: [number, number, number];
+      }>,
+    ) => {
+      const prev = w.get(entity, Transform);
+      if (!prev) return;
+      const prevCopy = {
+        translation: [...prev.translation] as [number, number, number],
+        rotation: [...prev.rotation] as [number, number, number, number],
+        scale: [...prev.scale] as [number, number, number],
+      };
+      const nextCopy = {
+        translation: nextFields.translation ?? prevCopy.translation,
+        rotation: nextFields.rotation ?? prevCopy.rotation,
+        scale: nextFields.scale ?? prevCopy.scale,
+      };
+      state.undo.push({
+        label,
+        mergeKey,
+        execute: () => {
+          if (w.alive(entity)) w.insert(entity, Transform, nextCopy);
+          state.dirty = true;
+        },
+        undo: () => {
+          if (w.alive(entity)) w.insert(entity, Transform, prevCopy);
+          state.dirty = true;
+        },
+      });
     };
 
     const applyUpscaling = (backend: "none" | "auto" | UpscalerKind, quality: UpscaleQuality) => {
@@ -195,19 +281,32 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     };
 
     const spawnNewEntity = () => {
-      const created = options.onSpawnEntity
-        ? options.onSpawnEntity(w)
-        : w.spawn([Transform, { translation: [0, 0.5, 0], scale: [1, 1, 1] }]);
-      state.selectedEntity = created;
-      logMsg(`[Scene] Spawned Entity #${created}`);
-      state.dirty = true;
+      let spawned: Optional<Entity>;
+      state.undo.push({
+        label: "Spawn Entity",
+        execute: () => {
+          spawned = options.onSpawnEntity
+            ? options.onSpawnEntity(w)
+            : w.spawn([Transform, { translation: [0, 0.5, 0], scale: [1, 1, 1] }]);
+          state.selectedEntity = spawned;
+          logMsg(`[Scene] Spawned Entity #${spawned}`);
+        },
+        undo: () => {
+          if (spawned !== undefined && w.alive(spawned)) {
+            w.despawn(spawned);
+            if (state.selectedEntity === spawned) state.selectedEntity = null;
+          }
+          state.dirty = true;
+        },
+      });
     };
 
     const deleteSelectedEntity = () => {
       if (state.selectedEntity === null) return;
-      if (w.alive(state.selectedEntity)) {
-        w.despawn(state.selectedEntity);
-        logMsg(`[Scene] Deleted Entity #${state.selectedEntity}`);
+      const target = state.selectedEntity;
+      if (w.alive(target)) {
+        w.despawn(target);
+        logMsg(`[Scene] Deleted Entity #${target}`);
       }
       state.selectedEntity = null;
       state.dirty = true;
@@ -249,6 +348,27 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         label: "编辑 Edit",
         items: [
           {
+            id: "undo",
+            label: "撤销 Undo",
+            shortcut: "Ctrl+Z",
+            disabled: !state.undo.canUndo,
+            onSelect: () => {
+              state.undo.undo();
+              state.dirty = true;
+            },
+          },
+          {
+            id: "redo",
+            label: "重做 Redo",
+            shortcut: "Ctrl+Y",
+            disabled: !state.undo.canRedo,
+            onSelect: () => {
+              state.undo.redo();
+              state.dirty = true;
+            },
+          },
+          { id: "sep-edit", label: "", separator: true },
+          {
             id: "delete",
             label: "删除选中 Delete",
             shortcut: "Delete",
@@ -269,7 +389,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       {
         id: "view",
         label: "视图 View",
-        items: (["lit", "wireframe", "clusters", "lod"] as const).map((mode) => ({
+        items: editorViewModes.slice(0, 8).map((mode) => ({
           id: `mode-${mode}`,
           label: `Mode: ${mode}`,
           checked: state.viewMode === mode,
@@ -280,6 +400,12 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           },
         })),
       },
+    ];
+
+    const gizmoModes: readonly { readonly id: GizmoMode; readonly label: string }[] = [
+      { id: "translate", label: "W:Move" },
+      { id: "rotate", label: "E:Rot" },
+      { id: "scale", label: "R:Scale" },
     ];
 
     const quickUpscalers: readonly {
@@ -294,6 +420,26 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     ];
 
     const rightToolbar: UiNode[] = [
+      ...gizmoModes.map(
+        (g): UiNode => ({
+          id: `editor-gizmo-${g.id}`,
+          kind: "button",
+          text: g.label,
+          style: {
+            height: 22,
+            padding: [3, 6],
+            borderRadius: theme.radiusSm,
+            backgroundColor: state.gizmoMode === g.id ? theme.accent : theme.bgSurface,
+            hoverBackgroundColor: theme.bgHover,
+            color: theme.textPrimary,
+            fontSize: theme.fontSizeSm,
+          },
+          onClick: () => {
+            state.gizmoMode = g.id;
+            state.dirty = true;
+          },
+        }),
+      ),
       {
         id: "editor-btn-play",
         kind: "button",
@@ -439,6 +585,65 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           const upLabel = main3d?.upscaling
             ? `${main3d.upscaling.backend} ${main3d.renderSize?.[0]}x${main3d.renderSize?.[1]} -> ${state.width}x${state.height}`
             : `Native ${state.width}x${state.height}`;
+
+          const gizmoNodes: UiNode[] = [];
+          if (main3d && state.selectedEntity !== null && w.alive(state.selectedEntity)) {
+            const selEntity = state.selectedEntity;
+            const selTx = w.get(selEntity, Transform);
+            if (selTx) {
+              gizmoNodes.push(
+                ...buildTransformGizmoUi({
+                  view: main3d,
+                  viewportRect: rect,
+                  mode: state.gizmoMode,
+                  worldPosition: selTx.translation,
+                  theme,
+                  onAxisDelta: (axis: GizmoAxis, delta: number) => {
+                    const cur = w.get(selEntity, Transform);
+                    if (!cur) return;
+                    const idx = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+                    if (state.gizmoMode === "translate") {
+                      const next: [number, number, number] = [...cur.translation];
+                      next[idx] += delta;
+                      mutateTransformUndoable(
+                        selEntity,
+                        `Move ${axis.toUpperCase()}`,
+                        `gizmo-move-${selEntity}-${axis}`,
+                        { translation: next },
+                      );
+                    } else if (state.gizmoMode === "scale") {
+                      const next: [number, number, number] = [...cur.scale];
+                      next[idx] = Math.max(0.05, next[idx] + delta);
+                      mutateTransformUndoable(
+                        selEntity,
+                        `Scale ${axis.toUpperCase()}`,
+                        `gizmo-scale-${selEntity}-${axis}`,
+                        { scale: next },
+                      );
+                    } else {
+                      const half = delta * 0.5;
+                      const [x, y, z, qw] = cur.rotation;
+                      const s = Math.sin(half);
+                      const c = Math.cos(half);
+                      const rot: [number, number, number, number] =
+                        axis === "y"
+                          ? [c * x + s * z, c * y + s * qw, c * z - s * x, c * qw - s * y]
+                          : axis === "x"
+                            ? [c * x + s * qw, c * y + s * z, c * z - s * y, c * qw - s * x]
+                            : [c * x - s * y, c * y + s * x, c * z + s * qw, c * qw - s * z];
+                      mutateTransformUndoable(
+                        selEntity,
+                        `Rotate ${axis.toUpperCase()}`,
+                        `gizmo-rot-${selEntity}-${axis}`,
+                        { rotation: rot },
+                      );
+                    }
+                  },
+                }),
+              );
+            }
+          }
+
           return [
             {
               id: "vp-badge",
@@ -462,6 +667,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 },
               ],
             },
+            ...gizmoNodes,
           ];
         }
 
@@ -505,11 +711,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       value: tx.translation,
                       step: 0.05,
                       onChange: (next) => {
-                        w.insert(sel, Transform, {
-                          ...tx,
+                        mutateTransformUndoable(sel, "Edit Position", `insp-pos-${sel}`, {
                           translation: [next[0], next[1], next[2]],
                         });
-                        state.dirty = true;
                       },
                       theme,
                     }),
@@ -519,15 +723,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       value: tx.scale,
                       step: 0.05,
                       onChange: (next) => {
-                        w.insert(sel, Transform, {
-                          ...tx,
+                        mutateTransformUndoable(sel, "Edit Scale", `insp-scale-${sel}`, {
                           scale: [
                             Math.max(0.01, next[0]),
                             Math.max(0.01, next[1]),
                             Math.max(0.01, next[2]),
                           ],
                         });
-                        state.dirty = true;
                       },
                       theme,
                     }),
@@ -579,6 +781,64 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           ];
         }
 
+        if (tabId === "material") {
+          return buildMaterialPanelUi({
+            state: state.material,
+            rect,
+            theme,
+            onChange: () => {
+              state.dirty = true;
+            },
+          });
+        }
+
+        if (tabId === "timeline") {
+          const sel = state.selectedEntity;
+          const canKey = sel !== null && w.alive(sel) && w.get(sel, Transform) !== undefined;
+          return buildTimelinePanelUi({
+            state: state.timeline,
+            rect,
+            canRecordKey: canKey,
+            theme,
+            onScrub: (nextTime) => {
+              state.timeline.time = nextTime;
+              applyTimelineToWorld(w, state);
+              state.dirty = true;
+            },
+            onTogglePlay: () => {
+              state.timeline.playing = !state.timeline.playing;
+              state.dirty = true;
+            },
+            onStop: () => {
+              state.timeline.playing = false;
+              state.timeline.time = 0;
+              applyTimelineToWorld(w, state);
+              state.dirty = true;
+            },
+            onRecordKey: () => {
+              if (sel === null || !w.alive(sel)) return;
+              const tx = w.get(sel, Transform);
+              if (!tx) return;
+              recordKeyframe(state.timeline, sel, state.timeline.time, tx.translation, tx.scale);
+              logMsg(
+                `[Timeline] Recorded keyframe for Entity #${sel} @ ${state.timeline.time.toFixed(2)}s`,
+              );
+              state.dirty = true;
+            },
+          });
+        }
+
+        if (tabId === "vfx-graph") {
+          return buildVfxGraphPanelUi({
+            state: state.vfxGraph,
+            rect,
+            theme,
+            onMutate: () => {
+              state.dirty = true;
+            },
+          });
+        }
+
         if (tabId === "assets") {
           const items: TreeItemSpec[] = assetLabels.map((a, idx) => ({
             id: `asset-${idx}`,
@@ -607,7 +867,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         }
 
         if (tabId === "profiler") {
-          const rows: UiNode[] = [
+          return [
             buildProfilerBar({
               id: "prof-frame",
               label: "Frame Total",
@@ -630,7 +890,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               theme,
             }),
           ];
-          return rows;
         }
 
         // Console tab
@@ -683,7 +942,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         {
           id: "editor-status-left",
           kind: "text",
-          text: `Icicle GPU Editor | Entities: ${entityItems.length} | Mode: ${state.viewMode}`,
+          text: `Icicle GPU Editor | Entities: ${entityItems.length} | Gizmo: ${state.gizmoMode} | Undo: ${state.undo.undoCount}`,
           style: { fontSize: theme.fontSizeSm, color: theme.textSecondary },
         },
         {
@@ -744,8 +1003,23 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       const state = w.resource(GpuEditorStateResource);
       if (!state) return;
       const time = w.resource(Time);
+      const dt = time?.dt ?? 1 / 60;
       state.frameCount += 1;
-      state.lastDtMs = (time?.dt ?? 1 / 60) * 1000;
+      state.lastDtMs = dt * 1000;
+
+      if (state.timeline.playing) {
+        state.timeline.time += dt;
+        if (state.timeline.time > state.timeline.duration) {
+          if (state.timeline.loop) {
+            state.timeline.time %= state.timeline.duration;
+          } else {
+            state.timeline.time = state.timeline.duration;
+            state.timeline.playing = false;
+          }
+        }
+        applyTimelineToWorld(w, state);
+        state.dirty = true;
+      }
 
       const views = w.resource(RenderViews);
       const winTarget = views?.targets.windows.get(windowId);
@@ -776,6 +1050,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         theme: options.theme === "light" ? lightEditorTheme : darkEditorTheme,
         openMenuId: null,
         selectedEntity: null,
+        gizmoMode: "translate",
+        undo: new EditorUndoStack(),
+        timeline: createTimelineState(5.0),
+        vfxGraph: createDefaultVfxGraph(),
+        material: createDefaultMaterialState(),
         hierarchyScrollY: 0,
         inspectorScrollY: 0,
         bottomScrollY: 0,
@@ -807,11 +1086,36 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       const ui = w.resource(UiRuntime);
       if (ui) {
         const surface = ui.setWindowUi(windowId, state.tree);
-        surface.controller?.registerShortcut("F5", () => {
+        const ctrl = surface.controller;
+        ctrl?.registerShortcut("W", () => {
+          state.gizmoMode = "translate";
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("E", () => {
+          state.gizmoMode = "rotate";
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("R", () => {
+          state.gizmoMode = "scale";
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("Ctrl+Z", () => {
+          state.undo.undo();
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("Ctrl+Y", () => {
+          state.undo.redo();
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("Ctrl+Shift+Z", () => {
+          state.undo.redo();
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("F5", () => {
           state.playing = !state.playing;
           state.dirty = true;
         });
-        surface.controller?.registerShortcut("Delete", () => {
+        ctrl?.registerShortcut("Delete", () => {
           if (state.selectedEntity !== null && w.alive(state.selectedEntity)) {
             w.despawn(state.selectedEntity);
             state.selectedEntity = null;

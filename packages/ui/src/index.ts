@@ -14,8 +14,40 @@ export {
   setDockSplitRatio,
 } from "./dock.ts";
 export {
+  buildTransformGizmoUi,
+  type GizmoAxis,
+  type GizmoMode,
+  type ProjectedPoint,
+  projectWorldPoint,
+  type TransformGizmoUiOptions,
+} from "./editor-gizmo.ts";
+export {
+  buildMaterialPanelUi,
+  createDefaultMaterialState,
+  type EditorMaterialState,
+  type EditorShadingModel,
+} from "./editor-material.ts";
+export {
+  buildTimelinePanelUi,
+  createTimelineState,
+  evaluateTimelineTrack,
+  recordKeyframe,
+  type TimelineKeyframe,
+  type TimelineState,
+  type TimelineTrack,
+} from "./editor-timeline.ts";
+export { type EditorCommand, EditorUndoStack } from "./editor-undo.ts";
+export {
+  buildVfxGraphPanelUi,
+  createDefaultVfxGraph,
+  type VfxGraphEdge,
+  type VfxGraphNode,
+  type VfxGraphState,
+} from "./editor-vfx-graph.ts";
+export {
   createDefaultEditorDock,
   createGpuEditorPlugin,
+  editorViewModes,
   type GpuEditorOptions,
   type GpuEditorState,
   GpuEditorStateResource,
