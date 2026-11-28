@@ -43,6 +43,40 @@ export interface BakedMeshSdf {
   readonly voxels: Uint32Array;
 }
 
+/** Metadata for one streaming geometry page of a `BakedMesh`. */
+export interface BakedMeshPageMeta {
+  /** Section index this page belongs to (0 for the root page). */
+  readonly section: number;
+  /** First Cluster index (mesh-local) belonging to this page. */
+  readonly clusterOffset: number;
+  /** Number of Clusters in this page. */
+  readonly clusterCount: number;
+  /** Number of compacted vertices stored in this page. */
+  readonly vertexCount: number;
+  /** Sorted unique parent page indices (all strictly less than this page's index). */
+  readonly deps: readonly number[];
+  /** Chunk identifier for on-demand streaming (`""` for the inline root page 0). */
+  readonly chunkId: string;
+}
+
+/** Streaming page layout of a multi-page `BakedMesh`; Page 0 is inline and permanently pinned. */
+export interface BakedMeshStreaming {
+  readonly pages: readonly BakedMeshPageMeta[];
+}
+
+/** Binary payload of one on-demand streamed geometry page (`localPage >= 1`). */
+export interface BakedMeshPage {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly outlineNormals?: Optional<Uint32Array>;
+  readonly attributes: Uint32Array;
+  readonly uv1?: Optional<Float32Array>;
+  readonly clusterVertices: Uint32Array;
+  readonly clusterTriangles: Uint8Array;
+  /** Per Cluster in this page: vertexOffset, triangleOffset (in bytes), vertexCount, triangleCount. */
+  readonly clusterOffsets: Uint32Array;
+}
+
 /**
  * A Mesh's Baked Data: what the Geometry Pool takes, each Section's default Material, and the
  * Skin and Morph Target streams used by the Deformer.
@@ -55,6 +89,8 @@ export interface BakedMesh extends MeshData {
     readonly clusterCount: number;
     readonly leafClusterCount?: Optional<number>;
   }[];
+  /** Streaming page table when the Mesh is split into an inline root page and on-demand page chunks. */
+  readonly streaming?: Optional<BakedMeshStreaming>;
   /** Per-Section local 3D Mesh SDF aligned with `sections`; null falls back to an analytic box. */
   readonly sdfs?: Optional<readonly Nullable<BakedMeshSdf>[]>;
   /** Per vertex: four joint indices into the source skin's joint list. */
@@ -86,14 +122,14 @@ const utf8Decode = new TextDecoder();
 
 // Layout: u32 header length, the header as JSON with each typed array replaced by a stream
 // reference, zero padding to 4 bytes, then every stream in header order, each padded to 4 bytes.
-export function encodeBakedMesh(mesh: BakedMesh): Uint8Array {
+function encodeStreams<T>(value: T): Uint8Array {
   const streams: ArrayBufferView[] = [];
   const header = utf8Encode.encode(
-    JSON.stringify(mesh, (_, value: unknown) => {
-      if (!ArrayBuffer.isView(value)) return value;
-      streams.push(value);
-      const name = value.constructor.name as ArrayName;
-      return { $stream: name, length: (value as Uint8Array).length } satisfies StreamRef;
+    JSON.stringify(value, (_, item: unknown) => {
+      if (!ArrayBuffer.isView(item)) return item;
+      streams.push(item);
+      const name = item.constructor.name as ArrayName;
+      return { $stream: name, length: (item as Uint8Array).length } satisfies StreamRef;
     }),
   );
   const start = pad4(4 + header.length);
@@ -108,7 +144,7 @@ export function encodeBakedMesh(mesh: BakedMesh): Uint8Array {
   return out;
 }
 
-export function decodeBakedMesh(bytes: Uint8Array): BakedMesh {
+function decodeStreams<T>(bytes: Uint8Array): T {
   const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
   let at = pad4(4 + length);
   // JSON.parse revives leaves before their parents, so streams come back in header order.
@@ -120,5 +156,21 @@ export function decodeBakedMesh(bytes: Uint8Array): BakedMesh {
     const copy = bytes.slice(at, at + byteLength);
     at += pad4(byteLength);
     return new ctor(copy.buffer, 0, length);
-  }) as BakedMesh;
+  }) as T;
+}
+
+export function encodeBakedMesh(mesh: BakedMesh): Uint8Array {
+  return encodeStreams(mesh);
+}
+
+export function decodeBakedMesh(bytes: Uint8Array): BakedMesh {
+  return decodeStreams<BakedMesh>(bytes);
+}
+
+export function encodeMeshPage(page: BakedMeshPage): Uint8Array {
+  return encodeStreams(page);
+}
+
+export function decodeMeshPage(bytes: Uint8Array): BakedMeshPage {
+  return decodeStreams<BakedMeshPage>(bytes);
 }

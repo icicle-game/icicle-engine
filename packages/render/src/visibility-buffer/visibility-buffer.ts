@@ -13,6 +13,7 @@ import type {
 import {
   type ClusterStats,
   createClusterCuller,
+  type PageFeedbackSink,
   type ViewCullFrame,
   type ViewCullState,
   type VirtualGeometryOptions,
@@ -71,6 +72,7 @@ export interface VisibilityBufferOptions {
   readonly shadowMapSize?: Optional<number>;
   readonly shadowDistance?: Optional<number>;
   readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
+  readonly feedbackSink?: Optional<PageFeedbackSink>;
 }
 
 export interface VisibilityBufferInstance {
@@ -80,6 +82,7 @@ export interface VisibilityBufferInstance {
   lighting: Lighting;
   time: number;
   readClusterStats(viewId: string): Promise<ClusterStats>;
+  readPageFeedback(viewId: string): Promise<Uint32Array>;
   ready(): Promise<void>;
 }
 
@@ -91,7 +94,7 @@ const viewWords = 128;
 const MAX_SHADING_BINS = 64;
 
 const visDraw = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, outline_direction, uv, uv1, color};
+import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
@@ -155,8 +158,9 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   if (tri >= c.triangle_count) { return out; }
   let inst = instances[entry.x];
   let corner = cluster_vertex(&geometry, c, vertex_index);
-  let deformed = inst.deform_vertex_base + corner;
-  let unchanged = inst.static_vertex_base + corner;
+  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let deformed = vbases.x + corner;
+  let unchanged = vbases.y + corner;
   let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
   out.clip = clip_from_world * vec4f(world, 1.0);
   out.world = world;
@@ -175,7 +179,8 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
 fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
   let entry = visible[first_visible() + instance_index];
   let inst = instances[entry.x];
-  let v = inst.deform_vertex_base + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
+  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let v = vbases.x + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
   return world_normal(outline_direction(&geometry, v), inst.world);
 }
 
@@ -395,7 +400,7 @@ var<workgroup> tile_mask: array<atomic<u32>, 2>;
 `;
 
 const resolveEntry = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, uv, uv1, color};
+import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 import icicle_barycentrics::calc_bary_deriv;
@@ -495,12 +500,13 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   let k1 = cluster_vertex(&geometry, c, tri * 3u + 1u);
   let k2 = cluster_vertex(&geometry, c, tri * 3u + 2u);
 
-  let d0 = inst.deform_vertex_base + k0;
-  let d1 = inst.deform_vertex_base + k1;
-  let d2 = inst.deform_vertex_base + k2;
-  let s0 = inst.static_vertex_base + k0;
-  let s1 = inst.static_vertex_base + k1;
-  let s2 = inst.static_vertex_base + k2;
+  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let d0 = vbases.x + k0;
+  let d1 = vbases.x + k1;
+  let d2 = vbases.x + k2;
+  let s0 = vbases.y + k0;
+  let s1 = vbases.y + k1;
+  let s2 = vbases.y + k2;
 
   let pw0 = vec4f(position(&geometry, d0), 1.0) * inst.world;
   let pw1 = vec4f(position(&geometry, d1), 1.0) * inst.world;
@@ -817,6 +823,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       outlinePass: materialPasses.indexOf(outlineMaterialPass),
     },
     virtualGeometry: options.virtualGeometry,
+    feedbackSink: options.feedbackSink,
   });
   const cullStates = new Map<
     string,
@@ -1448,6 +1455,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     },
     time: 0,
     readClusterStats: (viewId) => culler.readStats(viewId),
+    readPageFeedback: (viewId) => culler.readPageFeedback(viewId),
     async ready() {
       for (const spec of materials.drawBucketSpecs) rasterPipelineOf(spec);
       for (const bin of materials.shadingBins) resolvePipelineOf(bin);

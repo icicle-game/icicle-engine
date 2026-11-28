@@ -534,6 +534,10 @@ _Avoid_: VisBuffer（缩写只用于代码）, G-Buffer（那是存材质属性�
 对场景深度按 2 的幂逐级保守归约得到的层级深度金字塔（Reversed-Z 下取最小值），用于 GPU 遮挡剔除与两阶段补画。
 _Avoid_: Hi-Z, Depth pyramid, Occlusion mipmap
 
+**Geometry Page**:
+虚拟几何体在烘焙期按简化组原子化、粗到细切分出的按需流式几何块；Page 0 为常驻根页，Page 1..N 作为独立 chunk 存放，运行时由 GPU 切面反馈驱动按需挂载，并在超出 Residency Budget 时按 LRU 自底向上逐出非根叶页。
+_Avoid_: Geometry chunk, Nanite page, Streaming tile
+
 ### 粒子与特效
 
 **VFX Effect**:
@@ -881,7 +885,7 @@ _Avoid_: Garbage collection, Auto-unload, Recursive release
 _Avoid_: Upload, GPU cache, Streaming
 
 **Residency Budget**:
-App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，而不是逐出别的 Asset。
+App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，非流式 Asset 不会被逐出，流式网格的未用非根 Geometry Page 则按 LRU 自底向上逐出并保持 Page 0 常驻。
 _Avoid_: Memory limit, VRAM quota, Pool size
 
 **Thumbnail**:

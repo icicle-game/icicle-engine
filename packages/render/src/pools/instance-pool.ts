@@ -24,6 +24,8 @@ export interface InstanceRecord {
   readonly leafClusterCount?: Optional<number>;
   /** Mesh SDF descriptor index in MeshSdfPool; 0 when none. */
   readonly sdfId?: Optional<number>;
+  /** First streaming page index in GeometryPool Stream 11; 0xffffffff when non-streamed or deformed. */
+  readonly pageBase?: Optional<number>;
 }
 
 const recordWords = 28;
@@ -53,6 +55,7 @@ struct Instance {
   instance_data: u32,
   leaf_cluster_count: u32,
   sdf_id: u32,
+  page_base: u32,
 }
 `,
   },
@@ -355,7 +358,7 @@ export class InstancePool {
     u32[at + 22] = record.instanceData;
     u32[at + 23] = record.leafClusterCount ?? record.clusterCount;
     u32[at + 24] = record.sdfId ?? 0;
-    u32[at + 25] = 0;
+    u32[at + 25] = record.pageBase ?? 0xffffffff;
     u32[at + 26] = 0;
     u32[at + 27] = 0;
     if (this.#freshSlots.has(slot)) {

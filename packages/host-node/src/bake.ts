@@ -61,11 +61,15 @@ export async function bake(
     const store = app.world.resource(AssetsResource) as AssetStore;
     const files = (await fileAssetSource("icicle.files", assets).list?.()) ?? [];
     const written: Record<string, string> = {};
+    const writtenChunks: Record<string, string> = {};
     const problems: string[] = [];
-    const put = async (path: string, bytes: Uint8Array) => {
+    const writeHashed = async (bytes: Uint8Array): Promise<string> => {
       const name = `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.bin`;
-      written[path] = name;
       await writeWhole(join(baked, name), bytes);
+      return name;
+    };
+    const put = async (path: string, bytes: Uint8Array) => {
+      written[path] = await writeHashed(bytes);
     };
     for (const file of files.filter((f) => !f.endsWith(importSettingsSuffix))) {
       const imported = await store.importFile(file);
@@ -74,11 +78,29 @@ export async function bake(
       else {
         for (const [name, bytes] of Object.entries(imported.result.assets))
           await put(name === "" ? file : `${file}#${name}`, bytes);
+        const chunkIds =
+          imported.result.chunkIds ??
+          (imported.result.chunks ? Object.keys(imported.result.chunks) : []);
+        for (const chunkId of chunkIds) {
+          const bytes = imported.result.chunks?.[chunkId] ?? (await imported.readChunk?.(chunkId));
+          if (!bytes) {
+            problems.push(`"${file}" is missing emitted chunk "${chunkId}".`);
+            continue;
+          }
+          writtenChunks[`${file}#${chunkId}`] = await writeHashed(bytes);
+        }
       }
     }
     if (problems.length > 0) return { problems, assets: 0 };
     const sorted = Object.fromEntries(Object.entries(written).sort(([a], [b]) => (a < b ? -1 : 1)));
-    const manifest: AssetManifest = { format: "icicle.assetManifest@1", assets: sorted };
+    const sortedChunks = Object.fromEntries(
+      Object.entries(writtenChunks).sort(([a], [b]) => (a < b ? -1 : 1)),
+    );
+    const manifest: AssetManifest = {
+      format: "icicle.assetManifest@1",
+      assets: sorted,
+      ...(Object.keys(sortedChunks).length > 0 && { chunks: sortedChunks }),
+    };
     await writeWhole(
       manifestFile,
       new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),

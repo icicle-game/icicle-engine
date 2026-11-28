@@ -1,14 +1,27 @@
 // biome-ignore-all lint/style/noNonNullAssertion: typed arrays are indexed within their lengths.
-import type { Nullable } from "@icicle-engine/core";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { type Bounds, MeshoptClusterizer } from "meshoptimizer/clusterizer";
 import { MeshoptSimplifier, type SimplifierFlags } from "meshoptimizer/simplifier";
 import type { MeshSource, MeshSourceSection } from "./bake-mesh.ts";
 
-/** Words per Cluster in Stream 10 (`clusterLod`): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), reserved(u32). */
+/** Words per Cluster in Stream 10 (`clusterLod`): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), packedPages(u32). */
 export const CLUSTER_LOD_WORDS = 12;
 
 export const CLUSTER_LOD_IS_LEAF = 0x100;
 export const CLUSTER_LOD_IS_ROOT = 0x200;
+/** Sentinel child page index for leaf Clusters that have no finer children. */
+export const PAGE_CHILD_NONE = 0xffff;
+export const DEFAULT_PAGE_CLUSTER_TARGET = 32;
+export const DEFAULT_ROOT_PAGE_CLUSTER_LIMIT = 32;
+
+export interface ClusterDagOptions {
+  /** Partitions the Cluster DAG into coarse-to-fine streaming pages when total Clusters exceed `rootPageClusterLimit`. */
+  readonly streaming?: Optional<boolean>;
+  /** Target Cluster count per non-root streaming page; 32 by default. */
+  readonly pageClusterTarget?: Optional<number>;
+  /** Meshes with total Clusters <= this limit stay single-page non-streamed; 32 by default. */
+  readonly rootPageClusterLimit?: Optional<number>;
+}
 
 export interface DagSection {
   readonly material: string;
@@ -17,18 +30,39 @@ export interface DagSection {
   readonly leafClusterCount: number;
 }
 
+/** One coarse-to-fine streaming geometry page produced by `buildClusterDag`. */
+export interface ClusterDagPage {
+  /** Section index (0 for the shared root page 0). */
+  readonly section: number;
+  /** First mesh-local Cluster index of this page (contiguous for every page >= 1). */
+  readonly clusterOffset: number;
+  readonly clusterCount: number;
+  /** Sorted unique parent page indices, every q < this page index. */
+  readonly deps: readonly number[];
+  /** Original Mesh vertex indices referenced by this page, in deterministic compacted order. */
+  readonly sourceVertices: Uint32Array;
+  /** Page-local Cluster vertex slots, each indexing into `0..sourceVertices.length - 1`. */
+  readonly clusterVertices: Uint32Array;
+  /** Page-local Cluster triangle byte indices. */
+  readonly clusterTriangles: Uint8Array;
+  /** Per Cluster in this page: vertexOffset, triangleOffset (bytes), vertexCount, triangleCount. */
+  readonly clusterOffsets: Uint32Array;
+}
+
 export interface ClusterDagResult {
   readonly sections: readonly DagSection[];
   /** Per Cluster: vertexOffset, triangleOffset (in bytes), vertexCount, triangleCount. */
   readonly clusters: Uint32Array;
   /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
   readonly clusterBounds: Float32Array;
-  /** Per Cluster (12 words = 48 B): lodSphere, parentSphere, lodError, parentError, packedMeta, reserved. */
+  /** Per Cluster (12 words = 48 B): lodSphere, parentSphere, lodError, parentError, packedMeta, packedPages. */
   readonly clusterLod: Uint32Array;
-  /** Cluster-local vertex slots, each an index into the Mesh's vertex streams. */
+  /** Cluster-local vertex slots (all Clusters when non-streamed; Page 0 only when streamed). */
   readonly clusterVertices: Uint32Array;
-  /** Three Cluster-local vertex slots per triangle. */
+  /** Three Cluster-local vertex slots per triangle (all Clusters when non-streamed; Page 0 only when streamed). */
   readonly clusterTriangles: Uint8Array;
+  /** Streaming pages (Page 0 root + Pages 1..N-1 on-demand) when partitioned for streaming. */
+  readonly pages?: Optional<readonly ClusterDagPage[]>;
 }
 
 interface DagCluster {
@@ -44,6 +78,12 @@ interface DagCluster {
   readonly isLeaf: boolean;
   isRoot: boolean;
   readonly groupId: number;
+  /** Unwrapped simplification group id that created this parent Cluster (0 for leaves). */
+  readonly createdGroupId: number;
+  /** Unwrapped simplification group id of this Cluster's parents (0 for roots). */
+  parentGroupId: number;
+  localPageId: number;
+  childPageId: number;
 }
 
 const MAX_CLUSTER_VERTICES = 128;
@@ -311,7 +351,7 @@ function buildSectionClusters(
   isLeaf: boolean,
   lodSphere: Nullable<[number, number, number, number]>,
   lodError: number,
-  groupId: number,
+  rawGroupId: number,
 ): DagCluster[] {
   if (indices.length === 0) return [];
   const buffers = MeshoptClusterizer.buildMeshletsFlex(
@@ -353,7 +393,11 @@ function buildSectionClusters(
       lodLevel,
       isLeaf,
       isRoot: true,
-      groupId,
+      groupId: rawGroupId & 0xffff,
+      createdGroupId: rawGroupId,
+      parentGroupId: 0,
+      localPageId: 0,
+      childPageId: PAGE_CHILD_NONE,
     });
   }
   return out;
@@ -474,13 +518,14 @@ function buildSectionDag(
       const simplifyError = Number.isFinite(rawError) && rawError > 0 ? rawError : 0;
       const groupError = Math.fround(Math.max(maxChildError + simplifyError, maxChildError));
 
+      const rawGroupId = nextGroupId++;
       for (const child of children) {
         child.parentSphere = [groupSphere[0], groupSphere[1], groupSphere[2], groupSphere[3]];
         child.parentError = groupError;
         child.isRoot = false;
+        child.parentGroupId = rawGroupId;
       }
 
-      const groupId = nextGroupId++ & 0xffff;
       const parents = buildSectionClusters(
         simplified,
         positions,
@@ -488,7 +533,7 @@ function buildSectionDag(
         false,
         groupSphere,
         groupError,
-        groupId,
+        rawGroupId,
       );
       for (const p of parents) {
         allClusters.push(p);
@@ -503,11 +548,339 @@ function buildSectionDag(
   return { clusters: allClusters, leafClusterCount };
 }
 
+function compactPageGeometry(pageClusters: readonly DagCluster[]): {
+  readonly sourceVertices: Uint32Array;
+  readonly clusterVertices: Uint32Array;
+  readonly clusterTriangles: Uint8Array;
+  readonly clusterOffsets: Uint32Array;
+} {
+  const remap = new Map<number, number>();
+  const sourceVertices: number[] = [];
+  let totalSlots = 0;
+  let totalTriBytes = 0;
+  for (const c of pageClusters) {
+    totalSlots += c.vertices.length;
+    totalTriBytes += c.triangles.length;
+  }
+  const clusterVertices = new Uint32Array(totalSlots);
+  const clusterTriangles = new Uint8Array(totalTriBytes);
+  const clusterOffsets = new Uint32Array(pageClusters.length * 4);
+  let vOff = 0;
+  let tOff = 0;
+  for (let i = 0; i < pageClusters.length; i++) {
+    const c = pageClusters[i]!;
+    clusterOffsets[i * 4] = vOff;
+    clusterOffsets[i * 4 + 1] = tOff;
+    clusterOffsets[i * 4 + 2] = c.vertices.length;
+    clusterOffsets[i * 4 + 3] = c.triangles.length / 3;
+    for (let k = 0; k < c.vertices.length; k++) {
+      const orig = c.vertices[k]!;
+      let local = remap.get(orig);
+      if (local === undefined) {
+        local = sourceVertices.length;
+        remap.set(orig, local);
+        sourceVertices.push(orig);
+      }
+      clusterVertices[vOff + k] = local;
+    }
+    clusterTriangles.set(c.triangles, tOff);
+    vOff += c.vertices.length;
+    tOff += c.triangles.length;
+  }
+  return {
+    sourceVertices: Uint32Array.from(sourceVertices),
+    clusterVertices,
+    clusterTriangles,
+    clusterOffsets,
+  };
+}
+
+interface ClusterMetadataBuffers {
+  readonly clusters: Uint32Array;
+  readonly clusterBounds: Float32Array;
+  readonly clusterLod: Uint32Array;
+  readonly clusterLodF32: Float32Array;
+}
+
+function createClusterMetadataBuffers(totalClusters: number): ClusterMetadataBuffers {
+  const clusterLod = new Uint32Array(totalClusters * CLUSTER_LOD_WORDS);
+  return {
+    clusters: new Uint32Array(totalClusters * 4),
+    clusterBounds: new Float32Array(totalClusters * 8),
+    clusterLod,
+    clusterLodF32: new Float32Array(clusterLod.buffer),
+  };
+}
+
+function writeClusterMetadata(
+  out: ClusterMetadataBuffers,
+  c: DagCluster,
+  cIdx: number,
+  vOff: number,
+  tOff: number,
+  packedPages: number,
+): void {
+  out.clusters[cIdx * 4] = vOff;
+  out.clusters[cIdx * 4 + 1] = tOff;
+  out.clusters[cIdx * 4 + 2] = c.vertices.length;
+  out.clusters[cIdx * 4 + 3] = c.triangles.length / 3;
+
+  out.clusterBounds.set(c.cullSphere, cIdx * 8);
+  out.clusterBounds.set(c.cone, cIdx * 8 + 4);
+
+  const lo = cIdx * CLUSTER_LOD_WORDS;
+  out.clusterLodF32.set(c.lodSphere, lo);
+  out.clusterLodF32.set(c.parentSphere, lo + 4);
+  out.clusterLodF32[lo + 8] = c.lodError;
+  out.clusterLodF32[lo + 9] = c.isRoot ? -1 : c.parentError;
+  out.clusterLod[lo + 10] =
+    (c.lodLevel & 0xff) |
+    (c.isLeaf ? CLUSTER_LOD_IS_LEAF : 0) |
+    (c.isRoot ? CLUSTER_LOD_IS_ROOT : 0) |
+    ((c.groupId & 0xffff) << 16);
+  out.clusterLod[lo + 11] = packedPages;
+}
+
 /**
- * Deterministically builds a multi-level Cluster DAG per Section, storing LOD 0 leaves contiguously
- * at `[firstCluster, firstCluster + leafClusterCount)` followed by simplified parent levels.
+ * Partitions built Section DAGs into coarse-to-fine, group-atomic streaming pages:
+ * Page 0 holds all root Clusters across all Sections; Pages 1..N-1 each belong to one Section,
+ * packed in descending `lodLevel` and Morton order of `parentSphere` without splitting any Child Group.
  */
-export async function buildClusterDag(source: MeshSource): Promise<ClusterDagResult> {
+function buildStreamedResult(
+  built: readonly {
+    readonly material: string;
+    readonly clusters: DagCluster[];
+    readonly leafClusterCount: number;
+  }[],
+  totalClusters: number,
+  pageClusterTarget: number,
+): Optional<ClusterDagResult> {
+  const rootClusters: DagCluster[] = [];
+  const sectionRoots: DagCluster[][] = built.map(() => []);
+  const sectionChildPages: { section: number; clusters: DagCluster[] }[][] = built.map(() => []);
+  const sectionGroupParents: Map<number, DagCluster[]>[] = [];
+  const sectionChildGroupPage: Map<number, number>[] = [];
+
+  interface RawPage {
+    readonly section: number;
+    readonly clusters: DagCluster[];
+    clusterOffset: number;
+    deps: number[];
+  }
+  const rawPages: RawPage[] = [{ section: 0, clusters: rootClusters, clusterOffset: 0, deps: [] }];
+
+  for (let si = 0; si < built.length; si++) {
+    const part = built[si]!;
+    const groupParents = new Map<number, DagCluster[]>();
+    const childGroups = new Map<number, DagCluster[]>();
+    for (const c of part.clusters) {
+      if (c.createdGroupId > 0) {
+        let list = groupParents.get(c.createdGroupId);
+        if (!list) {
+          list = [];
+          groupParents.set(c.createdGroupId, list);
+        }
+        list.push(c);
+      }
+      if (c.isRoot) {
+        c.localPageId = 0;
+        rootClusters.push(c);
+        sectionRoots[si]!.push(c);
+      } else {
+        let group = childGroups.get(c.parentGroupId);
+        if (!group) {
+          group = [];
+          childGroups.set(c.parentGroupId, group);
+        }
+        group.push(c);
+      }
+    }
+    sectionGroupParents.push(groupParents);
+
+    // Group Child Groups by lodLevel (every Cluster in a Child Group shares the same lodLevel).
+    const byLevel = new Map<number, { readonly id: number; readonly clusters: DagCluster[] }[]>();
+    for (const [id, group] of childGroups) {
+      const level = group[0]!.lodLevel;
+      let list = byLevel.get(level);
+      if (!list) {
+        list = [];
+        byLevel.set(level, list);
+      }
+      list.push({ id, clusters: group });
+    }
+
+    const sortedLevels = [...byLevel.keys()].sort((a, b) => b - a);
+    const orderedGroups: { readonly id: number; readonly clusters: DagCluster[] }[] = [];
+    for (const level of sortedLevels) {
+      const list = byLevel.get(level)!;
+      let minX = Infinity;
+      let minY = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (const g of list) {
+        const [x, y, z] = g.clusters[0]!.parentSphere;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+      }
+      const extX = Math.max(maxX - minX, 1e-6);
+      const extY = Math.max(maxY - minY, 1e-6);
+      const extZ = Math.max(maxZ - minZ, 1e-6);
+      const keyed = list.map((g) => {
+        const [x, y, z] = g.clusters[0]!.parentSphere;
+        return {
+          ...g,
+          morton: morton30((x - minX) / extX, (y - minY) / extY, (z - minZ) / extZ),
+        };
+      });
+      keyed.sort((a, b) => a.morton - b.morton || a.id - b.id);
+      for (const g of keyed) orderedGroups.push({ id: g.id, clusters: g.clusters });
+    }
+
+    // Greedily pack Child Groups without splitting any group across pages.
+    const childGroupPage = new Map<number, number>();
+    let current: DagCluster[] = [];
+    const flushPage = () => {
+      if (current.length === 0) return;
+      const pageId = rawPages.length;
+      for (const c of current) c.localPageId = pageId;
+      const page: RawPage = { section: si, clusters: current, clusterOffset: 0, deps: [] };
+      rawPages.push(page);
+      sectionChildPages[si]!.push(page);
+      current = [];
+    };
+    for (const g of orderedGroups) {
+      if (current.length > 0 && current.length + g.clusters.length > pageClusterTarget) {
+        flushPage();
+      }
+      const pageId = rawPages.length;
+      childGroupPage.set(g.id, pageId);
+      for (const c of g.clusters) current.push(c);
+    }
+    flushPage();
+    sectionChildGroupPage.push(childGroupPage);
+  }
+
+  // If every Cluster stalled as a root, there are no non-root pages to stream.
+  if (rawPages.length <= 1) return undefined;
+  if (rawPages.length >= PAGE_CHILD_NONE) {
+    throw new RangeError(`Mesh requires ${rawPages.length} streaming pages, exceeding 65534.`);
+  }
+
+  // Resolve each Cluster's childPageId and each page's acyclic parent dependencies (q < p).
+  for (let si = 0; si < built.length; si++) {
+    const childGroupPage = sectionChildGroupPage[si]!;
+    for (const c of built[si]!.clusters) {
+      c.childPageId = c.isLeaf
+        ? PAGE_CHILD_NONE
+        : (childGroupPage.get(c.createdGroupId) ?? PAGE_CHILD_NONE);
+    }
+  }
+  for (let p = 1; p < rawPages.length; p++) {
+    const page = rawPages[p]!;
+    const groupParents = sectionGroupParents[page.section]!;
+    const depSet = new Set<number>();
+    for (const c of page.clusters) {
+      const parents = groupParents.get(c.parentGroupId);
+      if (!parents) continue;
+      for (const parent of parents) {
+        const q = parent.localPageId;
+        if (q > p) {
+          throw new Error(`Streaming page ${p} depends on later page ${q}.`);
+        }
+        if (q < p) depSet.add(q);
+      }
+    }
+    page.deps = [...depSet].sort((a, b) => a - b);
+  }
+
+  // Compact Page 0 geometry in the order Page 0 Clusters appear across Sections.
+  const orderedRootClusters = sectionRoots.flat();
+  const rootCompact = compactPageGeometry(orderedRootClusters);
+  const rootClusterPos = new Map<DagCluster, number>();
+  for (let i = 0; i < orderedRootClusters.length; i++)
+    rootClusterPos.set(orderedRootClusters[i]!, i);
+
+  const meta = createClusterMetadataBuffers(totalClusters);
+  const sections: DagSection[] = [];
+
+  let cIdx = 0;
+  for (let si = 0; si < built.length; si++) {
+    const part = built[si]!;
+    const firstCluster = cIdx;
+    // Page 0 root Clusters of this Section sit first.
+    for (const c of sectionRoots[si]!) {
+      const ri = rootClusterPos.get(c)!;
+      const vOff = rootCompact.clusterOffsets[ri * 4]!;
+      const tOff = rootCompact.clusterOffsets[ri * 4 + 1]!;
+      const packed = (c.localPageId & 0xffff) | ((c.childPageId & 0xffff) << 16);
+      writeClusterMetadata(meta, c, cIdx, vOff, tOff, packed);
+      cIdx++;
+    }
+    // Non-root pages of this Section follow in ascending pageId order, each 1 contiguous slice.
+    for (const page of sectionChildPages[si]!) {
+      const raw = page as RawPage;
+      raw.clusterOffset = cIdx;
+      for (const c of raw.clusters) {
+        const packed = (c.localPageId & 0xffff) | ((c.childPageId & 0xffff) << 16);
+        writeClusterMetadata(meta, c, cIdx, 0, 0, packed);
+        cIdx++;
+      }
+    }
+    sections.push({
+      material: part.material,
+      firstCluster,
+      clusterCount: part.clusters.length,
+      leafClusterCount: part.leafClusterCount,
+    });
+  }
+
+  const pages: ClusterDagPage[] = [
+    {
+      section: 0,
+      clusterOffset: 0,
+      clusterCount: orderedRootClusters.length,
+      deps: [],
+      ...rootCompact,
+    },
+  ];
+  for (let p = 1; p < rawPages.length; p++) {
+    const raw = rawPages[p]!;
+    const compact = compactPageGeometry(raw.clusters);
+    pages.push({
+      section: raw.section,
+      clusterOffset: raw.clusterOffset,
+      clusterCount: raw.clusters.length,
+      deps: raw.deps,
+      ...compact,
+    });
+  }
+
+  return {
+    sections,
+    clusters: meta.clusters,
+    clusterBounds: meta.clusterBounds,
+    clusterLod: meta.clusterLod,
+    clusterVertices: rootCompact.clusterVertices,
+    clusterTriangles: rootCompact.clusterTriangles,
+    pages,
+  };
+}
+
+/**
+ * Deterministically builds a multi-level Cluster DAG per Section.
+ * Non-streamed meshes store LOD 0 leaves contiguously at `[firstCluster, firstCluster + leafClusterCount)`.
+ * Streamed meshes partition Clusters into coarse-to-fine, group-atomic pages with Page 0 pinned inline.
+ */
+export async function buildClusterDag(
+  source: MeshSource,
+  options: ClusterDagOptions = {},
+): Promise<ClusterDagResult> {
   const vertexCount = source.positions.length / 3;
   await Promise.all([MeshoptClusterizer.ready, MeshoptSimplifier.ready]);
 
@@ -548,10 +921,14 @@ export async function buildClusterDag(source: MeshSource): Promise<ClusterDagRes
     }
   }
 
-  const clusters = new Uint32Array(totalClusters * 4);
-  const clusterBounds = new Float32Array(totalClusters * 8);
-  const clusterLod = new Uint32Array(totalClusters * CLUSTER_LOD_WORDS);
-  const clusterLodF32 = new Float32Array(clusterLod.buffer);
+  const rootLimit = options.rootPageClusterLimit ?? DEFAULT_ROOT_PAGE_CLUSTER_LIMIT;
+  const pageTarget = Math.max(1, options.pageClusterTarget ?? DEFAULT_PAGE_CLUSTER_TARGET);
+  if (options.streaming === true && totalClusters > rootLimit) {
+    const streamed = buildStreamedResult(built, totalClusters, pageTarget);
+    if (streamed) return streamed;
+  }
+
+  const meta = createClusterMetadataBuffers(totalClusters);
   const clusterVertices = new Uint32Array(totalVertices);
   const clusterTriangles = new Uint8Array(totalTriangles);
   const sections: DagSection[] = [];
@@ -567,26 +944,7 @@ export async function buildClusterDag(source: MeshSource): Promise<ClusterDagRes
       leafClusterCount: part.leafClusterCount,
     });
     for (const c of part.clusters) {
-      clusters[cIdx * 4] = vOff;
-      clusters[cIdx * 4 + 1] = tOff;
-      clusters[cIdx * 4 + 2] = c.vertices.length;
-      clusters[cIdx * 4 + 3] = c.triangles.length / 3;
-
-      clusterBounds.set(c.cullSphere, cIdx * 8);
-      clusterBounds.set(c.cone, cIdx * 8 + 4);
-
-      const lo = cIdx * CLUSTER_LOD_WORDS;
-      clusterLodF32.set(c.lodSphere, lo);
-      clusterLodF32.set(c.parentSphere, lo + 4);
-      clusterLodF32[lo + 8] = c.lodError;
-      clusterLodF32[lo + 9] = c.isRoot ? -1 : c.parentError;
-      clusterLod[lo + 10] =
-        (c.lodLevel & 0xff) |
-        (c.isLeaf ? CLUSTER_LOD_IS_LEAF : 0) |
-        (c.isRoot ? CLUSTER_LOD_IS_ROOT : 0) |
-        ((c.groupId & 0xffff) << 16);
-      clusterLod[lo + 11] = 0;
-
+      writeClusterMetadata(meta, c, cIdx, vOff, tOff, 0);
       clusterVertices.set(c.vertices, vOff);
       clusterTriangles.set(c.triangles, tOff);
       vOff += c.vertices.length;
@@ -597,9 +955,9 @@ export async function buildClusterDag(source: MeshSource): Promise<ClusterDagRes
 
   return {
     sections,
-    clusters,
-    clusterBounds,
-    clusterLod,
+    clusters: meta.clusters,
+    clusterBounds: meta.clusterBounds,
+    clusterLod: meta.clusterLod,
     clusterVertices,
     clusterTriangles,
   };

@@ -21,6 +21,7 @@ interface Header {
   readonly settings: unknown;
   readonly reads: readonly string[];
   readonly assets: readonly (readonly [name: string, size: number])[];
+  readonly chunks?: Optional<readonly string[]>;
   readonly warnings: readonly string[];
 }
 
@@ -39,6 +40,33 @@ export interface ImportCacheInputs {
 
 const utf8 = new TextEncoder();
 
+function encodeChunkName(chunkId: string): string {
+  return chunkId.replace(
+    /[^A-Za-z0-9._-]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, "0")}`,
+  );
+}
+
+async function cachePrefix(path: string): Promise<Optional<string>> {
+  const hash = await sha256(utf8.encode(path));
+  return hash?.slice(0, 32);
+}
+
+function chunkFilePath(prefix: string, chunkId: string): string {
+  return `.icicle/cache/imports/${prefix}.chunks/${encodeChunkName(chunkId)}.bin`;
+}
+
+/** Reads a single cached chunk file for `path` without touching the main record; undefined on miss. */
+export async function readCachedChunk(
+  path: string,
+  chunkId: string,
+  files: HostFiles,
+): Promise<Optional<Uint8Array>> {
+  const prefix = await cachePrefix(path);
+  if (!prefix) return undefined;
+  return files.read(chunkFilePath(prefix, chunkId)).catch(() => undefined);
+}
+
 /**
  * Imports the source file `path`, or takes its Baked Data from the Import Cache when its record
  * there has the Import Key the current inputs give. A successful import overwrites the record;
@@ -49,11 +77,11 @@ export async function importCached(
   inputs: ImportCacheInputs,
 ): Promise<{ readonly result: ImportResult; readonly cached: boolean }> {
   const { importer, read, materialMappers, bakedVersion, files, warn } = inputs;
-  const name = files && (await sha256(utf8.encode(path)));
+  const prefix = files && (await cachePrefix(path));
   // One record per source file, named by a hash so case-insensitive file systems and long paths
   // do no harm; each import overwrites it.
   // shortcut: records of moved or deleted source files stay behind; sweep them when the cache's size matters.
-  const record = name && `.icicle/cache/imports/${name.slice(0, 32)}.bin`;
+  const record = prefix && `.icicle/cache/imports/${prefix}.bin`;
   if (files && record) {
     const hit = await files.read(record).then(
       (bytes) => fromRecord(bytes, path, inputs),
@@ -62,18 +90,59 @@ export async function importCached(
     if (hit) return { result: hit, cached: true };
   }
   const result = await importAsset(importer, path, read, materialMappers, bakedVersion);
-  if (files && record && result.key !== "") {
-    await files
-      .write(record, toRecord(path, importer, result))
-      .catch((e) =>
-        warn(`The Import Cache record of "${path}" could not be written: ${(e as Error).message}`),
-      );
+  if (files && prefix && record && result.key !== "") {
+    await writeRecordAndChunks(path, prefix, record, importer, result, files, warn);
   }
   return { result, cached: false };
 }
 
+/** Re-imports `path` unconditionally and refreshes its Import Cache record and chunk files. */
+export async function reimportToCache(
+  path: string,
+  inputs: ImportCacheInputs,
+): Promise<ImportResult> {
+  const { importer, read, materialMappers, bakedVersion, files, warn } = inputs;
+  const result = await importAsset(importer, path, read, materialMappers, bakedVersion);
+  const prefix = files && (await cachePrefix(path));
+  if (files && prefix && result.key !== "") {
+    const record = `.icicle/cache/imports/${prefix}.bin`;
+    await writeRecordAndChunks(path, prefix, record, importer, result, files, warn);
+  }
+  return result;
+}
+
+async function writeRecordAndChunks(
+  path: string,
+  prefix: string,
+  record: string,
+  importer: Importer<unknown>,
+  result: ImportResult,
+  files: HostFiles,
+  warn: (message: string) => void,
+): Promise<void> {
+  await files
+    .write(record, toRecord(path, importer, result))
+    .catch((e) =>
+      warn(`The Import Cache record of "${path}" could not be written: ${(e as Error).message}`),
+    );
+  if (result.chunks) {
+    await Promise.all(
+      Object.entries(result.chunks).map(([chunkId, bytes]) =>
+        files
+          .write(chunkFilePath(prefix, chunkId), bytes)
+          .catch((e) =>
+            warn(
+              `The Import Cache chunk "${chunkId}" of "${path}" could not be written: ${(e as Error).message}`,
+            ),
+          ),
+      ),
+    );
+  }
+}
+
 function toRecord(path: string, importer: Importer<unknown>, result: ImportResult): Uint8Array {
   const baked = Object.entries(result.assets);
+  const chunkIds = result.chunkIds;
   const header: Header = {
     format: FORMAT,
     path,
@@ -82,6 +151,7 @@ function toRecord(path: string, importer: Importer<unknown>, result: ImportResul
     settings: result.settings,
     reads: result.reads,
     assets: baked.map(([name, bytes]) => [name, bytes.length]),
+    ...(chunkIds && chunkIds.length > 0 && { chunks: chunkIds }),
     warnings: result.warnings,
   };
   const head = utf8.encode(`${JSON.stringify(header)}\n`);
@@ -120,7 +190,14 @@ async function fromRecord(
     ]);
     const key = await importKey(importer, settings, materialMappers, bakedVersion, files);
     if (key !== header.key) return undefined;
-    return { key, reads: header.reads, settings, assets, warnings: header.warnings };
+    return {
+      key,
+      reads: header.reads,
+      settings,
+      assets,
+      ...(header.chunks && header.chunks.length > 0 && { chunkIds: header.chunks }),
+      warnings: header.warnings,
+    };
   } catch {
     // Unreadable, or a file it read is gone: import afresh, which reports what is wrong.
     return undefined;

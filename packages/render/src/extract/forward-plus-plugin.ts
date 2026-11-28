@@ -103,6 +103,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
         textures,
         pages,
         views: world.resource(RenderViews) as RenderViews,
+        feedbackSink: residency.streamer,
       });
       const deformer = createDeformer({ session, geometry: residency.geometry, instances });
       world.insertResource(ForwardPlus, forwardPlus);

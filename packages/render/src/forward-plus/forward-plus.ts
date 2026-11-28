@@ -15,6 +15,7 @@ import type {
 import {
   type ClusterStats,
   createClusterCuller,
+  type PageFeedbackSink,
   type ViewCullFrame,
   type ViewCullState,
   type VirtualGeometryOptions,
@@ -94,6 +95,8 @@ export interface ForwardPlusOptions {
   readonly shadowDistance?: number;
   /** Virtual geometry culling thresholds and toggles. */
   readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
+  /** Optional consumer of per-frame GPU streaming page feedback. */
+  readonly feedbackSink?: Optional<PageFeedbackSink>;
 }
 
 /** A Draw Bucket and the state of its pipeline. */
@@ -119,6 +122,8 @@ export interface ForwardPlus {
   drawBuckets(): DrawBucketState[];
   /** Reads back the latest GPU cluster culling statistics for `viewId`. */
   readClusterStats(viewId: string): Promise<ClusterStats>;
+  /** Reads back the latest GPU streaming page feedback words for `viewId`. */
+  readPageFeedback(viewId: string): Promise<Uint32Array>;
   /** Resolves once every Draw Bucket's pipeline has settled. */
   ready(): Promise<void>;
 }
@@ -130,7 +135,7 @@ const offsetAlignment = 256;
 const viewWords = 128;
 
 const draw = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, outline_direction, uv, uv1, color};
+import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
@@ -203,8 +208,9 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   if (vertex_index / 3u >= c.triangle_count) { return out; }
   let inst = instances[entry.x];
   let corner = cluster_vertex(&geometry, c, vertex_index);
-  let deformed = inst.deform_vertex_base + corner;
-  let unchanged = inst.static_vertex_base + corner;
+  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let deformed = vbases.x + corner;
+  let unchanged = vbases.y + corner;
   let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
   out.clip = clip_from_world * vec4f(world, 1.0);
   out.world = world;
@@ -223,7 +229,8 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
 fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
   let entry = visible[first_visible() + instance_index];
   let inst = instances[entry.x];
-  let v = inst.deform_vertex_base + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
+  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let v = vbases.x + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
   return world_normal(outline_direction(&geometry, v), inst.world);
 }
 
@@ -589,6 +596,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       outlinePass: materialPasses.indexOf(outlineMaterialPass),
     },
     virtualGeometry: options.virtualGeometry,
+    feedbackSink: options.feedbackSink,
   });
   const cullStates = new Map<
     string,
@@ -1103,6 +1111,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
     },
     readClusterStats: (viewId) => culler.readStats(viewId),
+    readPageFeedback: (viewId) => culler.readPageFeedback(viewId),
     async ready() {
       forwardPlus.drawBuckets();
       await culler.ready();

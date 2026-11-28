@@ -388,9 +388,9 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   ).toEqual([[255, 0, 255, 255]]);
   const residency = app.world.resource(AssetResidency) as AssetResidency;
   expect(residency.mesh(mesh)).toBeUndefined();
-  // Only the 11-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
+  // Only the 12-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
   expect(residency.geometry.stats()).toEqual({
-    bytes: { used: 44, capacity: 319532, budget: 320000 },
+    bytes: { used: 48, capacity: 319536, budget: 320000 },
     streams: {
       vertices: { used: 0, capacity: 4096, largestFree: 4096 },
       staticVertices: { used: 0, capacity: 4096, largestFree: 4096 },
@@ -398,6 +398,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
       slots: { used: 0, capacity: 4096, largestFree: 4096 },
       triangleWords: { used: 0, capacity: 4096, largestFree: 4096 },
       deformWords: { used: 0, capacity: 0, largestFree: 0 },
+      pages: { used: 0, capacity: 0, largestFree: 0 },
     },
     regions: { count: 0, vertices: 0, bytes: 0 },
   });
@@ -418,7 +419,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     // One 256 page with every mip level.
     "Texture Page Group wrap/rgba8unorm-srgb/256 needs 349524 bytes, more than its Residency Budget of 0.",
     // Room for exactly the 5000 vertices, past what the pool started with.
-    "The Geometry Pool needs 377388 bytes, more than its Residency Budget of 320000.",
+    "The Geometry Pool needs 377392 bytes, more than its Residency Budget of 320000.",
   ];
   expect(tight.warnings.map((r) => [r.source, r.msg, r.data])).toEqual(
     ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref, i) => [
@@ -433,7 +434,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   expect(looseResidency.mesh(mesh)).toBeDefined();
   // The 5000 vertices, one Cluster, 3 slots and 1 triangle word; 8192 vertices once the pool doubles.
   expect(looseResidency.geometry.stats()).toEqual({
-    bytes: { used: 320156, capacity: 581676 },
+    bytes: { used: 320160, capacity: 581680 },
     streams: {
       vertices: { used: 5000, capacity: 8192, largestFree: 3192 },
       staticVertices: { used: 5000, capacity: 8192, largestFree: 3192 },
@@ -441,6 +442,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
       slots: { used: 3, capacity: 4096, largestFree: 4093 },
       triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
       deformWords: { used: 0, capacity: 0, largestFree: 0 },
+      pages: { used: 0, capacity: 0, largestFree: 0 },
     },
     regions: { count: 0, vertices: 0, bytes: 0 },
   });
@@ -509,9 +511,9 @@ test("render.residency reports each page group's and stream's use against its bu
       holeArea,
     },
   ];
-  // The crate's 3 vertices, 3 Clusters, 3 slots and 1 triangle word, past the 11-word header.
+  // The crate's 3 vertices, 3 Clusters, 3 slots and 1 triangle word, past the 12-word header.
   const geometry = {
-    bytes: { used: 540, capacity: 319532, budget: 320000 },
+    bytes: { used: 544, capacity: 319536, budget: 320000 },
     streams: {
       vertices: { used: 3, capacity: 4096, largestFree: 4093 },
       staticVertices: { used: 3, capacity: 4096, largestFree: 4093 },
@@ -519,6 +521,7 @@ test("render.residency reports each page group's and stream's use against its bu
       slots: { used: 3, capacity: 4096, largestFree: 4093 },
       triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
       deformWords: { used: 0, capacity: 0, largestFree: 0 },
+      pages: { used: 0, capacity: 0, largestFree: 0 },
     },
     regions: { count: 0, vertices: 0, bytes: 0 },
   };
@@ -536,7 +539,7 @@ test("render.residency reports each page group's and stream's use against its bu
       {
         ref: "icicle.mesh:big.mesh",
         placement: "refused",
-        reason: "The Geometry Pool needs 377580 bytes, more than its Residency Budget of 320000.",
+        reason: "The Geometry Pool needs 377584 bytes, more than its Residency Budget of 320000.",
       },
       { ref: "icicle.mesh:crate.mesh", placement: "resident" },
       // The blue Material's texture failed to load, so it samples as magenta.
