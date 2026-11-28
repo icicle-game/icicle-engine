@@ -16,11 +16,11 @@
     { "path": "packages/vite" },
     { "path": "packages/editor" },
     { "path": "packages/editor-electron" },
-    { "path": "examples/hello" },
-    { "path": "examples/particles" },
-    { "path": "examples/realtime-gi" },
-    { "path": "examples/showcase" },
-    { "path": "examples/virtual-geometry" },
+    { "path": "examples/hello/tsconfig.workspace.json" },
+    { "path": "examples/particles/tsconfig.workspace.json" },
+    { "path": "examples/realtime-gi/tsconfig.workspace.json" },
+    { "path": "examples/showcase/tsconfig.workspace.json" },
+    { "path": "examples/virtual-geometry/tsconfig.workspace.json" },
     { "path": "test" }
   ]
 }

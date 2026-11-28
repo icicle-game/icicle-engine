@@ -100,6 +100,7 @@ test("multi-root template discovery skips non-project packages and turns monorep
     "package.json",
     "vite.config.ts",
     "tsconfig.json",
+    "tsconfig.workspace.json",
     "scripts/generate-assets.ts",
     "__golden__/end.png",
     ".tsbuild/info",

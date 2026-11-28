@@ -14,6 +14,7 @@ const monorepoOnly = new Set([
   "package.json",
   "vite.config.ts",
   "tsconfig.json",
+  "tsconfig.workspace.json",
   "scripts",
   "__golden__",
   ".tsbuild",

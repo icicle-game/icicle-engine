@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
@@ -46,7 +46,10 @@ function readWorkspaces(kind: Workspace["kind"]): Workspace[] {
   return readdirSync(resolve(root, kind)).map((dir) => {
     const base = resolve(root, kind, dir);
     const pkg = readJson(resolve(base, "package.json"));
-    const tsconfig = readJson(resolve(base, "tsconfig.json"));
+    const workspaceTsconfig = resolve(base, "tsconfig.workspace.json");
+    const tsconfig = readJson(
+      existsSync(workspaceTsconfig) ? workspaceTsconfig : resolve(base, "tsconfig.json"),
+    );
     const references = ((tsconfig.references ?? []) as { path: string }[]).map((r) =>
       basename(resolve(base, r.path)),
     );

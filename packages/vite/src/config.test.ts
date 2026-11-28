@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveConfig } from "vite";
+import { createServer, resolveConfig } from "vite";
 import { expect, test, vi } from "vitest";
 import { icicle } from "./index.ts";
 
@@ -51,8 +51,7 @@ test("a cacheDir the config gives stays as it is", async () => {
   expect(config.cacheDir).toBe(cacheDir);
 });
 
-test("every example's tsconfig.json is self-contained when copied outside the repository", async () => {
-  const { cp, readdir, readFile } = await import("node:fs/promises");
+test("every example's tsconfig.json transforms cleanly under Vite when copied outside the repository", async () => {
   const examplesDir = fileURLToPath(new URL("../../../examples", import.meta.url));
   const entries = await readdir(examplesDir, { withFileTypes: true });
   const temp = await mkdtemp(join(tmpdir(), "icicle-example-tsconfig-"));
@@ -64,8 +63,24 @@ test("every example's tsconfig.json is self-contained when copied outside the re
       await cp(join(src, "tsconfig.json"), join(dest, "tsconfig.json"));
       const json = JSON.parse(await readFile(join(dest, "tsconfig.json"), "utf8")) as {
         extends?: string;
+        references?: unknown[];
       };
       expect(json.extends, entry.name).toBeUndefined();
+      expect(json.references, entry.name).toBeUndefined();
+      await mkdir(join(dest, "src"), { recursive: true });
+      await writeFile(join(dest, "src", "check.ts"), "export const ok: number = 1;\n");
+      const server = await createServer({
+        root: dest,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [icicle()],
+      });
+      try {
+        const result = await server.transformRequest("/src/check.ts");
+        expect(result?.code, entry.name).toContain("export const ok = 1");
+      } finally {
+        await server.close();
+      }
     }
   } finally {
     await rm(temp, { recursive: true, force: true });
