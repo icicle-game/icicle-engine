@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Optional } from "@icicle-engine/core";
 
-/** The engine the Editor ships: the directory that holds `packages/<name>/`. */
+/** The engine root directory that holds `packages/<name>/`. */
 export const engineRoot: URL = new URL("../../../", import.meta.url);
 
 /**
@@ -62,8 +62,6 @@ export function engineTsconfig(
   const tsconfig = {
     compilerOptions: {
       ...base,
-      // The engine's options are for its own build, which writes files; a Project only checks its
-      // Game, and `tsc -p` there must leave nothing next to the engine's sources.
       composite: false,
       emitDeclarationOnly: false,
       isolatedDeclarations: false,

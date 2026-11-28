@@ -20,8 +20,6 @@ const allowedEdges: Record<string, readonly string[]> = {
   cli: ["core", "host-node", "host-desktop", "node-io", "ui"],
   mcp: ["core", "host-node"],
   vite: ["core", "node-io"],
-  editor: ["core"],
-  "editor-electron": ["core", "host-browser", "node-io", "vite", "editor"],
 };
 const examplesMayNotUseAtRuntime = ["host-node", "host-desktop", "node-io", "cli", "mcp"];
 const scope = "@icicle-engine/";
@@ -137,17 +135,19 @@ test("webgpu is a dependency of host-node only", () => {
   expect(problems).toEqual([]);
 });
 
-test("Solid packages are dependencies of the Editor packages only", () => {
-  const onlyIn: Record<string, string> = {
-    "solid-js": "editor",
-    "@solidjs/web": "editor",
-    "@solidjs/testing-library": "editor",
-    "@solidjs/vite-plugin": "editor-electron",
-  };
+test("no workspace package depends on legacy Electron, SolidJS, or DOM docking libraries", () => {
+  const retired = new Set([
+    "solid-js",
+    "@solidjs/web",
+    "@solidjs/testing-library",
+    "@solidjs/vite-plugin",
+    "electron",
+    "dockview-core",
+  ]);
   const problems = [...packages, ...examples].flatMap((w) =>
     [...w.runtime, ...w.dev]
-      .filter((dep) => dep in onlyIn && !(w.kind === "packages" && w.dir === onlyIn[dep]))
-      .map((dep) => `${w.kind}/${w.dir} depends on ${dep}; only ${onlyIn[dep]} may`),
+      .filter((dep) => retired.has(dep))
+      .map((dep) => `${w.kind}/${w.dir} depends on retired package ${dep}`),
   );
   expect(problems).toEqual([]);
 });

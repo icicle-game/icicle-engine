@@ -16,8 +16,6 @@
     { "path": "packages/importers" },
     { "path": "packages/types" },
     { "path": "packages/vite" },
-    { "path": "packages/editor" },
-    { "path": "packages/editor-electron" },
     { "path": "examples/hello/tsconfig.workspace.json" },
     { "path": "examples/particles/tsconfig.workspace.json" },
     { "path": "examples/realtime-gi/tsconfig.workspace.json" },

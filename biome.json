@@ -4,14 +4,7 @@
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": { "includes": ["**", "!**/*.md", "!**/__snapshots__"] },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
-  "plugins": [
-    {
-      "path": "./biome/ui-text.grit",
-      "includes": ["packages/editor/src/**/*.tsx", "!**/*.test.tsx"]
-    }
-  ],
   "linter": {
-    "domains": { "solid": "recommended" },
     "rules": {
       "preset": "recommended",
       "correctness": {
@@ -20,15 +13,7 @@
         "noUndeclaredDependencies": {
           "level": "error",
           "options": {
-            "devDependencies": [
-              "**/*.test.ts",
-              "**/*.test.tsx",
-              "**/*.config.ts",
-              "**/test/**",
-              "**/scripts/**",
-              "**/electron-main.ts",
-              "**/preload.cjs"
-            ]
+            "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**", "**/scripts/**"]
           }
         }
       },
@@ -48,10 +33,7 @@
         "!packages/cli/**",
         "!packages/mcp/**",
         "!packages/vite/**",
-        "!packages/editor-electron/**",
         "!**/*.test.ts",
-        "!**/*.test.tsx",
-        "!packages/editor/src/test/**",
         "!examples/*/src/main.ts"
       ],
       "linter": {
@@ -77,28 +59,6 @@
                   "__filename": "Use import.meta.url; __filename exists only in CommonJS.",
                   "Date": "Read time from the App's Time, never from the wall clock.",
                   "performance": "Read time from the App's Time, never from the wall clock."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "includes": [
-        "packages/editor/**",
-        "!**/*.test.ts",
-        "!**/*.test.tsx",
-        "!packages/editor/src/test/**"
-      ],
-      "linter": {
-        "rules": {
-          "style": {
-            "noRestrictedImports": {
-              "level": "error",
-              "options": {
-                "paths": {
-                  "@icicle-engine/core": "The Editor reaches the engine only through the Inspection Protocol: import @icicle-engine/core/protocol-client."
                 }
               }
             }

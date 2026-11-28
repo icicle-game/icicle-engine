@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const hooks = join(root, "packages/editor-electron/src/engine-hooks.ts");
+const hooks = join(root, "packages/host-node/src/engine-hooks.ts");
 const bin = join(root, "packages/cli/src/bin.ts");
 const gpu = process.env.ICICLE_GPU === "hardware" ? "hardware" : "lavapipe";
 

@@ -1,4 +1,3 @@
-import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import type { BrowserCommand } from "vitest/node";
@@ -67,30 +66,9 @@ const config: ViteUserConfig = defineConfig({
             "packages/*/scripts/**/*.test.ts",
             "test/**/*.test.ts",
           ],
-          exclude: [
-            "**/*.gpu.test.ts",
-            "**/*.browser.test.ts",
-            "**/*.electron.test.ts",
-            "**/*.artifact.test.ts",
-            "packages/editor/**",
-          ],
+          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts"],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
-          testTimeout: 30_000,
-        },
-      },
-      {
-        // In a DOM environment solid-js resolves to its browser build; under Node it gets the server
-        // build, where effects never run and memos never update.
-        plugins: [solid()],
-        test: {
-          name: "editor",
-          environment: "happy-dom",
-          include: ["packages/editor/src/**/*.test.{ts,tsx}"],
-          exclude: ["**/*.browser.test.{ts,tsx}"],
-          // Left external, Node would load it and its @solidjs/web with the `node` condition: the
-          // server build, whose render() throws.
-          server: { deps: { inline: ["@solidjs/testing-library"] } },
           testTimeout: 30_000,
         },
       },
@@ -107,18 +85,9 @@ const config: ViteUserConfig = defineConfig({
         },
       },
       {
-        // The Editor's components, laid out for real.
-        plugins: [solid()],
-        // An App Worker the test page starts imports it, and the Editor's component tests the Solid
-        // ones; found mid-run, any of them would reload the page.
+        // An App Worker the test page starts imports wesl; found mid-run, it would reload the page.
         optimizeDeps: {
-          include: [
-            "@icicle-engine/render > wesl",
-            "@icicle-engine/editor > @solidjs/testing-library",
-            "@icicle-engine/editor > @solidjs/web",
-            "@icicle-engine/editor > solid-js",
-            "@icicle-engine/editor > solid-js/refresh",
-          ],
+          include: ["@icicle-engine/render > wesl"],
         },
         server: {
           headers: {
@@ -128,7 +97,7 @@ const config: ViteUserConfig = defineConfig({
         },
         test: {
           name: "browser",
-          include: ["packages/*/src/**/*.browser.test.{ts,tsx}", "test/**/*.browser.test.ts"],
+          include: ["packages/*/src/**/*.browser.test.ts", "test/**/*.browser.test.ts"],
           // Tests build Apps in Workers from cold dev servers, and the page, the servers and the
           // runner share the CPU: one that takes 2 s on an idle machine takes 20 s at load 100+.
           testTimeout: 60_000,
@@ -155,35 +124,6 @@ const config: ViteUserConfig = defineConfig({
               mouseDrag,
             },
           },
-        },
-      },
-      {
-        test: {
-          name: "electron",
-          environment: "node",
-          include: ["packages/*/src/**/*.electron.test.ts"],
-          setupFiles: ["packages/editor-electron/src/test/user-config.ts"],
-          // Each file opens test/editor-project in an Editor, and they write the same files there.
-          fileParallelism: false,
-          // Starting Electron and its first App Worker takes seconds on a cold machine.
-          hookTimeout: 60_000,
-          // The Editor, its App Workers and the dev server share the CPU with whatever else the
-          // machine runs: a rebuild or a Play App start that takes 2 s idle takes 10–15 s at load 80.
-          testTimeout: 60_000,
-          expect: { poll: { timeout: 30_000 } },
-        },
-      },
-      {
-        // The packaged Editor in dist/editor/, which `pnpm package:editor` builds first.
-        test: {
-          name: "artifact",
-          environment: "node",
-          include: ["packages/*/scripts/**/*.artifact.test.ts"],
-          setupFiles: ["packages/editor-electron/src/test/user-config.ts"],
-          fileParallelism: false,
-          hookTimeout: 60_000,
-          testTimeout: 60_000,
-          expect: { poll: { timeout: 30_000 } },
         },
       },
     ],

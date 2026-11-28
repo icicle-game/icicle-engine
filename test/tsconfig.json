@@ -9,7 +9,6 @@
   "references": [
     { "path": "../packages/cli" },
     { "path": "../packages/core" },
-    { "path": "../packages/editor" },
     { "path": "../packages/gpu" },
     { "path": "../packages/host-browser" },
     { "path": "../packages/host-node" },
