@@ -141,7 +141,7 @@ type FrameRecorder = (
   step: Optional<number>,
   encode: (
     timestampWrites: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
-  ) => void,
+  ) => GPUCommandEncoder,
   submit: () => void,
 ) => void;
 
@@ -158,7 +158,7 @@ export function recordFrame(
   step: Optional<number>,
   encode: (
     timestampWrites: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
-  ) => void,
+  ) => GPUCommandEncoder,
   submit: () => void,
 ): void {
   const record = recorders.get(stats);
@@ -242,7 +242,7 @@ export function createFrameStats(
           })
           .end();
       }
-      encode((info) => {
+      const finalEncoder = encode((info) => {
         if (!slot || !timedPasses) return undefined;
         const k = timedPasses.length;
         if (4 + 2 * k > slot.count) return undefined;
@@ -255,14 +255,14 @@ export function createFrameStats(
       });
       if (slot) {
         const used = 2 + 2 * (timedPasses?.length ?? 0);
-        encoder
+        finalEncoder
           .beginComputePass({
             label: "frame timing end",
             timestampWrites: { querySet: slot.querySet, endOfPassWriteIndex: 1 },
           })
           .end();
-        encoder.resolveQuerySet(slot.querySet, 0, used, slot.resolve, 0);
-        encoder.copyBufferToBuffer(slot.resolve, 0, slot.readback, 0, 8 * used);
+        finalEncoder.resolveQuerySet(slot.querySet, 0, used, slot.resolve, 0);
+        finalEncoder.copyBufferToBuffer(slot.resolve, 0, slot.readback, 0, 8 * used);
       }
       submit();
       const settle = window.submitted();

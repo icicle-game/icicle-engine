@@ -268,3 +268,127 @@ test("a depthReadOnly raster pass can depth-test and sample the same depth32floa
   expect(pixel.slice(1)).toEqual([0, 0, 255]);
   device.destroy();
 });
+
+test("preserveHistory keeps temporal history textures unflipped across capture redraws", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  let fill = 0.25;
+  const seenPrev: GPUTexture[] = [];
+  const seenCurr: GPUTexture[] = [];
+
+  const graph = createRenderGraph(session, {
+    features: [
+      {
+        id: "test.history",
+        setup(g) {
+          const hist = g.history("accum", {
+            format: "rgba8unorm",
+            size: [1, 1],
+            clear: { r: fill, g: 0, b: 0, a: 1 },
+          });
+          g.rasterPass(
+            "write",
+            { color: [hist.current], reads: [[hist.previous, "sampled"]] },
+            (_p, res) => {
+              seenPrev.push(res.texture(hist.previous));
+              seenCurr.push(res.texture(hist.current));
+            },
+          );
+        },
+      },
+    ],
+  });
+  const target = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const view = { id: "main", path: { id: "test.path", features: ["test.history"] }, target };
+
+  graph.render([view]);
+  fill = 0.75;
+  graph.render([view], { preserveHistory: true });
+  graph.render([view]);
+
+  // Frame 0 flips (prev=A, curr=B). Frame 1 preserves (prev=B, curr=A, does NOT flip).
+  // Frame 2 therefore still sees prev=B, curr=A!
+  expect(seenPrev[1]).toBe(seenCurr[0]);
+  expect(seenPrev[2]).toBe(seenPrev[1]);
+  expect(seenCurr[2]).toBe(seenCurr[1]);
+  device.destroy();
+});
+
+test("externalPass flushes prior commands, runs native hook, and resumes encoding", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  const readback = device.createBuffer({
+    size: 256,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  let externalCalled = 0;
+
+  const graph = createRenderGraph(session, {
+    features: [
+      {
+        id: "test.external",
+        setup(g, view) {
+          const src = g.createTexture("src", {
+            format: "rgba8unorm",
+            size: [1, 1],
+            clear: { r: 0.2, g: 0.8, b: 0.4, a: 1 },
+          });
+          const dst = g.createTexture("dst", { format: "rgba8unorm", size: [1, 1] });
+          g.rasterPass("produce", { color: [src] }, () => {});
+          g.externalPass(
+            "nativeUpscale",
+            { reads: [[src, "copy-src"]], writes: [[dst, "copy-dst"]] },
+            (res) => {
+              externalCalled++;
+              const enc = res.device.createCommandEncoder();
+              enc.copyTextureToTexture(
+                { texture: res.texture(src) },
+                { texture: res.texture(dst) },
+                [1, 1],
+              );
+              res.device.queue.submit([enc.finish()]);
+            },
+          );
+          g.copyPass(
+            "readback",
+            { reads: [[dst, "copy-src"]], writes: [[view.target, "copy-dst"]] },
+            (enc, res) => {
+              enc.copyTextureToTexture(
+                { texture: res.texture(dst) },
+                { texture: res.texture(view.target) },
+                [1, 1],
+              );
+              enc.copyTextureToBuffer(
+                { texture: res.texture(dst) },
+                { buffer: readback, bytesPerRow: 256 },
+                [1, 1],
+              );
+            },
+          );
+        },
+      },
+    ],
+  });
+  const target = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+  });
+
+  device.pushErrorScope("validation");
+  graph.render([{ id: "main", path: { id: "test.path", features: ["test.external"] }, target }]);
+  expect(await device.popErrorScope()).toBeNull();
+  expect(externalCalled).toBe(1);
+  expect(graph.snapshot().passes.find((p) => p.id === "main/nativeUpscale")?.kind).toBe("external");
+
+  await readback.mapAsync(GPUMapMode.READ);
+  const px = Array.from(new Uint8Array(readback.getMappedRange(0, 4)));
+  readback.unmap();
+  expect(px[1]).toBeGreaterThanOrEqual(203);
+  expect(px[1]).toBeLessThanOrEqual(205);
+  device.destroy();
+});

@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { JsonObject } from "./component.ts";
+import type { HostInput } from "./input.ts";
 import {
   type Anchors,
   AppBuildError,
@@ -16,6 +17,7 @@ import {
 import type { Schedule } from "./schedule.ts";
 import type { System, SystemSet } from "./system.ts";
 import type { TaskWorkerLifeline } from "./task-pool.ts";
+import type { NativeUpscaler } from "./upscale.ts";
 import type { World } from "./world.ts";
 
 /**
@@ -25,7 +27,12 @@ import type { World } from "./world.ts";
 export type PresentationTarget = Pick<
   GPUCanvasContext,
   "configure" | "unconfigure" | "getCurrentTexture" | "canvas"
->;
+> & {
+  /** Physical-to-logical pixel ratio (`devicePixelRatio` / OS DPI scale); defaults to 1. */
+  readonly scaleFactor?: Optional<number>;
+  /** Presents the acquired frame on native desktop surfaces; omitted by browser canvases. */
+  present?(): void;
+};
 
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
 export interface Host {
@@ -69,6 +76,10 @@ export interface Host {
   spawnTaskWorker?(lifeline: TaskWorkerLifeline): TaskWorker;
   /** Host IO: files by path relative to the Project root, which they cannot leave. */
   readonly files?: HostFiles;
+  /** Optional native upscaler backend (DLSS, FSR, XeSS, MetalFX); omitted on pure WebGPU Hosts. */
+  readonly upscaler?: Optional<NativeUpscaler>;
+  /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */
+  readonly input?: Optional<HostInput>;
 }
 
 /** One end of a message channel between the App Thread and a Task Pool Worker. */

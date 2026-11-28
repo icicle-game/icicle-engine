@@ -39,6 +39,7 @@ export {
   type PublishedResources,
   type RasterPassDeclaration,
   type RenderFeature,
+  type RenderFrameOptions,
   type RenderGraph,
   type RenderGraphOptions,
   type RenderPath,

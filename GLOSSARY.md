@@ -895,3 +895,33 @@ _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 **Scene Instance**:
 引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下。
 _Avoid_: Prefab instance, Nested scene, Model
+
+### 超分、自绘 UI 与桌面宿主
+
+**Desktop Host**:
+在 Node 进程里带原生窗口、输入与可选原生超分能力运行 App 的 Host，用于原生桌面游戏发行与真机图形预览。
+_Avoid_: Native host, Electron host, SDL host
+
+**Upscaler**:
+将低分辨率线性 HDR 场景颜色结合深度、运动矢量、亚像素抖动与反应掩码重建为目标显示分辨率的渲染部件，支持纯 WGSL 跨平台实现与宿主提供的原生后端。
+_Avoid_: Super resolution, Anti-aliasing, Scaler
+
+**Upscale Quality**:
+超分器的档位预设（如 `nativeAA`、`ultraQuality`、`quality`、`balanced`、`performance`、`ultraPerformance`），决定推荐的内部渲染分辨率、负 Mip 偏移与抖动周期。
+_Avoid_: Resolution preset, Scale mode
+
+**Motion Vectors**:
+与内部渲染分辨率对齐、不含相机抖动的屏幕空间像素位移场（上一帧位置减当前帧位置），供时域超分与重投影使用。
+_Avoid_: Velocity buffer（除非专指粒子物理速度）, Flow map
+
+**Reactive Mask**:
+逐像素标示“当前帧内容应抑制历史帧复用程度”的单通道掩码，用于半透明粒子、动态离屏纹理与世界空间 3D UI 防止时域拖影。
+_Avoid_: Alpha mask, Transparency mask
+
+**Host Input**:
+由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标与输入法候选框回传通道。
+_Avoid_: DOM events, Window events, Raw input
+
+**GPU UI**:
+完全经由 WebGPU 渲染管线绘制的引擎原生界面系统，同一套布局与控件树既可按显示分辨率叠加为屏幕空间 2D HUD，也可渲染至离屏图像贴附于三维网格成为世界空间 3D UI。
+_Avoid_: Web UI, DOM overlay, Canvas UI
