@@ -206,23 +206,31 @@ function availableUpscalersOf(
   return list;
 }
 
+function resolveRequestedBackend(
+  requested: "auto" | UpscalerKind,
+  nativeUpscaler: Optional<NativeUpscaler>,
+  adapterInfo: Optional<GPUAdapterInfo>,
+): Optional<UpscalerKind> {
+  if (requested === "none") return undefined;
+  if (requested === "wgsl-fsr" || requested === "wgsl-fsr1") return requested;
+  const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
+  if (requested === "auto") {
+    return nativeReady && nativeUpscaler ? nativeUpscaler.kind : "wgsl-fsr";
+  }
+  return nativeReady && nativeUpscaler && nativeUpscaler.kind === requested
+    ? nativeUpscaler.kind
+    : undefined;
+}
+
 function assertUpscalerAvailable(
   requested: "auto" | UpscalerKind,
   nativeUpscaler: Optional<NativeUpscaler>,
   adapterInfo: Optional<GPUAdapterInfo>,
 ): void {
-  if (
-    requested === "auto" ||
-    requested === "none" ||
-    requested === "wgsl-fsr" ||
-    requested === "wgsl-fsr1"
-  ) {
+  if (requested === "none" || resolveRequestedBackend(requested, nativeUpscaler, adapterInfo)) {
     return;
   }
   const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
-  if (nativeReady && nativeUpscaler && nativeUpscaler.kind === requested) {
-    return;
-  }
   const available = availableUpscalersOf(nativeUpscaler, adapterInfo);
   const reason = !nativeUpscaler
     ? "no native upscaler is loaded on this host"
@@ -251,19 +259,9 @@ function resolveUpscalingFor(
 }> {
   if (!options?.enabled) return undefined;
   const requested = options.backend ?? "auto";
-  if (requested === "none") return undefined;
-
+  const backend = resolveRequestedBackend(requested, nativeUpscaler, adapterInfo);
+  if (!backend) return undefined;
   const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
-  let backend: UpscalerKind;
-  if (requested === "wgsl-fsr" || requested === "wgsl-fsr1") {
-    backend = requested;
-  } else if (requested === "auto") {
-    backend = nativeReady && nativeUpscaler ? nativeUpscaler.kind : "wgsl-fsr";
-  } else if (nativeReady && nativeUpscaler && nativeUpscaler.kind === requested) {
-    backend = nativeUpscaler.kind;
-  } else {
-    return undefined;
-  }
 
   const quality: UpscaleQuality = options.quality ?? "quality";
   const sharpness = Math.max(0, Math.min(1, options.sharpness ?? 0));
@@ -302,6 +300,7 @@ function resolveUpscalingFor(
     renderSize: [renderWidth, renderHeight],
     upscaling: {
       backend,
+      ...(requested !== backend ? { requestedBackend: requested } : {}),
       quality,
       renderScale,
       sharpness,
@@ -697,6 +696,7 @@ const viewInfo = defineMethod({
               "directsr",
               "metalfx",
             ),
+            requestedBackend: schema.optional(schema.enum(...upscaleBackends)),
             quality: schema.enum(...upscaleQualities),
             renderScale: schema.number(),
             sharpness: schema.number(),
@@ -734,6 +734,9 @@ const viewInfo = defineMethod({
           ? {
               upscaler: {
                 backend: v.upscaling.backend,
+                ...(v.upscaling.requestedBackend !== undefined
+                  ? { requestedBackend: v.upscaling.requestedBackend }
+                  : {}),
                 quality: v.upscaling.quality,
                 renderScale: v.upscaling.renderScale,
                 sharpness: v.upscaling.sharpness,

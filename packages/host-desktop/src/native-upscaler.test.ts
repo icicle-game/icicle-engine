@@ -314,6 +314,13 @@ describe("desktop native upscaler adapter", () => {
     const okAuto = diagnoseDesktopUpscaler("auto", probe);
     expect(okAuto).toMatchObject({ requested: "auto", available: true, resolved: "xess" });
 
+    // Software adapter cannot run hardware native upscalers; auto resolves to wgsl-fsr and explicit native rejects.
+    const swXess = diagnoseDesktopUpscaler("xess", probe, { adapter: "software" });
+    expect(swXess.available).toBe(false);
+    expect(swXess.reason).toContain("software");
+    const swAuto = diagnoseDesktopUpscaler("auto", probe, { adapter: "software" });
+    expect(swAuto).toMatchObject({ requested: "auto", available: true, resolved: "wgsl-fsr" });
+
     // Live host probe: metalfx is never available on Linux/Windows; wgsl-fsr is always available.
     const liveProbe = probeDesktopUpscalers();
     const liveWgsl = diagnoseDesktopUpscaler("wgsl-fsr", liveProbe);

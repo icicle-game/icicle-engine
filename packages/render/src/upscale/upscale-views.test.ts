@@ -255,5 +255,18 @@ test("explicit unavailable backend rejects without fallback and preserves previo
   // Previous valid selection must stay untouched (no silent fallback or reset).
   expect(views.views[0]?.upscaling?.backend).toBe("wgsl-fsr");
 
+  // Auto reports both resolved backend and requestedBackend: "auto" in render.view_info.
+  await client.call("render.set_upscaling", {
+    enabled: true,
+    backend: "auto",
+    quality: "quality",
+  });
+  const autoInfo = await client.call("render.view_info", {});
+  expect(autoInfo.views[0]?.upscaler).toMatchObject({
+    backend: "wgsl-fsr",
+    requestedBackend: "auto",
+    quality: "quality",
+  });
+
   await app.dispose();
 });

@@ -793,14 +793,24 @@ test("rejecting an unavailable upscaler reverts selection, surfaces an overlay e
   flush();
   await vi.waitFor(() => {
     expect(host.upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
-    expect(host.overlayError()).toEqual({
+    expect(host.overlayError()).toMatchObject({
       appId: "edit",
       message: 'Upscaler "xess" is unavailable. Please choose another upscaler.',
     });
   });
+  const firstErrorId = host.overlayError()?.id;
+  expect(firstErrorId).toBeTypeOf("number");
   expect(report).toHaveBeenCalledWith(
     expect.objectContaining({ message: expect.stringContaining("xess") }),
   );
+
+  // Re-selecting the same unavailable backend emits a fresh error id so a dismissed banner re-opens.
+  host.upscaling.set({ backend: "xess", quality: "quality" });
+  flush();
+  await vi.waitFor(() => {
+    expect(host.upscaling.get()).toEqual({ backend: "wgslFsr", quality: "quality" });
+    expect(host.overlayError()?.id).toBeGreaterThan(firstErrorId as number);
+  });
 
   // Re-selecting a supported backend clears the overlay error.
   host.upscaling.set({ backend: "wgslFsr1", quality: "balanced" });

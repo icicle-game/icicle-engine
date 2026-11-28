@@ -260,9 +260,9 @@ export function controlViewport(
     mode: () => GizmoMode;
     preset: () => Preset;
     viewMode: () => ViewMode;
-    upscaling?: () => ViewportUpscaling;
-    onUpscalingApplied?: () => void;
-    onUpscalingError?: (previous: ViewportUpscaling, error: Error) => void;
+    upscaling?: Optional<() => ViewportUpscaling>;
+    onUpscalingApplied?: Optional<() => void>;
+    onUpscalingError?: Optional<(previous: ViewportUpscaling, error: Error) => void>;
     snap: (keys: PointerEvent) => Optional<SnapSteps>;
     grid: () => boolean;
     carried?: Optional<EditorCamera>;
@@ -477,6 +477,12 @@ export function controlViewport(
       effect: (setting) => {
         if (revertingUpscaling) {
           revertingUpscaling = false;
+          return;
+        }
+        if (
+          setting.backend === lastAppliedUpscaling.backend &&
+          setting.quality === lastAppliedUpscaling.quality
+        ) {
           return;
         }
         if (!upscalingTouched && setting.backend === "off") return;

@@ -161,13 +161,18 @@ function StatsView(props: { stats: ViewportStats }): JSX.Element {
 /** Lies over the canvas and takes no pointer events but its buttons', so the canvas gets them. */
 export function ViewportOverlay(props: {
   state: ViewportState;
-  error: Optional<{ readonly appId: string; readonly message: string }>;
+  error: Optional<{
+    readonly appId: string;
+    readonly message: string;
+    readonly id?: Optional<number>;
+  }>;
   /** The shown App's statistics while they are on; none hides them. */
   stats?: Optional<ViewportStats>;
   onShowConsole: () => void;
 }): JSX.Element {
   const [dismissed, setDismissed] = createSignal<string>();
-  const key = () => props.error && `${props.error.appId}\n${props.error.message}`;
+  const key = () =>
+    props.error && `${props.error.appId}\n${props.error.id ?? ""}\n${props.error.message}`;
   return (
     <div class="icicle-viewport-overlay">
       <Switch>

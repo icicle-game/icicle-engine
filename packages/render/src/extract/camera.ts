@@ -203,6 +203,8 @@ export function clipFromWorld({
 /** Resolved upscaling configuration active on a 3D CameraView this frame. */
 export interface ResolvedUpscaling {
   readonly backend: UpscalerKind;
+  /** Original requested backend when different from resolved `backend` (e.g. `"auto"`). */
+  readonly requestedBackend?: Optional<"auto" | UpscalerKind>;
   readonly quality: UpscaleQuality;
   readonly renderScale: number;
   readonly sharpness: number;

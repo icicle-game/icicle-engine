@@ -118,10 +118,14 @@ function summarizeHardware(vulkan: VulkanProbeResult): Optional<string> {
 export function diagnoseDesktopUpscaler(
   preference: "auto" | UpscalerKind,
   probe: DesktopUpscalerProbeSummary,
+  options?: { readonly adapter?: Optional<"hardware" | "software"> },
 ): DesktopUpscalerDiagnostic {
+  const isSoftwareAdapter = options?.adapter === "software";
   const availableBackends: UpscalerKind[] = [];
-  for (const backend of probe.upscalers.backends) {
-    if (backend.available) availableBackends.push(backend.kind);
+  if (!isSoftwareAdapter) {
+    for (const backend of probe.upscalers.backends) {
+      if (backend.available && backend.hardwareMatch) availableBackends.push(backend.kind);
+    }
   }
   availableBackends.push("wgsl-fsr", "wgsl-fsr1");
   const hardwareSummary = summarizeHardware(probe.vulkan);
@@ -136,17 +140,30 @@ export function diagnoseDesktopUpscaler(
     };
   }
   if (preference === "auto") {
+    const preferred = isSoftwareAdapter
+      ? undefined
+      : availableBackends.find((k) => k === probe.upscalers.preferredNative);
     return {
       requested: "auto",
       available: true,
-      resolved: probe.upscalers.preferredNative ?? "wgsl-fsr",
+      resolved: preferred ?? "wgsl-fsr",
       availableBackends,
       ...(hardwareSummary ? { hardwareSummary } : {}),
     };
   }
 
   const entry = probe.upscalers.backends.find((b) => b.kind === preference);
-  if (entry?.available) {
+  if (isSoftwareAdapter) {
+    return {
+      requested: preference,
+      available: false,
+      availableBackends,
+      reason: `Upscaler "${preference}" requires a hardware GPU adapter and cannot run with --adapter software. Available backends: ${availableBackends.join(", ")}. Please choose another upscaler.`,
+      ...(entry?.libraryName ? { libraryName: entry.libraryName } : {}),
+      ...(hardwareSummary ? { hardwareSummary } : {}),
+    };
+  }
+  if (entry?.available && entry.hardwareMatch) {
     return {
       requested: preference,
       available: true,
@@ -158,8 +175,10 @@ export function diagnoseDesktopUpscaler(
   }
 
   const baseReason =
-    entry?.reason ||
-    `Backend "${preference}" is not supported on platform "${probe.upscalers.platform}".`;
+    entry?.available && !entry.hardwareMatch
+      ? `GPU hardware does not match "${preference}" requirements`
+      : entry?.reason ||
+        `Backend "${preference}" is not supported on platform "${probe.upscalers.platform}".`;
   const libDetail = entry?.libraryName ? ` (expected library: ${entry.libraryName})` : "";
   const hwDetail = hardwareSummary ? ` on ${hardwareSummary}` : "";
   return {

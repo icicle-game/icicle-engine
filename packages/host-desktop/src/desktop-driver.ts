@@ -101,7 +101,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
   const adapter = options.adapter ?? "hardware";
   const upscalerPreference = options.upscaler ?? "auto";
   const probe = probeDesktopUpscalers(options.addon ?? undefined);
-  const upscalerDiagnostic = diagnoseDesktopUpscaler(upscalerPreference, probe);
+  const upscalerDiagnostic = diagnoseDesktopUpscaler(upscalerPreference, probe, { adapter });
   if (!upscalerDiagnostic.available) {
     throw new IcicleError(
       "icicle.bad_state",

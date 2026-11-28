@@ -249,6 +249,8 @@ export type ProtocolUpscaleQuality = UpscaleQuality;
 /** Active upscaler metadata reported per View by `render.view_info`. */
 export interface ViewUpscalerInfo {
   readonly backend: UpscalerKind;
+  /** Present when the requested selector differed from the active `backend` (e.g. `"auto"`). */
+  readonly requestedBackend?: Optional<"auto" | UpscalerKind>;
   readonly quality: UpscaleQuality;
   readonly renderScale: number;
   readonly sharpness: number;

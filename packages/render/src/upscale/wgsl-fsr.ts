@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type {
   Access,
   GpuSession,
@@ -265,7 +266,7 @@ const temporalFsrShader: ShaderSource = {
 
 /** Per-frame dispatch arguments for the pure WGSL temporal upscaler. */
 export interface WgslFsrDispatch {
-  readonly viewId?: string;
+  readonly viewId?: Optional<string>;
   readonly color: GraphTexture;
   readonly depth: GraphTexture;
   readonly motionVectors: GraphTexture;

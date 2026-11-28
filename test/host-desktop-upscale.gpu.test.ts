@@ -7,7 +7,7 @@ import {
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
-import { createDesktopHost } from "@icicle-engine/host-desktop";
+import { createDesktopHost, runDesktopApp } from "@icicle-engine/host-desktop";
 import {
   type BakedMesh,
   camera3d,
@@ -102,4 +102,42 @@ test("desktopHost drives RenderPlugins with upscaling enabled, falling back clea
     await app.dispose();
     handle.dispose();
   }
+});
+
+test("runDesktopApp applies upscaleQuality/upscaleSharpness and rejects unavailable explicit native backends", async () => {
+  const GamePlugin = definePlugin({
+    name: "acme.desktopDriverGame",
+    requires: [RenderPlugins, DesktopSceneAssets],
+    register: [],
+  });
+
+  const okResult = await runDesktopApp({
+    game: GamePlugin,
+    headless: true,
+    adapter: "software",
+    width: 320,
+    height: 180,
+    upscaler: "wgsl-fsr",
+    upscaleQuality: "performance",
+    upscaleSharpness: 0.4,
+    maxFrames: 2,
+    fixedDt: 1 / 60,
+    presentEachFrame: true,
+  });
+  expect(okResult.ok).toBe(true);
+  expect(okResult.upscalerDiagnostic).toMatchObject({
+    requested: "wgsl-fsr",
+    available: true,
+    resolved: "wgsl-fsr",
+  });
+
+  await expect(
+    runDesktopApp({
+      game: GamePlugin,
+      headless: true,
+      adapter: "software",
+      upscaler: "metalfx",
+      maxFrames: 1,
+    }),
+  ).rejects.toMatchObject({ kind: "icicle.bad_state", path: "upscaler" });
 });

@@ -42,14 +42,15 @@ try {
   // A status line from the App itself, which a production build, with no Relay, still has.
   const app = createInspectionClient(connect("main"));
 
-  let lastValidBackend = "off";
-  const syncControlDisabled = (backend: string) => {
+  type ShowcaseUpscalerChoice = "off" | "auto" | UpscalerKind;
+  let lastValidBackend: ShowcaseUpscalerChoice = "off";
+  const syncControlDisabled = (backend: ShowcaseUpscalerChoice) => {
     if (qualitySelect) qualitySelect.disabled = backend === "off";
     if (sharpnessInput) sharpnessInput.disabled = backend === "off";
   };
 
   const applyUpscaling = async () => {
-    const backend = upscalerSelect?.value ?? "off";
+    const backend = (upscalerSelect?.value ?? "off") as ShowcaseUpscalerChoice;
     const quality = (qualitySelect?.value ?? "quality") as UpscaleQuality;
     const sharpness = Number(sharpnessInput?.value ?? "0.35");
     if (sharpnessValue) sharpnessValue.textContent = sharpness.toFixed(2);
@@ -61,7 +62,7 @@ try {
         await app.call("render.set_upscaling", {
           window: "main",
           enabled: true,
-          backend: backend as "auto" | UpscalerKind,
+          backend,
           quality,
           sharpness,
         });
@@ -114,11 +115,12 @@ try {
     const { "icicle.render.instances": instances, "icicle.render.sprites": sprites } = counters;
     const mainView = info.views.find((v) => v.window === "main");
     const display = mainView ? `${mainView.viewport[2]}x${mainView.viewport[3]}` : "";
+    const via = mainView?.upscaler?.requestedBackend
+      ? ` via ${mainView.upscaler.requestedBackend}`
+      : "";
     const upscaleText = mainView?.upscaler
-      ? `, upscale: ${mainView.upscaler.backend} (${mainView.upscaler.quality}, ${mainView.renderSize?.[0]}x${mainView.renderSize?.[1]} -> ${display})`
-      : display
-        ? `, native ${display}`
-        : "";
+      ? `, upscale: ${mainView.upscaler.backend}${via} (${mainView.upscaler.quality}, ${mainView.renderSize?.[0]}x${mainView.renderSize?.[1]} -> ${display})`
+      : "";
     show(`Running: frame ${frame}, ${instances} instances, ${sprites} sprites${upscaleText}.`);
   };
   await report();
