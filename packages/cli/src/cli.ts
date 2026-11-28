@@ -35,6 +35,7 @@ import {
   toRunError,
 } from "@icicle-engine/host-node";
 import { copyProjectTemplate, writeWhole } from "@icicle-engine/node-io";
+import { createGpuEditorPlugin } from "@icicle-engine/ui";
 
 export interface Io {
   readonly stdout: { write(text: string): unknown };
@@ -55,9 +56,10 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "migrate") return await migrate(rest, io);
     if (command === "bake") return await bakeCommand(rest, io);
     if (command === "new") return await newProject(rest, io);
-    if (command === "desktop") return await desktopCommand(rest, io);
+    if (command === "desktop") return await desktopCommand(rest, io, false);
+    if (command === "editor") return await desktopCommand(rest, io, true);
     throw usage(
-      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new or desktop.`,
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.`,
     );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
@@ -386,7 +388,7 @@ const desktopUpscaleQualityChoices = [
   "ultraPerformance",
 ] as const;
 
-async function desktopCommand(args: string[], io: Io): Promise<number> {
+async function desktopCommand(args: string[], io: Io, withEditor: boolean): Promise<number> {
   const { values, positionals } = parseArgs({
     args: withHttpDefault(args),
     allowPositionals: true,
@@ -402,11 +404,13 @@ async function desktopCommand(args: string[], io: Io): Promise<number> {
       width: { type: "string" },
       height: { type: "string" },
       title: { type: "string" },
+      theme: { type: "string" },
       http: { type: "string" },
       "read-only": { type: "boolean" },
     },
   });
   const adapter = oneOf("adapter", values.adapter, ["hardware", "software"]);
+  const theme = oneOf("theme", values.theme, ["dark", "light"]);
   const upscaler = oneOf("upscaler", values.upscaler, desktopUpscalerChoices) as Optional<
     "auto" | UpscalerKind
   >;
@@ -452,7 +456,8 @@ async function desktopCommand(args: string[], io: Io): Promise<number> {
         fixedDt: seconds("dt", values.dt),
         width: integer("width", values.width),
         height: integer("height", values.height),
-        title: values.title,
+        title: values.title ?? (withEditor ? "Icicle GPU Editor" : undefined),
+        extraPlugins: withEditor ? [createGpuEditorPlugin(theme ? { theme } : {})] : undefined,
         http: port === undefined ? undefined : { port: Number(port) },
         readOnly: values["read-only"],
         signal: controller.signal,

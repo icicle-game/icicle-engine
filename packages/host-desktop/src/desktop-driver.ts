@@ -58,6 +58,8 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly http?: Optional<{ readonly port?: Optional<number> }>;
   /** Restricts the Inspection Protocol endpoint to read-only methods. */
   readonly readOnly?: Optional<boolean>;
+  /** Optional extra Plugins appended to the App (e.g. the self-hosted GPU Editor workbench). */
+  readonly extraPlugins?: Optional<readonly AnyPlugin[]>;
   /** Optional abort signal to stop the real-time loop cleanly. */
   readonly signal?: Optional<AbortSignal>;
   /** Optional callback invoked once the HTTP inspection server is listening. */
@@ -136,7 +138,12 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       })
     : undefined;
 
-  const plugins = [addressedInspectionPlugin, ...(assetPlugin ? [assetPlugin] : []), plugin];
+  const plugins = [
+    addressedInspectionPlugin,
+    ...(assetPlugin ? [assetPlugin] : []),
+    plugin,
+    ...(options.extraPlugins ?? []),
+  ];
   const app = createApp({
     plugins,
     host: desktop.host,

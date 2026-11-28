@@ -958,7 +958,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new or desktop.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.',
     },
   ]);
 });
@@ -1334,5 +1334,31 @@ describe("desktop command", () => {
     expect(err.errors[0]?.path).toBe("upscaler");
     expect(err.errors[0]?.message).toContain("metalfx");
     expect(err.errors[0]?.message).toContain("wgsl-fsr");
+  });
+
+  test("editor command validates --theme and enforces strict upscaler rejection without silent fallback", async () => {
+    const badTheme = await icicle("editor", game, "--theme", "neon");
+    expect(badTheme.code).toBe(2);
+
+    const unavailable = await icicle(
+      "editor",
+      game,
+      "--headless",
+      "--adapter",
+      "software",
+      "--upscaler",
+      "metalfx",
+      "--frames",
+      "1",
+    );
+    expect(unavailable.code).not.toBe(0);
+    const err = JSON.parse(unavailable.stdout) as {
+      ok: boolean;
+      errors: { kind: string; path?: string; message: string }[];
+    };
+    expect(err.ok).toBe(false);
+    expect(err.errors[0]?.kind).toBe("icicle.bad_state");
+    expect(err.errors[0]?.path).toBe("upscaler");
+    expect(err.errors[0]?.message).toContain("metalfx");
   });
 });

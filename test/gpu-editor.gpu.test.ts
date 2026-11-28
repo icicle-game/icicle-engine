@@ -1,3 +1,4 @@
+import { main as icicleCliMain } from "@icicle-engine/cli";
 import {
   createApp,
   createInspectionClient,
@@ -284,4 +285,37 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
   } finally {
     await app.dispose();
   }
+});
+
+test("icicle editor launches a real 3D Project on native GLFW with the self-hosted GPU Editor", async () => {
+  let stdout = "";
+  let stderr = "";
+  const code = await icicleCliMain(
+    [
+      "editor",
+      "examples/virtual-geometry",
+      "--headless",
+      "--adapter",
+      activeAdapter,
+      "--frames",
+      "2",
+      "--dt",
+      "1/60",
+    ],
+    {
+      stdout: { write: (text: string) => (stdout += text) },
+      stderr: { write: (text: string) => (stderr += text) },
+    },
+  );
+  expect(code, stderr).toBe(0);
+  const result = JSON.parse(stdout) as {
+    ok: boolean;
+    host: string;
+    frames: number;
+    rendererName: string;
+  };
+  expect(result.ok).toBe(true);
+  expect(result.host).toBe("desktop");
+  expect(result.frames).toBe(2);
+  expect(result.rendererName).toContain("glfw");
 });

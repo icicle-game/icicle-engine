@@ -7,6 +7,7 @@
   },
   "include": ["**/*.ts", "../vitest.config.ts"],
   "references": [
+    { "path": "../packages/cli" },
     { "path": "../packages/core" },
     { "path": "../packages/editor" },
     { "path": "../packages/gpu" },

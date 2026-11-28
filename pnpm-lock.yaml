@@ -546,6 +546,9 @@ importers:
       '@icicle-engine/node-io':
         specifier: workspace:^
         version: link:../node-io
+      '@icicle-engine/ui':
+        specifier: workspace:^
+        version: link:../ui
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

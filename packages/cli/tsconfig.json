@@ -10,6 +10,7 @@
     { "path": "../core" },
     { "path": "../host-desktop" },
     { "path": "../host-node" },
-    { "path": "../node-io" }
+    { "path": "../node-io" },
+    { "path": "../ui" }
   ]
 }
