@@ -57,7 +57,7 @@ export type StartError =
 
 /** A name, the same in every language. */
 const productName = "icicle editor";
-const productVersion = "v0.6.1";
+const productVersion = "v0.6.2";
 const defaultProjectName = "my-game";
 
 /** Splits a path so CSS can ellipsize its middle while keeping the leaf directory name visible. */
