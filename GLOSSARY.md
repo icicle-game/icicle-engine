@@ -422,6 +422,10 @@ _Avoid_: Timeline（那是动画 Panel）, Trace（Trace 指空间查询）, Per
 Editor 命令注册表里的一项操作，有固定的 id；菜单、按钮、右键菜单、快捷键和 Command Palette 都由它生成，并经同一个入口运行。它不是 ECS 的 Commands。
 _Avoid_: Action, Command（Commands 是 ECS 概念）, Menu item, Shortcut
 
+**Message Catalog**:
+Editor 界面文案的类型化来源：每种界面语言一份，en-US 是源，其他语言必须逐条对应；Editor 显示给人看的每段自写文字都取自它。
+_Avoid_: String table, Resource bundle, Translation file, Localization strings
+
 **Command Palette**:
 按标题、所在菜单或 id 搜索并运行可见 Editor Command 的弹出列表。
 _Avoid_: Quick open, Command bar, Omnibox, Launcher

@@ -36,13 +36,13 @@ y=900  └───────────────────────�
 
 | 区 | 内容（从左到右） | 尺寸与规则 |
 |---|---|---|
-| 左 | **主菜单按钮**：应用标志（20 px 单色字形）本身就是汉堡按钮，Tooltip "Main menu (Alt)"，单按 Alt 或 F10 也打开；菜单是 File / Edit / Entity / View / Window / Help 六个子菜单，每一项都是 Editor Command | 40×40，占满头部高度 |
+| 左 | **主菜单按钮**：应用标志（20 px 单色字形）本身就是汉堡按钮，Tooltip 标题 "Main Menu"、快捷键 "Alt"，单按 Alt 或 F10 也打开；菜单是 File / Edit / Entity / View / Window / Help 六个子菜单，每一项都是 Editor Command | 40×40，占满头部高度 |
 |  | **Project 按钮** `my-game ▾`：Recent Projects、Open Project…、New Project…、Reveal in File Manager、Close Project（回到起始界面） | 高 28，文字 `type.bodyStrong`，最宽 200，超出省略 |
 |  | `/` 分隔（三级文字色）+ **Scene 按钮** `main.iscene ●`：点开列出 Project 里的 `.iscene`（`asset.list`）；有未保存的修改时名字后跟 6 px 圆点，用二级文字色而不是强调色 | 文字最宽 240 |
 | 中 | **Play 段控件** `[▶ Play \| ⏸ Pause \| ⏭ Step]`：三段 32×28，只圆外侧两角；以窗口而不是剩余空间水平居中，所以永远不动 | 96×28，x = W/2 − 48 |
 |  | **Play 状态标签**：挂在段控件右侧 8 px，不参与居中：Edit 时不显示；`Playing · 00:12.4`、`Paused · frame 742`，等宽数字，二级文字色 | 最宽 160 |
 | 右 | **Command Palette 入口**：画成搜索框（`surface.input` 底，`radius.sm`），占位文字 "Search commands"，右侧键帽 "Ctrl K"；点击打开 Command Palette（居中、贴头部下沿 8 px，宽 `min(0.62·W, 600)`） | 240×28；窗口宽 < 1440 时缩成 28×28 的搜索图标 |
-|  | **Layout 切换器** `▦ Default ▾`：下拉菜单列出 Layout 预设、用户的 Named Layout，分隔线后是 Save Layout As…、Reset to "Default"、Delete Layout…；当前 Layout 与所应用的那个不同时名字后加 "•" | 最宽 120；窗口宽 < 1200 时只留图标 |
+|  | **Layout 切换器** `▦ Default ▾`：下拉菜单列出 Layout 预设、用户的 Named Layout，分隔线后是 Save Layout As…、Reset to “Default”、Delete Layout…；当前 Layout 与所应用的那个不同时名字后加 "•" | 最宽 120；窗口宽 < 1200 时只留图标 |
 |  | **主题切换** `◐`：运行不带参数的 `view.theme`，即 ADR-0060 的主题 Quick Pick（上下移动实时预览，Enter 确认，Esc 还原）；Quick Pick 末尾两项是 Edit Theme…（`view.edit-theme`）与 New Theme…（`view.new-theme`） | 28×28 |
 |  | **Settings** `⚙`（Ctrl+,），打开 Settings 模态框 | 28×28 |
 |  | **窗口控制** 最小化 / 最大化·还原 / 关闭：占满头部高度，关闭悬停时用错误色底、白色图标 | 各 46×40，贴右边 |
@@ -209,7 +209,7 @@ Viewport image 1004 x 580 (Viewport group 1004 x 612 minus the 32 tab strip)
 | Inspector，没有选中 | 检视当前 Scene：标题是 Scene 名，下面是 World 里有 schema 的 Resource 卡片（环境、渲染、物理设置等，`world.get_resources` / `world.insert_resources` + `scene.schema`）；标题下一行三级文字 "No selection — showing scene settings" |
 | Inspector，选中多个 | 显示共同的 Component，不同的值显示为混合态（细节由 Inspector 的票定） |
 | Hierarchy，场景为空 | "No entities in this scene." · Create Empty（Ctrl+N）· Add from Assets… |
-| Viewport，场景为空 | 只有 Ground Grid；底部居中一行三级文字 "Empty scene — drag an asset here or press Ctrl+N"，出现第一个 Entity 后消失 |
+| Viewport，场景为空 | 只有 Ground Grid；底部居中一行三级文字 "Empty scene — drag an asset here or create an entity (Ctrl+N)"，出现第一个 Entity 后消失 |
 | Viewport，没有打开 Scene（Project 没有起始 Scene） | 居中："No scene open." · Open Scene… · New Scene |
 | Game，没在运行 | 居中："Not playing." · 主按钮 `▶ Play  F5` |
 | Assets，空文件夹 | "This folder is empty." · Import… · Reveal in File Manager |
