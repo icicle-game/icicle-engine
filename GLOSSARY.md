@@ -969,3 +969,15 @@ _Avoid_: DOM events, Window events, Raw input
 **GPU UI**:
 完全经由 WebGPU 渲染管线绘制的引擎原生界面系统，同一套布局与控件树既可按显示分辨率叠加为屏幕空间 2D HUD，也可渲染至离屏图像贴附于三维网格成为世界空间 3D UI。
 _Avoid_: Web UI, DOM overlay, Canvas UI
+
+**UI Layer**:
+GPU UI 绘制次序的固定分层：基础树、浮层、Toast、Tooltip、拖拽预览，后者永远画在前者之上；浮层一层内按打开先后叠放。
+_Avoid_: z-index, Z order, Stacking context
+
+**Portal**:
+逻辑上属于某个节点、却作为单独的根在更高 UI Layer 里布局与绘制的一棵 UI 子树，按锚点定位，不受祖先裁剪；菜单、弹出层、模态框、Tooltip 都是 Portal。
+_Avoid_: Popup root, Overlay node, Floating element
+
+**Build Boundary**:
+UI 树里一棵按依赖复用的子树：依赖没变时重建整棵树也直接沿用上次构建的结果。
+_Avoid_: Memo, Component, Dirty region
