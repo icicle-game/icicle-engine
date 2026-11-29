@@ -40,7 +40,7 @@
 |---|---|---|---|
 | `ui` | Inter → Noto Sans SC → 系统回退 | light | `tnum`（ADR-0058："数字一律等宽数字"） |
 | `mono` | JetBrains Mono → Noto Sans SC → 系统回退 | light | 无（`calt` 保持字体默认） |
-| `icon` | 图标体系的 ADR（editor-icons）构建的 `icicle-icons.ttf`，放在 `packages/text/fonts/`，没有回退 | none，亚像素档位固定为 0，不经 shaping（码点经 `itx_glyph_for` 直接得到 glyph id） | 无 |
+| `icon` | ADR-0065 构建的 `icicle-icons.ttf`，放在 `packages/text/fonts/`，没有回退 | none，亚像素档位固定为 0，不经 shaping（码点经 `itx_glyph_for` 直接得到 glyph id） | 无 |
 
 - **按脚本分段**：先按 Unicode Script 把文字切成段，Common 与 Inherited 类字符并入前一段（在开头时并入后一段）。每段选回退链里第一个能覆盖该段全部"强"字符的 Face；段里的 Common 字符也用这个 Face，它没有该字形时才逐字往后找。所以 `“中文”` 的引号取 Noto 的全角字形，`Hello “world”` 的引号取 Inter 的。`lang` 以 `zh` 开头时，`“”‘’…—·` 无论挨着什么都取 CJK Face，满足界面文案 ADR 对 zh-CN 标点的要求：`无法保存“main.iscene”` 的引号是全宽的。所有 Face 都缺的字画成主 Face 的 `.notdef`，并记进缺字表。
 - **系统回退是 Host 的可选能力**：`Host.fontFallback?: (codePoint: number) => Promise<Optional<HostFontFile>>`，其中 `HostFontFile = { bytes: Uint8Array; index: number; name: string; path: string }`。
@@ -193,7 +193,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 ## Consequences
 
 - 修订 ADR-0056：动态字形图集改为 Text Engine 加本文的 Glyph Atlas，"浏览器与桌面视觉一致"从此在文字上逐字节成立。修订 ADR-0057：原生插件不再链接 FreeType，`font_rasterizer.cpp`、`fnRasterizeGlyph`、`getFontStatus` 与 `isSafeTrustedFontFile` 删除；`icicle editor-shot` 不再需要原生插件就能出真字。
-- 修订图标体系的 ADR（editor-icons）：图标字体和界面字体一样由 Text Engine 加载，桌面不再走原生 FreeType，浏览器也不再走 `FontFace` + Canvas2D；`HostFontFamily` 已删除，`icon` 是 Text Engine 的字族 id；纯 Node 测试里图标也能画出真字形。图集键为（Instance，glyphId，字号 26.6，0）。
+- ADR-0065（图标体系）与本文一致：图标字体和界面字体一样由 Text Engine 加载，桌面不再走原生 FreeType，浏览器也不再走 `FontFace` + Canvas2D；`HostFontFamily` 已删除，`icon` 是 Text Engine 的字族 id；纯 Node 测试里图标也能画出真字形。图集键为（Instance，glyphId，字号 26.6，0）。
 - ADR-0060 的 `type.*` Token 直接是 `TextStyle` 值；`theme.ts` 里的字号偏移随 Token 化一起消失。
 - 新包 `packages/text`，包图允许边 `text: ["core"]`，`ui` 增加 `text`。`core` 的 Host 接口去掉光栅器，新增可选的 `fontFallback`。
 - 每个 JS realm 启动时要编译一次约 1.2 MB 的 wasm，并把约 5.1 MB 字体拷进 WASM 内存。桌面进程只做一次，各 App 共享；浏览器每个 Worker 各做一次。
