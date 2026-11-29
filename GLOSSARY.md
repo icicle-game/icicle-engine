@@ -350,6 +350,10 @@ _Avoid_: Handle, Manipulator, Widget
 Editor 中可停靠的一块界面，有固定的 Panel Id，同时只有一个。
 _Avoid_: Window, Tool window, Pane
 
+**Island**:
+Editor 里一个停靠的 Panel 组画成的圆角面：与相邻的岛之间留缝隙露出窗口底色，岛内不画外框，层级靠底色深浅区分。
+_Avoid_: Card, Frame, Box
+
 **Layout**:
 Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
