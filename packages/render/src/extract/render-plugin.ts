@@ -1289,8 +1289,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     ];
   },
   async start({ registry, world, host, onStep }, { width, height }) {
-    const { gpu } = host;
-    if (!gpu) return;
+    const { gpu, gpuDevice } = host;
+    if (!gpu && !gpuDevice) return;
+    /** A GPU Session on the Host's Shared Device when it lends one, else on a device of its own. */
+    const newSession = async (generation = 1) =>
+      createGpuSession(gpuDevice ? await gpuDevice() : (gpu as GPU), { generation });
     // Writes between frames move the Change Feed cursor; a Step's or Redraw's own writes are in its frame.
     const feed = changeFeed(world);
     let stepped = feed.cursor();
@@ -1460,8 +1463,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         ]);
         rebuilt = rebuilt.then(async () => {
           try {
-            const next = await createGpuSession(gpu, { generation: session.generation + 1 });
-            if (disposed.has(world)) return next.device.destroy();
+            const next = await newSession(session.generation + 1);
+            if (disposed.has(world)) return next.dispose();
             const { enabled, frames } = current;
             current = open(next);
             current.enabled = enabled;
@@ -1484,7 +1487,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       return state;
     };
     let rebuilt = Promise.resolve();
-    current = open(await createGpuSession(gpu));
+    current = open(await newSession());
     world.insertResource(
       RenderViews,
       createRenderViews({ windows: new Map(), paths: [] }, windows, {
@@ -1502,7 +1505,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   },
   dispose({ world }) {
     disposed.add(world);
-    world.resource(Renderer)?.session.device.destroy();
+    world.resource(Renderer)?.session.dispose();
   },
 });
 

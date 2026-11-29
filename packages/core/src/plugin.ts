@@ -34,6 +34,11 @@ export type PresentationTarget = Pick<
   present?(): void;
 };
 
+/** The Window Textures other Apps on the Shared Device render to, as an App's Host lends them. */
+export interface WindowTextures {
+  get(appId: string, window: string): Optional<GPUTexture>;
+}
+
 /** Resize edge or corner for interactive frameless window resizing. */
 export type HostWindowResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
@@ -67,6 +72,17 @@ export interface Host {
   readonly timeOrigin?: number;
   /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
   readonly gpu?: GPU;
+  /**
+   * The Shared Device the Host lends every App's GPU Session instead of `gpu`; the App never
+   * destroys it. After it is lost the Host lends a new one, which each App borrows as it rebuilds.
+   */
+  readonly gpuDevice?: () => Promise<GPUDevice>;
+  /**
+   * Window Textures of the Apps on the same Shared Device, by appId and Window id: the texture the
+   * Window last rendered to, premultiplied and display-encoded `rgba8unorm`, or undefined when it
+   * has none. A UI image node samples one with `windowTexture`.
+   */
+  readonly windowTextures?: WindowTextures;
   /**
    * Where the App presents each Window's frames, by Window id, `main` the one the App started
    * with. The Host may add and delete entries while the App runs; render.add_window reads the

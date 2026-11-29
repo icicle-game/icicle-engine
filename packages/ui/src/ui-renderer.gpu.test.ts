@@ -1159,3 +1159,61 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     await app.dispose();
   });
 });
+
+test("an image node blends the Window Texture it shows as premultiplied", async () => {
+  let shown: Optional<GPUTexture>;
+  const images = new Map<string, Uint8Array>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    windowTextures: {
+      get: (app, window) => (app === "game" && window === "main" ? shown : undefined),
+    },
+    async writeImage(path, image) {
+      images.set(path, new Uint8Array(image.data));
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, UiPlugin],
+    host,
+    configure: { "icicle.render": { width: 8, height: 8 } },
+  });
+  await app.start();
+  const { device } = (app.world.resource(Renderer) as Renderer).session;
+  shown = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  // Red at half coverage, premultiplied.
+  device.queue.writeTexture({ texture: shown }, new Uint8Array([128, 0, 0, 128]), {}, [1, 1]);
+  app.world.spawn(...uiHudCamera(), [Transform, {}]);
+  const root: UiNode = {
+    id: "root",
+    kind: "box",
+    style: { width: "100%", height: "100%", backgroundColor: [1, 1, 1, 1] },
+    children: [
+      {
+        id: "viewport",
+        kind: "image",
+        windowTexture: { app: "game", window: "main" },
+        style: { width: "100%", height: "100%" },
+      },
+    ],
+  };
+  (app.world.resource(UiRuntime) as UiRuntime).setWindowUi("main", new UiTree(root, 8, 8));
+  const client = createInspectionClient(serveInspection(app));
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+  const { path } = await client.call("render.screenshot", {});
+  const [r, g, b] = pixelAt(images.get(path) as Uint8Array, 8, 4, 4);
+  // Premultiplied red over white: full red, half green and blue. Taken as straight it would be 191.
+  expect(r).toBeGreaterThanOrEqual(254);
+  expect(Math.abs(g - 128)).toBeLessThanOrEqual(1);
+  expect(Math.abs(b - 128)).toBeLessThanOrEqual(1);
+  await app.dispose();
+});

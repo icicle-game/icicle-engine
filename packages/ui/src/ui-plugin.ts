@@ -452,6 +452,7 @@ export const UiPlugin: Plugin = definePlugin({
         session,
         views,
         atlas: runtime.atlas,
+        windowTextures: host.windowTextures,
         surfaceFor: (view) =>
           runtime.surfaceFor(view, (camera) => {
             const cam = w.get(camera, Camera);

@@ -118,6 +118,11 @@ export interface UiNode {
   placeholder?: Optional<string>;
   tooltip?: Optional<UiTooltip>;
   texture?: Optional<GPUTexture>;
+  /**
+   * For an image node: the Window Texture of another App on the Shared Device to show, looked up
+   * each frame through `Host.windowTextures`; stretched to the node until the Window has its size.
+   */
+  windowTexture?: Optional<{ readonly app: string; readonly window: string }>;
   /** Optional GPU anti-aliased vector strokes drawn inside this node's bounds. */
   vectorPaths?: Optional<readonly UiVectorStroke[]>;
   /** Optional GPU anti-aliased SDF filled triangles drawn inside this node's bounds. */

@@ -236,6 +236,7 @@ export {
   type SystemPlacement,
   type TaskPort,
   type TaskWorker,
+  type WindowTextures,
 } from "./plugin.ts";
 export {
   noProjectManifestHint,

@@ -1,4 +1,4 @@
-import type { Nullable, Optional } from "@icicle-engine/core";
+import type { Nullable, Optional, WindowTextures } from "@icicle-engine/core";
 import type {
   GpuSession,
   GraphTexture,
@@ -45,6 +45,8 @@ export interface UiRendererOptions {
   readonly atlas?: Optional<GlyphAtlas>;
   /** Resolves the `UiSurface` to draw for `view`; returning undefined draws nothing for that view. */
   readonly surfaceFor: (view: CameraView) => Optional<UiSurface>;
+  /** Where image nodes' `windowTexture` is looked up; without it they show only their background. */
+  readonly windowTextures?: Optional<WindowTextures>;
 }
 
 export interface UiRenderer {
@@ -69,7 +71,7 @@ struct UiInstance {
   uv_rect: vec4f,      // u0, v0, u1, v1 (kind 7 triangle: x2, y2, 0, 0)
   color: vec4f,        // sRGB RGBA (or sphere albedo for kind 6)
   border_color: vec4f, // sRGB RGBA (or sphere metallic, roughness, shadingModel, 0 for kind 6)
-  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow,6=sphere,7=triangle), w: topHighlight
+  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow,6=sphere,7=triangle,8=premultiplied tex), w: topHighlight
   nine_slice: vec4f,   // left, top, right, bottom (px)
   tex_size: vec4f,     // texW, texH, shadowBlur or backdropBlur, shadowOffsetY
 }
@@ -283,9 +285,11 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
       discard;
     }
 
-    if (kind == 2u) {
+    if (kind == 2u || kind == 8u) {
       let tex = textureSampleLevel(icon_tex, ui_sampler, in.uv, 0.0);
-      out_color = vec4f(tex.rgb * inst.color.rgb, tex.a * inst.color.a * fill_cov);
+      // The output premultiplies again, so a premultiplied texture is made straight first.
+      let rgb = select(tex.rgb, tex.rgb / max(tex.a, 1e-6), kind == 8u);
+      out_color = vec4f(rgb * inst.color.rgb, tex.a * inst.color.a * fill_cov);
     } else if (kind == 3u) {
       let su = map_nine_slice(in.local_pos.x, inst.rect.z, inst.nine_slice.x, inst.nine_slice.z, inst.tex_size.x);
       let sv = map_nine_slice(in.local_pos.y, inst.rect.w, inst.nine_slice.y, inst.nine_slice.w, inst.tex_size.y);
@@ -446,6 +450,7 @@ function buildUiInstances(
   viewportH: number,
   clearColor: Optional<readonly [number, number, number, number]>,
   uiScale = 1,
+  windowTextures?: Optional<WindowTextures>,
 ): {
   readonly data: Float32Array;
   readonly batches: readonly DrawBatch[];
@@ -475,7 +480,7 @@ function buildUiInstances(
     borderColor: UiColor,
     radius: number,
     borderWidth: number,
-    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7,
+    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
     nineSlice: readonly [number, number, number, number] = [0, 0, 0, 0],
     texSize: readonly [number, number, number, number] = [1, 1, 0, 0],
     topHighlight = 0,
@@ -542,6 +547,8 @@ function buildUiInstances(
     const { node, x, y, width, height, contentX, contentY, clipRect, effectiveOpacity } = item;
     if (effectiveOpacity <= 0) return;
     const style = node.style ?? {};
+    const shown = node.kind === "image" ? node.windowTexture : undefined;
+    const windowTexture = shown && windowTextures?.get(shown.app, shown.window);
     const isHovered = inputState?.hoveredId === node.id;
     const isActive = inputState?.activeId === node.id;
     const isFocused = inputState?.focusedId === node.id;
@@ -592,6 +599,18 @@ function buildUiInstances(
         0,
         0,
         6,
+      );
+    } else if (windowTexture) {
+      pushInstance(
+        clipRect,
+        windowTexture,
+        [x, y, width, height],
+        style.uvRect ?? [0, 0, 1, 1],
+        applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity),
+        [0, 0, 0, 0],
+        radius,
+        0,
+        8,
       );
     } else if (node.kind === "image" && node.texture) {
       const tint = applyOpacity(style.color ?? [1, 1, 1, 1], effectiveOpacity);
@@ -793,6 +812,7 @@ export function createUiRenderer({
   views,
   atlas = new GlyphAtlas(),
   surfaceFor,
+  windowTextures,
 }: UiRendererOptions): UiRenderer {
   const { device } = session;
 
@@ -920,7 +940,15 @@ export function createUiRenderer({
       const scaleX = vw / logicalW;
       const scaleY = vh / logicalH;
 
-      const built = buildUiInstances(surface, atlas, logicalW, logicalH, view.clearColor, uiScale);
+      const built = buildUiInstances(
+        surface,
+        atlas,
+        logicalW,
+        logicalH,
+        view.clearColor,
+        uiScale,
+        windowTextures,
+      );
       const wantSeparate = Boolean(surface.separateOutput || surface.publishOverlay);
       const canBlurBackdrop =
         built.usesBackdropBlur &&
