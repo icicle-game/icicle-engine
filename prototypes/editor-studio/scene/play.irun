@@ -1,0 +1,34 @@
+format = "icicle.run@1"
+
+# Play App frame for the Game view: 1004x580 (1600x900 shell) and 1864x1016 (2560x1440),
+
+[[steps]]
+frame = 0
+call = "render.set_window_size"
+[steps.params]
+width = 1004
+height = 580
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 400
+call = "render.screenshot"
+[steps.params]
+name = "play-1004x580"
+
+[[steps]]
+frame = 401
+call = "render.set_window_size"
+[steps.params]
+width = 1864
+height = 1016
+
+[[steps]]
+frame = 440
+call = "render.screenshot"
+[steps.params]
+name = "play-1864x1016"
+

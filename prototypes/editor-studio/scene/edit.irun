@@ -1,0 +1,98 @@
+format = "icicle.run@1"
+
+# Edit App frame for the Viewport cell: 1004x580 (1600x900 shell) and 1864x1016 (2560x1440),
+# toon-mascot (entity 12) highlighted in viewport.selection.
+
+[[steps]]
+frame = 0
+call = "render.set_window_size"
+[steps.params]
+width = 1004
+height = 580
+
+[[steps]]
+frame = 2
+call = "render.set_highlight"
+[steps.params]
+entities = [12]
+color = [0.953, 0.510, 0.114, 1]
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 60
+call = "render.screenshot"
+[steps.params]
+name = "edit-1004x580"
+
+[[steps]]
+frame = 61
+call = "render.set_window_size"
+[steps.params]
+width = 1864
+height = 1016
+
+[[steps]]
+frame = 100
+call = "render.screenshot"
+[steps.params]
+name = "edit-1864x1016"
+
+
+[[steps]]
+frame = 101
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/chrome.imaterial"
+size = 128
+
+[[steps]]
+frame = 102
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/emissive_strip.imaterial"
+size = 128
+
+[[steps]]
+frame = 103
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/green_wall.imaterial"
+size = 128
+
+[[steps]]
+frame = 104
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/matte_orb.imaterial"
+size = 128
+
+[[steps]]
+frame = 105
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/neutral.imaterial"
+size = 128
+
+[[steps]]
+frame = 106
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/occluder.imaterial"
+size = 128
+
+[[steps]]
+frame = 107
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.material:materials/red_wall.imaterial"
+size = 128
+
+[[steps]]
+frame = 108
+call = "render.thumbnail"
+[steps.params]
+ref = "icicle.mesh:models/mascot.glb#mesh/Mascot"
+size = 128
