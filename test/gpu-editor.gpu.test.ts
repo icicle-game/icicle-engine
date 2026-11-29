@@ -504,7 +504,279 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     }
     expect(app.world.get(cube, Transform)?.translation[0]).toBeGreaterThan(1.15);
 
-    // 3. Switch Unity Bottom Dock tabs (Timeline, VFX Graph, Profiler) and Right Material tab.
+    // 3. Switch Bottom Dock tabs (Timeline, VFX Graph) and Right Material tab, and verify
+    //    the standalone Profiler tab and left vertical tools capsule are gone in favor of the
+    //    unified UE5-style single-row Scene viewport top bar + borderless Stat FPS HUD + bottom-left triad.
+    expect(tree.findLayout("dock-tab-bottom-group-profiler")).toBeUndefined();
+    expect(tree.findLayout("vp-tools-overlay")).toBeUndefined();
+
+    const vpRect = editorState.viewportRect;
+    const vpToolbar = tree.findLayout("vp-scene-toolbar");
+    const vpLeft = tree.findLayout("vp-toolbar-left");
+    const vpRight = tree.findLayout("vp-toolbar-right");
+    const viewModeBtn = tree.findLayout("vp-viewmode-btn");
+    const moveToolBtn = tree.findLayout("editor-gizmo-translate");
+    const camResetBtn = tree.findLayout("vp-btn-camera-reset");
+    const camSpeedEl = tree.findLayout("vp-cam-speed");
+    const fpsBtn = tree.findLayout("vp-btn-fps");
+    const fpsHud = tree.findLayout("vp-fps-hud");
+    const compassEl = tree.findLayout("vp-axis-compass");
+
+    expect(vpToolbar).toBeDefined();
+    expect(vpLeft).toBeDefined();
+    expect(vpRight).toBeDefined();
+    expect(viewModeBtn).toBeDefined();
+    expect(moveToolBtn).toBeDefined();
+    expect(camResetBtn).toBeDefined();
+    expect(camSpeedEl).toBeDefined();
+    expect(fpsBtn).toBeDefined();
+    expect(fpsHud).toBeDefined();
+    expect(compassEl).toBeDefined();
+    if (vpToolbar && vpLeft && vpRight && viewModeBtn && moveToolBtn && fpsHud && compassEl) {
+      expect(vpToolbar.height).toBe(28);
+      expect(Math.abs(vpToolbar.y - vpRect.y)).toBeLessThanOrEqual(1);
+      // View modes and transform tools share ONE single top row with zero horizontal overlap.
+      expect(vpLeft.x + vpLeft.width).toBeLessThanOrEqual(vpRight.x);
+      expect(
+        Math.abs(
+          viewModeBtn.y + viewModeBtn.height * 0.5 - (moveToolBtn.y + moveToolBtn.height * 0.5),
+        ),
+      ).toBeLessThanOrEqual(2);
+      // Clicking AND wheeling over blank space in the top toolbar must NOT bleed through to vp-camera-surface.
+      const blankX = (vpLeft.x + vpLeft.width + vpRight.x) * 0.5;
+      const blankY = vpToolbar.y + vpToolbar.height * 0.5;
+      const camPosBeforeToolbar = [...editorState.sceneCamera.position];
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: blankX,
+          y: blankY,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: blankX,
+          y: blankY,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+        {
+          kind: "wheel",
+          window: "main",
+          x: blankX,
+          y: blankY,
+          dx: 0,
+          dy: -3,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+      tree.layout();
+      expect(editorState.selectedEntity).toBe(cube);
+      expect(editorState.sceneCamera.position).toEqual(camPosBeforeToolbar);
+
+      // Borderless non-interactive UE5 Stat FPS HUD sits in top-right directly below the top toolbar
+      // and passes pointer, tooltip, and wheel hit-tests straight through to the 3D scene underneath.
+      expect(fpsHud.node.interactive).toBe(false);
+      expect(fpsHud.y).toBeGreaterThanOrEqual(vpToolbar.y + vpToolbar.height);
+      expect(fpsHud.x).toBeGreaterThan(vpRect.x + vpRect.width * 0.5);
+      expect(tree.findLayout("vp-fps-val")?.node.text).toContain("FPS");
+      expect(tree.findLayout("vp-fps-ms")?.node.text).toContain("ms");
+      const hx = fpsHud.x + fpsHud.width * 0.5;
+      const hy = fpsHud.y + fpsHud.height * 0.5;
+      expect(tree.hitTest(hx, hy)?.node.id).toBe("vp-camera-surface");
+      const tipUnderHud = tree.hitTestTooltip(hx, hy)?.node.id;
+      expect(tipUnderHud).not.toBe("vp-fps-hud");
+      expect(tipUnderHud).not.toBe("vp-fps-val");
+      expect(tipUnderHud).not.toBe("vp-fps-ms");
+      const camZBeforeHudWheel = editorState.sceneCamera.position[2];
+      queue.push({
+        kind: "wheel",
+        window: "main",
+        x: hx,
+        y: hy,
+        dx: 0,
+        dy: -2,
+        modifiers: 0,
+      });
+      await session.tick(1 / 60);
+      tree.layout();
+      expect(editorState.sceneCamera.position[2]).not.toBe(camZBeforeHudWheel);
+
+      // 3D Orientation Axis Triad sits in the bottom-left corner of the Scene viewport, clear of HUD & bar.
+      expect(compassEl.x).toBeLessThan(vpRect.x + vpRect.width * 0.35);
+      expect(compassEl.y).toBeGreaterThan(vpRect.y + vpRect.height * 0.55);
+    }
+
+    // Toggle UE5 Stat FPS HUD via top toolbar FPS button and Ctrl+Shift+H shortcut.
+    expect(editorState.showFps).toBe(true);
+    await clickNode("vp-btn-fps");
+    expect(editorState.showFps).toBe(false);
+    expect(tree.findLayout("vp-fps-hud")).toBeUndefined();
+    await clickNode("vp-btn-fps");
+    expect(editorState.showFps).toBe(true);
+    expect(tree.findLayout("vp-fps-hud")).toBeDefined();
+
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      key: "H",
+      code: "KeyH",
+      repeat: false,
+      modifiers: 3,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.showFps).toBe(false);
+    expect(tree.findLayout("vp-fps-hud")).toBeUndefined();
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      key: "H",
+      code: "KeyH",
+      repeat: false,
+      modifiers: 3,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.showFps).toBe(true);
+    expect(tree.findLayout("vp-fps-hud")).toBeDefined();
+
+    // Ctrl+Shift+H must NOT fire while typing inside a focused text input (e.g. Hierarchy search).
+    await clickNode("hier-search");
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      key: "H",
+      code: "KeyH",
+      repeat: false,
+      modifiers: 3,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.showFps).toBe(true);
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      key: "Escape",
+      code: "Escape",
+      repeat: false,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+
+    // Top bar Persp pill resets Scene Camera; top bar Spd drag supports 1px step-by-step left/right,
+    // Shift fine-scrub (+0.01), and exact [0.25, 3.00] clamping without rounding stalls.
+    editorState.sceneCamera.position = [8, 6, -5];
+    await clickNode("vp-btn-camera-reset");
+    expect(editorState.sceneCamera.position).toEqual([0, 0, 4]);
+
+    editorState.sceneCamera.speed = 1.0;
+    editorState.dirty = true;
+    await session.tick(1 / 60);
+    tree.layout();
+    const freshCamSpeed = tree.findLayout("vp-cam-speed");
+    expect(freshCamSpeed).toBeDefined();
+    if (freshCamSpeed) {
+      const sx = freshCamSpeed.x + freshCamSpeed.width * 0.5;
+      const sy = freshCamSpeed.y + freshCamSpeed.height * 0.5;
+      const dragSpeed = async (steps: readonly number[], modifiers = 0) => {
+        let curX = sx;
+        queue.push({
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: curX,
+          y: sy,
+          button: 0,
+          buttons: 1,
+          modifiers,
+        });
+        for (const dx of steps) {
+          curX += dx;
+          queue.push({
+            kind: "pointer",
+            window: "main",
+            phase: "move",
+            pointerId: 1,
+            x: curX,
+            y: sy,
+            button: -1,
+            buttons: 1,
+            modifiers,
+          });
+          await session.tick(1 / 60);
+          tree.layout();
+        }
+        queue.push({
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: curX,
+          y: sy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        });
+        await session.tick(1 / 60);
+        tree.layout();
+      };
+
+      // 1px incremental right drag -> 1.00 -> 1.10 -> 1.20; 1px incremental left -> 1.10 -> 1.00.
+      await dragSpeed([1, 1]);
+      expect(editorState.sceneCamera.speed).toBeCloseTo(1.2, 2);
+      await dragSpeed([-1, -1]);
+      expect(editorState.sceneCamera.speed).toBeCloseTo(1.0, 2);
+
+      // Shift fine-scrub (+1px -> +0.01) works cleanly at 2-decimal precision.
+      await dragSpeed([1, 1], 1);
+      expect(editorState.sceneCamera.speed).toBeCloseTo(1.02, 2);
+
+      // Clamps cleanly to 0.25 (displayed as "0.25") and 3.00 (displayed as "3.00").
+      await dragSpeed([-40]);
+      expect(editorState.sceneCamera.speed).toBeCloseTo(0.25, 2);
+      expect(tree.findLayout("vp-cam-speed-val")?.node.text).toBe("0.25");
+      await dragSpeed([60]);
+      expect(editorState.sceneCamera.speed).toBeCloseTo(3.0, 2);
+      expect(tree.findLayout("vp-cam-speed-val")?.node.text).toBe("3.00");
+    }
+    editorState.sceneCamera.speed = 1.0;
+    editorState.dirty = true;
+    await session.tick(1 / 60);
+    tree.layout();
+
+    // Narrow high-UI-scale Scene viewport (960x540 @ 150% -> logical 640x360): compact toolbar
+    // mode engages automatically so left and right clusters never overlap or collide.
+    await clickNode("editor-btn-settings");
+    await clickNode("editor-settings-scale-150");
+    await clickNode("editor-settings-close");
+    const compactLeft = tree.findLayout("vp-toolbar-left");
+    const compactRight = tree.findLayout("vp-toolbar-right");
+    expect(compactLeft).toBeDefined();
+    expect(compactRight).toBeDefined();
+    if (compactLeft && compactRight) {
+      expect(compactLeft.x + compactLeft.width).toBeLessThanOrEqual(compactRight.x);
+    }
+    await clickNode("editor-btn-settings");
+    await clickNode("editor-settings-scale-100");
+    await clickNode("editor-settings-close");
+
     await clickNode("dock-tab-bottom-group-timeline");
     await clickNode("timeline-btn-key");
     expect(editorState.timeline.tracks.length).toBe(1);
@@ -514,10 +786,6 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
 
     await clickNode("dock-tab-inspector-group-material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
-
-    await clickNode("dock-tab-bottom-group-profiler");
-    expect(tree.findLayout("prof-frame")).toBeDefined();
-    expect(tree.findLayout("prof-spark-box")).toBeDefined();
 
     await clickNode("dock-tab-bottom-group-assets");
     expect(tree.findLayout("proj-split")).toBeDefined();
@@ -923,6 +1191,25 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     await clickNode("editor-settings-gizmos");
     expect(editorState.showGizmos).toBe(true);
 
+    expect(editorState.showFps).toBe(true);
+    // Ctrl+Shift+H is suppressed while Settings modal is open.
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      key: "H",
+      code: "KeyH",
+      repeat: false,
+      modifiers: 3,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.showFps).toBe(true);
+    await clickNode("editor-settings-show-fps");
+    expect(editorState.showFps).toBe(false);
+    await clickNode("editor-settings-show-fps");
+    expect(editorState.showFps).toBe(true);
+
     const speedEl = tree.findLayout("editor-settings-cam-speed");
     expect(speedEl).toBeDefined();
     if (speedEl) {
@@ -972,25 +1259,44 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     await clickNode("editor-settings-reset-cam");
     expect(editorState.sceneCamera.position).toEqual([0, 0, 4]);
 
-    expect(editorState.focusGameOnPlay).toBe(false);
+    await clickNode("editor-settings-close");
+
+    // With Focus Game on Play disabled, PIE Edit -> Play -> Edit preserves showFps state on Scene tab.
+    await clickNode("vp-btn-fps");
+    expect(editorState.showFps).toBe(false);
+    await clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("playing");
+    expect(getActiveViewportTab(editorState.dock)).toBe("viewport");
+    expect(editorState.showFps).toBe(false);
+    expect(tree.findLayout("vp-fps-hud")).toBeUndefined();
+    await clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("edit");
+    expect(editorState.showFps).toBe(false);
+    await clickNode("vp-btn-fps");
+    expect(editorState.showFps).toBe(true);
+    expect(tree.findLayout("vp-fps-hud")).toBeDefined();
+
+    // Now enable Focus Game on Play: entering Play auto-switches to Game tab (no gizmos/drag/overlays!)
+    // and stopping restores Scene tab.
+    await clickNode("editor-btn-settings");
+    await clickNode("editor-settings-cat-scene");
     await clickNode("editor-settings-focus-game");
     expect(editorState.focusGameOnPlay).toBe(true);
     await clickNode("editor-settings-close");
 
-    // With Focus Game on Play enabled, entering Play auto-switches to Game tab (no gizmos/drag/overlays!)
-    // and stopping restores Scene tab.
     await clickNode("editor-btn-play");
     expect(editorState.playMode).toBe("playing");
     expect(getActiveViewportTab(editorState.dock)).toBe("game");
     expect(tree.findLayout("vp-camera-surface")).toBeUndefined();
     expect(tree.findLayout("gizmo-axis-x")).toBeUndefined();
-    expect(tree.findLayout("vp-tools-overlay")).toBeUndefined();
     expect(tree.findLayout("vp-scene-toolbar")).toBeUndefined();
+    expect(tree.findLayout("vp-fps-hud")).toBeUndefined();
     expect(tree.findLayout("vp-axis-compass")).toBeUndefined();
     await clickNode("editor-btn-play");
     expect(editorState.playMode).toBe("edit");
     expect(getActiveViewportTab(editorState.dock)).toBe("viewport");
     expect(tree.findLayout("vp-axis-compass")).toBeDefined();
+    expect(tree.findLayout("vp-fps-hud")).toBeDefined();
 
     // 5. Render final WebGPU frame of the full GPU Editor workbench and verify non-blank output.
     const shot = await client.call("render.screenshot", {});

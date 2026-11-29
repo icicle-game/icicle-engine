@@ -28,6 +28,7 @@ describe("Editor Settings modal", () => {
         upscaleResolutionLabel: "3D 900×520",
         viewMode: "lit",
         showGizmos: true,
+        showFps: true,
         focusGameOnPlay: false,
         sceneCameraSpeed: 1.0,
         sceneCameraPosition: [0, 3.2, 5.5],
@@ -41,6 +42,7 @@ describe("Editor Settings modal", () => {
         onSetSharpness: (v) => actions.push(`sharp:${v.toFixed(2)}`),
         onSetViewMode: (m) => actions.push(`mode:${m}`),
         onToggleGizmos: (v) => actions.push(`gizmos:${v}`),
+        onToggleShowFps: (v) => actions.push(`fps:${v}`),
         onToggleFocusGameOnPlay: (v) => actions.push(`focus-game:${v}`),
         onSetSceneCameraSpeed: (v) => actions.push(`speed:${v.toFixed(2)}`),
         onResetSceneCamera: () => actions.push("reset-cam"),
@@ -112,11 +114,16 @@ describe("Editor Settings modal", () => {
 
     const sceneTree = buildFor("scene");
     click(sceneTree, "editor-settings-gizmos");
+    click(sceneTree, "editor-settings-show-fps");
     click(sceneTree, "editor-settings-focus-game");
     click(sceneTree, "editor-settings-reset-cam");
 
     const shortcutsTree = buildFor("shortcuts");
-    expect(shortcutsTree.findLayout("editor-settings-shortcuts-list")).toBeDefined();
+    const shortcutList = shortcutsTree.findLayout("editor-settings-shortcuts-list");
+    expect(shortcutList).toBeDefined();
+    const shortcutKeys =
+      shortcutList?.node.children?.map((row) => row.children?.[1]?.text ?? "") ?? [];
+    expect(shortcutKeys).toContain("Ctrl+Shift+H");
     click(shortcutsTree, "editor-settings-close");
 
     expect(actions).toEqual([
@@ -127,6 +134,7 @@ describe("Editor Settings modal", () => {
       "upscale:wgsl-fsr:quality",
       "mode:wireframe",
       "gizmos:false",
+      "fps:false",
       "focus-game:true",
       "reset-cam",
       "close",
@@ -160,6 +168,7 @@ describe("Editor Settings modal", () => {
       upscaleResolutionLabel: "3D 800×480",
       viewMode: "lit",
       showGizmos: true,
+      showFps: true,
       focusGameOnPlay: false,
       sceneCameraSpeed: 1.0,
       sceneCameraPosition: [0, 3.2, 5.5],
@@ -175,6 +184,7 @@ describe("Editor Settings modal", () => {
       onSetSharpness: () => {},
       onSetViewMode: () => {},
       onToggleGizmos: () => {},
+      onToggleShowFps: () => {},
       onToggleFocusGameOnPlay: () => {},
       onSetSceneCameraSpeed: () => {},
       onResetSceneCamera: () => {},

@@ -23,6 +23,7 @@ export interface BuildSettingsModalOptions {
   readonly upscaleResolutionLabel: string;
   readonly viewMode: ViewMode;
   readonly showGizmos: boolean;
+  readonly showFps: boolean;
   readonly focusGameOnPlay: boolean;
   readonly sceneCameraSpeed: number;
   readonly sceneCameraPosition: readonly [number, number, number];
@@ -42,6 +43,7 @@ export interface BuildSettingsModalOptions {
   readonly onSetSharpness: (sharpness: number) => void;
   readonly onSetViewMode: (mode: ViewMode) => void;
   readonly onToggleGizmos: (show: boolean) => void;
+  readonly onToggleShowFps: (show: boolean) => void;
   readonly onToggleFocusGameOnPlay: (focus: boolean) => void;
   readonly onSetSceneCameraSpeed: (speed: number) => void;
   readonly onResetSceneCamera: () => void;
@@ -77,7 +79,7 @@ const CATEGORIES: readonly {
     icon: "camera",
     tooltip: {
       title: "场景视口与相机",
-      description: "配置 Gizmos 显示、运行期自动切 Game 视图、独立场景相机速度与复位。",
+      description: "配置 Gizmos、Stat FPS 帧率叠层、运行期自动切 Game 视图与独立场景相机。",
     },
   },
   {
@@ -198,6 +200,11 @@ const SHORTCUT_ITEMS: readonly {
   { action: "Open / Close Settings", keys: "Ctrl+,", zh: "打开或关闭编辑器全局设置页面。" },
   { action: "Command Palette", keys: "Ctrl+K", zh: "呼出快捷命令面板。" },
   { action: "Maximize Scene", keys: "F11", zh: "全屏展开或恢复 3D 视口停靠布局。" },
+  {
+    action: "Toggle Stat FPS Overlay",
+    keys: "Ctrl+Shift+H",
+    zh: "在 Scene 视口右上角切换 UE5 风格无边框实时帧率与帧耗时叠层。",
+  },
   {
     action: "Scene Tools (View / Move / Rotate / Scale)",
     keys: "Q / W / E / R",
@@ -670,6 +677,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
       ),
     );
   } else if (options.category === "scene") {
+    estimatedContentH = 290;
     const [cx, cy, cz] = options.sceneCameraPosition;
     contentNodes.push(
       buildSettingRow(
@@ -684,6 +692,24 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             description: "在 Scene 视口中显示选中实体的坐标轴操纵柄。",
           },
           onChange: options.onToggleGizmos,
+          theme,
+        }),
+        theme,
+      ),
+      buildDivider("settings-div-s0", theme),
+      buildSettingRow(
+        "settings-row-fps",
+        "Show FPS",
+        buildCheckbox({
+          id: "editor-settings-show-fps",
+          checked: options.showFps,
+          label: "Viewport Stat FPS Overlay",
+          tooltip: {
+            title: "显示实时帧率叠层 (Stat FPS)",
+            description: "在 Scene 视口右上角以 UE5 风格无边框实时显示 FPS 与帧耗时。",
+            shortcut: "Ctrl+Shift+H",
+          },
+          onChange: options.onToggleShowFps,
           theme,
         }),
         theme,

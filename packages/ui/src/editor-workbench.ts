@@ -75,7 +75,6 @@ import {
   buildCollapsibleSection,
   buildDragNumber,
   buildMenuBar,
-  buildProfilerBar,
   buildScrollView,
   buildTreeView,
   buildVec3Field,
@@ -89,7 +88,7 @@ export const editorViewModes: readonly ViewMode[] = viewModes;
 export type EditorPlayMode = "edit" | "playing" | "paused";
 export type EditorPlayTransition = "play" | "play-paused" | "stop";
 export type EditorSceneTool = "view" | GizmoMode;
-export type EditorDrawerTab = "assets" | "timeline" | "vfx-graph" | "profiler" | "console";
+export type EditorDrawerTab = "assets" | "timeline" | "vfx-graph" | "console";
 export type EditorRightTab = "inspector" | "material";
 export type EditorEntityTypeFilter = "all" | "camera" | "mesh";
 export type EditorAssetFolder = "all" | "scenes" | "models" | "materials" | "vfx";
@@ -155,6 +154,7 @@ export interface GpuEditorState {
   physicalHeight: number;
   zenMode: boolean;
   showGizmos: boolean;
+  showFps: boolean;
   focusGameOnPlay: boolean;
   sceneCamera: EditorSceneCamera;
   commandPaletteOpen: boolean;
@@ -187,7 +187,6 @@ export interface GpuEditorState {
   vpPointerDownPos: Nullable<readonly [number, number]>;
   vpDragged: boolean;
   logs: string[];
-  frameHistoryMs: number[];
   viewportRect: LayoutRect;
   lastSyncedCamViewport: string;
   lastSceneOverrideKey: string;
@@ -579,15 +578,6 @@ export function createDefaultEditorDock(): DockNode {
             tooltip: {
               title: "粒子特效图",
               description: "可视化编辑 GPU 粒子发射、形状、力场、SDF 碰撞与渲染参数。",
-            },
-          },
-          {
-            id: "profiler",
-            title: "Profiler",
-            icon: "activity",
-            tooltip: {
-              title: "性能分析器",
-              description: "监控每帧耗时曲线与 16.67ms (60 FPS) 渲染预算占用。",
             },
           },
         ],
@@ -994,7 +984,7 @@ function buildTooltipOverlay(
   };
 }
 
-/** Builds Unity's iconic live 3D Orientation Axis Compass reflecting `main3d.transform`. */
+/** Builds a UE5-style live bottom-left 3D Orientation Axis Triad reflecting `main3d.transform`. */
 function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
   const m = view.transform;
   // View-from-world basis columns (rows of R^T): world X, Y, Z projected into camera view space.
@@ -1009,9 +999,9 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
     { id: "z", label: "Z", col: [m[8] ?? 0, m[9] ?? 0, m[10] ?? 1], color: theme.axisZ },
   ];
   const sorted = [...axes].sort((a, b) => a.col[2] - b.col[2]);
-  const cx = 28;
+  const cx = 26;
   const cy = 26;
-  const arm = 18;
+  const arm = 17;
   const strokes: UiVectorStroke[] = [];
   const tipNodes: UiNode[] = [];
   for (const a of sorted) {
@@ -1054,16 +1044,16 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
     id: "vp-axis-compass",
     kind: "box",
     tooltip: {
-      title: "3D 方向指南针",
+      title: "3D 世界坐标轴指南针",
       description: "实时反映当前场景相机的世界坐标轴（X 红 / Y 绿 / Z 蓝）朝向。",
       doc: "CameraView.transform",
     },
     style: {
       position: "absolute",
-      right: 12,
-      top: 44,
-      width: 56,
-      height: 62,
+      left: 10,
+      bottom: 8,
+      width: 52,
+      height: 52,
       zIndex: 75,
     },
     vectorPaths: strokes,
@@ -1082,34 +1072,19 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
         },
       },
       ...tipNodes,
-      {
-        id: "vp-compass-mode",
-        kind: "text",
-        text: "Persp",
-        style: {
-          position: "absolute",
-          left: 0,
-          bottom: 0,
-          width: 56,
-          fontSize: 9,
-          fontFamily: "mono",
-          textAlign: "center",
-          color: [0.88, 0.9, 0.95, 0.9],
-        },
-      },
     ],
   };
 }
 
 /**
- * Unity 6-styled self-hosted GPU Editor workbench built on `@icicle-engine/ui`:
+ * Self-hosted GPU Editor workbench built on `@icicle-engine/ui`:
  * - Launches in real Edit Mode (game simulation & camera scripts frozen until Play is pressed;
  *   Play/Pause/Step control simulation live and Stop restores the pre-Play Edit Mode world)
- * - Interactive Unity Scene View camera navigation (orbit, pan, dolly zoom, `F` to frame)
- * - Clean border-disciplined Unity 6 4-pane dock layout with crisp vector tab icons, floating
- *   Scene Overlays (Q/W/E/R tool capsule, Shading/Gizmo pill, live 3D Orientation Axis Compass),
- *   dynamic ECS Component Inspector (`Transform` with Euler degrees, `Mesh Renderer`, `Camera`,
- *   docked 3D Material Sphere preview), borderless Project tile browser, and a dedicated Studio Settings modal
+ * - Interactive Scene View camera navigation (RMB+WASD/QE fly, orbit, pan, dolly zoom, `F` to frame)
+ * - Clean border-disciplined 4-pane dock layout with crisp vector tab icons, UE5-style unified
+ *   Scene top viewport toolbar (Persp, View Mode, Gizmos, Q/W/E/R transform tools, Camera Speed,
+ *   Stat FPS toggle), borderless top-right Stat FPS HUD, bottom-left 3D Axis Triad, dynamic ECS
+ *   Component Inspector, borderless Project tile browser, and a dedicated Studio Settings modal
  */
 export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const windowId = options.window ?? "main";
@@ -1319,7 +1294,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       state.entityTypeFilter,
     );
     const totalEntities = entityItems.length;
-    const fps = state.lastDtMs > 0.1 ? Math.round(1000 / state.lastDtMs) : 60;
+    const rawFps = state.lastDtMs > 0.1 ? Math.min(999, 1000 / state.lastDtMs) : 60;
 
     const blurInputFocus = () => {
       const ctrl = w.resource(UiRuntime)?.windowSurface(windowId)?.controller;
@@ -1496,12 +1471,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             label: "VFX Graph",
             tooltip: { title: "粒子特效图", description: "打开 GPU 粒子节点图。" },
             onSelect: () => activateBottomTab("vfx-graph"),
-          },
-          {
-            id: "win-prof",
-            label: "Profiler",
-            tooltip: { title: "性能分析器", description: "查看实时帧耗时与预算条。" },
-            onSelect: () => activateBottomTab("profiler"),
           },
           { id: "sep-w1", label: "", separator: true },
           {
@@ -2143,7 +2112,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ];
       }
 
-      // ── 3b. Scene / Game Viewport with Unity 6 Floating Overlays + Scene Camera Nav + Axis Compass ──
+      // ── 3b. Scene / Game Viewport with UE5-Style Top Bar, Stat FPS HUD, Camera Nav & Axis Triad ──
       if (tabId === "viewport" || tabId === "game") {
         // Synchronize render-side viewport rect and scene camera override BEFORE projecting Gizmos & Compass
         // so first-frame scene loads, resize, Zen toggle, and dock drags never lag by one frame.
@@ -2394,10 +2363,29 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           }
         }
 
-        // Unity 6 Floating Scene Overlays (compact & unobtrusive)
+        // Unreal Engine 5-style Unified Single-Row Top Viewport Bar + Borderless Stat FPS HUD + Bottom-Left Triad
         if (tabId === "viewport") {
-          const overlayBg: UiColor =
-            theme.name === "icicle-dark" ? [0.155, 0.155, 0.155, 0.9] : [0.85, 0.85, 0.85, 0.92];
+          const isDark = theme.name === "icicle-dark";
+          const barBg: UiColor = isDark ? [0.088, 0.092, 0.102, 0.8] : [0.91, 0.915, 0.928, 0.88];
+          const toolStripBg: UiColor = isDark
+            ? [0.052, 0.055, 0.062, 0.72]
+            : [0.82, 0.83, 0.85, 0.86];
+          const statColor: UiColor =
+            rawFps >= 50
+              ? [0.28, 0.94, 0.42, 1]
+              : rawFps >= 25
+                ? [0.98, 0.78, 0.22, 1]
+                : [0.98, 0.34, 0.32, 1];
+          const statSubColor: UiColor = [statColor[0], statColor[1], statColor[2], 0.88];
+          const viewModeLabels: Record<string, string> = {
+            lit: "Lit",
+            unlit: "Unlit",
+            lighting: "Lighting",
+            wireframe: "Wire",
+            normals: "Normals",
+          };
+          const viewModeLabel = viewModeLabels[state.viewMode] ?? state.viewMode;
+          const compactToolbar = rect.width < 430;
           const toolButtons: readonly {
             readonly id: EditorSceneTool;
             readonly icon: EditorIconName;
@@ -2440,167 +2428,406 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               },
             },
           ];
-          // Left Vertical Unity 6 Tools Overlay
-          sceneNodes.push({
-            id: "vp-tools-overlay",
-            kind: "box",
-            style: {
-              position: "absolute",
-              left: 10,
-              top: 10,
-              width: 30,
-              padding: 3,
-              gap: 2,
-              flexDirection: "column",
-              alignItems: "center",
-              borderRadius: 5,
-              backgroundColor: overlayBg,
-              borderColor: theme.border,
-              borderWidth: 1,
-              shadowBlur: 10,
-              shadowOffsetY: 3,
-              shadowColor: theme.shadowColor,
-              zIndex: 80,
-            },
-            children: toolButtons.map((t): UiNode => {
-              const active = state.sceneTool === t.id;
-              return {
-                id: `editor-gizmo-${t.id}`,
-                kind: "button",
-                tooltip: t.tooltip,
-                style: {
-                  width: 24,
-                  height: 24,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 3,
-                  backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-                  hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-                },
-                children: [
-                  buildIcon(
-                    `editor-gizmo-ic-${t.id}`,
-                    t.icon,
-                    active ? [1, 1, 1, 1] : theme.textSecondary,
-                    12,
-                  ),
-                ],
-                onClick: () => {
-                  state.sceneTool = t.id;
-                  if (t.id !== "view") state.gizmoMode = t.id;
-                  state.dirty = true;
-                },
-              };
-            }),
-          });
 
-          // Top-Right Compact Scene View Overlay Pill
+          // Unified UE5-style Single-Row Scene Viewport Top Toolbar (View Controls Left | Transform Tools + Speed + Stat FPS Right)
           sceneNodes.push({
             id: "vp-scene-toolbar",
             kind: "box",
+            interactive: true,
+            onWheel: () => {},
             style: {
               position: "absolute",
-              right: 10,
-              top: 10,
-              height: 26,
-              padding: [0, 6],
-              gap: 6,
+              left: 0,
+              top: 0,
+              width: "100%",
+              height: 28,
+              padding: [0, compactToolbar ? 5 : 8],
               flexDirection: "row",
               alignItems: "center",
-              borderRadius: 5,
-              backgroundColor: overlayBg,
-              borderColor: theme.border,
-              borderWidth: 1,
-              shadowBlur: 10,
-              shadowOffsetY: 3,
-              shadowColor: theme.shadowColor,
+              justifyContent: "space-between",
+              backgroundColor: barBg,
+              overflow: "clip",
               zIndex: 80,
             },
             children: [
               {
-                id: "vp-viewmode-btn",
-                kind: "button",
-                text: `${state.viewMode.toUpperCase()} ▾`,
-                tooltip: {
-                  title: "着色视图模式 (Shading Mode)",
-                  description: "循环切换主 3D 相机的渲染调试模式（Lit / Unlit / Wireframe 等）。",
-                  doc: "RenderViews.setMode",
-                },
-                style: {
-                  height: 18,
-                  padding: [0, 6],
-                  borderRadius: 3,
-                  backgroundColor: [0, 0, 0, 0],
-                  hoverBackgroundColor: theme.bgHover,
-                  color: theme.textPrimary,
-                  fontSize: theme.fontSizeXs,
-                  fontFamily: "mono",
-                },
-                onClick: () => {
-                  const idx = editorViewModes.indexOf(state.viewMode);
-                  state.viewMode =
-                    editorViewModes[(idx + 1) % Math.min(4, editorViewModes.length)] ?? "lit";
-                  views?.setMode(windowId, state.viewMode);
-                  state.dirty = true;
-                },
-              },
-              {
-                id: "vp-sep-1",
+                id: "vp-toolbar-left",
                 kind: "box",
-                style: { width: 1, height: 12, backgroundColor: theme.border },
-              },
-              {
-                id: "vp-btn-gizmos",
-                kind: "button",
-                tooltip: {
-                  title: "显示 / 隐藏 Gizmos",
-                  description: "控制 3D 场景内变换坐标轴操纵器的显示状态。",
-                },
                 style: {
-                  width: 20,
-                  height: 18,
+                  flexDirection: "row",
                   alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 3,
-                  backgroundColor: state.showGizmos ? theme.bgSelected : [0, 0, 0, 0],
-                  hoverBackgroundColor: state.showGizmos ? theme.accent : theme.bgHover,
+                  flexShrink: 0,
+                  gap: compactToolbar ? 2 : 3,
                 },
                 children: [
-                  buildIcon(
-                    "vp-ic-gizmos",
-                    "grid",
-                    state.showGizmos ? [1, 1, 1, 1] : theme.textMuted,
-                    11,
-                  ),
+                  {
+                    id: "vp-btn-camera-reset",
+                    kind: "button",
+                    tooltip: {
+                      title: "透视视口相机 (Perspective)",
+                      description:
+                        "独立场景相机（右键 + WASD/QE 飞行，滚轮缩放）；点击复位到场景默认视角。",
+                    },
+                    style: {
+                      height: 20,
+                      padding: [0, compactToolbar ? 5 : 6],
+                      gap: 4,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      borderRadius: 3,
+                      backgroundColor: [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgHover,
+                    },
+                    children: [
+                      buildIcon("vp-ic-persp", "camera", theme.textSecondary, 11),
+                      ...(compactToolbar
+                        ? []
+                        : [
+                            {
+                              id: "vp-lbl-persp",
+                              kind: "text" as const,
+                              text: "Persp",
+                              style: {
+                                fontSize: theme.fontSizeXs + 0.5,
+                                color: theme.textPrimary,
+                              },
+                            },
+                          ]),
+                    ],
+                    onClick: () => {
+                      resetSceneCameraFromWorld(w, state);
+                      syncSceneCameraOverride(w, state, windowId);
+                      state.dirty = true;
+                    },
+                  },
+                  {
+                    id: "vp-viewmode-btn",
+                    kind: "button",
+                    text: `${viewModeLabel} ▾`,
+                    tooltip: {
+                      title: "着色视图模式 (View Mode)",
+                      description:
+                        "循环切换主 3D 视口的着色调试模式（Lit / Unlit / Lighting / Wireframe）。",
+                      doc: "RenderViews.setMode",
+                    },
+                    style: {
+                      height: 20,
+                      padding: [0, compactToolbar ? 4 : 6],
+                      borderRadius: 3,
+                      backgroundColor: [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgHover,
+                      color: theme.textPrimary,
+                      fontSize: theme.fontSizeXs + 0.5,
+                    },
+                    onClick: () => {
+                      const idx = editorViewModes.indexOf(state.viewMode);
+                      state.viewMode =
+                        editorViewModes[(idx + 1) % Math.min(4, editorViewModes.length)] ?? "lit";
+                      views?.setMode(windowId, state.viewMode);
+                      state.dirty = true;
+                    },
+                  },
+                  {
+                    id: "vp-btn-gizmos",
+                    kind: "button",
+                    tooltip: {
+                      title: "显示 / 隐藏 Gizmos",
+                      description: "控制 Scene 视口中 3D 变换坐标轴操纵器的显示状态。",
+                    },
+                    style: {
+                      height: 20,
+                      padding: [0, compactToolbar ? 5 : 6],
+                      gap: 4,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      borderRadius: 3,
+                      backgroundColor: state.showGizmos ? theme.bgHover : [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgSelected,
+                    },
+                    children: [
+                      buildIcon(
+                        "vp-ic-gizmos",
+                        "grid",
+                        state.showGizmos ? theme.accentHover : theme.textMuted,
+                        11,
+                      ),
+                      ...(compactToolbar
+                        ? []
+                        : [
+                            {
+                              id: "vp-lbl-gizmos",
+                              kind: "text" as const,
+                              text: "Gizmos",
+                              style: {
+                                fontSize: theme.fontSizeXs + 0.5,
+                                color: state.showGizmos ? theme.textPrimary : theme.textMuted,
+                              },
+                            },
+                          ]),
+                    ],
+                    onClick: () => {
+                      state.showGizmos = !state.showGizmos;
+                      state.dirty = true;
+                    },
+                  },
                 ],
-                onClick: () => {
-                  state.showGizmos = !state.showGizmos;
-                  state.dirty = true;
-                },
               },
               {
-                id: "vp-sep-2",
+                id: "vp-toolbar-right",
                 kind: "box",
-                style: { width: 1, height: 12, backgroundColor: theme.border },
+                style: {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  flexShrink: 0,
+                  gap: compactToolbar ? 3 : 5,
+                },
+                children: [
+                  {
+                    id: "vp-tools-group",
+                    kind: "box",
+                    style: {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 1,
+                      padding: 1,
+                      borderRadius: 3,
+                      backgroundColor: toolStripBg,
+                    },
+                    children: toolButtons.map((t): UiNode => {
+                      const active = state.sceneTool === t.id;
+                      return {
+                        id: `editor-gizmo-${t.id}`,
+                        kind: "button",
+                        tooltip: t.tooltip,
+                        style: {
+                          width: 22,
+                          height: 18,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          borderRadius: 2,
+                          backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
+                          hoverBackgroundColor: active ? theme.accent : theme.bgHover,
+                        },
+                        children: [
+                          buildIcon(
+                            `editor-gizmo-ic-${t.id}`,
+                            t.icon,
+                            active ? [1, 1, 1, 1] : theme.textSecondary,
+                            11,
+                          ),
+                        ],
+                        onClick: () => {
+                          state.sceneTool = t.id;
+                          if (t.id !== "view") state.gizmoMode = t.id;
+                          state.dirty = true;
+                        },
+                      };
+                    }),
+                  },
+                  {
+                    id: "vp-sep-1",
+                    kind: "box",
+                    style: { width: 1, height: 12, backgroundColor: theme.border },
+                  },
+                  {
+                    id: "vp-cam-speed-wrap",
+                    kind: "box",
+                    tooltip: {
+                      title: "相机速度 (Camera Speed)",
+                      description:
+                        "左右拖拽数值调节 Scene 视口飞行、旋转与平移速度倍率（0.25 – 3.00，按住 Shift 以 0.01 步进精细微调）。",
+                    },
+                    style: {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                    },
+                    children: [
+                      ...(compactToolbar
+                        ? []
+                        : [
+                            {
+                              id: "vp-cam-speed-lbl",
+                              kind: "text" as const,
+                              text: "Spd",
+                              style: {
+                                fontSize: theme.fontSizeXs,
+                                color: theme.textMuted,
+                              },
+                            },
+                          ]),
+                      buildDragNumber({
+                        id: "vp-cam-speed",
+                        value: state.sceneCamera.speed,
+                        step: 0.1,
+                        min: 0.25,
+                        max: 3.0,
+                        precision: 2,
+                        width: 42,
+                        tooltip: {
+                          title: "相机速度 (Camera Speed)",
+                          description:
+                            "左右拖拽数值调节 Scene 视口飞行、旋转与平移速度倍率（0.25 – 3.00，按住 Shift 以 0.01 步进精细微调）。",
+                        },
+                        onChange: (next) => {
+                          state.sceneCamera.speed = Math.max(0.25, Math.min(3.0, next));
+                          state.dirty = true;
+                        },
+                        theme,
+                      }),
+                    ],
+                  },
+                  {
+                    id: "vp-sep-2",
+                    kind: "box",
+                    style: { width: 1, height: 12, backgroundColor: theme.border },
+                  },
+                  {
+                    id: "vp-btn-fps",
+                    kind: "button",
+                    tooltip: {
+                      title: "帧率统计叠层 (Stat FPS)",
+                      description: "在 Scene 视口右上角切换 UE5 风格无边框实时 FPS 与帧耗时显示。",
+                      shortcut: "Ctrl+Shift+H",
+                    },
+                    style: {
+                      height: 20,
+                      padding: [0, compactToolbar ? 4 : 6],
+                      gap: 4,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      borderRadius: 3,
+                      backgroundColor: state.showFps ? theme.bgHover : [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgSelected,
+                    },
+                    children: [
+                      {
+                        id: "vp-fps-dot",
+                        kind: "box",
+                        style: {
+                          width: 5,
+                          height: 5,
+                          borderRadius: 3,
+                          backgroundColor: state.showFps ? statColor : theme.textMuted,
+                        },
+                      },
+                      {
+                        id: "vp-lbl-fps",
+                        kind: "text",
+                        text: "FPS",
+                        style: {
+                          fontSize: theme.fontSizeXs,
+                          fontFamily: "mono",
+                          color: state.showFps ? theme.textPrimary : theme.textMuted,
+                        },
+                      },
+                    ],
+                    onClick: () => {
+                      state.showFps = !state.showFps;
+                      state.dirty = true;
+                    },
+                  },
+                ],
               },
               {
-                id: "vp-fps-badge",
-                kind: "text",
-                text: `${fps} FPS`,
-                tooltip: {
-                  title: "实时帧率",
-                  description: `当前帧耗时 ${state.lastDtMs.toFixed(1)} ms；点击底部 Profiler 可查看详细曲线。`,
-                },
+                id: "vp-toolbar-divider",
+                kind: "box",
                 style: {
-                  fontSize: theme.fontSizeXs,
-                  fontFamily: "mono",
-                  color: theme.textSecondary,
+                  position: "absolute",
+                  left: 0,
+                  bottom: 0,
+                  width: "100%",
+                  height: 1,
+                  backgroundColor: theme.borderSubtle,
                 },
               },
             ],
           });
 
-          // Live 3D Orientation Axis Compass (Unity Scene Gizmo)
+          // Unreal Engine 5-style Borderless Non-Interactive Top-Right Stat FPS HUD
+          if (state.showFps) {
+            const fpsText = `${rawFps.toFixed(1)} FPS`;
+            const msText = `${state.lastDtMs.toFixed(2)} ms`;
+            sceneNodes.push({
+              id: "vp-fps-hud",
+              kind: "box",
+              interactive: false,
+              style: {
+                position: "absolute",
+                right: 14,
+                top: 36,
+                width: 96,
+                height: 32,
+                zIndex: 75,
+              },
+              children: [
+                {
+                  id: "vp-fps-val-shadow",
+                  kind: "text",
+                  text: fpsText,
+                  style: {
+                    position: "absolute",
+                    left: 1,
+                    top: 1,
+                    width: 96,
+                    fontSize: 13,
+                    fontFamily: "mono",
+                    fontWeight: "bold",
+                    textAlign: "right",
+                    color: [0, 0, 0, 0.88],
+                  },
+                },
+                {
+                  id: "vp-fps-val",
+                  kind: "text",
+                  text: fpsText,
+                  style: {
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    width: 96,
+                    fontSize: 13,
+                    fontFamily: "mono",
+                    fontWeight: "bold",
+                    textAlign: "right",
+                    color: statColor,
+                  },
+                },
+                {
+                  id: "vp-fps-ms-shadow",
+                  kind: "text",
+                  text: msText,
+                  style: {
+                    position: "absolute",
+                    left: 1,
+                    top: 16,
+                    width: 96,
+                    fontSize: 10.5,
+                    fontFamily: "mono",
+                    textAlign: "right",
+                    color: [0, 0, 0, 0.85],
+                  },
+                },
+                {
+                  id: "vp-fps-ms",
+                  kind: "text",
+                  text: msText,
+                  style: {
+                    position: "absolute",
+                    left: 0,
+                    top: 15,
+                    width: 96,
+                    fontSize: 10.5,
+                    fontFamily: "mono",
+                    textAlign: "right",
+                    color: statSubColor,
+                  },
+                },
+              ],
+            });
+          }
+
+          // Live Bottom-Left 3D Orientation Axis Triad (UE5 Viewport Style)
           if (vpMain3d) {
             sceneNodes.push(buildSceneAxisCompass(vpMain3d, theme));
           }
@@ -3008,83 +3235,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         });
       }
 
-      // ── 3g. Profiler ──
-      if (tabId === "profiler") {
-        const hist = state.frameHistoryMs;
-        const sparkBars: UiNode[] = hist.map((ms, i) => {
-          const ratio = Math.max(0.08, Math.min(1, ms / 25));
-          const col: UiColor = ms > 16.7 ? theme.danger : ms > 10 ? theme.warning : theme.success;
-          return {
-            id: `prof-spark-${i}`,
-            kind: "box",
-            style: {
-              flexGrow: 1,
-              height: Math.round(ratio * 46),
-              borderRadius: 1,
-              backgroundColor: col,
-            },
-          };
-        });
-        return [
-          {
-            id: "prof-wrap",
-            kind: "box",
-            style: { width: rect.width, padding: [8, 10], gap: 5, flexDirection: "column" },
-            children: [
-              {
-                id: "prof-spark-box",
-                kind: "box",
-                style: {
-                  width: "100%",
-                  height: 56,
-                  padding: [4, 6],
-                  gap: 2,
-                  flexDirection: "row",
-                  alignItems: "end",
-                  borderRadius: 3,
-                  backgroundColor: theme.bgInput,
-                },
-                children: sparkBars,
-              },
-              buildProfilerBar({
-                id: "prof-frame",
-                label: "Frame Time",
-                tooltip: {
-                  title: "单帧总耗时",
-                  description: "每帧完整主循环耗时，绿色基准线对应 60 FPS (16.67 ms)。",
-                },
-                valueMs: state.lastDtMs,
-                budgetMs: 16.67,
-                theme,
-              }),
-              buildProfilerBar({
-                id: "prof-ui",
-                label: "UI Render",
-                tooltip: {
-                  title: "GPU UI 渲染开销",
-                  description: "独立原生分辨率 HUD 渲染通道估算耗时。",
-                },
-                valueMs: Math.min(state.lastDtMs * 0.1, 1.5),
-                budgetMs: 16.67,
-                theme,
-              }),
-              buildProfilerBar({
-                id: "prof-entities",
-                label: `Entities (${totalEntities})`,
-                tooltip: {
-                  title: "场景活跃实体数",
-                  description: "当前场景层级中的非内部 UI 实体总数。",
-                },
-                valueMs: Math.min(8.0, totalEntities * 0.015),
-                budgetMs: 16.67,
-                theme,
-              }),
-            ],
-          },
-        ];
-      }
-
-      // ── 3h. Full Material Editor Tab ──
+      // ── 3g. Full Material Editor Tab ──
       if (tabId === "material") {
         return buildMaterialPanelUi({
           state: state.material,
@@ -4033,6 +4184,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           upscaleResolutionLabel: upscaleResLabel,
           viewMode: state.viewMode,
           showGizmos: state.showGizmos,
+          showFps: state.showFps,
           focusGameOnPlay: state.focusGameOnPlay,
           sceneCameraSpeed: state.sceneCamera.speed,
           sceneCameraPosition: state.sceneCamera.position,
@@ -4089,6 +4241,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           },
           onToggleGizmos: (show) => {
             state.showGizmos = show;
+            state.dirty = true;
+          },
+          onToggleShowFps: (show) => {
+            state.showFps = show;
             state.dirty = true;
           },
           onToggleFocusGameOnPlay: (focus) => {
@@ -4479,8 +4635,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       if (now !== undefined) state.lastHostNowMs = now;
       state.frameCount += 1;
       state.lastDtMs = frameDtMs;
-      state.frameHistoryMs.push(frameDtMs);
-      if (state.frameHistoryMs.length > 40) state.frameHistoryMs.shift();
 
       if (state.playMode === "edit" && state.timeline.playing) {
         const dt = frameDtMs / 1000;
@@ -4664,6 +4818,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         physicalHeight,
         zenMode: false,
         showGizmos: true,
+        showFps: true,
         focusGameOnPlay: false,
         sceneCamera: {
           position: [0, 3.2, 5.5],
@@ -4704,7 +4859,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         vpPointerDownPos: null,
         vpDragged: false,
         logs: ["Ready"],
-        frameHistoryMs: Array.from({ length: 40 }, () => 8.4),
         viewportRect: { x: 0, y: 0, width, height },
         lastSyncedCamViewport: "",
         lastSceneOverrideKey: "",
@@ -4849,6 +5003,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           if (state.settingsOpen) return;
           state.openPopover = null;
           state.zenMode = !state.zenMode;
+          state.dirty = true;
+        });
+        ctrl?.registerShortcut("Ctrl+Shift+H", () => {
+          const focused =
+            ctrl.state.focusedId !== null ? state.tree.findNode(ctrl.state.focusedId) : undefined;
+          if (state.settingsOpen || focused?.kind === "input") return;
+          state.showFps = !state.showFps;
           state.dirty = true;
         });
         ctrl?.registerShortcut("F5", () => togglePlayMode(state));
