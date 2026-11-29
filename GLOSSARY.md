@@ -362,6 +362,10 @@ _Avoid_: Card, Frame, Box
 Editor 界面里一个有名字的外观取值（颜色、尺寸、字体、圆角、阴影、动效）；控件只引用 Token，不写字面量。
 _Avoid_: Style variable, Theme color, Skin value
 
+**Icon**:
+Editor 界面里一个有语义名字的单色图形，取自随引擎附带的图标字体，按名字和尺寸档引用；颜色只由所在控件的状态或它表达的状态决定，不按类型上色。
+_Avoid_: Glyph（专指文字字形）, Symbol, Sprite（Sprite 是游戏里的 2D 图像）
+
 **Theme**:
 一套有 id 的 Theme Seeds 加可选的逐 Token 颜色覆盖，Editor 由它推导出全部颜色 Token；有内置的，也有用户写在配置目录里的。
 _Avoid_: Skin, Color scheme, Palette
