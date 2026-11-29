@@ -117,7 +117,7 @@ ADR-0058 定了视觉语言的结构，色值只是默认主题。用户追加�
 | `status.success / warning / danger / info` | `#68CA80` `#E8A127` `#FF8A82` `#72B8F2` | `#0A7E3A` `#8D5E00` `#B63132` `#266EA4` |
 | `viewport.selection` / `viewport.active` | `#F3821D` / `#FFBB69` | 同左 |
 
-岛与缝隙的亮度比：panel/app 1.13（暗）、1.23（亮）；control/panel 1.28、1.19。
+岛与缝隙的亮度比：panel/app 1.13（暗）、1.23（亮）；control/panel 1.28、1.19。亮色里 control/app 只有 1.03，所以直接放在 `surface.app` 上的控件不用 `surface.control`，用组件 Token `header.controlBg`（暗 `surface.control`、亮 `surface.panel`，ADR-0061）。
 
 对比度（实算，最差的表面在括号里）：
 

@@ -105,6 +105,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 
 - 悬停、按下引起的颜色变化与文字一样走 `motion.hover` / `motion.press` 的阻尼过渡。
 - 删除等破坏性动作的图标平时不是红色；红色只在确认对话框的按钮上。
+- 复选框的勾与半选横线是字段的值，用 `strong`，框是 `surface.input` 加 1 px `border.strong`，勾选时不填强调色：一个 Inspector 里常有五六个打勾的布尔字段，填强调色会让强调色数不过来（ADR-0058 原则 2）。`accent` 只给工具与模式这类"当前是哪一个"的单选状态。
 - **没有类型色**：实体、组件、资产图标一律按上表取色。资产类型色（ADR-0060）只用在 Assets Panel 资产格底部色条与节点图的引脚、连线上，从不染图标。Gizmo 轴色也不进图标。
 - 对比度：`text.secondary` 在 panel 上 ≥ 4.5:1、`accent.base` 对 app/panel/control ≥ 3:1（ADR-0060 的底线），都高于 WCAG 对非文字图形的 3:1。
 

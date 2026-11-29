@@ -38,7 +38,7 @@
 
 | 字族 | 回退链 | hinting | 默认 OpenType 特性 |
 |---|---|---|---|
-| `ui` | Inter → Noto Sans SC → 系统回退 | light | `tnum`（ADR-0058："数字一律等宽数字"） |
+| `ui` | Inter → Noto Sans SC → 系统回退 | light | `tnum`，只作用在数字串上（ADR-0058："数字一律等宽数字"；见下文"数字"） |
 | `mono` | JetBrains Mono → Noto Sans SC → 系统回退 | light | 无（`calt` 保持字体默认） |
 | `icon` | ADR-0065 构建的 `icicle-icons.ttf`，放在 `packages/text/fonts/`，没有回退 | none，亚像素档位固定为 0，不经 shaping（码点经 `itx_glyph_for` 直接得到 glyph id） | 无 |
 
@@ -141,7 +141,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 - **测量**：实现那份 ADR 的 `measure(availableWidth, mode)`。`exact` 与 `at-most` 按可用宽度换行或截断，`min-content` 返回 `minContentWidth`，`max-content` 返回 `maxContentWidth`。
 - **索引**：字符串索引一律是 UTF-16 下标，并对齐到字素边界（`Intl.Segmenter` 的 grapheme 粒度）。光标、选区与命中测试都经 HarfBuzz 的 cluster 映射回字符串。
 - **省略号**：用该段样式 shaping 出的 `…`（U+2026）。`ellipsis` 从行尾按字素删到放得下为止；`ellipsis-middle` 保留首尾各一半，用于资产路径。`maxLines` 的最后一行同样适用。
-- **数字**：等宽数字由 `ui` 的默认特性 `tnum` 统一提供，Inspector 不再单独处理。
+- **数字**：等宽数字由 `ui` 的默认特性 `tnum` 统一提供，Inspector 不再单独处理。`tnum` 以 HarfBuzz 特性区间只施加在数字串上：每段连续的 `0–9`，连同夹在两个数字之间的 `.`、`,`、`:`。Inter 的 `tnum` 也把连字符与减号换成等宽字形，整段施加时 `back-wall`、`realtime-gi` 这类名字会显示成 `back - wall`（外壳原型实测）；区间施加后数字照样等宽，名字里的标点保持比例字形。区间由排版层按文本算出，样式里仍只写 `tnum`。
 
 **断行规则**（`packages/text/src/line-break.ts`，是 UAX #14 的一个子集）：
 
@@ -159,7 +159,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 **验证。**
 
 1. **`packages/text` 单元测试**（Node，真 wasm、真字体，不需要 GPU）：
-   - shaping：`AV` 的 advance 小于 `A` 与 `V` 之和；`tnum` 下十个数字等宽；`中` 落到 Noto Sans SC；`“中文”` 的引号取自 Noto；Noto 不设坐标时的墨量（`一` 的覆盖率总和）与 400 坐标一致，且是 100 坐标的两倍以上。
+   - shaping：`AV` 的 advance 小于 `A` 与 `V` 之和；`tnum` 下十个数字等宽，且 `back-wall` 的宽度与不开 `tnum` 时相同；`中` 落到 Noto Sans SC；`“中文”` 的引号取自 Noto；Noto 不设坐标时的墨量（`一` 的覆盖率总和）与 400 坐标一致，且是 100 坐标的两倍以上。
    - 断行与避头尾：按表测试；省略号的两种模式；`caretRect`、`hitTest` 与 cluster 往返。
    - 字形金样：样张文本 `Hamburgefonstiv AV To 0123456789 中文排版，。「测试」` 覆盖 `ui`/`mono` × 400/500/600 × ADR-0060 的四个字号 × 1/1.25/1.5/2 × 4 档，每个位图的 sha256 存进 `packages/text/test/golden/glyphs.json`（`toMatchFileSnapshot`）；同时生成每个缩放一张的样张 PNG，供人看。
    - 清单：核对字体文件的 sha256、wasm 的体积和 `itx_version()`。
@@ -188,6 +188,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 - **CJK 字体按需懒加载**：拒绝。第一帧会画成豆腐块，截图也不再确定；体积敏感的场景用 `bundledFonts` 显式去掉。
 - **无头宿主也走系统字体回退**：拒绝。截图会随机器上装了什么字体而变。
 - **`tnum` 只在数值字段上开**：拒绝。ADR-0058 要求所有数字等宽，作为 `ui` 的默认特性最简单。
+- **`tnum` 施加在整段文字上**：拒绝。Inter 的 `tnum` 同时改变连字符与减号，短横线命名的 Entity、Asset 与 Project 名会被拉开；只对数字串施加即可满足"数字等宽"。
 - **内联输入法预编辑放进本 ADR**：拒绝。它取决于窗口库与各平台的输入法协议，与字形无关；本 ADR 只把排版层的接口留好。
 
 ## Consequences
