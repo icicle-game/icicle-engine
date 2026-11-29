@@ -358,6 +358,22 @@ _Avoid_: Window, Tool window, Pane
 Editor 里一个停靠的 Panel 组画成的圆角面：与相邻的岛之间留缝隙露出窗口底色，岛内不画外框，层级靠底色深浅区分。
 _Avoid_: Card, Frame, Box
 
+**Design Token**:
+Editor 界面里一个有名字的外观取值（颜色、尺寸、字体、圆角、阴影、动效）；控件只引用 Token，不写字面量。
+_Avoid_: Style variable, Theme color, Skin value
+
+**Theme**:
+一套有 id 的 Theme Seeds 加可选的逐 Token 颜色覆盖，Editor 由它推导出全部颜色 Token；有内置的，也有用户写在配置目录里的。
+_Avoid_: Skin, Color scheme, Palette
+
+**Theme Seeds**:
+一个 Theme 的五个输入：明暗模式、中性色的色相与彩度、强调色、视口高亮色、对比度。
+_Avoid_: Base colors, Theme parameters
+
+**Density**:
+决定控件高度与内边距的 User Preference，分 Default 与 Compact 两档；与 Theme 无关。
+_Avoid_: Compact mode, Size preset, Zoom
+
 **Layout**:
 Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
@@ -375,7 +391,7 @@ Editor Command 到组合键的绑定：命令自带默认值，用户可以按�
 _Avoid_: Keybindings, Shortcuts config, Hotkeys
 
 **User Preferences**:
-跟着用户、不属于任何 Project 的 Editor 设置：主题、语言、Keymap、Named Layout。
+跟着用户、不属于任何 Project 的 Editor 设置：Theme、Density、语言、Keymap、Named Layout 与用户自己的 Theme 文件。
 _Avoid_: Editor settings（容易和 Project 的设置混淆）, Config
 
 **Viewport**:
