@@ -406,6 +406,14 @@ _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
 Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
 _Avoid_: Game window, Game panel, Play view
 
+**Asset Browser**:
+Editor 中按目录浏览 Project 资产根目录下 Asset 文件的 Panel；在其中选中的 Asset 由 Inspector 检视。
+_Avoid_: Content Browser, Project panel, Asset panel
+
+**Start Screen**:
+没有打开 Project 时 Editor 窗口显示的整窗界面：从 Project Template 新建、打开目录、列出最近的 Project。
+_Avoid_: Welcome page, Launcher, Project Manager, Hub
+
 **Profiler**:
 Editor 中查看一个 App 录下的帧的 Panel：每帧 CPU 与 GPU 时间的历史；所选帧的 Threads 标签页按线程画出 Step Profile 的 System Run 和 GPU Frame Profile 的 Pass，另两个标签页按 System 和 GPU Pass 汇总耗时，范围可以是所选帧或全部录下的帧。取决于机器，不进 World Hash。
 _Avoid_: Timeline（那是动画 Panel）, Trace（Trace 指空间查询）, Performance monitor
