@@ -1,4 +1,7 @@
 export {
+  type DesktopAppSession,
+  type DesktopAppSessionFactory,
+  type DesktopAppSessionFactoryArgs,
   type RunDesktopAppOptions,
   type RunDesktopAppResult,
   runDesktopApp,

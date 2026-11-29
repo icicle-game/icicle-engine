@@ -5,18 +5,21 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import {
   type AnyPlugin,
+  type App,
   type AppMode,
   addressedInspectionPlugin,
   bakedAssetSource,
   createApp,
   createInspectionClient,
   definePlugin,
+  type Host,
   hostMethods,
   IcicleError,
   type JsonObject,
   loadScene,
   noProjectManifestHint,
   type Optional,
+  type PluginRef,
   parseDocument,
   projectManifestFile,
   type Scene,
@@ -24,7 +27,6 @@ import {
   serveInspection,
   type UpscaleQuality,
   type UpscalerKind,
-  type World,
 } from "@icicle-engine/core";
 import { fileAssetSource, loadGame, openProject, projectInputs } from "@icicle-engine/host-node";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
@@ -35,6 +37,28 @@ import {
   diagnoseDesktopUpscaler,
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
+
+/** Multi-App session controller hosted inside `runDesktopApp` (e.g. dual-App PIE Editor). */
+export interface DesktopAppSession {
+  /** Currently active App (`editApp` in Edit Mode, `playApp` during Play Mode). */
+  readonly app: App;
+  start(): Promise<void>;
+  /** Advances one frame and applies any queued mode transitions cleanly between Steps. */
+  tick(dt: number): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface DesktopAppSessionFactoryArgs {
+  readonly plugins: readonly PluginRef[];
+  readonly host: Host;
+  readonly scene?: Optional<Scene>;
+  readonly configure: Readonly<Record<string, JsonObject>>;
+  readonly without?: Optional<readonly string[]>;
+  /** Flushes any in-flight GPU presentation readbacks before switching or disposing a GPUDevice. */
+  readonly beforeSwitchTarget: () => Promise<void>;
+}
+
+export type DesktopAppSessionFactory = (args: DesktopAppSessionFactoryArgs) => DesktopAppSession;
 
 export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly game: AnyPlugin | string;
@@ -59,14 +83,11 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly http?: Optional<{ readonly port?: Optional<number> }>;
   /** Restricts the Inspection Protocol endpoint to read-only methods. */
   readonly readOnly?: Optional<boolean>;
-  /** Optional extra Plugins appended to the App (e.g. the self-hosted GPU Editor workbench). */
-  readonly extraPlugins?: Optional<readonly AnyPlugin[]>;
   /**
-   * Optional simulation gate evaluated each frame after initial Startup: returning `false` calls
-   * `app.redraw()` (Edit Mode: input, UI, transform propagation, and rendering stay live while
-   * `Update` and `FixedUpdate` simulation systems remain frozen).
+   * Optional custom session factory (e.g. Unreal PIE dual-App GPU Editor session). When omitted,
+   * `runDesktopApp` creates and steps a single App directly.
    */
-  readonly shouldStepSimulation?: Optional<(world: World) => boolean>;
+  readonly sessionFactory?: Optional<DesktopAppSessionFactory>;
   /** Optional abort signal to stop the real-time loop cleanly. */
   readonly signal?: Optional<AbortSignal>;
   /** Optional callback invoked once the HTTP inspection server is listening. */
@@ -145,37 +166,58 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       })
     : undefined;
 
-  const plugins = [
-    addressedInspectionPlugin,
-    ...(assetPlugin ? [assetPlugin] : []),
-    plugin,
-    ...(options.extraPlugins ?? []),
-  ];
-  const app = createApp({
-    plugins,
-    host: desktop.host,
-    configure: {
-      ...options.configure,
-      "icicle.app": { ...options.configure?.["icicle.app"], seed: options.seed ?? 0 },
-    },
-    ...(options.mode !== undefined ? { mode: options.mode } : {}),
-    ...(options.without !== undefined ? { without: options.without } : {}),
-  });
+  const plugins = [addressedInspectionPlugin, ...(assetPlugin ? [assetPlugin] : []), plugin];
+  const configure: Readonly<Record<string, JsonObject>> = {
+    ...options.configure,
+    "icicle.app": { ...options.configure?.["icicle.app"], seed: options.seed ?? 0 },
+  };
+  const session: DesktopAppSession = options.sessionFactory
+    ? options.sessionFactory({
+        plugins,
+        host: desktop.host,
+        ...(loadedScene !== undefined ? { scene: loadedScene as Scene } : {}),
+        configure,
+        ...(options.without !== undefined ? { without: options.without } : {}),
+        beforeSwitchTarget: () => desktop.flushPresent(),
+      })
+    : (() => {
+        const singleApp = createApp({
+          plugins,
+          host: desktop.host,
+          configure,
+          ...(options.mode !== undefined ? { mode: options.mode } : {}),
+          ...(options.without !== undefined ? { without: options.without } : {}),
+        });
+        return {
+          get app() {
+            return singleApp;
+          },
+          async start() {
+            await singleApp.start();
+            if (loadedScene) loadScene(singleApp.world, loadedScene as never);
+          },
+          async tick(dt: number) {
+            singleApp.step(dt);
+          },
+          async dispose() {
+            await singleApp.dispose();
+          },
+        };
+      })();
 
   let server: Optional<Server>;
   let endpoint: Optional<ReturnType<typeof createEndpointFile>>;
   let url: Optional<string>;
 
   try {
-    await app.start();
-    if (loadedScene) loadScene(app.world, loadedScene as never);
+    await session.start();
 
     if (
       options.upscaler !== undefined ||
       options.upscaleQuality !== undefined ||
       options.upscaleSharpness !== undefined
     ) {
-      const client = createInspectionClient(serveInspection(app));
+      const client = createInspectionClient(serveInspection(session.app));
       try {
         if (upscalerPreference === "none") {
           await client.call("render.set_upscaling", { window: "main", enabled: false });
@@ -200,17 +242,20 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       const readOnly = options.readOnly ?? false;
       const gameName = typeof options.game === "string" ? options.game : options.game.name;
       const hostApi = hostMethods({
-        apps: () => [
-          {
-            appId: "main",
-            mode: app.mode,
-            game: project ? project.manifest.game : gameName,
-            executor: app.registryReport().executor.kind,
-            generation: 0,
-            instance: app.instance,
-            status: "running",
-          },
-        ],
+        apps: () => {
+          const active = session.app;
+          return [
+            {
+              appId: "main",
+              mode: active.mode,
+              game: project ? project.manifest.game : gameName,
+              executor: active.registryReport().executor.kind,
+              generation: 0,
+              instance: active.instance,
+              status: "running",
+            },
+          ];
+        },
         project: () => {
           if (project) return project.manifest;
           throw new IcicleError(
@@ -222,9 +267,17 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
           );
         },
       });
-      const send = serveHost(hostApi, serveInspection(app, { readOnly }), { readOnly });
+      const handlers = new WeakMap<App, ReturnType<typeof serveHost>>();
+      const handlerFor = (active: App) => {
+        let send = handlers.get(active);
+        if (!send) {
+          send = serveHost(hostApi, serveInspection(active, { readOnly }), { readOnly });
+          handlers.set(active, send);
+        }
+        return send;
+      };
       const middleware = localInspectionMiddleware({
-        apps: () => [{ appId: "main", instance: app.instance }],
+        apps: () => [{ appId: "main", instance: session.app.instance }],
         async rpc(appId, body) {
           if (appId !== undefined && appId !== "main") {
             return {
@@ -236,7 +289,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
               candidates: ["main"],
             };
           }
-          return { kind: "response", response: await send(body) };
+          return { kind: "response", response: await handlerFor(session.app)(body) };
         },
       });
       server = createServer((req, res) => {
@@ -268,14 +321,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       lastTime = now;
 
       const beforePresented = desktop.window.presentedFrames;
-      if (frames === 0 && options.shouldStepSimulation) {
-        // Run Startup once with dt=0 so procedural scenes spawn without advancing simulation time.
-        app.step(0);
-      } else if (options.shouldStepSimulation && !options.shouldStepSimulation(app.world)) {
-        app.redraw();
-      } else {
-        app.step(dt);
-      }
+      await session.tick(dt);
       frames++;
       if (options.presentEachFrame && desktop.window.presentedFrames === beforePresented) {
         target?.present?.();
@@ -306,7 +352,8 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       server.closeAllConnections();
     }
     await endpoint?.close();
-    await app.dispose();
+    await desktop.flushPresent();
+    await session.dispose();
     desktop.dispose();
   }
 }

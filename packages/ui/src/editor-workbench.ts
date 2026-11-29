@@ -10,6 +10,9 @@ import {
   type Optional,
   type Plugin,
   PostUpdate,
+  type Scene,
+  SceneId,
+  saveScene,
   Transform,
   type UpscaleQuality,
   type UpscalerKind,
@@ -74,13 +77,17 @@ import {
 export const editorViewModes: readonly ViewMode[] = viewModes;
 
 export type EditorPlayMode = "edit" | "playing" | "paused";
+export type EditorPlayTransition = "play" | "play-paused" | "stop";
 export type EditorSceneTool = "view" | GizmoMode;
 export type EditorDrawerTab = "assets" | "timeline" | "vfx-graph" | "profiler" | "console";
 export type EditorRightTab = "inspector" | "material";
 export type EditorEntityTypeFilter = "all" | "camera" | "mesh";
 export type EditorAssetFolder = "all" | "scenes" | "models" | "materials" | "vfx";
 
-interface TransformSnapshot {
+/** Stable SceneId for the Editor's internal screen-space HUD camera, stripped from PIE scene snapshots. */
+export const EDITOR_HUD_CAMERA_SCENE_ID = "__icicle_editor_hud__";
+
+interface TransformValues {
   readonly translation: [number, number, number];
   readonly rotation: [number, number, number, number];
   readonly scale: [number, number, number];
@@ -99,6 +106,8 @@ export interface GpuEditorOptions {
   readonly assetLabels?: Optional<readonly string[]>;
   /** Optional custom spawn callback for the Hierarchy Create button. */
   readonly onSpawnEntity?: Optional<(world: World) => Entity>;
+  /** Shared UI shell state reused across Edit App and Play App inside `createPieEditorSession`. */
+  readonly sharedState?: Optional<GpuEditorState>;
 }
 
 export interface ActiveEditorTooltip {
@@ -113,7 +122,7 @@ export interface GpuEditorState {
   theme: UiTheme;
   playMode: EditorPlayMode;
   stepOnceRequested: boolean;
-  editSnapshot: Map<Entity, TransformSnapshot>;
+  pendingPlayTransition: Nullable<EditorPlayTransition>;
   assetFolder: EditorAssetFolder;
   openPopover: Nullable<"upscale" | "scale" | "add-component">;
   uiScale: number;
@@ -140,6 +149,8 @@ export interface GpuEditorState {
   viewMode: ViewMode;
   upscaleBackend: "none" | "auto" | UpscalerKind;
   upscaleQuality: UpscaleQuality;
+  upscaleSharpness: number;
+  lastExternalUpscaleKey: string;
   errorBanner: Optional<string>;
   hoverTooltipId: Nullable<string>;
   hoverElapsedMs: number;
@@ -164,22 +175,62 @@ export interface GpuEditorState {
 export const GpuEditorStateResource: ObjectResource<GpuEditorState> =
   defineObjectResource<GpuEditorState>("icicle.GpuEditorState", { state: false });
 
-/**
- * Simulation tick gate for desktop Hosts running the GPU Editor:
- * - In Edit Mode (`playMode === "edit"`) or Paused Mode, returns `false` so the Host calls
- *   `app.redraw()` (keeping input, UI, Gizmos, Scene Camera navigation, and rendering live while
- *   completely freezing game simulation & camera scripts).
- * - In Play Mode (`playMode === "playing"`) or on a single-frame Step request, returns `true`.
- */
-export function consumeEditorSimulationTick(w: World): boolean {
-  const state = w.resource(GpuEditorStateResource);
-  if (!state) return true;
-  if (state.playMode === "playing") return true;
-  if (state.stepOnceRequested) {
-    state.stepOnceRequested = false;
-    return true;
+const worldRebuildHooks = new WeakMap<World, () => void>();
+
+/** Immediately rebuilds the GPU Editor UI tree bound to `w` (used across PIE App switches). */
+export function rebuildEditorUiNow(w: World): void {
+  worldRebuildHooks.get(w)?.();
+}
+
+/** Pulls external RenderViews upscaling configuration into `state` whenever it changes. */
+export function pullRenderSettingsFromViews(
+  w: World,
+  state: GpuEditorState,
+  windowId: string,
+): void {
+  const views = w.resource(RenderViews);
+  if (!views) return;
+  const setting = views.upscalingSetting(windowId);
+  const key = setting?.enabled
+    ? `${setting.backend ?? "auto"}:${setting.quality ?? "quality"}:${setting.sharpness ?? 0.25}`
+    : "none";
+  if (key === state.lastExternalUpscaleKey) return;
+  state.lastExternalUpscaleKey = key;
+  if (!setting?.enabled || setting.backend === "none") {
+    state.upscaleBackend = "none";
+  } else {
+    state.upscaleBackend = setting.backend ?? "auto";
+    if (setting.quality !== undefined) state.upscaleQuality = setting.quality;
+    if (setting.sharpness !== undefined) state.upscaleSharpness = setting.sharpness;
   }
-  return false;
+  state.dirty = true;
+}
+
+/** Ensures the Editor's internal native-resolution HUD overlay camera is alive in `w`. */
+export function ensureEditorHudCamera(w: World): Entity {
+  for (const root of w.roots()) {
+    if (w.get(root, SceneId) === EDITOR_HUD_CAMERA_SCENE_ID) return root;
+  }
+  return w.spawn([SceneId, EDITOR_HUD_CAMERA_SCENE_ID], ...uiHudCamera({ order: 200 }), [
+    Transform,
+    {},
+  ]);
+}
+
+/**
+ * Captures the full authoritative Scene from `w` via `saveScene`, excluding only the Editor's
+ * internal HUD camera entity so PIE Play Apps clone every authored Entity, Component, Hierarchy,
+ * and Resource cleanly.
+ */
+export function captureEditorScene(w: World): { scene: Scene; uncovered: readonly string[] } {
+  const { scene, uncovered } = saveScene(w);
+  return {
+    scene: {
+      ...scene,
+      entities: scene.entities.filter((e) => e.id !== EDITOR_HUD_CAMERA_SCENE_ID),
+    },
+    uncovered,
+  };
 }
 
 /**
@@ -442,9 +493,10 @@ function collectEntityTreeItems(
   const items: TreeItemSpec[] = [];
   const needle = filterText.trim().toLowerCase();
   const visit = (entity: Entity, depth: number) => {
+    const sceneId = w.get(entity, SceneId);
+    // Exclude only the Editor's internal HUD overlay camera from the user's Scene Hierarchy.
+    if (sceneId === EDITOR_HUD_CAMERA_SCENE_ID) return;
     const cam = w.get(entity, Camera);
-    // Exclude internal editor HUD overlay camera from the user's Scene Hierarchy.
-    if (cam && cam.path === "icicle.ui") return;
     const isCam = cam !== undefined;
     const isMesh = w.get(entity, MeshRenderer) !== undefined;
     const matchesType =
@@ -453,7 +505,8 @@ function collectEntityTreeItems(
       (typeFilter === "mesh" && isMesh);
     const icon: EditorIconName = isCam ? "camera" : isMesh ? "mesh" : "node";
     const iconColor = isCam ? theme.entityCam : isMesh ? theme.entityMesh : theme.entityNode;
-    const label = isCam ? `Camera #${entity}` : isMesh ? `Mesh #${entity}` : `Object #${entity}`;
+    const label =
+      sceneId ?? (isCam ? `Camera #${entity}` : isMesh ? `Mesh #${entity}` : `Object #${entity}`);
     const kids = w.children(entity);
     const matchesSearch =
       needle.length === 0 ||
@@ -498,34 +551,6 @@ function wrapToastMessage(text: string, maxCols = 46): string {
   return out.slice(0, 3).join("\n");
 }
 
-function snapshotTransforms(w: World): Map<Entity, TransformSnapshot> {
-  const map = new Map<Entity, TransformSnapshot>();
-  const visit = (e: Entity) => {
-    const tx = w.get(e, Transform);
-    if (tx) {
-      map.set(e, {
-        translation: [tx.translation[0], tx.translation[1], tx.translation[2]],
-        rotation: [tx.rotation[0], tx.rotation[1], tx.rotation[2], tx.rotation[3]],
-        scale: [tx.scale[0], tx.scale[1], tx.scale[2]],
-      });
-    }
-    for (const child of w.children(e)) visit(child);
-  };
-  for (const root of w.roots()) visit(root);
-  return map;
-}
-
-function restoreTransforms(w: World, snap: Map<Entity, TransformSnapshot>): void {
-  for (const [e, tx] of snap) {
-    if (!w.alive(e)) continue;
-    w.insert(e, Transform, {
-      translation: [...tx.translation],
-      rotation: [...tx.rotation],
-      scale: [...tx.scale],
-    });
-  }
-}
-
 function syncSceneCameraViewport(
   w: World,
   state: GpuEditorState,
@@ -533,10 +558,7 @@ function syncSceneCameraViewport(
   windowId: string,
 ): void {
   const views = w.resource(RenderViews);
-  const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
-  if (!main3d) return;
-  const cam = w.get(main3d.camera, Camera);
-  if (!cam) return;
+  if (!views) return;
 
   const physW = Math.max(1, state.physicalWidth);
   const physH = Math.max(1, state.physicalHeight);
@@ -548,7 +570,7 @@ function syncSceneCameraViewport(
   const key = `${fx.toFixed(4)},${fy.toFixed(4)},${fw.toFixed(4)},${fh.toFixed(4)}`;
   if (key === state.lastSyncedCamViewport) return;
   state.lastSyncedCamViewport = key;
-  w.insert(main3d.camera, Camera, { ...cam, viewport: [fx, fy, fw, fh] });
+  views.setViewportRect(windowId, [fx, fy, fw, fh]);
 }
 
 const NO_LINE_START_PUNCT = new Set("），。；、：！？)].,;:!?");
@@ -881,19 +903,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     state.dirty = true;
   };
 
-  const togglePlayMode = (w: World, state: GpuEditorState): void => {
-    if (state.playMode === "edit") {
-      state.editSnapshot = snapshotTransforms(w);
-      state.playMode = "playing";
-      logMsg(state, "[Play] Entered Play Mode");
-    } else {
-      if (state.editSnapshot.size > 0) {
-        restoreTransforms(w, state.editSnapshot);
-        state.editSnapshot.clear();
-      }
-      state.playMode = "edit";
-      logMsg(state, "[Edit] Stopped and restored Transform snapshot");
-    }
+  const togglePlayMode = (state: GpuEditorState): void => {
+    state.pendingPlayTransition = state.playMode === "edit" ? "play" : "stop";
     state.dirty = true;
   };
 
@@ -909,15 +920,23 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   };
 
   const spawnNewEntity = (w: World, state: GpuEditorState): void => {
+    const doSpawn = () => {
+      const spawned = options.onSpawnEntity
+        ? options.onSpawnEntity(w)
+        : w.spawn([Transform, { translation: [0, 0.5, 0], scale: [1, 1, 1] }]);
+      state.selectedEntity = spawned;
+      logMsg(state, `[Scene] Created Entity #${spawned}`);
+      return spawned;
+    };
+    if (state.playMode !== "edit") {
+      doSpawn();
+      return;
+    }
     let spawned: Optional<Entity>;
     state.undo.push({
       label: "New Entity",
       execute: () => {
-        spawned = options.onSpawnEntity
-          ? options.onSpawnEntity(w)
-          : w.spawn([Transform, { translation: [0, 0.5, 0], scale: [1, 1, 1] }]);
-        state.selectedEntity = spawned;
-        logMsg(state, `[Scene] Created Entity #${spawned}`);
+        spawned = doSpawn();
       },
       undo: () => {
         if (spawned !== undefined && w.alive(spawned)) {
@@ -963,12 +982,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
 
     const requestSingleStep = () => {
       if (state.playMode === "edit") {
-        state.editSnapshot = snapshotTransforms(w);
+        state.pendingPlayTransition = "play-paused";
+      } else {
         state.playMode = "paused";
-      } else if (state.playMode === "playing") {
-        state.playMode = "paused";
+        state.stepOnceRequested = true;
       }
-      state.stepOnceRequested = true;
       state.dirty = true;
     };
 
@@ -984,16 +1002,21 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     ) => {
       const prev = w.get(entity, Transform);
       if (!prev) return;
-      const prevCopy: TransformSnapshot = {
+      const prevCopy: TransformValues = {
         translation: [...prev.translation] as [number, number, number],
         rotation: [...prev.rotation] as [number, number, number, number],
         scale: [...prev.scale] as [number, number, number],
       };
-      const nextCopy: TransformSnapshot = {
+      const nextCopy: TransformValues = {
         translation: nextFields.translation ?? prevCopy.translation,
         rotation: nextFields.rotation ?? prevCopy.rotation,
         scale: nextFields.scale ?? prevCopy.scale,
       };
+      if (state.playMode !== "edit") {
+        if (w.alive(entity)) w.insert(entity, Transform, nextCopy);
+        state.dirty = true;
+        return;
+      }
       state.undo.push({
         label,
         mergeKey,
@@ -1013,8 +1036,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       try {
         if (backend === "none") {
           views.setUpscaling(windowId, { enabled: false });
+          state.lastExternalUpscaleKey = "none";
         } else {
-          views.setUpscaling(windowId, { enabled: true, backend, quality, sharpness: 0.25 });
+          views.setUpscaling(windowId, {
+            enabled: true,
+            backend,
+            quality,
+            sharpness: state.upscaleSharpness,
+          });
+          state.lastExternalUpscaleKey = `${backend}:${quality}:${state.upscaleSharpness}`;
         }
         state.upscaleBackend = backend;
         state.upscaleQuality = quality;
@@ -1163,6 +1193,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ? "Native"
         : `${activeUpscalerMeta.shortLabel} · ${activeQualityMeta.label}`;
 
+    const inPlaySession = state.playMode !== "edit";
     const menus: readonly MenuSpec[] = [
       {
         id: "file",
@@ -1205,13 +1236,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             id: "undo",
             label: "Undo",
             shortcut: "Ctrl+Z",
-            disabled: !state.undo.canUndo,
+            disabled: inPlaySession || !state.undo.canUndo,
             tooltip: {
               title: "撤销",
               description: "回退最近一次场景变换或实体操作。",
               shortcut: "Ctrl+Z",
             },
             onSelect: () => {
+              if (state.playMode !== "edit") return;
               state.undo.undo();
               state.dirty = true;
             },
@@ -1220,9 +1252,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             id: "redo",
             label: "Redo",
             shortcut: "Ctrl+Y",
-            disabled: !state.undo.canRedo,
+            disabled: inPlaySession || !state.undo.canRedo,
             tooltip: { title: "重做", description: "重新执行刚撤销的操作。", shortcut: "Ctrl+Y" },
             onSelect: () => {
+              if (state.playMode !== "edit") return;
               state.undo.redo();
               state.dirty = true;
             },
@@ -1383,7 +1416,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     ];
 
     // ─── 1. Single-Row Integrated 34px Studio Header Bar (Menus + Undo/Redo | Centered Play/Pause/Step | Tools + Native Window Controls) ───
-    const inPlaySession = state.playMode !== "edit";
     const winCtrl = state.windowControls;
     const isMaximized = winCtrl?.isMaximized(windowId) ?? false;
 
@@ -1412,8 +1444,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           tooltip: {
             title: inPlaySession ? "停止运行" : "运行场景",
             description: inPlaySession
-              ? "退出 Play Mode 并还原进入运行前的 Transform 快照。"
-              : "开始执行 Update/FixedUpdate 游戏逻辑与相机脚本；编辑模式下仿真默认静止。",
+              ? "销毁独立 Play App（彻底释放运行时实体、物理、粒子与脚本状态），无缝切回原封不动的 Edit World。"
+              : "克隆完整场景到独立 Play App 运行 Startup/FixedUpdate/Update 仿真；Edit World 全程隔离不变。",
             shortcut: "F5",
           },
           style: {
@@ -1433,7 +1465,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               11,
             ),
           ],
-          onClick: () => togglePlayMode(w, state),
+          onClick: () => togglePlayMode(state),
         },
         {
           id: "editor-btn-pause",
@@ -1633,7 +1665,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             {
               id: "editor-btn-undo",
               kind: "button",
-              disabled: !state.undo.canUndo,
+              disabled: inPlaySession || !state.undo.canUndo,
               tooltip: {
                 title: "撤销",
                 description: "撤销最近一次 Transform 编辑或新建对象操作。",
@@ -1647,10 +1679,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 borderRadius: 3,
                 backgroundColor: [0, 0, 0, 0],
                 hoverBackgroundColor: theme.bgHover,
-                opacity: state.undo.canUndo ? 1 : 0.32,
+                opacity: !inPlaySession && state.undo.canUndo ? 1 : 0.32,
               },
               children: [buildIcon("editor-ic-undo", "undo", theme.textSecondary, 11)],
               onClick: () => {
+                if (state.playMode !== "edit") return;
                 state.undo.undo();
                 state.dirty = true;
               },
@@ -1658,7 +1691,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             {
               id: "editor-btn-redo",
               kind: "button",
-              disabled: !state.undo.canRedo,
+              disabled: inPlaySession || !state.undo.canRedo,
               tooltip: {
                 title: "重做",
                 description: "重做已撤销的操作。",
@@ -1672,10 +1705,11 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 borderRadius: 3,
                 backgroundColor: [0, 0, 0, 0],
                 hoverBackgroundColor: theme.bgHover,
-                opacity: state.undo.canRedo ? 1 : 0.32,
+                opacity: !inPlaySession && state.undo.canRedo ? 1 : 0.32,
               },
               children: [buildIcon("editor-ic-redo", "redo", theme.textSecondary, 11)],
               onClick: () => {
+                if (state.playMode !== "edit") return;
                 state.undo.redo();
                 state.dirty = true;
               },
@@ -2373,7 +2407,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   const idx = editorViewModes.indexOf(state.viewMode);
                   state.viewMode =
                     editorViewModes[(idx + 1) % Math.min(4, editorViewModes.length)] ?? "lit";
-                  views?.setMode(windowId, state.viewMode, main3d?.camera);
+                  views?.setMode(windowId, state.viewMode);
                   state.dirty = true;
                 },
               },
@@ -2781,7 +2815,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 fontFamily: "mono",
                 color: line.startsWith("[Error]")
                   ? theme.danger
-                  : line.startsWith("[Play]")
+                  : line.startsWith("[PIE]") || line.startsWith("[Play]")
                     ? theme.accentHover
                     : theme.textSecondary,
               },
@@ -2793,29 +2827,33 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       // ── 3e. Animation Timeline ──
       if (tabId === "timeline") {
         const sel = state.selectedEntity;
-        const canKey = sel !== null && w.alive(sel) && w.get(sel, Transform) !== undefined;
+        const canKey =
+          !inPlaySession && sel !== null && w.alive(sel) && w.get(sel, Transform) !== undefined;
         return buildTimelinePanelUi({
           state: state.timeline,
           rect,
           canRecordKey: canKey,
           theme,
           onScrub: (nextTime) => {
+            if (state.playMode !== "edit") return;
             state.timeline.time = nextTime;
             applyTimelineToWorld(w, state);
             state.dirty = true;
           },
           onTogglePlay: () => {
+            if (state.playMode !== "edit") return;
             state.timeline.playing = !state.timeline.playing;
             state.dirty = true;
           },
           onStop: () => {
+            if (state.playMode !== "edit") return;
             state.timeline.playing = false;
             state.timeline.time = 0;
             applyTimelineToWorld(w, state);
             state.dirty = true;
           },
           onRecordKey: () => {
-            if (sel === null || !w.alive(sel)) return;
+            if (state.playMode !== "edit" || sel === null || !w.alive(sel)) return;
             const tx = w.get(sel, Transform);
             if (!tx) return;
             recordKeyframe(state.timeline, sel, state.timeline.time, tx.translation, tx.scale);
@@ -4201,9 +4239,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         icon: "play",
         tooltip: {
           title: "运行 / 停止场景",
-          description: "切换编辑模式与运行模式，停止时恢复 Transform 快照。",
+          description: "启动或销毁独立 Play App；Edit World 全程隔离不受污染。",
         },
-        run: () => togglePlayMode(w, state),
+        run: () => togglePlayMode(state),
       },
       {
         id: "theme",
@@ -4413,7 +4451,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 {
                   id: "editor-error-title",
                   kind: "text",
-                  text: "Upscaler Unavailable",
+                  text: /upscal/i.test(state.errorBanner) ? "Upscaler Unavailable" : "Editor Error",
                   style: {
                     fontSize: theme.fontSizeSm - 0.5,
                     fontWeight: "semibold",
@@ -4527,7 +4565,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     state.dirty = false;
   };
 
-  // Runs in PostUpdate so it executes identically in Edit Mode (`app.redraw()`) and Play Mode (`app.step()`).
+  let livePresentationCanvas: Optional<{ readonly width: number; readonly height: number }>;
+
+  // Runs in PostUpdate so it executes identically in Edit Mode and Play Mode.
   const editorSyncSystem = defineSystem({
     id: "icicle.gpuEditor.sync",
     on: PostUpdate,
@@ -4535,6 +4575,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     run({ w }) {
       const state = w.resource(GpuEditorStateResource);
       if (!state) return;
+      ensureEditorHudCamera(w);
       const now = state.hostNow?.();
       const frameDtMs =
         now !== undefined && state.lastHostNowMs !== undefined
@@ -4546,7 +4587,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       state.frameHistoryMs.push(frameDtMs);
       if (state.frameHistoryMs.length > 40) state.frameHistoryMs.shift();
 
-      if (state.timeline.playing) {
+      if (state.playMode === "edit" && state.timeline.playing) {
         const dt = frameDtMs / 1000;
         state.timeline.time += dt;
         if (state.timeline.time > state.timeline.duration) {
@@ -4562,33 +4603,27 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       }
 
       const views = w.resource(RenderViews);
-      const winTarget = views?.targets.windows.get(windowId);
+      const presentedCanvas = livePresentationCanvas;
+      const winSize =
+        presentedCanvas && presentedCanvas.width > 0 && presentedCanvas.height > 0
+          ? { width: presentedCanvas.width, height: presentedCanvas.height }
+          : (views?.targets.windows.get(windowId) ?? views?.windows?.get(windowId)?.size);
       if (
-        winTarget &&
-        (winTarget.width !== state.physicalWidth || winTarget.height !== state.physicalHeight)
+        winSize &&
+        (winSize.width !== state.physicalWidth || winSize.height !== state.physicalHeight)
       ) {
-        state.physicalWidth = winTarget.width;
-        state.physicalHeight = winTarget.height;
-        state.width = Math.max(320, Math.round(winTarget.width / state.uiScale));
-        state.height = Math.max(200, Math.round(winTarget.height / state.uiScale));
+        state.physicalWidth = winSize.width;
+        state.physicalHeight = winSize.height;
+        state.width = Math.max(320, Math.round(winSize.width / state.uiScale));
+        state.height = Math.max(200, Math.round(winSize.height / state.uiScale));
         state.tree.setScale(state.uiScale);
         state.tree.setViewport(state.width, state.height);
         state.dirty = true;
       }
 
+      pullRenderSettingsFromViews(w, state, windowId);
       const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
       if (main3d) {
-        const externalBackend = main3d.upscaling?.backend ?? "none";
-        const externalQuality = main3d.upscaling?.quality;
-        if (
-          state.frameCount <= 2 &&
-          externalBackend !== state.upscaleBackend &&
-          state.errorBanner === undefined
-        ) {
-          state.upscaleBackend = externalBackend;
-          if (externalQuality) state.upscaleQuality = externalQuality;
-          state.dirty = true;
-        }
         const vpKey = `${main3d.viewport[0]},${main3d.viewport[1]},${main3d.viewport[2]},${main3d.viewport[3]}:${main3d.renderSize?.[0] ?? 0}`;
         if (vpKey !== state.lastMain3dViewportKey) {
           state.lastMain3dViewportKey = vpKey;
@@ -4661,7 +4696,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     register: [GpuEditorStateResource, editorSyncSystem],
     start({ world: w, host }) {
       const views = w.resource(RenderViews);
-      const winSize = views?.targets.windows.get(windowId);
+      livePresentationCanvas = host.presentationTargets?.get(windowId)?.canvas;
+      const winSize =
+        livePresentationCanvas &&
+        livePresentationCanvas.width > 0 &&
+        livePresentationCanvas.height > 0
+          ? { width: livePresentationCanvas.width, height: livePresentationCanvas.height }
+          : (views?.windows?.get(windowId)?.size ?? views?.targets.windows.get(windowId));
       const physicalWidth = winSize?.width ?? 1280;
       const physicalHeight = winSize?.height ?? 720;
       const uiScale =
@@ -4670,12 +4711,12 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       const height = Math.max(200, Math.round(physicalHeight / uiScale));
       const hostNow = host.now?.bind(host);
 
-      const state: GpuEditorState = {
+      const state: GpuEditorState = options.sharedState ?? {
         dock: createDefaultEditorDock(),
         theme: options.theme === "light" ? lightEditorTheme : darkEditorTheme,
         playMode: "edit",
         stepOnceRequested: false,
-        editSnapshot: new Map(),
+        pendingPlayTransition: null,
         assetFolder: "all",
         openPopover: null,
         uiScale,
@@ -4702,6 +4743,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         viewMode: "lit",
         upscaleBackend: "none",
         upscaleQuality: "quality",
+        upscaleSharpness: 0.25,
+        lastExternalUpscaleKey: "none",
         errorBanner: undefined,
         hoverTooltipId: null,
         hoverElapsedMs: 0,
@@ -4727,12 +4770,36 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         frameCount: 0,
         lastDtMs: 16.67,
       };
+      state.hostNow = hostNow;
+      state.windowControls = host.windowControls;
+      if (
+        winSize &&
+        (winSize.width !== state.physicalWidth || winSize.height !== state.physicalHeight)
+      ) {
+        state.physicalWidth = winSize.width;
+        state.physicalHeight = winSize.height;
+        state.width = Math.max(320, Math.round(winSize.width / state.uiScale));
+        state.height = Math.max(200, Math.round(winSize.height / state.uiScale));
+        state.tree.setScale(state.uiScale);
+        state.tree.setViewport(state.width, state.height);
+      }
       w.insertResource(GpuEditorStateResource, state);
+      worldRebuildHooks.set(w, () => {
+        rebuildEditorUi(w, state);
+        const atlas = w.resource(UiRuntime)?.atlas;
+        state.tree.layout(
+          atlas
+            ? (text, fontSize, family, weight) =>
+                atlas.measureText(text, fontSize, family, weight, state.tree.scale)
+            : undefined,
+        );
+      });
 
       // Spawn the native-resolution GPU UI HUD overlay camera for the editor workbench.
-      w.spawn(...uiHudCamera({ order: 200 }), [Transform, {}]);
+      ensureEditorHudCamera(w);
 
       const frameSelected = () => {
+        if (state.playMode === "playing") return;
         if (state.selectedEntity === null || !w.alive(state.selectedEntity)) return;
         const targetTx = w.get(state.selectedEntity, Transform);
         const main3d = w
@@ -4777,14 +4844,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ctrl?.registerShortcut("F", frameSelected);
         ctrl?.registerShortcut("Ctrl+N", () => spawnNewEntity(w, state));
         ctrl?.registerShortcut("Ctrl+Z", () => {
+          if (state.playMode !== "edit") return;
           state.undo.undo();
           state.dirty = true;
         });
         ctrl?.registerShortcut("Ctrl+Y", () => {
+          if (state.playMode !== "edit") return;
           state.undo.redo();
           state.dirty = true;
         });
         ctrl?.registerShortcut("Ctrl+Shift+Z", () => {
+          if (state.playMode !== "edit") return;
           state.undo.redo();
           state.dirty = true;
         });
@@ -4803,7 +4873,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           state.zenMode = !state.zenMode;
           state.dirty = true;
         });
-        ctrl?.registerShortcut("F5", () => togglePlayMode(w, state));
+        ctrl?.registerShortcut("F5", () => togglePlayMode(state));
         ctrl?.registerShortcut("Escape", () => {
           if (state.openMenuId !== null) {
             state.openMenuId = null;

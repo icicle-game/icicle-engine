@@ -46,11 +46,14 @@ export {
 } from "./editor-vfx-graph.ts";
 export {
   type ActiveEditorTooltip,
-  consumeEditorSimulationTick,
+  captureEditorScene,
   createDefaultEditorDock,
   createGpuEditorPlugin,
+  EDITOR_HUD_CAMERA_SCENE_ID,
   type EditorPlayMode,
+  type EditorPlayTransition,
   editorViewModes,
+  ensureEditorHudCamera,
   type GpuEditorOptions,
   type GpuEditorState,
   GpuEditorStateResource,
@@ -84,6 +87,11 @@ export {
   type OverflowMode,
   type PositionMode,
 } from "./layout.ts";
+export {
+  createPieEditorSession,
+  type PieEditorSession,
+  type PieEditorSessionOptions,
+} from "./pie-session.ts";
 export {
   forwardRayPointerToUi,
   type RayUiPointerInput,

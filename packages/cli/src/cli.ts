@@ -35,7 +35,7 @@ import {
   toRunError,
 } from "@icicle-engine/host-node";
 import { copyProjectTemplate, writeWhole } from "@icicle-engine/node-io";
-import { consumeEditorSimulationTick, createGpuEditorPlugin } from "@icicle-engine/ui";
+import { createPieEditorSession } from "@icicle-engine/ui";
 
 export interface Io {
   readonly stdout: { write(text: string): unknown };
@@ -467,8 +467,18 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
         height: integer("height", values.height),
         decorated: !withEditor,
         title: values.title ?? (withEditor ? "Icicle GPU Editor" : undefined),
-        extraPlugins: withEditor ? [createGpuEditorPlugin(defined({ theme, uiScale }))] : undefined,
-        shouldStepSimulation: withEditor ? consumeEditorSimulationTick : undefined,
+        sessionFactory: withEditor
+          ? ({ plugins, host, scene, configure, without, beforeSwitchTarget }) =>
+              createPieEditorSession({
+                plugins,
+                host,
+                ...(scene !== undefined ? { scene } : {}),
+                configure,
+                ...(without !== undefined ? { without } : {}),
+                editor: defined({ theme, uiScale }),
+                beforeSwitchTarget,
+              })
+          : undefined,
         http: port === undefined ? undefined : { port: Number(port) },
         readOnly: values["read-only"],
         signal: controller.signal,

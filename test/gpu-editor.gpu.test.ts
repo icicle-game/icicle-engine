@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { main as icicleCliMain } from "@icicle-engine/cli";
 import {
   createApp,
@@ -7,10 +9,16 @@ import {
   type HostInputEvent,
   InspectionPlugin,
   memoryAssetSource,
+  parseDocument,
+  type Scene,
+  SceneId,
   serveInspection,
+  Time,
   Transform,
+  worldHash,
 } from "@icicle-engine/core";
-import { nodeHost } from "@icicle-engine/host-node";
+import { createDesktopHost } from "@icicle-engine/host-desktop";
+import { fileAssetSource, loadGame, nodeHost } from "@icicle-engine/host-node";
 import {
   type BakedMesh,
   camera3d,
@@ -21,8 +29,9 @@ import {
   Visibility,
 } from "@icicle-engine/render";
 import {
-  consumeEditorSimulationTick,
   createGpuEditorPlugin,
+  createPieEditorSession,
+  EDITOR_HUD_CAMERA_SCENE_ID,
   GpuEditorStateResource,
   UiRuntime,
 } from "@icicle-engine/ui";
@@ -99,45 +108,43 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     },
   };
 
-  const app = createApp({
-    plugins: [
-      InspectionPlugin,
-      RenderPlugins,
-      EditorTestAssets,
-      createGpuEditorPlugin({ window: "main", tooltipDelayMs: 0 }),
-    ],
+  const session = createPieEditorSession({
+    plugins: [InspectionPlugin, RenderPlugins, EditorTestAssets],
     host,
     configure: { "icicle.render": { width: 960, height: 540 } },
+    editor: { window: "main", tooltipDelayMs: 0 },
   });
 
   try {
-    await app.start();
+    await session.start();
+    const app = session.editApp;
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    app.world.spawn(...camera3d({ clearColor: [0.05, 0.07, 0.11, 1] }), [
+    app.world.spawn([SceneId, "main-camera"], ...camera3d({ clearColor: [0.05, 0.07, 0.11, 1] }), [
       Transform,
       { translation: [0, 0, 4] },
     ]);
     const cube = app.world.spawn(
+      [SceneId, "hero-cube"],
       [MeshRenderer, { mesh }],
       [Transform, { translation: [1.0, 0.5, 0.0], scale: [1, 1, 1] }],
     );
 
     const client = createInspectionClient(serveInspection(app));
     await app.assets.settled();
-    app.step(1 / 60);
-    app.step(1 / 60);
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
     await client.call("render.ready", {});
 
-    const editorState = app.world.resource(GpuEditorStateResource);
+    const editorState = session.state;
     const ui = app.world.resource(UiRuntime);
     expect(editorState).toBeDefined();
     expect(ui).toBeDefined();
-    if (!editorState || !ui) return;
+    if (!ui) return;
 
     const tree = editorState.tree;
     tree.layout();
 
-    const clickNode = (id: string) => {
+    const clickNode = async (id: string) => {
       const laid = tree.findLayout(id);
       expect(laid).toBeDefined();
       if (!laid) return;
@@ -180,19 +187,21 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
           modifiers: 0,
         },
       );
-      app.step(1 / 60);
+      await session.tick(1 / 60);
       tree.layout();
     };
 
-    // 0. Editor starts in Edit Mode (simulation frozen, camera stationary across redraws),
-    //    Play starts live simulation, and stopping restores Edit Mode Transform snapshot!
+    // 0. Editor starts in true Edit Mode (`mode: "edit"`, worldHash strictly invariant across ticks).
+    expect(app.mode).toBe("edit");
     expect(editorState.playMode).toBe("edit");
-    expect(consumeEditorSimulationTick(app.world)).toBe(false);
-    expect(app.redraw()).toBe(true);
+    expect(session.playApp).toBeUndefined();
+    const editHashInitial = worldHash(app.world).hash;
+    await session.tick(1 / 60);
+    expect(worldHash(app.world).hash).toBe(editHashInitial);
     expect(app.world.get(cube, Transform)?.translation[0]).toBeCloseTo(1.0, 4);
 
     // 1. Select the 3D cube entity inside the GPU Hierarchy TreeView.
-    clickNode(`editor-hierarchy-tree-row-${cube}`);
+    await clickNode(`editor-hierarchy-tree-row-${cube}`);
     expect(editorState.selectedEntity).toBe(cube);
     // Verify Inspector renders real MeshRenderer + Transform Euler Rotation + Visibility + Add Component.
     expect(tree.findLayout("insp-sec-mesh")).toBeDefined();
@@ -200,9 +209,9 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(tree.findLayout("vp-axis-compass")).toBeDefined();
 
     // Real Visibility checkbox toggles ECS Visibility component on the selected MeshRenderer!
-    clickNode("insp-visible");
+    await clickNode("insp-visible");
     expect(app.world.get(cube, Visibility)?.mode).toBe("hidden");
-    clickNode("insp-visible");
+    await clickNode("insp-visible");
     expect(app.world.get(cube, Visibility)?.mode).toBe("inherited");
 
     // Hovering English Inspector label ("Position") shows Chinese explanation tooltip clamped inside viewport!
@@ -296,38 +305,96 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     }
 
     // Real Add Component button opens live ECS component picker!
-    clickNode("insp-btn-add-comp");
+    await clickNode("insp-btn-add-comp");
     expect(editorState.openPopover).toBe("add-component");
     expect(tree.findLayout("insp-add-comp-menu")).toBeDefined();
-    clickNode("insp-btn-add-comp");
+    await clickNode("insp-btn-add-comp");
     expect(editorState.openPopover).toBeNull();
 
     // Scene View shading mode overlay drives RenderViews.setMode on the 3D Scene camera!
     const preViews = app.world.resource(RenderViews);
     const preView3d = preViews?.views.find((v) => v.window === "main" && v.path.id !== "icicle.ui");
     expect(preView3d).toBeDefined();
-    clickNode("vp-viewmode-btn");
+    await clickNode("vp-viewmode-btn");
     expect(editorState.viewMode).not.toBe("lit");
     if (preView3d) expect(preViews?.modeOf(preView3d.id)).toBe(editorState.viewMode);
     // Cycle back to lit.
     while (editorState.viewMode !== "lit") {
-      clickNode("vp-viewmode-btn");
+      await clickNode("vp-viewmode-btn");
     }
     if (preView3d) expect(preViews?.modeOf(preView3d.id)).toBe("lit");
 
-    // Enter Play Mode -> mutate cube -> Stop Play Mode -> restores Edit Mode Transform!
-    clickNode("editor-btn-play");
+    // Enter Play Mode via toolbar button -> launches isolated Play App -> mutate & spawn in Play World
+    // -> Pause & Step -> Stop Play Mode -> disposes Play App and leaves Edit World hash bit-for-bit identical!
+    const hashBeforePlay = worldHash(app.world).hash;
+    await clickNode("editor-btn-play");
     expect(editorState.playMode).toBe("playing");
-    expect(consumeEditorSimulationTick(app.world)).toBe(true);
-    app.world.insert(cube, Transform, {
-      translation: [9.5, 4.2, -3.0],
-      rotation: [0, 0, 0, 1],
-      scale: [1, 1, 1],
-    });
-    clickNode("editor-btn-play");
+    expect(session.playApp).toBeDefined();
+    expect(session.playApp).not.toBe(app);
+    expect(session.playApp?.mode).toBe("play");
+
+    const playWorld = session.playApp?.world;
+    expect(playWorld).toBeDefined();
+    if (playWorld) {
+      // Spawn a new entity AND mutate the cloned cube inside Play World!
+      playWorld.spawn([Transform, { translation: [99, 0, 0] }]);
+      const playCube = playWorld.roots().find((e) => playWorld.get(e, SceneId) === "hero-cube");
+      expect(playCube).toBeDefined();
+      if (playCube !== undefined) {
+        playWorld.insert(playCube, Transform, {
+          translation: [9.5, 4.2, -3.0],
+          rotation: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+        });
+        playWorld.insert(playCube, Visibility, { mode: "hidden" });
+      }
+      await session.tick(1 / 60);
+      tree.layout();
+      expect(playWorld.resource(Time).frame).toBeGreaterThanOrEqual(1);
+
+      // Pause and Step in Play Mode through real UI buttons.
+      await clickNode("editor-btn-pause");
+      expect(editorState.playMode).toBe("paused");
+      const frameWhenPaused = playWorld.resource(Time).frame;
+      await session.tick(1 / 60);
+      expect(playWorld.resource(Time).frame).toBe(frameWhenPaused);
+      await clickNode("editor-btn-step");
+      expect(playWorld.resource(Time).frame).toBe(frameWhenPaused + 1);
+
+      // Edit -> Undo menu must be disabled during Play Mode so it can never mutate Edit World!
+      await clickNode("editor-menubar-menu-edit");
+      expect(tree.findLayout("editor-menubar-item-undo")?.node.disabled).toBe(true);
+      await clickNode("editor-menubar-menu-edit");
+    }
+
+    await clickNode("editor-btn-play");
     expect(editorState.playMode).toBe("edit");
-    expect(consumeEditorSimulationTick(app.world)).toBe(false);
+    expect(session.playApp).toBeUndefined();
+    expect(session.app).toBe(app);
+    expect(editorState.selectedEntity).toBe(cube);
+    expect(worldHash(app.world).hash).toBe(hashBeforePlay);
     expect(app.world.get(cube, Transform)?.translation[0]).toBeCloseTo(1.0, 4);
+    expect(app.world.get(cube, Visibility)?.mode).toBe("inherited");
+
+    // Step directly from Edit Mode enters PIE paused, advances 1 frame immediately, and F5 exits cleanly back to Edit World!
+    await clickNode("editor-btn-step");
+    expect(editorState.playMode).toBe("paused");
+    expect(session.playApp).toBeDefined();
+    expect(session.playApp?.world.resource(Time).frame).toBe(1);
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "F5",
+      key: "F5",
+      repeat: false,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.playMode).toBe("edit");
+    expect(session.playApp).toBeUndefined();
+    expect(worldHash(app.world).hash).toBe(hashBeforePlay);
 
     // 2. Scrub Position.X in the GPU Inspector Vec3Field -> mutates real ECS Transform!
     const posX = tree.findLayout("insp-pos-x");
@@ -437,34 +504,34 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(app.world.get(cube, Transform)?.translation[0]).toBeGreaterThan(1.15);
 
     // 3. Switch Unity Bottom Dock tabs (Timeline, VFX Graph, Profiler) and Right Material tab.
-    clickNode("dock-tab-bottom-group-timeline");
-    clickNode("timeline-btn-key");
+    await clickNode("dock-tab-bottom-group-timeline");
+    await clickNode("timeline-btn-key");
     expect(editorState.timeline.tracks.length).toBe(1);
 
-    clickNode("dock-tab-bottom-group-vfx-graph");
+    await clickNode("dock-tab-bottom-group-vfx-graph");
     expect(tree.findLayout("vfx-card-vfx-spawn")).toBeDefined();
 
-    clickNode("dock-tab-inspector-group-material");
+    await clickNode("dock-tab-inspector-group-material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
 
-    clickNode("dock-tab-bottom-group-profiler");
+    await clickNode("dock-tab-bottom-group-profiler");
     expect(tree.findLayout("prof-frame")).toBeDefined();
     expect(tree.findLayout("prof-spark-box")).toBeDefined();
 
-    clickNode("dock-tab-bottom-group-assets");
+    await clickNode("dock-tab-bottom-group-assets");
     expect(tree.findLayout("proj-split")).toBeDefined();
 
     // 3b. Open & close Ctrl+K Command Palette + toggle Maximize Scene (Zen)!
-    clickNode("editor-btn-cmd");
+    await clickNode("editor-btn-cmd");
     expect(editorState.commandPaletteOpen).toBe(true);
     expect(tree.findLayout("editor-command-palette")).toBeDefined();
-    clickNode("cmd-btn-close");
+    await clickNode("cmd-btn-close");
     expect(editorState.commandPaletteOpen).toBe(false);
 
-    clickNode("editor-btn-zen");
+    await clickNode("editor-btn-zen");
     expect(editorState.zenMode).toBe(true);
     expect(tree.findLayout("editor-hierarchy-tree")).toBeUndefined();
-    clickNode("editor-btn-zen");
+    await clickNode("editor-btn-zen");
     expect(editorState.zenMode).toBe(false);
     expect(tree.findLayout("editor-hierarchy-tree")).toBeDefined();
 
@@ -473,12 +540,12 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     app.redraw();
     await client.call("render.screenshot", { path: "editor-native.png" });
 
-    clickNode("editor-btn-upscale-menu");
+    await clickNode("editor-btn-upscale-menu");
     expect(editorState.openPopover).toBe("upscale");
     expect(tree.findLayout("editor-upscale-popover")).toBeDefined();
 
-    clickNode("editor-quality-performance");
-    clickNode("editor-upscale-wgsl-fsr");
+    await clickNode("editor-quality-performance");
+    await clickNode("editor-upscale-wgsl-fsr");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
     expect(editorState.upscaleQuality).toBe("performance");
     expect(editorState.errorBanner).toBeUndefined();
@@ -496,7 +563,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);
 
     // Close popover, render upscaled frame, and verify ZERO pixel delta across Hierarchy, Inspector, Project & MenuBar!
-    clickNode("upscale-popover-close");
+    await clickNode("upscale-popover-close");
     expect(editorState.openPopover).toBeNull();
     app.redraw();
     await client.call("render.screenshot", { path: "editor-fsr2-perf.png" });
@@ -620,7 +687,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     }
 
     // Clicking maximize/restore button restores window, updates icon/tooltip, and restores resize grips!
-    clickNode("editor-win-max");
+    await clickNode("editor-win-max");
     expect(winMaximized).toBe(false);
     expect(tree.findLayout("editor-win-max")?.node.tooltip?.title).toBe("最大化窗口");
     expect(tree.findLayout("editor-ic-win-max")?.node.vectorPaths?.length).toBe(1);
@@ -641,11 +708,11 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
         buttons: 1,
         modifiers: 0,
       });
-      app.step(1 / 60);
+      await session.tick(1 / 60);
       tree.layout();
     }
-    clickNode("editor-win-min");
-    clickNode("editor-win-close");
+    await clickNode("editor-win-min");
+    await clickNode("editor-win-close");
     expect(winActions).toEqual([
       "move:main",
       "max:main:true",
@@ -656,25 +723,25 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     ]);
 
     // Reopen popover and click unavailable XeSS -> strict red error banner, NO silent fallback!
-    clickNode("editor-btn-upscale-menu");
-    clickNode("editor-upscale-xess");
+    await clickNode("editor-btn-upscale-menu");
+    await clickNode("editor-upscale-xess");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
     expect(editorState.errorBanner).toContain("xess");
     expect(tree.findLayout("editor-error-banner")).toBeDefined();
-    clickNode("upscale-popover-close");
+    await clickNode("upscale-popover-close");
     expect(editorState.openPopover).toBeNull();
 
     // 4b. Open Global UI Scale Popover, scale editor cleanly to 125%, click scaled button, then reset via Ctrl+0!
-    clickNode("editor-btn-scale-menu");
+    await clickNode("editor-btn-scale-menu");
     expect(editorState.openPopover).toBe("scale");
     expect(tree.findLayout("editor-scale-popover")).toBeDefined();
-    clickNode("editor-scale-preset-125");
+    await clickNode("editor-scale-preset-125");
     expect(editorState.uiScale).toBe(1.25);
     expect(editorState.tree.scale).toBe(1.25);
     expect(editorState.width).toBe(Math.round(960 / 1.25));
     expect(editorState.height).toBe(Math.round(540 / 1.25));
     // Verify physical pointer hit-testing works accurately while scaled at 125% by closing the popover!
-    clickNode("scale-popover-close");
+    await clickNode("scale-popover-close");
     expect(editorState.openPopover).toBeNull();
 
     // Ctrl+0 resets global UI scale back to 100%.
@@ -687,15 +754,15 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       repeat: false,
       modifiers: 2,
     });
-    app.step(1 / 60);
+    await session.tick(1 / 60);
     tree.layout();
     expect(editorState.uiScale).toBe(1);
     expect(editorState.width).toBe(960);
 
     // 4c. Toggle Light / Dark theme via top-bar button and verify clean theme switch.
-    clickNode("editor-btn-theme");
+    await clickNode("editor-btn-theme");
     expect(editorState.theme.name).toBe("icicle-light");
-    clickNode("editor-btn-theme");
+    await clickNode("editor-btn-theme");
     expect(editorState.theme.name).toBe("icicle-dark");
 
     // 5. Render final WebGPU frame of the full GPU Editor workbench and verify non-blank output.
@@ -703,7 +770,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(shot.likelyBlank).toBe(false);
     expect(shot.failedPipelines).toBeUndefined();
   } finally {
-    await app.dispose();
+    await session.dispose();
   }
 });
 
@@ -760,5 +827,72 @@ test("GPU Editor omits native window controls and resize grips when host has no 
     expect(editorState.tree.findLayout("editor-win-resize-se")).toBeUndefined();
   } finally {
     await app.dispose();
+  }
+});
+
+test("real desktop GLFW PIE session keeps virtual-geometry at 13 authored entities in Edit Mode, expands to 257 in Play Mode, and restores exact Edit worldHash on Stop", async () => {
+  const gamePlugin = await loadGame(resolve("examples/virtual-geometry/src/game.ts"));
+  const sceneDoc = parseDocument(
+    await readFile(resolve("examples/virtual-geometry/assets/scenes/main.iscene"), "utf8"),
+  ) as unknown as Scene;
+  const assetsPlugin = definePlugin({
+    name: "icicle.files",
+    register: [fileAssetSource("icicle.files", resolve("examples/virtual-geometry/assets"))],
+  });
+  const desktop = createDesktopHost({
+    id: "pie-vg-desktop",
+    width: 640,
+    height: 360,
+    decorated: false,
+    headless: true,
+    adapter: activeAdapter,
+  });
+
+  const session = createPieEditorSession({
+    plugins: [assetsPlugin, gamePlugin],
+    host: desktop.host,
+    scene: sceneDoc,
+    editor: { window: "main" },
+    beforeSwitchTarget: () => desktop.flushPresent(),
+  });
+
+  const authoredCount = (w: typeof session.editApp.world) =>
+    w.roots().filter((e) => w.get(e, SceneId) !== EDITOR_HUD_CAMERA_SCENE_ID).length;
+
+  try {
+    await session.start();
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+
+    // Edit Mode: Startup procedural spawner did NOT run -> exact 13 authored scene entities, worldHash frozen.
+    expect(session.editApp.mode).toBe("edit");
+    expect(authoredCount(session.editApp.world)).toBe(13);
+    const editHash = worldHash(session.editApp.world).hash;
+    await session.tick(1 / 60);
+    expect(worldHash(session.editApp.world).hash).toBe(editHash);
+
+    // Play Mode: isolated Play App runs Startup (populateCitadelSystem -> 13 + 244 = 257 entities) + OrbitCamera/Spin!
+    await session.enterPlay();
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+    expect(session.playApp).toBeDefined();
+    expect(session.playApp?.mode).toBe("play");
+    if (session.playApp) {
+      expect(authoredCount(session.playApp.world)).toBe(257);
+    }
+    expect(worldHash(session.editApp.world).hash).toBe(editHash);
+
+    // Stop: destroys Play App, rebinds GLFW PresentationTarget cleanly, returns untouched 13-entity Edit World!
+    await session.exitPlay();
+    expect(session.playApp).toBeUndefined();
+    expect(authoredCount(session.editApp.world)).toBe(13);
+    expect(worldHash(session.editApp.world).hash).toBe(editHash);
+    await session.tick(1 / 60);
+    await desktop.flushPresent();
+    expect(desktop.window.presentedFrames).toBeGreaterThanOrEqual(5);
+  } finally {
+    await desktop.flushPresent();
+    await session.dispose();
+    desktop.dispose();
   }
 });
