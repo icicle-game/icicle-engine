@@ -28,6 +28,11 @@ export {
   type EditorShadingModel,
 } from "./editor-material.ts";
 export {
+  type BuildSettingsModalOptions,
+  buildSettingsModalUi,
+  type EditorSettingsCategory,
+} from "./editor-settings.ts";
+export {
   buildTimelinePanelUi,
   createTimelineState,
   evaluateTimelineTrack,
@@ -52,11 +57,13 @@ export {
   EDITOR_HUD_CAMERA_SCENE_ID,
   type EditorPlayMode,
   type EditorPlayTransition,
+  type EditorSceneCamera,
   editorViewModes,
   ensureEditorHudCamera,
   type GpuEditorOptions,
   type GpuEditorState,
   GpuEditorStateResource,
+  getActiveViewportTab,
 } from "./editor-workbench.ts";
 export {
   GlyphAtlas,

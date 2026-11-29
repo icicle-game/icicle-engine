@@ -13,6 +13,7 @@ import {
   SceneId,
 } from "@icicle-engine/core";
 import { Renderer, RenderViews } from "@icicle-engine/render";
+import { setDockActiveTab } from "./dock.ts";
 import {
   captureEditorScene,
   createGpuEditorPlugin,
@@ -20,8 +21,10 @@ import {
   type GpuEditorOptions,
   type GpuEditorState,
   GpuEditorStateResource,
+  getActiveViewportTab,
   pullRenderSettingsFromViews,
   rebuildEditorUiNow,
+  syncSceneCameraOverride,
 } from "./editor-workbench.ts";
 import { UiRuntime } from "./ui-plugin.ts";
 
@@ -84,6 +87,7 @@ function syncRenderSettings(app: App, state: GpuEditorState, windowId: string): 
   const views = app.world.resource(RenderViews);
   if (!views) return;
   views.setMode(windowId, state.viewMode);
+  syncSceneCameraOverride(app.world, state, windowId);
   try {
     if (state.upscaleBackend === "none") {
       views.setUpscaling(windowId, { enabled: false });
@@ -116,12 +120,14 @@ function rebindPresentationTarget(targetApp: App, host: Optional<Host>, windowId
 function clearTransientUi(state: GpuEditorState): void {
   state.openMenuId = null;
   state.openPopover = null;
+  state.settingsOpen = false;
   state.commandPaletteOpen = false;
   state.activeTooltip = null;
   state.hoverTooltipId = null;
   state.hoverElapsedMs = 0;
   state.timeline.playing = false;
   state.lastSyncedCamViewport = "";
+  state.lastSceneOverrideKey = "";
   state.lastMain3dViewportKey = "";
   state.pendingPlayTransition = null;
   state.dirty = true;
@@ -163,6 +169,7 @@ export function createPieEditorSession(options: PieEditorSessionOptions): PieEdi
   let playApp: Optional<App>;
   let sharedState: Optional<GpuEditorState>;
   let savedEditSelection: Nullable<Entity> = null;
+  let savedEditViewportTab: Optional<"viewport" | "game">;
   let transitioning = false;
   let disposed = false;
 
@@ -237,8 +244,13 @@ export function createPieEditorSession(options: PieEditorSessionOptions): PieEdi
         await nextPlayApp.dispose().catch(() => {});
         return;
       }
+      if (state.focusGameOnPlay) {
+        savedEditViewportTab = getActiveViewportTab(state.dock);
+        state.dock = setDockActiveTab(state.dock, "viewport-group", "game");
+      } else {
+        savedEditViewportTab = undefined;
+      }
       syncRenderSettings(nextPlayApp, state, windowId);
-
       playApp = nextPlayApp;
       state.selectedEntity =
         savedSceneId !== undefined ? findEntityBySceneId(nextPlayApp, savedSceneId) : null;
@@ -256,6 +268,10 @@ export function createPieEditorSession(options: PieEditorSessionOptions): PieEdi
         if (targetDetached) {
           rebindPresentationTarget(editApp, host, windowId);
         }
+        if (savedEditViewportTab !== undefined) {
+          state.dock = setDockActiveTab(state.dock, "viewport-group", savedEditViewportTab);
+          savedEditViewportTab = undefined;
+        }
         state.playMode = "edit";
         state.stepOnceRequested = false;
         state.selectedEntity =
@@ -264,6 +280,8 @@ export function createPieEditorSession(options: PieEditorSessionOptions): PieEdi
             : null;
         state.errorBanner = err instanceof Error ? err.message : String(err);
         pushLog(state, `[Error] Failed to enter Play Mode: ${state.errorBanner}`);
+        state.lastSceneOverrideKey = "";
+        syncRenderSettings(editApp, state, windowId);
         rebuildEditorUiNow(editApp.world);
       }
       throw err;
@@ -300,6 +318,10 @@ export function createPieEditorSession(options: PieEditorSessionOptions): PieEdi
             ? savedEditSelection
             : null;
         savedEditSelection = null;
+        if (savedEditViewportTab !== undefined) {
+          state.dock = setDockActiveTab(state.dock, "viewport-group", savedEditViewportTab);
+          savedEditViewportTab = undefined;
+        }
         syncRenderSettings(editApp, state, windowId);
         pushLog(state, "[PIE] Stopped Play App and returned to Edit World");
         // Rebuild immediately so the next First input phase never hits disposed Play World closures.

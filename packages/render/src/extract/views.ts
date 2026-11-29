@@ -373,7 +373,9 @@ export function createRenderViews(
     for (const [window, override] of overrides) {
       const { camera } = override;
       const i = nextViews.findIndex((v) =>
-        camera === undefined ? v.window === window : v.camera === camera,
+        camera === undefined
+          ? v.window === window && v.path.id !== "icicle.ui"
+          : v.camera === camera,
       );
       const view = nextViews[i];
       if (view) {
@@ -391,12 +393,24 @@ export function createRenderViews(
     }
     const order = [...targets.windows.keys()];
     const rank = (v: CameraView) => order.indexOf(v.window as string);
-    const ordered = [...nextViews, ...added.sort((a, b) => rank(a) - rank(b))];
+    const ordered = [...nextViews];
+    for (const a of added.sort((x, y) => rank(x) - rank(y))) {
+      const aRank = rank(a);
+      const insertAt = ordered.findIndex((o) => {
+        if (o.window === a.window) return o.order > a.order;
+        return o.window !== undefined && rank(o) > aRank;
+      });
+      if (insertAt === -1) ordered.push(a);
+      else ordered.splice(insertAt, 0, a);
+    }
 
     const nextModes = new Map<string, ViewMode>();
     const nextUpscaling = new Map<string, ResolvedUpscaling>();
     const enriched = ordered.map((v): CameraView => {
-      const lowest = v.window !== undefined && ordered.find((o) => o.window === v.window) === v;
+      const lowest =
+        v.window !== undefined &&
+        v.path.id !== "icicle.ui" &&
+        ordered.find((o) => o.window === v.window && o.path.id !== "icicle.ui") === v;
       const mode =
         modeSettings.get(`camera:${v.camera}`) ??
         (lowest ? modeSettings.get(`window:${v.window}`) : undefined);

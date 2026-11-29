@@ -27,7 +27,7 @@ import {
   worldHash,
   write,
 } from "@icicle-engine/core";
-import { camera3d, RenderPlugins, RenderViews, Visibility } from "@icicle-engine/render";
+import { camera2d, camera3d, RenderPlugins, RenderViews, Visibility } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { createPieEditorSession, uiHudCamera } from "./index.ts";
 
@@ -584,6 +584,321 @@ test("enterPlay and exitPlay immediately refresh UiTree layout so first-frame Fi
     await session.tick(1 / 60);
     expect(editWorld.roots().length).toBe(editRootsBefore + 1);
     expect(session.state.undo.canUndo).toBe(true);
+  } finally {
+    await session.dispose();
+  }
+});
+
+test("Scene tab uses an independent render-side camera that never follows the moving Game camera during Play Mode, while Game tab follows it", async () => {
+  const queue: HostInputEvent[] = [];
+  const { host: baseHost } = makeMockPresentationHost();
+  const host: Host = {
+    ...baseHost,
+    input: { drain: () => queue.splice(0, queue.length) },
+  };
+  const movingCamPlugin = definePlugin({
+    name: "piecam",
+    requires: [RenderPlugins],
+    register: [
+      defineSystem({
+        id: "piecam.moveGameCamera",
+        on: Update,
+        params: { w: world(), time: resMut(Time) },
+        run({ w, time }) {
+          for (const root of w.roots()) {
+            if (w.get(root, SceneId) !== "game-cam") continue;
+            const tx = w.get(root, Transform);
+            if (tx) {
+              w.insert(root, Transform, {
+                ...tx,
+                translation: [tx.translation[0] + 3.5 + time.elapsed, 8.0, 20.0],
+              });
+            }
+          }
+        },
+      }),
+    ],
+  });
+
+  const session = createPieEditorSession({
+    plugins: [movingCamPlugin],
+    host,
+    configure: { "icicle.render": { width: 640, height: 360 } },
+    editor: { window: "main", tooltipDelayMs: 0 },
+  });
+
+  const clickById = (id: string) => {
+    const laid = session.state.tree.findLayout(id);
+    expect(laid).toBeDefined();
+    if (!laid) return;
+    const s = session.state.tree.scale || 1;
+    const cx = (laid.x + laid.width / 2) * s;
+    const cy = (laid.y + laid.height / 2) * s;
+    queue.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x: cx,
+        y: cy,
+        button: -1,
+        buttons: 0,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: cx,
+        y: cy,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: cx,
+        y: cy,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+    );
+  };
+
+  try {
+    await session.start();
+    const editWorld = session.editApp.world;
+    const gameCam = editWorld.spawn(
+      [SceneId, "game-cam"],
+      ...camera3d({ clearColor: [0.05, 0.07, 0.11, 1] }),
+      [Transform, { translation: [0, 2, 6] }],
+    );
+    const prop = editWorld.spawn(
+      [SceneId, "prop-target"],
+      [Transform, { translation: [4, 1, -2] }],
+    );
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+
+    // 1. Edit Mode Scene tab: orbit, pan, wheel zoom, and F-frame move ONLY render-side Scene Camera,
+    //    NEVER mutating the game-cam Entity's Transform or worldHash!
+    const editHashBefore = worldHash(editWorld).hash;
+    const editViews = editWorld.resource(RenderViews);
+    expect(editViews?.hasOverride("main")).toBe(true);
+    const initialScenePos = [...session.state.sceneCamera.position];
+    const initialSceneRot = [...session.state.sceneCamera.rotation];
+
+    const dragViewport = async (
+      button: number,
+      buttons: number,
+      dx: number,
+      dy: number,
+      modifiers = 0,
+    ) => {
+      const vpSurf = session.state.tree.findLayout("vp-camera-surface");
+      expect(vpSurf).toBeDefined();
+      if (!vpSurf) return;
+      const cx = vpSurf.x + vpSurf.width / 2;
+      const cy = vpSurf.y + vpSurf.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: cx,
+          y: cy,
+          button,
+          buttons,
+          modifiers,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: cx + dx,
+          y: cy + dy,
+          button: -1,
+          buttons,
+          modifiers,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: cx + dx,
+          y: cy + dy,
+          button,
+          buttons: 0,
+          modifiers,
+        },
+      );
+      await session.tick(1 / 60);
+    };
+
+    // Orbit (right-drag) changes sceneCamera.rotation.
+    await dragViewport(2, 2, 60, -20);
+    expect(session.state.sceneCamera.rotation).not.toEqual(initialSceneRot);
+
+    // Pan (middle-drag) changes sceneCamera.position.
+    const posAfterOrbit = [...session.state.sceneCamera.position];
+    await dragViewport(1, 4, 40, -15);
+    expect(session.state.sceneCamera.position).not.toEqual(posAfterOrbit);
+
+    // Wheel zoom changes sceneCamera.position further.
+    const posAfterPan = [...session.state.sceneCamera.position];
+    const vpSurf = session.state.tree.findLayout("vp-camera-surface");
+    if (vpSurf) {
+      queue.push({
+        kind: "wheel",
+        window: "main",
+        x: vpSurf.x + vpSurf.width / 2,
+        y: vpSurf.y + vpSurf.height / 2,
+        dx: 0,
+        dy: -2,
+        modifiers: 0,
+      });
+      await session.tick(1 / 60);
+    }
+    expect(session.state.sceneCamera.position).not.toEqual(posAfterPan);
+
+    // Frame selected (`F`) aims sceneCamera at `prop` without touching World!
+    session.state.selectedEntity = prop;
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "KeyF",
+      key: "f",
+      repeat: false,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
+    expect(session.state.sceneCamera.position[0]).toBeCloseTo(4 + 4.5, 2);
+    expect(session.state.sceneCamera.position).not.toEqual(initialScenePos);
+
+    expect(editWorld.get(gameCam, Transform)?.translation).toEqual([0, 2, 6]);
+    expect(worldHash(editWorld).hash).toBe(editHashBefore);
+    const sceneCamPosBeforePlay = [...session.state.sceneCamera.position];
+
+    // 2. Enter Play Mode while staying on the Scene tab: game-cam moves far away every frame,
+    //    but the Scene viewport stays LOCKED to the independent Editor Scene Camera!
+    await session.enterPlay();
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+
+    const playWorld = session.playApp?.world;
+    expect(playWorld).toBeDefined();
+    if (!playWorld) return;
+    const playGameCam = playWorld.roots().find((e) => playWorld.get(e, SceneId) === "game-cam");
+    expect(playGameCam).toBeDefined();
+    const movedGameCamPos =
+      playGameCam !== undefined ? playWorld.get(playGameCam, Transform)?.translation : undefined;
+    expect(movedGameCamPos?.[0] ?? 0).toBeGreaterThan(8);
+
+    const playViews = playWorld.resource(RenderViews);
+    expect(playViews?.hasOverride("main")).toBe(true);
+    const sceneViewDuringPlay = playViews?.views.find(
+      (v) => v.window === "main" && v.path.id !== "icicle.ui",
+    );
+    expect(sceneViewDuringPlay?.transform[3]).toBeCloseTo(sceneCamPosBeforePlay[0] ?? 0, 3);
+    expect(sceneViewDuringPlay?.transform[7]).toBeCloseTo(sceneCamPosBeforePlay[1] ?? 0, 3);
+    expect(sceneViewDuringPlay?.transform[11]).toBeCloseTo(sceneCamPosBeforePlay[2] ?? 0, 3);
+
+    // 2b. Free orbit, pan, zoom, and frame inside Scene viewport DURING Play Mode move ONLY sceneCamera
+    //     without interfering with Play World's game-cam or Edit World!
+    const playRotBefore = [...session.state.sceneCamera.rotation];
+    await dragViewport(2, 2, -50, 25);
+    expect(session.state.sceneCamera.rotation).not.toEqual(playRotBefore);
+    const playPosAfterOrbit = [...session.state.sceneCamera.position];
+    await dragViewport(1, 4, -30, 20);
+    expect(session.state.sceneCamera.position).not.toEqual(playPosAfterOrbit);
+    const playPosAfterPan = [...session.state.sceneCamera.position];
+    const playVp = session.state.tree.findLayout("vp-camera-surface");
+    if (playVp) {
+      queue.push({
+        kind: "wheel",
+        window: "main",
+        x: playVp.x + playVp.width / 2,
+        y: playVp.y + playVp.height / 2,
+        dx: 0,
+        dy: -3,
+        modifiers: 0,
+      });
+      await session.tick(1 / 60);
+    }
+    expect(session.state.sceneCamera.position).not.toEqual(playPosAfterPan);
+    expect(worldHash(editWorld).hash).toBe(editHashBefore);
+    const sceneCamPosAfterPlayNav = [...session.state.sceneCamera.position];
+
+    // 3. Switch to the Game tab during Play: ViewOverride clears so the viewport follows the live Game camera!
+    clickById("dock-tab-viewport-group-game");
+    await session.tick(1 / 60);
+    expect(playViews?.hasOverride("main")).toBe(false);
+    const gameViewDuringPlay = playViews?.views.find(
+      (v) => v.window === "main" && v.path.id !== "icicle.ui",
+    );
+    const liveGameCamPos =
+      playGameCam !== undefined ? playWorld.get(playGameCam, Transform)?.translation : undefined;
+    expect(gameViewDuringPlay?.transform[3]).toBeCloseTo(liveGameCamPos?.[0] ?? 0, 2);
+    expect(gameViewDuringPlay?.transform[7]).toBeCloseTo(liveGameCamPos?.[1] ?? 0, 2);
+
+    // 4. Switch back to Scene tab: immediately restores the independent Scene Camera right where left!
+    clickById("dock-tab-viewport-group-viewport");
+    await session.tick(1 / 60);
+    expect(playViews?.hasOverride("main")).toBe(true);
+    const sceneViewAgain = playViews?.views.find(
+      (v) => v.window === "main" && v.path.id !== "icicle.ui",
+    );
+    expect(sceneViewAgain?.transform[3]).toBeCloseTo(sceneCamPosAfterPlayNav[0] ?? 0, 3);
+    expect(sceneViewAgain?.transform[7]).toBeCloseTo(sceneCamPosAfterPlayNav[1] ?? 0, 3);
+
+    // 5. Exit Play Mode: Edit App's RenderViews immediately adopts the updated Scene Camera pose moved during Play!
+    await session.exitPlay();
+    await session.tick(1 / 60);
+    const editViewAfterStop = editViews?.views.find(
+      (v) => v.window === "main" && v.path.id !== "icicle.ui",
+    );
+    expect(editViews?.hasOverride("main")).toBe(true);
+    expect(editViewAfterStop?.transform[3]).toBeCloseTo(sceneCamPosAfterPlayNav[0] ?? 0, 3);
+    expect(editViewAfterStop?.transform[7]).toBeCloseTo(sceneCamPosAfterPlayNav[1] ?? 0, 3);
+    expect(editViewAfterStop?.transform[11]).toBeCloseTo(sceneCamPosAfterPlayNav[2] ?? 0, 3);
+  } finally {
+    await session.dispose();
+  }
+});
+
+test("pure 2D orthographic project keeps its icicle.2d camera un-overridden in Scene view", async () => {
+  const { host } = makeMockPresentationHost();
+  const session = createPieEditorSession({
+    plugins: [RenderPlugins],
+    host,
+    configure: { "icicle.render": { width: 640, height: 360 } },
+    editor: { window: "main" },
+  });
+  try {
+    await session.start();
+    session.editApp.world.spawn([SceneId, "cam-2d"], ...camera2d({ height: 12 }), [
+      Transform,
+      { translation: [0, 0, 10] },
+    ]);
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+    const views = session.editApp.world.resource(RenderViews);
+    expect(views?.hasOverride("main")).toBe(false);
+    const view2d = views?.views.find((v) => v.window === "main" && v.path.id === "icicle.2d");
+    expect(view2d).toBeDefined();
+    // Orthographic projection has projection[11] === 0 (not perspective -1).
+    expect(view2d?.projection[11]).toBe(0);
   } finally {
     await session.dispose();
   }

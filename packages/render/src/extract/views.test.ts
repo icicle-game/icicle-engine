@@ -140,3 +140,51 @@ test("setViewportRect clamps extreme bounds, scales sub-viewports and projection
   expect(views.upscalingSetting("main")).toBeUndefined();
   await app.dispose();
 });
+
+test("setOverride on a Window skips icicle.ui HUD cameras even when they have a lower render order", async () => {
+  const app = createApp({ plugins: [RenderViewsPlugin] });
+  await app.start();
+  const views = createRenderViews({
+    windows: new Map([["main", texture(400, 200)]]),
+    paths: [
+      { id: "icicle.forwardPlus", features: [] },
+      { id: "icicle.ui", features: [] },
+    ],
+  });
+  app.world.insertResource(RenderViews, views);
+  const hud = app.world.spawn(...camera2d({ path: "icicle.ui", order: -10 }));
+  const cam3d = app.world.spawn(...camera3d({ order: 5 }));
+  app.step(0);
+
+  views.setOverride("main", pose);
+  views.setMode("main", "wireframe");
+  expect(views.isOverridden(`camera-${hud}`)).toBe(false);
+  expect(views.isOverridden(`camera-${cam3d}`)).toBe(true);
+  expect(views.modeOf(`camera-${hud}`)).toBe("lit");
+  expect(views.modeOf(`camera-${cam3d}`)).toBe("wireframe");
+  await app.dispose();
+});
+
+test("setOverride on a Window with only an icicle.ui HUD camera inserts view-override before HUD and routes setMode to it", async () => {
+  const app = createApp({ plugins: [RenderViewsPlugin] });
+  await app.start();
+  const views = createRenderViews({
+    windows: new Map([["main", texture(400, 200)]]),
+    paths: [
+      { id: "icicle.forwardPlus", features: [] },
+      { id: "icicle.ui", features: [] },
+    ],
+  });
+  app.world.insertResource(RenderViews, views);
+  const hud = app.world.spawn(...camera2d({ path: "icicle.ui", order: 200 }));
+  app.step(0);
+
+  views.setOverride("main", pose);
+  views.setMode("main", "normals");
+  expect(views.views.map((v) => v.id)).toEqual(["view-override", `camera-${hud}`]);
+  expect(views.isOverridden("view-override")).toBe(true);
+  expect(views.isOverridden(`camera-${hud}`)).toBe(false);
+  expect(views.modeOf("view-override")).toBe("normals");
+  expect(views.modeOf(`camera-${hud}`)).toBe("lit");
+  await app.dispose();
+});

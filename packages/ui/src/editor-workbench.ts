@@ -1,8 +1,10 @@
 import {
+  ChildOf,
   defineObjectResource,
   definePlugin,
   defineSystem,
   type Entity,
+  globalMatrix,
   type HostWindowControls,
   type HostWindowResizeEdge,
   type Nullable,
@@ -36,6 +38,7 @@ import {
   createDefaultMaterialState,
   type EditorMaterialState,
 } from "./editor-material.ts";
+import { buildSettingsModalUi, type EditorSettingsCategory } from "./editor-settings.ts";
 import {
   buildTimelinePanelUi,
   createTimelineState,
@@ -84,6 +87,17 @@ export type EditorRightTab = "inspector" | "material";
 export type EditorEntityTypeFilter = "all" | "camera" | "mesh";
 export type EditorAssetFolder = "all" | "scenes" | "models" | "materials" | "vfx";
 
+/** Independent render-side camera backing the Editor's Scene viewport (never mutates World entities). */
+export interface EditorSceneCamera {
+  position: [number, number, number];
+  rotation: [number, number, number, number];
+  fovY: number;
+  near: number;
+  far: number;
+  speed: number;
+  initialized: boolean;
+}
+
 /** Stable SceneId for the Editor's internal screen-space HUD camera, stripped from PIE scene snapshots. */
 export const EDITOR_HUD_CAMERA_SCENE_ID = "__icicle_editor_hud__";
 
@@ -124,12 +138,18 @@ export interface GpuEditorState {
   stepOnceRequested: boolean;
   pendingPlayTransition: Nullable<EditorPlayTransition>;
   assetFolder: EditorAssetFolder;
-  openPopover: Nullable<"upscale" | "scale" | "add-component">;
+  openPopover: Nullable<"add-component">;
+  settingsOpen: boolean;
+  settingsCategory: EditorSettingsCategory;
+  settingsScrollY: number;
+  tooltipDelayMs: number;
   uiScale: number;
   physicalWidth: number;
   physicalHeight: number;
   zenMode: boolean;
   showGizmos: boolean;
+  focusGameOnPlay: boolean;
+  sceneCamera: EditorSceneCamera;
   commandPaletteOpen: boolean;
   entityTypeFilter: EditorEntityTypeFilter;
   openMenuId: Nullable<string>;
@@ -159,6 +179,7 @@ export interface GpuEditorState {
   frameHistoryMs: number[];
   viewportRect: LayoutRect;
   lastSyncedCamViewport: string;
+  lastSceneOverrideKey: string;
   lastMain3dViewportKey: string;
   lastHostNowMs: Optional<number>;
   lastTitlebarClickMs: Nullable<number>;
@@ -204,6 +225,176 @@ export function pullRenderSettingsFromViews(
     if (setting.sharpness !== undefined) state.upscaleSharpness = setting.sharpness;
   }
   state.dirty = true;
+}
+
+function findViewportTabInDock(dock: DockNode): Optional<"viewport" | "game"> {
+  if (dock.kind === "tabs") {
+    return dock.id === "viewport-group"
+      ? dock.activeTabId === "game"
+        ? "game"
+        : "viewport"
+      : undefined;
+  }
+  return findViewportTabInDock(dock.first) ?? findViewportTabInDock(dock.second);
+}
+
+/** Returns whether the Editor viewport tab group currently shows `"viewport"` (Scene) or `"game"` (Game). */
+export function getActiveViewportTab(dock: DockNode): "viewport" | "game" {
+  return findViewportTabInDock(dock) ?? "viewport";
+}
+
+function collectWindowCameras(w: World): readonly {
+  readonly entity: Entity;
+  readonly path: string;
+  readonly order: number;
+}[] {
+  const result: { readonly entity: Entity; readonly path: string; readonly order: number }[] = [];
+  const visit = (e: Entity): void => {
+    const cam = w.get(e, Camera);
+    if (cam && cam.target === "window" && cam.path !== "icicle.ui") {
+      result.push({ entity: e, path: cam.path, order: cam.order });
+    }
+    for (const child of w.children(e)) visit(child);
+  };
+  for (const root of w.roots()) visit(root);
+  result.sort((a, b) => a.order - b.order || (a.entity as number) - (b.entity as number));
+  return result;
+}
+
+function findPrimary3dCameraEntity(w: World): Optional<Entity> {
+  return collectWindowCameras(w).find((c) => c.path !== "icicle.2d")?.entity;
+}
+
+function hasOnly2dWindowCamera(w: World): boolean {
+  const cams = collectWindowCameras(w);
+  return cams.length > 0 && cams.every((c) => c.path === "icicle.2d");
+}
+
+function quatFromMat3x4(m: readonly number[]): [number, number, number, number] {
+  const c0x = m[0] ?? 1;
+  const c0y = m[4] ?? 0;
+  const c0z = m[8] ?? 0;
+  const c1x = m[1] ?? 0;
+  const c1y = m[5] ?? 1;
+  const c1z = m[9] ?? 0;
+  const c2x = m[2] ?? 0;
+  const c2y = m[6] ?? 0;
+  const c2z = m[10] ?? 1;
+  const l0 = Math.hypot(c0x, c0y, c0z) || 1;
+  const l1 = Math.hypot(c1x, c1y, c1z) || 1;
+  const l2 = Math.hypot(c2x, c2y, c2z) || 1;
+  const m00 = c0x / l0;
+  const m10 = c0y / l0;
+  const m20 = c0z / l0;
+  const m01 = c1x / l1;
+  const m11 = c1y / l1;
+  const m21 = c1z / l1;
+  const m02 = c2x / l2;
+  const m12 = c2y / l2;
+  const m22 = c2z / l2;
+  const trace = m00 + m11 + m22;
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  let w = 1;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2;
+    w = 0.25 * s;
+    x = (m21 - m12) / s;
+    y = (m02 - m20) / s;
+    z = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1.0 + m00 - m11 - m22) * 2;
+    w = (m21 - m12) / s;
+    x = 0.25 * s;
+    y = (m01 + m10) / s;
+    z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1.0 + m11 - m00 - m22) * 2;
+    w = (m02 - m20) / s;
+    x = (m01 + m10) / s;
+    y = 0.25 * s;
+    z = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1.0 + m22 - m00 - m11) * 2;
+    w = (m10 - m01) / s;
+    x = (m02 + m20) / s;
+    y = (m12 + m21) / s;
+    z = 0.25 * s;
+  }
+  const len = Math.hypot(x, y, z, w) || 1;
+  return [x / len, y / len, z / len, w / len];
+}
+
+function worldMatrixOf(w: World, entity: Entity): Optional<readonly number[]> {
+  const chain: Entity[] = [];
+  let cur: Optional<Entity> = entity;
+  while (cur !== undefined && w.alive(cur)) {
+    chain.push(cur);
+    cur = w.get(cur, ChildOf)?.parent;
+  }
+  let mat: Optional<readonly number[]>;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const tx = w.get(chain[i] as Entity, Transform);
+    if (tx) mat = globalMatrix(tx, mat);
+  }
+  return mat;
+}
+
+/** Seeds `state.sceneCamera` from the World's primary 3D camera entity (or sensible studio defaults). */
+export function resetSceneCameraFromWorld(w: World, state: GpuEditorState): void {
+  const camEntity = findPrimary3dCameraEntity(w);
+  const worldMat = camEntity !== undefined ? worldMatrixOf(w, camEntity) : undefined;
+  const proj = camEntity !== undefined ? w.get(camEntity, Projection) : undefined;
+  if (worldMat) {
+    state.sceneCamera.position = [worldMat[3] ?? 0, worldMat[7] ?? 0, worldMat[11] ?? 0];
+    state.sceneCamera.rotation = quatFromMat3x4(worldMat);
+  } else {
+    state.sceneCamera.position = [0, 3.2, 5.5];
+    state.sceneCamera.rotation = [-0.12, 0, 0, 0.992774];
+  }
+  state.sceneCamera.fovY = proj && proj.fovY > 0.05 ? proj.fovY : 0.85;
+  state.sceneCamera.near = proj && proj.near > 0 ? proj.near : 0.1;
+  state.sceneCamera.far = proj && proj.far > state.sceneCamera.near ? proj.far : 200;
+  state.sceneCamera.initialized = camEntity !== undefined;
+}
+
+/**
+ * Synchronizes `RenderViews.setOverride` so the `Scene` tab always renders through the Editor's
+ * independent `state.sceneCamera` (even during Play Mode), while the `Game` tab (or pure 2D
+ * orthographic projects) clears the override and renders directly through the live `Camera` entity.
+ */
+export function syncSceneCameraOverride(w: World, state: GpuEditorState, windowId: string): void {
+  const views = w.resource(RenderViews);
+  if (!views) return;
+  if (getActiveViewportTab(state.dock) === "game" || hasOnly2dWindowCamera(w)) {
+    if (views.hasOverride(windowId)) {
+      views.setOverride(windowId, null);
+    }
+    state.lastSceneOverrideKey = "none";
+    return;
+  }
+  if (!state.sceneCamera.initialized) {
+    resetSceneCameraFromWorld(w, state);
+  }
+  const cam = state.sceneCamera;
+  const key = `${cam.position.join(",")}|${cam.rotation.join(",")}|${cam.fovY}|${cam.near}|${cam.far}`;
+  if (views.hasOverride(windowId) && state.lastSceneOverrideKey === key) {
+    return;
+  }
+  state.lastSceneOverrideKey = key;
+  views.setOverride(windowId, {
+    transform: {
+      translation: [cam.position[0], cam.position[1], cam.position[2]],
+      rotation: [cam.rotation[0], cam.rotation[1], cam.rotation[2], cam.rotation[3]],
+    },
+    projection: {
+      kind: "perspective",
+      fovY: cam.fovY,
+      near: cam.near,
+      far: cam.far,
+    },
+  });
 }
 
 /** Ensures the Editor's internal native-resolution HUD overlay camera is alive in `w`. */
@@ -281,8 +472,9 @@ export function createDefaultEditorDock(): DockNode {
               title: "Scene",
               icon: "mesh",
               tooltip: {
-                title: "场景视图",
-                description: "编辑模式下自由观察并变换对象：右键旋转、中键平移、滚轮缩放、F 聚焦。",
+                title: "场景视图 (独立编辑相机)",
+                description:
+                  "使用独立编辑器相机观察与编辑场景，不随游戏摄像机移动（右键旋转、中键平移、滚轮缩放、F 聚焦）。",
               },
             },
             {
@@ -866,7 +1058,7 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
  * - Clean border-disciplined Unity 6 4-pane dock layout with crisp vector tab icons, floating
  *   Scene Overlays (Q/W/E/R tool capsule, Shading/Gizmo pill, live 3D Orientation Axis Compass),
  *   dynamic ECS Component Inspector (`Transform` with Euler degrees, `Mesh Renderer`, `Camera`,
- *   docked 3D Material Sphere preview), borderless Project tile browser, and clean Popovers
+ *   docked 3D Material Sphere preview), borderless Project tile browser, and a dedicated Studio Settings modal
  */
 export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const windowId = options.window ?? "main";
@@ -1077,121 +1269,26 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     );
     const totalEntities = entityItems.length;
     const fps = state.lastDtMs > 0.1 ? Math.round(1000 / state.lastDtMs) : 60;
-    const uiScalePct = Math.round(state.uiScale * 100);
-    const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
 
-    const upscalerChoices: readonly {
-      readonly id: "none" | "wgsl-fsr1" | "wgsl-fsr" | "fsr3" | "xess";
-      readonly title: string;
-      readonly shortLabel: string;
-      readonly tag: string;
-      readonly tooltip: UiTooltip;
-    }[] = [
-      {
-        id: "none",
-        title: "Native",
-        shortLabel: "Native",
-        tag: "100%",
-        tooltip: {
-          title: "原生渲染 (Native)",
-          description: "关闭 3D 场景超采样，以 100% 物理视口分辨率直接渲染。",
-          doc: "upscaling: disabled",
-        },
-      },
-      {
-        id: "wgsl-fsr1",
-        title: "WGSL FSR 1",
-        shortLabel: "FSR1",
-        tag: "Spatial",
-        tooltip: {
-          title: "WGSL FSR 1 空间超采样",
-          description: "跨平台 WebGPU 空间放大（EASU 边缘自适应 + RCAS 锐化），零时域历史依赖。",
-          doc: "backend: wgsl-fsr1",
-        },
-      },
-      {
-        id: "wgsl-fsr",
-        title: "WGSL FSR 2",
-        shortLabel: "FSR2",
-        tag: "Temporal",
-        tooltip: {
-          title: "WGSL FSR 2 时域超采样",
-          description: "基于 Halton 抖动、运动矢量与反应遮罩的跨平台 WebGPU 时域重建。",
-          doc: "backend: wgsl-fsr",
-        },
-      },
-      {
-        id: "fsr3",
-        title: "AMD FSR 3",
-        shortLabel: "FSR3",
-        tag: "Native",
-        tooltip: {
-          title: "AMD FSR 3.1 原生后端",
-          description:
-            "桌面端原生 Vulkan Compute 硬件超采样（需启用桌面原生插件，不可用时不静默回退）。",
-          doc: "backend: fsr3",
-        },
-      },
-      {
-        id: "xess",
-        title: "Intel XeSS",
-        shortLabel: "XeSS",
-        tag: "AI",
-        tooltip: {
-          title: "Intel XeSS AI 超采样",
-          description: "基于深度学习的原生超采样后端；当前平台无原生运行时将明确报错并保持原设置。",
-          doc: "backend: xess",
-        },
-      },
-    ];
-    const qualityChoices: readonly {
-      readonly id: UpscaleQuality;
-      readonly label: string;
-      readonly tooltip: UiTooltip;
-    }[] = [
-      {
-        id: "ultraQuality",
-        label: "Ultra",
-        tooltip: {
-          title: "极致画质 (Ultra Quality)",
-          description: "约 77% 3D 内部渲染比例，最高画质。",
-        },
-      },
-      {
-        id: "quality",
-        label: "Quality",
-        tooltip: {
-          title: "质量档 (Quality)",
-          description: "约 67% 3D 内部渲染比例，画质与性能均衡。",
-        },
-      },
-      {
-        id: "balanced",
-        label: "Balanced",
-        tooltip: {
-          title: "平衡档 (Balanced)",
-          description: "约 59% 3D 内部渲染比例，兼顾帧率与清晰度。",
-        },
-      },
-      {
-        id: "performance",
-        label: "Perf",
-        tooltip: {
-          title: "性能档 (Performance)",
-          description: "50% 3D 内部渲染比例，最大化帧率（编辑器 UI 保持原生分辨率）。",
-        },
-      },
-    ];
-    const activeUpscalerMeta =
-      upscalerChoices.find((u) => u.id === state.upscaleBackend) ??
-      (upscalerChoices[0] as (typeof upscalerChoices)[number]);
-    const activeQualityMeta =
-      qualityChoices.find((q) => q.id === state.upscaleQuality) ??
-      (qualityChoices[1] as (typeof qualityChoices)[number]);
-    const upscaleTriggerText =
-      state.upscaleBackend === "none"
-        ? "Native"
-        : `${activeUpscalerMeta.shortLabel} · ${activeQualityMeta.label}`;
+    const blurInputFocus = () => {
+      const ctrl = w.resource(UiRuntime)?.windowSurface(windowId)?.controller;
+      if (ctrl && ctrl.state.focusedId !== null) {
+        ctrl.dispatchEvent(state.tree, { kind: "focus", window: windowId, focused: false });
+      }
+    };
+
+    const openSettings = (category?: EditorSettingsCategory) => {
+      blurInputFocus();
+      state.openMenuId = null;
+      state.openPopover = null;
+      state.commandPaletteOpen = false;
+      if (category && category !== state.settingsCategory) {
+        state.settingsCategory = category;
+        state.settingsScrollY = 0;
+      }
+      state.settingsOpen = true;
+      state.dirty = true;
+    };
 
     const inPlaySession = state.playMode !== "edit";
     const menus: readonly MenuSpec[] = [
@@ -1222,6 +1319,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             onSelect: () => {
               state.dock = createDefaultEditorDock();
               state.zenMode = false;
+              syncSceneCameraOverride(w, state, windowId);
               state.dirty = true;
             },
           },
@@ -1272,6 +1370,18 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               shortcut: "Del",
             },
             onSelect: () => deleteSelectedEntity(w, state),
+          },
+          { id: "sep-e2", label: "", separator: true },
+          {
+            id: "settings",
+            label: "Settings...",
+            shortcut: "Ctrl+,",
+            tooltip: {
+              title: "编辑器设置",
+              description: "打开外观、超采样渲染、场景相机与快捷键设置页面。",
+              shortcut: "Ctrl+,",
+            },
+            onSelect: () => openSettings(),
           },
         ],
       },
@@ -1363,53 +1473,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               state.dirty = true;
             },
           },
-        ],
-      },
-      {
-        id: "theme",
-        label: "Theme",
-        tooltip: { title: "外观与缩放", description: "切换深浅主题以及全局 HiDPI 界面缩放比例。" },
-        items: [
+          { id: "sep-w2", label: "", separator: true },
           {
-            id: "theme-dark",
-            label: "Dark Theme",
-            checked: theme.name === "icicle-dark",
-            tooltip: { title: "深色主题", description: "切换为 Unity Pro 深灰配色。" },
-            onSelect: () => {
-              state.theme = darkEditorTheme;
-              state.dirty = true;
-            },
-          },
-          {
-            id: "theme-light",
-            label: "Light Theme",
-            checked: theme.name === "icicle-light",
-            tooltip: { title: "浅色主题", description: "切换为 Unity 浅灰日间配色。" },
-            onSelect: () => {
-              state.theme = lightEditorTheme;
-              state.dirty = true;
-            },
-          },
-          { id: "sep-t1", label: "", separator: true },
-          {
-            id: "zoom-100",
-            label: "Scale 100%",
-            shortcut: "Ctrl+0",
+            id: "win-settings",
+            label: "Settings...",
+            shortcut: "Ctrl+,",
             tooltip: {
-              title: "重置缩放至 100%",
-              description: "将编辑器整体界面缩放恢复为 1.0×。",
-              shortcut: "Ctrl+0",
+              title: "打开设置页面",
+              description: "配置主题、界面缩放、3D 超采样与场景相机选项。",
+              shortcut: "Ctrl+,",
             },
-            onSelect: () => setUiScale(state, 1),
-          },
-          {
-            id: "zoom-125",
-            label: "Scale 125%",
-            tooltip: {
-              title: "缩放至 125%",
-              description: "高分屏推荐倍率，矢量字体按物理像素重新光栅化。",
-            },
-            onSelect: () => setUiScale(state, 1.25),
+            onSelect: () => openSettings(),
           },
         ],
       },
@@ -1722,184 +1796,20 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         : { centerItems: [transportCluster] }),
       rightItems: [
         {
-          id: "editor-btn-upscale-menu",
-          kind: "button",
-          tooltip: {
-            title: "3D 场景超采样",
-            description:
-              "切换 FSR1 / FSR2 / AMD FSR 3 / Intel XeSS 与质量档位；仅作用于 3D 视口，绝不影响编辑器界面清晰度。",
-            doc: "RenderViews.setUpscaling",
-          },
-          style: {
-            height: 22,
-            padding: [0, 7],
-            gap: 4,
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 3,
-            backgroundColor:
-              state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                ? theme.bgSelected
-                : theme.bgSurface,
-            hoverBackgroundColor:
-              state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                ? theme.accent
-                : theme.bgHover,
-          },
-          children: [
-            {
-              id: "editor-lbl-upscale-menu",
-              kind: "text",
-              text: upscaleTriggerText,
-              style: {
-                fontSize: theme.fontSizeXs + 1,
-                color:
-                  state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                    ? [1, 1, 1, 1]
-                    : theme.textPrimary,
-              },
-            },
-            buildIcon(
-              "editor-ic-upscale-chev",
-              "chevronDown",
-              state.openPopover === "upscale" || state.upscaleBackend !== "none"
-                ? [1, 1, 1, 0.9]
-                : theme.textMuted,
-              9,
-            ),
-          ],
-          onClick: () => {
-            state.openMenuId = null;
-            state.openPopover = state.openPopover === "upscale" ? null : "upscale";
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-scale-menu",
-          kind: "button",
-          tooltip: {
-            title: "全局界面缩放",
-            description: "调整编辑器整体 HiDPI 缩放比例（75%–175%），矢量字形按物理像素重绘。",
-            shortcut: "Ctrl+0",
-            doc: "UiTree.setScale",
-          },
-          style: {
-            height: 22,
-            padding: [0, 6],
-            gap: 3,
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 3,
-            backgroundColor:
-              state.openPopover === "scale" || uiScalePct !== 100
-                ? theme.bgSelected
-                : theme.bgSurface,
-            hoverBackgroundColor:
-              state.openPopover === "scale" || uiScalePct !== 100 ? theme.accent : theme.bgHover,
-          },
-          children: [
-            {
-              id: "editor-lbl-scale-menu",
-              kind: "text",
-              text: `${uiScalePct}%`,
-              style: {
-                fontSize: theme.fontSizeXs + 1,
-                fontFamily: "mono",
-                color:
-                  state.openPopover === "scale" || uiScalePct !== 100
-                    ? [1, 1, 1, 1]
-                    : theme.textPrimary,
-              },
-            },
-            buildIcon(
-              "editor-ic-scale-chev",
-              "chevronDown",
-              state.openPopover === "scale" || uiScalePct !== 100
-                ? [1, 1, 1, 0.9]
-                : theme.textMuted,
-              9,
-            ),
-          ],
-          onClick: () => {
-            state.openMenuId = null;
-            state.openPopover = state.openPopover === "scale" ? null : "scale";
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-zen",
-          kind: "button",
-          tooltip: {
-            title: state.zenMode ? "恢复布局" : "最大化场景",
-            description: "全屏展开 3D 场景视口，或恢复标准四区停靠布局。",
-            shortcut: "F11",
-          },
-          style: {
-            width: 22,
-            height: 22,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 3,
-            backgroundColor: state.zenMode ? theme.bgSelected : theme.bgSurface,
-            hoverBackgroundColor: state.zenMode ? theme.accent : theme.bgHover,
-          },
-          children: [
-            buildIcon(
-              "editor-ic-zen",
-              "focus",
-              state.zenMode ? [1, 1, 1, 1] : theme.textSecondary,
-              11,
-            ),
-          ],
-          onClick: () => {
-            state.zenMode = !state.zenMode;
-            state.dirty = true;
-          },
-        },
-        {
-          id: "editor-btn-theme",
-          kind: "button",
-          tooltip: {
-            title: theme.name === "icicle-dark" ? "切换浅色主题" : "切换深色主题",
-            description: "在 Unity Pro 深色与日间浅色主题之间即时切换。",
-          },
-          style: {
-            width: 22,
-            height: 22,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: 3,
-            backgroundColor: theme.bgSurface,
-            hoverBackgroundColor: theme.bgHover,
-          },
-          children: [
-            buildIcon(
-              "editor-ic-theme",
-              theme.name === "icicle-dark" ? "sun" : "moon",
-              theme.textSecondary,
-              11,
-            ),
-          ],
-          onClick: () => {
-            state.theme = state.theme.name === "icicle-dark" ? lightEditorTheme : darkEditorTheme;
-            state.dirty = true;
-          },
-        },
-        {
           id: "editor-btn-cmd",
           kind: "button",
           tooltip: {
             title: "快捷命令面板",
-            description: "快速执行新建对象、运行/停止、主题与缩放等常用命令。",
+            description: "快速执行新建对象、运行/停止、打开设置等常用命令。",
             shortcut: "Ctrl+K",
           },
           style: {
-            width: 22,
+            width: 24,
             height: 22,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
-            backgroundColor: state.commandPaletteOpen ? theme.bgSelected : theme.bgSurface,
+            backgroundColor: state.commandPaletteOpen ? theme.bgSelected : [0, 0, 0, 0],
             hoverBackgroundColor: state.commandPaletteOpen ? theme.accent : theme.bgHover,
           },
           children: [
@@ -1913,7 +1823,72 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           onClick: () => {
             state.openMenuId = null;
             state.openPopover = null;
+            state.settingsOpen = false;
             state.commandPaletteOpen = !state.commandPaletteOpen;
+            state.dirty = true;
+          },
+        },
+        {
+          id: "editor-btn-settings",
+          kind: "button",
+          tooltip: {
+            title: "编辑器设置 (Settings)",
+            description: "打开外观主题、全局缩放、3D 超采样、场景相机与快捷键设置页。",
+            shortcut: "Ctrl+,",
+          },
+          style: {
+            width: 24,
+            height: 22,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: 3,
+            backgroundColor: state.settingsOpen ? theme.bgSelected : [0, 0, 0, 0],
+            hoverBackgroundColor: state.settingsOpen ? theme.accent : theme.bgHover,
+          },
+          children: [
+            buildIcon(
+              "editor-ic-settings",
+              "settings",
+              state.settingsOpen ? [1, 1, 1, 1] : theme.textSecondary,
+              12,
+            ),
+          ],
+          onClick: () => {
+            if (state.settingsOpen) {
+              state.settingsOpen = false;
+              state.dirty = true;
+            } else {
+              openSettings();
+            }
+          },
+        },
+        {
+          id: "editor-btn-zen",
+          kind: "button",
+          tooltip: {
+            title: state.zenMode ? "恢复布局" : "最大化场景",
+            description: "全屏展开 3D 场景视口，或恢复标准四区停靠布局。",
+            shortcut: "F11",
+          },
+          style: {
+            width: 24,
+            height: 22,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: 3,
+            backgroundColor: state.zenMode ? theme.bgSelected : [0, 0, 0, 0],
+            hoverBackgroundColor: state.zenMode ? theme.accent : theme.bgHover,
+          },
+          children: [
+            buildIcon(
+              "editor-ic-zen",
+              "focus",
+              state.zenMode ? [1, 1, 1, 1] : theme.textSecondary,
+              11,
+            ),
+          ],
+          onClick: () => {
+            state.zenMode = !state.zenMode;
             state.dirty = true;
           },
         },
@@ -2119,11 +2094,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
 
       // ── 3b. Scene / Game Viewport with Unity 6 Floating Overlays + Scene Camera Nav + Axis Compass ──
       if (tabId === "viewport" || tabId === "game") {
+        // Synchronize render-side viewport rect and scene camera override BEFORE projecting Gizmos & Compass
+        // so first-frame scene loads, resize, Zen toggle, and dock drags never lag by one frame.
+        syncSceneCameraViewport(w, state, rect, windowId);
+        syncSceneCameraOverride(w, state, windowId);
+        const vpMain3d = views?.views.find(
+          (v) => v.window === windowId && v.path.id !== "icicle.ui",
+        );
         const sceneNodes: UiNode[] = [];
 
-        // Interactive Scene Camera orbit / pan / dolly-zoom layer (active in Edit Mode)
-        if (tabId === "viewport" && main3d) {
-          const camEntity = main3d.camera;
+        // Interactive independent Scene Camera orbit / pan / dolly-zoom layer (active in Scene tab in BOTH Edit and Play Mode!)
+        if (tabId === "viewport") {
           sceneNodes.push({
             id: "vp-camera-surface",
             kind: "box",
@@ -2138,28 +2119,25 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               zIndex: 10,
             },
             onDrag: (ev) => {
-              if (state.playMode === "playing") return;
-              const tx = w.get(camEntity, Transform);
-              if (!tx) return;
+              const cam = state.sceneCamera;
               const isPan = ev.button === 1 || (ev.modifiers & 1) !== 0;
               const isOrbit =
                 ev.button === 2 || (ev.modifiers & 4) !== 0 || state.sceneTool === "view";
               if (isPan) {
-                const right = rotateVecByQuat(tx.rotation, [1, 0, 0]);
-                const up = rotateVecByQuat(tx.rotation, [0, 1, 0]);
-                const speed = 0.03;
-                w.insert(camEntity, Transform, {
-                  ...tx,
-                  translation: [
-                    tx.translation[0] - right[0] * ev.dx * speed + up[0] * ev.dy * speed,
-                    tx.translation[1] - right[1] * ev.dx * speed + up[1] * ev.dy * speed,
-                    tx.translation[2] - right[2] * ev.dx * speed + up[2] * ev.dy * speed,
-                  ],
-                });
+                const right = rotateVecByQuat(cam.rotation, [1, 0, 0]);
+                const up = rotateVecByQuat(cam.rotation, [0, 1, 0]);
+                const speed = 0.03 * cam.speed;
+                cam.position = [
+                  cam.position[0] - right[0] * ev.dx * speed + up[0] * ev.dy * speed,
+                  cam.position[1] - right[1] * ev.dx * speed + up[1] * ev.dy * speed,
+                  cam.position[2] - right[2] * ev.dx * speed + up[2] * ev.dy * speed,
+                ];
+                cam.initialized = true;
+                syncSceneCameraOverride(w, state, windowId);
                 state.dirty = true;
               } else if (isOrbit) {
-                const yaw = -ev.dx * 0.0055;
-                const pitch = -ev.dy * 0.0045;
+                const yaw = -ev.dx * 0.0055 * cam.speed;
+                const pitch = -ev.dy * 0.0045 * cam.speed;
                 const qYaw: [number, number, number, number] = [
                   0,
                   Math.sin(yaw * 0.5),
@@ -2172,25 +2150,23 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   0,
                   Math.cos(pitch * 0.5),
                 ];
-                const nextRot = mulQuat(mulQuat(qYaw, tx.rotation), qPitch);
-                w.insert(camEntity, Transform, { ...tx, rotation: nextRot });
+                cam.rotation = mulQuat(mulQuat(qYaw, cam.rotation), qPitch);
+                cam.initialized = true;
+                syncSceneCameraOverride(w, state, windowId);
                 state.dirty = true;
               }
             },
             onWheel: (ev) => {
-              if (state.playMode === "playing") return;
-              const tx = w.get(camEntity, Transform);
-              if (!tx) return;
-              const forward = rotateVecByQuat(tx.rotation, [0, 0, -1]);
-              const step = ev.dy * 0.85;
-              w.insert(camEntity, Transform, {
-                ...tx,
-                translation: [
-                  tx.translation[0] + forward[0] * step,
-                  tx.translation[1] + forward[1] * step,
-                  tx.translation[2] + forward[2] * step,
-                ],
-              });
+              const cam = state.sceneCamera;
+              const forward = rotateVecByQuat(cam.rotation, [0, 0, -1]);
+              const step = ev.dy * 0.85 * cam.speed;
+              cam.position = [
+                cam.position[0] + forward[0] * step,
+                cam.position[1] + forward[1] * step,
+                cam.position[2] + forward[2] * step,
+              ];
+              cam.initialized = true;
+              syncSceneCameraOverride(w, state, windowId);
               state.dirty = true;
             },
           });
@@ -2200,7 +2176,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         if (
           tabId === "viewport" &&
           state.showGizmos &&
-          main3d &&
+          vpMain3d &&
           state.selectedEntity !== null &&
           w.alive(state.selectedEntity)
         ) {
@@ -2209,7 +2185,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           if (selTx) {
             sceneNodes.push(
               ...buildTransformGizmoUi({
-                view: main3d,
+                view: vpMain3d,
                 viewportRect: rect,
                 mode: state.gizmoMode,
                 worldPosition: selTx.translation,
@@ -2468,8 +2444,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           });
 
           // Live 3D Orientation Axis Compass (Unity Scene Gizmo)
-          if (main3d) {
-            sceneNodes.push(buildSceneAxisCompass(main3d, theme));
+          if (vpMain3d) {
+            sceneNodes.push(buildSceneAxisCompass(vpMain3d, theme));
           }
         }
 
@@ -3753,6 +3729,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       return inspectorChildren;
     };
 
+    const activeViewportTab = getActiveViewportTab(state.dock);
     const effectiveDock: DockNode = state.zenMode
       ? {
           kind: "tabs",
@@ -3764,13 +3741,22 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               title: "Scene",
               icon: "mesh",
               tooltip: {
-                title: "场景视图 (最大化)",
-                description: "按 F11 或点击右上角缩放图标恢复标准四区布局。",
+                title: "场景视图 (独立编辑相机)",
+                description: "使用独立编辑器相机观察与编辑场景，不随游戏摄像机移动。",
                 shortcut: "F11",
               },
             },
+            {
+              id: "game",
+              title: "Game",
+              icon: "play",
+              tooltip: {
+                title: "游戏视图 (实时主相机)",
+                description: "按游戏自身主相机渲染最终画面。",
+              },
+            },
           ],
-          activeTabId: "viewport",
+          activeTabId: activeViewportTab,
         }
       : state.dock;
 
@@ -3782,7 +3768,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       onChange: (nextRoot) => {
         if (!state.zenMode) {
           state.dock = nextRoot;
+        } else if (nextRoot.kind === "tabs") {
+          state.dock = setDockActiveTab(state.dock, "viewport-group", nextRoot.activeTabId);
         }
+        syncSceneCameraOverride(w, state, windowId);
         state.dirty = true;
       },
     });
@@ -3791,6 +3780,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       dockLayout.contentRects.get("viewport") ?? dockLayout.contentRects.get("game") ?? dockBounds;
     state.viewportRect = vpRect;
     syncSceneCameraViewport(w, state, vpRect, windowId);
+    syncSceneCameraOverride(w, state, windowId);
 
     // ─── 4. Quiet Minimal Unity Status Bar (20px) ───
     const latestLog = state.logs[state.logs.length - 1] ?? "Ready";
@@ -3862,358 +3852,103 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       ],
     };
 
-    // ─── 5. Clean Popovers (Upscaler & UI Scale — Pro English + Chinese Hover Tooltips) ───
-    const popW = Math.max(236, Math.min(276, Math.round(state.width * 0.22)));
-    let activePopoverNode: Optional<UiNode>;
-    if (state.openPopover === "upscale") {
-      activePopoverNode = {
-        id: "editor-upscale-popover",
-        kind: "box",
-        style: {
-          position: "absolute",
-          right: 6,
-          top: topChromeH + 2,
-          width: popW,
-          padding: 10,
-          gap: 7,
-          flexDirection: "column",
-          backgroundColor: theme.bgElevated,
-          borderColor: theme.border,
-          borderWidth: 1,
-          borderRadius: 4,
-          shadowBlur: 18,
-          shadowOffsetY: 6,
-          shadowColor: theme.shadowColor,
-          zIndex: 350,
-        },
-        children: [
-          {
-            id: "upscale-pop-hdr",
-            kind: "box",
-            style: {
-              width: "100%",
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-            },
-            children: [
-              {
-                id: "upscale-pop-title",
-                kind: "text",
-                text: "Upscaling",
-                tooltip: {
-                  title: "3D 场景超采样",
-                  description: "仅作用于 3D 场景视口，编辑器界面始终以原生分辨率独立渲染。",
-                },
-                style: {
-                  fontSize: theme.fontSizeSm - 0.5,
-                  fontWeight: "semibold",
-                  color: theme.textPrimary,
-                },
-              },
-              {
-                id: "upscale-popover-close",
-                kind: "button",
-                style: {
-                  width: 18,
-                  height: 18,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 2,
-                  hoverBackgroundColor: theme.bgHover,
-                },
-                children: [buildIcon("upscale-pop-close-ic", "close", theme.textMuted, 10)],
-                onClick: () => {
-                  state.openPopover = null;
-                  state.dirty = true;
-                },
-              },
-            ],
+    // ─── 5. Dedicated Categorized Studio Settings Modal (zIndex 420) ───
+    const latestMain3d = views?.views.find(
+      (v) => v.window === windowId && v.path.id !== "icicle.ui",
+    );
+    const upscaleResLabel = latestMain3d?.upscaling
+      ? `3D ${latestMain3d.renderSize?.[0]}×${latestMain3d.renderSize?.[1]} → ${latestMain3d.viewport[2]}×${latestMain3d.viewport[3]}`
+      : `3D ${latestMain3d?.viewport[2] ?? state.physicalWidth}×${latestMain3d?.viewport[3] ?? state.physicalHeight}`;
+    const settingsModal: Optional<UiNode> = state.settingsOpen
+      ? buildSettingsModalUi({
+          category: state.settingsCategory,
+          viewportWidth: state.width,
+          viewportHeight: state.height,
+          physicalWidth: state.physicalWidth,
+          physicalHeight: state.physicalHeight,
+          themeName: theme.name === "icicle-light" ? "light" : "dark",
+          uiScale: state.uiScale,
+          tooltipDelayMs: state.tooltipDelayMs,
+          upscaleBackend: state.upscaleBackend,
+          resolvedUpscalerBackend: latestMain3d?.upscaling?.backend,
+          upscaleQuality: state.upscaleQuality,
+          upscaleSharpness: state.upscaleSharpness,
+          upscaleResolutionLabel: upscaleResLabel,
+          viewMode: state.viewMode,
+          showGizmos: state.showGizmos,
+          focusGameOnPlay: state.focusGameOnPlay,
+          sceneCameraSpeed: state.sceneCamera.speed,
+          sceneCameraPosition: state.sceneCamera.position,
+          scrollY: state.settingsScrollY,
+          onScroll: (y) => {
+            state.settingsScrollY = y;
+            state.dirty = true;
           },
-          {
-            id: "upscale-backend-list",
-            kind: "box",
-            style: { width: "100%", flexDirection: "column", gap: 2 },
-            children: upscalerChoices.map((u): UiNode => {
-              const active = state.upscaleBackend === u.id;
-              return {
-                id: `editor-upscale-${u.id}`,
-                kind: "button",
-                tooltip: u.tooltip,
-                style: {
-                  width: "100%",
-                  height: 25,
-                  padding: [0, 8],
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  borderRadius: 3,
-                  backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-                  hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
-                },
-                children: [
-                  {
-                    id: `upscale-opt-l-${u.id}`,
-                    kind: "box",
-                    style: { flexDirection: "row", alignItems: "center", gap: 7 },
-                    children: [
-                      {
-                        id: `upscale-opt-dot-${u.id}`,
-                        kind: "box",
-                        style: {
-                          width: 5,
-                          height: 5,
-                          borderRadius: 3,
-                          backgroundColor: active ? [1, 1, 1, 1] : theme.textMuted,
-                        },
-                      },
-                      {
-                        id: `upscale-opt-title-${u.id}`,
-                        kind: "text",
-                        text: u.title,
-                        style: {
-                          fontSize: theme.fontSizeSm - 0.5,
-                          fontWeight: active ? "semibold" : "normal",
-                          color: active ? [1, 1, 1, 1] : theme.textPrimary,
-                        },
-                      },
-                    ],
-                  },
-                  {
-                    id: `upscale-opt-tag-${u.id}`,
-                    kind: "text",
-                    text: u.tag,
-                    style: {
-                      fontSize: theme.fontSizeXs,
-                      fontFamily: "mono",
-                      color: active ? [1, 1, 1, 0.85] : theme.textMuted,
-                    },
-                  },
-                ],
-                onClick: () => applyUpscaling(u.id, state.upscaleQuality),
-              };
-            }),
+          theme,
+          onSelectCategory: (cat) => {
+            state.settingsCategory = cat;
+            state.settingsScrollY = 0;
+            state.dirty = true;
           },
-          {
-            id: "upscale-quality-row",
-            kind: "box",
-            style: {
-              width: "100%",
-              padding: 2,
-              gap: 2,
-              flexDirection: "row",
-              borderRadius: 3,
-              backgroundColor: theme.bgInput,
-            },
-            children: qualityChoices.map((q): UiNode => {
-              const active = state.upscaleQuality === q.id;
-              return {
-                id: `editor-quality-${q.id}`,
-                kind: "button",
-                text: q.label,
-                tooltip: q.tooltip,
-                style: {
-                  flexGrow: 1,
-                  height: 20,
-                  borderRadius: 2,
-                  backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-                  hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-                  color: active ? [1, 1, 1, 1] : theme.textSecondary,
-                  fontSize: theme.fontSizeXs,
-                  fontWeight: active ? "semibold" : "normal",
-                  textAlign: "center",
-                },
-                onClick: () => {
-                  state.upscaleQuality = q.id;
-                  if (state.upscaleBackend !== "none") {
-                    applyUpscaling(state.upscaleBackend, q.id);
-                  } else {
-                    state.dirty = true;
-                  }
-                },
-              };
-            }),
+          onClose: () => {
+            state.settingsOpen = false;
+            state.dirty = true;
           },
-          {
-            id: "upscale-res-footer",
-            kind: "text",
-            text: main3d?.upscaling
-              ? `3D ${main3d.renderSize?.[0]}×${main3d.renderSize?.[1]} → ${main3d.viewport[2]}×${main3d.viewport[3]}`
-              : `3D ${main3d?.viewport[2] ?? state.physicalWidth}×${main3d?.viewport[3] ?? state.physicalHeight}`,
-            style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+          onSetTheme: (next) => {
+            state.theme = next === "light" ? lightEditorTheme : darkEditorTheme;
+            state.dirty = true;
           },
-        ],
-      };
-    } else if (state.openPopover === "scale") {
-      const presets = [0.8, 0.9, 1.0, 1.15, 1.25, 1.5];
-      activePopoverNode = {
-        id: "editor-scale-popover",
-        kind: "box",
-        style: {
-          position: "absolute",
-          right: 6,
-          top: topChromeH + 2,
-          width: Math.min(232, popW),
-          padding: 10,
-          gap: 7,
-          flexDirection: "column",
-          backgroundColor: theme.bgElevated,
-          borderColor: theme.border,
-          borderWidth: 1,
-          borderRadius: 4,
-          shadowBlur: 18,
-          shadowOffsetY: 6,
-          shadowColor: theme.shadowColor,
-          zIndex: 350,
-        },
-        children: [
-          {
-            id: "scale-pop-hdr",
-            kind: "box",
-            style: {
-              width: "100%",
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-            },
-            children: [
-              {
-                id: "scale-pop-title",
-                kind: "text",
-                text: "UI Scale",
-                tooltip: {
-                  title: "全局界面缩放",
-                  description: "整体调整编辑器逻辑 DPI 缩放，字体按物理像素重新光栅化。",
-                  doc: "UiTree.setScale",
-                },
-                style: {
-                  fontSize: theme.fontSizeSm - 0.5,
-                  fontWeight: "semibold",
-                  color: theme.textPrimary,
-                },
-              },
-              {
-                id: "scale-popover-close",
-                kind: "button",
-                style: {
-                  width: 18,
-                  height: 18,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 2,
-                  hoverBackgroundColor: theme.bgHover,
-                },
-                children: [buildIcon("scale-pop-close-ic", "close", theme.textMuted, 10)],
-                onClick: () => {
-                  state.openPopover = null;
-                  state.dirty = true;
-                },
-              },
-            ],
+          onSetUiScale: (next) => setUiScale(state, next),
+          onSetTooltipDelay: (ms) => {
+            state.tooltipDelayMs = Math.max(0, ms);
+            state.dirty = true;
           },
-          {
-            id: "scale-stepper-row",
-            kind: "box",
-            style: {
-              width: "100%",
-              padding: 2,
-              gap: 3,
-              flexDirection: "row",
-              alignItems: "center",
-              borderRadius: 3,
-              backgroundColor: theme.bgInput,
-            },
-            children: [
-              {
-                id: "editor-scale-dec",
-                kind: "button",
-                text: "−",
-                tooltip: { title: "缩小界面 (−10%)", shortcut: "Ctrl+-" },
-                style: {
-                  width: 32,
-                  height: 22,
-                  borderRadius: 2,
-                  backgroundColor: theme.bgSurface,
-                  hoverBackgroundColor: theme.bgHover,
-                  color: theme.textPrimary,
-                  fontSize: theme.fontSizeSm,
-                  textAlign: "center",
-                },
-                onClick: () => setUiScale(state, state.uiScale - 0.1),
-              },
-              {
-                id: "editor-scale-reset",
-                kind: "button",
-                text: `${uiScalePct}%`,
-                tooltip: { title: "重置为 100%", shortcut: "Ctrl+0" },
-                style: {
-                  flexGrow: 1,
-                  height: 22,
-                  borderRadius: 2,
-                  backgroundColor: [0, 0, 0, 0],
-                  hoverBackgroundColor: theme.bgHover,
-                  color: theme.textPrimary,
-                  fontSize: theme.fontSizeSm - 0.5,
-                  fontFamily: "mono",
-                  fontWeight: "semibold",
-                  textAlign: "center",
-                },
-                onClick: () => setUiScale(state, 1.0),
-              },
-              {
-                id: "editor-scale-inc",
-                kind: "button",
-                text: "+",
-                tooltip: { title: "放大界面 (+10%)", shortcut: "Ctrl+=" },
-                style: {
-                  width: 32,
-                  height: 22,
-                  borderRadius: 2,
-                  backgroundColor: theme.bgSurface,
-                  hoverBackgroundColor: theme.bgHover,
-                  color: theme.textPrimary,
-                  fontSize: theme.fontSizeSm,
-                  textAlign: "center",
-                },
-                onClick: () => setUiScale(state, state.uiScale + 0.1),
-              },
-            ],
+          onResetLayout: () => {
+            state.dock = createDefaultEditorDock();
+            state.zenMode = false;
+            syncSceneCameraOverride(w, state, windowId);
+            state.dirty = true;
           },
-          ...[0, 3].map(
-            (rowStart): UiNode => ({
-              id: `scale-preset-row-${rowStart}`,
-              kind: "box",
-              style: { width: "100%", flexDirection: "row", gap: 4 },
-              children: presets.slice(rowStart, rowStart + 3).map((preset): UiNode => {
-                const pct = Math.round(preset * 100);
-                const active = Math.abs(state.uiScale - preset) < 0.01;
-                return {
-                  id: `editor-scale-preset-${pct}`,
-                  kind: "button",
-                  text: `${pct}%`,
-                  tooltip: {
-                    title: `界面缩放 ${pct}%`,
-                    description: `将编辑器整体布局与矢量字体切换为 ${pct}% 比例。`,
-                  },
-                  style: {
-                    flexGrow: 1,
-                    height: 22,
-                    borderRadius: 3,
-                    backgroundColor: active ? theme.bgSelected : theme.bgSurface,
-                    hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-                    color: active ? [1, 1, 1, 1] : theme.textPrimary,
-                    fontSize: theme.fontSizeXs + 1,
-                    fontFamily: "mono",
-                    textAlign: "center",
-                  },
-                  onClick: () => setUiScale(state, preset),
-                };
-              }),
-            }),
-          ),
-        ],
-      };
-    }
+          onSetUpscaler: (backend, quality) => {
+            if (backend === "none" && state.upscaleBackend === "none") {
+              state.upscaleQuality = quality;
+              state.dirty = true;
+            } else {
+              applyUpscaling(backend, quality);
+            }
+          },
+          onSetSharpness: (sharpness) => {
+            state.upscaleSharpness = Math.max(0, Math.min(1, sharpness));
+            if (state.upscaleBackend !== "none") {
+              applyUpscaling(state.upscaleBackend, state.upscaleQuality);
+            } else {
+              state.dirty = true;
+            }
+          },
+          onSetViewMode: (mode) => {
+            state.viewMode = mode;
+            views?.setMode(windowId, mode);
+            state.dirty = true;
+          },
+          onToggleGizmos: (show) => {
+            state.showGizmos = show;
+            state.dirty = true;
+          },
+          onToggleFocusGameOnPlay: (focus) => {
+            state.focusGameOnPlay = focus;
+            state.dirty = true;
+          },
+          onSetSceneCameraSpeed: (speed) => {
+            state.sceneCamera.speed = Math.max(0.25, Math.min(3.0, speed));
+            state.dirty = true;
+          },
+          onResetSceneCamera: () => {
+            resetSceneCameraFromWorld(w, state);
+            syncSceneCameraOverride(w, state, windowId);
+            state.dirty = true;
+          },
+        })
+      : undefined;
 
     // ─── 6. Centered Ctrl+K Command Palette ───
     const paletteActions: readonly {
@@ -4224,6 +3959,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       readonly tooltip: UiTooltip;
       readonly run: () => void;
     }[] = [
+      {
+        id: "settings",
+        label: "Open Settings",
+        shortcut: "Ctrl+,",
+        icon: "settings",
+        tooltip: {
+          title: "打开编辑器设置",
+          description: "进入外观、超采样渲染、场景视口与快捷键设置页面。",
+        },
+        run: () => openSettings(),
+      },
       {
         id: "spawn",
         label: "New Entity",
@@ -4246,7 +3992,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       {
         id: "theme",
         label: theme.name === "icicle-dark" ? "Switch to Light Theme" : "Switch to Dark Theme",
-        shortcut: "Theme",
+        shortcut: "Settings",
         icon: theme.name === "icicle-dark" ? "sun" : "moon",
         tooltip: { title: "切换明暗主题", description: "在深色与浅色主题之间切换。" },
         run: () => {
@@ -4262,14 +4008,6 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         run: () => {
           state.zenMode = !state.zenMode;
         },
-      },
-      {
-        id: "zoom-in",
-        label: "Zoom In (+10%)",
-        shortcut: "Ctrl+=",
-        icon: "plus",
-        tooltip: { title: "放大界面", description: "将编辑器整体缩放提高 10%。" },
-        run: () => setUiScale(state, state.uiScale + 0.1),
       },
       {
         id: "zoom-reset",
@@ -4404,16 +4142,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         }
       : undefined;
 
-    // ─── 7. Non-Blocking Top-Center Error Toast (Strict Zero-Fallback) ───
-    const toastW = Math.min(420, Math.max(260, state.width - 24));
+    // ─── 7. Non-Blocking Bottom-Right Error Toast (Strict Zero-Fallback, VS Code / JetBrains style) ───
+    const toastW = Math.min(400, Math.max(260, state.width - 24));
     const errorNode: Optional<UiNode> = state.errorBanner
       ? {
           id: "editor-error-banner",
           kind: "button",
           style: {
             position: "absolute",
-            left: Math.max(12, Math.round((state.width - toastW) * 0.5)),
-            top: topChromeH + 38,
+            right: 12,
+            bottom: 30,
             width: toastW,
             padding: [8, 12, 8, 14],
             gap: 10,
@@ -4428,7 +4166,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             shadowOffsetY: 5,
             shadowColor: theme.shadowColor,
             overflow: "clip",
-            zIndex: 380,
+            zIndex: 450,
           },
           children: [
             {
@@ -4553,8 +4291,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         dockLayout.uiNode,
         statusBar,
         ...(headerBar.overlay ? [headerBar.overlay] : []),
-        ...(activePopoverNode ? [activePopoverNode] : []),
         ...(commandPalette ? [commandPalette] : []),
+        ...(settingsModal ? [settingsModal] : []),
         ...(errorNode ? [errorNode] : []),
         ...resizeGrips,
         ...(tooltipNode ? [tooltipNode] : []),
@@ -4622,6 +4360,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       }
 
       pullRenderSettingsFromViews(w, state, windowId);
+      syncSceneCameraOverride(w, state, windowId);
       const main3d = views?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
       if (main3d) {
         const vpKey = `${main3d.viewport[0]},${main3d.viewport[1]},${main3d.viewport[2]},${main3d.viewport[3]}:${main3d.renderSize?.[0] ?? 0}`;
@@ -4647,13 +4386,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             state.dirty = true;
           }
         } else {
+          const delayMs = state.tooltipDelayMs;
           if (tipId !== state.hoverTooltipId) {
             state.hoverTooltipId = tipId;
-            state.hoverElapsedMs = state.activeTooltip !== null ? tooltipDelayMs : 0;
+            state.hoverElapsedMs = state.activeTooltip !== null ? delayMs : 0;
           } else {
-            state.hoverElapsedMs = Math.min(tooltipDelayMs, state.hoverElapsedMs + frameDtMs);
+            state.hoverElapsedMs = Math.min(delayMs, state.hoverElapsedMs + frameDtMs);
           }
-          if (state.hoverElapsedMs >= tooltipDelayMs) {
+          if (state.hoverElapsedMs >= delayMs) {
             const nextTip = state.tree.findLayout(tipId)?.node.tooltip ?? null;
             const prev = state.activeTooltip;
             const changed =
@@ -4719,11 +4459,25 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         pendingPlayTransition: null,
         assetFolder: "all",
         openPopover: null,
+        settingsOpen: false,
+        settingsCategory: "appearance",
+        settingsScrollY: 0,
+        tooltipDelayMs,
         uiScale,
         physicalWidth,
         physicalHeight,
         zenMode: false,
         showGizmos: true,
+        focusGameOnPlay: false,
+        sceneCamera: {
+          position: [0, 3.2, 5.5],
+          rotation: [-0.12, 0, 0, 0.992774],
+          fovY: 0.85,
+          near: 0.1,
+          far: 200,
+          speed: 1.0,
+          initialized: false,
+        },
         commandPaletteOpen: false,
         entityTypeFilter: "all",
         openMenuId: null,
@@ -4753,6 +4507,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         frameHistoryMs: Array.from({ length: 40 }, () => 8.4),
         viewportRect: { x: 0, y: 0, width, height },
         lastSyncedCamViewport: "",
+        lastSceneOverrideKey: "",
         lastMain3dViewportKey: "",
         lastHostNowMs: hostNow?.(),
         lastTitlebarClickMs: null,
@@ -4799,22 +4554,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       ensureEditorHudCamera(w);
 
       const frameSelected = () => {
-        if (state.playMode === "playing") return;
+        if (state.settingsOpen || getActiveViewportTab(state.dock) !== "viewport") return;
         if (state.selectedEntity === null || !w.alive(state.selectedEntity)) return;
         const targetTx = w.get(state.selectedEntity, Transform);
-        const main3d = w
-          .resource(RenderViews)
-          ?.views.find((v) => v.window === windowId && v.path.id !== "icicle.ui");
-        if (!targetTx || !main3d) return;
-        const camTx = w.get(main3d.camera, Transform);
-        if (!camTx) return;
+        if (!targetTx) return;
         const p = targetTx.translation;
         const eye: [number, number, number] = [p[0] + 4.5, p[1] + 3.2, p[2] + 6.5];
-        w.insert(main3d.camera, Transform, {
-          ...camTx,
-          translation: eye,
-          rotation: lookAtQuat(eye, p),
-        });
+        state.sceneCamera.position = eye;
+        state.sceneCamera.rotation = lookAtQuat(eye, p);
+        state.sceneCamera.initialized = true;
+        syncSceneCameraOverride(w, state, windowId);
         state.dirty = true;
       };
 
@@ -4823,38 +4572,45 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         const surface = ui.setWindowUi(windowId, state.tree);
         const ctrl = surface.controller;
         ctrl?.registerShortcut("Q", () => {
+          if (state.settingsOpen) return;
           state.sceneTool = "view";
           state.dirty = true;
         });
         ctrl?.registerShortcut("W", () => {
+          if (state.settingsOpen) return;
           state.sceneTool = "translate";
           state.gizmoMode = "translate";
           state.dirty = true;
         });
         ctrl?.registerShortcut("E", () => {
+          if (state.settingsOpen) return;
           state.sceneTool = "rotate";
           state.gizmoMode = "rotate";
           state.dirty = true;
         });
         ctrl?.registerShortcut("R", () => {
+          if (state.settingsOpen) return;
           state.sceneTool = "scale";
           state.gizmoMode = "scale";
           state.dirty = true;
         });
         ctrl?.registerShortcut("F", frameSelected);
-        ctrl?.registerShortcut("Ctrl+N", () => spawnNewEntity(w, state));
+        ctrl?.registerShortcut("Ctrl+N", () => {
+          if (state.settingsOpen) return;
+          spawnNewEntity(w, state);
+        });
         ctrl?.registerShortcut("Ctrl+Z", () => {
-          if (state.playMode !== "edit") return;
+          if (state.settingsOpen || state.playMode !== "edit") return;
           state.undo.undo();
           state.dirty = true;
         });
         ctrl?.registerShortcut("Ctrl+Y", () => {
-          if (state.playMode !== "edit") return;
+          if (state.settingsOpen || state.playMode !== "edit") return;
           state.undo.redo();
           state.dirty = true;
         });
         ctrl?.registerShortcut("Ctrl+Shift+Z", () => {
-          if (state.playMode !== "edit") return;
+          if (state.settingsOpen || state.playMode !== "edit") return;
           state.undo.redo();
           state.dirty = true;
         });
@@ -4865,28 +4621,46 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ctrl?.registerShortcut("Ctrl+K", () => {
           state.openPopover = null;
           state.openMenuId = null;
+          state.settingsOpen = false;
           state.commandPaletteOpen = !state.commandPaletteOpen;
           state.dirty = true;
         });
+        ctrl?.registerShortcut("Ctrl+,", () => {
+          if (ctrl.state.focusedId !== null) {
+            ctrl.dispatchEvent(state.tree, { kind: "focus", window: windowId, focused: false });
+          }
+          state.openPopover = null;
+          state.openMenuId = null;
+          state.commandPaletteOpen = false;
+          state.settingsOpen = !state.settingsOpen;
+          state.dirty = true;
+        });
         ctrl?.registerShortcut("F11", () => {
+          if (state.settingsOpen) return;
           state.openPopover = null;
           state.zenMode = !state.zenMode;
           state.dirty = true;
         });
         ctrl?.registerShortcut("F5", () => togglePlayMode(state));
         ctrl?.registerShortcut("Escape", () => {
-          if (state.openMenuId !== null) {
+          if (state.settingsOpen) {
+            state.settingsOpen = false;
+            state.dirty = true;
+          } else if (state.commandPaletteOpen) {
+            state.commandPaletteOpen = false;
+            state.dirty = true;
+          } else if (state.openMenuId !== null) {
             state.openMenuId = null;
             state.dirty = true;
           } else if (state.openPopover !== null) {
             state.openPopover = null;
             state.dirty = true;
-          } else if (state.commandPaletteOpen) {
-            state.commandPaletteOpen = false;
-            state.dirty = true;
           }
         });
-        ctrl?.registerShortcut("Delete", () => deleteSelectedEntity(w, state));
+        ctrl?.registerShortcut("Delete", () => {
+          if (state.settingsOpen) return;
+          deleteSelectedEntity(w, state);
+        });
       }
 
       rebuildEditorUi(w, state);

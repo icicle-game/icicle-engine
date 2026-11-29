@@ -33,6 +33,7 @@ import {
   createPieEditorSession,
   EDITOR_HUD_CAMERA_SCENE_ID,
   GpuEditorStateResource,
+  getActiveViewportTab,
   UiRuntime,
 } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
@@ -535,15 +536,37 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.zenMode).toBe(false);
     expect(tree.findLayout("editor-hierarchy-tree")).toBeDefined();
 
-    // 4. Capture Editor UI pixels before upscaling, then enable FSR2 Performance (0.5x) on the 3D Scene
-    //    and prove that Editor UI panels (Hierarchy, Inspector, Project, MenuBar) remain bit-for-bit identical!
+    // 4. Verify the 34px Studio Header is decluttered (no inline upscaler/scale/theme clutter, no Theme menu),
+    //    capture Editor UI pixels before upscaling, then enable FSR2 Performance (0.5x) inside Settings -> Rendering
+    //    and prove that the ENTIRE 34px header, Hierarchy, Project & Inspector remain bit-for-bit identical!
+    expect(tree.findLayout("editor-btn-upscale-menu")).toBeUndefined();
+    expect(tree.findLayout("editor-btn-scale-menu")).toBeUndefined();
+    expect(tree.findLayout("editor-btn-theme")).toBeUndefined();
+    expect(tree.findLayout("editor-menubar-menu-theme")).toBeUndefined();
+    expect(tree.findLayout("editor-btn-settings")).toBeDefined();
+
+    // Clear any button hover highlight in the top header before capturing the native baseline screenshot.
+    queue.push({
+      kind: "pointer",
+      window: "main",
+      phase: "move",
+      pointerId: 1,
+      x: 480,
+      y: 270,
+      button: -1,
+      buttons: 0,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
     app.redraw();
     await client.call("render.screenshot", { path: "editor-native.png" });
 
-    await clickNode("editor-btn-upscale-menu");
-    expect(editorState.openPopover).toBe("upscale");
-    expect(tree.findLayout("editor-upscale-popover")).toBeDefined();
+    await clickNode("editor-btn-settings");
+    expect(editorState.settingsOpen).toBe(true);
+    expect(tree.findLayout("editor-settings-modal")).toBeDefined();
 
+    await clickNode("editor-settings-cat-rendering");
+    expect(editorState.settingsCategory).toBe("rendering");
     await clickNode("editor-quality-performance");
     await clickNode("editor-upscale-wgsl-fsr");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
@@ -562,9 +585,10 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(viewUi?.renderSize).toBeUndefined();
     expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);
 
-    // Close popover, render upscaled frame, and verify ZERO pixel delta across Hierarchy, Inspector, Project & MenuBar!
-    await clickNode("upscale-popover-close");
-    expect(editorState.openPopover).toBeNull();
+    // Close Settings modal, render upscaled frame, and verify ZERO pixel delta across the FULL 34px header,
+    // Hierarchy, Inspector, and Project!
+    await clickNode("editor-settings-close");
+    expect(editorState.settingsOpen).toBe(false);
     app.redraw();
     await client.call("render.screenshot", { path: "editor-fsr2-perf.png" });
 
@@ -589,12 +613,9 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
         }
         return diffPixels;
       };
-      // Single-row 34px Studio Header (excluding the Upscaler status pill which intentionally changed
-      // from "Native" to "FSR2 · Perf"), Left Hierarchy, Bottom Project, and Right Inspector must be
+      // Entire 34px Studio Header, Left Hierarchy, Bottom Project, and Right Inspector must be
       // 100% pixel-identical (0 diffs)!
-      const upscalePill = tree.findLayout("editor-btn-upscale-menu");
-      const leftHeaderEnd = Math.max(400, Math.floor((upscalePill?.x ?? 600) - 2));
-      expect(checkRegionIdentical(0, 0, leftHeaderEnd, 34)).toBe(0);
+      expect(checkRegionIdentical(0, 0, 960, 34)).toBe(0);
       expect(checkRegionIdentical(0, 90, 150, 340)).toBe(0);
       expect(checkRegionIdentical(0, 420, 720, 515)).toBe(0);
       expect(checkRegionIdentical(760, 90, 955, 515)).toBe(0);
@@ -722,27 +743,52 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       "close:main",
     ]);
 
-    // Reopen popover and click unavailable XeSS -> strict red error banner, NO silent fallback!
-    await clickNode("editor-btn-upscale-menu");
+    // Reopen Settings via Ctrl+, shortcut and click unavailable XeSS -> strict red error banner, NO silent fallback!
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "Comma",
+      key: ",",
+      repeat: false,
+      modifiers: 2,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.settingsOpen).toBe(true);
+    await clickNode("editor-settings-cat-rendering");
     await clickNode("editor-upscale-xess");
     expect(editorState.upscaleBackend).toBe("wgsl-fsr");
     expect(editorState.errorBanner).toContain("xess");
     expect(tree.findLayout("editor-error-banner")).toBeDefined();
-    await clickNode("upscale-popover-close");
-    expect(editorState.openPopover).toBeNull();
+    await clickNode("editor-error-banner");
+    expect(editorState.errorBanner).toBeUndefined();
 
-    // 4b. Open Global UI Scale Popover, scale editor cleanly to 125%, click scaled button, then reset via Ctrl+0!
-    await clickNode("editor-btn-scale-menu");
-    expect(editorState.openPopover).toBe("scale");
-    expect(tree.findLayout("editor-scale-popover")).toBeDefined();
-    await clickNode("editor-scale-preset-125");
+    // Pressing Escape dismisses Settings modal cleanly.
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "Escape",
+      key: "Escape",
+      repeat: false,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.settingsOpen).toBe(false);
+
+    // 4b. Open Settings -> Appearance, scale editor cleanly to 125%, close while scaled, then reset via Ctrl+0!
+    await clickNode("editor-btn-settings");
+    await clickNode("editor-settings-cat-appearance");
+    await clickNode("editor-settings-scale-125");
     expect(editorState.uiScale).toBe(1.25);
     expect(editorState.tree.scale).toBe(1.25);
     expect(editorState.width).toBe(Math.round(960 / 1.25));
     expect(editorState.height).toBe(Math.round(540 / 1.25));
-    // Verify physical pointer hit-testing works accurately while scaled at 125% by closing the popover!
-    await clickNode("scale-popover-close");
-    expect(editorState.openPopover).toBeNull();
+    // Verify physical pointer hit-testing works accurately while scaled at 125% by closing Settings!
+    await clickNode("editor-settings-close");
+    expect(editorState.settingsOpen).toBe(false);
 
     // Ctrl+0 resets global UI scale back to 100%.
     queue.push({
@@ -759,11 +805,192 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.uiScale).toBe(1);
     expect(editorState.width).toBe(960);
 
-    // 4c. Toggle Light / Dark theme via top-bar button and verify clean theme switch.
-    await clickNode("editor-btn-theme");
+    // 4c. Test Settings entry points (Edit -> Settings..., Window -> Settings..., Command Palette -> Open Settings,
+    //     Ctrl+, toggle), shortcut guarding while Settings is open, and every category control end-to-end!
+    await clickNode("editor-menubar-menu-edit");
+    await clickNode("editor-menubar-item-settings");
+    expect(editorState.settingsOpen).toBe(true);
+
+    // Delete shortcut must be ignored while Settings modal is open (never mutates scene behind modal).
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "Delete",
+      key: "Delete",
+      repeat: false,
+      modifiers: 0,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(app.world.alive(cube)).toBe(true);
+
+    // Ctrl+, toggles Settings closed!
+    queue.push({
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "Comma",
+      key: ",",
+      repeat: false,
+      modifiers: 2,
+    });
+    await session.tick(1 / 60);
+    tree.layout();
+    expect(editorState.settingsOpen).toBe(false);
+
+    // Window -> Settings... opens Settings cleanly.
+    await clickNode("editor-menubar-menu-window");
+    await clickNode("editor-menubar-item-win-settings");
+    expect(editorState.settingsOpen).toBe(true);
+    await clickNode("editor-settings-close");
+    expect(editorState.settingsOpen).toBe(false);
+
+    // Command Palette -> Open Settings opens Settings cleanly.
+    await clickNode("editor-btn-cmd");
+    await clickNode("cmd-action-settings");
+    expect(editorState.settingsOpen).toBe(true);
+
+    // Appearance controls: Light / Dark theme + Tooltip Delay.
+    await clickNode("editor-settings-cat-appearance");
+    await clickNode("editor-settings-theme-light");
     expect(editorState.theme.name).toBe("icicle-light");
-    await clickNode("editor-btn-theme");
+    await clickNode("editor-settings-theme-dark");
     expect(editorState.theme.name).toBe("icicle-dark");
+    await clickNode("editor-settings-tip-500");
+    expect(editorState.tooltipDelayMs).toBe(500);
+    await clickNode("editor-settings-tip-0");
+    expect(editorState.tooltipDelayMs).toBe(0);
+
+    // Rendering controls: Shading Mode + RCAS Sharpness drag -> propagates to RenderViews!
+    await clickNode("editor-settings-cat-rendering");
+    await clickNode("editor-settings-viewmode-wireframe");
+    expect(editorState.viewMode).toBe("wireframe");
+    expect(views?.modeOf(view3d?.id ?? "")).toBe("wireframe");
+    await clickNode("editor-settings-viewmode-lit");
+    expect(editorState.viewMode).toBe("lit");
+    const sharpEl = tree.findLayout("editor-settings-sharpness");
+    expect(sharpEl).toBeDefined();
+    if (sharpEl) {
+      const sx = sharpEl.x + sharpEl.width / 2;
+      const sy = sharpEl.y + sharpEl.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: sx,
+          y: sy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: sx + 20,
+          y: sy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: sx + 20,
+          y: sy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+      tree.layout();
+    }
+    expect(editorState.upscaleSharpness).toBeGreaterThan(0.25);
+    expect(views?.upscalingSetting("main")?.sharpness).toBeCloseTo(editorState.upscaleSharpness, 4);
+
+    // Scene View controls: Show Gizmos, Camera Speed drag, Reset Scene Camera, Focus Game on Play.
+    await clickNode("editor-settings-cat-scene");
+    expect(editorState.showGizmos).toBe(true);
+    await clickNode("editor-settings-gizmos");
+    expect(editorState.showGizmos).toBe(false);
+    await clickNode("editor-settings-gizmos");
+    expect(editorState.showGizmos).toBe(true);
+
+    const speedEl = tree.findLayout("editor-settings-cam-speed");
+    expect(speedEl).toBeDefined();
+    if (speedEl) {
+      const sx = speedEl.x + speedEl.width / 2;
+      const sy = speedEl.y + speedEl.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: sx,
+          y: sy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: sx + 15,
+          y: sy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: sx + 15,
+          y: sy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+      tree.layout();
+    }
+    expect(editorState.sceneCamera.speed).toBeGreaterThan(1.0);
+
+    editorState.sceneCamera.position = [12, 9, -8];
+    await clickNode("editor-settings-reset-cam");
+    expect(editorState.sceneCamera.position).toEqual([0, 0, 4]);
+
+    expect(editorState.focusGameOnPlay).toBe(false);
+    await clickNode("editor-settings-focus-game");
+    expect(editorState.focusGameOnPlay).toBe(true);
+    await clickNode("editor-settings-close");
+
+    // With Focus Game on Play enabled, entering Play auto-switches to Game tab (no gizmos/drag/overlays!)
+    // and stopping restores Scene tab.
+    await clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("playing");
+    expect(getActiveViewportTab(editorState.dock)).toBe("game");
+    expect(tree.findLayout("vp-camera-surface")).toBeUndefined();
+    expect(tree.findLayout("gizmo-axis-x")).toBeUndefined();
+    expect(tree.findLayout("vp-tools-overlay")).toBeUndefined();
+    expect(tree.findLayout("vp-scene-toolbar")).toBeUndefined();
+    expect(tree.findLayout("vp-axis-compass")).toBeUndefined();
+    await clickNode("editor-btn-play");
+    expect(editorState.playMode).toBe("edit");
+    expect(getActiveViewportTab(editorState.dock)).toBe("viewport");
+    expect(tree.findLayout("vp-axis-compass")).toBeDefined();
 
     // 5. Render final WebGPU frame of the full GPU Editor workbench and verify non-blank output.
     const shot = await client.call("render.screenshot", {});

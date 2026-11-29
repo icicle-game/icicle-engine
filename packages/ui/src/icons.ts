@@ -37,7 +37,8 @@ export type EditorIconName =
   | "grid"
   | "minimize"
   | "maximize"
-  | "restore";
+  | "restore"
+  | "settings";
 
 /**
  * Crisp geometric vector icon paths designed on a normalized 14x14 grid and rendered as
@@ -989,6 +990,27 @@ export function iconStrokes(
           true,
         ),
       ];
+    case "settings": {
+      const inner: [number, number][] = [];
+      const outer: [number, number][] = [];
+      const segs = 12;
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        inner.push([7 + Math.cos(a) * 2.1, 7 + Math.sin(a) * 2.1]);
+        outer.push([7 + Math.cos(a) * 4.3, 7 + Math.sin(a) * 4.3]);
+      }
+      const teeth = Array.from({ length: 8 }, (_, i) => {
+        const a = (i / 8) * Math.PI * 2;
+        return stroke(
+          [
+            [7 + Math.cos(a) * 4.5, 7 + Math.sin(a) * 4.5],
+            [7 + Math.cos(a) * 5.9, 7 + Math.sin(a) * 5.9],
+          ],
+          1.55,
+        );
+      });
+      return [stroke(inner, 1.25, true), stroke(outer, 1.35, true), ...teeth];
+    }
   }
 }
 
