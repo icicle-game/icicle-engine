@@ -65,9 +65,9 @@ interface Toast { kind: "info" | "warning" | "error"; text: (msg: Messages) => s
 
 `detail` 是原样显示的数据（通常是协议错误的 `message`），不经目录。
 
-**`packages/ui` 的控件没有内置文案**：滚动条、颜色字段、数值字段这类控件需要的每段文字都由调用方传入，引擎包里没有任何面向用户的界面字符串。UI 树的文本节点新增 `verbatim?: boolean`，不影响绘制，只供下文的伪本地化检查和日后的无障碍树使用；Editor 显示数据时一律经 `verbatim(text)` 建节点。
+**`packages/ui` 的控件没有内置文案**：滚动条、颜色字段、数值字段这类控件需要的每段文字都由调用方传入，引擎包里没有任何面向用户的界面字符串。UI 树的 `UiText`（ADR-0062 的文本节点字段）新增 `verbatim?: boolean`，不影响绘制，只供下文的伪本地化检查使用；Editor 显示数据时一律经 `verbatim(text)` 建节点。
 
-**无障碍名称**：每个可交互节点带 `label`（目录文案）。纯图标按钮的 `label` 就是它的 Editor Command 标题，Tooltip 标题行、日后的无障碍树、Command Palette 都读这一份；`label` 不含快捷键。
+**无障碍名称**：ADR-0062 的 `UiNode.name` 一律来自目录。纯图标按钮的 `name` 就是它的 Editor Command 标题，Tooltip 标题行、Command Palette 与 `editor.ui_tree` 读的是同一份；`name` 不含快捷键。
 
 **Command Palette 搜索**：同时匹配当前语言的标题、en-US 标题和命令 id，所以 zh-CN 用户输入 `save` 或 `保存` 都能找到。条目显示为 "菜单名: 标题"（en-US `File: Save Scene`，zh-CN `文件：保存场景`）。en-US 目录始终在内存里，代价为零。
 
@@ -97,7 +97,7 @@ theme = "glacier"
 - 语言名一律用自称，不随界面语言变：`English (US)`、`简体中文`。"System" 一项写成 `msg.settings.languageSystem({ name })`，en-US `System (简体中文)`，zh-CN `跟随系统（English (US)）`，括号里是系统解析出的语言。
 - **Tooltip 的语言就是界面语言**，与 Tooltip 所属控件读同一份目录；不再有"标签英文、Tooltip 中文"。
 
-**字体与排版的要求**（交给字体与文字渲染落实）：文本节点从 `ctx.locale` 得到语言标记；zh-CN 时，引号 `“”‘’`、省略号 `…`、破折号 `—`、间隔号 `·` 取 Noto Sans SC 的全宽字形；字号沿用 ADR-0060 的 `type.*`，zh-CN 不另设字号，最小 11 px 的底线照旧。
+**字体与排版**：不按 locale 换字体。Text Engine（`text-engine-and-bundled-fonts` 那份 ADR）按脚本分段，紧挨汉字的引号与标点自动取 Noto Sans SC 的全宽字形；它不在中西文之间自动加空，所以 zh-CN 目录手写半角空格（见 zh-CN 文风）。字号沿用 ADR-0060 的 `type.*`，zh-CN 不另设字号，最小 11 px 的底线照旧。
 
 ## 与协议的关系
 
@@ -195,7 +195,7 @@ theme = "glacier"
 ## 检查
 
 - **`tsc`**：缺键、多键、参数错、译文签名错、诊断码缺文案。
-- **Biome GritQL 插件 `biome/editor-ui-text.grit`**（`pnpm check`）：在 `packages/editor/src/**`（不含 `i18n/**` 与测试）里，字符串字面量或模板字面量含字母或汉字，且作为 `label`、`title`、`tooltip`、`placeholder`、`description`、`text`、`heading`、`message`、`hint` 属性的值，或作为 `text(…)`、`button(…)`、`toast(…)` 的参数，报错；`i18n/zh-CN/` 以外的任何文件出现汉字，报错（含 `packages/ui`）。`verbatim(…)` 的参数豁免。
+- **Biome GritQL 插件 `biome/editor-ui-text.grit`**（`pnpm check`）：在 `packages/editor/src/**`（不含 `i18n/**` 与测试）里，字符串字面量或模板字面量含字母或汉字，且作为 `name`、`label`、`title`、`tooltip`、`placeholder`、`description`、`text`、`heading`、`message`、`hint` 属性的值，或作为 `text(…)`、`button(…)`、`toast(…)` 的参数，报错；`i18n/zh-CN/` 以外的任何文件出现汉字，报错（含 `packages/ui`）。`verbatim(…)` 的参数豁免。
 - **`packages/editor/src/i18n/*.test.ts`**：
   - `messages.test.ts`：en-US 每个键在源码里至少以 `.<section>.<key>` 出现一次（编码分节除外），抓未使用的消息；
   - `title-case.test.ts`：`menus`、`commands`（标题）、`panels` 三节的每条英文都符合上面的 Title Case 规则；
@@ -209,7 +209,7 @@ theme = "glacier"
 - **沿用 ADR-0035 原样（Solid signal + `m()` 全局函数）**：拒绝。新 Editor 没有 Solid；ADR-0060 已定"没有模块级的当前主题、经 `BuildContext` 传 Token"，文案走同一条路，切换语言就是整树重建，测试能用任意 locale 构建。
 - **ICU MessageFormat 字符串 + `intl-messageformat`**：拒绝。参数与复数只能运行时校验，要么加库要么写解析器；TS 函数由 `tsc` 查类型，复数靠 `Intl.PluralRules` 已经够用。将来接外部翻译平台时，只把非源语言换成 ICU JSON。
 - **字符串键 `t("scene.save")`**：拒绝。要靠类型体操才能查键与参数，"未使用的消息"也难查；两层属性访问天然可查。
-- **把 UI 文本做成品牌类型 `UiText`，让 `packages/ui` 的控件只收它**：拒绝。`packages/ui` 也给游戏用，游戏传普通字符串；品牌类型会把 Editor 的规则强加给引擎包。GritQL 规则加 en-XA 运行时检查覆盖同样的漏洞。
+- **把界面文字做成品牌字符串类型，让 `packages/ui` 的控件只收它**：拒绝。`packages/ui` 也给游戏用，游戏传普通字符串；品牌类型会把 Editor 的规则强加给引擎包。GritQL 规则加 en-XA 运行时检查覆盖同样的漏洞。
 - **只发 en-US**（ADR-0035 最初的做法）：拒绝。用户写中文，CJK 字体反正随引擎附带；不发 zh-CN 时，现在中文 Tooltip 这类需求会以写死的方式回来。
 - **默认语言固定 en-US、不跟系统**：拒绝。偏好默认 `system` 让中文系统开箱即中文；测试、截图与 agent 都显式指定 `--locale`，不受机器影响。
 - **Tooltip 固定中文、界面固定英文**（现状）：拒绝。同一界面两种语言，读的人要来回切换；Tooltip 与控件读同一目录。
@@ -223,7 +223,7 @@ theme = "glacier"
 ## Consequences
 
 - 取代 ADR-0035。沿用它的分节目录、`typeof enUS`、具名参数函数、`matchLocale` 的书写系统匹配、en-XA 与 zh-CN 白名单检查；不再有 Solid signal、JSX 规则、`translate="no"` 与 Electron 相关条目。
-- 补充 ADR-0059：`editor.state` 增加 `locale`；`editor.commands[].title` 明确为 en-US。补充 ADR-0060：`BuildContext` 增加 `msg`、`fmt`、`locale`；`settings.toml` 的 `[appearance]` 增加 `language`；`ThemeDiagnostic` 定形为带 `code` 与 `params`。ADR-0061 中的三处示例文案按本文规则改写（主菜单按钮 Tooltip、`Reset to “Default”`、Viewport 空状态）。
+- 补充 ADR-0059：`editor.state` 增加 `locale`；`editor.commands[].title` 明确为 en-US。补充 ADR-0062：`UiText` 增加 `verbatim`；`editor.ui_tree` 的 `name` 是屏幕上实际显示的文字，因此跟随界面语言——它是屏幕的镜像，不是协议自己的说明文字；agent 按 `id` 与 `role` 定位节点，需要稳定文字时以 `--locale en-US` 启动。补充 ADR-0060：`BuildContext` 增加 `msg`、`fmt`、`locale`；`settings.toml` 的 `[appearance]` 增加 `language`；`ThemeDiagnostic` 定形为带 `code` 与 `params`。ADR-0061 中的三处示例文案按本文规则改写（主菜单按钮 Tooltip、`Reset to “Default”`、Viewport 空状态）。
 - 加一门语言 = 加一个目录文件夹 + `catalog()` 里一行 + `LANGUAGE_NAMES` 一项 + `LanguagePreference` 一个值；调用方不改。
 - 改 en-US 目录的改动必须在同一个改动里写好 zh-CN 译文：漏写时 `tsc` 失败，原样抄英文时 `zh-CN.test.ts` 失败；新术语先进 zh-CN `index.ts` 的译名表。每个 Panel 的实施票都自带它那一节的 en-US 与 zh-CN。
 - 旧 `editor-workbench.ts` 的英文标签与中文 Tooltip 随它一起删除，不迁移。

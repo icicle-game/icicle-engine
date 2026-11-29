@@ -1,6 +1,6 @@
 # Editor 界面文案经类型化的 TS 消息目录
 
-> 已被 ADR-0062 取代：Solid Editor 已退役，自绘 GPU Editor 的文案机制、语言、语气与术语以 ADR-0062 为准。分节目录、`typeof enUS` 类型、具名参数函数、`matchLocale` 与 en-XA 伪本地化的思路由它沿用。
+> 已被 ADR-0063 取代：Solid Editor 已退役，自绘 GPU Editor 的文案机制、语言、语气与术语以 ADR-0063 为准。分节目录、`typeof enUS` 类型、具名参数函数、`matchLocale` 与 en-XA 伪本地化的思路由它沿用。
 
 Editor 自己写的所有面向用户的文本（标签、标题、按钮、ARIA 名称、提示、空状态、状态文字、确认框、Editor 产生的错误消息）都从消息目录读取，不写死在组件里。不引入 i18n 库：消息目录是普通 TS 对象，加 `Intl.*` 和一个 Solid signal，没有编译步骤，裸 Node、Vite、Vitest 都能原样加载（ADR-0009）。
 
