@@ -974,6 +974,14 @@ _Avoid_: DOM events, Window events, Raw input
 完全经由 WebGPU 渲染管线绘制的引擎原生界面系统，同一套布局与控件树既可按显示分辨率叠加为屏幕空间 2D HUD，也可渲染至离屏图像贴附于三维网格成为世界空间 3D UI。
 _Avoid_: Web UI, DOM overlay, Canvas UI
 
+**Text Engine**:
+每个 JS realm 里唯一的一份文字排版与光栅化实例（同一个 WASM 模块），桌面、无头与浏览器宿主用的是同一份，所以同一段文字在哪里都得到相同的字形与度量。
+_Avoid_: Font rasterizer, Glyph rasterizer, Font system
+
+**Bundled Font**:
+随引擎源码入库、每个宿主都无条件加载的字体文件（Inter、JetBrains Mono、Noto Sans SC 子集）；系统字体只作为 Desktop Host 上的缺字回退。
+_Avoid_: System font, Embedded font, Default font
+
 **UI Layer**:
 GPU UI 绘制次序的固定分层：基础树、浮层、Toast、Tooltip、拖拽预览，后者永远画在前者之上；浮层一层内按打开先后叠放。
 _Avoid_: z-index, Z order, Stacking context
