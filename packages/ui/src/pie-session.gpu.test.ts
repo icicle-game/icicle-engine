@@ -27,9 +27,16 @@ import {
   worldHash,
   write,
 } from "@icicle-engine/core";
-import { camera2d, camera3d, RenderPlugins, RenderViews, Visibility } from "@icicle-engine/render";
+import {
+  camera2d,
+  camera3d,
+  MeshRenderer,
+  RenderPlugins,
+  RenderViews,
+  Visibility,
+} from "@icicle-engine/render";
 import { expect, test } from "vitest";
-import { createPieEditorSession, uiHudCamera } from "./index.ts";
+import { createPieEditorSession, uiHudCamera, worldMatrixOfEntity } from "./index.ts";
 
 const Health: ComponentOf<{ readonly hp: number }> = defineComponent("pietest.Health", {
   hp: f32.default(100),
@@ -899,6 +906,368 @@ test("pure 2D orthographic project keeps its icicle.2d camera un-overridden in S
     expect(view2d).toBeDefined();
     // Orthographic projection has projection[11] === 0 (not perspective -1).
     expect(view2d?.projection[11]).toBe(0);
+  } finally {
+    await session.dispose();
+  }
+});
+
+test("Scene viewport supports direct 3D object click-picking and RMB+WASD/QE fly camera in BOTH Edit Mode and Play Mode", async () => {
+  const queue: HostInputEvent[] = [];
+  const { host: baseHost } = makeMockPresentationHost();
+  const host: Host = {
+    ...baseHost,
+    input: { drain: () => queue.splice(0, queue.length) },
+  };
+
+  let playSpawned: Optional<Entity>;
+  const spawnOnPlayPlugin = definePlugin({
+    name: "pietest.spawn_pickable",
+    register: [
+      defineSystem({
+        id: "pietest.spawnPickableStartup",
+        on: Startup,
+        params: { w: world() },
+        run({ w }) {
+          playSpawned = w.spawn(
+            [SceneId, "play-spawned-box"],
+            [MeshRenderer, { mesh: "icicle.mesh:missing" as never }],
+            [Transform, { translation: [0, 0, 0], scale: [1.5, 1.5, 1.5] }],
+          );
+        },
+      }),
+    ],
+  });
+
+  const session = createPieEditorSession({
+    plugins: [RenderPlugins, spawnOnPlayPlugin],
+    host,
+    configure: { "icicle.render": { width: 960, height: 540 } },
+    editor: { window: "main" },
+  });
+
+  const clickAt = async (x: number, y: number) => {
+    queue.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x,
+        y,
+        button: -1,
+        buttons: 0,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x,
+        y,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x,
+        y,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+    );
+    await session.tick(1 / 60);
+  };
+
+  try {
+    await session.start();
+    const editWorld = session.editApp.world;
+    editWorld.spawn([SceneId, "cam"], ...camera3d({ clearColor: [0.05, 0.07, 0.11, 1] }), [
+      Transform,
+      { translation: [0, 0, 6] },
+    ]);
+    const editBox = editWorld.spawn(
+      [SceneId, "edit-box"],
+      [MeshRenderer, { mesh: "icicle.mesh:missing" as never }],
+      [Transform, { translation: [0, 0, 0], scale: [1.2, 1.2, 1.2] }],
+    );
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+
+    const editHashBefore = worldHash(editWorld).hash;
+    const vp = session.state.tree.findLayout("vp-camera-surface");
+    expect(vp).toBeDefined();
+    if (!vp) return;
+    const cx = vp.x + vp.width / 2;
+    const cy = vp.y + vp.height / 2;
+
+    // 1. Edit Mode: single-clicking center of Scene viewport ray-picks `editBox`!
+    expect(session.state.selectedEntity).toBeNull();
+    await clickAt(cx, cy);
+    expect(session.state.selectedEntity).toBe(editBox);
+
+    // 1b. Edit Mode Gizmo Move drag is undoable cleanly via Ctrl+Z / undo stack!
+    const editXHandle = session.state.tree.findLayout("gizmo-axis-x");
+    expect(editXHandle).toBeDefined();
+    if (editXHandle) {
+      const gx = editXHandle.x + editXHandle.width / 2;
+      const gy = editXHandle.y + editXHandle.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: gx,
+          y: gy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: gx + 40,
+          y: gy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: gx + 40,
+          y: gy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+    }
+    expect(editWorld.get(editBox, Transform)?.translation[0] ?? 0).toBeGreaterThan(0.2);
+    expect(session.state.undo.undo()).toBe(true);
+    expect(editWorld.get(editBox, Transform)?.translation[0] ?? 99).toBeCloseTo(0, 4);
+
+    // 1c. Parented child under +90-deg Y-rotated parent: dragging World +X arrow translates local +Z!
+    const sin45 = Math.sin(Math.PI / 4);
+    const rotParent = editWorld.spawn([
+      Transform,
+      { translation: [0, 0, 0], rotation: [0, sin45, 0, sin45] },
+    ]);
+    const rotChild = editWorld.spawn(
+      [ChildOf, { parent: rotParent }],
+      [Transform, { translation: [0, 0, 0] }],
+    );
+    session.state.selectedEntity = rotChild;
+    session.state.dirty = true;
+    await session.tick(1 / 60);
+    const childXHandle = session.state.tree.findLayout("gizmo-axis-x");
+    expect(childXHandle).toBeDefined();
+    if (childXHandle) {
+      const gx = childXHandle.x + childXHandle.width / 2;
+      const gy = childXHandle.y + childXHandle.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: gx,
+          y: gy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: gx + 35,
+          y: gy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: gx + 35,
+          y: gy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+    }
+    const childLocalAfter = editWorld.get(rotChild, Transform)?.translation;
+    const childWorldAfter = worldMatrixOfEntity(editWorld, rotChild);
+    // Parent rotated +90 deg around +Y maps local +Z -> world +X, so dragging World +X moves local +Z & world +X!
+    expect(Math.abs(childLocalAfter?.[0] ?? 99)).toBeLessThan(0.05);
+    expect(childLocalAfter?.[2] ?? 0).toBeGreaterThan(0.2);
+    expect(childWorldAfter?.[3] ?? 0).toBeGreaterThan(0.2);
+    expect(Math.abs(childWorldAfter?.[11] ?? 99)).toBeLessThan(0.05);
+    editWorld.despawn(rotChild);
+    editWorld.despawn(rotParent);
+    session.state.selectedEntity = editBox;
+    session.state.dirty = true;
+    await session.tick(1 / 60);
+
+    // Clicking empty top-left sky inside viewport deselects cleanly.
+    await clickAt(vp.x + 60, vp.y + 40);
+    expect(session.state.selectedEntity).toBeNull();
+    expect(worldHash(editWorld).hash).toBe(editHashBefore);
+
+    // 2. Enter Play Mode: Startup spawns `play-spawned-box` at origin (larger than editBox, closer front face!).
+    await session.enterPlay();
+    await session.tick(1 / 60);
+    expect(playSpawned).toBeDefined();
+    const playWorld = session.playApp?.world;
+    expect(playWorld).toBeDefined();
+    const playCam = playWorld?.roots().find((e) => playWorld.get(e, SceneId) === "cam");
+    const playCamInitialPos =
+      playCam !== undefined ? [...(playWorld?.get(playCam, Transform)?.translation ?? [])] : [];
+
+    // Clicking center of Scene viewport DURING Play Mode directly picks the Play-spawned 3D entity!
+    await clickAt(cx, cy);
+    expect(session.state.selectedEntity).toBe(playSpawned);
+
+    // 2b. Dragging Move Gizmo DURING Play Mode mutates Play World live (discarded cleanly on Stop!).
+    const playXHandle = session.state.tree.findLayout("gizmo-axis-x");
+    expect(playXHandle).toBeDefined();
+    if (playXHandle) {
+      const gx = playXHandle.x + playXHandle.width / 2;
+      const gy = playXHandle.y + playXHandle.height / 2;
+      queue.push(
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "down",
+          pointerId: 1,
+          x: gx,
+          y: gy,
+          button: 0,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x: gx + 40,
+          y: gy,
+          button: -1,
+          buttons: 1,
+          modifiers: 0,
+        },
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "up",
+          pointerId: 1,
+          x: gx + 40,
+          y: gy,
+          button: 0,
+          buttons: 0,
+          modifiers: 0,
+        },
+      );
+      await session.tick(1 / 60);
+    }
+    if (playSpawned !== undefined) {
+      expect(playWorld?.get(playSpawned, Transform)?.translation[0] ?? 0).toBeGreaterThan(0.2);
+    }
+
+    // 3. RMB + Shift + W/E Fly Camera + mouse look DURING Play Mode moves faster AND rotates view
+    //    (Shift must NOT hijack RMB look into pan!), without switching gizmo tool or touching Play World camera!
+    session.state.sceneTool = "rotate";
+    session.state.gizmoMode = "rotate";
+    const camPosBeforeFly = [...session.state.sceneCamera.position];
+    const camRotBeforeFly = [...session.state.sceneCamera.rotation];
+    queue.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: cx,
+        y: cy,
+        button: 2,
+        buttons: 2,
+        modifiers: 1,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x: cx + 40,
+        y: cy - 12,
+        button: -1,
+        buttons: 2,
+        modifiers: 1,
+      },
+      {
+        kind: "key",
+        window: "main",
+        phase: "down",
+        code: "ShiftLeft",
+        key: "Shift",
+        repeat: false,
+        modifiers: 1,
+      },
+      {
+        kind: "key",
+        window: "main",
+        phase: "down",
+        code: "KeyW",
+        key: "w",
+        repeat: false,
+        modifiers: 1,
+      },
+      {
+        kind: "key",
+        window: "main",
+        phase: "down",
+        code: "KeyE",
+        key: "e",
+        repeat: false,
+        modifiers: 1,
+      },
+    );
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+    await session.tick(1 / 60);
+    expect(session.state.sceneFlyActive).toBe(true);
+    // Tool must NOT have switched while flying, and RMB+Shift mouse move steered rotation!
+    expect(session.state.sceneTool).toBe("rotate");
+    expect(session.state.sceneCamera.rotation).not.toEqual(camRotBeforeFly);
+    expect(session.state.sceneCamera.position[2]).toBeLessThan((camPosBeforeFly[2] ?? 6) - 0.25);
+    expect(session.state.sceneCamera.position[1]).toBeGreaterThan((camPosBeforeFly[1] ?? 0) + 0.25);
+    // Play World's game camera entity is completely untouched!
+    if (playCam !== undefined) {
+      expect(playWorld?.get(playCam, Transform)?.translation).toEqual(playCamInitialPos);
+    }
+
+    // 4. Exiting Play Mode while flying cleanly clears sceneFlyActive, discards Play gizmo edits,
+    //    and leaves Edit World bit-for-bit identical!
+    await session.exitPlay();
+    expect(session.state.sceneFlyActive).toBe(false);
+    expect(worldHash(editWorld).hash).toBe(editHashBefore);
   } finally {
     await session.dispose();
   }

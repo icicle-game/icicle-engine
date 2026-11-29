@@ -17,6 +17,7 @@ export {
   buildTransformGizmoUi,
   type GizmoAxis,
   type GizmoMode,
+  type GizmoPlane,
   type ProjectedPoint,
   projectWorldPoint,
   type TransformGizmoUiOptions,
@@ -27,6 +28,13 @@ export {
   type EditorMaterialState,
   type EditorShadingModel,
 } from "./editor-material.ts";
+export {
+  pickSceneEntity,
+  rayIntersectLocalAabb,
+  unprojectViewportRay,
+  type ViewportRay,
+  worldMatrixOfEntity,
+} from "./editor-picking.ts";
 export {
   type BuildSettingsModalOptions,
   buildSettingsModalUi,
@@ -137,6 +145,7 @@ export {
   type UiTooltip,
   UiTree,
   type UiVectorStroke,
+  type UiVectorTriangle,
   type UiWheelEvent,
 } from "./ui-tree.ts";
 export {

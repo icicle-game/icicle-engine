@@ -886,6 +886,21 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
                 },
               ],
             },
+            {
+              id: "tri",
+              kind: "box",
+              style: { position: "absolute", left: 8, top: 82, width: 48, height: 12 },
+              vectorTriangles: [
+                {
+                  points: [
+                    [24, 1],
+                    [42, 11],
+                    [6, 11],
+                  ],
+                  color: [1, 0.85, 0.15, 1],
+                },
+              ],
+            },
           ],
         },
         width,
@@ -923,6 +938,14 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     const linePx = pixelAt(data, width, 96, 78);
     expect(linePx[0]).toBeGreaterThan(200);
     expect(linePx[2]).toBeLessThan(90);
+
+    // 4. SDF filled vector triangle: interior (32, 90) is bright gold; bounding-box corner (10, 83) stays dark!
+    const triIn = pixelAt(data, width, 32, 90);
+    const triOut = pixelAt(data, width, 10, 83);
+    expect(triIn[0]).toBeGreaterThan(200);
+    expect(triIn[1]).toBeGreaterThan(170);
+    expect(triIn[2]).toBeLessThan(80);
+    expect(triOut[0]).toBeLessThan(80);
 
     await app.dispose();
   });

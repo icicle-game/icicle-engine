@@ -600,5 +600,38 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
     expect(ctrl.state.capturedId).toBeNull();
     expect(ctrl.state.activeId).toBeNull();
+
+    // 3. pressedKeys tracks held key codes across down/up and clears cleanly on blur.
+    ctrl.dispatchEvent(tree, {
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "KeyW",
+      key: "w",
+      repeat: false,
+      modifiers: 0,
+    });
+    expect(ctrl.state.pressedKeys.has("KeyW")).toBe(true);
+    ctrl.dispatchEvent(tree, {
+      kind: "key",
+      window: "main",
+      phase: "up",
+      code: "KeyW",
+      key: "w",
+      repeat: false,
+      modifiers: 0,
+    });
+    expect(ctrl.state.pressedKeys.has("KeyW")).toBe(false);
+    ctrl.dispatchEvent(tree, {
+      kind: "key",
+      window: "main",
+      phase: "down",
+      code: "KeyD",
+      key: "d",
+      repeat: false,
+      modifiers: 0,
+    });
+    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
+    expect(ctrl.state.pressedKeys.size).toBe(0);
   });
 });

@@ -65,11 +65,11 @@ struct UiUniforms {
 }
 
 struct UiInstance {
-  rect: vec4f,         // kind 0..3,5,6: x, y, w, h; kind 4 (vector capsule): x0, y0, x1, y1
-  uv_rect: vec4f,      // u0, v0, u1, v1
+  rect: vec4f,         // kind 0..3,5,6: x, y, w, h; kind 4 (line): x0, y0, x1, y1; kind 7 (triangle): x0, y0, x1, y1
+  uv_rect: vec4f,      // u0, v0, u1, v1 (kind 7 triangle: x2, y2, 0, 0)
   color: vec4f,        // sRGB RGBA (or sphere albedo for kind 6)
   border_color: vec4f, // sRGB RGBA (or sphere metallic, roughness, shadingModel, 0 for kind 6)
-  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow,6=sphere), w: topHighlight
+  params: vec4f,       // x: radius or strokeWidth, y: borderWidth, z: kind (0=rect,1=glyph,2=tex,3=9slice,4=line,5=shadow,6=sphere,7=triangle), w: topHighlight
   nine_slice: vec4f,   // left, top, right, bottom (px)
   tex_size: vec4f,     // texW, texH, shadowBlur or backdropBlur, shadowOffsetY
 }
@@ -108,6 +108,14 @@ struct Varyings {
     let pad = inst.params.x * 0.5 + 2.0;
     let bmin = min(inst.rect.xy, inst.rect.zw) - vec2f(pad);
     let bmax = max(inst.rect.xy, inst.rect.zw) + vec2f(pad);
+    px = mix(bmin, bmax, c);
+    local_pos = px;
+  } else if (kind == 7u) {
+    let a = inst.rect.xy;
+    let b = inst.rect.zw;
+    let pt2 = inst.uv_rect.xy;
+    let bmin = min(a, min(b, pt2)) - vec2f(2.0);
+    let bmax = max(a, max(b, pt2)) + vec2f(2.0);
     px = mix(bmin, bmax, c);
     local_pos = px;
   } else if (kind == 5u) {
@@ -153,6 +161,31 @@ fn sd_segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   return length(pa - ba * h);
 }
 
+fn sd_triangle(p: vec2f, p0: vec2f, p1: vec2f, p2: vec2f) -> f32 {
+  let e0 = p1 - p0;
+  let e1 = p2 - p1;
+  let e2 = p0 - p2;
+  let area2 = e0.x * e2.y - e0.y * e2.x;
+  if (abs(area2) < 1e-5) {
+    return 1e6;
+  }
+  let v0 = p - p0;
+  let v1 = p - p1;
+  let v2 = p - p2;
+  let pq0 = v0 - e0 * clamp(dot(v0, e0) / max(dot(e0, e0), 1e-6), 0.0, 1.0);
+  let pq1 = v1 - e1 * clamp(dot(v1, e1) / max(dot(e1, e1), 1e-6), 0.0, 1.0);
+  let pq2 = v2 - e2 * clamp(dot(v2, e2) / max(dot(e2, e2), 1e-6), 0.0, 1.0);
+  let s = sign(area2);
+  let d = min(
+    min(
+      vec2f(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+      vec2f(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x)),
+    ),
+    vec2f(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)),
+  );
+  return -sqrt(max(d.x, 0.0)) * sign(d.y);
+}
+
 fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f32) -> f32 {
   let inv_tex = 1.0 / max(tex_len, 1.0);
   if (coord < slice_a) {
@@ -184,6 +217,14 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
   } else if (kind == 4u) {
     let d = sd_segment(in.local_pos, inst.rect.xy, inst.rect.zw) - inst.params.x * 0.5;
     let px_aa = 0.65 / max(u_view.flags.y, 0.5);
+    let cov = 1.0 - smoothstep(-px_aa, px_aa, d);
+    if (cov <= 0.002) {
+      discard;
+    }
+    out_color = vec4f(inst.color.rgb, inst.color.a * cov);
+  } else if (kind == 7u) {
+    let d = sd_triangle(in.local_pos, inst.rect.xy, inst.rect.zw, inst.uv_rect.xy);
+    let px_aa = 0.6 / max(u_view.flags.y, 0.5);
     let cov = 1.0 - smoothstep(-px_aa, px_aa, d);
     if (cov <= 0.002) {
       discard;
@@ -435,12 +476,12 @@ function buildUiInstances(
     borderColor: UiColor,
     radius: number,
     borderWidth: number,
-    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6,
+    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7,
     nineSlice: readonly [number, number, number, number] = [0, 0, 0, 0],
     texSize: readonly [number, number, number, number] = [1, 1, 0, 0],
     topHighlight = 0,
   ): void => {
-    if (kind !== 4 && (rect[2] <= 0 || rect[3] <= 0)) return;
+    if (kind !== 4 && kind !== 7 && (rect[2] <= 0 || rect[3] <= 0)) return;
     const prev = batches[batches.length - 1];
     if (prev && prev.texture === texture && sameScissor(prev.scissor, scissor)) {
       prev.count++;
@@ -627,6 +668,24 @@ function buildUiInstances(
             4,
           );
         }
+      }
+    }
+
+    // Crisp GPU analytical SDF filled triangles (3D gizmo arrowheads, cubes, planar drag handles).
+    if (node.vectorTriangles && node.vectorTriangles.length > 0) {
+      for (const tri of node.vectorTriangles) {
+        const [a, b, c] = tri.points;
+        pushInstance(
+          clipRect,
+          null,
+          [x + a[0], y + a[1], x + b[0], y + b[1]],
+          [x + c[0], y + c[1], 0, 0],
+          applyOpacity(tri.color, effectiveOpacity),
+          [0, 0, 0, 0],
+          0,
+          0,
+          7,
+        );
       }
     }
 

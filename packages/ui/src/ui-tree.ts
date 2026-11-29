@@ -20,6 +20,16 @@ export interface UiVectorStroke {
   readonly closed?: Optional<boolean>;
 }
 
+/** Anti-aliased GPU filled SDF triangle drawn in node-local coordinates `(0..width, 0..height)`. */
+export interface UiVectorTriangle {
+  readonly points: readonly [
+    readonly [number, number],
+    readonly [number, number],
+    readonly [number, number],
+  ];
+  readonly color: UiColor;
+}
+
 /** Nine-slice border insets in pixels relative to the source texture. */
 export interface UiNineSlice {
   readonly left: number;
@@ -110,7 +120,11 @@ export interface UiNode {
   texture?: Optional<GPUTexture>;
   /** Optional GPU anti-aliased vector strokes drawn inside this node's bounds. */
   vectorPaths?: Optional<readonly UiVectorStroke[]>;
+  /** Optional GPU anti-aliased SDF filled triangles drawn inside this node's bounds. */
+  vectorTriangles?: Optional<readonly UiVectorTriangle[]>;
   interactive?: Optional<boolean>;
+  /** When true, non-primary (middle/right) pointer-down events pass through to interactive nodes behind this one. */
+  primaryButtonOnly?: Optional<boolean>;
   focusable?: Optional<boolean>;
   disabled?: Optional<boolean>;
   visible?: Optional<boolean>;

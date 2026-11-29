@@ -4,7 +4,6 @@ import {
   definePlugin,
   defineSystem,
   type Entity,
-  globalMatrix,
   type HostWindowControls,
   type HostWindowResizeEdge,
   type Nullable,
@@ -32,12 +31,18 @@ import {
   viewModes,
 } from "@icicle-engine/render";
 import { buildDockUi, type DockNode, setDockActiveTab } from "./dock.ts";
-import { buildTransformGizmoUi, type GizmoAxis, type GizmoMode } from "./editor-gizmo.ts";
+import {
+  buildTransformGizmoUi,
+  type GizmoAxis,
+  type GizmoMode,
+  type GizmoPlane,
+} from "./editor-gizmo.ts";
 import {
   buildMaterialPanelUi,
   createDefaultMaterialState,
   type EditorMaterialState,
 } from "./editor-material.ts";
+import { pickSceneEntity, worldMatrixOfEntity } from "./editor-picking.ts";
 import { buildSettingsModalUi, type EditorSettingsCategory } from "./editor-settings.ts";
 import {
   buildTimelinePanelUi,
@@ -58,7 +63,9 @@ import { darkEditorTheme, lightEditorTheme, type UiTheme } from "./theme.ts";
 import { UiPlugin, UiRuntime, uiHudCamera } from "./ui-plugin.ts";
 import {
   type UiColor,
+  type UiDragEvent,
   type UiNode,
+  type UiPointerEvent,
   type UiTooltip,
   UiTree,
   type UiVectorStroke,
@@ -175,6 +182,10 @@ export interface GpuEditorState {
   hoverTooltipId: Nullable<string>;
   hoverElapsedMs: number;
   activeTooltip: Nullable<ActiveEditorTooltip>;
+  activeGizmoHandle: Nullable<string>;
+  sceneFlyActive: boolean;
+  vpPointerDownPos: Nullable<readonly [number, number]>;
+  vpDragged: boolean;
   logs: string[];
   frameHistoryMs: number[];
   viewportRect: LayoutRect;
@@ -326,25 +337,65 @@ function quatFromMat3x4(m: readonly number[]): [number, number, number, number] 
   return [x / len, y / len, z / len, w / len];
 }
 
-function worldMatrixOf(w: World, entity: Entity): Optional<readonly number[]> {
-  const chain: Entity[] = [];
-  let cur: Optional<Entity> = entity;
-  while (cur !== undefined && w.alive(cur)) {
-    chain.push(cur);
-    cur = w.get(cur, ChildOf)?.parent;
-  }
-  let mat: Optional<readonly number[]>;
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const tx = w.get(chain[i] as Entity, Transform);
-    if (tx) mat = globalMatrix(tx, mat);
-  }
-  return mat;
+function worldDeltaToParentLocal(
+  w: World,
+  entity: Entity,
+  delta: readonly [number, number, number],
+): [number, number, number] {
+  const parent = w.get(entity, ChildOf)?.parent;
+  if (parent === undefined) return [delta[0], delta[1], delta[2]];
+  const m = worldMatrixOfEntity(w, parent);
+  if (!m) return [delta[0], delta[1], delta[2]];
+  const a00 = m[0] ?? 1;
+  const a01 = m[1] ?? 0;
+  const a02 = m[2] ?? 0;
+  const a10 = m[4] ?? 0;
+  const a11 = m[5] ?? 1;
+  const a12 = m[6] ?? 0;
+  const a20 = m[8] ?? 0;
+  const a21 = m[9] ?? 0;
+  const a22 = m[10] ?? 1;
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = -(a10 * a22 - a12 * a20);
+  const c02 = a10 * a21 - a11 * a20;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (Math.abs(det) < 1e-9) return [delta[0], delta[1], delta[2]];
+  const inv = 1 / det;
+  const i00 = c00 * inv;
+  const i01 = -(a01 * a22 - a02 * a21) * inv;
+  const i02 = (a01 * a12 - a02 * a11) * inv;
+  const i10 = c01 * inv;
+  const i11 = (a00 * a22 - a02 * a20) * inv;
+  const i12 = -(a00 * a12 - a02 * a10) * inv;
+  const i20 = c02 * inv;
+  const i21 = -(a00 * a21 - a01 * a20) * inv;
+  const i22 = (a00 * a11 - a01 * a10) * inv;
+  return [
+    i00 * delta[0] + i01 * delta[1] + i02 * delta[2],
+    i10 * delta[0] + i11 * delta[1] + i12 * delta[2],
+    i20 * delta[0] + i21 * delta[1] + i22 * delta[2],
+  ];
+}
+
+function worldAxisToParentLocal(
+  w: World,
+  entity: Entity,
+  axisDir: readonly [number, number, number],
+): [number, number, number] {
+  const parent = w.get(entity, ChildOf)?.parent;
+  if (parent === undefined) return [axisDir[0], axisDir[1], axisDir[2]];
+  const m = worldMatrixOfEntity(w, parent);
+  if (!m) return [axisDir[0], axisDir[1], axisDir[2]];
+  const [qx, qy, qz, qw] = quatFromMat3x4(m);
+  const v = rotateVecByQuat([-qx, -qy, -qz, qw], axisDir);
+  const len = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / len, v[1] / len, v[2] / len];
 }
 
 /** Seeds `state.sceneCamera` from the World's primary 3D camera entity (or sensible studio defaults). */
 export function resetSceneCameraFromWorld(w: World, state: GpuEditorState): void {
   const camEntity = findPrimary3dCameraEntity(w);
-  const worldMat = camEntity !== undefined ? worldMatrixOf(w, camEntity) : undefined;
+  const worldMat = camEntity !== undefined ? worldMatrixOfEntity(w, camEntity) : undefined;
   const proj = camEntity !== undefined ? w.get(camEntity, Projection) : undefined;
   if (worldMat) {
     state.sceneCamera.position = [worldMat[3] ?? 0, worldMat[7] ?? 0, worldMat[11] ?? 0];
@@ -2103,7 +2154,78 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         );
         const sceneNodes: UiNode[] = [];
 
-        // Interactive independent Scene Camera orbit / pan / dolly-zoom layer (active in Scene tab in BOTH Edit and Play Mode!)
+        const handleScenePointerDown = (ev: UiPointerEvent): void => {
+          if (ev.button === 0) {
+            state.vpPointerDownPos = [ev.x, ev.y];
+            state.vpDragged = false;
+          } else if (ev.button === 2) {
+            state.sceneFlyActive = true;
+            state.dirty = true;
+          }
+        };
+
+        const handleScenePointerUp = (ev: UiPointerEvent): void => {
+          if (ev.button === 2 && state.sceneFlyActive) {
+            state.sceneFlyActive = false;
+            state.dirty = true;
+          }
+        };
+
+        const handleSceneDrag = (ev: UiDragEvent): void => {
+          if (
+            state.vpPointerDownPos &&
+            Math.hypot(ev.x - state.vpPointerDownPos[0], ev.y - state.vpPointerDownPos[1]) >= 4
+          ) {
+            state.vpDragged = true;
+          }
+          const cam = state.sceneCamera;
+          // Shift+Left or Middle drag pans; Right drag always orbits/looks so RMB+Shift fly boost steers cleanly!
+          const isPan = ev.button === 1 || (ev.button === 0 && (ev.modifiers & 1) !== 0);
+          const isOrbit = ev.button === 2 || (ev.modifiers & 4) !== 0 || state.sceneTool === "view";
+          if (isPan) {
+            const right = rotateVecByQuat(cam.rotation, [1, 0, 0]);
+            const up = rotateVecByQuat(cam.rotation, [0, 1, 0]);
+            const speed = 0.03 * cam.speed;
+            cam.position = [
+              cam.position[0] - right[0] * ev.dx * speed + up[0] * ev.dy * speed,
+              cam.position[1] - right[1] * ev.dx * speed + up[1] * ev.dy * speed,
+              cam.position[2] - right[2] * ev.dx * speed + up[2] * ev.dy * speed,
+            ];
+            cam.initialized = true;
+            syncSceneCameraOverride(w, state, windowId);
+            state.dirty = true;
+          } else if (isOrbit) {
+            const yaw = -ev.dx * 0.0055 * cam.speed;
+            const pitch = Math.max(-0.5, Math.min(0.5, -ev.dy * 0.0045 * cam.speed));
+            const qYaw: [number, number, number, number] = [
+              0,
+              Math.sin(yaw * 0.5),
+              0,
+              Math.cos(yaw * 0.5),
+            ];
+            const qPitch: [number, number, number, number] = [
+              Math.sin(pitch * 0.5),
+              0,
+              0,
+              Math.cos(pitch * 0.5),
+            ];
+            const curFwd = rotateVecByQuat(cam.rotation, [0, 0, -1]);
+            const yawed = mulQuat(qYaw, cam.rotation);
+            const candidate = mulQuat(yawed, qPitch);
+            const nextFwd = rotateVecByQuat(candidate, [0, 0, -1]);
+            const nextUp = rotateVecByQuat(candidate, [0, 1, 0]);
+            const allowPitch =
+              nextUp[1] > 0 &&
+              (Math.abs(nextFwd[1]) <= 0.985 || Math.abs(nextFwd[1]) < Math.abs(curFwd[1]));
+            cam.rotation = allowPitch ? candidate : yawed;
+            cam.initialized = true;
+            syncSceneCameraOverride(w, state, windowId);
+            state.dirty = true;
+          }
+        };
+
+        // Interactive independent Scene Camera navigation + direct 3D object ray-picking
+        // (active in Scene tab in BOTH Edit Mode and Play Mode!)
         if (tabId === "viewport") {
           sceneNodes.push({
             id: "vp-camera-surface",
@@ -2115,44 +2237,25 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               top: 0,
               width: rect.width,
               height: rect.height,
-              cursor: state.sceneTool === "view" ? "grab" : "default",
+              cursor: state.sceneFlyActive || state.sceneTool === "view" ? "grab" : "default",
               zIndex: 10,
             },
-            onDrag: (ev) => {
-              const cam = state.sceneCamera;
-              const isPan = ev.button === 1 || (ev.modifiers & 1) !== 0;
-              const isOrbit =
-                ev.button === 2 || (ev.modifiers & 4) !== 0 || state.sceneTool === "view";
-              if (isPan) {
-                const right = rotateVecByQuat(cam.rotation, [1, 0, 0]);
-                const up = rotateVecByQuat(cam.rotation, [0, 1, 0]);
-                const speed = 0.03 * cam.speed;
-                cam.position = [
-                  cam.position[0] - right[0] * ev.dx * speed + up[0] * ev.dy * speed,
-                  cam.position[1] - right[1] * ev.dx * speed + up[1] * ev.dy * speed,
-                  cam.position[2] - right[2] * ev.dx * speed + up[2] * ev.dy * speed,
-                ];
-                cam.initialized = true;
-                syncSceneCameraOverride(w, state, windowId);
-                state.dirty = true;
-              } else if (isOrbit) {
-                const yaw = -ev.dx * 0.0055 * cam.speed;
-                const pitch = -ev.dy * 0.0045 * cam.speed;
-                const qYaw: [number, number, number, number] = [
-                  0,
-                  Math.sin(yaw * 0.5),
-                  0,
-                  Math.cos(yaw * 0.5),
-                ];
-                const qPitch: [number, number, number, number] = [
-                  Math.sin(pitch * 0.5),
-                  0,
-                  0,
-                  Math.cos(pitch * 0.5),
-                ];
-                cam.rotation = mulQuat(mulQuat(qYaw, cam.rotation), qPitch);
-                cam.initialized = true;
-                syncSceneCameraOverride(w, state, windowId);
+            onPointerDown: handleScenePointerDown,
+            onPointerUp: handleScenePointerUp,
+            onDrag: handleSceneDrag,
+            onClick: (ev) => {
+              const liveView = views?.views.find(
+                (v) => v.window === windowId && v.path.id !== "icicle.ui",
+              );
+              if (ev.button !== 0 || state.vpDragged || !liveView) {
+                state.vpDragged = false;
+                state.vpPointerDownPos = null;
+                return;
+              }
+              state.vpPointerDownPos = null;
+              const picked = pickSceneEntity(w, liveView, ev.x, ev.y, state.uiScale);
+              if (picked !== state.selectedEntity) {
+                state.selectedEntity = picked;
                 state.dirty = true;
               }
             },
@@ -2172,7 +2275,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           });
         }
 
-        // 3D Transform Gizmo (visible in Scene tab when Gizmos enabled & entity selected)
+        // Studio-grade 3D Transform Gizmo (visible in Scene tab in BOTH Edit and Play Mode)
         if (
           tabId === "viewport" &&
           state.showGizmos &&
@@ -2183,12 +2286,17 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           const selEntity = state.selectedEntity;
           const selTx = w.get(selEntity, Transform);
           if (selTx) {
+            const worldMat = worldMatrixOfEntity(w, selEntity);
+            const worldPos: readonly [number, number, number] = worldMat
+              ? [worldMat[3] ?? 0, worldMat[7] ?? 0, worldMat[11] ?? 0]
+              : selTx.translation;
             sceneNodes.push(
               ...buildTransformGizmoUi({
                 view: vpMain3d,
                 viewportRect: rect,
                 mode: state.gizmoMode,
-                worldPosition: selTx.translation,
+                worldPosition: worldPos,
+                activeHandleId: state.activeGizmoHandle,
                 uiScale: state.uiScale,
                 theme,
                 onAxisDelta: (axis: GizmoAxis, delta: number) => {
@@ -2196,8 +2304,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   if (!cur) return;
                   const idx = axis === "x" ? 0 : axis === "y" ? 1 : 2;
                   if (state.gizmoMode === "translate") {
-                    const next: [number, number, number] = [...cur.translation];
-                    next[idx] += delta;
+                    const worldDelta: readonly [number, number, number] =
+                      axis === "x" ? [delta, 0, 0] : axis === "y" ? [0, delta, 0] : [0, 0, delta];
+                    const localDelta = worldDeltaToParentLocal(w, selEntity, worldDelta);
+                    const next: [number, number, number] = [
+                      cur.translation[0] + localDelta[0],
+                      cur.translation[1] + localDelta[1],
+                      cur.translation[2] + localDelta[2],
+                    ];
                     mutateTransformUndoable(
                       selEntity,
                       `Move ${axis.toUpperCase()}`,
@@ -2214,16 +2328,26 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       { scale: next },
                     );
                   } else {
+                    const worldAxis: readonly [number, number, number] =
+                      axis === "x" ? [1, 0, 0] : axis === "y" ? [0, 1, 0] : [0, 0, 1];
+                    const localAxis = worldAxisToParentLocal(w, selEntity, worldAxis);
                     const half = delta * 0.5;
-                    const [x, y, z, qw] = cur.rotation;
                     const s = Math.sin(half);
                     const c = Math.cos(half);
-                    const rot: [number, number, number, number] =
-                      axis === "y"
-                        ? [c * x + s * z, c * y + s * qw, c * z - s * x, c * qw - s * y]
-                        : axis === "x"
-                          ? [c * x + s * qw, c * y + s * z, c * z - s * y, c * qw - s * x]
-                          : [c * x - s * y, c * y + s * x, c * z + s * qw, c * qw - s * z];
+                    const qDelta: readonly [number, number, number, number] = [
+                      localAxis[0] * s,
+                      localAxis[1] * s,
+                      localAxis[2] * s,
+                      c,
+                    ];
+                    const raw = mulQuat(qDelta, cur.rotation);
+                    const len = Math.hypot(raw[0], raw[1], raw[2], raw[3]) || 1;
+                    const rot: [number, number, number, number] = [
+                      raw[0] / len,
+                      raw[1] / len,
+                      raw[2] / len,
+                      raw[3] / len,
+                    ];
                     mutateTransformUndoable(
                       selEntity,
                       `Rotate ${axis.toUpperCase()}`,
@@ -2231,6 +2355,39 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       { rotation: rot },
                     );
                   }
+                },
+                onPlaneDelta: (plane: GizmoPlane, da: number, db: number) => {
+                  const cur = w.get(selEntity, Transform);
+                  if (!cur) return;
+                  const worldDelta: readonly [number, number, number] =
+                    plane === "xy" ? [da, db, 0] : plane === "xz" ? [da, 0, db] : [0, da, db];
+                  const localDelta = worldDeltaToParentLocal(w, selEntity, worldDelta);
+                  const next: [number, number, number] = [
+                    cur.translation[0] + localDelta[0],
+                    cur.translation[1] + localDelta[1],
+                    cur.translation[2] + localDelta[2],
+                  ];
+                  mutateTransformUndoable(
+                    selEntity,
+                    `Move ${plane.toUpperCase()}`,
+                    `gizmo-plane-${selEntity}-${plane}`,
+                    { translation: next },
+                  );
+                },
+                onUniformScale: (delta: number) => {
+                  const cur = w.get(selEntity, Transform);
+                  if (!cur) return;
+                  const next: [number, number, number] = [
+                    Math.max(0.05, cur.scale[0] + delta),
+                    Math.max(0.05, cur.scale[1] + delta),
+                    Math.max(0.05, cur.scale[2] + delta),
+                  ];
+                  mutateTransformUndoable(
+                    selEntity,
+                    "Scale Uniform",
+                    `gizmo-scale-uniform-${selEntity}`,
+                    { scale: next },
+                  );
                 },
               }),
             );
@@ -4370,10 +4527,49 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         }
       }
 
-      // Live hover tooltip dwell + warm-switch tracking (hides immediately on press/drag/leave).
+      // Live hover tooltip dwell + warm-switch tracking, Gizmo active-handle highlight, and RMB+WASD/QE Fly-Cam.
       const ctrl = w.resource(UiRuntime)?.windowSurface(windowId)?.controller;
       if (ctrl) {
         const inputState = ctrl.state;
+        // Track hovered / captured 3D Gizmo handle for instantaneous studio gold highlight (suppressed during fly-cam).
+        const rawHandle = state.sceneFlyActive
+          ? null
+          : (inputState.capturedId ?? inputState.hoveredId);
+        const nextGizmoHandle = rawHandle?.startsWith("gizmo-") ? rawHandle : null;
+        if (nextGizmoHandle !== state.activeGizmoHandle) {
+          state.activeGizmoHandle = nextGizmoHandle;
+          state.dirty = true;
+        }
+
+        // Unity / Unreal RMB + WASD/QE Fly Camera (works smoothly in BOTH Edit Mode and Play Mode!).
+        if (state.sceneFlyActive) {
+          if (inputState.capturedId !== "vp-camera-surface") {
+            state.sceneFlyActive = false;
+            state.dirty = true;
+          } else if (!state.settingsOpen && getActiveViewportTab(state.dock) === "viewport") {
+            const keys = inputState.pressedKeys;
+            const fwd = (keys.has("KeyW") ? 1 : 0) - (keys.has("KeyS") ? 1 : 0);
+            const right = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
+            const up = (keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0);
+            if (fwd !== 0 || right !== 0 || up !== 0) {
+              const boost = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 2.5 : 1.0;
+              const dtSec = Math.max(0.004, Math.min(0.1, frameDtMs / 1000));
+              const step = 6.5 * state.sceneCamera.speed * boost * dtSec;
+              const cam = state.sceneCamera;
+              const vFwd = rotateVecByQuat(cam.rotation, [0, 0, -1]);
+              const vRight = rotateVecByQuat(cam.rotation, [1, 0, 0]);
+              cam.position = [
+                cam.position[0] + (vFwd[0] * fwd + vRight[0] * right) * step,
+                cam.position[1] + (vFwd[1] * fwd + vRight[1] * right + up) * step,
+                cam.position[2] + (vFwd[2] * fwd + vRight[2] * right) * step,
+              ];
+              cam.initialized = true;
+              syncSceneCameraOverride(w, state, windowId);
+              state.dirty = true;
+            }
+          }
+        }
+
         const tipId =
           inputState.activeId === null && inputState.capturedId === null
             ? inputState.tooltipId
@@ -4503,6 +4699,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         hoverTooltipId: null,
         hoverElapsedMs: 0,
         activeTooltip: null,
+        activeGizmoHandle: null,
+        sceneFlyActive: false,
+        vpPointerDownPos: null,
+        vpDragged: false,
         logs: ["Ready"],
         frameHistoryMs: Array.from({ length: 40 }, () => 8.4),
         viewportRect: { x: 0, y: 0, width, height },
@@ -4554,11 +4754,21 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       ensureEditorHudCamera(w);
 
       const frameSelected = () => {
-        if (state.settingsOpen || getActiveViewportTab(state.dock) !== "viewport") return;
+        if (
+          state.settingsOpen ||
+          state.sceneFlyActive ||
+          getActiveViewportTab(state.dock) !== "viewport"
+        ) {
+          return;
+        }
         if (state.selectedEntity === null || !w.alive(state.selectedEntity)) return;
-        const targetTx = w.get(state.selectedEntity, Transform);
-        if (!targetTx) return;
-        const p = targetTx.translation;
+        const worldMat = worldMatrixOfEntity(w, state.selectedEntity);
+        if (!worldMat) return;
+        const p: readonly [number, number, number] = [
+          worldMat[3] ?? 0,
+          worldMat[7] ?? 0,
+          worldMat[11] ?? 0,
+        ];
         const eye: [number, number, number] = [p[0] + 4.5, p[1] + 3.2, p[2] + 6.5];
         state.sceneCamera.position = eye;
         state.sceneCamera.rotation = lookAtQuat(eye, p);
@@ -4572,24 +4782,24 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         const surface = ui.setWindowUi(windowId, state.tree);
         const ctrl = surface.controller;
         ctrl?.registerShortcut("Q", () => {
-          if (state.settingsOpen) return;
+          if (state.settingsOpen || state.sceneFlyActive) return;
           state.sceneTool = "view";
           state.dirty = true;
         });
         ctrl?.registerShortcut("W", () => {
-          if (state.settingsOpen) return;
+          if (state.settingsOpen || state.sceneFlyActive) return;
           state.sceneTool = "translate";
           state.gizmoMode = "translate";
           state.dirty = true;
         });
         ctrl?.registerShortcut("E", () => {
-          if (state.settingsOpen) return;
+          if (state.settingsOpen || state.sceneFlyActive) return;
           state.sceneTool = "rotate";
           state.gizmoMode = "rotate";
           state.dirty = true;
         });
         ctrl?.registerShortcut("R", () => {
-          if (state.settingsOpen) return;
+          if (state.settingsOpen || state.sceneFlyActive) return;
           state.sceneTool = "scale";
           state.gizmoMode = "scale";
           state.dirty = true;

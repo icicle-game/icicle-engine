@@ -123,6 +123,10 @@ function clearTransientUi(state: GpuEditorState): void {
   state.settingsOpen = false;
   state.commandPaletteOpen = false;
   state.activeTooltip = null;
+  state.activeGizmoHandle = null;
+  state.sceneFlyActive = false;
+  state.vpPointerDownPos = null;
+  state.vpDragged = false;
   state.hoverTooltipId = null;
   state.hoverElapsedMs = 0;
   state.timeline.playing = false;

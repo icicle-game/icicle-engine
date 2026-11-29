@@ -1,5 +1,11 @@
 import type { HostInput, HostInputEvent, Nullable, Optional } from "@icicle-engine/core";
-import { isUiFocusable, type LaidOutUiNode, type UiNode, type UiTree } from "./ui-tree.ts";
+import {
+  isUiFocusable,
+  isUiInteractive,
+  type LaidOutUiNode,
+  type UiNode,
+  type UiTree,
+} from "./ui-tree.ts";
 
 export interface UiInputState {
   readonly hoveredId: Nullable<string>;
@@ -13,6 +19,7 @@ export interface UiInputState {
   readonly imeComposing: boolean;
   readonly imePreedit: string;
   readonly imeCursor: number;
+  readonly pressedKeys: ReadonlySet<string>;
 }
 
 /** Normalized keyboard shortcut descriptor (`"Ctrl+S"`, `"Shift+F5"`, `"Delete"`, etc.). */
@@ -60,6 +67,7 @@ export class UiInteractionController {
   #imePreedit = "";
   #imeCursor = 0;
   #lastCursor = "";
+  readonly #pressedKeys = new Set<string>();
   readonly #shortcuts = new Map<string, UiShortcutHandler>();
 
   constructor(windowId = "main") {
@@ -87,6 +95,7 @@ export class UiInteractionController {
       imeComposing: this.#imeComposing,
       imePreedit: this.#imePreedit,
       imeCursor: this.#imeCursor,
+      pressedKeys: this.#pressedKeys,
     };
   }
 
@@ -146,6 +155,7 @@ export class UiInteractionController {
           this.#tooltipId = null;
           this.#capturedId = null;
           this.#activeId = null;
+          this.#pressedKeys.clear();
           this.#setFocus(tree, null, hostInput);
         }
         return false;
@@ -257,7 +267,14 @@ export class UiInteractionController {
       }
     }
 
-    const hit = tree.hitTest(event.x, event.y);
+    const hit =
+      event.phase === "down" && event.button !== 0
+        ? tree.hitTest(
+            event.x,
+            event.y,
+            (n) => !n.primaryButtonOnly && !n.disabled && isUiInteractive(n),
+          )
+        : tree.hitTest(event.x, event.y);
     this.#hoveredId = hit?.node.id ?? null;
     this.#setCursor(defaultCursorFor(hit?.node), hostInput);
 
@@ -374,7 +391,12 @@ export class UiInteractionController {
     event: Extract<HostInputEvent, { readonly kind: "key" }>,
     hostInput?: HostInput,
   ): boolean {
+    if (event.phase === "up") {
+      this.#pressedKeys.delete(event.code);
+      return false;
+    }
     if (event.phase !== "down") return false;
+    this.#pressedKeys.add(event.code);
     this.#tooltipId = null;
 
     // Dispatch global editor shortcuts when not actively composing IME or typing unmodified keys in an input.

@@ -203,6 +203,16 @@ const SHORTCUT_ITEMS: readonly {
     keys: "Q / W / E / R",
     zh: "切换场景视角工具与 3D 变换操纵器模式。",
   },
+  {
+    action: "Scene Fly Camera (Edit & Play)",
+    keys: "RMB + WASD / QE",
+    zh: "按住右键配合 WASD/QE 自由飞行漫游场景（按住 Shift 加速）。",
+  },
+  {
+    action: "Pick 3D Object in Scene",
+    keys: "Left Click",
+    zh: "在 Scene 视口中直接单击拾取 3D 物体（编辑态与播放态均可用）。",
+  },
   { action: "Frame Selected Entity", keys: "F", zh: "将独立场景相机对准当前选中实体。" },
   { action: "New Empty Entity", keys: "Ctrl+N", zh: "在当前世界创建默认空实体。" },
   {
