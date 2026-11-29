@@ -42,7 +42,7 @@
 | `mono` | JetBrains Mono → Noto Sans SC → 系统回退 | light | 无（`calt` 保持字体默认） |
 | `icon` | 由「图标体系」决定：如果采用图标字体，就登记为这个字族 | none，亚像素档位固定为 0 | 无 |
 
-- **按脚本分段**：先按 Unicode Script 把文字切成段，Common 与 Inherited 类字符并入前一段（在开头时并入后一段）。每段选回退链里第一个能覆盖该段全部"强"字符的 Face；段里的 Common 字符也用这个 Face，它没有该字形时才逐字往后找。所以 `“中文”` 的引号取 Noto 的全角字形，`Hello “world”` 的引号取 Inter 的。所有 Face 都缺的字画成主 Face 的 `.notdef`，并记进缺字表。
+- **按脚本分段**：先按 Unicode Script 把文字切成段，Common 与 Inherited 类字符并入前一段（在开头时并入后一段）。每段选回退链里第一个能覆盖该段全部"强"字符的 Face；段里的 Common 字符也用这个 Face，它没有该字形时才逐字往后找。所以 `“中文”` 的引号取 Noto 的全角字形，`Hello “world”` 的引号取 Inter 的。`lang` 以 `zh` 开头时，`“”‘’…—·` 无论挨着什么都取 CJK Face，满足界面文案 ADR 对 zh-CN 标点的要求：`无法保存“main.iscene”` 的引号是全宽的。所有 Face 都缺的字画成主 Face 的 `.notdef`，并记进缺字表。
 - **系统回退是 Host 的可选能力**：`Host.fontFallback?: (codePoint: number) => Promise<Optional<HostFontFile>>`，其中 `HostFontFile = { bytes: Uint8Array; index: number; name: string; path: string }`。
   - 只有 Desktop Host 实现它。Linux 上调 `fc-match -f '%{file}\n%{index}' 'sans-serif:charset=<hex>'`；Windows 上依次试 `msyh.ttc`、`msjh.ttc`、`YuGothR.ttc`、`malgun.ttf`、`seguisym.ttf`；macOS 上依次试 `PingFang.ttc`、`Hiragino Sans GB.ttc`、`AppleSDGothicNeo.ttc`、`Apple Symbols.ttf`。
   - Text Engine 遇到第一次缺的码点时，本帧照画 `.notdef`，同时异步请求回退。回退返回后，把那个 Face 追加到所有字族的链尾，作废含 `.notdef` 的 shaping 与排版缓存，并把 UI 树标脏。
@@ -62,7 +62,7 @@
 
 - 缓存键：shaping 缓存的键是（Instance，特性，文本），不含字号，LRU 4096 条。
 - 布局只依赖整数字体单位：在任何 UI 缩放、任何宿主上，测得的宽度都相同，ADR-0056 的确定性布局因此保持成立。
-- 每段 shaping 带上脚本标签与语言标签：`ui` 段用 `en`，Han 段用 `zh-Hans`。
+- 每段 shaping 带上脚本标签，以及样式里的 `lang`（缺省为 `en`）作语言标签。
 - C 接口：
 
   ```c
@@ -98,18 +98,15 @@
 
 **着色：编码空间混合，覆盖率做 gamma 与对比度校正。**
 
-- **Editor 的目标**：ADR-0059 的 Window Texture 和原生窗口都是非 `-srgb` 的 `rgba8unorm`，因此在 sRGB 编码空间混合，与 CSS 和设计稿一致。
-- **字形片元**：用 `textureLoad` 按整数 texel 1:1 读取，不再双线性采样，然后套 Zed 移植自 Windows Terminal `dwrite.hlsl`（MIT，保留版权行）的 `apply_contrast_and_gamma_correction`：gamma 1.8，灰度增强对比度 1.0，四个 gamma 比率在 CPU 侧算好，放进 `UiUniforms` 新增的 `text: vec4f`。
-- **游戏 HUD**：画在 `-srgb` 或 HDR 目标上的 HUD 改用 `1 − (1 − a)^1.3`。
+- **目标**：按 UI 渲染器的 ADR（`0062-ui-renderer-tree-and-interaction.md`），所有 UI 只画进非 `-srgb` 的 `rgba8unorm` 视图，在 sRGB 编码空间混合，所以文字的覆盖率校正只有一条路径，窗口 HUD 与世界空间 UI 里的同一段字粗细一致。
+- **字形片元**：用 `textureLoad` 按整数 texel 1:1 读取，不再双线性采样，然后套 Zed 移植自 Windows Terminal `dwrite.hlsl`（MIT，保留版权行）的 `apply_contrast_and_gamma_correction`：gamma 1.8，灰度增强对比度 1.0，四个 gamma 比率在 CPU 侧算好，放进那份 ADR 留给字体的 `UiUniforms.text: vec4f`。字形实例里的图集页与 uv 也按那份 ADR 的槽位放。
 - 这些值是引擎常量，不属于 Theme。
 
-**像素对齐。** 设 `s` = 有效缩放 = 系统 scaleFactor × `uiScale`，设备坐标 = 逻辑坐标 × s。
+**像素对齐。** 设 `s` = 有效缩放 = 系统 scaleFactor × `uiScale`，设备坐标 = 逻辑坐标 × s。逻辑视口不取整、盒子各边取整、`snapStroke` 都按 UI 渲染器的 ADR；文字在此之上再加三条：
 
-1. 逻辑视口等于设备尺寸 / s，不取整；现在的 `round(vw / uiScale)` 会让文字的 snap 与视口映射不一致，删掉。
-2. 盒子的四条边各自四舍五入到设备像素，尺寸由取整后的边相减得到；描边宽 `max(1, round(w × s))` 设备像素，画在取整后的盒子里面。形状图元的细节由「渲染器与布局层能力补齐清单」决定，文字依赖的就是这两条。
-3. 文字行的基线：`baseline = round((行顶 + (行高 − (ascender + descender) × 字号) / 2 + ascender × 字号) × s)`，单位是设备像素，ascender 与 descender 取该字族主 Face 的 hhea 值。Inter 是 1984 / 494，upem 2048；JetBrains Mono 是 1020 / 300，upem 1000。同一行里 CJK 回退字形用同一条基线，不缩放。
-4. 字形的笔位置是浮点的设备 x。`bin = round(frac(x) × 4)`，到 4 时进位到下一个整数像素、档位归 0。四边形放在 `floor(x) + left`、`baseline − top`，都是整数，所以纹素与像素 1:1。
-5. 图标边长为 `round(size × s)` 设备像素，放在取整后盒子里的整数位置。
+1. 文字行的基线：`baseline = round((行顶 + (行高 − (ascender + descender) × 字号) / 2 + ascender × 字号) × s)`，单位是设备像素，ascender 与 descender 取该字族主 Face 的 hhea 值。Inter 是 1984 / 494，upem 2048；JetBrains Mono 是 1020 / 300，upem 1000。同一行里 CJK 回退字形用同一条基线，不缩放。
+2. 字形的笔位置是浮点的设备 x。`bin = round(frac(x) × 4)`，到 4 时进位到下一个整数像素、档位归 0。四边形放在 `floor(x) + left`、`baseline − top`，都是整数，所以纹素与像素 1:1。
+3. 图标边长为 `round(size × s)` 设备像素，放在取整后盒子里的整数位置。
 
 ADR-0060 的字号在四档缩放下的设备尺寸（字号 / 行高）。行高在这几档下都是整数，字号允许小数：
 
@@ -123,15 +120,16 @@ ADR-0060 的字号在四档缩放下的设备尺寸（字号 / 行高）。行�
 **排版 API**（`packages/text/src/layout.ts`，纯 CPU，Node 里可测）：
 
 ```ts
-interface TextStyle { family: string; size: number; weight?: Optional<number>; lineHeight: number; features?: Optional<readonly string[]> } // 逻辑像素；features 如 "tnum"、"-calt"、"cv05"
+interface TextStyle { family: string; size: number; weight?: Optional<number>; lineHeight: number; features?: Optional<readonly string[]>; lang?: Optional<string> } // 逻辑像素；features 如 "tnum"、"-calt"、"cv05"；lang 是 BCP 47，默认 "en"
 interface TextSpan { text: string; style?: Optional<Partial<TextStyle>>; decoration?: Optional<"underline" | "composition"> }
 interface TextLayoutOptions {
-  maxWidth?: Optional<number>; wrap?: Optional<"none" | "word">;            // 默认 none
-  maxLines?: Optional<number>; overflow?: Optional<"clip" | "ellipsis" | "ellipsis-middle">; // 默认 clip
+  maxWidth?: Optional<number>; wrap?: Optional<"none" | "word" | "anywhere">;  // 默认 none；anywhere 在任意字素边界断
+  maxLines?: Optional<number>; overflow?: Optional<"clip" | "ellipsis" | "ellipsis-middle">; // 默认 ellipsis
   align?: Optional<"start" | "center" | "end">;
 }
 interface TextLayout {
   width: number; height: number; lineCount: number; truncated: boolean;
+  minContentWidth: number; maxContentWidth: number; // 最宽的不可断片段；不换行时的宽度
   lines: readonly { baseline: number; width: number; start: number; end: number }[];
   glyphs: readonly { instance: number; glyph: number; x: number; line: number; span: number }[]; // x 为逻辑像素浮点
   caretRect(index: number): Rect; hitTest(x: number, y: number): number; selectionRects(start: number, end: number): readonly Rect[];
@@ -139,8 +137,8 @@ interface TextLayout {
 TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, options?: TextLayoutOptions): TextLayout // 按（内容，样式，选项）LRU 2048 条
 ```
 
-- **`UiStyle` 的字段**：`fontSize`、`fontFamily`、`fontWeight`、`lineHeight` 换成 `text: TextStyle`（控件直接写 `t.type.body`），再加 `textWrap`、`maxLines`、`textOverflow`。`textAlign` 保留。
-- **测量**：文本节点的 measure 收到可用宽度：`wrap: "word"` 时按这个宽度换行，`ellipsis*` 时按它截断。
+- **节点上的字段**：UI 渲染器的 ADR 给节点留了 `text?: UiText`，本 ADR 定为 `UiText = { content: string | readonly TextSpan[]; style: TextStyle } & TextLayoutOptions`（不含 `maxWidth`，由布局给出）。控件直接写 `style: t.type.body`；`lang` 不写时取 `ctx.locale`。旧的 `fontSize`、`fontFamily`、`fontWeight`、`lineHeight`、`textAlign` 从 `UiStyle` 删除。
+- **测量**：实现那份 ADR 的 `measure(availableWidth, mode)`。`exact` 与 `at-most` 按可用宽度换行或截断，`min-content` 返回 `minContentWidth`，`max-content` 返回 `maxContentWidth`。
 - **索引**：字符串索引一律是 UTF-16 下标，并对齐到字素边界（`Intl.Segmenter` 的 grapheme 粒度）。光标、选区与命中测试都经 HarfBuzz 的 cluster 映射回字符串。
 - **省略号**：用该段样式 shaping 出的 `…`（U+2026）。`ellipsis` 从行尾按字素删到放得下为止；`ellipsis-middle` 保留首尾各一半，用于资产路径。`maxLines` 的最后一行同样适用。
 - **数字**：等宽数字由 `ui` 的默认特性 `tnum` 统一提供，Inspector 不再单独处理。
@@ -167,7 +165,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
    - 清单：核对字体文件的 sha256、wasm 的体积和 `itx_version()`。
 2. **跨宿主一致性**：`text.browser.test.ts` 在无头 Chromium 的 Worker 里加载同一份 wasm 和字体，算出的哈希必须与 `glyphs.json` 逐项相等。
 3. **图集单元测试**：档位不同则键不同；淘汰从不动本帧用过的字形；第 9 页触发整页淘汰；只上传脏矩形。
-4. **gpu-node**：用 UI 渲染器在 lavapipe 上把样张画进 `rgba8unorm`，四档缩放各与一张金样 PNG 比较，每通道容差 1；同时断言 1.25× 与 1.5× 下 1 px 发丝线没有半透明像素。
+4. **gpu-node**：用 UI 渲染器在 lavapipe 上把样张画进 `rgba8unorm`，四档缩放各与一张金样 PNG 比较（`host-node` 的 `compareImages`，每通道容差 1）；另断言每个字形四边形的左上角是整数设备像素，且同一字形在同一档位下的输出逐像素相同。
 5. **整窗评审**：`icicle editor-shot` 增加 `--scale 1,1.25,1.5,2`，暗/亮主题各出一套，贴在每个文字相关切片的 PR 里，按 ADR-0058 的第 4 条原则检查。
 
 ## Considered Options
@@ -186,7 +184,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 - **在小数缩放下把字号取整到整数设备像素**：拒绝。那样测量就随缩放变化了，同一个布局在 1.25× 下会换行不同；LIGHT hinting 已经让 x 高度落在像素网格上。
 - **图集继续双线性采样**：拒绝。纹素与像素对不齐，正是现在小数缩放下字发糊的原因之一。
 - **单张 2048² 图集，满了整张清空**：拒绝。CJK 加上 4 档亚像素后会反复清空，造成同一帧内的抖动。
-- **保留 5×7 位图回退**：拒绝。无头截图不可信就是它造成的；wasm 在 Node 里不需要 GPU 和原生构建，单元测试直接用真字体。
+- **保留 5×7 位图回退**：拒绝。无头截图不可信就是它造成的；wasm 在 Node 里不需要 GPU 和原生构建，所以截图与文字测试直接用真字体。`packages/ui` 的纯布局单元测试照 UI 渲染器的 ADR 用等宽桩测量器，它不画字形。
 - **CJK 字体按需懒加载**：拒绝。第一帧会画成豆腐块，截图也不再确定；体积敏感的场景用 `bundledFonts` 显式去掉。
 - **无头宿主也走系统字体回退**：拒绝。截图会随机器上装了什么字体而变。
 - **`tnum` 只在数值字段上开**：拒绝。ADR-0058 要求所有数字等宽，作为 `ui` 的默认特性最简单。
