@@ -36,6 +36,7 @@ import {
 } from "@icicle-engine/host-node";
 import { copyProjectTemplate, writeWhole } from "@icicle-engine/node-io";
 import { createPieEditorSession } from "@icicle-engine/ui";
+import { editorShot } from "./editor-shot.ts";
 
 export interface Io {
   readonly stdout: { write(text: string): unknown };
@@ -58,8 +59,9 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "new") return await newProject(rest, io);
     if (command === "desktop") return await desktopCommand(rest, io, false);
     if (command === "editor") return await desktopCommand(rest, io, true);
+    if (command === "editor-shot") return await editorShot(rest, io);
     throw usage(
-      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.`,
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop, editor or editor-shot.`,
     );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");

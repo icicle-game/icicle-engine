@@ -958,7 +958,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop, editor or editor-shot.',
     },
   ]);
 });
@@ -1361,4 +1361,35 @@ describe("desktop command", () => {
     expect(err.errors[0]?.path).toBe("upscaler");
     expect(err.errors[0]?.message).toContain("metalfx");
   });
+});
+
+test("editor-shot --help prints its usage, naming every state it can shoot", async () => {
+  const { code, stdout } = await icicle("editor-shot", "--help");
+  expect(code).toBe(0);
+  expect(stdout).toContain("Usage: icicle editor-shot <projectDir> | --demo --out <dir>");
+  expect(stdout).toContain("default, selected, menu, settings, palette");
+});
+
+test("editor-shot refuses an unknown state before it renders anything, naming the ones it knows", async () => {
+  const { code, stdout } = await icicle(
+    "editor-shot",
+    "--demo",
+    "--out",
+    dir,
+    "--state",
+    "default,hover",
+  );
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(
+    /^Unknown editor state "hover"; use default, selected, menu, settings, palette\./,
+  );
+  expect(await readdir(dir)).toEqual([]);
+});
+
+test("editor-shot without a Project or without --out exits 2 with its usage", async () => {
+  for (const args of [["--out", dir], ["--demo"]]) {
+    const { code, stdout } = await icicle("editor-shot", ...args);
+    expect(code).toBe(2);
+    expect(JSON.parse(stdout).errors[0].message).toContain("Usage: icicle editor-shot");
+  }
 });
