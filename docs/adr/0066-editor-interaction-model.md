@@ -13,7 +13,7 @@ ADR-0058 定了"每个动作都有名字""强调色可数""没有哑按钮"，AD
 | 静止 | 动作控件（按钮、下拉、分段、标签）画 `surface.control` 底或透明底（图标按钮、工具条按钮）；输入控件（文本框、数值字段、搜索框）画 `surface.input` 底加 1 px 内描边 | `surface.control`、`surface.input`、`border.default` |
 | 悬停 | 动作控件把 `state.hover` 叠在当前底色上；输入控件不改底色，内描边换 `border.strong`（"动作控件亮底、输入控件亮边"） | `state.hover`、`border.strong` |
 | 按下 | 叠 `state.press`；松开回到悬停 | `state.press` |
-| 开启（开关、当前工具、单选的当前项） | 图标或文字换 `accent.base`，底叠 `state.press`；不用实心强调色底（ADR-0061 视口工具组同此） | `accent.base`、`state.press` |
+| 开启（开关、当前工具、单选的当前项） | 图标或文字换 `accent.base`，底叠 `state.press`；不用实心强调色底（ADR-0061 视口工具组同此）。Inspector 布尔字段的复选框是值、不是开关：勾用 `text.primary`，不换强调色（ADR-0065） | `accent.base`、`state.press` |
 | 选中，焦点在所属 Panel 内 | 行或格画选中块（左右各内缩 `space.1`、`radius.sm`） | `selection.focused` |
 | 选中，焦点不在所属 Panel 内 | 同上，换中性色 | `selection.unfocused` |
 | 选中 + 悬停 | 选中块上再叠 `state.hover` | |
@@ -385,7 +385,7 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 - **重置为默认**：行右端预留 16 的槽（布局不跳），值与默认值不同时显示 `reset` 图标按钮（Lucide `rotate-ccw`，ADR-0065）（`text.tertiary`，悬停 `text.secondary`），Tooltip "Reset to Default" + 描述行给出默认值；默认值取 schema 的 `default`，没有就是类型的零值。也在字段右键菜单里（`inspector.reset-value`）。
 - **不做**：滚轮改值（滚轮永远滚动 Panel，避免滚过时误改）；Houdini 的中键数值阶梯；Blender 的竖拖多字段同时编辑。
 
-**向量字段**：2 / 3 / 4 个分量排在一行，分量间隔 4、等宽，每个分量最窄 56，放不下时整行的标签移到字段上方一行。每个分量内左侧是轴字母 X / Y / Z（`axis.x` / `axis.y` / `axis.z`，W 用 `text.tertiary`，`type.bodyStrong`），轴字母就是该分量的拖改把手。行标签拖改时所有分量以同一增量变化。`icicle.Transform` 的 scale 行在重置槽左侧多一个 16 的比例锁开关（开启时改一个分量，其余按同比例变化），开关状态是 User Preference `inspector.scaleLock`。颜色字段（`x-icicle.color`）不是向量字段，是色块加 Popover。
+**向量字段**：2 / 3 / 4 个分量排在一行，分量间隔 4、等宽，每个分量最窄 56，放不下时整行的标签移到字段上方一行。每个分量内左侧是轴字母 X / Y / Z（`axis.x` / `axis.y` / `axis.z`，W 用 `text.tertiary`，`type.bodyStrong`），轴字母就是该分量的拖改把手。行标签拖改时所有分量以同一增量变化。`icicle.Transform` 的 scale 行在标签列的右端多一个 16 的比例锁开关（开启时改一个分量，其余按同比例变化），开关状态是 User Preference `inspector.scaleLock`。放在标签列而不是重置槽左侧：后者会让 scale 行的分量比上下两行窄 20、X / Y / Z 列对不齐，320 宽的 Inspector 里还会把分量压到 56 以下（外壳原型实测）。颜色字段（`x-icicle.color`）不是向量字段，是色块加 Popover。
 
 ## 选择
 
