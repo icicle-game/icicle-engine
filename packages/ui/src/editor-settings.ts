@@ -248,12 +248,12 @@ function buildSettingRow(
     ...(tooltip ? { tooltip } : {}),
     style: {
       width: "100%",
-      minHeight: 30,
-      padding: [4, 0],
+      minHeight: 26,
+      padding: [3, 0],
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 12,
+      gap: 10,
     },
     children: [
       {
@@ -382,13 +382,13 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               id: "editor-settings-theme-dark",
               value: "dark" as const,
               label: "Dark",
-              tooltip: { title: "深色主题", description: "Unity Pro 深灰工作室配色。" },
+              tooltip: { title: "深色主题", description: "黑曜石冷灰高密度工作室配色。" },
             },
             {
               id: "editor-settings-theme-light",
               value: "light" as const,
               label: "Light",
-              tooltip: { title: "浅色主题", description: "Unity 日间浅灰配色。" },
+              tooltip: { title: "浅色主题", description: "陶瓷灰日间高对比工作室配色。" },
             },
           ],
           options.themeName,
@@ -806,7 +806,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           tooltip: { title: item.action, description: item.zh, shortcut: item.keys },
           style: {
             width: "100%",
-            height: 26,
+            height: 23,
             padding: [0, 8],
             flexDirection: "row",
             alignItems: "center",
@@ -864,6 +864,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           borderColor: theme.border,
           borderWidth: 1,
           borderRadius: 6,
+          topHighlight: 0.035,
           shadowBlur: 28,
           shadowOffsetY: 10,
           shadowColor: theme.shadowColor,
@@ -876,20 +877,21 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             kind: "box",
             style: {
               width: "100%",
-              height: 38,
+              height: 34,
               padding: [0, 12],
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               backgroundColor: theme.bgHeader,
+              topHighlight: 0.04,
             },
             children: [
               {
                 id: "editor-settings-title-row",
                 kind: "box",
-                style: { flexDirection: "row", alignItems: "center", gap: 8 },
+                style: { flexDirection: "row", alignItems: "center", gap: 7 },
                 children: [
-                  buildIcon("editor-settings-ic", "settings", theme.accent, 13),
+                  buildIcon("editor-settings-ic", "settings", theme.accent, 11.5),
                   {
                     id: "editor-settings-title",
                     kind: "text",
@@ -922,8 +924,8 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     kind: "button",
                     tooltip: { title: "关闭设置", shortcut: "Esc" },
                     style: {
-                      width: 22,
-                      height: 22,
+                      width: 20,
+                      height: 20,
                       alignItems: "center",
                       justifyContent: "center",
                       borderRadius: 3,
@@ -931,7 +933,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                       hoverBackgroundColor: theme.bgHover,
                     },
                     children: [
-                      buildIcon("editor-settings-close-ic", "close", theme.textSecondary, 11),
+                      buildIcon("editor-settings-close-ic", "close", theme.textSecondary, 10),
                     ],
                     onClick: options.onClose,
                   },
@@ -948,7 +950,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           {
             id: "editor-settings-body",
             kind: "box",
-            style: { width: "100%", height: modalH - 39, flexDirection: "row" },
+            style: { width: "100%", height: modalH - 35, flexDirection: "row" },
             children: [
               {
                 id: "editor-settings-sidebar",
@@ -956,10 +958,10 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                 style: {
                   width: sidebarW,
                   height: "100%",
-                  padding: 8,
+                  padding: 7,
                   gap: 2,
                   flexDirection: "column",
-                  backgroundColor: theme.bgPanel,
+                  backgroundColor: theme.bgSubtle,
                 },
                 children: CATEGORIES.map((cat): UiNode => {
                   const active = cat.id === options.category;
@@ -969,21 +971,22 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     tooltip: cat.tooltip,
                     style: {
                       width: "100%",
-                      height: 28,
-                      padding: [0, 10],
-                      gap: 8,
+                      height: 25,
+                      padding: [0, 9],
+                      gap: 7,
                       flexDirection: "row",
                       alignItems: "center",
                       borderRadius: 4,
                       backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
                       hoverBackgroundColor: active ? theme.accent : theme.bgHover,
+                      ...(active ? { topHighlight: 0.06 } : {}),
                     },
                     children: [
                       buildIcon(
                         `settings-cat-ic-${cat.id}`,
                         cat.icon,
                         active ? [1, 1, 1, 1] : theme.textSecondary,
-                        12,
+                        10.5,
                       ),
                       {
                         id: `settings-cat-lbl-${cat.id}`,
@@ -1008,7 +1011,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               buildScrollView({
                 id: "editor-settings-content",
                 width: modalW - sidebarW - 1,
-                height: modalH - 39,
+                height: modalH - 35,
                 contentHeight: estimatedContentH,
                 scrollY: options.scrollY ?? 0,
                 onScroll: options.onScroll ?? (() => {}),
@@ -1019,8 +1022,8 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     kind: "box",
                     style: {
                       width: "100%",
-                      padding: [14, 18],
-                      gap: 8,
+                      padding: [12, 16],
+                      gap: 6,
                       flexDirection: "column",
                     },
                     children: contentNodes,

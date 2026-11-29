@@ -274,7 +274,7 @@ export function buildVfxGraphPanelUi(options: {
         position: "relative",
         width: rect.width,
         height: rect.height,
-        backgroundColor: theme.bgInput,
+        backgroundColor: theme.bgCanvas,
         overflow: "clip",
       },
       vectorPaths: wireStrokes,

@@ -54,7 +54,7 @@ export function buildMenuBar(options: {
       text: menu.label,
       ...(menu.tooltip ? { tooltip: menu.tooltip } : {}),
       style: {
-        height: 22,
+        height: 20,
         padding: [0, 7],
         borderRadius: 3,
         backgroundColor: isOpen ? theme.bgSelected : [0, 0, 0, 0],
@@ -139,8 +139,8 @@ export function buildMenuBar(options: {
       ...(item.tooltip ? { tooltip: item.tooltip } : {}),
       style: {
         width: "100%",
-        height: 26,
-        padding: [0, 10],
+        height: 22,
+        padding: [0, 8],
         flexDirection: "row",
         justifyContent: "space-between",
         alignItems: "center",
@@ -209,15 +209,16 @@ export function buildMenuBar(options: {
       position: "absolute",
       left: leftOffset,
       top: barHeight + 1,
-      width: 214,
+      width: 204,
       padding: 4,
       flexDirection: "column",
       backgroundColor: theme.bgElevated,
       borderColor: theme.border,
       borderWidth: 1,
       borderRadius: theme.radiusMd,
-      shadowBlur: 14,
-      shadowOffsetY: 4,
+      topHighlight: 0.045,
+      shadowBlur: 16,
+      shadowOffsetY: 5,
       shadowColor: theme.shadowColor,
       zIndex: 360,
     },
@@ -371,6 +372,7 @@ export function buildTreeView(options: {
     const selected = item.id === options.selectedId;
     const indent = 8 + item.depth * 14;
     const topPx = Math.round(i * rowH - clamped);
+    const pillH = Math.max(1, rowH - 1);
     const guideLines: UiNode[] = [];
     for (let d = 0; d < item.depth; d++) {
       guideLines.push({
@@ -378,10 +380,10 @@ export function buildTreeView(options: {
         kind: "box",
         style: {
           position: "absolute",
-          left: 12 + d * 14,
+          left: 9 + d * 14,
           top: 0,
           width: 1,
-          height: rowH,
+          height: pillH,
           backgroundColor: theme.borderSubtle,
         },
       });
@@ -395,7 +397,7 @@ export function buildTreeView(options: {
         style: {
           flexDirection: "row",
           alignItems: "center",
-          gap: 6,
+          gap: 5,
           flexShrink: 1,
         },
         children: [
@@ -405,7 +407,7 @@ export function buildTreeView(options: {
                   `${options.id}-caret-${item.id}`,
                   item.expanded ? "chevronDown" : "chevronRight",
                   selected ? [1, 1, 1, 0.9] : theme.textMuted,
-                  9,
+                  8,
                 ),
               ]
             : []),
@@ -415,7 +417,7 @@ export function buildTreeView(options: {
                   `${options.id}-ic-${item.id}`,
                   item.icon,
                   selected ? [1, 1, 1, 0.95] : (item.iconColor ?? theme.textSecondary),
-                  12,
+                  10.5,
                 ),
               ]
             : []),
@@ -453,21 +455,22 @@ export function buildTreeView(options: {
       kind: "button",
       style: {
         position: "absolute",
-        left: 0,
+        left: 4,
         top: topPx,
-        width: contentWidth,
-        height: rowH,
-        borderRadius: 0,
+        width: Math.max(0, contentWidth - 8),
+        height: pillH,
+        borderRadius: 3,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        padding: [0, 8, 0, indent],
+        padding: [0, 6, 0, Math.max(4, indent - 3)],
         backgroundColor: selected
           ? theme.bgSelected
           : i % 2 === 1
             ? theme.bgSurfaceAlt
             : [0, 0, 0, 0],
         hoverBackgroundColor: selected ? theme.bgSelected : theme.bgHover,
+        ...(selected ? { topHighlight: 0.05 } : {}),
       },
       children: rowChildren,
       onClick: () => {
@@ -578,21 +581,35 @@ export function buildCollapsibleSection(options: {
         kind: "button",
         ...(options.tooltip ? { tooltip: options.tooltip } : {}),
         style: {
+          position: "relative",
           width: "100%",
-          height: 25,
+          height: 22,
           padding: [0, 8],
-          gap: 6,
+          gap: 5,
           flexDirection: "row",
           alignItems: "center",
           backgroundColor: theme.bgSurface,
           hoverBackgroundColor: theme.bgHover,
+          topHighlight: 0.035,
         },
         children: [
+          {
+            id: `${options.id}-hdr-line`,
+            kind: "box",
+            style: {
+              position: "absolute",
+              left: 0,
+              bottom: 0,
+              width: "100%",
+              height: 1,
+              backgroundColor: theme.borderSubtle,
+            },
+          },
           buildIcon(
             `${options.id}-chev`,
             options.expanded ? "chevronDown" : "chevronRight",
             theme.textMuted,
-            9,
+            8,
           ),
           ...(options.icon
             ? [
@@ -600,7 +617,7 @@ export function buildCollapsibleSection(options: {
                   `${options.id}-ic`,
                   options.icon,
                   options.iconColor ?? theme.accentHover,
-                  12,
+                  10.5,
                 ),
               ]
             : []),
@@ -624,8 +641,8 @@ export function buildCollapsibleSection(options: {
               kind: "box" as const,
               style: {
                 width: "100%" as const,
-                padding: [7, 10, 9, 12] as const,
-                gap: 6,
+                padding: [6, 8, 7, 10] as const,
+                gap: 4,
                 flexDirection: "column" as const,
               },
               children: [...options.children],
@@ -678,6 +695,8 @@ export function buildDragNumber(options: {
       )
     : 0;
 
+  const hasAxisBar = options.labelColor !== undefined;
+
   return {
     id: options.id,
     kind: "box",
@@ -687,13 +706,13 @@ export function buildDragNumber(options: {
       position: "relative",
       ...(options.width !== undefined
         ? { width: options.width, flexShrink: 0 }
-        : { flexGrow: 1, flexBasis: 0, minWidth: 44 }),
-      height: 21,
+        : { flexGrow: 1, flexBasis: 0, minWidth: 42 }),
+      height: 19,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: hasRange && options.label ? "space-between" : "start",
       gap: 4,
-      padding: [0, 5],
+      padding: hasAxisBar ? [0, 5, 0, 7] : [0, 5],
       borderRadius: 3,
       backgroundColor: theme.bgInput,
       hoverBackgroundColor: theme.bgHover,
@@ -718,7 +737,7 @@ export function buildDragNumber(options: {
                 top: 0,
                 width: `${fillPct.toFixed(1)}%` as `${number}%`,
                 height: "100%" as const,
-                backgroundColor: [theme.accent[0], theme.accent[1], theme.accent[2], 0.28] as const,
+                backgroundColor: [theme.accent[0], theme.accent[1], theme.accent[2], 0.24] as const,
               },
               children:
                 fillPct > 1.5
@@ -730,13 +749,30 @@ export function buildDragNumber(options: {
                           position: "absolute" as const,
                           right: 0,
                           top: 0,
-                          width: 2,
+                          width: 1.5,
                           height: "100%" as const,
                           backgroundColor: theme.accent,
                         },
                       },
                     ]
                   : undefined,
+            },
+          ]
+        : []),
+      ...(hasAxisBar && options.labelColor
+        ? [
+            {
+              id: `${options.id}-axisbar`,
+              kind: "box" as const,
+              style: {
+                position: "absolute" as const,
+                left: 1,
+                top: 2,
+                bottom: 2,
+                width: 2,
+                borderRadius: 1,
+                backgroundColor: options.labelColor,
+              },
             },
           ]
         : []),
@@ -747,7 +783,7 @@ export function buildDragNumber(options: {
               kind: "text" as const,
               text: options.label,
               style: {
-                fontSize: theme.fontSizeXs,
+                fontSize: hasAxisBar ? 9 : theme.fontSizeXs,
                 fontWeight: "semibold" as const,
                 color: options.labelColor ?? theme.textMuted,
               },
@@ -759,7 +795,7 @@ export function buildDragNumber(options: {
         kind: "text",
         text: options.value.toFixed(precision),
         style: {
-          fontSize: theme.fontSizeXs + 1,
+          fontSize: theme.fontSizeXs + 0.5,
           fontFamily: "mono",
           color: theme.textPrimary,
         },
@@ -790,7 +826,7 @@ export function buildVec3Field(options: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 5,
+      gap: 4,
     },
     children: [
       {
@@ -798,7 +834,7 @@ export function buildVec3Field(options: {
         kind: "text",
         text: options.label,
         style: {
-          width: 52,
+          width: 46,
           fontSize: theme.fontSizeSm - 0.5,
           color: theme.textSecondary,
           flexShrink: 0,
@@ -858,9 +894,9 @@ export function buildCheckbox(options: {
       alignItems: "center",
       justifyContent: "space-between",
       gap: 8,
-      height: 22,
+      height: 20,
       padding: [0, 2],
-      borderRadius: 2,
+      borderRadius: 3,
       backgroundColor: [0, 0, 0, 0],
       hoverBackgroundColor: theme.bgHover,
     },
@@ -876,8 +912,8 @@ export function buildCheckbox(options: {
         id: `${options.id}-box`,
         kind: "box",
         style: {
-          width: 15,
-          height: 15,
+          width: 13,
+          height: 13,
           borderRadius: 3,
           backgroundColor: options.checked ? theme.accent : theme.bgInput,
           borderColor: options.checked ? theme.accentHover : theme.border,
@@ -885,16 +921,17 @@ export function buildCheckbox(options: {
           alignItems: "center",
           justifyContent: "center",
           flexShrink: 0,
+          ...(options.checked ? { topHighlight: 0.09 } : {}),
         },
         vectorPaths: options.checked
           ? [
               {
                 points: [
-                  [3.2, 7.6],
-                  [6.2, 10.6],
-                  [11.8, 4.4],
+                  [2.8, 6.6],
+                  [5.3, 9.2],
+                  [10.2, 3.8],
                 ],
-                width: 1.8,
+                width: 1.5,
                 color: [1, 1, 1, 1],
               },
             ]

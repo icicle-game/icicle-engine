@@ -1079,4 +1079,83 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
 
     await app.dispose();
   });
+
+  test("translucent hairline border over opaque fill composites border-over-fill with zero background bleed-through", async () => {
+    const width = 128;
+    const height = 96;
+    const images = new Map<
+      string,
+      { readonly width: number; readonly height: number; readonly data: Uint8Array }
+    >();
+    const host: Host = {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      async writeImage(path, img) {
+        images.set(path, {
+          width: img.width,
+          height: img.height,
+          data: new Uint8Array(img.data),
+        });
+      },
+    };
+    const app = createApp({
+      plugins: [RenderPlugins, InspectionPlugin, UiPlugin],
+      host,
+      configure: { "icicle.render": { width, height } },
+    });
+    await app.start();
+    app.world.spawn(...uiHudCamera(), [Transform, {}]);
+
+    const root: UiNode = {
+      id: "root",
+      kind: "box",
+      style: {
+        position: "relative",
+        width,
+        height,
+        backgroundColor: [1, 0, 0, 1],
+      },
+      children: [
+        {
+          id: "opaque-modal",
+          kind: "box",
+          style: {
+            position: "absolute",
+            left: 20,
+            top: 20,
+            width: 80,
+            height: 50,
+            borderRadius: 0,
+            backgroundColor: [0.1, 0.12, 0.16, 1],
+            borderColor: [1, 1, 1, 0.085],
+            borderWidth: 3,
+          },
+        },
+      ],
+    };
+    const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
+    uiRuntime.setWindowUi("main", new UiTree(root, width, height));
+
+    const client = createInspectionClient(serveInspection(app));
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    await client.call("render.screenshot", { path: "hairline-border.png" });
+    const data = images.get("hairline-border.png")?.data as Uint8Array;
+
+    // Outside box (10, 40) is vivid red; deep inside the 3px translucent white border ring (21, 40)
+    // red must NOT bleed through — it composites 8.5% white over dark slate [0.1, 0.12, 0.16] (~R=45, B=59)!
+    const outside = pixelAt(data, width, 10, 40);
+    const borderPx = pixelAt(data, width, 21, 40);
+    const interiorPx = pixelAt(data, width, 50, 40);
+    expect(outside[0]).toBeGreaterThan(220);
+    expect(borderPx[0]).toBeLessThan(65);
+    expect(borderPx[0]).toBeGreaterThan(interiorPx[0]);
+    expect(borderPx[2]).toBeGreaterThan(borderPx[0]);
+
+    await app.dispose();
+  });
 });

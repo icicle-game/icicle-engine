@@ -53,11 +53,11 @@ export function iconStrokes(
   const pt = (x: number, y: number): readonly [number, number] => [x * s, y * s];
   const stroke = (
     points: readonly (readonly [number, number])[],
-    width = 1.45,
+    width = 1.18,
     closed = false,
   ): UiVectorStroke => ({
     points: points.map(([x, y]) => pt(x, y)),
-    width: width * Math.max(0.85, s),
+    width: width * Math.max(0.75, s * 0.88),
     ...(color ? { color } : {}),
     ...(closed ? { closed } : {}),
   });
@@ -67,11 +67,11 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [4.2, 2.5],
-            [11.4, 7],
-            [4.2, 11.5],
+            [4.4, 2.8],
+            [11.2, 7],
+            [4.4, 11.2],
           ],
-          1.6,
+          1.3,
           true,
         ),
       ];
@@ -79,29 +79,29 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [4.6, 3],
-            [4.6, 11],
+            [4.8, 3.1],
+            [4.8, 10.9],
           ],
-          2.1,
+          1.65,
         ),
         stroke(
           [
-            [9.4, 3],
-            [9.4, 11],
+            [9.2, 3.1],
+            [9.2, 10.9],
           ],
-          2.1,
+          1.65,
         ),
       ];
     case "stop":
       return [
         stroke(
           [
-            [3.6, 3.6],
-            [10.4, 3.6],
-            [10.4, 10.4],
-            [3.6, 10.4],
+            [3.8, 3.8],
+            [10.2, 3.8],
+            [10.2, 10.2],
+            [3.8, 10.2],
           ],
-          1.6,
+          1.3,
           true,
         ),
       ];
@@ -857,19 +857,19 @@ export function iconStrokes(
       return [
         stroke(
           [
-            [3.2, 3],
+            [3.4, 3.1],
             [8.8, 7],
-            [3.2, 11],
+            [3.4, 10.9],
           ],
-          1.5,
+          1.3,
           true,
         ),
         stroke(
           [
-            [10.6, 3],
-            [10.6, 11],
+            [10.5, 3.1],
+            [10.5, 10.9],
           ],
-          1.8,
+          1.55,
         ),
       ];
     case "sliders":

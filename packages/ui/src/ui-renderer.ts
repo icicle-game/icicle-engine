@@ -316,16 +316,15 @@ fn map_nine_slice(coord: f32, size: f32, slice_a: f32, slice_b: f32, tex_len: f3
       let bw = inst.params.y;
       if (bw > 0.0 && inst.border_color.a > 0.0) {
         let inner_cov = 1.0 - smoothstep(-aa, aa, box_d + bw);
-        let border_mix = clamp(fill_cov - inner_cov, 0.0, 1.0);
-        let fill_a = effective_alpha * inner_cov;
-        let border_a = inst.border_color.a * border_mix;
-        let total_a = fill_a + border_a;
+        let ring_t = select(0.0, clamp(1.0 - inner_cov / fill_cov, 0.0, 1.0), fill_cov > 0.0001);
+        let ba = inst.border_color.a * ring_t;
+        let comp_a = ba + effective_alpha * (1.0 - ba);
         let rgb = select(
           vec3f(0.0),
-          (effective_fill * fill_a + inst.border_color.rgb * border_a) / total_a,
-          total_a > 0.0001,
+          (inst.border_color.rgb * ba + effective_fill * effective_alpha * (1.0 - ba)) / comp_a,
+          comp_a > 0.0001,
         );
-        out_color = vec4f(rgb, total_a);
+        out_color = vec4f(rgb, comp_a * fill_cov);
       } else {
         out_color = vec4f(effective_fill, effective_alpha * fill_cov);
       }
@@ -697,7 +696,7 @@ function buildUiInstances(
       (node.kind === "text" || node.kind === "button" || node.kind === "input") &&
       displayText.length > 0
     ) {
-      const fontSize = Math.max(6, Math.round(style.fontSize ?? 14));
+      const fontSize = Math.max(6, style.fontSize ?? 14);
       const physFontSize = Math.max(6, Math.round(fontSize * s));
       const family = style.fontFamily ?? "sans";
       const weight = style.fontWeight ?? "normal";
@@ -760,7 +759,7 @@ function buildUiInstances(
 
     // Focused input caret bar.
     if (node.kind === "input" && isFocused && inputState) {
-      const fontSize = Math.max(6, Math.round(style.fontSize ?? 14));
+      const fontSize = Math.max(6, style.fontSize ?? 14);
       const family = style.fontFamily ?? "sans";
       const weight = style.fontWeight ?? "normal";
       const prefix = (node.text ?? "").slice(0, inputState.caret);

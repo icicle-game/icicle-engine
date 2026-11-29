@@ -29,6 +29,9 @@ describe("engine editor GPU UI widget suite", () => {
 
     const xBox = tree.findLayout("pos-x");
     expect(xBox).toBeDefined();
+    expect(tree.findLayout("pos-x-axisbar")).toBeDefined();
+    expect(tree.findLayout("pos-y-axisbar")).toBeDefined();
+    expect(tree.findLayout("pos-z-axisbar")).toBeDefined();
     if (xBox) {
       const cx = xBox.x + xBox.width / 2;
       const cy = xBox.y + xBox.height / 2;
@@ -152,10 +155,38 @@ describe("engine editor GPU UI widget suite", () => {
     };
 
     const t1 = makeTree();
-    // 240px / 26px = ~10 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
-    expect(t1.paintList.length).toBeLessThan(120);
+    // 240px / 19px = ~13 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
+    expect(t1.paintList.length).toBeLessThan(140);
 
-    // Regression: row height and inter-row spacing must remain strictly invariant across all scroll offsets.
+    // Indentation guide lines align cleanly under parent chevron (left: 9 + d * 14) and stay inside 18px pill.
+    const nestedGuide = t1.findLayout("scene-tree-guide-entity-2-1");
+    const nestedRow = t1.findLayout("scene-tree-row-entity-2");
+    expect(nestedGuide).toBeDefined();
+    expect(nestedRow).toBeDefined();
+    if (nestedGuide && nestedRow) {
+      expect(nestedGuide.x - nestedRow.x).toBe(23);
+      expect(nestedGuide.height).toBe(18);
+    }
+
+    // Narrow tree width (< 12px) clamps row pill width cleanly to >= 0 without negative layout.
+    const narrowTree = new UiTree(
+      buildTreeView({
+        id: "narrow-tree",
+        items: items.slice(0, 3),
+        selectedId: "entity-0",
+        width: 10,
+        height: 80,
+        scrollY: 0,
+        onScroll: () => {},
+        onSelect: () => {},
+      }),
+      10,
+      80,
+    );
+    narrowTree.layout();
+    expect(narrowTree.findLayout("narrow-tree-row-entity-0")?.width).toBeGreaterThanOrEqual(0);
+
+    // Regression: high-density 19px row pitch stays strictly invariant across all scroll offsets.
     for (const offset of [0, 11, 137, 1200, 18000]) {
       scrollY = offset;
       const scrolled = makeTree();
@@ -164,10 +195,11 @@ describe("engine editor GPU UI widget suite", () => {
         .sort((a, b) => a.y - b.y);
       expect(visibleRows.length).toBeGreaterThanOrEqual(8);
       for (let i = 0; i < visibleRows.length; i++) {
-        expect(visibleRows[i]?.height).toBe(22);
+        expect(visibleRows[i]?.height).toBe(18);
+        expect(visibleRows[i]?.node.style?.borderRadius).toBeGreaterThanOrEqual(3);
         if (i > 0) {
           const pitch = (visibleRows[i]?.y ?? 0) - (visibleRows[i - 1]?.y ?? 0);
-          expect(pitch).toBe(22);
+          expect(pitch).toBe(19);
         }
       }
     }

@@ -131,7 +131,7 @@ export function buildTimelinePanelUi(options: {
         [tx, 22],
       ],
       width: 1,
-      color: major ? theme.border : theme.borderSubtle,
+      color: major ? theme.textMuted : theme.border,
     });
   }
 

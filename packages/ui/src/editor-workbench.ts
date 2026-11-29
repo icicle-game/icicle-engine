@@ -475,26 +475,26 @@ export function captureEditorScene(w: World): { scene: Scene; uncovered: readonl
 }
 
 /**
- * Unity 6 Default Dock Layout:
- * - Left/Center (77%) split vertically: Top (70% = Hierarchy 22% | Scene/Game 78%) / Bottom (30%)
- * - Right (23%, full height): Inspector | Material
+ * Default High-Density Studio Dock Layout:
+ * - Left/Center (77.5%) split vertically: Top (72% = Hierarchy 21% | Scene/Game 79%) / Bottom (28%)
+ * - Right (22.5%, full height): Inspector | Material
  */
 export function createDefaultEditorDock(): DockNode {
   return {
     kind: "split",
     id: "root-h",
     direction: "horizontal",
-    ratio: 0.77,
+    ratio: 0.775,
     first: {
       kind: "split",
       id: "main-v",
       direction: "vertical",
-      ratio: 0.7,
+      ratio: 0.72,
       first: {
         kind: "split",
         id: "top-h",
         direction: "horizontal",
-        ratio: 0.22,
+        ratio: 0.21,
         first: {
           kind: "tabs",
           id: "hierarchy-group",
@@ -999,9 +999,9 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
     { id: "z", label: "Z", col: [m[8] ?? 0, m[9] ?? 0, m[10] ?? 1], color: theme.axisZ },
   ];
   const sorted = [...axes].sort((a, b) => a.col[2] - b.col[2]);
-  const cx = 26;
-  const cy = 26;
-  const arm = 17;
+  const cx = 23;
+  const cy = 23;
+  const arm = 14.5;
   const strokes: UiVectorStroke[] = [];
   const tipNodes: UiNode[] = [];
   for (const a of sorted) {
@@ -1012,7 +1012,7 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
         [cx, cy],
         [tx, ty],
       ],
-      width: 2.0,
+      width: 1.7,
       color: a.color,
     });
     tipNodes.push({
@@ -1020,11 +1020,11 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
       kind: "box",
       style: {
         position: "absolute",
-        left: Math.round(tx - 6),
-        top: Math.round(ty - 6),
-        width: 12,
-        height: 12,
-        borderRadius: 6,
+        left: Math.round(tx - 5),
+        top: Math.round(ty - 5),
+        width: 10,
+        height: 10,
+        borderRadius: 5,
         backgroundColor: a.color,
         alignItems: "center",
         justifyContent: "center",
@@ -1052,8 +1052,8 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
       position: "absolute",
       left: 10,
       bottom: 8,
-      width: 52,
-      height: 52,
+      width: 46,
+      height: 46,
       zIndex: 75,
     },
     vectorPaths: strokes,
@@ -1063,11 +1063,11 @@ function buildSceneAxisCompass(view: CameraView, theme: UiTheme): UiNode {
         kind: "box",
         style: {
           position: "absolute",
-          left: cx - 3,
-          top: cy - 3,
-          width: 6,
-          height: 6,
-          borderRadius: 3,
+          left: cx - 2.5,
+          top: cy - 2.5,
+          width: 5,
+          height: 5,
+          borderRadius: 2.5,
           backgroundColor: theme.textSecondary,
         },
       },
@@ -1180,8 +1180,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
   const rebuildEditorUi = (w: World, state: GpuEditorState): void => {
     const theme = state.theme;
     const views = w.resource(RenderViews);
-    const topChromeH = 34;
-    const statusBarH = 20;
+    const topChromeH = 30;
+    const statusBarH = 18;
     const dockBounds: LayoutRect = {
       x: 0,
       y: topChromeH,
@@ -1509,7 +1509,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
       },
     ];
 
-    // ─── 1. Single-Row Integrated 34px Studio Header Bar (Menus + Undo/Redo | Centered Play/Pause/Step | Tools + Native Window Controls) ───
+    // ─── 1. Single-Row Integrated 30px Studio Header Bar (Menus + Undo/Redo | Centered Play/Pause/Step | Tools + Native Window Controls) ───
     const winCtrl = state.windowControls;
     const isMaximized = winCtrl?.isMaximized(windowId) ?? false;
 
@@ -1520,8 +1520,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         ...(state.width >= 960
           ? {
               position: "absolute" as const,
-              left: Math.round((state.width - 98) * 0.5),
-              top: 5,
+              left: Math.round((state.width - 78) * 0.5),
+              top: 4,
             }
           : {}),
         flexDirection: "row",
@@ -1530,6 +1530,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         padding: 1,
         borderRadius: 4,
         backgroundColor: theme.bgCanvas,
+        borderColor: theme.border,
+        borderWidth: 1,
       },
       children: [
         {
@@ -1543,20 +1545,21 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             shortcut: "F5",
           },
           style: {
-            width: 34,
-            height: 22,
+            width: 26,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
             backgroundColor: inPlaySession ? theme.bgSelected : theme.bgSurface,
             hoverBackgroundColor: inPlaySession ? theme.accent : theme.bgHover,
+            topHighlight: 0.06,
           },
           children: [
             buildIcon(
               "editor-ic-play",
               "play",
               inPlaySession ? [1, 1, 1, 1] : theme.textPrimary,
-              11,
+              9.5,
             ),
           ],
           onClick: () => togglePlayMode(state),
@@ -1569,20 +1572,21 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             description: "在运行态下冻结模拟推进，同时保持 UI 与检视器可交互。",
           },
           style: {
-            width: 30,
-            height: 22,
+            width: 24,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
             backgroundColor: state.playMode === "paused" ? theme.bgSelected : theme.bgSurface,
             hoverBackgroundColor: state.playMode === "paused" ? theme.accent : theme.bgHover,
+            topHighlight: 0.06,
           },
           children: [
             buildIcon(
               "editor-ic-pause",
               "pause",
               state.playMode === "paused" ? [1, 1, 1, 1] : theme.textSecondary,
-              11,
+              9.5,
             ),
           ],
           onClick: togglePauseMode,
@@ -1595,15 +1599,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             description: "在暂停状态下向前推进单帧仿真更新，便于逐帧调试。",
           },
           style: {
-            width: 30,
-            height: 22,
+            width: 24,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
             backgroundColor: theme.bgSurface,
             hoverBackgroundColor: theme.bgHover,
+            topHighlight: 0.06,
           },
-          children: [buildIcon("editor-ic-step", "stepForward", theme.textSecondary, 11)],
+          children: [buildIcon("editor-ic-step", "stepForward", theme.textSecondary, 9.5)],
           onClick: requestSingleStep,
         },
       ],
@@ -1614,15 +1619,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           {
             id: "tb-win-sep",
             kind: "box",
-            style: { width: 1, height: 14, backgroundColor: theme.border, margin: [0, 3] },
+            style: { width: 1, height: 12, backgroundColor: theme.border, margin: [0, 3] },
           },
           {
             id: "editor-win-min",
             kind: "button",
             tooltip: { title: "最小化窗口" },
             style: {
-              width: 26,
-              height: 24,
+              width: 24,
+              height: 20,
               flexShrink: 0,
               alignItems: "center",
               justifyContent: "center",
@@ -1630,7 +1635,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               backgroundColor: [0, 0, 0, 0],
               hoverBackgroundColor: theme.bgHover,
             },
-            children: [buildIcon("editor-ic-win-min", "minimize", theme.textSecondary, 11)],
+            children: [buildIcon("editor-ic-win-min", "minimize", theme.textSecondary, 9.5)],
             onClick: () => winCtrl.minimize(windowId),
           },
           {
@@ -1638,8 +1643,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             kind: "button",
             tooltip: { title: isMaximized ? "还原窗口" : "最大化窗口" },
             style: {
-              width: 26,
-              height: 24,
+              width: 24,
+              height: 20,
               flexShrink: 0,
               alignItems: "center",
               justifyContent: "center",
@@ -1652,7 +1657,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 "editor-ic-win-max",
                 isMaximized ? "restore" : "maximize",
                 theme.textSecondary,
-                10,
+                9,
               ),
             ],
             onClick: () => {
@@ -1665,8 +1670,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             kind: "button",
             tooltip: { title: "关闭编辑器" },
             style: {
-              width: 28,
-              height: 24,
+              width: 24,
+              height: 20,
               flexShrink: 0,
               alignItems: "center",
               justifyContent: "center",
@@ -1674,7 +1679,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               backgroundColor: [0, 0, 0, 0],
               hoverBackgroundColor: theme.danger,
             },
-            children: [buildIcon("editor-ic-win-close", "close", theme.textSecondary, 11)],
+            children: [buildIcon("editor-ic-win-close", "close", theme.textSecondary, 9.5)],
             onClick: () => winCtrl.close(windowId),
           },
         ]
@@ -1730,14 +1735,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         kind: "box",
         style: { flexDirection: "row", alignItems: "center", gap: 5, padding: [0, 6, 0, 2] },
         children: [
-          buildIcon("editor-brand-ic", "brand", theme.accent, 13),
+          buildIcon("editor-brand-ic", "brand", theme.accent, 11.5),
           {
             id: "editor-brand-lbl",
             kind: "text",
             text: "Icicle",
             style: {
               fontSize: theme.fontSizeSm - 0.5,
-              fontWeight: "bold",
+              fontWeight: "semibold",
               color: theme.textPrimary,
             },
           },
@@ -1747,14 +1752,14 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         {
           id: "tb-left-sep",
           kind: "box",
-          style: { width: 1, height: 14, backgroundColor: theme.border, margin: [0, 3] },
+          style: { width: 1, height: 12, backgroundColor: theme.border, margin: [0, 3] },
         },
         {
           // Absorb stray clicks on disabled Undo/Redo buttons so they never fall through to titlebar drag.
           id: "editor-undo-redo-group",
           kind: "box",
           interactive: true,
-          style: { flexDirection: "row", alignItems: "center", gap: 3 },
+          style: { flexDirection: "row", alignItems: "center", gap: 2 },
           children: [
             {
               id: "editor-btn-undo",
@@ -1766,16 +1771,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 shortcut: "Ctrl+Z",
               },
               style: {
-                width: 24,
-                height: 22,
+                width: 22,
+                height: 20,
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 3,
                 backgroundColor: [0, 0, 0, 0],
                 hoverBackgroundColor: theme.bgHover,
-                opacity: !inPlaySession && state.undo.canUndo ? 1 : 0.32,
+                opacity: !inPlaySession && state.undo.canUndo ? 1 : 0.3,
               },
-              children: [buildIcon("editor-ic-undo", "undo", theme.textSecondary, 11)],
+              children: [buildIcon("editor-ic-undo", "undo", theme.textSecondary, 10)],
               onClick: () => {
                 if (state.playMode !== "edit") return;
                 state.undo.undo();
@@ -1792,16 +1797,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 shortcut: "Ctrl+Y",
               },
               style: {
-                width: 24,
-                height: 22,
+                width: 22,
+                height: 20,
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 3,
                 backgroundColor: [0, 0, 0, 0],
                 hoverBackgroundColor: theme.bgHover,
-                opacity: !inPlaySession && state.undo.canRedo ? 1 : 0.32,
+                opacity: !inPlaySession && state.undo.canRedo ? 1 : 0.3,
               },
-              children: [buildIcon("editor-ic-redo", "redo", theme.textSecondary, 11)],
+              children: [buildIcon("editor-ic-redo", "redo", theme.textSecondary, 10)],
               onClick: () => {
                 if (state.playMode !== "edit") return;
                 state.undo.redo();
@@ -1824,8 +1829,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             shortcut: "Ctrl+K",
           },
           style: {
-            width: 24,
-            height: 22,
+            width: 22,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
@@ -1837,7 +1842,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               "editor-ic-cmd",
               "search",
               state.commandPaletteOpen ? [1, 1, 1, 1] : theme.textSecondary,
-              11,
+              10,
             ),
           ],
           onClick: () => {
@@ -1857,8 +1862,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             shortcut: "Ctrl+,",
           },
           style: {
-            width: 24,
-            height: 22,
+            width: 22,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
@@ -1870,7 +1875,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               "editor-ic-settings",
               "settings",
               state.settingsOpen ? [1, 1, 1, 1] : theme.textSecondary,
-              12,
+              10.5,
             ),
           ],
           onClick: () => {
@@ -1891,8 +1896,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             shortcut: "F11",
           },
           style: {
-            width: 24,
-            height: 22,
+            width: 22,
+            height: 20,
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 3,
@@ -1904,7 +1909,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               "editor-ic-zen",
               "focus",
               state.zenMode ? [1, 1, 1, 1] : theme.textSecondary,
-              11,
+              10,
             ),
           ],
           onClick: () => {
@@ -1921,8 +1926,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     const renderPanel = (tabId: string, rect: LayoutRect): readonly UiNode[] => {
       // ── 3a. Hierarchy ──
       if (tabId === "hierarchy") {
-        const subBarH = 28;
-        const filterH = 22;
+        const subBarH = 24;
+        const filterH = 20;
         const typeChips: readonly {
           readonly id: EditorEntityTypeFilter;
           readonly label: string;
@@ -1974,8 +1979,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   shortcut: "Ctrl+N",
                 },
                 style: {
-                  width: 20,
-                  height: 20,
+                  width: 18,
+                  height: 18,
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 3,
@@ -1983,7 +1988,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   hoverBackgroundColor: theme.bgHover,
                   flexShrink: 0,
                 },
-                children: [buildIcon("hier-ic-plus", "plus", theme.textSecondary, 11)],
+                children: [buildIcon("hier-ic-plus", "plus", theme.textSecondary, 9.5)],
                 onClick: () => spawnNewEntity(w, state),
               },
               {
@@ -1995,18 +2000,18 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 },
                 style: {
                   flexGrow: 1,
-                  height: 20,
+                  height: 18,
                   padding: [0, 7],
-                  gap: 5,
+                  gap: 4,
                   flexDirection: "row",
                   alignItems: "center",
-                  borderRadius: 10,
+                  borderRadius: 9,
                   backgroundColor: theme.bgInput,
                   borderColor: theme.border,
                   borderWidth: 1,
                 },
                 children: [
-                  buildIcon("hier-search-ic", "search", theme.textMuted, 10),
+                  buildIcon("hier-search-ic", "search", theme.textMuted, 9),
                   {
                     id: "hier-search",
                     kind: "input",
@@ -2014,9 +2019,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     placeholder: "Search...",
                     style: {
                       flexGrow: 1,
-                      height: 18,
+                      height: 16,
                       color: theme.textPrimary,
-                      fontSize: theme.fontSizeXs + 1,
+                      fontSize: theme.fontSizeXs + 0.5,
                     },
                     onChange: (next) => {
                       state.hierarchyFilter = next;
@@ -2056,12 +2061,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     text: chip.label,
                     tooltip: chip.tooltip,
                     style: {
-                      height: 16,
+                      height: 15,
                       padding: [0, 6],
-                      borderRadius: 2,
-                      backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-                      hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
-                      color: active ? [1, 1, 1, 1] : theme.textMuted,
+                      borderRadius: 3,
+                      backgroundColor: active ? theme.bgSurface : [0, 0, 0, 0],
+                      hoverBackgroundColor: active ? theme.bgSurface : theme.bgHover,
+                      ...(active
+                        ? { borderColor: theme.border, borderWidth: 1, topHighlight: 0.04 }
+                        : {}),
+                      color: active ? theme.textPrimary : theme.textMuted,
                       fontSize: theme.fontSizeXs,
                     },
                     onClick: () => {
@@ -2366,10 +2374,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         // Unreal Engine 5-style Unified Single-Row Top Viewport Bar + Borderless Stat FPS HUD + Bottom-Left Triad
         if (tabId === "viewport") {
           const isDark = theme.name === "icicle-dark";
-          const barBg: UiColor = isDark ? [0.088, 0.092, 0.102, 0.8] : [0.91, 0.915, 0.928, 0.88];
+          const barBg: UiColor = isDark ? [0.068, 0.072, 0.084, 0.84] : [0.955, 0.962, 0.975, 0.9];
           const toolStripBg: UiColor = isDark
-            ? [0.052, 0.055, 0.062, 0.72]
-            : [0.82, 0.83, 0.85, 0.86];
+            ? [0.044, 0.047, 0.056, 0.78]
+            : [0.87, 0.88, 0.9, 0.88];
           const statColor: UiColor =
             rawFps >= 50
               ? [0.28, 0.94, 0.42, 1]
@@ -2440,12 +2448,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               left: 0,
               top: 0,
               width: "100%",
-              height: 28,
+              height: 25,
               padding: [0, compactToolbar ? 5 : 8],
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
               backgroundColor: barBg,
+              topHighlight: 0.04,
               overflow: "clip",
               zIndex: 80,
             },
@@ -2469,8 +2478,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         "独立场景相机（右键 + WASD/QE 飞行，滚轮缩放）；点击复位到场景默认视角。",
                     },
                     style: {
-                      height: 20,
-                      padding: [0, compactToolbar ? 5 : 6],
+                      height: 18,
+                      padding: [0, compactToolbar ? 4 : 6],
                       gap: 4,
                       flexDirection: "row",
                       alignItems: "center",
@@ -2479,7 +2488,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       hoverBackgroundColor: theme.bgHover,
                     },
                     children: [
-                      buildIcon("vp-ic-persp", "camera", theme.textSecondary, 11),
+                      buildIcon("vp-ic-persp", "camera", theme.textSecondary, 9.5),
                       ...(compactToolbar
                         ? []
                         : [
@@ -2511,7 +2520,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       doc: "RenderViews.setMode",
                     },
                     style: {
-                      height: 20,
+                      height: 18,
                       padding: [0, compactToolbar ? 4 : 6],
                       borderRadius: 3,
                       backgroundColor: [0, 0, 0, 0],
@@ -2535,21 +2544,22 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       description: "控制 Scene 视口中 3D 变换坐标轴操纵器的显示状态。",
                     },
                     style: {
-                      height: 20,
-                      padding: [0, compactToolbar ? 5 : 6],
+                      height: 18,
+                      padding: [0, compactToolbar ? 4 : 6],
                       gap: 4,
                       flexDirection: "row",
                       alignItems: "center",
                       borderRadius: 3,
-                      backgroundColor: state.showGizmos ? theme.bgHover : [0, 0, 0, 0],
-                      hoverBackgroundColor: theme.bgSelected,
+                      backgroundColor: state.showGizmos ? theme.bgSurface : [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgHover,
+                      ...(state.showGizmos ? { borderColor: theme.border, borderWidth: 1 } : {}),
                     },
                     children: [
                       buildIcon(
                         "vp-ic-gizmos",
                         "grid",
                         state.showGizmos ? theme.accentHover : theme.textMuted,
-                        11,
+                        9.5,
                       ),
                       ...(compactToolbar
                         ? []
@@ -2592,6 +2602,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       padding: 1,
                       borderRadius: 3,
                       backgroundColor: toolStripBg,
+                      borderColor: theme.borderSubtle,
+                      borderWidth: 1,
                     },
                     children: toolButtons.map((t): UiNode => {
                       const active = state.sceneTool === t.id;
@@ -2600,20 +2612,21 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         kind: "button",
                         tooltip: t.tooltip,
                         style: {
-                          width: 22,
-                          height: 18,
+                          width: 20,
+                          height: 16,
                           alignItems: "center",
                           justifyContent: "center",
                           borderRadius: 2,
                           backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
                           hoverBackgroundColor: active ? theme.accent : theme.bgHover,
+                          ...(active ? { topHighlight: 0.08 } : {}),
                         },
                         children: [
                           buildIcon(
                             `editor-gizmo-ic-${t.id}`,
                             t.icon,
                             active ? [1, 1, 1, 1] : theme.textSecondary,
-                            11,
+                            9.5,
                           ),
                         ],
                         onClick: () => {
@@ -2627,7 +2640,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   {
                     id: "vp-sep-1",
                     kind: "box",
-                    style: { width: 1, height: 12, backgroundColor: theme.border },
+                    style: { width: 1, height: 11, backgroundColor: theme.border },
                   },
                   {
                     id: "vp-cam-speed-wrap",
@@ -2663,7 +2676,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         min: 0.25,
                         max: 3.0,
                         precision: 2,
-                        width: 42,
+                        width: 40,
                         tooltip: {
                           title: "相机速度 (Camera Speed)",
                           description:
@@ -2680,7 +2693,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   {
                     id: "vp-sep-2",
                     kind: "box",
-                    style: { width: 1, height: 12, backgroundColor: theme.border },
+                    style: { width: 1, height: 11, backgroundColor: theme.border },
                   },
                   {
                     id: "vp-btn-fps",
@@ -2691,23 +2704,24 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       shortcut: "Ctrl+Shift+H",
                     },
                     style: {
-                      height: 20,
+                      height: 18,
                       padding: [0, compactToolbar ? 4 : 6],
                       gap: 4,
                       flexDirection: "row",
                       alignItems: "center",
                       borderRadius: 3,
-                      backgroundColor: state.showFps ? theme.bgHover : [0, 0, 0, 0],
-                      hoverBackgroundColor: theme.bgSelected,
+                      backgroundColor: state.showFps ? theme.bgSurface : [0, 0, 0, 0],
+                      hoverBackgroundColor: theme.bgHover,
+                      ...(state.showFps ? { borderColor: theme.border, borderWidth: 1 } : {}),
                     },
                     children: [
                       {
                         id: "vp-fps-dot",
                         kind: "box",
                         style: {
-                          width: 5,
-                          height: 5,
-                          borderRadius: 3,
+                          width: 4,
+                          height: 4,
+                          borderRadius: 2,
                           backgroundColor: state.showFps ? statColor : theme.textMuted,
                         },
                       },
@@ -2754,10 +2768,10 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               interactive: false,
               style: {
                 position: "absolute",
-                right: 14,
-                top: 36,
-                width: 96,
-                height: 32,
+                right: 12,
+                top: 31,
+                width: 88,
+                height: 28,
                 zIndex: 75,
               },
               children: [
@@ -2769,8 +2783,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     position: "absolute",
                     left: 1,
                     top: 1,
-                    width: 96,
-                    fontSize: 13,
+                    width: 88,
+                    fontSize: 12,
                     fontFamily: "mono",
                     fontWeight: "bold",
                     textAlign: "right",
@@ -2785,8 +2799,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     position: "absolute",
                     left: 0,
                     top: 0,
-                    width: 96,
-                    fontSize: 13,
+                    width: 88,
+                    fontSize: 12,
                     fontFamily: "mono",
                     fontWeight: "bold",
                     textAlign: "right",
@@ -2800,9 +2814,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   style: {
                     position: "absolute",
                     left: 1,
-                    top: 16,
-                    width: 96,
-                    fontSize: 10.5,
+                    top: 15,
+                    width: 88,
+                    fontSize: 9.5,
                     fontFamily: "mono",
                     textAlign: "right",
                     color: [0, 0, 0, 0.85],
@@ -2815,9 +2829,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   style: {
                     position: "absolute",
                     left: 0,
-                    top: 15,
-                    width: 96,
-                    fontSize: 10.5,
+                    top: 14,
+                    width: 88,
+                    fontSize: 9.5,
                     fontFamily: "mono",
                     textAlign: "right",
                     color: statSubColor,
@@ -2836,9 +2850,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         return sceneNodes;
       }
 
-      // ── 3c. Unity Two-Column Project Browser (Borderless Tiles) ──
+      // ── 3c. Compact Two-Column Project Browser (Delicate Asset Tiles) ──
       if (tabId === "assets") {
-        const folderW = Math.min(160, Math.max(120, Math.round(rect.width * 0.19)));
+        const folderW = Math.min(148, Math.max(112, Math.round(rect.width * 0.175)));
         const gridPaneW = Math.max(160, rect.width - folderW - 1);
         const folders: readonly {
           readonly id: EditorAssetFolder;
@@ -2860,8 +2874,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           return ext === "ivfx";
         };
         const visibleAssets = assetLabels.filter(matchesFolder);
-        const tileW = 86;
-        const tileGap = 10;
+        const tileW = 68;
+        const tileGap = 6;
         const cols = Math.max(2, Math.floor((gridPaneW - 16 + tileGap) / (tileW + tileGap)));
         const rows: UiNode[] = [];
         for (let start = 0; start < visibleAssets.length; start += cols) {
@@ -2873,7 +2887,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             children: slice.map((path, idx): UiNode => {
               const ext = (path.split(".").pop() ?? "file").toUpperCase();
               const fileName = path.split("/").pop() ?? path;
-              const shortName = fileName.length > 12 ? `${fileName.slice(0, 10)}…` : fileName;
+              const shortName = fileName.length > 11 ? `${fileName.slice(0, 9)}…` : fileName;
               const accentColor: UiColor =
                 ext === "IVFX"
                   ? theme.warning
@@ -2894,9 +2908,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 },
                 style: {
                   width: tileW,
-                  height: 76,
-                  padding: 4,
-                  gap: 5,
+                  height: 62,
+                  padding: 3,
+                  gap: 4,
                   flexDirection: "column",
                   alignItems: "center",
                   justifyContent: "center",
@@ -2910,10 +2924,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     id: `asset-emblem-${start + idx}`,
                     kind: "box",
                     style: {
-                      width: 44,
-                      height: 44,
-                      borderRadius: 4,
+                      width: 36,
+                      height: 36,
+                      borderRadius: 5,
                       backgroundColor: theme.bgInput,
+                      borderColor: theme.borderSubtle,
+                      borderWidth: 1,
+                      topHighlight: 0.04,
                       alignItems: "center",
                       justifyContent: "center",
                     },
@@ -2928,7 +2945,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                               ? "brand"
                               : "folder",
                         accentColor,
-                        18,
+                        15,
                       ),
                     ],
                   },
@@ -2938,7 +2955,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     text: shortName,
                     style: {
                       fontSize: theme.fontSizeXs,
-                      color: theme.textPrimary,
+                      color: theme.textSecondary,
                       textAlign: "center",
                     },
                   },
@@ -2967,7 +2984,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 style: {
                   width: folderW,
                   height: rect.height,
-                  padding: [4, 0],
+                  padding: [4, 4],
+                  gap: 1,
                   flexDirection: "column",
                   backgroundColor: theme.bgSubtle,
                   flexShrink: 0,
@@ -2986,20 +3004,22 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     },
                     style: {
                       width: "100%",
-                      height: 22,
-                      padding: [0, 8, 0, 8 + f.depth * 14],
-                      gap: 6,
+                      height: 19,
+                      padding: [0, 6, 0, 6 + f.depth * 11],
+                      gap: 5,
+                      borderRadius: 3,
                       flexDirection: "row",
                       alignItems: "center",
                       backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
                       hoverBackgroundColor: active ? theme.bgSelected : theme.bgHover,
+                      ...(active ? { topHighlight: 0.05 } : {}),
                     },
                     children: [
                       buildIcon(
                         `proj-folder-ic-${f.id}`,
                         "folder",
                         active ? [1, 1, 1, 0.95] : theme.textSecondary,
-                        11,
+                        10,
                       ),
                       {
                         id: `proj-folder-lbl-${f.id}`,
@@ -3044,8 +3064,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     style: {
                       position: "relative",
                       width: "100%",
-                      height: 22,
-                      padding: [0, 10],
+                      height: 20,
+                      padding: [0, 8],
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
@@ -3058,7 +3078,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         kind: "text",
                         text:
                           state.assetFolder === "all" ? "Assets" : `Assets › ${activeFolderLabel}`,
-                        style: { fontSize: theme.fontSizeXs + 1, color: theme.textSecondary },
+                        style: { fontSize: theme.fontSizeXs + 0.5, color: theme.textSecondary },
                       },
                       {
                         id: "proj-crumb-cnt",
@@ -3247,8 +3267,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         });
       }
 
-      // ── 3i. Pure Unity Entity Inspector (Selected Object Components ONLY + Bottom Material Preview) ──
-      const previewH = rect.height > 320 ? 102 : 0;
+      // ── 3h. Precision Entity Inspector (Selected Object Components + Compact Material Preview) ──
+      const previewH = rect.height > 290 ? 84 : 0;
       const scrollH = Math.max(80, rect.height - previewH);
       const sections: UiNode[] = [];
       const sel = state.selectedEntity;
@@ -3283,19 +3303,32 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         const isCam = camComp !== undefined;
         const isMesh = meshComp !== undefined;
 
-        // Unity Object Header
+        // Compact Entity Header
         sections.push({
           id: "insp-entity-card",
           kind: "box",
           style: {
+            position: "relative",
             width: "100%",
-            padding: [8, 10],
-            gap: 6,
+            padding: [6, 8, 7, 8],
+            gap: 5,
             flexDirection: "column",
             backgroundColor: theme.bgSubtle,
             flexShrink: 0,
           },
           children: [
+            {
+              id: "insp-entity-line",
+              kind: "box",
+              style: {
+                position: "absolute",
+                left: 0,
+                bottom: 0,
+                width: "100%",
+                height: 1,
+                backgroundColor: theme.borderSubtle,
+              },
+            },
             {
               id: "insp-entity-top",
               kind: "box",
@@ -3304,19 +3337,19 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 6,
+                gap: 5,
               },
               children: [
                 {
                   id: "insp-entity-left",
                   kind: "box",
-                  style: { flexDirection: "row", alignItems: "center", gap: 7, flexGrow: 1 },
+                  style: { flexDirection: "row", alignItems: "center", gap: 6, flexGrow: 1 },
                   children: [
                     buildIcon(
                       "insp-entity-ic",
                       isCam ? "camera" : isMesh ? "mesh" : "node",
                       isCam ? theme.entityCam : isMesh ? theme.entityMesh : theme.entityNode,
-                      15,
+                      13,
                     ),
                     {
                       id: "insp-name-well",
@@ -3328,8 +3361,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                       },
                       style: {
                         flexGrow: 1,
-                        height: 22,
-                        padding: [0, 7],
+                        height: 20,
+                        padding: [0, 6],
                         flexDirection: "row",
                         alignItems: "center",
                         borderRadius: 3,
@@ -3365,15 +3398,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         description: "将位置归 (0,0,0)、旋转归零、缩放恢复为 (1,1,1)（可撤销）。",
                       },
                       style: {
-                        width: 22,
-                        height: 22,
+                        width: 20,
+                        height: 20,
                         alignItems: "center",
                         justifyContent: "center",
                         borderRadius: 3,
                         backgroundColor: [0, 0, 0, 0],
                         hoverBackgroundColor: theme.bgHover,
                       },
-                      children: [buildIcon("insp-ic-reset", "reset", theme.textSecondary, 11)],
+                      children: [buildIcon("insp-ic-reset", "reset", theme.textSecondary, 10)],
                       onClick: () => {
                         mutateTransformUndoable(sel, "Reset Transform", `reset-${sel}`, {
                           translation: [0, 0, 0],
@@ -3391,15 +3424,15 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                         shortcut: "Del",
                       },
                       style: {
-                        width: 22,
-                        height: 22,
+                        width: 20,
+                        height: 20,
                         alignItems: "center",
                         justifyContent: "center",
                         borderRadius: 3,
                         backgroundColor: [0, 0, 0, 0],
                         hoverBackgroundColor: theme.danger,
                       },
-                      children: [buildIcon("insp-ic-del", "trash", theme.textSecondary, 11)],
+                      children: [buildIcon("insp-ic-del", "trash", theme.textSecondary, 10)],
                       onClick: () => deleteSelectedEntity(w, state),
                     },
                   ],
@@ -3541,26 +3574,26 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
             tooltip,
             style: {
               width: "100%",
-              height: 22,
+              height: 20,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: 8,
+              gap: 6,
             },
             children: [
               {
                 id: `${id}-l`,
                 kind: "text",
                 text: label,
-                style: { width: 52, fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
+                style: { width: 46, fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
               },
               {
                 id: `${id}-v`,
                 kind: onClick ? "button" : "box",
                 style: {
                   flexGrow: 1,
-                  height: 20,
-                  padding: [0, 7],
+                  height: 19,
+                  padding: [0, 6],
                   flexDirection: "row",
                   alignItems: "center",
                   borderRadius: 3,
@@ -3575,7 +3608,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     kind: "text",
                     text: val,
                     style: {
-                      fontSize: theme.fontSizeXs + 1,
+                      fontSize: theme.fontSizeXs + 0.5,
                       fontFamily: "mono",
                       color: onClick ? theme.accentHover : theme.textPrimary,
                     },
@@ -3789,15 +3822,16 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               doc: "World.insert()",
             },
             style: {
-              width: "100%",
-              height: 24,
-              borderRadius: 3,
+              width: 144,
+              height: 22,
+              borderRadius: 4,
               backgroundColor:
                 state.openPopover === "add-component" ? theme.bgSelected : theme.bgSurface,
               hoverBackgroundColor:
                 state.openPopover === "add-component" ? theme.accent : theme.bgHover,
               borderColor: theme.border,
               borderWidth: 1,
+              topHighlight: 0.055,
               color: state.openPopover === "add-component" ? [1, 1, 1, 1] : theme.textPrimary,
               fontSize: theme.fontSizeSm - 0.5,
               textAlign: "center",
@@ -3929,12 +3963,13 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               kind: "box",
               style: {
                 width: "100%",
-                height: 22,
+                height: 20,
                 padding: [0, 8],
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
                 backgroundColor: theme.bgSurface,
+                topHighlight: 0.035,
                 flexShrink: 0,
               },
               children: [
@@ -3943,7 +3978,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   kind: "text",
                   text: state.material.name,
                   style: {
-                    fontSize: theme.fontSizeXs + 1,
+                    fontSize: theme.fontSizeXs + 0.5,
                     fontWeight: "semibold",
                     color: theme.textPrimary,
                   },
@@ -3957,9 +3992,9 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                     description: "切换到右侧 Material 面板调节着色器与 PBR 参数。",
                   },
                   style: {
-                    height: 16,
+                    height: 15,
                     padding: [0, 6],
-                    borderRadius: 2,
+                    borderRadius: 3,
                     backgroundColor: [0, 0, 0, 0],
                     hoverBackgroundColor: theme.bgHover,
                     color: theme.accentHover,
@@ -3975,8 +4010,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
               style: {
                 width: "100%",
                 flexGrow: 1,
-                padding: [0, 12],
-                gap: 12,
+                padding: [0, 10],
+                gap: 10,
                 flexDirection: "row",
                 alignItems: "center",
               },
@@ -3985,8 +4020,8 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
                   id: "insp-preview-sphere",
                   kind: "box",
                   style: {
-                    width: 60,
-                    height: 60,
+                    width: 48,
+                    height: 48,
                     backgroundColor: [
                       state.material.baseColor[0],
                       state.material.baseColor[1],
@@ -4090,7 +4125,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
     syncSceneCameraViewport(w, state, vpRect, windowId);
     syncSceneCameraOverride(w, state, windowId);
 
-    // ─── 4. Quiet Minimal Unity Status Bar (20px) ───
+    // ─── 4. Quiet Minimal Studio Status Bar (18px) ───
     const latestLog = state.logs[state.logs.length - 1] ?? "Ready";
     const statusBar: UiNode = {
       id: "editor-statusbar",
@@ -4101,7 +4136,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
         bottom: 0,
         width: "100%",
         height: statusBarH,
-        padding: [0, 8, 3, 8],
+        padding: [0, 8, 4, 8],
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
@@ -4114,7 +4149,7 @@ export function createGpuEditorPlugin(options: GpuEditorOptions = {}): Plugin {
           kind: "button",
           tooltip: { title: "最近日志", description: "点击打开 Console 控制台查看完整输出。" },
           style: {
-            height: 15,
+            height: 14,
             gap: 6,
             flexDirection: "row",
             alignItems: "center",

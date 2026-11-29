@@ -69,6 +69,16 @@ describe("Slate-style docking layout engine", () => {
     // Dragging the root horizontal splitter updates the split ratio via pointer capture.
     const tree = new UiTree(res.uiNode, 1280, 720);
     tree.layout();
+    expect(tree.findLayout("dock-header-left")?.height).toBe(23);
+    const activeTab = tree.findLayout("dock-tab-left-hierarchy");
+    const activeAccent = tree.findLayout("dock-tab-accent-left-hierarchy");
+    expect(activeTab).toBeDefined();
+    expect(activeAccent).toBeDefined();
+    if (activeTab && activeAccent) {
+      expect(activeAccent.x).toBe(activeTab.x + 4);
+      expect(activeAccent.width).toBeCloseTo(activeTab.width - 8, 2);
+      expect(activeAccent.height).toBe(1.5);
+    }
     const splitter = tree.findLayout("dock-split-root");
     expect(splitter).toBeDefined();
 

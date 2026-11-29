@@ -72,8 +72,8 @@ export function buildMaterialPanelUi(options: {
       style: {
         width: rect.width,
         height: rect.height,
-        padding: 10,
-        gap: 10,
+        padding: 8,
+        gap: 8,
         flexDirection: "column",
         alignItems: "stretch",
       },
@@ -194,8 +194,8 @@ export function buildMaterialPanelUi(options: {
           kind: "box",
           style: {
             width: "100%",
-            padding: 10,
-            gap: 8,
+            padding: 8,
+            gap: 6,
             flexDirection: "column",
             borderRadius: theme.radiusSm,
             backgroundColor: theme.bgSubtle,

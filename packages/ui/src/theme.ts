@@ -1,9 +1,9 @@
 import type { UiColor } from "./ui-tree.ts";
 
 /**
- * Semantic design tokens calibrated to Unity 6 Pro Dark and Unity Personal Light palettes:
- * disciplined neutral charcoal/silver surfaces, crisp 1px structural dividers, solid high-contrast
- * typography, and signature Unity Blue selection highlights.
+ * High-density precision studio design tokens calibrated to Unreal Engine 5.4 / Blender 4.2 /
+ * Linear aesthetics: deep obsidian-graphite elevation layers, translucent 1px specular hairlines,
+ * compact micro-typography, and refined studio cobalt accents.
  */
 export interface UiTheme {
   readonly name: string;
@@ -51,80 +51,80 @@ export interface UiTheme {
   readonly splitterSize: number;
 }
 
-/** Unity 6 Pro Dark — iconic neutral charcoal graphite with Unity Blue `#2C5D87` selection. */
+/** Precision Obsidian-Slate Studio Dark — deep cool graphite with translucent hairlines & cobalt highlights. */
 export const darkEditorTheme: UiTheme = {
   name: "icicle-dark",
-  bgCanvas: [0.098, 0.098, 0.098, 1], // #191919 outer gutters & splitters
-  bgPanel: [0.22, 0.22, 0.22, 1], // #383838 main docked panel body
-  bgHeader: [0.157, 0.157, 0.157, 1], // #282828 tab bars & main toolbar
-  bgSurface: [0.243, 0.243, 0.243, 1], // #3E3E3E component foldout headers & buttons
-  bgSurfaceAlt: [0.204, 0.204, 0.204, 1], // #343434 subtle zebra tree row
-  bgSubtle: [0.196, 0.196, 0.196, 1], // #323232 flat grouped sub-area
-  bgElevated: [0.184, 0.184, 0.184, 1], // #2F2F2F popovers, menus & node cards
-  bgInput: [0.165, 0.165, 0.165, 1], // #2A2A2A crisp sunken numeric & search field
-  bgHover: [0.278, 0.278, 0.278, 1], // #474747 clean hover state
-  bgActive: [0.173, 0.365, 0.529, 1], // #2C5D87 Unity pressed/active blue
-  bgSelected: [0.173, 0.365, 0.529, 1], // #2C5D87 Unity solid row selection blue
-  accent: [0.227, 0.475, 0.733, 1], // #3A79BB Unity 6 accent blue
-  accentHover: [0.31, 0.576, 0.855, 1], // #4F93DA bright focus blue
-  accentMuted: [0.227, 0.475, 0.733, 0.22],
-  border: [0.125, 0.125, 0.125, 1], // #202020 crisp 1px outline
-  borderSubtle: [0.157, 0.157, 0.157, 1], // #282828 flat hairline divider
-  borderFocus: [0.29, 0.56, 0.85, 1],
-  splitter: [0.105, 0.105, 0.105, 1], // #1B1B1B tight dark gutter
-  splitterHover: [0.227, 0.475, 0.733, 1],
-  shadowColor: [0.0, 0.0, 0.0, 0.55],
-  textPrimary: [0.863, 0.863, 0.863, 1], // #DCDCDC glare-free studio white
-  textSecondary: [0.71, 0.71, 0.71, 1], // #B5B5B5
-  textMuted: [0.53, 0.53, 0.53, 1], // #878787
-  danger: [0.88, 0.31, 0.31, 1],
-  warning: [0.92, 0.69, 0.22, 1],
-  success: [0.28, 0.74, 0.48, 1],
-  axisX: [0.89, 0.34, 0.34, 1],
-  axisY: [0.36, 0.78, 0.41, 1],
-  axisZ: [0.29, 0.58, 0.94, 1],
-  entityCam: [0.52, 0.74, 0.95, 1],
-  entityMesh: [0.46, 0.78, 0.84, 1],
-  entityNode: [0.72, 0.72, 0.72, 1],
+  bgCanvas: [0.063, 0.067, 0.075, 1], // #101113 deep obsidian gutters & status bar
+  bgPanel: [0.118, 0.124, 0.139, 1], // #1E2023 refined matte graphite panel body
+  bgHeader: [0.086, 0.09, 0.102, 1], // #16171A recessed studio header & tab bars
+  bgSurface: [0.151, 0.159, 0.18, 1], // #26282E tactile foldout headers & buttons
+  bgSurfaceAlt: [0.129, 0.136, 0.153, 1], // #212327 whisper-subtle zebra row
+  bgSubtle: [0.102, 0.108, 0.122, 1], // #1A1B1F grouped sub-areas & sidebars
+  bgElevated: [0.133, 0.141, 0.161, 1], // #222429 floating popovers, menus & modals
+  bgInput: [0.078, 0.084, 0.096, 1], // #141518 crisp sunken numeric & search wells
+  bgHover: [0.188, 0.198, 0.224, 1], // #303239 clean tactile hover
+  bgActive: [0.18, 0.42, 0.78, 1], // pressed cobalt
+  bgSelected: [0.155, 0.345, 0.625, 0.92], // refined studio cobalt selection
+  accent: [0.24, 0.53, 0.96, 1], // #3D87F5 crisp studio cobalt blue
+  accentHover: [0.42, 0.68, 1.0, 1], // luminous hover blue
+  accentMuted: [0.24, 0.53, 0.96, 0.18],
+  border: [1, 1, 1, 0.085], // delicate translucent edge hairline
+  borderSubtle: [1, 1, 1, 0.045], // ultra-fine structural divider
+  borderFocus: [0.34, 0.62, 1.0, 0.85],
+  splitter: [0.055, 0.059, 0.067, 1], // tight dark architectural seam
+  splitterHover: [0.24, 0.53, 0.96, 0.9],
+  shadowColor: [0.0, 0.0, 0.0, 0.62],
+  textPrimary: [0.885, 0.895, 0.915, 1], // #E2E4E9 crisp glare-free alabaster
+  textSecondary: [0.64, 0.66, 0.7, 1], // #A3A8B3
+  textMuted: [0.44, 0.46, 0.51, 1], // #707582
+  danger: [0.9, 0.32, 0.34, 1],
+  warning: [0.94, 0.72, 0.24, 1],
+  success: [0.28, 0.78, 0.5, 1],
+  axisX: [0.92, 0.34, 0.36, 1],
+  axisY: [0.34, 0.8, 0.44, 1],
+  axisZ: [0.3, 0.58, 0.96, 1],
+  entityCam: [0.48, 0.74, 0.98, 1],
+  entityMesh: [0.42, 0.8, 0.84, 1],
+  entityNode: [0.68, 0.71, 0.76, 1],
   fontSizeXs: 10,
-  fontSizeSm: 12,
-  fontSizeMd: 13,
-  fontSizeLg: 15,
+  fontSizeSm: 11,
+  fontSizeMd: 12,
+  fontSizeLg: 14,
   radiusSm: 3,
   radiusMd: 4,
-  radiusLg: 5,
-  rowHeight: 22,
-  headerHeight: 26,
+  radiusLg: 6,
+  rowHeight: 19,
+  headerHeight: 23,
   splitterSize: 2,
 };
 
-/** Unity 6 Personal Light — crisp neutral daylight silver grey with Unity Blue `#3A72B0`. */
+/** Porcelain-Slate Studio Light — clean architectural daylight surfaces with crisp dark hairlines. */
 export const lightEditorTheme: UiTheme = {
   ...darkEditorTheme,
   name: "icicle-light",
-  bgCanvas: [0.64, 0.64, 0.64, 1], // #A3A3A3 outer gutters
-  bgPanel: [0.8, 0.8, 0.8, 1], // #CCCCCC classic Unity light panel
-  bgHeader: [0.745, 0.745, 0.745, 1], // #BEBEBE tab bar & toolbar
-  bgSurface: [0.845, 0.845, 0.845, 1], // #D7D7D7 foldout headers & buttons
-  bgSurfaceAlt: [0.775, 0.775, 0.775, 1], // #C6C6C6 subtle zebra row
-  bgSubtle: [0.835, 0.835, 0.835, 1],
-  bgElevated: [0.87, 0.87, 0.87, 1],
-  bgInput: [0.94, 0.94, 0.94, 1], // #F0F0F0 crisp white-tinted input
-  bgHover: [0.73, 0.73, 0.73, 1],
-  bgActive: [0.227, 0.447, 0.69, 1],
-  bgSelected: [0.227, 0.447, 0.69, 1], // #3A72B0 Unity Light selection blue
-  accent: [0.227, 0.447, 0.69, 1],
-  accentHover: [0.16, 0.39, 0.65, 1],
-  accentMuted: [0.227, 0.447, 0.69, 0.16],
-  border: [0.58, 0.58, 0.58, 1],
-  borderSubtle: [0.68, 0.68, 0.68, 1],
-  borderFocus: [0.227, 0.447, 0.69, 1],
-  splitter: [0.56, 0.56, 0.56, 1],
-  shadowColor: [0.0, 0.0, 0.0, 0.24],
-  textPrimary: [0.08, 0.08, 0.08, 1], // #141414
-  textSecondary: [0.24, 0.24, 0.24, 1],
-  textMuted: [0.4, 0.4, 0.4, 1],
-  entityCam: [0.16, 0.44, 0.78, 1],
-  entityMesh: [0.12, 0.5, 0.58, 1],
-  entityNode: [0.32, 0.32, 0.32, 1],
+  bgCanvas: [0.82, 0.835, 0.86, 1],
+  bgPanel: [0.945, 0.952, 0.965, 1],
+  bgHeader: [0.875, 0.886, 0.905, 1],
+  bgSurface: [0.985, 0.988, 0.995, 1],
+  bgSurfaceAlt: [0.922, 0.931, 0.947, 1],
+  bgSubtle: [0.912, 0.922, 0.938, 1],
+  bgElevated: [0.985, 0.988, 0.995, 1],
+  bgInput: [1, 1, 1, 1],
+  bgHover: [0.86, 0.875, 0.9, 1],
+  bgActive: [0.18, 0.43, 0.82, 1],
+  bgSelected: [0.2, 0.46, 0.85, 0.94],
+  accent: [0.18, 0.45, 0.86, 1],
+  accentHover: [0.13, 0.37, 0.76, 1],
+  accentMuted: [0.18, 0.45, 0.86, 0.14],
+  border: [0.06, 0.08, 0.12, 0.13],
+  borderSubtle: [0.06, 0.08, 0.12, 0.065],
+  borderFocus: [0.18, 0.45, 0.86, 0.85],
+  splitter: [0.78, 0.798, 0.825, 1],
+  shadowColor: [0.04, 0.06, 0.1, 0.22],
+  textPrimary: [0.1, 0.11, 0.14, 1],
+  textSecondary: [0.3, 0.32, 0.37, 1],
+  textMuted: [0.48, 0.5, 0.56, 1],
+  entityCam: [0.16, 0.44, 0.82, 1],
+  entityMesh: [0.1, 0.52, 0.6, 1],
+  entityNode: [0.34, 0.37, 0.43, 1],
 };

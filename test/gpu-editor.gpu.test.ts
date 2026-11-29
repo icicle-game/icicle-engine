@@ -533,7 +533,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(fpsHud).toBeDefined();
     expect(compassEl).toBeDefined();
     if (vpToolbar && vpLeft && vpRight && viewModeBtn && moveToolBtn && fpsHud && compassEl) {
-      expect(vpToolbar.height).toBe(28);
+      expect(vpToolbar.height).toBe(25);
       expect(Math.abs(vpToolbar.y - vpRect.y)).toBeLessThanOrEqual(1);
       // View modes and transform tools share ONE single top row with zero horizontal overlap.
       expect(vpLeft.x + vpLeft.width).toBeLessThanOrEqual(vpRight.x);
@@ -786,6 +786,14 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
 
     await clickNode("dock-tab-inspector-group-material");
     expect(tree.findLayout("mat-swatch")).toBeDefined();
+    // Material Albedo Vec3 fields must fit cleanly inside mat-params-card at 960x540 with zero right overflow.
+    const matCard = tree.findLayout("mat-params-card");
+    const matAlbedoZ = tree.findLayout("mat-albedo-z");
+    expect(matCard).toBeDefined();
+    expect(matAlbedoZ).toBeDefined();
+    if (matCard && matAlbedoZ) {
+      expect(matAlbedoZ.x + matAlbedoZ.width).toBeLessThanOrEqual(matCard.x + matCard.width);
+    }
 
     await clickNode("dock-tab-bottom-group-assets");
     expect(tree.findLayout("proj-split")).toBeDefined();
@@ -804,9 +812,9 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(editorState.zenMode).toBe(false);
     expect(tree.findLayout("editor-hierarchy-tree")).toBeDefined();
 
-    // 4. Verify the 34px Studio Header is decluttered (no inline upscaler/scale/theme clutter, no Theme menu),
+    // 4. Verify the 30px Studio Header is decluttered (no inline upscaler/scale/theme clutter, no Theme menu),
     //    capture Editor UI pixels before upscaling, then enable FSR2 Performance (0.5x) inside Settings -> Rendering
-    //    and prove that the ENTIRE 34px header, Hierarchy, Project & Inspector remain bit-for-bit identical!
+    //    and prove that the ENTIRE 30px header, Hierarchy, Project & Inspector remain bit-for-bit identical!
     expect(tree.findLayout("editor-btn-upscale-menu")).toBeUndefined();
     expect(tree.findLayout("editor-btn-scale-menu")).toBeUndefined();
     expect(tree.findLayout("editor-btn-theme")).toBeUndefined();
@@ -853,7 +861,7 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     expect(viewUi?.renderSize).toBeUndefined();
     expect(viewUi?.viewport).toEqual([0, 0, 960, 540]);
 
-    // Close Settings modal, render upscaled frame, and verify ZERO pixel delta across the FULL 34px header,
+    // Close Settings modal, render upscaled frame, and verify ZERO pixel delta across the FULL 30px header,
     // Hierarchy, Inspector, and Project!
     await clickNode("editor-settings-close");
     expect(editorState.settingsOpen).toBe(false);
@@ -881,17 +889,17 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
         }
         return diffPixels;
       };
-      // Entire 34px Studio Header, Left Hierarchy, Bottom Project, and Right Inspector must be
+      // Entire 30px Studio Header, Left Hierarchy, Bottom Project, and Right Inspector must be
       // 100% pixel-identical (0 diffs)!
-      expect(checkRegionIdentical(0, 0, 960, 34)).toBe(0);
+      expect(checkRegionIdentical(0, 0, 960, 30)).toBe(0);
       expect(checkRegionIdentical(0, 90, 150, 340)).toBe(0);
       expect(checkRegionIdentical(0, 420, 720, 515)).toBe(0);
       expect(checkRegionIdentical(760, 90, 955, 515)).toBe(0);
     }
 
-    // Verify integrated frameless single-row 34px header, titlebar drag/double-click,
+    // Verify integrated frameless single-row 30px header, titlebar drag/double-click,
     // resize grips, non-overlap guarantees, and native window controls!
-    expect(tree.findLayout("editor-menubar")?.height).toBe(34);
+    expect(tree.findLayout("editor-menubar")?.height).toBe(30);
     expect(tree.findLayout("editor-topbar")).toBeUndefined();
 
     // Transport cluster must NEVER overlap Undo/Redo at 960px width.
@@ -903,13 +911,20 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
       expect(redoRect.x + redoRect.width).toBeLessThanOrEqual(transportRect.x);
     }
 
-    // Corner resize grip `ne` must NOT overlap `editor-win-close`.
+    // Corner resize grip `ne` must NOT overlap `editor-win-close`, and south grip `s` must NOT overlap `status-log-btn`.
     const closeRect = tree.findLayout("editor-win-close");
     const neGrip = tree.findLayout("editor-win-resize-ne");
+    const statusLogRect = tree.findLayout("status-log-btn");
+    const sGrip = tree.findLayout("editor-win-resize-s");
     expect(closeRect).toBeDefined();
     expect(neGrip).toBeDefined();
+    expect(statusLogRect).toBeDefined();
+    expect(sGrip).toBeDefined();
     if (closeRect && neGrip) {
       expect(closeRect.x + closeRect.width).toBeLessThanOrEqual(neGrip.x);
+    }
+    if (statusLogRect && sGrip) {
+      expect(statusLogRect.y + statusLogRect.height).toBeLessThanOrEqual(sGrip.y);
     }
 
     // All 8 resize grips exist while unmaximized.
@@ -1353,7 +1368,7 @@ test("GPU Editor omits native window controls and resize grips when host has no 
     expect(editorState).toBeDefined();
     if (!editorState) return;
     editorState.tree.layout();
-    expect(editorState.tree.findLayout("editor-menubar")?.height).toBe(34);
+    expect(editorState.tree.findLayout("editor-menubar")?.height).toBe(30);
     expect(editorState.tree.findLayout("editor-win-min")).toBeUndefined();
     expect(editorState.tree.findLayout("editor-win-max")).toBeUndefined();
     expect(editorState.tree.findLayout("editor-win-close")).toBeUndefined();
