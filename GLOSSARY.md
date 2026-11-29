@@ -253,7 +253,7 @@ Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服
 _Avoid_: Port file, Lock file, Discovery file
 
 **Host Method**:
-由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App；与 Inspection Method 共用同一个端点。
+由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App，以及操作 Host 的原生窗口与 Input Focus；与 Inspection Method 共用同一个端点。
 _Avoid_: Admin API, Shell command, App manager
 
 **Instance Id**:
@@ -297,6 +297,10 @@ _Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
 **Editor**:
 只通过 Inspection Protocol 和 Host Method 操作 App 的图形化编辑客户端；它能做的每件事，agent 用同样的调用也能做。
 _Avoid_: Studio, IDE, Inspector
+
+**Editor App**:
+Editor 的界面自己所在的 App，appId 为 `editor`；它的 World 只有界面状态，不装 Game、不载入 Scene，对别的 App 只发协议消息。
+_Avoid_: Editor World, Shell App, Editor Plugin
 
 **Project**:
 Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资产根目录和 Project Manifest。
@@ -408,6 +412,10 @@ _Avoid_: Attribute, Decorator, Annotation
 一个 `GPUDevice` 从创建到丢失的整段生命周期，连同创建时确定的 Capability Tier 与 Optional Feature；由 Host 提供的 GPU 入口创建，设备丢失后换一个新的 GPU Session。一个 App 的 GPU Session 按先后编号，这个序号叫 generation。
 _Avoid_: RHI, GPU Context, Renderer backend, Device wrapper
 
+**Shared Device**:
+Host 自己创建并借给它所有 App 的 GPU Session 的那一个 `GPUDevice`；App 不销毁它，丢失后由 Host 换一个新的再借出。
+_Avoid_: Global device, Editor device, Common GPU
+
 **Session Setup**:
 Plugin 登记的、从 GPU Session 造出渲染侧状态的一步；每个新 GPU Session 都按登记顺序把全部 Session Setup 重跑一遍，设备丢失后的整套重建就是这样完成的。
 _Avoid_: Device-lost handler, Reinit hook
@@ -455,8 +463,12 @@ _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering
 _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的那次渲染）
 
 **Window**:
-App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas，也可以只是渲染侧自己的纹理。
+App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas、原生窗口或 Window Texture，也可以只是渲染侧自己的纹理。
 _Avoid_: Viewport, Surface, Canvas, Render target
+
+**Window Texture**:
+Host 在 Shared Device 上为一个 App 的一个 Window 分配的呈现纹理，Editor App 把它当图像直接画进自己的界面，不回读、不传帧。
+_Avoid_: Render texture, Viewport texture, Shared texture, Frame stream
 
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
@@ -921,6 +933,10 @@ _Avoid_: Velocity buffer（除非专指粒子物理速度）, Flow map
 **Reactive Mask**:
 逐像素标示“当前帧内容应抑制历史帧复用程度”的单通道掩码，用于半透明粒子、动态离屏纹理与世界空间 3D UI 防止时域拖影。
 _Avoid_: Alpha mask, Transparency mask
+
+**Input Focus**:
+Host 当前把原生窗口的键盘与指针交给哪个 App 的哪个 Window；默认是 Editor App，Play 时可以交给 Game View 里的 Play App。
+_Avoid_: Mouse capture, Keyboard focus（那是界面控件的焦点）, Input target
 
 **Host Input**:
 由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标与输入法候选框回传通道。
