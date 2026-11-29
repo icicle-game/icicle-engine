@@ -52,6 +52,7 @@ import { fromAffine, invert, multiply, project } from "../forward-plus/view-math
 import { materialJsonSchema } from "../materials/material.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import type {
+  DeviceInfo,
   GpuProfiles,
   Picked,
   RenderFrameStats,
@@ -1113,6 +1114,32 @@ const frameStats = defineMethod({
   },
 });
 
+const deviceInfo = defineMethod({
+  id: "render.device_info",
+  summary:
+    "The GPU the App renders on: its adapter's vendor, architecture, device and description and whether it is a software fallback, the native graphics API the Host names (`unknown` when it does not), and the GPU Session's Capability Tier.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.raw<DeviceInfo>({ type: "object" }),
+  handle(_, app) {
+    const { session } = stateOf(liveRenderer(app));
+    const info = (session.device as GPUDevice & { readonly adapterInfo?: GPUAdapterInfo })
+      .adapterInfo;
+    return {
+      adapter: {
+        vendor: info?.vendor ?? "",
+        architecture: info?.architecture ?? "",
+        device: info?.device ?? "",
+        description: info?.description ?? "",
+        fallback:
+          (info as Optional<{ readonly isFallbackAdapter?: boolean }>)?.isFallbackAdapter ?? false,
+      },
+      backend: app.host.gpuBackend ?? "unknown",
+      tier: session.tier,
+    };
+  },
+});
+
 // Neither fails while the render side rebuilds: a failed read would end an rpc.subscribe subscription.
 const readGpuProfiles = defineMethod({
   id: "render.gpu_profiles",
@@ -1254,6 +1281,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       ready,
       graphSnapshot,
       frameStats,
+      deviceInfo,
       readGpuProfiles,
       setPassTiming,
       thumbnailMethod,

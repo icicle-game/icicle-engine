@@ -126,7 +126,7 @@ test("a Window added with render.add_window gets its own View Override, View, sc
     [expect.stringMatching(/^camera-/), "main", [96, 64]],
     ["view-override:b", "b", [48, 32]],
   ]);
-  expect(info.windows).toEqual([
+  expect(info.windows).toMatchObject([
     { id: "main", size: [96, 64], enabled: true, presented: false, grid: null },
     { id: "b", size: [48, 32], enabled: true, presented: false, grid: null },
   ]);
@@ -175,7 +175,7 @@ test("a Window added with render.add_window gets its own View Override, View, sc
   expect(renderer.frames).toBe(frames + 2);
   const disabled = await client.call("render.view_info", {});
   expect(disabled.views.map((v) => v.window)).toEqual(["main"]);
-  expect(disabled.windows[1]).toEqual({
+  expect(disabled.windows[1]).toMatchObject({
     id: "b",
     size: [40, 30],
     enabled: false,
@@ -199,7 +199,7 @@ test("a Window without a View Override has no View, so its screenshot says to se
   const info = await client.call("render.view_info", {});
   expect(info.views.map((v) => v.window)).toEqual(["main"]);
   // Without a size it takes the main Window's.
-  expect(info.windows[1]).toEqual({
+  expect(info.windows[1]).toMatchObject({
     id: "b",
     size: [96, 64],
     enabled: true,

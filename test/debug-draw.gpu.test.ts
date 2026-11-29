@@ -202,3 +202,62 @@ test("a Debug Draw layer stays until it is set again: null clears it from the ne
   ).rejects.toMatchObject({ kind: "icicle.invalid_params" });
   await app.dispose();
 });
+
+test("render.debug_draw fills mesh shapes, depth-tested ones hidden behind the scene, and draws lines `width` pixels wide", async () => {
+  const { app, client, shot } = await start("acme.path");
+  await client.call("render.debug_draw", {
+    layer: "handles",
+    shapes: [
+      {
+        kind: "mesh",
+        positions: [
+          [-1.5, 0.2, 0],
+          [1.5, 0.2, 0],
+          [1.5, 1, 0],
+          [-1.5, 1, 0],
+        ],
+        indices: [0, 1, 2, 0, 2, 3],
+        color: red,
+      },
+      {
+        kind: "mesh",
+        positions: [
+          [-1.5, -0.2, 0],
+          [0, -1.2, 0],
+          [1.5, -0.2, 0],
+        ],
+        color: green,
+        depthTest: false,
+      },
+      {
+        kind: "polyline",
+        points: [
+          [-2, -1.6, 0],
+          [2, -1.6, 0],
+        ],
+        color: blue,
+        width: 5,
+        depthTest: false,
+      },
+    ],
+  });
+  const { image } = await shot();
+  const at = (x: number, y: number) => [
+    ...image.data.subarray(4 * (y * 64 + x), 4 * (y * 64 + x) + 4),
+  ];
+  const [r, g, b] = [
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+    [51, 102, 255, 255],
+  ];
+
+  // About 15 pixels to the meter around the center (32, 32), y up; the wall covers x < 32.
+  expect(at(47, 23)).toEqual(r);
+  expect(at(17, 23)).not.toEqual(r);
+  expect(at(32, 39)).toEqual(g);
+  expect(at(25, 37)).toEqual(g);
+  const wide = Array.from({ length: 64 }, (_, y) => at(48, y)).filter((p) => `${p}` === `${b}`);
+  expect(wide.length).toBeGreaterThanOrEqual(4);
+  expect(wide.length).toBeLessThanOrEqual(6);
+  await app.dispose();
+});

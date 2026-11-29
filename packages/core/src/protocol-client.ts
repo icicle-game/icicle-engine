@@ -33,6 +33,10 @@ export interface InspectionMethods {
       executor: string;
       threads: number;
       paused?: boolean;
+      /** The Steps the App has run. */
+      frame: number;
+      /** The simulated seconds those Steps covered. */
+      time: number;
     };
   };
   // The Host answers host.* itself, on the same endpoint as its Apps.
@@ -295,6 +299,20 @@ export interface InspectionMethods {
     /** Lists every file by default. */
     params: { prefix?: Optional<string> };
     result: { paths: string[] };
+  };
+  /** A batch starts with the first request while none runs and ends when the last one finishes. */
+  "asset.jobs": {
+    params: Record<never, never>;
+    result: {
+      /** Requests reading their bytes: from Baked Data, a plain file, or an import of the source file. */
+      importing: number;
+      /** Requests decoding their bytes into the Asset's data. */
+      baking: number;
+      /** Requests of the running batch that finished; 0 between batches. */
+      done: number;
+      /** The requests of the running, or else the last, batch that failed. */
+      failed: { path: string; error: string }[];
+    };
   };
   "asset.info": {
     /** A reference string, `"<Asset Kind>:<Asset Path>"`. */

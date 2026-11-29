@@ -72,6 +72,8 @@ export interface Host {
   readonly timeOrigin?: number;
   /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
   readonly gpu?: GPU;
+  /** The native graphics API under `gpu`, such as `vulkan`, `metal` or `d3d12`; absent when unknown. */
+  readonly gpuBackend?: Optional<string>;
   /**
    * The Shared Device the Host lends every App's GPU Session instead of `gpu`; the App never
    * destroys it. After it is lost the Host lends a new one, which each App borrows as it rebuilds.

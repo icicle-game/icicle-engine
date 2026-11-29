@@ -26,6 +26,7 @@ export {
   AssetEvent,
   type AssetHandle,
   type AssetInfo,
+  type AssetJobs,
   type AssetKind,
   AssetKindKind,
   type AssetManifest,

@@ -3,6 +3,7 @@ import {
   createInspectionClient,
   definePlugin,
   InspectionPlugin,
+  SceneId,
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -41,6 +42,21 @@ test("render.set_highlight rejects when the App has no RenderViews", async () =>
     kind: "icicle.bad_state",
     message: "The App renders nothing: its Host has no GPU.",
   });
+  await app.dispose();
+});
+
+test("render.set_highlight takes Entities by number or Scene Id, and rejects one that names no live Entity at its index", async () => {
+  const { app, client } = await start();
+  const crate = app.world.spawn([SceneId, "crate"]);
+  await expect(
+    client.call("render.set_highlight", { entities: [crate, "crate"] }),
+  ).resolves.toEqual({});
+  await expect(
+    client.call("render.set_highlight", { entities: [crate, "crat"] }),
+  ).rejects.toMatchObject({ kind: "icicle.no_entity", path: "entities[1]", candidates: ["crate"] });
+  await expect(
+    client.call("render.set_highlight", { entities: [crate + 1] }),
+  ).rejects.toMatchObject({ kind: "icicle.no_entity", path: "entities[0]" });
   await app.dispose();
 });
 

@@ -41,6 +41,7 @@ import {
   type ViewUpscalerInfo,
   viewModes,
   type WindowInfo,
+  type WindowUpscaling,
 } from "../protocol.ts";
 import {
   Camera,
@@ -730,6 +731,17 @@ const upscaleQualities = [
   "ultraPerformance",
 ] as const;
 
+/** A Window's requested upscaling, its defaults filled in; off when none was requested. */
+function requestedUpscaling(options: Optional<UpscalingOptions>): WindowUpscaling {
+  return {
+    enabled: options?.enabled ?? false,
+    backend: options?.backend ?? "auto",
+    quality: options?.quality ?? "quality",
+    ...(options?.renderScale !== undefined ? { renderScale: options.renderScale } : {}),
+    sharpness: options?.sharpness ?? 0,
+  };
+}
+
 const viewInfo = defineMethod({
   id: "render.view_info",
   summary:
@@ -779,6 +791,13 @@ const viewInfo = defineMethod({
         enabled: schema.boolean(),
         presented: schema.boolean(),
         grid: gridSchema,
+        upscaling: schema.object({
+          enabled: schema.boolean(),
+          backend: schema.enum(...upscaleBackends),
+          quality: schema.enum(...upscaleQualities),
+          renderScale: schema.optional(schema.number()),
+          sharpness: schema.number(),
+        }),
       }),
     ),
   }),
@@ -818,6 +837,7 @@ const viewInfo = defineMethod({
         enabled,
         presented: presented !== undefined,
         grid: rendered.grids.get(id) ?? null,
+        upscaling: requestedUpscaling(rendered.upscalingSetting(id)),
       })),
     };
   },

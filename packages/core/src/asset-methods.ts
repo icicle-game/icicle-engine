@@ -61,6 +61,20 @@ export const assetMethods: readonly DefinedMethod[] = [
     handle: async ({ prefix = "" }, app) => ({ paths: await storeOf(app).list(prefix) }),
   }),
   defineMethod({
+    id: "asset.jobs",
+    summary:
+      "Counts the Asset loads and reloads under way: those reading their bytes, from Baked Data, a plain file or an import of the source file (importing), and those decoding them (baking); how many of the running batch finished (done, 0 once none runs); and the Asset Paths and errors of those that failed in the running batch, or else the last one.",
+    effect: "read",
+    params: schema.empty(),
+    result: schema.object({
+      importing: schema.integer(),
+      baking: schema.integer(),
+      done: schema.integer(),
+      failed: schema.array(schema.object({ path: schema.string(), error: schema.string() })),
+    }),
+    handle: (_, app) => storeOf(app).jobs(),
+  }),
+  defineMethod({
     id: "asset.info",
     summary:
       "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",

@@ -115,6 +115,8 @@ test("app.info reports whether the Driver has paused the App, and each change re
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: expect.any(Number),
+    time: expect.any(Number),
     paused: false,
   });
   await client.call("app.pause");
@@ -124,6 +126,8 @@ test("app.info reports whether the Driver has paused the App, and each change re
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: expect.any(Number),
+    time: expect.any(Number),
     paused: true,
   });
   await client.call("app.resume");
@@ -139,6 +143,8 @@ test("an App no Driver drives has no paused in app.info", async () => {
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: expect.any(Number),
+    time: expect.any(Number),
   });
 });
 

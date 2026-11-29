@@ -53,7 +53,7 @@ test("a View Override on another Window adds that Window's own View, leaving the
   ]);
   const info = await client.call("render.view_info", {});
   expect(info.views[1]).toMatchObject({ camera: null, target: "window", size: [2, 2] });
-  expect(info.windows).toEqual([
+  expect(info.windows).toMatchObject([
     { id: "main", size: [4, 2], enabled: true, presented: false, grid: null },
     { id: "b", size: [2, 2], enabled: true, presented: false, grid: null },
   ]);
@@ -122,5 +122,33 @@ test("a camera with a Window other than main, or a Window that does not exist, i
       candidates: ["b"],
     });
   }
+  await app.dispose();
+});
+
+test("render.view_info gives each Window the upscaling render.set_upscaling requested", async () => {
+  const { app, client } = await start();
+  const upscaling = async () =>
+    (await client.call("render.view_info", {})).windows.map((w) => [w.id, w.upscaling]);
+  const off = { enabled: false, backend: "auto", quality: "quality", sharpness: 0 };
+
+  expect(await upscaling()).toEqual([
+    ["main", off],
+    ["b", off],
+  ]);
+  await client.call("render.set_upscaling", {
+    window: "b",
+    enabled: true,
+    backend: "wgsl-fsr",
+    renderScale: 0.5,
+  });
+  expect(await upscaling()).toEqual([
+    ["main", off],
+    [
+      "b",
+      { enabled: true, backend: "wgsl-fsr", quality: "quality", renderScale: 0.5, sharpness: 0 },
+    ],
+  ]);
+  await client.call("render.set_upscaling", { window: "b", enabled: false });
+  expect((await upscaling())[1]).toEqual(["b", off]);
   await app.dispose();
 });

@@ -87,6 +87,10 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     get gpu() {
       return createNodeGpu({ adapter, unsafeApis });
     },
+    // The API Dawn picks first on each platform, the software adapter's too.
+    gpuBackend: ({ linux: "vulkan", darwin: "metal", win32: "d3d12" } as Record<string, string>)[
+      process.platform
+    ],
     ...(threads && {
       spawnTaskWorker(lifeline) {
         const n = ++spawned;

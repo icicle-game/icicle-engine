@@ -44,6 +44,8 @@ test("a client's endpoint answers Host Methods itself and passes every other met
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: expect.any(Number),
+    time: expect.any(Number),
   });
 });
 

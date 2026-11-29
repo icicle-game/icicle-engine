@@ -131,6 +131,8 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: 0,
+    time: 0,
   });
   expect(await connect().client.call("app.info")).toEqual({
     instance: expect.any(String),
@@ -138,7 +140,20 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: 0,
+    time: 0,
   });
+});
+
+test("app.info counts the Steps run and the simulated seconds they covered", async () => {
+  const app = createApp({ plugins: [InspectionPlugin] });
+  await app.start();
+  const info = () => createInspectionClient(serveInspection(app)).call("app.info");
+  expect(await info()).toMatchObject({ frame: 0, time: 0 });
+  app.step(0.25);
+  app.step(0.5);
+  expect(await info()).toMatchObject({ frame: 2, time: 0.75 });
+  await app.dispose();
 });
 
 test("app.info reports the seed the App was built with", async () => {
@@ -192,6 +207,8 @@ test("app.info reports the threads Systems run on: the Task Pool Workers of the 
     seed: 0,
     executor: "parallel",
     threads: 3,
+    frame: 0,
+    time: 0,
   });
   await parallel.dispose();
   expect(await connect().client.call("app.info")).toEqual({
@@ -200,6 +217,8 @@ test("app.info reports the threads Systems run on: the Task Pool Workers of the 
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: 0,
+    time: 0,
   });
 });
 
@@ -213,6 +232,8 @@ test("app.info names the Host the App runs on", async () => {
     host: "browser",
     executor: "single",
     threads: 1,
+    frame: 0,
+    time: 0,
   });
 });
 

@@ -117,7 +117,7 @@ interface Image {
   readonly data: Uint8Array;
 }
 
-async function start(clock?: Host["now"], gpu: GPU = navigator.gpu) {
+async function start(clock?: Host["now"], gpu: GPU = navigator.gpu, more: Partial<Host> = {}) {
   ids.clear();
   const written = new Map<string, Image>();
   const host: Host = {
@@ -130,6 +130,7 @@ async function start(clock?: Host["now"], gpu: GPU = navigator.gpu) {
       written.set(path, image);
     },
     ...(clock && { now: clock }),
+    ...more,
   };
   const app = createApp({
     plugins: [InspectionPlugin, Game],
@@ -534,6 +535,27 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   expect(await client.call("render.frame_stats")).toEqual(stats);
   expect(worldHash(app.world).hash).toBe(hash);
   await app.dispose();
+});
+
+test("render.device_info gives the GPU Session's adapter, the graphics API the Host names, and the Capability Tier", async () => {
+  const adapter = (await navigator.gpu.requestAdapter())?.info as GPUAdapterInfo;
+  const { app, client } = await start(undefined, navigator.gpu, { gpuBackend: "vulkan" });
+  expect(await client.call("render.device_info")).toEqual({
+    adapter: {
+      vendor: adapter.vendor,
+      architecture: adapter.architecture,
+      device: adapter.device,
+      description: adapter.description,
+      fallback: (adapter as GPUAdapterInfo & { isFallbackAdapter: boolean }).isFallbackAdapter,
+    },
+    backend: "vulkan",
+    tier: app.world.resource(Renderer)?.session.tier,
+  });
+  await app.dispose();
+
+  const unnamed = await start();
+  expect(await unnamed.client.call("render.device_info")).toMatchObject({ backend: "unknown" });
+  await unnamed.app.dispose();
 });
 
 test("FramePacing holds the real-time Driver back while two frames are in flight, counting each ask, and never while rendering is disabled", async () => {

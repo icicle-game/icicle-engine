@@ -1,10 +1,12 @@
 import {
   defineMethod,
   type Entity,
+  entityRef,
   GlobalTransform,
   type MethodOf,
   type ObjectResource,
   type Optional,
+  resolveEntity,
   schema,
   type World,
 } from "@icicle-engine/core";
@@ -279,10 +281,10 @@ export function highlight(): {
   const method = defineMethod({
     id: "render.set_highlight",
     summary:
-      "Sets the Highlight: the Entities every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears it. Each call replaces the entities, color and windows. The World is unchanged.",
+      "Sets the Highlight: the Entities, by number or Scene Id, every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears it. Each call replaces the entities, color and windows. The World is unchanged.",
     effect: "control",
     params: schema.object({
-      entities: schema.array(schema.integer()),
+      entities: schema.array(entityRef),
       /** Straight RGBA, each 0 to 1, written to the target as it is; orange by default. */
       color: schema.optional(
         schema.raw<number[]>(
@@ -300,7 +302,7 @@ export function highlight(): {
     handle(params, app) {
       const views = viewsOf(app);
       params.windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
-      entities = params.entities;
+      entities = params.entities.map((ref, i) => resolveEntity(app.world, ref, `entities[${i}]`));
       color = params.color ?? orange;
       windows = params.windows && new Set(params.windows);
       return {};

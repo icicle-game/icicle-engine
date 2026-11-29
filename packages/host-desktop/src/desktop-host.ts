@@ -395,6 +395,7 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     ...(base.files ? { files: base.files } : {}),
     ...(base.writeImage ? { writeImage: base.writeImage } : {}),
     ...(base.spawnTaskWorker ? { spawnTaskWorker: base.spawnTaskWorker } : {}),
+    ...(base.gpuBackend ? { gpuBackend: base.gpuBackend } : {}),
     get gpu(): GPU {
       return base.gpu as GPU;
     },
