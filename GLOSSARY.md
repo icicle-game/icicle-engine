@@ -434,6 +434,30 @@ _Avoid_: String table, Resource bundle, Translation file, Localization strings
 按标题、所在菜单或 id 搜索并运行可见 Editor Command 的弹出列表。
 _Avoid_: Quick open, Command bar, Omnibox, Launcher
 
+**Quick Pick**:
+Editor Command 向用户要一个选项时弹出的可搜索列表，与 Command Palette 是同一个浮层，列的是选项而不是命令（主题、Layout、Scene、父项）。
+_Avoid_: Picker, Chooser, Selector dialog
+
+**When Clause**:
+写在 Editor Command 上的条件表达式，按 Editor 当前的界面状态（焦点所在的 Panel、是否在编辑文本、Play 状态、选择数量）决定它的 Shortcut 是否生效、是否出现在 Command Palette；它不决定命令能否运行。
+_Avoid_: Context condition, Keybinding scope, Precondition
+
+**Scrub**:
+在数值字段的标签或本体上按住横向拖动来连续改值的手势。
+_Avoid_: Drag number, Slide, Ladder
+
+**Drop Recipe**:
+把某一类 Asset 拖进视口或 Hierarchy 时，Editor 据以生成 Entity 或改写被落下的 Entity 的规则。
+_Avoid_: Spawn template, Prefab, Drop handler
+
+**Status Receipt**:
+命令完成后写在状态栏里、几秒后消失的一句过去时回执，用于效果在屏幕上看不见的操作。
+_Avoid_: Toast, Notification, Status message
+
+**Toast**:
+Editor 右下角浮出的短消息卡片，只用于失败、必须知道的后台结果和需要用户选择的事；成功的操作不弹 Toast。
+_Avoid_: Notification, Snackbar, Popup, Alert
+
 **Field Hint**:
 Component Schema 字段上给编辑客户端的显示提示，如颜色空间、滑条区间；不改变存储，也不参与校验。
 _Avoid_: Attribute, Decorator, Annotation
