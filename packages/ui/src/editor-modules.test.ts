@@ -12,7 +12,10 @@ import {
 import { EditorUndoStack } from "./editor-undo.ts";
 import { buildVfxGraphPanelUi, createDefaultVfxGraph } from "./editor-vfx-graph.ts";
 import { UiInteractionController } from "./interaction.ts";
+import { testTokens } from "./tokens/test-tokens.ts";
 import { UiTree } from "./ui-tree.ts";
+
+const t = testTokens();
 
 describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)", () => {
   test("EditorUndoStack executes, coalesces continuous drags, undoes and redoes cleanly", () => {
@@ -74,6 +77,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     let deltaX = 0;
     let planeMoves = 0;
     const nodes = buildTransformGizmoUi({
+      t,
       view,
       viewportRect: { x: 0, y: 0, width: 800, height: 600 },
       mode: "translate",
@@ -160,6 +164,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     // Rotate mode renders 3D perspective-projected orthogonal rings with hemisphere depth cueing and drags Z ring.
     let rotZ = 0;
     const rotNodes = buildTransformGizmoUi({
+      t,
       view,
       viewportRect: { x: 0, y: 0, width: 800, height: 600 },
       mode: "rotate",
@@ -183,6 +188,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     // Scale mode renders 3D shaded cubes (2+ faces visible on off-axis tip cubes) and supports center uniform scale handle.
     let uniformScale = 0;
     const scaleNodes = buildTransformGizmoUi({
+      t,
       view,
       viewportRect: { x: 0, y: 0, width: 800, height: 600 },
       mode: "scale",
@@ -228,6 +234,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     };
     const planeHits: string[] = [];
     const angledMoveNodes = buildTransformGizmoUi({
+      t,
       view: angledView,
       viewportRect: { x: 0, y: 0, width: 800, height: 600 },
       mode: "translate",
@@ -293,6 +300,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     // Angled Scale mode: single-axis X/Y/Z drags work cleanly!
     const scaleAxes = new Set<string>();
     const angledScaleNodes = buildTransformGizmoUi({
+      t,
       view: angledView,
       viewportRect: { x: 0, y: 0, width: 800, height: 600 },
       mode: "scale",
@@ -330,6 +338,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     expect(mid?.scale).toEqual([1.5, 1.5, 1.5]);
 
     const tlNodes = buildTimelinePanelUi({
+      t,
       state: tl,
       rect: { x: 0, y: 0, width: 640, height: 140 },
       canRecordKey: true,
@@ -350,6 +359,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     // VFX Graph drag node + edit param.
     const vfx = createDefaultVfxGraph();
     const vfxNodes = buildVfxGraphPanelUi({
+      t,
       state: vfx,
       rect: { x: 0, y: 0, width: 820, height: 180 },
       onMutate: () => {},
@@ -403,6 +413,7 @@ describe("GPU Editor core modules (Undo, Gizmo, Timeline, VFX Graph, Material)",
     // Material panel shading model switch.
     const mat = createDefaultMaterialState();
     const matNodes = buildMaterialPanelUi({
+      t,
       state: mat,
       rect: { x: 0, y: 0, width: 520, height: 160 },
       onChange: () => {},

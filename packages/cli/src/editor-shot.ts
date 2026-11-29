@@ -26,12 +26,10 @@ import {
   nodeHost,
   projectInputs,
 } from "@icicle-engine/host-node";
-import { createPieEditorSession, type GpuEditorState } from "@icicle-engine/ui";
+import { BUILTIN_THEMES, createPieEditorSession, type GpuEditorState } from "@icicle-engine/ui";
 
 /** The 3D Project Template, which `--demo` shoots. */
 export const demoProject: string = fileURLToPath(new URL("../../../templates/3d", import.meta.url));
-
-type Theme = "dark" | "light";
 
 /** Puts the Editor into a named state through its state, never through UI node ids. */
 const states: Readonly<
@@ -65,7 +63,7 @@ export const editorShotStates: readonly string[] = Object.keys(states);
 export const editorShotUsage: string = `Usage: icicle editor-shot <projectDir> | --demo --out <dir> [options]
 Renders the GPU Editor headless, text by FreeType from system fonts, to <out>/<theme>-<state>.png.
   --demo                       shoot the 3D Project Template
-  --theme dark|light|all       default all
+  --theme <id>[,<id>]|all      default all; built-in ids: ${BUILTIN_THEMES.map((t) => t.id).join(", ")}
   --size <width>x<height>      default 1600x900
   --state <state>[,<state>]    default default; one of ${editorShotStates.join(", ")}
   --adapter software|hardware  default software
@@ -93,7 +91,8 @@ function checkStates(names: readonly string[]): void {
 export interface EditorShotOptions {
   readonly project: string;
   readonly out: string;
-  readonly themes: readonly Theme[];
+  /** Built-in Theme ids. */
+  readonly themes: readonly string[];
   readonly states: readonly string[];
   readonly width: number;
   readonly height: number;
@@ -103,7 +102,7 @@ export interface EditorShotOptions {
 /** Shoots each theme in each state, each in a fresh Editor session, and lists the PNGs. */
 export async function shootEditor(
   options: EditorShotOptions,
-): Promise<{ theme: Theme; state: string; path: string }[]> {
+): Promise<{ theme: string; state: string; path: string }[]> {
   checkStates(options.states);
   const inputs = await projectInputs<AppInputs>({ game: options.project });
   const game = await loadGame(inputs.game);
@@ -205,13 +204,12 @@ export async function editorShot(
   if (values.out === undefined) throw bad("Name the output directory with --out.");
   const size = /^(\d+)x(\d+)$/.exec(values.size);
   if (!size) throw bad(`--size takes <width>x<height>, not "${values.size}".`);
-  const themes: readonly Theme[] =
-    values.theme === "all"
-      ? ["dark", "light"]
-      : values.theme === "dark" || values.theme === "light"
-        ? [values.theme]
-        : [];
-  if (themes.length === 0) throw bad(`--theme must be dark, light or all, not "${values.theme}".`);
+  const ids = BUILTIN_THEMES.map((t) => t.id);
+  const themes = values.theme === "all" ? ids : values.theme.split(",");
+  const unknown = themes.find((id) => !ids.includes(id));
+  if (unknown !== undefined) {
+    throw bad(`--theme takes all or built-in theme ids (${ids.join(", ")}), not "${unknown}".`);
+  }
   const adapter = values.adapter;
   if (adapter !== "software" && adapter !== "hardware") {
     throw bad(`--adapter must be software or hardware, not "${adapter}".`);

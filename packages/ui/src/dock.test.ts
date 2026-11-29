@@ -8,7 +8,10 @@ import {
   setDockSplitRatio,
 } from "./dock.ts";
 import { UiInteractionController } from "./interaction.ts";
+import { testTokens } from "./tokens/test-tokens.ts";
 import { UiTree } from "./ui-tree.ts";
+
+const t = testTokens();
 
 describe("Slate-style docking layout engine", () => {
   const sampleDock = (): DockNode => ({
@@ -49,6 +52,7 @@ describe("Slate-style docking layout engine", () => {
   test("computes panel rects, switches tabs, closes tabs, and splits/moves tabs immutably", () => {
     let dock = sampleDock();
     const res = buildDockUi({
+      t,
       root: dock,
       bounds: { x: 0, y: 30, width: 1280, height: 690 },
       renderPanel: () => [],
@@ -69,7 +73,7 @@ describe("Slate-style docking layout engine", () => {
     // Dragging the root horizontal splitter updates the split ratio via pointer capture.
     const tree = new UiTree(res.uiNode, 1280, 720);
     tree.layout();
-    expect(tree.findLayout("dock-header-left")?.height).toBe(23);
+    expect(tree.findLayout("dock-header-left")?.height).toBe(32);
     const activeTab = tree.findLayout("dock-tab-left-hierarchy");
     const activeAccent = tree.findLayout("dock-tab-accent-left-hierarchy");
     expect(activeTab).toBeDefined();

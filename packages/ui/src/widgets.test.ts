@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { UiInteractionController } from "./interaction.ts";
+import { testTokens } from "./tokens/test-tokens.ts";
 import { UiTree } from "./ui-tree.ts";
 import {
   buildCheckbox,
@@ -11,10 +12,13 @@ import {
   type TreeItemSpec,
 } from "./widgets.ts";
 
+const t = testTokens();
+
 describe("engine editor GPU UI widget suite", () => {
   test("dragNumber and vec3Field adjust values via horizontal pointer capture drag with Shift fine-tuning", () => {
     let vec: readonly [number, number, number] = [1, 2, 3];
     const root = buildVec3Field({
+      t,
       id: "pos",
       label: "Position",
       value: vec,
@@ -77,6 +81,7 @@ describe("engine editor GPU UI widget suite", () => {
     // Test min/max clamp on standalone dragNumber.
     let scalar = 0.5;
     const numNode = buildDragNumber({
+      t,
       id: "alpha",
       value: scalar,
       min: 0,
@@ -136,6 +141,7 @@ describe("engine editor GPU UI widget suite", () => {
 
     const makeTree = () => {
       const node = buildTreeView({
+        t,
         id: "scene-tree",
         items,
         selectedId: selected,
@@ -155,22 +161,23 @@ describe("engine editor GPU UI widget suite", () => {
     };
 
     const t1 = makeTree();
-    // 240px / 19px = ~13 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
+    // 240px / 24px = 10 rows + 2 overscan -> far fewer than 2,000 nodes in paintList!
     expect(t1.paintList.length).toBeLessThan(140);
 
-    // Indentation guide lines align cleanly under parent chevron (left: 9 + d * 14) and stay inside 18px pill.
+    // Indentation guide lines align cleanly under parent chevron (left: 9 + d * 14) and stay inside the 23px pill (24px row).
     const nestedGuide = t1.findLayout("scene-tree-guide-entity-2-1");
     const nestedRow = t1.findLayout("scene-tree-row-entity-2");
     expect(nestedGuide).toBeDefined();
     expect(nestedRow).toBeDefined();
     if (nestedGuide && nestedRow) {
       expect(nestedGuide.x - nestedRow.x).toBe(23);
-      expect(nestedGuide.height).toBe(18);
+      expect(nestedGuide.height).toBe(23);
     }
 
     // Narrow tree width (< 12px) clamps row pill width cleanly to >= 0 without negative layout.
     const narrowTree = new UiTree(
       buildTreeView({
+        t,
         id: "narrow-tree",
         items: items.slice(0, 3),
         selectedId: "entity-0",
@@ -186,7 +193,7 @@ describe("engine editor GPU UI widget suite", () => {
     narrowTree.layout();
     expect(narrowTree.findLayout("narrow-tree-row-entity-0")?.width).toBeGreaterThanOrEqual(0);
 
-    // Regression: high-density 19px row pitch stays strictly invariant across all scroll offsets.
+    // Regression: the 24px row pitch stays strictly invariant across all scroll offsets.
     for (const offset of [0, 11, 137, 1200, 18000]) {
       scrollY = offset;
       const scrolled = makeTree();
@@ -195,11 +202,11 @@ describe("engine editor GPU UI widget suite", () => {
         .sort((a, b) => a.y - b.y);
       expect(visibleRows.length).toBeGreaterThanOrEqual(8);
       for (let i = 0; i < visibleRows.length; i++) {
-        expect(visibleRows[i]?.height).toBe(18);
+        expect(visibleRows[i]?.height).toBe(23);
         expect(visibleRows[i]?.node.style?.borderRadius).toBeGreaterThanOrEqual(3);
         if (i > 0) {
           const pitch = (visibleRows[i]?.y ?? 0) - (visibleRows[i - 1]?.y ?? 0);
-          expect(pitch).toBe(19);
+          expect(pitch).toBe(24);
         }
       }
     }
@@ -252,6 +259,7 @@ describe("engine editor GPU UI widget suite", () => {
     let checked = false;
 
     const { bar, overlay } = buildMenuBar({
+      t,
       id: "top-menu",
       menus: [
         {
@@ -266,6 +274,7 @@ describe("engine editor GPU UI widget suite", () => {
       },
     });
     const cb = buildCheckbox({
+      t,
       id: "vis",
       label: "Visible",
       checked,
@@ -273,7 +282,7 @@ describe("engine editor GPU UI widget suite", () => {
         checked = next;
       },
     });
-    const prof = buildProfilerBar({ id: "p0", label: "icicle.upscale", valueMs: 1.42 });
+    const prof = buildProfilerBar({ t, id: "p0", label: "icicle.upscale", valueMs: 1.42 });
 
     const tree = new UiTree(
       {

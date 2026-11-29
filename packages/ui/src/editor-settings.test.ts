@@ -1,10 +1,14 @@
 import { describe, expect, test } from "vitest";
 import {
+  BUILTIN_THEMES,
   buildSettingsModalUi,
   type EditorSettingsCategory,
+  initialEditorTokens,
   UiInteractionController,
   UiTree,
 } from "./index.ts";
+
+const t = initialEditorTokens({});
 
 describe("Editor Settings modal", () => {
   test("renders categorized studio settings across Appearance, Rendering, Scene View, and Shortcuts", () => {
@@ -19,7 +23,8 @@ describe("Editor Settings modal", () => {
         viewportHeight: 720,
         physicalWidth: 1280,
         physicalHeight: 720,
-        themeName: "dark",
+        themeId: "glacier",
+        t,
         uiScale: 1.0,
         tooltipDelayMs: 220,
         upscaleBackend: "none",
@@ -97,7 +102,12 @@ describe("Editor Settings modal", () => {
 
     const appearanceTree = buildFor("appearance");
     expect(appearanceTree.findLayout("editor-settings-modal")).toBeDefined();
-    click(appearanceTree, "editor-settings-theme-light");
+    for (const theme of BUILTIN_THEMES) {
+      expect(appearanceTree.findLayout(`editor-settings-theme-${theme.id}`)?.node.text).toBe(
+        theme.name,
+      );
+    }
+    click(appearanceTree, "editor-settings-theme-glacier-light");
     click(appearanceTree, "editor-settings-scale-125");
     click(appearanceTree, "editor-settings-tip-0");
     click(appearanceTree, "editor-settings-reset-layout");
@@ -127,7 +137,7 @@ describe("Editor Settings modal", () => {
     click(shortcutsTree, "editor-settings-close");
 
     expect(actions).toEqual([
-      "theme:light",
+      "theme:glacier-light",
       "scale:1.25",
       "tip:0",
       "reset-layout",
@@ -159,7 +169,8 @@ describe("Editor Settings modal", () => {
       viewportHeight: 600,
       physicalWidth: 1000,
       physicalHeight: 600,
-      themeName: "dark",
+      themeId: "glacier",
+      t,
       uiScale: 1.0,
       tooltipDelayMs: 220,
       upscaleBackend: "none",

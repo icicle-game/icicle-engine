@@ -1134,12 +1134,12 @@ test("self-hosted GPU Editor docks panels, edits live ECS Transform via Vec3 scr
     await clickNode("cmd-action-settings");
     expect(editorState.settingsOpen).toBe(true);
 
-    // Appearance controls: Light / Dark theme + Tooltip Delay.
+    // Appearance controls: built-in themes + Tooltip Delay.
     await clickNode("editor-settings-cat-appearance");
-    await clickNode("editor-settings-theme-light");
-    expect(editorState.theme.name).toBe("icicle-light");
-    await clickNode("editor-settings-theme-dark");
-    expect(editorState.theme.name).toBe("icicle-dark");
+    await clickNode("editor-settings-theme-glacier-light");
+    expect(editorState.tokens.theme.id).toBe("glacier-light");
+    await clickNode("editor-settings-theme-glacier");
+    expect(editorState.tokens.theme.id).toBe("glacier");
     await clickNode("editor-settings-tip-500");
     expect(editorState.tooltipDelayMs).toBe(500);
     await clickNode("editor-settings-tip-0");

@@ -1,7 +1,7 @@
 import type { Entity, Optional } from "@icicle-engine/core";
 import { buildIcon } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import { type DesignTokens, stateColor } from "./tokens/tokens.ts";
 import type { UiNode, UiVectorStroke } from "./ui-tree.ts";
 
 export interface TimelineKeyframe {
@@ -111,9 +111,9 @@ export function buildTimelinePanelUi(options: {
   readonly onTogglePlay: () => void;
   readonly onStop: () => void;
   readonly onRecordKey: () => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): readonly UiNode[] {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const { state, rect } = options;
   const labelW = 128;
   const rulerW = Math.max(100, rect.width - labelW - 12);
@@ -131,7 +131,7 @@ export function buildTimelinePanelUi(options: {
         [tx, 22],
       ],
       width: 1,
-      color: major ? theme.textMuted : theme.border,
+      color: major ? t.color.text.tertiary : t.color.border.default,
     });
   }
 
@@ -146,7 +146,7 @@ export function buildTimelinePanelUi(options: {
       gap: 6,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgHeader,
+      backgroundColor: t.color.surface.app,
     },
     children: [
       {
@@ -158,7 +158,7 @@ export function buildTimelinePanelUi(options: {
           bottom: 0,
           width: "100%",
           height: 1,
-          backgroundColor: theme.border,
+          backgroundColor: t.color.border.default,
         },
       },
       {
@@ -174,15 +174,19 @@ export function buildTimelinePanelUi(options: {
           gap: 5,
           flexDirection: "row",
           alignItems: "center",
-          borderRadius: theme.radiusSm,
-          backgroundColor: state.playing ? theme.success : theme.bgSurface,
-          hoverBackgroundColor: theme.bgHover,
+          borderRadius: t.radius.sm,
+          backgroundColor: state.playing ? t.color.status.successMuted : t.color.surface.raised,
+          hoverBackgroundColor: stateColor(
+            state.playing ? t.color.status.successMuted : t.color.surface.raised,
+            "hover",
+            t,
+          ),
         },
         children: [
           buildIcon(
             "timeline-ic-play",
             state.playing ? "pause" : "play",
-            state.playing ? [1, 1, 1, 1] : theme.textPrimary,
+            state.playing ? t.color.status.success : t.color.text.primary,
             11,
           ),
           {
@@ -190,8 +194,8 @@ export function buildTimelinePanelUi(options: {
             kind: "text",
             text: state.playing ? "Pause" : "Play",
             style: {
-              fontSize: theme.fontSizeSm - 1,
-              color: state.playing ? [1, 1, 1, 1] : theme.textPrimary,
+              fontSize: t.type.body.fontSize,
+              color: state.playing ? t.color.status.success : t.color.text.primary,
             },
           },
         ],
@@ -209,11 +213,11 @@ export function buildTimelinePanelUi(options: {
           height: 22,
           alignItems: "center",
           justifyContent: "center",
-          borderRadius: theme.radiusSm,
-          backgroundColor: theme.bgSurface,
-          hoverBackgroundColor: theme.bgHover,
+          borderRadius: t.radius.sm,
+          backgroundColor: t.color.surface.raised,
+          hoverBackgroundColor: stateColor(t.color.surface.raised, "hover", t),
         },
-        children: [buildIcon("timeline-ic-stop", "stop", theme.textSecondary, 11)],
+        children: [buildIcon("timeline-ic-stop", "stop", t.color.text.secondary, 11)],
         onClick: options.onStop,
       },
       {
@@ -232,16 +236,16 @@ export function buildTimelinePanelUi(options: {
           gap: 5,
           flexDirection: "row",
           alignItems: "center",
-          borderRadius: theme.radiusSm,
-          backgroundColor: options.canRecordKey ? theme.accent : theme.bgSurface,
-          hoverBackgroundColor: theme.accentHover,
+          borderRadius: t.radius.sm,
+          backgroundColor: options.canRecordKey ? t.color.accent.solid : t.color.surface.raised,
+          hoverBackgroundColor: stateColor(t.color.accent.solid, "hover", t),
           opacity: options.canRecordKey ? 1 : 0.45,
         },
         children: [
           buildIcon(
             "timeline-ic-key",
             "plus",
-            options.canRecordKey ? [1, 1, 1, 1] : theme.textMuted,
+            options.canRecordKey ? t.color.text.onAccent : t.color.text.tertiary,
             11,
           ),
           {
@@ -249,8 +253,8 @@ export function buildTimelinePanelUi(options: {
             kind: "text",
             text: "Key",
             style: {
-              fontSize: theme.fontSizeSm - 1,
-              color: options.canRecordKey ? [1, 1, 1, 1] : theme.textMuted,
+              fontSize: t.type.body.fontSize,
+              color: options.canRecordKey ? t.color.text.onAccent : t.color.text.tertiary,
             },
           },
         ],
@@ -261,9 +265,9 @@ export function buildTimelinePanelUi(options: {
         kind: "text",
         text: `${state.time.toFixed(2)}s / ${state.duration.toFixed(1)}s  ·  ${state.tracks.length} tracks`,
         style: {
-          fontSize: theme.fontSizeSm - 1,
+          fontSize: t.type.body.fontSize,
           fontFamily: "mono",
-          color: theme.textSecondary,
+          color: t.color.text.secondary,
           margin: [0, 0, 0, 8],
         },
       },
@@ -279,7 +283,7 @@ export function buildTimelinePanelUi(options: {
       height: 24,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.bgSubtle,
+      backgroundColor: t.color.surface.input,
     },
     children: [
       {
@@ -291,7 +295,7 @@ export function buildTimelinePanelUi(options: {
           bottom: 0,
           width: "100%",
           height: 1,
-          backgroundColor: theme.border,
+          backgroundColor: t.color.border.default,
         },
       },
       {
@@ -305,8 +309,8 @@ export function buildTimelinePanelUi(options: {
         style: {
           width: labelW,
           padding: [0, 10],
-          fontSize: theme.fontSizeXs,
-          color: theme.textMuted,
+          fontSize: t.type.caption.fontSize,
+          color: t.color.text.tertiary,
         },
       },
       {
@@ -317,7 +321,7 @@ export function buildTimelinePanelUi(options: {
           position: "relative",
           width: rulerW,
           height: 22,
-          backgroundColor: theme.bgInput,
+          backgroundColor: t.color.surface.input,
           cursor: "ew-resize",
         },
         vectorPaths: tickStrokes,
@@ -339,7 +343,7 @@ export function buildTimelinePanelUi(options: {
               top: 0,
               width: 2.5,
               height: 22,
-              backgroundColor: theme.warning,
+              backgroundColor: t.color.status.warning,
             },
           },
         ],
@@ -355,7 +359,7 @@ export function buildTimelinePanelUi(options: {
       height: 24,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: idx % 2 === 1 ? theme.bgSurfaceAlt : [0, 0, 0, 0],
+      backgroundColor: idx % 2 === 1 ? t.color.surface.raised : [0, 0, 0, 0],
     },
     children: [
       {
@@ -365,15 +369,20 @@ export function buildTimelinePanelUi(options: {
         style: {
           width: labelW,
           padding: [0, 10],
-          fontSize: theme.fontSizeSm - 1,
+          fontSize: t.type.body.fontSize,
           fontFamily: "mono",
-          color: theme.textSecondary,
+          color: t.color.text.secondary,
         },
       },
       {
         id: `timeline-track-lane-${track.entity}`,
         kind: "box",
-        style: { position: "relative", width: rulerW, height: 22, backgroundColor: theme.bgPanel },
+        style: {
+          position: "relative",
+          width: rulerW,
+          height: 22,
+          backgroundColor: t.color.surface.panel,
+        },
         children: [
           {
             id: `timeline-track-needle-${track.entity}`,
@@ -384,7 +393,12 @@ export function buildTimelinePanelUi(options: {
               top: 0,
               width: 1.5,
               height: 22,
-              backgroundColor: [theme.warning[0], theme.warning[1], theme.warning[2], 0.45],
+              backgroundColor: [
+                t.color.status.warning[0],
+                t.color.status.warning[1],
+                t.color.status.warning[2],
+                0.45,
+              ],
             },
           },
           ...track.keyframes.map((kf, kfIdx) => ({
@@ -396,9 +410,9 @@ export function buildTimelinePanelUi(options: {
               top: 7,
               width: 8,
               height: 8,
-              borderRadius: 4,
-              backgroundColor: theme.warning,
-              borderColor: theme.bgCanvas,
+              borderRadius: t.radius.sm,
+              backgroundColor: t.color.status.warning,
+              borderColor: t.color.surface.app,
               borderWidth: 1,
             },
           })),

@@ -1,7 +1,8 @@
 import type { Optional, UpscaleQuality, UpscalerKind } from "@icicle-engine/core";
 import type { ViewMode } from "@icicle-engine/render";
 import { buildIcon, type EditorIconName } from "./icons.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import { BUILTIN_THEMES } from "./tokens/theme.ts";
+import { type DesignTokens, stateColor } from "./tokens/tokens.ts";
 import type { UiNode, UiTooltip } from "./ui-tree.ts";
 import { buildCheckbox, buildDragNumber, buildScrollView } from "./widgets.ts";
 
@@ -13,7 +14,8 @@ export interface BuildSettingsModalOptions {
   readonly viewportHeight: number;
   readonly physicalWidth: number;
   readonly physicalHeight: number;
-  readonly themeName: "dark" | "light";
+  /** Active Theme id. */
+  readonly themeId: string;
   readonly uiScale: number;
   readonly tooltipDelayMs: number;
   readonly upscaleBackend: "none" | "auto" | UpscalerKind;
@@ -29,10 +31,10 @@ export interface BuildSettingsModalOptions {
   readonly sceneCameraPosition: readonly [number, number, number];
   readonly scrollY?: Optional<number>;
   readonly onScroll?: Optional<(nextScrollY: number) => void>;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
   readonly onSelectCategory: (category: EditorSettingsCategory) => void;
   readonly onClose: () => void;
-  readonly onSetTheme: (theme: "dark" | "light") => void;
+  readonly onSetTheme: (themeId: string) => void;
   readonly onSetUiScale: (scale: number) => void;
   readonly onSetTooltipDelay: (delayMs: number) => void;
   readonly onResetLayout: () => void;
@@ -239,7 +241,7 @@ function buildSettingRow(
   id: string,
   label: string,
   control: UiNode,
-  theme: UiTheme,
+  t: DesignTokens,
   tooltip?: UiTooltip,
 ): UiNode {
   return {
@@ -263,8 +265,8 @@ function buildSettingRow(
         style: {
           width: 148,
           flexShrink: 0,
-          fontSize: theme.fontSizeSm - 0.5,
-          color: theme.textSecondary,
+          fontSize: t.type.body.fontSize,
+          color: t.color.text.secondary,
         },
       },
       {
@@ -283,11 +285,11 @@ function buildSettingRow(
   };
 }
 
-function buildDivider(id: string, theme: UiTheme): UiNode {
+function buildDivider(id: string, t: DesignTokens): UiNode {
   return {
     id,
     kind: "box",
-    style: { width: "100%", height: 1, backgroundColor: theme.borderSubtle, margin: [2, 0] },
+    style: { width: "100%", height: 1, backgroundColor: t.color.border.subtle, margin: [2, 0] },
   };
 }
 
@@ -301,7 +303,7 @@ function buildSegmented<T extends string | number>(
   }[],
   activeValue: T,
   onSelect: (value: T) => void,
-  theme: UiTheme,
+  t: DesignTokens,
   width?: number,
 ): UiNode {
   return {
@@ -312,8 +314,8 @@ function buildSegmented<T extends string | number>(
       padding: 2,
       gap: 2,
       flexDirection: "row",
-      borderRadius: 4,
-      backgroundColor: theme.bgInput,
+      borderRadius: t.radius.sm,
+      backgroundColor: t.color.surface.input,
     },
     children: items.map((item): UiNode => {
       const active =
@@ -329,11 +331,13 @@ function buildSegmented<T extends string | number>(
           flexGrow: 1,
           height: 22,
           padding: [0, 6],
-          borderRadius: 3,
-          backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-          hoverBackgroundColor: active ? theme.accent : theme.bgHover,
-          color: active ? [1, 1, 1, 1] : theme.textSecondary,
-          fontSize: theme.fontSizeXs + 0.5,
+          borderRadius: t.radius.sm,
+          backgroundColor: active ? t.color.selection.focused : [0, 0, 0, 0],
+          hoverBackgroundColor: active
+            ? stateColor(t.color.selection.focused, "hover", t)
+            : t.color.state.hover,
+          color: active ? t.color.text.primary : t.color.text.secondary,
+          fontSize: t.type.caption.fontSize,
           fontWeight: active ? "semibold" : "normal",
           textAlign: "center",
         },
@@ -348,7 +352,7 @@ function buildSegmented<T extends string | number>(
  * consolidates Appearance, Rendering/Upscaling, Scene View, and Shortcuts out of the top chrome.
  */
 export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const modalW = Math.min(680, Math.max(280, options.viewportWidth - 24));
   const modalH = Math.min(460, Math.max(200, options.viewportHeight - 48));
   const modalX = Math.max(12, Math.round((options.viewportWidth - modalW) * 0.5));
@@ -372,34 +376,33 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
     const logW = Math.max(320, Math.round(options.physicalWidth / options.uiScale));
     const logH = Math.max(200, Math.round(options.physicalHeight / options.uiScale));
     contentNodes.push(
-      buildSettingRow(
-        "settings-row-theme",
-        "Color Theme",
-        buildSegmented(
-          "settings-theme-seg",
-          [
-            {
-              id: "editor-settings-theme-dark",
-              value: "dark" as const,
-              label: "Dark",
-              tooltip: { title: "深色主题", description: "黑曜石冷灰高密度工作室配色。" },
-            },
-            {
-              id: "editor-settings-theme-light",
-              value: "light" as const,
-              label: "Light",
-              tooltip: { title: "浅色主题", description: "陶瓷灰日间高对比工作室配色。" },
-            },
-          ],
-          options.themeName,
-          options.onSetTheme,
-          theme,
-          168,
-        ),
-        theme,
-        { title: "颜色主题", description: "切换编辑器整体深色或浅色外观。" },
-      ),
-      buildDivider("settings-div-a1", theme),
+      {
+        // Theme names are too long to share a row with the label, so the picker gets the full width.
+        id: "settings-row-theme",
+        kind: "box",
+        tooltip: { title: "颜色主题", description: "切换内置主题；所有颜色由主题种子推导。" },
+        style: { width: "100%", padding: [3, 0], gap: t.space[2], flexDirection: "column" },
+        children: [
+          {
+            id: "settings-row-theme-lbl",
+            kind: "text",
+            text: "Color Theme",
+            style: { fontSize: t.type.body.fontSize, color: t.color.text.secondary },
+          },
+          buildSegmented(
+            "settings-theme-seg",
+            BUILTIN_THEMES.map((theme) => ({
+              id: `editor-settings-theme-${theme.id}`,
+              value: theme.id,
+              label: theme.name,
+            })),
+            options.themeId,
+            options.onSetTheme,
+            t,
+          ),
+        ],
+      },
+      buildDivider("settings-div-a1", t),
       buildSettingRow(
         "settings-row-scale",
         "UI Scale",
@@ -420,9 +423,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           }),
           options.uiScale,
           options.onSetUiScale,
-          theme,
+          t,
         ),
-        theme,
+        t,
         {
           title: "全局界面缩放",
           description: "支持 75%–175% 独立缩放，与 3D 场景超采样完全隔离。",
@@ -436,13 +439,13 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
         style: {
           width: "100%",
           textAlign: "right",
-          fontSize: theme.fontSizeXs,
+          fontSize: t.type.caption.fontSize,
           fontFamily: "mono",
-          color: theme.textMuted,
+          color: t.color.text.tertiary,
           padding: [0, 0, 2, 0],
         },
       },
-      buildDivider("settings-div-a2", theme),
+      buildDivider("settings-div-a2", t),
       buildSettingRow(
         "settings-row-tip-delay",
         "Tooltip Delay",
@@ -470,13 +473,13 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           ],
           options.tooltipDelayMs,
           options.onSetTooltipDelay,
-          theme,
+          t,
           216,
         ),
-        theme,
+        t,
         { title: "悬浮提示延迟", description: "鼠标指向控件后显示中文文档说明的等待时长。" },
       ),
-      buildDivider("settings-div-a3", theme),
+      buildDivider("settings-div-a3", t),
       buildSettingRow(
         "settings-row-layout",
         "Workspace Layout",
@@ -491,17 +494,17 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           style: {
             height: 24,
             padding: [0, 12],
-            borderRadius: 3,
-            backgroundColor: theme.bgSurface,
-            hoverBackgroundColor: theme.bgHover,
-            borderColor: theme.border,
+            borderRadius: t.radius.sm,
+            backgroundColor: t.color.surface.raised,
+            hoverBackgroundColor: stateColor(t.color.surface.raised, "hover", t),
+            borderColor: t.color.border.default,
             borderWidth: 1,
-            color: theme.textPrimary,
-            fontSize: theme.fontSizeXs + 0.5,
+            color: t.color.text.primary,
+            fontSize: t.type.caption.fontSize,
           },
           onClick: options.onResetLayout,
         },
-        theme,
+        t,
       ),
     );
   } else if (options.category === "rendering") {
@@ -531,16 +534,20 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               doc: "RenderViews.setUpscaling",
             },
             style: {
-              fontSize: theme.fontSizeSm - 0.5,
+              fontSize: t.type.body.fontSize,
               fontWeight: "semibold",
-              color: theme.textPrimary,
+              color: t.color.text.primary,
             },
           },
           {
             id: "settings-upscale-res",
             kind: "text",
             text: options.upscaleResolutionLabel,
-            style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.textMuted },
+            style: {
+              fontSize: t.type.caption.fontSize,
+              fontFamily: "mono",
+              color: t.color.text.tertiary,
+            },
           },
         ],
       },
@@ -552,8 +559,8 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           padding: 4,
           gap: 2,
           flexDirection: "column",
-          borderRadius: 4,
-          backgroundColor: theme.bgInput,
+          borderRadius: t.radius.sm,
+          backgroundColor: t.color.surface.input,
         },
         children: UPSCALER_OPTIONS.map((u): UiNode => {
           const active = effectiveUpscaler === u.id;
@@ -568,9 +575,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              borderRadius: 3,
-              backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-              hoverBackgroundColor: active ? theme.accent : theme.bgHover,
+              borderRadius: t.radius.sm,
+              backgroundColor: active ? t.color.selection.focused : [0, 0, 0, 0],
+              hoverBackgroundColor: active
+                ? stateColor(t.color.selection.focused, "hover", t)
+                : t.color.state.hover,
             },
             children: [
               {
@@ -584,8 +593,8 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     style: {
                       width: 6,
                       height: 6,
-                      borderRadius: 3,
-                      backgroundColor: active ? [1, 1, 1, 1] : theme.textMuted,
+                      borderRadius: t.radius.sm,
+                      backgroundColor: active ? t.color.text.primary : t.color.text.tertiary,
                     },
                   },
                   {
@@ -593,9 +602,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     kind: "text",
                     text: u.title,
                     style: {
-                      fontSize: theme.fontSizeSm - 0.5,
+                      fontSize: t.type.body.fontSize,
                       fontWeight: active ? "semibold" : "normal",
-                      color: active ? [1, 1, 1, 1] : theme.textPrimary,
+                      color: active ? t.color.text.primary : t.color.text.primary,
                     },
                   },
                 ],
@@ -605,9 +614,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                 kind: "text",
                 text: u.tag,
                 style: {
-                  fontSize: theme.fontSizeXs,
+                  fontSize: t.type.caption.fontSize,
                   fontFamily: "mono",
-                  color: active ? [1, 1, 1, 0.88] : theme.textMuted,
+                  color: active ? t.color.text.secondary : t.color.text.tertiary,
                 },
               },
             ],
@@ -628,9 +637,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           })),
           options.upscaleQuality,
           (q) => options.onSetUpscaler(options.upscaleBackend, q),
-          theme,
+          t,
         ),
-        theme,
+        t,
         { title: "超采样画质档位", description: "决定 3D 视口内部渲染分辨率比例。" },
       ),
       buildSettingRow(
@@ -649,11 +658,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             description: "拖拽调节超采样锐化强度（0.00–1.00）。",
           },
           onChange: options.onSetSharpness,
-          theme,
+          t,
         }),
-        theme,
+        t,
       ),
-      buildDivider("settings-div-r1", theme),
+      buildDivider("settings-div-r1", t),
       buildSettingRow(
         "settings-row-viewmode",
         "Shading Mode",
@@ -666,9 +675,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           })),
           options.viewMode,
           options.onSetViewMode,
-          theme,
+          t,
         ),
-        theme,
+        t,
         {
           title: "着色视图模式",
           description: "切换主 3D 视口的着色调试输出模式。",
@@ -692,11 +701,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             description: "在 Scene 视口中显示选中实体的坐标轴操纵柄。",
           },
           onChange: options.onToggleGizmos,
-          theme,
+          t,
         }),
-        theme,
+        t,
       ),
-      buildDivider("settings-div-s0", theme),
+      buildDivider("settings-div-s0", t),
       buildSettingRow(
         "settings-row-fps",
         "Show FPS",
@@ -710,11 +719,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             shortcut: "Ctrl+Shift+H",
           },
           onChange: options.onToggleShowFps,
-          theme,
+          t,
         }),
-        theme,
+        t,
       ),
-      buildDivider("settings-div-s1", theme),
+      buildDivider("settings-div-s1", t),
       buildSettingRow(
         "settings-row-focus-game",
         "Focus Game on Play",
@@ -728,11 +737,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               "关闭时留在 Scene 视图并使用独立编辑相机观察运行态，绝不随游戏摄像机移动；开启后点 Play 自动切至 Game 视图。",
           },
           onChange: options.onToggleFocusGameOnPlay,
-          theme,
+          t,
         }),
-        theme,
+        t,
       ),
-      buildDivider("settings-div-s2", theme),
+      buildDivider("settings-div-s2", t),
       buildSettingRow(
         "settings-row-cam-speed",
         "Camera Speed",
@@ -749,11 +758,11 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             description: "调节 Scene 视口旋转、平移与滚轮缩放的灵敏度倍率。",
           },
           onChange: options.onSetSceneCameraSpeed,
-          theme,
+          t,
         }),
-        theme,
+        t,
       ),
-      buildDivider("settings-div-s3", theme),
+      buildDivider("settings-div-s3", t),
       buildSettingRow(
         "settings-row-reset-cam",
         "Scene Camera",
@@ -768,17 +777,17 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           style: {
             height: 24,
             padding: [0, 12],
-            borderRadius: 3,
-            backgroundColor: theme.bgSurface,
-            hoverBackgroundColor: theme.bgHover,
-            borderColor: theme.border,
+            borderRadius: t.radius.sm,
+            backgroundColor: t.color.surface.raised,
+            hoverBackgroundColor: stateColor(t.color.surface.raised, "hover", t),
+            borderColor: t.color.border.default,
             borderWidth: 1,
-            color: theme.textPrimary,
-            fontSize: theme.fontSizeXs + 0.5,
+            color: t.color.text.primary,
+            fontSize: t.type.caption.fontSize,
           },
           onClick: options.onResetSceneCamera,
         },
-        theme,
+        t,
       ),
       {
         id: "settings-cam-pos-meta",
@@ -787,9 +796,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
         style: {
           width: "100%",
           textAlign: "right",
-          fontSize: theme.fontSizeXs,
+          fontSize: t.type.caption.fontSize,
           fontFamily: "mono",
-          color: theme.textMuted,
+          color: t.color.text.tertiary,
         },
       },
     );
@@ -811,21 +820,25 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            borderRadius: 3,
-            backgroundColor: i % 2 === 0 ? theme.bgInput : [0, 0, 0, 0],
+            borderRadius: t.radius.sm,
+            backgroundColor: i % 2 === 0 ? t.color.surface.input : [0, 0, 0, 0],
           },
           children: [
             {
               id: `settings-sc-lbl-${i}`,
               kind: "text",
               text: item.action,
-              style: { fontSize: theme.fontSizeSm - 1, color: theme.textPrimary },
+              style: { fontSize: t.type.body.fontSize, color: t.color.text.primary },
             },
             {
               id: `settings-sc-key-${i}`,
               kind: "text",
               text: item.keys,
-              style: { fontSize: theme.fontSizeXs, fontFamily: "mono", color: theme.accentHover },
+              style: {
+                fontSize: t.type.caption.fontSize,
+                fontFamily: "mono",
+                color: t.color.accent.text,
+              },
             },
           ],
         }),
@@ -843,7 +856,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
       top: 0,
       width: "100%",
       height: "100%",
-      backgroundColor: [0, 0, 0, 0.45],
+      backgroundColor: t.color.scrim,
       zIndex: 420,
     },
     onClick: options.onClose,
@@ -860,14 +873,14 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           width: modalW,
           height: modalH,
           flexDirection: "column",
-          backgroundColor: theme.bgElevated,
-          borderColor: theme.border,
+          backgroundColor: t.color.surface.overlay,
+          borderColor: t.color.border.default,
           borderWidth: 1,
-          borderRadius: 6,
+          borderRadius: t.radius.md,
           topHighlight: 0.035,
           shadowBlur: 28,
           shadowOffsetY: 10,
-          shadowColor: theme.shadowColor,
+          shadowColor: t.color.shadow.color,
           overflow: "clip",
         },
         children: [
@@ -882,7 +895,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              backgroundColor: theme.bgHeader,
+              backgroundColor: t.color.surface.app,
               topHighlight: 0.04,
             },
             children: [
@@ -891,15 +904,15 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                 kind: "box",
                 style: { flexDirection: "row", alignItems: "center", gap: 7 },
                 children: [
-                  buildIcon("editor-settings-ic", "settings", theme.accent, 11.5),
+                  buildIcon("editor-settings-ic", "settings", t.color.accent.base, 11.5),
                   {
                     id: "editor-settings-title",
                     kind: "text",
                     text: `Settings  /  ${activeCat.label}`,
                     style: {
-                      fontSize: theme.fontSizeSm,
+                      fontSize: t.type.body.fontSize,
                       fontWeight: "semibold",
-                      color: theme.textPrimary,
+                      color: t.color.text.primary,
                     },
                   },
                 ],
@@ -914,9 +927,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                     kind: "text",
                     text: "Ctrl+,",
                     style: {
-                      fontSize: theme.fontSizeXs,
+                      fontSize: t.type.caption.fontSize,
                       fontFamily: "mono",
-                      color: theme.textMuted,
+                      color: t.color.text.tertiary,
                     },
                   },
                   {
@@ -928,12 +941,12 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                       height: 20,
                       alignItems: "center",
                       justifyContent: "center",
-                      borderRadius: 3,
+                      borderRadius: t.radius.sm,
                       backgroundColor: [0, 0, 0, 0],
-                      hoverBackgroundColor: theme.bgHover,
+                      hoverBackgroundColor: t.color.state.hover,
                     },
                     children: [
-                      buildIcon("editor-settings-close-ic", "close", theme.textSecondary, 10),
+                      buildIcon("editor-settings-close-ic", "close", t.color.text.secondary, 10),
                     ],
                     onClick: options.onClose,
                   },
@@ -944,7 +957,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
           {
             id: "editor-settings-hdr-line",
             kind: "box",
-            style: { width: "100%", height: 1, backgroundColor: theme.borderSubtle },
+            style: { width: "100%", height: 1, backgroundColor: t.color.border.subtle },
           },
           // Two-column Body (Category Sidebar + Settings Form)
           {
@@ -961,7 +974,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                   padding: 7,
                   gap: 2,
                   flexDirection: "column",
-                  backgroundColor: theme.bgSubtle,
+                  backgroundColor: t.color.surface.input,
                 },
                 children: CATEGORIES.map((cat): UiNode => {
                   const active = cat.id === options.category;
@@ -976,16 +989,18 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                       gap: 7,
                       flexDirection: "row",
                       alignItems: "center",
-                      borderRadius: 4,
-                      backgroundColor: active ? theme.bgSelected : [0, 0, 0, 0],
-                      hoverBackgroundColor: active ? theme.accent : theme.bgHover,
+                      borderRadius: t.radius.sm,
+                      backgroundColor: active ? t.color.selection.focused : [0, 0, 0, 0],
+                      hoverBackgroundColor: active
+                        ? stateColor(t.color.selection.focused, "hover", t)
+                        : t.color.state.hover,
                       ...(active ? { topHighlight: 0.06 } : {}),
                     },
                     children: [
                       buildIcon(
                         `settings-cat-ic-${cat.id}`,
                         cat.icon,
-                        active ? [1, 1, 1, 1] : theme.textSecondary,
+                        active ? t.color.text.primary : t.color.text.secondary,
                         10.5,
                       ),
                       {
@@ -993,9 +1008,9 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                         kind: "text",
                         text: cat.label,
                         style: {
-                          fontSize: theme.fontSizeSm - 0.5,
+                          fontSize: t.type.body.fontSize,
                           fontWeight: active ? "semibold" : "normal",
-                          color: active ? [1, 1, 1, 1] : theme.textPrimary,
+                          color: active ? t.color.text.primary : t.color.text.primary,
                         },
                       },
                     ],
@@ -1006,7 +1021,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
               {
                 id: "editor-settings-sep",
                 kind: "box",
-                style: { width: 1, height: "100%", backgroundColor: theme.borderSubtle },
+                style: { width: 1, height: "100%", backgroundColor: t.color.border.subtle },
               },
               buildScrollView({
                 id: "editor-settings-content",
@@ -1015,7 +1030,7 @@ export function buildSettingsModalUi(options: BuildSettingsModalOptions): UiNode
                 contentHeight: estimatedContentH,
                 scrollY: options.scrollY ?? 0,
                 onScroll: options.onScroll ?? (() => {}),
-                theme,
+                t,
                 children: [
                   {
                     id: "editor-settings-content-inner",

@@ -1,6 +1,6 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import { buildIcon, type EditorIconName } from "./icons.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import { type DesignTokens, stateColor } from "./tokens/tokens.ts";
 import type { UiColor, UiDragEvent, UiNode, UiTooltip } from "./ui-tree.ts";
 
 export interface MenuItemSpec {
@@ -35,9 +35,9 @@ export function buildMenuBar(options: {
   readonly rightItems?: Optional<readonly UiNode[]>;
   readonly bottomLine?: Optional<UiNode>;
   readonly onBarPointerDown?: Optional<() => void>;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): { readonly bar: UiNode; readonly overlay?: Optional<UiNode> } {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const menuButtons: UiNode[] = [];
   let openMenu: Optional<MenuSpec>;
   let openIndex = 0;
@@ -56,11 +56,11 @@ export function buildMenuBar(options: {
       style: {
         height: 20,
         padding: [0, 7],
-        borderRadius: 3,
-        backgroundColor: isOpen ? theme.bgSelected : [0, 0, 0, 0],
-        hoverBackgroundColor: isOpen ? theme.bgSelected : theme.bgHover,
-        color: isOpen ? [1, 1, 1, 1] : theme.textSecondary,
-        fontSize: theme.fontSizeSm - 0.5,
+        borderRadius: t.radius.sm,
+        backgroundColor: isOpen ? t.color.selection.focused : [0, 0, 0, 0],
+        hoverBackgroundColor: isOpen ? t.color.selection.focused : t.color.state.hover,
+        color: isOpen ? t.color.text.primary : t.color.text.secondary,
+        fontSize: t.type.body.fontSize,
         fontWeight: "normal",
       },
       onClick: () => options.onToggleMenu(isOpen ? null : menu.id),
@@ -87,7 +87,7 @@ export function buildMenuBar(options: {
       alignItems: "center",
       justifyContent: "space-between",
       padding: [0, 8, 0, 8],
-      backgroundColor: theme.bgHeader,
+      backgroundColor: t.color.surface.app,
     },
     children: [
       ...(options.bottomLine ? [options.bottomLine] : []),
@@ -128,7 +128,7 @@ export function buildMenuBar(options: {
       return {
         id: `${options.id}-sep-${item.id}`,
         kind: "box",
-        style: { width: "100%", height: 1, backgroundColor: theme.borderSubtle, margin: [4, 4] },
+        style: { width: "100%", height: 1, backgroundColor: t.color.border.subtle, margin: [4, 4] },
       };
     }
     const rightText = item.shortcut ?? "";
@@ -144,9 +144,9 @@ export function buildMenuBar(options: {
         flexDirection: "row",
         justifyContent: "space-between",
         alignItems: "center",
-        borderRadius: theme.radiusSm,
+        borderRadius: t.radius.sm,
         backgroundColor: [0, 0, 0, 0],
-        hoverBackgroundColor: theme.bgSelected,
+        hoverBackgroundColor: t.color.selection.focused,
       },
       children: [
         {
@@ -160,8 +160,8 @@ export function buildMenuBar(options: {
               style: {
                 width: 6,
                 height: 6,
-                borderRadius: 3,
-                backgroundColor: item.checked ? theme.accent : [0, 0, 0, 0],
+                borderRadius: t.radius.sm,
+                backgroundColor: item.checked ? t.color.accent.base : [0, 0, 0, 0],
               },
             },
             {
@@ -169,8 +169,8 @@ export function buildMenuBar(options: {
               kind: "text",
               text: item.label,
               style: {
-                fontSize: theme.fontSizeSm,
-                color: item.disabled ? theme.textMuted : theme.textPrimary,
+                fontSize: t.type.body.fontSize,
+                color: item.disabled ? t.color.text.tertiary : t.color.text.primary,
               },
             },
           ],
@@ -182,9 +182,9 @@ export function buildMenuBar(options: {
                 kind: "text" as const,
                 text: rightText,
                 style: {
-                  fontSize: theme.fontSizeXs,
+                  fontSize: t.type.caption.fontSize,
                   fontFamily: "mono" as const,
-                  color: theme.textMuted,
+                  color: t.color.text.tertiary,
                 },
               },
             ]
@@ -212,14 +212,14 @@ export function buildMenuBar(options: {
       width: 204,
       padding: 4,
       flexDirection: "column",
-      backgroundColor: theme.bgElevated,
-      borderColor: theme.border,
+      backgroundColor: t.color.surface.overlay,
+      borderColor: t.color.border.default,
       borderWidth: 1,
-      borderRadius: theme.radiusMd,
+      borderRadius: t.radius.md,
       topHighlight: 0.045,
       shadowBlur: 16,
       shadowOffsetY: 5,
-      shadowColor: theme.shadowColor,
+      shadowColor: t.color.shadow.color,
       zIndex: 360,
     },
     children: itemNodes,
@@ -237,9 +237,9 @@ export function buildScrollView(options: {
   readonly scrollY: number;
   readonly onScroll: (nextScrollY: number) => void;
   readonly children: readonly UiNode[];
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const maxScroll = Math.max(0, options.contentHeight - options.height);
   const clamped = Math.max(0, Math.min(maxScroll, options.scrollY));
   const showBar = maxScroll > 0 && options.height > 20;
@@ -303,9 +303,9 @@ export function buildScrollView(options: {
                     top: thumbY,
                     width: 4,
                     height: thumbH,
-                    borderRadius: 2,
-                    backgroundColor: [0.45, 0.5, 0.6, 0.55] as const,
-                    hoverBackgroundColor: theme.accent,
+                    borderRadius: t.radius.xs,
+                    backgroundColor: t.color.border.strong,
+                    hoverBackgroundColor: t.color.text.tertiary,
                     cursor: "ns-resize",
                   },
                   onDrag: (ev: UiDragEvent) => {
@@ -346,10 +346,10 @@ export function buildTreeView(options: {
   readonly onScroll: (nextScrollY: number) => void;
   readonly onSelect: (id: string) => void;
   readonly onToggleExpand?: Optional<(id: string) => void>;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
-  const rowH = theme.rowHeight;
+  const { t } = options;
+  const rowH = t.size.row;
   const totalH = options.items.length * rowH;
   const maxScroll = Math.max(0, totalH - options.height);
   const clamped = Math.max(0, Math.min(maxScroll, options.scrollY));
@@ -384,7 +384,7 @@ export function buildTreeView(options: {
           top: 0,
           width: 1,
           height: pillH,
-          backgroundColor: theme.borderSubtle,
+          backgroundColor: t.color.border.subtle,
         },
       });
     }
@@ -406,7 +406,7 @@ export function buildTreeView(options: {
                 buildIcon(
                   `${options.id}-caret-${item.id}`,
                   item.expanded ? "chevronDown" : "chevronRight",
-                  selected ? [1, 1, 1, 0.9] : theme.textMuted,
+                  selected ? t.color.text.primary : t.color.text.tertiary,
                   8,
                 ),
               ]
@@ -416,7 +416,7 @@ export function buildTreeView(options: {
                 buildIcon(
                   `${options.id}-ic-${item.id}`,
                   item.icon,
-                  selected ? [1, 1, 1, 0.95] : (item.iconColor ?? theme.textSecondary),
+                  selected ? t.color.text.primary : (item.iconColor ?? t.color.text.secondary),
                   10.5,
                 ),
               ]
@@ -426,9 +426,9 @@ export function buildTreeView(options: {
             kind: "text",
             text: item.label,
             style: {
-              fontSize: theme.fontSizeSm - 0.5,
+              fontSize: t.type.body.fontSize,
               fontWeight: selected ? "semibold" : "normal",
-              color: selected ? [1, 1, 1, 1] : theme.textPrimary,
+              color: selected ? t.color.text.primary : t.color.text.primary,
             },
           },
         ],
@@ -440,9 +440,9 @@ export function buildTreeView(options: {
               kind: "text" as const,
               text: item.badge,
               style: {
-                fontSize: theme.fontSizeXs,
+                fontSize: t.type.caption.fontSize,
                 fontFamily: "mono" as const,
-                color: selected ? ([1, 1, 1, 0.8] as const) : theme.textMuted,
+                color: selected ? t.color.text.secondary : t.color.text.tertiary,
                 flexShrink: 0,
               },
             },
@@ -459,17 +459,17 @@ export function buildTreeView(options: {
         top: topPx,
         width: Math.max(0, contentWidth - 8),
         height: pillH,
-        borderRadius: 3,
+        borderRadius: t.radius.sm,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
         padding: [0, 6, 0, Math.max(4, indent - 3)],
         backgroundColor: selected
-          ? theme.bgSelected
+          ? t.color.selection.focused
           : i % 2 === 1
-            ? theme.bgSurfaceAlt
+            ? t.color.surface.raised
             : [0, 0, 0, 0],
-        hoverBackgroundColor: selected ? theme.bgSelected : theme.bgHover,
+        hoverBackgroundColor: selected ? t.color.selection.focused : t.color.state.hover,
         ...(selected ? { topHighlight: 0.05 } : {}),
       },
       children: rowChildren,
@@ -530,9 +530,9 @@ export function buildTreeView(options: {
                     top: thumbY,
                     width: 4,
                     height: thumbH,
-                    borderRadius: 2,
-                    backgroundColor: [0.45, 0.5, 0.6, 0.55] as const,
-                    hoverBackgroundColor: theme.accent,
+                    borderRadius: t.radius.xs,
+                    backgroundColor: t.color.border.strong,
+                    hoverBackgroundColor: t.color.text.tertiary,
                     cursor: "ns-resize",
                   },
                   onDrag: (ev: UiDragEvent) => {
@@ -558,23 +558,23 @@ export function buildCollapsibleSection(options: {
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly children: readonly UiNode[];
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   return {
     id: options.id,
     kind: "box",
     style: {
       width: "100%",
       flexDirection: "column",
-      backgroundColor: theme.bgPanel,
+      backgroundColor: t.color.surface.panel,
       flexShrink: 0,
     },
     children: [
       {
         id: `${options.id}-top-line`,
         kind: "box",
-        style: { width: "100%", height: 1, backgroundColor: theme.border },
+        style: { width: "100%", height: 1, backgroundColor: t.color.border.default },
       },
       {
         id: `${options.id}-header`,
@@ -588,8 +588,8 @@ export function buildCollapsibleSection(options: {
           gap: 5,
           flexDirection: "row",
           alignItems: "center",
-          backgroundColor: theme.bgSurface,
-          hoverBackgroundColor: theme.bgHover,
+          backgroundColor: t.color.surface.raised,
+          hoverBackgroundColor: stateColor(t.color.surface.raised, "hover", t),
           topHighlight: 0.035,
         },
         children: [
@@ -602,13 +602,13 @@ export function buildCollapsibleSection(options: {
               bottom: 0,
               width: "100%",
               height: 1,
-              backgroundColor: theme.borderSubtle,
+              backgroundColor: t.color.border.subtle,
             },
           },
           buildIcon(
             `${options.id}-chev`,
             options.expanded ? "chevronDown" : "chevronRight",
-            theme.textMuted,
+            t.color.text.tertiary,
             8,
           ),
           ...(options.icon
@@ -616,7 +616,7 @@ export function buildCollapsibleSection(options: {
                 buildIcon(
                   `${options.id}-ic`,
                   options.icon,
-                  options.iconColor ?? theme.accentHover,
+                  options.iconColor ?? t.color.accent.text,
                   10.5,
                 ),
               ]
@@ -626,9 +626,9 @@ export function buildCollapsibleSection(options: {
             kind: "text",
             text: options.title,
             style: {
-              fontSize: theme.fontSizeSm - 0.5,
+              fontSize: t.type.body.fontSize,
               fontWeight: "semibold",
-              color: theme.textPrimary,
+              color: t.color.text.primary,
             },
           },
         ],
@@ -669,9 +669,9 @@ export function buildDragNumber(options: {
   readonly precision?: Optional<number>;
   readonly width?: Optional<number | `${number}%`>;
   readonly onChange: (nextValue: number) => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const step = options.step ?? 0.05;
   const precision = options.precision ?? 2;
   const clampVal = (v: number): number => {
@@ -713,10 +713,10 @@ export function buildDragNumber(options: {
       justifyContent: hasRange && options.label ? "space-between" : "start",
       gap: 4,
       padding: hasAxisBar ? [0, 5, 0, 7] : [0, 5],
-      borderRadius: 3,
-      backgroundColor: theme.bgInput,
-      hoverBackgroundColor: theme.bgHover,
-      borderColor: theme.border,
+      borderRadius: t.radius.sm,
+      backgroundColor: t.color.surface.input,
+      hoverBackgroundColor: stateColor(t.color.surface.input, "hover", t),
+      borderColor: t.color.border.default,
       borderWidth: 1,
       overflow: "clip",
       cursor: "ew-resize",
@@ -737,7 +737,12 @@ export function buildDragNumber(options: {
                 top: 0,
                 width: `${fillPct.toFixed(1)}%` as `${number}%`,
                 height: "100%" as const,
-                backgroundColor: [theme.accent[0], theme.accent[1], theme.accent[2], 0.24] as const,
+                backgroundColor: [
+                  t.color.accent.base[0],
+                  t.color.accent.base[1],
+                  t.color.accent.base[2],
+                  0.24,
+                ] as const,
               },
               children:
                 fillPct > 1.5
@@ -751,7 +756,7 @@ export function buildDragNumber(options: {
                           top: 0,
                           width: 1.5,
                           height: "100%" as const,
-                          backgroundColor: theme.accent,
+                          backgroundColor: t.color.accent.base,
                         },
                       },
                     ]
@@ -770,7 +775,7 @@ export function buildDragNumber(options: {
                 top: 2,
                 bottom: 2,
                 width: 2,
-                borderRadius: 1,
+                borderRadius: t.radius.xs,
                 backgroundColor: options.labelColor,
               },
             },
@@ -783,9 +788,9 @@ export function buildDragNumber(options: {
               kind: "text" as const,
               text: options.label,
               style: {
-                fontSize: hasAxisBar ? 9 : theme.fontSizeXs,
+                fontSize: t.type.caption.fontSize,
                 fontWeight: "semibold" as const,
-                color: options.labelColor ?? theme.textMuted,
+                color: options.labelColor ?? t.color.text.tertiary,
               },
             },
           ]
@@ -795,9 +800,9 @@ export function buildDragNumber(options: {
         kind: "text",
         text: options.value.toFixed(precision),
         style: {
-          fontSize: theme.fontSizeXs + 0.5,
+          fontSize: t.type.caption.fontSize,
           fontFamily: "mono",
-          color: theme.textPrimary,
+          color: t.color.text.primary,
         },
       },
     ],
@@ -813,9 +818,9 @@ export function buildVec3Field(options: {
   readonly step?: Optional<number>;
   readonly precision?: Optional<number>;
   readonly onChange: (next: readonly [number, number, number]) => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const [x, y, z] = options.value;
   return {
     id: options.id,
@@ -835,40 +840,40 @@ export function buildVec3Field(options: {
         text: options.label,
         style: {
           width: 46,
-          fontSize: theme.fontSizeSm - 0.5,
-          color: theme.textSecondary,
+          fontSize: t.type.body.fontSize,
+          color: t.color.text.secondary,
           flexShrink: 0,
         },
       },
       buildDragNumber({
         id: `${options.id}-x`,
         label: "X",
-        labelColor: theme.axisX,
+        labelColor: t.color.axis.x,
         value: x,
         step: options.step,
         precision: options.precision,
         onChange: (nx) => options.onChange([nx, y, z]),
-        theme,
+        t,
       }),
       buildDragNumber({
         id: `${options.id}-y`,
         label: "Y",
-        labelColor: theme.axisY,
+        labelColor: t.color.axis.y,
         value: y,
         step: options.step,
         precision: options.precision,
         onChange: (ny) => options.onChange([x, ny, z]),
-        theme,
+        t,
       }),
       buildDragNumber({
         id: `${options.id}-z`,
         label: "Z",
-        labelColor: theme.axisZ,
+        labelColor: t.color.axis.z,
         value: z,
         step: options.step,
         precision: options.precision,
         onChange: (nz) => options.onChange([x, y, nz]),
-        theme,
+        t,
       }),
     ],
   };
@@ -881,9 +886,9 @@ export function buildCheckbox(options: {
   readonly tooltip?: Optional<UiTooltip>;
   readonly checked: boolean;
   readonly onChange: (next: boolean) => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   return {
     id: options.id,
     kind: "button",
@@ -896,9 +901,9 @@ export function buildCheckbox(options: {
       gap: 8,
       height: 20,
       padding: [0, 2],
-      borderRadius: 3,
+      borderRadius: t.radius.sm,
       backgroundColor: [0, 0, 0, 0],
-      hoverBackgroundColor: theme.bgHover,
+      hoverBackgroundColor: t.color.state.hover,
     },
     onClick: () => options.onChange(!options.checked),
     children: [
@@ -906,17 +911,17 @@ export function buildCheckbox(options: {
         id: `${options.id}-lbl`,
         kind: "text",
         text: options.label,
-        style: { fontSize: theme.fontSizeSm - 0.5, color: theme.textSecondary },
+        style: { fontSize: t.type.body.fontSize, color: t.color.text.secondary },
       },
       {
         id: `${options.id}-box`,
         kind: "box",
         style: {
-          width: 13,
-          height: 13,
-          borderRadius: 3,
-          backgroundColor: options.checked ? theme.accent : theme.bgInput,
-          borderColor: options.checked ? theme.accentHover : theme.border,
+          width: t.size.checkbox,
+          height: t.size.checkbox,
+          borderRadius: t.radius.xs,
+          backgroundColor: options.checked ? t.color.accent.solid : t.color.surface.input,
+          borderColor: options.checked ? t.color.accent.solid : t.color.border.default,
           borderWidth: 1,
           alignItems: "center",
           justifyContent: "center",
@@ -932,7 +937,7 @@ export function buildCheckbox(options: {
                   [10.2, 3.8],
                 ],
                 width: 1.5,
-                color: [1, 1, 1, 1],
+                color: t.color.text.onAccent,
               },
             ]
           : undefined,
@@ -948,13 +953,17 @@ export function buildProfilerBar(options: {
   readonly tooltip?: Optional<UiTooltip>;
   readonly valueMs: number;
   readonly budgetMs?: Optional<number>;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): UiNode {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const budget = Math.max(0.1, options.budgetMs ?? 16.67);
   const ratio = Math.max(0.02, Math.min(1, options.valueMs / budget));
   const fillColor: UiColor =
-    ratio > 0.85 ? theme.danger : ratio > 0.5 ? theme.warning : theme.success;
+    ratio > 0.85
+      ? t.color.status.danger
+      : ratio > 0.5
+        ? t.color.status.warning
+        : t.color.status.success;
 
   return {
     id: options.id,
@@ -975,8 +984,8 @@ export function buildProfilerBar(options: {
         text: options.label,
         style: {
           width: 146,
-          fontSize: theme.fontSizeSm - 1,
-          color: theme.textSecondary,
+          fontSize: t.type.body.fontSize,
+          color: t.color.text.secondary,
           flexShrink: 0,
         },
       },
@@ -986,8 +995,8 @@ export function buildProfilerBar(options: {
         style: {
           flexGrow: 1,
           height: 7,
-          borderRadius: 4,
-          backgroundColor: theme.bgInput,
+          borderRadius: t.radius.sm,
+          backgroundColor: t.color.surface.input,
           overflow: "clip",
         },
         children: [
@@ -997,7 +1006,7 @@ export function buildProfilerBar(options: {
             style: {
               width: `${(ratio * 100).toFixed(1)}%` as `${number}%`,
               height: 7,
-              borderRadius: 4,
+              borderRadius: t.radius.sm,
               backgroundColor: fillColor,
             },
           },
@@ -1009,10 +1018,10 @@ export function buildProfilerBar(options: {
         text: `${options.valueMs.toFixed(2)} ms`,
         style: {
           width: 68,
-          fontSize: theme.fontSizeSm - 1,
+          fontSize: t.type.body.fontSize,
           fontFamily: "mono",
           textAlign: "right",
-          color: theme.textPrimary,
+          color: t.color.text.primary,
           flexShrink: 0,
         },
       },

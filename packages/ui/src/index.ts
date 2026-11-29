@@ -72,6 +72,8 @@ export {
   type GpuEditorState,
   GpuEditorStateResource,
   getActiveViewportTab,
+  initialEditorTokens,
+  setEditorAppearance,
 } from "./editor-workbench.ts";
 export {
   GlyphAtlas,
@@ -113,7 +115,29 @@ export {
   raycastUiQuad,
   type UiRayHit,
 } from "./raycast-ui.ts";
-export { darkEditorTheme, lightEditorTheme, type UiTheme } from "./theme.ts";
+export { colorText, composite, contrastRatio, oklch, parseColor } from "./tokens/color.ts";
+export {
+  type ColorTokenName,
+  type ColorTokens,
+  type ContrastCheck,
+  colorToken,
+  deriveColorTokens,
+} from "./tokens/derive.ts";
+export type { Density } from "./tokens/scale.ts";
+export {
+  BUILTIN_THEMES,
+  builtinTheme,
+  DEFAULT_THEME_ID,
+  type ThemeDefinition,
+  type ThemeMode,
+  type ThemeSeeds,
+} from "./tokens/theme.ts";
+export {
+  type DesignTokens,
+  elevationStyle,
+  resolveDesignTokens,
+  stateColor,
+} from "./tokens/tokens.ts";
 export {
   UiPlugin,
   UiRuntime,

@@ -35,7 +35,7 @@ import {
   toRunError,
 } from "@icicle-engine/host-node";
 import { copyProjectTemplate, writeWhole } from "@icicle-engine/node-io";
-import { createPieEditorSession } from "@icicle-engine/ui";
+import { BUILTIN_THEMES, createPieEditorSession } from "@icicle-engine/ui";
 import { editorShot } from "./editor-shot.ts";
 
 export interface Io {
@@ -413,7 +413,11 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
     },
   });
   const adapter = oneOf("adapter", values.adapter, ["hardware", "software"]);
-  const theme = oneOf("theme", values.theme, ["dark", "light"]);
+  const theme = oneOf(
+    "theme",
+    values.theme,
+    BUILTIN_THEMES.map((t) => t.id),
+  );
   const upscaler = oneOf("upscaler", values.upscaler, desktopUpscalerChoices) as Optional<
     "auto" | UpscalerKind
   >;

@@ -20,7 +20,7 @@ pnpm 12.21.0 is required (`engines.pnpm` makes older pnpm fail). Get it with `co
 - `pnpm typecheck` (incremental `tsc -b`), `pnpm check --reporter=concise` (Biome), `pnpm fix` (apply Biome fixes and formatting).
 - Before committing: `pnpm verify` (check + typecheck + test + test:browser).
 - New Project: `node packages/cli/src/bin.ts new <dir> [--template 3d|2d]` copies a Project Template from `templates/` (no `package.json`; the Bundled Engine resolves `@icicle-engine/*`).
-- Run the self-hosted GPU Editor on a Project (native GLFW + WebGPU): `node packages/cli/src/bin.ts editor <projectDir> [--adapter hardware|software] [--upscaler auto|none|wgsl-fsr|fsr3] [--theme dark|light]` (or `pnpm editor <projectDir>`).
+- Run the self-hosted GPU Editor on a Project (native GLFW + WebGPU): `node packages/cli/src/bin.ts editor <projectDir> [--adapter hardware|software] [--upscaler auto|none|wgsl-fsr|fsr3] [--theme glacier|glacier-light|basalt|glacier-contrast]` (or `pnpm editor <projectDir>`).
 - MCP server for a Project: `node packages/mcp/src/bin.ts <projectDir> [--read-only] [icicle serve's App flags]` (stdio), or for a running App (page, Editor, `icicle serve --http`): `node packages/mcp/src/bin.ts --url <endpoint> [projectDir]`, where `--url auto[/<appId>] <projectDir>` reads the endpoint from the Project's `.icicle/endpoint.json` (also `icicle rpc --url auto --project <dir>`); hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
 
 Test layers, chosen by file suffix:

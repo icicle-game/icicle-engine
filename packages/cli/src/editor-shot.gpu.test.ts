@@ -42,7 +42,7 @@ function meanLuma(img: RgbaImage): number {
   return sum / (img.width * img.height);
 }
 
-test("editor-shot --demo writes a dark and a light PNG of the asked size per state, with FreeType text instead of the 5x7 fallback, and leaves the Project as it was", {
+test("editor-shot --demo writes a PNG of the asked size per theme and state, with FreeType text instead of the 5x7 fallback, and leaves the Project as it was", {
   timeout: 300_000,
 }, async () => {
   const projectState = fileURLToPath(new URL("../../../templates/3d/.icicle", import.meta.url));
@@ -55,26 +55,28 @@ test("editor-shot --demo writes a dark and a light PNG of the asked size per sta
     dir,
     "--size",
     "960x540",
+    "--theme",
+    "glacier,glacier-light",
     "--state",
     "default,selected",
     "--adapter",
     adapter,
   );
   expect(JSON.parse(stdout).shots.map((s: { path: string }) => s.path)).toEqual(
-    ["dark-default", "dark-selected", "light-default", "light-selected"].map((n) =>
-      join(dir, `${n}.png`),
+    ["glacier-default", "glacier-selected", "glacier-light-default", "glacier-light-selected"].map(
+      (n) => join(dir, `${n}.png`),
     ),
   );
   expect(existsSync(projectState)).toBe(hadProjectState);
 
-  const dark = await png(join(dir, "dark-default.png"));
-  const light = await png(join(dir, "light-default.png"));
+  const dark = await png(join(dir, "glacier-default.png"));
+  const light = await png(join(dir, "glacier-light-default.png"));
   expect([dark.width, dark.height, light.width, light.height]).toEqual([960, 540, 960, 540]);
   expect(meanLuma(dark)).toBeLessThan(meanLuma(light) - 40);
-  expect(changed(dark, await png(join(dir, "dark-selected.png")))).toBeGreaterThan(0.01);
+  expect(changed(dark, await png(join(dir, "glacier-selected.png")))).toBeGreaterThan(0.01);
 
   // The same shot on a Host without a glyph rasterizer draws every glyph with the 5x7 fallback.
   await node("./test/shoot-without-rasterizer.ts", join(dir, "fallback"), adapter);
-  const fallback = await png(join(dir, "fallback", "dark-default.png"));
+  const fallback = await png(join(dir, "fallback", "glacier-default.png"));
   expect(changed(dark, fallback)).toBeGreaterThan(0.01);
 });

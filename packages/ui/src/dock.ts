@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/core";
 import { buildIcon, type EditorIconName } from "./icons.ts";
 import type { LayoutRect } from "./layout.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import type { DesignTokens } from "./tokens/tokens.ts";
 import type { UiNode, UiTooltip } from "./ui-tree.ts";
 
 export type DockDirection = "horizontal" | "vertical";
@@ -144,7 +144,7 @@ export function moveDockTab(
 export interface BuildDockUiOptions {
   readonly root: DockNode;
   readonly bounds: LayoutRect;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
   /** Renders the body children for a given active tab id inside its computed body rectangle. */
   readonly renderPanel: (tabId: string, rect: LayoutRect) => readonly UiNode[];
   /** Invoked whenever the user drags a splitter, switches tabs, or closes a tab. */
@@ -156,12 +156,12 @@ export interface BuildDockUiOptions {
  * splitters, tabbed headers, transparent 3D viewport cutouts, and exact body rectangles.
  */
 export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const contentRects = new Map<string, LayoutRect>();
 
   const buildNode = (node: DockNode, rect: LayoutRect): UiNode => {
     if (node.kind === "split") {
-      const splitPx = theme.splitterSize;
+      const splitPx = t.size.island.gap;
       const isHoriz = node.direction === "horizontal";
       const total = Math.max(1, (isHoriz ? rect.width : rect.height) - splitPx);
       const firstLen = Math.round(total * clampRatio(node.ratio));
@@ -187,9 +187,9 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           top: splitterRect.y - rect.y,
           width: splitterRect.width,
           height: splitterRect.height,
-          backgroundColor: theme.splitter,
-          hoverBackgroundColor: theme.splitterHover,
-          activeBackgroundColor: theme.accent,
+          backgroundColor: t.color.surface.app,
+          hoverBackgroundColor: t.color.accent.base,
+          activeBackgroundColor: t.color.accent.base,
           cursor: isHoriz ? "ew-resize" : "ns-resize",
         },
         onDrag: (ev) => {
@@ -231,7 +231,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
       };
     }
 
-    const headerH = theme.headerHeight;
+    const headerH = t.size.tab;
     const bodyRect: LayoutRect = {
       x: rect.x,
       y: rect.y + headerH,
@@ -254,8 +254,8 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
                   right: 4,
                   top: 0,
                   height: 1.5,
-                  borderRadius: 1,
-                  backgroundColor: theme.accent,
+                  borderRadius: t.radius.xs,
+                  backgroundColor: t.color.accent.base,
                 },
               },
             ]
@@ -265,7 +265,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
               buildIcon(
                 `dock-tab-ic-${node.id}-${tab.id}`,
                 tab.icon,
-                isActive ? theme.accentHover : theme.textMuted,
+                isActive ? t.color.accent.text : t.color.text.tertiary,
                 10,
               ),
             ]
@@ -275,9 +275,9 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           kind: "text",
           text: tab.title,
           style: {
-            fontSize: theme.fontSizeSm - 0.5,
+            fontSize: t.type.body.fontSize,
             fontWeight: isActive ? "semibold" : "normal",
-            color: isActive ? theme.textPrimary : theme.textMuted,
+            color: isActive ? t.color.text.primary : t.color.text.tertiary,
           },
         },
       ];
@@ -288,14 +288,14 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           style: {
             width: 14,
             height: 14,
-            borderRadius: 2,
+            borderRadius: t.radius.xs,
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: [0, 0, 0, 0],
-            hoverBackgroundColor: theme.bgHover,
+            hoverBackgroundColor: t.color.state.hover,
           },
           children: [
-            buildIcon(`dock-tab-close-ic-${node.id}-${tab.id}`, "close", theme.textMuted, 8),
+            buildIcon(`dock-tab-close-ic-${node.id}-${tab.id}`, "close", t.color.text.tertiary, 8),
           ],
           onClick: () => {
             const next = closeDockTab(options.root, tab.id);
@@ -314,9 +314,9 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
           gap: 5,
           height: isActive ? headerH - 2 : headerH - 4,
           padding: [0, 9],
-          borderRadius: 3,
-          backgroundColor: isActive ? theme.bgPanel : [0, 0, 0, 0],
-          hoverBackgroundColor: isActive ? theme.bgPanel : theme.bgHover,
+          borderRadius: t.radius.sm,
+          backgroundColor: isActive ? t.color.surface.panel : [0, 0, 0, 0],
+          hoverBackgroundColor: isActive ? t.color.surface.panel : t.color.state.hover,
           ...(isActive ? { topHighlight: 0.055 } : {}),
         },
         children,
@@ -337,7 +337,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         alignItems: "end",
         gap: 2,
         padding: [0, 4, 0, 4],
-        backgroundColor: theme.bgHeader,
+        backgroundColor: t.color.surface.app,
         overflow: "clip",
       },
       children: [
@@ -350,7 +350,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
             bottom: 0,
             width: "100%",
             height: 1,
-            backgroundColor: theme.borderSubtle,
+            backgroundColor: t.color.border.subtle,
           },
         },
         ...tabNodes,
@@ -365,7 +365,7 @@ export function buildDockUi(options: BuildDockUiOptions): DockLayoutResult {
         position: "relative",
         width: rect.width,
         height: bodyRect.height,
-        backgroundColor: node.transparentBody ? [0, 0, 0, 0] : theme.bgPanel,
+        backgroundColor: node.transparentBody ? [0, 0, 0, 0] : t.color.surface.panel,
         overflow: "clip",
         flexDirection: "column",
       },

@@ -1,6 +1,7 @@
-import type { Nullable, Optional } from "@icicle-engine/core";
+import type { Nullable } from "@icicle-engine/core";
 import type { LayoutRect } from "./layout.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import { withAlpha } from "./tokens/color.ts";
+import type { DesignTokens } from "./tokens/tokens.ts";
 import type { UiColor, UiNode, UiTooltip, UiVectorStroke } from "./ui-tree.ts";
 import { buildDragNumber } from "./widgets.ts";
 
@@ -78,18 +79,18 @@ export function createDefaultVfxGraph(): VfxGraphState {
   };
 }
 
-function stageAccent(stage: VfxGraphNode["stage"], theme: UiTheme): UiColor {
+function stageAccent(stage: VfxGraphNode["stage"], t: DesignTokens): UiColor {
   switch (stage) {
     case "spawn":
-      return theme.success;
+      return t.color.status.success;
     case "shape":
-      return theme.accent;
+      return t.color.accent.base;
     case "forces":
-      return theme.warning;
+      return t.color.status.warning;
     case "collision":
-      return theme.danger;
+      return t.color.status.danger;
     case "render":
-      return [0.68, 0.44, 0.98, 1];
+      return t.color.assetType.scene;
   }
 }
 
@@ -140,15 +141,16 @@ export function buildVfxGraphPanelUi(options: {
   readonly state: VfxGraphState;
   readonly rect: LayoutRect;
   readonly onMutate: () => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): readonly UiNode[] {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const { state, rect } = options;
   const nodeW = 144;
   const nodeH = 88;
   const byId = new Map(state.nodes.map((n) => [n.id, n]));
 
   const wireStrokes: UiVectorStroke[] = [];
+  const wireShadow = withAlpha(t.color.shadow.color, 0.55);
   for (const edge of state.edges) {
     const a = byId.get(edge.from);
     const b = byId.get(edge.to);
@@ -158,14 +160,14 @@ export function buildVfxGraphPanelUi(options: {
     const bx = b.x;
     const by = b.y + 42;
     const curve = sampleBezierWire(ax, ay, bx, by);
-    wireStrokes.push({ points: curve, width: 4.5, color: [0.02, 0.03, 0.05, 0.55] });
-    wireStrokes.push({ points: curve, width: 2.0, color: stageAccent(a.stage, theme) });
+    wireStrokes.push({ points: curve, width: 4.5, color: wireShadow });
+    wireStrokes.push({ points: curve, width: 2.0, color: stageAccent(a.stage, t) });
   }
 
   const canvasChildren: UiNode[] = [];
   for (const node of state.nodes) {
     const selected = state.selectedNodeId === node.id;
-    const accent = stageAccent(node.stage, theme);
+    const accent = stageAccent(node.stage, t);
     const entries = Object.entries(node.params);
     canvasChildren.push({
       id: `vfx-card-${node.id}`,
@@ -178,13 +180,13 @@ export function buildVfxGraphPanelUi(options: {
         top: Math.round(node.y),
         width: nodeW,
         height: nodeH,
-        borderRadius: theme.radiusMd,
-        backgroundColor: theme.bgElevated,
-        borderColor: selected ? theme.borderFocus : theme.border,
+        borderRadius: t.radius.md,
+        backgroundColor: t.color.surface.overlay,
+        borderColor: selected ? t.color.focus.ring : t.color.border.default,
         borderWidth: selected ? 1.5 : 1,
         shadowBlur: selected ? 14 : 8,
         shadowOffsetY: 3,
-        shadowColor: theme.shadowColor,
+        shadowColor: t.color.shadow.color,
         flexDirection: "column",
         overflow: "clip",
         cursor: "grab",
@@ -213,7 +215,7 @@ export function buildVfxGraphPanelUi(options: {
             padding: [0, 8],
             flexDirection: "row",
             alignItems: "center",
-            backgroundColor: theme.bgHeader,
+            backgroundColor: t.color.surface.app,
           },
           children: [
             {
@@ -221,9 +223,9 @@ export function buildVfxGraphPanelUi(options: {
               kind: "text",
               text: node.title,
               style: {
-                fontSize: theme.fontSizeSm - 1,
+                fontSize: t.type.body.fontSize,
                 fontWeight: "semibold",
-                color: theme.textPrimary,
+                color: t.color.text.primary,
               },
             },
           ],
@@ -245,7 +247,7 @@ export function buildVfxGraphPanelUi(options: {
                 id: `vfx-card-k-${node.id}-${k}`,
                 kind: "text",
                 text: k,
-                style: { fontSize: theme.fontSizeXs, color: theme.textSecondary },
+                style: { fontSize: t.type.caption.fontSize, color: t.color.text.secondary },
               },
               buildDragNumber({
                 id: `vfx-param-${node.id}-${k}`,
@@ -257,7 +259,7 @@ export function buildVfxGraphPanelUi(options: {
                   node.params[k] = next;
                   options.onMutate();
                 },
-                theme,
+                t,
               }),
             ],
           }),
@@ -274,7 +276,7 @@ export function buildVfxGraphPanelUi(options: {
         position: "relative",
         width: rect.width,
         height: rect.height,
-        backgroundColor: theme.bgCanvas,
+        backgroundColor: t.color.surface.app,
         overflow: "clip",
       },
       vectorPaths: wireStrokes,

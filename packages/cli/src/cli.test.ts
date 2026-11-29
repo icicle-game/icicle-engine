@@ -1386,6 +1386,22 @@ test("editor-shot refuses an unknown state before it renders anything, naming th
   expect(await readdir(dir)).toEqual([]);
 });
 
+test("editor-shot refuses an unknown theme before it renders anything, naming the built-in ones", async () => {
+  const { code, stdout } = await icicle(
+    "editor-shot",
+    "--demo",
+    "--out",
+    dir,
+    "--theme",
+    "glacier,dark",
+  );
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(
+    /^--theme takes all or built-in theme ids \(glacier, glacier-light, basalt, glacier-contrast\), not "dark"\./,
+  );
+  expect(await readdir(dir)).toEqual([]);
+});
+
 test("editor-shot without a Project or without --out exits 2 with its usage", async () => {
   for (const args of [["--out", dir], ["--demo"]]) {
     const { code, stdout } = await icicle("editor-shot", ...args);

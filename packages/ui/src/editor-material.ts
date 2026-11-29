@@ -1,6 +1,5 @@
-import type { Optional } from "@icicle-engine/core";
 import type { LayoutRect } from "./layout.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import { type DesignTokens, stateColor } from "./tokens/tokens.ts";
 import type { UiNode } from "./ui-tree.ts";
 import { buildDragNumber, buildVec3Field } from "./widgets.ts";
 
@@ -34,9 +33,9 @@ export function buildMaterialPanelUi(options: {
   readonly state: EditorMaterialState;
   readonly rect: LayoutRect;
   readonly onChange: () => void;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }): readonly UiNode[] {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
   const { state, rect } = options;
   const models: readonly {
     readonly id: EditorShadingModel;
@@ -94,9 +93,9 @@ export function buildMaterialPanelUi(options: {
             gap: 12,
             flexDirection: "row",
             alignItems: "center",
-            borderRadius: theme.radiusSm,
-            backgroundColor: theme.bgInput,
-            borderColor: theme.border,
+            borderRadius: t.radius.sm,
+            backgroundColor: t.color.surface.input,
+            borderColor: t.color.border.default,
             borderWidth: 1,
           },
           children: [
@@ -125,9 +124,9 @@ export function buildMaterialPanelUi(options: {
                   kind: "text",
                   text: state.name,
                   style: {
-                    fontSize: theme.fontSizeSm,
+                    fontSize: t.type.body.fontSize,
                     fontWeight: "semibold",
-                    color: theme.textPrimary,
+                    color: t.color.text.primary,
                   },
                 },
                 {
@@ -135,9 +134,9 @@ export function buildMaterialPanelUi(options: {
                   kind: "text",
                   text: state.shadingModel,
                   style: {
-                    fontSize: theme.fontSizeXs,
+                    fontSize: t.type.caption.fontSize,
                     fontFamily: "mono",
-                    color: theme.accentHover,
+                    color: t.color.accent.text,
                   },
                 },
                 {
@@ -145,9 +144,9 @@ export function buildMaterialPanelUi(options: {
                   kind: "text",
                   text: `M ${state.metallic.toFixed(2)} · R ${state.roughness.toFixed(2)}`,
                   style: {
-                    fontSize: theme.fontSizeXs,
+                    fontSize: t.type.caption.fontSize,
                     fontFamily: "mono",
-                    color: theme.textMuted,
+                    color: t.color.text.tertiary,
                   },
                 },
               ],
@@ -163,8 +162,8 @@ export function buildMaterialPanelUi(options: {
             padding: 2,
             gap: 2,
             flexDirection: "row",
-            borderRadius: 4,
-            backgroundColor: theme.bgInput,
+            borderRadius: t.radius.sm,
+            backgroundColor: t.color.surface.input,
           },
           children: models.map((m) => ({
             id: `mat-model-${m.id}`,
@@ -174,11 +173,15 @@ export function buildMaterialPanelUi(options: {
             style: {
               flexGrow: 1,
               height: 22,
-              borderRadius: 3,
-              backgroundColor: state.shadingModel === m.id ? theme.bgSelected : [0, 0, 0, 0],
-              hoverBackgroundColor: state.shadingModel === m.id ? theme.accent : theme.bgHover,
-              color: state.shadingModel === m.id ? [1, 1, 1, 1] : theme.textSecondary,
-              fontSize: theme.fontSizeSm - 1,
+              borderRadius: t.radius.sm,
+              backgroundColor:
+                state.shadingModel === m.id ? t.color.selection.focused : [0, 0, 0, 0],
+              hoverBackgroundColor:
+                state.shadingModel === m.id
+                  ? stateColor(t.color.selection.focused, "hover", t)
+                  : t.color.state.hover,
+              color: state.shadingModel === m.id ? t.color.text.primary : t.color.text.secondary,
+              fontSize: t.type.body.fontSize,
               fontWeight: state.shadingModel === m.id ? "semibold" : "normal",
               textAlign: "center",
             },
@@ -197,8 +200,8 @@ export function buildMaterialPanelUi(options: {
             padding: 8,
             gap: 6,
             flexDirection: "column",
-            borderRadius: theme.radiusSm,
-            backgroundColor: theme.bgSubtle,
+            borderRadius: t.radius.sm,
+            backgroundColor: t.color.surface.input,
           },
           children: [
             buildVec3Field({
@@ -219,7 +222,7 @@ export function buildMaterialPanelUi(options: {
                 ];
                 options.onChange();
               },
-              theme,
+              t,
             }),
             buildDragNumber({
               id: "mat-metallic",
@@ -238,7 +241,7 @@ export function buildMaterialPanelUi(options: {
                 state.metallic = v;
                 options.onChange();
               },
-              theme,
+              t,
             }),
             buildDragNumber({
               id: "mat-roughness",
@@ -257,7 +260,7 @@ export function buildMaterialPanelUi(options: {
                 state.roughness = v;
                 options.onChange();
               },
-              theme,
+              t,
             }),
           ],
         },

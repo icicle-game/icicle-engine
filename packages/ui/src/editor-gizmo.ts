@@ -1,7 +1,7 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import type { CameraView } from "@icicle-engine/render";
 import type { LayoutRect } from "./layout.ts";
-import { darkEditorTheme, type UiTheme } from "./theme.ts";
+import type { DesignTokens } from "./tokens/tokens.ts";
 import type { UiColor, UiDragEvent, UiNode, UiVectorStroke, UiVectorTriangle } from "./ui-tree.ts";
 
 export type GizmoMode = "translate" | "rotate" | "scale";
@@ -58,11 +58,11 @@ export interface TransformGizmoUiOptions {
   readonly onPlaneDelta?: Optional<(plane: GizmoPlane, deltaA: number, deltaB: number) => void>;
   /** Invoked when dragging the center uniform-scale cube in `scale` mode. */
   readonly onUniformScale?: Optional<(worldDelta: number) => void>;
-  /** Currently hovered or captured gizmo handle id for studio gold active highlighting. */
+  /** Currently hovered or captured gizmo handle id, drawn in `gizmo.hover`. */
   readonly activeHandleId?: Optional<Nullable<string>>;
   /** Active UI scale factor (`physicalPx / logicalPx`); defaults to `1`. */
   readonly uiScale?: Optional<number>;
-  readonly theme?: Optional<UiTheme>;
+  readonly t: DesignTokens;
 }
 
 interface AxisPalette {
@@ -70,18 +70,6 @@ interface AxisPalette {
   readonly lit: UiColor;
   readonly shade: UiColor;
 }
-
-const GOLD_PALETTE: AxisPalette = {
-  base: [1.0, 0.84, 0.25, 1],
-  lit: [1.0, 0.94, 0.58, 1],
-  shade: [0.78, 0.6, 0.12, 1],
-};
-
-const NEUTRAL_CUBE_PALETTE: AxisPalette = {
-  base: [0.84, 0.86, 0.9, 1],
-  lit: [0.97, 0.98, 1.0, 1],
-  shade: [0.56, 0.59, 0.65, 1],
-};
 
 function withAlpha(c: UiColor, alpha: number): UiColor {
   return [c[0], c[1], c[2], Math.max(0, Math.min(1, c[3] * alpha))];
@@ -96,8 +84,7 @@ function shadeColor(c: UiColor, factor: number): UiColor {
   ];
 }
 
-function paletteFor(base: UiColor, active: boolean): AxisPalette {
-  if (active) return GOLD_PALETTE;
+function paletteFor(base: UiColor): AxisPalette {
   return {
     base,
     lit: [
@@ -149,7 +136,10 @@ const CUBE_FACES: readonly {
  * - Scale: crisp shafts, 3D-shaded solid tip cubes, and a center uniform-scale 3D cube
  */
 export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonly UiNode[] {
-  const theme = options.theme ?? darkEditorTheme;
+  const { t } = options;
+  const activePalette = paletteFor(t.color.gizmo.hover);
+  const axisPalette = (base: UiColor, active: boolean) =>
+    active ? activePalette : paletteFor(base);
   const origin = projectWorldPoint(options.view, options.worldPosition);
   if (!origin.visible) return [];
 
@@ -195,7 +185,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
       dir: [1, 0, 0],
       u: [0, 1, 0],
       v: [0, 0, 1],
-      color: theme.axisX,
+      color: t.color.gizmo.x,
       labelZh: "X 轴",
     },
     {
@@ -203,7 +193,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
       dir: [0, 1, 0],
       u: [0, 0, 1],
       v: [1, 0, 0],
-      color: theme.axisY,
+      color: t.color.gizmo.y,
       labelZh: "Y 轴",
     },
     {
@@ -211,7 +201,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
       dir: [0, 0, 1],
       u: [1, 0, 0],
       v: [0, 1, 0],
-      color: theme.axisZ,
+      color: t.color.gizmo.z,
       labelZh: "Z 轴",
     },
   ];
@@ -274,7 +264,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     for (const item of axisSpecs) {
       const handleId = `gizmo-axis-${item.axis}`;
       const isActive = isHandleActive(handleId);
-      const palette = paletteFor(item.color, isActive);
+      const palette = axisPalette(item.color, isActive);
 
       const ringPts: {
         readonly local: readonly [number, number];
@@ -321,7 +311,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
           frontStrokes.push({
             points: [a.local, b.local],
             width: isActive ? 5.2 : 4.2,
-            color: [0.02, 0.03, 0.05, 0.36],
+            color: withAlpha(t.color.shadow.color, 0.36),
           });
           frontStrokes.push({
             points: [a.local, b.local],
@@ -387,7 +377,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
               top: Math.round(cur.local[1] - grabSize / 2),
               width: grabSize,
               height: grabSize,
-              borderRadius: grabSize / 2,
+              borderRadius: t.radius.full,
               backgroundColor: [0, 0, 0, 0],
               cursor: "grab",
               zIndex: 66,
@@ -412,7 +402,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     }
     vectorStrokes.push(
       ...backStrokes,
-      { points: outerPts, width: 1.2, color: [0.95, 0.96, 1, 0.25], closed: true },
+      { points: outerPts, width: 1.2, color: withAlpha(t.color.text.primary, 0.25), closed: true },
       ...frontStrokes,
     );
 
@@ -427,8 +417,8 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
         top: Math.round(oy - discR),
         width: discR * 2,
         height: discR * 2,
-        borderRadius: discR,
-        backgroundColor: [0.05, 0.06, 0.09, 0.11],
+        borderRadius: t.radius.full,
+        backgroundColor: withAlpha(t.color.shadow.color, 0.11),
         zIndex: 52,
       },
     };
@@ -490,9 +480,9 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
       readonly color: UiColor;
       readonly labelZh: string;
     }[] = [
-      { id: "xy", a: "x", b: "y", normal: [0, 0, 1], color: theme.axisZ, labelZh: "XY 平面" },
-      { id: "xz", a: "x", b: "z", normal: [0, 1, 0], color: theme.axisY, labelZh: "XZ 平面" },
-      { id: "yz", a: "y", b: "z", normal: [1, 0, 0], color: theme.axisX, labelZh: "YZ 平面" },
+      { id: "xy", a: "x", b: "y", normal: [0, 0, 1], color: t.color.gizmo.z, labelZh: "XY 平面" },
+      { id: "xz", a: "x", b: "z", normal: [0, 1, 0], color: t.color.gizmo.y, labelZh: "XZ 平面" },
+      { id: "yz", a: "y", b: "z", normal: [1, 0, 0], color: t.color.gizmo.x, labelZh: "YZ 平面" },
     ];
     const lo = 0.24;
     const hi = 0.48;
@@ -520,7 +510,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
 
       const planeHandleId = `gizmo-plane-${plane.id}`;
       const isActive = activeId === planeHandleId;
-      const col = isActive ? GOLD_PALETTE.base : plane.color;
+      const col = isActive ? t.color.gizmo.hover : plane.color;
       planeTriangles.push(
         { points: [p00, p10, p11], color: withAlpha(col, isActive ? 0.5 : 0.24) },
         { points: [p00, p11, p01], color: withAlpha(col, isActive ? 0.5 : 0.24) },
@@ -573,7 +563,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
   for (const item of sortedAxes) {
     const handleId = `gizmo-axis-${item.spec.axis}`;
     const isActive = isHandleActive(handleId);
-    const palette = paletteFor(item.spec.color, isActive);
+    const palette = axisPalette(item.spec.color, isActive);
     const ux = item.vx / item.pixelLen;
     const uy = item.vy / item.pixelLen;
     const worldPerPixel = worldRadius / item.pixelLen;
@@ -664,7 +654,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
         top: Math.round(gy - tipGrab / 2),
         width: tipGrab,
         height: tipGrab,
-        borderRadius: tipGrab / 2,
+        borderRadius: t.radius.full,
         backgroundColor: [0, 0, 0, 0],
         cursor: "grab",
         zIndex: 66,
@@ -686,7 +676,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
           top: Math.round(my - midGrab / 2),
           width: midGrab,
           height: midGrab,
-          borderRadius: midGrab / 2,
+          borderRadius: t.radius.full,
           backgroundColor: [0, 0, 0, 0],
           cursor: "grab",
           zIndex: 65,
@@ -703,7 +693,7 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
     pushProjectedCube(
       options.worldPosition,
       worldRadius * (uniformActive ? 0.125 : 0.11),
-      uniformActive ? GOLD_PALETTE : NEUTRAL_CUBE_PALETTE,
+      uniformActive ? activePalette : paletteFor(t.color.text.primary),
       1,
     );
     const uGrab = 22;
@@ -747,9 +737,9 @@ export function buildTransformGizmoUi(options: TransformGizmoUiOptions): readonl
         top: Math.round(oy - 4),
         width: 8,
         height: 8,
-        borderRadius: 4,
-        backgroundColor: [1, 1, 1, 0.18],
-        borderColor: [0.96, 0.97, 1, 0.92],
+        borderRadius: t.radius.sm,
+        backgroundColor: t.color.state.press,
+        borderColor: t.color.text.primary,
         borderWidth: 1.6,
         zIndex: 60,
       },
