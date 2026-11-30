@@ -1,5 +1,6 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
+import { endsIn } from "./asset.ts";
 import { assetIdOf, withAssetId } from "./asset-id.ts";
 import { changeFeed } from "./change-feed.ts";
 import {
@@ -35,6 +36,7 @@ import {
   type EntityRef,
   IcicleError,
   type Scene,
+  sceneSuffix,
   type WorldOp,
 } from "./protocol-client.ts";
 import { invalidParams, unknownName } from "./protocol-error.ts";
@@ -1171,7 +1173,7 @@ export const sceneMethods: readonly Registrable[] = [
   defineMethod({
     id: "scene.save",
     summary:
-      "Saves the World as a Scene, covering what the World Hash covers, and lists what it cannot cover.",
+      "Saves the World as a Scene, to the .scene file at path if given, covering what the World Hash covers, and lists what it cannot cover.",
     effect: "read",
     writeParams: ["path"],
     params: schema.object({ path: schema.optional(schema.string()) }),
@@ -1181,6 +1183,9 @@ export const sceneMethods: readonly Registrable[] = [
       uncovered: schema.array(schema.string()),
     }),
     async handle({ path }, app) {
+      if (path !== undefined && !endsIn(path, sceneSuffix)) {
+        throw invalidParams("path", `must end in ${sceneSuffix}`);
+      }
       let saved: ReturnType<typeof saveScene>;
       let text: string;
       try {

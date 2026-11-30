@@ -616,6 +616,15 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
     kind: "icicle.unknown_name",
     path: "path",
   });
+  // Only a Scene file, never the Project's other files.
+  const before = [...files.keys()];
+  for (const other of ["project.icicle", "package.json", "src/game.ts", "a.scene/b.toml"]) {
+    await expect(client.call("scene.save", { path: other })).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "path",
+    });
+  }
+  expect([...files.keys()]).toEqual(before);
   files.set("broken.scene", new TextEncoder().encode("= 1"));
   await expect(
     client.call("scene.load", { path: "broken.scene", mode: "replace" }),

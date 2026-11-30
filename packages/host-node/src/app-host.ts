@@ -1,5 +1,5 @@
 import { mkdir, stat } from "node:fs/promises";
-import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type AnyPlugin,
@@ -10,6 +10,7 @@ import {
   addressedDriver,
   appsChanged,
   assetClaimants,
+  assetPath,
   createInspectionClient,
   drive,
   type HostApp,
@@ -761,7 +762,12 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       },
       async openCode({ path }) {
         const { root, manifest } = opened();
-        const at = posix.normalize(path);
+        let at = "";
+        try {
+          at = assetPath(path);
+        } catch {
+          // No path: told of below.
+        }
         const code =
           projectDirs(manifest).some((dir) => at.startsWith(`${dir}/`)) &&
           longestClaim([ScriptAssetKind, ShaderAssetKind], at);

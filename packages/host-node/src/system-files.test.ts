@@ -1,4 +1,8 @@
-import { expect, test } from "vitest";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
 import { type Launch, systemFiles } from "./system-files.ts";
 
 /** A launcher that records each command and answers with `answer`, never starting a process. */
@@ -58,6 +62,20 @@ test("code opens in the program the user named, else in Visual Studio Code, else
   const win = recorder(() => ok());
   await systemFiles("win32", win.launch, "").openCode("C:\\p\\a.js", "C:\\p");
   expect(win.ran).toEqual([["rundll32.exe", "shell32.dll,OpenAs_RunDLL", "C:\\p\\a.js"]]);
+});
+
+test("code that opens in a program is opened, though the program runs on", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-code-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const editor = join(dir, "editor.sh");
+  const closed = join(dir, "closed");
+  await writeFile(editor, `#!/bin/sh\nsleep 1\ntouch "${closed}"\n`, { mode: 0o755 });
+  await systemFiles("linux", undefined, editor).openCode("/p/a.ts", "/p");
+  expect(existsSync(closed)).toBe(false);
+  await expect.poll(() => existsSync(closed), { timeout: 10_000 }).toBe(true);
+  await expect(
+    systemFiles("linux", undefined, join(dir, "none")).openCode("/p/a.ts", "/p"),
+  ).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("on Windows Explorer selects a file and opens a folder; on macOS Finder does", async () => {

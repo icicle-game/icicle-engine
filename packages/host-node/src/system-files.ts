@@ -4,12 +4,13 @@ import { pathToFileURL } from "node:url";
 import { IcicleError, type Nullable, type Optional } from "@icicle-engine/core";
 
 /**
- * Runs a program and answers its exit code and standard output once it exits; throws when it
- * cannot start, such as when it is not installed.
+ * Runs a program and answers its exit code and standard output once it exits, or with `stay` once it
+ * has started, neither known then; throws when it cannot start, such as when it is not installed.
  */
 export type Launch = (
   command: string,
   args: readonly string[],
+  options?: { readonly stay: true },
 ) => Promise<{ readonly code: Nullable<number>; readonly stdout: string }>;
 
 /** The system's file manager, code editor and file dialog, as `host.reveal`, `host.open_code` and `host.pick_files` use them. */
@@ -23,8 +24,17 @@ export interface SystemFiles {
 }
 
 /** Starts the program, its window on the user's screen, without a shell. */
-const spawnLaunch: Launch = (command, args) =>
+const spawnLaunch: Launch = (command, args, options) =>
   new Promise((resolve, reject) => {
+    if (options?.stay) {
+      const child = spawn(command, args, { stdio: "ignore", detached: true });
+      child.on("error", reject);
+      child.on("spawn", () => {
+        child.unref();
+        resolve({ code: null, stdout: "" });
+      });
+      return;
+    }
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
     let stdout = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -107,19 +117,21 @@ export function systemFiles(
 
     async openCode(path, root) {
       if (editor) {
-        await launch(editor, [path]);
+        await launch(editor, [path], { stay: true });
         return;
       }
       if (platform === "win32") {
         // The user picks the program: a script's own opening runs it, and Code's is a batch file.
-        await launch("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", path]);
+        await launch("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", path], { stay: true });
         return;
       }
       try {
-        await launch("code", [root, path]);
+        await launch("code", [root, path], { stay: true });
       } catch (e) {
         if (!notInstalled(e)) throw e;
-        await (platform === "darwin" ? launch("open", ["-t", path]) : launch("xdg-open", [path]));
+        await (platform === "darwin"
+          ? launch("open", ["-t", path], { stay: true })
+          : launch("xdg-open", [path], { stay: true }));
       }
     },
 

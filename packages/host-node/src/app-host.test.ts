@@ -392,9 +392,17 @@ test("host.reveal shows a Project path in the system's file manager, host.open_c
   for (const path of ["assets/gone.png", "../elsewhere", "/abs"]) {
     await expect(client.call("host.reveal", { path })).rejects.toMatchObject({ path: "path" });
   }
+  await writeFile(join(root, "src/..\\a.ts"), "");
   expect(await client.call("host.open_code", { path: "src/a.ts" })).toBe(null);
   expect(code).toEqual([[join(root, "src/a.ts"), root]]);
-  for (const path of ["src/gone.ts", "src/a.desktop", "game.js", "src/../game.js", "/abs.ts"]) {
+  for (const path of [
+    "src/gone.ts",
+    "src/a.desktop",
+    "game.js",
+    "src/../game.js",
+    "/abs.ts",
+    "src/..\\a.ts",
+  ]) {
     await expect(client.call("host.open_code", { path })).rejects.toMatchObject({
       kind: "icicle.unknown_name",
     });
