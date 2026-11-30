@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { SortKey } from "./sort-key.ts";
 
 /** A run of `count` sorted slots from index `first` that share one Draw Bucket, so one draw covers it. */
@@ -18,7 +19,8 @@ interface Entry {
  * `update`, which re-inserts only the changed slots.
  */
 export class SortedSprites {
-  readonly #entries = new Map<number, Entry>();
+  /** By slot. */
+  readonly #entries: Optional<Entry>[] = [];
   readonly #changed = new Set<number>();
   #slots: number[] = [];
   #segments: Segment[] = [];
@@ -33,14 +35,16 @@ export class SortedSprites {
   }
 
   set(slot: number, key: Readonly<SortKey>, bucket: number): void {
-    const old = this.#entries.get(slot);
+    const old = this.#entries[slot];
     if (old && old.hi === key.hi && old.lo === key.lo && old.bucket === bucket) return;
-    this.#entries.set(slot, { hi: key.hi, lo: key.lo, bucket });
+    this.#entries[slot] = { hi: key.hi, lo: key.lo, bucket };
     this.#changed.add(slot);
   }
 
   delete(slot: number): void {
-    if (this.#entries.delete(slot)) this.#changed.add(slot);
+    if (!this.#entries[slot]) return;
+    this.#entries[slot] = undefined;
+    this.#changed.add(slot);
   }
 
   /** Applies the changes since the last call; returns whether the slots or segments changed. */
@@ -48,12 +52,12 @@ export class SortedSprites {
     if (this.#changed.size === 0) return false;
     const entries = this.#entries;
     const before = (a: number, b: number): number => {
-      const x = entries.get(a) as Entry;
-      const y = entries.get(b) as Entry;
+      const x = entries[a] as Entry;
+      const y = entries[b] as Entry;
       return x.hi - y.hi || x.lo - y.lo || a - b;
     };
     const kept = this.#slots.filter((s) => !this.#changed.has(s));
-    const moved = [...this.#changed].filter((s) => entries.has(s)).sort(before);
+    const moved = [...this.#changed].filter((s) => entries[s]).sort(before);
     // Merging the sorted changes into the untouched order costs O(n + k log k).
     const slots: number[] = [];
     let i = 0;
@@ -71,7 +75,7 @@ export class SortedSprites {
     }
     this.#changed.clear();
     this.#slots = slots;
-    const bucketAt = (i: number) => (entries.get(slots[i] as number) as Entry).bucket;
+    const bucketAt = (i: number) => (entries[slots[i] as number] as Entry).bucket;
     this.#segments = [];
     for (let first = 0, i = 1; i <= slots.length; i++) {
       if (i < slots.length && bucketAt(i) === bucketAt(first)) continue;

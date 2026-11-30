@@ -22,6 +22,7 @@ import {
   type Plugin,
   PostUpdate,
   query,
+  type RowWords,
   read,
   readMessages,
   removed,
@@ -104,17 +105,21 @@ export const SortingLayers: ObjectResource<readonly SortingLayer[]> = defineObje
   },
 });
 
+const defaultAxis: SortingLayer["axis"] = [0, 0, 1];
+
 export function spriteSortKey(
-  sorting: Optional<Readonly<Partial<Sorting>>>,
-  matrix: readonly number[],
-  layers?: readonly SortingLayer[],
+  layer: number,
+  order: number,
+  matrix: ArrayLike<number>,
+  layers: Optional<readonly SortingLayer[]>,
 ): SortKey {
-  const layer = sorting?.layer ?? 0;
-  const [x, y, z] = layers?.[layer]?.axis ?? [0, 0, 1];
+  const axis = layers?.[layer]?.axis ?? defaultAxis;
   return sortKey(
     layer,
-    sorting?.order ?? 0,
-    (matrix[3] as number) * x + (matrix[7] as number) * y + (matrix[11] as number) * z,
+    order,
+    (matrix[3] as number) * axis[0] +
+      (matrix[7] as number) * axis[1] +
+      (matrix[11] as number) * axis[2],
   );
 }
 
@@ -123,17 +128,31 @@ const keys = defineSystem({
   on: PostUpdate,
   after: ["icicle.transform"],
   params: {
-    sprites: query([read(Sorting), read(GlobalTransform), read(SortKey)]),
-    // Only `get` reaches this write Query, so a still sprite does not count as changed.
+    sprites: query([read(Sorting), read(GlobalTransform)], { with: [SortKey] }),
+    // Only `store` uses this write Query, so a still sprite does not count as changed.
     keys: query([write(SortKey)]),
     layers: res(SortingLayers),
   },
   run({ sprites, keys, layers }) {
-    sprites.forEach((sorting, global, key, e) => {
-      const { hi, lo } = spriteSortKey(sorting, global.matrix, layers);
-      if (key.hi === hi && key.lo === lo) return;
-      const [written] = keys.get(e) ?? [];
-      if (written) Object.assign(written, { hi, lo });
+    const sorting = sprites.row(Sorting);
+    const global = sprites.row(GlobalTransform);
+    const key = keys.row(SortKey);
+    sprites.forEachChunk((chunk, from, to) => {
+      for (let row = from; row < to; row++) {
+        sorting.load(chunk, row);
+        global.load(chunk, row);
+        key.load(chunk, row);
+        const { hi, lo } = spriteSortKey(
+          sorting.u32[sorting.at.layer] as number,
+          sorting.i32[sorting.at.order] as number,
+          global.f32,
+          layers,
+        );
+        if (key.u32[key.at.hi] === hi && key.u32[key.at.lo] === lo) continue;
+        key.u32[key.at.hi] = hi;
+        key.u32[key.at.lo] = lo;
+        key.store(chunk, row);
+      }
     });
   },
 });
@@ -151,6 +170,17 @@ export const spriteRecord: Fields = {
 };
 const { size: recordBytes, offsets } = layoutOf(spriteRecord);
 const recordWords = recordBytes / 4;
+const wordOf = (name: string): number => (offsets[name] as number) / 4;
+const [TRANSFORM, COLOR, RECT, SIZE, ANCHOR, TEXTURE, MATERIAL, FLAGS] = [
+  "transform",
+  "color",
+  "rect",
+  "size",
+  "anchor",
+  "texture",
+  "material",
+  "flags",
+].map(wordOf) as [number, number, number, number, number, number, number, number];
 const wordsOf = (buffer: ArrayBuffer): Words => ({
   f32: new Float32Array(buffer),
   u32: new Uint32Array(buffer),
@@ -188,6 +218,10 @@ export interface SpritePool {
   upload(session: GpuSession): SpritePoolBuffers;
 }
 
+const noSize = [0, 0] as const;
+/** The index of "image" in `Sprite.source`. */
+const IMAGE = 1;
+
 /** A Sprite's size in meters: its own, or when that is zero its Texture region's times `rect`. */
 export function spriteSize(
   { size: [w, h], texture, rect }: Sprite,
@@ -210,7 +244,8 @@ export class Pool implements SpritePool {
   readonly #free: number[] = [];
   #words: Words = wordsOf(new ArrayBuffer(0));
   readonly #dirty = new Set<number>();
-  readonly #before = new Uint32Array(recordWords);
+  /** The record being written. */
+  readonly #next: Words = wordsOf(new ArrayBuffer(recordBytes));
   #reordered = true;
   #records: Optional<GrowableBuffer>;
   #order: { sorted?: GPUBuffer; segments?: GPUBuffer } = {};
@@ -229,8 +264,9 @@ export class Pool implements SpritePool {
     return this.#entities[slot];
   }
 
-  allocate(e: Entity): void {
-    if (this.#slots.has(e)) return;
+  allocate(e: Entity): number {
+    const held = this.#slots.get(e);
+    if (held !== undefined) return held;
     const slot = this.#free.pop() ?? this.#entities.length;
     this.#slots.set(e, slot);
     this.#entities[slot] = e;
@@ -240,6 +276,7 @@ export class Pool implements SpritePool {
       grown.u32.set(this.#words.u32);
       this.#words = grown;
     }
+    return slot;
   }
 
   free(e: Entity): void {
@@ -254,10 +291,6 @@ export class Pool implements SpritePool {
   }
 
   write(e: Entity, sprite: Sprite, transform: readonly number[], key: SortKey): void {
-    const slot = this.#slots.get(e);
-    if (slot === undefined) return;
-    const at = slot * recordWords;
-    this.#before.set(this.#words.u32.subarray(at, at + recordWords));
     const material = this.materialSlot(sprite.material);
     const resolved: Record<string, unknown> = {
       transform,
@@ -270,9 +303,51 @@ export class Pool implements SpritePool {
     };
     for (const [name, field] of Object.entries(spriteRecord)) {
       const value = name in resolved ? resolved[name] : sprite[name as keyof Sprite];
-      field.write(this.#words, at + (offsets[name] as number) / 4, value);
+      field.write(this.#next, wordOf(name), value);
     }
-    if (this.#before.some((word, i) => word !== this.#words.u32[at + i])) this.#dirty.add(slot);
+    this.#put(e, material, key);
+  }
+
+  /** `write` from rows; `transform` is the GlobalTransform's. */
+  writeRow(
+    e: Entity,
+    sprite: RowWords<typeof Sprite>,
+    transform: RowWords<typeof GlobalTransform>,
+    key: SortKey,
+  ): void {
+    const { u32, f32, at } = sprite;
+    const next = this.#next.u32;
+    for (let i = 0; i < 12; i++) next[TRANSFORM + i] = transform.u32[i] as number;
+    for (let i = 0; i < 4; i++) next[COLOR + i] = u32[at.color + i] as number;
+    for (let i = 0; i < 4; i++) next[RECT + i] = u32[at.rect + i] as number;
+    for (let i = 0; i < 2; i++) next[ANCHOR + i] = u32[at.anchor + i] as number;
+    next[FLAGS] = u32[at.flags] as number;
+    const texture = u32[at.texture] as number;
+    const [w, h] = [f32[at.size] as number, f32[at.size + 1] as number];
+    const natural = w === 0 && h === 0 ? this.textureSize(texture) : noSize;
+    this.#next.f32[SIZE] = w || natural[0] * (f32[at.rect + 2] as number);
+    this.#next.f32[SIZE + 1] = h || natural[1] * (f32[at.rect + 3] as number);
+    next[TEXTURE] =
+      u32[at.source] === IMAGE
+        ? this.imageHandle(u32[at.image] as number)
+        : this.textureHandle(texture);
+    const material = this.materialSlot(u32[at.material] as number);
+    next[MATERIAL] = material;
+    this.#put(e, material, key);
+  }
+
+  #put(e: Entity, material: number, key: SortKey): void {
+    const slot = this.allocate(e);
+    const next = this.#next.u32;
+    const words = this.#words.u32;
+    const at = slot * recordWords;
+    let changed = 0;
+    for (let i = 0; i < recordWords; i++) {
+      const word = next[i] as number;
+      changed |= (words[at + i] as number) ^ word;
+      words[at + i] = word;
+    }
+    if (changed !== 0) this.#dirty.add(slot);
     this.sorted.set(slot, key, this.drawBucket(material));
   }
 
@@ -347,13 +422,25 @@ const extract = defineSystem({
     // Checking the Entity still has a Sprite makes the result independent of message order.
     for (const { entity } of added) if (alive.get(entity)) p.allocate(entity);
     for (const { entity } of removed) if (!alive.get(entity)) p.free(entity);
-    sprites.forEach((sprite, global, key, inherited, e) => {
-      if (!drawn(inherited, hidden, e)) {
-        p.free(e);
-        return;
+    const sprite = sprites.row(Sprite);
+    const global = sprites.row(GlobalTransform);
+    const key = sprites.row(SortKey);
+    const inherited = sprites.row(InheritedVisibility);
+    sprites.forEachChunk((chunk, from, to) => {
+      for (let row = from; row < to; row++) {
+        const e = chunk.entities[row] as Entity;
+        inherited.load(chunk, row);
+        const state = InheritedVisibility.fields.state.read(inherited, inherited.at.state);
+        if (!drawn({ state }, hidden, e)) {
+          p.free(e);
+          continue;
+        }
+        sprite.load(chunk, row);
+        global.load(chunk, row);
+        key.load(chunk, row);
+        const [hi, lo] = [key.u32[key.at.hi] as number, key.u32[key.at.lo] as number];
+        p.writeRow(e, sprite, global, { hi, lo });
       }
-      p.allocate(e);
-      p.write(e, sprite, global.matrix, key);
     });
     p.sort();
   },

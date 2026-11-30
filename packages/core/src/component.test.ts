@@ -211,6 +211,12 @@ test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector
   ).toEqual([0.5, 0.5, 0.5]);
 });
 
+test("only a field of 4 f32 can be an animatable rotation", () => {
+  for (const f of [f32, vec3f, array(u32, 4), array(f32, 8)] as Field<unknown>[]) {
+    expect(() => f.animatable("rotation")).toThrow("A rotation is 4 f32: a quaternion field.");
+  }
+});
+
 test("unit marks a field's JSON Schema with its unit symbol, kept beside its other Field Hints", () => {
   expect(f32.unit("s").json).toEqual({ type: "number", "x-icicle": { unit: "s" } });
   expect(vec3f.animatable().unit("m").json["x-icicle"]).toEqual({ animatable: true, unit: "m" });

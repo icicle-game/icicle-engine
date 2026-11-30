@@ -27,6 +27,7 @@ import {
   type Tag,
   type Tuple,
   u32,
+  type Words,
 } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
@@ -50,7 +51,7 @@ import {
   type PosePreviewState,
 } from "./protocol-client.ts";
 import { invalidParams } from "./protocol-error.ts";
-import { parallelQuery, query, read, write } from "./query.ts";
+import { parallelQuery, query, type RowLocation, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { instanceState, readyInstance, spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
@@ -68,7 +69,7 @@ import { Time } from "./time.ts";
 import { parseToml, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { NO_ENTITY, shortestF32 } from "./value-codec.ts";
-import type { World } from "./world.ts";
+import type { Chunk, World } from "./world.ts";
 import { entityRef } from "./world-methods.ts";
 
 /** How a Channel's value changes between two keyframes, as glTF defines it. */
@@ -542,51 +543,67 @@ const advance = defineSystem({
   },
 });
 
-/** Samples a Channel at `t` into `out`. */
-function sample(ch: Channel, t: number, out: number[]): void {
+/**
+ * Samples a Channel at `t` into `out`; returns the keyframe at or before `t`. `key` is where to
+ * look first, any number: Channels with the same keyframe times share where they are.
+ */
+function sample(ch: Channel, t: number, key: number, out: Float64Array): number {
   const { times, values, stride } = ch;
   const last = times.length - 1;
-  const cubic = ch.interpolation === "cubicSpline";
-  // A cubicSpline keyframe holds in-tangent, value, out-tangent; `part` picks one of them.
-  const at = (k: number, part: number) => (cubic ? 3 * k + part : k) * stride;
-  const value = (k: number, e: number) => values[at(k, 1) + e] as number;
-  // The last keyframe at or before t, or the first, by binary search.
-  let [k, hi] = [0, last];
-  while (k < hi) {
-    const mid = (k + hi + 1) >>> 1;
-    if ((times[mid] as number) <= t) k = mid;
-    else hi = mid - 1;
+  let k = key;
+  if (k > last || !((times[k] as number) <= t && (k === last || (times[k + 1] as number) > t))) {
+    // The last keyframe at or before t, or the first, by binary search.
+    k = 0;
+    let hi = last;
+    while (k < hi) {
+      const mid = (k + hi + 1) >>> 1;
+      if ((times[mid] as number) <= t) k = mid;
+      else hi = mid - 1;
+    }
   }
+  const cubic = ch.interpolation === "cubicSpline";
+  // A cubicSpline keyframe holds in-tangent, value, out-tangent.
+  const at = (cubic ? 3 * k + 1 : k) * stride;
   if (k === last || t <= (times[0] as number) || ch.interpolation === "step") {
-    for (let e = 0; e < stride; e++) out[e] = value(k, e);
-    return;
+    for (let e = 0; e < stride; e++) out[e] = values[at + e] as number;
+    return k;
   }
   const t0 = times[k] as number;
   const gap = (times[k + 1] as number) - t0;
   const u = (t - t0) / gap;
   if (cubic) {
-    const [u2, u3] = [u * u, u * u * u];
-    const [h00, h10, h01, h11] = [2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, 3 * u2 - 2 * u3, u3 - u2];
+    const u2 = u * u;
+    const u3 = u * u * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = 3 * u2 - 2 * u3;
+    const h11 = u3 - u2;
     for (let e = 0; e < stride; e++) {
-      const outTangent = values[at(k, 2) + e] as number;
-      const inTangent = values[at(k + 1, 0) + e] as number;
+      const v = at + e;
       out[e] =
-        h00 * value(k, e) + h10 * gap * outTangent + h01 * value(k + 1, e) + h11 * gap * inTangent;
+        h00 * (values[v] as number) +
+        h10 * gap * (values[v + stride] as number) +
+        h01 * (values[v + 3 * stride] as number) +
+        h11 * gap * (values[v + 2 * stride] as number);
     }
     if (ch.rotation) normalize(out);
-    return;
+    return k;
   }
   if (ch.rotation) {
-    slerp(values.subarray(k * 4, k * 4 + 4), values.subarray(k * 4 + 4, k * 4 + 8), u, out);
-    return;
+    slerp(values, at, u, out);
+    return k;
   }
-  for (let e = 0; e < stride; e++) out[e] = value(k, e) + (value(k + 1, e) - value(k, e)) * u;
+  for (let e = 0; e < stride; e++) {
+    const v = values[at + e] as number;
+    out[e] = v + ((values[at + stride + e] as number) - v) * u;
+  }
+  return k;
 }
 
-/** Spherical interpolation from `a` to `b`, along the shorter arc. */
-function slerp(a: Float32Array, b: Float32Array, u: number, out: number[]): void {
+/** Spherical interpolation from the quaternion at `a` to the one after it, along the shorter arc. */
+function slerp(values: Float32Array, a: number, u: number, out: Float64Array): void {
   let d = 0;
-  for (let e = 0; e < 4; e++) d += (a[e] as number) * (b[e] as number);
+  for (let e = 0; e < 4; e++) d += (values[a + e] as number) * (values[a + 4 + e] as number);
   const sign = d < 0 ? -1 : 1;
   d = Math.abs(d);
   let wa = 1 - u;
@@ -594,88 +611,188 @@ function slerp(a: Float32Array, b: Float32Array, u: number, out: number[]): void
   // Nearly the same rotation: sin θ is too small to divide by, and lerp is as good.
   if (d < 0.9995) {
     const theta = Math.acos(d);
-    wa = Math.sin(wa * theta) / Math.sin(theta);
-    wb = Math.sin(wb * theta) / Math.sin(theta);
+    const sin = Math.sin(theta);
+    wa = Math.sin(wa * theta) / sin;
+    wb = Math.sin(wb * theta) / sin;
   }
-  for (let e = 0; e < 4; e++) out[e] = wa * (a[e] as number) + sign * wb * (b[e] as number);
+  for (let e = 0; e < 4; e++) {
+    out[e] = wa * (values[a + e] as number) + sign * wb * (values[a + 4 + e] as number);
+  }
   normalize(out);
 }
 
-function normalize(q: number[]): void {
-  const n = Math.hypot(...q);
-  for (let e = 0; e < q.length; e++) q[e] = (q[e] as number) / n;
+/** Makes the quaternion that `q` starts with unit length. */
+function normalize(q: number[] | Float64Array): void {
+  const n = Math.hypot(q[0] as number, q[1] as number, q[2] as number, q[3] as number);
+  for (let e = 0; e < 4; e++) q[e] = (q[e] as number) / n;
 }
 
-/** The index of the first Channel for Target Id `id` or after it, by binary search. */
-function firstChannel(channels: readonly Channel[], id: number): number {
-  let [lo, hi] = [0, channels.length];
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if ((channels[mid] as Channel).target < id) lo = mid + 1;
-    else hi = mid;
+/** A field Channels can drive, as a Blend holds it. */
+interface DrivenField {
+  readonly name: string;
+  readonly field: Field<unknown>;
+  /** Where its items start among those of all the Component's driven fields. */
+  readonly first: number;
+  /** The word offset of each item within a row. */
+  readonly words: readonly number[];
+  readonly rotation: boolean;
+  readonly integer: boolean;
+  /** Whether each of its items is an f32, or else 32 bits of an integer. */
+  readonly float: boolean;
+  driven: boolean;
+}
+
+/** A Channel of one Component: the field it drives, and the place in the Blend of its first item. */
+interface Track {
+  readonly channel: Channel;
+  readonly to: DrivenField;
+  readonly first: number;
+}
+
+/** Blends Channels that drive one Entity's fields of one Component by the weights of their slots. */
+class Blend {
+  readonly component: Component;
+  /** Whether every driven item is one number in one word, so `writeRow` can write them. */
+  readonly plain: boolean;
+  private readonly fields: DrivenField[] = [];
+  /** Each item's weighted sum and total weight; no weight, as every slot added has some, is not driven. */
+  private readonly sum: Float64Array;
+  private readonly total: Float64Array;
+  private readonly sampled: Float64Array;
+  private readonly keys = new Uint32Array(SLOTS);
+  /** By clip, as a clip loaded anew is another object. */
+  private readonly byClip = new WeakMap<AnimationClip, ReadonlyMap<number, readonly Track[]>>();
+
+  constructor(component: Component) {
+    this.component = component;
+    let items = 0;
+    let widest = 4;
+    let plain = true;
+    for (const [name, field] of Object.entries(component.fields)) {
+      if (!field.animate) continue;
+      const { of, itemAt = (i: number) => i } = field;
+      const { type } = (of ?? field).json;
+      const float = type === "number";
+      const integer = type === "integer" || (of ?? field).json.enum !== undefined;
+      const length = of ? (field.json.minItems as number) : 1;
+      const at = (component.layout.offsets[name] as number) / 4;
+      plain &&= (of ?? field).size === 4 && (float || type === "integer");
+      this.fields.push({
+        name,
+        field,
+        first: items,
+        words: Array.from({ length }, (_, i) => at + itemAt(i)),
+        rotation: field.animate === "rotation",
+        integer,
+        float,
+        driven: false,
+      });
+      items += length;
+      widest = Math.max(widest, length);
+    }
+    this.plain = plain;
+    this.sum = new Float64Array(items);
+    this.total = new Float64Array(items);
+    this.sampled = new Float64Array(widest);
   }
-  return lo;
-}
 
-/**
- * Writes into `value` the Channels of Target Id `id` that drive `c`, each clip sampled at its time
- * and blended by its weight; what no clip drives stays as it was.
- */
-function blend(
-  c: Component,
-  id: number,
-  clips: readonly Optional<AnimationClip>[],
-  time: readonly number[],
-  weight: readonly number[],
-  value: Record<string, unknown>,
-): void {
-  // Per field: each element's weighted sum and total weight.
-  const blends = new Map<string, { sum: number[]; total: number[]; ch: Channel }>();
-  const out: number[] = [];
-  for (let s = 0; s < clips.length; s++) {
-    const clip = clips[s];
-    if (!clip) continue;
-    const w = weight[s] as number;
-    const { channels } = clip;
-    for (let i = firstChannel(channels, id); channels[i]?.target === id; i++) {
-      const ch = channels[i] as Channel;
-      if (ch.component !== c.id) continue;
-      sample(ch, time[s] as number, out);
-      let blend = blends.get(ch.field);
-      if (!blend) {
-        blend = { sum: [], total: [], ch };
-        blends.set(ch.field, blend);
+  /** The clip's Channels that drive this Component, by Target Id. */
+  tracks(clip: AnimationClip): ReadonlyMap<number, readonly Track[]> {
+    const known = this.byClip.get(clip);
+    if (known) return known;
+    const tracks = new Map<number, Track[]>();
+    for (const channel of clip.channels) {
+      const to = this.fields.find((f) => f.name === channel.field);
+      if (channel.component !== this.component.id || !to) continue;
+      const track = { channel, to, first: to.first + channel.start };
+      const own = tracks.get(channel.target);
+      if (own) own.push(track);
+      else tracks.set(channel.target, [track]);
+    }
+    this.byClip.set(clip, tracks);
+    return tracks;
+  }
+
+  /** Adds one slot's Channels, sampled at `time`; `weight` is more than 0. */
+  add(tracks: readonly Track[], time: number, weight: number, slot: number): void {
+    const { sum, total, sampled, keys } = this;
+    for (const { channel, to, first } of tracks) {
+      keys[slot] = sample(channel, time, keys[slot] as number, sampled);
+      to.driven = true;
+      const { stride } = channel;
+      let w = weight;
+      if (to.rotation) {
+        // q and -q are the same rotation; summing needs them in one hemisphere.
+        let dot = 0;
+        for (let e = 0; e < 4; e++) dot += (sampled[e] as number) * (sum[first + e] as number);
+        if (dot < 0) w = -weight;
       }
-      const { sum, total } = blend;
-      // q and -q are the same rotation; summing needs them in one hemisphere.
-      const dot = ch.rotation ? out.reduce((d, v, e) => d + v * (sum[e] ?? 0), 0) : 0;
-      const sign = dot < 0 ? -1 : 1;
-      for (let e = 0; e < ch.stride; e++) {
-        const i = ch.start + e;
-        const was = total[i] ?? 0;
+      for (let e = 0; e < stride; e++) {
+        const i = first + e;
+        const was = total[i] as number;
         // An integer takes the heaviest slot's value, the earliest on a tie.
-        if (ch.integer && was >= w) continue;
-        sum[i] = (ch.integer ? 0 : (sum[i] ?? 0)) + sign * w * (out[e] as number);
-        total[i] = ch.integer ? w : was + w;
+        if (to.integer && was >= weight) continue;
+        sum[i] = (to.integer ? 0 : (sum[i] as number)) + w * (sampled[e] as number);
+        total[i] = to.integer ? weight : was + weight;
       }
     }
   }
-  for (const [name, { sum, total, ch }] of blends) {
-    const f = c.fields[name] as Field<unknown>;
-    const names = (f.of ?? f).json.enum as Optional<string[]>;
-    const current = value[name];
-    const items = Array.isArray(current) ? [...current] : [current];
-    sum.forEach((v, i) => {
-      const x = v / (total[i] as number);
-      items[i] = names ? names[Math.round(x)] : ch.integer ? Math.round(x) : x;
-    });
-    if (ch.rotation) normalize(items as number[]);
-    value[name] = Array.isArray(current) ? items : items[0];
+
+  /** Replaces the items of `f` that a slot drove, normalizes a rotation, and starts over. */
+  private finish(f: DrivenField, items: number[] | Float64Array): void {
+    const { sum, total } = this;
+    const { first } = f;
+    const end = first + f.words.length;
+    for (let i = first; i < end; i++) {
+      if (total[i] === 0) continue;
+      const x = (sum[i] as number) / (total[i] as number);
+      items[i - first] = f.integer ? Math.round(x) : x;
+    }
+    if (f.rotation) normalize(items);
+    sum.fill(0, first, end);
+    total.fill(0, first, end);
+    f.driven = false;
+  }
+
+  /** Writes what was added since the last write into `value`; what no Channel drives stays as it was. */
+  write(value: Record<string, unknown>): void {
+    const written: Record<string, unknown> = {};
+    for (const f of this.fields) {
+      if (!f.driven) continue;
+      const current = value[f.name];
+      const items = Array.isArray(current) ? [...current] : [current];
+      this.finish(f, items);
+      const { enum: names } = (f.field.of ?? f.field).json as { enum?: readonly string[] };
+      const values = names ? items.map((v) => (typeof v === "number" ? names[v] : v)) : items;
+      written[f.name] = Array.isArray(current) ? values : values[0];
+    }
+    Object.assign(value, written);
+  }
+
+  /** Whether anything was added since the last write. */
+  any(): boolean {
+    for (const f of this.fields) if (f.driven) return true;
+    return false;
+  }
+
+  /** `write` into the row `words` holds. */
+  writeRow(words: Words): void {
+    const { sampled } = this;
+    for (const f of this.fields) {
+      if (!f.driven) continue;
+      const at = f.words;
+      const view = f.float ? words.f32 : words.i32;
+      for (let i = 0; i < at.length; i++) sampled[i] = view[at[i] as number] as number;
+      this.finish(f, sampled);
+      for (let i = 0; i < at.length; i++) view[at[i] as number] = sampled[i] as number;
+    }
   }
 }
 
 /** The System that writes the sampled, blended Channels into one Component's fields. */
 function applySystem(c: Component): PlacedSystem {
+  const blend = new Blend(c);
+  const at: RowLocation = { chunk: undefined, row: 0 };
   return defineSystem({
     id: `icicle.animation.apply.${c.id}`,
     on: PostUpdate,
@@ -688,15 +805,50 @@ function applySystem(c: Component): PlacedSystem {
       data: assetData(AnimationClipKind),
     },
     run({ targets, players, data }) {
-      targets.forEach((target, value) => {
-        const player = players.get(target.player)?.[0];
-        if (!player) return;
-        // Each read of an array field copies it, so read each once.
-        const { clip: handles, weight, time } = player;
-        const clips = handles.map((h, s) =>
-          h === 0 || !((weight[s] as number) > 0) ? undefined : data.get(h),
-        );
-        blend(c, target.id, clips, time, weight, value as unknown as Record<string, unknown>);
+      const target = targets.row(AnimationTarget);
+      const value = targets.row(c);
+      const p = players.row(AnimationPlayer);
+      // The playing slots of one Player, whose targets mostly come one after another.
+      let player: Optional<Entity>;
+      const playing: {
+        tracks: ReadonlyMap<number, readonly Track[]>;
+        time: number;
+        weight: number;
+      }[] = [];
+      targets.forEachChunk((chunk, from, to) => {
+        for (let row = from; row < to; row++) {
+          target.load(chunk, row);
+          const owner = entity.read(target, target.at.player);
+          if (owner !== player) {
+            player = owner;
+            playing.length = 0;
+            if (players.locate(owner, at) && p.load(at.chunk as Chunk, at.row)) {
+              for (let s = 0; s < SLOTS; s++) {
+                const weight = p.f32[p.at.weight + s] as number;
+                const handle = p.u32[p.at.clip + s] as AssetHandle;
+                const clip = handle === 0 || !(weight > 0) ? undefined : data.get(handle);
+                if (!clip) continue;
+                const time = p.f32[p.at.time + s] as number;
+                playing.push({ tracks: blend.tracks(clip), time, weight });
+              }
+            }
+          }
+          const id = target.u32[target.at.id] as number;
+          for (let s = 0; s < playing.length; s++) {
+            const { tracks, time, weight } = playing[s] as (typeof playing)[number];
+            const own = tracks.get(id);
+            if (own) blend.add(own, time, weight, s);
+          }
+          if (!blend.any()) continue;
+          if (blend.plain) {
+            value.load(chunk, row);
+            blend.writeRow(value);
+            value.store(chunk, row);
+          } else {
+            const [, cursor] = targets.get(chunk.entities[row] as Entity) ?? [];
+            blend.write(cursor as Record<string, unknown>);
+          }
+        }
       });
     },
   });
@@ -773,13 +925,13 @@ const preview = defineMethod({
     readyInstance(world, root);
     const [ref, clip] = readyClip(world, params.clip);
     const time = Math.fround(Math.min(Math.max(params.time, 0), clip.duration));
-    const posed: [Entity, Component, number][] = [];
+    const posed: [Entity, Blend, number][] = [];
+    const blends = [Transform, MorphWeights].map((c) => new Blend(c));
     for (const entity of descendants(world, root)) {
       const id = world.get(entity, AnimationTarget)?.id;
       if (id === undefined) continue;
-      for (const c of [Transform, MorphWeights] as Component[]) {
-        const drives = clip.channels.some((ch) => ch.target === id && ch.component === c.id);
-        if (drives && world.get(entity, c)) posed.push([entity, c, id]);
+      for (const b of blends) {
+        if (b.tracks(clip).has(id) && world.get(entity, b.component)) posed.push([entity, b, id]);
       }
     }
     if (posed.length === 0) {
@@ -793,10 +945,11 @@ const preview = defineMethod({
       time,
       duration: clip.duration,
       apply(w: World, write: PreviewWrite) {
-        for (const [entity, component, id] of posed) {
-          const value = w.get(entity, component) as Record<string, unknown>;
-          blend(component, id, [clip], [time], [1], value);
-          write(entity, component, value);
+        for (const [entity, blend, id] of posed) {
+          const value = w.get(entity, blend.component) as Record<string, unknown>;
+          blend.add(blend.tracks(clip).get(id) ?? [], time, 1, 0);
+          blend.write(value);
+          write(entity, blend.component, value);
         }
       },
     };
@@ -938,15 +1091,15 @@ const clipChannels = defineMethod({
   handle({ clip: given, at }, app) {
     const [ref, clip] = readyClip(app.world, given);
     const channels = clip.channels.map((ch) => {
-      const value: number[] = [];
-      if (at !== undefined) sample(ch, at, value);
+      const value = new Float64Array(ch.stride);
+      if (at !== undefined) sample(ch, at, 0, value);
       return {
         target: ch.target,
         path: ch.path,
         interpolation: ch.interpolation,
         times: Array.from(ch.times, shortestF32),
         values: Array.from(ch.values, shortestF32),
-        ...(at !== undefined && { value: value.map(shortestF32) }),
+        ...(at !== undefined && { value: Array.from(value, shortestF32) }),
       };
     });
     return {

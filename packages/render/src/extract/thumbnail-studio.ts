@@ -412,8 +412,7 @@ async function renderSprites(
     for (const { sprite, world, key } of draws) {
       const [w, h] = spriteSize(sprite, pool.textureSize);
       if (w === 0 || h === 0) continue;
-      pool.allocate(++count);
-      pool.write(count, sprite, world, key);
+      pool.write(++count, sprite, world, key);
       for (let corner = 0; corner < 4; corner++) {
         const x = ((corner & 1) - sprite.anchor[0]) * w;
         const y = ((corner >> 1) - sprite.anchor[1]) * h;
@@ -758,6 +757,7 @@ const sceneThumbnailer = ThumbnailerKind.define({
           const material = handleOf(raw.material);
           const texture = raw.source === "image" ? 0 : handleOf(raw.texture);
           const sprite = { ...defaultSprite, ...raw, texture, material };
+          const { layer = 0, order = 0 } = components["icicle.Sorting"] ?? {};
           if (material !== 0 && studio.slotOf(material) === undefined) {
             throw unready(app, asset, [material]);
           }
@@ -768,7 +768,7 @@ const sceneThumbnailer = ThumbnailerKind.define({
           draws.push({
             sprite,
             world,
-            key: spriteSortKey(components["icicle.Sorting"], world, layers),
+            key: spriteSortKey(layer, order, world, layers),
           });
         }
         return renderSprites(studio, renderer, draws, size, 0.95);

@@ -7,7 +7,9 @@ import {
   AnimationPlugin,
   AnimationTarget,
   animation,
+  type ChannelData,
   encodeAnimationClip,
+  type Interpolation,
   Joint,
   MorphWeights,
   Skeleton,
@@ -15,13 +17,26 @@ import {
 } from "./animation.ts";
 import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, type AssetStore, memoryAssetSource } from "./asset.ts";
-import { ComponentKind, defineComponent, type Entity, f32, u32, vec3f } from "./component.ts";
+import {
+  array,
+  ComponentKind,
+  defineComponent,
+  type Entity,
+  enumOf,
+  f32,
+  i32,
+  mat3x3f,
+  u32,
+  vec3f,
+  vec4f,
+} from "./component.ts";
+import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
-import { saveScene, worldHash } from "./scene.ts";
+import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { SceneId } from "./scene-id.ts";
 import { Last, PostUpdate } from "./schedule.ts";
 import { defineSystem, readMessages, SystemKind } from "./system.ts";
@@ -624,4 +639,410 @@ test("after a clip is reloaded, targets follow its new keyframes; after it is re
   app.world.insert(target, Transform, { translation: [9, 9, 9] });
   app.step(0.5);
   expect(translation(app, target)).toEqual([9, 9, 9]);
+});
+
+const slide = (x: number, id = HIPS): AnimationClipData => ({
+  channels: [{ target: id, path: "translation", times: [0, 2], values: [0, 0, 0, x, 0, 0] }],
+});
+const SPINE = targetId("Spine");
+/** Holds the hips at `x` and the spine at ten times it. */
+const still = (x: number): AnimationClipData => ({
+  channels: [
+    { target: HIPS, path: "translation", times: [0], values: [x, 0, 0] },
+    { target: SPINE, path: "translation", times: [0], values: [10 * x, 0, 0] },
+  ],
+});
+
+test("a slot given another clip, and a target given another Player or Target Id, are driven by those from the next Step", async () => {
+  const app = await started({ "a.clip": still(1), "b.clip": still(2) });
+  const [a, b] = (await load(app, "a.clip", "b.clip")) as [number, number];
+  const { player, target } = rig(app, a);
+  const other = rig(app, b);
+  const x = () => [target, other.target].map((e) => translation(app, e)?.[0]);
+  app.step(0);
+  expect(x()).toEqual([1, 2]);
+
+  app.world.insert(player, AnimationPlayer, { clip: [b, 0, 0, 0], weight: [1, 0, 0, 0] });
+  app.step(0);
+  expect(x()).toEqual([2, 2]);
+
+  app.world.insert(player, AnimationPlayer, { clip: [a, b, 0, 0], weight: [0.25, 0.75, 0, 0] });
+  app.step(0);
+  expect(x()).toEqual([1.75, 2]);
+
+  app.world.insert(target, AnimationTarget, { id: SPINE, player });
+  app.step(0);
+  expect(x()).toEqual([17.5, 2]);
+
+  app.world.insert(target, AnimationTarget, { id: SPINE, player: other.player });
+  app.step(0);
+  expect(x()).toEqual([20, 2]);
+
+  // No slot of it has weight, so its targets stay where they were.
+  app.world.insert(other.player, AnimationPlayer, { clip: [b, 0, 0, 0], weightRate: [1, 0, 0, 0] });
+  app.world.insert(target, Transform, { translation: [5, 0, 0] });
+  app.step(0);
+  expect(x()).toEqual([5, 2]);
+});
+
+test("joints despawned and spawned again in their rows, and a Player in another's place, follow what they are now", async () => {
+  const app = await started({ "a.clip": still(1), "b.clip": still(2) });
+  const [a, b] = (await load(app, "a.clip", "b.clip")) as [number, number];
+  const { player, target } = rig(app, a);
+  app.step(0);
+  expect(translation(app, target)).toEqual([1, 0, 0]);
+
+  app.world.despawn(target);
+  const joint = (id: number) =>
+    app.world.spawn([Transform], [AnimationTarget, { id }], [ChildOf, { parent: player }]);
+  const joints = [joint(SPINE), joint(HIPS)];
+  app.step(0);
+  expect(joints.map((e) => translation(app, e)?.[0])).toEqual([10, 1]);
+
+  app.world.despawn(player);
+  const next = rig(app, b);
+  app.step(0);
+  expect(translation(app, next.target)).toEqual([2, 0, 0]);
+
+  // Its targets are no one's once only the Player is gone.
+  app.world.remove(next.player, AnimationPlayer);
+  app.world.insert(next.target, Transform, { translation: [7, 0, 0] });
+  app.step(0);
+  expect(translation(app, next.target)).toEqual([7, 0, 0]);
+});
+
+test("Players sharing a clip, their targets' rows interleaved, each pose theirs at their own time, forward and back", async () => {
+  const app = await started({
+    "slide.clip": {
+      channels: [
+        ...slide(8).channels,
+        // Other key times, so what is found in one Channel's keys is not where the other's are.
+        {
+          target: HIPS,
+          path: "scale",
+          times: [0.5, 0.75, 1, 1.25, 1.5],
+          values: [1, 1, 1, 2, 1, 1, 4, 1, 1, 8, 1, 1, 16, 1, 1],
+        },
+      ],
+    },
+  });
+  const [clip] = (await load(app, "slide.clip")) as [number];
+  const at = (t: number) =>
+    ({ clip: [clip, 0, 0, 0], time: [t, 0, 0, 0], weight: [1, 0, 0, 0] }) as const;
+  const times = [0, 0.25, 0.5, 0.75, 1, 1.125, 1.5, 1.75];
+  const players = times.map((t) =>
+    app.world.spawn([AnimationPlayer, at(t) as Partial<AnimationPlayer>]),
+  );
+  const order = [3, 0, 7, 1, 5, 2, 6, 4, 3, 0, 7, 1, 5, 2, 6, 4];
+  const targets = order.map((i) =>
+    app.world.spawn([Transform], [AnimationTarget, { id: HIPS, player: players[i] as Entity }]),
+  );
+  const poses = () =>
+    targets.map((e) => {
+      const t = app.world.get(e, Transform);
+      return [t?.translation[0], t?.scale[0]];
+    });
+  app.step(0);
+  const forward = [0, 1, 2, 3, 4, 4.5, 6, 7];
+  const scales = [1, 1, 1, 2, 4, 6, 16, 16];
+  expect(poses()).toEqual(order.map((i) => [forward[i], scales[i]]));
+
+  // The last time first.
+  players.forEach((p, i) => {
+    app.world.insert(p, AnimationPlayer, at(times[7 - i] as number) as Partial<AnimationPlayer>);
+  });
+  app.step(0);
+  expect(poses()).toEqual(order.map((i) => [forward[7 - i], scales[7 - i]]));
+});
+
+test("after a Scene saved halfway is loaded again, replaying its Steps gives the same World Hashes", async () => {
+  const app = await started({ "a.clip": slide(8), "b.clip": slide(-2) });
+  const [a, b] = (await load(app, "a.clip", "b.clip")) as [number, number];
+  for (let i = 0; i < 3; i++) {
+    const player = app.world.spawn(
+      [
+        AnimationPlayer,
+        {
+          clip: [a, b, 0, 0],
+          time: [i / 4, 0, 0, 0],
+          weight: [1, 0, 0, 0],
+          weightRate: [-1, 1, 0, 0],
+        },
+      ],
+      [SceneId, `player${i}`],
+    );
+    app.world.spawn([Transform], [AnimationTarget, { id: HIPS, player }], [SceneId, `hips${i}`]);
+  }
+  const replay = () =>
+    Array.from({ length: 6 }, () => {
+      app.step(1 / 8);
+      return worldHash(app.world).hash;
+    });
+  app.step(1 / 8);
+  const { scene } = saveScene(app.world);
+  const first = replay();
+  expect(new Set(first).size).toBe(6);
+
+  loadScene(app.world, scene, "replace");
+  expect(replay()).toEqual(first);
+});
+
+const Rig = defineComponent("game.Rig", {
+  gain: f32.default(2).animatable(),
+  tint: vec4f.default([1, 1, 1, 1]).animatable(),
+  turn: vec4f.default([0, 0, 0, 1]).animatable("rotation"),
+  basis: mat3x3f.animatable(),
+  bits: array(u32.default(7), 3).animatable(),
+  level: i32.default(-4).animatable(),
+  serial: u32.default(9),
+});
+const Gate = defineComponent("game.Gate", {
+  mode: enumOf("shut", "ajar", "open").default("ajar").animatable(),
+  steps: array(enumOf("a", "b", "c").default("b"), 2).animatable(),
+  width: f32.default(1).animatable(),
+});
+const rigs = definePlugin({
+  name: "game.rigs",
+  build(app) {
+    app.add(ComponentKind, Rig);
+    app.add(ComponentKind, Gate);
+  },
+});
+
+test("a clip drives items of fields with defaults, integers, enums and matrices by their value, and leaves the rest as they were", async () => {
+  const key = (path: string, ...values: number[]) =>
+    ({ target: HIPS, interpolation: "step", times: [0], path, values }) as const;
+  const app = await started(
+    {
+      "rig.clip": {
+        channels: [
+          key("game.Rig.gain", 0),
+          key("game.Rig.tint[1]", 0.5, 0),
+          key("game.Rig.basis[2]", 3, 4, 5),
+          key("game.Rig.bits[1]", 2.6),
+          key("game.Rig.level", -3),
+          key("game.Gate.mode", 2),
+          key("game.Gate.steps[1]", 0),
+        ],
+      },
+    },
+    [rigs, lamps],
+  );
+  const [clip] = (await load(app, "rig.clip")) as [number];
+  const { target } = rig(app, clip);
+  app.world.insert(target, Rig);
+  app.world.insert(target, Gate);
+  // Another Component with a field of the same name.
+  app.world.insert(target, Lamp, { level: 5 });
+
+  app.step(0);
+  expect(app.world.get(target, Rig)).toEqual({
+    gain: 0,
+    tint: [1, 0.5, 0, 1],
+    turn: [0, 0, 0, 1],
+    basis: [0, 0, 3, 4, 5, 0, 0, 0, 0],
+    bits: [7, 3, 7],
+    level: -3,
+    serial: 9,
+  });
+  expect(app.world.get(target, Gate)).toEqual({ mode: "open", steps: ["b", "a"], width: 1 });
+  expect(app.world.get(target, Lamp)?.level).toBe(5);
+});
+
+test("a rotation no slot with any weight drives is not normalized, though targets before and after it are", async () => {
+  const turn = (target: number) => ({ target, path: "rotation", times: [0], values: [0, 0, 0, 2] });
+  const app = await started({
+    "turn.clip": { channels: [turn(HIPS), { ...turn(SPINE), path: "scale", values: [2, 2, 2] }] },
+  });
+  const [clip] = (await load(app, "turn.clip")) as [number];
+  const { player } = rig(app, clip);
+  const faded = app.world.spawn([
+    AnimationPlayer,
+    { clip: [clip, 0, 0, 0], weightRate: [1, 0, 0, 0] },
+  ]);
+  const raw = [player, player, faded, player].map((player, i) =>
+    app.world.spawn(
+      [Transform, { rotation: [0, 0, 0, 2] }],
+      [AnimationTarget, { player, id: i === 1 ? SPINE : HIPS }],
+    ),
+  );
+  app.step(0);
+  expect(raw.map((e) => app.world.get(e, Transform)?.rotation[3])).toEqual([1, 2, 2, 1]);
+});
+
+test("a clip that gives an enum a name it has not fails the Step that applies it", async () => {
+  const app = await started(
+    {
+      "rig.clip": {
+        channels: [
+          { target: HIPS, interpolation: "step", times: [0], path: "game.Gate.mode", values: [7] },
+        ],
+      },
+    },
+    [rigs],
+  );
+  const [clip] = (await load(app, "rig.clip")) as [number];
+  app.world.insert(rig(app, clip).target, Gate);
+  expect(() => app.step(0)).toThrow('"undefined" is not one of shut, ajar, open.');
+});
+
+test("of slots driving integers and enums, the heaviest gives its value, the earliest on a tie", async () => {
+  const key = (level: number, mode: number): AnimationClipData => ({
+    channels: [
+      { target: HIPS, interpolation: "step", times: [0], path: "game.Rig.level", values: [level] },
+      { target: HIPS, interpolation: "step", times: [0], path: "game.Gate.mode", values: [mode] },
+    ],
+  });
+  const app = await started({ "a.clip": key(1, 0), "b.clip": key(-2, 2), "c.clip": key(3, 1) }, [
+    rigs,
+  ]);
+  const clip = await load(app, "a.clip", "b.clip", "c.clip");
+  const { player, target } = rig(app, 0);
+  app.world.insert(target, Rig);
+  app.world.insert(target, Gate);
+  const after = (...weight: [number, number, number, number]) => {
+    app.world.insert(player, AnimationPlayer, { clip: [...clip, 0] as never, weight });
+    app.step(0);
+    return [app.world.get(target, Rig)?.level, app.world.get(target, Gate)?.mode];
+  };
+  expect(after(0.25, 0.5, 0.375, 0)).toEqual([-2, "open"]);
+  expect(after(0.25, 0.25, 0.5, 0)).toEqual([3, "ajar"]);
+  expect(after(0.5, 0.25, 0.5, 0)).toEqual([1, "shut"]);
+});
+
+test("a cubicSpline rotation counts by its slot's weight after a wider field of the same Component", async () => {
+  const turning = (degrees: number): AnimationClipData => {
+    const zero = [0, 0, 0, 0];
+    const key = [...zero, ...aboutZ(degrees), ...zero];
+    return {
+      channels: [
+        { target: HIPS, path: "game.Rig.basis", times: [0], values: [9, 9, 9, 9, 9, 9, 9, 9, 9] },
+        {
+          target: HIPS,
+          path: "game.Rig.turn",
+          interpolation: "cubicSpline",
+          times: [0, 1],
+          values: [...key, ...key],
+        },
+      ],
+    };
+  };
+  const app = await started(
+    {
+      "a.clip": turning(0),
+      "b.clip": {
+        channels: [{ target: HIPS, path: "game.Rig.turn", times: [0], values: aboutZ(90) }],
+      },
+    },
+    [rigs],
+  );
+  const [a, b] = (await load(app, "a.clip", "b.clip")) as [number, number];
+  const { player, target } = rig(app, a);
+  app.world.insert(target, Rig);
+  app.world.insert(player, AnimationPlayer, {
+    clip: [a, b, 0, 0],
+    time: [0.5, 0, 0, 0],
+    weight: [0.5, 0.5, 0, 0],
+  });
+  app.step(0);
+  expectClose(app.world.get(target, Rig)?.turn, aboutZ(45));
+});
+
+/** The bits of every column, Chunk by Chunk. */
+const columns = (app: App): string => {
+  const words: string[] = [];
+  for (const { components, chunks } of app.world.archetypes) {
+    for (const chunk of chunks) {
+      for (const c of components) {
+        const column = c.object ? undefined : chunk.column(c);
+        if (column) words.push(column.u32.subarray(0, chunk.length * column.stride).join());
+      }
+    }
+  }
+  return hash64(words.join(";"));
+};
+
+/** A clip of every interpolation over every kind of field, from its own pseudo-random numbers. */
+function medley(seed: number): AnimationClipData {
+  let s = seed;
+  const next = () => {
+    s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff;
+    return s / 0x7fffffff;
+  };
+  const channels: ChannelData[] = [];
+  const add = (target: number, path: string, width: number, kinds: readonly Interpolation[]) => {
+    const interpolation = kinds[Math.floor(next() * kinds.length)] as Interpolation;
+    const keys = 1 + Math.floor(next() * 5);
+    const start = next() * 0.4;
+    const times = Array.from({ length: keys }, (_, k) => start + k * 0.375 + next() * 0.25);
+    const items = keys * width * (interpolation === "cubicSpline" ? 3 : 1);
+    const values = Array.from({ length: items }, () => Math.fround(next() * 3 - 1));
+    channels.push({ target, path, interpolation, times, values });
+  };
+  const all = ["step", "linear", "cubicSpline"] as const;
+  for (let j = 0; j < 6; j++) {
+    const target = targetId(`J${j}`);
+    add(target, "rotation", 4, all);
+    if (next() < 0.8) add(target, "translation", 3, all);
+    if (next() < 0.5) add(target, "scale", 3, all);
+    if (j > 1) continue;
+    add(target, "morphWeights", 52, all);
+    add(target, "icicle.MorphWeights.weights[60]", 3, all);
+    add(target, "game.Rig.gain", 1, all);
+    add(target, "game.Rig.tint[1]", 2, all);
+    add(target, "game.Rig.basis[6]", 3, all);
+    add(target, "game.Rig.bits", 3, ["step"]);
+    add(target, "game.Rig.level", 1, ["step"]);
+    add(target, "game.Gate.width", 1, all);
+  }
+  return { channels };
+}
+
+test("the bits that clips of every interpolation give every kind of field, blended 4 at a time, stay as they are", async () => {
+  const names = ["a.clip", "b.clip", "c.clip", "d.clip", "e.clip"];
+  const app = await started(Object.fromEntries(names.map((n, i) => [n, medley(i + 1)])), [rigs]);
+  const clips = await load(app, ...names);
+  const players: Entity[] = [];
+  for (let i = 0; i < 80; i++) {
+    const slot = (k: number) => clips[(i + k) % 5] as number;
+    const player = app.world.spawn([
+      AnimationPlayer,
+      {
+        clip: [slot(0), i % 3 === 0 ? 0 : slot(1), slot(2), slot(3)],
+        time: [i * 0.07, i * 0.03, 0, 1],
+        speed: [1, 0.5 + (i % 7) / 7, -1, i % 2],
+        weight: [0.7, 0.3, (i % 4) / 8, 0.1],
+        weightRate: [0, 0.1, -0.2, 0],
+        mode: ["loop", "once", "loop", "loop"],
+      },
+    ]);
+    players.push(player);
+    let parent = player;
+    for (let j = 0; j < 6; j++) {
+      parent = app.world.spawn(
+        [Transform, { translation: [i, j, 0], scale: [1, 2, 3] }],
+        [AnimationTarget, { id: targetId(`J${(i + j) % 6}`) }],
+        [ChildOf, { parent }],
+      );
+      if (j > 2) continue;
+      app.world.insert(parent, MorphWeights);
+      app.world.insert(parent, Rig, { level: j, serial: i });
+      if (j === 1) app.world.insert(parent, Gate, { width: 3 });
+    }
+  }
+  const seen: string[] = [];
+  for (let i = 0; i < 24; i++) {
+    if (i === 8) app.world.despawn(players[5] as Entity);
+    if (i === 12) {
+      animation.crossfade(app.world, players[7] as Entity, "icicle.animationClip:e.clip", 0.2);
+    }
+    app.step(1 / 30);
+    if (i % 6 === 5) seen.push(`${worldHash(app.world).hash} ${columns(app)}`);
+  }
+  expect(seen).toEqual([
+    "42863861d55f57ee d7e6c84e9f923dc7",
+    "a3a5e82eabaeae80 0812099fc2c7d3d0",
+    "e63c99eb9295874d 5d7cfb6ddeac9063",
+    "df568a38043f96bf 7bd8a664756d169b",
+  ]);
 });

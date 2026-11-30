@@ -41,6 +41,8 @@ export interface FieldSpec<V> {
   readonly mask?: Readonly<Uint32Array>;
   /** The item type of a fixed-length array, vector or matrix. */
   readonly of?: Field<unknown>;
+  /** The word offset of each item, with `of`. */
+  readonly itemAt?: (item: number) => number;
   /** The Asset Kind an `asset(kind)` field refers to. */
   readonly asset?: string;
   /** Set by `.animatable()`: Animation Clips may drive it. */
@@ -205,6 +207,9 @@ function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
 }
 
 function fieldAnimatable<V>(this: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
+  if (as === "rotation" && (this.of?.json.type !== "number" || this.json.minItems !== 4)) {
+    throw new RangeError("A rotation is 4 f32: a quaternion field.");
+  }
   const meta = { ...(this.json["x-icicle"] as JsonObject), animatable: true };
   return createField({
     ...this,
@@ -287,6 +292,7 @@ const fixed = <V>(
     size,
     json: { type: "array", items: item.json, minItems: n, maxItems: n },
     of: item,
+    itemAt: word,
     write: (words, at, value) => {
       for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
     },

@@ -1,10 +1,13 @@
 import {
+  ChildOf,
   createApp,
   createInspectionClient,
   type Entity,
   InspectionPlugin,
   jsonSchema,
   layoutOf,
+  query,
+  read,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -19,7 +22,7 @@ import {
   SpritePool,
   spriteRecord,
 } from "./sprites.ts";
-import { Visibility } from "./visibility.ts";
+import { RenderHidden, Visibility } from "./visibility.ts";
 
 test("a Sprite's tint is a linear RGBA color with straight alpha", () => {
   expect(jsonSchema(Sprite).properties).toMatchObject({
@@ -178,4 +181,125 @@ test("a hidden Sprite leaves the Sprite Pool and the draw order, and the others 
   world.insert(b, Visibility, { mode: "inherited" });
   app.step(0);
   expect(drawn()).toEqual([a, b, c]);
+});
+
+test("a Sprite of one zero side keeps it, and one showing an image takes that image's Handle", async () => {
+  const { app, world, pool } = await started();
+  pool.textureSize = () => [3, 2];
+  pool.textureHandle = (texture) => texture + 100;
+  pool.imageHandle = (image) => image + 200;
+  pool.materialSlot = (material) => material + 300;
+  const line = world.spawn([Sprite, { texture: 5, size: [0, 4] }]);
+  const image = world.spawn([Sprite, { source: "image", image: 2, texture: 5, size: [1, 1] }]);
+  app.step(0);
+  expect(record(pool, line)).toMatchObject({ size: [0, 4], texture: 105, material: 300 });
+  expect(record(pool, image)).toMatchObject({ size: [1, 1], texture: 202, material: 300 });
+});
+
+test("the Sprite Pool's records, order and segments, and the SortKeys that count as changed, stay as they are while Sprites come, go, change, hide and move under parents", async () => {
+  const { app, world, pool } = await started();
+  pool.textureSize = (texture) => [texture * 0.5, 1];
+  pool.textureHandle = (texture) => texture + 7;
+  pool.imageHandle = (image) => image + 1000;
+  pool.materialSlot = (material) => material * 2;
+  pool.drawBucket = (material) => material >> 2;
+  world.insertResource(SortingLayers, [
+    { name: "ground", axis: [0, -1, 0.25] },
+    { name: "ui", axis: [0, 0, 1] },
+  ]);
+  let seed = 7;
+  const next = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed % n;
+  };
+  const place = (): [number, number, number] => [next(9) - 4, next(9) - 4, next(9) / 8];
+  const look = (): Partial<Sprite> => ({
+    source: next(5) === 0 ? "image" : "texture",
+    texture: next(4),
+    image: next(3),
+    rect: [next(3) / 4, 0, 1, (1 + next(3)) / 2],
+    color: [1, next(5) / 3, 1, 1],
+    size: next(3) === 0 ? [0, 0] : [next(3), 1 + next(3)],
+    anchor: [next(3) / 2, 0.5],
+    flags: next(4),
+    material: next(5),
+  });
+  const spawn = () =>
+    world.spawn(
+      [Sprite, look()],
+      [Transform, { translation: place(), scale: [1, 1 + next(2), 1] }],
+      [Sorting, { layer: next(2), order: next(3) - 1 }],
+    );
+  const parents = [0, 1, 2].map(() => world.spawn([Transform, { translation: place() }]));
+  // More than a Chunk's 256 rows.
+  const live: Entity[] = Array.from({ length: 600 }, spawn);
+  const pick = () => live[next(live.length)] as Entity;
+  const changed = world.query(query([read(SortKey)], { changed: [SortKey] }));
+  const seen: string[] = [];
+  for (let frame = 0; frame < 12; frame++) {
+    for (let i = 0; frame > 0 && i < 4; i++) {
+      live.push(spawn());
+      world.insert(pick(), Sprite, look());
+      const parent = parents[next(3)] as Entity;
+      world.insert(pick(), ChildOf, { parent });
+      world.remove(pick(), ChildOf);
+      world.insert(pick(), Visibility, { mode: next(2) === 0 ? "hidden" : "inherited" });
+      world.despawn(live.splice(next(live.length), 1)[0] as Entity);
+      if (frame % 3 === 0) world.insert(pick(), Transform, { translation: place() });
+    }
+    if (frame % 4 === 3) {
+      world.insert(parents[0] as Entity, Transform, { translation: place() });
+      world.insert(parents[1] as Entity, Visibility, { mode: next(2) ? "hidden" : "inherited" });
+    }
+    if (frame === 8) {
+      const hiding = world.resource(RenderHidden) as RenderHidden;
+      world.insertResource(RenderHidden, { ...hiding, entities: new Set([pick(), pick()]) });
+    }
+    app.step(1 / 60);
+    let keys = 0;
+    changed.forEach(() => {
+      keys++;
+    });
+    const { slots, segments } = pool.sorted;
+    const owners = live.map((e) => pool.slotOf(e) ?? -1);
+    const all = [pool.records.join(), slots.join(), JSON.stringify(segments), owners.join()];
+    const bytes = new TextEncoder().encode(all.join(";"));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    seen.push(
+      `${[...digest.subarray(0, 8)].map((v) => v.toString(16).padStart(2, "0")).join("")} ${slots.length} ${keys}`,
+    );
+  }
+  expect(seen).toEqual([
+    "af98a06bcf1df4cf 600 600",
+    "03aea3a802838a6b 598 596",
+    "a47b821076f3b130 596 593",
+    "a9c5ef963a0fa5b7 594 589",
+    "415bc559a16fd1e1 592 525",
+    "d5103f5ac270b36b 590 531",
+    "77ff9be6073d5484 588 532",
+    "ebd1c938eaaa65c9 586 539",
+    "a65bc2d03c17eb7b 582 538",
+    "c77c96d3659ea00a 581 541",
+    "b92bd1af579d80ca 579 545",
+    "2ec6ac3bd83f7c4e 579 296",
+  ]);
+});
+
+test("only the SortKeys of a Chunk with a Sprite whose key changes count as changed", async () => {
+  const { app, world } = await started();
+  const sprites = Array.from({ length: 600 }, () => world.spawn([Sprite]));
+  const changed = world.query(query([read(SortKey)], { changed: [SortKey] }));
+  const rows = () => {
+    app.step(0);
+    let n = 0;
+    changed.forEach(() => {
+      n++;
+    });
+    return n;
+  };
+  expect([rows(), rows()]).toEqual([600, 0]);
+  world.insert(sprites[300] as Entity, Transform, { translation: [5, 0, 0] });
+  expect(rows()).toBe(0);
+  world.insert(sprites[300] as Entity, Transform, { translation: [0, 0, 5] });
+  expect(rows()).toBe(256);
 });
