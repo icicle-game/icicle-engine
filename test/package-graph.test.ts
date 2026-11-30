@@ -17,7 +17,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   importers: ["core", "render"],
   "host-browser": ["core"],
   "host-node": ["core", "node-io"],
-  "host-desktop": ["core", "host-node", "node-io", "text"],
+  "host-desktop": ["core", "host-node", "text"],
   "node-io": ["core"],
   cli: ["core", "editor", "host-node", "host-desktop", "node-io", "ui"],
   mcp: ["core", "host-node"],

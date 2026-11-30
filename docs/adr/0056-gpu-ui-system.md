@@ -8,7 +8,7 @@
 - **屏幕空间 2D HUD**：挂载在主 Window 的 `icicle.tonemap` 之后，始终按显示分辨率（`displaySize`）渲染，文字与矢量边缘不受低分辨率超分与色调映射影响，并支持可选输出至独立 UI 纹理以兼容未来帧生成 UI 分离需求。
 - **世界空间 3D UI**：挂载至离屏 `target: "image"` Camera，经现有 `TexturePages` 渲染目标通道输出为标准纹理材质贴附于任意 3D 平面或曲面网格，参与深度遮挡、自发光与后处理；动态 3D UI 材质自动标记 `reactive` 位写入 `icicle.reactiveMask` 消除时域超分文字重影，并通过 3D 射线 UV 转换将指针/键盘事件转发回 UI 树。
 
-输入与中文 IME 组合事件通过 `Host.input`（`drain()` / `setImeState()` / `setCursor()`）解耦：浏览器端由 `host-browser` 主线程桥接指针、键盘与隐藏 `<input>` 的 `composition*` 事件；桌面端由 `host-desktop` 对接 SDL3 窗口与原生 IME 事件；无头测试直接注入确定性输入队列。
+输入与中文 IME 组合事件通过 `Host.input`（`drain()` / `setImeState()` / `setCursor()`）解耦：浏览器端由 `host-browser` 主线程桥接指针、键盘与隐藏 `<input>` 的 `composition*` 事件；桌面端由 `host-desktop` 对接 GLFW 窗口与系统输入法（ADR-0057）；无头测试直接注入确定性输入队列。
 
 ## Considered Options
 

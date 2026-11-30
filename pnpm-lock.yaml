@@ -575,9 +575,6 @@ importers:
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:../host-node
-      '@icicle-engine/node-io':
-        specifier: workspace:^
-        version: link:../node-io
       '@icicle-engine/text':
         specifier: workspace:^
         version: link:../text
