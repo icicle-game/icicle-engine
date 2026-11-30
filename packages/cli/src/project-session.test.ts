@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AppHost, createAppHost } from "@icicle-engine/host-node";
 import { afterEach, expect, onTestFinished, test } from "vitest";
-import { projectSession, startTemplates } from "./project-session.ts";
+import { projectSession, shippedTemplates, startTemplates } from "./project-session.ts";
 
 const scratchRoot = fileURLToPath(new URL("../../../.icicle/scratch/", import.meta.url));
 
@@ -34,9 +34,15 @@ afterEach(async () => {
   host = undefined;
 });
 
-test("the Start Screen offers the shipped templates, 3D first", async () => {
-  const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
-  expect(await startTemplates(templates)).toEqual(["3d", "2d"]);
+test("the Start Screen offers the six shipped templates, 3D and 2D first, then the examples in a fixed order", async () => {
+  expect(await startTemplates(shippedTemplates)).toEqual([
+    "3d",
+    "2d",
+    "virtual-geometry",
+    "realtime-gi",
+    "particles",
+    "showcase",
+  ]);
 });
 
 test("create copies a template into Location / Name, open starts main in it and close drops main again", async () => {

@@ -900,6 +900,41 @@ test("a Project made by new runs in a plain CLI process outside the engine's wor
   expect(code).toBe(0);
 });
 
+test.each(["virtual-geometry", "realtime-gi", "particles", "showcase"])(
+  "new --template %s makes a standalone Project from the example that runs outside the engine's workspace",
+  {
+    timeout: 60_000,
+  },
+  async (template) => {
+    const target = join(dir, template);
+    expect((await icicle("new", target, "--template", template)).code).toBe(0);
+    const top = await readdir(target);
+    for (const gone of ["package.json", "vite.config.ts", "scripts", "node_modules"]) {
+      expect(top).not.toContain(gone);
+    }
+    expect(JSON.parse(await readFile(join(target, "tsconfig.json"), "utf8"))).toMatchObject({
+      extends: "./.icicle/tsconfig.json",
+    });
+    const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+    const child = spawn(process.execPath, [bin, "run", target, "--frames", "2"], {
+      timeout: 55_000,
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    const [code] = await once(child, "exit");
+    expect(JSON.parse(stdout)).toMatchObject({ ok: true, exitCode: 0, frames: 2, errors: [] });
+    expect(code).toBe(0);
+  },
+);
+
+test("new refuses an example that is not a Project Template", async () => {
+  const { code, stdout } = await icicle("new", join(dir, "a"), "--template", "ui-upscale");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(/^Unknown template "ui-upscale"/);
+});
+
 test("new copies the 3D Project Template when none is named, into a directory that is there but empty", async () => {
   const { code, stdout } = await icicle("new", dir);
   expect(code).toBe(0);
@@ -926,14 +961,14 @@ test("new names the templates near an unknown one", async () => {
   await expect(stat(join(dir, "a"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-test("new names the templates when none is near an unknown one, in name order", async () => {
+test("new names the templates when none is near an unknown one, in the order the Start Screen shows them", async () => {
   const { code, stdout } = await icicle("new", join(dir, "a"), "--template", "zzzzzzzzzz");
   expect(code).toBe(2);
   expect(JSON.parse(stdout).errors).toMatchObject([
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown template "zzzzzzzzzz"; use 2d, 3d, particles, realtime-gi, showcase, ui-upscale or virtual-geometry.',
+        'Unknown template "zzzzzzzzzz"; use 3d, 2d, virtual-geometry, realtime-gi, particles or showcase.',
     },
   ]);
 });
@@ -954,7 +989,7 @@ test("new leaves behind what the Editor or a release build left in a template", 
   }
   await writeFile(join(from, "t", "project.iproject"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
-  expect(await newProject([join(dir, "a"), "--template", "t"], io, from)).toBe(0);
+  expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
   expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.iproject"]);
 });
 
@@ -964,7 +999,7 @@ test("new copies a template even when the templates directory itself sits under 
   await writeFile(join(from, "t", ".icicle", "tsconfig.json"), "left");
   await writeFile(join(from, "t", "project.iproject"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
-  expect(await newProject([join(dir, "a"), "--template", "t"], io, from)).toBe(0);
+  expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
   expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.iproject"]);
 });
 

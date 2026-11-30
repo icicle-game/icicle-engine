@@ -78,9 +78,18 @@ export const baseName = (path: string): string =>
   path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.search(/[\\/][^\\/]*$/)));
 
-/** A Project Template's name as the Start Screen shows it. */
-const templateName = (m: Messages, id: string) =>
-  id === "3d" ? m.start.template3d : id === "2d" ? m.start.template2d : id;
+/** The shipped Project Templates' names and hints, by id. */
+const shippedTemplates = (m: Messages): Record<string, Optional<[string, string]>> => ({
+  "3d": [m.start.template3d, m.start.templateHint3d],
+  "2d": [m.start.template2d, m.start.templateHint2d],
+  "virtual-geometry": [m.start.templateVirtualGeometry, m.start.templateHintVirtualGeometry],
+  "realtime-gi": [m.start.templateRealtimeGi, m.start.templateHintRealtimeGi],
+  particles: [m.start.templateParticles, m.start.templateHintParticles],
+  showcase: [m.start.templateShowcase, m.start.templateHintShowcase],
+});
+
+/** A Project Template's name as the Start Screen shows it: its id unless the engine ships it. */
+const templateName = (m: Messages, id: string) => shippedTemplates(m)[id]?.[0] ?? id;
 
 export interface ProjectsHost {
   readonly session: ProjectSession;
@@ -278,12 +287,7 @@ export function createProjects(host: ProjectsHost): Projects {
         templates: session.templates.map((id) => ({
           id,
           name: templateName(ctx.msg, id),
-          hint:
-            id === "3d"
-              ? ctx.msg.start.templateHint3d
-              : id === "2d"
-                ? ctx.msg.start.templateHint2d
-                : undefined,
+          hint: shippedTemplates(ctx.msg)[id]?.[1],
         })),
         template: form.template,
         name: form.folder,

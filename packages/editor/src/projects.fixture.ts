@@ -141,7 +141,7 @@ export async function projectsEditor(
     return { path, layout: p.layout, hierarchy: p.hierarchy, recovery: p.recovery };
   };
   const session: ProjectSession = {
-    templates: ["3d", "2d"],
+    templates: ["3d", "2d", "virtual-geometry", "realtime-gi", "particles", "showcase"],
     home: "/home/me",
     async open(dir) {
       calls.push(dir);

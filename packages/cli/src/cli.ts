@@ -8,7 +8,6 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type AppOptions,
@@ -50,6 +49,7 @@ import {
   copyProjectTemplate,
   createUserPreferenceStore,
   systemLanguages,
+  type TemplateRoots,
   userConfigDir,
   writeWhole,
 } from "@icicle-engine/node-io";
@@ -57,6 +57,7 @@ import { editorShot } from "./editor-shot.ts";
 import {
   projectFiles,
   projectSession,
+  projectTemplates,
   shippedTemplates,
   startTemplates,
   writeProjectTsconfig,
@@ -335,9 +336,7 @@ async function editorOf(
         systemLanguages: systemLanguages(),
         ...options,
         ...target.options,
-        projects: target.session
-          ? projectSession(appHost, defaultTemplateRoots, templates)
-          : undefined,
+        projects: target.session ? projectSession(appHost, shippedTemplates, templates) : undefined,
       }),
     );
 }
@@ -438,19 +437,15 @@ async function schema(args: string[], io: Io): Promise<number> {
   return 0;
 }
 
-const defaultTemplateRoots: readonly string[] = [
-  fileURLToPath(new URL("../../../templates/", import.meta.url)),
-  fileURLToPath(new URL("../../../examples/", import.meta.url)),
-];
-
 /**
  * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
- * another of the templates in `from`.
+ * another of the `offered` templates in `from`.
  */
 export async function newProject(
   args: string[],
   io: Io,
-  from: string | readonly string[] = defaultTemplateRoots,
+  from: TemplateRoots = shippedTemplates,
+  offered: readonly string[] = projectTemplates,
 ): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -462,7 +457,10 @@ export async function newProject(
     throw usage("Name the new Project's directory, as in `icicle new my-game`.");
   if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
   const { template } = values;
-  const copied = await copyProjectTemplate(from, template, given);
+  const available = await startTemplates(from, offered);
+  const copied = available.includes(template)
+    ? await copyProjectTemplate(from, template, given)
+    : ({ ok: false, reason: "bad-template", available } as const);
   if (!copied.ok) {
     if (copied.reason === "not-empty") throw usage(`"${given}" is not empty.`);
     const near = closest(template, [...copied.available]);

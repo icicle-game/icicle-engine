@@ -56,11 +56,20 @@ const RECENT_WIDTH = 520;
 const COLUMN_GAP = 40;
 /** How far below the header the columns start. */
 const TOP = 96;
-const CARD = { width: 152, height: 112 } as const;
+/** A template's row in New Project and the gap between rows. */
+const TEMPLATE_ROW = 44;
+const TEMPLATE_GAP = 4;
 const ROW = 40;
 const LABEL = 64;
 
-const TEMPLATE_ICONS: Readonly<Record<string, IconName>> = { "3d": "mesh", "2d": "sprite" };
+const TEMPLATE_ICONS: Readonly<Record<string, IconName>> = {
+  "3d": "mesh",
+  "2d": "sprite",
+  "virtual-geometry": "model",
+  "realtime-gi": "light-directional",
+  particles: "vfx",
+  showcase: "scene",
+};
 
 /** `text` with its middle cut to `…` until it measures at most `max`, keeping more of its end. */
 export function middleEllipsis(text: string, max: number, measure: (s: string) => number): string {
@@ -198,7 +207,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
 
   const cards: UiNode = {
     key: "templates",
-    style: { flexDirection: "row", gap: 16, margin: [0, 0, 16, 0] },
+    style: { flexDirection: "column", gap: TEMPLATE_GAP, margin: [0, 0, 16, 0] },
     children: view.templates.map(({ id, name, hint }) => {
       const picked = id === view.template;
       return {
@@ -208,33 +217,42 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
         states: { selected: picked },
         onClick: () => view.pick(id),
         style: {
-          ...CARD,
-          flexDirection: "column",
+          height: TEMPLATE_ROW,
+          padding: [0, 12],
+          flexDirection: "row",
           alignItems: "center",
-          justifyContent: "center",
-          gap: 8,
+          gap: 12,
           radius: t.radius.md,
-          color: picked ? t.color.text.primary : t.color.text.secondary,
+          color: picked ? t.color.accent.base : t.color.text.secondary,
           background: picked ? t.color.accent.muted : t.color.surface.raised,
-          ...(picked && { border: { width: t.stroke.hairline, color: t.color.accent.base } }),
+          border: {
+            width: t.stroke.hairline,
+            color: picked ? t.color.accent.base : t.color.border.subtle,
+          },
         },
         variants: {
           ...(!picked && { hover: { background: t.color.state.hover } }),
           focusVisible: ring,
         },
         children: [
-          { ...icon(TEMPLATE_ICONS[id] ?? "folder", 32), key: "icon" },
-          label("name", name, t.type.bodyStrong, t.color.text.primary),
-          ...(hint === undefined
-            ? []
-            : [
-                label(
-                  "hint",
-                  hint,
-                  t.type.caption,
-                  picked ? t.color.text.secondary : t.color.text.tertiary,
-                ),
-              ]),
+          { ...icon(TEMPLATE_ICONS[id] ?? "folder", 20), key: "icon" },
+          {
+            key: "text",
+            style: { flexDirection: "column", gap: 2, minWidth: 0, flexShrink: 1 },
+            children: [
+              label("name", name, t.type.bodyStrong, t.color.text.primary),
+              ...(hint === undefined
+                ? []
+                : [
+                    label(
+                      "hint",
+                      hint,
+                      t.type.caption,
+                      picked ? t.color.text.secondary : t.color.text.tertiary,
+                    ),
+                  ]),
+            ],
+          },
         ],
       };
     }),

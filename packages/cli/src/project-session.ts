@@ -12,10 +12,24 @@ import {
   type TemplateRoots,
 } from "@icicle-engine/node-io";
 
-/** The templates the Start Screen's New Project copies, as `icicle new` does. */
-export const shippedTemplates: string = fileURLToPath(
-  new URL("../../../templates/", import.meta.url),
-);
+/**
+ * The Project Template roots the engine ships, beside its packages as in the release bundle:
+ * `templates/`, then the Project examples, which a copy strips to a standalone Project.
+ */
+export const shippedTemplates: readonly string[] = [
+  fileURLToPath(new URL("../../../templates/", import.meta.url)),
+  fileURLToPath(new URL("../../../examples/", import.meta.url)),
+];
+
+/** The Project Templates the Start Screen and `icicle new` offer, in the order they show. */
+export const projectTemplates: readonly string[] = [
+  "3d",
+  "2d",
+  "virtual-geometry",
+  "realtime-gi",
+  "particles",
+  "showcase",
+];
 
 /** The Editor's files of the Project at `root`, in its `.icicle/editor/`. */
 export const projectFiles = (root: string): OpenedProject => ({
@@ -44,11 +58,13 @@ export async function writeProjectTsconfig(root: string): Promise<void> {
   }
 }
 
-/** The templates the Start Screen offers: 3D and 2D first, then the rest by name. */
-export async function startTemplates(roots: TemplateRoots): Promise<string[]> {
-  const first = ["3d", "2d"];
+/** The templates of `offered` found under `roots`, in the order of `offered`. */
+export async function startTemplates(
+  roots: TemplateRoots,
+  offered: readonly string[] = projectTemplates,
+): Promise<string[]> {
   const all = await listProjectTemplates(roots);
-  return [...first.filter((t) => all.includes(t)), ...all.filter((t) => !first.includes(t))];
+  return offered.filter((t) => all.includes(t));
 }
 
 const isDirectory = async (path: string) =>

@@ -41,10 +41,32 @@ test("the Start Screen has no Scene open, so Ctrl+N creates no Entity there; a P
   expect((await state()).undo).toMatchObject({ canUndo: true, undoLabel: "Create Empty Entity" });
 });
 
+test("New Project lists the six templates, 3D and 2D first, each a row with an icon, its name and a one-line hint", async () => {
+  const { nodes } = await projectsEditor();
+  const all = await nodes();
+  const templates = all.filter((n) => n.role === "button" && /\/templates\/[^/]+$/.test(n.id));
+  expect(templates.map((n) => n.name)).toEqual([
+    "3D",
+    "2D",
+    "Virtual Geometry",
+    "Real-Time GI",
+    "Particles & VFX",
+    "Showcase",
+  ]);
+  for (const row of templates) {
+    expect(row.rect, row.name).toMatchObject({ x: 360, width: 320, height: 44 });
+    const texts = (row.children ?? []).map((n) => n.name).filter(Boolean);
+    expect(texts, row.name).toHaveLength(2);
+  }
+  expect(templates.map((n) => n.rect.y)).toEqual(
+    templates.map((_, i) => (templates[0]?.rect.y ?? 0) + i * 48),
+  );
+});
+
 test("the Start Screen's columns are 880 wide in all, centered, 96 below the header", async () => {
   const { find } = await projectsEditor();
   const card = (await find("button", "3D")).rect;
-  expect(card).toMatchObject({ x: 360, width: 152, height: 112 });
+  expect(card).toMatchObject({ x: 360, width: 320, height: 44 });
   expect((await find("button", "Open…")).rect.x + (await find("button", "Open…")).rect.width).toBe(
     1244,
   );
