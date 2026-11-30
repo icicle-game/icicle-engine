@@ -2,15 +2,18 @@ import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
 import { ComponentKind, defineTag, type Entity } from "./component.ts";
+import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
-import { defineSystem, SystemKind } from "./system.ts";
+import { defineSystem, hierarchy, SystemKind } from "./system.ts";
 import {
   angle2d,
   GlobalTransform,
   globalMatrix,
+  POSE,
+  placeSubtree,
   Transform,
   TransformPlugin,
   transform2d,
@@ -218,6 +221,92 @@ function expectNear(actual: Optional<Transform>, expected: Transform) {
     expect(actual?.[key]).toHaveLength(expected[key].length);
   }
 }
+
+test("globalMatrix gives the same bits down a chain, with fields left out or not", () => {
+  let seed = 11;
+  const small = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (((seed >>> 8) % 1999) - 999) / 333;
+  };
+  const all: number[] = [];
+  let m: Optional<readonly number[]>;
+  for (let i = 0; i < 12; i++) {
+    const t: Partial<Transform> = {
+      translation: [small(), small(), small()],
+      rotation: [small(), small(), small(), small()],
+      scale: [small(), small(), small()],
+    };
+    if (i % 4 === 1) delete t.scale;
+    if (i % 4 === 2) delete t.rotation;
+    m = globalMatrix(t, i % 6 ? m : undefined);
+    all.push(...m);
+  }
+  expect(hash64(JSON.stringify(all))).toBe("581a64fab7c66101");
+});
+
+test("placeSubtree places what its Query matches under the given matrix, and marks only their Chunks", async () => {
+  const Posed = defineTag("game.Posed");
+  let pose: Optional<[Entity, readonly number[]]>;
+  const changed: Entity[] = [];
+  const game = definePlugin({
+    name: "game",
+    requires: [TransformPlugin],
+    register: [
+      Posed,
+      defineSystem({
+        id: "game.pose",
+        on: PostUpdate,
+        in: [POSE],
+        params: {
+          nodes: query([read(Transform), write(GlobalTransform)], { with: [Posed] }),
+          h: hierarchy(),
+        },
+        run({ nodes, h }) {
+          if (pose) placeSubtree(pose[0], nodes, h, pose[1]);
+        },
+      }),
+      defineSystem({
+        id: "game.watch",
+        on: PostUpdate,
+        after: ["icicle.transform", POSE],
+        params: { q: query([], { changed: [GlobalTransform] }) },
+        run({ q }) {
+          changed.length = 0;
+          q.forEach((e) => {
+            changed.push(e);
+          });
+        },
+      }),
+    ],
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const { world } = app;
+  const node = (parent: Optional<Entity>, x: number, posed: boolean) => {
+    const e = world.spawn([Transform, { translation: [x, 0, 0] }]);
+    if (parent !== undefined) world.insert(e, ChildOf, { parent });
+    if (posed) world.insert(e, Posed);
+    return e;
+  };
+  const root = node(undefined, 1, false);
+  const arm = node(root, 2, true);
+  const hand = node(arm, 4, true);
+  const ring = node(hand, 8, false);
+  const thumb = node(hand, 16, true);
+  const other = node(undefined, 32, false);
+  const x = (e: Entity) => world.get(e, GlobalTransform)?.matrix[3];
+  app.step(0);
+  expect([root, arm, hand, ring, thumb, other].map(x)).toEqual([1, 3, 7, 15, 23, 32]);
+
+  pose = [arm, globalMatrix({ translation: [100, 0, 0] })];
+  app.step(0);
+  // The ring is not the Query's, so it stays, and so do the Chunks of the roots.
+  expect([root, arm, hand, ring, thumb, other].map(x)).toEqual([1, 102, 106, 15, 122, 32]);
+  expect(new Set(changed)).toEqual(new Set([arm, hand, thumb]));
+  pose = [thumb, globalMatrix({})];
+  app.step(0);
+  expect([arm, hand, thumb].map(x)).toEqual([102, 106, 16]);
+});
 
 test("transformUnder gives back the Transform a world matrix was placed from under a parent", () => {
   const half = Math.SQRT1_2;

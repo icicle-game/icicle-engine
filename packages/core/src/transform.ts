@@ -3,7 +3,6 @@ import {
   type ComponentOf,
   defineComponent,
   type Entity,
-  type Field,
   mat3x4f,
   type Tuple,
   vec3f,
@@ -11,7 +10,17 @@ import {
 } from "./component.ts";
 import { ChildOf, type Hierarchy } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import { opt, parallelQuery, query, type RowLocation, read, write } from "./query.ts";
+import {
+  opt,
+  parallelQuery,
+  type Query,
+  query,
+  type RowLocation,
+  type RowWords,
+  read,
+  type Term,
+  write,
+} from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { defineSystem, defineSystemSet, hierarchy } from "./system.ts";
 import type { Chunk, Column } from "./world.ts";
@@ -157,12 +166,40 @@ export function globalMatrix(
   }: Readonly<Partial<Transform>>,
   parent?: readonly number[],
 ): Tuple<number, 12> {
-  const local = new Float64Array(12);
-  writeLocal(tx, ty, tz, x, y, z, w, sx, sy, sz, local, 0);
-  if (!parent) return Array.from(local) as Tuple<number, 12>;
-  const out = new Float64Array(12);
-  composeInto(parent, 0, local, out, 0);
-  return Array.from(out) as Tuple<number, 12>;
+  // Plain numbers, not `writeLocal` and `composeInto`: an array to hold them costs more than they do.
+  const b0 = (1 - 2 * (y * y + z * z)) * sx;
+  const b1 = 2 * (x * y - w * z) * sy;
+  const b2 = 2 * (x * z + w * y) * sz;
+  const b4 = 2 * (x * y + w * z) * sx;
+  const b5 = (1 - 2 * (x * x + z * z)) * sy;
+  const b6 = 2 * (y * z - w * x) * sz;
+  const b8 = 2 * (x * z - w * y) * sx;
+  const b9 = 2 * (y * z + w * x) * sy;
+  const b10 = (1 - 2 * (x * x + y * y)) * sz;
+  if (!parent) return [b0, b1, b2, tx, b4, b5, b6, ty, b8, b9, b10, tz];
+  const p0 = parent[0] as number;
+  const p1 = parent[1] as number;
+  const p2 = parent[2] as number;
+  const p4 = parent[4] as number;
+  const p5 = parent[5] as number;
+  const p6 = parent[6] as number;
+  const p8 = parent[8] as number;
+  const p9 = parent[9] as number;
+  const p10 = parent[10] as number;
+  return [
+    p0 * b0 + p1 * b4 + p2 * b8,
+    p0 * b1 + p1 * b5 + p2 * b9,
+    p0 * b2 + p1 * b6 + p2 * b10,
+    p0 * tx + p1 * ty + p2 * tz + (parent[3] as number),
+    p4 * b0 + p5 * b4 + p6 * b8,
+    p4 * b1 + p5 * b5 + p6 * b9,
+    p4 * b2 + p5 * b6 + p6 * b10,
+    p4 * tx + p5 * ty + p6 * tz + (parent[7] as number),
+    p8 * b0 + p9 * b4 + p10 * b8,
+    p8 * b1 + p9 * b5 + p10 * b9,
+    p8 * b2 + p9 * b6 + p10 * b10,
+    p8 * tx + p9 * ty + p10 * tz + (parent[11] as number),
+  ];
 }
 
 /** The determinant of a 3x4 matrix's 3x3 part. */
@@ -237,30 +274,6 @@ export function transformUnder(
 }
 
 /**
- * Recomputes the GlobalTransforms of `e` and its descendants from their Transforms, under the
- * parent's GlobalTransform matrix; for Systems that change Transforms after propagation.
- */
-export function placeSubtree(
-  e: Entity,
-  nodes: {
-    get(e: Entity): Optional<readonly [Readonly<Transform>, { matrix: Tuple<number, 12> }]>;
-  },
-  hierarchy: Hierarchy,
-  parent?: readonly number[],
-): void {
-  const stack = [{ entity: e, parent }];
-  while (stack.length > 0) {
-    const next = stack.pop() as (typeof stack)[number];
-    const row = nodes.get(next.entity);
-    if (!row) continue;
-    row[1].matrix = globalMatrix(row[0], next.parent);
-    // Children compose with the stored f32 matrix, as propagation does.
-    const matrix = row[1].matrix;
-    for (const entity of hierarchy.children(next.entity)) stack.push({ entity, parent: matrix });
-  }
-}
-
-/**
  * The System Set of Pose Modifiers in postUpdate: after propagation, so they see world-space poses.
  * A Pose Modifier that changes Transforms places the affected subtrees again with `placeSubtree`.
  */
@@ -269,52 +282,136 @@ export const POSE = "icicle.pose";
 const TransformSet = defineSystemSet("icicle.transform");
 const PoseSet = defineSystemSet(POSE);
 
-type ReadInto = NonNullable<Field<unknown>["readInto"]>;
-const readTranslation = Transform.fields.translation.readInto as ReadInto;
-const readRotation = Transform.fields.rotation.readInto as ReadInto;
-const readScale = Transform.fields.scale.readInto as ReadInto;
-
-// Reused across Steps to avoid per-node allocations when propagating hierarchies.
-const scratchTransform = new Float32Array(10);
+// Reused across Slices, calls and Steps, each of which leaves it empty: placing allocates nothing per node.
 const scratchLocal = new Float64Array(12);
 const rowLoc: RowLocation = { chunk: undefined, row: 0 };
+/** The nodes still to visit, below `top`. */
+let top = 0;
 const stackEntities: Entity[] = [];
 const stackDirty: boolean[] = [];
+/** The parent's place in `parentMatrices`; -1 for a node placed as a root. */
 const stackParents: number[] = [];
+/** The GlobalTransforms of the first `parentCount` nodes whose children were pushed. */
 let parentMatrices = new Float32Array(12 * 64);
+let parentCount = 0;
+let childrenDirty = false;
 
-function ensureParentSlots(slots: number): void {
-  if (parentMatrices.length >= slots * 12) return;
-  const grown = new Float32Array(Math.max(slots * 2, 64) * 12);
-  grown.set(parentMatrices);
-  parentMatrices = grown;
+function push(entity: Entity, parentSlot: number, dirty: boolean): void {
+  stackEntities[top] = entity;
+  stackParents[top] = parentSlot;
+  stackDirty[top] = dirty;
+  top++;
 }
 
-/** Reads row `row` of `tc` through its schema fields and writes its local matrix into `out[outAt..]`. */
+const pushChild = (child: Entity): void => push(child, parentCount - 1, childrenDirty);
+
+function addParent(src: ArrayLike<number>, srcAt: number): void {
+  const dst = parentCount++ * 12;
+  if (parentMatrices.length < dst + 12) {
+    const grown = new Float32Array(dst * 2 + 12);
+    grown.set(parentMatrices);
+    parentMatrices = grown;
+  }
+  for (let k = 0; k < 12; k++) parentMatrices[dst + k] = src[srcAt + k] as number;
+}
+
+/** Pushes the children of `entity`, whose GlobalTransform is `src[srcAt..]`. */
+function pushChildrenOf(
+  hierarchy: Hierarchy,
+  entity: Entity,
+  src: Float32Array,
+  srcAt: number,
+  dirty: boolean,
+): void {
+  addParent(src, srcAt);
+  childrenDirty = dirty;
+  hierarchy.forEachChild(entity, pushChild);
+}
+
+/** Empties what a traversal filled. */
+function endTraversal(): void {
+  top = parentCount = 0;
+  rowLoc.chunk = undefined;
+  stackEntities.length = 0;
+  stackDirty.length = 0;
+  stackParents.length = 0;
+  if (parentMatrices.length > 12 * 1024) parentMatrices = new Float32Array(12 * 64);
+}
+
+/** Writes the local matrix of a loaded Transform into `out[outAt..]`. */
 function writeRowLocal(
-  tc: Column,
-  row: number,
+  t: RowWords<typeof Transform>,
   out: Float32Array | Float64Array,
   outAt: number,
 ): void {
-  const tb = row * tc.stride;
-  readTranslation(tc, tb + (tc.at.translation as number), scratchTransform, 0);
-  readRotation(tc, tb + (tc.at.rotation as number), scratchTransform, 3);
-  readScale(tc, tb + (tc.at.scale as number), scratchTransform, 7);
+  const { f32 } = t;
+  const { translation, rotation, scale } = t.at;
   writeLocal(
-    scratchTransform[0] as number,
-    scratchTransform[1] as number,
-    scratchTransform[2] as number,
-    scratchTransform[3] as number,
-    scratchTransform[4] as number,
-    scratchTransform[5] as number,
-    scratchTransform[6] as number,
-    scratchTransform[7] as number,
-    scratchTransform[8] as number,
-    scratchTransform[9] as number,
+    f32[translation] as number,
+    f32[translation + 1] as number,
+    f32[translation + 2] as number,
+    f32[rotation] as number,
+    f32[rotation + 1] as number,
+    f32[rotation + 2] as number,
+    f32[rotation + 3] as number,
+    f32[scale] as number,
+    f32[scale + 1] as number,
+    f32[scale + 2] as number,
     out,
     outAt,
   );
+}
+
+/** A Query that reads Transforms and writes GlobalTransforms, as `placeSubtree` uses it. */
+export type PlacedNodes = Pick<
+  Query<readonly [Term<typeof Transform, "read" | "write">, Term<typeof GlobalTransform, "write">]>,
+  "locate" | "row"
+>;
+
+/** Places one node under its parent and pushes its children; does nothing unless `nodes` matches it. */
+function placeNode(
+  entity: Entity,
+  parentSlot: number,
+  nodes: PlacedNodes,
+  local: RowWords<typeof Transform>,
+  hierarchy: Hierarchy,
+): void {
+  if (!nodes.locate(entity, rowLoc)) return;
+  const chunk = rowLoc.chunk as Chunk;
+  const gc = chunk.column(GlobalTransform) as Column;
+  const gb = rowLoc.row * gc.stride + (gc.at.matrix as number);
+  local.load(chunk, rowLoc.row);
+  if (parentSlot >= 0) {
+    writeRowLocal(local, scratchLocal, 0);
+    composeInto(parentMatrices, parentSlot * 12, scratchLocal, gc.f32, gb);
+  } else {
+    writeRowLocal(local, gc.f32, gb);
+  }
+  // Children compose with the stored f32 values, just as when only the children are dirty.
+  if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, gc.f32, gb, true);
+}
+
+/**
+ * Recomputes the GlobalTransforms of `e` and its descendants from their Transforms, under the
+ * parent's GlobalTransform matrix; for Systems that change Transforms after propagation. Loads
+ * Transforms into `nodes.row(Transform)`.
+ */
+export function placeSubtree(
+  e: Entity,
+  nodes: PlacedNodes,
+  hierarchy: Hierarchy,
+  parent?: ArrayLike<number>,
+): void {
+  // What a traversal that threw left.
+  top = parentCount = 0;
+  if (parent) addParent(parent, 0);
+  push(e, parentCount - 1, true);
+  const local = nodes.row(Transform);
+  while (top > 0) {
+    top--;
+    placeNode(stackEntities[top] as Entity, stackParents[top] as number, nodes, local, hierarchy);
+  }
+  endTraversal();
 }
 
 const propagate = defineSystem({
@@ -350,28 +447,9 @@ const propagate = defineSystem({
     const anyChildDirty = movedChildren.any() || reparented.any() || orphaning.any();
     if (!anyChildDirty && !movedRoots.any()) return;
 
-    let top = 0;
-    let parentCount = 0;
-
-    const pushChild = (child: Entity, parentSlot: number, dirty: boolean): void => {
-      stackEntities[top] = child;
-      stackParents[top] = parentSlot;
-      stackDirty[top] = dirty;
-      top++;
-    };
-
-    const pushChildrenOf = (
-      entity: Entity,
-      src: ArrayLike<number>,
-      srcAt: number,
-      dirty: boolean,
-    ): void => {
-      const slot = parentCount++;
-      ensureParentSlots(parentCount);
-      const dst = slot * 12;
-      for (let k = 0; k < 12; k++) parentMatrices[dst + k] = src[srcAt + k] as number;
-      hierarchy.forEachChild(entity, (child) => pushChild(child, slot, dirty));
-    };
+    const local = transforms.row(Transform);
+    // What a traversal that threw left.
+    top = parentCount = 0;
 
     // Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
     // a GlobalTransform column, but all Slices stamp that column with the same tick.
@@ -392,18 +470,18 @@ const propagate = defineSystem({
         if (rootDirty) {
           // Stamp this Chunk's GlobalTransform column once, then write every row directly in f32.
           transforms.has(entities[from] as Entity);
-          const tc = chunk.column(Transform) as Column;
           for (let i = from; i < to; i++) {
             const gb = i * gStride + gAt;
-            writeRowLocal(tc, i, gf, gb);
+            local.load(chunk, i);
+            writeRowLocal(local, gf, gb);
             const entity = entities[i] as Entity;
-            if (hierarchy.hasChildren(entity)) pushChildrenOf(entity, gf, gb, true);
+            if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, gf, gb, true);
           }
         } else {
           for (let i = from; i < to; i++) {
             const entity = entities[i] as Entity;
             if (!hierarchy.hasChildren(entity)) continue;
-            pushChildrenOf(entity, gf, i * gStride + gAt, false);
+            pushChildrenOf(hierarchy, entity, gf, i * gStride + gAt, false);
           }
         }
       } else {
@@ -413,7 +491,7 @@ const propagate = defineSystem({
         for (let i = from; i < to; i++) {
           const parent = ChildOf.fields.parent.read(childCol, i * cStride + parentAt);
           if (nodes.has(parent)) continue;
-          pushChild(entities[i] as Entity, -1, orphaning.has(parent));
+          push(entities[i] as Entity, -1, orphaning.has(parent));
         }
       }
     });
@@ -424,35 +502,14 @@ const propagate = defineSystem({
       const parentSlot = stackParents[top] as number;
       const dirty =
         (stackDirty[top] as boolean) || movedChildren.has(entity) || reparented.has(entity);
-      const hasKids = hierarchy.hasChildren(entity);
-      if (dirty) {
-        if (!transforms.locate(entity, rowLoc)) continue;
-        const chunk = rowLoc.chunk as Chunk;
-        const row = rowLoc.row;
-        const tc = chunk.column(Transform) as Column;
-        const gc = chunk.column(GlobalTransform) as Column;
-        const gf = gc.f32;
-        const gb = row * gc.stride + (gc.at.matrix as number);
-        if (parentSlot >= 0) {
-          writeRowLocal(tc, row, scratchLocal, 0);
-          composeInto(parentMatrices, parentSlot * 12, scratchLocal, gf, gb);
-        } else {
-          writeRowLocal(tc, row, gf, gb);
-        }
-        // Compose children with stored f32 values, just as when only the children are dirty.
-        if (hasKids) pushChildrenOf(entity, gf, gb, true);
-      } else if (hasKids) {
-        if (!nodes.locate(entity, rowLoc)) continue;
-        const chunk = rowLoc.chunk as Chunk;
-        const gc = chunk.column(GlobalTransform) as Column;
-        pushChildrenOf(entity, gc.f32, rowLoc.row * gc.stride + (gc.at.matrix as number), false);
+      if (dirty) placeNode(entity, parentSlot, transforms, local, hierarchy);
+      else if (hierarchy.hasChildren(entity) && nodes.locate(entity, rowLoc)) {
+        const gc = (rowLoc.chunk as Chunk).column(GlobalTransform) as Column;
+        const gb = rowLoc.row * gc.stride + (gc.at.matrix as number);
+        pushChildrenOf(hierarchy, entity, gc.f32, gb, false);
       }
     }
-    rowLoc.chunk = undefined;
-    stackEntities.length = 0;
-    stackDirty.length = 0;
-    stackParents.length = 0;
-    if (parentMatrices.length > 12 * 1024) parentMatrices = new Float32Array(12 * 64);
+    endTraversal();
   },
 });
 

@@ -1,9 +1,11 @@
 import {
   AppBuildError,
   ChildOf,
+  type Component,
   createApp,
   definePlugin,
   defineSystem,
+  defineTag,
   type Entity,
   type Fields,
   FixedUpdate,
@@ -315,14 +317,14 @@ test("the contract's schemas and layouts stay as published", () => {
   ).toMatchSnapshot();
 });
 
-test("between Physics Steps, a moving body's GlobalTransform shows its pose interpolated by the leftover fixed time, and its subtree follows", async () => {
-  // Each Physics Step moves dynamic bodies 1 m down and turns them 90° about Z, until y reaches 5.
+/** A Backend whose every Physics Step moves dynamic bodies 1 m down and turns them 90° about Z, until y reaches 5. */
+function falling() {
   type Quat = [number, number, number, number];
   const turn = ([x, y, z, w]: Quat): Quat => {
     const s = Math.SQRT1_2;
     return [(x + y) * s, (y - x) * s, (z + w) * s, (w - z) * s];
   };
-  const backend = definePlugin({
+  return definePlugin({
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
@@ -345,7 +347,10 @@ test("between Physics Steps, a moving body's GlobalTransform shows its pose inte
       ),
     ],
   });
-  const app = createApp({ plugins: [TransformPlugin, backend] });
+}
+
+test("between Physics Steps, a moving body's GlobalTransform shows its pose interpolated by the leftover fixed time, and its subtree follows", async () => {
+  const app = createApp({ plugins: [TransformPlugin, falling()] });
   await app.start();
   const { world } = app;
   const box = world.spawn(
@@ -386,6 +391,74 @@ test("between Physics Steps, a moving body's GlobalTransform shows its pose inte
   expect(settled[7]).toBe(5);
   expect(shown(child)[7]).toBeCloseTo(5 + 2 * Math.sin(angle(settled)), 4);
   expect(shown(ground)).toEqual([1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0]);
+});
+
+test("interpolated poses and their subtrees keep their bits", async () => {
+  const app = createApp({ plugins: [TransformPlugin, falling()] });
+  await app.start();
+  const { world } = app;
+  const box = world.spawn(
+    [Transform, { translation: [0, 10, 0], scale: [1.1, 0.7, 1.3] }],
+    [RigidBody, { kind: "dynamic" }],
+  );
+  const child = world.spawn(
+    [Transform, { translation: [2, 0, 0], rotation: [0.36, 0.48, 0.48, 0.64] }],
+    [ChildOf, { parent: box }],
+  );
+  // One Physics Step and a quarter: there is no earlier pose to blend from.
+  for (let i = 0; i < 3; i++) app.step(1 / 144);
+  expect(world.get(box, GlobalTransform)?.matrix[7]).toBe(9);
+  expect(world.get(box, GlobalTransform)?.matrix[4]).toBeCloseTo(1.1, 6);
+  for (let i = 0; i < 3; i++) app.step(1 / 144);
+  expect(world.get(box, GlobalTransform)?.matrix).toEqual([
+    -0.7778172492980957, -0.49497488141059875, 0, 0, 0.7778176665306091, -0.49497461318969727, 0,
+    8.5, 0, 0, 1.2999999523162842, 0,
+  ]);
+  expect(world.get(child, GlobalTransform)?.matrix).toEqual([
+    -0.5361567735671997, 0.07048428058624268, -0.7467045187950134, -1.5556344985961914,
+    -0.41419467329978943, -0.3476702570915222, 0.7467049360275269, 10.055635452270508,
+    -0.34943994879722595, 1.1980799436569214, 0.36399999260902405, 0,
+  ]);
+});
+
+test("only moving bodies and their subtrees are marked as changed, by their poses and by what they show", async () => {
+  const Crate = defineTag("acme.Crate");
+  const game = definePlugin({ name: "acme", register: [Crate] });
+  const app = createApp({ plugins: [TransformPlugin, falling(), game] });
+  await app.start();
+  const { world } = app;
+  const mover = world.spawn(
+    [Transform, { translation: [0, 100, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+    [Crate],
+  );
+  const child = world.spawn([Transform, { translation: [2, 0, 0] }], [ChildOf, { parent: mover }]);
+  world.spawn([Transform, { translation: [0, 5, 0] }], [RigidBody, { kind: "dynamic" }]);
+  for (let i = 0; i < 12; i++) app.step(1 / 144);
+  const poses = world.archetypes
+    .flatMap((a) => a.components)
+    .find((c) => c.id === "icicle.StepPoses") as Component;
+  const changed = [poses, GlobalTransform].map((c) => world.query(query([], { changed: [c] })));
+  const look = () =>
+    changed.map((q) => {
+      const found: Entity[] = [];
+      q.forEach((e) => {
+        found.push(e);
+      });
+      return found;
+    });
+  look();
+  // Frames of 1/144 s, only some of which make a Physics Step.
+  const frames = Array.from({ length: 5 }, () => {
+    app.step(1 / 144);
+    return look();
+  });
+  for (const [moved, shown] of frames) {
+    expect([[], [mover]]).toContainEqual(moved);
+    // With a Physics Step, its writeback touches every Transform, so propagation places every body.
+    if (moved?.length === 0) expect(shown).toEqual([mover, child]);
+  }
+  expect(new Set(frames.map(([moved]) => moved?.length))).toEqual(new Set([0, 1]));
 });
 
 test("Systems ordered after the Transform propagation also run after the interpolation", () => {

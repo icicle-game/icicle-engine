@@ -6,27 +6,25 @@ export interface Hasher {
 }
 
 export function createHasher(): Hasher {
-  // The 64-bit state as four 16-bit limbs, low first, so every product stays an exact double.
-  let h0 = 0x2325;
-  let h1 = 0x8422;
-  let h2 = 0x9ce4;
-  let h3 = 0xcbf2;
+  // The 64-bit state as two int32 halves.
+  let high = 0xcbf29ce4 | 0;
+  let low = 0x84222325 | 0;
   return {
     bytes(bytes) {
-      for (const byte of bytes) {
-        h0 ^= byte;
-        // Times the prime 2^40 + 0x1b3, modulo 2^64.
-        const t0 = h0 * 0x1b3;
-        const t1 = h1 * 0x1b3 + (t0 >>> 16);
-        const t2 = h2 * 0x1b3 + (h0 << 8) + (t1 >>> 16);
-        const t3 = h3 * 0x1b3 + (h1 << 8) + (t2 >>> 16);
-        h0 = t0 & 0xffff;
-        h1 = t1 & 0xffff;
-        h2 = t2 & 0xffff;
-        h3 = t3 & 0xffff;
+      let hi = high;
+      let lo = low;
+      for (let i = 0; i < bytes.length; i++) {
+        lo ^= bytes[i] as number;
+        // Times the prime 2^40 + 0x1b3, modulo 2^64; the low half by 16 bits, for its carry into the high one.
+        const t0 = (lo & 0xffff) * 0x1b3;
+        const t1 = (lo >>> 16) * 0x1b3 + (t0 >>> 16);
+        hi = (Math.imul(hi, 0x1b3) + (lo << 8) + (t1 >>> 16)) | 0;
+        lo = (t1 << 16) | (t0 & 0xffff);
       }
+      high = hi;
+      low = lo;
     },
-    digest: () => [h3, h2, h1, h0].map((limb) => limb.toString(16).padStart(4, "0")).join(""),
+    digest: () => [high, low].map((half) => (half >>> 0).toString(16).padStart(8, "0")).join(""),
   };
 }
 

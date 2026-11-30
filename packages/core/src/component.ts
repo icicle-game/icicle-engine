@@ -37,8 +37,8 @@ export interface FieldSpec<V> {
   write(words: Words, at: number, value: V): void;
   /** Reads the value starting at word `at`; all-zero words read as the default value. */
   read(words: Words, at: number): V;
-  /** Reads numeric elements starting at word `at` into `out[outAt..]` without allocating. */
-  readInto?(words: Words, at: number, out: Float32Array, outAt: number): void;
+  /** The value's words are stored XORed with these, so all-zero words hold the default value; absent when all zero. */
+  readonly mask?: Readonly<Uint32Array>;
   /** The item type of a fixed-length array, vector or matrix. */
   readonly of?: Field<unknown>;
   /** The Asset Kind an `asset(kind)` field refers to. */
@@ -187,10 +187,10 @@ function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
   const masks = wordsOf(n);
   this.write(masks, 0, fallback);
   const scratch = wordsOf(n);
-  const baseReadInto = this.readInto;
   return createField({
     ...this,
     json: { ...this.json, default: fallback as JsonValue },
+    mask: masks.u32.slice(0, n).map((m, i) => m ^ (this.mask?.[i] ?? 0)),
     write: (words, at, value) => {
       this.write(words, at, value);
       for (let i = 0; i < n; i++)
@@ -201,15 +201,6 @@ function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
         scratch.u32[i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
       return this.read(scratch, 0);
     },
-    ...(baseReadInto && {
-      readInto: (words, at, out, outAt) => {
-        const src = words.u32;
-        const dst = scratch.u32;
-        const m = masks.u32;
-        for (let i = 0; i < n; i++) dst[i] = (src[at + i] as number) ^ (m[i] as number);
-        baseReadInto(scratch, 0, out, outAt);
-      },
-    }),
   });
 }
 
@@ -280,9 +271,6 @@ const scalar = (json: JsonObject, view: keyof Words): Field<number> =>
       words[view][at] = value;
     },
     read: (words, at) => words[view][at] as number,
-    readInto: (words, at, out, outAt) => {
-      out[outAt] = words[view][at] as number;
-    },
   });
 /** `n` items of one type; item `i` starts at word `word(i)`. */
 const fixed = <V>(
@@ -292,7 +280,8 @@ const fixed = <V>(
   size: number,
   word: (i: number) => number,
 ): Field<V> => {
-  const itemReadInto = !item.of ? item.readInto : undefined;
+  const mask = item.mask && new Uint32Array(size / 4);
+  for (let i = 0; mask && i < n; i++) mask.set(item.mask ?? [], word(i));
   return createField({
     align,
     size,
@@ -307,21 +296,11 @@ const fixed = <V>(
       for (let i = 0; i < n; i++) value.push(item.read(words, at + word(i)));
       return value as V;
     },
-    ...(itemReadInto && {
-      readInto: (words, at, out, outAt) => {
-        for (let i = 0; i < n; i++) itemReadInto(words, at + word(i), out, outAt + i);
-      },
-    }),
+    ...(mask && { mask }),
   });
 };
-const vec = <V>(item: Field<number>, n: number, view: keyof Words): Field<V> =>
-  createField({
-    ...fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i),
-    readInto: (words, at, out, outAt) => {
-      const src = words[view];
-      for (let i = 0; i < n; i++) out[outAt + i] = src[at + i] as number;
-    },
-  });
+const vec = <V>(item: Field<number>, n: number): Field<V> =>
+  fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
 
 /** An index plus a generation packed in one safe integer. */
 export type Entity = number;
@@ -338,21 +317,21 @@ export const u32: Field<number> = scalar(
 
 // Each column is a vecR, so a column's stride is the vecR alignment.
 const mat = <V>(c: number, r: number): Field<V> => {
-  const column = vec(f32, r, "f32");
+  const column = vec(f32, r);
   const columnWords = roundUp(column.align, column.size) / 4;
   const word = (i: number) => Math.floor(i / r) * columnWords + (i % r);
   return fixed(f32, c * r, column.align, c * columnWords * 4, word);
 };
 
-export const vec2f: Field<Tuple<number, 2>> = vec(f32, 2, "f32");
-export const vec3f: Field<Tuple<number, 3>> = vec(f32, 3, "f32");
-export const vec4f: Field<Tuple<number, 4>> = vec(f32, 4, "f32");
-export const vec2i: Field<Tuple<number, 2>> = vec(i32, 2, "i32");
-export const vec3i: Field<Tuple<number, 3>> = vec(i32, 3, "i32");
-export const vec4i: Field<Tuple<number, 4>> = vec(i32, 4, "i32");
-export const vec2u: Field<Tuple<number, 2>> = vec(u32, 2, "u32");
-export const vec3u: Field<Tuple<number, 3>> = vec(u32, 3, "u32");
-export const vec4u: Field<Tuple<number, 4>> = vec(u32, 4, "u32");
+export const vec2f: Field<Tuple<number, 2>> = vec(f32, 2);
+export const vec3f: Field<Tuple<number, 3>> = vec(f32, 3);
+export const vec4f: Field<Tuple<number, 4>> = vec(f32, 4);
+export const vec2i: Field<Tuple<number, 2>> = vec(i32, 2);
+export const vec3i: Field<Tuple<number, 3>> = vec(i32, 3);
+export const vec4i: Field<Tuple<number, 4>> = vec(i32, 4);
+export const vec2u: Field<Tuple<number, 2>> = vec(u32, 2);
+export const vec3u: Field<Tuple<number, 3>> = vec(u32, 3);
+export const vec4u: Field<Tuple<number, 4>> = vec(u32, 4);
 /** Column-major: the value lists the C columns one after another. */
 export const mat2x2f: Field<Tuple<number, 4>> = mat(2, 2);
 export const mat2x3f: Field<Tuple<number, 6>> = mat(2, 3);

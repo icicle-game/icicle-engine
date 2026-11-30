@@ -10,9 +10,19 @@ import {
   u32,
   vec3f,
   vec4f,
+  type Words,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { parallelQuery, query, read, write } from "./query.ts";
+import {
+  parallelQuery,
+  type Query,
+  query,
+  type RowLocation,
+  type RowWords,
+  read,
+  type Term,
+  write,
+} from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { defineSystem, hierarchy, logger, type PlacedSystem, res } from "./system.ts";
 import { Time } from "./time.ts";
@@ -24,6 +34,7 @@ import {
   placeSubtree,
   Transform,
 } from "./transform.ts";
+import type { Chunk } from "./world.ts";
 
 type Vec3 = Tuple<number, 3>;
 type Mat = Readonly<Tuple<number, 12>>;
@@ -134,7 +145,8 @@ const add = (a: Readonly<Vec3>, b: Readonly<Vec3>): Vec3 => [a[0] + b[0], a[1] +
 const sub = (a: Readonly<Vec3>, b: Readonly<Vec3>): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Readonly<Vec3>, b: Readonly<Vec3>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const scaled = (a: Readonly<Vec3>, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const normalized = (a: Readonly<Vec3>): Vec3 => scaled(a, 1 / (Math.hypot(...a) || 1));
+const length = (a: Readonly<Vec3>) => Math.hypot(a[0], a[1], a[2]);
+const normalized = (a: Readonly<Vec3>): Vec3 => scaled(a, 1 / (length(a) || 1));
 
 /** The rotation taking unit vector `a` onto unit vector `b`. */
 function fromTo(a: Vec3, b: Vec3): Tuple<number, 4> {
@@ -154,22 +166,45 @@ function fromTo(a: Vec3, b: Vec3): Tuple<number, 4> {
   return [x / n, y / n, z / n, w / n];
 }
 
+const vec3At = ({ f32 }: Words, at: number): Vec3 => [
+  f32[at] as number,
+  f32[at + 1] as number,
+  f32[at + 2] as number,
+];
+const vec4At = ({ f32 }: Words, at: number): Tuple<number, 4> => [
+  f32[at] as number,
+  f32[at + 1] as number,
+  f32[at + 2] as number,
+  f32[at + 3] as number,
+];
+const transformOf = (t: RowWords<typeof Transform>): Transform => ({
+  translation: vec3At(t, t.at.translation),
+  rotation: vec4At(t, t.at.rotation),
+  scale: vec3At(t, t.at.scale),
+});
+
+type Joints = Pick<Query<readonly [Term<typeof SpringJoint>]>, "locate" | "row">;
+type Parents = Pick<Query<readonly [Term<typeof ChildOf>]>, "locate" | "row">;
+/** Reused by every locate here. */
+const loc: RowLocation = { chunk: undefined, row: 0 };
+
+function parentOf(e: Entity, parents: Parents): Optional<Entity> {
+  if (!parents.locate(e, loc)) return undefined;
+  const row = parents.row(ChildOf);
+  row.load(loc.chunk as Chunk, loc.row);
+  return entity.read(row, row.at.parent);
+}
+
 /** A chain's segments from `root`, with the intermediate Entities in parent-to-child order. */
-function segmentsOf(
-  root: Entity,
-  joints: { get(e: Entity): Optional<readonly [{ readonly next: Entity }]> },
-  parents: { get(e: Entity): Optional<readonly [{ readonly parent: Entity }]> },
-) {
+function segmentsOf(root: Entity, joints: Joints, parents: Parents) {
   const segments: { head: Entity; tail: Entity; between: Entity[] }[] = [];
+  const joint = joints.row(SpringJoint);
   for (let head = root; ; ) {
-    const tail = joints.get(head)?.[0].next;
-    if (tail === undefined) return { segments };
+    if (!joints.locate(head, loc)) return { segments };
+    joint.load(loc.chunk as Chunk, loc.row);
+    const tail = entity.read(joint, joint.at.next);
     const between: Entity[] = [];
-    for (
-      let node = parents.get(tail)?.[0].parent;
-      node !== head;
-      node = parents.get(node)?.[0].parent
-    ) {
+    for (let node = parentOf(tail, parents); node !== head; node = parentOf(node, parents)) {
       if (node === undefined) return { segments, invalid: { joint: head, target: tail } };
       between.push(node);
     }
@@ -218,11 +253,7 @@ const prepare = defineSystem({
     // Chains run in parallel, so one under another chain's Joints would race it for its pose.
     for (const f of found) {
       if (f.status === "duplicate") continue;
-      for (
-        let a = parents.get(f.root)?.[0].parent;
-        a !== undefined;
-        a = parents.get(a)?.[0].parent
-      ) {
+      for (let a = parentOf(f.root, parents); a !== undefined; a = parentOf(a, parents)) {
         const other = owner.get(a);
         if (other !== undefined && other !== f.e) {
           Object.assign(f, { joint: a, status: "nested" });
@@ -287,55 +318,70 @@ const springBone = defineSystem({
       const { colliderGroups } = chain;
       const shapes = (byModel.get(chain.model) ?? []).filter((c) => c.groups & colliderGroups);
       const center = chain.space === "center" ? globals.get(chain.center)?.[0].matrix : undefined;
-      const parent = parents.get(chain.root)?.[0].parent;
+      const parent = parentOf(chain.root, parents);
       const top = parent === undefined ? undefined : globals.get(parent)?.[0].matrix;
+      const joint = joints.row(SpringJoint);
+      const node = nodes.row(Transform);
       const list = [];
       const { segments } = segmentsOf(chain.root, joints, parents);
       for (const { head, tail, between } of segments) {
-        const j = joints.get(head)?.[0];
-        const t = nodes.get(head)?.[0];
-        const target = nodes.get(tail)?.[0];
-        if (!j || !t || !target) break;
-        const intermediates: Readonly<Transform>[] = [];
+        // Each is located whether or not the others are, as that marks its Chunk as changed.
+        const hasJoint = joints.locate(head, loc);
+        const jointRow = { ...loc };
+        const hasNode = nodes.locate(head, loc);
+        const nodeRow = { ...loc };
+        if (!nodes.locate(tail, loc) || !hasJoint || !hasNode) break;
+        node.load(loc.chunk as Chunk, loc.row);
+        const target = vec3At(node, node.at.translation);
+        const intermediates: Transform[] = [];
         let tailParent: Optional<Mat>;
-        for (const entity of between) {
-          const transform = nodes.get(entity)?.[0];
-          if (!transform) break;
+        for (const e of between) {
+          if (!nodes.locate(e, loc)) break;
+          node.load(loc.chunk as Chunk, loc.row);
+          const transform = transformOf(node);
           intermediates.push(transform);
           tailParent = globalMatrix(transform, tailParent);
         }
         if (intermediates.length !== between.length) break;
-        const axis = tailParent ? apply(tailParent, target.translation) : target.translation;
-        const fresh = j.rest.every((v) => v === 0);
+        joint.load(jointRow.chunk as Chunk, jointRow.row);
+        node.load(nodeRow.chunk as Chunk, nodeRow.row);
+        const { at } = joint;
+        const was = vec4At(joint, at.rest);
+        const fresh = was.every((v) => v === 0);
         const state = (p: Vec3) => (fresh ? undefined : center ? apply(center, p) : p);
-        const rest = fresh ? t.rotation : j.rest;
+        const { translation, rotation, scale } = transformOf(node);
+        const rest = fresh ? rotation : was;
         list.push({
-          j,
-          t,
-          axis,
+          jointRow,
+          nodeRow,
+          stiffness: joint.f32[at.stiffness] as number,
+          gravityPower: joint.f32[at.gravityPower] as number,
+          gravityDir: vec3At(joint, at.gravityDir),
+          dragForce: joint.f32[at.dragForce] as number,
+          hitRadius: joint.f32[at.hitRadius] as number,
+          translation,
+          scale,
+          axis: tailParent ? apply(tailParent, target) : target,
           intermediates,
           rest,
-          tail: state(j.tail),
-          prev: state(j.prevTail),
+          tail: state(vec3At(joint, at.tail)),
+          prev: state(vec3At(joint, at.prevTail)),
           rotation: rest,
         });
       }
       for (let s = 0; s < n; s++) {
         let above = top;
         for (const x of list) {
-          const { j, t } = x;
-          const rest = globalMatrix(
-            { translation: t.translation, rotation: x.rest, scale: t.scale },
-            above,
-          );
+          const { translation, scale } = x;
+          const rest = globalMatrix({ translation, rotation: x.rest, scale }, above);
           const head: Vec3 = [rest[3], rest[7], rest[11]];
           const restTail = apply(rest, x.axis);
-          const length = Math.hypot(...sub(restTail, head));
+          const boneLength = length(sub(restTail, head));
           const tail = x.tail ?? restTail;
-          const inertia = scaled(sub(tail, x.prev ?? restTail), 1 - j.dragForce);
-          const stiff = scaled(normalized(sub(restTail, head)), j.stiffness * h);
-          const fall = scaled(j.gravityDir, j.gravityPower * h);
-          const onBone = (p: Vec3) => add(head, scaled(normalized(sub(p, head)), length));
+          const inertia = scaled(sub(tail, x.prev ?? restTail), 1 - x.dragForce);
+          const stiff = scaled(normalized(sub(restTail, head)), x.stiffness * h);
+          const fall = scaled(x.gravityDir, x.gravityPower * h);
+          const onBone = (p: Vec3) => add(head, scaled(normalized(sub(p, head)), boneLength));
           let next = onBone(add(add(tail, inertia), add(stiff, fall)));
           for (const { from, to, radius } of shapes) {
             const along = sub(to, from);
@@ -344,7 +390,7 @@ const springBone = defineSystem({
               1,
             );
             const out = sub(next, add(from, scaled(along, k)));
-            const gap = Math.hypot(...out) - radius - j.hitRadius;
+            const gap = length(out) - radius - x.hitRadius;
             if (gap < 0) next = sub(next, scaled(normalized(out), gap));
           }
           next = onBone(next);
@@ -355,19 +401,20 @@ const springBone = defineSystem({
             x.rest,
             fromTo(normalized(x.axis), normalized(applyInverse(rest, next))),
           );
-          above = globalMatrix(
-            { translation: t.translation, rotation: x.rotation, scale: t.scale },
-            above,
-          );
+          above = globalMatrix({ translation, rotation: x.rotation, scale }, above);
           for (const transform of x.intermediates) above = globalMatrix(transform, above);
         }
       }
       const toCenter = (p: Vec3) => (center ? applyInverse(center, p) : p);
       for (const x of list) {
-        x.j.rest = x.rest;
-        if (x.tail) x.j.tail = toCenter(x.tail);
-        if (x.prev) x.j.prevTail = toCenter(x.prev);
-        x.t.rotation = x.rotation;
+        joint.load(x.jointRow.chunk as Chunk, x.jointRow.row);
+        joint.f32.set(x.rest, joint.at.rest);
+        if (x.tail) joint.f32.set(toCenter(x.tail), joint.at.tail);
+        if (x.prev) joint.f32.set(toCenter(x.prev), joint.at.prevTail);
+        joint.store(x.jointRow.chunk as Chunk, x.jointRow.row);
+        node.load(x.nodeRow.chunk as Chunk, x.nodeRow.row);
+        node.f32.set(x.rotation, node.at.rotation);
+        node.store(x.nodeRow.chunk as Chunk, x.nodeRow.row);
       }
       if (list.length > 0) placeSubtree(chain.root, nodes, hierarchy, top);
     });

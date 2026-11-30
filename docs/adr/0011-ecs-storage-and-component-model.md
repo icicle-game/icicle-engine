@@ -26,3 +26,4 @@ Entity 是一个 JS number：低 32 位是 index，再往上 21 位是世代，�
 - 增删 Tag 会迁移 Archetype。不碎片化的 sparse 存储预留为 Component Schema 的一个存储选项，加入时不改 Query 的 API。
 - Instance Pool 的槽位不等于 Chunk 的行号。渲染侧把槽位写在自己的 Component 字段里（作为 Required Component 随可渲染组件一起插入），并自己维护槽位到 Entity 的映射。ECS 只负责提供 Lifecycle Message 和脏的 Chunk 列。
 - 可变长度的数据（骨骼姿态、路径点）不能放进 Component 字段，只能放进由 Resource 持有的缓冲区，用偏移字段引用；或者拆成多个 Entity；又或者放进 Object Component（这样会被钉在 App Thread 上）。
+- 有默认值的字段在列里存的是与默认值异或后的字（全零即默认值），所以列的原始字不等于字段的值。绕过行游标直接读写一行只有一个入口 `Query.row(C)`：`load` 把一行解码成自己的一份字，`store` 编码写回并标记变更；各包不自己拼异或掩码。没有默认值的 Component（如 GlobalTransform）的列仍可按原始字读取与上传。

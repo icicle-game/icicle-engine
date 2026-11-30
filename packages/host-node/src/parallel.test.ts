@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -35,6 +36,7 @@ import { expect, test } from "vitest";
 import { FAIL, SLOW, Voice } from "./fixtures/chatter.ts";
 import { strideClip } from "./fixtures/dancers.ts";
 import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
+import { Culled, Seen } from "./fixtures/herd.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Meet, MetA, MetB } from "./fixtures/meet.ts";
 import { Crossings } from "./fixtures/swarm.ts";
@@ -325,9 +327,14 @@ async function runSprings(options: Omit<AppOptions, "plugins">) {
     app.world.query(query([read(SpringJoint)])).forEach(({ rest }) => {
       if (rest.some((value) => value !== 0)) solved++;
     });
+    const placed = createHash("sha256");
+    app.world.query(query([read(GlobalTransform)])).forEach(({ matrix }) => {
+      placed.update(new Float32Array(matrix));
+    });
     return {
       executor: app.registryReport().executor.kind,
       hash: worldHash(app.world).hash,
+      placed: placed.digest("hex").slice(0, 16),
       statuses,
       solved,
     };
@@ -345,7 +352,41 @@ test("Spring Bone chains, simulated a Chunk per Slice, reach the same World Hash
   expect([...single.statuses]).toEqual(["active"]);
   expect(single.solved).toBe(1600);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
-  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+  for (const run of [single, one, three]) {
+    expect([run.hash, run.placed]).toEqual(["12174e73a0726a28", "9c500312535c3bd2"]);
+  }
+});
+
+test("what `any` answers in Slices, after Commands and in an Exclusive System that changes the World is the same on 1 thread and on Task Pools of 1 and 3 Workers", {
+  timeout: 60_000,
+}, async () => {
+  const run = async (options: Omit<AppOptions, "plugins">) => {
+    const module = new URL("./fixtures/herd.ts", import.meta.url).href;
+    const app = createApp({
+      plugins: [await importPlugin({ module, export: "HerdPlugin" })],
+      ...options,
+    });
+    await app.start();
+    try {
+      const seen: string[] = [];
+      for (let i = 0; i < 14; i++) {
+        app.step(1 / 60);
+        const last = new Set<number>();
+        app.world.query(query([read(Seen)])).forEach((s) => {
+          last.add(s.last);
+        });
+        seen.push(`${[...last]}/${app.world.resource(Culled).last}`);
+      }
+      return { seen, hash: worldHash(app.world).hash };
+    } finally {
+      await app.dispose();
+    }
+  };
+  const single = await run({ executor: "single" });
+  // The first run sees every Chunk as changed; from then on "looked/culled" by frame.
+  expect(single.seen.join(" ")).toBe("1/2 0/2 0/2 1/2 0/7 7/2 7/2 0/2 0/2 1/2 0/7 7/2 7/2 0/2");
+  expect(await run({ host: nodeHost(), executor: "parallel", workers: 1 })).toEqual(single);
+  expect(await run({ host: nodeHost(), executor: "parallel", workers: 3 })).toEqual(single);
 });
 
 test("the swarm's sliced Message reader is not Pinned, and its Slices on the Workers read the Messages the App Thread wrote", {

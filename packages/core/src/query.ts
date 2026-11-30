@@ -5,8 +5,9 @@ import type {
   ComponentValue,
   Entity,
   ObjectComponent,
+  Words,
 } from "./component.ts";
-import type { ArchetypeData, Chunk, ChunkData, Column, WorldData } from "./world.ts";
+import type { ArchetypeData, Chunk, ChunkData, Column, Stamps, WorldData } from "./world.ts";
 
 /** How a Query term reaches its Component; `opt` reads it when present and does not narrow the match. */
 export type TermAccess = "read" | "write" | "opt";
@@ -74,7 +75,10 @@ export interface ParallelQuerySpec<T extends readonly Term[] = readonly Term[]>
 }
 
 export interface ParallelQueryOptions extends Filters {
-  /** Split each Chunk into up to this many row ranges, 1 by default. Its terms must be POD. */
+  /**
+   * Split each Chunk into up to this many row ranges, fewer when the Chunks are many; 1 by default.
+   * Its terms must be POD.
+   */
   readonly slicePartitions?: Optional<number>;
 }
 
@@ -104,6 +108,28 @@ export interface RowLocation {
   row: number;
 }
 
+/**
+ * One row's words of one Component, decoded into a copy of its own: what a field holds is as laid
+ * out in WGSL, an enum as its index, an Entity as two u32. The only way past the cursors to a
+ * Component that has field defaults, as columns hold those encoded.
+ */
+export interface RowWords<C extends Component = Component> extends Words {
+  /** Word offset of each field. */
+  readonly at: { readonly [K in keyof C["fields"]]: number };
+  /**
+   * Copies the row of any Chunk of the same World here, marking nothing as changed; false, and
+   * nothing copied, when its Archetype lacks the Component.
+   */
+  load(chunk: Chunk, row: number): boolean;
+  /**
+   * Writes every word here to the row, which must have the Component, and marks the Chunk's column
+   * as changed now. Throws unless the Query has a `write` term of the Component.
+   */
+  store(chunk: Chunk, row: number): void;
+}
+
+type ComponentOfTerm<T> = T extends Term<infer C> ? Extract<C, Component> : never;
+
 /** A Query bound to a World. */
 export interface Query<T extends readonly Term[] = readonly Term[]> {
   /** Calls `fn` once per matched row; the values it gets are only valid during that call. */
@@ -126,10 +152,18 @@ export interface Query<T extends readonly Term[] = readonly Term[]> {
   locate(e: Entity, out: RowLocation): boolean;
   /** Whether at least one live row matches the Query and its `changed` filter. */
   any(): boolean;
+  /**
+   * The Query's one copy of a row's words of a term's Component, which each `load` overwrites.
+   * Throws when the Query has no such term.
+   */
+  row<C extends ComponentOfTerm<T[number]>>(c: C): RowWords<C>;
 }
 
 /** Change ticks older than this, relative to the World tick, count as this old so wrapped comparisons stay right. */
 export const MAX_TICK_AGE: number = 2 ** 30;
+
+/** Slices past which splitting Chunks further would cost more than it evens out; the same on every thread. */
+const ENOUGH_SLICES = 512;
 
 const noColumn = undefined as unknown as Column;
 
@@ -158,6 +192,71 @@ export function cursorClass(
   return Cursor;
 }
 
+class RowCopy implements RowWords {
+  readonly f32: Float32Array;
+  readonly u32: Uint32Array;
+  readonly i32: Int32Array;
+  readonly at: Readonly<Record<string, number>>;
+  private readonly mask: Int32Array;
+  private chunk: Optional<Chunk>;
+  private column: Optional<Column>;
+  private ticks: Optional<Uint32Array>;
+  private slot = 0;
+  private readonly world: WorldData;
+  private readonly component: Component;
+  private readonly writes: boolean;
+  private readonly stamps: Stamps;
+  constructor(world: WorldData, c: Component, writes: boolean) {
+    this.world = world;
+    this.component = c;
+    this.writes = writes;
+    this.stamps = world.stamps(c);
+    const buffer = new ArrayBuffer(c.layout.size);
+    this.f32 = new Float32Array(buffer);
+    this.u32 = new Uint32Array(buffer);
+    this.i32 = new Int32Array(buffer);
+    this.mask = new Int32Array(c.layout.size / 4);
+    const at: Record<string, number> = {};
+    for (const [name, bytes] of Object.entries(c.layout.offsets)) {
+      at[name] = bytes / 4;
+      this.mask.set(c.fields[name]?.mask ?? [], bytes / 4);
+    }
+    this.at = at;
+  }
+  private columnOf(chunk: Chunk): Optional<Column> {
+    if (chunk !== this.chunk) {
+      this.chunk = chunk;
+      this.column = chunk.column(this.component);
+      this.ticks = (chunk as StampedChunk).ticks;
+      this.slot = (chunk as StampedChunk).slots.get(this.component) ?? 0;
+    }
+    return this.column;
+  }
+  load(chunk: Chunk, row: number): boolean {
+    const column = this.columnOf(chunk);
+    if (!column) return false;
+    const { i32, mask } = this;
+    const n = mask.length;
+    const from = column.i32;
+    const base = row * n;
+    for (let i = 0; i < n; i++) i32[i] = (from[base + i] as number) ^ (mask[i] as number);
+    return true;
+  }
+  store(chunk: Chunk, row: number): void {
+    if (!this.writes) {
+      throw new Error(`The Query does not write Component "${this.component.id}".`);
+    }
+    const column = this.columnOf(chunk) as Column;
+    const { i32, mask } = this;
+    const n = mask.length;
+    const to = column.i32;
+    const base = row * n;
+    for (let i = 0; i < n; i++) to[base + i] = (i32[i] as number) ^ (mask[i] as number);
+    (this.ticks as Uint32Array)[this.slot] = this.world.tick;
+    this.stamps.count++;
+  }
+}
+
 /** Gives a term's value for one row; `fresh` asks for a value no other row will reuse. */
 type Reader = (chunk: ChunkData, slot: number, row: number, fresh: boolean) => unknown;
 
@@ -180,6 +279,8 @@ interface Match {
   readonly changed: readonly number[];
   readonly writes: readonly number[];
 }
+
+type StampedChunk = Chunk & Pick<ChunkData, "ticks" | "slots">;
 
 /** A row range within one Chunk of a matched Archetype. */
 export type Slice = readonly [ArchetypeData, ChunkData, from: number, to: number];
@@ -210,6 +311,8 @@ export function bindQuery<T extends readonly Term[]>(
   ];
   const excluded = filters.without ?? [];
   const writes = terms.filter((t) => t.access === "write").map((t) => t.component);
+  const writeStamps = writes.map(world.stamps);
+  const changedStamps = changed.map(world.stamps);
   const matched = new Map<ArchetypeData, Match>();
   let scanned = 0;
   const archetypes = (): ReadonlyMap<ArchetypeData, Match> => {
@@ -252,7 +355,10 @@ export function bindQuery<T extends readonly Term[]>(
   /** Whether the Chunk passes `changed`; if so, marks its written columns as changed now. */
   const reach = (chunk: ChunkData, match: Match): boolean => {
     if (!passesChanged(chunk, match)) return false;
-    for (const slot of match.writes) chunk.ticks[slot] = tick as number;
+    for (let i = 0; i < writeStamps.length; i++) {
+      chunk.ticks[match.writes[i] as number] = tick as number;
+      (writeStamps[i] as Stamps).count++;
+    }
     return true;
   };
 
@@ -272,7 +378,7 @@ export function bindQuery<T extends readonly Term[]>(
     return out;
   };
 
-  const sliceChunk = (chunk: ChunkData, from: number, to: number): Chunk =>
+  const sliceChunk = (chunk: ChunkData, from: number, to: number): StampedChunk =>
     from === 0 && to === chunk.length
       ? chunk
       : {
@@ -291,6 +397,8 @@ export function bindQuery<T extends readonly Term[]>(
             };
           },
           objects: () => undefined,
+          ticks: chunk.ticks,
+          slots: chunk.slots,
         };
 
   const visitMatched = (
@@ -313,14 +421,21 @@ export function bindQuery<T extends readonly Term[]>(
   let foundChunk: Optional<ChunkData>;
   let foundMatch: Optional<Match>;
   let foundRow = 0;
+  /** An Archetype never changes whether it matches, and its Entities come one after another. */
+  let lastArchetype: Optional<ArchetypeData>;
+  let lastMatch: Optional<Match>;
 
   /** Locates a matched Entity without allocating; callers clear `foundChunk`/`foundMatch` after reading. */
   const find = (e: Entity): boolean => {
-    if (!world.alive(e)) return false;
+    if (!world.find(e)) return false;
     begin();
-    const [archetype, chunk, row] = world.locate(e);
+    const { archetype, chunk, row } = world.found;
     if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
-    const match = archetypes().get(archetype);
+    if (archetype !== lastArchetype) {
+      lastArchetype = archetype;
+      lastMatch = archetypes().get(archetype);
+    }
+    const match = lastMatch;
     if (!match || !reach(chunk, match)) return false;
     foundChunk = chunk;
     foundMatch = match;
@@ -328,6 +443,18 @@ export function bindQuery<T extends readonly Term[]>(
     return true;
   };
 
+  const scan = (): boolean => {
+    for (const [archetype, match] of archetypes()) {
+      for (const chunk of archetype.chunks) {
+        if (chunk.length > 0 && passesChanged(chunk, match)) return true;
+      }
+    }
+    return false;
+  };
+  /** What `any` answered last, and for what. */
+  let answered = { any: false, tick, lastRun, revision: -1, stamps: 0 };
+
+  const rows = new Map<AnyComponent, RowCopy>();
   const args: unknown[] = [];
   const q: QueryData<T> = {
     begin,
@@ -343,12 +470,13 @@ export function bindQuery<T extends readonly Term[]>(
       const matches = archetypes();
       let parts = 1;
       if (partitions > 1) {
+        let chunks = 0;
+        let rows = 1;
         for (const archetype of matches.keys()) {
-          const first = archetype.chunks[0];
-          if (!first) continue;
-          parts = Math.min(partitions, first.entities.length);
-          break;
+          chunks += archetype.chunks.length;
+          rows = archetype.chunks[0]?.entities.length ?? rows;
         }
+        parts = Math.min(partitions, rows, Math.ceil(ENOUGH_SLICES / chunks));
       }
       // Traverse the Chunks between ranges, spreading a Chunk's rows across Task Pool tasks.
       for (let part = 0; part < parts; part++) {
@@ -410,6 +538,22 @@ export function bindQuery<T extends readonly Term[]>(
       foundMatch = undefined;
       return true;
     },
+    row<C extends Component>(c: C) {
+      let row = rows.get(c);
+      if (!row) {
+        const own = terms.filter((t) => t.component === c && !c.object);
+        if (own.length === 0) {
+          throw new Error(`The Query has no term of Component "${c.id}" to load.`);
+        }
+        row = new RowCopy(
+          world,
+          c,
+          own.some((t) => t.access === "write"),
+        );
+        rows.set(c, row);
+      }
+      return row as RowWords as RowWords<C>;
+    },
     any() {
       begin();
       if (q.only) {
@@ -418,12 +562,19 @@ export function bindQuery<T extends readonly Term[]>(
         const match = archetypes().get(archetype);
         return match !== undefined && passesChanged(chunk, match);
       }
-      for (const [archetype, match] of archetypes()) {
-        for (const chunk of archetype.chunks) {
-          if (chunk.length > 0 && passesChanged(chunk, match)) return true;
-        }
+      let stamps = 0;
+      for (const s of changedStamps) stamps += s.count;
+      // Within one run, writes turn the answer from false to true; only the structure turns it back.
+      if (
+        answered.tick === tick &&
+        answered.lastRun === lastRun &&
+        answered.revision === world.revision &&
+        (answered.any || answered.stamps === stamps)
+      ) {
+        return answered.any;
       }
-      return false;
+      answered = { any: scan(), tick, lastRun, revision: world.revision, stamps };
+      return answered.any;
     },
   };
   return q;

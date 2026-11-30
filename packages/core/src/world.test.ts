@@ -290,6 +290,19 @@ test("a Chunk larger than a Page gets a Page of its own", () => {
   expect(world.get(e, Path)?.speed).toBe(4);
 });
 
+test("a World whose Pages hold no power of two of Entities finds each of them", () => {
+  const world = createWorld(registryOf(Path), { chunkRows: 4, pageBytes: 112 });
+  const es = Array.from({ length: 40 }, (_, i) => world.spawn([Path, { speed: i }]));
+  for (const [i, e] of es.entries()) if (i % 3 === 0) world.despawn(e);
+  const later = Array.from({ length: 20 }, (_, i) => world.spawn([Path, { speed: 100 + i }]));
+  const alive = es.filter((_, i) => i % 3 !== 0);
+  expect(es.map((e) => world.alive(e))).toEqual(es.map((_, i) => i % 3 !== 0));
+  expect(alive.map((e) => world.get(e, Path)?.speed)).toEqual(
+    es.map((_, i) => i).filter((i) => i % 3 !== 0),
+  );
+  expect(later.map((e) => world.get(e, Path)?.speed)).toEqual(later.map((_, i) => 100 + i));
+});
+
 test("the World finds a Scene Id where a scan of its Archetypes last does, through every structural change", () => {
   const Tag = defineTag("game.Tag");
   const builder = createRegistryBuilder();

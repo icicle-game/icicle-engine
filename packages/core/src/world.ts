@@ -152,6 +152,8 @@ export interface ChunkData extends Chunk {
   length: number;
   /** Its slot in the location table's Chunk column. */
   readonly id: number;
+  /** The slot of each Component of its Archetype. */
+  readonly slots: ReadonlyMap<AnyComponent, number>;
   readonly page: Page;
   readonly offset: number;
   /** By Archetype slot. */
@@ -180,12 +182,23 @@ export type StructuralChange = "spawn" | "despawn" | "insert" | "remove" | "reor
 /** Where an Entity's Components live. */
 export type Row = readonly [ArchetypeData, ChunkData, number];
 
+/** How often Queries marked columns of one Component as changed on this thread. */
+export interface Stamps {
+  count: number;
+}
+
 /** The World as the code built on its storage sees it. */
 export interface WorldData extends World {
   readonly registry: Registry;
   readonly archetypes: readonly ArchetypeData[];
   /** Where a live Entity's row is; throws for an Entity that is not alive. */
   locate(e: Entity): Row;
+  /** Puts where a live Entity's row is in `found`; false, leaving it, for one that is not alive. */
+  find(e: Entity): boolean;
+  readonly found: { archetype: ArchetypeData; chunk: ChunkData; row: number };
+  stamps(c: AnyComponent): Stamps;
+  /** Raised whenever rows come, go or move, and by every write other than a Query's. */
+  readonly revision: number;
   /** The words a Resource's value lives in. */
   resourceWords(r: Resource): Words;
   /** Registered Messages and the Lifecycle Messages of tracked Components. */
@@ -320,28 +333,35 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   // Location Pages start zeroed: every index's first generation is 0.
   let locPages: Uint32Array[] = [];
   let locations: number[] = [];
-  const perLocPage = pageBytes / 4 / LOC;
+  // A power of two, so an index splits into its place by bits.
+  const locShift = Math.max(0, Math.floor(Math.log2(pageBytes / 4 / LOC)));
+  const locMask = 2 ** locShift - 1;
   const loc = (index: number): [Uint32Array, number] => {
-    const page = Math.floor(index / perLocPage);
+    const page = index >>> locShift;
     while (locPages.length <= page) {
       const { index, buffer } = newPage(pageBytes, pageBytes);
       locations.push(index);
       locPages.push(new Uint32Array(buffer));
     }
-    return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
+    return [locPages[page] as Uint32Array, (index & locMask) * LOC];
   };
   let indices = 0;
   /** Freed indices, reused first in, first out from `head`. */
   let free: number[] = [];
   let head = 0;
+  // Queries ask for rows by Entity all the time, so these read the location table without `loc`'s tuple.
+  const locWords = (index: number): Uint32Array => locPages[index >>> locShift] as Uint32Array;
   const alive = (e: Entity): boolean => {
-    if (!Number.isSafeInteger(e) || e < 0 || e % INDEX >= indices) return false;
-    const [words, at] = loc(e % INDEX);
-    return words[at] === Math.floor(e / INDEX);
+    if (!Number.isSafeInteger(e) || e < 0) return false;
+    // The bits below 2^32.
+    const index = e >>> 0;
+    if (index >= indices) return false;
+    return locWords(index)[(index & locMask) * LOC] === (e - index) / INDEX;
   };
 
   // Ticks are u32 and wrap; Queries compare them by signed distance, and the App clamps old ones.
   let tick = 0;
+  let revision = 0;
   const chunkTable: ChunkData[] = [];
   const freeChunkIds: number[] = [];
   const archetypes: ArchetypeData[] = [];
@@ -402,6 +422,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return {
       length: 0,
       id,
+      slots: archetype.slots,
       page,
       offset,
       entities: new Float64Array(buffer, offset, rows),
@@ -455,6 +476,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [archetype, chunk, row] = at;
     const slot = archetype.slots.get(c) as number;
     chunk.ticks[slot] = tick;
+    revision++;
     const objects = chunk.held[slot];
     if (c === SceneId) {
       const e = chunk.entities[row] as Entity;
@@ -486,11 +508,20 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return value;
   };
 
+  const found = { row: 0 } as WorldData["found"];
+  const find = (e: Entity): boolean => {
+    if (!alive(e)) return false;
+    const index = e >>> 0;
+    const words = locWords(index);
+    const at = (index & locMask) * LOC;
+    found.archetype = archetypes[words[at + 1] as number] as ArchetypeData;
+    found.chunk = chunkTable[words[at + 2] as number] as ChunkData;
+    found.row = words[at + 3] as number;
+    return true;
+  };
   const locate = (e: Entity): Row => {
-    if (!alive(e)) throw new Error(`Entity ${e} is not alive.`);
-    const [words, at] = loc(e % INDEX);
-    const chunk = chunkTable[words[at + 2] as number] as ChunkData;
-    return [archetypes[words[at + 1] as number] as ArchetypeData, chunk, words[at + 3] as number];
+    if (!find(e)) throw new Error(`Entity ${e} is not alive.`);
+    return [found.archetype, found.chunk, found.row];
   };
 
   /** Appends a row for `e`; the caller fills every column. */
@@ -498,6 +529,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const last = archetype.chunks.at(-1);
     const chunk = last && last.length < rows ? last : newChunk(archetype);
     const row = chunk.length++;
+    revision++;
     chunk.entities[row] = e;
     const [words, at] = loc(e % INDEX);
     words.set([archetype.id, chunk.id, row], at + 1);
@@ -527,6 +559,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [archetype, chunk, row] = hole;
     const tail = archetype.chunks.at(-1) as ChunkData;
     const tailRow = --tail.length;
+    revision++;
     if (tail !== chunk || tailRow !== row) {
       copy([archetype, tail, tailRow], hole);
       const moved = tail.entities[tailRow] as number;
@@ -631,17 +664,20 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const hasChildren = (parent: Entity): boolean => {
-    if (!alive(parent)) return false;
-    const [words, at] = loc(parent % INDEX);
-    return (words[at + FIRST] as number) !== 0;
+    const index = parent >>> 0;
+    if (index >= indices) return false;
+    // Most have none, and those need no look at the generation.
+    return locWords(index)[(index & locMask) * LOC + FIRST] !== 0 && alive(parent);
   };
   const forEachChild = (parent: Entity, fn: (child: Entity) => void): void => {
     if (!alive(parent)) return;
-    const [words, at] = loc(parent % INDEX);
-    for (let link = words[at + FIRST] as number; link !== 0; ) {
-      const [child, c] = loc(link - 1);
-      fn(link - 1 + (child[c] as number) * INDEX);
-      link = child[c + NEXT] as number;
+    const index = parent >>> 0;
+    let link = locWords(index)[(index & locMask) * LOC + FIRST] as number;
+    while (link !== 0) {
+      const child = locWords(link - 1);
+      const at = ((link - 1) & locMask) * LOC;
+      fn(link - 1 + (child[at] as number) * INDEX);
+      link = child[at + NEXT] as number;
     }
   };
   const children = (parent: Entity): Entity[] => {
@@ -731,6 +767,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (generation < 2 ** 21) free.push(index);
   };
 
+  const stamps = new Map<AnyComponent, Stamps>();
   let adopted = false;
   const world = {
     registry,
@@ -760,6 +797,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       }
       return value;
     },
+    get revision() {
+      return revision;
+    },
     get tick() {
       return tick;
     },
@@ -767,6 +807,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       tick = value;
     },
     query: (spec: QuerySpec) => bindQuery(world, spec),
+    stamps(c: AnyComponent) {
+      const found = stamps.get(c) ?? { count: 0 };
+      stamps.set(c, found);
+      return found;
+    },
     spawn(...inits) {
       const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));
       const index = head < free.length ? (free[head++] as number) : indices++;
@@ -870,6 +915,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     hasChildren,
     forEachChild,
     locate,
+    find,
+    found,
     sceneIds,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
     // shortcut: the whole structure is listed each time; send changes only if dispatch cost shows.
@@ -889,6 +936,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     adopt(layout: WorldLayout, buffers: readonly ArrayBufferLike[]) {
       const first = !adopted;
       adopted = true;
+      revision++;
       // This World's own Pages are never used once it adopts another's.
       if (first) pages.length = 0;
       for (let i = pages.length; i < layout.pages; i++) {

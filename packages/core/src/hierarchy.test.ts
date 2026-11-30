@@ -68,6 +68,27 @@ test("nextSibling follows children and roots through every move, and none is aft
   expect(() => world.nextSibling(a)).toThrow(`Entity ${a} is not alive.`);
 });
 
+test("an Entity that is not alive has no children, even when its index is a parent again", async () => {
+  const app = createApp({ plugins: [TransformPlugin] });
+  await app.start();
+  const { world } = app;
+  const gone = world.spawn();
+  world.despawn(gone);
+  let parent = world.spawn();
+  // Freed indices come back first in, first out.
+  while (parent % 2 ** 32 !== gone) parent = world.spawn();
+  world.spawn([ChildOf, { parent }]);
+  const seen: unknown[] = [];
+  expect(world.hasChildren(parent)).toBe(true);
+  for (const e of [gone, parent + 2 ** 32, parent + 0.5, -parent, Number.NaN, 2 ** 31, 2 ** 53]) {
+    expect(world.hasChildren(e)).toBe(false);
+    world.forEachChild(e, (child) => {
+      seen.push(child);
+    });
+  }
+  expect(seen).toEqual([]);
+});
+
 test("hasChildren and forEachChild report parenthood and visit children in sibling order without copying", async () => {
   const visited: Entity[] = [];
   const flags: boolean[] = [];
