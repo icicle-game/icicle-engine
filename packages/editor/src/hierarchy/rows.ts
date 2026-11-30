@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/core";
 import type { IconName } from "@icicle-engine/ui";
+import { entityIcon } from "../icons.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 
 /** One row of the Hierarchy: an Entity at its depth. */
@@ -19,24 +20,6 @@ export interface HierarchyRow {
 /** A Component's name without its namespace, as the filter and its menu name it. */
 export const shortName = (component: string): string =>
   component.slice(component.lastIndexOf(".") + 1);
-
-/** The Components whose presence names an Entity's kind, most telling first. */
-const KINDS: readonly (readonly [string, IconName])[] = [
-  ["icicle.Camera", "camera"],
-  ["icicle.ToonLight", "light-directional"],
-  ["icicle.ParticleSystem", "vfx"],
-  ["icicle.vrm.Model", "avatar"],
-  ["icicle.Skeleton", "skeleton"],
-  ["icicle.MeshRenderer", "mesh"],
-  ["icicle.SkinnedMesh", "mesh"],
-  ["icicle.Sprite", "sprite"],
-  ["icicle.SceneInstance", "scene"],
-];
-
-/** The icon of an Entity with these Components: its most telling kind, else a plain `entity`. */
-export function kindIcon(components: readonly string[]): IconName {
-  return KINDS.find(([c]) => components.includes(c))?.[1] ?? "entity";
-}
 
 /**
  * Whether the filter keeps an Entity: every word of it is in the Scene Id, ignoring case, and a
@@ -87,7 +70,7 @@ export function hierarchyRows(
       sceneId: index.sceneIdOf(e),
       key,
       depth,
-      icon: kindIcon(index.componentsOf(e)),
+      icon: entityIcon(index.componentsOf(e)),
       fold: filtered || children.length === 0 ? "none" : unfolded ? "open" : "closed",
       context: filtered && !matches(filter, key, index.componentsOf(e)),
     });

@@ -107,6 +107,7 @@ async function vfxEditor(locale?: Locale) {
     "vfx/fountain.ivfx": FOUNTAIN,
     "vfx/other.ivfx": FOUNTAIN.replace('"jet"', '"other"'),
     "textures/spark.png": "png",
+    "@game/glow.ivfx": FOUNTAIN,
   });
   const main = createApp({
     plugins: [
@@ -459,6 +460,16 @@ test("an undone Delete of an emitter puts its moved nodes back where they stood"
   near((await spawn(2)).y, moved.y);
 });
 
+test("Open VFX Asset lists the Project's own effects", async () => {
+  const s = await vfxEditor();
+  await s.agent.call("editor.run_command", { id: "vfx.open", interactive: true });
+  await s.settle();
+  const listed = (await s.nodes()).filter(
+    (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
+  );
+  expect(listed.map((n) => n.name)).toEqual(["vfx/fountain.ivfx", "vfx/other.ivfx"]);
+});
+
 test("an Output node's fields follow its mode: a ribbon's width, a mesh's reference, and a texture picked from the Project", async () => {
   const s = await fountain();
   // Maximized, the graph shows its Output nodes at 100%.
@@ -467,8 +478,12 @@ test("an Output node's fields follow its mode: a ribbon's width, a mesh's refere
   const field = async (role: string, name: string) =>
     (await s.named(role, name))[0] as EditorUiNode;
   expect(await s.named("slider", "Ribbon Width")).toHaveLength(0);
-  await s.click(await field("button", "Texture"));
+  const texture = await field("button", "Texture");
+  await s.click(texture);
   expect((await s.state()).focus.popup).toBe("quick-pick");
+  // It opens below the button that asked, where there is room.
+  const box = await s.byId("shell/palette/box");
+  expect(box.rect.x).toBe(Math.min(texture.rect.x, 1600 - 8 - box.rect.width));
   await s.click(await field("listitem", "textures/spark.png"));
   expect((await s.file()).emitters[0]?.render).toMatchObject({
     texture: "icicle.texture:textures/spark.png",

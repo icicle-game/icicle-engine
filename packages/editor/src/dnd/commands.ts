@@ -5,15 +5,17 @@ import {
   schema,
   type WorldOp,
 } from "@icicle-engine/core";
-import type { AppSession, Call } from "../app-session.ts";
+import type { AppSession } from "../app-session.ts";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { selectionOf } from "../selection/selection.ts";
-import { dropRecipe, placedAsset, uniqueSceneId, type Vec3 } from "./drop-recipes.ts";
+import { dropRecipe, uniqueSceneId, type Vec3 } from "./drop-recipes.ts";
 
 export interface DndCommandOptions {
   /** The App the Editor edits, which Assets place into. */
   readonly main: AppSession;
+  readonly assets: AssetCatalogue;
   /** The shown App's Entities as of its last structural change. */
   readonly index: () => Promise<EntityIndex>;
 }
@@ -31,15 +33,6 @@ interface MoveArgs {
   readonly keepWorldTransform?: Optional<boolean>;
 }
 
-/** The Asset that `path` places and its kind, by what the edited App's kinds and Importers claim. */
-export async function placementOf(
-  call: Call,
-  path: string,
-): Promise<Optional<{ readonly kind: string; readonly path: string }>> {
-  const [kinds, importers] = await Promise.all([call("asset.kinds"), call("asset.importers")]);
-  return placedAsset(path, { ...kinds, ...importers });
-}
-
 /** An Entity by Scene Id or number, or null for none. */
 const refOrNull = schema.union(
   schema.string(),
@@ -53,7 +46,7 @@ const optionalRef = schema.optional(refOrNull);
  * and `entity.move-to`.
  */
 export function registerDndCommands(registry: CommandRegistry, options: DndCommandOptions): void {
-  const { main, index: entities } = options;
+  const { main, assets, index: entities } = options;
 
   registry.register({
     id: "assets.place",
@@ -70,7 +63,8 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
     enabled: (ctx) =>
       ctx.world === main.id ? undefined : (m) => m.commands.availableWhileNotPlaying,
     async run(ctx, { path, at = [0, 0, 0], parent, before }: PlaceArgs) {
-      const asset = await placementOf(main.call, path);
+      await assets.pull();
+      const asset = assets.assetOf(path);
       const components =
         asset && dropRecipe(asset.kind, asset.path, at.slice(0, 3) as unknown as Vec3);
       if (!asset || !components) {
@@ -111,7 +105,8 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
     enabled: (ctx) =>
       ctx.world === main.id ? undefined : (m) => m.commands.availableWhileNotPlaying,
     async run(ctx, { path, entity }: { path: string; entity: EntityRef }) {
-      const asset = await placementOf(main.call, path);
+      await assets.pull();
+      const asset = assets.assetOf(path);
       if (asset?.kind !== "icicle.material") {
         throw new Error(`"${path}" is no Material; only a Material draws an object.`);
       }

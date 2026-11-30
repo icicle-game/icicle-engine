@@ -25,13 +25,12 @@ import {
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
-import { assetRefs } from "../assets/refs.ts";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { BuildContext } from "../build-context.ts";
 import type {
   CommandContext,
   CommandRegistry,
   CommandSource,
-  QuickPickSpec,
   Toast,
 } from "../commands/registry.ts";
 import type { LayoutStore } from "../dock/dock.ts";
@@ -40,7 +39,7 @@ import { createFieldGestures } from "../fields/gesture.ts";
 import type { NumberSpec } from "../fields/number.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { assetText } from "../inspector/inspector.ts";
+import { assetText, baseName } from "../paths.ts";
 import {
   boxed,
   clicked,
@@ -400,8 +399,6 @@ const PROBLEMS: Readonly<Record<ConnectProblem, (m: Messages) => string>> = {
   cycle: (m) => m.vfx.problemCycle,
 };
 
-const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
 type Gesture =
   | { readonly kind: "pan" }
   | {
@@ -429,6 +426,7 @@ type Gesture =
 
 export interface VfxGraphOptions {
   readonly main: AppSession;
+  readonly assets: AssetCatalogue;
   readonly fields: Fields;
   readonly surface: () => Optional<UiSurface>;
   /** Runs an Editor Command, asking for its args when it has none. */
@@ -450,7 +448,7 @@ export interface VfxGraphOptions {
  */
 export function createVfxGraph(options: VfxGraphOptions) {
   const { main, fields, rebuild } = options;
-  const { call, undo } = main;
+  const { undo } = main;
   const documents = createAssetDocuments<JsonObject>({
     main,
     kind: "icicle.vfx",
@@ -463,6 +461,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     toast: options.toast,
     rebuild,
   });
+  options.assets.onChanged(documents.changed);
   let open: Optional<AssetDocument<JsonObject>>;
   const views = new Map<string, View>();
   /** Where moved nodes stand, by asset path then node id. */
@@ -906,9 +905,9 @@ export function createVfxGraph(options: VfxGraphOptions) {
         chromeGroup(t, "asset", msg.panels.vfxGraph, [
           button({
             key: "open",
-            name: fileName(path),
+            name: baseName(path),
             icon: "vfx",
-            label: fileName(path),
+            label: baseName(path),
             verbatim: true,
             chevron: true,
             tooltip: { title: msg.vfx.open, description: path },
@@ -1310,38 +1309,23 @@ export function createVfxGraph(options: VfxGraphOptions) {
       case "asset": {
         const ref = typeof value === "string" && value !== "" ? value : null;
         const pick = onEdit<Nullable<string>>();
-        // The runtime reads an empty reference as none.
-        const set = (to: Nullable<string>) => pick({ phase: "set", apply: () => to ?? "" });
         return fields.asset(ctx, {
           key,
           label,
           value: ref,
           text: ref ? assetText(ref) : ctx.msg.inspector.none,
           onEdit: pick,
-          onPick: () => void pickAsset(param.assetKind ?? "", ref, set),
+          async onPick(anchor) {
+            const from = registry?.context("button", true);
+            if (!from) return;
+            const kind = param.assetKind ?? "";
+            const picked = await options.assets.pick(from, kind, { current: ref, anchor });
+            // The runtime reads an empty reference as none.
+            if (picked !== undefined) void pick({ phase: "set", apply: () => picked ?? "" });
+          },
         });
       }
     }
-  }
-
-  /** A Quick Pick of the Project's Assets of `kind`, and none. */
-  async function pickAsset(
-    kind: string,
-    current: Nullable<string>,
-    set: (to: Nullable<string>) => void,
-  ) {
-    const ctx = registry?.context("button", true);
-    if (!ctx) return;
-    const refs = await assetRefs(call, kind).catch(() => []);
-    const picked = await ctx.quickPick<Nullable<string>>({
-      placeholder: (m) => m.inspector.searchAssets,
-      ...(current !== null && { activeId: current }),
-      items: [
-        { id: "", label: (m) => m.inspector.none, value: null },
-        ...refs.map((ref) => ({ id: ref, label: ref.slice(ref.indexOf(":") + 1), value: ref })),
-      ],
-    });
-    if (picked !== undefined) set(picked);
   }
 
   /** A list's items under its name, each with its fields and a remove button, then an add button. */
@@ -1450,12 +1434,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
     emitter: schema.optional(schema.integer()),
   });
 
-  async function vfxAssets(): Promise<string[]> {
-    const [{ paths }, { kinds }] = await Promise.all([call("asset.list"), call("asset.kinds")]);
-    const endings = kinds.find((k) => k.id === "icicle.vfx")?.extensions ?? [];
-    return paths.filter((p) => endings.some((e) => p.endsWith(e)));
-  }
-
   /** Puts the nodes `next` added to `doc` where Tab or a right click asked. */
   function place(doc: JsonObject, next: JsonObject) {
     const to = placeAt;
@@ -1477,7 +1455,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
       tokens = ctx.t;
       const { msg } = ctx;
       if (!open) return emptyState(ctx, msg.vfx.noAsset, true);
-      const name = fileName(open.path);
+      const name = baseName(open.path);
       if (open.error !== undefined) {
         return emptyState(ctx, msg.vfx.cantOpen({ name }), true, open.error);
       }
@@ -1500,9 +1478,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
       }
     },
 
-    /** The files at `paths` changed. */
-    filesChanged: (paths: readonly string[]): void => documents.changed(paths),
-
     /** Another Project opened: the Panel shows no asset and reads where its nodes were moved to. */
     load: (): Promise<void> => loadPlaces(),
 
@@ -1514,13 +1489,12 @@ export function createVfxGraph(options: VfxGraphOptions) {
         icon: "vfx",
         params: openArgs,
         async ask(ctx: CommandContext) {
-          const paths = await vfxAssets();
-          const spec: QuickPickSpec<{ path: string }> = {
+          await options.assets.pull();
+          return ctx.quickPick({
             placeholder: (m) => m.vfx.searchAssets,
-            items: paths.map((path) => ({ id: path, value: { path }, label: path, icon: "vfx" })),
+            items: options.assets.items("icicle.vfx"),
             ...(open && { activeId: open.path }),
-          };
-          return ctx.quickPick(spec);
+          });
         },
         async run(ctx, { path }: SchemaValue<typeof openArgs>) {
           await commands.run(`panel.focus.${PANEL}`, undefined, ctx.source, false);

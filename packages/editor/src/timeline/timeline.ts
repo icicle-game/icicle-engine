@@ -20,10 +20,12 @@ import {
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import { baseName, fileOf, refPath } from "../paths.ts";
 import { entityNumber } from "../selection/ids.ts";
 import type { Selection } from "../selection/selection.ts";
 import type { UndoGesture } from "../undo.ts";
@@ -42,7 +44,7 @@ import {
 const BODY = "timeline-body";
 const RULER = "timeline-ruler";
 const TRACKS = "timeline-tracks";
-const KIND = "icicle.animationClip:";
+const KIND = "icicle.animationClip";
 const PLAYER = "icicle.AnimationPlayer";
 const INSTANCE = "icicle.SceneInstance";
 /** Logical pixels of the track name column. */
@@ -58,6 +60,7 @@ const CTRL = 2;
 export interface TimelineOptions {
   /** The edited App, whose clip files it edits. */
   readonly main: AppSession;
+  readonly assets: AssetCatalogue;
   /** The Play App, whose Animation Player the playhead follows while playing. */
   readonly game: AppSession;
   readonly selection: () => Selection;
@@ -76,8 +79,6 @@ export interface Timeline {
   frame(dt: number): void;
   /** The edited App wrote these Components, or nothing for a fresh read of all of it. */
   changed(components: Optional<ReadonlySet<string>>): void;
-  /** The files at `paths` changed. */
-  filesChanged(paths: readonly string[]): void;
   register(commands: CommandRegistry): void;
 }
 
@@ -118,13 +119,10 @@ type Gesture =
 
 const clipArgs = schema.object({ clip: schema.string() });
 
-/** The Asset Path of a clip reference. */
-const pathOf = (ref: string) => ref.slice(KIND.length);
 /** A clip's short name: its `#` name's last part, or its file's name. */
 const clipName = (ref: string) => {
-  const path = pathOf(ref);
-  const hash = path.indexOf("#");
-  return (hash < 0 ? path : path.slice(hash + 1)).split("/").at(-1) ?? path;
+  const path = refPath(ref);
+  return baseName(path.slice(path.indexOf("#") + 1));
 };
 
 /** The clip as a `.ianim` file holds it. */
@@ -158,7 +156,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   let clip: Optional<string>;
   const documents = createAssetDocuments<ClipData>({
     main,
-    kind: KIND.slice(0, -1),
+    kind: KIND,
     extension: ".ianim",
     async decode({ ref }) {
       const read = await call("animation.clip_channels", { clip: ref });
@@ -173,6 +171,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       pose();
     },
   });
+  options.assets.onChanged(documents.changed);
   /** The clip shown, as its document, and what it last showed, whose keys `selected` names. */
   let document: Optional<AssetDocument<ClipData>>;
   let seen: Optional<ClipData>;
@@ -236,16 +235,14 @@ export function createTimeline(options: TimelineOptions): Timeline {
       entity = parent;
     }
     if (player === undefined) return { kind: "no-player", entity: active };
-    const file = scene?.slice(scene.indexOf(":") + 1).split("#", 1)[0] || undefined;
+    const file = (scene && fileOf(refPath(scene))) || undefined;
     return { kind: "player", player, instance: found, slots, clips: slots, file };
   }
 
   /** The clips the file imports to, which an import of it afresh lists. */
   async function clipsOf(file: string): Promise<string[]> {
     const listed = await call("asset.file", { path: file }).catch(() => undefined);
-    return (listed?.assets ?? []).flatMap((a) =>
-      a.kind === KIND.slice(0, -1) ? [`${KIND}${a.path}`] : [],
-    );
+    return (listed?.assets ?? []).flatMap((a) => (a.kind === KIND ? [`${KIND}:${a.path}`] : []));
   }
 
   /** Reads the target again, keeping the clip shown when the target still has it. */
@@ -257,7 +254,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     target = next;
     const file = next.kind === "player" ? next.file : undefined;
     const clips = next.kind === "player" ? next.clips : [];
-    const ofFile = (ref: string) => file !== undefined && pathOf(ref).startsWith(`${file}#`);
+    const ofFile = (ref: string) => file !== undefined && refPath(ref).startsWith(`${file}#`);
     const keep =
       clip !== undefined && (clips.includes(clip) || ofFile(clip)) && instance() === before;
     if (!keep) {
@@ -278,7 +275,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (ref === clip) return;
     cancelTracks();
     clip = ref;
-    document = ref === undefined ? undefined : documents.at(pathOf(ref));
+    document = ref === undefined ? undefined : documents.at(refPath(ref));
     document?.frame();
     view = undefined;
     selected = [];
@@ -1097,7 +1094,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
           items: (target.kind === "player" ? target.clips : []).map((ref) => ({
             id: ref,
             label: clipName(ref),
-            keys: pathOf(ref),
+            keys: refPath(ref),
             value: { clip: ref },
           })),
         }),
@@ -1118,7 +1115,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         const ref = clip;
         const data = document?.doc;
         if (!ref || !data || target.kind !== "player") return;
-        const path = pathOf(ref);
+        const path = refPath(ref);
         const hash = path.indexOf("#");
         const file = hash < 0 ? path : path.slice(0, hash);
         const stem = file.replace(/\.[^./]*$/, "");
@@ -1134,7 +1131,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
           }
         }
         if (written === undefined) throw new Error(`Every name like "${base}.ianim" is taken.`);
-        const next = `${KIND}${written}`;
+        const next = `${KIND}:${written}`;
         const { player } = target;
         const read = await call("world.get_components", { entity: player, components: [PLAYER] });
         const slots = (read.components[PLAYER] as { clip: (string | null)[] }).clip;
@@ -1172,13 +1169,13 @@ export function createTimeline(options: TimelineOptions): Timeline {
         needsStop() ??
         (target.kind === "player" ? undefined : (m: Messages) => m.timeline.noPlayerShown),
       async ask(ctx: CommandContext) {
-        const items = await projectClips();
+        const items = await options.assets.refsOf(KIND);
         return ctx.quickPick({
           placeholder: (m) => m.commands.searchClips,
           items: items.map((ref) => ({
             id: ref,
             label: clipName(ref),
-            keys: pathOf(ref),
+            keys: refPath(ref),
             value: { clip: ref },
           })),
         });
@@ -1204,18 +1201,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
         followed = "";
       },
     });
-  }
-
-  /** Every Animation Clip of the Project: `.ianim` files and the clips models import to. */
-  async function projectClips(): Promise<string[]> {
-    const { paths } = await call("asset.list");
-    const clips = paths.filter((p) => p.endsWith(".ianim")).map((p) => `${KIND}${p}`);
-    for (const path of paths.filter((p) => /\.(glb|gltf)$/i.test(p))) {
-      const file = await call("asset.file", { path }).catch(() => undefined);
-      for (const a of file?.assets ?? [])
-        if (a.kind === KIND.slice(0, -1)) clips.push(`${KIND}${a.path}`);
-    }
-    return clips;
   }
 
   // Another App shows no pose, and has loaded or reloaded nothing yet.
@@ -1252,8 +1237,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
       if (!components || [PLAYER, INSTANCE, "icicle.ChildOf"].some((c) => components.has(c)))
         followed = "";
     },
-
-    filesChanged: documents.changed,
 
     frame(dt: number): void {
       const active = options.selection().active ?? undefined;

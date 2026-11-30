@@ -271,6 +271,20 @@ test("project.close drops main and goes back to the Start Screen; with unsaved c
   expect((await state()).recentProjects.map((p) => p.path)).toEqual(["/work/my-game"]);
 });
 
+test("a closed Project's files are gone from the Palette", async () => {
+  const { run, nodes } = await projectsEditor(
+    { open: "/work/my-game" },
+    { "asset.list": () => ({ paths: ["notes.txt"] }) },
+  );
+  const listed = async () => {
+    await run("palette.open", { query: "#" });
+    return (await nodes()).some((n) => n.role === "listitem" && n.name === "notes.txt");
+  };
+  await expect.poll(listed).toBe(true);
+  await run("project.close");
+  expect(await listed()).toBe(false);
+});
+
 test("closing the Project while playing stops Play, its Play App gone with the Project", async () => {
   let playing = false;
   const { run, state, frames } = await projectsEditor(

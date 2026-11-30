@@ -6,6 +6,7 @@ import {
 } from "@icicle-engine/core";
 import type { AppSession } from "./app-session.ts";
 import type { Toast } from "./commands/registry.ts";
+import { baseName, fileOf } from "./paths.ts";
 import type { UndoGesture } from "./undo.ts";
 
 /** What `asset.info` tells of an Asset. */
@@ -250,7 +251,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
           if (!group) throw e;
           toast({
             kind: "error",
-            text: (m) => m.assets.notSaved({ name: path.slice(path.lastIndexOf("/") + 1) }),
+            text: (m) => m.assets.notSaved({ name: baseName(path) }),
             detail: e instanceof Error ? e.message : String(e),
           });
         }
@@ -277,7 +278,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
     changed(paths) {
       const files = new Set(paths);
       for (const e of entries.values()) {
-        if (files.has(e.path.split("#", 1)[0] as string)) e.stale();
+        if (files.has(fileOf(e.path))) e.stale();
       }
     },
   };

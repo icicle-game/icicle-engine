@@ -16,7 +16,7 @@ import {
   TransformPlugin,
   vec3f,
 } from "@icicle-engine/core";
-import { UiRuntime, type UiTree } from "@icicle-engine/ui";
+import { type UiNode, UiRuntime, type UiTree } from "@icicle-engine/ui";
 import { encode } from "fast-png";
 import { afterEach, expect, test } from "vitest";
 import { editorPlugin } from "../editor-plugin.ts";
@@ -467,6 +467,22 @@ test("with nothing selected the Inspector is titled with the open Scene's name",
   const h = await projectEditor();
   const heads = (await h.nodes()).filter((n) => n.id.includes("/inspector-head/"));
   expect(heads.map((n) => n.name)).toContain("main.iscene");
+});
+
+test("the header shows the icon the Hierarchy gives the Entity, and a card its Component's", async () => {
+  const h = await projectEditor();
+  await h.main.call("world.apply", {
+    ops: [{ op: "insert", entity: "cube", components: { "icicle.SceneInstance": {} } }],
+  });
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const icons = (n: Optional<UiNode>): string[] => [
+    ...(n?.icon ? [n.icon.name] : []),
+    ...(n?.children ?? []).flatMap(icons),
+  ];
+  expect(icons(h.tree.findKey("inspector-head")?.node)[0]).toBe("scene");
+  expect(icons(h.tree.findKey("card-icicle.SceneInstance")?.node)).toContain("scene");
+  expect(icons(h.tree.findKey("card-icicle.Transform")?.node)).toContain("transform");
 });
 
 test("an asset field shows the Thumbnail of the Asset it refers to", async () => {

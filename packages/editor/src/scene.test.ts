@@ -217,3 +217,13 @@ test("Esc during a drag of a field takes back even the write under way", async (
   expect(components["icicle.Transform"]).toMatchObject({ translation: [0, 0, 0] });
   expect((await h.state()).undo.depth).toBe(0);
 });
+
+test("Open Scene lists the Project's own Scenes, with the open one highlighted", async () => {
+  const h = await projectEditor({}, {}, 1600, { assets: { "@game/level.iscene": "" } });
+  await h.agent.call("editor.run_command", { id: "scene.open", interactive: true });
+  await h.frames();
+  const listed = (await h.nodes()).filter(
+    (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
+  );
+  expect(listed.map((n) => n.name)).toEqual(["scenes/main.iscene", "scenes/other.iscene"]);
+});

@@ -1,7 +1,6 @@
 import {
   type DesignTokens,
   elevationStyle,
-  ICON_NAMES,
   type IconName,
   icon,
   type UiDragPayload,
@@ -9,6 +8,7 @@ import {
 } from "@icicle-engine/ui";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import { assetLook } from "../icons.ts";
 import { PANELS } from "../panels.ts";
 import { assetsOf, countOf, tabOf } from "./payloads.ts";
 
@@ -16,9 +16,7 @@ function iconOf(payload: UiDragPayload): IconName {
   const tab = tabOf(payload);
   if (tab) return PANELS.find((p) => p.id === tab.panel)?.icon ?? "file";
   if (payload.kind === "entities") return "entity";
-  // An Asset Kind `icicle.<name>` shows the icon `<name>`, such as scene, mesh or texture.
-  const name = assetsOf(payload)?.kinds[0]?.replace(/^icicle\./, "");
-  return ICON_NAMES.find((n) => n === name) ?? "file";
+  return assetLook(assetsOf(payload)?.kinds[0] ?? "").icon;
 }
 
 /**

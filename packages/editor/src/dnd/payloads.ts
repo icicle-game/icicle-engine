@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/core";
 import type { UiDragPayload } from "@icicle-engine/ui";
+import { baseName, fileOf } from "../paths.ts";
 
 /** Entities of the edited App by Scene Id, in Hierarchy order. */
 export interface EntitiesData {
@@ -22,10 +23,6 @@ export interface FilesData {
   readonly paths: readonly string[];
 }
 
-/** The file a path names, without the folders or a sub-Asset's `#name`: what a preview shows. */
-export const fileName = (path: string): string =>
-  path.split("#", 1)[0]?.split(/[\\/]/).pop() ?? path;
-
 export const entitiesPayload = (sceneIds: readonly string[], label: string): UiDragPayload => ({
   kind: "entities",
   data: { sceneIds: [...sceneIds] },
@@ -35,7 +32,7 @@ export const entitiesPayload = (sceneIds: readonly string[], label: string): UiD
 export const assetsPayload = (data: AssetsData): UiDragPayload => ({
   kind: "assets",
   data: { paths: [...data.paths], kinds: [...data.kinds] },
-  label: fileName(data.paths[0] ?? ""),
+  label: baseName(fileOf(data.paths[0] ?? "")),
 });
 
 export const tabPayload = (panel: string, label: string): UiDragPayload => ({

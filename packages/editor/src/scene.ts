@@ -1,5 +1,6 @@
 import { type Nullable, type Optional, schema } from "@icicle-engine/core";
 import type { Call } from "./app-session.ts";
+import type { AssetCatalogue } from "./assets/catalogue.ts";
 import type {
   CommandContext,
   CommandRegistry,
@@ -7,6 +8,7 @@ import type {
   Toast,
 } from "./commands/registry.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
+import { baseName } from "./paths.ts";
 import type { EditorState } from "./protocol.ts";
 import { NO_SELECTION } from "./selection/selection.ts";
 import type { UndoStack } from "./undo.ts";
@@ -31,6 +33,7 @@ export interface SceneSessionOptions {
   readonly recovery: Optional<RecoveryStore>;
   /** Calls a method of the edited App. */
   readonly call: Call;
+  readonly assets: AssetCatalogue;
   readonly undo: UndoStack;
   /** Cancels the gestures under way; resolves once their values are written back. */
   readonly cancelGestures: () => Promise<void>;
@@ -56,9 +59,6 @@ export interface SceneSession {
   frame(now: number): void;
   register(registry: CommandRegistry): void;
 }
-
-/** The file name at the end of a path. */
-const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
 /** The Asset Path of the file at `path` under the asset root `root`; nothing outside it. */
 function assetPathOf(path: Optional<string>, root: string): Optional<string> {
@@ -251,15 +251,12 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         enabled: needsProject,
         params: schema.object({ path }),
         async ask(ctx) {
-          const { paths } = await call("asset.list");
-          const picked = await ctx.quickPick({
+          await options.assets.pull();
+          return ctx.quickPick({
             placeholder: (m) => m.commands.searchScenes,
             activeId: scene?.path ?? undefined,
-            items: paths
-              .filter((p) => p.endsWith(".iscene"))
-              .map((p) => ({ id: p, label: p, value: p })),
+            items: options.assets.items("icicle.scene"),
           });
-          return picked === undefined ? undefined : { path: picked };
         },
         // Run by a person, as from the Assets Panel, it asks before changes are dropped.
         async run(ctx, { path }: { path: string }) {

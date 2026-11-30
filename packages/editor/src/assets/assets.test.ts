@@ -842,6 +842,16 @@ test("an empty folder made in the Panel moves into another folder, undoably, and
   await expect.poll(files).toContain("materials/empty/notes.txt");
 });
 
+test("files of one name moved into a folder each get a free name there, and undo moves both back", async () => {
+  const { run, files } = await assetsEditor(
+    await projectMain({ "a/x.txt": "1", "b/x.txt": "2", "c/y.txt": "3" }),
+  );
+  await run("assets.move", { paths: ["a/x.txt", "b/x.txt"], folder: "c" });
+  expect(await files()).toEqual(["c/x-2.txt", "c/x.txt", "c/y.txt"]);
+  await run("edit.undo");
+  expect(await files()).toEqual(["a/x.txt", "b/x.txt", "c/y.txt"]);
+});
+
 test("Move to Folder picks the folder for the Asset Selection from a Quick Pick and moves it through assets.move", async () => {
   const { agent, files, run, settle, input, state } = await assetsEditor(await projectMain());
   await run("assets.select", { paths: ["notes.txt", "materials/chrome.imaterial"] });

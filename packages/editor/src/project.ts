@@ -10,6 +10,7 @@ import {
 import type { LayoutStore } from "./dock/dock.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import type { MenuEntry } from "./menus/menu.ts";
+import { baseName } from "./paths.ts";
 import type { UserPreferenceStore } from "./preferences.ts";
 import type { EditorState } from "./protocol.ts";
 import type { RecoveryStore } from "./scene.ts";
@@ -73,9 +74,6 @@ const DEFAULT_NAME = "my-game";
 // biome-ignore lint/style/noRestrictedGlobals: Recent Projects keep when the user opened them, on the wall clock, never the World's time.
 const Wall = Date;
 
-/** The folder name at the end of a path. */
-export const baseName = (path: string): string =>
-  path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.search(/[\\/][^\\/]*$/)));
 
 /** The shipped Project Templates' names and hints, by id. */

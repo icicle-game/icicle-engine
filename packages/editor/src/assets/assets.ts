@@ -18,25 +18,19 @@ import {
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
-import type { CommandContext, CommandRegistry, QuickPickItem } from "../commands/registry.ts";
-import { placedAsset } from "../dnd/drop-recipes.ts";
+import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
 import { assetsOf, assetsPayload, filesOf } from "../dnd/payloads.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import { assetLook } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { EDITED_APP } from "../panels.ts";
+import { baseName, fileOf, folderOf } from "../paths.ts";
 import { createListSelection } from "../selection/list.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
-import {
-  type AssetEntry,
-  assetKind,
-  assetLook,
-  entriesIn,
-  folderOf,
-  type KindTable,
-  projectFiles,
-} from "./entries.ts";
+import type { AssetCatalogue } from "./catalogue.ts";
+import { type AssetEntry, entriesIn } from "./entries.ts";
 import { createThumbnails, thumbnailRef } from "./thumbnails.ts";
 
 const PANEL = "assets";
@@ -50,6 +44,7 @@ const GAP = 8;
 export interface AssetsOptions {
   /** The edited App, whose Project's files it shows. */
   readonly main: AppSession;
+  readonly assets: AssetCatalogue;
   readonly surface: () => Optional<UiSurface>;
   readonly menus: Menus;
   readonly rebuild: () => void;
@@ -62,8 +57,6 @@ export interface AssetsOptions {
   readonly importFiles?: Optional<(paths: readonly string[], folder: string) => Promise<unknown>>;
   /** Where the Project keeps the folder shown, the view and the Thumbnail size; none keeps them in memory. */
   readonly store?: Optional<LayoutStore>;
-  /** Told of the Asset Paths `asset.file_changes` gave, such as for other Thumbnails to draw again. */
-  readonly filesChanged?: Optional<(paths: readonly string[]) => void>;
 }
 
 /** The Assets Panel, as the Editor App wires it in. */
@@ -74,16 +67,12 @@ export interface AssetBrowser {
   folder(): string;
   /** The Asset Selection: the Asset Paths of the selected files and folders. */
   selected(): readonly string[];
-  /** Reads the Project's files again when the edited App tells of changed ones, or first. */
-  pull(): Promise<void>;
-  /** Forgets the Project shown, for another one: its files, folder, history and selection. */
+  /** Forgets the Project shown, for another one: its folder, history and selection. */
   reset(): void;
   /** Reads the folder shown, the view and the Thumbnail size the Project kept. */
   load(): Promise<void>;
   /** Once a frame, after the UI is laid out: focuses the field or item asked for. */
   frame(): void;
-  /** Go to Asset's choices: the Project's files by path. */
-  quickOpen(): QuickPickItem<{ readonly path: string }>[];
   register(commands: CommandRegistry): void;
 }
 
@@ -109,19 +98,8 @@ function split(path: string): [string, string] {
  * fields, and the `assets.*` Editor Commands that open, make, rename, copy and delete files.
  */
 export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
-  const { surface, rebuild, requestFrame } = options;
-  const { call } = options.main;
+  const { assets, surface, rebuild, requestFrame } = options;
   let registry: Optional<CommandRegistry>;
-  let paths: readonly string[] = [];
-  let table: KindTable = { kinds: [], importers: [] };
-  let cursor: Optional<number>;
-  let pulling: Optional<Promise<void>>;
-  /** Counts the Apps that were replaced, so what a pull read of one is dropped. */
-  let era = 0;
-  options.main.onReplaced(() => {
-    era++;
-    cursor = undefined;
-  });
   /** Folders made in the Panel that hold no file yet. */
   let made: string[] = [];
   let folder = "";
@@ -134,12 +112,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   let renaming: Optional<string>;
   let focusRename = false;
   let focusFilter = false;
-  const thumbnails = createThumbnails(options.main, rebuild);
+  const thumbnails = createThumbnails(options.main, assets, rebuild);
 
-  const entries = (): AssetEntry[] => entriesIn(paths, folder, text, table, made);
+  const entries = (): AssetEntry[] => entriesIn(assets, folder, text, made);
   const isFolder = (path: string) =>
-    path === "" || made.includes(path) || paths.some((p) => p.startsWith(`${path}/`));
-  const taken = (path: string) => paths.includes(path) || isFolder(path);
+    path === "" || made.includes(path) || assets.paths.some((p) => p.startsWith(`${path}/`));
+  const taken = (path: string) => assets.paths.includes(path) || isFolder(path);
   /** `path`, or the first of `<stem>-2<ending>`, `-3`… that no file or folder takes; a copy of `a-2` is `a-3`. */
   const free = (path: string) => {
     const [stem, ending] = split(path);
@@ -153,16 +131,11 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   const save = () =>
     void options.store?.write(tomlText({ folder, view, thumbnail: thumb })).catch(() => {});
 
-  async function relist(): Promise<void> {
-    ({ paths } = await call("asset.list"));
-    made = made.filter((m) => !paths.some((p) => p.startsWith(`${m}/`)));
+  assets.onChanged(() => {
+    made = made.filter((m) => !assets.paths.some((p) => p.startsWith(`${m}/`)));
     if (!isFolder(folder)) folder = "";
     rebuild();
-  }
-  async function readTable(): Promise<void> {
-    const [kinds, importers] = await Promise.all([call("asset.kinds"), call("asset.importers")]);
-    table = { ...kinds, ...importers };
-  }
+  });
 
   function select(next: Selection) {
     selection = next;
@@ -196,8 +169,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     const was = renaming;
     if (was === undefined) return;
     renaming = undefined;
-    const now = was.slice(was.lastIndexOf("/") + 1);
-    if (name !== undefined && name !== "" && name !== now)
+    if (name !== undefined && name !== "" && name !== baseName(was))
       void registry?.run("assets.rename", { path: was, name }, "button", false);
     rebuild();
   }
@@ -205,7 +177,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   /** The Asset each of `chosen` drags as, with its kind: a model as its Scene. */
   function dragged(chosen: readonly AssetEntry[]) {
     const placed = chosen.map((e) =>
-      e.folder ? e : (placedAsset(e.path, table) ?? { kind: e.kind, path: e.path }),
+      e.folder ? e : (assets.assetOf(e.path) ?? { kind: e.kind, path: e.path }),
     );
     return assetsPayload({ paths: placed.map((p) => p.path), kinds: placed.map((p) => p.kind) });
   }
@@ -220,7 +192,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       },
     ];
     if (!entry) return [{ command: "assets.import" }, ...make, "-", { command: "assets.reveal" }];
-    const placed = entry.folder ? undefined : placedAsset(entry.path, table);
+    const placed = entry.folder ? undefined : assets.assetOf(entry.path);
     return [
       { command: "assets.open", args: { path: entry.path } },
       ...(placed ? [{ command: "assets.place", args: { path: placed.path } }] : []),
@@ -285,9 +257,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   }
 
   /** The files `paths` drag: a sub-Asset as the file it is in, each once. */
-  const filesIn = (paths: readonly string[]) => [
-    ...new Set(paths.map((p) => p.split("#", 1)[0] as string)),
-  ];
+  const filesIn = (paths: readonly string[]) => [...new Set(paths.map(fileOf))];
 
   /**
    * What a folder takes: dragged Assets move into it, and system files import into it; it refuses
@@ -297,9 +267,9 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     return {
       accept(payload) {
         if (filesOf(payload)) return options.importFiles ? "copy" : undefined;
-        const assets = assetsOf(payload);
-        if (!assets) return undefined;
-        const moving = filesIn(assets.paths);
+        const dragged = assetsOf(payload);
+        if (!dragged) return undefined;
+        const moving = filesIn(dragged.paths);
         if (moving.some((p) => to === p || to.startsWith(`${p}/`))) return undefined;
         return moving.some((p) => folderOf(p) !== to) ? "move" : undefined;
       },
@@ -777,25 +747,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     folder: () => folder,
     selected: () => selection.ids,
 
-    pull(): Promise<void> {
-      pulling ??= (async () => {
-        const at = era;
-        if (cursor === undefined) await readTable();
-        const changed = await call("asset.file_changes", { since: cursor });
-        if (at !== era) return;
-        const first = cursor === undefined;
-        cursor = changed.cursor;
-        thumbnails.forget(changed.paths);
-        if (changed.paths.length > 0) options.filesChanged?.(changed.paths);
-        if (first || changed.paths.length > 0) await relist();
-      })().finally(() => {
-        pulling = undefined;
-      });
-      return pulling;
-    },
-
     reset(): void {
-      paths = [];
       made = [];
       folder = "";
       view = "grid";
@@ -842,22 +794,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       }
     },
 
-    quickOpen() {
-      return projectFiles(paths).map((path) => ({
-        id: path,
-        label: path,
-        icon: assetLook(assetKind(path, table)).icon,
-        value: { path },
-      }));
-    },
-
     register(commands: CommandRegistry): void {
       registry = commands;
       const needsAsset = () =>
         selection.ids.length === 0 ? (m: Messages) => m.assets.requiresAsset : undefined;
       /** Whatever the edited App's files are now, after a command changed them. */
       const after = async <T>(done: T): Promise<T> => {
-        await relist();
+        await assets.relist();
         return done;
       };
       /**
@@ -885,7 +828,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             return;
           }
           select(selectionOf([path]));
-          await openers[assetKind(path, table)]?.(ctx, path);
+          await openers[assets.kindOf(path)]?.(ctx, path);
         },
       });
       commands.register({
@@ -980,11 +923,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           for (const from of selection.ids.filter((p) => !isFolder(p))) {
             const to = free(from);
             await ctx.call(EDITED_APP, "asset.copy", { from, to });
-            paths = [...paths, to];
+            // The next copy's name is free beside this one.
+            await assets.relist();
             copies.push(to);
           }
           select(selectionOf(copies));
-          return after({ paths: copies });
+          return { paths: copies };
         },
       });
       commands.register({
@@ -995,7 +939,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         // Asking makes sure, as deleting cannot be undone.
         async ask(ctx) {
           const gone = selection.ids;
-          const name = gone[0]?.slice(gone[0].lastIndexOf("/") + 1) ?? "";
+          const name = baseName(gone[0] ?? "");
           const ok = await ctx.quickPick({
             placeholder: (m) => m.assets.deleteTitle({ n: gone.length, name }),
             items: [
@@ -1075,7 +1019,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           const folders = new Set([
             "",
             ...made,
-            ...paths.flatMap((p) =>
+            ...assets.paths.flatMap((p) =>
               p
                 .split("/")
                 .slice(0, -1)
@@ -1099,19 +1043,20 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           /** Moves a file or folder; folders made in the Panel move with it, and one holding no file moves only there. */
           const move = async (m: { from: string; to: string }) => {
             const under = (p: string) => p === m.from || p.startsWith(`${m.from}/`);
-            const onDisk = paths.some(under);
+            const onDisk = assets.paths.some(under);
             made = made.map((f) => (under(f) ? m.to + f.slice(m.from.length) : f));
             if (onDisk) await ctx.call(EDITED_APP, "asset.move", m);
+            // The next one's name is free beside this one.
+            await assets.relist();
           };
           const moves: { from: string; to: string }[] = [];
           for (const from of chosen) {
-            const at = free(join(to, from.slice(from.lastIndexOf("/") + 1)));
+            const at = free(join(to, baseName(from)));
             await move({ from, to: at });
             moves.push({ from, to: at });
           }
           const back = async (pairs: readonly { from: string; to: string }[]) => {
             for (const m of pairs) await move(m);
-            await relist();
           };
           ctx.undo.record({
             undo: () => back(moves.map((m) => ({ from: m.to, to: m.from })).reverse()),
@@ -1119,7 +1064,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           });
           const swap = (id: string) => moves.find((m) => m.from === id)?.to ?? id;
           select(selectionOf(selection.ids.map(swap), selection.active && swap(selection.active)));
-          return after({ moved: moves });
+          return { moved: moves };
         },
       });
       commands.register({
@@ -1139,7 +1084,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       const create = (stem: string, json: JsonValue) => async (ctx: CommandContext) => {
         const path = free(join(folder, stem));
         await ctx.call(EDITED_APP, "asset.write", { path, json, create: true });
-        await relist();
+        await assets.relist();
         select(selectionOf([path]));
         if (ctx.interactive) startRename(path);
         return { path };
@@ -1162,11 +1107,11 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         icon: "search",
         params: pathArgs,
         ask: (ctx) =>
-          ctx.quickPick({ placeholder: (m) => m.assets.searchAssets, items: browser.quickOpen() }),
+          ctx.quickPick({ placeholder: (m) => m.assets.searchAssets, items: assets.items() }),
         async run(ctx, { path }: SchemaValue<typeof pathArgs>) {
           if (path === undefined) return;
           // A Scene opens; anything else shows in its folder, selected.
-          if (assetKind(path, table) === "icicle.scene") {
+          if (assets.kindOf(path) === "icicle.scene") {
             await commands.run("assets.open", { path }, ctx.source, ctx.interactive);
             return;
           }

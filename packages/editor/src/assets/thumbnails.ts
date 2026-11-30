@@ -2,6 +2,8 @@ import type { Optional } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { pngPixels } from "../inspector/png.ts";
+import { fileOf, refPath } from "../paths.ts";
+import type { AssetCatalogue } from "./catalogue.ts";
 
 /** A drawn Thumbnail, and the key its pixels upload under. */
 export interface ThumbnailImage {
@@ -12,8 +14,6 @@ export interface ThumbnailImage {
 export interface Thumbnails {
   /** The Thumbnail of `ref`, asked for once; nothing while it is drawn or when it cannot be. */
   get(ref: string): Optional<ThumbnailImage>;
-  /** Forgets the Thumbnails of the files at `paths`, so they are drawn again. */
-  forget(paths: readonly string[]): void;
 }
 
 /** The Asset Kinds `render.thumbnail` draws. */
@@ -31,10 +31,14 @@ const SIZE = 128;
 const TRIES = 40;
 
 /**
- * Thumbnails drawn by `app`'s `render.thumbnail` and kept by reference until it is replaced, one
- * drawn at a time; each first requests its Asset with `asset.load`.
+ * Thumbnails drawn by `app`'s `render.thumbnail` and kept by reference until the file changes or
+ * the App is replaced, one drawn at a time; each first requests its Asset with `asset.load`.
  */
-export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails {
+export function createThumbnails(
+  app: AppSession,
+  assets: Pick<AssetCatalogue, "onChanged">,
+  changed: () => void,
+): Thumbnails {
   const { call } = app;
   const images = new Map<string, Optional<ThumbnailImage>>();
   const queue: string[] = [];
@@ -72,7 +76,7 @@ export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails
       // Forgotten meanwhile, it is drawn again when it is next shown.
       if (!images.has(ref)) return;
       images.set(ref, image);
-      drawn();
+      changed();
     } catch {
       // Not drawn: the tile keeps its kind's icon.
     } finally {
@@ -85,6 +89,12 @@ export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails
     images.clear();
     queue.length = 0;
   });
+  assets.onChanged((paths) => {
+    const files = new Set(paths);
+    const stale = [...images.keys()].filter((ref) => files.has(fileOf(refPath(ref))));
+    for (const ref of stale) images.delete(ref);
+    if (stale.length > 0) changed();
+  });
 
   return {
     get(ref) {
@@ -94,13 +104,6 @@ export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails
         void next();
       }
       return images.get(ref);
-    },
-    forget(paths) {
-      const files = new Set(paths);
-      for (const ref of images.keys()) {
-        const path = ref.slice(ref.indexOf(":") + 1).split("#", 1)[0] as string;
-        if (files.has(path)) images.delete(ref);
-      }
     },
   };
 }

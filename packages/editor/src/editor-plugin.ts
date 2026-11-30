@@ -46,6 +46,7 @@ import {
 } from "@icicle-engine/ui";
 import { type AppSession, createAppSession } from "./app-session.ts";
 import { createAssetBrowser } from "./assets/assets.ts";
+import { createAssetCatalogue } from "./assets/catalogue.ts";
 import type { BuildContext } from "./build-context.ts";
 import { keymapConflicts, parseChord, readKeymap, resolveShortcut } from "./commands/keymap.ts";
 import {
@@ -70,7 +71,6 @@ import { createFieldGallery } from "./fields/gallery.ts";
 import { createGameView } from "./game-view.ts";
 import { header, type WindowAction, type WindowEdge, windowEdges } from "./header.ts";
 import { createHierarchy } from "./hierarchy/hierarchy.ts";
-import { kindIcon } from "./hierarchy/rows.ts";
 import { enUS, type Messages } from "./i18n/en-US/index.ts";
 import { type Formatters, formatters } from "./i18n/format.ts";
 import {
@@ -82,6 +82,7 @@ import {
   PUBLISHED,
   type PublishedLocale,
 } from "./i18n/locale.ts";
+import { entityIcon } from "./icons.ts";
 import { createInspector } from "./inspector/inspector.ts";
 import { mainMenu } from "./menus/main-menu.ts";
 import { createMenus } from "./menus/menu.ts";
@@ -451,6 +452,7 @@ export function editorPlugin({
   /** The App the Editor edits. */
   const main = appSession(edited);
   const { undo } = main;
+  const assets = createAssetCatalogue(main);
   /**
    * The Play App while playing. Only a cancel takes an edit of it back; asset files are main's, so
    * their writes go on main's Undo even then.
@@ -744,7 +746,7 @@ export function editorPlugin({
     prefixed(prefix) {
       const run = (id: string, args?: JsonObject) => registry.run(id, args, "palette", true);
       if (prefix === "#") {
-        return assetBrowser.quickOpen().map((item) => ({
+        return assets.items().map((item) => ({
           ...item,
           value: () => void run("assets.quick-open", item.value),
         }));
@@ -754,7 +756,7 @@ export function editorPlugin({
       return index.selectable.map((sceneId) => ({
         id: sceneId,
         label: sceneId,
-        icon: kindIcon(index.componentsOf(index.entityOf(sceneId) as number)),
+        icon: entityIcon(index.componentsOf(index.entityOf(sceneId) as number)),
         async value() {
           await run("selection.set", { entities: [sceneId] });
           if (!onStart()) void run("viewport.frame-selection");
@@ -918,6 +920,7 @@ export function editorPlugin({
     startedFrom: () => startedFrom,
     recovery: projectRecovery,
     call: main.call,
+    assets,
     undo,
     cancelGestures: () => cancelGestures(),
     selection: selection.store,
@@ -993,6 +996,7 @@ export function editorPlugin({
   });
   const assetBrowser = createAssetBrowser({
     main,
+    assets,
     surface,
     menus,
     rebuild,
@@ -1004,14 +1008,10 @@ export function editorPlugin({
     can: (method) => hostCan.has(method),
     importFiles: (paths, folder) => drops.importFiles(paths, folder),
     store: projectAssets,
-    filesChanged(paths) {
-      inspector.filesChanged(paths);
-      vfxGraph.filesChanged(paths);
-      timeline.filesChanged(paths);
-    },
   });
   const drops = createDrops({
     call: main.call,
+    assets,
     run: (id, args) => registry.run(id, args, "drop", false),
     undo,
     status,
@@ -1047,6 +1047,7 @@ export function editorPlugin({
   const gallery = createFieldGallery(fields, rebuild);
   const inspector = createInspector({
     main,
+    assets,
     world,
     selection: () => selection.store.current,
     asset: () => (assetsLast ? activeAsset : undefined),
@@ -1060,6 +1061,7 @@ export function editorPlugin({
   });
   const timeline = createTimeline({
     main,
+    assets,
     game,
     selection: () => selection.store.current,
     playing: () => play.state !== "stopped",
@@ -1082,6 +1084,7 @@ export function editorPlugin({
   });
   const vfxGraph = createVfxGraph({
     main,
+    assets,
     fields: createFields({
       rebuild,
       surface,
@@ -1133,7 +1136,7 @@ export function editorPlugin({
   viewport.register(registry);
   timeline.register(registry);
   selection.register(registry);
-  registerDndCommands(registry, { main, index: () => world().index() });
+  registerDndCommands(registry, { main, assets, index: () => world().index() });
   /** While the Host puts another Project's App in main's place. */
   let moving = false;
   /**
@@ -1155,6 +1158,7 @@ export function editorPlugin({
     mainSelection = NO_SELECTION;
     upscaling = undefined;
     upscalingError = undefined;
+    assets.reset();
     assetBrowser.reset();
     viewport.reset();
     const loading = [dock.load(), hierarchy.load(), vfxGraph.load(), assetBrowser.load()];
@@ -1936,7 +1940,7 @@ export function editorPlugin({
           if (now() - polled >= 250) {
             polled = now();
             void feed.pull().catch(() => {});
-            void assetBrowser.pull().catch(() => {});
+            void assets.pull().catch(() => {});
           }
           sceneSession.frame(now());
         }

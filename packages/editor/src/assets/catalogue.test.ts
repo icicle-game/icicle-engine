@@ -1,0 +1,246 @@
+import type { JsonObject } from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import type { AppSession } from "../app-session.ts";
+import type { CommandContext, QuickPickSpec } from "../commands/registry.ts";
+import { enUS } from "../i18n/en-US/index.ts";
+import { createAssetCatalogue } from "./catalogue.ts";
+
+const KINDS = [
+  { id: "icicle.scene", extensions: [".iscene"] },
+  { id: "icicle.vfx", extensions: [".ivfx"] },
+  { id: "icicle.animationClip", extensions: [".ianim"] },
+  { id: "game.toml", extensions: [".toml"] },
+  { id: "game.table", extensions: [".table.toml"] },
+];
+const IMPORTERS = [
+  {
+    id: "icicle.gltf",
+    extensions: [".glb", ".gltf"],
+    produces: ["icicle.mesh", "icicle.scene", "icicle.animationClip"],
+  },
+  { id: "icicle.image", extensions: [".png"], produces: ["icicle.texture"] },
+];
+const PATHS = [
+  "@game/fx/glow.ivfx",
+  "@game/walk.glb",
+  "README.md",
+  "fx/spark.ivfx",
+  "models/broken.glb",
+  "models/hero.glb",
+  "models/hero.glb.iimport",
+  "moves.ianim",
+  "textures/smoke.png",
+];
+
+/** A catalogue of a stand-in App, and the App's side of it. */
+function catalogue() {
+  let files = PATHS;
+  let told: string[] = [];
+  let cursor = 1;
+  let replaced = () => {};
+  let gate: Promise<void> = Promise.resolve();
+  const calls: string[] = [];
+  const heard: (readonly string[])[] = [];
+  const answers: Record<string, (params: JsonObject) => unknown> = {
+    "asset.list": () => ({ paths: files }),
+    "asset.kinds": () => ({ kinds: KINDS }),
+    "asset.importers": () => ({ importers: IMPORTERS }),
+    "asset.file_changes": ({ since }) => ({ paths: since === cursor ? [] : told, cursor }),
+    "asset.file": ({ path }) => {
+      if (path === "models/broken.glb") throw new Error("broken");
+      return {
+        assets: [
+          { path: `${path}#mesh/Body`, kind: "icicle.mesh" },
+          { path: `${path}#animation/Walk`, kind: "icicle.animationClip" },
+        ],
+      };
+    },
+  };
+  const call = async (method: string, params: JsonObject = {}) => {
+    calls.push(method);
+    const answer = answers[method]?.(params);
+    await gate;
+    return answer;
+  };
+  const main = {
+    call,
+    once: (method: string) => call(method),
+    onReplaced: (fn: () => void) => {
+      replaced = fn;
+    },
+  } as unknown as AppSession;
+  const assets = createAssetCatalogue(main);
+  assets.onChanged((paths) => heard.push(paths));
+  return {
+    assets,
+    calls,
+    heard,
+    /** Holds the App's answers back until the returned function runs. */
+    hold(): () => void {
+      let open = () => {};
+      gate = new Promise((resolve) => {
+        open = resolve;
+      });
+      return open;
+    },
+    /** The App's files are `to` now, which it tells by `changed`. */
+    change(to: string[], changed: string[]) {
+      files = to;
+      told = changed;
+      cursor++;
+    },
+    replace: () => replaced(),
+  };
+}
+
+async function pulled() {
+  const { assets } = catalogue();
+  await assets.pull();
+  return assets;
+}
+
+test("the Project's own files are those that are no Import Settings and in no package", async () => {
+  expect((await pulled()).paths).toEqual([
+    "README.md",
+    "fx/spark.ivfx",
+    "models/broken.glb",
+    "models/hero.glb",
+    "moves.ianim",
+    "textures/smoke.png",
+  ]);
+});
+
+test("a file's kind is its authored Asset Kind, else the one kind its Importer makes, else the Importer's own id", async () => {
+  const { kindOf } = await pulled();
+  expect(kindOf("scenes/main.iscene")).toBe("icicle.scene");
+  expect(kindOf("textures/smoke.png")).toBe("icicle.texture");
+  expect(kindOf("models/hero.glb")).toBe("icicle.gltf");
+  expect(kindOf("README.md")).toBe("");
+});
+
+test("a file is of the kind the App loads it as: its longest claimed ending, in the case it was claimed in", async () => {
+  const { kindOf, assetOf } = await pulled();
+  expect(kindOf("data/loot.table.toml")).toBe("game.table");
+  expect(kindOf("data/loot.toml")).toBe("game.toml");
+  expect(kindOf("textures/smoke.PNG")).toBe("");
+  expect(assetOf("models/rock.GLB")).toBeUndefined();
+});
+
+test("a path stands for an authored file's Asset, an imported model's Scene or a sub-Asset by its name", async () => {
+  const { assetOf } = await pulled();
+  expect(assetOf("fx/spark.ivfx")).toEqual({ kind: "icicle.vfx", path: "fx/spark.ivfx" });
+  expect(assetOf("models/rock.glb")).toEqual({
+    kind: "icicle.scene",
+    path: "models/rock.glb#scene",
+  });
+  expect(assetOf("models/rock.glb#mesh/Rock")).toEqual({
+    kind: "icicle.mesh",
+    path: "models/rock.glb#mesh/Rock",
+  });
+  expect(assetOf("ui/moss.png")).toEqual({ kind: "icicle.texture", path: "ui/moss.png" });
+  expect(assetOf("notes.txt")).toBeUndefined();
+});
+
+test("the Assets of a kind are authored files and what imports make, packages' too, without a file that fails to import", async () => {
+  const { assets, calls } = catalogue();
+  expect(await assets.refsOf("icicle.animationClip")).toEqual([
+    "icicle.animationClip:@game/walk.glb#animation/Walk",
+    "icicle.animationClip:models/hero.glb#animation/Walk",
+    "icicle.animationClip:moves.ianim",
+  ]);
+  calls.length = 0;
+  expect(await assets.refsOf("icicle.vfx")).toEqual([
+    "icicle.vfx:@game/fx/glow.ivfx",
+    "icicle.vfx:fx/spark.ivfx",
+  ]);
+  expect(calls).not.toContain("asset.file");
+});
+
+test("the files an Assets pick can open are the Project's own, all or of one kind, each with its kind's icon", async () => {
+  const assets = await pulled();
+  expect(assets.items("icicle.vfx")).toEqual([
+    { id: "fx/spark.ivfx", label: "fx/spark.ivfx", icon: "vfx", value: { path: "fx/spark.ivfx" } },
+  ]);
+  expect(assets.items().map((i) => [i.id, i.icon])).toEqual([
+    ["README.md", "file"],
+    ["fx/spark.ivfx", "vfx"],
+    ["models/broken.glb", "model"],
+    ["models/hero.glb", "model"],
+    ["moves.ianim", "animation"],
+    ["textures/smoke.png", "texture"],
+  ]);
+});
+
+test("a pick lists None and the kind's Assets by path, opens below the button that asked and tells none from closed", async () => {
+  const { assets } = catalogue();
+  const asked: QuickPickSpec<unknown>[] = [];
+  let answer: unknown;
+  const ctx = {
+    async quickPick(spec: QuickPickSpec<unknown>) {
+      asked.push(spec);
+      return answer;
+    },
+  } as unknown as CommandContext;
+  const pick = () =>
+    assets.pick(ctx, "icicle.vfx", { current: "icicle.vfx:fx/spark.ivfx", anchor: "field/button" });
+  expect(await pick()).toBeUndefined();
+  expect(asked[0]).toMatchObject({
+    activeId: "icicle.vfx:fx/spark.ivfx",
+    anchor: "field/button",
+    items: [
+      { id: "", value: null },
+      { label: "@game/fx/glow.ivfx", value: "icicle.vfx:@game/fx/glow.ivfx" },
+      { label: "fx/spark.ivfx", value: "icicle.vfx:fx/spark.ivfx" },
+    ],
+  });
+  expect(asked[0]?.placeholder(enUS)).toBe("Search assets");
+  answer = null;
+  expect(await pick()).toBeNull();
+  answer = "icicle.vfx:fx/spark.ivfx";
+  expect(await pick()).toBe("icicle.vfx:fx/spark.ivfx");
+});
+
+test("a pull reads the files again only when the App tells of changed ones, and tells which", async () => {
+  const { assets, calls, heard, change } = catalogue();
+  await assets.pull();
+  await assets.pull();
+  expect(calls.filter((m) => m === "asset.list")).toHaveLength(1);
+  expect(heard).toHaveLength(1);
+  change(["a.png", "b.ivfx"], ["b.ivfx"]);
+  await Promise.all([assets.pull(), assets.pull()]);
+  expect(assets.paths).toEqual(["a.png", "b.ivfx"]);
+  expect(heard.slice(1)).toEqual([["b.ivfx"]]);
+});
+
+test("relist reads the files at once, whatever the App told", async () => {
+  const { assets, heard, change } = catalogue();
+  await assets.pull();
+  change(["new.ivfx"], []);
+  await assets.relist();
+  expect(assets.paths).toEqual(["new.ivfx"]);
+  expect(heard).toHaveLength(2);
+});
+
+test("what a read of a replaced App answers is dropped, and the next pull reads the new App whole", async () => {
+  const { assets, change, hold, replace } = catalogue();
+  await assets.pull();
+  change(["old.ivfx"], ["old.ivfx"]);
+  const open = hold();
+  const late = [assets.pull(), assets.relist()];
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  replace();
+  open();
+  await Promise.all(late);
+  expect(assets.paths).toContain("README.md");
+  change(["new.ivfx"], []);
+  await assets.pull();
+  expect(assets.paths).toEqual(["new.ivfx"]);
+});
+
+test("reset forgets another Project's files", async () => {
+  const assets = await pulled();
+  assets.reset();
+  expect(assets.paths).toEqual([]);
+  await assets.pull();
+  expect(assets.paths).toContain("README.md");
+});

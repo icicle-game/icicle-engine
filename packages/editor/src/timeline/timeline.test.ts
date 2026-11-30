@@ -526,3 +526,13 @@ test("a Play App gone during a drag of a key puts it back, as Stop does", async 
   expect(editor.sent.some((m) => m.method === "asset.write")).toBe(false);
   expect((await editor.state()).undo.depth).toBe(0);
 });
+
+test("Assign Clip lists every Animation Clip of the Project by its name", async () => {
+  const editor = await timeline();
+  await editor.agent.call("editor.run_command", { id: "timeline.assign-clip", interactive: true });
+  await editor.frames();
+  const listed = (await editor.nodes()).filter(
+    (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
+  );
+  expect(listed.map((n) => n.name)).toEqual(["moves.ianim"]);
+});

@@ -156,7 +156,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
   const { main, agent, nodes, input } = await dndEditor({
     "host.import_files": () => ({
       imported: [{ source: "/home/u/crate.iscene", path: "props/crate.iscene" }],
-      failed: [{ source: "/home/u/notes.txt", error: "EACCES: permission denied" }],
+      failed: [{ source: "/home/u/C# notes.txt", error: "EACCES: permission denied" }],
     }),
   });
   const viewport = (await nodes()).find((n) => n.role === "image" && n.name === "Viewport");
@@ -165,7 +165,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
     kind: "drop",
     x: x + width / 2,
     y: y + height / 2,
-    paths: ["/home/u/crate.iscene", "/home/u/notes.txt"],
+    paths: ["/home/u/crate.iscene", "/home/u/C# notes.txt"],
   });
   await expect
     .poll(async () => (await agent.call("editor.state")).selection.entities)
@@ -177,7 +177,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
   });
   const state = await agent.call("editor.state");
   expect(state.toasts).toMatchObject([
-    { kind: "error", text: "Couldn't import “notes.txt”.", detail: "EACCES: permission denied" },
+    { kind: "error", text: "Couldn't import “C# notes.txt”.", detail: "EACCES: permission denied" },
   ]);
   expect(state.focus.panel).toBe("viewport");
 });

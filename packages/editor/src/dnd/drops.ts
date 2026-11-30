@@ -6,16 +6,18 @@ import {
 } from "@icicle-engine/core";
 import { type DesignTokens, linearColor, type UiDrop, type UiSurface } from "@icicle-engine/ui";
 import type { Call } from "../app-session.ts";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { CommandOutcome, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
+import { baseName } from "../paths.ts";
 import type { UndoStack } from "../undo.ts";
-import { placementOf } from "./commands.ts";
 import { placeable, type Vec3 } from "./drop-recipes.ts";
-import { assetsOf, fileName, filesOf } from "./payloads.ts";
+import { assetsOf, filesOf } from "./payloads.ts";
 
 export interface DropOptions {
   /** Calls a method of the edited App, or a Host Method of its Host. */
   readonly call: Call;
+  readonly assets: AssetCatalogue;
   /** Runs an Editor Command as a drop does. */
   readonly run: (id: string, args: JsonValue) => Promise<CommandOutcome>;
   readonly undo: UndoStack;
@@ -81,7 +83,7 @@ export function createDrops(options: DropOptions): Drops {
         options.toast({ kind: "error", text: (m) => m.dnd.importUnsupported });
         return [];
       }
-      const name = fileName(paths[0] ?? "");
+      const name = baseName(paths[0] ?? "");
       options.toast({
         kind: "error",
         text: (m) => m.dnd.importFailed({ name }),
@@ -90,7 +92,7 @@ export function createDrops(options: DropOptions): Drops {
       return [];
     }
     for (const { source, error } of answer.failed) {
-      const name = fileName(source);
+      const name = baseName(source);
       options.toast({ kind: "error", text: (m) => m.dnd.importFailed({ name }), detail: error });
     }
     const n = answer.imported.length;
@@ -100,10 +102,10 @@ export function createDrops(options: DropOptions): Drops {
 
   /** Places each of `paths` that a Drop Recipe places at `at`, as one Undo Group. */
   async function place(paths: readonly string[], at: Vec3): Promise<void> {
-    const placed = await Promise.all(
-      paths.map((path) => placementOf(call, path).catch(() => undefined)),
-    );
-    const placing = placed.flatMap((p) => (p && placeable(p.kind) ? [p.path] : []));
+    const placing = paths.flatMap((path) => {
+      const asset = options.assets.assetOf(path);
+      return asset && placeable(asset.kind) ? [asset.path] : [];
+    });
     if (placing.length === 0) return;
     await options.undo.group(
       (m) => m.dnd.placeAsset,

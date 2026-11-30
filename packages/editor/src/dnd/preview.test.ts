@@ -47,6 +47,8 @@ test("a preview of several items follows the first one's name with +N", () => {
   );
   expect(icons(assets)).toEqual(["scene"]);
   expect(texts(assets)).toEqual(["rock.glb"]);
+  const clip = preview(assetsPayload({ paths: ["moves.ianim"], kinds: ["icicle.animationClip"] }));
+  expect(icons(clip)).toEqual(["animation"]);
 });
 
 test("a drag that copies where it drops, as with Ctrl held, shows a + before the first item's icon", () => {

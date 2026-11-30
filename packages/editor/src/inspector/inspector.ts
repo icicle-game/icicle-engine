@@ -8,7 +8,7 @@ import {
 } from "@icicle-engine/core";
 import { type IconName, icon, type UiColor, type UiNode, type UiSurface } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
-import { assetRefs } from "../assets/refs.ts";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
@@ -16,7 +16,9 @@ import { type FieldEdit, type Fields, MIXED, type Mixed } from "../fields/fields
 import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import { componentIcon, entityIcon } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
+import { assetText, baseName, refPath } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
@@ -37,17 +39,6 @@ const HIDDEN = new Set(["icicle.SceneId", "icicle.ChildOf", "icicle.Visibility"]
 const APP_PLUGIN = "icicle.app";
 const VISIBILITY = "icicle.Visibility";
 const MESH_RENDERER = "icicle.MeshRenderer";
-const ICONS: Readonly<Record<string, IconName>> = {
-  "icicle.Transform": "transform",
-  "icicle.MeshRenderer": "mesh",
-  "icicle.Camera": "camera",
-  "icicle.Sprite": "sprite",
-  "icicle.DirectionalLight": "light-directional",
-  "icicle.PointLight": "light-point",
-  "icicle.SpotLight": "light-spot",
-};
-/** The order an Entity's icon is picked in: what draws it first. */
-const ENTITY_ICONS = ["icicle.MeshRenderer", "icicle.Sprite", "icicle.Camera"];
 
 type Values = Readonly<Record<string, JsonValue>>;
 type WorldOwner = Exclude<Owner, { readonly kind: "material" }>;
@@ -91,14 +82,6 @@ function setIn(value: unknown, path: readonly string[], to: JsonValue): JsonValu
 /** A JSON Merge Patch that sets `path` to `to`; an array item is patched by its index. */
 const patchOf = (path: readonly string[], to: JsonValue): JsonValue =>
   path.reduceRight<JsonValue>((v, k) => ({ [k]: v }), to);
-
-/** `icicle.mesh:models/cube.glb#mesh/Cube` as `cube.glb › Cube`. */
-export function assetText(ref: string): string {
-  const path = ref.slice(ref.indexOf(":") + 1);
-  const [file = "", name] = path.split("#", 2);
-  const base = file.slice(file.lastIndexOf("/") + 1);
-  return name === undefined ? base : `${base} › ${name.slice(name.lastIndexOf("/") + 1)}`;
-}
 
 const toSrgb = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -150,6 +133,7 @@ function viewOf(shape: FieldShape): {
 export interface InspectorOptions {
   /** The edited App, whose Asset files a Material edit writes even while playing. */
   readonly main: AppSession;
+  readonly assets: AssetCatalogue;
   /** The shown App: the edited App, or the Play App while playing. */
   readonly world: () => AppSession;
   readonly selection: () => Selection;
@@ -206,7 +190,8 @@ export function createInspector(options: InspectorOptions) {
     rebuild,
     now: options.now,
   });
-  const thumbnails = createThumbnails(main, rebuild);
+  options.assets.onChanged(materials.changed);
+  const thumbnails = createThumbnails(main, options.assets, rebuild);
   /** The fields the last build showed, by key, for the field commands. */
   let shownFields = new Map<string, { readonly bound: Bound; readonly shape: FieldShape }>();
   /** The Asset shown, by its Asset Path; none while Entities or the Scene are. */
@@ -502,7 +487,7 @@ export function createInspector(options: InspectorOptions) {
         });
       case "asset": {
         const ref = typeof value === "string" ? value : undefined;
-        const drawn = ref && thumbnailRef(shape.assetKind, ref.slice(ref.indexOf(":") + 1));
+        const drawn = ref && thumbnailRef(shape.assetKind, refPath(ref));
         return fields.asset(ctx, {
           ...base,
           onEdit: on<Nullable<string>>(),
@@ -599,15 +584,9 @@ export function createInspector(options: InspectorOptions) {
   async function pick(f: Bound, kind: string, current: unknown, from: string) {
     const ctx = context();
     if (!ctx) return;
-    const refs = await assetRefs(options.world().call, kind).catch(() => []);
-    const picked = await ctx.quickPick<Nullable<string>>({
-      placeholder: (m) => m.inspector.searchAssets,
+    const picked = await options.assets.pick(ctx, kind, {
+      current: typeof current === "string" ? current : null,
       anchor: from,
-      ...(typeof current === "string" && { activeId: current }),
-      items: [
-        { id: "", label: (m) => m.inspector.none, value: null },
-        ...refs.map((ref) => ({ id: ref, label: ref.slice(ref.indexOf(":") + 1), value: ref })),
-      ],
     });
     if (picked === undefined) return;
     await edit<Nullable<string>>(
@@ -754,7 +733,6 @@ export function createInspector(options: InspectorOptions) {
     const ids = sel.ids;
     const single = ids.length === 1 ? ids[0] : undefined;
     const first = data.get(sel.active ?? ids[0] ?? "") ?? {};
-    const glyph = ENTITY_ICONS.find((c) => first[c] !== undefined);
     const hidden = merged(
       ids.map(
         (id) => (data.get(id)?.[VISIBILITY] as Optional<{ mode: string }>)?.mode === "hidden",
@@ -778,7 +756,7 @@ export function createInspector(options: InspectorOptions) {
       },
       children: [
         {
-          ...icon(glyph ? (ICONS[glyph] ?? "entity") : "entity", t.size.icon),
+          ...icon(entityIcon(Object.keys(first)), t.size.icon),
           key: "icon",
           style: { flexShrink: 0, color: t.color.text.secondary },
         },
@@ -992,10 +970,10 @@ export function createInspector(options: InspectorOptions) {
             },
             {
               key: "name",
-              name: path.slice(path.lastIndexOf("/") + 1),
+              name: baseName(path),
               style: { minWidth: 0, color: t.color.text.primary },
               text: verbatim({
-                content: path.slice(path.lastIndexOf("/") + 1),
+                content: baseName(path),
                 style: {
                   family: "ui",
                   size: t.type.bodyStrong.fontSize,
@@ -1278,7 +1256,7 @@ export function createInspector(options: InspectorOptions) {
               ctx,
               id,
               componentTitle(id),
-              ICONS[id] ?? "component",
+              componentIcon(id),
               () => schemaFields(s).map((f) => fieldNode(ctx, f, owner, [f.key])),
               cardMenu(id),
             ),
@@ -1286,7 +1264,7 @@ export function createInspector(options: InspectorOptions) {
         }
         const material = shownMaterial();
         if (material !== undefined) {
-          const name = material.slice(material.lastIndexOf("/") + 1);
+          const name = baseName(material);
           const body = () => materialBody(ctx, material);
           cards.push(card(ctx, `material:${material}`, name, "material", body, undefined));
         }
@@ -1368,13 +1346,6 @@ export function createInspector(options: InspectorOptions) {
       scaleLock = table?.scaleLock === true;
     },
 
-    /** Reads the files at `paths` again, which changed, and draws their Thumbnails. */
-    filesChanged(paths: readonly string[]): void {
-      materials.changed(paths);
-      thumbnails.forget(paths);
-      rebuild();
-    },
-
     register(commands: CommandRegistry): void {
       registry = commands;
       commands.register({
@@ -1397,7 +1368,7 @@ export function createInspector(options: InspectorOptions) {
             items: addable.map(([id]) => ({
               id,
               label: componentTitle(id),
-              icon: ICONS[id] ?? "component",
+              icon: componentIcon(id),
               value: { component: id },
             })),
           });
