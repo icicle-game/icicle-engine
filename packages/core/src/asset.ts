@@ -127,7 +127,7 @@ export function defineAssetKind<T>(spec: AssetKind<T>): DefinedAssetKind<T> {
 /**
  * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension.
  */
-export function claimedExtensions(registry: Registry): {
+function claimedExtensions(registry: Registry): {
   kinds: AssetKind[];
   importers: Importer<unknown>[];
 } {

@@ -165,20 +165,6 @@ export function createScriptRunner(
   };
 }
 
-/**
- * Steps the started App by fixed `dt` and calls each step's method once its frame is reached.
- * Before each Step it waits for every loading Asset, so the same inputs give the same World Hash.
- */
-export async function runScript(
-  app: App,
-  script: RunScript,
-  options?: RunScriptOptions,
-): Promise<RunScriptReport> {
-  const runner = createScriptRunner(app, script, options);
-  const last = script.steps.reduce((max, s) => Math.max(max, s.frame), runner.frame);
-  return runner.runTo(last);
-}
-
 const isNumber = (arg: unknown): boolean => typeof arg === "number";
 
 interface Operator {
@@ -250,7 +236,7 @@ const runScriptSchema: Schema<unknown> = schema.object({
   ),
 });
 
-/** The values of a Run Script file, TOML or JSON, with each `{ "$null" = true }` as null; `runScript` checks them. */
+/** The values of a Run Script file, TOML or JSON, with each `{ "$null" = true }` as null; `createScriptRunner` checks them. */
 export function readRunScript(text: string): RunScript {
   const unmark = (v: JsonValue): JsonValue => {
     if (Array.isArray(v)) return v.map(unmark);

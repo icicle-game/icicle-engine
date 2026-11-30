@@ -39,7 +39,6 @@ export {
   type MethodSpec,
   replaceMethod,
 } from "./inspection-method.ts";
-export { closest } from "./registry.ts";
 
 /** The Inspection Protocol itself; an App answers requests only when it has this Plugin. */
 export const InspectionPlugin: Plugin = definePlugin({

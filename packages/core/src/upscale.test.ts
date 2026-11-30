@@ -7,8 +7,6 @@ import {
   jitterPhaseCount,
   queryDefaultUpscaleResolution,
   recommendedMipBias,
-  vendorJitterSign,
-  vendorMotionVectorScale,
 } from "./upscale.ts";
 
 describe("upscale math contract", () => {
@@ -82,24 +80,13 @@ describe("upscale math contract", () => {
     expect([...out]).toEqual([...ortho]);
   });
 
-  test("vendor helpers align XeSS, FSR, DLSS, DirectSR and MetalFX conventions", () => {
+  test("scale and mip bias follow the XeSS and FSR conventions", () => {
     expect(defaultScaleDivisor("quality", "wgsl-fsr")).toBe(1.5);
     expect(defaultScaleDivisor("quality", "xess")).toBe(1.7);
     expect(recommendedMipBias(960, 1920, "wgsl-fsr")).toBeCloseTo(-2.0, 5);
     expect(recommendedMipBias(960, 1920, "dlss")).toBeCloseTo(-2.0, 5);
     expect(recommendedMipBias(960, 1920, "xess")).toBeCloseTo(-1.0, 5);
     expect(recommendedMipBias(1920, 1920, "wgsl-fsr")).toBe(0);
-
-    expect(vendorJitterSign("wgsl-fsr")).toBe(1);
-    expect(vendorJitterSign("fsr4")).toBe(1);
-    expect(vendorJitterSign("xess")).toBe(1);
-    expect(vendorJitterSign("metalfx")).toBe(1);
-    expect(vendorJitterSign("dlss")).toBe(-1);
-    expect(vendorJitterSign("directsr")).toBe(-1);
-
-    expect(vendorMotionVectorScale("wgsl-fsr", 960, 540)).toEqual([1, 1]);
-    expect(vendorMotionVectorScale("xess", 960, 540)).toEqual([1, 1]);
-    expect(vendorMotionVectorScale("dlss", 1000, 500)).toEqual([0.001, 0.002]);
 
     const res = queryDefaultUpscaleResolution(
       { outputWidth: 1920, outputHeight: 1080, quality: "performance" },

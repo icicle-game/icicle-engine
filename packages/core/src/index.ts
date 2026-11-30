@@ -345,7 +345,6 @@ export {
   type RunScriptOptions,
   type RunScriptReport,
   readRunScript,
-  runScript,
   runScriptText,
   type ScriptRunner,
   type ScriptRunnerHooks,
@@ -451,8 +450,6 @@ export {
   type UpscalerCapabilities,
   type UpscalerKind,
   type UpscalingOptions,
-  vendorJitterSign,
-  vendorMotionVectorScale,
 } from "./upscale.ts";
 export { SceneError, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {

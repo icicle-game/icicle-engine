@@ -90,7 +90,7 @@ export interface NativeUpscalerDispatchInputs {
   readonly displaySize: readonly [number, number];
   /**
    * Canonical geometry offset in render pixels (top-left origin, +X right, +Y down).
-   * Backends convert to their native sign using `vendorJitterSign`.
+   * Each native backend applies its own sign.
    */
   readonly jitterPx: readonly [number, number];
   /** Motion vector convention is render-pixel `prevPx - currPx` (unjittered, undilated). */
@@ -242,27 +242,4 @@ export function applyProjectionJitter(
     out[9] = (out[9] ?? 0) + (2 * jy) / rh;
   }
   return out;
-}
-
-/**
- * Sign multiplier converting canonical geometry jitter `(jx, jy)` into each backend's expected sign.
- * DLSS and DirectSR expect camera jitter (opposite sign to geometry shift).
- */
-export function vendorJitterSign(kind: UpscalerKind): 1 | -1 {
-  return kind === "dlss" || kind === "directsr" ? -1 : 1;
-}
-
-/**
- * Motion vector scale factor converting canonical render-pixel `prevPx - currPx` vectors into each
- * backend's native scale parameter.
- */
-export function vendorMotionVectorScale(
-  kind: UpscalerKind,
-  renderWidth: number,
-  renderHeight: number,
-): readonly [number, number] {
-  if (kind === "dlss") {
-    return [1 / Math.max(1, renderWidth), 1 / Math.max(1, renderHeight)];
-  }
-  return [1, 1];
 }

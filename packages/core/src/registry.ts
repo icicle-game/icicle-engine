@@ -35,7 +35,7 @@ export type RegisterItem = Optional<Nullable<Registrable | readonly RegisterItem
 type RegisterFn = (app: AppBuilder) => void;
 
 /** Attaches a non-enumerable registration hook to `target`, leaving enumeration and spread untouched. */
-export function attachRegistrable<T extends object>(target: T, apply: RegisterFn): T & Registrable {
+function attachRegistrable<T extends object>(target: T, apply: RegisterFn): T & Registrable {
   Object.defineProperty(target, REGISTER, { value: apply, enumerable: false, configurable: true });
   return target as T & Registrable;
 }
@@ -92,7 +92,7 @@ export interface Kind<T extends Identified, V extends Verb = Verb> extends KindO
 export type AnyKind = Kind<any, any>;
 
 /** Normalizes anchor refs to plain string arrays, omitting empty sides. */
-export function normalizeAnchors(anchors?: Anchors): {
+function normalizeAnchors(anchors?: Anchors): {
   readonly before?: readonly string[];
   readonly after?: readonly string[];
 } {
@@ -331,7 +331,7 @@ export function closest(name: string, names: readonly string[]): string[] {
     .map(({ n }) => n);
 }
 
-export function editDistance(a: string, b: string): number {
+function editDistance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];

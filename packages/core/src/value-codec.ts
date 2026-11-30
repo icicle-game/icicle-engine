@@ -156,7 +156,7 @@ export const shortestF32 = (x: number): number => {
  * by default as its reference string, 0 is null, and an f32 is the shortest decimal that reads
  * back as it. Both get the leaf's index path, like `[1]`.
  */
-export const fieldJson = (
+const fieldJson = (
   w: WorldData,
   field: Field<unknown>,
   value: unknown,

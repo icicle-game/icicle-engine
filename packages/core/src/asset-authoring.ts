@@ -30,7 +30,7 @@ const gameCode = /\.(ts|tsx|js|mjs)$/;
 const skippedDir = (segment: string) =>
   segment.startsWith(".") || segment === "node_modules" || segment === "dist";
 
-export interface AssetRefParts {
+interface AssetRefParts {
   readonly kind: string;
   readonly file: string;
   readonly name: string;
@@ -40,7 +40,7 @@ export interface AssetRefParts {
  * A reference string to a file's Asset as its kind, its file's canonical Asset Path, and its `#`
  * name (with the `#`, or `""`); undefined for any other string, anonymous references included.
  */
-export function refParts(s: string): Optional<AssetRefParts> {
+function refParts(s: string): Optional<AssetRefParts> {
   if (!refStart.test(s)) return undefined;
   try {
     const { kind, path } = parseAssetRef(s);
@@ -66,7 +66,7 @@ function collectStrings(value: JsonValue, found: Set<string>): void {
  * The reference strings among a document's values, each once in the order first found: TOML, or
  * JSON when it starts with "{". Throws when the text is neither.
  */
-export function documentRefs(text: string): string[] {
+function documentRefs(text: string): string[] {
   const found = new Set<string>();
   collectStrings(parseDocument(text), found);
   return [...found].filter((s) => refParts(s) !== undefined);
@@ -83,29 +83,10 @@ function mapStrings(value: JsonValue, to: ReadonlyMap<string, string>): JsonValu
 }
 
 /**
- * The document with each reference to a file that `moved` maps rewritten to the new file, quoted
- * tokens replaced in the text itself so formatting and comments stay; undefined when none changed.
- * Throws when the text does not parse, or when the replacement would change other values too.
- */
-export function rewriteRefs(
-  text: string,
-  moved: (file: string) => Optional<string>,
-): Optional<string> {
-  return rewriteStrings(text, (s) => {
-    const ref = refParts(s);
-    const file = ref && moved(ref.file);
-    return ref && file !== undefined ? `${ref.kind}:${file}${ref.name}` : undefined;
-  });
-}
-
-/**
  * The document with each reference that `to` maps (given its parts) replaced by the reference it
  * returns, as {@link rewriteStrings} replaces strings; undefined when none changed.
  */
-export function replaceRefs(
-  text: string,
-  to: (ref: AssetRefParts) => Optional<string>,
-): Optional<string> {
+function replaceRefs(text: string, to: (ref: AssetRefParts) => Optional<string>): Optional<string> {
   return rewriteStrings(text, (s) => {
     const ref = refParts(s);
     return ref && to(ref);
@@ -113,8 +94,9 @@ export function replaceRefs(
 }
 
 /**
- * The document with each string value that `to` maps replaced, as {@link replaceRefs} replaces
- * references; undefined when none changed.
+ * The document with each string value that `to` maps replaced, quoted tokens in the text itself so
+ * formatting and comments stay; undefined when none changed. Throws when the text does not parse,
+ * or when the replacement would change other values too.
  */
 export function rewriteStrings(
   text: string,
@@ -557,7 +539,10 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   }
   const hostFiles = app.host.files;
   const rewrites = rewriteHolders(await refHolders(store, app.registry, hostFiles), (t) =>
-    rewriteRefs(t, target),
+    replaceRefs(t, ({ kind, file, name }) => {
+      const to = target(file);
+      return to === undefined ? undefined : `${kind}:${to}${name}`;
+    }),
   );
   // Every rewrite first, the files that move included, written where they are; then the moves.
   await inSteps("move", [

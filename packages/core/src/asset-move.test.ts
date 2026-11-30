@@ -158,6 +158,31 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([]);
 });
 
+test("asset.move writes references in canonical form, and leaves those to files whose names only start alike", async () => {
+  const { client, read } = await connect({
+    "models/hero.vrm": "hero",
+    "models/hero.vrm.png": "png",
+    "m.imaterial": 'a = "game.text:./models//hero.vrm"\nb = "game.text:models/hero.vrm.png"\n',
+  });
+  await client.call("asset.move", { from: "models/hero.vrm", to: "hero.vrm" });
+  expect(await read("m.imaterial")).toBe(
+    'a = "game.text:hero.vrm"\nb = "game.text:models/hero.vrm.png"\n',
+  );
+});
+
+test("asset.move fails, changing no file, when replacing a file's references would change its other text", async () => {
+  const { fail, snapshot } = await connect({
+    "a.vrm": "a",
+    "m.imaterial": 'a = "game.text:a.vrm"\nb = """\nsee "game.text:a.vrm"\n"""\n',
+  });
+  const before = await snapshot();
+  expect(await fail("asset.move", { from: "a.vrm", to: "b.vrm" })).toMatchObject({
+    kind: "icicle.bad_state",
+    message: /m\.imaterial.*would change other values/,
+  });
+  expect(await snapshot()).toEqual(before);
+});
+
 test("asset.move of a directory moves every file under it and rewrites the references between them too", async () => {
   const { client, read } = await connect({
     "models/hero.vrm": "hero",
@@ -271,8 +296,9 @@ b = "game.text:models/gone.vrm"
 c = "game.text:models/hero.vrm#mesh/Nope"
 d = "game.nope:models/hero.vrm"
 e = ""
+f = ["game.text:#inline/1", "not a ref: x", "game.text:models/gone.vrm"]
 `,
-    "x/m.imaterial": 'tex = "game.text:x/missing.txt"\n',
+    "x/m.imaterial": '{ "tex": "game.text:x/missing.txt" }\n',
   });
   expect(await client.call("asset.broken_refs", {})).toEqual({
     broken: [

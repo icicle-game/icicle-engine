@@ -1,22 +1,19 @@
 import { expect, test } from "vitest";
-import { type AppMode, createApp } from "./app.ts";
+import { type App, type AppMode, createApp } from "./app.ts";
 import { defineComponent, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import { defineMethod, InspectionMethodKind, InspectionPlugin } from "./inspection.ts";
 import { StepNumber } from "./perf.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, write } from "./query.ts";
-import {
-  createScriptRunner,
-  type RunScript,
-  readRunScript,
-  runScript,
-  runScriptText,
-} from "./run-script.ts";
+import { createScriptRunner, type RunScript, readRunScript, runScriptText } from "./run-script.ts";
 import { worldHash } from "./scene.ts";
 import { Update } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import { defineSystem, res } from "./system.ts";
 import { Time } from "./time.ts";
+
+const run = async (app: App, script: RunScript) =>
+  createScriptRunner(app, script).runTo(Math.max(0, ...script.steps.map((s) => s.frame)));
 
 async function started(mode: AppMode = "play") {
   let calls = 0;
@@ -41,7 +38,7 @@ async function started(mode: AppMode = "play") {
 
 test("in Edit Mode, where time stands still, a step's frame counts the Steps run", async () => {
   const app = await started("edit");
-  const report = await runScript(app, {
+  const report = await run(app, {
     format: "icicle.run@1",
     steps: [{ frame: 2, call: "game.frame" }],
   });
@@ -51,7 +48,7 @@ test("in Edit Mode, where time stands still, a step's frame counts the Steps run
 
 test("a Run Script calls each method after its frame's Steps, frames in order and same frame in file order", async () => {
   const app = await started();
-  const report = await runScript(app, {
+  const report = await run(app, {
     format: "icicle.run@1",
     steps: [
       { frame: 3, call: "game.frame" },
@@ -74,7 +71,7 @@ test("a Run Script calls each method after its frame's Steps, frames in order an
 
 test("expect matches a subset of the result and locates every mismatch by path", async () => {
   const app = await started();
-  const report = await runScript(app, {
+  const report = await run(app, {
     format: "icicle.run@1",
     steps: [
       { frame: 2, call: "game.frame", expect: { frame: 2 } },
@@ -107,7 +104,7 @@ test("expect matches a subset of the result and locates every mismatch by path",
 test("a script that is not a Run Script fails before any Step with the path to the problem", async () => {
   const app = await started();
   const fails = (script: unknown) =>
-    runScript(app, script as RunScript).then(
+    run(app, script as RunScript).then(
       () => undefined,
       (e: unknown) => e,
     );
@@ -143,7 +140,7 @@ test("a step whose frame has already passed fails the run before anything is cal
   app.step(1 / 60);
   app.step(1 / 60);
   const script: RunScript = { format: "icicle.run@1", steps: [{ frame: 1, call: "game.frame" }] };
-  await expect(runScript(app, script)).rejects.toMatchObject({
+  await expect(run(app, script)).rejects.toMatchObject({
     kind: "icicle.bad_state",
     message: "steps[0] runs at frame 1, but the App has already run 2 Steps.",
   });
@@ -152,7 +149,7 @@ test("a step whose frame has already passed fails the run before anything is cal
 test("a Run Script asserts on the log and perf counters like on any other result", async () => {
   const app = await started();
   app.log.write("info", "host", "ready");
-  const report = await runScript(app, {
+  const report = await run(app, {
     format: "icicle.run@1",
     steps: [
       { frame: 1, call: "log.read", expect: { records: [{ frame: 0, msg: "ready" }] } },
@@ -169,7 +166,7 @@ test("a Run Script asserts on the log and perf counters like on any other result
 
 test("a failing call records its error, fails its expect and the run goes on", async () => {
   const app = await started();
-  const report = await runScript(app, {
+  const report = await run(app, {
     format: "icicle.run@1",
     steps: [
       { frame: 1, call: "game.nope", expect: { hash: "00" } },
@@ -270,14 +267,14 @@ test("a null read from a Run Script file reaches the method as null, and an expe
     ],
   });
   await app.start();
-  const report = await runScript(app, readRunScript(nullsToml));
+  const report = await run(app, readRunScript(nullsToml));
   expect(report.steps[0]).toMatchObject({
     result: { target: null, items: [1, null] },
     expect: { ok: true },
   });
   const given = readRunScript(nullsToml.replace('target = { "$null" = true }', "target = 0"));
   expect(given.steps[0]?.params).toEqual({ target: 0, items: [1, null] });
-  const zero = await runScript(app, {
+  const zero = await run(app, {
     ...given,
     steps: [{ ...given.steps[0], frame: 2 } as never],
   });
