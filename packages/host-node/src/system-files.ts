@@ -21,7 +21,7 @@ export interface SystemFiles {
 }
 
 /** Starts the program, its window on the user's screen, without a shell. */
-export const spawnLaunch: Launch = (command, args) =>
+const spawnLaunch: Launch = (command, args) =>
   new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
     let stdout = "";

@@ -9,7 +9,7 @@ import {
   type Optional,
   type Plugin,
 } from "@icicle-engine/core";
-import { fetchFile } from "./fetch-asset-source.ts";
+import { fetchFile } from "./fetch-file.ts";
 import type { FileReply, FileRequest, PageToWorker, WorkerToPage } from "./worker-protocol.ts";
 
 export type { FileReply, FileRequest };

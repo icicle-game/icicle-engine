@@ -4,7 +4,7 @@ import type { Optional } from "@icicle-engine/core";
 const localNames = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** Rejects other sites' pages and DNS rebinding: both Host and any Origin must name this machine. */
-export function isLocal(req: IncomingMessage): boolean {
+function isLocal(req: IncomingMessage): boolean {
   const local = (url: string) => {
     try {
       const { hostname } = new URL(url);

@@ -17,7 +17,7 @@ import {
   unknownName,
 } from "@icicle-engine/core";
 import { located } from "./errors.ts";
-import { fetchFile } from "./fetch-asset-source.ts";
+import { fetchFile } from "./fetch-file.ts";
 import { toBase64 } from "./files.ts";
 import { attachCanvasInput, type InputBridgeCanvas, serveClipboard } from "./input-bridge.ts";
 import type {

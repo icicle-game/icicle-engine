@@ -14,7 +14,6 @@ export {
 } from "./fs.ts";
 export {
   type InspectionMiddleware,
-  isLocal,
   type ListedApp,
   type LocalInspectionHandler,
   localInspectionMiddleware,

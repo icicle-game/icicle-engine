@@ -1,7 +1,74 @@
-import { decodeBakedMesh, encodeBakedMesh } from "@icicle-engine/render";
+import { type BakedMeshSdf, decodeBakedMesh, encodeBakedMesh } from "@icicle-engine/render";
 import { describe, expect, test } from "vitest";
 import { bakeMesh } from "./bake-mesh.ts";
-import { bakeMeshSdf, sampleBakedSdfCpu, unpackMeshSdfVoxel } from "./bake-sdf.ts";
+import { bakeMeshSdf } from "./bake-sdf.ts";
+
+/** Unpacked voxel distance (meters) and closest-surface UV0. */
+interface UnpackedSdfVoxel {
+  readonly dist: number;
+  readonly u: number;
+  readonly v: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/** Unpacks a packed Mesh SDF voxel into signed distance (meters) and UV0. */
+function unpackMeshSdfVoxel(voxel: number, maxDist: number): UnpackedSdfVoxel {
+  const raw = (voxel << 16) >> 16;
+  const dist = (Math.max(-32767, raw) / 32767) * maxDist;
+  const u = ((voxel >>> 16) & 0xff) / 255;
+  const v = ((voxel >>> 24) & 0xff) / 255;
+  return { dist, u, v };
+}
+
+/** Trilinearly samples a `BakedMeshSdf` in local space on the CPU (nearest-voxel UV). */
+function sampleBakedSdfCpu(sdf: BakedMeshSdf, x: number, y: number, z: number): UnpackedSdfVoxel {
+  const [dx, dy, dz] = sdf.dims;
+  const [minX, minY, minZ] = sdf.min;
+  const [maxX, maxY, maxZ] = sdf.max;
+  const sx = maxX - minX;
+  const sy = maxY - minY;
+  const sz = maxZ - minZ;
+  // Clamp to the center of the outermost voxels so exterior points extend smoothly at unit slope.
+  const hx = 0.5 * (sx / dx);
+  const hy = 0.5 * (sy / dy);
+  const hz = 0.5 * (sz / dz);
+  const cx = clamp(x, minX + hx, maxX - hx);
+  const cy = clamp(y, minY + hy, maxY - hy);
+  const cz = clamp(z, minZ + hz, maxZ - hz);
+  const outer = Math.hypot(x - cx, y - cy, z - cz);
+
+  const fx = ((cx - minX) / sx) * dx - 0.5;
+  const fy = ((cy - minY) / sy) * dy - 0.5;
+  const fz = ((cz - minZ) / sz) * dz - 0.5;
+
+  const x0 = clamp(Math.floor(fx), 0, dx - 1);
+  const y0 = clamp(Math.floor(fy), 0, dy - 1);
+  const z0 = clamp(Math.floor(fz), 0, dz - 1);
+  const x1 = Math.min(x0 + 1, dx - 1);
+  const y1 = Math.min(y0 + 1, dy - 1);
+  const z1 = Math.min(z0 + 1, dz - 1);
+  const tx = clamp(fx - x0, 0, 1);
+  const ty = clamp(fy - y0, 0, 1);
+  const tz = clamp(fz - z0, 0, 1);
+
+  const at = (ix: number, iy: number, iz: number) =>
+    unpackMeshSdfVoxel(sdf.voxels[(iz * dy + iy) * dx + ix] as number, sdf.maxDist).dist;
+
+  const c00 = at(x0, y0, z0) * (1 - tx) + at(x1, y0, z0) * tx;
+  const c10 = at(x0, y1, z0) * (1 - tx) + at(x1, y1, z0) * tx;
+  const c01 = at(x0, y0, z1) * (1 - tx) + at(x1, y0, z1) * tx;
+  const c11 = at(x0, y1, z1) * (1 - tx) + at(x1, y1, z1) * tx;
+  const c0 = c00 * (1 - ty) + c10 * ty;
+  const c1 = c01 * (1 - ty) + c11 * ty;
+  const dist = c0 * (1 - tz) + c1 * tz + outer;
+
+  const nx = clamp(Math.round(fx), 0, dx - 1);
+  const ny = clamp(Math.round(fy), 0, dy - 1);
+  const nz = clamp(Math.round(fz), 0, dz - 1);
+  const nearest = unpackMeshSdfVoxel(sdf.voxels[(nz * dy + ny) * dx + nx] as number, sdf.maxDist);
+  return { dist, u: nearest.u, v: nearest.v };
+}
 
 /** Unit cube centered at origin ([-0.5, 0.5]^3) with 24 split-normal vertices and [0,1]^2 face UVs. */
 function splitVertexUnitCube(): {

@@ -29,7 +29,6 @@ export {
 export { type BakeResult, bake } from "./bake.ts";
 export { type ConnectHttpOptions, connectHttp } from "./endpoint.ts";
 export { engineTsconfig } from "./engine-resolve.ts";
-export { fileAssetSource } from "./file-asset-source.ts";
 export {
   type Comparison,
   compareImages,
@@ -70,4 +69,4 @@ export {
   serveInProcess,
   untilSignal,
 } from "./serve.ts";
-export { type Launch, type SystemFiles, spawnLaunch, systemFiles } from "./system-files.ts";
+export { type Launch, type SystemFiles, systemFiles } from "./system-files.ts";

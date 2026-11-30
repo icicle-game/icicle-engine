@@ -7,12 +7,12 @@ import type { MeshSource, MeshSourceSection } from "./bake-mesh.ts";
 /** Words per Cluster in Stream 10 (`clusterLod`): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), packedPages(u32). */
 export const CLUSTER_LOD_WORDS = 12;
 
-export const CLUSTER_LOD_IS_LEAF = 0x100;
-export const CLUSTER_LOD_IS_ROOT = 0x200;
+const CLUSTER_LOD_IS_LEAF = 0x100;
+const CLUSTER_LOD_IS_ROOT = 0x200;
 /** Sentinel child page index for leaf Clusters that have no finer children. */
 export const PAGE_CHILD_NONE = 0xffff;
-export const DEFAULT_PAGE_CLUSTER_TARGET = 32;
-export const DEFAULT_ROOT_PAGE_CLUSTER_LIMIT = 32;
+const DEFAULT_PAGE_CLUSTER_TARGET = 32;
+const DEFAULT_ROOT_PAGE_CLUSTER_LIMIT = 32;
 
 export interface ClusterDagOptions {
   /** Partitions the Cluster DAG into coarse-to-fine streaming pages when total Clusters exceed `rootPageClusterLimit`. */

@@ -868,6 +868,14 @@ async function tree(dir: string): Promise<Record<string, Buffer>> {
 
 const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
 
+/** The files of a Project Template, without what the Editor or a build left there, which is not copied. */
+async function template(name: string): Promise<Record<string, Buffer>> {
+  const files = Object.entries(await tree(join(templates, name)));
+  return Object.fromEntries(
+    files.filter(([path]) => !/^(\.icicle|dist|node_modules)\//.test(path)),
+  );
+}
+
 test("new copies the Project Template into the new Project's directory, byte for byte", async () => {
   const target = join(dir, "a");
   const { code, stdout } = await icicle("new", target, "--template", "2d");
@@ -880,7 +888,7 @@ test("new copies the Project Template into the new Project's directory, byte for
   });
   const copied = await tree(target);
   expect(Object.keys(copied)).toContain("project.iproject");
-  expect(copied).toEqual(await tree(join(templates, "2d")));
+  expect(copied).toEqual(await template("2d"));
 });
 
 test("a Project made by new runs in a plain CLI process outside the engine's workspace, on parallel Task Pool Workers too", {
@@ -939,7 +947,7 @@ test("new copies the 3D Project Template when none is named, into a directory th
   const { code, stdout } = await icicle("new", dir);
   expect(code).toBe(0);
   expect(JSON.parse(stdout)).toMatchObject({ ok: true, template: "3d" });
-  expect(await tree(dir)).toEqual(await tree(join(templates, "3d")));
+  expect(await tree(dir)).toEqual(await template("3d"));
 });
 
 test("new refuses a directory that is not empty and leaves it as it was", async () => {
