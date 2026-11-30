@@ -369,22 +369,18 @@ export function createConsole({
     build(ctx: BuildContext): UiNode {
       const { t, msg } = ctx;
       const { rows, counts } = current();
-      const body: UiNode =
-        rows.length === 0
-          ? emptyState(
-              ctx,
-              "console-empty",
-              groups.length === 0 ? msg.console.empty : msg.console.noMatches,
-            )
-          : list.node(
-              virtualList({
-                key: LIST,
-                count: rows.length,
-                rowHeight: t.size.row,
-                row: (i) => row(ctx, rows[i] as Group),
-                style: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
-              }),
-            );
+      const body = list.node({
+        ...(rows.length === 0
+          ? emptyState(ctx, LIST, groups.length === 0 ? msg.console.empty : msg.console.noMatches)
+          : virtualList({
+              key: LIST,
+              count: rows.length,
+              rowHeight: t.size.row,
+              row: (i) => row(ctx, rows[i] as Group),
+              style: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
+            })),
+        name: msg.panels.console,
+      });
       return {
         key: "console",
         style: { flexGrow: 1, flexDirection: "column", minHeight: 0 },
@@ -460,7 +456,7 @@ export function createConsole({
       const s = surface();
       if (!s) return;
       const box = s.tree.findKey(LIST);
-      if (!box) {
+      if (!box?.node.virtual) {
         lastHeight = undefined;
         return;
       }

@@ -19,7 +19,7 @@ const { Alt: ALT } = InputModifier;
 
 export interface ListOptions<K> {
   readonly panel: string;
-  /** The node key of the virtual list or grid. */
+  /** The node key of the virtual list or grid, and of what stands for an empty one. */
   readonly key: string;
   /** The rows shown, in order: not those folded away or filtered out. */
   readonly rows: () => readonly K[];
@@ -45,19 +45,20 @@ export interface ListOptions<K> {
 
 /** A Panel's list, tree or grid: its Selection, keys, context menu, reveal and inline rename. */
 export interface List<K> {
-  /** `list` with the list's keys, presses and context menu; `keys` takes a key on row `at` first. */
+  /**
+   * `list`, or what stands for an empty one, with the list's keys, presses and context menu; `keys`
+   * takes a key on row `at` first.
+   */
   node(list: UiNode, keys?: (e: UiKeyEvent, id: K, at: number) => boolean): UiNode;
   /** `row` as the row of `id`. */
   row(id: K, row: UiNode): UiNode;
   /** The selection color of `id`'s row; nothing when it is not selected. */
   background(t: DesignTokens, id: K): Optional<UiColor>;
-  /** Opens the context menu of a row, or of no row for null, at `e`. */
-  openMenu(id: Nullable<K>, e: Parameters<Menus["context"]>[1]): void;
   /** Selects `id` alone and focuses its row. */
   go(id: K): void;
   /** Scrolls the row of `id` to the middle, unless it shows, once it is laid out. */
   reveal(id: K): void;
-  /** Focuses the row of `id`, or the list, once it is laid out. */
+  /** Focuses the row of `id` once it is laid out, or the list, unless it is not. */
   focus(id?: K): void;
   /** The row the keyboard focus is on. */
   readonly focused: Optional<K>;
@@ -73,7 +74,7 @@ export function createList<K>(options: ListOptions<K>): List<K> {
   const { panel, key, rows, get, surface, rebuild, requestFrame, menus, menu, rename } = options;
   const list = createListSelection(options);
   /** What each build of the list shows, so a row is found in the layout it was laid out in. */
-  const builds = new WeakMap<UiVirtual, { readonly n: number; readonly ids: readonly K[] }>();
+  const builds = new WeakMap<UiNode, { readonly n: number; readonly ids: readonly K[] }>();
   let built = 0;
   /** What to scroll to or focus; a row that builds later than `after` do not show is not waited for. */
   let wanted: Optional<{
@@ -83,13 +84,12 @@ export function createList<K>(options: ListOptions<K>): List<K> {
   }>;
   let renaming: Optional<{ readonly id: K; draft: string }>;
 
-  /** The list as last laid out. */
+  /** The list as last laid out; its rows are virtual, unless it is empty. */
   function laid() {
     const s = surface();
     const box = s?.tree.findKey(key);
-    const virtual = box?.node.virtual;
-    const build = virtual && builds.get(virtual);
-    return s && box && virtual && build ? { s, box, virtual, ...build } : undefined;
+    const build = box && builds.get(box.node);
+    return s && box && build ? { s, box, virtual: box.node.virtual, ...build } : undefined;
   }
   /** The row the focus is on, in the list as last laid out. */
   function focusedRow() {
@@ -97,20 +97,22 @@ export function createList<K>(options: ListOptions<K>): List<K> {
     const focused = now?.s.state.focusedId;
     const at = focused == null ? undefined : now?.s.tree.virtualIndexOf(focused);
     const id = at === undefined ? undefined : now?.ids[at];
-    return now && at !== undefined && id !== undefined ? { ...now, at, id } : undefined;
+    return now?.virtual && at !== undefined && id !== undefined
+      ? { ...now, virtual: now.virtual, at, id }
+      : undefined;
   }
 
   /** Does what is wanted in the layout there is; false while it may yet come. */
   function settle({ id, focus, after }: NonNullable<typeof wanted>): boolean {
     const now = laid();
-    if (!now) return false;
-    const { s, box, virtual } = now;
     if (id === undefined) {
-      s.focus(box.id);
+      if (now) now.s.focus(now.box.id);
       return true;
     }
+    if (!now) return false;
+    const { s, box, virtual } = now;
     const at = now.ids.indexOf(id);
-    if (at < 0) return now.n > after;
+    if (at < 0 || !virtual) return now.n > after;
     if (focus) {
       s.focusIndex(box.id, at);
       return true;
@@ -144,7 +146,8 @@ export function createList<K>(options: ListOptions<K>): List<K> {
     rebuild();
   }
 
-  const openMenu: List<K>["openMenu"] = (id, e) => menu && menus?.context(menu(id), e);
+  const openMenu = (id: Nullable<K>, e: Parameters<Menus["context"]>[1]) =>
+    menu && menus?.context(menu(id), e);
 
   function onKeyDown(
     e: UiKeyEvent,
@@ -178,8 +181,7 @@ export function createList<K>(options: ListOptions<K>): List<K> {
 
   return {
     node(node, keys) {
-      if (node.virtual) builds.set(node.virtual, { n: ++built, ids: rows() });
-      return {
+      const listed: UiNode = {
         ...node,
         focusable: true,
         defaultFocus: true,
@@ -189,10 +191,12 @@ export function createList<K>(options: ListOptions<K>): List<K> {
         },
         ...(menu && {
           onRightClick(e) {
-            if (e.targetId === e.nodeId) openMenu(null, e);
+            if (!node.virtual || e.targetId === e.nodeId) openMenu(null, e);
           },
         }),
       };
+      builds.set(listed, { n: ++built, ids: rows() });
+      return listed;
     },
 
     row: (id, row) => ({
@@ -222,8 +226,6 @@ export function createList<K>(options: ListOptions<K>): List<K> {
         ? t.color.selection.focused
         : t.color.selection.unfocused;
     },
-
-    openMenu,
 
     go(id) {
       list.press(id, 0);

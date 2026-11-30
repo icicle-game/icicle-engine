@@ -335,6 +335,33 @@ test("the Console selects as any list: Ctrl+Shift adds a run, Ctrl+Down moves on
   expect(await selected()).toEqual([]);
 });
 
+test("Esc in the filter box of an empty Console focuses the Console, which keeps the focus as messages come and takes none once it left", async () => {
+  const { main, rows, input, find, run, settle, nodes } = await consoleEditor();
+  const focused = async () => (await nodes()).find((n) => n.states.includes("focused"))?.name;
+  await run("console.filter");
+  await settle();
+  await input({ kind: "key", key: "Escape" });
+  expect(await focused()).toBe("Console");
+  await run("hierarchy.filter");
+  await settle();
+  await input({ kind: "text", text: "cu" });
+  main.log.write("error", "game", "broken");
+  await settle();
+  expect((await rows()).map((n) => n.name)).toEqual(["broken"]);
+  expect((await find("textbox", "Filter entities")).states).toContain("focused");
+
+  await run("console.clear");
+  await run("console.filter");
+  await settle();
+  await input({ kind: "key", key: "Escape" });
+  main.log.write("error", "game", "again");
+  main.log.write("error", "game", "and again");
+  await settle();
+  expect(await focused()).toBe("Console");
+  await input({ kind: "key", key: "ArrowDown" });
+  expect(await focused()).toBe("and again");
+});
+
 test("Esc in the filter box clears it and puts the focus back on the list, even when nothing matched", async () => {
   const { main, rows, input, find, run, settle, tree, agent } = await consoleEditor();
   main.log.write("info", "game", "Level loaded");

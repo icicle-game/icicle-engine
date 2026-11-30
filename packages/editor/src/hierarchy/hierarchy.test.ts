@@ -385,7 +385,7 @@ test("an empty scene says so and offers Create Empty Entity, which spawns one th
   const { nodes, find, click, rows, tree } = await hierarchyEditor(main);
   expect((await nodes()).some((n) => n.name === "No entities in this scene.")).toBe(true);
   // What does not fit beside the message wraps under it, in the Panel.
-  const panel = tree.findKey("hierarchy-empty");
+  const panel = tree.findKey("hierarchy-tree");
   const links = [
     await find("button", "Create Empty Entity"),
     await find("button", "Add from Assets…"),
@@ -400,6 +400,21 @@ test("an empty scene says so and offers Create Empty Entity, which spawns one th
   const shown = await rows();
   expect(shown).toHaveLength(1);
   expect(shown[0]?.states).toContain("selected");
+});
+
+test("Escape in the filter box of an empty scene focuses the Hierarchy, which takes no focus from elsewhere as an Entity comes", async () => {
+  const main = await started(
+    createApp({ plugins: [InspectionPlugin, TransformPlugin], mode: "edit" }),
+  );
+  const { click, find, input, agent, rows, nodes } = await hierarchyEditor(main);
+  await click(await find("textbox", "Filter entities"));
+  await input({ kind: "key", key: "Escape", code: "Escape" });
+  expect((await nodes()).find((n) => n.states.includes("focused"))?.name).toBe("Hierarchy");
+  await agent.call("editor.run_command", { id: "panel.focus.inspector" });
+  await agent.call("editor.run_command", { id: "entity.create-empty" });
+  await input();
+  expect(await rows()).toHaveLength(1);
+  expect((await agent.call("editor.state")).focus.panel).toBe("inspector");
 });
 
 test("an empty scene's Add from Assets… button brings the Assets Panel forward", async () => {

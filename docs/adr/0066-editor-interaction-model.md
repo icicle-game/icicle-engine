@@ -185,7 +185,7 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
 | `dock.close-tab` | Ctrl+W | 焦点组的活动标签可关闭时 |
 | `dock.next-tab` / `dock.previous-tab` | Ctrl+PageDown、Ctrl+Tab / Ctrl+PageUp、Ctrl+Shift+Tab | 焦点组内切标签 |
 | `panel.focus-next` / `panel.focus-previous` | F6 / Shift+F6 | ADR-0062 的岛间循环，做成命令以便改键；`UiSurface` 自己不再认 F6 |
-| `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+8 | `hierarchy`、`viewport`、`game`、`inspector`、`assets`、`console`、`timeline`、`vfx-graph` |
+| `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+9 | `hierarchy`、`viewport`、`game`、`inspector`、`assets`、`console`、`timeline`、`vfx-graph`、`theme-editor` |
 
 **Entity**（`focusedPanel == 'viewport' \|\| focusedPanel == 'hierarchy'`）：
 

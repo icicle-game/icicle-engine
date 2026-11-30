@@ -487,6 +487,30 @@ test("an Inspector locked on an Entity by its number and one by its Scene Id sta
   expect(await title()).toBe("cube");
 });
 
+test("an Inspector locked on an Entity by its number is unlocked once main is rebuilt, also while playing", async () => {
+  const h = await projectEditor();
+  const locked = async () => (await h.find("button", "Lock Inspector")).states?.includes("checked");
+  const { entity } = await h.main.call("world.spawn_entity", { components: {} });
+  const lock = async () => {
+    await h.run("selection.set", { entities: [`#${entity}`] });
+    await h.run("inspector.toggle-lock");
+    await h.frames(6);
+    expect(await locked()).toBe(true);
+  };
+  await lock();
+  await h.rebuildMain();
+  await h.frames(6);
+  expect(await locked()).toBeFalsy();
+
+  await lock();
+  await h.run("play.toggle");
+  await h.frames(6);
+  await h.rebuildMain();
+  await h.run("play.toggle");
+  await h.frames(6);
+  expect(await locked()).toBeFalsy();
+});
+
 test("while playing a click in the Viewport selects a runtime Entity without a Scene Id, which leaves the Selection once despawned", async () => {
   let hit: unknown = null;
   const h = await viewportPlay({ "render.pick": () => hit });

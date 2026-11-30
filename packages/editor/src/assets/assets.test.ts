@@ -449,6 +449,35 @@ test("Esc in the filter box clears it and puts the focus on the items", async ()
   expect((await find("grid", "Assets")).states).toContain("focused");
 });
 
+test("Esc in the filter box of an empty folder focuses the folder, whose first item takes no focus from elsewhere", async () => {
+  const { names, item, click, run, key, state, nodes } = await assetsEditor(await projectMain());
+  await run("assets.new-folder", { name: "empty" });
+  await click(await item("empty"), 0, 2);
+  await run("assets.filter");
+  await key("Escape");
+  expect((await nodes()).find((n) => n.states.includes("focused"))?.name).toBe("Assets");
+  await run("panel.focus.hierarchy");
+  await run("assets.new-folder", { name: "inner" });
+  expect(await names()).toEqual(["inner"]);
+  expect((await state()).focus.panel).toBe("hierarchy");
+});
+
+test("a file renamed to a name the filter hides takes no focus as the filter shows it again", async () => {
+  const { names, item, click, run, input, find, key } = await assetsEditor(
+    await projectMain({ "notes.txt": "hi" }),
+  );
+  await run("assets.filter");
+  await input({ kind: "text", text: "notes" });
+  await click(await item("notes.txt"));
+  await run("assets.rename", { path: "notes.txt", name: "diary.txt" });
+  expect(await names()).toEqual([]);
+  await run("assets.filter");
+  await key("a", CTRL);
+  await input({ kind: "text", text: "diary" });
+  expect(await names()).toEqual(["diary.txt"]);
+  expect((await find("textbox", "Filter assets")).states).toContain("focused");
+});
+
 test("PageDown in the list moves a page of rows as tall as the Density makes them", async () => {
   const files = Object.fromEntries(
     Array.from({ length: 90 }, (_, i) => [`f${String(i).padStart(2, "0")}.txt`, "x"]),

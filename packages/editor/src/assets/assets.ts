@@ -472,15 +472,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       ];
       const items: UiNode =
         shown.length === 0
-          ? {
+          ? list.node({
               ...emptyState(ctx, ITEMS, filtered ? msg.assets.noMatches : msg.assets.empty, {
                 actions: filtered ? [] : links(),
               }),
               name: msg.panels.assets,
-              focusable: true,
-              defaultFocus: true,
-              onRightClick: (p) => list.openMenu(null, p),
-            }
+            })
           : list.node({
               ...(view === "grid"
                 ? virtualGrid({

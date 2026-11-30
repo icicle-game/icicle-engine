@@ -562,12 +562,12 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         entities() === undefined
           ? { key: "hierarchy-empty", style: { flexGrow: 1 } }
           : shown.length === 0
-            ? emptyState(
-                ctx,
-                "hierarchy-empty",
-                filtered ? msg.hierarchy.noMatches : msg.hierarchy.empty,
-                { actions: filtered ? [] : links() },
-              )
+            ? list.node({
+                ...emptyState(ctx, TREE, filtered ? msg.hierarchy.noMatches : msg.hierarchy.empty, {
+                  actions: filtered ? [] : links(),
+                }),
+                name: msg.panels.hierarchy,
+              })
             : list.node(
                 {
                   ...virtualList({
