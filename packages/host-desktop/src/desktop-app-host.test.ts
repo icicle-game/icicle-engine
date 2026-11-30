@@ -333,9 +333,9 @@ test("the desktop's upscaler flags go to each main the Host starts, such as the 
   expect(upscaling).toEqual([asked, asked]);
 });
 
-test("a frame long after the last one Steps by at most a tenth of a second", async () => {
+test("--frames N with --dt d advances the Game by N times d, however big d is", async () => {
   const steps: number[] = [];
-  desktop = await createDesktopAppHost({
+  const { frames } = await runDesktopApp({
     app: {
       mode: "play",
       game: definePlugin({
@@ -353,9 +353,11 @@ test("a frame long after the last one Steps by at most a tenth of a second", asy
     addon: fakeAddon(),
     headless: true,
     upscaler: "none",
+    maxFrames: 3,
+    fixedDt: 0.5,
   });
-  for (const now of [1000, 1016, 6016, 6032]) desktop.frame(now);
-  expect(steps.map((dt) => Number(dt.toFixed(3)))).toEqual([0, 0.016, 0.1, 0.016]);
+  expect(frames).toBe(3);
+  expect(steps).toEqual([0.5, 0.5, 0.5]);
 });
 
 test("every field of the launch description reaches the Apps, the Executor and Task Pool Workers too", async () => {

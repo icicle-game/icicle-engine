@@ -39,7 +39,7 @@ import {
  */
 export interface DesktopAppHostOptions
   extends Omit<NativeWindowOptions, "onCloseRequest">,
-    Pick<AppHostOptions, "editor" | "onAppsChanged" | "systemFiles"> {
+    Pick<AppHostOptions, "editor" | "fixedDt" | "onAppsChanged" | "systemFiles"> {
   /**
    * What the Apps are built and started from, on the hardware GPU by default; only an Editor may
    * start without a Game.
@@ -60,9 +60,6 @@ export interface DesktopAppHost {
   /** Disposes every App, then the native window. */
   close(): Promise<void>;
 }
-
-/** The longest Step a frame makes, in milliseconds, however long the frame took. */
-const maxStepMs = 100;
 
 /**
  * Opens the Game or Project of `options` on an App Host with a native window. The window belongs
@@ -122,6 +119,7 @@ export async function createDesktopAppHost(
         frame = callback;
       },
       systemFiles: options.systemFiles ?? systemFiles(process.platform),
+      fixedDt: options.fixedDt,
       onAppsChanged() {
         if (appHost) input.retain(new Set(appHost.apps().map((a) => a.appId)));
         options.onAppsChanged?.();
@@ -157,20 +155,15 @@ export async function createDesktopAppHost(
     throw e;
   }
   const host = appHost;
-  let clock = 0;
-  let last: Optional<number>;
 
   return {
     appHost: host,
     window,
     frame(now) {
-      // The Apps see a clock that advances at most maxStepMs a frame, so a stall Steps by little.
-      clock += last === undefined ? 0 : Math.min(maxStepMs, Math.max(0, now - last));
-      last = now;
       input.route(window.input.drain());
       const next = frame;
       frame = undefined;
-      next?.(clock);
+      next?.(now);
     },
     async close() {
       try {
@@ -185,8 +178,6 @@ export async function createDesktopAppHost(
 export interface RunDesktopAppOptions extends DesktopAppHostOptions {
   /** Stops automatically after stepping `maxFrames` frames; omit to run until window close. */
   readonly maxFrames?: Optional<number>;
-  /** Uses a deterministic fixed timestep (seconds) per frame when provided. */
-  readonly fixedDt?: Optional<number>;
   /** Optional upscaling quality preset applied when upscaling is configured. */
   readonly upscaleQuality?: Optional<UpscaleQuality>;
   /** Optional upscaling sharpening strength in `[0, 1]` applied when upscaling is configured. */
@@ -295,12 +286,13 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
 
     const { maxFrames, fixedDt } = options;
     let frames = 0;
-    const start = performance.now();
 
     while (!options.signal?.aborted && !window.closeRequested) {
       if (maxFrames !== undefined && frames >= maxFrames) break;
-      running.frame(fixedDt === undefined ? performance.now() : start + frames * fixedDt * 1000);
+      running.frame(performance.now());
       frames++;
+      // Fixed Steps ask no Frame Pacing, so the loop waits for the GPU itself.
+      if (fixedDt !== undefined) await window.flush();
       // Lets protocol answers and HTTP requests in between frames.
       await new Promise<void>((r) => setTimeout(r, 1));
     }

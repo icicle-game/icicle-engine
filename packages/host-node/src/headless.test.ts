@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AssetEvent,
@@ -292,8 +292,8 @@ test("a shot without render.screenshot surfaces icicle.method_not_found", async 
   });
 });
 
-/** Registers a render.screenshot that writes a 2×2 PNG of one color to the requested path. */
-const fakeRender = (color: number[]) =>
+/** Registers a render.screenshot that writes a 2×2 PNG of one color to the requested path, under `root`. */
+const fakeRender = (color: number[], root = ".") =>
   definePlugin({
     name: "icicle.fake_render",
     register: [
@@ -306,12 +306,27 @@ const fakeRender = (color: number[]) =>
         async handle({ name, path }) {
           const data = new Uint8Array(16);
           for (let i = 0; i < 16; i += 4) data.set(color, i);
-          await writeFile(path, encodePng({ width: 2, height: 2, data }));
+          const file = resolve(root, path);
+          await mkdir(dirname(file), { recursive: true });
+          await writeFile(file, encodePng({ width: 2, height: 2, data }));
           return { name, frame: 1, view: "main", path, width: 2, height: 2 };
         },
       }),
     ],
   });
+
+test("a relative out is under the Project root, and nothing is made in the working directory", async () => {
+  const out = "icicle-headless-shots";
+  const result = await run({
+    game: definePlugin({ name: "shooter", requires: [fakeRender([9, 9, 9, 255], dir)] }),
+    root: dir,
+    out,
+    shots: [{ frame: 1, name: "start" }],
+  });
+  expect(result).toMatchObject({ ok: true, shots: [{ path: join(out, "start.png") }] });
+  expect((await stat(join(dir, out, "start.png"))).isFile()).toBe(true);
+  await expect(stat(out)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 test("shots are compared with their Golden Images", async () => {
   const golden = join(dir, "__golden__");

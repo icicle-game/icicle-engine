@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
   type AddressedPlugin,
@@ -88,7 +88,7 @@ export interface RunOptions {
   readonly script?: RunScript | string;
   /** Screenshots, each a `render.screenshot` call; named `frame-<frame>` by default. */
   readonly shots?: readonly { frame: number; name?: string; tolerance?: Tolerance }[];
-  /** Where shots are written; `.icicle/out` by default. */
+  /** Where shots are written, from the Project root; `.icicle/out` by default. */
   readonly out?: string;
   /** The directory of Golden Images, `<name>.png`, that shots are compared with. */
   readonly golden?: string;
@@ -444,7 +444,6 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     const lastStep =
       combined.steps.length > 0 ? Math.max(...combined.steps.map((s) => s.frame)) : 0;
     const frames = Math.max(options.frames ?? (combined.steps.length > 0 ? lastStep : 1), lastStep);
-    if (shotSteps.length > 0) await mkdir(out, { recursive: true });
     // Copies the log out after every Step, so it streams and never overflows.
     const report = await runner.runTo(frames, {
       beforeStep: record,

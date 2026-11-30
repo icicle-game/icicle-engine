@@ -64,6 +64,27 @@ test("the real-time Driver steps once per animation frame with dt from the frame
   expect(time()).toMatchObject({ frame: 2, dt: expect.closeTo(0.016) });
 });
 
+test("a frame long after the last one Steps by at most a tenth of a second, and the rest of the wait is dropped", async () => {
+  const { frame, time } = await driven();
+  const steps = [1000, 1016, 6016, 6032].map((now) => {
+    frame(now);
+    return Number(time().dt.toFixed(3));
+  });
+  expect(steps).toEqual([0, 0.016, 0.1, 0.016]);
+});
+
+test("with dt every frame Steps by it, the first one, after a stall and while FramePacing is not ready too", async () => {
+  const { app, client, frame, time } = await driven({ dt: 0.5 });
+  app.world.insertResource(FramePacing, { ready: () => false });
+  for (const now of [1000, 1016, 6016]) frame(now);
+  expect(time()).toMatchObject({ frame: 3, dt: 0.5, elapsed: 1.5 });
+  await client.call("app.pause");
+  await client.call("app.resume");
+  app.world.insertResource(FramePacing, { ready: () => true });
+  frame(6032);
+  expect(time()).toMatchObject({ frame: 4, dt: 0.5, elapsed: 2 });
+});
+
 test("after app.pause animation frames no longer step, and app.step advances exactly the frames asked", async () => {
   const { client, frame, time } = await driven();
   frame(0);

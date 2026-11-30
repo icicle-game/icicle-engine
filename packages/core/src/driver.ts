@@ -34,12 +34,18 @@ export const RedrawRequest: ObjectResource<RedrawRequest> = defineObjectResource
 export interface DriveOptions {
   /** Starts paused, stepping only by `app.step` until `app.resume`. */
   readonly paused?: boolean;
+  /**
+   * Seconds each Step takes, whatever the frame timestamps and Frame Pacing say; real time, at most
+   * 0.1 a Step, by default.
+   */
+  readonly dt?: Optional<number>;
   /** Hears each pause and resume, and why when a Step threw and paused the Driver. */
   readonly onPausedChange?: (paused: boolean, reason?: string) => void;
 }
 
 interface Driving {
   paused: boolean;
+  dt?: Optional<number>;
   last?: Optional<number>;
   /** Each run of frames has its own number, so a frame requested before a pause never steps. */
   run: number;
@@ -66,20 +72,25 @@ function setPaused(state: Driving, paused: boolean, reason?: string): void {
   state.onPausedChange?.(paused, reason);
 }
 
+/** The longest real-time Step in seconds, however long ago the last one was, such as in a page long hidden. */
+const maxStep = 0.1;
+
 function loop(app: App, state: Driving): void {
   const mine = ++state.run;
   const { requestFrame } = state;
   if (!requestFrame) return;
   const frame = (now: number) => {
     if (mine !== state.run || state.paused) return;
+    const { dt, last } = state;
     // state.last stays, so the next Step's dt covers the frames held back.
-    if (app.world.resource(FramePacing)?.ready() === false) {
+    if (dt === undefined && app.world.resource(FramePacing)?.ready() === false) {
       requestFrame(frame);
       return;
     }
     try {
       // In Edit Mode it is the Edit Driver, whose Steps all have dt 0.
-      app.step(state.last === undefined || app.mode === "edit" ? 0 : (now - state.last) / 1000);
+      const real = last === undefined ? 0 : Math.min(maxStep, (now - last) / 1000);
+      app.step(app.mode === "edit" ? 0 : (dt ?? real));
     } catch (e) {
       const reason = `The Driver paused: a Step failed: ${(e as Error).message}`;
       app.log.write("error", "host", reason);
@@ -198,17 +209,17 @@ export const addressedDriver: AddressedPlugin = {
 };
 
 /**
- * The real-time Driver: steps the started App, which has DriverPlugin, once per frame with dt
- * from the frame timestamps, until paused. `requestFrame` calls back once, at the next frame,
+ * Steps the started App, which has DriverPlugin, once per frame until paused: as the real-time
+ * Driver, with dt from the frame timestamps, or with a fixed `dt`. `requestFrame` calls back once, at the next frame,
  * with a timestamp in milliseconds: `requestAnimationFrame`, or a timer.
  */
 export function drive(
   app: App,
   requestFrame: (callback: (now: number) => void) => unknown,
-  { paused = false, onPausedChange }: DriveOptions = {},
+  { paused = false, dt, onPausedChange }: DriveOptions = {},
 ): void {
   const state = stateOf(app);
-  Object.assign(state, { paused, requestFrame, onPausedChange, last: undefined });
+  Object.assign(state, { paused, dt, requestFrame, onPausedChange, last: undefined });
   app.world.insertResource(RedrawRequest, { request: () => requestRedraw(app) });
   if (!paused) loop(app, state);
 }

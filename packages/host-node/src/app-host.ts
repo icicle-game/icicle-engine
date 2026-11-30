@@ -178,6 +178,8 @@ export interface AppHostOptions extends LaunchInputs {
   readonly editor?: Optional<(appHost: AppHost) => AnyPlugin>;
   /** Starts the Driver of `main`, the App the Host starts with, paused. */
   readonly paused?: Optional<boolean>;
+  /** Seconds each Step of every App takes; real time, as the Driver bounds it, by default. */
+  readonly fixedDt?: Optional<number>;
   /** Hears each App the App table gains, loses or has rebuilt. */
   readonly onAppsChanged?: Optional<() => void>;
   /**
@@ -299,6 +301,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const {
     editor,
     paused = false,
+    fixedDt,
     onAppsChanged,
     requestFrame = nextFrame,
     lend,
@@ -506,6 +509,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     table.set(appId, entry);
     drive(app, frameOf(app), {
       paused: entry.paused,
+      dt: fixedDt,
       onPausedChange(now, reason) {
         entry.paused = now;
         entry.lastError = reason ?? entry.lastError;
