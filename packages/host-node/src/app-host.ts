@@ -159,12 +159,17 @@ export function createWindowTextures(): HostWindowTextures {
   };
 }
 
-export type AppRole = HostApp["role"];
-
 /** What a Host with a native window lends one App besides the Shared Device. */
 export type LentHostFields = Omit<SharedHostFields, "gpuDevice" | "windowTextures">;
 
 export interface AppHostOptions extends LaunchInputs {
+  /**
+   * Makes the Plugin of the Editor App `editor`, which the Host then starts in play mode, its
+   * Driver running. The Plugin reaches the other Apps only through the App Host's `connect`; the
+   * rest of the App Host is for what the Editor does outside any App, such as opening another
+   * Project.
+   */
+  readonly editor?: Optional<(appHost: AppHost) => AnyPlugin>;
   /** Starts the Driver of `main`, the App the Host starts with, paused. */
   readonly paused?: Optional<boolean>;
   /** Hears each App the App table gains or loses. */
@@ -178,7 +183,7 @@ export interface AppHostOptions extends LaunchInputs {
    * The Host fields of the App `appId`, asked once as it is made, such as its share of the
    * native window's input. Presentation targets given here replace its Window Textures.
    */
-  readonly lend?: Optional<(appId: string, role: AppRole) => LentHostFields>;
+  readonly lend?: Optional<(appId: string) => LentHostFields>;
   /** The Host Methods of a Host with a native window, answered on every App's endpoint. */
   readonly nativeWindow?: Optional<
     Pick<HostHandlers, "window" | "windowControl" | "setInputFocus">
@@ -191,9 +196,7 @@ export interface AppHostOptions extends LaunchInputs {
 
 export interface CreateAppOptions {
   readonly appId: string;
-  /** `game` by default. */
-  readonly role?: Optional<AppRole>;
-  /** `main`'s by default; the Editor App runs in play, so its own Systems run. */
+  /** `main`'s by default. */
   readonly mode?: Optional<AppMode>;
   /** A Scene, or the path of a Scene file from the Project root. */
   readonly scene?: Optional<Scene | string>;
@@ -201,8 +204,6 @@ export interface CreateAppOptions {
   readonly sceneFrom?: Optional<string>;
   readonly paused?: Optional<boolean>;
   readonly executor?: Optional<AppInputs["executor"]>;
-  /** What the App runs instead of the Host's Game, such as the Editor App's Plugin. */
-  readonly game?: Optional<AnyPlugin | string>;
 }
 
 export interface AppConnectOptions {
@@ -220,7 +221,7 @@ export interface AppHost {
   /** The Window Textures of the Game Apps, by appId and Window id. */
   readonly windowTextures: WindowTextures;
   apps(): HostApp[];
-  /** Adds an App to the App table, as host.create_app does. */
+  /** Adds a Game App to the App table, as host.create_app does. */
   create(options: CreateAppOptions): Promise<HostApp>;
   /** Stops and drops an App and releases its Window Textures, as host.dispose_app does. */
   dispose(appId: string): Promise<void>;
@@ -241,7 +242,7 @@ export interface AppHost {
 
 interface Entry {
   readonly app: App;
-  readonly role: AppRole;
+  readonly role: HostApp["role"];
   readonly game: string;
   paused: boolean;
   lastError: Optional<string>;
@@ -252,11 +253,13 @@ const nextFrame = (callback: (now: number) => void) =>
 
 /**
  * Opens the Game or Project of `options` and starts its App `main`, the Edit App when `mode` is
- * edit; host.create_app adds more. Every App borrows one Shared Device, and each Game App's
- * Windows render into Window Textures the Editor App can show.
+ * edit, then the Editor App; host.create_app adds more. Every App borrows one Shared Device, and
+ * each Game App's Windows render into Window Textures the Editor App can show. When it rejects,
+ * every App it had started and the Shared Device are gone.
  */
 export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const {
+    editor,
     paused = false,
     onAppsChanged,
     requestFrame = nextFrame,
@@ -351,9 +354,12 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     return scene as Scene;
   }
 
-  async function create(o: CreateAppOptions): Promise<HostApp> {
+  /** Adds an App of the Host's Game, or the Editor App of the Plugin `studio`. */
+  async function create(o: CreateAppOptions, studio?: AnyPlugin): Promise<HostApp> {
     const { base, gameName } = current;
-    const { appId, role = "game", game = base.game, sceneFrom } = o;
+    const { appId, sceneFrom } = o;
+    const game = studio ?? base.game;
+    const role = studio ? "editor" : "game";
     if (table.has(appId) || starting.has(appId)) {
       throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is in the Host.`, {
         hint: "Dispose it first with host.dispose_app.",
@@ -363,14 +369,14 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     starting.add(appId);
     try {
       const scene = sceneFrom === undefined ? o.scene : await savedWorld(sceneFrom);
-      const fields = lend?.(appId, role) ?? {};
+      const fields = lend?.(appId) ?? {};
       // A Game App presents to Window Textures, the Editor App to textures of its own.
       const presentationTargets =
         fields.presentationTargets ??
-        (role === "game" ? windowTextures.presentationTargets(appId) : undefined);
+        (studio ? undefined : windowTextures.presentationTargets(appId));
       const entry: Omit<Entry, "app"> = {
         role,
-        game: o.game === undefined ? (gameName ?? nameOf(game)) : nameOf(o.game),
+        game: studio ? studio.name : (gameName ?? nameOf(game)),
         paused: o.paused ?? false,
         lastError: undefined,
       };
@@ -381,7 +387,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
           ...(scene !== undefined && { scene }),
           ...(o.mode !== undefined && { mode: o.mode }),
           // No Task Pool Worker can import the Editor App's Plugin.
-          ...(role === "editor" && { executor: "single" }),
+          ...(studio && { executor: "single" }),
           ...(o.executor !== undefined && { executor: o.executor }),
         },
         [addressedDriver],
@@ -392,7 +398,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
           ...fields,
           gpuDevice,
           ...(presentationTargets && { presentationTargets }),
-          ...(role === "editor" && { windowTextures }),
+          ...(studio && { windowTextures }),
         },
       ).catch((e: unknown) => {
         windowTextures.release(appId);
@@ -540,8 +546,14 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       (await lent?.catch(() => undefined))?.destroy();
     },
   };
-  if (current.base.game !== undefined) {
-    await create({ appId: "main", scene: current.startScene, paused });
+  try {
+    if (current.base.game !== undefined) {
+      await create({ appId: "main", scene: current.startScene, paused });
+    }
+    if (editor) await create({ appId: "editor", mode: "play" }, editor(host));
+    return host;
+  } catch (e) {
+    await host.close();
+    throw e;
   }
-  return host;
 }

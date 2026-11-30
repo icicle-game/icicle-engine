@@ -17,7 +17,6 @@ import {
   InspectionPlugin,
   type Optional,
   projectManifestFile,
-  type Send,
   serveInspection,
 } from "@icicle-engine/core";
 import { type EditorPluginOptions, editorPlugin } from "@icicle-engine/editor";
@@ -40,6 +39,7 @@ import {
   type Serving,
   serve,
   toRunError,
+  untilSignal,
   usageError,
   wholeNumber,
 } from "@icicle-engine/host-node";
@@ -341,10 +341,10 @@ async function editorOf(
 ) {
   const project = "project" in target.options ? target.options.project : undefined;
   const templates = target.session ? await startTemplates(shippedTemplates) : [];
-  return (connect: (appId: string) => Send, appHost: AppHost) =>
+  return (appHost: AppHost) =>
     editorPlugin(
       defined<EditorPluginOptions>({
-        connect,
+        connect: appHost.connect,
         preferences: userPreferences(),
         systemLanguages: systemLanguages(),
         ...studio,
@@ -365,10 +365,7 @@ const serving = (io: Io, msg: string, url: string) =>
 /** Serves until the transport ends or a signal closes it. */
 async function untilClosed(io: Io, served: Serving): Promise<number> {
   if (served.url) serving(io, "Serving at", served.url);
-  const close = () => void served.close();
-  process.once("SIGINT", close).once("SIGTERM", close);
-  await served.closed;
-  process.off("SIGINT", close).off("SIGTERM", close);
+  await untilSignal(served.closed, served.close);
   return 0;
 }
 
@@ -475,10 +472,8 @@ async function inWindow(
   extra: Pick<RunDesktopAppOptions, "editor" | "decorated"> = {},
 ): Promise<number> {
   const controller = new AbortController();
-  const stop = () => controller.abort();
-  process.once("SIGINT", stop).once("SIGTERM", stop);
-  try {
-    const result = await runDesktopApp({
+  const result = await untilSignal(
+    runDesktopApp({
       app,
       ...window,
       ...extra,
@@ -486,10 +481,9 @@ async function inWindow(
       readOnly,
       signal: controller.signal,
       onListening: (url) => void serving(io, "Desktop inspection at", url),
-    });
-    io.stdout.write(`${JSON.stringify(result)}\n`);
-    return 0;
-  } finally {
-    process.off("SIGINT", stop).off("SIGTERM", stop);
-  }
+    }),
+    () => controller.abort(),
+  );
+  io.stdout.write(`${JSON.stringify(result)}\n`);
+  return 0;
 }

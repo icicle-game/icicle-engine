@@ -633,6 +633,18 @@ export async function shootEditor(options: EditorShotOptions): Promise<EditorSho
           configure: { "icicle.render": size },
           // Every frame is an app.step below.
           requestFrame: () => {},
+          editor: (host) =>
+            editorPlugin({
+              connect: host.connect,
+              project: resolve(options.project),
+              ...shotFiles(resolve(options.project)),
+              projects: projectSession(host, shippedTemplates, templates),
+              uiScale,
+              locale,
+              ...(name === "start"
+                ? { preferences: recentPreferences(options.preferences) }
+                : options.preferences && { preferences: options.preferences }),
+            }),
           // Shot as the desktop Editor's frameless window, with its window controls.
           nativeWindow: {
             window: () => ({
@@ -651,26 +663,10 @@ export async function shootEditor(options: EditorShotOptions): Promise<EditorSho
           },
         });
         try {
-          await appHost.create({
-            appId: "editor",
-            role: "editor",
-            mode: "play",
-            paused: true,
-            game: editorPlugin({
-              connect: (appId) => appHost.connect(appId),
-              project: resolve(options.project),
-              ...shotFiles(resolve(options.project)),
-              projects: projectSession(appHost, shippedTemplates, templates),
-              uiScale,
-              locale,
-              ...(name === "start"
-                ? { preferences: recentPreferences(options.preferences) }
-                : options.preferences && { preferences: options.preferences }),
-            }),
-          });
           const main = createInspectionClient(appHost.connect("main"));
           const editor = createInspectionClient(appHost.connect("editor"));
           const play = createInspectionClient(appHost.connect("play"));
+          await editor.call("app.pause", {});
           /** Whether main is in the Host still: the Start Screen has none. */
           const hasMain = () => appHost.apps().some((a) => a.appId === "main");
           // The Game Apps Step first, so the Editor App shows their Window Textures of the same

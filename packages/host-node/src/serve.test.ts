@@ -1,11 +1,13 @@
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import {
+  type AnyPlugin,
   createInspectionClient,
   defineMethod,
   definePlugin,
@@ -15,7 +17,7 @@ import {
 } from "@icicle-engine/core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import type { AppHost } from "./app-host.ts";
-import { type Serving, serve, serveInProcess } from "./serve.ts";
+import { type Serving, serve, serveInProcess, untilSignal } from "./serve.ts";
 
 let pokes = 0;
 const game = definePlugin({
@@ -299,7 +301,7 @@ test("serving with an Editor adds the Editor App, which reaches main only throug
   serving = await serve({
     game: root,
     http: { port: 0 },
-    editor: (connect) =>
+    editor: (appHost) =>
       definePlugin({
         name: "studio",
         register: [
@@ -310,7 +312,7 @@ test("serving with an Editor adds the Editor App, which reaches main only throug
             params: schema.empty(),
             result: schema.string(),
             handle: async () =>
-              (await createInspectionClient(connect("main")).call("app.info")).instance,
+              (await createInspectionClient(appHost.connect("main")).call("app.info")).instance,
           }),
         ],
       }),
@@ -333,7 +335,7 @@ test("when the Editor opens another Project the Endpoint File moves to it, and g
   serving = await serve({
     game: first,
     http: { port: 0 },
-    editor: (_connect, appHost) => {
+    editor: (appHost) => {
       host = appHost;
       return definePlugin({ name: "studio", build() {} });
     },
@@ -345,6 +347,76 @@ test("when the Editor opens another Project the Endpoint File moves to it, and g
   await expect(endpointOf(first)).rejects.toMatchObject({ code: "ENOENT" });
   await host?.open(undefined);
   await vi.waitFor(() => expect(endpointOf(second)).rejects.toMatchObject({ code: "ENOENT" }));
+});
+
+/** A port to serve on; with `taken` another server holds it until the test ends. */
+async function localPort(taken: boolean): Promise<number> {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  const close = () => once(server.close(), "close").then(() => {});
+  if (taken) onTestFinished(close);
+  else await close();
+  return port;
+}
+
+test.each([
+  ["Editor's making", /no Editor today/, ["game"]],
+  ["Editor App's start", /no Editor today/, ["game"]],
+  ["port", /EADDRINUSE/, ["game", "studio"]],
+  ["Endpoint File", /ENOTDIR|EEXIST/, ["studio"]],
+])(
+  "serve that fails at the %s disposes the Apps it had started and frees its port",
+  async (failing, error, started) => {
+    const disposed: string[] = [];
+    const recording = (name: string, start?: () => void) =>
+      definePlugin({ name, ...(start && { start }), dispose: () => void disposed.push(name) });
+    const fail = () => {
+      throw new Error("no Editor today");
+    };
+    let served: AnyPlugin | string = recording("game");
+    if (failing === "Endpoint File") {
+      served = await project();
+      await writeFile(join(served, ".icicle"), "a file where the directory goes");
+    }
+    const port = await localPort(failing === "port");
+    const serving = serve({
+      game: served,
+      http: { port },
+      editor() {
+        if (failing === "Editor's making") fail();
+        return recording("studio", failing === "Editor App's start" ? fail : undefined);
+      },
+    });
+    await expect(serving).rejects.toThrow(error);
+    expect(disposed.sort()).toEqual(started);
+    if (failing === "port") return;
+    const next = createServer().listen(port, "127.0.0.1");
+    await once(next, "listening");
+    next.close();
+  },
+);
+
+test("stdio whose output fails disposes the Apps and closes with the failure", async () => {
+  let disposed = false;
+  const input = new PassThrough();
+  const { closed } = await serve({
+    game: definePlugin({
+      name: "game",
+      dispose() {
+        disposed = true;
+      },
+    }),
+    input,
+    output: {
+      write() {
+        throw new Error("broken pipe");
+      },
+    },
+  });
+  input.write(`${info}\n`);
+  await expect(closed).rejects.toThrow("broken pipe");
+  expect(disposed).toBe(true);
 });
 
 test("HTTP decodes multi-byte UTF-8 JSON-RPC bodies split across chunks", async () => {
@@ -441,4 +513,30 @@ test("serveInProcess close stops a resumed Driver before resolving closed", asyn
   await inProcess.close();
   await expect(inProcess.closed).resolves.toBeUndefined();
   serving = undefined;
+});
+
+test.each(["SIGINT", "SIGTERM"] as const)(
+  "untilSignal closes once on the first %s, then leaves signals to the process",
+  async (signal) => {
+    const before = process.listenerCount(signal);
+    const ended = Promise.withResolvers<string>();
+    const close = vi.fn();
+    const closed = untilSignal(ended.promise, close);
+    process.emit(signal);
+    expect(process.listenerCount(signal)).toBe(before);
+    expect(close).toHaveBeenCalledOnce();
+    ended.resolve("done");
+    expect(await closed).toBe("done");
+  },
+);
+
+test("untilSignal leaves signals to the process once the server has ended, and rejects when closing fails", async () => {
+  const before = process.listenerCount("SIGTERM");
+  expect(await untilSignal(Promise.resolve("done"), () => {})).toBe("done");
+  expect(process.listenerCount("SIGTERM")).toBe(before);
+  const failing = untilSignal(new Promise(() => {}), async () => {
+    throw new Error("cannot close");
+  });
+  process.emit("SIGTERM");
+  await expect(failing).rejects.toThrow("cannot close");
 });

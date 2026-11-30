@@ -38,11 +38,15 @@ test("a Window Texture of a lost device is gone until its App configures the Win
   next.destroy();
 });
 
-/** Each Step clears the App's Window main to `color` on the device its Host lends, as the RenderPlugin presents. */
-const clearing = (color: GPUColorDict) =>
+/**
+ * Each Step clears the App's Window main on the device its Host lends, as the RenderPlugin presents,
+ * to the first of `colors` in the first App, to the second in the next.
+ */
+const clearing = (...colors: GPUColorDict[]) =>
   definePlugin({
     name: "game",
     async start({ host, onStep }) {
+      const color = colors.shift() as GPUColorDict;
       const device = await (host.gpuDevice as () => Promise<GPUDevice>)();
       const target = host.presentationTargets?.get("main") as PresentationTarget;
       Object.assign(target.canvas, { width: 2, height: 2 });
@@ -82,23 +86,20 @@ test("Apps of one App Host render on the Shared Device into Window Textures the 
   let frame: Optional<(now: number) => void>;
   let editorHost: Optional<Host>;
   const host = await createAppHost({
-    game: clearing({ r: 1, g: 0, b: 0, a: 1 }),
+    game: clearing({ r: 1, g: 0, b: 0, a: 1 }, { r: 0, g: 0, b: 1, a: 1 }),
+    editor: () =>
+      definePlugin({
+        name: "studio",
+        start({ host }) {
+          editorHost = host;
+        },
+      }),
     requestFrame: (callback) => {
       frame = callback;
     },
   });
   try {
-    await host.create({
-      appId: "play",
-      game: clearing({ r: 0, g: 0, b: 1, a: 1 }),
-    });
-    const editor = definePlugin({
-      name: "studio",
-      start({ host }) {
-        editorHost = host;
-      },
-    });
-    await host.create({ appId: "editor", role: "editor", game: editor });
+    await host.create({ appId: "play" });
     frame?.(0);
     const device = await host.gpuDevice();
     const main = host.windowTextures.get("main", "main") as GPUTexture;
@@ -117,4 +118,17 @@ test("Apps of one App Host render on the Shared Device into Window Textures the 
   } finally {
     await host.close();
   }
+});
+
+test("an App Host whose Editor App fails to start destroys the Shared Device its Apps borrowed", async () => {
+  let device: Optional<GPUDevice>;
+  const editor = definePlugin({
+    name: "studio",
+    async start({ host }) {
+      device = await host.gpuDevice?.();
+      throw new Error("no Editor today");
+    },
+  });
+  await expect(createAppHost({ editor: () => editor })).rejects.toThrow("no Editor today");
+  expect((await device?.lost)?.reason).toBe("destroyed");
 });

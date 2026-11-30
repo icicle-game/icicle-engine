@@ -77,29 +77,28 @@ test("host.dispose_app drops the App: its endpoint keeps only the Host Methods u
 });
 
 test("the Editor App runs its own Plugin, listed with role editor, and reaches the Game Apps only through connect", async () => {
-  host = await createAppHost({ game, mode: "edit" });
-  const appHost = host;
   const seen: string[] = [];
-  const editor = definePlugin({
-    name: "studio",
-    register: [
-      defineMethod({
-        id: "studio.peek",
-        summary: "Reads the Instance Id of the App main through the Editor's connection.",
-        effect: "read",
-        params: schema.empty(),
-        result: schema.string(),
-        async handle() {
-          const { instance } = await createInspectionClient(appHost.connect("main")).call(
-            "app.info",
-          );
-          seen.push(instance);
-          return instance;
-        },
-      }),
-    ],
-  });
-  await host.create({ appId: "editor", role: "editor", game: editor, mode: "play" });
+  const editor = (appHost: AppHost) =>
+    definePlugin({
+      name: "studio",
+      register: [
+        defineMethod({
+          id: "studio.peek",
+          summary: "Reads the Instance Id of the App main through the Editor's connection.",
+          effect: "read",
+          params: schema.empty(),
+          result: schema.string(),
+          async handle() {
+            const { instance } = await createInspectionClient(appHost.connect("main")).call(
+              "app.info",
+            );
+            seen.push(instance);
+            return instance;
+          },
+        }),
+      ],
+    });
+  host = await createAppHost({ game, mode: "edit", editor });
   const agent = createInspectionClient(host.connect("editor"));
   expect(await agent.call("host.apps")).toMatchObject([
     { appId: "main", role: "game", mode: "edit", game: "game" },
@@ -152,11 +151,11 @@ test("each frame Steps the Game Apps first and the Editor App last, whatever ord
   let frame: Optional<(now: number) => void>;
   host = await createAppHost({
     game: marking("game"),
+    editor: () => marking("studio"),
     requestFrame: (callback) => {
       frame = callback;
     },
   });
-  await host.create({ appId: "editor", role: "editor", game: marking("studio") });
   await host.create({ appId: "play", mode: "play" });
   frame?.(0);
   expect(order).toEqual(["game", "game", "studio"]);
@@ -180,11 +179,9 @@ async function projectDir(): Promise<string> {
   return root;
 }
 
-test("a Host made without a Game has only the Apps made in it, and host.project fails until a Project opens", async () => {
-  host = await createAppHost({ mode: "edit" });
-  expect(host.apps()).toEqual([]);
+test("a Host made without a Game has only its Editor App, and host.project fails until a Project opens", async () => {
+  host = await createAppHost({ mode: "edit", editor: () => game });
   expect(host.project).toBeUndefined();
-  await host.create({ appId: "editor", role: "editor", game, mode: "play" });
   const editor = createInspectionClient(host.connect("editor"));
   expect((await editor.call("host.apps")).map((a) => a.appId)).toEqual(["editor"]);
   await expect(editor.call("host.project")).rejects.toMatchObject({ kind: "icicle.bad_state" });
@@ -197,8 +194,12 @@ test("open drops every Game App, points the Host at another Project and starts i
   const first = await projectDir();
   const second = await projectDir();
   let changes = 0;
-  host = await createAppHost({ game: first, mode: "edit", onAppsChanged: () => void changes++ });
-  await host.create({ appId: "editor", role: "editor", game, mode: "play" });
+  host = await createAppHost({
+    game: first,
+    mode: "edit",
+    editor: () => game,
+    onAppsChanged: () => void changes++,
+  });
   await host.create({ appId: "play", mode: "play" });
   const main = createInspectionClient(host.connect("main"));
   const before = (await main.call("app.info")).instance;
@@ -351,12 +352,16 @@ test("host.import_files needs a Project", async () => {
 test("the Executor flags build the Game Apps, not the Editor App, whose Plugin no Task Pool Worker can import", async () => {
   const root = await directory();
   await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
-  host = await createAppHost({ game: join(root, "game.ts"), executor: "parallel", workers: 1 });
+  host = await createAppHost({
+    game: join(root, "game.ts"),
+    executor: "parallel",
+    workers: 1,
+    editor: () => game,
+  });
   await host.create({ appId: "play", mode: "play" });
-  await host.create({ appId: "editor", role: "editor", game, mode: "play" });
   expect(host.apps().map(({ appId, executor }) => [appId, executor])).toEqual([
     ["main", "parallel"],
-    ["play", "parallel"],
     ["editor", "single"],
+    ["play", "parallel"],
   ]);
 });

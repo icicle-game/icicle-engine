@@ -110,8 +110,8 @@ async function withEditor() {
   let connect: Optional<(appId: string) => Send>;
   desktop = await createDesktopAppHost({
     app: { game: recording("game", games), mode: "edit" },
-    editor: (given) => {
-      connect = given;
+    editor: (appHost) => {
+      connect = appHost.connect;
       return recording("studio", editors);
     },
     addon,
@@ -401,7 +401,7 @@ test("the desktop's upscaler flags go to each main the Host starts, such as the 
   };
   const running = runDesktopApp({
     app: { game: render, mode: "edit" },
-    editor: (_connect, appHost) => {
+    editor: (appHost) => {
       host = appHost;
       return recording("studio", []);
     },
@@ -479,4 +479,31 @@ test("every field of the launch description reaches the Apps, the Executor and T
     threads: 1,
   });
   expect((await agent.call("scene.save")).scene?.entities.map((e) => e.id)).toEqual(["lamp"]);
+});
+
+test("the Editor App reaches the native window's Host Methods while it starts, and the window is gone when it fails to", async () => {
+  const addon = fakeAddon();
+  const destroyed: string[] = [];
+  addon.destroyWindow = (id) => destroyed.push(id) > 0;
+  const focused: unknown[] = [];
+  const starting = createDesktopAppHost({
+    app: { game: recording("game", []), mode: "edit" },
+    editor: ({ connect }) =>
+      definePlugin({
+        name: "studio",
+        async start() {
+          const focus = { appId: "main", window: "main" };
+          const agent = createInspectionClient(connect("main"));
+          focused.push(await agent.call("host.set_input_focus", focus));
+          throw new Error("no Editor today");
+        },
+      }),
+    addon,
+    id: "native",
+    headless: true,
+    upscaler: "none",
+  });
+  await expect(starting).rejects.toThrow("no Editor today");
+  expect(focused).toEqual([null]);
+  expect(destroyed).toEqual(["native"]);
 });

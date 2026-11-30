@@ -2,9 +2,9 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
-import { type AnyPlugin, IcicleError, type Optional, type Send } from "@icicle-engine/core";
+import { IcicleError, type Optional, type Send } from "@icicle-engine/core";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
-import { type AppHost, createAppHost } from "./app-host.ts";
+import { type AppHost, type AppHostOptions, createAppHost } from "./app-host.ts";
 import type { AppInputs, LaunchInputs } from "./headless.ts";
 
 export interface ServeInProcessOptions extends AppInputs {
@@ -12,20 +12,17 @@ export interface ServeInProcessOptions extends AppInputs {
   readonly readOnly?: Optional<boolean>;
 }
 
-/** Only an Editor over HTTP may start without a `game`. */
-export interface ServeOptions extends LaunchInputs, Pick<ServeInProcessOptions, "readOnly"> {
+/** Only an Editor over HTTP, as stdio reaches no App but `main`, may start without a `game`. */
+export interface ServeOptions
+  extends LaunchInputs,
+    Pick<AppHostOptions, "editor">,
+    Pick<ServeInProcessOptions, "readOnly"> {
   /**
    * Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc[/<appId>]` instead of stdio, which
    * cannot push notifications and reaches only `main`; port 15710 by default, 0 picks a free one.
    * A Project's server writes the Project's Endpoint File, with every appId, while it serves.
    */
   readonly http?: Optional<{ readonly port?: number }>;
-  /**
-   * Over HTTP, also starts the Editor App `editor` with the Plugin this makes, in play mode; its
-   * only way to the other Apps is `connect`, which gives an endpoint of the App `appId`. The App
-   * Host is for what the Editor does outside any App, such as opening another Project.
-   */
-  readonly editor?: Optional<(connect: (appId: string) => Send, appHost: AppHost) => AnyPlugin>;
   /** stdio's input, one JSON-RPC message per line; stdin by default. */
   readonly input?: NodeJS.ReadableStream;
   /** stdio's output, one response or notification per line; stdout by default. */
@@ -82,38 +79,44 @@ export async function serveInProcess(options: ServeInProcessOptions): Promise<In
  * `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  const { editor, ...rest } = options;
-  if (rest.http) {
-    let serving: Optional<HttpServing>;
-    const appHost = await createAppHost({
-      ...rest,
-      paused: true,
-      onAppsChanged: () => serving?.appsChanged(),
-    });
-    if (editor) {
-      const plugin = editor((appId) => appHost.connect(appId), appHost);
-      await appHost
-        .create({ appId: "editor", role: "editor", mode: "play", game: plugin })
-        .catch(async (e: unknown) => {
-          await appHost.close();
-          throw e;
-        });
-    }
-    serving = await serveHttp(appHost, {
-      ...(rest.http.port !== undefined && { port: rest.http.port }),
-      readOnly: rest.readOnly ?? false,
-      dispose: () => appHost.close(),
-    });
-    return serving;
-  }
-
-  const { input = process.stdin, output = process.stdout, game } = rest;
-  if (game === undefined) {
+  const { input = process.stdin, output = process.stdout, http, readOnly, ...app } = options;
+  if (!http && app.game === undefined) {
     throw new IcicleError("icicle.invalid_input", "Name the Game module or Project to serve.");
   }
-  const appHost = await createAppHost({ ...rest, game, paused: true });
+  let server: Optional<HttpServing>;
+  const appHost = await createAppHost({
+    ...app,
+    paused: true,
+    onAppsChanged: () => server?.appsChanged(),
+  });
+  if (http) {
+    try {
+      server = await serveHttp(appHost, { port: http.port, readOnly });
+    } catch (e) {
+      await appHost.close();
+      throw e;
+    }
+  }
+  const served = server ?? serveLines(appHost, input, output, readOnly);
+  const closed = served.closed.finally(() => appHost.close());
+  return {
+    ...(server && { url: server.url }),
+    closed,
+    async close() {
+      await Promise.all([served.close(), closed]);
+    },
+  };
+}
+
+/** Serves `main` as JSON-RPC lines until `input` ends. */
+function serveLines(
+  appHost: AppHost,
+  input: NodeJS.ReadableStream,
+  output: { write(text: string): unknown },
+  readOnly: Optional<boolean>,
+): Serving {
   const send = appHost.connect("main", {
-    readOnly: rest.readOnly,
+    readOnly,
     notify: (n) => output.write(`${n}\n`),
   });
   const lines = createInterface({ input, crlfDelay: Infinity });
@@ -124,7 +127,6 @@ export async function serve(options: ServeOptions): Promise<Serving> {
       const response = await send(line);
       if (response !== undefined) output.write(`${response}\n`);
     }
-    await appHost.close();
   })();
   return {
     closed,
@@ -139,8 +141,6 @@ export interface HttpServeOptions {
   /** 15710 by default; 0 picks a free one. */
   readonly port?: Optional<number>;
   readonly readOnly?: Optional<boolean>;
-  /** Runs once the server has closed, after the Endpoint File is removed. */
-  readonly dispose: () => Promise<void>;
 }
 
 export interface HttpServing extends Serving {
@@ -151,11 +151,12 @@ export interface HttpServing extends Serving {
 
 /**
  * Serves every App of appHost over local HTTP at /__icicle/rpc[/<appId>]; a Project's server
- * writes the Project's Endpoint File, with every appId, while it serves.
+ * writes the Project's Endpoint File, with every appId, while it serves. The App Host is the
+ * caller's to close, after the server or when this rejects.
  */
 export async function serveHttp(
   appHost: AppHost,
-  { port = 15710, readOnly = false, dispose }: HttpServeOptions,
+  { port = 15710, readOnly = false }: HttpServeOptions,
 ): Promise<HttpServing> {
   const sends = new Map<string, Send>();
   const middleware = localInspectionMiddleware({
@@ -194,9 +195,18 @@ export async function serveHttp(
   const appIds = () => appHost.apps().map((a) => a.appId);
   const closed = once(server, "close").then(async () => {
     await endpoint?.file.close();
-    await dispose();
   });
-  await endpoint?.file.write(url, appIds());
+  const close = async () => {
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  };
+  try {
+    await endpoint?.file.write(url, appIds());
+  } catch (e) {
+    await close();
+    throw e;
+  }
   return {
     url,
     closed,
@@ -210,10 +220,25 @@ export async function serveHttp(
       // A failed rewrite leaves the earlier list, which the next change of Apps writes over.
       void endpoint?.file.write(url, appIds()).catch(() => {});
     },
-    async close() {
-      server.close();
-      server.closeAllConnections();
-      await closed;
-    },
+    close,
   };
+}
+
+/**
+ * Settles as `closed` does, calling `close` on the first SIGINT or SIGTERM before then; a second
+ * signal ends the process at once. A failing `close` rejects it.
+ */
+export async function untilSignal<T>(closed: Promise<T>, close: () => unknown): Promise<T> {
+  const failed = Promise.withResolvers<never>();
+  const off = () => process.off("SIGINT", onSignal).off("SIGTERM", onSignal);
+  const onSignal = () => {
+    off();
+    void (async () => close())().catch(failed.reject);
+  };
+  process.on("SIGINT", onSignal).on("SIGTERM", onSignal);
+  try {
+    return await Promise.race([closed, failed.promise]);
+  } finally {
+    off();
+  }
 }

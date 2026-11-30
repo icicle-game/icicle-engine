@@ -19,7 +19,6 @@ export {
   type AppConnectOptions,
   type AppHost,
   type AppHostOptions,
-  type AppRole,
   type CreateAppOptions,
   createAppHost,
   createSharedGpuDevice,
@@ -69,5 +68,6 @@ export {
   serve,
   serveHttp,
   serveInProcess,
+  untilSignal,
 } from "./serve.ts";
 export { type Launch, type SystemFiles, spawnLaunch, systemFiles } from "./system-files.ts";

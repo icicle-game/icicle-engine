@@ -1,19 +1,17 @@
 import {
-  type AnyPlugin,
   createInspectionClient,
   IcicleError,
   type InspectionMethods,
   type Optional,
-  type Send,
   type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
 import {
   type AppHost,
+  type AppHostOptions,
   createAppHost,
   type HttpServing,
   type LaunchInputs,
-  type SystemFiles,
   serveHttp,
   systemFiles,
 } from "@icicle-engine/host-node";
@@ -31,22 +29,18 @@ import {
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
 
-export interface DesktopAppHostOptions extends Omit<DesktopHostOptions, "adapter" | "root"> {
+/**
+ * An Editor App presents to the native window and has its input; `main` then renders to Window
+ * Textures. The system's file manager and file dialog are the default `systemFiles`.
+ */
+export interface DesktopAppHostOptions
+  extends Omit<DesktopHostOptions, "adapter" | "root">,
+    Pick<AppHostOptions, "editor" | "onAppsChanged" | "systemFiles"> {
   /**
    * What the Apps are built and started from, on the hardware GPU by default; only an Editor may
    * start without a Game.
    */
   readonly app: LaunchInputs;
-  /**
-   * Makes the Editor App's Plugin, given an endpoint of each App in the Host and the App Host,
-   * which opens another Project. With it the Host also runs the App `editor`, which presents to
-   * the native window and has its input; `main` then renders to Window Textures.
-   */
-  readonly editor?: Optional<(connect: (appId: string) => Send, appHost: AppHost) => AnyPlugin>;
-  /** Hears each App the App table gains or loses. */
-  readonly onAppsChanged?: Optional<() => void>;
-  /** The file manager and file dialog host.reveal and host.pick_files use; the system's by default. */
-  readonly systemFiles?: Optional<SystemFiles>;
 }
 
 /** An App Host whose Apps share one native window: one App presents it, one has its input. */
@@ -150,8 +144,16 @@ export async function createDesktopAppHost(
   };
 
   try {
+    const { editor } = options;
     appHost = await createAppHost({
       ...app,
+      ...(editor && {
+        editor(host) {
+          // The native window's Host Methods need it while the Editor App starts.
+          appHost = host;
+          return editor(host);
+        },
+      }),
       gpu,
       requestFrame(callback) {
         frame = callback;
@@ -210,13 +212,7 @@ export async function createDesktopAppHost(
         },
       },
     });
-    if (options.editor !== undefined) {
-      const host = appHost;
-      const game = options.editor((appId) => host.connect(appId), host);
-      await appHost.create({ appId: "editor", role: "editor", game, mode: "play" });
-    }
   } catch (e) {
-    await appHost?.close();
     desktop.dispose();
     throw e;
   }
@@ -357,11 +353,9 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
     await upscale();
 
     if (options.http) {
-      // The App Host closes with the desktop loop, not with the server.
       server = await serveHttp(appHost, {
-        ...(options.http.port !== undefined && { port: options.http.port }),
-        readOnly: options.readOnly ?? false,
-        dispose: async () => {},
+        port: options.http.port,
+        readOnly: options.readOnly,
       });
       options.onListening?.(server.url);
     }
@@ -398,7 +392,10 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       ...(server !== undefined ? { url: server.url } : {}),
     };
   } finally {
-    await server?.close();
-    await running.close();
+    try {
+      await server?.close();
+    } finally {
+      await running.close();
+    }
   }
 }

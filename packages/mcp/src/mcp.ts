@@ -18,6 +18,7 @@ import {
   runHeadless,
   serveInProcess,
   toRunError,
+  untilSignal,
 } from "@icicle-engine/host-node";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import {
@@ -114,34 +115,25 @@ export async function serveMcp({
     transport,
   });
 
-  let markClosed!: () => void;
-  const closed = new Promise<void>((resolve) => {
-    markClosed = resolve;
-  });
+  const ended = Promise.withResolvers<void>();
   let closing: Optional<Promise<void>>;
-  const onSignal = () => {
-    void shutdown();
-  };
   const shutdown = (): Promise<void> => {
     closing ??= (async () => {
-      process.off("SIGINT", onSignal);
-      process.off("SIGTERM", onSignal);
       try {
         await handle.close();
       } finally {
         await serving?.close();
-        markClosed();
+        ended.resolve();
       }
     })();
     return closing;
   };
-  process.once("SIGINT", onSignal).once("SIGTERM", onSignal);
   const onTransportClose = transport.onclose;
   transport.onclose = () => {
     onTransportClose?.();
     void shutdown();
   };
-  return { closed, close: shutdown };
+  return { closed: untilSignal(ended.promise, shutdown), close: shutdown };
 }
 
 /** Each method's effect, by name, as the App's rpc.discover gives it. */

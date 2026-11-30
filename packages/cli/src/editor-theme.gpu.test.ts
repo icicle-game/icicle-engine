@@ -33,19 +33,12 @@ test("an agent switches the Editor's Theme with editor.run_command: editor.state
     root: dir,
     paused: true,
     requestFrame: () => {},
+    editor: ({ connect }) =>
+      editorPlugin({ connect, preferences: createUserPreferenceStore(join(dir, "config")) }),
   });
   onTestFinished(() => appHost.close());
-  await appHost.create({
-    appId: "editor",
-    role: "editor",
-    mode: "play",
-    paused: true,
-    game: editorPlugin({
-      connect: (appId) => appHost.connect(appId),
-      preferences: createUserPreferenceStore(join(dir, "config")),
-    }),
-  });
   const editor = createInspectionClient(appHost.connect("editor"));
+  await editor.call("app.pause", {});
   const shot = async (name: string) => {
     await editor.call("app.step", {});
     await editor.call("render.ready", {});
@@ -94,19 +87,12 @@ test("an agent writes a Theme file and switches to it: editor.state lists it, th
     root: config,
     paused: true,
     requestFrame: () => {},
+    editor: ({ connect }) =>
+      editorPlugin({ connect, preferences: createUserPreferenceStore(config) }),
   });
   onTestFinished(() => appHost.close());
-  await appHost.create({
-    appId: "editor",
-    role: "editor",
-    mode: "play",
-    paused: true,
-    game: editorPlugin({
-      connect: (appId) => appHost.connect(appId),
-      preferences: createUserPreferenceStore(config),
-    }),
-  });
   const editor = createInspectionClient(appHost.connect("editor"));
+  await editor.call("app.pause", {});
   const shot = async (name: string) => {
     await editor.call("app.step", {});
     await editor.call("render.ready", {});
