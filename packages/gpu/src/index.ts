@@ -34,6 +34,7 @@ export {
   type GraphResource,
   type GraphSnapshot,
   type GraphTexture,
+  type History,
   type PassDeclaration,
   type PassKind,
   type PassResources,

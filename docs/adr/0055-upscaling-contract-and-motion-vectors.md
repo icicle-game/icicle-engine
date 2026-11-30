@@ -4,7 +4,7 @@
 
 标准契约将所有厂商差异收口在规范定义与后端适配层中：质量档位采用 6 档枚举（`nativeAA`、`ultraQuality`、`quality`、`balanced`、`performance`、`ultraPerformance`）并经 `queryOptimalResolution` 动态求取 `renderSize` 与 `recommendedMipBias`（FSR/DLSS 采用 $-\log_2(s) - 1$，XeSS 采用 $-\log_2(s)$）；亚像素相机抖动采用 1-based Halton(2,3) 居中序列（长度 $\lceil 8 s^2 \rceil$），规范化定义为渲染像素空间左上原点的几何偏移 `(jx, jy)`，在列主序右手 Reversed-Z 投影矩阵中固定施加 `P[8] -= 2*jx/rw` 与 `P[9] += 2*jy/rh`，各后端按符号表自动转换（FSR/XeSS/MetalFX 传 `+j`，DLSS/DirectSR 传 `-j`）；运动矢量固定为渲染分辨率未膨胀、无抖动 `rg16float`，存储渲染像素空间 `prevPx - currPx`（Streamline 适配层乘以 `1/renderSize`，其余厂商缩放 `(1, 1)`）；深度沿用 Reversed-Z（near=1, far=0），颜色为线性 HDR（配合可选 `preExposure`），透明粒子与动态离屏纹理通过可选 `reactiveMask`（`r8unorm`）抑制时域重影，首帧、瞬移与分辨率突变时置位 `resetHistory`。
 
-渲染侧复用两条 3D Render Path（`icicle.forwardPlus` 与 `icicle.visibilityBuffer`）共同发布的 `icicle.sceneDepth`、`icicle.sceneId` 与 `InstancePool.prevWorlds`，以单次 3 顶点全屏光栅 Pass（`icicle.motion_vectors`）通过 MRT 同时输出 `icicle.motionVectors`（`rg16float`）与 `icicle.reactiveMask`（`r8unorm`），随后由 `icicle.particles.render` 以 `max` 混合叠加粒子反应值，规避 WebGPU Core 不保证 `rg16float`/`r8unorm` 存储纹理绑定的兼容坑。`icicle.upscale` 锚定在 3D 渲染与粒子之后、`icicle.tonemap` 之前：若 `Host.upscaler` 提供可用原生后端，经 `RenderGraph.externalPass` 提交前置命令并执行原生超分；否则运行跨平台纯 WGSL FSR 2/3 时域超分（含解遮挡、邻域方差裁剪累加与 RCAS 锐化）或 FSR 1（EASU + RCAS）空间降级。`RenderGraph.render` 支持 `preserveHistory` 以保证 `render.screenshot` 与 `render.pick` 重画不翻转时域历史。
+渲染侧复用两条 3D Render Path（`icicle.forwardPlus` 与 `icicle.visibilityBuffer`）共同发布的 `icicle.sceneDepth`、`icicle.sceneId` 与 `InstancePool.prevWorlds`，以单次 3 顶点全屏光栅 Pass（`icicle.motion_vectors`）通过 MRT 同时输出 `icicle.motionVectors`（`rg16float`）与 `icicle.reactiveMask`（`r8unorm`），随后由 `icicle.particles.render` 以 `max` 混合叠加粒子反应值，规避 WebGPU Core 不保证 `rg16float`/`r8unorm` 存储纹理绑定的兼容坑。`icicle.upscale` 锚定在 3D 渲染与粒子之后、`icicle.tonemap` 之前：若 `Host.upscaler` 提供可用原生后端，经 `RenderGraph.externalPass` 提交前置命令并执行原生超分；否则运行跨平台纯 WGSL FSR 2/3 时域超分（含解遮挡、邻域方差裁剪累加与 RCAS 锐化）或 FSR 1（EASU + RCAS）空间降级。`render.screenshot`、`render.pick` 与暂停 App 的 Redraw 以 `RenderGraph.render(views, { advances: false })` 重画最后一个推进帧：读那一帧读过的 history 与上一帧矩阵，自己写的一律丢弃，所以同样的输入重画出同样的像素，下一个推进帧不受影响。每份 history 带一个 `state`（写它的那帧的矩阵等），只随推进帧提交；那帧没用到它、尺寸或格式变了，或写它的 Pass 什么都没录（例如管线还在编译），`state` 就是 `undefined`，读它的 Feature 从头开始。原生后端的历史在自己手里、无法重放，重画时不求值，改用不带历史的 WGSL 时域超分。
 
 ## Considered Options
 
@@ -17,4 +17,4 @@
 
 - `icicle.forwardPlus` 与 `icicle.visibilityBuffer` 两条 3D 路径统一将显式纹理梯度 `ddx`/`ddy` 乘以 `renderScale` 实现负 Mip Bias，无需更改采样器对象。
 - 调试绘制、`icicle.grid` 与 `icicle.view_mode` 按 `textureDimensions` 归一化读取 `sceneDepth`/`sceneId`，消除 1:1 像素假设；新增 `motionVectors` 与 `reactiveMask` 调试视图。
-- `RenderGraph` 增补 `preserveHistory` 与 `externalPass`，为桌面原生超分桥接保留零侵入接缝。
+- `RenderGraph` 增补 `advances` 与 `externalPass`，为桌面原生超分桥接保留零侵入接缝。

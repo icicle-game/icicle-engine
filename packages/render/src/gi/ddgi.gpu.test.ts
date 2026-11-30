@@ -4,6 +4,8 @@ import {
   definePlugin,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
+  type Plugin,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -11,6 +13,7 @@ import { expect, test } from "vitest";
 import { Camera, camera3d, Projection } from "../extract/camera.ts";
 import { GiRuntime, GlobalIllumination } from "../extract/gi-plugin.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
+import { defineRenderFeature } from "../extract/render-feature.ts";
 import { Renderer, readPixels } from "../extract/render-plugin.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
 import { SceneLighting } from "../extract/scene-lighting.ts";
@@ -206,16 +209,57 @@ function meanRegionRgb(
   return [r / Math.max(n, 1), g / Math.max(n, 1), b / Math.max(n, 1)];
 }
 
+/** A Plugin that copies each frame's probes out, and `states`, which reads the last frame's. */
+function probeReader() {
+  let staging: Optional<GPUBuffer>;
+  const feature = defineRenderFeature({
+    id: "test.probes",
+    create: ({ session, world }) => ({
+      id: "test.probes",
+      scope: "frame",
+      after: ["icicle.gi"],
+      setup(graph) {
+        const probes = graph.tryPublished("icicle.ddgiProbes");
+        const size = 16 * (world.resource(GiRuntime)?.ddgi?.stats().totalProbes ?? 0);
+        if (!probes) return;
+        staging ??= session.createBuffer({
+          label: "test.probes",
+          size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        const out = graph.importBuffer("test.probes", staging);
+        graph.copyPass(
+          "test.probes",
+          { reads: [[probes, "copy-src"]], writes: [[out, "copy-dst"]] },
+          (encoder, r) => encoder.copyBufferToBuffer(r.buffer(probes), r.buffer(out), size),
+        );
+        graph.output(out);
+      },
+    }),
+  });
+  return {
+    plugin: definePlugin({ name: "test.probes", register: [feature] }),
+    async states(): Promise<Float32Array> {
+      if (!staging) throw new Error("No frame published probes");
+      await staging.mapAsync(GPUMapMode.READ);
+      const states = new Float32Array(staging.getMappedRange().slice(0));
+      staging.unmap();
+      return states;
+    },
+  };
+}
+
 async function createGiTestApp(
   files: Record<string, Uint8Array | string>,
   size: [number, number] = [64, 64],
+  plugins: readonly Plugin[] = [],
 ) {
   const filesPlugin = definePlugin({
     name: "test.giFiles",
     register: [memoryAssetSource("test.giFiles", files)],
   });
   const app = createApp({
-    plugins: [RenderPlugins, ToonPlugin, InspectionPlugin, filesPlugin],
+    plugins: [RenderPlugins, ToonPlugin, InspectionPlugin, filesPlugin, ...plugins],
     workers: 1,
     configure: { "icicle.render": { width: size[0], height: size[1] } },
     host: {
@@ -224,6 +268,7 @@ async function createGiTestApp(
       canBlock: false,
       coreBudget: 1,
       gpu: navigator.gpu,
+      async writeImage() {},
     },
   });
   await app.start();
@@ -391,7 +436,8 @@ test("Chebyshev visibility prevents light leaking through a thin opaque wall and
     "bright.imaterial": pbrMat([1, 1, 1, 1], [15.0, 15.0, 15.0]),
   };
 
-  const app = await createGiTestApp(files, [48, 48]);
+  const probes = probeReader();
+  const app = await createGiTestApp(files, [48, 48], [probes.plugin]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
     const white = app.assets.load("icicle.material:white.imaterial");
@@ -476,24 +522,7 @@ test("Chebyshev visibility prevents light leaking through a thin opaque wall and
     expect(brightMean[0]).toBeGreaterThan(darkMean[0] + 60);
 
     // Read back DDGI probe state buffer to verify relocation offsets stay clamped <= 0.45 spacing and probes relocated.
-    const runtime = app.world.resource(GiRuntime);
-    const renderer = app.world.resource(Renderer);
-    expect(runtime?.ddgi).toBeDefined();
-    if (!runtime?.ddgi || !renderer) return;
-
-    const probeBuf = runtime.ddgi.probeBuffer;
-    const readBuf = renderer.session.createBuffer({
-      label: "test.ddgi.probesRead",
-      size: probeBuf.size,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const enc = renderer.session.device.createCommandEncoder();
-    enc.copyBufferToBuffer(probeBuf, 0, readBuf, 0, probeBuf.size);
-    renderer.session.device.queue.submit([enc.finish()]);
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const states = new Float32Array(readBuf.getMappedRange().slice(0));
-    readBuf.unmap();
-    readBuf.destroy();
+    const states = await probes.states();
 
     let relocatedCount = 0;
     let inactiveWithFallback = 0;
@@ -562,6 +591,69 @@ test("DDGI rendering is deterministic across repeated headless runs", async () =
   const first = await runOnce();
   const second = await runOnce();
   expect(first).toEqual(second);
+});
+
+/** An App lit only by an emissive box's GI, with none of its pipelines compiled yet. */
+async function emissiveBoxApp() {
+  const app = await createGiTestApp(
+    {
+      "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
+      "white.imaterial": pbrMat([0.85, 0.85, 0.85, 1]),
+      "amber.imaterial": pbrMat([0.9, 0.5, 0.1, 1], [4.0, 2.0, 0.2]),
+    },
+    [32, 32],
+  );
+  const mesh = app.assets.load("icicle.mesh:cube.mesh");
+  const white = app.assets.load("icicle.material:white.imaterial");
+  const amber = app.assets.load("icicle.material:amber.imaterial");
+  await app.assets.settled();
+  app.world.spawn(
+    [Transform, { translation: [0, 0, -2], scale: [4, 4, 0.5] }],
+    [MeshRenderer, { mesh, material: white }],
+  );
+  app.world.spawn(
+    [Transform, { translation: [1.2, 0.5, -0.8], scale: [0.8, 0.8, 0.8] }],
+    [MeshRenderer, { mesh, material: amber }],
+  );
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 4] }]);
+  app.world.insertResource(GlobalIllumination, {
+    ...app.world.resource(GlobalIllumination),
+    enabled: true,
+    preset: "test",
+  });
+  return { app, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("captures and picks leave GI as the Step left it", async () => {
+  const plain = await emissiveBoxApp();
+  const captured = await emissiveBoxApp();
+  for (let i = 0; i < 4; i++) {
+    const shown = await renderFrames(plain.app, 1);
+    expect(await renderFrames(captured.app, 1)).toEqual(shown);
+    const { frameIndex } = await captured.client.call("gi.stats", {});
+    await captured.client.call("render.screenshot", {});
+    await captured.client.call("render.pick", { x: 16, y: 16 });
+    expect((await captured.client.call("gi.stats", {})).frameIndex).toBe(frameIndex);
+    captured.app.redraw();
+  }
+  await plain.app.dispose();
+  await captured.app.dispose();
+});
+
+test("GI starts from scratch at the first frame its pipelines have compiled for, however many came before", async () => {
+  const [early, late] = [await emissiveBoxApp(), await emissiveBoxApp()];
+  const images = [];
+  for (const [{ app }, pending] of [
+    [early, 1],
+    [late, 9],
+  ] as const) {
+    for (let i = 0; i < pending; i++) app.step(1 / 60);
+    await app.world.resource(Renderer)?.session.pipelines.ready();
+    images.push([await renderFrames(app, 1), await renderFrames(app, 2)]);
+  }
+  expect(images[1]).toEqual(images[0]);
+  await early.app.dispose();
+  await late.app.dispose();
 });
 
 test("sunlit non-emissive red wall bounces indirect red light onto an unlit white wall and GI rebuilds cleanly after GPU device loss", async () => {
@@ -668,7 +760,8 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
     "strip.imaterial": pbrMat([1.0, 0.95, 0.85, 1], [6.0, 5.0, 3.5]),
   };
 
-  const app = await createGiTestApp(files, [64, 48]);
+  const probes = probeReader();
+  const app = await createGiTestApp(files, [64, 48], [probes.plugin]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
     const neutral = app.assets.load("icicle.material:neutral.imaterial");
@@ -730,35 +823,16 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
       debugProbeRadius: 0.16,
     });
 
-    const renderer = app.world.resource(Renderer);
-    const runtime = app.world.resource(GiRuntime);
-    if (!renderer || !runtime) throw new Error("Renderer/GiRuntime missing");
     const client = createInspectionClient(serveInspection(app));
 
-    const readProbeStates = async (): Promise<Float32Array> => {
-      const ddgi = runtime.ddgi;
-      if (!ddgi) throw new Error("DDGI missing");
-      const probeBuf = ddgi.probeBuffer;
-      const readBuf = renderer.session.createBuffer({
-        label: "test.ddgi.steadyProbes",
-        size: probeBuf.size,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const enc = renderer.session.device.createCommandEncoder();
-      enc.copyBufferToBuffer(probeBuf, 0, readBuf, 0, probeBuf.size);
-      renderer.session.device.queue.submit([enc.finish()]);
-      await readBuf.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(readBuf.getMappedRange().slice(0));
-      readBuf.unmap();
-      readBuf.destroy();
-      return out;
-    };
+    const renderer = app.world.resource(Renderer);
+    if (!renderer) throw new Error("Renderer missing");
 
     // Warm up to steady state.
     const f15 = await renderFrames(app, 15);
-    const probesA = await readProbeStates();
+    const probesA = await probes.states();
     const f50 = await renderFrames(app, 35);
-    const probesB = await readProbeStates();
+    const probesB = await probes.states();
     const f51 = await renderFrames(app, 1);
 
     // 1) Relocated probes must remain 100% stationary in a static scene (zero oscillation).

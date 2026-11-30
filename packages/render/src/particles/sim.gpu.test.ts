@@ -111,6 +111,50 @@ test("GPU particle simulator spawns exact counts, integrates gravity, and reclai
   session.device.destroy();
 });
 
+test("what an emitter spawns while the pipelines compile spawns at the first frame they have compiled for", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const sim = createParticleSimulator({ session });
+  const emitter = makeEmitter({ capacity: 32, shape: { kind: "point" } });
+  const handle = sim.allocate(emitter.capacity);
+  const graph = createRenderGraph(session, { features: [sim.feature] });
+  let spawned = 0;
+  const step = (spawnCount: number, reset = false) => {
+    const stepCount = spawned + 1;
+    const spawnSeqBase = reset ? 0 : spawned;
+    sim.setEmitter(handle, {
+      emitter,
+      world: identityWorld,
+      seed: 123,
+      spawnCount,
+      spawnSeqBase,
+      stepCount,
+      dt: 0.01,
+      elapsed: 0.01 * stepCount,
+      reset,
+    });
+    spawned = spawnSeqBase + spawnCount;
+    graph.render([]);
+  };
+  const sequence = async () => (await sim.readParticles(handle)).map((p) => p.seedRibbon & 0xfffff);
+
+  // No pipeline compiles before the first await.
+  step(20);
+  // A reset drops what the frames before it did not get to spawn.
+  step(4, true);
+  graph.render([], { advances: false });
+  step(0);
+  step(2);
+  expect(await sequence()).toEqual([]);
+  await sim.ready();
+  step(3);
+  expect(await sequence()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  step(1);
+  expect(await sequence()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+  sim.destroy();
+  session.device.destroy();
+});
+
 test("GPU particle simulation is bit-exact deterministic across independent runs for all shapes and curl noise", async () => {
   const runOnce = async () => {
     const session = await createGpuSession(navigator.gpu);
@@ -416,7 +460,7 @@ test("Global SDF collision bounces particles against scene geometry", async () =
     resolution: 32,
     cascadeRadii: [6],
   });
-  globalSdf.update({ cameraPos: [0, 0, 0], frameIndex: 0 });
+  globalSdf.update({ cameraPos: [0, 0, 0] });
   await globalSdf.ready();
 
   const sim = createParticleSimulator({ session });

@@ -177,7 +177,6 @@ export {
   createDdgi,
   type Ddgi,
   type DdgiFrameParams,
-  type DdgiGraphHandles,
   type DdgiOptions,
   type DdgiStats,
   type GiPreset,

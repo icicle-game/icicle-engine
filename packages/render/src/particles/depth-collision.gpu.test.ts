@@ -166,10 +166,10 @@ async function createDepthScene(options: { wallZ?: number; size?: number } = {})
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
   });
 
-  async function renderFrame() {
+  async function renderFrame(views: readonly CameraView[] = [view], advances = true) {
     device.pushErrorScope("validation");
     sim.setDepthHistoryCamera(depthCameraFromView(view));
-    graph.render([view]);
+    graph.render(views, { advances });
     const err = await device.popErrorScope();
     if (err) throw new Error(`WebGPU validation error: ${err.message}`);
     await device.queue.onSubmittedWorkDone();
@@ -480,8 +480,9 @@ test("depthBuffer collision handles frame 0, non-sim redraws, resize, and zero-o
   // First step right after resize had invalid previous depth -> did not collide yet (vz remains -6).
   expect(afterResizeFirst[0]?.vz).toBeCloseTo(-6, 3);
 
-  // Non-sim redraw (no setEmitter called -> !pendingSim): must preserve history without destroying it!
-  await scene.renderFrame();
+  // A redraw, with the View or of a Window without it, must not touch the history.
+  await scene.renderFrame(undefined, false);
+  await scene.renderFrame([], false);
 
   // Next sim step spawns a fresh particle at z=0.2 moving toward wall -> uses preserved 48x48 depth history!
   scene.sim.setEmitter(h, {

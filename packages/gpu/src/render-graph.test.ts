@@ -297,11 +297,97 @@ test("a history texture reads in each frame what the previous frame wrote, and i
     "render main/accumulate [main/accum#0 clear/store]",
     "reads main/accum#1",
   ]);
+  const usage = ["TEXTURE_BINDING", "RENDER_ATTACHMENT"];
   expect(graph.snapshot().resources.map((r) => [r.name, r.kind, r.usage])).toEqual([
     ["main/target", "imported", ["COPY_SRC", "RENDER_ATTACHMENT"]],
-    ["main/accum (previous)", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
-    ["main/accum", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
+    ["main/accum (previous)", "history", usage],
+    ["main/accum", "history", usage],
   ]);
+});
+
+/** Accumulates one texture a frame, with the frame's number as the state it keeps. */
+function accumulation() {
+  const { session, created } = fakeSession();
+  const opts = { frame: 0, compiled: true, size: [8, 4] as [number, number] };
+  const seen: { previous: string; current: string; state: unknown; advances: boolean }[] = [];
+  const graph = createRenderGraph(session, {
+    features: [
+      {
+        id: "test.accumulate",
+        setup(graph) {
+          const { advances } = graph;
+          const { previous, current, state } = graph.history(
+            "accum",
+            { format: "rgba16float", size: opts.size },
+            opts.frame,
+          );
+          const reads = [[previous, "sampled"]] as const;
+          graph.computePass("accumulate", { reads, writes: [[current, "storage"]] }, (pass, r) => {
+            const label = (t: GraphTexture) => r.texture(t).label;
+            seen.push({ previous: label(previous), current: label(current), state, advances });
+            if (opts.compiled) pass.dispatchWorkgroups(1);
+          });
+        },
+      },
+      { id: "test.other", setup() {} },
+    ],
+  });
+  const render = (next: Partial<typeof opts> & { advances?: boolean; feature?: string } = {}) => {
+    const { advances, feature = "test.accumulate", ...rest } = next;
+    Object.assign(opts, { frame: opts.frame + 1, compiled: true }, rest);
+    graph.render([view([feature])], advances === undefined ? {} : { advances });
+    return seen.at(-1);
+  };
+  return { render, created };
+}
+
+test("a history hands each frame the state the frame that wrote `previous` kept with it", () => {
+  const { render } = accumulation();
+  expect(render()?.state).toBeUndefined();
+  expect(render()?.state).toBe(1);
+  expect(render()?.state).toBe(2);
+});
+
+test("a history has no state after a frame whose writing pass recorded nothing, such as while its pipeline compiles", () => {
+  const { render } = accumulation();
+  render();
+  expect(render({ compiled: false })?.state).toBe(1);
+  expect(render()?.state).toBeUndefined();
+  expect(render()?.state).toBe(3);
+});
+
+test("a history has no state after a frame that did not use it, or at another size", () => {
+  const { render } = accumulation();
+  render();
+  render({ feature: "test.other" });
+  expect(render()?.state).toBeUndefined();
+  expect(render()?.state).toBe(3);
+  expect(render({ size: [16, 8] })?.state).toBeUndefined();
+  expect(render()?.state).toBe(5);
+});
+
+test("a redraw reads the history its frame read and commits nothing", () => {
+  const { render, created } = accumulation();
+  render();
+  const frame = render();
+  expect(frame).toMatchObject({ previous: "main/accum#1", state: 1, advances: true });
+
+  const kept = created.filter((t) => t.label.startsWith("main/accum#"));
+  for (const compiled of [true, false]) {
+    const redraw = render({ advances: false, compiled, frame: 50 });
+    expect(redraw).toMatchObject({ previous: "main/accum#1", state: 1, advances: false });
+    expect(redraw?.current).not.toBe(frame?.current);
+  }
+  render({ advances: false, feature: "test.other" });
+  expect(render({ advances: false, size: [16, 8] })?.state).toBeUndefined();
+  expect(created.filter((t) => !t.destroyed)).toEqual(kept);
+
+  expect(render({ frame: 3, size: [8, 4] })).toEqual({
+    previous: frame?.current,
+    current: frame?.previous,
+    state: 2,
+    advances: true,
+  });
 });
 
 const feedback: RenderFeature = {

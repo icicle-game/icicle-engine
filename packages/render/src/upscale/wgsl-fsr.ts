@@ -1,4 +1,3 @@
-import type { Optional } from "@icicle-engine/core";
 import {
   type Access,
   type GpuSession,
@@ -279,7 +278,6 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
 /** Per-frame dispatch arguments for the pure WGSL temporal upscaler. */
 export interface WgslFsrDispatch {
-  readonly viewId?: Optional<string>;
   readonly color: GraphTexture;
   readonly depth: GraphTexture;
   readonly motionVectors: GraphTexture;
@@ -318,9 +316,6 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
     addressModeV: "clamp-to-edge",
   });
   const sharedRcas = rcas ?? createWgslRcas(session);
-  // Track which views have actually executed a compiled accumulation pass so a resetHistory frame
-  // skipped during async pipeline compilation is re-applied on the first real compiled frame.
-  const seededViews = new Set<string>();
 
   return {
     warmUp() {
@@ -339,11 +334,6 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
         size: [dw, dh],
       });
 
-      const viewKey = `${dispatch.viewId ?? "default"}:${dw}x${dh}`;
-      if (dispatch.resetHistory) seededViews.delete(viewKey);
-      const effectiveReset = dispatch.resetHistory || !seededViews.has(viewKey);
-      if (accumulatePipe.pipeline) seededViews.add(viewKey);
-
       const data = new ArrayBuffer(48);
       const floats = new Float32Array(data);
       const uints = new Uint32Array(data);
@@ -355,7 +345,7 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
       floats[5] = dispatch.jitterPx[1];
       floats[6] = 1 / Math.max(1, dw);
       floats[7] = 1 / Math.max(1, dh);
-      uints[8] = effectiveReset ? 1 : 0;
+      uints[8] = dispatch.resetHistory || !history.state ? 1 : 0;
       uints[9] = 0;
       uints[10] = 0;
       uints[11] = 0;

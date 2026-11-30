@@ -37,7 +37,8 @@ function cameraParamsFromProjection(projection: readonly number[]): {
  * particles, and before `icicle.tonemap`.
  *
  * - Zero overhead when upscaling is disabled on a View (adds no passes and publishes nothing).
- * - Uses `Host.upscaler` via `graph.externalPass` when supported and selected.
+ * - Uses `Host.upscaler` via `graph.externalPass` when supported and selected. A redraw runs `wgsl-fsr`
+ *   from no history in its place: a native context keeps its own, which every evaluation advances.
  * - Falls back seamlessly to `wgsl-fsr` (or runs `wgsl-fsr1` when requested) on pure WebGPU Hosts.
  */
 export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeature {
@@ -90,7 +91,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
     before: ["icicle.tonemap"],
     publishes: ["icicle.upscaledColor"],
     setup(graph, context) {
-      pruneInactiveContexts();
+      if (graph.advances) pruneInactiveContexts();
       const view = cameraView(context);
       const cfg = view.upscaling;
       if (!cfg || cfg.backend === "none") {
@@ -112,7 +113,8 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
         ? `${session.generation}:${upscaler.kind}:${renderSize[0]}x${renderSize[1]}:${displaySize[0]}x${displaySize[1]}:${cfg.quality}`
         : "";
       const useNative = Boolean(
-        upscaler &&
+        graph.advances &&
+          upscaler &&
           upscaler.kind === cfg.backend &&
           upscaler.isSupported(adapterInfo) &&
           failedNativeKeys.get(view.id) !== nativeKey,
@@ -142,6 +144,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
             };
             nativeContexts.set(view.id, entry);
             contextReset = true;
+            fsr.warmUp();
           } catch {
             failedNativeKeys.set(view.id, nativeKey);
             createdOk = false;
@@ -219,7 +222,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           graph.publish("icicle.upscaledColor", output);
           return;
         }
-      } else {
+      } else if (graph.advances) {
         destroyNativeFor(view.id);
       }
 
@@ -231,7 +234,6 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
       }
 
       const out = fsr.encode(graph, {
-        viewId: view.id,
         color: sceneColor,
         depth: sceneDepth,
         motionVectors,

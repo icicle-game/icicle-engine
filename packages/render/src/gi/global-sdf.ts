@@ -38,10 +38,11 @@ export interface GlobalSdfOptions {
 export interface GlobalSdfUpdateParams {
   readonly cameraPos: readonly [number, number, number];
   readonly cameraForward?: Optional<readonly [number, number, number]>;
-  readonly frameIndex: number;
 }
 
 export interface GlobalSdfGraphHandles {
+  /** Whether the volumes hold this frame's scene; false while the pipeline that fills them compiles. */
+  readonly compiled: boolean;
   readonly sdf: GraphTexture;
   readonly surface: GraphTexture;
   readonly uniforms: GraphBuffer;
@@ -54,7 +55,7 @@ export interface GlobalSdf {
   readonly sdfTexture: GPUTexture;
   readonly surfaceTexture: GPUTexture;
   readonly uniformBuffer: GPUBuffer;
-  /** Updates camera origin snapping and frame index for the next dispatch. */
+  /** Updates camera origin snapping for the next dispatch. */
   update(params: GlobalSdfUpdateParams): void;
   /** Reconfigures cascade count, resolution or radii, recreating 3D textures as needed. */
   reconfigure(config: {
@@ -201,7 +202,6 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   let cascadeRadii = normalizeRadii(cascadeCount, options.cascadeRadii);
   let cameraPos: readonly [number, number, number] = [0, 0, 0];
   let cameraForward: readonly [number, number, number] = [0, 0, 0];
-  let frameIndex = 0;
 
   const libraries = new ShaderLibraries();
   libraries.register(instancePoolLibrary);
@@ -293,7 +293,6 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     u32[0] = cascadeCount;
     u32[1] = resolution;
     u32[2] = instances.length;
-    u32[3] = frameIndex >>> 0;
     for (let c = 0; c < 4; c++) {
       const radius = cascadeRadii[Math.min(c, cascadeRadii.length - 1)] ?? DEFAULT_RADII[c] ?? 8;
       const voxelSize = (2 * radius) / resolution;
@@ -372,7 +371,12 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
       graph.output(sdfTex);
       graph.output(surfTex);
     }
-    return { sdf: sdfTex, surface: surfTex, uniforms };
+    return {
+      compiled: injectPipe.pipeline !== undefined,
+      sdf: sdfTex,
+      surface: surfTex,
+      uniforms,
+    };
   }
 
   return {
@@ -395,7 +399,6 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     update(params) {
       cameraPos = params.cameraPos;
       cameraForward = params.cameraForward ?? [0, 0, 0];
-      frameIndex = params.frameIndex;
     },
     reconfigure(config) {
       const nextCount = Math.max(1, Math.min(4, config.cascadeCount));

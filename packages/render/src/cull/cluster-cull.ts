@@ -764,14 +764,13 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
 }
 `;
 
-interface PrevViewHistory {
+/** The View an HZB was built from. */
+interface HzbView {
   readonly viewFromWorld: number[];
   readonly projection: number[];
   readonly cameraPos: [number, number, number];
   readonly zNear: number;
   readonly isOrtho: boolean;
-  readonly hzbWidth: number;
-  readonly hzbHeight: number;
 }
 
 function projectionInfo(p: readonly number[]): {
@@ -928,7 +927,6 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       lastFeedbackCount: number;
     }
   >();
-  const history = new Map<string, PrevViewHistory>();
 
   function getUniformBuffer(viewId: string): GPUBuffer {
     let buf = uniformBuffers.get(viewId);
@@ -988,16 +986,26 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     setupPass1(graph, frame) {
       const { width, height, bucketCount, totalCapacity } = frame;
       const hzbDims = hzbDimensions(width, height);
-      const { previous: prevHzb, current: currentHzb } = graph.history("icicle.hzb", {
-        format: "r32float",
-        size: [hzbDims.width, hzbDims.height],
-        mipLevelCount: hzbDims.mipLevelCount,
-      });
-
-      const prev = history.get(frame.viewId);
-      const hzbValid =
-        prev !== undefined && prev.hzbWidth === hzbDims.width && prev.hzbHeight === hzbDims.height;
       const curProj = projectionInfo(frame.projection);
+      const {
+        previous: prevHzb,
+        current: currentHzb,
+        state: prev,
+      } = graph.history<HzbView>(
+        "icicle.hzb",
+        {
+          format: "r32float",
+          size: [hzbDims.width, hzbDims.height],
+          mipLevelCount: hzbDims.mipLevelCount,
+        },
+        {
+          viewFromWorld: [...frame.viewFromWorld],
+          projection: [...frame.projection],
+          cameraPos: [frame.cameraPos[0], frame.cameraPos[1], frame.cameraPos[2]],
+          zNear: curProj.zNear,
+          isOrtho: curProj.isOrtho,
+        },
+      );
 
       // Compute total clusters across all instances to bound chunk/occluded/feedback scratch space.
       const feedbackPageCount = geometry.usedPages;
@@ -1036,7 +1044,7 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       const flags =
         (curProj.isOrtho ? FLAG_IS_ORTHO : 0) |
         ((prev ? prev.isOrtho : curProj.isOrtho) ? FLAG_PREV_IS_ORTHO : 0) |
-        (hzbValid ? FLAG_HZB_VALID : 0) |
+        (prev ? FLAG_HZB_VALID : 0) |
         (enableOcclusion ? FLAG_ENABLE_OCCLUSION : 0) |
         (enableConeCull ? FLAG_ENABLE_CONE : 0) |
         (enableLodCut ? FLAG_ENABLE_LOD : 0);
@@ -1067,17 +1075,6 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       u32[142] = feedbackBaseWord;
       u32[143] = feedbackPageCount;
       device.queue.writeBuffer(uBuf, 0, words);
-
-      // Update stored history for the next frame.
-      history.set(frame.viewId, {
-        viewFromWorld: [...frame.viewFromWorld],
-        projection: [...frame.projection],
-        cameraPos: [frame.cameraPos[0], frame.cameraPos[1], frame.cameraPos[2]],
-        zNear: curProj.zNear,
-        isOrtho: curProj.isOrtho,
-        hzbWidth: hzbDims.width,
-        hzbHeight: hzbDims.height,
-      });
 
       const cullUniforms = graph.importBuffer("icicle.cullUniforms", uBuf);
       const cullWork = graph.importBuffer("icicle.cullWork", workEntry.buffer);

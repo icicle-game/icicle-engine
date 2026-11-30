@@ -861,7 +861,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         const dst = resources.texture(curDepthH);
         if (src.width !== dst.width || src.height !== dst.height) return;
         encoder.copyTextureToTexture({ texture: src }, { texture: dst }, [src.width, src.height]);
-        simulator.markDepthHistoryWritten(context.id, src.width, src.height);
       },
     );
   }

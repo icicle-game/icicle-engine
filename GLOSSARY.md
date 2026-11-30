@@ -490,12 +490,16 @@ _Avoid_: Extension, Enhancement tier
 一帧 GPU 工作的描述：要跑哪些 Pass、它们读写哪些 Graph Resource；每帧重建。
 _Avoid_: Frame graph, Render node graph
 
+**Advancing Frame**:
+接着上一帧往下走的一帧：它写下的 history 由下一帧读取。每个 Step 最多一帧；截图、拾取和 Redraw 重画最后一个 Advancing Frame，读它读过的 history，什么都不留下。
+_Avoid_: Real frame, Committed frame
+
 **Pass**:
 Render Graph 里的一个 GPU 工作单元，类型为 raster、compute 或 copy 之一，并声明它读写的 Graph Resource。
 _Avoid_: Node, Render pass（留给 WebGPU 的同名对象）, Subpass
 
 **Graph Resource**:
-Pass 通过不透明句柄引用的纹理或 buffer；分为 transient（只活在本帧、归 Render Graph 管）、imported（归图外部管）和 history（从上一帧带过来）三种。
+Pass 通过不透明句柄引用的纹理或 buffer；分为 transient（只活在本帧、归 Render Graph 管）、imported（归图外部管）和 history（从上一个 Advancing Frame 带过来）三种。
 _Avoid_: Slot, Render target（泛指时）, Attachment
 
 **Graph Output**:

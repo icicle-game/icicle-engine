@@ -1197,7 +1197,6 @@ export interface ParticleSimulator {
   setEmitter(handle: ParticleEmitterHandle, params: ParticleEmitterFrameParams): void;
   setForceFields(fields: readonly ParticleForceFieldInput[]): void;
   setDepthHistoryCamera(camera: Optional<DepthHistoryCamera>): void;
-  markDepthHistoryWritten(viewId: string, width: number, height: number): void;
   readCounters(handle: ParticleEmitterHandle): Promise<ParticleCounterSnapshot>;
   readParticles(handle: ParticleEmitterHandle): Promise<ReadbackParticle[]>;
   ready(): Promise<void>;
@@ -1224,6 +1223,9 @@ interface EmitterSlotState {
   needsInit: boolean;
   isRibbon: boolean;
   hasDepthCollision: boolean;
+  /** How many particles its config spawns, and how many of those it still owes the next one. */
+  spawnCount: number;
+  unspawned: number;
 }
 
 function packEmitterConfig(
@@ -1438,8 +1440,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   const DEPTH_COL_UNIFORM_BYTES = 176; // 2 * mat4x4f + 3 * vec4f
   const depthColCpu = new Float32Array(DEPTH_COL_UNIFORM_BYTES / 4);
   let currentDepthCamera: Optional<DepthHistoryCamera>;
-  let prevDepthCamera: Optional<DepthHistoryCamera>;
-  let wroteDepthDims: Optional<readonly [number, number]>;
   let activeDepthTarget: Optional<DepthHistoryTarget>;
 
   const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
@@ -1683,6 +1683,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       needsInit: true,
       isRibbon: false,
       hasDepthCollision: false,
+      spawnCount: 0,
+      unspawned: 0,
     });
     return handle;
   }
@@ -1705,13 +1707,22 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     slot.topoDepth = params.emitter.topoDepth;
     slot.isRibbon = params.emitter.render.mode === "ribbon";
     slot.hasDepthCollision = params.emitter.update.collision.mode === "depthBuffer";
-    if (params.reset) slot.needsInit = true;
+    if (params.reset) {
+      slot.needsInit = true;
+      slot.unspawned = 0;
+    }
+    const unspawned = Math.min(slot.unspawned, handle.capacity);
+    slot.spawnCount = params.spawnCount + unspawned;
     packEmitterConfig(
       configF32,
       configU32,
       (handle.emitterSlot * EMITTER_CONFIG_BYTES) / 4,
       handle,
-      params,
+      {
+        ...params,
+        spawnCount: slot.spawnCount,
+        spawnSeqBase: params.spawnSeqBase - unspawned,
+      },
     );
     configsDirty = true;
     pendingSim = true;
@@ -1719,11 +1730,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
 
   function setDepthHistoryCamera(camera: Optional<DepthHistoryCamera>): void {
     currentDepthCamera = camera;
-  }
-
-  function markDepthHistoryWritten(viewId: string, width: number, height: number): void {
-    if (viewId !== activeDepthTarget?.viewId) return;
-    wroteDepthDims = [width, height];
   }
 
   function anyDepthCollision(): boolean {
@@ -1777,14 +1783,9 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     ],
     setup(graph: GraphBuilder) {
       if (activeEmitters.size === 0) {
-        wroteDepthDims = undefined;
-        prevDepthCamera = undefined;
         activeDepthTarget = undefined;
         return;
       }
-
-      const prevWroteDims = wroteDepthDims;
-      wroteDepthDims = undefined;
 
       const hasDepthCol = anyDepthCollision();
       const depthCam =
@@ -1795,20 +1796,21 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
           ? currentDepthCamera
           : undefined;
       let prevDepthH: Optional<GraphTexture>;
-      let curDepthH: Optional<GraphTexture>;
+      let prevDepthCamera: Optional<DepthHistoryCamera>;
       if (depthCam) {
-        const hist = graph.history("icicle.particleDepthHistory", {
-          format: "depth32float",
-          size: [depthCam.width, depthCam.height],
-        });
+        const hist = graph.history(
+          "icicle.particleDepthHistory",
+          { format: "depth32float", size: [depthCam.width, depthCam.height] },
+          depthCam,
+        );
         prevDepthH = hist.previous;
-        curDepthH = hist.current;
+        prevDepthCamera = hist.state;
         activeDepthTarget = {
           viewId: depthCam.viewId,
           width: depthCam.width,
           height: depthCam.height,
         };
-        graph.publish("icicle.particleDepthHistory", curDepthH);
+        graph.publish("icicle.particleDepthHistory", hist.current);
       } else {
         activeDepthTarget = undefined;
       }
@@ -1820,39 +1822,17 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       const configsH = graph.importBuffer("particleConfigs", arena.configs.buffer);
       const eventsH = graph.importBuffer("particleEvents", arena.events.buffer);
 
-      // Re-renders without a new Extract (e.g. render.screenshot / pick) republish buffers without re-simulating.
-      if (!pendingSim) {
-        if (prevDepthH && curDepthH) {
-          // Keep the history pair's usage mask identical across redraws so RenderGraph does not recreate it.
-          graph.copyPass(
-            "particles.depthHistoryKeep",
-            {
-              reads: [[prevDepthH, "sampled"]],
-              writes: [[curDepthH, "copy-dst"]],
-            },
-            () => {},
-          );
-        }
-        graph.publish("icicle.particlePool", particlesH);
-        graph.publish("icicle.particleLists", listsH);
-        graph.publish("icicle.particleCounters", countersH);
-        graph.publish("icicle.particleIndirect", indirectH);
-        graph.publish("icicle.particleConfigs", configsH);
-        return;
-      }
+      graph.publish("icicle.particlePool", particlesH);
+      graph.publish("icicle.particleLists", listsH);
+      graph.publish("icicle.particleCounters", countersH);
+      graph.publish("icicle.particleIndirect", indirectH);
+      graph.publish("icicle.particleConfigs", configsH);
 
-      const depthValid = Boolean(
-        prevDepthH &&
-          depthCam &&
-          prevDepthCamera &&
-          prevWroteDims &&
-          prevWroteDims[0] === depthCam.width &&
-          prevWroteDims[1] === depthCam.height &&
-          prevDepthCamera.width === depthCam.width &&
-          prevDepthCamera.height === depthCam.height,
-      );
+      // A capture redraws what the last Extract's simulation left.
+      if (!pendingSim) return;
+
       depthColCpu.fill(0);
-      if (depthValid && prevDepthCamera) {
+      if (prevDepthCamera) {
         depthColCpu.set(prevDepthCamera.clipFromWorld, 0);
         depthColCpu.set(prevDepthCamera.worldFromClip, 16);
         depthColCpu[32] = prevDepthCamera.cameraPos[0];
@@ -1869,7 +1849,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
         depthColCpu[43] = 0.0;
       }
       device.queue.writeBuffer(depthCollisionUniform, 0, depthColCpu);
-      prevDepthCamera = depthCam;
 
       // Optional Global SDF collision handles published by `icicle.gi`.
       const sdfTexH = graph.tryPublished("icicle.globalSdf");
@@ -1946,7 +1925,10 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
           const pInit = pipeInitDead.pipeline;
           const pSpawn = pipeSpawn.pipeline;
           const pSim = pipeSimulate.pipeline;
-          if (!pPrepSpawn || !pPrepSim || !pFinalize || !pInit || !pSpawn || !pSim) return;
+          if (!pPrepSpawn || !pPrepSim || !pFinalize || !pInit || !pSpawn || !pSim) {
+            for (const slot of activeList) slot.unspawned = slot.spawnCount;
+            return;
+          }
 
           const pBuf = resources.buffer(particlesH);
           const lBuf = resources.buffer(listsH);
@@ -2077,16 +2059,12 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
           pass.setPipeline(pFinalize);
           pass.setBindGroup(0, controlGroup, [0]);
           pass.dispatchWorkgroups(ctrlWg);
+          for (const slot of activeList) slot.unspawned = 0;
           pendingSim = false;
         },
       );
 
       graph.output(countersH);
-      graph.publish("icicle.particlePool", particlesH);
-      graph.publish("icicle.particleLists", listsH);
-      graph.publish("icicle.particleCounters", countersH);
-      graph.publish("icicle.particleIndirect", indirectH);
-      graph.publish("icicle.particleConfigs", configsH);
     },
   };
 
@@ -2222,7 +2200,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     setEmitter,
     setForceFields,
     setDepthHistoryCamera,
-    markDepthHistoryWritten,
     readCounters,
     readParticles,
     async ready() {

@@ -17,6 +17,7 @@ import { createGpuSession } from "@icicle-engine/gpu";
 import { describe, expect, test, vi } from "vitest";
 import { camera3d } from "../extract/camera.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
+import { Renderer, readPixels } from "../extract/render-plugin.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
 import { RenderViews } from "../extract/views.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -114,6 +115,33 @@ async function startScene(options?: {
   app.step(1 / 60);
   return { app, client, cam, red, blue, images };
 }
+
+const nativeUpscaler: Omit<NativeUpscaler, "createContext"> = {
+  kind: "xess",
+  capabilities: {
+    kind: "xess",
+    displayName: "Mock Native Upscaler",
+    temporal: true,
+    supportsDynamicResolution: true,
+    supportsReactiveMask: true,
+    supportsExposureTexture: false,
+    supportsAutoExposure: false,
+    supportsSharpness: true,
+    preservesAlpha: true,
+    requiresCameraParams: true,
+  },
+  isSupported: () => true,
+  queryOptimalResolution: ({ outputWidth, outputHeight }) => ({
+    renderWidth: Math.max(1, Math.round(outputWidth * 0.5)),
+    renderHeight: Math.max(1, Math.round(outputHeight * 0.5)),
+    minRenderWidth: 1,
+    minRenderHeight: 1,
+    maxRenderWidth: outputWidth,
+    maxRenderHeight: outputHeight,
+    recommendedMipBias: -1,
+    jitterPhaseCount: 16,
+  }),
+};
 
 function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
   let sum = 0;
@@ -260,30 +288,8 @@ describe("upscaling pipeline", () => {
 
     let clearPipe: Optional<GPUComputePipeline>;
     const mockNative: NativeUpscaler = {
-      kind: "xess",
-      capabilities: {
-        kind: "xess",
-        displayName: "Mock Native Upscaler",
-        temporal: true,
-        supportsDynamicResolution: true,
-        supportsReactiveMask: true,
-        supportsExposureTexture: false,
-        supportsAutoExposure: false,
-        supportsSharpness: true,
-        preservesAlpha: true,
-        requiresCameraParams: true,
-      },
+      ...nativeUpscaler,
       isSupported: () => supported,
-      queryOptimalResolution: ({ outputWidth, outputHeight }) => ({
-        renderWidth: Math.max(1, Math.round(outputWidth * 0.5)),
-        renderHeight: Math.max(1, Math.round(outputHeight * 0.5)),
-        minRenderWidth: 1,
-        minRenderHeight: 1,
-        maxRenderWidth: outputWidth,
-        maxRenderHeight: outputHeight,
-        recommendedMipBias: -1,
-        jitterPhaseCount: 16,
-      }),
       createContext(device, config) {
         deviceRef = device;
         createdConfigs.push(config);
@@ -449,6 +455,62 @@ describe("upscaling pipeline", () => {
     await app.dispose();
   });
 
+  test("captures and Redraws under motion show exactly the frame the Step rendered, and change nothing the next Step renders", async () => {
+    const plain = await startScene();
+    const captured = await startScene();
+    for (const { app, client } of [plain, captured]) {
+      await client.call("render.set_upscaling", {
+        enabled: true,
+        backend: "wgsl-fsr",
+        renderScale: 0.5,
+      });
+      app.step(1 / 60);
+      await client.call("render.ready", {});
+    }
+    const shows = ({ app }: typeof plain) => {
+      const { session } = app.world.resource(Renderer) as Renderer;
+      const target = app.world.resource(RenderViews)?.targets.windows.get("main");
+      return readPixels(session, target as GPUTexture, [0, 0, 64, 64]);
+    };
+    for (let i = 0; i < 6; i++) {
+      for (const { app, cam, red } of [plain, captured]) {
+        app.world.insert(cam, Transform, { translation: [0.15 * i, 0, 4] });
+        app.world.insert(red, Transform, { translation: [-0.8, 0.2 * i, 0], scale: [0.6, 0.8, 1] });
+        app.step(1 / 60);
+      }
+      const shown = await shows(plain);
+      expect(meanAbsDiff(await shows(captured), shown)).toBe(0);
+      await captured.client.call("render.pick", { x: 32, y: 32 });
+      await captured.client.call("render.screenshot", { path: "moving.png" });
+      expect(meanAbsDiff(captured.images.get("moving.png")?.data as Uint8Array, shown)).toBe(0);
+      captured.app.redraw();
+      expect(meanAbsDiff(await shows(captured), shown)).toBe(0);
+    }
+    await plain.app.dispose();
+    await captured.app.dispose();
+  });
+
+  test("a capture leaves the native upscaler's own history alone", async () => {
+    const evaluate = vi.fn(() => true);
+    const createContext = vi.fn(() => ({ evaluate, destroy() {} }));
+    const { app, client } = await startScene({
+      upscaler: { ...nativeUpscaler, createContext },
+    });
+    await client.call("render.set_upscaling", { enabled: true, quality: "performance" });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    const evaluated = evaluate.mock.calls.length;
+    const shot = await client.call("render.screenshot", {});
+    expect(shot.likelyBlank).toBe(false);
+    await client.call("render.pick", { x: 32, y: 32 });
+    expect(evaluate).toHaveBeenCalledTimes(evaluated);
+    app.step(1 / 60);
+    expect(evaluate).toHaveBeenCalledTimes(evaluated + 1);
+    expect(createContext).toHaveBeenCalledTimes(1);
+    await app.dispose();
+  });
+
   test("the fallback dispatch's uniform belongs to the session, which frees it when it is disposed", async () => {
     const { device } = await createGpuSession(navigator.gpu);
     const session = await createGpuSession(device);
@@ -473,30 +535,7 @@ describe("upscaling pipeline", () => {
     const evalCalls = { value: 0 };
 
     const makeMock = (): NativeUpscaler => ({
-      kind: "xess",
-      capabilities: {
-        kind: "xess",
-        displayName: "Unbound Native Upscaler",
-        temporal: true,
-        supportsDynamicResolution: true,
-        supportsReactiveMask: true,
-        supportsExposureTexture: false,
-        supportsAutoExposure: false,
-        supportsSharpness: false,
-        preservesAlpha: false,
-        requiresCameraParams: true,
-      },
-      isSupported: () => true,
-      queryOptimalResolution: ({ outputWidth, outputHeight }) => ({
-        renderWidth: Math.max(1, Math.round(outputWidth * 0.5)),
-        renderHeight: Math.max(1, Math.round(outputHeight * 0.5)),
-        minRenderWidth: 1,
-        minRenderHeight: 1,
-        maxRenderWidth: outputWidth,
-        maxRenderHeight: outputHeight,
-        recommendedMipBias: -1,
-        jitterPhaseCount: 16,
-      }),
+      ...nativeUpscaler,
       createContext: () => ({
         evaluate() {
           evalCalls.value++;

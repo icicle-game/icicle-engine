@@ -36,8 +36,10 @@ export type Access = readonly [GraphTexture, TextureUsage] | readonly [GraphBuff
 
 export interface TextureDescriptor {
   readonly format: GPUTextureFormat;
-  /** Width and height; the View's size when omitted. */
-  readonly size?: readonly [number, number];
+  /** Width, height and array layers, 1 when omitted; the View's size when omitted whole. */
+  readonly size?:
+    | readonly [width: number, height: number]
+    | readonly [width: number, height: number, layers: number];
   /** Number of mip levels; 1 when omitted. */
   readonly mipLevelCount?: Optional<number>;
   /** The value the first pass rendering to it clears it to; zero, or depth 1, when omitted. */
@@ -79,8 +81,27 @@ export interface ViewContext {
   readonly options: Readonly<Record<string, unknown>>;
 }
 
+/** A resource carried across frames, and what goes with it. */
+export interface History<R extends GraphResource, S> {
+  /** What `current` held at the end of the last advancing frame; meaningless while `state` is undefined. */
+  readonly previous: R;
+  /** This frame's contents, a Graph Output; a redraw's are dropped with it. */
+  readonly current: R;
+  /**
+   * The `state` of the frame that wrote `previous`, such as the matrices it drew with. Undefined
+   * when the last advancing frame did not use this history at this size and format, or no pass
+   * that writes it recorded a draw, dispatch or copy, as while its pipeline compiles.
+   */
+  readonly state: Optional<S>;
+}
+
 /** What a Render Feature uses to add resources and passes to one View of the frame. */
 export interface GraphBuilder {
+  /**
+   * Whether the next frame starts from this one. False for a redraw of the last advancing frame,
+   * such as a capture's: it reads the history that frame read and leaves nothing behind.
+   */
+  readonly advances: boolean;
   /** A transient texture: the graph creates it with the usage its passes declare, and pools it. */
   createTexture(name: string, descriptor: TextureDescriptor): GraphTexture;
   /** A transient buffer: the graph creates it with the usage its passes declare, and pools it. */
@@ -94,14 +115,17 @@ export interface GraphBuilder {
   importTexture(name: string, texture: GPUTexture): GraphTexture;
   /** A buffer the caller owns, such as an instance pool or a read-back buffer. */
   importBuffer(name: string, buffer: GPUBuffer): GraphBuffer;
-  /**
-   * A texture carried across frames: `previous` holds what `current` held at the end of the last
-   * frame (zeros in the first). `current` is a Graph Output.
-   */
-  history(
+  /** A texture or buffer carried across frames, with the `state` that goes with it. */
+  history<S = true>(
     name: string,
     descriptor: TextureDescriptor,
-  ): { readonly previous: GraphTexture; readonly current: GraphTexture };
+    state?: S,
+  ): History<GraphTexture, S>;
+  history<S = true>(
+    name: string,
+    descriptor: { readonly size: number },
+    state?: S,
+  ): History<GraphBuffer, S>;
   /** Marks a resource as a Graph Output, so the passes it depends on are not culled. */
   output(resource: GraphResource): void;
   publish(name: string, resource: GraphResource): void;
@@ -207,18 +231,14 @@ export interface RenderGraphOptions {
 export interface RenderFrameOptions {
   readonly stats?: Optional<FrameStatsCollector>;
   readonly step?: Optional<number>;
-  /**
-   * Keeps all cross-frame history textures unflipped and intact (used by capture/pick redraws so
-   * temporal buffers are never corrupted).
-   */
-  readonly preserveHistory?: Optional<boolean>;
+  /** False to redraw the last advancing frame, as `GraphBuilder.advances` describes; true by default. */
+  readonly advances?: Optional<boolean>;
 }
 
 export interface RenderGraph {
   /**
    * Builds, compiles and executes one frame covering `views`, in order; `frame` optionally records
-   * Frame Stats, keeps a GPU Frame Profile under `step`, or preserves temporal history across a
-   * non-advancing capture redraw.
+   * Frame Stats, keeps a GPU Frame Profile under `step`, or makes it a redraw.
    */
   render(views: readonly View[], frame?: RenderFrameOptions): void;
   /** The Graph Snapshot of the last rendered frame. */
@@ -257,7 +277,7 @@ export interface SnapshotResource {
   readonly format?: GPUTextureFormat;
   /** Width and height of a texture, byte size of a buffer. */
   readonly size: readonly number[];
-  /** The GPU usage flags it has, or is created with. */
+  /** The GPU usage flags it has, or its passes need. */
   readonly usage: readonly string[];
   readonly output: boolean;
   /** The first and last pass that use it, or null when no pass that ran uses it. */
@@ -302,7 +322,7 @@ interface ResourceNode {
   readonly name: string;
   readonly type: "texture" | "buffer";
   readonly kind: "transient" | "imported" | "history";
-  /** For history textures, the name the pair shares and whether this is the previous frame's. */
+  /** For a history, the name the pair shares and whether this is the previous frame's. */
   readonly history?: { readonly name: string; readonly previous: boolean };
   readonly format?: GPUTextureFormat;
   readonly size: readonly number[];
@@ -340,6 +360,22 @@ interface Frame {
   readonly views: SnapshotView[];
   readonly resources: ResourceNode[];
   readonly passes: PassNode[];
+  /** Each history's `state`, by name. */
+  readonly states: Map<string, unknown>;
+}
+
+/** The two resources of a history, which swap roles as each advancing frame that used them ends. */
+interface HistoryPair {
+  /** The descriptor both have. */
+  readonly key: string;
+  usage: number;
+  objects: (GPUTexture | GPUBuffer)[];
+  /** Which of `objects` holds the previous frame. */
+  flip: number;
+  /** The `state` that goes with the previous frame. */
+  state: unknown;
+  /** Set by the last advancing frame, until the next: the `state` its `current` ended with. */
+  next: Optional<{ readonly state: unknown }>;
 }
 
 interface Compiled {
@@ -392,6 +428,27 @@ const bufferFlagNames = [
 const flagNames = (flags: number, names: readonly string[]): string[] =>
   names.filter((_, bit) => flags & (1 << bit));
 
+/** Copies all of `from` into `to`, both as `r` describes. */
+function copyWhole(
+  encoder: GPUCommandEncoder,
+  r: ResourceNode,
+  from: GPUTexture | GPUBuffer,
+  to: GPUTexture | GPUBuffer,
+): void {
+  if (r.type === "buffer") {
+    encoder.copyBufferToBuffer(from as GPUBuffer, to as GPUBuffer);
+    return;
+  }
+  const [width = 1, height = 1, layers = 1] = r.size;
+  for (let mipLevel = 0; mipLevel < (r.mipLevelCount ?? 1); mipLevel++) {
+    encoder.copyTextureToTexture(
+      { texture: from as GPUTexture, mipLevel },
+      { texture: to as GPUTexture, mipLevel },
+      [Math.max(1, width >> mipLevel), Math.max(1, height >> mipLevel), layers],
+    );
+  }
+}
+
 const culledReason = "no Graph Output depends on its writes";
 
 /** 32-bit FNV-1a of `text`, as 8 hex digits. */
@@ -415,16 +472,20 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
-  // History pairs by name; `flip` picks which of the two holds the previous frame.
-  const histories = new Map<
-    string,
-    { key: string; textures: GPUTexture[]; flip: number; used: boolean }
-  >();
+  const histories = new Map<string, HistoryPair>();
+  const historyKey = (r: Pick<ResourceNode, "type" | "format" | "size" | "mipLevelCount">) =>
+    JSON.stringify([r.type, r.format, r.size, r.mipLevelCount ?? 1]);
   let cached: Optional<{ key: string; compiled: Compiled }>;
   let last: Optional<{ compiled: Compiled; counts: readonly PassCount[] }>;
 
-  function build(views: readonly View[]): Frame {
-    const frame: Frame = { frameFeatures: [], views: [], resources: [], passes: [] };
+  function build(views: readonly View[], advances: boolean): Frame {
+    const frame: Frame = {
+      frameFeatures: [],
+      views: [],
+      resources: [],
+      passes: [],
+      states: new Map(),
+    };
     const texture = (node: Omit<ResourceNode, "type">): GraphTexture => ({
       type: "texture",
       index: frame.resources.push({ ...node, type: "texture" }) - 1,
@@ -553,31 +614,50 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             `${reads}, but "${publisher.id}", which publishes it, is disabled in View "${scopeOf(publisher)}"`,
           );
         };
-        const graph: GraphBuilder = {
-          createTexture: (name, d) => texture(owned(name, d)),
-          history(name, d) {
-            const node = { ...owned(name, d), kind: "history" as const };
-            return {
-              previous: texture({
-                ...node,
-                name: `${node.name} (previous)`,
-                history: { name: node.name, previous: true },
-              }),
-              current: texture({
-                ...node,
-                output: true,
-                history: { name: node.name, previous: false },
-              }),
-            };
-          },
-          createBuffer: (name, d) =>
-            buffer({
-              name: `${scopeId}/${name}`,
-              kind: "transient",
-              size: [d.size],
-              usage: 0,
-              output: false,
+        const ownedBuffer = (name: string, d: { readonly size: number }) => ({
+          name: `${scopeId}/${name}`,
+          kind: "transient" as const,
+          size: [d.size],
+          usage: 0,
+          output: false,
+        });
+        const history = (
+          name: string,
+          d: TextureDescriptor | { readonly size: number },
+          state: unknown = true,
+        ): History<GraphResource, unknown> => {
+          const isBuffer = typeof d.size === "number";
+          const add: (node: Omit<ResourceNode, "type">) => GraphResource = isBuffer
+            ? buffer
+            : texture;
+          const node = {
+            ...(isBuffer
+              ? ownedBuffer(name, d as { size: number })
+              : owned(name, d as TextureDescriptor)),
+            kind: "history" as const,
+          };
+          const pair = histories.get(node.name);
+          const key = historyKey({ ...node, type: isBuffer ? "buffer" : "texture" });
+          frame.states.set(node.name, state);
+          return {
+            previous: add({
+              ...node,
+              name: `${node.name} (previous)`,
+              history: { name: node.name, previous: true },
             }),
+            current: add({
+              ...node,
+              output: true,
+              history: { name: node.name, previous: false },
+            }),
+            state: pair?.key === key ? pair.state : undefined,
+          };
+        };
+        const graph: GraphBuilder = {
+          advances,
+          createTexture: (name, d) => texture(owned(name, d)),
+          history: history as GraphBuilder["history"],
+          createBuffer: (name, d) => buffer(ownedBuffer(name, d)),
           uploadBuffer(name, data) {
             const uploaded = graph.createBuffer(name, { size: data.byteLength });
             graph.copyPass(name, { writes: [[uploaded, "copy-dst"]] }, (_, r) =>
@@ -687,7 +767,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         checkUsageScope(p, resources);
       }
     });
-    // Each frame swaps the two textures of a history pair, so both need the usage of either.
+    // Each frame swaps the two resources of a history, so both need the usage of either.
     const historyUsage = new Map<string, number>();
     resources.forEach((r, i) => {
       if (r.history)
@@ -793,7 +873,12 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return { live, usage, ops, poolKey, poolSlot, snapshot };
   }
 
-  function execute(frame: Frame, compiled: Compiled, timing?: RenderFrameOptions): PassCount[] {
+  function execute(
+    frame: Frame,
+    compiled: Compiled,
+    advances: boolean,
+    timing?: RenderFrameOptions,
+  ): PassCount[] {
     const used = new Map<string, number>();
     const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
       r.type === "texture"
@@ -805,20 +890,51 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             usage,
           })
         : session.createBuffer({ label, size: r.size[0] as number, usage });
+    // Copyable, so a later frame that uses it in more ways can keep its contents.
+    const createHistory = (r: ResourceNode, label: string, usage: number) => {
+      const flags = r.type === "texture" ? textureFlags : bufferFlags;
+      return create(r, label, usage | (flags["copy-src"] ?? 0) | (flags["copy-dst"] ?? 0));
+    };
+    const createPair = (r: ResourceNode, name: string, usage: number) =>
+      [0, 1].map((k) => createHistory(r, `${name}#${k}`, usage));
+    const scratch: (GPUTexture | GPUBuffer)[] = [];
+    /** A history's resource this frame; a redraw's, where `histories` has none for it, is dropped with it. */
+    const historyObject = (
+      r: ResourceNode,
+      { name, previous }: { readonly name: string; readonly previous: boolean },
+      usage: number,
+    ): GPUTexture | GPUBuffer => {
+      const key = historyKey(r);
+      let pair = histories.get(name);
+      if (pair?.key !== key && advances) {
+        for (const t of pair?.objects ?? []) t.destroy();
+        const objects = createPair(r, name, usage);
+        pair = { key, usage, objects, flip: 0, state: undefined, next: undefined };
+        histories.set(name, pair);
+      }
+      if (pair?.key !== key || !(previous || advances)) {
+        const object = createHistory(r, `${name} (redraw)`, usage);
+        scratch.push(object);
+        return object;
+      }
+      if (usage & ~pair.usage) {
+        pair.usage |= usage;
+        const grown = createPair(r, name, pair.usage);
+        const copies = device.createCommandEncoder({ label: "render graph history" });
+        grown.forEach((to, k) => {
+          const from = (pair as HistoryPair).objects[k] as GPUTexture | GPUBuffer;
+          copyWhole(copies, r, from, to);
+        });
+        device.queue.submit([copies.finish()]);
+        for (const t of pair.objects) t.destroy();
+        pair.objects = grown;
+      }
+      if (advances) pair.next = { state: undefined };
+      return pair.objects[previous ? pair.flip : 1 - pair.flip] as GPUTexture | GPUBuffer;
+    };
     const objects = frame.resources.map((r, i) => {
       const usage = compiled.usage[i] ?? 0;
-      if (r.history) {
-        const key = JSON.stringify([r.format, r.size, usage, r.mipLevelCount ?? 1]);
-        let pair = histories.get(r.history.name);
-        if (pair?.key !== key) {
-          for (const t of pair?.textures ?? []) t.destroy();
-          const textures = [0, 1].map((k) => create(r, `${r.history?.name}#${k}`, usage));
-          pair = { key, textures: textures as GPUTexture[], flip: 0, used: false };
-          histories.set(r.history.name, pair);
-        }
-        pair.used = true;
-        return pair.textures[r.history.previous ? pair.flip : 1 - pair.flip];
-      }
+      if (r.history) return historyObject(r, r.history, usage);
       const key = compiled.poolKey[i];
       if (key === undefined) return r.object;
       const slot = compiled.poolSlot[i] as number;
@@ -849,7 +965,9 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         },
       };
     };
-    const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
+    const counts = frame.passes.map(
+      (): PassCount => ({ draws: 0, dispatches: 0, recorded: false }),
+    );
     let encoder = device.createCommandEncoder({ label: "render graph" });
     const encode = (
       passTiming?: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
@@ -858,10 +976,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         if (!compiled.live[i]) return;
         const count = counts[i] as PassCount;
         if (p.kind === "copy") {
-          p.execute(encoder, resourcesFor(p, count));
+          p.execute(counting(encoder, count), resourcesFor(p, count));
           return;
         }
         if (p.kind === "external") {
+          count.recorded = true;
           device.queue.submit([encoder.finish()]);
           p.execute(undefined, resourcesFor(p, count));
           encoder = device.createCommandEncoder({ label: "render graph" });
@@ -895,29 +1014,44 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
       if (list.length === 0) pool.delete(key);
     }
-    const preserveHistory = timing?.preserveHistory === true;
-    for (const [name, pair] of histories) {
-      if (preserveHistory) {
-        pair.used = false;
-      } else if (pair.used) {
-        pair.flip = 1 - pair.flip;
-        pair.used = false;
-      } else {
-        for (const t of pair.textures) t.destroy();
-        histories.delete(name);
+    for (const object of scratch) object.destroy();
+    if (!advances) return counts;
+    frame.passes.forEach((p, i) => {
+      if (!counts[i]?.recorded) return;
+      for (const a of p.accesses) {
+        const { history } = frame.resources[a.resource] as ResourceNode;
+        const pair = a.write && history && !history.previous && histories.get(history.name);
+        if (pair) pair.next = { state: frame.states.get(history.name) };
       }
+    });
+    for (const [name, pair] of histories) {
+      if (pair.next) continue;
+      for (const t of pair.objects) t.destroy();
+      histories.delete(name);
     }
     return counts;
   }
 
   return {
     render(views, timing) {
-      const frame = build(views);
+      const advances = timing?.advances ?? true;
+      if (advances) {
+        for (const pair of histories.values()) {
+          if (!pair.next) continue;
+          pair.flip = 1 - pair.flip;
+          pair.state = pair.next.state;
+          pair.next = undefined;
+        }
+      }
+      const frame = build(views, advances);
       const key = JSON.stringify(frame, (k, v) =>
-        k === "object" || k === "execute" ? undefined : v,
+        k === "object" || k === "execute" || k === "states" ? undefined : v,
       );
       if (cached?.key !== key) cached = { key, compiled: compile(frame, key) };
-      last = { compiled: cached.compiled, counts: execute(frame, cached.compiled, timing) };
+      last = {
+        compiled: cached.compiled,
+        counts: execute(frame, cached.compiled, advances, timing),
+      };
     },
     snapshot() {
       if (!last) throw new Error("No frame has been rendered yet");
@@ -957,24 +1091,27 @@ function checkUsageScope(p: PassNode, resources: readonly ResourceNode[]): void 
 interface PassCount {
   draws: number;
   dispatches: number;
+  /** Whether it recorded any draw, dispatch or copy. */
+  recorded: boolean;
   bucket?: string[];
   /** A draw came after the last `drawBucket`. */
   drew?: boolean;
   buckets?: Record<string, number>;
 }
 
-/** Wraps a pass encoder so its draw and dispatch calls are counted into `count`. */
+/** Wraps an encoder so its draw, dispatch and copy calls are counted into `count`. */
 function counting<T extends object>(encoder: T, count: PassCount): T {
   return new Proxy(encoder, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key);
       if (typeof value !== "function") return value;
       const kind =
-        typeof key === "string" ? /^(?:multiD|d)(raw|ispatch)/.exec(key)?.[1] : undefined;
-      if (kind === undefined) return value.bind(target);
+        typeof key === "string" && /^(?:multiD|d)(raw|ispatch)|^(?:copy|executeBundles)/.exec(key);
+      if (!kind) return value.bind(target);
       return (...args: unknown[]) => {
-        if (kind === "ispatch") count.dispatches++;
-        else {
+        count.recorded = true;
+        if (kind[1] === "ispatch") count.dispatches++;
+        else if (kind[1] === "raw") {
           count.draws++;
           count.drew = true;
           const { bucket = [], buckets = {} } = count;

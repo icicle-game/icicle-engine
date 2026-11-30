@@ -24,6 +24,7 @@ import {
   recommendedMipBias,
   resolveEntity,
   type Schema,
+  StepNumber,
   schema,
   type Tuple,
   type UpscaleQuality,
@@ -121,10 +122,12 @@ export interface RenderViews {
   /** Whether View `id` was replaced or added by a View Override. */
   isOverridden(id: string): boolean;
   /**
-   * Advances per-View temporal jitter phases and previous-frame matrices after a real Step render.
-   * Non-advancing capture/pick redraws must never call this.
+   * Whether the Views now extracted or rendered redraw the last rendered Step's frame instead of
+   * following it, so that frame's jitter and previous matrices stay theirs.
    */
-  advanceTemporal(): void;
+  redraws(world: World): boolean;
+  /** Keeps the Views, whose Step's frame was rendered, for the next Step's to follow. */
+  frameRendered(world: World): void;
 }
 
 /** The `camera` of the View a View Override adds when no Camera renders to the window. */
@@ -185,16 +188,17 @@ function withOverride(
   return { ...view, transform: worldMatrix, projection };
 }
 
-interface TemporalViewState {
-  frameIndex: number;
-  prevTransform?: Optional<readonly number[]>;
-  prevProjection?: Optional<readonly number[]>;
-  prevRenderSize?: Optional<readonly [number, number]>;
-  prevDisplaySize?: Optional<readonly [number, number]>;
-  prevBackend?: Optional<UpscalerKind>;
-  prevCamera?: Optional<number>;
-  prevOverridden?: Optional<boolean>;
-  forceReset: boolean;
+/** What a View's next frame needs to know of one that was rendered. */
+interface RenderedView {
+  /** The jitter phase of the next frame. */
+  readonly frameIndex: number;
+  readonly transform: readonly number[];
+  readonly projection: readonly number[];
+  readonly renderSize: readonly [number, number];
+  readonly displaySize: readonly [number, number];
+  readonly backend: Optional<UpscalerKind>;
+  readonly camera: number;
+  readonly overridden: boolean;
 }
 
 function availableUpscalersOf(
@@ -326,7 +330,10 @@ export function createRenderViews(
   /** Upscaling options by `camera:<e>` or `window:<id>`. */
   const upscalingSettings = new Map<string, UpscalingOptions>();
   const grids = new Map<string, GridSettings>();
-  const temporalByView = new Map<string, TemporalViewState>();
+  /** The Views of the last rendered frame, and those the frame being extracted follows, by id. */
+  let rendered: ReadonlyMap<string, RenderedView> = new Map();
+  let previous: ReadonlyMap<string, RenderedView> = new Map();
+  let renderedStep: Optional<number>;
   let views: readonly CameraView[] = [];
   let overridden = new Set<string>();
   let modes = new Map<string, ViewMode>();
@@ -406,29 +413,23 @@ export function createRenderViews(
         options?.adapterInfo,
       );
 
-      let temporal = temporalByView.get(v.id);
-      if (!temporal) {
-        temporal = { frameIndex: 0, forceReset: true };
-        temporalByView.set(v.id, temporal);
-      }
+      const prev = previous.get(v.id);
       const effRenderSize: readonly [number, number] = resolved?.renderSize ?? [displayW, displayH];
       const isOver = nextOverridden.has(v.id);
       const resetHistory =
-        temporal.forceReset ||
-        temporal.prevTransform === undefined ||
-        temporal.prevProjection === undefined ||
-        temporal.prevRenderSize?.[0] !== effRenderSize[0] ||
-        temporal.prevRenderSize?.[1] !== effRenderSize[1] ||
-        temporal.prevDisplaySize?.[0] !== displayW ||
-        temporal.prevDisplaySize?.[1] !== displayH ||
-        temporal.prevBackend !== resolved?.upscaling.backend ||
-        temporal.prevCamera !== v.camera ||
-        temporal.prevOverridden !== isOver;
+        prev === undefined ||
+        prev.renderSize[0] !== effRenderSize[0] ||
+        prev.renderSize[1] !== effRenderSize[1] ||
+        prev.displaySize[0] !== displayW ||
+        prev.displaySize[1] !== displayH ||
+        prev.backend !== resolved?.upscaling.backend ||
+        prev.camera !== v.camera ||
+        prev.overridden !== isOver;
 
       let jitterPx: Optional<readonly [number, number]>;
       let jitteredProjection: Optional<readonly number[]>;
       if (resolved?.upscaling.temporal) {
-        jitterPx = haltonJitterPx(temporal.frameIndex, resolved.upscaling.jitterPhaseCount);
+        jitterPx = haltonJitterPx(prev?.frameIndex ?? 0, resolved.upscaling.jitterPhaseCount);
         jitteredProjection = Array.from(
           applyProjectionJitter(new Float32Array(v.projection), jitterPx, resolved.renderSize),
         );
@@ -438,8 +439,7 @@ export function createRenderViews(
         ...v,
         ...(resolved ? { renderSize: resolved.renderSize, upscaling: resolved.upscaling } : {}),
         ...(jitterPx ? { jitterPx, jitteredProjection } : {}),
-        ...(temporal.prevTransform ? { prevTransform: temporal.prevTransform } : {}),
-        ...(temporal.prevProjection ? { prevProjection: temporal.prevProjection } : {}),
+        ...(prev ? { prevTransform: prev.transform, prevProjection: prev.projection } : {}),
         resetHistory,
       };
     });
@@ -468,6 +468,7 @@ export function createRenderViews(
     },
     windows,
     extract(world) {
+      if (!this.redraws(world)) previous = rendered;
       extracted = extractViews(world, targets);
       // A Camera's mode and upscaling go with it, so an Entity given a Camera again starts fresh.
       for (const map of [modeSettings, upscalingSettings]) {
@@ -519,11 +520,7 @@ export function createRenderViews(
         if (v.window === window) {
           modeSettings.delete(`camera:${v.camera}`);
           upscalingSettings.delete(`camera:${v.camera}`);
-          temporalByView.delete(v.id);
         }
-      }
-      for (const v of views) {
-        if (v.window === window) temporalByView.delete(v.id);
       }
       grids.delete(window);
       extracted = extracted.filter((v) => v.window !== window);
@@ -535,24 +532,28 @@ export function createRenderViews(
     isOverridden(id) {
       return overridden.has(id);
     },
-    advanceTemporal() {
-      for (const v of views) {
-        let temporal = temporalByView.get(v.id);
-        if (!temporal) {
-          temporal = { frameIndex: 0, forceReset: false };
-          temporalByView.set(v.id, temporal);
-        }
-        const [, , displayW, displayH] = v.viewport;
-        temporal.prevTransform = [...v.transform];
-        temporal.prevProjection = [...v.projection];
-        temporal.prevRenderSize = v.renderSize ? [...v.renderSize] : [displayW, displayH];
-        temporal.prevDisplaySize = [displayW, displayH];
-        temporal.prevBackend = v.upscaling?.backend;
-        temporal.prevCamera = v.camera;
-        temporal.prevOverridden = overridden.has(v.id);
-        temporal.forceReset = false;
-        if (v.upscaling?.temporal) temporal.frameIndex += 1;
-      }
+    redraws: (world) => world.resource(StepNumber)?.value === renderedStep,
+    frameRendered(world) {
+      renderedStep = world.resource(StepNumber)?.value;
+      rendered = new Map(
+        views.map((v) => {
+          const [, , displayW, displayH] = v.viewport;
+          const frameIndex = previous.get(v.id)?.frameIndex ?? 0;
+          return [
+            v.id,
+            {
+              frameIndex: v.upscaling?.temporal ? frameIndex + 1 : frameIndex,
+              transform: [...v.transform],
+              projection: [...v.projection],
+              renderSize: v.renderSize ?? [displayW, displayH],
+              displaySize: [displayW, displayH],
+              backend: v.upscaling?.backend,
+              camera: v.camera,
+              overridden: overridden.has(v.id),
+            },
+          ];
+        }),
+      );
     },
   };
 }

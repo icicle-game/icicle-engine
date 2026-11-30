@@ -116,8 +116,6 @@ interface GpuProfileLog {
   readonly kept: GpuFrameProfile[];
   /** How many were ever kept: one past the cursor of the newest. */
   count: number;
-  /** The Step number of the last frame Render ran for: a Redraw runs again under the same one. */
-  rendered: number;
 }
 
 /**
@@ -487,22 +485,19 @@ const renderFrame = defineSystem({
     if (!(renderer && views)) return;
     const state = stateOf(renderer);
     for (const [level, msg, data] of state.notices.splice(0)) log[level](msg, data);
-    const step = world.resource(StepNumber)?.value ?? -1;
-    // A Redraw keeps the Step's number, so omit `step` to avoid keeping a duplicate GPU Frame Profile.
-    const redraw = step === state.gpuProfiles.rendered;
-    state.gpuProfiles.rendered = step;
     if (down(state) || !state.enabled) return;
     for (const w of state.windows.values()) w.target = views.targets.windows.get(w.id);
-    state.graph.render(
-      withImageCopies(views.views, state.images),
-      redraw
-        ? { stats: state.frameStats, preserveHistory: true }
-        : { stats: state.frameStats, step },
-    );
+    const advances = !views.redraws(world);
+    state.graph.render(withImageCopies(views.views, state.images), {
+      advances,
+      stats: state.frameStats,
+      // A Redraw keeps the Step's number, so it would keep a duplicate GPU Frame Profile under it.
+      step: advances ? world.resource(StepNumber)?.value : undefined,
+    });
     for (const w of state.windows.values()) {
       if (w.target) w.presented?.present?.();
     }
-    if (!redraw) views.advanceTemporal();
+    if (advances) views.frameRendered(world);
     state.frames++;
     state.draws = state.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     state.snapshot = undefined;
@@ -671,7 +666,7 @@ function renderAgain(state: RendererState, window: RenderWindow, pick?: PickRequ
         },
       ]
     : [];
-  graph.render([...withImageCopies(again, state.images), ...extra], { preserveHistory: true });
+  graph.render([...withImageCopies(again, state.images), ...extra], { advances: false });
   return texture;
 }
 
@@ -1495,7 +1490,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       presented.canvas.height = size.height;
     }
     const windows = new Map([["main", newWindow("main", size, presented)]]);
-    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0, rendered: -1 };
+    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0 };
     let current: RendererState;
 
     /** The Renderer and its internal state for a new GPU Session, its Render Graph built by its first frame. */

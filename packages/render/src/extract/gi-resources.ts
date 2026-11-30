@@ -64,8 +64,6 @@ export interface GiRuntime {
   readonly ddgi: Optional<Ddgi>;
   readonly features: readonly FrameFeature[];
   enabled: boolean;
-  /** Number of GI frames dispatched since enabling or resetting. */
-  giFrameIndex: number;
   /** Lazily creates the Global SDF and DDGI GPU resources when GI is enabled. */
   ensureInitialized(
     preset: GiPreset,

@@ -5,7 +5,7 @@
  */
 export const globalSdfWesl = /* wgsl */ `
 struct GlobalSdfUniforms {
-  /** x: cascade_count (0..4), y: resolution (N), z: instance_count, w: frame_index. */
+  /** x: cascade_count (0..4), y: resolution (N), z: instance_count. */
   info: vec4u,
   /** Per cascade: xyz = world center, w = voxel_size in meters. */
   cascades: array<vec4f, 4>,

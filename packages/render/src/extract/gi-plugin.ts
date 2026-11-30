@@ -45,14 +45,13 @@ function readMeshSdfStats(residency: Optional<AssetResidency>) {
 function defaultGiStats(
   cfg: GlobalIllumination,
   enabled: boolean,
-  frameIndex: number,
   meshSdf: GiStats["meshSdf"],
 ): GiStats {
   const spec = giPresets[cfg.preset];
   return {
     enabled,
     preset: cfg.preset,
-    frameIndex,
+    frameIndex: 0,
     cascadeCount: spec.cascadeCount,
     sdfResolution: spec.sdfResolution,
     cascadeRadii: resolveCascadeRadii(cfg.preset, cfg.cascadeRadii),
@@ -71,35 +70,20 @@ const extractGi = defineSystem({
     const runtime = world.resource(GiRuntime);
     if (!runtime) return;
     const cfg = world.resource(GlobalIllumination);
-    const wasEnabled = runtime.enabled;
     runtime.enabled = cfg.enabled;
-    if (!cfg.enabled) {
-      if (wasEnabled) {
-        runtime.giFrameIndex = 0;
-        runtime.ddgi?.reset();
-      }
-      return;
-    }
+    if (!cfg.enabled) return;
 
     const spec = giPresets[cfg.preset];
     const radii = resolveCascadeRadii(cfg.preset, cfg.cascadeRadii);
     const initialized = runtime.ensureInitialized(cfg.preset, radii);
     if (!initialized) return;
     const { globalSdf, ddgi } = initialized;
-    if (!wasEnabled) {
-      ddgi.reset();
-      runtime.giFrameIndex = 0;
-    }
-    const presetChanged = ddgi.preset !== cfg.preset;
     globalSdf.reconfigure({
       cascadeCount: spec.cascadeCount,
       resolution: spec.sdfResolution,
       cascadeRadii: radii,
     });
     ddgi.reconfigure(cfg.preset, radii);
-    if (presetChanged) {
-      runtime.giFrameIndex = 0;
-    }
 
     const views = world.resource(RenderViews);
     const primary = views?.views[0];
@@ -115,12 +99,10 @@ const extractGi = defineSystem({
       const fl = Math.hypot(fx, fy, fz);
       if (fl > 1e-5) cameraForward = [fx / fl, fy / fl, fz / fl];
     }
-    const frameIndex = runtime.giFrameIndex++;
-    globalSdf.update({ cameraPos, cameraForward, frameIndex });
+    globalSdf.update({ cameraPos, cameraForward });
     ddgi.update({
       cameraPos,
       cameraForward,
-      frameIndex,
       giIntensity: cfg.giIntensity,
       hysteresis: cfg.hysteresis,
       normalBias: cfg.normalBias,
@@ -160,7 +142,7 @@ const giStatsMethod = defineMethod({
     const cfg = app.world.resource(GlobalIllumination);
     const residency = app.world.resource(AssetResidency);
     const meshSdf = readMeshSdfStats(residency);
-    if (!runtime) return defaultGiStats(cfg, cfg.enabled, 0, meshSdf);
+    if (!runtime) return defaultGiStats(cfg, cfg.enabled, meshSdf);
     return { ...runtime.stats(), meshSdf };
   },
 });
@@ -231,7 +213,7 @@ export const GiPlugin: Plugin = definePlugin({
         setup(graph) {
           if (!runtime.enabled || !globalSdf || !ddgi) return;
           const sdfHandles = globalSdf.record(graph, false);
-          ddgi.record(graph, sdfHandles, true);
+          ddgi.record(graph, sdfHandles);
         },
       };
 
@@ -244,13 +226,12 @@ export const GiPlugin: Plugin = definePlugin({
         },
         features: [giFeature],
         enabled: world.resource(GlobalIllumination).enabled,
-        giFrameIndex: 0,
         ensureInitialized,
         stats() {
           const cfg = world.resource(GlobalIllumination);
           const meshSdf = readMeshSdfStats(residency);
           if (!globalSdf || !ddgi) {
-            return defaultGiStats(cfg, runtime.enabled, runtime.giFrameIndex, meshSdf);
+            return defaultGiStats(cfg, runtime.enabled, meshSdf);
           }
           const d = ddgi.stats();
           return {

@@ -3,7 +3,9 @@ import {
   createInspectionClient,
   InspectionPlugin,
   type NativeUpscaler,
+  type Optional,
   serveInspection,
+  Transform,
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { camera2d, camera3d } from "../extract/camera.ts";
@@ -52,15 +54,15 @@ test("setUpscaling computes renderSize, jitteredProjection and keeps projection 
   expect(v0?.jitteredProjection).not.toEqual(baseProj);
   expect(v0?.resetHistory).toBe(true);
 
-  // Without advanceTemporal(), re-extracting does not advance jitter phase or history.
+  // Until a frame renders, re-extracting does not advance jitter phase or history.
   const j0 = v0?.jitterPx;
   views.extract(app.world);
   expect(views.views[0]?.jitterPx).toEqual(j0);
   expect(views.views[0]?.resetHistory).toBe(true);
 
-  // Advancing temporal state records previous matrices, clears resetHistory and moves jitter phase.
-  views.advanceTemporal();
-  views.extract(app.world);
+  // A rendered frame's matrices become the next Step's previous ones, and its jitter moves on.
+  views.frameRendered(app.world);
+  app.step(1 / 60);
   const v1 = views.views[0];
   expect(v1?.resetHistory).toBe(false);
   expect(v1?.prevProjection).toEqual(baseProj);
@@ -209,12 +211,67 @@ test("render.set_upscaling and render.view_info expose renderSize and upscaler m
   });
 
   // View override toggle resets history.
-  views.advanceTemporal();
-  views.extract(app.world);
+  views.frameRendered(app.world);
+  app.step(1 / 60);
   expect(views.views[0]?.resetHistory).toBe(false);
   views.setOverride("main", overridePose);
   expect(views.views[0]?.resetHistory).toBe(true);
 
+  await app.dispose();
+});
+
+/** A RenderViews with temporal upscaling on the main Window; `frame` steps the App and renders. */
+async function temporalViews() {
+  const app = createApp({ plugins: [RenderViewsPlugin] });
+  await app.start();
+  const views = createRenderViews({
+    windows: new Map([["main", texture(64, 64)]]),
+    paths: [{ id: "icicle.forwardPlus", features: [] }],
+  });
+  app.world.insertResource(RenderViews, views);
+  views.setUpscaling("main", { enabled: true, backend: "wgsl-fsr" });
+  const frame = () => {
+    app.step(1 / 60);
+    views.frameRendered(app.world);
+    return views.views[0];
+  };
+  return { app, views, frame };
+}
+
+test("Redraws keep the jitter and previous matrices of the frame they redraw, and the next Step follows that frame", async () => {
+  const { app, views, frame } = await temporalViews();
+  const camera = app.world.spawn(...camera3d(), [Transform, { translation: [1, 0, 0] }]);
+  const eye = (transform: Optional<readonly number[]>) => transform?.[3];
+  frame();
+  app.world.insert(camera, Transform, { translation: [2, 0, 0] });
+  const last = frame();
+  expect(eye(last?.prevTransform)).toBe(1);
+
+  for (const x of [3, 4]) {
+    app.world.insert(camera, Transform, { translation: [x, 0, 0] });
+    app.redraw();
+    const redrawn = views.views[0];
+    expect(eye(redrawn?.transform)).toBe(x);
+    expect(eye(redrawn?.prevTransform)).toBe(1);
+    expect(redrawn?.jitterPx).toEqual(last?.jitterPx);
+    expect(views.redraws(app.world)).toBe(true);
+  }
+
+  expect(eye(frame()?.prevTransform)).toBe(2);
+  await app.dispose();
+});
+
+test("a View that was not in the last rendered frame starts over", async () => {
+  const { app, views, frame } = await temporalViews();
+  views.setOverride("main", overridePose);
+  frame();
+  expect(frame()).toMatchObject({ id: "view-override", resetHistory: false });
+  views.setOverride("main", null);
+  expect(frame()).toBeUndefined();
+  views.setOverride("main", overridePose);
+  const back = frame();
+  expect(back).toMatchObject({ id: "view-override", resetHistory: true });
+  expect(back?.prevTransform).toBeUndefined();
   await app.dispose();
 });
 

@@ -1,5 +1,11 @@
 import type { Optional } from "@icicle-engine/core";
-import type { GpuSession, GraphBuffer, GraphBuilder, GraphTexture } from "@icicle-engine/gpu";
+import type {
+  GpuSession,
+  GraphBuffer,
+  GraphBuilder,
+  GraphTexture,
+  History,
+} from "@icicle-engine/gpu";
 import type { FrameInputs } from "../extract/scene-lighting.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import {
@@ -83,7 +89,6 @@ export interface DdgiOptions {
 export interface DdgiFrameParams {
   readonly cameraPos: readonly [number, number, number];
   readonly cameraForward?: Optional<readonly [number, number, number]>;
-  readonly frameIndex: number;
   readonly giIntensity: number;
   readonly hysteresis: number;
   readonly normalBias: number;
@@ -92,11 +97,13 @@ export interface DdgiFrameParams {
   readonly relocationEnabled: boolean;
 }
 
-export interface DdgiGraphHandles {
-  readonly uniforms: GraphBuffer;
-  readonly irradiance: GraphTexture;
-  readonly distance: GraphTexture;
-  readonly probes: GraphBuffer;
+/** What goes with the irradiance, distance and probes one frame leaves the next. */
+interface DdgiState {
+  /** How many frames came before it since GI last started from scratch. */
+  readonly frameIndex: number;
+  /** Each cascade's origin, in probe spacings. */
+  readonly origins: readonly (readonly [number, number, number])[];
+  readonly cascadeRadii: readonly number[];
 }
 
 export interface DdgiStats {
@@ -111,17 +118,11 @@ export interface DdgiStats {
 export interface Ddgi {
   readonly preset: GiPreset;
   readonly uniformBuffer: GPUBuffer;
-  readonly probeBuffer: GPUBuffer;
   stats(): DdgiStats;
   reconfigure(preset: GiPreset, cascadeRadii?: readonly number[]): void;
-  reset(): void;
   update(params: DdgiFrameParams): void;
   /** Records `gi.ddgi_relocate`, `gi.ddgi_fallback`, `gi.ddgi_trace` and `gi.ddgi_update`, publishing DDGI resources. */
-  record(
-    graph: GraphBuilder,
-    globalSdf: GlobalSdfGraphHandles,
-    markOutputs?: boolean,
-  ): DdgiGraphHandles;
+  record(graph: GraphBuilder, globalSdf: GlobalSdfGraphHandles): void;
   ready(): Promise<void>;
   destroy(): void;
 }
@@ -520,6 +521,7 @@ import icicle_ddgi_sdf::{
 @group(0) @binding(2) var global_sdf: texture_3d<f32>;
 @group(0) @binding(3) var sdf_sampler: sampler;
 @group(0) @binding(4) var<storage, read_write> probes: array<vec4f>;
+@group(0) @binding(5) var<storage, read> prev_probes: array<vec4f>;
 
 @compute @workgroup_size(64) fn relocate(@builtin(global_invocation_id) id: vec3u) {
   let probes_per_cascade = ddgi.grid_dims.w;
@@ -544,7 +546,7 @@ import icicle_ddgi_sdf::{
   let is_new = ddgi.info.z == 0u || (ddgi.info.w & 2u) != 0u ||
     ddgi.prev_origins[cascade].w > 0.5 || any(grid_coord < prev_min) || any(grid_coord > prev_max);
 
-  let p_state = probes[probe_global];
+  let p_state = prev_probes[probe_global];
   let was_active = !is_new && ddgi_probe_is_active(p_state.w);
   let prev_offset = select(vec3f(0.0), p_state.xyz, was_active);
   let base_pos = vec3f(grid_coord) * spacing;
@@ -805,12 +807,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     const v = options.cascadeRadii?.[i];
     return typeof v === "number" && v > 0 ? v : fallback;
   });
-  let ping = 0;
-  let resetPending = true;
   let frameIndex = 0;
   let params: DdgiFrameParams = {
     cameraPos: [0, 0, 0],
-    frameIndex: 0,
     giIntensity: 1,
     hysteresis: 0.95,
     normalBias: 0.04,
@@ -818,13 +817,6 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     bounceIntensity: 0.85,
     relocationEnabled: true,
   };
-  let prevOrigins: [number, number, number][] = [
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0],
-  ];
-
   const libraries = new ShaderLibraries();
   libraries.register({
     name: "icicle_ddgi_common",
@@ -920,6 +912,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
       },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
     ],
   });
 
@@ -1001,6 +994,22 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     },
   });
 
+  /** Every pipeline, once all of them have compiled. */
+  const compiledPipelines = () => {
+    const pipelines = {
+      relocate: relocatePipe.pipeline,
+      fallbackInit: fallbackInitPipe.pipeline,
+      fallbackStep: fallbackStepPipe.pipeline,
+      fallbackApply: fallbackApplyPipe.pipeline,
+      trace: tracePipe.pipeline,
+      updateIrradiance: updateIrradPipe.pipeline,
+      updateDistance: updateDistPipe.pipeline,
+    };
+    return Object.values(pipelines).every((p) => p !== undefined)
+      ? (pipelines as Record<keyof typeof pipelines, GPUComputePipeline>)
+      : undefined;
+  };
+
   const jfaStepBuffers = new Map<number, GPUBuffer>();
   for (const step of [1, 2, 4, 8, 16]) {
     const b = session.createBuffer({
@@ -1034,34 +1043,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     const rows = dy;
     const probesPerCascade = dx * dy * dz;
     const totalProbes = probesPerCascade * s.cascadeCount;
-    const usage =
-      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
-    const makePair = (
-      name: string,
-      tileSize: number,
-      format: "rgba16float" | "rg16float",
-    ): [GPUTexture, GPUTexture] => [
-      session.createTexture({
-        label: `icicle.ddgi.${name}.0`,
-        format,
-        size: [cols * tileSize, rows * tileSize, s.cascadeCount],
-        usage,
-      }),
-      session.createTexture({
-        label: `icicle.ddgi.${name}.1`,
-        format,
-        size: [cols * tileSize, rows * tileSize, s.cascadeCount],
-        usage,
-      }),
-    ];
     return {
-      irradiance: makePair("irradiance", DDGI_IRRADIANCE_TILE, "rgba16float"),
-      distance: makePair("distance", DDGI_DISTANCE_TILE, distanceFormat),
-      probes: session.createBuffer({
-        label: "icicle.ddgiProbes",
-        size: Math.max(16, totalProbes * 16),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-      }),
       fallback: [
         session.createBuffer({
           label: "icicle.ddgiFallback.0",
@@ -1088,24 +1070,11 @@ export function createDdgi(options: DdgiOptions): Ddgi {
 
   let res = createResources(spec);
 
-  function writeUniforms(): void {
-    const buf = new ArrayBuffer(DDGI_UNIFORM_BYTES);
-    const u32 = new Uint32Array(buf);
-    const f32 = new Float32Array(buf);
-    const [dx, dy, dz] = spec.probeDims;
-    const flags = (params.relocationEnabled ? 1 : 0) | (resetPending ? 2 : 0);
-    u32[0] = spec.cascadeCount;
-    u32[1] = spec.raysPerProbe;
-    u32[2] = frameIndex >>> 0;
-    u32[3] = flags;
-    u32[4] = dx;
-    u32[5] = dy;
-    u32[6] = dz;
-    u32[7] = res.probesPerCascade;
-
+  /** Each cascade's origin, in probe spacings, and spacing. */
+  function cascadeGrids(): { origin: readonly [number, number, number]; spacing: number }[] {
+    const [dx, , dz] = spec.probeDims;
     const fwd = params.cameraForward ?? [0, 0, 0];
-    const nextOrigins: [number, number, number][] = [];
-    for (let c = 0; c < 4; c++) {
+    return [0, 1, 2, 3].map((c) => {
       const defaultRadius = spec.cascadeRadii[c] ?? (spec.cascadeRadii[0] ?? 8) * 3 ** c;
       const radius = cascadeRadii[c] ?? defaultRadius;
       const spacing = spec.baseSpacing * 3 ** c * (radius / Math.max(defaultRadius, 1e-4));
@@ -1115,24 +1084,41 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         c === 0
           ? Math.min(0.58 * radius, 1.35 * probeHalf)
           : Math.min(0.45 * radius, 0.6 * probeHalf);
-      const ox = Math.round((params.cameraPos[0] + fwd[0] * shift) / spacing);
-      const oy = Math.round((params.cameraPos[1] + fwd[1] * shift * 0.5) / spacing);
-      const oz = Math.round((params.cameraPos[2] + fwd[2] * shift) / spacing);
-      nextOrigins.push([ox, oy, oz]);
-      const oBase = 8 + c * 4;
-      f32[oBase] = ox;
-      f32[oBase + 1] = oy;
-      f32[oBase + 2] = oz;
-      f32[oBase + 3] = spacing;
+      return {
+        origin: [
+          Math.round((params.cameraPos[0] + fwd[0] * shift) / spacing),
+          Math.round((params.cameraPos[1] + fwd[1] * shift * 0.5) / spacing),
+          Math.round((params.cameraPos[2] + fwd[2] * shift) / spacing),
+        ],
+        spacing,
+      };
+    });
+  }
 
-      const prev = prevOrigins[c] ?? [ox, oy, oz];
-      const pBase = 24 + c * 4;
-      f32[pBase] = prev[0];
-      f32[pBase + 1] = prev[1];
-      f32[pBase + 2] = prev[2];
-      f32[pBase + 3] = resetPending ? 1 : 0;
-    }
-    prevOrigins = nextOrigins;
+  /** Writes the uniforms of a frame that follows `prev`, or starts from scratch without it. */
+  function writeUniforms(
+    grids: ReturnType<typeof cascadeGrids>,
+    frameIndex: number,
+    prev: Optional<DdgiState>,
+  ): void {
+    const buf = new ArrayBuffer(DDGI_UNIFORM_BYTES);
+    const u32 = new Uint32Array(buf);
+    const f32 = new Float32Array(buf);
+    const [dx, dy, dz] = spec.probeDims;
+    const flags = (params.relocationEnabled ? 1 : 0) | (prev ? 0 : 2);
+    u32[0] = spec.cascadeCount;
+    u32[1] = spec.raysPerProbe;
+    u32[2] = frameIndex >>> 0;
+    u32[3] = flags;
+    u32[4] = dx;
+    u32[5] = dy;
+    u32[6] = dz;
+    u32[7] = res.probesPerCascade;
+
+    grids.forEach(({ origin, spacing }, c) => {
+      f32.set([...origin, spacing], 8 + c * 4);
+      f32.set([...(prev?.origins[c] ?? origin), prev ? 0 : 1], 24 + c * 4);
+    });
 
     // params (words 40..43)
     f32[40] = Math.max(0, Math.min(0.99, params.hysteresis));
@@ -1157,38 +1143,40 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     f32.set([ground[0], ground[1], ground[2], 0], 72);
 
     device.queue.writeBuffer(uniformBuffer, 0, buf);
-    resetPending = false;
   }
 
-  function record(
-    graph: GraphBuilder,
-    globalSdf: GlobalSdfGraphHandles,
-    markOutputs = false,
-  ): DdgiGraphHandles {
-    writeUniforms();
-    const prevIdx = ping;
-    const currIdx = 1 - ping;
-    ping = currIdx;
-
+  function record(graph: GraphBuilder, globalSdf: GlobalSdfGraphHandles): void {
+    const grids = cascadeGrids();
+    const state = { frameIndex: 0, origins: grids.map((g) => g.origin), cascadeRadii };
+    const layered = (
+      name: string,
+      tileSize: number,
+      format: GPUTextureFormat,
+    ): History<GraphTexture, DdgiState> =>
+      graph.history<DdgiState>(
+        name,
+        { format, size: [res.cols * tileSize, res.rows * tileSize, spec.cascadeCount] },
+        state,
+      );
+    const irradiance = layered("icicle.ddgiIrradiance", DDGI_IRRADIANCE_TILE, "rgba16float");
+    const distance = layered("icicle.ddgiDistance", DDGI_DISTANCE_TILE, distanceFormat);
+    const probeHistory = graph.history("icicle.ddgiProbes", {
+      size: Math.max(16, res.totalProbes * 16),
+    });
+    const { previous: prevIrrad, current: currIrrad } = irradiance;
+    const { previous: prevDist, current: currDist } = distance;
+    const { previous: prevProbes, current: probes } = probeHistory;
+    const prev =
+      irradiance.state?.cascadeRadii === cascadeRadii && distance.state && probeHistory.state
+        ? irradiance.state
+        : undefined;
+    if (prev) state.frameIndex = prev.frameIndex + 1;
+    if (graph.advances) frameIndex = state.frameIndex;
+    writeUniforms(grids, state.frameIndex, prev);
     const uniforms = graph.importBuffer("icicle.ddgiUniforms", uniformBuffer);
-    const probes = graph.importBuffer("icicle.ddgiProbes", res.probes);
     const rays = graph.importBuffer("icicle.ddgiRays", res.rays);
-    const prevIrrad = graph.importTexture(
-      "icicle.ddgiPrevIrradiance",
-      res.irradiance[prevIdx] as GPUTexture,
-    );
-    const prevDist = graph.importTexture(
-      "icicle.ddgiPrevDistance",
-      res.distance[prevIdx] as GPUTexture,
-    );
-    const currIrrad = graph.importTexture(
-      "icicle.ddgiIrradiance",
-      res.irradiance[currIdx] as GPUTexture,
-    );
-    const currDist = graph.importTexture(
-      "icicle.ddgiDistance",
-      res.distance[currIdx] as GPUTexture,
-    );
+    // All or nothing, so no frame leaves part of what the next one follows.
+    const pipelines = globalSdf.compiled ? compiledPipelines() : undefined;
 
     const probeGroups = Math.ceil(res.totalProbes / 64);
     const totalRays = res.totalProbes * spec.raysPerProbe;
@@ -1201,11 +1189,12 @@ export function createDdgi(options: DdgiOptions): Ddgi {
           [uniforms, "uniform"],
           [globalSdf.uniforms, "uniform"],
           [globalSdf.sdf, "sampled"],
+          [prevProbes, "storage"],
         ],
         writes: [[probes, "storage"]],
       },
       (pass, r) => {
-        if (!relocatePipe.pipeline) return;
+        if (!pipelines) return;
         const bg = device.createBindGroup({
           label: "icicle.gi.ddgiRelocate",
           layout: relocateLayout,
@@ -1215,9 +1204,10 @@ export function createDdgi(options: DdgiOptions): Ddgi {
             { binding: 2, resource: r.texture(globalSdf.sdf).createView() },
             { binding: 3, resource: sdfSampler },
             { binding: 4, resource: { buffer: r.buffer(probes) } },
+            { binding: 5, resource: { buffer: r.buffer(prevProbes) } },
           ],
         });
-        pass.setPipeline(relocatePipe.pipeline);
+        pass.setPipeline(pipelines.relocate);
         pass.setBindGroup(0, bg);
         pass.dispatchWorkgroups(probeGroups);
       },
@@ -1231,13 +1221,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         writes: [[probes, "storage"]],
       },
       (pass, r) => {
-        if (
-          !fallbackInitPipe.pipeline ||
-          !fallbackStepPipe.pipeline ||
-          !fallbackApplyPipe.pipeline
-        ) {
-          return;
-        }
+        if (!pipelines) return;
         const uBuf = r.buffer(uniforms);
         const pBuf = r.buffer(probes);
         const makeBg = (step: number, src: GPUBuffer, dst: GPUBuffer) =>
@@ -1253,14 +1237,14 @@ export function createDdgi(options: DdgiOptions): Ddgi {
             ],
           });
 
-        pass.setPipeline(fallbackInitPipe.pipeline);
+        pass.setPipeline(pipelines.fallbackInit);
         pass.setBindGroup(0, makeBg(1, res.fallback[1], res.fallback[0]));
         pass.dispatchWorkgroups(probeGroups);
 
         const maxDim = Math.max(spec.probeDims[0], spec.probeDims[1], spec.probeDims[2]);
         const steps = maxDim > 8 ? [8, 4, 2, 1] : [4, 2, 1];
         let cur = 0;
-        pass.setPipeline(fallbackStepPipe.pipeline);
+        pass.setPipeline(pipelines.fallbackStep);
         for (const step of steps) {
           const next = 1 - cur;
           pass.setBindGroup(
@@ -1271,7 +1255,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
           cur = next;
         }
 
-        pass.setPipeline(fallbackApplyPipe.pipeline);
+        pass.setPipeline(pipelines.fallbackApply);
         pass.setBindGroup(
           0,
           makeBg(1, res.fallback[cur] as GPUBuffer, res.fallback[1 - cur] as GPUBuffer),
@@ -1296,7 +1280,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         writes: [[rays, "storage"]],
       },
       (pass, r) => {
-        if (!tracePipe.pipeline) return;
+        if (!pipelines) return;
         const bg = device.createBindGroup({
           label: "icicle.gi.ddgiTrace",
           layout: traceLayout,
@@ -1313,7 +1297,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
             { binding: 9, resource: { buffer: r.buffer(rays) } },
           ],
         });
-        pass.setPipeline(tracePipe.pipeline);
+        pass.setPipeline(pipelines.trace);
         pass.setBindGroup(0, bg);
         pass.dispatchWorkgroups(Math.ceil(totalRays / 64));
       },
@@ -1336,7 +1320,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         ],
       },
       (pass, r) => {
-        if (!updateIrradPipe.pipeline || !updateDistPipe.pipeline) return;
+        if (!pipelines) return;
         const bg = device.createBindGroup({
           label: "icicle.gi.ddgiUpdate",
           layout: updateLayout,
@@ -1351,9 +1335,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
           ],
         });
         pass.setBindGroup(0, bg);
-        pass.setPipeline(updateIrradPipe.pipeline);
+        pass.setPipeline(pipelines.updateIrradiance);
         pass.dispatchWorkgroups(res.cols, res.rows, spec.cascadeCount);
-        pass.setPipeline(updateDistPipe.pipeline);
+        pass.setPipeline(pipelines.updateDistance);
         pass.dispatchWorkgroups(res.cols, res.rows, spec.cascadeCount);
       },
     );
@@ -1362,20 +1346,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     graph.publish("icicle.ddgiIrradiance", currIrrad);
     graph.publish("icicle.ddgiDistance", currDist);
     graph.publish("icicle.ddgiProbes", probes);
-    if (markOutputs) {
-      graph.output(currIrrad);
-      graph.output(currDist);
-      graph.output(probes);
-    }
-    return { uniforms, irradiance: currIrrad, distance: currDist, probes };
   }
 
   function destroyResources(): void {
-    res.irradiance[0].destroy();
-    res.irradiance[1].destroy();
-    res.distance[0].destroy();
-    res.distance[1].destroy();
-    res.probes.destroy();
     res.fallback[0].destroy();
     res.fallback[1].destroy();
     res.rays.destroy();
@@ -1386,9 +1359,6 @@ export function createDdgi(options: DdgiOptions): Ddgi {
       return preset;
     },
     uniformBuffer,
-    get probeBuffer() {
-      return res.probes;
-    },
     stats() {
       return {
         preset,
@@ -1415,16 +1385,10 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         spec = nextSpec;
         destroyResources();
         res = createResources(spec);
-        ping = 0;
       }
-      resetPending = true;
-    },
-    reset() {
-      resetPending = true;
     },
     update(next) {
       params = next;
-      frameIndex = next.frameIndex;
     },
     record,
     async ready() {

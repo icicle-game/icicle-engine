@@ -35,6 +35,7 @@ import type { OutlineReach } from "../materials/shading-model.ts";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
+import { RenderViews, RenderViewsPlugin } from "./views.ts";
 import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 /** Draws a Mesh at the Entity's GlobalTransform; `material` 0 draws each Section with its default Material. */
@@ -199,7 +200,7 @@ const extractMeshRenderers = defineSystem({
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    target.instances.advancePrevWorlds();
+    if (!world.resource(RenderViews)?.redraws(world)) target.instances.advancePrevWorlds();
     const hidden = world.resource(RenderHidden);
     // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
     // touch any Entity, so every Entity is placed again.
@@ -285,7 +286,7 @@ const extractMeshRenderers = defineSystem({
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
   // VRM brings Animation, so imported VRM models' Expressions and Look At work on the 3D path.
-  requires: [VrmPlugin, RenderAssetsPlugin, VisibilityPlugin],
+  requires: [VrmPlugin, RenderAssetsPlugin, RenderViewsPlugin, VisibilityPlugin],
   register: [
     MeshRenderer,
     Deformed,

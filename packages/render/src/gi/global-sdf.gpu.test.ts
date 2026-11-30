@@ -225,7 +225,7 @@ import icicle::global_sdf::{
 
     // Move the red box away from the origin and verify the ray misses on the next frame!
     instances.writeWorld(redSlot, 1, translationMatrix(-6, 0, 0));
-    globalSdf.update({ cameraPos: [0, 0, 0], frameIndex: 1 });
+    globalSdf.update({ cameraPos: [0, 0, 0] });
     const r2 = await runAndRead();
     expect(r2[4]).toBe(0);
 
@@ -329,7 +329,7 @@ test("Global SDF samples textured albedo and emissive from TexturePages into the
       resolution: 32,
       cascadeRadii: [4],
     });
-    globalSdf.update({ cameraPos: [0, 0, 0], frameIndex: 0 });
+    globalSdf.update({ cameraPos: [0, 0, 0] });
     await globalSdf.ready();
 
     const libs = new ShaderLibraries();
@@ -498,7 +498,7 @@ test("Global SDF preserves accurate world-space external distance for non-unifor
       resolution: 48,
       cascadeRadii: [8],
     });
-    globalSdf.update({ cameraPos: [0, 2, 0], frameIndex: 0 });
+    globalSdf.update({ cameraPos: [0, 2, 0] });
     await globalSdf.ready();
 
     const libs = new ShaderLibraries();

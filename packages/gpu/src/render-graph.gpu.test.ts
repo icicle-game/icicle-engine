@@ -1,6 +1,11 @@
 import { expect, test } from "vitest";
 import { createGpuSession } from "./gpu-session.ts";
-import { createRenderGraph, type RenderFeature } from "./render-graph.ts";
+import {
+  type Access,
+  createRenderGraph,
+  type GraphTexture,
+  type RenderFeature,
+} from "./render-graph.ts";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -269,29 +274,59 @@ test("a depthReadOnly raster pass can depth-test and sample the same depth32floa
   device.destroy();
 });
 
-test("preserveHistory keeps temporal history textures unflipped across capture redraws", async () => {
+test("a history keeps its contents when a later frame uses it in more ways, and a redraw leaves them alone", async () => {
   const session = await createGpuSession(navigator.gpu);
   const { device } = session;
-  let fill = 0.25;
-  const seenPrev: GPUTexture[] = [];
-  const seenCurr: GPUTexture[] = [];
-
+  const errors: string[] = [];
+  device.onuncapturederror = (e) => errors.push(e.error.message);
+  const staging = (size: number) =>
+    device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const [word, texel] = [staging(4), staging(256)];
+  const read = async (buffer: GPUBuffer) => {
+    await buffer.mapAsync(GPUMapMode.READ);
+    const [value] = new Uint32Array(buffer.getMappedRange().slice(0));
+    buffer.unmap();
+    return value;
+  };
+  const frame = { value: 0, sampled: false };
   const graph = createRenderGraph(session, {
     features: [
       {
         id: "test.history",
         setup(g) {
-          const hist = g.history("accum", {
-            format: "rgba8unorm",
-            size: [1, 1],
-            clear: { r: fill, g: 0, b: 0, a: 1 },
-          });
-          g.rasterPass(
-            "write",
-            { color: [hist.current], reads: [[hist.previous, "sampled"]] },
-            (_p, res) => {
-              seenPrev.push(res.texture(hist.previous));
-              seenCurr.push(res.texture(hist.current));
+          const words = g.history("words", { size: 4 });
+          const layers = g.history("layers", { format: "r32uint", size: [1, 1, 2] });
+          const value = g.uploadBuffer("value", new Uint32Array(64).fill(frame.value));
+          const toWord = g.importBuffer("word", word);
+          const toTexel = g.importBuffer("texel", texel);
+          const sampled: Access[] = [
+            [words.previous, "storage"],
+            [layers.previous, "sampled"],
+          ];
+          g.copyPass(
+            "copy",
+            {
+              reads: [
+                [value, "copy-src"],
+                [words.previous, "copy-src"],
+                [layers.previous, "copy-src"],
+                ...(frame.sampled ? sampled : []),
+              ],
+              writes: [
+                [words.current, "copy-dst"],
+                [layers.current, "copy-dst"],
+                [toWord, "copy-dst"],
+                [toTexel, "copy-dst"],
+              ],
+            },
+            (encoder, r) => {
+              const buffer = r.buffer(value);
+              encoder.copyBufferToBuffer(r.buffer(words.previous), 0, r.buffer(toWord), 0, 4);
+              encoder.copyBufferToBuffer(buffer, 0, r.buffer(words.current), 0, 4);
+              const layer = (t: GraphTexture) => ({ texture: r.texture(t), origin: [0, 0, 1] });
+              const out = { buffer: r.buffer(toTexel), bytesPerRow: 256 };
+              encoder.copyTextureToBuffer(layer(layers.previous), out, [1, 1]);
+              encoder.copyBufferToTexture({ buffer }, layer(layers.current), [1, 1]);
             },
           );
         },
@@ -304,17 +339,19 @@ test("preserveHistory keeps temporal history textures unflipped across capture r
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const view = { id: "main", path: { id: "test.path", features: ["test.history"] }, target };
+  const previous = async (value: number, sampled = false, advances = true) => {
+    Object.assign(frame, { value, sampled });
+    graph.render([view], { advances });
+    return [await read(word), await read(texel)];
+  };
 
-  graph.render([view]);
-  fill = 0.75;
-  graph.render([view], { preserveHistory: true });
-  graph.render([view]);
-
-  // Frame 0 flips (prev=A, curr=B). Frame 1 preserves (prev=B, curr=A, does NOT flip).
-  // Frame 2 therefore still sees prev=B, curr=A!
-  expect(seenPrev[1]).toBe(seenCurr[0]);
-  expect(seenPrev[2]).toBe(seenPrev[1]);
-  expect(seenCurr[2]).toBe(seenCurr[1]);
+  expect(await previous(7)).toEqual([0, 0]);
+  expect(await previous(8)).toEqual([7, 7]);
+  // The redraw is the first to use them in another way.
+  expect(await previous(99, true, false)).toEqual([7, 7]);
+  expect(await previous(9, true)).toEqual([8, 8]);
+  expect(await previous(10)).toEqual([9, 9]);
+  expect(errors).toEqual([]);
   device.destroy();
 });
 
