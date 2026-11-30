@@ -195,6 +195,22 @@ test("MeshSdfPool evaluates baked voxel SDFs and analytic sdBox fallbacks, and r
   }
 });
 
+test("a Mesh SDF past what the device allows a storage buffer is refused, its descriptor left for the next", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new MeshSdfPool(session, { initialDescriptors: 8, initialVoxels: 512 });
+  const aabb = [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5];
+  const a = pool.add(null, aabb);
+  pool.release(a);
+  const before = pool.stats();
+  const huge = { ...bakedCubeSdf(), voxels: { length: 2 ** 40 } as unknown as Uint32Array };
+  expect(() => pool.add(huge, aabb)).toThrow(
+    /^The Mesh SDF Pool needs \d+ bytes, more than the \d+ the device allows a storage buffer\.$/,
+  );
+  expect(pool.stats()).toEqual(before);
+  expect(pool.add(null, aabb)).toBe(a);
+  session.device.destroy();
+});
+
 test("AssetResidency populates MeshSdfPool and wires sdfId into InstancePool records", async () => {
   const baked: BakedMesh = {
     bounds: new Float32Array([-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),

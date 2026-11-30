@@ -2,6 +2,8 @@ import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import type { BakedMeshPage, BakedMeshStreaming } from "./baked-mesh.ts";
+import { GrowableBuffer, grownCapacity, storageRefusal } from "./growable-buffer.ts";
+import { RangeAllocator } from "./range-allocator.ts";
 
 /** Page base sentinel for non-streamed or deformed instances. */
 const NO_STREAMING_PAGE_BASE = 0xffffffff;
@@ -133,10 +135,6 @@ const counters: readonly Counter[] = [
   "deformWords",
   "pages",
 ];
-interface Range {
-  at: number;
-  count: number;
-}
 interface PendingWrite {
   readonly offsetWords: number;
   readonly words: number;
@@ -374,16 +372,15 @@ fn uv1(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
  */
 export class GeometryPool {
   readonly #session: GpuSession;
-  // The end of what any Mesh has used in each stream; freed ranges below it are in #free.
-  #used = zero();
-  readonly #free: Record<Counter, Range[]> = {
-    vertices: [],
-    staticVertices: [],
-    clusters: [],
-    slots: [],
-    triangleWords: [],
-    deformWords: [],
-    pages: [],
+  // A stream's end is the end of what any Mesh has used of it, so the room past it was never written.
+  readonly #space: Readonly<Record<Counter, RangeAllocator>> = {
+    vertices: new RangeAllocator(),
+    staticVertices: new RangeAllocator(),
+    clusters: new RangeAllocator(),
+    slots: new RangeAllocator(),
+    triangleWords: new RangeAllocator(),
+    deformWords: new RangeAllocator(),
+    pages: new RangeAllocator(),
   };
   readonly #ranges = new WeakMap<
     GeometryMesh | GeometryRegion,
@@ -393,7 +390,7 @@ export class GeometryPool {
   readonly #regions = new Map<GeometryRegion, number>();
   #capacity = zero();
   #bases: number[] = [];
-  #buffer!: GPUBuffer;
+  readonly #storage: GrowableBuffer;
   #budget: Optional<number>;
   #batchDepth = 0;
   readonly #pending: PendingWrite[][] = streams.map(() => []);
@@ -405,18 +402,23 @@ export class GeometryPool {
    */
   constructor(session: GpuSession, { budget }: { readonly budget?: Optional<number> } = {}) {
     this.#session = session;
+    this.#storage = new GrowableBuffer(
+      session,
+      "icicle.geometryPool",
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    );
     this.#grow(firstCapacity);
     this.#budget = budget;
   }
 
   /** Replaced by a bigger buffer when a Mesh does not fit. */
   get buffer(): GPUBuffer {
-    return this.#buffer;
+    return this.#storage.buffer;
   }
 
   /** High-water count of Stream 11 (`pages`) slots allocated so far. */
   get usedPages(): number {
-    return this.#used.pages;
+    return this.#space.pages.end;
   }
 
   /** Residency Budget in bytes when configured; undefined otherwise. */
@@ -426,13 +428,7 @@ export class GeometryPool {
 
   /** Whether `page` fits in the Geometry Pool without exceeding the device limit or Residency Budget. */
   wouldFitPage(page: BakedMeshPage): boolean {
-    const need = pageNeedOf(page);
-    const { capacity, grow } = this.#planGrow(need);
-    if (!grow) return true;
-    const bytes = 4 * wordsFor(capacity);
-    if (bytes > this.#session.device.limits.maxStorageBufferBindingSize) return false;
-    if (this.#budget !== undefined && bytes > this.#budget) return false;
-    return true;
+    return this.#roomFor(this.#top(pageNeedOf(page)));
   }
 
   /**
@@ -441,17 +437,12 @@ export class GeometryPool {
    * and the most a Mesh can take there without the pool growing.
    */
   stats(): GeometryPoolStats {
-    const live = { ...this.#used };
+    const live = zero();
     const streams = {} as Record<Counter, GeometryStreamStats>;
     for (const c of counters) {
-      const free = this.#free[c];
-      for (const r of free) live[c] -= r.count;
-      // A freed range that ends where use ends joins the room past it.
-      let tail = this.#capacity[c] - this.#used[c];
-      const last = free.at(-1);
-      if (last && last.at + last.count === this.#used[c]) tail += last.count;
-      const largestFree = Math.max(tail, ...free.map((r) => r.count));
-      streams[c] = { used: live[c], capacity: this.#capacity[c], largestFree };
+      const [space, capacity] = [this.#space[c], this.#capacity[c]];
+      live[c] = space.used;
+      streams[c] = { used: space.used, capacity, largestFree: space.largestFree(capacity) };
     }
     const bytes = { used: 4 * wordsFor(live), capacity: 4 * wordsFor(this.#capacity) };
     let vertices = 0;
@@ -479,30 +470,13 @@ export class GeometryPool {
    * Budget so individual `add` calls still enforce per-Mesh limits.
    */
   reserveFor(meshes: Iterable<MeshData>): void {
-    const extra = zero();
+    const top = zero();
+    for (const c of counters) top[c] = this.#space[c].end;
     for (const mesh of meshes) {
       const need = needOf(mesh);
-      for (const c of counters) extra[c] += need[c];
+      for (const c of counters) top[c] += need[c];
     }
-    const capacity = { ...this.#capacity };
-    let grow = false;
-    for (const c of counters) {
-      const top = this.#used[c] + extra[c];
-      if (top > capacity[c]) {
-        capacity[c] = Math.max(2 * capacity[c], top);
-        grow = true;
-      }
-    }
-    if (!grow) return;
-    if (this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
-      for (const c of counters) {
-        capacity[c] = Math.max(this.#capacity[c], this.#used[c] + extra[c]);
-      }
-    }
-    const bytes = 4 * wordsFor(capacity);
-    if (bytes > this.#session.device.limits.maxStorageBufferBindingSize) return;
-    if (this.#budget !== undefined && bytes > this.#budget) return;
-    this.#grow(capacity);
+    if (this.#roomFor(top)) this.#growFor(top);
   }
 
   /**
@@ -769,10 +743,7 @@ export class GeometryPool {
       ["slots", alloc.slots, alloc.slotCount],
       ["triangleWords", alloc.triangleWords, alloc.triangleWordCount],
     ];
-    for (const [c, at, count] of pairs) {
-      if (count === 0) continue;
-      this.#freeRange(c, at, count);
-    }
+    for (const [c, at, count] of pairs) this.#space[c].free(at, count);
   }
 
   #writeStream(stream: number, offsetWords: number, words: number, data: ArrayBufferView): void {
@@ -782,7 +753,7 @@ export class GeometryPool {
       return;
     }
     const byteOffset = 4 * ((this.#bases[stream] as number) + offsetWords);
-    this.#session.device.queue.writeBuffer(this.#buffer, byteOffset, data);
+    this.#session.device.queue.writeBuffer(this.#storage.buffer, byteOffset, data);
   }
 
   #fillStream(stream: number, offsetWords: number, words: number, value: number): void {
@@ -795,7 +766,7 @@ export class GeometryPool {
     const slice = this.#scratchU32.subarray(0, words);
     slice.fill(value);
     const byteOffset = 4 * ((this.#bases[stream] as number) + offsetWords);
-    this.#session.device.queue.writeBuffer(this.#buffer, byteOffset, slice);
+    this.#session.device.queue.writeBuffer(this.#storage.buffer, byteOffset, slice);
   }
 
   #flush(): void {
@@ -824,7 +795,7 @@ export class GeometryPool {
           j++;
         }
         if (j === i + 1 && first.data) {
-          queue.writeBuffer(this.#buffer, 4 * (base + runStart), first.data);
+          queue.writeBuffer(this.#storage.buffer, 4 * (base + runStart), first.data);
         } else {
           const totalWords = runEnd - runStart;
           if (staging.length < totalWords) {
@@ -843,25 +814,15 @@ export class GeometryPool {
               staging.fill(w.fill, rel, rel + w.words);
             }
           }
-          queue.writeBuffer(this.#buffer, 4 * (base + runStart), staging.subarray(0, totalWords));
+          queue.writeBuffer(
+            this.#storage.buffer,
+            4 * (base + runStart),
+            staging.subarray(0, totalWords),
+          );
         }
         i = j;
       }
       list.length = 0;
-    }
-  }
-
-  #freeRange(c: Counter, at: number, count: number): void {
-    const free = this.#free[c];
-    free.push({ at, count });
-    free.sort((x, y) => x.at - y.at);
-    // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
-    for (let i = free.length - 1; i > 0; i--) {
-      const [before, after] = [free[i - 1] as Range, free[i] as Range];
-      if (before.at + before.count === after.at) {
-        before.count += after.count;
-        free.splice(i, 1);
-      }
     }
   }
 
@@ -872,36 +833,35 @@ export class GeometryPool {
     if (this.#batchDepth > 0) this.#flush();
     this.#ranges.delete(mesh);
     this.#regions.delete(mesh);
-    for (const c of counters) {
-      if (ranges.need[c] === 0) continue;
-      this.#freeRange(c, ranges.at[c], ranges.need[c]);
-    }
+    for (const c of counters) this.#space[c].free(ranges.at[c], ranges.need[c]);
   }
 
-  #planGrow(need: Record<Counter, number>): {
-    readonly fit: Record<Counter, number>;
-    readonly top: Record<Counter, number>;
-    readonly capacity: Record<Counter, number>;
-    readonly grow: boolean;
-  } {
-    const fit = {} as Record<Counter, number>;
-    const top = { ...this.#used };
+  /** Where each stream's use would end, were `need` taken. */
+  #top(need: Record<Counter, number>): Record<Counter, number> {
+    const top = zero();
     for (const c of counters) {
-      fit[c] = need[c] > 0 ? this.#free[c].findIndex((r) => r.count >= need[c]) : -1;
-      if (fit[c] < 0) top[c] += need[c];
+      const space = this.#space[c];
+      top[c] = space.end + (space.fit(need[c]) === undefined ? need[c] : 0);
     }
+    return top;
+  }
+
+  /** Why the pool may not have `capacity`; undefined when it may. */
+  #refusal(capacity: Readonly<Record<Counter, number>>): Optional<string> {
+    const bytes = 4 * wordsFor(capacity);
+    return storageRefusal(this.#session, "The Geometry Pool", [bytes], this.#budget);
+  }
+
+  /** Whether the pool holds `top`, or may grow to. */
+  #roomFor(top: Record<Counter, number>): boolean {
     const capacity = { ...this.#capacity };
-    let grow = false;
-    for (const c of counters) {
-      if (top[c] > capacity[c]) {
-        capacity[c] = Math.max(2 * capacity[c], top[c]);
-        grow = true;
-      }
-    }
-    if (grow && this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
-      for (const c of counters) capacity[c] = Math.max(this.#capacity[c], top[c]);
-    }
-    return { fit, top, capacity, grow };
+    for (const c of counters) capacity[c] = Math.max(capacity[c], top[c]);
+    return counters.every((c) => capacity[c] === this.#capacity[c]) || !this.#refusal(capacity);
+  }
+
+  #growFor(top: Record<Counter, number>): void {
+    const capacity = grownCapacity(this.#capacity, top, (c) => this.#refusal(c));
+    if (capacity) this.#grow(capacity);
   }
 
   /** Takes each counter's first free range that fits `need`, or the end of what is used, growing the pool if needed. */
@@ -909,70 +869,33 @@ export class GeometryPool {
     readonly at: Record<Counter, number>;
     readonly reusedStaticVertices: boolean;
   } {
-    const { fit, top, capacity, grow } = this.#planGrow(need);
-    if (grow) this.#grow(capacity);
-    const at = {} as Record<Counter, number>;
-    for (const c of counters) {
-      const range = this.#free[c][fit[c]];
-      if (!range) at[c] = this.#used[c];
-      else {
-        at[c] = range.at;
-        range.at += need[c];
-        range.count -= need[c];
-        if (range.count === 0) this.#free[c].splice(fit[c], 1);
-      }
-    }
-    this.#used = top;
-    return { at, reusedStaticVertices: fit.staticVertices >= 0 };
+    this.#growFor(this.#top(need));
+    const unused = this.#space.staticVertices.end;
+    const at = zero();
+    for (const c of counters) at[c] = this.#space[c].allocate(need[c]);
+    return { at, reusedStaticVertices: at.staticVertices < unused };
   }
 
   /** Lays the streams out for `capacity` in a new buffer and moves what is already there. */
   #grow(capacity: Record<Counter, number>): void {
+    // Batched writes go into the old buffer before it is copied to the new one.
+    if (this.#batchDepth > 0) this.#flush();
+    const oldBases = this.#bases;
     const bases: number[] = [];
     let words = headerWords;
     for (const s of streams) {
       bases.push(words);
       words += s.words * capacity[s.counter];
     }
-    const { device } = this.#session;
-    const max = device.limits.maxStorageBufferBindingSize;
-    if (4 * words > max) {
-      throw new RangeError(
-        `The Geometry Pool needs ${4 * words} bytes, more than the ${max} a storage binding allows.`,
-      );
-    }
-    if (this.#budget !== undefined && 4 * words > this.#budget) {
-      throw new RangeError(
-        `The Geometry Pool needs ${4 * words} bytes, more than its Residency Budget of ${this.#budget}.`,
-      );
-    }
-    const buffer = this.#session.createBuffer({
-      label: "icicle.geometryPool",
-      size: 4 * words,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    device.queue.writeBuffer(buffer, 0, new Uint32Array(bases));
-    const old = this.#buffer as Optional<GPUBuffer>;
-    if (old) {
-      // Flush any batched writes into the old buffer before copying it to the new one.
-      if (this.#batchDepth > 0) this.#flush();
-      const encoder = device.createCommandEncoder();
+    const buffer = this.#storage.grow(4 * words, (encoder, from, to) => {
       streams.forEach((s, i) => {
-        const bytes = 4 * s.words * this.#used[s.counter];
-        if (bytes > 0) {
-          encoder.copyBufferToBuffer(
-            old,
-            4 * (this.#bases[i] as number),
-            buffer,
-            4 * (bases[i] as number),
-            bytes,
-          );
-        }
+        const bytes = 4 * s.words * this.#space[s.counter].end;
+        if (bytes === 0) return;
+        const [at, next] = [4 * (oldBases[i] as number), 4 * (bases[i] as number)];
+        encoder.copyBufferToBuffer(from, at, to, next, bytes);
       });
-      device.queue.submit([encoder.finish()]);
-      old.destroy();
-    }
-    this.#buffer = buffer;
+    });
+    this.#session.device.queue.writeBuffer(buffer, 0, new Uint32Array(bases));
     this.#bases = bases;
     this.#capacity = capacity;
   }

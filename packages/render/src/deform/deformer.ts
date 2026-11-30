@@ -9,6 +9,7 @@ import {
 } from "../pools/geometry-pool.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { uploadWords } from "../storage-words.ts";
 
 /**
  * A Mesh's Skin and sparse Morph Targets as the Deformer reads them from the Geometry Pool:
@@ -315,21 +316,8 @@ export function createDeformer({ session, geometry, instances }: DeformerOptions
 
   const regions = new Map<number, { mesh: GeometryMeshRef; region: GeometryRegion }>();
   const buffers = new Map<string, GPUBuffer>();
-  /** The buffer `label`, made again when `data` outgrows it, holding `data`. */
-  const upload = (label: string, data: Uint32Array | Float32Array): void => {
-    let buffer = buffers.get(label);
-    const size = Math.max(16, data.byteLength);
-    if (!buffer || buffer.size < size) {
-      buffer?.destroy();
-      buffer = session.createBuffer({
-        label,
-        size,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      buffers.set(label, buffer);
-    }
-    device.queue.writeBuffer(buffer, 0, data);
-  };
+  const upload = (label: string, data: Uint32Array | Float32Array) =>
+    buffers.set(label, uploadWords(session, label, buffers.get(label), data));
   const buffer = (label: string) => buffers.get(label) as GPUBuffer;
   let jobs = 0;
   let mostVertices = 0;

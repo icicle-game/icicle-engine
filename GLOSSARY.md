@@ -961,7 +961,7 @@ _Avoid_: Garbage collection, Auto-unload, Recursive release
 _Avoid_: Upload, GPU cache, Streaming
 
 **Residency Budget**:
-App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，非流式 Asset 不会被逐出，流式网格的未用非根 Geometry Page 则按 LRU 自底向上逐出并保持 Page 0 常驻。
+App 为一个 Texture Page Group、Geometry Pool 或 GPU 粒子池设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，粒子系统暂不显示，非流式 Asset 不会被逐出，流式网格的未用非根 Geometry Page 则按 LRU 自底向上逐出并保持 Page 0 常驻。
 _Avoid_: Memory limit, VRAM quota, Pool size
 
 **Thumbnail**:

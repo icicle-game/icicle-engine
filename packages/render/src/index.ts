@@ -63,6 +63,7 @@ export {
   type ResolvedMesh,
 } from "./extract/mesh-renderer.ts";
 export {
+  type ParticleConfig,
   ParticlePlugin,
   ParticleRuntime,
   type VfxPreviewState,

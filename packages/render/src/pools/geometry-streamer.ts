@@ -4,6 +4,7 @@ import type { PageFeedbackSink } from "../cull/cluster-cull.ts";
 import type { GeometryStreamingStats } from "../protocol.ts";
 import { type BakedMeshPage, type BakedMeshPageMeta, decodeMeshPage } from "./baked-mesh.ts";
 import type { GeometryMesh, GeometryPageAllocation, GeometryPool } from "./geometry-pool.ts";
+import { GrowableBuffer } from "./growable-buffer.ts";
 
 export interface GeometryStreamerOptions {
   readonly session: GpuSession;
@@ -49,8 +50,7 @@ interface StreamedPageEntry {
 }
 
 interface StagingSlot {
-  buffer: GPUBuffer;
-  capacityWords: number;
+  readonly storage: GrowableBuffer;
   state: "idle" | "copied" | "mapping";
   copiedWords: number;
   submittedFrame: number;
@@ -193,7 +193,7 @@ export class GeometryStreamer implements PageFeedbackSink {
     slot.copiedWords = pageCount;
     slot.submittedFrame = this.#frame;
     this.#pendingCopies.push(slot);
-    const dst = graph.importBuffer(`icicle.pageFeedback.${viewId}`, slot.buffer);
+    const dst = graph.importBuffer(`icicle.pageFeedback.${viewId}`, slot.storage.buffer);
     graph.copyPass(
       "cull_feedback",
       { reads: [[cullWork, "copy-src"]], writes: [[dst, "copy-dst"]] },
@@ -221,18 +221,19 @@ export class GeometryStreamer implements PageFeedbackSink {
       slot.state = "mapping";
       const words = slot.copiedWords;
       const submittedFrame = slot.submittedFrame;
-      void slot.buffer
+      const { buffer } = slot.storage;
+      void buffer
         .mapAsync(GPUMapMode.READ, 0, words * 4)
         .then(() => {
           if (this.#disposed) {
             try {
-              slot.buffer.unmap();
+              buffer.unmap();
             } catch {}
-            slot.buffer.destroy();
+            buffer.destroy();
             return;
           }
-          const copy = new Uint32Array(slot.buffer.getMappedRange(0, words * 4).slice(0));
-          slot.buffer.unmap();
+          const copy = new Uint32Array(buffer.getMappedRange(0, words * 4).slice(0));
+          buffer.unmap();
           slot.state = "idle";
           this.#processFeedback(copy, submittedFrame);
         })
@@ -301,43 +302,31 @@ export class GeometryStreamer implements PageFeedbackSink {
     this.#meshes.clear();
     this.#byGlobalPage.clear();
     for (const slot of this.#ring) {
-      if (slot.state !== "mapping") slot.buffer.destroy();
+      if (slot.state !== "mapping") slot.storage.destroy();
     }
     this.#ring.length = 0;
   }
 
   #acquireStagingSlot(words: number): Optional<StagingSlot> {
-    const needed = Math.max(64, words);
-    for (const slot of this.#ring) {
-      if (slot.state !== "idle") continue;
-      if (slot.capacityWords < needed) {
-        slot.buffer.destroy();
-        const cap = Math.max(needed, slot.capacityWords * 2);
-        slot.buffer = this.#session.createBuffer({
-          label: "icicle.pageFeedback.staging",
-          size: cap * 4,
-          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-        });
-        slot.capacityWords = cap;
-      }
-      return slot;
-    }
-    if (this.#ring.length < STAGING_RING_SIZE) {
-      const slot: StagingSlot = {
-        buffer: this.#session.createBuffer({
-          label: "icicle.pageFeedback.staging",
-          size: needed * 4,
-          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-        }),
-        capacityWords: needed,
+    let slot = this.#ring.find((s) => s.state === "idle");
+    if (!slot && this.#ring.length < STAGING_RING_SIZE) {
+      slot = {
+        storage: new GrowableBuffer(
+          this.#session,
+          "icicle.pageFeedback.staging",
+          GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        ),
         state: "idle",
         copiedWords: 0,
         submittedFrame: 0,
       };
       this.#ring.push(slot);
-      return slot;
     }
-    return undefined;
+    const bytes = 4 * Math.max(64, words);
+    if (slot && slot.storage.size < bytes) {
+      slot.storage.grow(Math.max(bytes, 2 * slot.storage.size));
+    }
+    return slot;
   }
 
   #processFeedback(words: Uint32Array, submittedFrame: number): void {

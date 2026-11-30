@@ -9,6 +9,7 @@ import {
   entityRef,
   GlobalTransform,
   IcicleError,
+  logger,
   type Nullable,
   type ObjectResource,
   type Optional,
@@ -47,7 +48,12 @@ import {
 import { countIntervalSpawns, type VfxEffect, type VfxEmitter } from "../particles/vfx-asset.ts";
 import type { ParticleEmitterStats, ParticleSystemStats, ParticlesStats } from "../protocol.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
-import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
+import {
+  AssetResidency,
+  AssetResidencyPlugin,
+  budgetSchema,
+  checkConfig,
+} from "./asset-residency.ts";
 import type { CameraView } from "./camera.ts";
 import {
   ParticleEcsPlugin,
@@ -95,6 +101,8 @@ export interface ParticleRuntime {
   readonly renderer: ParticleRenderer;
   readonly features: readonly RenderFeature[];
   readonly tracked: Map<Entity, TrackedSystem>;
+  /** The effect and its generation that each Entity was warned to have no room for. */
+  readonly refused: Map<Entity, string>;
   readonly preview: VfxPreviewState;
   spawnedLastStep: number;
   forceFieldCount: number;
@@ -128,6 +136,7 @@ function releaseTracked(sim: ParticleSimulator, entry: TrackedSystem): void {
   entry.extraSeqOffsets.length = 0;
 }
 
+/** Takes room for every Emitter of `effect`; when the RangeError says there is none, for none of them. */
 function allocateForEffect(
   sim: ParticleSimulator,
   effect: VfxEffect,
@@ -141,7 +150,12 @@ function allocateForEffect(
   const spawnedLastStep: number[] = [];
   const extraSeqOffsets: number[] = [];
   for (const em of effect.emitters) {
-    emitterHandles.push(sim.allocate(em.capacity));
+    try {
+      emitterHandles.push(sim.allocate(em.capacity));
+    } catch (error) {
+      for (const h of emitterHandles) sim.free(h);
+      throw error;
+    }
     emitterCapacities.push(em.capacity);
     spawnedLastStep.push(0);
     extraSeqOffsets.push(0);
@@ -244,11 +258,12 @@ const extractParticles = defineSystem({
     removedSystems: readMessages(removed(ParticleSystem)),
     systems: query([read(ParticleSystem), read(GlobalTransform), read(InheritedVisibility)]),
     fields: query([read(ParticleForceField), read(GlobalTransform)]),
+    log: logger(),
   },
-  run({ world, removedSystems, systems, fields }) {
+  run({ world, removedSystems, systems, fields, log }) {
     const runtime = world.resource(ParticleRuntime);
     if (!runtime) return;
-    const { simulator, renderer, tracked, preview } = runtime;
+    const { simulator, renderer, tracked, refused, preview } = runtime;
     const assets = world.resource(AssetsResource);
     const residency = world.resource(AssetResidency);
     const hidden = world.resource(RenderHidden);
@@ -342,20 +357,33 @@ const extractParticles = defineSystem({
       let entry = tracked.get(entity);
       let forceReset = false;
 
-      if (!entry) {
-        entry = allocateForEffect(simulator, effect, sys.effect, gen, ref, sys.resetNonce);
-        tracked.set(entity, entry);
-        forceReset = true;
-      } else if (entry.effectHandle !== sys.effect || entry.effectGeneration !== gen) {
+      if (entry && (entry.effectHandle !== sys.effect || entry.effectGeneration !== gen)) {
         entry.effectHandle = sys.effect;
         entry.effectGeneration = gen;
         entry.effectRef = ref;
         if (!sameEmitterTopology(entry, effect)) {
           releaseTracked(simulator, entry);
-          entry = allocateForEffect(simulator, effect, sys.effect, gen, ref, sys.resetNonce);
-          tracked.set(entity, entry);
-          forceReset = true;
+          tracked.delete(entity);
+          entry = undefined;
         }
+      }
+      if (!entry) {
+        try {
+          entry = allocateForEffect(simulator, effect, sys.effect, gen, ref, sys.resetNonce);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          // Only the GPU has no room: the World is as with it, and every Extract tries again.
+          const what = `${sys.effect}@${gen}`;
+          if (refused.get(entity) === what) return;
+          refused.set(entity, what);
+          const reason = error.message;
+          const data = { entity, ref, reason };
+          log.warn(`Entity ${entity} has no particles of ${ref}: ${reason}`, data);
+          return;
+        }
+        tracked.set(entity, entry);
+        refused.delete(entity);
+        forceReset = true;
       }
 
       if (sys.resetNonce !== entry.resetNonce) {
@@ -458,6 +486,10 @@ const extractParticles = defineSystem({
       if (aliveEntities.has(entity)) continue;
       releaseTracked(simulator, entry);
       tracked.delete(entity);
+    }
+
+    for (const entity of refused.keys()) {
+      if (!aliveEntities.has(entity)) refused.delete(entity);
     }
 
     runtime.spawnedLastStep = totalSpawned;
@@ -641,13 +673,18 @@ const particlesBurstMethod = defineMethod({
   },
 });
 
+/** `budget`: the Residency Budget in bytes of the GPU particle arena; none by default. */
+export type ParticleConfig = { readonly budget?: number };
+
+const configSchema = schema.object({ budget: schema.optional(budgetSchema) });
+
 /**
  * Full GPU Particle & VFX Plugin: registers `.ivfx` asset support, `ParticleSystem` /
  * `ParticleForceField` ECS components, GPU compute simulation & 3D/2D render features,
  * 4 Perf Counters, Inspection Protocol methods (`particles.stats`, `particles.preview`,
  * `particles.burst`), and automatic device-loss rebuild via `Renderer.onSession`.
  */
-export const ParticlePlugin: Plugin = definePlugin({
+export const ParticlePlugin: Plugin<ParticleConfig> = definePlugin<ParticleConfig>({
   name: "icicle.particles",
   requires: [RenderPlugin, ParticleEcsPlugin, RenderAssetsPlugin, AssetResidencyPlugin],
   register: [
@@ -681,7 +718,8 @@ export const ParticlePlugin: Plugin = definePlugin({
       read: (app) => app.world.resource(ParticleRuntime)?.renderer.drawsLastFrame ?? 0,
     }),
   ],
-  async start({ world }) {
+  build: (_app, config) => checkConfig("icicle.particles", configSchema, config),
+  async start({ world }, { budget }) {
     let current: Optional<ParticleRuntime>;
     const renderer = world.resource(Renderer);
     if (!renderer) return;
@@ -698,7 +736,7 @@ export const ParticlePlugin: Plugin = definePlugin({
       current?.destroy();
       const residency = world.resource(AssetResidency);
       const views = world.resource(RenderViews) as RenderViews;
-      const simulator = createParticleSimulator({ session });
+      const simulator = createParticleSimulator({ session, budget });
       const particleRenderer = createParticleRenderer({
         session,
         simulator,
@@ -718,6 +756,7 @@ export const ParticlePlugin: Plugin = definePlugin({
           particleRenderer.render2dFeature,
         ],
         tracked: new Map(),
+        refused: new Map(),
         preview: prevPreview
           ? { ...prevPreview, lastSimulatedTime: 0, pendingReset: prevPreview.active }
           : {

@@ -6,15 +6,16 @@ export function uploadWords(
   session: GpuSession,
   label: string,
   buffer: Optional<GPUBuffer>,
-  words: Uint32Array,
+  words: Uint32Array | Float32Array,
 ): GPUBuffer {
   let target = buffer;
   if (!target || target.size < words.byteLength) {
     target?.destroy();
+    const most = session.device.limits.maxStorageBufferBindingSize;
     target = session.createBuffer({
       label,
-      // Twice the need, so a growing table reallocates only now and then.
-      size: Math.max(16, 2 * words.byteLength),
+      // Twice the need where the device allows, so a growing table reallocates only now and then.
+      size: Math.max(16, words.byteLength, Math.min(2 * words.byteLength, most)),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
   }

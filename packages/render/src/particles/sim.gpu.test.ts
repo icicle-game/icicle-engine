@@ -522,3 +522,48 @@ test("dynamic arena growth and free-slot reuse preserve live particles", async (
   sim.destroy();
   session.device.destroy();
 });
+
+test("the arena doubles within its Residency Budget, then grows to just what is needed, then refuses, losing nothing", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  // 64 particles and 8 Emitters take 111360 bytes; 36 particles more, of 76 bytes each, fill the budget.
+  const sim = createParticleSimulator({
+    session,
+    initialParticleCapacity: 64,
+    initialEmitters: 8,
+    budget: 114_096,
+  });
+  const a = sim.allocate(60);
+  const b = sim.allocate(40);
+  expect([a.particleBase, b.particleBase]).toEqual([0, 60]);
+  expect(sim.particlesBuffer.size).toBe(100 * 64);
+
+  const refused = () => sim.allocate(1);
+  expect(refused).toThrow(RangeError);
+  expect(refused).toThrow(
+    "The particle arena needs 114172 bytes, more than its Residency Budget of 114096.",
+  );
+  expect([sim.activeEmitterCount, sim.totalAllocatedCapacity]).toEqual([2, 100]);
+
+  sim.free(a);
+  expect(sim.allocate(30)).toEqual({ emitterSlot: 0, particleBase: 0, capacity: 30 });
+  expect(sim.allocate(30)).toEqual({ emitterSlot: 2, particleBase: 30, capacity: 30 });
+  sim.destroy();
+  session.device.destroy();
+});
+
+test("a capacity past what the device allows a storage buffer is refused before any buffer is made", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const sim = createParticleSimulator({ session });
+  session.device.pushErrorScope("validation");
+  session.device.pushErrorScope("out-of-memory");
+  const before = [sim.particlesBuffer, sim.countersBuffer];
+  expect(() => sim.allocate(2 ** 40)).toThrow(
+    /^The particle arena needs \d+ bytes, more than the \d+ the device allows a storage buffer\.$/,
+  );
+  expect([sim.particlesBuffer, sim.countersBuffer]).toEqual(before);
+  expect(sim.activeEmitterCount).toBe(0);
+  expect(await session.device.popErrorScope()).toBeNull();
+  expect(await session.device.popErrorScope()).toBeNull();
+  sim.destroy();
+  session.device.destroy();
+});

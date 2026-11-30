@@ -9,6 +9,13 @@ import type {
   PassResources,
 } from "@icicle-engine/gpu";
 import { globalSdfWesl } from "../gi/global-sdf.wesl.ts";
+import {
+  GrowableBuffer,
+  grownCapacity,
+  keepContents,
+  storageRefusal,
+} from "../pools/growable-buffer.ts";
+import { RangeAllocator } from "../pools/range-allocator.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import {
@@ -1168,6 +1175,8 @@ export interface ParticleSimulatorOptions {
   readonly session: GpuSession;
   readonly initialParticleCapacity?: Optional<number>;
   readonly initialEmitters?: Optional<number>;
+  /** Residency Budget of the arena in bytes: it never grows past it. The arena it starts with is made regardless. */
+  readonly budget?: Optional<number>;
 }
 
 export interface ParticleSimulator {
@@ -1182,6 +1191,7 @@ export interface ParticleSimulator {
   readonly indirectBuffer: GPUBuffer;
   readonly configsBuffer: GPUBuffer;
   readonly depthHistoryTarget: Optional<DepthHistoryTarget>;
+  /** Throws a RangeError when the device or the Residency Budget has no room for `capacity` particles. */
   allocate(capacity: number): ParticleEmitterHandle;
   free(handle: ParticleEmitterHandle): void;
   setEmitter(handle: ParticleEmitterHandle, params: ParticleEmitterFrameParams): void;
@@ -1194,10 +1204,19 @@ export interface ParticleSimulator {
   destroy(): void;
 }
 
-interface FreeRange {
-  base: number;
-  length: number;
-}
+/** Particles and Emitters an arena has room for. */
+type ArenaCapacity = Readonly<Record<"particles" | "emitters", number>>;
+
+/** The bytes of each of an arena's buffers. */
+const arenaSizes = ({ particles, emitters }: ArenaCapacity) => ({
+  particles: particles * PARTICLE_BYTES,
+  lists: particles * 3 * 4,
+  counters: emitters * EMITTER_COUNTER_BYTES,
+  indirect: emitters * EMITTER_INDIRECT_BYTES,
+  configs: emitters * EMITTER_CONFIG_BYTES,
+  events: emitters * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
+  dispatchUniforms: emitters * EMITTER_DISPATCH_STRIDE,
+});
 
 interface EmitterSlotState {
   handle: ParticleEmitterHandle;
@@ -1401,16 +1420,12 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   const { session } = options;
   const { device, tier } = session;
 
-  let particleCapacity = Math.max(64, options.initialParticleCapacity ?? 4096);
-  let emitterCapacity = Math.max(8, options.initialEmitters ?? 32);
-
-  const freeRanges: FreeRange[] = [{ base: 0, length: particleCapacity }];
+  let capacity: ArenaCapacity = { particles: 0, emitters: 0 };
+  const particleSpace = new RangeAllocator();
   const freeEmitterSlots: number[] = [];
-  for (let i = emitterCapacity - 1; i >= 0; i--) freeEmitterSlots.push(i);
   const activeEmitters = new Map<number, EmitterSlotState>();
-  let totalAllocatedCapacity = 0;
 
-  let configCpu = new ArrayBuffer(emitterCapacity * EMITTER_CONFIG_BYTES);
+  let configCpu = new ArrayBuffer(0);
   let configF32 = new Float32Array(configCpu);
   let configU32 = new Uint32Array(configCpu);
   let configsDirty = false;
@@ -1427,57 +1442,25 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   let wroteDepthDims: Optional<readonly [number, number]>;
   let activeDepthTarget: Optional<DepthHistoryTarget>;
 
-  const createDispatchUniforms = (eCap: number): GPUBuffer => {
-    const buf = session.createBuffer({
-      label: "icicle.particles.dispatchUniforms",
-      size: eCap * EMITTER_DISPATCH_STRIDE,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const init = new Uint32Array((eCap * EMITTER_DISPATCH_STRIDE) / 4);
-    for (let i = 0; i < eCap; i++) init[(i * EMITTER_DISPATCH_STRIDE) / 4] = i;
-    device.queue.writeBuffer(buf, 0, init);
-    return buf;
+  const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+  const arenaBuffer = (label: string, usage: GPUBufferUsageFlags) =>
+    new GrowableBuffer(session, `icicle.particles.${label}`, usage);
+  const arena = {
+    particles: arenaBuffer("pool", storage),
+    lists: arenaBuffer("lists", storage),
+    counters: arenaBuffer("counters", storage),
+    indirect: arenaBuffer("indirect", storage | GPUBufferUsage.INDIRECT),
+    configs: arenaBuffer("configs", storage),
+    events: arenaBuffer("events", storage),
+    dispatchUniforms: arenaBuffer(
+      "dispatchUniforms",
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    ),
   };
-
-  const makeArenaBuffers = (pCap: number, eCap: number) => ({
-    particles: session.createBuffer({
-      label: "icicle.particles.pool",
-      size: pCap * PARTICLE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    }),
-    lists: session.createBuffer({
-      label: "icicle.particles.lists",
-      size: pCap * 3 * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    }),
-    counters: session.createBuffer({
-      label: "icicle.particles.counters",
-      size: eCap * EMITTER_COUNTER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    }),
-    indirect: session.createBuffer({
-      label: "icicle.particles.indirect",
-      size: eCap * EMITTER_INDIRECT_BYTES,
-      usage:
-        GPUBufferUsage.STORAGE |
-        GPUBufferUsage.INDIRECT |
-        GPUBufferUsage.COPY_DST |
-        GPUBufferUsage.COPY_SRC,
-    }),
-    configs: session.createBuffer({
-      label: "icicle.particles.configs",
-      size: eCap * EMITTER_CONFIG_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    }),
-    events: session.createBuffer({
-      label: "icicle.particles.events",
-      size: eCap * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    }),
-    dispatchUniforms: createDispatchUniforms(eCap),
+  growArena({
+    particles: Math.max(64, options.initialParticleCapacity ?? 4096),
+    emitters: Math.max(8, options.initialEmitters ?? 32),
   });
-
-  let arena = makeArenaBuffers(particleCapacity, emitterCapacity);
 
   const simFrameUniform = session.createBuffer({
     label: "icicle.particles.simFrameUniform",
@@ -1656,143 +1639,44 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     pipeSimulate,
   ];
 
-  function growParticles(minAdditional: number): void {
-    const oldCap = particleCapacity;
-    let nextCap = oldCap * 2;
-    while (nextCap - oldCap < minAdditional) nextCap *= 2;
-    const oldParticles = arena.particles;
-    const oldLists = arena.lists;
-    const nextParticles = session.createBuffer({
-      label: "icicle.particles.pool",
-      size: nextCap * PARTICLE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    const nextLists = session.createBuffer({
-      label: "icicle.particles.lists",
-      size: nextCap * 3 * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    const enc = device.createCommandEncoder({ label: "icicle.particles.growParticles" });
-    enc.copyBufferToBuffer(oldParticles, 0, nextParticles, 0, oldCap * PARTICLE_BYTES);
-    enc.copyBufferToBuffer(oldLists, 0, nextLists, 0, oldCap * 3 * 4);
-    device.queue.submit([enc.finish()]);
-    oldParticles.destroy();
-    oldLists.destroy();
-    arena = { ...arena, particles: nextParticles, lists: nextLists };
-    insertFreeRange(oldCap, nextCap - oldCap);
-    particleCapacity = nextCap;
+  /** Makes the arena hold `next`, keeping what is in it. */
+  function growArena(next: ArenaCapacity): void {
+    const { particles, emitters } = capacity;
+    const sizes = arenaSizes(next);
+    for (const [name, buffer] of Object.entries(arena)) {
+      const bytes = sizes[name as keyof typeof arena];
+      if (bytes <= buffer.size) continue;
+      buffer.grow(bytes, buffer === arena.dispatchUniforms ? undefined : keepContents);
+    }
+    if (next.particles > particles) particleSpace.extendTo(next.particles);
+    if (next.emitters > emitters) {
+      const words = EMITTER_DISPATCH_STRIDE / 4;
+      const slots = new Uint32Array(next.emitters * words);
+      for (let i = 0; i < next.emitters; i++) slots[i * words] = i;
+      device.queue.writeBuffer(arena.dispatchUniforms.buffer, 0, slots);
+      const configs = new Uint8Array(sizes.configs);
+      configs.set(new Uint8Array(configCpu));
+      configCpu = configs.buffer;
+      configF32 = new Float32Array(configCpu);
+      configU32 = new Uint32Array(configCpu);
+      configsDirty = true;
+      for (let i = next.emitters - 1; i >= emitters; i--) freeEmitterSlots.push(i);
+    }
+    capacity = next;
   }
 
-  function growEmitters(): void {
-    const oldCap = emitterCapacity;
-    const nextCap = oldCap * 2;
-    const nextCpu = new ArrayBuffer(nextCap * EMITTER_CONFIG_BYTES);
-    new Uint8Array(nextCpu).set(new Uint8Array(configCpu));
-    configCpu = nextCpu;
-    configF32 = new Float32Array(configCpu);
-    configU32 = new Uint32Array(configCpu);
-    configsDirty = true;
-
-    const oldCounters = arena.counters;
-    const oldIndirect = arena.indirect;
-    const oldConfigs = arena.configs;
-    const oldEvents = arena.events;
-    const oldDispatch = arena.dispatchUniforms;
-
-    const nextCounters = session.createBuffer({
-      label: "icicle.particles.counters",
-      size: nextCap * EMITTER_COUNTER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    const nextIndirect = session.createBuffer({
-      label: "icicle.particles.indirect",
-      size: nextCap * EMITTER_INDIRECT_BYTES,
-      usage:
-        GPUBufferUsage.STORAGE |
-        GPUBufferUsage.INDIRECT |
-        GPUBufferUsage.COPY_DST |
-        GPUBufferUsage.COPY_SRC,
-    });
-    const nextConfigs = session.createBuffer({
-      label: "icicle.particles.configs",
-      size: nextCap * EMITTER_CONFIG_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    const nextEvents = session.createBuffer({
-      label: "icicle.particles.events",
-      size: nextCap * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-    });
-    const nextDispatch = createDispatchUniforms(nextCap);
-
-    const enc = device.createCommandEncoder({ label: "icicle.particles.growEmitters" });
-    enc.copyBufferToBuffer(oldCounters, 0, nextCounters, 0, oldCap * EMITTER_COUNTER_BYTES);
-    enc.copyBufferToBuffer(oldIndirect, 0, nextIndirect, 0, oldCap * EMITTER_INDIRECT_BYTES);
-    enc.copyBufferToBuffer(oldConfigs, 0, nextConfigs, 0, oldCap * EMITTER_CONFIG_BYTES);
-    enc.copyBufferToBuffer(
-      oldEvents,
-      0,
-      nextEvents,
-      0,
-      oldCap * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
+  function allocate(requested: number): ParticleEmitterHandle {
+    const count = Math.max(1, Math.floor(requested));
+    const grown = grownCapacity(
+      capacity,
+      { particles: particleSpace.endToFit(count), emitters: activeEmitters.size + 1 },
+      (c) =>
+        storageRefusal(session, "The particle arena", Object.values(arenaSizes(c)), options.budget),
     );
-    device.queue.submit([enc.finish()]);
-    oldCounters.destroy();
-    oldIndirect.destroy();
-    oldConfigs.destroy();
-    oldEvents.destroy();
-    oldDispatch.destroy();
-
-    arena = {
-      ...arena,
-      counters: nextCounters,
-      indirect: nextIndirect,
-      configs: nextConfigs,
-      events: nextEvents,
-      dispatchUniforms: nextDispatch,
-    };
-    for (let i = nextCap - 1; i >= oldCap; i--) freeEmitterSlots.push(i);
-    emitterCapacity = nextCap;
-  }
-
-  function insertFreeRange(base: number, length: number): void {
-    freeRanges.push({ base, length });
-    freeRanges.sort((a, b) => a.base - b.base);
-    for (let i = 0; i + 1 < freeRanges.length; ) {
-      const a = freeRanges[i] as FreeRange;
-      const b = freeRanges[i + 1] as FreeRange;
-      if (a.base + a.length === b.base) {
-        a.length += b.length;
-        freeRanges.splice(i + 1, 1);
-      } else {
-        i++;
-      }
-    }
-  }
-
-  function allocateRange(capacity: number): number {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      for (let i = 0; i < freeRanges.length; i++) {
-        const range = freeRanges[i] as FreeRange;
-        if (range.length >= capacity) {
-          const base = range.base;
-          range.base += capacity;
-          range.length -= capacity;
-          if (range.length === 0) freeRanges.splice(i, 1);
-          return base;
-        }
-      }
-      growParticles(capacity);
-    }
-    throw new Error(`Failed to allocate particle arena range of capacity ${capacity}`);
-  }
-
-  function allocate(capacity: number): ParticleEmitterHandle {
-    const cap = Math.max(1, Math.floor(capacity));
-    if (freeEmitterSlots.length === 0) growEmitters();
+    if (grown) growArena(grown);
     const emitterSlot = freeEmitterSlots.pop() as number;
-    const particleBase = allocateRange(cap);
-    const handle: ParticleEmitterHandle = { emitterSlot, particleBase, capacity: cap };
+    const particleBase = particleSpace.allocate(count);
+    const handle: ParticleEmitterHandle = { emitterSlot, particleBase, capacity: count };
     activeEmitters.set(emitterSlot, {
       handle,
       topoDepth: 0,
@@ -1800,7 +1684,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       isRibbon: false,
       hasDepthCollision: false,
     });
-    totalAllocatedCapacity += cap;
     return handle;
   }
 
@@ -1808,8 +1691,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     const slot = activeEmitters.get(handle.emitterSlot);
     if (!slot) return;
     activeEmitters.delete(handle.emitterSlot);
-    totalAllocatedCapacity -= handle.capacity;
-    insertFreeRange(handle.particleBase, handle.capacity);
+    particleSpace.free(handle.particleBase, handle.capacity);
     freeEmitterSlots.push(handle.emitterSlot);
     // Zero out config capacity so GPU ignores this slot immediately.
     const wordBase = (handle.emitterSlot * EMITTER_CONFIG_BYTES) / 4;
@@ -1931,12 +1813,12 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
         activeDepthTarget = undefined;
       }
 
-      const particlesH = graph.importBuffer("particlePool", arena.particles);
-      const listsH = graph.importBuffer("particleLists", arena.lists);
-      const countersH = graph.importBuffer("particleCounters", arena.counters);
-      const indirectH = graph.importBuffer("particleIndirect", arena.indirect);
-      const configsH = graph.importBuffer("particleConfigs", arena.configs);
-      const eventsH = graph.importBuffer("particleEvents", arena.events);
+      const particlesH = graph.importBuffer("particlePool", arena.particles.buffer);
+      const listsH = graph.importBuffer("particleLists", arena.lists.buffer);
+      const countersH = graph.importBuffer("particleCounters", arena.counters.buffer);
+      const indirectH = graph.importBuffer("particleIndirect", arena.indirect.buffer);
+      const configsH = graph.importBuffer("particleConfigs", arena.configs.buffer);
+      const eventsH = graph.importBuffer("particleEvents", arena.events.buffer);
 
       // Re-renders without a new Extract (e.g. render.screenshot / pick) republish buffers without re-simulating.
       if (!pendingSim) {
@@ -2006,7 +1888,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       // Upload configs, force fields, and uniform tables before compute pass.
       if (configsDirty) {
         device.queue.writeBuffer(
-          arena.configs,
+          arena.configs.buffer,
           0,
           configCpu,
           0,
@@ -2116,7 +1998,10 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
             label: "icicle.particles.dispatch.bg2",
             layout: dispatchGroup2Layout,
             entries: [
-              { binding: 0, resource: { buffer: arena.dispatchUniforms, offset: 0, size: 16 } },
+              {
+                binding: 0,
+                resource: { buffer: arena.dispatchUniforms.buffer, offset: 0, size: 16 },
+              },
             ],
           });
           const depthGroup3 = prevDepthH
@@ -2228,8 +2113,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   async function readCounters(handle: ParticleEmitterHandle): Promise<ParticleCounterSnapshot> {
     const e = handle.emitterSlot;
     const [c, ind] = await Promise.all([
-      readBufferU32(arena.counters, e * EMITTER_COUNTER_BYTES, EMITTER_COUNTER_BYTES),
-      readBufferU32(arena.indirect, e * EMITTER_INDIRECT_BYTES, EMITTER_INDIRECT_BYTES),
+      readBufferU32(arena.counters.buffer, e * EMITTER_COUNTER_BYTES, EMITTER_COUNTER_BYTES),
+      readBufferU32(arena.indirect.buffer, e * EMITTER_INDIRECT_BYTES, EMITTER_INDIRECT_BYTES),
     ]);
     return {
       alive: c[0] as number,
@@ -2252,7 +2137,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     let indices: number[];
     if (isRibbon) {
       const c = await readBufferU32(
-        arena.counters,
+        arena.counters.buffer,
         handle.emitterSlot * EMITTER_COUNTER_BYTES,
         EMITTER_COUNTER_BYTES,
       );
@@ -2260,12 +2145,12 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       indices = Array.from({ length: snap.alive }, (_, i) => base + ((head + i) % cap));
     } else {
       const listOffset = (3 * base + (snap.pingPong === 0 ? cap : 2 * cap)) * 4;
-      const aliveList = await readBufferU32(arena.lists, listOffset, snap.alive * 4);
+      const aliveList = await readBufferU32(arena.lists.buffer, listOffset, snap.alive * 4);
       indices = [...aliveList];
     }
 
     const rawU32 = await readBufferU32(
-      arena.particles,
+      arena.particles.buffer,
       base * PARTICLE_BYTES,
       cap * PARTICLE_BYTES,
     );
@@ -2307,33 +2192,27 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       return activeEmitters.size;
     },
     get totalAllocatedCapacity() {
-      return totalAllocatedCapacity;
+      return particleSpace.used;
     },
     get gpuBytes() {
-      return (
-        arena.particles.size +
-        arena.lists.size +
-        arena.counters.size +
-        arena.indirect.size +
-        arena.configs.size +
-        arena.events.size +
-        forceFieldsBuf.size
-      );
+      let bytes = forceFieldsBuf.size;
+      for (const buffer of Object.values(arena)) bytes += buffer.size;
+      return bytes;
     },
     get particlesBuffer() {
-      return arena.particles;
+      return arena.particles.buffer;
     },
     get listsBuffer() {
-      return arena.lists;
+      return arena.lists.buffer;
     },
     get countersBuffer() {
-      return arena.counters;
+      return arena.counters.buffer;
     },
     get indirectBuffer() {
-      return arena.indirect;
+      return arena.indirect.buffer;
     },
     get configsBuffer() {
-      return arena.configs;
+      return arena.configs.buffer;
     },
     get depthHistoryTarget() {
       return activeDepthTarget;
@@ -2356,13 +2235,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       }
     },
     destroy() {
-      arena.particles.destroy();
-      arena.lists.destroy();
-      arena.counters.destroy();
-      arena.indirect.destroy();
-      arena.configs.destroy();
-      arena.events.destroy();
-      arena.dispatchUniforms.destroy();
+      for (const buffer of Object.values(arena)) buffer.destroy();
       simFrameUniform.destroy();
       controlUniforms.destroy();
       forceFieldsBuf.destroy();

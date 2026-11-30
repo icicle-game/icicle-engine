@@ -60,6 +60,7 @@ async function createTestApp(
   mode: "play" | "edit",
   files: Record<string, string | Uint8Array>,
   register: readonly Registrable[] = [],
+  budget?: number,
 ) {
   const source = memoryAssetSource("acme.files", files);
   const game = definePlugin({
@@ -78,11 +79,67 @@ async function createTestApp(
       gpu: navigator.gpu,
       writeImage: async () => {},
     },
-    configure: { "icicle.render": { width: 32, height: 32 } },
+    configure: {
+      "icicle.render": { width: 32, height: 32 },
+      ...(budget !== undefined && { "icicle.particles": { budget } }),
+    },
   });
   await app.start();
   return app;
 }
+
+test("a ParticleSystem the Residency Budget has no room for draws nothing, warns once, and is drawn once there is room", async () => {
+  const big = redVfxToml.replace("capacity = 64", "capacity = 4096");
+  const app = await createTestApp("play", { "big.ivfx": big, "red.ivfx": redVfxToml }, [], 0);
+  const client = createInspectionClient(serveInspection(app));
+  const [bigEffect, redEffect] = ["big", "red"].map((n) =>
+    app.assets.load(`icicle.vfx:${n}.ivfx`),
+  ) as [number, number];
+  await app.assets.settled();
+  const { cursor } = app.log.read();
+  const first = app.world.spawn([Transform, {}], [ParticleSystem, { effect: bigEffect, seed: 7 }]);
+  app.step(1 / 60);
+  // The arena starts with room for 4096 particles, which the first takes.
+  const second = app.world.spawn([Transform, {}], [ParticleSystem, { effect: redEffect, seed: 7 }]);
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const systems = async () =>
+    (await client.call("particles.stats", {})).details.map((d) => d.entity);
+  expect(await systems()).toEqual([first]);
+  const reason = "The particle arena needs 742144 bytes, more than its Residency Budget of 0.";
+  expect(
+    app.log.read({ since: cursor, level: "warn" }).records.map((r) => [r.source, r.msg, r.data]),
+  ).toEqual([
+    [
+      "icicle.particles.extract",
+      `Entity ${second} has no particles of icicle.vfx:red.ivfx: ${reason}`,
+      { entity: second, ref: "icicle.vfx:red.ivfx", reason },
+    ],
+  ]);
+
+  app.world.despawn(first);
+  app.step(1 / 60);
+  expect(await systems()).toEqual([second]);
+  await app.dispose();
+});
+
+test("an effect the Residency Budget has no room for all Emitters of takes room for none", async () => {
+  const emitter = redVfxToml.slice(redVfxToml.indexOf("[[emitters]]"));
+  const sized = (capacity: number) => emitter.replace("= 64", `= ${capacity}`);
+  const effects = {
+    "two.ivfx": `format = "icicle.vfx@1"\n${sized(4000)}${sized(97).replace("sparks", "more")}`,
+  };
+  const app = await createTestApp("play", effects, [], 0);
+  const effect = app.assets.load("icicle.vfx:two.ivfx");
+  await app.assets.settled();
+  app.world.spawn([Transform, {}], [ParticleSystem, { effect, seed: 7 }]);
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const simulator = app.world.resource(ParticleRuntime)?.simulator;
+  expect([simulator?.activeEmitterCount, simulator?.totalAllocatedCapacity]).toEqual([0, 0]);
+  expect(app.log.read({ level: "warn" }).records).toHaveLength(1);
+  await app.dispose();
+});
 
 test("scenes with no ParticleSystem add zero particle passes to RenderGraph", async () => {
   const app = await createTestApp("play", {});

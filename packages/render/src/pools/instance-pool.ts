@@ -1,6 +1,8 @@
 import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import { GrowableBuffer } from "./growable-buffer.ts";
+import { RangeAllocator } from "./range-allocator.ts";
 
 /** One instance as the GPU reads it; an Entity with N Sections has N of them. */
 export interface InstanceRecord {
@@ -98,6 +100,28 @@ function clearDirtyBits(state: DirtyBitset): void {
   }
 }
 
+const storageBuffer = (session: GpuSession, label: string) =>
+  new GrowableBuffer(session, label, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+
+/** Sends all rows when `storage` has to grow for them, and else the dirty ones. */
+function uploadRows(
+  session: GpuSession,
+  storage: GrowableBuffer,
+  data: Uint32Array<ArrayBuffer> | Float32Array<ArrayBuffer>,
+  strideWords: number,
+  dirty: DirtyBitset,
+): GPUBuffer {
+  // At least one row: shaders bind the pool as an array of rows even when it is empty.
+  const bytes = Math.max(strideWords * 4, data.byteLength);
+  if (storage.size < bytes) {
+    session.device.queue.writeBuffer(storage.grow(bytes), 0, data);
+    clearDirtyBits(dirty);
+  } else {
+    uploadDirtyRuns(session, storage.buffer, data, strideWords, dirty);
+  }
+  return storage.buffer;
+}
+
 function uploadDirtyRuns(
   session: GpuSession,
   buffer: GPUBuffer,
@@ -166,7 +190,7 @@ export class InstancePool {
   readonly #entities: Optional<number>[] = [];
   readonly #slots = new Map<number, Slots>();
   // shortcut: freed ranges are never merged, so many multi-Section frees fragment; merge when that shows.
-  readonly #free: Slots[] = [];
+  readonly #space = new RangeAllocator({ merge: false });
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
   #prevWorlds = new Float32Array(0);
   readonly #dirty = createDirtyBitset();
@@ -175,8 +199,8 @@ export class InstancePool {
   readonly #stalePrevSlots = new Set<number>();
   readonly #clustersByMaterial = new Map<number, number>();
   #clustersVersion = 0;
-  #buffer: Optional<GPUBuffer>;
-  #prevBuffer: Optional<GPUBuffer>;
+  #records: Optional<GrowableBuffer>;
+  #prevRecords: Optional<GrowableBuffer>;
 
   #ensureCapacity(slot: number): void {
     if (this.#words.u32.length < (slot + 1) * recordWords) {
@@ -200,7 +224,7 @@ export class InstancePool {
 
   /** Slots handed out so far, freed ones included; a shader walks this many. */
   get length(): number {
-    return this.#entities.length;
+    return this.#space.end;
   }
 
   /** Entities holding slots. */
@@ -253,14 +277,7 @@ export class InstancePool {
 
   /** Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot. */
   allocate(entity: number, count: number): number {
-    const hole = this.#free.findIndex((range) => range.count >= count);
-    let first = this.#entities.length;
-    if (hole >= 0) {
-      const range = this.#free[hole] as Slots;
-      first = range.first;
-      if (range.count === count) this.#free.splice(hole, 1);
-      else this.#free[hole] = { first: first + count, count: range.count - count };
-    }
+    const first = this.#space.allocate(count);
     for (let s = first; s < first + count; s++) {
       this.#entities[s] = entity;
       this.#freshSlots.add(s);
@@ -276,7 +293,7 @@ export class InstancePool {
     if (!slots) return;
     this.#slots.delete(entity);
     this.#entities.fill(undefined, slots.first, slots.first + slots.count);
-    this.#free.push(slots);
+    this.#space.free(slots.first, slots.count);
     // A zeroed record has no Clusters, so nothing draws from a freed slot.
     const { u32 } = this.#words;
     for (let s = slots.first; s < slots.first + slots.count; s++) {
@@ -415,22 +432,8 @@ export class InstancePool {
    * The returned buffer replaces the previous one when the pool outgrows it.
    */
   upload(session: GpuSession): GPUBuffer {
-    const { u32 } = this.#words;
-    // At least one record: shaders bind the pool as an array of records even when it is empty.
-    const bytes = Math.max(recordWords * 4, u32.byteLength);
-    if (!this.#buffer || this.#buffer.size < bytes) {
-      this.#buffer?.destroy();
-      this.#buffer = session.createBuffer({
-        label: "icicle.instancePool",
-        size: bytes,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      session.device.queue.writeBuffer(this.#buffer, 0, u32);
-      clearDirtyBits(this.#dirty);
-      return this.#buffer;
-    }
-    uploadDirtyRuns(session, this.#buffer, u32, recordWords, this.#dirty);
-    return this.#buffer;
+    this.#records ??= storageBuffer(session, "icicle.instancePool");
+    return uploadRows(session, this.#records, this.#words.u32, recordWords, this.#dirty);
   }
 
   /**
@@ -438,19 +441,13 @@ export class InstancePool {
    * as `array<mat3x4f>`.
    */
   uploadPrevWorlds(session: GpuSession): GPUBuffer {
-    const bytes = Math.max(prevWorldWords * 4, this.#prevWorlds.byteLength);
-    if (!this.#prevBuffer || this.#prevBuffer.size < bytes) {
-      this.#prevBuffer?.destroy();
-      this.#prevBuffer = session.createBuffer({
-        label: "icicle.prevWorlds",
-        size: bytes,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      session.device.queue.writeBuffer(this.#prevBuffer, 0, this.#prevWorlds);
-      clearDirtyBits(this.#prevDirty);
-      return this.#prevBuffer;
-    }
-    uploadDirtyRuns(session, this.#prevBuffer, this.#prevWorlds, prevWorldWords, this.#prevDirty);
-    return this.#prevBuffer;
+    this.#prevRecords ??= storageBuffer(session, "icicle.prevWorlds");
+    return uploadRows(
+      session,
+      this.#prevRecords,
+      this.#prevWorlds,
+      prevWorldWords,
+      this.#prevDirty,
+    );
   }
 }

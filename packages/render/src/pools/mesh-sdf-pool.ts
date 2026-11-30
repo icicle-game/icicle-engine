@@ -2,6 +2,8 @@ import type { Nullable, Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import type { BakedMeshSdf } from "./baked-mesh.ts";
+import { GrowableBuffer, grownCapacity, storageRefusal } from "./growable-buffer.ts";
+import { RangeAllocator } from "./range-allocator.ts";
 
 export interface MeshSdfPoolOptions {
   /** Initial descriptor capacity (including slot 0 sentinel); 64 by default. */
@@ -26,18 +28,20 @@ export interface MeshSdfPoolStats {
   };
 }
 
-interface VoxelRange {
-  at: number;
-  count: number;
-}
-
 interface Allocation {
   readonly voxelOffset: number;
   readonly voxelCount: number;
 }
 
+/** Descriptors, slot 0 included, and voxel words. */
+type Capacity = Readonly<Record<"descriptors" | "voxels", number>>;
+
 const POOL_HEADER_WORDS = 2;
 const DESCRIPTOR_WORDS = 12;
+
+const voxelBaseOf = ({ descriptors }: Capacity) =>
+  POOL_HEADER_WORDS + descriptors * DESCRIPTOR_WORDS;
+const bytesOf = (capacity: Capacity) => 4 * (voxelBaseOf(capacity) + capacity.voxels);
 
 /**
  * WGSL library `icicle_mesh_sdf` for reading `MeshSdfPool`:
@@ -149,26 +153,28 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
  */
 export class MeshSdfPool {
   readonly #session: GpuSession;
-  #descriptorCapacity: number;
-  #voxelCapacity: number;
+  readonly #storage: GrowableBuffer;
+  #capacity: Capacity = { descriptors: 0, voxels: 0 };
   #nextDescriptor = 1;
   readonly #freeDescriptors: number[] = [];
-  readonly #freeVoxels: VoxelRange[];
+  readonly #voxels = new RangeAllocator();
   readonly #allocations = new Map<number, Allocation>();
-  #voxelsUsed = 0;
-  #buffer: GPUBuffer;
 
   constructor(session: GpuSession, options: MeshSdfPoolOptions = {}) {
     this.#session = session;
-    this.#descriptorCapacity = Math.max(2, options.initialDescriptors ?? 64);
-    this.#voxelCapacity = Math.max(64, options.initialVoxels ?? 4096);
-    this.#freeVoxels = [{ at: 0, count: this.#voxelCapacity }];
-    this.#buffer = this.#createBuffer(this.#descriptorCapacity, this.#voxelCapacity);
-    this.#writePoolHeader();
+    this.#storage = new GrowableBuffer(
+      session,
+      "icicle.meshSdfPool",
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    );
+    this.#grow({
+      descriptors: Math.max(2, options.initialDescriptors ?? 64),
+      voxels: Math.max(64, options.initialVoxels ?? 4096),
+    });
   }
 
   get buffer(): GPUBuffer {
-    return this.#buffer;
+    return this.#storage.buffer;
   }
 
   /**
@@ -176,46 +182,18 @@ export class MeshSdfPool {
    * its 1-based `sdfId`. Throws `RangeError` if growth would exceed the device limit.
    */
   add(sdf: Nullable<BakedMeshSdf>, tightAabb: readonly number[]): number {
-    const descriptorId = this.#freeDescriptors.pop() ?? this.#nextDescriptor;
-    const isNewDescriptor = descriptorId === this.#nextDescriptor;
     const voxelCount = sdf ? sdf.voxels.length : 0;
-
-    let needDescriptors = this.#descriptorCapacity;
-    if (descriptorId >= needDescriptors) {
-      while (descriptorId >= needDescriptors) needDescriptors *= 2;
-    }
-
-    let voxelOffset = 0;
-    let holeIndex = -1;
-    let needVoxels = this.#voxelCapacity;
-    if (voxelCount > 0) {
-      holeIndex = this.#freeVoxels.findIndex((r) => r.count >= voxelCount);
-      if (holeIndex < 0) {
-        const tail = this.#freeVoxels.at(-1);
-        const tailFree = tail && tail.at + tail.count === this.#voxelCapacity ? tail.count : 0;
-        const required = this.#voxelCapacity + voxelCount - tailFree;
-        while (needVoxels < required) needVoxels *= 2;
-      }
-    }
-
-    if (needDescriptors > this.#descriptorCapacity || needVoxels > this.#voxelCapacity) {
-      this.#grow(needDescriptors, needVoxels);
-      if (voxelCount > 0) {
-        holeIndex = this.#freeVoxels.findIndex((r) => r.count >= voxelCount);
-      }
-    }
-
-    if (isNewDescriptor) this.#nextDescriptor++;
-    if (voxelCount > 0) {
-      const hole = this.#freeVoxels[holeIndex] as VoxelRange;
-      voxelOffset = hole.at;
-      if (hole.count === voxelCount) this.#freeVoxels.splice(holeIndex, 1);
-      else {
-        hole.at += voxelCount;
-        hole.count -= voxelCount;
-      }
-      this.#voxelsUsed += voxelCount;
-    }
+    const grown = grownCapacity(
+      this.#capacity,
+      {
+        descriptors: this.#freeDescriptors.length > 0 ? 0 : this.#nextDescriptor + 1,
+        voxels: this.#voxels.endToFit(voxelCount),
+      },
+      (c) => storageRefusal(this.#session, "The Mesh SDF Pool", [bytesOf(c)]),
+    );
+    if (grown) this.#grow(grown);
+    const descriptorId = this.#freeDescriptors.pop() ?? this.#nextDescriptor++;
+    const voxelOffset = this.#voxels.allocate(voxelCount);
 
     const headerData = new ArrayBuffer(DESCRIPTOR_WORDS * 4);
     const f32 = new Float32Array(headerData);
@@ -243,12 +221,11 @@ export class MeshSdfPool {
     }
 
     const headerOffsetBytes = (POOL_HEADER_WORDS + descriptorId * DESCRIPTOR_WORDS) * 4;
-    this.#session.device.queue.writeBuffer(this.#buffer, headerOffsetBytes, headerData);
+    this.#session.device.queue.writeBuffer(this.buffer, headerOffsetBytes, headerData);
     if (sdf && voxelCount > 0) {
-      const voxelBase = POOL_HEADER_WORDS + this.#descriptorCapacity * DESCRIPTOR_WORDS;
       this.#session.device.queue.writeBuffer(
-        this.#buffer,
-        (voxelBase + voxelOffset) * 4,
+        this.buffer,
+        (voxelBaseOf(this.#capacity) + voxelOffset) * 4,
         sdf.voxels.buffer,
         sdf.voxels.byteOffset,
         sdf.voxels.byteLength,
@@ -265,116 +242,36 @@ export class MeshSdfPool {
     if (!alloc) return;
     this.#allocations.delete(sdfId);
     this.#freeDescriptors.push(sdfId);
-    if (alloc.voxelCount > 0) {
-      this.#voxelsUsed -= alloc.voxelCount;
-      this.#insertFreeRange(alloc.voxelOffset, alloc.voxelCount);
-    }
+    this.#voxels.free(alloc.voxelOffset, alloc.voxelCount);
   }
 
   stats(): MeshSdfPoolStats {
-    const totalWords =
-      POOL_HEADER_WORDS + this.#descriptorCapacity * DESCRIPTOR_WORDS + this.#voxelCapacity;
-    const usedWords =
-      POOL_HEADER_WORDS + this.#allocations.size * DESCRIPTOR_WORDS + this.#voxelsUsed;
-    let largestFree = 0;
-    for (const r of this.#freeVoxels) if (r.count > largestFree) largestFree = r.count;
+    const descriptors = this.#allocations.size;
+    const voxels = this.#voxels.used;
     return {
-      bytes: {
-        used: usedWords * 4,
-        capacity: totalWords * 4,
-      },
-      descriptors: {
-        used: this.#allocations.size,
-        capacity: this.#descriptorCapacity - 1,
-      },
+      bytes: { used: bytesOf({ descriptors, voxels }), capacity: bytesOf(this.#capacity) },
+      descriptors: { used: descriptors, capacity: this.#capacity.descriptors - 1 },
       voxels: {
-        used: this.#voxelsUsed,
-        capacity: this.#voxelCapacity,
-        largestFree,
+        used: voxels,
+        capacity: this.#capacity.voxels,
+        largestFree: this.#voxels.largestFree(),
       },
     };
   }
 
-  #insertFreeRange(at: number, count: number): void {
-    const free = this.#freeVoxels;
-    let idx = free.findIndex((r) => r.at > at);
-    if (idx < 0) idx = free.length;
-    free.splice(idx, 0, { at, count });
-    if (idx + 1 < free.length) {
-      const cur = free[idx] as VoxelRange;
-      const next = free[idx + 1] as VoxelRange;
-      if (cur.at + cur.count === next.at) {
-        cur.count += next.count;
-        free.splice(idx + 1, 1);
-      }
-    }
-    if (idx > 0) {
-      const prev = free[idx - 1] as VoxelRange;
-      const cur = free[idx] as VoxelRange;
-      if (prev.at + prev.count === cur.at) {
-        prev.count += cur.count;
-        free.splice(idx, 1);
-      }
-    }
-  }
-
-  #createBuffer(descriptors: number, voxels: number): GPUBuffer {
-    const bytes = (POOL_HEADER_WORDS + descriptors * DESCRIPTOR_WORDS + voxels) * 4;
-    const maxBytes = this.#session.device.limits.maxStorageBufferBindingSize;
-    if (bytes > maxBytes) {
-      throw new RangeError(
-        `The Mesh SDF Pool needs ${bytes} bytes, more than the device limit of ${maxBytes}.`,
-      );
-    }
-    return this.#session.createBuffer({
-      label: "icicle.meshSdfPool",
-      size: bytes,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  /** Lays the pool out for `capacity` in a new buffer and moves what is already there. */
+  #grow(capacity: Capacity): void {
+    const old = this.#capacity;
+    const buffer = this.#storage.grow(bytesOf(capacity), (encoder, from, to) => {
+      const header = POOL_HEADER_WORDS * 4;
+      const descriptors = old.descriptors * DESCRIPTOR_WORDS * 4;
+      encoder.copyBufferToBuffer(from, header, to, header, descriptors);
+      const [at, next] = [voxelBaseOf(old) * 4, voxelBaseOf(capacity) * 4];
+      encoder.copyBufferToBuffer(from, at, to, next, old.voxels * 4);
     });
-  }
-
-  #writePoolHeader(): void {
-    const voxelBase = POOL_HEADER_WORDS + this.#descriptorCapacity * DESCRIPTOR_WORDS;
-    this.#session.device.queue.writeBuffer(
-      this.#buffer,
-      0,
-      new Uint32Array([POOL_HEADER_WORDS, voxelBase]),
-    );
-  }
-
-  #grow(nextDescriptors: number, nextVoxels: number): void {
-    const nextBuffer = this.#createBuffer(nextDescriptors, nextVoxels);
-    const oldVoxelBase = POOL_HEADER_WORDS + this.#descriptorCapacity * DESCRIPTOR_WORDS;
-    const newVoxelBase = POOL_HEADER_WORDS + nextDescriptors * DESCRIPTOR_WORDS;
-
-    const encoder = this.#session.device.createCommandEncoder({ label: "icicle.meshSdfPool.grow" });
-    const descBytes = this.#descriptorCapacity * DESCRIPTOR_WORDS * 4;
-    encoder.copyBufferToBuffer(
-      this.#buffer,
-      POOL_HEADER_WORDS * 4,
-      nextBuffer,
-      POOL_HEADER_WORDS * 4,
-      descBytes,
-    );
-    const voxelBytes = this.#voxelCapacity * 4;
-    if (voxelBytes > 0) {
-      encoder.copyBufferToBuffer(
-        this.#buffer,
-        oldVoxelBase * 4,
-        nextBuffer,
-        newVoxelBase * 4,
-        voxelBytes,
-      );
-    }
-    this.#session.device.queue.submit([encoder.finish()]);
-    this.#buffer.destroy();
-
-    if (nextVoxels > this.#voxelCapacity) {
-      this.#insertFreeRange(this.#voxelCapacity, nextVoxels - this.#voxelCapacity);
-    }
-    this.#descriptorCapacity = nextDescriptors;
-    this.#voxelCapacity = nextVoxels;
-    this.#buffer = nextBuffer;
-    this.#writePoolHeader();
+    const header = new Uint32Array([POOL_HEADER_WORDS, voxelBaseOf(capacity)]);
+    this.#session.device.queue.writeBuffer(buffer, 0, header);
+    this.#voxels.extendTo(capacity.voxels);
+    this.#capacity = capacity;
   }
 }

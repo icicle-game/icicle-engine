@@ -624,17 +624,36 @@ const residencyMethod = defineMethod({
  */
 export type AssetResidencyConfig = { readonly budgets: Readonly<Record<string, number>> };
 
-const bytes: Schema<number> = schema.raw({ type: "integer", minimum: 0 }, (v, path) =>
-  Number.isSafeInteger(v) && (v as number) >= 0
-    ? undefined
-    : { path, message: "must be a whole number of bytes >= 0" },
+/** A Residency Budget in a Plugin's config. */
+export const budgetSchema: Schema<number> = schema.raw(
+  { type: "integer", minimum: 0 },
+  (v, path) =>
+    Number.isSafeInteger(v) && (v as number) >= 0
+      ? undefined
+      : { path, message: "must be a whole number of bytes >= 0" },
 );
+
+/** Fails the App build unless the config of Plugin `name` is as `shape` says. */
+export function checkConfig(name: string, shape: Schema<unknown>, config: unknown): void {
+  const problem = shape.check(config, "");
+  if (!problem) return;
+  throw new AppBuildError([
+    {
+      code: "plugin/config-invalid",
+      kind: "plugin",
+      id: name,
+      plugins: [name],
+      message: `Config of Plugin "${name}" is invalid: ${problem.path} ${problem.message}.`,
+    },
+  ]);
+}
+
 const configSchema = schema.object({
   budgets: schema.object(
     Object.fromEntries(
       [...defaultTexturePageGroups.map(texturePageGroupKey), "geometry"].map((key) => [
         key,
-        schema.optional(bytes),
+        schema.optional(budgetSchema),
       ]),
     ),
   ),
@@ -652,19 +671,7 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
     requires: [RenderPlugin, RenderAssetsPlugin],
     defaults: { budgets: {} },
     register(config) {
-      const problem = configSchema.check(config, "");
-      if (problem) {
-        const name = "icicle.assetResidency";
-        throw new AppBuildError([
-          {
-            code: "plugin/config-invalid",
-            kind: "plugin",
-            id: name,
-            plugins: [name],
-            message: `Config of Plugin "${name}" is invalid: ${problem.path} ${problem.message}.`,
-          },
-        ]);
-      }
+      checkConfig("icicle.assetResidency", configSchema, config);
       return [
         AssetResidency,
         AssetResidencyKind.define({

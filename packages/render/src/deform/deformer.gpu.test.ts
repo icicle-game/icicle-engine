@@ -1,6 +1,6 @@
 import type { Nullable } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { InstancePool, type InstanceRecord } from "../pools/instance-pool.ts";
@@ -245,5 +245,25 @@ import icicle_geometry::{position, normal, tangent, outline_normal, outline_dire
   const [unchanged, deformed] = await readInstances(session, instances.upload(session), 2);
   expect(unchanged).toEqual(other);
   expect(close(deformed?.bounds as number[], sphere)).toBe(true);
+  session.device.destroy();
+});
+
+test("buffers the poses outgrow double, so one Entity more does not make them again", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const geometry = new GeometryPool(session);
+  const deformer = createDeformer({ session, geometry, instances: new InstancePool() });
+  const mesh = geometry.add({ ...quad, deform: deformData(quad) });
+  const made = vi.spyOn(session, "createBuffer");
+  const pose = (entities: number) => {
+    made.mockClear();
+    deformer.place(entities, mesh);
+    deformer.pose({
+      joints: new Float32Array(16 * entities),
+      weights: new Float32Array(8 * entities),
+      instances: new Map(),
+    });
+    return made.mock.calls.length;
+  };
+  expect([1, 2, 3, 4, 5].map(pose)).toEqual([3, 0, 3, 0, 0]);
   session.device.destroy();
 });
