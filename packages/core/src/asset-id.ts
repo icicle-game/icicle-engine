@@ -69,6 +69,10 @@ export const ASSET_ID_HEAD = 4096;
 /** Whether the file at `path` may hold an Asset Id in its text: its own, or its source file's. */
 export const mayHoldAssetId = (path: string): boolean => path.toLowerCase().endsWith(".toml");
 
+/** Whether a directory of this name is passed over as Asset Ids are looked for and given. */
+export const isPassedOver = (name: string): boolean =>
+  name.startsWith(".") || name === "node_modules";
+
 /** The Asset Id at the start of a TOML file's text; undefined without a valid one. */
 export function assetIdOf(text: string): Optional<string> {
   const found = idLine.exec(text);

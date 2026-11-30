@@ -940,3 +940,164 @@ test("undoing a move by moving back, and a deletion by writing the file back, gi
   await o.client.call("asset.write", { path: "a.game.note.toml", json: { title: "a" } });
   expect(await o.snapshot()).toEqual(before);
 });
+
+test("an Asset whose file lost its id line is ready again once the editing session gives the id back", async () => {
+  for (const watch of [true, false]) {
+    vi.useFakeTimers();
+    const o = await open(base, { editing: true, watch });
+    const h = o.app.assets.load(`game.note:${X}`);
+    await o.settle();
+    await o.write("a.game.note.toml", 'title = "a2"\n');
+    if (watch) o.tell("a.game.note.toml");
+    else await o.client.call("asset.list", {});
+    await vi.advanceTimersByTimeAsync(1000);
+    await o.settle();
+    expect(await o.read("a.game.note.toml")).toBe(`id = "${X}"\ntitle = "a2"\n`);
+    expect(o.app.assets.info(h).state).toBe("ready");
+    expect(o.app.assets.get(h)).toEqual({ title: "a2" });
+    vi.useRealTimers();
+  }
+});
+
+test("a write keeps the id another App or a person gave the file meanwhile", async () => {
+  const memory = memoryAssetSource("game.files", { "n.game.note.toml": "t = 1\n", "n.pack": "n" });
+  for (const editing of [false, true]) {
+    const other = await open({}, { memory, editing: true });
+    const o = await open({}, { memory, editing });
+    for (const id of [X, Y]) {
+      await other.write("n.game.note.toml", `id = "${id}"\nt = 1\n`);
+      await other.write("n.pack.import.toml", `id = "${id === X ? Y : Z}"\n`);
+      await o.client.call("asset.write", { path: "n.game.note.toml", json: { t: 2 } });
+      await o.client.call("asset.configure", { path: "n.pack", patch: { upper: true } });
+      expect(await o.read("n.game.note.toml")).toBe(`id = "${id}"\nt = 2\n`);
+      expect(await o.read("n.pack.import.toml")).toContain(id === X ? Y : Z);
+    }
+    // Made by one App, written by the other.
+    const made = `made-${editing}`;
+    await other.client.call("asset.write", {
+      path: `${made}.game.note.toml`,
+      json: { t: 1 },
+      create: true,
+    });
+    await other.client.call("asset.write", {
+      path: `${made}.pack`,
+      base64: btoa("a"),
+      create: true,
+    });
+    const [note, pack] = [
+      await o.read(`${made}.game.note.toml`),
+      await o.read(`${made}.pack.import.toml`),
+    ];
+    await o.client.call("asset.write", { path: `${made}.game.note.toml`, json: { t: 1 } });
+    await o.client.call("asset.write", { path: `${made}.pack`, base64: btoa("b") });
+    expect(await o.read(`${made}.game.note.toml`)).toBe(note);
+    expect(await o.read(`${made}.pack.import.toml`)).toBe(pack);
+  }
+});
+
+test("a file written where one was before it moved outside the engine gets an id of its own", async () => {
+  const o = await open(base, { editing: true });
+  await o.mv("a.game.note.toml", "b.game.note.toml");
+  await o.client.call("asset.write", { path: "a.game.note.toml", json: { t: 2 } });
+  expect(await o.read("a.game.note.toml")).toMatch(/^id = "(?!x111111111)\w{10}"\nt = 2\n$/);
+  expect(o.store.ids.pathOf(X)).toBe("b.game.note.toml");
+});
+
+test("a write of an id that is no Asset Id at its file's start fails and leaves the file as it was", async () => {
+  const o = await open(base, { editing: true });
+  for (const params of [
+    { path: "q.game.note.toml", base64: btoa('id = "foo"\nt = 1\n'), create: true },
+    { path: "q.game.note.toml", json: { t: 1, id: Z } },
+    { path: "a.game.note.toml", json: { id: "foo" } },
+  ]) {
+    expect(await o.fail("asset.write", params)).toMatchObject({
+      message: expect.stringContaining("no Asset Id at its start"),
+    });
+  }
+  expect(
+    await o.fail("asset.configure", { path: "models/hero.pack", patch: { id: "foo" } }),
+  ).toBeInstanceOf(Error);
+  expect(await o.snapshot()).toEqual(base);
+});
+
+test("Import Settings with merge conflict markers get no id, whatever is written or copied", async () => {
+  const conflict = `<<<<<<< ours\nid = "${Y}"\n=======\nid = "${Z}"\n>>>>>>> theirs\n`;
+  const o = await open({ "h.pack": "x", "h.pack.import.toml": conflict }, { editing: true });
+  await o.client.call("asset.write", { path: "h.pack", base64: btoa("y") });
+  await o.client.call("asset.copy", { from: "h.pack", to: "k.pack" });
+  expect(await o.fail("asset.move", { from: "h.pack", to: "m.pack" })).toBeInstanceOf(Error);
+  expect(await o.snapshot()).toEqual({
+    "h.pack": "y",
+    "h.pack.import.toml": conflict,
+    "k.pack": "y",
+    "k.pack.import.toml": conflict,
+  });
+});
+
+test("many Assets whose id no file has look at the files once", async () => {
+  const held = memoryAssetSource("game.files", base);
+  let looks = 0;
+  const ids = () => {
+    looks++;
+    return held.ids?.() ?? [];
+  };
+  const o = await open({}, { memory: { ...held, ids } });
+  for (let i = 0; i < 100; i++) o.app.assets.load(`game.note:q${String(i).padStart(9, "0")}`);
+  await o.settle();
+  // As the first is bound, and as they load.
+  expect(looks).toBe(2);
+});
+
+test("files in dot directories and node_modules get no id", async () => {
+  const files = {
+    ".trash/a.game.note.toml": `id = "${X}"\n`,
+    "node_modules/p/b.game.note.toml": "t = 1\n",
+  };
+  const o = await open(files, { editing: true });
+  await o.client.call("asset.assign_ids", {});
+  expect(await o.snapshot()).toEqual(files);
+});
+
+test("asset.assign_ids knows copies and lost ids by the cache, outside an editing session too", async () => {
+  const project = new Map([
+    [
+      ".icicle/cache/asset-ids.json",
+      JSON.stringify({ [X]: "long/a.game.note.toml", [Y]: "l.pack" }),
+    ],
+  ]);
+  const o = await open(
+    {
+      "b.game.note.toml": `id = "${X}"\n`,
+      "long/a.game.note.toml": `id = "${X}"\n`,
+      "l.pack": "l",
+    },
+    { project },
+  );
+  await o.client.call("asset.assign_ids", { fix: true });
+  expect(o.store.ids.pathOf(X)).toBe("long/a.game.note.toml");
+  expect(await o.read("l.pack.import.toml")).toBe(`id = "${Y}"\n`);
+});
+
+test("Import Settings named in another letter case keep their id and settings where that is one file", async () => {
+  const held = memoryAssetSource("game.files", {
+    "Hero.pack": "x",
+    "hero.pack.import.toml": `id = "${Y}"\nupper = true\n`,
+  });
+  const at = (path: string) =>
+    path.toLowerCase() === "hero.pack.import.toml" ? "hero.pack.import.toml" : path;
+  const o = await open(
+    {},
+    {
+      editing: true,
+      memory: {
+        ...held,
+        read: (path) => held.read(at(path)),
+        write: (path, bytes) => held.write?.(at(path), bytes) as Promise<void>,
+      },
+    },
+  );
+  expect(await o.read("hero.pack.import.toml")).toBe(`id = "${Y}"\nupper = true\n`);
+  expect(o.warnings().join("\n")).toContain(
+    '"Hero.pack.import.toml" is there in another letter case; name it as its source file.',
+  );
+});

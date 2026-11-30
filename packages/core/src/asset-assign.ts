@@ -54,6 +54,19 @@ const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 const conflictMark = /^<{7} /m;
 const lfsPointer = "version https://git-lfs";
 
+/** Why TOML text cannot take an Asset Id. */
+export function idProblem(
+  text: string,
+): Optional<{ readonly why: "conflict" | "id" | "toml"; readonly problem: string }> {
+  if (conflictMark.test(text)) return { why: "conflict", problem: "holds merge conflict markers" };
+  try {
+    if (!("id" in parseToml(text)) || assetIdOf(text) !== undefined) return undefined;
+  } catch (e) {
+    return { why: "toml", problem: `is not TOML: ${(e as Error).message}` };
+  }
+  return { why: "id", problem: "has an id that is no Asset Id at its start; remove its line" };
+}
+
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
 const commonLength = (a: string, b: string) => {
   let n = 0;
@@ -78,8 +91,15 @@ export async function assignIds(
   const given = new Set<string>();
   const fresh = () => newAssetId((x) => used(x) || index.knows(x), access.random);
   const used = (id: string) => given.has(id) || index.holdersOf(id).length > 0;
-  const textOf = async (path: string) =>
-    listed.has(path) ? utf8.decode(await access.readRaw(path)) : "";
+  // Read even when not listed: its name may be there in another letter case.
+  const textOf = (path: string) =>
+    access.readRaw(path).then(
+      (bytes) => utf8.decode(bytes),
+      (e) => {
+        if ((e as Optional<Error>)?.name === "NotFoundError") return "";
+        throw e;
+      },
+    );
   const tell = (path: string, problem: string) => void problems.push({ path, problem });
 
   /** The text of the file's holder, when it can take an id. */
@@ -90,16 +110,9 @@ export async function assignIds(
       return undefined;
     }
     const text = at === path ? utf8.decode(bytes) : await textOf(at);
-    if (conflictMark.test(text)) {
-      tell(at, "holds merge conflict markers");
-      return undefined;
-    }
-    try {
-      if (!("id" in parseToml(text)) || assetIdOf(text) !== undefined) return text;
-      tell(at, "has an id that is no Asset Id at its start; remove its line");
-    } catch (e) {
-      tell(at, `is not TOML: ${(e as Error).message}`);
-    }
+    const bad = idProblem(text);
+    if (!bad) return text;
+    tell(at, bad.problem);
     return undefined;
   };
   const write = async (path: string, id: string, text: string): Promise<boolean> => {
@@ -179,6 +192,11 @@ export async function assignIds(
       continue;
     }
     if (text === undefined) continue;
+    if (assetIdOf(text) !== undefined) {
+      // It came meanwhile, or the file system takes any letter case.
+      if (!listed.has(at)) tell(at, "is there in another letter case; name it as its source file");
+      continue;
+    }
     const lost = index.lostAt(path);
     const id = random
       ? fresh()

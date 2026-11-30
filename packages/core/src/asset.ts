@@ -1,8 +1,14 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
-import { type AssignIdsOptions, type AssignIdsResult, assignIds } from "./asset-assign.ts";
+import {
+  type AssignIdsOptions,
+  type AssignIdsResult,
+  assignIds,
+  idProblem,
+} from "./asset-assign.ts";
 import {
   assetIdOf,
   isAssetId,
+  isPassedOver,
   mayHoldAssetId,
   newAssetId,
   withAssetId,
@@ -1085,6 +1091,8 @@ export function createAssets(
     }
     return handles;
   };
+  /** Whether the entry is requested, with no release pending. */
+  const inUse = (entry: Entry) => !entry.releasing && (entry.state !== "released" || entry.pending);
   /** Requests the entry's data anew. */
   const again = (entry: Entry) =>
     request(entry, entry.state === "ready" || entry.state === "failed");
@@ -1113,7 +1121,7 @@ export function createAssets(
       if (file === undefined || file === entry.file) continue;
       entry.file = file;
       // Imported data may hold its own path, like a model's Scene its Materials' references.
-      if (!entry.releasing && (entry.state !== "released" || entry.pending)) {
+      if (inUse(entry)) {
         again(entry);
         moved.add(entry);
       }
@@ -1191,7 +1199,7 @@ export function createAssets(
     inflight.add(checked);
   };
 
-  const refreshIds = async (): Promise<void> => {
+  const rescan = (): void => {
     const changed = new Map<string, Optional<string>>();
     for (const s of sources) {
       if (!s.ids || s.watch || s.baked) continue;
@@ -1208,10 +1216,26 @@ export function createAssets(
     touched([...changed.keys()], moved);
     tend();
   };
+  let refreshing: Optional<Promise<void>>;
+  /** Looks at the files once for all requests made at once, as by many Assets whose id no file has. */
+  const refreshIds = (): Promise<void> => {
+    refreshing ??= Promise.resolve().then(() => {
+      refreshing = undefined;
+      rescan();
+    });
+    return refreshing;
+  };
+  /** Looks again which file has which id when what the file's id is in was changed past the Assets. */
+  const lookAgain = async (file: string): Promise<void> => {
+    if ((await idNow(file)) === index().heldBy(file)) return;
+    if (!mount(file)?.watch) await refreshIds();
+    else await readIds([mayHoldAssetId(file) ? file : `${file}${importSettingsSuffix}`]);
+  };
   const takesId = (path: string): boolean =>
     mount(path)?.ids !== undefined &&
     !path.startsWith("@") &&
     !path.endsWith(importSettingsSuffix) &&
+    !path.split("/").slice(0, -1).some(isPassedOver) &&
     (authoredKind(path) ?? claimant(path)) !== undefined;
   /** The file whose text holds the Asset Id of the file `path`; undefined for one that gets none. */
   const idHolder = (path: string): Optional<string> => {
@@ -1235,10 +1259,22 @@ export function createAssets(
       source.write?.(path.slice(source.prefix.length), bytes),
     );
   };
+  const seenFile = ".icicle/cache/asset-ids.json";
+  let seen: Optional<string>;
+  /** Takes what the cache tells of where ids were last, once. */
+  const recallIds = async (): Promise<void> => {
+    if (seen !== undefined) return;
+    index();
+    const bytes = await host.files?.read(seenFile).catch(() => undefined);
+    seen = bytes ? new TextDecoder().decode(bytes) : "";
+    scanned.recall(seen);
+    followIds();
+  };
   /** One after another, so none reads what another is about to write. */
   let assigning: Promise<unknown> = Promise.resolve();
   const assign = (options?: AssignIdsOptions): Promise<AssignIdsResult> => {
     const run = assigning.then(async () => {
+      await recallIds();
       await refreshIds();
       const changed: string[] = [];
       const result = await assignIds(
@@ -1257,7 +1293,11 @@ export function createAssets(
         },
         options,
       );
-      followIds();
+      const given = new Set(options?.dryRun ? [] : result.assigned.map((a) => a.id));
+      const waiting = entries.filter((e) => e.id !== undefined && given.has(e.id));
+      const moved = followIds();
+      // Requested by the id while no file had it.
+      for (const e of waiting) if (!moved.has(e) && inUse(e)) again(e);
       // An id is no part of what a file makes, so only the copies' own references change Assets.
       const copies = new Set(result.assigned.flatMap((a) => (a.copyOf ? [a.path] : [])));
       if (!options?.dryRun) {
@@ -1269,8 +1309,6 @@ export function createAssets(
     assigning = run.catch(() => {});
     return run;
   };
-  const seenFile = ".icicle/cache/asset-ids.json";
-  let seen: Optional<string>;
   /** What this editing session said of ids already. */
   const said = new Set<string>();
   const say = (message: string) => {
@@ -1279,13 +1317,6 @@ export function createAssets(
   };
   /** Gives the files of an editing session their ids, telling of what it could not settle. */
   const tendIds = async (): Promise<void> => {
-    if (seen === undefined) {
-      index();
-      const bytes = await host.files?.read(seenFile).catch(() => undefined);
-      seen = bytes ? new TextDecoder().decode(bytes) : "";
-      scanned.recall(seen);
-      followIds();
-    }
     const { assigned, problems } = await assign();
     for (const { path, id, copyOf, restored } of assigned) {
       if (copyOf)
@@ -1538,7 +1569,7 @@ export function createAssets(
           changes.push({ ref, handle, generation, event: "renamed", from: old });
         }
         // Imported data may hold its own path, like a model's Scene its Materials' references.
-        if (!entry.releasing && (entry.state !== "released" || entry.pending)) {
+        if (inUse(entry)) {
           again(entry);
           renamed.add(entry);
         }
@@ -1554,9 +1585,14 @@ export function createAssets(
         return touched([path]);
       }
       const owner = idFileOf(path);
+      await lookAgain(owner);
       const held = index().heldBy(owner);
       const claimed = idHolder(owner);
       const fresh = create || host.assignIds;
+      const free = (id: Optional<string>) =>
+        id !== undefined && index().holdersOf(id).length === 0 ? id : undefined;
+      /** The id the file had before its line was. */
+      const lost = () => (create ? undefined : free(index().lostAt(owner)));
       if (!mayHoldAssetId(path)) {
         // A source file's id is in its Import Settings, written first so it imports with them.
         const written = [path];
@@ -1565,10 +1601,13 @@ export function createAssets(
             (b) => idText.decode(b),
             () => "",
           );
-          const id = assetIdOf(text) ?? store.newId();
-          await writeAs(claimed, utf8.encode(withAssetId(text, id)));
-          index().set([[path, id]]);
-          written.push(claimed);
+          // One that cannot take an id is told of as files get theirs.
+          if (!idProblem(text)) {
+            const id = lost() ?? store.newId();
+            await writeAs(claimed, utf8.encode(withAssetId(text, id)));
+            index().set([[path, id]]);
+            written.push(claimed);
+          }
         }
         await writeAs(path, bytes);
         followIds();
@@ -1577,18 +1616,20 @@ export function createAssets(
       }
       const text = idText.decode(bytes);
       const given = assetIdOf(text);
-      const free = (id: Optional<string>) =>
-        id !== undefined && index().holdersOf(id).length === 0 ? id : undefined;
+      const bad = held !== undefined || claimed !== undefined ? idProblem(text) : undefined;
+      if (bad?.why === "id") throw new Error(`"${path}" would be a file that ${bad.problem}.`);
       const id =
         held ??
         free(given) ??
-        (fresh && claimed !== undefined
-          ? ((create ? undefined : free(index().lostAt(owner))) ?? store.newId())
-          : undefined);
+        (claimed === undefined ? undefined : (lost() ?? (fresh ? store.newId() : undefined)));
       const next =
-        id === given ? text : id === undefined ? withoutAssetId(text) : withAssetId(text, id);
+        id === given || bad?.why === "conflict"
+          ? text
+          : id === undefined
+            ? withoutAssetId(text)
+            : withAssetId(text, id);
       await writeAs(path, next === text ? bytes : utf8.encode(next));
-      index().set([[owner, id]]);
+      index().set([[owner, assetIdOf(next)]]);
       const moved = followIds();
       tend();
       return [...[...moved].map((e) => e.handle), ...touched([path], moved)];

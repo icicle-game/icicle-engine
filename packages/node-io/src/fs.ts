@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   ASSET_ID_HEAD,
   assetIdsIn,
+  isPassedOver,
   mayHoldAssetId,
   NotFoundError,
   type Optional,
@@ -100,9 +101,11 @@ export function assetIdScanner(root: string): () => (readonly [path: string, id:
     const fd = openSync(join(root, path), "r");
     try {
       const bytes = new Uint8Array(ASSET_ID_HEAD);
-      return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-        bytes.subarray(0, readSync(fd, bytes, 0, bytes.length, 0)),
-      );
+      const length = readSync(fd, bytes, 0, bytes.length, 0);
+      const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, length));
+      // Comments may push the id further down.
+      const whole = length === bytes.length && endsInComment(text);
+      return whole ? readFileSync(fd, "utf8") : text;
     } finally {
       closeSync(fd);
     }
@@ -119,7 +122,7 @@ export function assetIdScanner(root: string): () => (readonly [path: string, id:
       for (const entry of entries) {
         const path = `${dir}${entry.name}`;
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && entry.name !== "node_modules") walk(`${path}/`);
+          if (!isPassedOver(entry.name)) walk(`${path}/`);
           continue;
         }
         if (!entry.isFile() || !mayHoldAssetId(path)) continue;
@@ -138,6 +141,9 @@ export function assetIdScanner(root: string): () => (readonly [path: string, id:
     return [...assetIdsIn(found, ({ text }) => text)];
   };
 }
+
+/** Whether a TOML file's start holds only comments, blank lines and the start of its first line of another kind. */
+const endsInComment = (text: string) => /^\uFEFF?(?:[ \t]*(?:#[^\n]*)?\r?\n)*[^\n]*$/.test(text);
 
 const readdirNamed = (dir: string) =>
   readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));

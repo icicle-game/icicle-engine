@@ -164,6 +164,14 @@ test("assetIdScanner finds each file's Asset Id at once, again after a change, a
   ]);
 });
 
+test("assetIdScanner finds an Asset Id below comments of any length", async () => {
+  const dir = await tempDir();
+  const comments = `# ${"é".repeat(60)}\n`.repeat(50);
+  await writeFile(join(dir, "a.scene.toml"), `\uFEFF${comments}id = "aaaa1aaaaa"\n`);
+  await writeFile(join(dir, "b.scene.toml"), `${comments}title = "b"\nid = "bbbb1aaaaa"\n`);
+  expect(assetIdScanner(dir)()).toEqual([["a.scene.toml", "aaaa1aaaaa"]]);
+});
+
 test("assetIdScanner looks at 10,000 files in well under a second, and reads none again that stays", async () => {
   const dir = await tempDir();
   const folders = Array.from({ length: 100 }, (_, n) => join(dir, `f${n}`));

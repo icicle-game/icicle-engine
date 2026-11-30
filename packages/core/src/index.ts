@@ -82,6 +82,7 @@ export {
   ASSET_ID_HEAD,
   assetIdOf,
   isAssetId,
+  isPassedOver,
   mayHoldAssetId,
   withAssetId,
   withoutAssetId,
