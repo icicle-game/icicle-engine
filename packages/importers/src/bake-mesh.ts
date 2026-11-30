@@ -6,7 +6,7 @@ import {
   type BakedMeshSdf,
   encodeMeshPage,
 } from "@icicle-engine/render";
-import { bakeMeshSdf } from "./bake-sdf.ts";
+import { bakeMeshSdfs } from "./bake-sdf.ts";
 import { buildClusterDag, type ClusterDagOptions, type ClusterDagPage } from "./cluster-dag.ts";
 import { bakeOutlineNormals } from "./outline-normals.ts";
 
@@ -163,11 +163,9 @@ export async function bakeMesh(
   }
   let sdfs: Optional<Nullable<BakedMeshSdf>[]>;
   if (options.sdfResolution !== 0) {
-    sdfs = [];
     const { positions, uvs, sections } = source;
-    const resolution = { resolution: options.sdfResolution };
-    // One at a time, all on the one instance.
-    for (const s of sections) sdfs.push(await bakeMeshSdf(positions, s.indices, uvs, resolution));
+    const lists = sections.map((s) => s.indices);
+    sdfs = await bakeMeshSdfs(positions, lists, uvs, { resolution: options.sdfResolution });
   }
   const mesh: ClusteredMesh = { bounds, ...dag, ...(sdfs && { sdfs }) };
   if (!options.outlineNormals) return mesh;

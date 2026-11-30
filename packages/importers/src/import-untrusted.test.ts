@@ -1,8 +1,8 @@
 import { importAsset, memoryAssetSource } from "@icicle-engine/core";
 import { type BakedTexture, decodeBakedTexture } from "@icicle-engine/render";
 import { describe, expect, test } from "vitest";
-import { bakeMeshSdf } from "./bake-sdf.ts";
 import {
+  bakeMeshSdf,
   deflate,
   imageCorpus,
   type PngParts,

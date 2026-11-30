@@ -1,7 +1,7 @@
 import { type BakedMeshSdf, decodeBakedMesh, encodeBakedMesh } from "@icicle-engine/render";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { bakeMesh } from "./bake-mesh.ts";
-import { bakeMeshSdf } from "./bake-sdf.ts";
+import { bakeMeshSdf, soup } from "./corpus.fixture.ts";
 
 /** Unpacked voxel distance (meters) and closest-surface UV0. */
 interface UnpackedSdfVoxel {
@@ -344,4 +344,31 @@ describe("bakeMeshSdf", () => {
     const decoded = decodeBakedMesh(encoded);
     expect(decoded.sdfs).toEqual(clustered.sdfs);
   });
+});
+
+test("a Mesh's vertices are copied once for the Mesh SDFs of all its Sections", async () => {
+  const { positions, uvs } = soup(200, 0.5);
+  const sections = Array.from({ length: 20 }, (_, s) => ({
+    material: `m${s}`,
+    indices: Uint32Array.from({ length: 30 }, (_, i) => s * 30 + i),
+  }));
+  const set = vi.spyOn(Object.getPrototypeOf(Uint8Array.prototype), "set");
+  const copies = async (sdfResolution: number) => {
+    set.mockClear();
+    const { sdfs } = await bakeMesh({ positions, uvs, sections }, { sdfResolution });
+    const whole = set.mock.calls.filter(([from]) => {
+      const { buffer, byteLength } = from as Uint8Array;
+      return buffer === positions.buffer && byteLength === positions.byteLength;
+    });
+    return { count: whole.length, sdfs };
+  };
+  const without = await copies(0);
+  const { count, sdfs } = await copies(4);
+  set.mockRestore();
+  expect(count).toBe(without.count + 1);
+  const alone = await Promise.all(
+    sections.map((s) => bakeMeshSdf(positions, s.indices, uvs, { resolution: 4 })),
+  );
+  expect(alone.every((sdf) => sdf)).toBe(true);
+  expect(sdfs).toEqual(alone);
 });

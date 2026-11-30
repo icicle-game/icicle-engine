@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
-import { bakeMeshSdf } from "./bake-sdf.ts";
-import { bumps, meshCorpus, sdfDigest, sphere } from "./corpus.fixture.ts";
+import { bakeMeshSdf, bumps, meshCorpus, sdfDigest, sphere } from "./corpus.fixture.ts";
 import { sdfGoldens } from "./goldens.fixture.ts";
 
 // The digests are of what the bake gave when it was written in TypeScript.
@@ -13,15 +12,20 @@ test("the Mesh SDF of each kind of Mesh has the voxels of its triangles", async 
   expect(got).toEqual(sdfGoldens);
 });
 
-test("a Mesh SDF far from the origin takes no longer than one at the origin to speak of", async () => {
+test("a Mesh SDF far from the origin takes no more work to speak of than one at the origin", async () => {
   const { positions, indices } = sphere(100, 200, bumps);
-  const seconds = async (offset: number) => {
-    const moved = positions.map((v, i) => v * 20 + (i % 3 ? 0 : offset));
-    const start = performance.now();
-    await bakeMeshSdf(moved, indices, undefined, { resolution: 24 });
-    return performance.now() - start;
-  };
-  await seconds(0);
-  const near = await seconds(0);
-  expect(await seconds(5e6)).toBeLessThan(near * 8);
+  // This thread's CPU time, which other load adds nothing to by taking the CPU away, and the least of
+  // several runs: what else slows one, as a collection or a compilation, does not slow them all. Not
+  // moved to the origin the Mesh takes tens of times as much.
+  const work = { near: Infinity, far: Infinity };
+  for (let run = 0; run < 4; run++) {
+    for (const name of ["near", "far"] as const) {
+      const offset = name === "far" ? 5e6 : 0;
+      const moved = positions.map((v, i) => v * 20 + (i % 3 ? 0 : offset));
+      const { user } = process.threadCpuUsage();
+      await bakeMeshSdf(moved, indices, undefined, { resolution: 16 });
+      work[name] = Math.min(work[name], process.threadCpuUsage().user - user);
+    }
+  }
+  expect(work.far).toBeLessThan(work.near * 8);
 });

@@ -1,8 +1,7 @@
 import { importAsset, memoryAssetSource } from "@icicle-engine/core";
 import { decodeBakedTexture } from "@icicle-engine/render";
 import { expect, test } from "vitest";
-import { bakeMeshSdf } from "./bake-sdf.ts";
-import { imageCorpus, meshCorpus, png, sdfDigest, sha256 } from "./corpus.fixture.ts";
+import { bakeMeshSdf, imageCorpus, meshCorpus, png, sdfDigest, sha256 } from "./corpus.fixture.ts";
 import { imageGoldens, sdfGoldens } from "./goldens.fixture.ts";
 import { imageImporter } from "./image-importer.ts";
 

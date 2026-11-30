@@ -1,5 +1,6 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
 import type { BakedMeshSdf } from "@icicle-engine/render";
+import { bakeMeshSdfs, type MeshSdfBakeOptions } from "./bake-sdf.ts";
 import { readBytes } from "./import-wasm.ts";
 
 /** A seeded generator of unsigned 32-bit numbers. */
@@ -434,6 +435,17 @@ export function meshCorpus(): Record<string, CorpusMesh> {
     },
     empty: { ...some, indices: new Uint32Array(0) },
   };
+}
+
+/** The Mesh SDF of a Mesh of one Section. */
+export async function bakeMeshSdf(
+  positions: Float32Array,
+  indices: Uint32Array,
+  uvs?: Float32Array,
+  options?: MeshSdfBakeOptions,
+): Promise<Nullable<BakedMeshSdf>> {
+  const [sdf = null] = await bakeMeshSdfs(positions, [indices], uvs, options);
+  return sdf;
 }
 
 /** `null` for no Mesh SDF. */
