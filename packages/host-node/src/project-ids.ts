@@ -27,11 +27,13 @@ async function withProjectApp<T>(
   if (!project)
     throw new IcicleError("icicle.invalid_input", `"${dir}" is not a Project directory.`);
   const { root, manifest } = project;
+  // Any copy of the Game has the Asset Kinds, and which of them keeps its id is settled here.
+  const game = await project.game().catch((e: IcicleError) => {
+    if (!e.candidates?.length) throw e;
+    return e.candidates[0] as string;
+  });
   const app = createApp({
-    plugins: [
-      assetDirectories(projectMounts(root, manifest)),
-      await loadGame(join(root, await project.game())),
-    ],
+    plugins: [assetDirectories(projectMounts(root, manifest)), await loadGame(join(root, game))],
     host: nodeHost({ root }),
   });
   try {

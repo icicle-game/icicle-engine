@@ -67,8 +67,17 @@ test("a build finds the Game by its Asset Id and tells in its Asset Manifest whi
 
   await rm(join(project, "src/app/main.ts.uid"));
   await expect(build(config)).rejects.toThrow(
-    'The Game "icicle.script:gaama1aaaa" of project.icicle names no file.',
+    'The Game "icicle.script:gaama1aaaa" of project.icicle names no file, or several.',
   );
+  // It was the copy a session saw last.
+  const uid = 'id = "gaama1aaaa"\n';
+  await writeFile(join(project, "src/app/main.ts.uid"), uid);
+  await writeFile(join(project, "src/lib.ts.uid"), uid);
+  await expect(build(config)).rejects.toThrow("names no file, or several.");
+  await mkdir(join(project, ".icicle/cache"), { recursive: true });
+  const seen = { gaama1aaaa: "src/app/main.ts" };
+  await writeFile(join(project, ".icicle/cache/asset-ids.json"), JSON.stringify(seen));
+  await build(config);
   await rm(project, { recursive: true });
 });
 

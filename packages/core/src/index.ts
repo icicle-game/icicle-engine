@@ -91,6 +91,7 @@ export {
   withAssetId,
   withoutAssetId,
 } from "./asset-id.ts";
+export { assetIdsSeenFile } from "./asset-index.ts";
 export { assetPath, parseAssetRef } from "./asset-ref.ts";
 export {
   type AssetReferrer,

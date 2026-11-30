@@ -214,16 +214,25 @@ test("the Game is found by its Asset Id where its file is, in a build where its 
   const seen = { ...files, ".icicle/cache/asset-ids.json": JSON.stringify({ [id]: "src/old.ts" }) };
   const lost = await openProject("/p", filesOf(seen), { ids: () => [] });
   expect(await lost.game()).toBe("src/old.ts");
-  // Two files that have it are told of, whatever the cache says.
-  const twice = await openProject("/p", filesOf(seen), {
-    ids: () => [
-      ["src/a.ts", id],
-      ["src/old.ts", id],
-    ],
-  });
+  // Of copies, the one that had it last is it; else they are told of.
+  const both: [string, string][] = [
+    ["src/older.ts", id],
+    ["src/old.ts", id],
+  ];
+  const copied = await openProject("/p", filesOf(seen), { ids: () => both });
+  expect(await copied.game()).toBe("src/old.ts");
+  const twice = await openProject("/p", filesOf(files), { ids: () => both });
   await expect(twice.game()).rejects.toMatchObject({
     kind: "icicle.invalid_input",
-    message: `The Game "icicle.script:${id}" names no file: no one file has that Asset Id.`,
+    message: `The Game "icicle.script:${id}" is several files: "src/old.ts", "src/older.ts".`,
+    hint: "icicle ids --fix leaves the one with the shortest path its Asset Id and gives the others their own.",
+    candidates: ["src/old.ts", "src/older.ts"],
+  });
+  const none = await openProject("/p", filesOf(files), { ids: () => [] });
+  await expect(none.game()).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: `The Game "icicle.script:${id}" names no file: no file has that Asset Id.`,
+    hint: 'Set game in project.icicle to "icicle.script:<its path>", then run icicle ids.',
   });
   expect(await twice.info()).not.toHaveProperty("gamePath");
 });

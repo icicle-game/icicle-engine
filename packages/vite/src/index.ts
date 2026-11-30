@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   type AssetManifest,
+  assetIdsSeenFile,
   NotFoundError,
   type Optional,
   type ProjectManifest,
@@ -123,9 +124,20 @@ function idsIn(
   return scan(authored);
 }
 
+/** The text of the last-seen cache of the Project at `root`. */
+function seenIn(root: string): string {
+  try {
+    return readFileSync(join(root, assetIdsSeenFile), "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest or when no file is it. */
 function gameOf(root: string, manifest: Optional<ProjectManifest>): Optional<string> {
-  const path = manifest && projectFile(manifest.game, idsIn(root, projectDirs(manifest), []));
+  const ids = manifest && idsIn(root, projectDirs(manifest), []);
+  const path =
+    ids && (projectFile(manifest.game, ids) ?? projectFile(manifest.game, ids, seenIn(root)));
   return path === undefined ? undefined : normalizePath(resolve(root, path));
 }
 
@@ -202,7 +214,9 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       if (!manifest) return;
       const id = gameOf(root, manifest);
       if (id === undefined) {
-        throw new Error(`The Game "${manifest.game}" of ${projectManifestFile} names no file.`);
+        throw new Error(
+          `The Game "${manifest.game}" of ${projectManifestFile} names no file, or several.`,
+        );
       }
       const game = this.emitFile({ type: "chunk", id, preserveSignature: "allow-extension" });
       project = { manifest, game };
@@ -505,7 +519,8 @@ function oneModuleGraph(
 }
 
 /** A request for a file itself that Vite would transform. */
-const rawFile = /^(\/[^?]*\.(?:[cm]?[jt]sx?|html?|css|less|s[ac]ss|styl|vue|svelte))\?icicle-file$/i;
+const rawFile =
+  /^(\/[^?]*\.(?:[cm]?[jt]sx?|html?|css|less|s[ac]ss|styl|vue|svelte))\?icicle-file$/i;
 
 interface RpcReply {
   readonly id: number;

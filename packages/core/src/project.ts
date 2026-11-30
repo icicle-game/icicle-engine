@@ -149,18 +149,28 @@ export interface OpenOptions {
 /** What a reference's Asset is in: an Asset Id or an Asset Path. */
 const targetOf = (ref: string) => ref.slice(ref.indexOf(":") + 1);
 
+/** The Asset Paths of the files with the Asset Id `ref` names, sorted. */
+const holdersOf = (ref: string, ids: Iterable<readonly [path: string, id: string]>): string[] =>
+  [...ids].flatMap(([path, id]) => (id === targetOf(ref) ? [path] : [])).sort();
+
 /**
- * The Asset Path of the file the Project Manifest's reference `ref` names, whose id is among `ids`;
- * undefined when it is in no file, or in several.
+ * The Asset Path of the file the Project Manifest's reference `ref` names, whose id is among `ids`.
+ * When no file has it, or several do, it is where the last-seen cache, whose text is `seen`, has it,
+ * as an editing session gives it back there or leaves it there; undefined otherwise.
  */
 export function projectFile(
   ref: string,
   ids: Iterable<readonly [path: string, id: string]>,
+  seen = "",
 ): Optional<string> {
   const target = targetOf(ref);
   if (!isAssetId(target)) return assetPath(target);
-  const found = [...ids].filter(([, id]) => id === target);
-  return found.length === 1 ? found[0]?.[0] : undefined;
+  const found = holdersOf(ref, ids);
+  if (found.length === 1) return found[0];
+  const index = createAssetIndex();
+  index.recall(seen);
+  const last = index.lastPathOf(target);
+  return last !== undefined && (found.length === 0 || found.includes(last)) ? last : undefined;
 }
 
 /** The segments of `path`, without `.` or empty ones, nor `..` but those leaving the root. */
@@ -208,31 +218,33 @@ export async function openProject(
     isAssetId(targetOf(ref))
       ? [...((await ids?.(projectDirs(manifest), [sceneSuffix])) ?? [])]
       : [];
-  const gamePath = async (): Promise<Optional<string>> => {
-    if (packed?.game !== undefined) return packed.game;
-    const now = await held(manifest.game);
-    const path = projectFile(manifest.game, now);
-    if (path !== undefined || now.some(([, id]) => id === targetOf(manifest.game))) return path;
-    // Its id may be lost until an editing session gives it again where it was.
-    const seen = createAssetIndex();
-    seen.recall(await read(assetIdsSeenFile).catch(() => ""));
-    return seen.lastPathOf(targetOf(manifest.game));
+  const now = async (ref: string) =>
+    projectFile(ref, await held(ref)) ??
+    projectFile(ref, await held(ref), await read(assetIdsSeenFile).catch(() => ""));
+  const gamePath = async (): Promise<Optional<string>> => packed?.game ?? now(manifest.game);
+  const startScenePath = async (): Promise<Optional<string>> => {
+    if (startScene === undefined) return undefined;
+    return files && packed ? projectFile(startScene, Object.entries(packed.ids)) : now(startScene);
   };
-  const startScenePath = async (): Promise<Optional<string>> =>
-    startScene === undefined
-      ? undefined
-      : projectFile(
-          startScene,
-          files && packed ? Object.entries(packed.ids) : await held(startScene),
+  const lost = async (what: string, key: string, ref: string) => {
+    const several = holdersOf(ref, await held(ref));
+    return several.length > 0
+      ? new IcicleError(
+          "icicle.invalid_input",
+          `The ${what} "${ref}" is several files: ${several.map((p) => `"${p}"`).join(", ")}.`,
+          {
+            hint: "icicle ids --fix leaves the one with the shortest path its Asset Id and gives the others their own.",
+            candidates: several,
+          },
+        )
+      : new IcicleError(
+          "icicle.invalid_input",
+          `The ${what} "${ref}" names no file: no file has that Asset Id.`,
+          {
+            hint: `Set ${key} in ${projectManifestFile} to "${ref.slice(0, ref.indexOf(":"))}:<its path>", then run icicle ids.`,
+          },
         );
-  const lost = (what: string, key: string, ref: string, like: string) =>
-    new IcicleError(
-      "icicle.invalid_input",
-      `The ${what} "${ref}" names no file: no one file has that Asset Id.`,
-      {
-        hint: `icicle ids --list lists the Project's ids; set ${key} in ${projectManifestFile} to its ${like}.`,
-      },
-    );
+  };
   return {
     root,
     manifest,
@@ -248,12 +260,12 @@ export async function openProject(
     async game() {
       const path = await gamePath();
       if (path !== undefined) return path;
-      throw lost("Game", "game", manifest.game, 'Script\'s, or to "icicle.script:<its path>"');
+      throw await lost("Game", "game", manifest.game);
     },
     async startScene() {
       const path = await startScenePath();
       if (startScene === undefined || path !== undefined) return path;
-      throw lost("start Scene", "startScene", startScene, "Scene's");
+      throw await lost("start Scene", "startScene", startScene);
     },
     sceneFile(path) {
       const asset = segmentsOf(path).join("/");

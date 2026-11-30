@@ -199,6 +199,30 @@ test("of the copies of a file a Project had when it was closed, the one that had
   ]);
 });
 
+test("a copy of the Game made while the Project was closed is settled by icicle ids, and by the cache where there is one", async () => {
+  await project({
+    "src/game-copy.ts": `export { default } from ${JSON.stringify(pairGame)};\n`,
+    "src/game-copy.ts.uid": 'id = "gaama1aaaa"\n',
+  });
+  expect(await checkProjectIds(dir)).toContainEqual(expect.stringContaining("src/game-copy.ts"));
+  expect(await listAssetIds(dir)).toContainEqual([SCENE, "assets/scenes/main.scene"]);
+  expect((await runHeadless({ game: dir, frames: 1 })).errors).toMatchObject([
+    { message: expect.stringContaining('"src/game-copy.ts", "src/game.ts"') },
+  ]);
+  await put({ ".icicle/cache/asset-ids.json": '{ "gaama1aaaa": "src/game-copy.ts" }' });
+  const call = await open({ mode: "edit" });
+  expect(await call.call("host.project")).toMatchObject({ gamePath: "src/game-copy.ts" });
+  await host?.close();
+  host = undefined;
+  await rm(join(dir, ".icicle"), { recursive: true });
+  const copy = 'id = "gaama1aaaa"\n';
+  await put({ "src/game.ts.uid": copy, "src/game-copy.ts.uid": copy });
+  expect((await assignProjectIds(dir, { fix: true })).problems).toEqual([]);
+  expect(await readFile(join(dir, "src/game.ts.uid"), "utf8")).toBe(copy);
+  expect(await readFile(join(dir, "src/game-copy.ts.uid"), "utf8")).not.toBe(copy);
+  expect((await runHeadless({ game: dir, frames: 1 })).ok).toBe(true);
+});
+
 test("a bake fails on a reference by path, on an Asset Id no file has and on one two files have", async () => {
   await project({
     "assets/words.pair.import": 'id = "wards1aaaa"\n',
