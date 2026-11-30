@@ -498,14 +498,20 @@ export class UiRuntimeState {
         scale !== 1 && (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop")
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
+      if (event.kind === "key") {
+        this.#dispatchKey(event, windowSurface);
+        continue;
+      }
       const used = windowSurface?.dispatch(hudEvent, this.#inputOf(windowSurface)) ?? false;
       if (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop") {
         this.#dispatchWorld(event, used ? undefined : this.#worldHit(event));
       } else if (!used) {
         const panel = this.#focusedPanel(event.window);
-        // A key is let go on the panel it was pressed on, wherever the focus went since.
-        const all = event.kind === "focus" || (event.kind === "key" && event.phase === "up");
-        for (const surface of all ? this.#panelsIn(event.window) : panel ? [panel] : [])
+        for (const surface of event.kind === "focus"
+          ? this.#panelsIn(event.window)
+          : panel
+            ? [panel]
+            : [])
           surface.dispatch(event, this.#inputOf(surface));
       }
     }
@@ -516,6 +522,27 @@ export class UiRuntimeState {
     this.#show();
     // A hover intent or tooltip waits on the clock, which only frames move.
     if (waiting) this.#world?.resource(RedrawRequest)?.request();
+  }
+
+  /**
+   * A key goes to the HUD of its Window while that holds the keys, else to the panel with the
+   * focus, and to the other of the two once the first leaves it. It is let go on every panel, as
+   * it may have been pressed there before the focus went elsewhere; each Surface follows every key.
+   */
+  #dispatchKey(
+    event: Extract<HostInputEvent, { readonly kind: "key" }>,
+    hud: Optional<UiSurface>,
+  ): void {
+    const all = this.#panelsIn(event.window);
+    const panel = this.#focusedPanel(event.window);
+    const focused = event.phase === "up" ? [...all] : panel ? [panel] : [];
+    let used = false;
+    for (const surface of hud?.holdsKeys === false ? [...focused, hud] : [hud, ...focused]) {
+      if (!surface) continue;
+      if (used) surface.followKey(event, true);
+      else used = surface.dispatch(event, this.#inputOf(surface));
+    }
+    for (const surface of all) if (!focused.includes(surface)) surface.followKey(event, true);
   }
 
   /**

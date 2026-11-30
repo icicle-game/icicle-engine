@@ -10,6 +10,7 @@ import { RenderViews } from "@icicle-engine/render";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { UiRuntimeState } from "./ui-plugin.ts";
+import type { UiSurface } from "./ui-surface.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
 
 const atlas = { engine: { onFacesChanged: () => () => {} } } as unknown as GlyphAtlas;
@@ -307,12 +308,12 @@ describe("UI on a world panel", () => {
     expect(asked).toBeGreaterThan(before);
   });
 
-  const key = (key: string, phase: "down" | "up" = "down"): HostInputEvent => ({
+  const key = (key: string, phase: "down" | "up" = "down", code = key): HostInputEvent => ({
     kind: "key",
     window: "main",
     phase,
     key,
-    code: key,
+    code,
     modifiers: 0,
     repeat: false,
   });
@@ -342,6 +343,64 @@ describe("UI on a world panel", () => {
     // A key held across the change of focus is let go where it was pressed.
     send(key("Shift"), ...press(120), key("Shift", "up"));
     expect([0, 1].map((i) => runtime.imageSurface(i)?.state.pressedKeys.size)).toEqual([0, 0]);
+  });
+
+  describe("a key with the focus on a panel", () => {
+    /** A panel's text field with the focus, below a HUD whose Shortcuts are logged. */
+    function typing() {
+      const { send, runtime } = setup(
+        [-0.5],
+        {
+          key: "hud",
+          children: [
+            { key: "button", role: "button", interactive: true, focusable: true, onKeyDown() {} },
+          ],
+        },
+        undefined,
+        { textInput: { value: "" }, onKeyDown: (e) => void (e.key === "F3" && e.stop()) },
+      );
+      const hud = runtime.windowSurface("main") as UiSurface;
+      const ran: string[] = [];
+      hud.keyRouting = { global: (chord) => ran.push(chord) > 0 };
+      send(...press(80));
+      return { send, hud, ran, panel: runtime.imageSurface(0) as UiSurface };
+    }
+
+    test("is the panel's first: what is typed runs no Shortcut of the HUD and Tab keeps out of it", () => {
+      const { send, hud, ran, panel } = typing();
+      send(...type("a"), key("F3"), key("F3", "up"), key("Tab"), key("Tab", "up"));
+      expect(ran).toEqual([]);
+      expect(hud.state.focusedId).toBe(null);
+      const field = panel.tree.findLayout("root");
+      expect(field && panel.displayTextFor(field)).toBe("a");
+      send(key("F2"), key("F2", "up"));
+      expect(ran).toEqual(["F2"]);
+    });
+
+    test("is the HUD's first while the HUD has the focus too", () => {
+      const { send, hud, ran } = typing();
+      hud.focus("hud/button");
+      send(key("F3"));
+      expect(ran).toEqual(["F3"]);
+    });
+
+    test("keeps Alt let go after it from being the Shortcut Alt of the HUD, as one the HUD uses does of the panel", () => {
+      const { send, hud, ran, panel } = typing();
+      const alt = (phase: "down" | "up") => key("Alt", phase, "AltLeft");
+      hud.keyRouting = { global: (chord) => chord === "Alt" && ran.push(chord) > 0 };
+      send(alt("down"), ...type("a"), alt("up"));
+      expect(ran).toEqual([]);
+      send(alt("down"), alt("up"));
+      expect(ran).toEqual(["Alt"]);
+
+      const onPanel: string[] = [];
+      panel.keyRouting = { global: (chord) => chord === "Alt" && onPanel.push(chord) > 0 };
+      hud.focus("hud/button");
+      hud.keyRouting = { global: (chord) => chord === "F2" };
+      send(alt("down"), key("F2"), key("F2", "up"), alt("up"));
+      expect(onPanel).toEqual([]);
+      expect([hud, panel].map((s) => s.state.pressedKeys.size)).toEqual([0, 0]);
+    });
   });
 
   test("a button that takes the focus on one panel takes the keyboard and IME from another's field", () => {

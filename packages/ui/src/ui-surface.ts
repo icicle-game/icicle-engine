@@ -450,6 +450,8 @@ export class UiSurface {
 
   /** Handles one Host event; returns whether the UI used it. */
   dispatch(event: HostInputEvent, hostInput?: HostInput): boolean {
+    // What the events before it changed is built, for handlers that read what a build works out.
+    this.tree.build();
     this.#bind(hostInput);
     this.#followCapture();
     switch (event.kind) {
@@ -1508,18 +1510,35 @@ export class UiSurface {
 
   // ---- Keys ----
 
-  #handleKey(pressed: KeyEvent): boolean {
-    let e = pressed;
+  /**
+   * @internal Follows which keys are down; one another Surface `used` is no Alt of this one's.
+   * Answers whether `e` lets go of an Alt pressed alone.
+   */
+  followKey(e: KeyEvent, used: boolean): boolean {
     const alt = e.code === "AltLeft" || e.code === "AltRight";
+    const alone = alt && this.#altAlone;
     if (e.phase === "up") {
       this.#pressedKeys.delete(e.code);
-      if (!alt || !this.#altAlone) return false;
-      this.#altAlone = false;
+      if (alt) this.#altAlone = false;
+      return alone;
+    }
+    if (!e.repeat) this.#altAlone = alt && !used;
+    this.#pressedKeys.add(e.code);
+    return false;
+  }
+
+  /** @internal Whether a key is its before a world panel's: it has the focus, an overlay or a gesture. */
+  get holdsKeys(): boolean {
+    return this.#focusedId !== null || this.holdsPointer || this.#overlays().length > 0;
+  }
+
+  #handleKey(pressed: KeyEvent): boolean {
+    let e = pressed;
+    const altAlone = this.followKey(e, false);
+    if (e.phase === "up") {
+      if (!altAlone) return false;
       // Alt let go with nothing pressed since goes on as the Shortcut `Alt`.
       e = { ...e, phase: "down", key: "Alt", code: "", modifiers: 0, repeat: false };
-    } else {
-      if (!e.repeat) this.#altAlone = alt;
-      this.#pressedKeys.add(e.code);
     }
     this.#hideTooltip("dismiss");
     const chord = formatChord(e.key, e.code, e.modifiers);
