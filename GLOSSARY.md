@@ -23,7 +23,7 @@ App 构建以来第几次 Step，从 0 起，Edit Mode 的 Step 也计。和 Tim
 _Avoid_: Frame number（那是 Time 的 frame）, Tick
 
 **Driver**:
-决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
+决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束，一次 Step 的 `dt` 最多 0.1 秒。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
 
 **Redraw**:
