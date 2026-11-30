@@ -105,7 +105,9 @@ async function readCenterRgba(
 async function renderSingleParticleMode(options: {
   tier?: Optional<"T0" | "T1">;
   emitter: VfxEmitter;
-  wallZ?: Optional<number>;
+  /** A quad 8 m a side, scaled, facing +Z. */
+  wall?: Optional<{ at: readonly [number, number, number]; scale?: Optional<number> }>;
+  shadow?: Optional<{ shadowDistance: number; shadowMapSize: number }>;
   steps?: Optional<number>;
   meshData?: Optional<MeshData>;
   lighting?: Optional<{
@@ -159,9 +161,11 @@ async function renderSingleParticleMode(options: {
     pages,
     views,
     frame,
+    ...options.shadow,
   });
 
-  if (options.wallZ !== undefined) {
+  if (options.wall) {
+    const { at, scale: s = 1 } = options.wall;
     const wallMesh = geometry.add(makeQuadMesh(4));
     const matSlot = fp.materials.add(
       readMaterial(
@@ -173,7 +177,7 @@ async function renderSingleParticleMode(options: {
     const sec = wallMesh.sections[0];
     if (!sec) throw new Error("missing wall section");
     instances.write(slot, {
-      world: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, options.wallZ]),
+      world: new Float32Array([s, 0, 0, at[0], 0, s, 0, at[1], 0, 0, s, at[2]]),
       bounds: [0, 0, 0, 6],
       firstCluster: sec.firstCluster,
       clusterCount: sec.clusterCount,
@@ -360,26 +364,52 @@ test("zero-copy depthReadOnly soft particles fade smoothly near occluding geomet
     }).emitters[0] as VfxEmitter;
 
   // Wall at z = -0.2 (0.2m behind particle at z = 0).
-  const hardPx = await renderSingleParticleMode({ emitter: makeSoft(0), wallZ: -0.2 });
-  const softPx = await renderSingleParticleMode({ emitter: makeSoft(2.0), wallZ: -0.2 });
+  const hardPx = await renderSingleParticleMode({
+    emitter: makeSoft(0),
+    wall: { at: [0, 0, -0.2] },
+  });
+  const softPx = await renderSingleParticleMode({
+    emitter: makeSoft(2.0),
+    wall: { at: [0, 0, -0.2] },
+  });
   expect(hardPx[0]).toBeGreaterThan(180);
   expect(softPx[0]).toBeLessThan(hardPx[0] - 40);
   expect(softPx[0]).toBeGreaterThan(10);
 });
 
-test("lit particles respond to sun and hemisphere/GI illumination", async () => {
-  const litEm = readVfxEffect({
-    format: "icicle.vfx@1",
-    emitters: [
-      {
-        name: "lit",
-        capacity: 8,
-        init: { lifetime: [5, 5], speed: [0, 0], size: [3, 3], color: [1, 1, 1, 1] },
-        render: { mode: "billboard", blend: "premultiplied", lit: true },
-      },
-    ],
-  }).emitters[0] as VfxEmitter;
+const litEm = readVfxEffect({
+  format: "icicle.vfx@1",
+  emitters: [
+    {
+      name: "lit",
+      capacity: 8,
+      init: { lifetime: [5, 5], speed: [0, 0], size: [3, 3], color: [1, 1, 1, 1] },
+      render: { mode: "billboard", blend: "premultiplied", lit: true },
+    },
+  ],
+}).emitters[0] as VfxEmitter;
 
+test("lit particles are shadowed by what their View's shadow cascade holds, whatever its reach and size", async () => {
+  const shot = (scale: number) =>
+    renderSingleParticleMode({
+      emitter: litEm,
+      // Between the particle and the sun, beside the line of sight.
+      wall: { at: [1.5, 0, 1.5], scale },
+      shadow: { shadowDistance: 8, shadowMapSize: 256 },
+      lighting: {
+        sunDirection: [1, 0, 1],
+        sunColor: [3, 0, 0],
+        sky: [0.1, 0.1, 0.1],
+        ground: [0.1, 0.1, 0.1],
+      },
+    });
+  const [shadowed] = await shot(0.15);
+  const [sunlit] = await shot(0.001);
+  expect(sunlit).toBeGreaterThan(200);
+  expect(shadowed).toBeLessThan(120);
+});
+
+test("lit particles respond to sun and hemisphere/GI illumination", async () => {
   const brightPx = await renderSingleParticleMode({
     emitter: litEm,
     lighting: {

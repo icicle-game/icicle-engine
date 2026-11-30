@@ -29,6 +29,7 @@ import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import { createSunShadow } from "../opaque-geometry/sun-shadow.ts";
 import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { GrowableBuffer } from "../pools/growable-buffer.ts";
@@ -145,7 +146,7 @@ const offsetAlignment = 256;
 const draw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
-import icicle_view::View;
+import icicle_view::{View, cascade_shadow};
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
 
@@ -244,12 +245,9 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   );
 }
 
-/** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */
+/** How much sun reaches \`world\`. */
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
-  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
-  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow.y);
+  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
 }
 `;
 
@@ -551,17 +549,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         : []),
     ],
   });
-  const shadowLayout = device.createBindGroupLayout({
-    label: "icicle.forwardPlus.shadow",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: "depth", viewDimension: "2d-array" },
-      },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
-    ],
-  });
+  const sunShadow = createSunShadow(session, "icicle.forwardPlus.shadow", GPUShaderStage.FRAGMENT);
   const giRes = ddgiBindResources(session);
   const passLayouts: Record<string, GPUPipelineLayout> = {
     [prepassMaterialPass.id]: device.createPipelineLayout({
@@ -571,18 +559,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       bindGroupLayouts: [drawLayout, pages.layout],
     }),
     [opaqueMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
+      bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
     }),
     [outlineMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
+      bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
     }),
   };
-  const shadowSampler = device.createSampler({
-    label: "icicle.shadow",
-    compare: "greater-equal",
-    magFilter: "linear",
-    minFilter: "linear",
-  });
 
   const link = (root: string, conditions: Record<string, boolean> = {}) =>
     libraries.link({ root, tier, features: device.features, conditions });
@@ -947,15 +929,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     },
   };
 
-  const sunShadowGroup = (r: PassResources, map: GraphTexture): GPUBindGroup =>
-    device.createBindGroup({
-      layout: shadowLayout,
-      entries: [
-        { binding: 0, resource: r.texture(map).createView({ dimension: "2d-array" }) },
-        { binding: 1, resource: shadowSampler },
-      ],
-    });
-
   const ddgiBinding = (graph: GraphBuilder) =>
     ddgiGraphBinding(graph, device, giRes, "icicle.gi.ddgi");
 
@@ -978,7 +951,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         "opaque",
         { color: [color], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
-          encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(2, sunShadow.group(r, map));
           encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },
@@ -1049,7 +1022,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         "outline",
         { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
-          encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(2, sunShadow.group(r, map));
           encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },

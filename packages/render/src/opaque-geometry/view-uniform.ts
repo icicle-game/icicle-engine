@@ -35,7 +35,10 @@ const layout = {
 
 const viewWords = Object.values(layout).reduce((n, type) => n + words[type], 0);
 
-/** `View`, a View's uniforms as `packView` packs them. */
+/** The bytes of a View's uniforms. */
+export const viewBytes: number = 4 * viewWords;
+
+/** `View`, a View's uniforms as `packView` packs them, and `cascade_shadow` under its sun. */
 export const viewLibrary: ShaderLibrary = {
   name: "icicle_view",
   edition: "2026_pre",
@@ -45,6 +48,20 @@ struct View {
 ${Object.entries(layout)
   .map(([name, type]) => `  ${name}: ${type},`)
   .join("\n")}
+}
+
+/** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */
+fn cascade_shadow(
+  view: ptr<uniform, View>,
+  map: texture_depth_2d_array,
+  compare: sampler_comparison,
+  world: vec3f,
+  n: vec3f,
+) -> f32 {
+  let p = (*view).light_clip_from_world * vec4f(world + n * (*view).shadow.x, 1.0);
+  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
+  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
+  return textureSampleCompareLevel(map, compare, at, 0, p.z + (*view).shadow.y);
 }
 `,
   },

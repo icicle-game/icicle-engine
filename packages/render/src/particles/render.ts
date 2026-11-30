@@ -12,8 +12,10 @@ import type {
 import { type CameraView, cameraView, clipFromWorld } from "../extract/camera.ts";
 import type { FrameInputs, Lighting } from "../extract/scene-lighting.ts";
 import { icicleLibrary } from "../forward-plus/shading-models.ts";
-import { fitCascade, invert } from "../forward-plus/view-math.ts";
+import { invert } from "../forward-plus/view-math.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
+import { shadowSampler } from "../opaque-geometry/sun-shadow.ts";
+import { viewBytes, viewLibrary } from "../opaque-geometry/view-uniform.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import type { ViewMode } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -36,7 +38,6 @@ import {
 } from "./sort.ts";
 import type { VfxBlendMode, VfxRenderMode, VfxSortMode } from "./vfx-asset.ts";
 
-const VIEW_UNIFORM_BYTES = 272; // 17 * 16B
 const DRAW_UNIFORM_STRIDE = EMITTER_DISPATCH_STRIDE; // 256B dynamic alignment
 
 const SKIP_VIEW_MODES = new Set<ViewMode>([
@@ -59,11 +60,11 @@ import icicle_particles_common::{
   pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
 };
 import icicle_texture::sample;
+import icicle_view::{View, cascade_shadow};
 import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
 
 struct ParticleViewUniform {
   clip_from_world: mat4x4f,
-  light_clip_from_world: mat4x4f,
   camera_pos: vec4f,
   camera_right: vec4f,
   camera_up: vec4f,
@@ -72,8 +73,8 @@ struct ParticleViewUniform {
   sun_color: vec4f,
   sky: vec4f,
   ground: vec4f,
-  /** x: normal shadow bias, y: depth shadow bias, z: has_depth (0 or 1), w: has_shadow (0 or 1). */
-  shadow_flags: vec4f,
+  /** x: has_depth (0 or 1), y: has_shadow (0 or 1). */
+  flags: vec4f,
 }
 
 struct EmitterDrawUniform {
@@ -97,6 +98,7 @@ struct EmitterDrawUniform {
 @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(8) var shadow_sampler: sampler_comparison;
 @group(0) @binding(9) var<storage, read> sort_entries: array<SortEntry>;
+@group(0) @binding(10) var<uniform> scene_view: View;
 
 @group(2) @binding(0) var<uniform> draw_em: EmitterDrawUniform;
 
@@ -156,7 +158,7 @@ fn linear_depth(ndc_z: f32) -> f32 {
 }
 
 fn soft_fade(frag_pos: vec4f, fade_dist: f32) -> f32 {
-  if (fade_dist <= 0.0 || view.shadow_flags.z < 0.5) { return 1.0; }
+  if (fade_dist <= 0.0 || view.flags.x < 0.5) { return 1.0; }
   let dims = textureDimensions(scene_depth);
   let px = clamp(vec2i(frag_pos.xy), vec2i(0), vec2i(dims) - vec2i(1));
   let scene_z = textureLoad(scene_depth, px, 0);
@@ -166,11 +168,8 @@ fn soft_fade(frag_pos: vec4f, fade_dist: f32) -> f32 {
 }
 
 fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  if (view.shadow_flags.w < 0.5) { return 1.0; }
-  let p = view.light_clip_from_world * vec4f(world + n * view.shadow_flags.x, 1.0);
-  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
-  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow_flags.y);
+  if (view.flags.y < 0.5) { return 1.0; }
+  return cascade_shadow(&scene_view, shadow_map, shadow_sampler, world, n);
 }
 
 fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
@@ -538,8 +537,6 @@ export interface ParticleRendererOptions {
   };
   /** The light to draw under, read anew each frame. */
   readonly frame: Pick<FrameInputs, "lighting">;
-  readonly shadowDistance?: Optional<number>;
-  readonly shadowMapSize?: Optional<number>;
 }
 
 export interface ParticleRenderer {
@@ -551,96 +548,40 @@ export interface ParticleRenderer {
   destroy(): void;
 }
 
-function writeViewUniform(
-  out: Float32Array,
+/** `view` as `ParticleViewUniform`. */
+function packParticleView(
   view: CameraView,
-  lighting: Lighting,
+  { sunDirection, sunColor, sky, ground }: Lighting,
   hasDepth: boolean,
   hasShadow: boolean,
-  shadowDistance: number,
-  shadowMapSize: number,
-): void {
-  const unjitteredClip = clipFromWorld(view);
-  const clip = view.jitteredProjection
-    ? clipFromWorld({ projection: view.jitteredProjection, transform: view.transform })
-    : unjitteredClip;
-  const invProj = invert(view.jitteredProjection ?? view.projection);
-
-  let lightClip: ArrayLike<number>;
-  let texelMeters = 0.05;
-  let depthPerMeter = 0.01;
-  if (hasShadow) {
-    const cascade = fitCascade(Array.from(unjitteredClip), lighting.sunDirection, {
-      distance: shadowDistance,
-      casters: shadowDistance,
-      size: shadowMapSize,
-    });
-    lightClip = cascade.clipFromWorld;
-    texelMeters = cascade.texel;
-    depthPerMeter = cascade.depthPerMeter;
-  } else {
-    lightClip = new Float32Array(16);
-  }
-
-  // mat4 clip_from_world (0..15)
-  out.set(clip, 0);
-  // mat4 light_clip_from_world (16..31)
-  out.set(lightClip, 16);
-  // camera_pos (32..35)
-  out[32] = view.transform[3] as number;
-  out[33] = view.transform[7] as number;
-  out[34] = view.transform[11] as number;
-  out[35] = 1.0;
-  // camera_right (36..39) = column 0 of camWorld (normalized)
-  const rx = view.transform[0] as number;
-  const ry = view.transform[4] as number;
-  const rz = view.transform[8] as number;
-  const rLen = Math.hypot(rx, ry, rz) || 1;
-  out[36] = rx / rLen;
-  out[37] = ry / rLen;
-  out[38] = rz / rLen;
-  out[39] = 0;
-  // camera_up (40..43) = column 1 of camWorld (normalized)
-  const ux = view.transform[1] as number;
-  const uy = view.transform[5] as number;
-  const uz = view.transform[9] as number;
-  const uLen = Math.hypot(ux, uy, uz) || 1;
-  out[40] = ux / uLen;
-  out[41] = uy / uLen;
-  out[42] = uz / uLen;
-  out[43] = 0;
-  // inv_proj_zw (44..47): row 2 & row 3 of invProj for columns 2 & 3
-  out[44] = invProj[10] as number;
-  out[45] = invProj[14] as number;
-  out[46] = invProj[11] as number;
-  out[47] = invProj[15] as number;
-  // sun_direction (48..51)
-  const [sx, sy, sz] = lighting.sunDirection;
-  const sLen = Math.hypot(sx, sy, sz) || 1;
-  out[48] = sx / sLen;
-  out[49] = sy / sLen;
-  out[50] = sz / sLen;
-  out[51] = 0;
-  // sun_color (52..55)
-  out[52] = lighting.sunColor[0];
-  out[53] = lighting.sunColor[1];
-  out[54] = lighting.sunColor[2];
-  out[55] = 0;
-  // sky (56..59)
-  out[56] = lighting.sky[0];
-  out[57] = lighting.sky[1];
-  out[58] = lighting.sky[2];
-  out[59] = 0;
-  // ground (60..63)
-  out[60] = lighting.ground[0];
-  out[61] = lighting.ground[1];
-  out[62] = lighting.ground[2];
-  out[63] = 0;
-  // shadow_flags (64..67)
-  out[64] = texelMeters * 2.0;
-  out[65] = texelMeters * depthPerMeter * 2.0;
-  out[66] = hasDepth ? 1 : 0;
-  out[67] = hasShadow ? 1 : 0;
+): Float32Array<ArrayBuffer> {
+  const projection = view.jitteredProjection ?? view.projection;
+  const invProj = invert(projection);
+  const column = (c: number) => [0, 4, 8].map((row) => view.transform[row + c] as number);
+  const unit = (v: readonly number[]) => v.map((x) => x / (Math.hypot(...v) || 1));
+  return new Float32Array([
+    ...clipFromWorld({ projection, transform: view.transform }),
+    ...column(3),
+    1,
+    ...unit(column(0)),
+    0,
+    ...unit(column(1)),
+    0,
+    // Rows 2 and 3 of the inverse projection, columns 2 and 3.
+    ...([10, 14, 11, 15].map((i) => invProj[i]) as number[]),
+    ...unit(sunDirection),
+    0,
+    ...sunColor,
+    0,
+    ...sky,
+    0,
+    ...ground,
+    0,
+    Number(hasDepth),
+    Number(hasShadow),
+    0,
+    0,
+  ]);
 }
 
 function sortCameraFromView(view: CameraView): SortCamera {
@@ -683,8 +624,6 @@ export function depthCameraFromView(view: CameraView): DepthHistoryCamera {
 export function createParticleRenderer(options: ParticleRendererOptions): ParticleRenderer {
   const { session, simulator, pages, textures, geometry, views } = options;
   const { device, tier } = session;
-  const shadowDistance = options.shadowDistance ?? 50;
-  const shadowMapSize = options.shadowMapSize ?? 2048;
 
   let drawList: ParticleDrawEntry[] = [];
   let drawsLastFrame = 0;
@@ -693,6 +632,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   const libraries = new ShaderLibraries();
   libraries.register(icicleLibrary);
   libraries.register(geometryLibrary);
+  libraries.register(viewLibrary);
   libraries.register(pages.library);
   libraries.register(particleSimLibrary);
   libraries.register(particleRenderLibrary);
@@ -727,6 +667,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
       { binding: 9, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 10, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
     ],
   });
   const drawGroup2Layout = device.createBindGroupLayout({
@@ -745,12 +686,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     bindGroupLayouts: [renderGroup0Layout, pages.layout, drawGroup2Layout, giRes.layout],
   });
 
-  const shadowSampler = device.createSampler({
-    label: "icicle.particles.shadowSampler",
-    compare: "greater-equal",
-    magFilter: "linear",
-    minFilter: "linear",
-  });
+  const shadowCompare = shadowSampler(session);
   const dummyDepth = session.createTexture({
     label: "icicle.particles.dummyDepth",
     format: "depth32float",
@@ -767,6 +703,11 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     label: "icicle.particles.dummyGeometry",
     size: 64,
     usage: GPUBufferUsage.STORAGE,
+  });
+  const dummyView = session.createBuffer({
+    label: "icicle.particles.dummyView",
+    size: viewBytes,
+    usage: GPUBufferUsage.UNIFORM,
   });
 
   const premulBlend: GPUBlendState = {
@@ -883,6 +824,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     const reactiveMask = is3d ? graph.tryPublished("icicle.reactiveMask") : undefined;
     const withReactive = Boolean(reactiveMask);
     const shadowMap = is3d ? graph.tryPublished("icicle.shadowMap") : undefined;
+    const sceneView = is3d ? graph.tryPublished("icicle.view") : undefined;
     const poolH = graph.tryPublished("icicle.particlePool");
     const listsH = graph.tryPublished("icicle.particleLists");
     const countersH = graph.tryPublished("icicle.particleCounters");
@@ -979,15 +921,11 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
           )
         : undefined;
 
-    const viewData = new Float32Array(VIEW_UNIFORM_BYTES / 4);
-    writeViewUniform(
-      viewData,
+    const viewData = packParticleView(
       view,
       options.frame.lighting,
       Boolean(sceneDepth),
-      Boolean(shadowMap),
-      shadowDistance,
-      shadowMapSize,
+      Boolean(shadowMap && sceneView),
     );
     const drawData = new Uint32Array((plannedDraws.length * DRAW_UNIFORM_STRIDE) / 4);
     const unlitOverride = viewMode === "unlit" ? 1 : 0;
@@ -1030,6 +968,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       ...(geomH ? ([[geomH, "storage"]] as Access[]) : []),
       ...(sceneDepth ? ([[sceneDepth, "sampled"]] as Access[]) : []),
       ...(shadowMap ? ([[shadowMap, "sampled"]] as Access[]) : []),
+      ...(sceneView ? ([[sceneView, "uniform"]] as Access[]) : []),
       ...giBinding.reads,
     ];
 
@@ -1061,12 +1000,16 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
                 dimension: "2d-array",
               }),
             },
-            { binding: 8, resource: shadowSampler },
+            { binding: 8, resource: shadowCompare },
             {
               binding: 9,
               resource: {
                 buffer: sortRes ? resources.buffer(sortRes.sortEntries) : sorter.dummySortEntries,
               },
+            },
+            {
+              binding: 10,
+              resource: { buffer: sceneView ? resources.buffer(sceneView) : dummyView },
             },
           ],
         });
@@ -1153,6 +1096,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       dummyDepth.destroy();
       dummyShadow.destroy();
       dummyGeom.destroy();
+      dummyView.destroy();
     },
   };
 }

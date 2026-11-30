@@ -5,7 +5,6 @@ import type {
   GpuSession,
   GraphBuffer,
   GraphBuilder,
-  GraphTexture,
   PassResources,
   RenderPath,
   ViewContext,
@@ -39,6 +38,7 @@ import {
   type ShadingBinSpec,
 } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import { createSunShadow } from "../opaque-geometry/sun-shadow.ts";
 import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { GrowableBuffer } from "../pools/growable-buffer.ts";
@@ -88,7 +88,7 @@ const MAX_SHADING_BINS = 64;
 const visDraw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
-import icicle_view::View;
+import icicle_view::{View, cascade_shadow};
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
 
@@ -181,11 +181,9 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   );
 }
 
+/** How much sun reaches \`world\`. */
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
-  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
-  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow.y);
+  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
 }
 `;
 
@@ -395,7 +393,7 @@ import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 import icicle_barycentrics::calc_bary_deriv;
-import icicle_view::View;
+import icicle_view::{View, cascade_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
 import icicle::frame::set_time;
@@ -431,11 +429,9 @@ fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
   return normalize(cofactor) * sign(dot(r0, cross(r1, r2)));
 }
 
+/** How much sun reaches \`world\`. */
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
-  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
-  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow.y);
+  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
 }
 
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
@@ -677,21 +673,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         : []),
     ],
   });
-  const shadowLayout = device.createBindGroupLayout({
-    label: "icicle.vis.shadow",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-        texture: { sampleType: "depth", viewDimension: "2d-array" },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-        sampler: { type: "comparison" },
-      },
-    ],
-  });
+  const sunShadow = createSunShadow(
+    session,
+    "icicle.vis.shadow",
+    GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+  );
   const classifyLayout = device.createBindGroupLayout({
     label: "icicle.vis.classify",
     entries: [
@@ -757,19 +743,13 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     bindGroupLayouts: [drawLayout, pages.layout],
   });
   const outlinePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
+    bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
   });
   const classifyPipeLayout = device.createPipelineLayout({
     bindGroupLayouts: [classifyLayout],
   });
   const resolvePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [resolveLayout, pages.layout, shadowLayout, giRes.layout],
-  });
-  const shadowSampler = device.createSampler({
-    label: "icicle.vis.shadowSampler",
-    compare: "greater-equal",
-    magFilter: "linear",
-    minFilter: "linear",
+    bindGroupLayouts: [resolveLayout, pages.layout, sunShadow.layout, giRes.layout],
   });
 
   const link = (root: string, conditions: Record<string, boolean> = {}) =>
@@ -1024,15 +1004,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     };
     return { reads, encode };
   }
-
-  const sunShadowGroup = (r: PassResources, map: GraphTexture): GPUBindGroup =>
-    device.createBindGroup({
-      layout: shadowLayout,
-      entries: [
-        { binding: 0, resource: r.texture(map).createView({ dimension: "2d-array" }) },
-        { binding: 1, resource: shadowSampler },
-      ],
-    });
 
   const ddgiBinding = (graph: GraphBuilder) =>
     ddgiGraphBinding(graph, device, giRes, "icicle.vis.ddgi");
@@ -1315,7 +1286,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
             ],
           });
           pass.setBindGroup(1, pages.bindGroup(r.buffer(tableBuffer)));
-          pass.setBindGroup(2, sunShadowGroup(r, shadowMap));
+          pass.setBindGroup(2, sunShadow.group(r, shadowMap));
           pass.setBindGroup(3, gi.bindGroup(r));
           const dispatchBuf = r.buffer(resolveDispatch);
           for (let b = 0; b < binCount; b++) {
@@ -1350,7 +1321,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         "visOutline",
         { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
-          encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(2, sunShadow.group(r, map));
           encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },
