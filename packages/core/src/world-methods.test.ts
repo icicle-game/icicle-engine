@@ -364,6 +364,7 @@ test("inverses of insert, mutate and remove restore old values and drop Required
       op: "remove",
       entity: "rock",
       components: ["game.Health", "game.Body"],
+      restore: true,
       expect: {
         "game.Health": { hp: 0, max: 0 },
         "game.Body": { at: [1, 2, 3] },
@@ -602,12 +603,172 @@ test("a redone despawn goes in when what pointed at the Entity died since the un
   expect(app.world.resource(Focus).on).toBe(app.world.sceneIds.get("a"));
 });
 
-test("undoing a despawn brings the Entity back when another that what pointed at it names is gone", async () => {
-  const { app, apply } = await pointed();
+test("undoing a despawn points at the Entity again beside another that is gone, which is none then", async () => {
+  const { app, apply, holder, numbers, Squad, Focus } = await pointed();
+  const w = app.world;
+  let inverse = await apply({ op: "despawn", entity: "a" });
+  w.despawn(w.sceneIds.get("c") as number);
+  for (let round = 0; round < 2; round++) {
+    inverse = await apply(...inverse);
+    const [a] = (await numbers("a")) as [number];
+    expect(w.get(holder, Squad)).toEqual({ of: [a, NO_ENTITY], lead: a, size: 1 });
+    expect(w.resource(Focus)).toEqual({ of: [a, NO_ENTITY], on: a, zoom: 1 });
+    inverse = await apply(...inverse);
+  }
+});
+
+test.each<[string, (holder: number) => WorldOp]>([
+  [
+    "a Component",
+    (entity) => ({ op: "mutate", entity, components: { "game.Squad": { of: { 1: entity } } } }),
+  ],
+  [
+    "a Resource",
+    (entity) => ({ op: "set_resource", resource: "game.Focus", value: { of: [null, entity] } }),
+  ],
+])("a restore finds that %s names another instead of one that is gone", async (_, change) => {
+  const { app, apply, holder } = await pointed();
   const inverse = await apply({ op: "despawn", entity: "a" });
   app.world.despawn(app.world.sceneIds.get("c") as number);
-  await apply(...inverse);
+  await apply(change(holder));
+  await expect(apply(...inverse)).rejects.toMatchObject({ kind: "icicle.conflict" });
+  await apply(...forced(inverse));
   expect(app.world.sceneIds.get("a")).toBeDefined();
+});
+
+test.each<[string, (holder: number) => WorldOp, string]>([
+  ["despawn", (entity) => ({ op: "despawn", entity }), "game.Squad"],
+  ["insert", (entity) => ({ op: "insert", entity, components: {} }), "game.Squad"],
+  ["mutate", (entity) => ({ op: "mutate", entity, components: {} }), "game.Squad"],
+  ["remove", (entity) => ({ op: "remove", entity, components: [] }), "game.Squad"],
+  ["reparent", (entity) => ({ op: "reparent", entity, parent: null }), "game.Squad"],
+  ["set_resource", () => ({ op: "set_resource", resource: "game.Focus", value: {} }), ""],
+])("a %s that expects an Entity that is gone fails with icicle.conflict", async (_, op, name) => {
+  const { app, client, apply, holder } = await pointed();
+  app.world.despawn(app.world.sceneIds.get("c") as number);
+  const before = await client.call("world.hash");
+  const want = { of: ["a", "c"] };
+  const expects = { ...op(holder), expect: name ? { [name]: want } : want } as WorldOp;
+  await expect(apply(expects)).rejects.toMatchObject({
+    kind: "icicle.conflict",
+    path: name ? `ops[0].expect.${name}` : "ops[0].expect",
+    details: { expected: want },
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+  await apply(op(holder));
+});
+
+test("redoing the despawn of an Entity that names one gone since the undo is a conflict, which can be forced", async () => {
+  const { app, apply } = await pointed();
+  const w = app.world;
+  await apply({ op: "insert", entity: "a", components: { "game.Squad": { lead: "c" } } });
+  const redo = await apply(...(await apply({ op: "despawn", entity: "a" })));
+  w.despawn(w.sceneIds.get("c") as number);
+  await expect(apply(...redo)).rejects.toMatchObject({ kind: "icicle.conflict" });
+  await apply(...forced(redo));
+  expect(w.sceneIds.get("a")).toBeUndefined();
+});
+
+test.each([false, true])(
+  "undoing a set_resource takes an Entity that is gone for none and restores the rest, round trip after round trip (forced: %s)",
+  async (force) => {
+    const { app, apply, numbers, Focus } = await pointed();
+    const w = app.world;
+    const [a] = (await numbers("a")) as [number];
+    let inverse = await apply({ op: "set_resource", resource: "game.Focus", value: { zoom: 5 } });
+    w.despawn(w.sceneIds.get("c") as number);
+    for (let round = 0; round < 2; round++) {
+      inverse = await apply(...(force ? forced(inverse) : inverse));
+      expect(w.resource(Focus)).toEqual({ of: [a, NO_ENTITY], on: a, zoom: 1 });
+      inverse = await apply(...inverse);
+      expect(w.resource(Focus)).toEqual({ of: [NO_ENTITY, NO_ENTITY], on: NO_ENTITY, zoom: 5 });
+    }
+  },
+);
+
+test.each<[string, WorldOp]>([
+  ["spawn", { op: "spawn", sceneId: "x", components: {} }],
+  ["insert", { op: "insert", entity: "x", components: { "game.Health": { hp: 9 } } }],
+  ["insert of a new Component", { op: "insert", entity: "x", components: { "game.Mood": {} } }],
+  [
+    "insert of both",
+    { op: "insert", entity: "x", components: { "game.Health": { hp: 9 }, "game.Mood": {} } },
+  ],
+  ["mutate", { op: "mutate", entity: "x", components: { "game.Health": { hp: 9 } } }],
+  ["remove", { op: "remove", entity: "x", components: ["game.Health"] }],
+  ["reparent", { op: "reparent", entity: "x", parent: "p" }],
+  [
+    "reparent with keepWorldTransform",
+    { op: "reparent", entity: "x", parent: "p", keepWorldTransform: true },
+  ],
+  [
+    "insert of a ChildOf",
+    { op: "insert", entity: "x", components: { "icicle.ChildOf": { parent: "p" } } },
+  ],
+])(
+  "undoing a batch with a %s whose Entity is gone is a conflict; forced, it undoes the rest of the batch",
+  async (what, op) => {
+    const game = definePlugin({ name: "game", register: [Health, Mood] });
+    const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
+    const client = createInspectionClient(serveInspection(app));
+    const apply = async (...ops: WorldOp[]) => (await client.call("world.apply", { ops })).inverse;
+    const components = { "game.Health": { hp: 1 } };
+    await apply(
+      { op: "spawn", sceneId: "p", components: { "icicle.Transform": { translation: [1, 0, 0] } } },
+      { op: "spawn", sceneId: "other", components },
+    );
+    if (what !== "spawn") {
+      await apply(
+        { op: "spawn", sceneId: "x", components: { ...components, "icicle.Transform": {} } },
+        { op: "spawn", sceneId: "last", components: {} },
+      );
+    }
+    const other: WorldOp = {
+      op: "mutate",
+      entity: "other",
+      components: { "game.Health": { hp: 5 } },
+    };
+    const inverse = await apply(op, other);
+    app.world.despawn(app.world.sceneIds.get("x") as number);
+    const before = await client.call("world.hash");
+    await expect(apply(...inverse)).rejects.toMatchObject({
+      kind: "icicle.conflict",
+      path: expect.stringMatching(/^ops\[\d\]\.entity$/),
+    });
+    expect(await client.call("world.hash")).toEqual(before);
+    const { results, inverse: redo } = await client.call("world.apply", { ops: forced(inverse) });
+    expect(results.slice(1)).toEqual(inverse.slice(1).map(() => null));
+    expect(app.world.get(app.world.sceneIds.get("other") as number, Health)?.hp).toBe(1);
+    await apply(...redo);
+    expect(await client.call("world.hash")).toEqual(before);
+  },
+);
+
+test("only a restore skips an Entity that is gone, and only world.apply takes one", async () => {
+  const { client } = connect();
+  const writes = {
+    "world.despawn_entity": { op: "despawn", entity: "x" },
+    "world.insert_components": { op: "insert", entity: "x", components: {} },
+    "world.mutate_components": { op: "mutate", entity: "x", components: {} },
+    "world.remove_components": { op: "remove", entity: "x", components: [] },
+    "world.reparent_entity": { op: "reparent", entity: "x", parent: null },
+    "world.spawn_entity": { op: "spawn", components: {} },
+  } as const satisfies Record<string, WorldOp>;
+  for (const [method, write] of Object.entries(writes)) {
+    const { op, ...params } = write;
+    const call = client.call(method as never, { ...params, restore: true } as never);
+    await expect(call).rejects.toMatchObject({ kind: "icicle.invalid_params" });
+    if (op === "spawn") continue;
+    for (const also of [{}, { expect: { "game.Health": {} } }]) {
+      const ops = [{ ...write, ...also }];
+      await expect(client.call("world.apply", { ops })).rejects.toMatchObject({
+        kind: "icicle.no_entity",
+        path: "ops[0].entity",
+      });
+    }
+    const { results } = await client.call("world.apply", { ops: [{ ...write, restore: true }] });
+    expect(results).toEqual([null]);
+  }
 });
 
 test("undoing a despawn writes only the fields that pointed at the Entity, of Components and Resources, and so does redoing it", async () => {
@@ -748,7 +909,7 @@ test("a despawn redone after its undo is undone also when what the Entity names 
 });
 
 test("only a restore write takes an Entity that is gone for none", async () => {
-  const { app, client, apply, numbers, Squad } = await pointed();
+  const { app, apply, numbers, Squad } = await pointed();
   const components = { "game.Squad": { of: ["c", "gone"], lead: "~9", size: 3 } };
   for (const op of [
     { op: "spawn", sceneId: "d", components },
@@ -761,10 +922,6 @@ test("only a restore write takes an Entity that is gone for none", async () => {
   for (const e of [a, d]) {
     expect(app.world.get(e, Squad)).toEqual({ of: [c, NO_ENTITY], lead: NO_ENTITY, size: 3 });
   }
-  const params = { entity: "a", components, restore: true };
-  await expect(client.call("world.insert_components", params)).rejects.toMatchObject({
-    kind: "icicle.invalid_params",
-  });
 });
 
 test.each([
@@ -1217,6 +1374,7 @@ test("Resources read back as JSON and set_resource returns the old value as its 
       op: "set_resource",
       resource: "icicle.Rng",
       value: { state: 0 },
+      restore: true,
       expect: { state: 9 },
     },
   ]);
@@ -1505,6 +1663,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
     {
       op: "despawn",
       entity: "box-1",
+      restore: true,
       expect: {
         "icicle.SceneId": "box-1",
         "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" },

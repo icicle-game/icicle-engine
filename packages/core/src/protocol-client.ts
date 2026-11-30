@@ -217,9 +217,9 @@ export interface InspectionMethods {
   };
   "world.apply": { params: { ops: readonly WorldOp[] }; result: Applied };
   "world.spawn_entity": { params: OpParams<"spawn">; result: AppliedOne };
-  "world.insert_components": { params: Omit<OpParams<"insert">, "restore">; result: AppliedOne };
+  "world.insert_components": { params: OpParams<"insert">; result: AppliedOne };
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
-  "world.mutate_components": { params: Omit<OpParams<"mutate">, "restore">; result: AppliedOne };
+  "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
   "world.reparent_entity": { params: OpParams<"reparent">; result: AppliedOne };
   /** The copy of the Entity, which heads a copy of its subtree. */
@@ -785,22 +785,23 @@ export function diffWorlds(a: WorldDetail, b: WorldDetail): WorldDifference[] {
 
 /**
  * One write of `world.apply`. With `expect`, the op fails with `icicle.conflict` unless each named
- * Component holds the given fields (`{}`: just present; `null`: absent), or the Resource does.
+ * Component holds the given fields (`{}`: just present; `null`: absent), or the Resource does; an
+ * Entity it names that is gone is never held. Inverses have `restore`: when the op's Entity is
+ * gone it does nothing, or with `expect` fails with `icicle.conflict`, and an Entity its values name
+ * that is gone is none, but a parent has to be there.
  */
 export type WorldOp =
   | {
       readonly op: "spawn";
       readonly components: ComponentValues;
       readonly sceneId?: Optional<string>;
-      /**
-       * As inverses have it: puts back what a despawn took from a Scene Instance, which takes no
-       * other Entity. An Entity its values name that is gone is none, but its parent has to be there.
-       */
+      /** Also puts back what a despawn took from a Scene Instance, which takes no other Entity. */
       readonly restore?: Optional<boolean>;
     }
   | {
       readonly op: "despawn";
       readonly entity: EntityRef;
+      readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
   | {
@@ -808,7 +809,6 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** Omitted fields are zero, and omitted Entities none. */
       readonly components: ComponentValues;
-      /** As inverses have it: an Entity its values name that is gone is none, but its parent has to be there. */
       readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
@@ -816,6 +816,7 @@ export type WorldOp =
       readonly op: "remove";
       readonly entity: EntityRef;
       readonly components: readonly string[];
+      readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
   | {
@@ -823,7 +824,10 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
-      /** As inverses have it: does nothing when its Entity, a Component or an Entity its values name is gone. */
+      /**
+       * Does nothing when its Entity or a Component is gone, whatever it expects. An expected Entity
+       * that is gone is held by a field that names any that is gone.
+       */
       readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
@@ -837,8 +841,8 @@ export type WorldOp =
       /** Rewrites its Transform so its world placement stays as it was. */
       readonly keepWorldTransform?: Optional<boolean>;
       /**
-       * As inverses have it: puts the Entity back among its siblings, also in a Scene Instance, last
-       * when `before` is gone or no longer one of them.
+       * Puts the Entity back among its siblings, also in a Scene Instance, last when `before` is gone
+       * or no longer one of them.
        */
       readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
@@ -847,12 +851,15 @@ export type WorldOp =
       readonly op: "set_resource";
       readonly resource: string;
       readonly value: JsonValue;
-      /** As inverses have it: keeps the fields left out, and does nothing when an Entity it names is gone. */
+      /**
+       * Keeps the fields left out. An expected Entity that is gone is held by a field that names any
+       * that is gone.
+       */
       readonly restore?: Optional<boolean>;
       readonly expect?: Optional<JsonValue>;
     };
 
-type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">;
+type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op" | "restore">;
 
 /** What `world.apply` did. */
 export interface Applied {
