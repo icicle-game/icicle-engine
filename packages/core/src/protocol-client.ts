@@ -1106,6 +1106,11 @@ export interface HostApp {
   readonly status: "running" | "paused";
   /** Why the last rebuild failed; the App kept running its earlier build. */
   readonly lastError?: string;
+  /**
+   * How often the Game's source files changed since this build loaded them, files saved together
+   * counting once; left out for none, and by a Host that does not watch them.
+   */
+  readonly codeChanges?: number;
 }
 
 /** The Host's native window, as `host.window` gives it. */

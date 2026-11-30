@@ -19,7 +19,8 @@ let uncaught: Optional<string>;
 // Node ends a worker thread on an error nothing catches; the App Thread logs it.
 process.on("uncaughtExceptionMonitor", (e, origin) => {
   const at = e instanceof Error && /file:\/\/\S+?:\d+:\d+/.exec(e.stack ?? "")?.[0];
-  const where = at ? ` (at ${at})` : "";
+  // The place in the file, whichever load of it this is.
+  const where = at ? ` (at ${at.replace(/\?[^:]*/, "")})` : "";
   uncaught =
     origin === "unhandledRejection"
       ? `Unhandled rejection: ${e instanceof Error ? e.message : String(e)}${where}`

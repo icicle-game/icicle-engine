@@ -95,6 +95,11 @@ export interface ProjectEditor {
    * `host.rebuild_app` does after the Game's code changed.
    */
   rebuildMain(plugins?: readonly Plugin[]): Promise<void>;
+  /**
+   * Has the Host tell that the Game's code changed, which `host.rebuild_app` then builds `main`
+   * from: with `code` as more Plugins, or failing with it.
+   */
+  saveCode(code: readonly Plugin[] | Error): void;
   /** The Play App while the Host holds one. */
   play(): Optional<App>;
   /** `n` frames of the Play App's real-time Driver, `dt` seconds apart. */
@@ -164,6 +169,9 @@ export async function projectEditor(
   let play: Optional<App>;
   const due: ((now: number) => void)[] = [];
   let clock = 0;
+  let code: readonly Plugin[] | Error = [];
+  let codeChanges = 0;
+  let lastError: Optional<string>;
   const listed = (appId: string, app: App): HostApp => ({
     appId,
     mode: app.mode,
@@ -173,7 +181,18 @@ export async function projectEditor(
     generation: 0,
     instance: app.instance,
     status: "running",
+    ...(app === main && codeChanges > 0 && { codeChanges }),
+    ...(app === main && lastError !== undefined && { lastError }),
   });
+  async function rebuildMain(plugins?: readonly Plugin[]) {
+    const { scene } = await mainClient.call("scene.save", {});
+    const next = await startMain(plugins);
+    await createInspectionClient(serveInspection(next)).call("scene.load", {
+      scene: scene as Scene,
+      mode: "replace",
+    });
+    main = next;
+  }
   const methods = hostMethods({
     apps: () => [listed("main", main), ...(play ? [listed("play", play)] : [])],
     project: () => manifest,
@@ -194,6 +213,16 @@ export async function projectEditor(
       drive(app, (callback) => void due.push(callback));
       play = app;
       return listed(appId, app);
+    },
+    async rebuildApp() {
+      if (code instanceof Error) {
+        lastError = code.message;
+        throw new Error(`The rebuild failed: ${code.message}`);
+      }
+      await rebuildMain(code);
+      codeChanges = 0;
+      lastError = undefined;
+      return listed("main", main);
     },
     async disposeApp({ appId }) {
       if (appId !== "play" || !play) throw new Error(`No App "${appId}" to dispose.`);
@@ -291,14 +320,10 @@ export async function projectEditor(
     files,
     sent,
     endpoint: (appId) => createInspectionClient(connect(appId)),
-    async rebuildMain(plugins) {
-      const { scene } = await mainClient.call("scene.save", {});
-      const next = await startMain(plugins);
-      await createInspectionClient(serveInspection(next)).call("scene.load", {
-        scene: scene as Scene,
-        mode: "replace",
-      });
-      main = next;
+    rebuildMain,
+    saveCode(next) {
+      code = next;
+      codeChanges++;
     },
     play: () => play,
     playFrames,

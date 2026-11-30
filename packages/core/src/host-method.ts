@@ -69,6 +69,7 @@ const hostApp = schema.raw<HostApp>({
     instance: { type: "string" },
     status: { enum: ["running", "paused"] },
     lastError: { type: "string" },
+    codeChanges: { type: "integer" },
   },
   required: ["appId", "mode", "role", "game", "executor", "generation", "instance", "status"],
 });
@@ -90,7 +91,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
     hostMethod({
       id: "host.apps",
       summary:
-        "Lists the Host's Apps: mode, role (game, or editor for the Editor App), Game module, generation, the Instance Id of the current build (as its app.info gives it) and status.",
+        "Lists the Host's Apps: mode, role (game, or editor for the Editor App), Game module, generation, the Instance Id of the current build (as its app.info gives it), status, and codeChanges, how often its Game's source files changed since that build, which host.rebuild_app takes in. A client that takes notifications hears host.apps_changed with the same list.",
       effect: "read",
       params: schema.object({}),
       result: schema.raw<readonly HostApp[]>({ type: "array", items: hostApp.json }),

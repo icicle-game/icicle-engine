@@ -609,6 +609,34 @@ test("when host.rebuild_app fails the old App keeps running, lastError says why,
   expect(await sceneIds("main")).toEqual(["lamp"]);
 });
 
+/** How often `appId`'s code changed since its build, as its Host tells it. */
+const codeChanges = (appId: string) =>
+  host?.apps().find((app) => app.appId === appId)?.codeChanges ?? 0;
+
+test("a saved source file counts for every App built before it, host.apps_changed tells so, and a rebuild has none left", async () => {
+  const root = await projectDir(named("first"));
+  host = await createAppHost({ game: root, mode: "edit", editor: () => game });
+  await host.create({ appId: "play", mode: "play" });
+  const heard: Optional<number>[][] = [];
+  host.connect("main", {
+    notify: (text) =>
+      void heard.push((JSON.parse(text) as HostAppsChanged).params.apps.map((a) => a.codeChanges)),
+  });
+  await writeFile(join(root, "game.js"), named("second"));
+  await vi.waitFor(() => expect(heard).toEqual([[1, undefined, 1]]), 5000);
+
+  await host.rebuild("main");
+  expect(await gameOf("main")).toBe("second");
+  expect([codeChanges("main"), codeChanges("play")]).toEqual([0, 1]);
+  await writeFile(join(root, "game.js"), named("third"));
+  await vi.waitFor(() => expect([codeChanges("main"), codeChanges("play")]).toEqual([1, 2]), 5000);
+
+  // An App made later, from the code the rebuild read, has that change too.
+  await host.create({ appId: "late", mode: "play" });
+  expect(await gameOf("late")).toBe("second");
+  await vi.waitFor(() => expect(codeChanges("late")).toBe(1), 5000);
+});
+
 test("host.rebuild_app takes an executor, which later rebuilds keep", async () => {
   const root = await projectDir();
   host = await createAppHost({ game: root, executor: "single", workers: 1 });
@@ -663,6 +691,20 @@ test("the first of two overlapping rebuilds wins; the other disposes its App and
   expect(host.apps()).toMatchObject([{ appId: "main", generation: 1 }]);
   expect(host.apps()[0]?.lastError).toBeUndefined();
   expect(live.size).toBe(1);
+});
+
+test("what is written to an App while it rebuilds is in its new build", async () => {
+  const { plugin, gates, starting } = slowGame();
+  const opening = createAppHost({ game: plugin, mode: "edit" });
+  await starting(1);
+  gates[0]?.();
+  host = await opening;
+  const rebuilding = host.rebuild("main");
+  await starting(2);
+  await client("main").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  gates[1]?.();
+  await rebuilding;
+  expect(await sceneIds("main")).toEqual(["lamp"]);
 });
 
 test("an App disposed while it rebuilds stays gone", async () => {
@@ -721,4 +763,48 @@ test("an App still starting when another Project opens does not join it", async 
   await opened;
   expect(host.apps()).toMatchObject([{ appId: "main", game: "game.js" }]);
   expect(live.size).toBe(0);
+});
+
+/** Lets the time limits of `work` pass until it is done. */
+async function elapse(work: Promise<unknown>) {
+  let done = false;
+  const ended = () => {
+    done = true;
+  };
+  work.then(ended, ended);
+  while (!done) {
+    vi.advanceTimersByTime(500);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("an App whose start never returns holds up neither the opening of another Project nor close", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const { plugin, gates, live } = slowGame();
+  const opening = createAppHost({ game: plugin });
+  await vi.waitFor(() => expect(gates).toHaveLength(1));
+  gates[0]?.();
+  host = await opening;
+  await host.dispose("main");
+  const stuck = host.create({ appId: "main", mode: "play" }).catch((e) => e.kind);
+  await vi.waitFor(() => expect(gates).toHaveLength(2));
+  const root = await projectDir();
+  await elapse(host.open(root));
+  expect(await stuck).toBe("icicle.bad_state");
+  expect(host.apps()).toMatchObject([{ appId: "main", game: "game.js" }]);
+
+  // It starts after all, and is dropped.
+  gates[1]?.();
+  await vi.waitFor(() => expect(live.size).toBe(0));
+  expect(host.apps()).toMatchObject([{ appId: "main", game: "game.js" }]);
+
+  await writeFile(
+    join(root, "game.js"),
+    'export default { name: "stuck", build() {}, start: () => new Promise(() => {}) };\n',
+  );
+  const rebuilding = host.rebuild("main").catch((e) => e.kind);
+  await elapse(host.close());
+  expect(await rebuilding).toBe("icicle.method_failed");
+  expect(host.apps()).toEqual([]);
 });

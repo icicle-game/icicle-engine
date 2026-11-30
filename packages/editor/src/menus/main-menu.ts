@@ -32,7 +32,7 @@ export function mainMenu(
         ...["edit.undo", "edit.redo", "-"],
         ...["entity.copy", "entity.paste", "entity.duplicate", "entity.delete", "-"],
         ...["selection.all", "selection.none", "selection.invert", "-"],
-        ...["play.toggle", "play.pause", "play.step", "-"],
+        ...["play.toggle", "play.pause", "play.step", "project.rebuild", "-"],
         ...["settings.open", "keymap.open"],
       ),
     },

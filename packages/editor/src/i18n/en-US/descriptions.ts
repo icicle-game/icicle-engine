@@ -69,6 +69,7 @@ export const descriptions = {
   "project.browse-location": "Choose the folder a new Project goes in",
   "project.close": "Leave the Project and go back to the Start Screen",
   "project.remove-recent": "Take a Project off the recent list, leaving its files",
+  "project.rebuild": "Build the Game from its code as it is now, keeping the Scene's changes",
   "project.reveal": "Show the Project's folder in the system's file manager",
   "vfx.open": "Choose an effect file to edit in the VFX Graph",
   "vfx.add-node": "Search for a node and add it to the graph",

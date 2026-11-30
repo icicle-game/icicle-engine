@@ -29,6 +29,7 @@ import {
   type WindowTextures,
 } from "@icicle-engine/core";
 import { userConfigDir, userThemesDir } from "@icicle-engine/node-io";
+import { type LoadedCode, watchCode } from "./code-watch.ts";
 import { nextRevision } from "./game-revision.ts";
 import {
   type AppInputs,
@@ -254,7 +255,10 @@ export interface AppHost {
    * only the Host Methods answer.
    */
   connect(appId: string, options?: AppConnectOptions): Send;
-  /** Disposes every App, those still starting included, then the Shared Device. */
+  /**
+   * Disposes every App, those still starting included, then the Shared Device. An App whose start
+   * takes too long is left to be disposed should it end.
+   */
   close(): Promise<void>;
 }
 
@@ -274,9 +278,13 @@ interface Entry {
   readonly asked: BuildOptions;
   readonly game: string;
   readonly generation: number;
+  readonly code: LoadedCode;
   paused: boolean;
   lastError: Optional<string>;
 }
+
+/** Milliseconds the Host waits for an App still starting when it opens another Project or closes. */
+const START_WAIT_MS = 5000;
 
 /** The Windows of `app` besides main, as render.add_window takes them; none without a Renderer. */
 async function windowsOf(app: App) {
@@ -322,8 +330,8 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   /** What the Host runs its Game Apps from. */
   async function target(given: LaunchInputs) {
     const { game } = given;
-    /** The load of the Game's module that Apps run, set by the last rebuild. */
-    const revision: { current: Optional<number> } = { current: undefined };
+    /** The load of the Game's module that Apps run, set by the last rebuild; not an earlier opening's. */
+    const revision = { current: nextRevision() };
     if (game === undefined) {
       return {
         project: undefined,
@@ -387,7 +395,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   };
 
   const listed = (entry: Entry): HostApp => {
-    const { app, asked, game, generation, lastError } = entry;
+    const { app, asked, game, generation, lastError, code } = entry;
     return {
       appId: asked.appId,
       mode: app.mode,
@@ -398,6 +406,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       instance: app.instance,
       status: entry.paused ? "paused" : "running",
       ...(lastError !== undefined && { lastError }),
+      ...(code.changes > 0 && { codeChanges: code.changes }),
     };
   };
   const apps = () => [...table.values()].map(listed);
@@ -412,6 +421,10 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     onAppsChanged?.();
     notifyApps();
   };
+  const unwatch = watchCode(
+    () => [...table.values()].map(({ code }) => code),
+    () => notifyApps(),
+  );
   const entryOf = (appId: string, path?: string): Entry => {
     const entry = table.get(appId);
     if (!entry) throw unknownApp(appId, path);
@@ -423,14 +436,41 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     return scene as Scene;
   }
 
-  /** The builds of Game Apps under way. */
-  const building = new Set<Promise<unknown>>();
-  function tracked<T>(work: Promise<T>): Promise<T> {
-    building.add(work);
+  /** The builds of Game Apps under way, each with what gives it up. */
+  const building = new Map<Promise<unknown>, AbortController>();
+  function tracked<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const given = new AbortController();
+    const work = run(given.signal);
+    building.set(work, given);
     const done = () => void building.delete(work);
     work.then(done, done);
     return work;
   }
+  /** Waits for the builds under way, then gives up those that do not end. */
+  async function endBuilds(): Promise<void> {
+    const builds = [...building];
+    const ended = Promise.allSettled(builds.map(([work]) => work));
+    let timer: Optional<NodeJS.Timeout>;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, START_WAIT_MS);
+    });
+    await Promise.race([ended, late]);
+    clearTimeout(timer);
+    for (const [, given] of builds) given.abort();
+    await ended;
+  }
+  /** The App once it starts; when given up first, it is disposed as soon as it does. */
+  const startedApp = (starting: Promise<App>, signal: Optional<AbortSignal>) =>
+    new Promise<App>((resolve, reject) => {
+      const give = () =>
+        reject(new IcicleError("icicle.bad_state", "The App took too long to start."));
+      if (signal?.aborted) give();
+      signal?.addEventListener("abort", give, { once: true });
+      starting.then((app) => {
+        if (signal?.aborted) app.dispose().catch(() => {});
+        else resolve(app);
+      }, reject);
+    });
 
   /**
    * Starts an App of `launch`, or the Editor App, then puts it in the App table, in place of `old`
@@ -443,14 +483,15 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     o: {
       readonly old?: Entry;
       readonly scene?: Optional<Scene | string>;
-      readonly revision: Optional<number>;
+      readonly revision: number;
+      readonly signal: Optional<AbortSignal>;
       readonly adopt: (app: App) => Promise<void>;
       readonly check: () => void;
     },
   ): Promise<Entry> {
     const { base, gameName } = launch;
     const { appId, mode, executor, studio } = asked;
-    const { old, scene, revision } = o;
+    const { old, scene, revision, signal } = o;
     const game = studio ?? base.game;
     if (game === undefined) throw noProject();
     const fields = lend?.(appId) ?? {};
@@ -462,13 +503,14 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       asked,
       game: studio ? studio.name : (gameName ?? nameOf(game)),
       generation: old ? old.generation + 1 : 0,
+      code: { revisions: new Set(studio ? [] : [revision]), changes: 0 },
       paused: asked.paused,
       lastError: undefined,
     };
     const notifyCurrent = () => {
       if (table.get(appId) === made) notifyApps();
     };
-    const app = await startApp(
+    const starting = startApp(
       {
         ...base,
         game,
@@ -493,6 +535,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         revision,
       },
     );
+    const app = await startedApp(starting, signal);
     try {
       await o.adopt(app);
       o.check();
@@ -521,7 +564,11 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   }
 
   /** Adds an App of the Host's Game, or the Editor App of the Plugin `studio`. */
-  async function create(o: CreateAppOptions, studio?: AnyPlugin): Promise<HostApp> {
+  async function create(
+    o: CreateAppOptions,
+    signal?: Optional<AbortSignal>,
+    studio?: Optional<AnyPlugin>,
+  ): Promise<HostApp> {
     const { appId, sceneFrom, scene, mode, paused = false, executor } = o;
     const launch = current;
     if (closed) throw closedHost();
@@ -542,6 +589,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         {
           scene: world ? undefined : file,
           revision: launch.revision.current,
+          signal,
           async adopt(app) {
             if (world) loadScene(app.world, world, "replace");
           },
@@ -564,7 +612,11 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     }
   }
 
-  async function rebuild(appId: string, executor?: AppInputs["executor"]): Promise<HostApp> {
+  async function rebuild(
+    appId: string,
+    executor: AppInputs["executor"],
+    signal: AbortSignal,
+  ): Promise<HostApp> {
     const launch = current;
     const old = entryOf(appId);
     if (old.asked.studio) {
@@ -579,22 +631,27 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     };
     let entry: Entry;
     try {
-      const [world, windows] = await Promise.all([savedWorld(old.app), windowsOf(old.app)]);
+      const windows = await windowsOf(old.app);
       check();
       const asked = { ...old.asked, executor: executor ?? old.asked.executor };
       entry = await build(launch, asked, {
         old,
         revision,
+        signal,
         async adopt(app) {
           const client = createInspectionClient(serveInspection(app));
           for (const window of windows) await client.call("render.add_window", window);
-          loadScene(app.world, world, "replace");
+          check();
+          // Last, so what was written to the old App while this one started is in it.
+          loadScene(app.world, await savedWorld(old.app), "replace");
         },
         check,
       });
     } catch (e) {
       check();
       old.lastError = e instanceof Error ? e.message : String(e);
+      // A change to a file only the failed load needs may mend it.
+      old.code.revisions.add(revision);
       notifyApps();
       throw new IcicleError(
         "icicle.method_failed",
@@ -727,11 +784,9 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         hint: noProjectManifestHint,
       });
     }
-    // Not the code of an earlier opening.
-    next.revision.current = nextRevision();
     current = next;
     // Those Apps are of the old Project, so they do not join the App table.
-    await Promise.allSettled(building);
+    await endBuilds();
     for (const [appId, { asked }] of [...table]) if (!asked.studio) await dispose(appId);
     if (dir !== undefined) await host.create({ appId: "main", scene: next.startScene, paused });
     tableChanged();
@@ -744,16 +799,17 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     gpuDevice,
     windowTextures,
     apps,
-    create: (o) => tracked(create(o)),
-    rebuild: (appId, executor) => tracked(rebuild(appId, executor)),
+    create: (o) => tracked((signal) => create(o, signal)),
+    rebuild: (appId, executor) => tracked((signal) => rebuild(appId, executor, signal)),
     dispose,
     open,
     connect,
     async close() {
       closed = true;
+      unwatch();
       listeners.clear();
       await Promise.allSettled([...table.keys()].map(dispose));
-      await Promise.allSettled(building);
+      await endBuilds();
       (await lent?.catch(() => undefined))?.destroy();
     },
   };
@@ -761,7 +817,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     if (current.base.game !== undefined) {
       await host.create({ appId: "main", scene: current.startScene, paused });
     }
-    if (editor) await create({ appId: "editor", mode: "play" }, editor(host));
+    if (editor) await create({ appId: "editor", mode: "play" }, undefined, editor(host));
     return host;
   } catch (e) {
     await host.close();

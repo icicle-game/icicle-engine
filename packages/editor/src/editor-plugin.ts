@@ -39,6 +39,7 @@ import { createAppearance } from "./appearance.ts";
 import { createAssetBrowser } from "./assets/assets.ts";
 import { createAssetCatalogue } from "./assets/catalogue.ts";
 import type { BuildContext } from "./build-context.ts";
+import { createGameCode } from "./code.ts";
 import { commandCategory, createCommandRegistry, type Toast } from "./commands/registry.ts";
 import { createShortcuts } from "./commands/shortcuts.ts";
 import { registerUndoCommands } from "./commands/undo.ts";
@@ -792,6 +793,24 @@ export function editorPlugin({
     ui?.cancelGesture();
     await Promise.all([undo.cancel(), game.undo.cancel()]);
   };
+  const code = createGameCode({
+    main,
+    ready: () => play.state === "stopped" && !moving && !gesture(),
+    refused: () =>
+      onStart()
+        ? (m) => m.commands.requiresProject
+        : play.state === "stopped"
+          ? undefined
+          : (m) => m.commands.availableWhileNotPlaying,
+    cancelGestures,
+    status,
+    toast,
+    dismiss(key) {
+      const shown = feedback.toasts.find((t) => t.toast.key === key);
+      if (shown) feedback.dismiss(shown.id);
+    },
+  });
+  code.register(registry);
   /** Whether Play brought Game to the front of the Viewport's group, which Stop then undoes. */
   let broughtGame = false;
   const sharedGroup = () => {
@@ -804,7 +823,10 @@ export function editorPlugin({
     game,
     save,
     changed: () => rebuild(),
-    leaving: cancelGestures,
+    async leaving() {
+      await cancelGestures();
+      await code.current();
+    },
     started() {
       void cancelGestures();
       mainSelection = selection.store.current;
@@ -1224,6 +1246,7 @@ export function editorPlugin({
   };
 
   /** The Context Keys When Clauses read, as the Editor is now. */
+  const gesture = () => ui?.state.capturedId != null || ui?.state.drag != null;
   const contextKeys = (): ContextKeys => {
     const input = ui?.state;
     const focused = input?.focusedId == null ? undefined : ui?.tree.findNode(input.focusedId);
@@ -1235,7 +1258,7 @@ export function editorPlugin({
       listFocus: ["list", "listitem", "tree", "treeitem", "grid", "gridcell"].includes(role ?? ""),
       popupOpen: palette.popup !== null || menus.popup !== null,
       modalOpen: settings.isOpen,
-      gesture: input?.capturedId != null || input?.drag != null,
+      gesture: gesture(),
       ...sceneSession.contextKeys(),
       ...(onStart() && { sceneOpen: false }),
       playState: play.state,
@@ -1427,6 +1450,7 @@ export function editorPlugin({
             void assets.pull().catch(() => {});
           }
           sceneSession.frame(now());
+          code.frame(now());
         }
         // Runs on the Start Screen too: a Play App gone with its Project stops Play.
         play.frame(now());

@@ -70,6 +70,7 @@ export const descriptions: Messages["descriptions"] = {
   "project.browse-location": "选择新项目所在的文件夹",
   "project.close": "离开项目并回到起始界面",
   "project.remove-recent": "从最近列表中移除项目，保留其文件",
+  "project.rebuild": "用当前的代码重建游戏，保留场景的改动",
   "project.reveal": "在系统文件管理器中显示项目文件夹",
   "vfx.open": "选择要在 VFX 节点图中编辑的特效文件",
   "vfx.add-node": "搜索节点并把它加入节点图",
