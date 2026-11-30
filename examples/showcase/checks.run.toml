@@ -12,6 +12,10 @@ components = ["icicle.Transform"]
 translation = [{ "$gte" = -100 }, { "$approx" = [3.5, 0.001] }, { "$gte" = -100 }]
 
 [[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
 frame = 120
 call = "world.get_components"
 

@@ -71,7 +71,7 @@ let worldHash: string;
 test("3. 120 frames on the Parallel Executor pass every check and match the Golden Images", async () => {
   const { code, out } = await run("--executor", "parallel");
   expect(out.errors).toEqual([]);
-  expect(out.expects).toEqual([0, 1, 2, 3].map((index) => ({ index, ok: true })));
+  expect(out.expects).toEqual([0, 2, 3, 4].map((index) => ({ index, ok: true })));
   expect(code).toBe(0);
   expect(out.worldHash).toMatch(/^[0-9a-f]{16}$/);
   worldHash = out.worldHash;
@@ -83,6 +83,12 @@ test("3. 120 frames on the Parallel Executor pass every check and match the Gold
     expect(shot.golden.status).toMatch(/^(match|updated)$/);
   }
   await expect(stat(join(root, ".icicle/out/end.scene.toml"))).resolves.toBeTruthy();
+}, 60_000);
+
+test("the checks pass without a shot to wait for the pipelines", async () => {
+  const { code, out } = await icicle("run", project, "--script", `${project}/checks.run.toml`);
+  expect(out.expects.filter((e: { ok: boolean }) => !e.ok)).toEqual([]);
+  expect(code).toBe(0);
 }, 60_000);
 
 test("4. the Single-Thread Executor and Task Pools of 1 and 4 reach the same World Hash", async () => {
