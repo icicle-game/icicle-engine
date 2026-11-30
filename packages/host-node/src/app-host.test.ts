@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -349,11 +349,28 @@ test("host.import_files copies files into a folder of the Project's directories,
     "assets/crate.png.import",
     "assets/crate-2.png.import",
   ]);
-  for (const folder of ["", ".", "other", "assets/../other", "../elsewhere", "/abs"]) {
+  await symlink(outside, join(root, "assets/link"));
+  for (const folder of [
+    "",
+    ".",
+    "other",
+    "assets/../other",
+    "../elsewhere",
+    "/abs",
+    "assets/.hidden",
+    "assets/link",
+    "assets/link/in",
+  ]) {
     await expect(
       client.call("host.import_files", { paths: [crate], folder }),
+      folder,
     ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "folder" });
   }
+  expect((await readdir(outside)).sort()).toEqual([
+    "crate.png",
+    "crate.png.import",
+    "level.v2.scene",
+  ]);
 });
 
 test("host.reveal shows a Project path in the system's file manager, host.open_code opens a Script in the code editor, and host.pick_files gives what the user picks; a Host without system files has neither", async () => {

@@ -160,6 +160,8 @@ export interface RootFsOptions {
 }
 
 export interface RootFs {
+  /** The absolute path of `path`, which neither it nor a link on its way leads out of the root. */
+  inside(path: string): Promise<string>;
   read(path: string): Promise<Uint8Array>;
   write(path: string, bytes: Uint8Array): Promise<void>;
   list(dir?: string): Promise<string[]>;
@@ -198,6 +200,7 @@ export function rootFs(root: string, options: RootFsOptions = {}): RootFs {
   };
 
   return {
+    inside,
     async read(path) {
       const file = await inside(path);
       return new Uint8Array(

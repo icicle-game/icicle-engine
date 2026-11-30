@@ -5,8 +5,10 @@ import {
   type AssetClaimant,
   type InspectionMethods,
   invalidParams,
+  isPassedOver,
   splitEnding,
 } from "@icicle-engine/core";
+import { rootFs } from "@icicle-engine/node-io";
 
 type ImportFiles = InspectionMethods["host.import_files"];
 
@@ -25,7 +27,18 @@ export async function importFiles(
     const names = dirs.map((d) => `"${d}"`).join(" or ");
     throw invalidParams("folder", `must be ${names} or a directory in it, not "${folder}"`);
   }
-  const dir = join(root, within);
+  if (within.split("/").some(isPassedOver)) {
+    throw invalidParams("folder", "is in a dot directory or node_modules, where no Asset is found");
+  }
+  const own = dirs.find((d) => within.startsWith(`${d}/`));
+  const dir =
+    own === undefined
+      ? join(root, within)
+      : await rootFs(join(root, own), { label: "Project" })
+          .inside(within.slice(own.length + 1))
+          .catch((e: Error) => {
+            throw invalidParams("folder", `cannot be imported into: ${e.message.slice(0, -1)}`);
+          });
   const result: ImportFiles["result"] = { imported: [], failed: [] };
   for (const source of paths) {
     if (!isAbsolute(source)) {
