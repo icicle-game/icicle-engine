@@ -211,6 +211,8 @@ export interface AppConnectOptions {
   readonly readOnly?: Optional<boolean>;
   /** Receives the connection's notifications, such as rpc.subscribe's. */
   readonly notify?: Optional<(notification: string) => void>;
+  /** Ends the connection: its subscriptions are read no more, and later calls fail with `icicle.disconnected`. */
+  readonly signal?: Optional<AbortSignal>;
 }
 
 /** The Apps of one Node process, sharing one GPUDevice, each reached by its appId. */
@@ -500,19 +502,22 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     },
   });
 
-  function connect(appId: string, { readOnly = false, notify }: AppConnectOptions = {}): Send {
-    const hostOnly = serveHost(methods, undefined, { readOnly });
+  function connect(
+    appId: string,
+    { readOnly = false, notify, signal }: AppConnectOptions = {},
+  ): Send {
+    const hostOnly = serveHost(methods, undefined, { readOnly, signal });
     const served = new WeakMap<App, Send>();
-    return (message, signal) => {
+    return (message) => {
       const app = table.get(appId)?.app;
-      if (!app) return hostOnly(message, signal);
+      if (!app) return hostOnly(message);
       let send = served.get(app);
       if (!send) {
-        const inspection = serveInspection(app, { readOnly, ...(notify && { notify }) });
-        send = serveHost(methods, inspection, { readOnly });
+        const inspection = serveInspection(app, { readOnly, notify, signal });
+        send = serveHost(methods, inspection, { readOnly, signal });
         served.set(app, send);
       }
-      return send(message, signal);
+      return send(message);
     };
   }
 

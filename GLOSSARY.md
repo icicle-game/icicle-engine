@@ -237,7 +237,7 @@ _Avoid_: UUID, Name, Persistent id, Entity id
 _Avoid_: Remote protocol, BRP, Debug API, Agent API
 
 **Inspection Method**:
-Inspection Protocol 里的一个操作，是一种 Registry Entry：由拥有相应数据的 Plugin 登记，声明参数与结果的 schema 和效果类别（读、写、控制）。
+Inspection Protocol 里的一个操作，是一种 Registry Entry：由拥有相应数据的 Plugin 登记，声明参数与结果的 schema 和效果类别（读、写、控制）；读方法可以列出带上就使一次调用成为写的参数。
 _Avoid_: Tool, Endpoint, Handler, Command（Commands 是 ECS 概念）
 
 **Change Feed**:

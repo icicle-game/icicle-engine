@@ -622,6 +622,24 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
   });
 });
 
+test("a read-only connection saves the World as a Scene but writes no file", async () => {
+  const written: string[] = [];
+  const files: HostFiles = {
+    read: () => Promise.reject(new Error("No file.")),
+    write: async (path) => void written.push(path),
+    list: async () => [],
+  };
+  const host = { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, files };
+  const game = definePlugin({ name: "game", register: [Health] });
+  const app = createApp({ plugins: [InspectionPlugin, game], host });
+  const client = createInspectionClient(serveInspection(app, { readOnly: true }));
+  expect(await client.call("scene.save")).toMatchObject({ scene: { entities: [] } });
+  await expect(client.call("scene.save", { path: "project.iproject" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+  expect(written).toEqual([]);
+});
+
 test("boolean fields load from Scenes, round-trip, and reject non-boolean values", () => {
   const flag = createField<boolean>({
     size: 4,

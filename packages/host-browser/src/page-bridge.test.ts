@@ -8,7 +8,13 @@ import {
   type PageBridgeEnv,
   type PageBridgeHot,
 } from "./page-bridge.ts";
-import type { FileRequest, PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
+import type {
+  FileRequest,
+  PageToPort,
+  PageToWorker,
+  StartMessage,
+  WorkerToPage,
+} from "./worker-protocol.ts";
 
 interface Deferred<T = void> {
   readonly promise: Promise<T>;
@@ -199,6 +205,8 @@ class FakeWorker implements BridgeWorker {
     readonly port: BridgePort;
     readonly readOnly: boolean;
     readonly push: boolean;
+    /** How many times the page said its client has left. */
+    ends: number;
   }[] = [];
   terminated = false;
   startMessage: Optional<StartMessage>;
@@ -298,9 +306,14 @@ class FakeWorker implements BridgeWorker {
       }
       case "open-port": {
         const port = transfer[0] as BridgePort;
-        this.rpcPorts.push({ port, readOnly: message.readOnly, push: message.push });
-        port.addEventListener("message", (event: MessageEvent) => {
-          const { seq, message: raw } = event.data as { seq: number; message: string };
+        const entry = { port, readOnly: message.readOnly, push: message.push, ends: 0 };
+        this.rpcPorts.push(entry);
+        port.addEventListener("message", (event: MessageEvent<PageToPort>) => {
+          if ("end" in event.data) {
+            entry.ends++;
+            return;
+          }
+          const { seq, message: raw } = event.data;
           void Promise.resolve().then(async () => {
             if (this.terminated) return;
             const parsed = JSON.parse(raw) as {
@@ -980,6 +993,34 @@ describe("resource cleanup (relayClients and connect signal)", () => {
     expect(receivedA).toHaveLength(1);
     expect(receivedB).toHaveLength(3);
     expect(appNotices).toHaveLength(1);
+  });
+
+  test("an aborted signal ends the client's port once, in the App Worker it is on, and fails its calls", async () => {
+    const answer = deferred();
+    const { bridge, workers } = setupBridge({
+      workerOptions: () => ({
+        onRpc: ({ method }) => (method === "asset.jobs" ? answer.promise : defaultRpc(method)),
+      }),
+    });
+    await bridge.mount("/game.ts", { appId: "main", inspect: true });
+    const ended = new AbortController();
+    const client = createInspectionClient(bridge.connect("main", { signal: ended.signal }));
+    await client.call("app.info");
+    await createInspectionClient(bridge.connect()).call("host.rebuild_app", { appId: "main" });
+    await client.call("app.info");
+    const other = createInspectionClient(bridge.connect("main"));
+    await other.call("app.info");
+    const waiting = client.call("asset.jobs");
+
+    ended.abort();
+    await expect(waiting).rejects.toMatchObject({ kind: "icicle.disconnected" });
+    for (const method of ["app.info", "host.apps"]) {
+      await expect(client.call(method)).rejects.toMatchObject({ kind: "icicle.disconnected" });
+    }
+    const ends = (i: number) => workers[i]?.rpcPorts.reduce((n, p) => n + p.ends, 0);
+    // The Worker the rebuild replaced took its port with it.
+    expect([ends(0), ends(1)]).toEqual([0, 1]);
+    await other.call("app.info");
   });
 });
 

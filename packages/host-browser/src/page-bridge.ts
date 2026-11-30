@@ -25,6 +25,7 @@ import type {
   Executor,
   FileReply,
   FileRequest,
+  PageToPort,
   PageToWorker,
   WorkerToPage,
 } from "./worker-protocol.ts";
@@ -76,7 +77,7 @@ export interface ConnectOptions {
    * the client cannot `rpc.subscribe`.
    */
   readonly notify?: Optional<(message: string) => void>;
-  /** Stops delivering notifications to `notify` once aborted. */
+  /** Ends the client: `notify` hears no more, its subscriptions are read no more, and later calls fail with `icicle.disconnected`. */
   readonly signal?: Optional<AbortSignal>;
 }
 
@@ -495,11 +496,10 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     });
   }
 
-  /** A new port to the App in `worker`; calls still waiting when the Worker stops fail. */
+  /** A new port to the App in `worker`; calls still waiting when the Worker stops or `signal` aborts fail. */
   function openPort(
     worker: BridgeWorker,
-    readOnly: boolean,
-    notify?: (message: string) => void,
+    { readOnly = false, notify, signal }: ConnectOptions = {},
   ): Send {
     const { port1, port2 } = env.createChannel();
     worker.postMessage({ kind: "open-port", readOnly, push: notify !== undefined }, [port2]);
@@ -514,24 +514,33 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     };
     port1.addEventListener("message", onMessage);
     port1.start?.();
-    stops(worker).add(() => {
+    const close = (why: IcicleError) => {
+      stops(worker).delete(stopped);
+      signal?.removeEventListener("abort", left);
       // This port's subscription ids can be reused by the new Worker.
       port1.removeEventListener("message", onMessage);
       port1.close();
-      const gone = new IcicleError("icicle.bad_state", "The App stopped before it answered.");
-      for (const p of pending.values()) p.reject(gone);
+      for (const p of pending.values()) p.reject(why);
       pending.clear();
-    });
+    };
+    const stopped = () =>
+      close(new IcicleError("icicle.bad_state", "The App stopped before it answered."));
+    const left = () => {
+      port1.postMessage({ end: true } satisfies PageToPort);
+      close(new IcicleError("icicle.disconnected", "This connection has ended."));
+    };
+    stops(worker).add(stopped);
+    signal?.addEventListener("abort", left);
     return (message) =>
       new Promise((resolve, reject) => {
         const seq = ++next;
         pending.set(seq, { resolve, reject });
-        port1.postMessage({ seq, message });
+        port1.postMessage({ seq, message } satisfies PageToPort);
       });
   }
 
   /** The Page Bridge's own client of the App in `worker`. */
-  const clientOf = (worker: BridgeWorker) => createInspectionClient(openPort(worker, false));
+  const clientOf = (worker: BridgeWorker) => createInspectionClient(openPort(worker));
 
   const unknownApp = (appId: string) =>
     new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
@@ -929,9 +938,6 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     appId?: string,
     { readOnly = false, notify, signal }: ConnectOptions = {},
   ): Send {
-    let activeNotify: Optional<(message: string) => void> =
-      notify && !signal?.aborted ? notify : undefined;
-    const forward = activeNotify ? (message: string) => activeNotify?.(message) : undefined;
     let send: Optional<Send>;
     if (appId !== undefined) {
       const app = apps.get(appId);
@@ -952,23 +958,18 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         if (!current) return Promise.reject(unknownApp(appId));
         if (current.worker !== worker || !port) {
           worker = current.worker;
-          port = openPort(worker, readOnly, forward);
+          port = openPort(worker, { readOnly, notify, signal });
         }
         return port(message);
       };
     }
-    if (forward) {
-      listeners.add(forward);
-      signal?.addEventListener(
-        "abort",
-        () => {
-          activeNotify = undefined;
-          listeners.delete(forward);
-        },
-        { once: true },
-      );
+    if (notify && !signal?.aborted) {
+      // Two clients may pass the same function.
+      const listener = (message: string) => notify(message);
+      listeners.add(listener);
+      signal?.addEventListener("abort", () => listeners.delete(listener), { once: true });
     }
-    return serveHost(methods, send, { readOnly });
+    return serveHost(methods, send, { readOnly, signal });
   }
 
   return { openProject, mount, connect, writeProjectFile };

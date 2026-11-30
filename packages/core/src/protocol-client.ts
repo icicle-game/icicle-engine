@@ -1029,6 +1029,20 @@ export interface Scene {
   readonly entities: readonly SceneEntity[];
 }
 
+/** What calling a method may do: read state, write World, asset or file data, or control how the App runs. */
+export type Effect = "read" | "write" | "control";
+
+/** The effect of a call with `params`: its method's, or write when a read method gets one of its `writeParams`. */
+export function callEffect(
+  effect: Effect,
+  writeParams: Optional<readonly string[]>,
+  params: unknown,
+): Effect {
+  if (effect !== "read") return effect;
+  const given = params as Optional<Nullable<Record<string, unknown>>>;
+  return writeParams?.some((name) => given?.[name] !== undefined) ? "write" : "read";
+}
+
 /** What `rpc.discover` returns: an OpenRPC 1.3 document with methods sorted by name. */
 export interface OpenRpcDocument {
   readonly openrpc: string;
@@ -1043,7 +1057,9 @@ export interface OpenRpcDocument {
       readonly schema: object;
     }[];
     readonly result: { readonly name: string; readonly schema: object };
-    readonly "x-icicle-effect": "read" | "write" | "control";
+    readonly "x-icicle-effect": Effect;
+    /** The params of a read method that make a call with one of them a write. */
+    readonly "x-icicle-write-params"?: Optional<readonly string[]>;
     /** The Plugin that added the method. */
     readonly "x-icicle-plugin": string;
   }[];

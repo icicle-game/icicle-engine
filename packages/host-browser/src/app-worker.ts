@@ -16,7 +16,7 @@ import { describe, located } from "./errors.ts";
 import { bakedAssets, projectAssets, type WorkerMessageScope, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
 import { workerInput } from "./worker-input.ts";
-import type { PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
+import type { PageToPort, PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
 const scope = globalThis as unknown as WorkerMessageScope;
@@ -162,12 +162,17 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
       const notify = data.push
         ? (notification: string) => port.postMessage({ notification })
         : undefined;
-      const send = serveInspection(started, { readOnly: data.readOnly, notify });
-      port.addEventListener(
-        "message",
-        async ({ data: request }: MessageEvent<{ seq: number; message: string }>) =>
-          port.postMessage({ seq: request.seq, response: await send(request.message) }),
-      );
+      const ended = new AbortController();
+      const { readOnly } = data;
+      const send = serveInspection(started, { readOnly, notify, signal: ended.signal });
+      port.addEventListener("message", async ({ data: request }: MessageEvent<PageToPort>) => {
+        if ("end" in request) {
+          ended.abort();
+          port.close();
+          return;
+        }
+        port.postMessage({ seq: request.seq, response: await send(request.message) });
+      });
       port.start();
       break;
     }

@@ -37,6 +37,38 @@ test("host.create_app makes an App of its own, reached at its appId beside main"
   ]);
 });
 
+test("an aborted signal ends the connection: its subscriptions are read no more and its calls fail", async () => {
+  let reads = 0;
+  const feed = defineMethod({
+    id: "game.feed",
+    summary: "Counts its reads.",
+    effect: "read",
+    params: schema.object({ since: schema.optional(schema.integer()) }),
+    result: schema.object({ cursor: schema.integer() }),
+    handle: () => ({ cursor: ++reads }),
+  });
+  host = await createAppHost({
+    game: definePlugin({ name: "game", register: [feed] }),
+    paused: true,
+  });
+  const ended = new AbortController();
+  const main = createInspectionClient(
+    host.connect("main", { notify: () => {}, signal: ended.signal }),
+  );
+  const other = createInspectionClient(host.connect("main"));
+  await main.call("rpc.subscribe", { method: "game.feed" });
+  await other.call("app.step");
+  const before = reads;
+  expect(before).toBeGreaterThan(1);
+
+  ended.abort();
+  await other.call("app.step");
+  expect(reads).toBe(before);
+  for (const method of ["app.info", "host.apps"]) {
+    await expect(main.call(method)).rejects.toMatchObject({ kind: "icicle.disconnected" });
+  }
+});
+
 test("host.create_app with sceneFrom starts from another App's World, saved in memory", async () => {
   host = await createAppHost({ game, mode: "edit" });
   const main = createInspectionClient(host.connect("main"));

@@ -1,4 +1,4 @@
-import type { Nullable } from "@icicle-engine/types";
+import type { Nullable, Optional } from "@icicle-engine/types";
 import { describeMethod, jsonRpc, runMethod } from "./inspection.ts";
 import type { Declared, Effect } from "./inspection-method.ts";
 import {
@@ -300,6 +300,8 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
 export interface HostServeOptions {
   /** Refuses Host Methods that are not `read` with `icicle.forbidden`. */
   readonly readOnly?: boolean;
+  /** Ends the endpoint: every later call fails with `icicle.disconnected`. */
+  readonly signal?: Optional<AbortSignal>;
 }
 
 /** Whether a message is or holds a request that the Host, not the App, must answer. */
@@ -323,7 +325,7 @@ function forHost(message: string): boolean {
 export function serveHost(
   methods: readonly AnyHostMethod[],
   app?: Send,
-  { readOnly = false }: HostServeOptions = {},
+  { readOnly = false, signal }: HostServeOptions = {},
 ): Send {
   const byId = new Map(methods.map((m) => [m.id, m]));
   const client = app && createInspectionClient(app);
@@ -345,7 +347,8 @@ export function serveHost(
       });
     }
     return client.call(method, params as never);
-  });
+  }, signal);
   // A message the App alone answers goes to it whole, so a batch still runs between two Steps.
-  return (message) => (app && !forHost(message) ? app(message) : answer(message));
+  return (message) =>
+    app && !signal?.aborted && !forHost(message) ? app(message) : answer(message);
 }

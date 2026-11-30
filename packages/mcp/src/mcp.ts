@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  callEffect,
   createInspectionClient,
+  type Effect,
   IcicleError,
   type InspectionClient,
   type JsonObject,
@@ -72,7 +74,6 @@ export interface McpHandle {
   close(): Promise<void>;
 }
 
-type Effect = "read" | "write" | "control";
 type RunScript = Exclude<RunOptions["script"], Optional<string>>;
 
 /** The MCP tool annotations of the widest effect a tool can reach. */
@@ -136,26 +137,29 @@ export async function serveMcp({
   return { closed: untilSignal(ended.promise, shutdown), close: shutdown };
 }
 
-/** Each method's effect, by name, as the App's rpc.discover gives it. */
-async function effects(client: InspectionClient): Promise<Map<string, Effect>> {
+/**
+ * Fails with `icicle.forbidden` unless every one of `calls` is a read, as the App's rpc.discover
+ * says. A method the App lacks passes, so the App's error names the close matches.
+ */
+async function requireReads(
+  client: InspectionClient,
+  calls: readonly { readonly call: string; readonly params?: unknown }[],
+): Promise<void> {
   const { methods } = await client.call("rpc.discover");
-  return new Map(methods.map((m) => [m.name, m["x-icicle-effect"]]));
+  for (const { call, params } of calls) {
+    const m = methods.find(({ name }) => name === call);
+    const effect = m && callEffect(m["x-icicle-effect"], m["x-icicle-write-params"], params);
+    if (effect === undefined || effect === "read") continue;
+    const message = `The server is read-only, and this call of ${call} is a ${effect}.`;
+    throw new IcicleError("icicle.forbidden", message);
+  }
 }
 
-/**
- * Refuses write and control methods before they reach the App, whatever the endpoint allows. A
- * method the App lacks goes through, so the App's error names the close matches.
- */
+/** Refuses write and control calls before they reach the App, whatever the endpoint allows. */
 function readOnlyClient(client: InspectionClient): InspectionClient {
   return {
     async call(method, params) {
-      const known = await effects(client);
-      const effect = known.get(method) ?? "read";
-      if (effect !== "read")
-        throw new IcicleError(
-          "icicle.forbidden",
-          `The server is read-only, and ${method} is a ${effect} method.`,
-        );
+      await requireReads(client, [{ call: method, params }]);
       return client.call(method, params);
     },
   };
@@ -210,7 +214,7 @@ export function createMcpServer(
     "icicle_discover",
     {
       description:
-        "Lists the running App's Inspection Methods, each with its summary and effect (read, write or control). Name one method to get its params and result JSON Schemas.",
+        "Lists the running App's Inspection Methods, each with its summary, its effect (read, write or control) and the params that make a read method's call a write. Name one method to get its params and result JSON Schemas.",
       annotations: hints("read"),
       inputSchema: fromJsonSchema<{ method?: string }>({
         type: "object",
@@ -221,7 +225,12 @@ export function createMcpServer(
       const { methods } = await client.call("rpc.discover");
       if (method === undefined)
         return json(
-          methods.map((m) => ({ name: m.name, summary: m.summary, effect: m["x-icicle-effect"] })),
+          methods.map((m) => ({
+            name: m.name,
+            summary: m.summary,
+            effect: m["x-icicle-effect"],
+            writeParams: m["x-icicle-write-params"],
+          })),
         );
       const found = methods.find((m) => m.name === method);
       if (!found) throw new IcicleError("icicle.unknown_name", `There is no method "${method}".`);
@@ -250,22 +259,21 @@ export function createMcpServer(
     "icicle_screenshot",
     {
       description:
-        "Screenshots the last frame, of a Step or a Redraw, with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
+        "Screenshots the last frame, of a Step or a Redraw, with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file in .icicle/out/, and its pixel statistics.",
       annotations: hints("read"),
-      inputSchema: fromJsonSchema<{ name?: string; path?: string; view?: string }>({
+      inputSchema: fromJsonSchema<{ name?: string; view?: string }>({
         type: "object",
         properties: {
-          name: { type: "string", description: "frame-<frame> by default." },
-          path: {
+          name: {
             type: "string",
-            description:
-              "The PNG file, relative to the Project; .icicle/out/<name>.png by default.",
+            description: "Names the file .icicle/out/<name>.png; frame-<frame> by default.",
           },
           view: {
             type: "string",
             description: "A View id from render.view_info; the whole window by default.",
           },
         },
+        additionalProperties: false,
       }),
     },
     guarded(async (params) =>
@@ -279,7 +287,7 @@ export function createMcpServer(
       description:
         "Draws a ready Asset's Thumbnail with render.thumbnail: returns it as an image, a link to its PNG file, and its generation and pixel hash. Request the Asset with asset.load and step until asset.info says it is ready first.",
       annotations: hints("read"),
-      inputSchema: fromJsonSchema<{ ref: string; size?: number; path?: string }>({
+      inputSchema: fromJsonSchema<{ ref: string; size?: number }>({
         type: "object",
         properties: {
           ref: {
@@ -292,13 +300,9 @@ export function createMcpServer(
             maximum: 256,
             description: "The longest side in pixels; 128 by default.",
           },
-          path: {
-            type: "string",
-            description:
-              "The PNG file, relative to the Project; .icicle/thumbnails/<Asset Kind>/<Asset Path>.<size>.png by default.",
-          },
         },
         required: ["ref"],
+        additionalProperties: false,
       }),
     },
     guarded(async (params) =>
@@ -337,13 +341,7 @@ export function createMcpServer(
           ? readRunScript(await readFile(resolve(root, script), "utf8"))
           : script;
       if (readOnly) {
-        const known = await effects(client);
-        const step = loaded.steps?.find((s) => (known.get(s.call) ?? "read") !== "read");
-        if (step)
-          throw new IcicleError(
-            "icicle.forbidden",
-            `The server is read-only, and the Run Script calls ${step.call}, a ${known.get(step.call)} method.`,
-          );
+        await requireReads(client, loaded.steps ?? []);
       }
       const runOptions: RunOptions = {
         ...app,

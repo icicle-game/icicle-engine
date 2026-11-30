@@ -143,6 +143,25 @@ async function start(clock?: Host["now"], gpu: GPU = navigator.gpu, more: Partia
   return { app, written, client: createInspectionClient(serveInspection(app)) };
 }
 
+test("a read-only connection screenshots into the engine's own folder and nowhere else", async () => {
+  const { app, written } = await start();
+  const client = createInspectionClient(serveInspection(app, { readOnly: true }));
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  await client.call("render.screenshot", { name: "probe/a..b" });
+  await expect(client.call("render.screenshot", { path: "out/a.png" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+  for (const name of ["..", "../../assets/albedo", "a/../../b", "..\\..\\albedo"]) {
+    await expect(client.call("render.screenshot", { name })).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "name",
+    });
+  }
+  expect([...written.keys()]).toEqual([".icicle/out/probe/a..b.png"]);
+  await app.dispose();
+});
+
 test("a paused App's screenshot re-renders the last completed Step: twice the same pixels, World unchanged", async () => {
   const { app, written, client } = await start();
   app.world.spawn(...camera3d({ path: "acme.path" }));

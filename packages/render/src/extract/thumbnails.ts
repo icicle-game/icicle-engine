@@ -17,7 +17,7 @@ import {
 } from "@icicle-engine/core";
 import type { Thumbnail } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
-import { fnv1a, pngBase64, previewSize, type Rgba, resize } from "./preview.ts";
+import { fnv1a, ownedPath, pngBase64, previewSize, type Rgba, resize } from "./preview.ts";
 
 export type { Thumbnail };
 
@@ -121,6 +121,7 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
   summary:
     'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down; a Mesh or a Material in a fixed scene of its own; a Material only the 2D Render Path draws on a white Sprite filling the image. A Scene Thumbnail frames the MeshRenderers of the Scene and its Scene Instances when forward+ can draw them, or their Sprites when the 2D Render Path is available. The Thumbnailer of the Asset Kind draws it without changing the World. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG, and file false then skips the file and its path. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
   effect: "read",
+  writeParams: ["path"],
   params: schema.object({
     /** `"<Asset Kind>:<Asset Path>"` of a ready Asset. */
     ref: schema.string(),
@@ -181,6 +182,10 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
     if (write && !host.writeImage) {
       throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
     }
+    const path = write
+      ? (params.path ??
+        ownedPath(`.icicle/thumbnails/${kind}`, `${assetPath.replaceAll("#", "/")}.${size}`, "ref"))
+      : undefined;
     const { generation } = store.info(asset);
     const images = drawn.get(store) ?? new Map();
     drawn.set(store, images);
@@ -190,9 +195,6 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
     const cached = generations !== undefined && hit?.generations === generations;
     const image = cached ? hit.image : await thumbnailer.draw(app, asset, size);
     if (generations !== undefined) images.set(key, { generations, image });
-    const path = write
-      ? (params.path ?? `.icicle/thumbnails/${kind}/${assetPath.replaceAll("#", "/")}.${size}.png`)
-      : undefined;
     if (path !== undefined) await host.writeImage?.(path, image);
     const { width, height, data } = image;
     return {

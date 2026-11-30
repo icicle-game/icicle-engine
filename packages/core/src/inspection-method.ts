@@ -1,12 +1,11 @@
 /** What an Inspection Method is; the Inspection Protocol's own methods are in other modules. */
 import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
-import type { InspectionMethods, JsonValue } from "./protocol-client.ts";
+import type { Effect, InspectionMethods, JsonValue } from "./protocol-client.ts";
 import { type DefinedEntry, defineKind, type Kind, type Registrable, replace } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 
-/** What calling a method may do: read state, write World or asset data, or control how the App runs. */
-export type Effect = "read" | "write" | "control";
+export type { Effect };
 
 /** One operation of the Inspection Protocol; its id is the method name. */
 export interface InspectionMethod<P = never, R = unknown> {
@@ -14,6 +13,11 @@ export interface InspectionMethod<P = never, R = unknown> {
   readonly id: string;
   readonly summary: string;
   readonly effect: Effect;
+  /**
+   * Params of a read method that make a call with one of them a write: those that name what to
+   * write. Files only the engine owns, like those in `.icicle/out/`, do not count.
+   */
+  readonly writeParams?: Optional<readonly string[]>;
   /** Named params, so always an object Schema. */
   readonly params: Schema<P>;
   readonly result: Schema<R>;
@@ -25,6 +29,8 @@ export interface InspectionMethod<P = never, R = unknown> {
 export interface Connection {
   /** Sends the client a JSON-RPC notification; absent when its transport cannot push, like HTTP. */
   readonly notify: Optional<(method: string, params: object) => void>;
+  /** Aborted once the client has left; absent when nothing tells of that. */
+  readonly signal: Optional<AbortSignal>;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a method of any params and result.
@@ -45,16 +51,23 @@ export const InspectionMethodKind: Kind<AnyMethod, "add" | "replace"> = defineKi
   "add" | "replace"
 >("icicle.inspection_method", {
   verbs: ["add", "replace"],
-  check({ id, params }) {
+  check({ id, params, writeParams }) {
     if (!/^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$/.test(id)) {
       return "method names look like <Namespace>.<snake_case>, such as world.get_components";
     }
     if (params.json.type !== "object") return "its params must be an object Schema";
-    return undefined;
+    const { properties = {} } = params.json as { properties?: object };
+    const unknown = writeParams?.find((name) => !Object.hasOwn(properties, name));
+    return unknown === undefined
+      ? undefined
+      : `its write param "${unknown}" is not one of its params`;
   },
   // Callers of the method keep working only if what they send and get back is unchanged.
   checkReplace(old, next) {
     if (next.effect !== old.effect) return `its effect must stay ${old.effect}`;
+    if (JSON.stringify(next.writeParams) !== JSON.stringify(old.writeParams)) {
+      return `its write params must stay ${old.writeParams?.join(", ") || "none"}`;
+    }
     const same = (a: Schema<unknown>, b: Schema<unknown>) =>
       JSON.stringify(a.json) === JSON.stringify(b.json);
     if (!same(old.params, next.params) || !same(old.result, next.result)) {
@@ -68,6 +81,7 @@ export interface MethodSpec<I extends string, P, R> {
   readonly id: I;
   readonly summary: string;
   readonly effect: Effect;
+  readonly writeParams?: Optional<readonly string[]>;
   readonly params: Schema<P>;
   readonly result: Schema<R>;
   handle(

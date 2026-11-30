@@ -8,7 +8,7 @@ import {
   InspectionMethodKind,
   type MethodOf,
 } from "./inspection-method.ts";
-import { IcicleError } from "./protocol-client.ts";
+import { callEffect, IcicleError } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
 import { schema } from "./schema.ts";
 
@@ -39,6 +39,10 @@ export function pollSubscriptions(app: App): void {
   const all = subscriptions.get(app);
   if (!all) return;
   for (const [subscription, s] of all) {
+    if (s.connection.signal?.aborted) {
+      all.delete(subscription);
+      continue;
+    }
     try {
       const result = read(s, app);
       if (Object.values(result).some((v) => Array.isArray(v) && v.length > 0)) {
@@ -91,7 +95,7 @@ export const subscribe: MethodOf<"rpc.subscribe"> = defineMethod({
       });
     }
     const { properties = {} } = m.params.json as { properties?: object };
-    if (m.effect !== "read" || !("since" in properties)) {
+    if (callEffect(m.effect, m.writeParams, params) !== "read" || !("since" in properties)) {
       throw invalid(
         "method",
         "cannot be subscribed to",

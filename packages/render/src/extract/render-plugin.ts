@@ -71,7 +71,7 @@ import { gridFeature } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
-import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
+import { fnv1a, ownedPath, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import {
   type DefinedRenderFeature,
   defineRenderFeature,
@@ -759,6 +759,7 @@ const screenshot = defineMethod({
   summary:
     'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
+  writeParams: ["path"],
   params: schema.object({
     /**
      * `frame-<frame>` for the main Window, `frame-<frame>-<window>` for another, or
@@ -804,13 +805,6 @@ const screenshot = defineMethod({
     const { frame } = app.world.resource(Time);
     const view = params.view === undefined ? undefined : viewOf(state, params.view);
     const window = windowFor(app, state, view, params.window);
-    const captured = await capture(state, window);
-    // A View onto an image renders into that image's texture, which the capture renders again too.
-    const texture = view && view.window === undefined ? view.target : captured;
-    const region = view?.viewport ?? ([0, 0, captured.width, captured.height] as const);
-    const [, , width, height] = region;
-    const data = await readPixels(state.session, texture, region);
-    captured.destroy();
     const name =
       params.name ??
       (view
@@ -818,7 +812,14 @@ const screenshot = defineMethod({
         : window.id === "main"
           ? `frame-${frame}`
           : `frame-${frame}-${window.id}`);
-    const path = params.path ?? `.icicle/out/${name}.png`;
+    const path = params.path ?? ownedPath(".icicle/out", name, "name");
+    const captured = await capture(state, window);
+    // A View onto an image renders into that image's texture, which the capture renders again too.
+    const texture = view && view.window === undefined ? view.target : captured;
+    const region = view?.viewport ?? ([0, 0, captured.width, captured.height] as const);
+    const [, , width, height] = region;
+    const data = await readPixels(state.session, texture, region);
+    captured.destroy();
     await host.writeImage(path, { width, height, data });
     const pixels = width * height;
     const meanColor = [0, 1, 2, 3].map((c) => {

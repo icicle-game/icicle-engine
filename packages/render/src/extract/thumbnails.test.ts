@@ -13,7 +13,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { encodeBakedTexture } from "../textures/baked-texture.ts";
+import { decodeBakedTexture, encodeBakedTexture } from "../textures/baked-texture.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import type { Rgba } from "./preview.ts";
 import { RenderPlugin } from "./render-plugin.ts";
@@ -157,6 +157,26 @@ test("an Asset not requested, still loading, or of an Asset Kind no Thumbnailer 
   await expect(client.call("render.thumbnail", { ref, size: 257 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
   });
+  await app.dispose();
+});
+
+test("a read-only connection draws Thumbnails into the engine's own folder and nowhere else", async () => {
+  const { app, written } = await start();
+  const client = createInspectionClient(serveInspection(app, { readOnly: true }));
+  const outside = "icicle.texture:#../../../assets/halves";
+  app.assets.create(outside, decodeBakedTexture(halves));
+  app.assets.load(ref);
+  await app.assets.settled();
+  app.step(1 / 60);
+  await client.call("render.thumbnail", { ref });
+  await expect(client.call("render.thumbnail", { ref, path: "a.png" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+  await expect(client.call("render.thumbnail", { ref: outside })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ref",
+  });
+  expect([...written.keys()]).toEqual([".icicle/thumbnails/icicle.texture/halves.texture.128.png"]);
   await app.dispose();
 });
 

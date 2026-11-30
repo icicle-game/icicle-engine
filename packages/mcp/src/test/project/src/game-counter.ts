@@ -26,6 +26,7 @@ const FakeRender = definePlugin({
       id: "render.screenshot",
       summary: "Writes a solid 2×2 PNG.",
       effect: "read",
+      writeParams: ["path"],
       params: schema.object({
         name: schema.optional(schema.string()),
         path: schema.optional(schema.string()),
@@ -48,6 +49,7 @@ const FakeRender = definePlugin({
       id: "render.thumbnail",
       summary: "Writes a solid 1×1 PNG.",
       effect: "read",
+      writeParams: ["path"],
       params: schema.object({
         ref: schema.string(),
         size: schema.optional(schema.integer()),

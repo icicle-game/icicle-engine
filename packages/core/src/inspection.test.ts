@@ -278,23 +278,25 @@ test("adding a method name twice fails the App build", () => {
   ]);
 });
 
-test("method names must be <Namespace>.<snake_case> and params must be named", () => {
+test("method names must be <Namespace>.<snake_case>, params must be named and write params must be params", () => {
   const bad = definePlugin({
     name: "game.bad",
     build(app) {
       app.add(InspectionMethodKind, { ...add, id: "game.addNumbers" });
       app.add(InspectionMethodKind, { ...add, id: "game.math.add" });
       app.add(InspectionMethodKind, { ...add, id: "game.positional", params: schema.number() });
+      app.add(InspectionMethodKind, { ...add, id: "game.typo", writeParams: ["pth"] });
     },
   });
   expect(buildIssues([bad]).map((i) => [i.code, i.id])).toEqual([
     ["registry/invalid-entry", "game.addNumbers"],
     ["registry/invalid-entry", "game.math.add"],
     ["registry/invalid-entry", "game.positional"],
+    ["registry/invalid-entry", "game.typo"],
   ]);
 });
 
-test("a replacement method must keep the params and result Schemas and the effect", async () => {
+test("a replacement method must keep the params and result Schemas, the effect and the write params", async () => {
   const sum = (b: object) =>
     definePlugin({
       name: "sum",
@@ -305,6 +307,9 @@ test("a replacement method must keep the params and result Schemas and the effec
     "registry/contract",
   ]);
   expect(buildIssues([sum({ effect: "write" })]).map((i) => i.code)).toEqual(["registry/contract"]);
+  expect(buildIssues([sum({ writeParams: ["b"] })]).map((i) => i.code)).toEqual([
+    "registry/contract",
+  ]);
   const { client } = connect([InspectionPlugin, sum({ handle: () => 42 })]);
   expect(await client.call("game.add", { a: 1 })).toBe(42);
 });
@@ -494,4 +499,57 @@ test("a read-only connection refuses write and control methods with icicle.forbi
     });
   }
   expect(await createInspectionClient(serveInspection(app)).call("game.set", { a: 1 })).toBe(0);
+});
+
+/** A read method that reads a feed, and with `path` writes it to a file. */
+const exporting = (calls: string[]) =>
+  defineMethod({
+    id: "game.export",
+    summary: "Reads the records since a cursor, or writes them to path.",
+    effect: "read",
+    writeParams: ["path"],
+    params: schema.object({
+      since: schema.optional(schema.integer()),
+      path: schema.optional(schema.string()),
+    }),
+    result: schema.object({ records: schema.array(schema.string()), cursor: schema.integer() }),
+    handle({ path }) {
+      calls.push(path ?? "");
+      return { records: [], cursor: 0 };
+    },
+  });
+
+test("a read-only connection refuses a read method's call that has one of its write params, subscribed to or not", async () => {
+  const calls: string[] = [];
+  const game = definePlugin({ name: "game", register: [exporting(calls)] });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  const client = createInspectionClient(serveInspection(app, { readOnly: true, notify: () => {} }));
+  await client.call("game.export", {});
+  await expect(client.call("game.export", { path: "a.txt" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+    hint: expect.stringContaining('"path"'),
+  });
+  await expect(
+    client.call("rpc.subscribe", { method: "game.export", params: { path: "a.txt" } }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "method" });
+  expect(calls).toEqual([""]);
+
+  const { methods } = await client.call("rpc.discover");
+  const write = (name: string) => methods.find((m) => m.name === name)?.["x-icicle-write-params"];
+  expect(write("game.export")).toEqual(["path"]);
+  expect(methods.find((m) => m.name === "app.info")).not.toHaveProperty("x-icicle-write-params");
+});
+
+test("a call with a write param notifies subscribers as a write does", async () => {
+  const game = definePlugin({ name: "game", register: [exporting([])] });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const inbox: string[] = [];
+  const client = createInspectionClient(serveInspection(app, { notify: (n) => inbox.push(n) }));
+  await client.call("rpc.subscribe", { method: "log.read" });
+  app.log.write("info", "game", "hello");
+  await client.call("game.export", {});
+  expect(inbox).toHaveLength(0);
+  await client.call("game.export", { path: "a.txt" });
+  expect(inbox).toHaveLength(1);
 });

@@ -269,7 +269,9 @@ describe("declarative metamodel and core API", () => {
 
     const app = createApp({ plugins: [override] });
     const entry = app.registry.entries(InspectionMethodKind).find((e) => e.id === "game.ping");
-    expect(entry?.value.handle({}, app, { notify: undefined })).toEqual({ reply: "PONG!" });
+    expect(entry?.value.handle({}, app, { notify: undefined, signal: undefined })).toEqual({
+      reply: "PONG!",
+    });
     expect(clear.result.check(null, "")).toBeUndefined();
     expect(clear.params.check({ map: { a: 1 } }, "")).toBeUndefined();
     expect(clear.params.check({ map: { a: "bad" } }, "")).toBeDefined();

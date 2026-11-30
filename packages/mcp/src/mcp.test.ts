@@ -98,18 +98,18 @@ test.each(["2026-07-28", "legacy"] as const)(
         type: "object",
         properties: {
           name: { type: "string" },
-          path: { type: "string" },
           view: { type: "string" },
         },
+        additionalProperties: false,
       },
       icicle_thumbnail: {
         type: "object",
         properties: {
           ref: { type: "string" },
           size: { type: "integer" },
-          path: { type: "string" },
         },
         required: ["ref"],
+        additionalProperties: false,
       },
       icicle_run: {
         type: "object",
@@ -145,7 +145,12 @@ test("icicle_discover lists methods with their effects, and describes one by nam
     expect.arrayContaining([
       { name: "app.step", summary: expect.any(String), effect: "control" },
       { name: "animation.clip_keys", summary: expect.any(String), effect: "read" },
-      { name: "render.screenshot", summary: "Writes a solid 2×2 PNG.", effect: "read" },
+      {
+        name: "render.screenshot",
+        summary: "Writes a solid 2×2 PNG.",
+        effect: "read",
+        writeParams: ["path"],
+      },
       { name: "world.spawn_entity", summary: expect.any(String), effect: "write" },
     ]),
   );
@@ -277,6 +282,18 @@ test("readOnly rejects write and control methods before reaching the App, in cal
   expect(textOf(step)).toMatchObject({ kind: "icicle.forbidden" });
   expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
   expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
+  // A read method's call that writes to a path is a write; its tool writes to the engine's own folder.
+  for (const [method, params] of [
+    ["scene.save", { path: "readonly.iscene" }],
+    ["render.screenshot", { path: "readonly.png" }],
+  ] as const) {
+    const saved = await call(method, params);
+    expect(saved.isError).toBe(true);
+    expect(textOf(saved)).toMatchObject({ kind: "icicle.forbidden" });
+  }
+  expect((await call("scene.save")).isError).toBeFalsy();
+  const shot = await mcp.callTool({ name: "icicle_screenshot", arguments: { name: "readonly" } });
+  expect(shot.structuredContent).toMatchObject({ path: ".icicle/out/readonly.png" });
 
   const run = (method: string, params: object) =>
     mcp.callTool({
@@ -288,6 +305,8 @@ test("readOnly rejects write and control methods before reaching the App, in cal
   const write = await run("world.spawn_entity", { components: {} });
   expect(write.isError).toBe(true);
   expect(textOf(write)).toMatchObject({ kind: "icicle.forbidden" });
+  const save = await run("scene.save", { path: "readonly.iscene" });
+  expect(textOf(save)).toMatchObject({ kind: "icicle.forbidden" });
   const read = await run("world.hash", {});
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
 });

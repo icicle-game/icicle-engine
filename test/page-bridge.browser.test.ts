@@ -172,6 +172,35 @@ test("a client connected with notify hears of an Entity another client spawned w
   });
 });
 
+test("a client whose signal aborted is gone from the App Worker: its subscription is read no more", async () => {
+  await mount(gameA, { appId: "gone", inspect: true });
+  const ended = new AbortController();
+  const subscriber = createInspectionClient(
+    connect("gone", { notify: () => {}, signal: ended.signal }),
+  );
+  const agent = createInspectionClient(connect("gone"));
+  await agent.call("app.pause");
+  const reads = async () => ((await agent.call("fixture.feed")) as { cursor: number }).cursor;
+  await subscriber.call("rpc.subscribe", { method: "fixture.feed", params: { since: 0 } });
+  const before = await reads();
+  await agent.call("app.step");
+  const stepped = await reads();
+  expect(stepped).toBeGreaterThan(before);
+
+  ended.abort();
+  // Its port's last message and the agent's calls come on different ports, in no set order.
+  await expect
+    .poll(async () => {
+      const before = await reads();
+      await agent.call("app.step");
+      return (await reads()) - before;
+    })
+    .toBe(0);
+  await expect(subscriber.call("app.info")).rejects.toMatchObject({
+    kind: "icicle.disconnected",
+  });
+});
+
 test("a client connected with no appId reaches the Host: host.apps lists the page's Apps and their status", async () => {
   await mount(gameA, { appId: "listed", inspect: true });
   const host = createInspectionClient(connect());

@@ -1,3 +1,5 @@
+import { IcicleError } from "@icicle-engine/core";
+
 /** 8-bit RGBA pixels, rows top to bottom. */
 export interface Rgba {
   readonly width: number;
@@ -7,6 +9,18 @@ export interface Rgba {
 
 /** The longest side of a `render.screenshot` preview, in pixels. */
 export const previewSize = 256;
+
+/**
+ * Where an image goes whose caller gave no path: `name` in a folder of the engine's own, which it
+ * must stay inside; `param` is the one that named it.
+ */
+export function ownedPath(folder: string, name: string, param: string): string {
+  if (name.split(/[\\/]/).includes("..")) {
+    const message = `Invalid params: "${param}" names a file outside ${folder}.`;
+    throw new IcicleError("icicle.invalid_params", message, { path: param });
+  }
+  return `${folder}/${name}.png`;
+}
 
 const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 const encoded = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);

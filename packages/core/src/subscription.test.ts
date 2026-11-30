@@ -1,11 +1,12 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { ComponentKind, defineComponent, f32 } from "./component.ts";
-import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { defineMethod, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
+import { schema } from "./schema.ts";
 import { defineSystem } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
 
@@ -143,4 +144,39 @@ test("a subscriber hears of the GlobalTransform a Redraw placed after a write to
   expect(inbox.map((n) => n.params.result.changed)).toEqual([
     [{ entity, components: ["icicle.GlobalTransform"] }],
   ]);
+});
+
+test("a connection that has ended is read for no more, hears nothing and refuses every later call", async () => {
+  let reads = 0;
+  const feed = defineMethod({
+    id: "game.feed",
+    summary: "Counts its reads.",
+    effect: "read",
+    params: schema.object({ since: schema.optional(schema.integer()) }),
+    result: schema.object({ records: schema.array(schema.integer()), cursor: schema.integer() }),
+    handle: () => ({ records: [++reads], cursor: 0 }),
+  });
+  const app = createApp({
+    plugins: [InspectionPlugin, definePlugin({ name: "game", register: [feed] })],
+  });
+  await app.start();
+  const connect = (inbox: string[], signal?: AbortSignal) =>
+    createInspectionClient(serveInspection(app, { notify: (n) => inbox.push(n), signal }));
+  const ended = new AbortController();
+  const gone: string[] = [];
+  const client = connect(gone, ended.signal);
+  await client.call("rpc.subscribe", { method: "game.feed" });
+  app.step(1 / 60);
+  expect([reads, gone.length]).toEqual([2, 1]);
+
+  ended.abort();
+  app.step(1 / 60);
+  expect([reads, gone.length]).toEqual([2, 1]);
+  await expect(client.call("app.info")).rejects.toMatchObject({ kind: "icicle.disconnected" });
+
+  // Another client's subscriptions go on.
+  const stays: string[] = [];
+  await connect(stays).call("rpc.subscribe", { method: "game.feed" });
+  app.step(1 / 60);
+  expect([stays.length, gone.length]).toEqual([1, 1]);
 });

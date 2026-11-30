@@ -115,9 +115,11 @@ function serveLines(
   output: { write(text: string): unknown },
   readOnly: Optional<boolean>,
 ): Serving {
+  const ended = new AbortController();
   const send = appHost.connect("main", {
     readOnly,
     notify: (n) => output.write(`${n}\n`),
+    signal: ended.signal,
   });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const closed = (async () => {
@@ -127,7 +129,7 @@ function serveLines(
       const response = await send(line);
       if (response !== undefined) output.write(`${response}\n`);
     }
-  })();
+  })().finally(() => ended.abort());
   return {
     closed,
     async close() {

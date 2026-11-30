@@ -15,6 +15,7 @@ import { MessageKind } from "./message.ts";
 import { entityCount, perfProfile, perfProfiles, perfRead } from "./perf.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import {
+  callEffect,
   IcicleError,
   type OpenRpcDocument,
   type RegistryReport,
@@ -88,7 +89,7 @@ const discover = defineMethod({
 
 /** A method's entry in `rpc.discover`. */
 export function describeMethod(
-  method: Pick<AnyMethod, "id" | "summary" | "effect" | "params" | "result">,
+  method: Pick<AnyMethod, "id" | "summary" | "effect" | "writeParams" | "params" | "result">,
   plugin: string,
 ): OpenRpcDocument["methods"][number] {
   const { properties = {}, required = [] } = method.params.json as {
@@ -106,6 +107,7 @@ export function describeMethod(
     })),
     result: { name: "result", schema: method.result.json },
     "x-icicle-effect": method.effect,
+    ...(method.writeParams && { "x-icicle-write-params": method.writeParams }),
     "x-icicle-plugin": plugin,
   };
 }
@@ -146,10 +148,12 @@ const appInfo = defineMethod({
 });
 
 export interface ServeOptions {
-  /** Refuses `write` and `control` methods with `icicle.forbidden`. */
+  /** Refuses `write` and `control` calls with `icicle.forbidden`. */
   readonly readOnly?: boolean;
   /** Sends this client one JSON-RPC notification; without it, the client cannot `rpc.subscribe`. */
   readonly notify?: Optional<(message: string) => void>;
+  /** Ends the connection: its subscriptions are read no more, and later calls fail with `icicle.disconnected`. */
+  readonly signal?: Optional<AbortSignal>;
 }
 
 const schemas = schema.raw<Record<string, JsonObject>>({
@@ -203,7 +207,10 @@ const scheduleReport = defineMethod({
 });
 
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */
-export function serveInspection(app: App, { readOnly = false, notify }: ServeOptions = {}): Send {
+export function serveInspection(
+  app: App,
+  { readOnly = false, notify, signal }: ServeOptions = {},
+): Send {
   const entries = app.registry.entries(InspectionMethodKind);
   if (!entries.some((e) => e.plugin === InspectionPlugin.name)) {
     throw new Error(
@@ -214,6 +221,7 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
   const connection: Connection = {
     notify:
       notify && ((method, params) => notify(JSON.stringify({ jsonrpc: "2.0", method, params }))),
+    signal,
   };
 
   return jsonRpc(async (method, params) => {
@@ -232,27 +240,30 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
     try {
       return await runMethod(m, params, readOnly, () => m.handle(params, app, connection));
     } finally {
-      if (m.effect !== "read") {
+      if (callEffect(m.effect, m.writeParams, params) !== "read") {
         pollSubscriptions(app);
         // A paused App shows the change at the next frame.
         app.world.resource(RedrawRequest)?.request();
       }
     }
-  });
+  }, signal);
 }
 
 /** Checks access and params, then runs `handle`. */
 export async function runMethod(
-  m: Pick<AnyMethod, "id" | "effect" | "params">,
+  m: Pick<AnyMethod, "id" | "effect" | "writeParams" | "params">,
   params: unknown,
   readOnly: boolean,
   handle: () => unknown,
 ): Promise<unknown> {
-  if (readOnly && m.effect !== "read") {
-    throw new IcicleError(
-      "icicle.forbidden",
-      `Method "${m.id}" is a ${m.effect} method, and this connection is read-only.`,
-    );
+  const effect = callEffect(m.effect, m.writeParams, params);
+  if (readOnly && effect !== "read") {
+    const message = `This call of "${m.id}" is a ${effect}, and this connection is read-only.`;
+    throw new IcicleError("icicle.forbidden", message, {
+      ...(m.effect === "read" && {
+        hint: `Without "${m.writeParams?.join('" and "')}" it is a read.`,
+      }),
+    });
   }
   const mismatch = m.params.check(params, "");
   if (mismatch) {
@@ -265,9 +276,13 @@ export async function runMethod(
 
 /**
  * Answers JSON-RPC 2.0 messages, single or batched, by calling `call` for each request; any error
- * but an IcicleError becomes `icicle.method_failed`.
+ * but an IcicleError becomes `icicle.method_failed`. Once `signal` aborts, every request fails with
+ * `icicle.disconnected`.
  */
-export function jsonRpc(call: (method: string, params: unknown) => Promise<unknown>): Send {
+export function jsonRpc(
+  call: (method: string, params: unknown) => Promise<unknown>,
+  signal?: AbortSignal,
+): Send {
   /** The response to one request, or nothing for a notification. */
   const answer = async (request: unknown): Promise<Optional<object>> => {
     const r = request as Nullable<Record<string, unknown>>;
@@ -281,6 +296,9 @@ export function jsonRpc(call: (method: string, params: unknown) => Promise<unkno
       (id === undefined || id === null || typeof id === "string" || typeof id === "number");
     if (!valid) return failure(null, invalidRequest);
     try {
+      if (signal?.aborted) {
+        throw new IcicleError("icicle.disconnected", "This connection has ended.");
+      }
       const result = await call(r.method as string, r.params ?? {});
       return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
     } catch (e) {

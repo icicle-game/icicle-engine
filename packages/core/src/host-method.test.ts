@@ -294,3 +294,15 @@ test("host.reveal shows a Project path in the system's file manager and host.pic
   const none = await createInspectionClient(serveHost(methods)).call("rpc.discover");
   expect(none.methods.map((m) => m.name)).not.toContain("host.reveal");
 });
+
+test("an endpoint whose connection has ended refuses Host Methods and the App's", async () => {
+  const ended = new AbortController();
+  const client = createInspectionClient(
+    serveHost(methods, await appSend(), { signal: ended.signal }),
+  );
+  await client.call("host.apps");
+  ended.abort();
+  for (const method of ["host.apps", "app.info"]) {
+    await expect(client.call(method)).rejects.toMatchObject({ kind: "icicle.disconnected" });
+  }
+});

@@ -64,6 +64,11 @@ export type PageToWorker =
   | { readonly kind: "pasted"; readonly text: string }
   | { readonly kind: "window-scale"; readonly window: string; readonly scaleFactor: number };
 
+/** Every message the Page Bridge sends on a port it opened with `open-port`; `end` is the last. */
+export type PageToPort =
+  | { readonly seq: number; readonly message: string }
+  | { readonly end: true };
+
 /** Every message an App Worker sends to the Page Bridge. */
 export type WorkerToPage =
   | { readonly kind: "started"; readonly executor: string; readonly instance: string }

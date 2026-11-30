@@ -1078,6 +1078,7 @@ export const sceneMethods: readonly Registrable[] = [
     summary:
       "Saves the World as a Scene, covering what the World Hash covers, and lists what it cannot cover.",
     effect: "read",
+    writeParams: ["path"],
     params: schema.object({ path: schema.optional(schema.string()) }),
     result: schema.object({
       scene: schema.optional(sceneJson),
