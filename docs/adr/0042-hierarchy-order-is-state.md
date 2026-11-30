@@ -21,7 +21,8 @@ Scene Instance 不生成"自己套自己"的子树：某个祖先是同一个 Sc
 - 根的生成顺序现在属于内容：同样的实体按不同顺序生成，hash 不同。Entity 编号和分配历史仍然不影响 hash。
 - 名次字写在实体自己的字的末尾，所以规范顺序仍先按 Component 内容排，名次只在内容相同时区分。
 - 撤销销毁时，逆操作多一个 `reparent`，实体回到原来的位置，不再排到末尾（取代 ADR-0019 Consequences 中的对应条目）。
-- Scene Instance 生成的 Entity 可以销毁，也可以撤销：这时逆操作的 `spawn` 和 `reparent` 带 `restore: true`。带它的 `spawn` 可以进 Scene Instance，但父必须存活；带它的 `reparent` 只能在现有的兄弟之间归位，不能换父。不带它时仍然拒绝。服务端不记录谁被销毁过（撤销历史在客户端，ADR-0018），所以不核对它是否真的来自一次销毁。
+- Scene Instance 生成的 Entity 可以销毁，也可以撤销：这时逆操作的 `spawn` 和 `reparent` 带 `restore: true`。带它的 `spawn` 可以进 Scene Instance，但父必须存活；带它的 `reparent` 在现有的兄弟之间归位时不受 Scene Instance 限制，换父仍照常检查。不带它时仍然拒绝。服务端不记录谁被销毁过（撤销历史在客户端，ADR-0018），所以不核对它是否真的来自一次销毁。
 - 撤销销毁时，逆操作还让原来指向它的 Component 和 Resource 重新指向它，用带 `restore: true` 的 `mutate` 和 `set_resource`：只写指向它的字段，也只核对这些字段。要写的 Entity、Component，或值里指名的 Entity 已经不在时，这一条什么也不做（结果为 `null`），不让整批失败；字段的值变了仍是 `icicle.conflict`。
+- 逆操作不因次要信息已不在而失败：归位的 `reparent` 都带 `restore: true`，原来的下一个兄弟已死或已换父时排到末尾；写回旧值的 `insert` 也带它，值里指名而已不在的 Entity 当作没有。父不是次要信息：旧父已死时仍以 `icicle.no_entity` 失败。普通销毁的逆操作里 `spawn` 不带 `restore`，否则父后来成了 Scene Instance 时，撤销会把 Entity 放进去；所以指向子树之外的 Component 在 `spawn` 之后用带 `restore` 的 `insert` 写回。带 `restore` 的 `spawn` 对已不在的 Entity 规则相同。
 - 第一次保存旧文件时可能出现一次性的重排 diff。写死的 World Hash golden 需要重新生成。
 - System 的 `hierarchy()` 参数只提供 `children`，不提供根顺序。

@@ -407,6 +407,23 @@ test("a restore op still needs a live parent, and moves no Entity to another one
   expect(await state()).toEqual(before);
 });
 
+test("undoing a despawn puts no Entity under a parent that became a Scene Instance since", async () => {
+  const { call, fail } = await connect();
+  await call("world.insert_components", {
+    entity: "low",
+    components: { "game.Links": { target: "loose" } },
+  });
+  const { inverse } = await call("world.despawn_entity", { entity: "low" });
+  await call("world.insert_components", {
+    entity: "mid",
+    components: { "icicle.SceneInstance": {} },
+  });
+  expect(await fail("world.apply", { ops: inverse as object[] })).toMatchObject({
+    kind: invalid,
+    path: "ops[0].components.icicle.ChildOf.parent",
+  });
+});
+
 test("an Entity field left out or null is no Entity, never Entity 0, through every write", async () => {
   const { app, call, client, hits } = await connect();
   expect((await client.call("world.get_components", { entity: "zero" })).entity).toBe(0);

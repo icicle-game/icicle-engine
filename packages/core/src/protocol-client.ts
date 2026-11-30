@@ -217,7 +217,7 @@ export interface InspectionMethods {
   };
   "world.apply": { params: { ops: readonly WorldOp[] }; result: Applied };
   "world.spawn_entity": { params: OpParams<"spawn">; result: AppliedOne };
-  "world.insert_components": { params: OpParams<"insert">; result: AppliedOne };
+  "world.insert_components": { params: Omit<OpParams<"insert">, "restore">; result: AppliedOne };
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
   "world.mutate_components": { params: Omit<OpParams<"mutate">, "restore">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
@@ -792,7 +792,10 @@ export type WorldOp =
       readonly op: "spawn";
       readonly components: ComponentValues;
       readonly sceneId?: Optional<string>;
-      /** As inverses have it: puts back what a despawn took from a Scene Instance, which takes no other Entity. */
+      /**
+       * As inverses have it: puts back what a despawn took from a Scene Instance, which takes no
+       * other Entity. An Entity its values name that is gone is none, but its parent has to be there.
+       */
       readonly restore?: Optional<boolean>;
     }
   | {
@@ -805,6 +808,8 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** Omitted fields are zero, and omitted Entities none. */
       readonly components: ComponentValues;
+      /** As inverses have it: an Entity its values name that is gone is none, but its parent has to be there. */
+      readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
   | {
@@ -831,7 +836,10 @@ export type WorldOp =
       readonly before?: Optional<Nullable<EntityRef>>;
       /** Rewrites its Transform so its world placement stays as it was. */
       readonly keepWorldTransform?: Optional<boolean>;
-      /** As inverses have it: puts the Entity back among its siblings, also in a Scene Instance. */
+      /**
+       * As inverses have it: puts the Entity back among its siblings, also in a Scene Instance, last
+       * when `before` is gone or no longer one of them.
+       */
       readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }

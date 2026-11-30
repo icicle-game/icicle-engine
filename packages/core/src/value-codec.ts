@@ -445,8 +445,8 @@ export interface SubtreeSpawnOptions {
 }
 
 /**
- * Builds `spawn` ops (plus follow-up `insert` ops for forward Entity references within `subtree`)
- * from Component snapshots aligned with `subtree`.
+ * Builds `spawn` ops from Component snapshots aligned with `subtree`, then `insert` ops restoring
+ * the Components that refer forward within `subtree`, or out of it to what may be gone by then.
  */
 export function buildSubtreeSpawnOps(
   w: WorldData,
@@ -467,8 +467,10 @@ export function buildSubtreeSpawnOps(
       let later = false;
       const json = encodeValue(w, c, value, (x) => {
         const j = indexOf.get(x);
-        if (j !== undefined && j >= i) later = true;
-        return mapRef(x);
+        const ref = mapRef(x);
+        // A number may name an Entity that is gone; a parent has to be there.
+        later ||= j === undefined ? typeof ref === "string" && c !== ChildOf : j >= i;
+        return ref;
       });
       (later ? ahead : components)[c.id] = json;
     }
@@ -479,7 +481,7 @@ export function buildSubtreeSpawnOps(
       ...(sceneId !== undefined && { sceneId }),
     });
     if (Object.keys(ahead).length > 0) {
-      inserts.push({ op: "insert", entity: mapRef(e), components: ahead });
+      inserts.push({ op: "insert", entity: mapRef(e), components: ahead, restore: true });
     }
   });
   return [...spawns, ...inserts];

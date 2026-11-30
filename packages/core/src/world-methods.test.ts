@@ -28,6 +28,7 @@ import { defineResource } from "./resource.ts";
 import { Update } from "./schedule.ts";
 import { defineSystem, readMessages } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
+import { NO_ENTITY } from "./value-codec.ts";
 
 /** Node's, as this package has no Node types. */
 declare const process: { threadCpuUsage(since?: object): { readonly user: number } };
@@ -369,7 +370,12 @@ test("inverses of insert, mutate and remove restore old values and drop Required
         "game.Mood": { mood: "calm" },
       },
     },
-    { op: "insert", entity: "rock", components: { "game.Mood": { mood: "angry" } } },
+    {
+      op: "insert",
+      entity: "rock",
+      components: { "game.Mood": { mood: "angry" } },
+      restore: true,
+    },
   ]);
   undo.unshift(inserted.inverse);
 
@@ -629,6 +635,168 @@ test("a restore write still fails with icicle.conflict unless the fields hold wh
   await expect(apply(...inverse)).rejects.toMatchObject({ kind: "icicle.conflict" });
   expect(await client.call("world.hash")).toEqual(before);
 });
+
+test.each<[string, WorldOp, boolean]>([
+  ["gone", { op: "despawn", entity: "b" }, false],
+  ["gone", { op: "despawn", entity: "b" }, true],
+  ["under another parent", { op: "reparent", entity: "b", parent: "q" }, false],
+])(
+  "undoing the despawn of an Entity whose next sibling is %s puts it last, and it can be redone and undone again",
+  async (_, meanwhile, force) => {
+    const { client } = connect();
+    const apply = async (...ops: WorldOp[]) => (await client.call("world.apply", { ops })).inverse;
+    await apply(...twoFamilies, {
+      op: "spawn",
+      sceneId: "e",
+      components: { "icicle.ChildOf": { parent: "~0" } },
+    });
+    let inverse = await apply({ op: "despawn", entity: "a" });
+    await apply(meanwhile);
+    const without = await hierarchy(client);
+    for (let round = 0; round < 2; round++) {
+      inverse = await apply(...(force ? forced(inverse) : inverse));
+      const order = await hierarchy(client);
+      expect(order.slice(0, 3)).toEqual(["p", "e", "a"]);
+      expect(order.filter((e) => e !== "a")).toEqual(without);
+      inverse = await apply(...inverse);
+      expect(await hierarchy(client)).toEqual(without);
+    }
+  },
+);
+
+test.each<[string, WorldOp]>([
+  [
+    "an insert of",
+    { op: "insert", entity: "a", components: { "icicle.ChildOf": { parent: "q" } } },
+  ],
+  ["a reparent by", { op: "reparent", entity: "a", parent: "q" }],
+])("undoing %s a ChildOf puts the Entity last once its next sibling is gone", async (_, move) => {
+  const { client } = connect();
+  const apply = async (...ops: WorldOp[]) => (await client.call("world.apply", { ops })).inverse;
+  await apply(...twoFamilies, {
+    op: "spawn",
+    sceneId: "e",
+    components: { "icicle.ChildOf": { parent: "~0" } },
+  });
+  const inverse = await apply(move);
+  await apply({ op: "despawn", entity: "b" });
+  await apply(...inverse);
+  expect(await hierarchy(client)).toEqual(["p", "e", "a", "q", "c", "d"]);
+});
+
+test("only a restore puts an Entity last when the sibling to go before is gone", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const op = { op: "reparent", entity: "a", parent: "p", before: "gone" } as const;
+  await expect(client.call("world.apply", { ops: [op] })).rejects.toMatchObject({
+    kind: "icicle.no_entity",
+    path: "ops[0].before",
+  });
+  await client.call("world.apply", { ops: [{ ...op, restore: true }] });
+  expect(await hierarchy(client)).toEqual(["p", "b", "a", "q", "c", "d"]);
+});
+
+test.each([false, true])(
+  "undoing the despawn of an Entity that names one gone since leaves it naming none there, and it can be redone and undone again (forced: %s)",
+  async (force) => {
+    const { app, apply, holder, numbers, Squad } = await pointed();
+    const w = app.world;
+    await apply(
+      // Names itself, its child and another at once.
+      {
+        op: "insert",
+        entity: "a",
+        components: { "game.Squad": { of: ["a", "c"], lead: "a", size: 7 } },
+      },
+      {
+        op: "spawn",
+        sceneId: "child",
+        components: {
+          "icicle.ChildOf": { parent: "a" },
+          "game.Squad": { of: ["a", "c"], lead: "c", size: 8 },
+        },
+      },
+      { op: "mutate", entity: holder, components: { "game.Squad": { of: [null, null] } } },
+    );
+    let inverse = await apply({ op: "despawn", entity: "a" });
+    w.despawn(w.sceneIds.get("c") as number);
+    for (let round = 0; round < 2; round++) {
+      inverse = await apply(...(force ? forced(inverse) : inverse));
+      const [a, child] = (await numbers("a", "child")) as [number, number];
+      expect(w.get(a, Squad)).toEqual({ of: [a, NO_ENTITY], lead: a, size: 7 });
+      expect(w.get(child, Squad)).toEqual({ of: [a, NO_ENTITY], lead: NO_ENTITY, size: 8 });
+      expect(w.get(holder, Squad)?.lead).toBe(a);
+      inverse = await apply(...inverse);
+      expect(w.sceneIds.get("a")).toBeUndefined();
+    }
+  },
+);
+
+test("a despawn redone after its undo is undone also when what the Entity names dies only then", async () => {
+  const { app, apply, numbers, Squad } = await pointed();
+  const w = app.world;
+  await apply({ op: "insert", entity: "a", components: { "game.Squad": { lead: "c", size: 7 } } });
+  let inverse = await apply({ op: "despawn", entity: "a" });
+  inverse = await apply(...inverse);
+  const [a, c] = (await numbers("a", "c")) as [number, number];
+  expect(w.get(a, Squad)?.lead).toBe(c);
+  inverse = await apply(...inverse);
+  w.despawn(c);
+  await apply(...inverse);
+  const [again] = (await numbers("a")) as [number];
+  expect(w.get(again, Squad)).toMatchObject({ lead: NO_ENTITY, size: 7 });
+});
+
+test("only a restore write takes an Entity that is gone for none", async () => {
+  const { app, client, apply, numbers, Squad } = await pointed();
+  const components = { "game.Squad": { of: ["c", "gone"], lead: "~9", size: 3 } };
+  for (const op of [
+    { op: "spawn", sceneId: "d", components },
+    { op: "insert", entity: "a", components },
+  ] as const) {
+    await expect(apply(op)).rejects.toMatchObject({ kind: "icicle.no_entity" });
+    await apply({ ...op, restore: true });
+  }
+  const [a, c, d] = (await numbers("a", "c", "d")) as [number, number, number];
+  for (const e of [a, d]) {
+    expect(app.world.get(e, Squad)).toEqual({ of: [c, NO_ENTITY], lead: NO_ENTITY, size: 3 });
+  }
+  const params = { entity: "a", components, restore: true };
+  await expect(client.call("world.insert_components", params)).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+  });
+});
+
+test.each([
+  ["by Scene Id", "p"],
+  ["by number", undefined],
+])(
+  "undoing the despawn of an Entity whose parent, named %s, is gone fails and names the parent",
+  async (_, sceneId) => {
+    const { client } = connect();
+    const { results } = await client.call("world.apply", {
+      ops: [
+        { op: "spawn", components: {}, ...(sceneId !== undefined && { sceneId }) },
+        { op: "spawn", sceneId: "a", components: { "icicle.ChildOf": { parent: "~0" } } },
+        { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+      ],
+    });
+    const { inverse } = await client.call("world.despawn_entity", { entity: "a" });
+    await client.call("world.despawn_entity", { entity: results[0]?.entity as number });
+    const before = await client.call("world.hash");
+    for (const ops of [
+      inverse,
+      forced(inverse),
+      inverse.map((op) => ({ ...op, restore: true }) as WorldOp),
+    ]) {
+      await expect(client.call("world.apply", { ops })).rejects.toMatchObject({
+        kind: "icicle.no_entity",
+        path: "ops[0].components.icicle.ChildOf.parent",
+      });
+    }
+    expect(await client.call("world.hash")).toEqual(before);
+  },
+);
 
 test("a failed batch that despawned an Entity leaves what points at it pointing at it", async () => {
   const { client } = connect();

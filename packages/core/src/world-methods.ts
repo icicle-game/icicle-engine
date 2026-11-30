@@ -50,6 +50,7 @@ import {
   encodeValue,
   insideInstance,
   isObject,
+  NO_ENTITY,
   restorable,
   SceneError,
   sceneIdOf,
@@ -135,11 +136,9 @@ function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
 const pick = <T>(value: unknown, names: readonly string[]): Record<string, T> =>
   Object.fromEntries(names.map((name) => [name, (value as Record<string, T>)[name] as T]));
 
-/** An op of the inverse that puts back an Entity a Scene Instance made. */
-const restoring = (op: WorldOp): WorldOp =>
-  op.op === "spawn" || op.op === "reparent" ? { ...op, restore: true } : op;
+const isGone = (e: unknown): boolean => e instanceof IcicleError && e.kind === "icicle.no_entity";
 
-/** The op that puts `e` back under `parent` (a root without one), just before `next` (last without one). */
+/** The op that puts `e` back under `parent` (a root without one), just before `next` (last without one, or once it is gone). */
 const backTo = (
   to: (e: Entity) => EntityRef,
   e: Entity,
@@ -150,6 +149,7 @@ const backTo = (
   entity: to(e),
   parent: parent === undefined ? null : to(parent),
   before: next === undefined ? null : to(next),
+  restore: true,
 });
 
 /**
@@ -204,6 +204,16 @@ function applyBatch(
     );
   };
   const source = protocolSource(target);
+  /** As `target` has it, but an Entity that is gone is none. */
+  const targetOrNone: typeof target = (ref, path) => {
+    try {
+      return target(ref, path);
+    } catch (e) {
+      if (isGone(e)) return NO_ENTITY;
+      throw e;
+    }
+  };
+  const restoreSource = protocolSource(targetOrNone);
   /** How an inverse refers to an Entity: by Scene Id when it has one. */
   const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
   /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
@@ -236,6 +246,7 @@ function applyBatch(
     json: JsonValue,
     path: string,
     e?: Entity,
+    restore?: boolean,
   ): unknown => {
     if (c === SceneId) {
       if (typeof json !== "string" || !sceneIdPattern.test(json)) {
@@ -251,7 +262,8 @@ function applyBatch(
       }
       return json;
     }
-    return prepareWrite(w, c, json, path, source);
+    // Without its parent an Entity has no place to go back to.
+    return prepareWrite(w, c, json, path, restore && c !== ChildOf ? restoreSource : source);
   };
   /** Whether a value holds the fields `want` gives, or for an Object value, equals it. */
   const holds = (
@@ -271,11 +283,12 @@ function applyBatch(
     values: ComponentValues,
     path: string,
     e?: Entity,
+    restore?: boolean,
   ): [AnyComponent, unknown][] =>
     Object.entries(values).map(([name, json]) => {
       const at = join(path, name);
       const c = componentNamed(w, name, at);
-      return [c, prepare(c, json, at, e)];
+      return [c, prepare(c, json, at, e, restore)];
     });
   /** The values to write to `e`, or to a new Entity, once they all and their ChildOf are checked. */
   const commitAll = (
@@ -376,9 +389,10 @@ function applyBatch(
         }
         if (Object.keys(restored).length > 0) {
           ops.push({
-            ...(restore ? { op: "mutate", restore: true } : { op: "insert" }),
+            ...(restore ? { op: "mutate" } : { op: "insert" }),
             entity,
             components: restored,
+            restore: true,
             ...(ops.length === 0 && { expect }),
           });
         }
@@ -416,7 +430,7 @@ function applyBatch(
     }
     switch (op.op) {
       case "spawn": {
-        const prepared = prepareAll(op.components, join(path, "components"));
+        const prepared = prepareAll(op.components, join(path, "components"), undefined, op.restore);
         if (op.sceneId !== undefined) {
           prepared.push([SceneId, prepare(SceneId, op.sceneId, join(path, "sceneId"))]);
         }
@@ -441,7 +455,6 @@ function applyBatch(
         const info = describe(w, e);
         const parent = w.get(e, ChildOf)?.parent;
         const next = w.nextSibling(e);
-        // A field pointing at an Entity respawned later goes in after every spawn.
         const derived = insideInstance(w, e, outside);
         const gone = new Set(doomed);
         const dying = new Set([e]);
@@ -470,7 +483,10 @@ function applyBatch(
                   },
             );
           }
-          return derived ? ops.map(restoring) : ops;
+          // A spawn that restores may go into a Scene Instance, where nothing else may.
+          return derived
+            ? ops.map((op) => (op.op === "spawn" ? { ...op, restore: true } : op))
+            : ops;
         });
         w.despawn(e);
         const inverse: Inverse = (base) => {
@@ -481,7 +497,8 @@ function applyBatch(
       }
       case "insert": {
         const e = target(op.entity, join(path, "entity"));
-        const inits = commitAll(e, prepareAll(op.components, join(path, "components"), e), path);
+        const at = join(path, "components");
+        const inits = commitAll(e, prepareAll(op.components, at, e, op.restore), path);
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
         });
@@ -536,9 +553,13 @@ function applyBatch(
         if (!rollback && !(op.restore && parent === was)) {
           checkMove(w, e, parent, join(path, "entity"), join(path, "parent"), false, outside);
         }
-        const before = op.before == null ? undefined : target(op.before, join(path, "before"));
+        const find = op.restore ? targetOrNone : target;
+        let before = op.before == null ? undefined : find(op.before, join(path, "before"));
         if (before === e) throw invalidParams(join(path, "before"), "is the Entity itself");
-        if (before !== undefined && w.get(before, ChildOf)?.parent !== parent) {
+        const sibling =
+          before === undefined || (w.alive(before) && w.get(before, ChildOf)?.parent === parent);
+        if (!sibling && op.restore) before = undefined;
+        else if (!sibling) {
           throw invalidParams(
             join(path, "before"),
             parent === undefined ? "is not a root" : `is not a child of Entity ${parent}`,
@@ -564,7 +585,6 @@ function applyBatch(
             ? [
                 {
                   ...backTo(to, e, was, next),
-                  ...(op.restore && { restore: true }),
                   expect: { [ChildOf.id]: parent === undefined ? null : { parent: to(parent) } },
                 },
               ]
@@ -627,7 +647,7 @@ function applyBatch(
       return applyOne(op, i);
     } catch (e) {
       const restores = (op.op === "mutate" || op.op === "set_resource") && op.restore;
-      if (restores && e instanceof IcicleError && e.kind === "icicle.no_entity") return nothing;
+      if (restores && isGone(e)) return nothing;
       throw e;
     }
   };
@@ -682,7 +702,8 @@ const names = schema.array(schema.string());
 const entityShape = { entity: schema.integer(), sceneId: schema.optional(schema.string()) };
 const entityInfo = schema.object(entityShape);
 
-const mutateShape = { entity: entityRef, components: values, expect: schema.optional(values) };
+/** The params of `world.insert_components` and `world.mutate_components`. */
+const writeShape = { entity: entityRef, components: values, expect: schema.optional(values) };
 /** Each op's params, besides `op` itself. */
 const opShapes = {
   spawn: {
@@ -691,9 +712,9 @@ const opShapes = {
     restore: schema.optional(schema.boolean()),
   },
   despawn: { entity: entityRef, expect: schema.optional(values) },
-  insert: { entity: entityRef, components: values, expect: schema.optional(values) },
+  insert: { ...writeShape, restore: schema.optional(schema.boolean()) },
   remove: { entity: entityRef, components: names, expect: schema.optional(values) },
-  mutate: { ...mutateShape, restore: schema.optional(schema.boolean()) },
+  mutate: { ...writeShape, restore: schema.optional(schema.boolean()) },
   reparent: {
     entity: entityRef,
     parent: schema.union(entityRef, schema.literal(null)),
@@ -1044,7 +1065,7 @@ export const worldMethods: readonly Registrable[] = [
     id: "world.insert_components",
     summary: "Inserts Components, or replaces their values.",
     effect: "write",
-    params: schema.object(opShapes.insert),
+    params: schema.object(writeShape),
     result: appliedOne,
     handle: (params, app) => applyOne(app, { op: "insert", ...params }),
   }),
@@ -1061,7 +1082,7 @@ export const worldMethods: readonly Registrable[] = [
     summary:
       "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
     effect: "write",
-    params: schema.object(mutateShape),
+    params: schema.object(writeShape),
     result: appliedOne,
     handle: (params, app) => applyOne(app, { op: "mutate", ...params }),
   }),
