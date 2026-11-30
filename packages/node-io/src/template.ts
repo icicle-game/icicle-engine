@@ -27,6 +27,14 @@ const standaloneTsconfig = `${JSON.stringify(
   2,
 )}\n`;
 
+/** Files a Project Template has that a monorepo example leaves to its repository. */
+const standaloneFiles: Readonly<Record<string, string>> = {
+  ".gitattributes":
+    "# Two branches that each add Import Settings conflict instead of merging to two ids in one file.\n*.import.toml -merge\n",
+  ".gitignore": ".icicle/\ndist/\nnode_modules/\n",
+  "tsconfig.json": standaloneTsconfig,
+};
+
 /**
  * Whether a path within a Project Template belongs to the template itself: excludes build and
  * tooling directories left by the Editor or a release build, ignoring directories above the template.
@@ -77,8 +85,9 @@ export type CopyProjectTemplateResult =
  * Copies Project Template `template` from `roots` into `targetDir`, creating missing parent
  * directories. Returns `bad-template` with sorted available names when `template` is not found
  * under `roots`, or `not-empty` when `targetDir` already holds files. When copying a monorepo
- * example (one with a `package.json`), strips monorepo scaffolding and writes a standalone
- * `tsconfig.json` extending `./.icicle/tsconfig.json`.
+ * example (one with a `package.json`), strips monorepo scaffolding and writes the files
+ * of a standalone Project: `.gitattributes`, `.gitignore` and a `tsconfig.json` extending
+ * `./.icicle/tsconfig.json`.
  */
 export async function copyProjectTemplate(
   roots: TemplateRoots,
@@ -102,7 +111,9 @@ export async function copyProjectTemplate(
     filter: (src) => isTemplateFile(relative(source, src), stripMonorepo),
   });
   if (stripMonorepo) {
-    await writeFile(join(dest, "tsconfig.json"), standaloneTsconfig);
+    for (const [file, text] of Object.entries(standaloneFiles)) {
+      await writeFile(join(dest, file), text);
+    }
   }
   return { ok: true, dir: dest };
 }

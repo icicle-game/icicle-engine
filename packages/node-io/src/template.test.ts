@@ -118,6 +118,8 @@ test("multi-root template discovery skips non-project packages and turns monorep
   const copied = await copyProjectTemplate([templates, examples], "particles", dest);
   expect(copied).toEqual({ ok: true, dir: dest });
   expect((await readdir(dest)).sort()).toEqual([
+    ".gitattributes",
+    ".gitignore",
     "assets",
     "icicle.toml",
     "index.html",
@@ -128,4 +130,11 @@ test("multi-root template discovery skips non-project packages and turns monorep
     extends: "./.icicle/tsconfig.json",
     include: ["src"],
   });
+  // As a Project Template has them.
+  const template = new URL("../../../templates/3d/", import.meta.url);
+  for (const file of [".gitattributes", ".gitignore"]) {
+    expect(await readFile(join(dest, file), "utf8")).toBe(
+      await readFile(new URL(file, template), "utf8"),
+    );
+  }
 });
