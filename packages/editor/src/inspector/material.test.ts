@@ -12,6 +12,7 @@ import {
   type JsonValue,
   memoryAssetSource,
   parseDocument,
+  type Send,
   serveInspection,
   TransformPlugin,
   tomlText,
@@ -135,13 +136,17 @@ const flat = (list: readonly EditorUiNode[]): EditorUiNode[] =>
  * the hero; `render.*` answers stand in for a Render Plugin.
  */
 async function editing() {
-  const main = createApp({
-    plugins: [InspectionPlugin, TransformPlugin, materialStandIn()],
-    mode: "edit",
-  });
-  apps.push(main);
-  await main.start();
-  const toMain = serveInspection(main);
+  const start = async () => {
+    const app = createApp({
+      plugins: [InspectionPlugin, TransformPlugin, materialStandIn()],
+      mode: "edit",
+    });
+    apps.push(app);
+    await app.start();
+    return app;
+  };
+  let main = await start();
+  const toMain: Send = (message, signal) => serveInspection(main)(message, signal);
   const mainClient = createInspectionClient(toMain);
   await mainClient.call("world.apply", {
     ops: [
@@ -220,7 +225,14 @@ async function editing() {
     (await mainClient.call("asset.read", { path })).json as JsonObject;
   const state = () => agent.call("editor.state");
   return {
-    main,
+    get main() {
+      return main;
+    },
+    /** Puts an App with the files as they were at first in main's place. */
+    async replaceMain() {
+      main = await start();
+      await settle();
+    },
     mainClient,
     sent,
     settle,
@@ -481,4 +493,23 @@ test("Play started during a drag of a Material param drops the preview, and leav
   expect((await h.state()).undo.depth).toBe(0);
   await h.run("entity.create-empty");
   expect((await h.state()).undo.depth).toBe(1);
+});
+
+test("an App that takes main's place gives its Shading Models anew, and a change of the file by its count of generations shows", async () => {
+  const s = await editing();
+  await s.run("assets.select", { paths: ["materials/hero.imaterial"] });
+  // The Editor's own writes take the first App's count ahead of the next one's.
+  for (const roughness of ["0.1", "0.2", "0.3"]) await s.type("Roughness Factor", roughness);
+  const models = () => s.sent.filter((m) => m.method === "render.shading_models").length;
+  expect(models()).toBe(1);
+  await s.replaceMain();
+  expect(models()).toBe(2);
+  expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.5");
+  const json = await s.file();
+  await s.mainClient.call("asset.write", {
+    path: "materials/hero.imaterial",
+    json: { ...json, params: { ...(json.params as JsonObject), roughnessFactor: 0.75 } },
+  });
+  await s.settle(1.1, 4);
+  expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.75");
 });

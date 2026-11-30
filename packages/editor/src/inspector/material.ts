@@ -1,5 +1,6 @@
 import { IcicleError, type JsonObject, type Optional } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import type { CommandContext } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
@@ -78,8 +79,8 @@ export function withShadingModel(doc: JsonObject, model: ShadingModelInfo): Json
 }
 
 export interface MaterialFilesOptions {
-  /** Calls a method of the edited App. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** The edited App, whose Asset file it is. */
+  readonly main: AppSession;
   /** The Editor's services, for the open Undo Group and Toasts. */
   readonly context: () => Optional<CommandContext>;
   readonly rebuild: () => void;
@@ -94,8 +95,9 @@ export interface MaterialFilesOptions {
  * edits pause.
  */
 export function createMaterialFiles(options: MaterialFilesOptions) {
-  const { call, context, rebuild, now } = options;
-  let models: Optional<readonly ShadingModelInfo[]>;
+  const { main, context, rebuild, now } = options;
+  const { call } = main;
+  let models: readonly ShadingModelInfo[] = [];
   let path: Optional<string>;
   let doc: Optional<JsonObject>;
   /** What the file holds, as last read or written; `doc` differs during a drag. */
@@ -133,7 +135,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
     stale = false;
     const since = edits;
     try {
-      models ??= ((await call("render.shading_models", {})) as { models: ShadingModelInfo[] })
+      models = ((await main.once("render.shading_models")) as { models: ShadingModelInfo[] })
         .models;
       const [read] = await Promise.all([
         call("asset.read", { path: p }),
@@ -223,6 +225,13 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
     rebuild();
   };
 
+  // Another App counts its generations anew, and its Shading Models may draw it otherwise.
+  main.onReplaced(() => {
+    own = seen = 0;
+    stale = true;
+    redraw();
+  });
+
   return {
     /** The Material's JSON as last read or edited; nothing before the first read. */
     doc: (p: string): Optional<JsonObject> => (p === path ? doc : undefined),
@@ -230,7 +239,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
     error: (p: string): Optional<string> => (p === path ? error : undefined),
     state: (p: string): MaterialState => (p === path ? state : "saved"),
     thumbnail: (p: string): Optional<Thumbnail> => (p === path ? thumbnail : undefined),
-    models: (): readonly ShadingModelInfo[] => models ?? [],
+    models: (): readonly ShadingModelInfo[] => models,
 
     /** Once a frame: reads the file shown, looks for changes, and draws its Thumbnail when due. */
     frame(shown: Optional<string>): void {

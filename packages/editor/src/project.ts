@@ -96,10 +96,11 @@ export interface ProjectsHost {
   readonly preferences: Optional<UserPreferenceStore>;
   /** The path of the Project open; none on the Start Screen. */
   current(): Optional<string>;
-  /** Awaited before main is replaced, such as to cancel the gestures under way. */
-  leaving(): Promise<void>;
-  /** Moves the Editor to the Project opened, or to the Start Screen for none. */
-  switchTo(opened: Optional<OpenedProject>): Promise<void>;
+  /**
+   * Moves the Editor to the Project whose App `swap` puts in main's place, or to the Start Screen
+   * for none, the gestures under way cancelled first.
+   */
+  moveTo(swap: () => Promise<Optional<OpenedProject>>): Promise<void>;
   /** Whether the Scene's changes may go: at once with none, else Save, Don't Save or Cancel. */
   goOn(ctx: CommandContext): Promise<boolean>;
   /** The Shortcuts of a command, for the Open… link. */
@@ -170,23 +171,24 @@ export function createProjects(host: ProjectsHost): Projects {
   }
 
   async function open(path: string, at: "form" | "list" = "list"): Promise<undefined> {
-    let opened: OpenedProject;
-    await host.leaving();
-    try {
-      opened = await session.open(path);
-    } catch (e) {
-      const text = (m: Messages) => m.start.notAProject({ path });
-      problem = { text, at };
-      host.rebuild();
-      throw new CommandError((e as Error).message, {
-        kind: "error",
-        text,
-        detail: (e as Error).message,
-      });
-    }
-    problem = undefined;
-    remember(opened.path);
-    await host.switchTo(opened);
+    await host.moveTo(async () => {
+      let opened: OpenedProject;
+      try {
+        opened = await session.open(path);
+      } catch (e) {
+        const text = (m: Messages) => m.start.notAProject({ path });
+        problem = { text, at };
+        host.rebuild();
+        throw new CommandError((e as Error).message, {
+          kind: "error",
+          text,
+          detail: (e as Error).message,
+        });
+      }
+      problem = undefined;
+      remember(opened.path);
+      return opened;
+    });
     return undefined;
   }
 
@@ -424,9 +426,10 @@ export function createProjects(host: ProjectsHost): Projects {
         enabled: needsProject,
         ask: async (ctx) => ((await host.goOn(ctx)) ? {} : undefined),
         async run() {
-          await host.leaving();
-          await session.close();
-          await host.switchTo(undefined);
+          await host.moveTo(async () => {
+            await session.close();
+            return undefined;
+          });
         },
       });
       registry.register({

@@ -25,6 +25,7 @@ import {
   type UiTree,
   type UiVectorStroke,
 } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import { assetRefs } from "../assets/refs.ts";
 import type { BuildContext } from "../build-context.ts";
 import type {
@@ -48,7 +49,7 @@ import {
   type Selection,
   selectionOf,
 } from "../selection/selection.ts";
-import type { UndoGesture, UndoLabel, UndoStack } from "../undo.ts";
+import type { UndoGesture, UndoLabel } from "../undo.ts";
 import { chromeButton, chromeGroup } from "../viewport/viewport.ts";
 import {
   autoPosition,
@@ -446,9 +447,7 @@ type Gesture =
     };
 
 export interface VfxGraphOptions {
-  /** A call to main. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-  readonly undo: UndoStack;
+  readonly main: AppSession;
   readonly fields: Fields;
   readonly surface: () => Optional<{
     readonly tree: UiTree;
@@ -473,7 +472,8 @@ export interface VfxGraphOptions {
  * at the end. Each edit is one Undo Group of the file's contents.
  */
 export function createVfxGraph(options: VfxGraphOptions) {
-  const { call, undo, fields, rebuild } = options;
+  const { main, fields, rebuild } = options;
+  const { call, undo } = main;
   let open: Optional<Open>;
   const views = new Map<string, View>();
   /** Where moved nodes stand, by asset path then node id. */
@@ -544,6 +544,19 @@ export function createVfxGraph(options: VfxGraphOptions) {
     undo.record({ undo: show(before), redo: show(after) });
   }
 
+  function request(asset: Open) {
+    void call("asset.load", { ref: asset.ref }).catch((e) => {
+      asset.error = message(e);
+      rebuild();
+    });
+  }
+  // Another App has not loaded it, and counts its generations anew.
+  main.onReplaced(() => {
+    if (!open) return;
+    open.generation = -1;
+    request(open);
+  });
+
   function load(path: string) {
     if (open?.path === path && open.error === undefined) return;
     void gestures.cancel();
@@ -562,10 +575,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     selection = NO_SELECTION;
     selectedWire = undefined;
     gesture = undefined;
-    void call("asset.load", { ref }).catch((e) => {
-      opened.error = message(e);
-      rebuild();
-    });
+    request(opened);
     rebuild();
     options.requestFrame();
   }

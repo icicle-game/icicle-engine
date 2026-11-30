@@ -410,3 +410,42 @@ test("another Project opened during a drag cancels it, and the pointer still hel
   await h.run("entity.create-empty");
   expect((await h.state()).undo.depth).toBe(1);
 });
+
+test("another Project's main is met once the Editor is there: the last one's cameras never reach it, and its own are read", async () => {
+  const projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1, 0, 0, 0.1, 0];
+  const overrides: JsonObject[] = [];
+  const going = Promise.withResolvers<void>();
+  let z = -5;
+  const h = await projectsEditor(
+    { open: "/work/my-game", started: () => going.promise },
+    {
+      "render.view_info": () => ({
+        views: [
+          {
+            id: "camera-1",
+            window: "main",
+            view: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, z, 1],
+            projection,
+          },
+        ],
+        windows: [],
+      }),
+      "render.set_view_override": (params) => {
+        overrides.push(params);
+        return {};
+      },
+    },
+  );
+  await h.run("viewport.set-camera", { translation: [1, 2, 3], rotation: [0, 0, 0, 1] });
+  await h.frames(2);
+  expect(overrides).toHaveLength(1);
+  z = -8;
+  const opening = h.run("project.open", { path: "/work/other" });
+  await h.frames(6);
+  going.resolve();
+  await opening;
+  await h.frames(6, 0.1);
+  expect(overrides).toHaveLength(1);
+  const camera = (await h.state()).viewports[0]?.camera;
+  expect(camera?.transform.translation.map(Math.round)).toEqual([0, 0, 8]);
+});

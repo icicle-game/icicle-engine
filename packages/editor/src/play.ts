@@ -1,6 +1,6 @@
+import type { AppSession } from "./app-session.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { EDITED_APP } from "./panels.ts";
 import type { EditorState } from "./protocol.ts";
 
 /** The App Play In Editor runs, made from the edited App's World and dropped on Stop. */
@@ -12,8 +12,8 @@ export type PlayState = EditorState["play"];
 const CLOCK_MS = 100;
 
 export interface PlayOptions {
-  /** Calls a method of the App `appId` or of its Host. */
-  readonly call: (appId: string, method: string, params?: unknown) => Promise<unknown>;
+  readonly main: AppSession;
+  readonly game: AppSession;
   /** Hears each change of the Play state or clock. */
   readonly changed: () => void;
   /**
@@ -30,7 +30,7 @@ export interface PlayOptions {
  * Play In Editor: Play makes the Play App from main's World with `host.create_app`, Stop drops it
  * with `host.dispose_app`, leaving main as it was; Pause, Resume and Step drive the Play App.
  */
-export function createPlay({ call, changed, leaving, started, stopped }: PlayOptions) {
+export function createPlay({ main, game, changed, leaving, started, stopped }: PlayOptions) {
   let state: PlayState = "stopped";
   let clock = { time: 0, frame: 0 };
   /** A start or stop under way, which other runs of play.toggle wait out. */
@@ -54,7 +54,7 @@ export function createPlay({ call, changed, leaving, started, stopped }: PlayOpt
     // Not awaited: a Play App that answers no more must still stop.
     void leaving();
     try {
-      await call(EDITED_APP, "host.dispose_app", { appId: PLAY_APP });
+      await main.call("host.dispose_app", { appId: game.id });
     } finally {
       busy = false;
       set("stopped");
@@ -76,9 +76,9 @@ export function createPlay({ call, changed, leaving, started, stopped }: PlayOpt
       if (state === "stopped" || busy || polling || now - polled < CLOCK_MS) return;
       polled = now;
       polling = true;
-      call(PLAY_APP, "app.info", {})
-        .then((info) => {
-          const { time, frame } = info as { time: number; frame: number };
+      game
+        .call("app.info", {})
+        .then(({ time, frame }) => {
           if (state === "stopped" || (time === clock.time && frame === clock.frame)) return;
           clock = { time, frame };
           changed();
@@ -103,10 +103,10 @@ export function createPlay({ call, changed, leaving, started, stopped }: PlayOpt
           busy = true;
           try {
             await leaving();
-            await call(EDITED_APP, "host.create_app", {
-              appId: PLAY_APP,
+            await main.call("host.create_app", {
+              appId: game.id,
               mode: "play",
-              sceneFrom: EDITED_APP,
+              sceneFrom: main.id,
             });
           } finally {
             busy = false;
@@ -125,7 +125,7 @@ export function createPlay({ call, changed, leaving, started, stopped }: PlayOpt
         checked: () => state === "paused",
         async run() {
           const pausing = state === "running";
-          await call(PLAY_APP, pausing ? "app.pause" : "app.resume", {});
+          await game.call(pausing ? "app.pause" : "app.resume", {});
           set(pausing ? "paused" : "running");
           return undefined;
         },
@@ -137,10 +137,10 @@ export function createPlay({ call, changed, leaving, started, stopped }: PlayOpt
         enabled: whilePlaying,
         async run() {
           if (state === "running") {
-            await call(PLAY_APP, "app.pause", {});
+            await game.call("app.pause", {});
             set("paused");
           }
-          const stepped = (await call(PLAY_APP, "app.step", {})) as { time: number; frame: number };
+          const stepped = await game.call("app.step", {});
           clock = { time: stepped.time, frame: stepped.frame };
           changed();
           return undefined;

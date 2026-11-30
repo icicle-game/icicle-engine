@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import { pngPixels } from "../inspector/png.ts";
 
 /** A drawn Thumbnail, and the key its pixels upload under. */
@@ -35,13 +36,11 @@ const SIZE = 128;
 const TRIES = 40;
 
 /**
- * Thumbnails drawn by the edited App's `render.thumbnail` and kept by reference, one drawn at a
- * time; each first requests its Asset with `asset.load`.
+ * Thumbnails drawn by `app`'s `render.thumbnail` and kept by reference until it is replaced, one
+ * drawn at a time; each first requests its Asset with `asset.load`.
  */
-export function createThumbnails(
-  call: (method: string, params: Record<string, unknown>) => Promise<unknown>,
-  drawn: () => void,
-): Thumbnails {
+export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails {
+  const { call } = app;
   const images = new Map<string, Optional<ThumbnailImage>>();
   const queue: string[] = [];
   let busy = false;
@@ -74,7 +73,10 @@ export function createThumbnails(
     if (ref === undefined) return;
     busy = true;
     try {
-      images.set(ref, await draw(ref));
+      const image = await draw(ref);
+      // Forgotten meanwhile, it is drawn again when it is next shown.
+      if (!images.has(ref)) return;
+      images.set(ref, image);
       drawn();
     } catch {
       // Not drawn: the tile keeps its kind's icon.
@@ -83,6 +85,11 @@ export function createThumbnails(
       void next();
     }
   }
+
+  app.onReplaced(() => {
+    images.clear();
+    queue.length = 0;
+  });
 
   return {
     get(ref) {

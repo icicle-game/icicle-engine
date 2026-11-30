@@ -403,7 +403,7 @@ Editor 视口 Panel 里的一格，用编辑器相机显示一个 App 的一个 
 _Avoid_: View, Window, Split, Pane
 
 **Timeline**:
-Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；Edit Mode 下驱动 Pose Preview，并移动、删除、添加 `.ianim` 文件里的关键帧（每次手势一个 Undo Group），Play Mode 下只读跟随 Animation Player。
+Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；移动、删除、添加 `.ianim` 文件里的关键帧（每次手势一个 Undo Group）；Edit Mode 下播放头驱动 Pose Preview，Play 时播放头跟随 Play App 的 Animation Player，`.ianim` 文件仍可编辑（资产是文件，不属于被 Play 的 World），写 Edit App 的 World 的操作（加 Animation Player、指定 Clip、转为可编辑）要等停止。
 _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
 
 **Game View**:

@@ -90,6 +90,11 @@ export interface ProjectEditor {
   readonly sent: Sent[];
   /** An agent's client of the Host's endpoint of the App `appId`. */
   endpoint(appId: string): InspectionClient;
+  /**
+   * Puts an App with the Game's Plugins and `plugins` in `main`'s place, its World carried over, as
+   * `host.rebuild_app` does after the Game's code changed.
+   */
+  rebuildMain(plugins?: readonly Plugin[]): Promise<void>;
   /** The Play App while the Host holds one. */
   play(): Optional<App>;
   /** `n` frames of the Play App's real-time Driver, `dt` seconds apart. */
@@ -133,14 +138,18 @@ export async function projectEditor(
       build: (app) => void app.add(AssetSourceKind, memoryAssetSource("game.files", scenes)),
     }),
   ];
-  const main = await started(
-    createApp({
-      plugins: [InspectionPlugin, TransformPlugin, ...gamePlugins()],
-      mode: "edit",
-      host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, files },
-    }),
+  const startMain = (plugins: readonly Plugin[] = []) =>
+    started(
+      createApp({
+        plugins: [InspectionPlugin, TransformPlugin, ...gamePlugins(), ...plugins],
+        mode: "edit",
+        host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, files },
+      }),
+    );
+  let main = await startMain();
+  const mainClient = createInspectionClient((message, signal) =>
+    serveInspection(main)(message, signal),
   );
-  const mainClient = createInspectionClient(serveInspection(main));
   await mainClient.call("scene.save", { path: "assets/scenes/other.iscene" });
   await mainClient.call("world.apply", {
     ops: [{ op: "spawn", sceneId: "cube", components: { "icicle.Transform": {} } }],
@@ -273,13 +282,24 @@ export async function projectEditor(
   };
   return {
     editor,
-    app: main,
+    get app() {
+      return main;
+    },
     agent,
     tree,
     main: mainClient,
     files,
     sent,
     endpoint: (appId) => createInspectionClient(connect(appId)),
+    async rebuildMain(plugins) {
+      const { scene } = await mainClient.call("scene.save", {});
+      const next = await startMain(plugins);
+      await createInspectionClient(serveInspection(next)).call("scene.load", {
+        scene: scene as Scene,
+        mode: "replace",
+      });
+      main = next;
+    },
     play: () => play,
     playFrames,
     frames,

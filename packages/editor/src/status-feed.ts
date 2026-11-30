@@ -1,8 +1,5 @@
-import type {
-  InspectionClient,
-  InspectionMethods,
-  Optional,
-} from "@icicle-engine/core/protocol-client";
+import type { InspectionMethods, Optional } from "@icicle-engine/core/protocol-client";
+import type { AppSession } from "./app-session.ts";
 
 type DeviceInfo = InspectionMethods["render.device_info"]["result"];
 export type WindowUpscaling =
@@ -59,15 +56,12 @@ function adapterName({ adapter }: DeviceInfo): string {
     .join(" ");
 }
 
-/** A feed of the App behind `client`; `onChange` hears each pull that changed what it shows. */
-export function createStatusFeed(
-  client: InspectionClient,
-  onChange: () => void = () => {},
-): StatusFeed {
+/** A feed of `app`; `onChange` hears each pull that changed what it shows. */
+export function createStatusFeed(app: AppSession, onChange: () => void = () => {}): StatusFeed {
   const none = () => undefined;
-  let instance: Optional<string>;
   let cursor = 0;
-  let device: Optional<DeviceInfo>;
+  /** Counts the Apps that were replaced, so what a pull read of one is dropped. */
+  let era = 0;
   let pulling: Optional<Promise<void>>;
   const shown: { -readonly [K in keyof StatusFeed]: StatusFeed[K] } = {
     errors: 0,
@@ -88,24 +82,15 @@ export function createStatusFeed(
 
   async function read(): Promise<void> {
     const before = JSON.stringify(shown);
-    const info = await client.call("app.info");
-    if (info.instance !== instance) {
-      // Another App took the appId: its log and GPU are its own.
-      instance = info.instance;
-      cursor = 0;
-      device = undefined;
-      shown.errors = 0;
-      shown.warnings = 0;
-      shown.problem = undefined;
-    }
-    const [log, jobs, frame, views, fresh] = await Promise.all([
-      client.call("log.read", { since: cursor, level: "warn" }),
-      client.call("asset.jobs").catch(none),
-      client.call("render.frame_stats").catch(none),
-      client.call("render.view_info").catch(none),
-      device ? undefined : client.call("render.device_info").catch(none),
+    const at = era;
+    const [log, jobs, frame, views, device] = await Promise.all([
+      app.call("log.read", { since: cursor, level: "warn" }),
+      app.call("asset.jobs").catch(none),
+      app.call("render.frame_stats").catch(none),
+      app.call("render.view_info").catch(none),
+      app.once("render.device_info").catch(none),
     ]);
-    device ??= fresh;
+    if (at !== era) return;
     cursor = log.cursor;
     for (const record of log.records) {
       if (record.level === "error") shown.errors++;
@@ -129,5 +114,13 @@ export function createStatusFeed(
     if (JSON.stringify(shown) !== before) onChange();
   }
 
+  // Another App's log is its own.
+  app.onReplaced(() => {
+    era++;
+    cursor = 0;
+    shown.errors = 0;
+    shown.warnings = 0;
+    shown.problem = undefined;
+  });
   return shown;
 }

@@ -114,7 +114,11 @@ export interface ProjectsEditor {
  * `open` names a Project; `host` answers Host Methods beyond `host.project`.
  */
 export async function projectsEditor(
-  options: Omit<EditorPluginOptions, "connect"> & { readonly open?: Optional<string> } = {},
+  options: Omit<EditorPluginOptions, "connect"> & {
+    readonly open?: Optional<string>;
+    /** Awaited once `ProjectSession.open` started the Project's main, before it answers. */
+    readonly started?: Optional<() => Promise<void>>;
+  } = {},
   host: Readonly<Record<string, (params: JsonObject) => unknown>> = {},
   stored: Record<string, JsonObject> = {},
 ): Promise<ProjectsEditor> {
@@ -148,6 +152,7 @@ export async function projectsEditor(
       if (!disk.has(dir)) throw new Error(`"${dir}" has no project.iproject.`);
       await main?.app.dispose();
       await start(dir);
+      await options.started?.();
       return opened(dir);
     },
     async create({ template, name, location }: NewProject) {
@@ -198,7 +203,7 @@ export async function projectsEditor(
     });
   };
   const preferences = memoryPreferences(stored);
-  const { open, ...rest } = options;
+  const { open, started: _, ...rest } = options;
   if (open !== undefined) await start(open);
   const editor = createApp({
     plugins: [

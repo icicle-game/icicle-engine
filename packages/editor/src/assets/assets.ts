@@ -17,6 +17,7 @@ import {
   virtualGrid,
   virtualList,
 } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, QuickPickItem } from "../commands/registry.ts";
 import { placedAsset } from "../dnd/drop-recipes.ts";
@@ -48,8 +49,8 @@ const { Control: CTRL, Alt: ALT } = InputModifier;
 const GAP = 8;
 
 export interface AssetsOptions {
-  /** Calls a method of the edited App. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** The edited App, whose Project's files it shows. */
+  readonly main: AppSession;
   readonly surface: () => Optional<{
     readonly tree: UiTree;
     readonly controller: UiInteractionController;
@@ -112,12 +113,19 @@ function split(path: string): [string, string] {
  * fields, and the `assets.*` Editor Commands that open, make, rename, copy and delete files.
  */
 export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
-  const { call, surface, rebuild, requestFrame } = options;
+  const { surface, rebuild, requestFrame } = options;
+  const { call } = options.main;
   let registry: Optional<CommandRegistry>;
   let paths: readonly string[] = [];
   let table: KindTable = { kinds: [], importers: [] };
   let cursor: Optional<number>;
   let pulling: Optional<Promise<void>>;
+  /** Counts the Apps that were replaced, so what a pull read of one is dropped. */
+  let era = 0;
+  options.main.onReplaced(() => {
+    era++;
+    cursor = undefined;
+  });
   /** Folders made in the Panel that hold no file yet. */
   let made: string[] = [];
   let folder = "";
@@ -130,7 +138,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   let renaming: Optional<string>;
   let focusRename = false;
   let focusFilter = false;
-  let thumbnails = createThumbnails(call, rebuild);
+  const thumbnails = createThumbnails(options.main, rebuild);
 
   const entries = (): AssetEntry[] => entriesIn(paths, folder, text, table, made);
   const isFolder = (path: string) =>
@@ -779,11 +787,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
 
     pull(): Promise<void> {
       pulling ??= (async () => {
+        const at = era;
         if (cursor === undefined) await readTable();
         const changed = (await call(
           "asset.file_changes",
           cursor === undefined ? {} : { since: cursor },
         )) as { paths: string[]; cursor: number };
+        if (at !== era) return;
         const first = cursor === undefined;
         cursor = changed.cursor;
         thumbnails.forget(changed.paths);
@@ -798,7 +808,6 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     reset(): void {
       paths = [];
       made = [];
-      cursor = undefined;
       folder = "";
       view = "grid";
       thumb = THUMB.min;
@@ -806,7 +815,6 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       forward.length = 0;
       text = "";
       selection = NO_SELECTION;
-      thumbnails = createThumbnails(call, rebuild);
       rebuild();
     },
 

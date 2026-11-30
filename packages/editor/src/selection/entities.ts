@@ -78,15 +78,6 @@ async function rereadRows(
   );
 }
 
-/** Reads every Entity's Scene Id, parent and Component names, a page at a time. */
-export async function readEntityIndex(call: Call): Promise<EntityIndex> {
-  const [rows, order] = await Promise.all([
-    readRows(call),
-    call("world.hierarchy", {}) as Promise<{ order: number[] }>,
-  ]);
-  return indexOf(rows, order.order);
-}
-
 function indexOf(rows: ReadonlyMap<number, Row>, order: readonly number[]): EntityIndex {
   const instances = new Set<number>();
   const parent = new Map<number, number>();
@@ -140,53 +131,41 @@ function indexOf(rows: ReadonlyMap<number, Row>, order: readonly number[]): Enti
   };
 }
 
-/** What the index reader follows of an App: its Protocol Cache, or one that took its place. */
-type Followed = Pick<ProtocolCache, "structure" | "touchedSince">;
-
 /**
- * Reads an App's Entity index again once its structure changed, and keeps the last one read.
- * After the first read only the Entities `source` says changed are read again, unless it no
- * longer knows which or another cache took its place.
+ * Reads an App's Entity index again once the structure of its `cache` changed, and keeps the last
+ * one read. After the first read only the Entities the cache says changed are read again, unless
+ * it no longer knows which.
  */
 export function entityIndexReader(
   call: Call,
-  source: () => Followed,
+  cache: Pick<ProtocolCache, "structure" | "touchedSince">,
   changed: () => void,
 ): { index(): Promise<EntityIndex>; readonly last: Optional<EntityIndex> } {
-  let read: Optional<{
-    readonly from: Followed;
-    readonly structure: number;
-    readonly index: Promise<EntityIndex>;
-  }>;
-  /** The rows the last read left, as of `structure` of `from`. */
-  let rows: Optional<{
-    readonly from: Followed;
-    readonly structure: number;
-    readonly map: Map<number, Row>;
-  }>;
+  let read: Optional<{ readonly structure: number; readonly index: Promise<EntityIndex> }>;
+  /** The rows the last read left, as of `structure`. */
+  let rows: Optional<{ readonly structure: number; readonly map: Map<number, Row> }>;
   let last: Optional<EntityIndex>;
-  async function reread(from: Followed, structure: number): Promise<EntityIndex> {
-    const kept = rows?.from === from ? rows : undefined;
-    const touched = kept && from.touchedSince(kept.structure);
+  async function reread(structure: number): Promise<EntityIndex> {
+    const kept = rows;
+    const touched = kept && cache.touchedSince(kept.structure);
     const [map, order] = await Promise.all([
       kept && touched ? rereadRows(call, kept.map, touched).then(() => kept.map) : readRows(call),
       call("world.hierarchy", {}) as Promise<{ order: number[] }>,
     ]);
-    rows = { from, structure, map };
+    rows = { structure, map };
     return indexOf(map, order.order);
   }
   return {
     index() {
-      const from = source();
-      if (read?.from !== from || read.structure !== from.structure) {
+      const { structure } = cache;
+      if (read?.structure !== structure) {
         // One read at a time, so each starts from the rows the one before it left.
         const before = read?.index.catch(() => undefined);
-        const structure = from.structure;
         const index = (async () => {
           await before;
-          return reread(from, structure);
+          return reread(structure);
         })();
-        read = { from, structure, index };
+        read = { structure, index };
         void index.then(
           (i) => {
             last = i;

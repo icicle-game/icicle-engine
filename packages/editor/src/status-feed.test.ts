@@ -1,13 +1,14 @@
 import {
   type App,
   createApp,
-  createInspectionClient,
   InspectionPlugin,
   type JsonValue,
   type Send,
   serveInspection,
 } from "@icicle-engine/core";
 import { afterEach, expect, test } from "vitest";
+import { createAppSession } from "./app-session.ts";
+import { NO_SELECTION } from "./selection/selection.ts";
 import { createStatusFeed } from "./status-feed.ts";
 
 const apps: App[] = [];
@@ -22,6 +23,15 @@ async function started(): Promise<App> {
   return app;
 }
 
+/** A session of the App behind `send`. */
+const sessionOf = (send: Send) =>
+  createAppSession({
+    id: "main",
+    connect: () => send,
+    selection: { current: NO_SELECTION, set() {} },
+    now: () => 0,
+  });
+
 /** `send`, but the methods in `answers` are answered with the given results. */
 function answering(send: Send, answers: Record<string, JsonValue>): Send {
   return async (message, signal) => {
@@ -33,7 +43,7 @@ function answering(send: Send, answers: Record<string, JsonValue>): Send {
 
 test("the status feed counts the App's errors and warnings and keeps the newest of them", async () => {
   const main = await started();
-  const feed = createStatusFeed(createInspectionClient(serveInspection(main)));
+  const feed = createStatusFeed(sessionOf(serveInspection(main)));
   main.log.write("warn", "test", "first warning");
   main.log.write("error", "test", "an error");
   main.log.write("info", "test", "not a problem");
@@ -49,7 +59,9 @@ test("the status feed counts the App's errors and warnings and keeps the newest 
 test("the status feed starts counting again when another App takes the appId", async () => {
   const first = await started();
   let send = serveInspection(first);
-  const feed = createStatusFeed(createInspectionClient((m, s) => send(m, s)));
+  const app = sessionOf((m, s) => send(m, s));
+  const feed = createStatusFeed(app);
+  await app.cache.pull();
   first.log.write("error", "test", "gone with the App");
   await feed.pull();
   expect(feed.errors).toBe(1);
@@ -57,12 +69,13 @@ test("the status feed starts counting again when another App takes the appId", a
   const next = await started();
   next.log.write("warn", "test", "fresh");
   send = serveInspection(next);
+  await app.cache.pull();
   await feed.pull();
   expect([feed.errors, feed.warnings, feed.problem]).toEqual([0, 1, "fresh"]);
 });
 
 test("the status feed reads no jobs, frame rate, GPU or upscaler from an App with nothing to tell", async () => {
-  const feed = createStatusFeed(createInspectionClient(serveInspection(await started())));
+  const feed = createStatusFeed(sessionOf(serveInspection(await started())));
   await feed.pull();
   expect([feed.jobs, feed.fps, feed.gpu, feed.upscaler]).toEqual([
     undefined,
@@ -75,7 +88,7 @@ test("the status feed reads no jobs, frame rate, GPU or upscaler from an App wit
 test("the status feed reads the background jobs, the frame rate, the GPU with its tier and the main Window's upscaler", async () => {
   const main = await started();
   const feed = createStatusFeed(
-    createInspectionClient(
+    sessionOf(
       answering(serveInspection(main), {
         "asset.jobs": { importing: 2, baking: 7, done: 3, failed: [] },
         "render.frame_stats": { completedFps: 59.6, tier: "T1" },
@@ -111,7 +124,7 @@ test("a GPU name keeps its vendor's spelling: NVIDIA GeForce RTX, AMD Radeon RX 
   const main = await started();
   const nameOf = async (vendor: string, device: string) => {
     const feed = createStatusFeed(
-      createInspectionClient(
+      sessionOf(
         answering(serveInspection(main), {
           "render.device_info": {
             adapter: { vendor, architecture: "", device, description: "", fallback: false },
@@ -133,7 +146,7 @@ test("a GPU name keeps its vendor's spelling: NVIDIA GeForce RTX, AMD Radeon RX 
 test("a software adapter is named by its driver and marked as software", async () => {
   const main = await started();
   const feed = createStatusFeed(
-    createInspectionClient(
+    sessionOf(
       answering(serveInspection(main), {
         "render.device_info": {
           adapter: {

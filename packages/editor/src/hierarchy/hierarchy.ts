@@ -17,6 +17,7 @@ import {
   type UiTree,
   virtualList,
 } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, SelectionStore } from "../commands/registry.ts";
 import { hierarchyDnd, insertionLine } from "../dnd/hierarchy.ts";
@@ -29,7 +30,6 @@ import type { MenuEntry, Menus } from "../menus/menu.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { createListSelection } from "../selection/list.ts";
 import { entityRef, NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
-import type { UndoStack } from "../undo.ts";
 import { type HierarchyRow, hierarchyRows, rowKey, shortName } from "./rows.ts";
 
 const TREE = "hierarchy-tree";
@@ -44,12 +44,10 @@ const ALT = 4;
 
 export interface HierarchyOptions {
   readonly selection: SelectionStore;
-  /** The shown App's Entities as last read. */
-  readonly index: () => Optional<EntityIndex>;
-  /** Calls a method of the shown App: the edited App, or the Play App while playing. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-  /** Whether it shows the Play App, where Assets do not drop: a placement writes main. */
-  readonly playing: () => boolean;
+  /** The edited App, which a drop of Assets on the rows writes, so none drops while playing. */
+  readonly main: AppSession;
+  /** The shown App: the edited App, or the Play App while playing. */
+  readonly world: () => AppSession;
   /** Where the Project keeps which rows are open; none keeps it in memory. */
   readonly store?: Optional<LayoutStore>;
   readonly surface: () => Optional<{
@@ -57,8 +55,6 @@ export interface HierarchyOptions {
     readonly controller: UiInteractionController;
   }>;
   readonly menus: Menus;
-  /** What a drop of Assets on the rows groups its placements in. */
-  readonly undo: UndoStack;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
 }
@@ -95,13 +91,24 @@ const renameArgs = schema.object({ entity: schema.string(), name: schema.string(
  * `entity.*` Editor Commands that change them.
  */
 export function createHierarchy(options: HierarchyOptions): Hierarchy {
-  const { selection, surface, rebuild, requestFrame } = options;
+  const { selection, surface, rebuild, requestFrame, main, world } = options;
+  /** The shown App's Entities as last read; read again, which rebuilds the UI, once they changed. */
+  const entities = (): Optional<EntityIndex> => {
+    void world()
+      .index()
+      .catch(() => {});
+    return world().lastIndex;
+  };
   let registry: Optional<CommandRegistry>;
   /** The keys of the rows whose children show. */
   const open = new Set<string>();
   let openVersion = 0;
   /** The keys of the rows Render Hiding keeps out of the Viewport. */
   const hidden = new Set<string>();
+  // The number of an Entity without a Scene Id is another Entity's in another App.
+  main.onReplaced(() => {
+    for (const key of hidden) if (key.startsWith("#")) hidden.delete(key);
+  });
   let text = "";
   let hovered: Optional<string>;
   /** The Scene Id being renamed in place. */
@@ -111,14 +118,14 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   let focusTree = false;
   /** The derived Components, such as GlobalTransform, which the type filter leaves out; once read. */
   let derived: Optional<ReadonlySet<string>>;
-  let readingSchema = false;
+  /** The read of the schema `derived` is from. */
+  let schemaRead: Optional<Promise<unknown>>;
   /** The Entity whose row to focus once it is laid out. */
   let focusRow: Optional<number>;
   /** The Active Entity last seen, so one made Active elsewhere is revealed. */
   let revealed: Nullable<string> = null;
   /** The row to scroll to the middle once it is laid out. */
   let centre: Optional<string>;
-  let lastHidden = "";
   let view: Optional<{
     readonly index: EntityIndex;
     readonly version: number;
@@ -128,7 +135,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   /** The rows shown, as of the last Entity index read. */
   function rows(): readonly HierarchyRow[] {
-    const index = options.index();
+    const index = entities();
     if (!index) return [];
     if (view?.index === index && view.version === openVersion && view.text === text)
       return view.rows;
@@ -185,7 +192,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   /** The drop and dragged rows last drawn, so a frame that changes them builds again. */
   let drawnDrop = "";
   const dropRow = (r: HierarchyRow): DropRow => {
-    const index = options.index();
+    const index = entities();
     return {
       id: r.key,
       depth: r.depth,
@@ -219,8 +226,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         code: "editor.unknown_command",
         message: id,
       },
-    undo: options.undo,
-    assets: () => !options.playing(),
+    undo: main.undo,
+    assets: () => world() === main,
   });
   /** The drop a drag over the rows would make, and the Entities it drags. */
   function dropOver(): {
@@ -242,7 +249,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
    * false while the index does not know it yet.
    */
   function reveal(sceneId: string): boolean {
-    const index = options.index();
+    const index = entities();
     const entity = index?.entityOf(sceneId);
     if (!index || entity === undefined) return false;
     const up: string[] = [];
@@ -265,7 +272,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     const was = renaming;
     if (was === undefined) return;
     renaming = undefined;
-    focusRow = options.index()?.entityOf(was);
+    focusRow = entities()?.entityOf(was);
     if (name !== undefined && name !== was && name !== "")
       void registry?.run("entity.rename", { entity: was, name }, "button", false);
     rebuild();
@@ -506,7 +513,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   /** Opens or folds `r`, with every row below it when `deep`. */
   function toggle(r: HierarchyRow, deep: boolean) {
-    const index = options.index();
+    const index = entities();
     if (!index) return;
     setOpen(deep ? subtree(index, r.entity) : [r.key], r.fold !== "open");
   }
@@ -552,7 +559,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   function toolbar(ctx: BuildContext): UiNode {
     const { t, msg } = ctx;
-    const index = options.index();
+    const index = entities();
     const types = index
       ? [
           ...new Set(
@@ -721,24 +728,20 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     };
   }
 
-  /** Resends Render Hiding when the hidden rows or the Entities below them change. */
+  /** Sends Render Hiding as the hidden rows or the Entities below them change; a Play App gets main's. */
   function syncHidden(index: EntityIndex) {
-    const entities = [...hidden].flatMap((key) => {
+    const hides = [...hidden].flatMap((key) => {
       const e = key.startsWith("#") ? Number(key.slice(1)) : index.entityOf(key);
       if (e === undefined) return [];
       const below = (x: number): number[] => [x, ...index.childrenOf(x).flatMap(below)];
       return below(e);
     });
-    // The Play App starts with nothing hidden, so Play sends it the rows hidden in main.
-    const sent = JSON.stringify([options.playing(), entities]);
-    if (sent === lastHidden) return;
-    lastHidden = sent;
-    void options.call("render.set_hidden", { entities }).catch(() => {});
+    world().sync("hidden", "render.set_hidden", { entities: hides });
   }
 
   /** The top-most of the selected Entities, each with whatever is below it, in Hierarchy order. */
   function topMost(ids: readonly string[]): string[] {
-    const index = options.index();
+    const index = entities();
     if (!index) return [...ids];
     const chosen = new Set(ids.flatMap((id) => index.entityOf(id) ?? []));
     return index.order.flatMap((e) => {
@@ -751,7 +754,6 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   const hierarchy: Hierarchy = {
     async load(): Promise<void> {
-      derived = undefined;
       open.clear();
       openVersion++;
       const stored = await options.store?.read().catch(() => undefined);
@@ -777,7 +779,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       const focused = s !== undefined && s.controller.focusedPanel(s.tree) === PANEL;
       const filtered = text.trim() !== "";
       const body: UiNode =
-        options.index() === undefined
+        entities() === undefined
           ? { key: "hierarchy-empty", style: { flexGrow: 1 } }
           : shown.length === 0
             ? empty(ctx, filtered ? msg.hierarchy.noMatches : msg.hierarchy.empty, !filtered)
@@ -857,7 +859,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
     frame(): void {
       const s = surface();
-      const index = options.index();
+      const index = entities();
       if (!s || !index) return;
       // A drag over the rows draws its insertion line, its target row and its dimmed sources.
       const { drop, dragged } = dropOver();
@@ -892,22 +894,24 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         s.controller.focus(s.tree, tree.id);
         focusTree = false;
       }
-      if (derived === undefined && !readingSchema) {
-        readingSchema = true;
-        void options
-          .call("registry.schema", {})
-          .then((read) => {
-            const components = (read as { components: Record<string, JsonObject> }).components;
+      const read = world().once("registry.schema");
+      if (read !== schemaRead) {
+        schemaRead = read;
+        void read.then(
+          ({ components }) => {
+            if (read !== schemaRead) return;
             derived = new Set(
               Object.keys(components).filter(
-                (c) => (components[c]?.["x-icicle"] as Optional<JsonObject>)?.derived === true,
+                (c) =>
+                  ((components[c] as JsonObject)["x-icicle"] as Optional<JsonObject>)?.derived ===
+                  true,
               ),
             );
-          })
-          .catch(() => {})
-          .finally(() => {
-            readingSchema = false;
-          });
+          },
+          () => {
+            if (read === schemaRead) schemaRead = undefined;
+          },
+        );
       }
       if (focusFilter) {
         const box = s.tree.findKey(FILTER);

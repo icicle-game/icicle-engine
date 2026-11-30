@@ -1,17 +1,16 @@
 import { type Optional, schema } from "@icicle-engine/core";
 import { icon, type UiInteractionController, type UiNode, type UiTree } from "@icicle-engine/ui";
+import { type AppSession, STATS_MS } from "./app-session.ts";
 import type { BuildContext } from "./build-context.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { EDITED_APP } from "./panels.ts";
-import { PLAY_APP, type PlayState } from "./play.ts";
+import type { PlayState } from "./play.ts";
 import {
   chromeButton,
   chromeGroup,
   type FrameStats,
   frameStatsReader,
   playEdge,
-  STATS_MS,
   statsPanel,
 } from "./viewport/viewport.ts";
 
@@ -62,8 +61,8 @@ const sizeLabel = (m: Messages, size: GameSize): string => {
 
 export interface GameViewOptions {
   readonly play: () => PlayState;
-  /** Calls a method of the App `appId` or of its Host. */
-  readonly call: (appId: string, method: string, params?: unknown) => Promise<unknown>;
+  readonly main: AppSession;
+  readonly game: AppSession;
   readonly surface: () => Optional<{
     readonly tree: UiTree;
     readonly controller: UiInteractionController;
@@ -75,18 +74,16 @@ export interface GameViewOptions {
  * The Game Panel: the Play App's main Window as its picture at the size and scale picked, and a
  * press on it handing the native window's input to the game until the Host gives it back.
  */
-export function createGameView({ play, call, surface, rebuild }: GameViewOptions) {
+export function createGameView({ play, main, game, surface, rebuild }: GameViewOptions) {
   let size: GameSize = "free";
   let scale = 1;
   let inputToGame = false;
   let box = { width: 0, height: 0 };
-  /** The Window size last sent, so it is sent again only when it changes. */
-  let sent = "";
   let polled = Number.NEGATIVE_INFINITY;
   let showStats = false;
   let stats: Optional<FrameStats>;
   let statsAt = Number.NEGATIVE_INFINITY;
-  const readStats = frameStatsReader((method, params) => call(PLAY_APP, method, params));
+  const readStats = frameStatsReader(game.call);
   let registry: Optional<CommandRegistry>;
   const run = (id: string) => void registry?.run(id, undefined, "button", true);
 
@@ -106,7 +103,8 @@ export function createGameView({ play, call, surface, rebuild }: GameViewOptions
       width: picture.width * k,
       height: picture.height * k,
     };
-    call(EDITED_APP, "host.set_input_focus", { appId: PLAY_APP, window: "main", rect })
+    main
+      .call("host.set_input_focus", { appId: game.id, window: "main", rect })
       .then(() => {
         inputToGame = true;
         polled = Number.NEGATIVE_INFINITY;
@@ -203,7 +201,7 @@ export function createGameView({ play, call, surface, rebuild }: GameViewOptions
             name: msg.panels.game,
             focusable: true,
             defaultFocus: true,
-            image: { source: { windowTexture: { app: PLAY_APP, window: "main" } }, fit: "cover" },
+            image: { source: { windowTexture: { app: game.id, window: "main" } }, fit: "cover" },
             style: {
               position: "relative",
               width,
@@ -286,7 +284,6 @@ export function createGameView({ play, call, surface, rebuild }: GameViewOptions
      */
     frame(now: number): void {
       if (play() === "stopped") {
-        sent = "";
         if (inputToGame) {
           inputToGame = false;
           rebuild();
@@ -299,13 +296,8 @@ export function createGameView({ play, call, surface, rebuild }: GameViewOptions
         rebuild();
       }
       const [width, height] = fit().window;
-      const key = `${width}x${height}`;
-      if (area && width > 0 && height > 0 && key !== sent) {
-        sent = key;
-        void call(PLAY_APP, "render.set_window_size", { window: "main", width, height }).catch(
-          () => {},
-        );
-      }
+      if (area && width > 0 && height > 0)
+        game.sync("size:main", "render.set_window_size", { window: "main", width, height });
       if (showStats && now - statsAt >= STATS_MS) {
         statsAt = now;
         void readStats().then((next) => {
@@ -316,10 +308,10 @@ export function createGameView({ play, call, surface, rebuild }: GameViewOptions
       }
       if (!inputToGame || now - polled < FOCUS_MS) return;
       polled = now;
-      call(EDITED_APP, "host.window", {})
-        .then((window) => {
-          const focus = (window as { inputFocus?: Optional<{ appId: string }> }).inputFocus;
-          if (focus?.appId === PLAY_APP) return;
+      main
+        .call("host.window", {})
+        .then(({ inputFocus }) => {
+          if (inputFocus?.appId === game.id) return;
           inputToGame = false;
           rebuild();
         })

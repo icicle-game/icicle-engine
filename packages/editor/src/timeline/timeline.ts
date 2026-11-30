@@ -19,13 +19,13 @@ import {
   type UiWheelEvent,
   virtualList,
 } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { EDITED_APP } from "../panels.ts";
 import type { Selection } from "../selection/selection.ts";
-import type { UndoGesture, UndoStack } from "../undo.ts";
+import type { UndoGesture } from "../undo.ts";
 import { type ClipData, deleteKeys, insertKeys, type KeyRef, moveKeys } from "./keys.ts";
 import {
   FPS,
@@ -55,14 +55,13 @@ const SHIFT = 1;
 const CTRL = 2;
 
 export interface TimelineOptions {
-  /** Calls a method of the edited App. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** The edited App, whose clip files it edits. */
+  readonly main: AppSession;
+  /** The Play App, whose Animation Player the playhead follows while playing. */
+  readonly game: AppSession;
   readonly selection: () => Selection;
-  readonly undo: UndoStack;
   /** Whether the edited App's Game is playing, when there is no pose preview. */
   readonly playing: () => boolean;
-  /** Calls a method of the Play App, whose Animation Player the playhead follows while playing. */
-  readonly game: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   readonly surface: () => Optional<{
     readonly tree: UiTree;
     readonly controller: UiInteractionController;
@@ -163,7 +162,8 @@ const isKind = (e: unknown, kind: string) => e instanceof IcicleError && e.kind 
  * pan, and key edits written to the clip's `.ianim` file as Undo Groups.
  */
 export function createTimeline(options: TimelineOptions): Timeline {
-  const { call, surface, rebuild, requestFrame, undo } = options;
+  const { surface, rebuild, requestFrame, main } = options;
+  const { call, undo } = main;
   let registry: Optional<CommandRegistry>;
   let target: Target = { kind: "none" };
   /** What the Selection and the Undo Stack were when the target was last read. */
@@ -286,6 +286,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     playing = false;
     time = 0;
     clipState = "loading";
+    poseDue = false;
     if (ref !== undefined) void load(ref);
   }
 
@@ -384,8 +385,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (following || target.kind !== "player" || !clip) return;
     const ref = clip;
     following = true;
-    void options
-      .game("world.get_components", { entity: target.player, components: [PLAYER] })
+    void options.game
+      .call("world.get_components", { entity: target.player, components: [PLAYER] })
       .then(
         (read) => {
           const p = (read as { components: JsonObject }).components[PLAYER] as Optional<{
@@ -601,11 +602,13 @@ export function createTimeline(options: TimelineOptions): Timeline {
     selected = g.keys;
     previewDue = undefined;
     // The file never changed; reading it again ends the preview of the moved keys.
-    const reloaded = call("asset.reload", { ref: clip }).catch(() => {});
-    void reloaded.then(() => {
-      reloading = true;
-      pose();
-    });
+    if (clip !== undefined)
+      void call("asset.reload", { ref: clip })
+        .catch(() => {})
+        .then(() => {
+          reloading = true;
+          pose();
+        });
     rebuild();
   }
 
@@ -1056,6 +1059,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   // ---- Commands ----
 
+  /** What writes main's World waits for Stop: the Panels show the Play App's meanwhile. */
+  const needsStop = () =>
+    options.playing() ? (m: Messages) => m.commands.availableWhileNotPlaying : undefined;
   const needsClip = () =>
     data === undefined ? (m: Messages) => m.timeline.noClipShown : undefined;
   const needsEdit = () =>
@@ -1080,9 +1086,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       id: "timeline.toggle-playback",
       title: (m) => m.commands.timelineTogglePlayback,
       icon: "play",
-      enabled: () =>
-        needsClip() ??
-        (options.playing() ? (m: Messages) => m.commands.availableWhileNotPlaying : undefined),
+      enabled: () => needsClip() ?? needsStop(),
       checked: () => playing,
       run() {
         playing = !playing;
@@ -1156,9 +1160,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         const before = data;
         if (!before || !clip) return;
         const channels = rows.size > 0 ? [...rows] : before.channels.map((_, i) => i);
-        const read = (await call("animation.clip_channels", { clip, at: time })) as {
-          channels: { value?: Optional<readonly number[]> }[];
-        };
+        const read = await call("animation.clip_channels", { clip, at: time });
         const values = channels.map((c) => read.channels[c]?.value ?? []);
         await commit(before, insertKeys(before, channels, snap(time), values));
       },
@@ -1206,6 +1208,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       id: "timeline.make-editable",
       title: (m) => m.commands.timelineMakeEditable,
       enabled: () =>
+        needsStop() ??
         needsClip() ??
         (clip !== undefined && authored(clip) ? (m: Messages) => m.timeline.readOnly : undefined),
       async run(ctx) {
@@ -1235,7 +1238,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         })) as { components: JsonObject };
         const slots = (read.components[PLAYER] as { clip: (string | null)[] }).clip;
         if (slots.includes(ref)) {
-          await ctx.call(EDITED_APP, "world.mutate_components", {
+          await ctx.call(main.id, "world.mutate_components", {
             entity: player,
             components: { [PLAYER]: { clip: slots.map((c) => (c === ref ? next : c)) } },
           });
@@ -1249,10 +1252,11 @@ export function createTimeline(options: TimelineOptions): Timeline {
       id: "timeline.add-player",
       title: (m) => m.commands.timelineAddPlayer,
       enabled: () =>
-        target.kind === "no-player" ? undefined : (m: Messages) => m.timeline.hasPlayer,
+        needsStop() ??
+        (target.kind === "no-player" ? undefined : (m: Messages) => m.timeline.hasPlayer),
       async run(ctx) {
         if (target.kind !== "no-player") return;
-        await ctx.call(EDITED_APP, "world.insert_components", {
+        await ctx.call(main.id, "world.insert_components", {
           entity: target.entity,
           components: { [PLAYER]: {} },
         });
@@ -1264,7 +1268,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
       title: (m) => m.commands.timelineAssignClip,
       params: clipArgs,
       enabled: () =>
-        target.kind === "player" ? undefined : (m: Messages) => m.timeline.noPlayerShown,
+        needsStop() ??
+        (target.kind === "player" ? undefined : (m: Messages) => m.timeline.noPlayerShown),
       async ask(ctx: CommandContext) {
         const items = await projectClips();
         return ctx.quickPick({
@@ -1289,7 +1294,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
           0,
           p.clip.findIndex((c) => !c),
         );
-        await ctx.call(EDITED_APP, "world.mutate_components", {
+        await ctx.call(main.id, "world.mutate_components", {
           entity: player,
           components: {
             [PLAYER]: {
@@ -1316,6 +1321,14 @@ export function createTimeline(options: TimelineOptions): Timeline {
     }
     return clips;
   }
+
+  // Another App shows no pose, and has loaded or reloaded nothing yet.
+  main.onReplaced(() => {
+    reloading = false;
+    if (!posed) return;
+    posed = false;
+    pose();
+  });
 
   return {
     build(ctx: BuildContext): UiNode {

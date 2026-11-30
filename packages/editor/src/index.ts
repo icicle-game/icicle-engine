@@ -1,5 +1,4 @@
 export type { BuildContext } from "./build-context.ts";
-export { createProtocolCache, type ProtocolCache } from "./cache.ts";
 export {
   type CommandContext,
   type CommandOutcome,

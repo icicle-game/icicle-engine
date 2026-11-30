@@ -23,18 +23,16 @@ import {
   type UiStyle,
   type UiTree,
 } from "@icicle-engine/ui";
+import { type AppSession, STATS_MS } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandRegistry } from "../commands/registry.ts";
 import { groundPoint } from "../dnd/drop-point.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { EDITED_APP } from "../panels.ts";
-import { PLAY_APP } from "../play.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import type { EditorState } from "../protocol.ts";
-import type { EntityIndex } from "../selection/entities.ts";
 import { boxed, clicked, entityRef, type Selection } from "../selection/selection.ts";
-import type { UndoGesture, UndoLabel, UndoStack } from "../undo.ts";
+import type { UndoGesture, UndoLabel } from "../undo.ts";
 import {
   type Box,
   cameraFromPose,
@@ -164,8 +162,6 @@ const SPEED_RANGE = [0.05, 200] as const;
 export const DEFAULT_SPEED = 4;
 /** Logical pixels a press moves before it is a drag rather than a click. */
 const CLICK_SLOP = 4;
-/** Milliseconds between two reads of the frame stats. */
-export const STATS_MS = 250;
 /** Cell sizes, in logical pixels, below which the tool groups fold into overflow buttons. */
 const NARROW = 640;
 const NARROWER = 520;
@@ -185,20 +181,10 @@ export type ViewportState = Pick<
 >;
 
 export interface ViewportOptions {
-  /** Calls a method of the App `appId`; the answer, or a rejection. */
-  readonly call: (
-    appId: string,
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<unknown>;
+  readonly main: AppSession;
+  readonly game: AppSession;
   /** The Selection, by Scene Id. */
   readonly selection: () => Selection;
-  /** The shown App's Entities as of its last structural change. */
-  readonly index: () => Promise<EntityIndex>;
-  /** The index last read, for the outlines; nothing before the first read. */
-  readonly lastIndex: () => Optional<EntityIndex>;
-  /** Every live Entity of the shown App. */
-  readonly entities: () => readonly number[];
   /** The Editor's UI, once started. */
   readonly surface: () => Optional<{
     readonly tree: UiTree;
@@ -253,9 +239,8 @@ type Selected = Target & { readonly id: string; readonly nested: boolean };
 interface Grab {
   readonly cell: number;
   readonly drag: Drag;
-  /** The App it writes, and its Undo Groups. */
-  readonly app: string;
-  readonly undo: UndoStack;
+  /** The App it writes. */
+  readonly app: AppSession;
   /** What its Undo Group is called. */
   readonly title: UndoLabel;
   readonly group: UndoGesture;
@@ -485,10 +470,11 @@ export function chromeButton(t: DesignTokens, spec: ChromeButton): UiNode {
  * the highlight layers and ground grid, and the floating tool groups over the picture.
  */
 export function createViewport(options: ViewportOptions) {
+  const { main, game } = options;
   /** The App the cells show: the edited App, or the Play App while playing. */
-  let app: string = EDITED_APP;
-  const call = (method: string, params: Record<string, unknown>) =>
-    options.call(app, method, params);
+  let app = main;
+  const call = (method: string, params: Record<string, unknown>): Promise<unknown> =>
+    app.call(method, params);
   let registry: Optional<CommandRegistry>;
   let theme: Optional<DesignTokens>;
   let tool: ViewportTool = "move";
@@ -552,26 +538,19 @@ export function createViewport(options: ViewportOptions) {
   const warnings: { software?: Optional<string>; upscaler?: Optional<string> } = {};
   let stats: Optional<FrameStats>;
   let statsAt = -Infinity;
+  /** Counts the Apps shown, so a read of one before is dropped. */
+  let reads = 0;
   let readStats = frameStatsReader(call);
   /** The size class of the focused cell last laid out. */
   let fold = { narrow: 0, short: false };
-  /** The last params of each kind of call, so each is sent only when it changes. */
-  let synced = new Map<string, string>();
-  let added = new Set<string>(["main"]);
   /** The edited App's cells while playing, which Stop puts back. */
   let editing: Optional<{ cells: Cell[]; count: CellCount; focused: number }>;
 
-  const appWindows = (): readonly string[] => (app === EDITED_APP ? WINDOWS : PLAY_WINDOWS);
+  const appWindows = (): readonly string[] => (app === main ? WINDOWS : PLAY_WINDOWS);
   const windowOf = (i: number) => appWindows()[i] as string;
   const windows = () => appWindows().slice(0, count);
-  const send = (method: string, params: Record<string, unknown>) =>
-    void call(method, params).catch(() => {});
-  const sync = (key: string, method: string, params: Record<string, unknown>) => {
-    const text = JSON.stringify(params);
-    if (synced.get(key) === text) return;
-    synced.set(key, text);
-    send(method, params);
-  };
+  /** Whether `of` has the Window: each has main, and one the Viewport added was sent its size. */
+  const has = (of: AppSession, window: string) => window === "main" || of.synced(`size:${window}`);
   const run = (id: string, args?: JsonValue) => void registry?.run(id, args, "button", true);
   const focusCamera = () => cells[focused]?.camera;
   const setCamera = (i: number, camera: EditorCamera) => {
@@ -590,20 +569,14 @@ export function createViewport(options: ViewportOptions) {
    * main's Windows stop drawing meanwhile, and Stop puts main's cells back as they were.
    */
   function follow() {
-    const next = options.play() === "stopped" ? EDITED_APP : PLAY_APP;
+    const next = options.play() === "stopped" ? main : game;
     if (next === app) return;
-    if (next === PLAY_APP) {
-      for (const window of added) {
-        void options
-          .call(EDITED_APP, "render.set_enabled", { window, enabled: false })
-          .catch(() => {});
-      }
+    if (next === game) {
       const from = cells[focused] as Cell;
       editing = { cells: cells.map((c) => ({ ...c })), count, focused };
       cells[0] = { camera: from.camera, perspective: from.perspective, mode: from.mode };
       count = 1;
       focused = 0;
-      added = new Set();
     } else {
       if (editing) {
         editing.cells.forEach((c, i) => {
@@ -613,13 +586,14 @@ export function createViewport(options: ViewportOptions) {
         focused = editing.focused;
       }
       editing = undefined;
-      added = new Set(["main"]);
-      void options
-        .call(EDITED_APP, "render.set_enabled", { window: "main", enabled: true })
-        .catch(() => {});
     }
     app = next;
-    synced = new Map();
+    forget();
+    options.rebuild();
+  }
+  /** Forgets what was read of the App shown, which is another one now. */
+  function forget() {
+    reads++;
     targets = [];
     boxCenter = undefined;
     readFor = "";
@@ -634,6 +608,24 @@ export function createViewport(options: ViewportOptions) {
     stats = undefined;
     statsAt = -Infinity;
     readStats = frameStatsReader(call);
+  }
+  let deviceDue = true;
+  for (const shown of [main, game]) {
+    shown.onReplaced(() => {
+      if (shown === main) deviceDue = true;
+      if (shown === app) forget();
+    });
+  }
+  /** Reads main's GPU, for the warning markers. */
+  async function readDevice() {
+    deviceDue = false;
+    const device = (await main.once("render.device_info").catch(() => undefined)) as Optional<{
+      adapter: { description: string; device: string; fallback: boolean };
+    }>;
+    if (deviceDue) return;
+    warnings.software = device?.adapter.fallback
+      ? device.adapter.description || device.adapter.device || "WebGPU"
+      : undefined;
     options.rebuild();
   }
 
@@ -700,7 +692,7 @@ export function createViewport(options: ViewportOptions) {
   async function readSelected() {
     if (readingSelected || grab || tool === "select") return;
     const { ids: chosen, active: chosenActive } = options.selection();
-    const key = JSON.stringify([app, chosen, chosenActive, pivot, changes]);
+    const key = JSON.stringify([app.id, chosen, chosenActive, pivot, changes]);
     if (key === readFor) return;
     readFor = key;
     readingSelected = true;
@@ -715,7 +707,7 @@ export function createViewport(options: ViewportOptions) {
     const ids = activeLast(options.selection());
     /** Whether an ancestor of `id` is selected too. */
     const nested = async (id: string) => {
-      const index = await options.index().catch(() => undefined);
+      const index = await app.index().catch(() => undefined);
       const e = index?.entityOf(id);
       for (
         let a = e === undefined ? e : index?.parentOf(e);
@@ -781,17 +773,15 @@ export function createViewport(options: ViewportOptions) {
     if (grab || !shown || !view || !handle || !registry) return false;
     const drag = startDrag(shown, handle, view.lens, ...view.at(x, y), view.scale);
     if (!drag) return false;
-    const { undo, world } = registry.context("button", true);
     // Play just started or stopped, and the cells still show the other App.
-    if (world !== app) return false;
+    if (registry.context("button", true).world !== app.id) return false;
     const { title } = TOOL_INFO[tool];
     const g: Grab = {
       cell: i,
       drag,
       app,
-      undo,
       title,
-      group: undo.begin(title, {
+      group: app.undo.begin(title, {
         async stop() {
           g.state = "cancelled";
           await g.busy;
@@ -820,7 +810,7 @@ export function createViewport(options: ViewportOptions) {
    */
   async function duplicate(g: Grab) {
     try {
-      const index = await options.index();
+      const index = await g.app.index();
       const subtree = (e: number): number[] => [e, ...index.childrenOf(e).flatMap(subtree)];
       const nested = g.starts.filter((s) => s.nested);
       const copyOf = new Map<string, string>();
@@ -835,18 +825,16 @@ export function createViewport(options: ViewportOptions) {
         if (nested.length === 0 || root === undefined) continue;
         // The copy's subtree lies in Hierarchy order as the original's does.
         const original = subtree(root);
-        const { order } = (await options.call(g.app, "world.hierarchy", {})) as {
-          order: number[];
-        };
+        const { order } = await g.app.call("world.hierarchy", {});
         const at = order.indexOf(copy.entity);
         for (const n of nested) {
           const k = original.indexOf(index.entityOf(n.id) ?? -1);
           const e = order[at + k];
           if (k <= 0 || at < 0 || e === undefined) continue;
-          const { sceneId } = (await options.call(g.app, "world.get_components", {
+          const { sceneId } = await g.app.call("world.get_components", {
             entity: e,
             components: [],
-          })) as { sceneId?: Optional<string> };
+          });
           if (sceneId !== undefined) copyOf.set(n.id, sceneId);
         }
       }
@@ -900,7 +888,7 @@ export function createViewport(options: ViewportOptions) {
   }
   /** A write of the drag to its App, in its Undo Group. */
   async function write(g: Grab, method: string, params: Record<string, unknown>) {
-    const result = await options.call(g.app, method, params);
+    const result = await g.app.call(method, params);
     g.group.record(result as Applied);
     return result;
   }
@@ -941,7 +929,7 @@ export function createViewport(options: ViewportOptions) {
   /** Ends the drag: its last change is written before its Undo Group closes. */
   async function releaseGrab(g: Grab): Promise<void> {
     g.state = "released";
-    const written = g.undo.group(g.title, async (group) => {
+    const written = g.app.undo.group(g.title, async (group) => {
       await g.busy;
       if (g.state === "cancelled") return group.cancel();
       return sendChange(g);
@@ -974,7 +962,7 @@ export function createViewport(options: ViewportOptions) {
     drill = false,
     byNumber = false,
   ): Promise<string[]> {
-    const index = await options.index().catch(() => undefined);
+    const index = await app.index().catch(() => undefined);
     const first = hits[0]?.entity;
     if (drill && index && typeof first === "number" && index.promoted(first) !== first) {
       drilled = index.promoted(first);
@@ -992,7 +980,7 @@ export function createViewport(options: ViewportOptions) {
   }
   /** The Entities to outline or frame for `ids`: each, and the subtree of a Scene Instance. */
   function drawn(ids: readonly string[]): (string | number)[] {
-    const index = options.lastIndex();
+    const index = app.lastIndex;
     return ids.flatMap((id) => {
       const entity = index?.entityOf(id);
       return [entityRef(id), ...(entity === undefined ? [] : (index?.derived(entity) ?? []))];
@@ -1068,7 +1056,7 @@ export function createViewport(options: ViewportOptions) {
     }).catch(() => undefined)) as Optional<Picked | null>;
     hoverPicking = false;
     // Outlines what a click there selects: the Scene Instance the hit is in, unless drilled into.
-    const index = options.lastIndex();
+    const index = app.lastIndex;
     const e = hit?.entity;
     let root = typeof e === "number" ? (index?.promoted(e) ?? e) : undefined;
     if (root === drilled) root = e ?? undefined;
@@ -1111,6 +1099,7 @@ export function createViewport(options: ViewportOptions) {
     if (reading || now - viewAt < STATS_MS) return;
     reading = true;
     viewAt = now;
+    const at = reads;
     const info = (await call("render.view_info", {}).catch(() => undefined)) as Optional<{
       views: {
         window: string | null;
@@ -1122,7 +1111,7 @@ export function createViewport(options: ViewportOptions) {
     }>;
     reading = false;
     const view = info?.views.find((v) => v.window === "main");
-    if (!view || cells[0]?.camera) return;
+    if (!view || cells[0]?.camera || at !== reads) return;
     adopt(0, { ...cameraFromView(view.view, view.projection), speed: defaultSpeed });
     const upscaling = info?.windows.find((w) => w.id === "main")?.upscaling;
     if (upscaling?.enabled && (view.upscaler?.backend ?? "none") === "none") {
@@ -1137,6 +1126,13 @@ export function createViewport(options: ViewportOptions) {
     const t = theme;
     if (!s || !t) return;
     const shown = windows();
+    // main draws nothing meanwhile, nor does an App that takes its place.
+    if (app !== main) {
+      for (const window of WINDOWS) {
+        if (!has(main, window)) continue;
+        main.sync(`enabled:${window}`, "render.set_enabled", { window, enabled: false });
+      }
+    }
     appWindows().forEach((window, i) => {
       const entry = s.tree.findKey(`viewport-cell-${i}`);
       const visible = i < count && entry !== undefined;
@@ -1149,26 +1145,28 @@ export function createViewport(options: ViewportOptions) {
           s.tree.scale,
         );
         if (width > 0 && height > 0) {
-          if (!added.has(window)) {
-            added.add(window);
-            synced.set(`size:${window}`, JSON.stringify({ window, width, height }));
-            send("render.add_window", { window, width, height });
+          const size = { window, width, height };
+          if (!has(app, window)) {
+            app.assume(`size:${window}`, size);
+            app.sync(`add:${window}`, "render.add_window", size);
           }
-          sync(`size:${window}`, "render.set_window_size", { window, width, height });
+          app.sync(`size:${window}`, "render.set_window_size", size);
         }
       }
-      if (!added.has(window)) return;
-      if (window !== "main")
-        sync(`enabled:${window}`, "render.set_enabled", { window, enabled: visible });
+      if (!has(app, window)) return;
+      // main's main Window draws whether its cell shows or not; only Play disabled it.
+      const enabled = `enabled:${window}`;
+      if (window !== "main" || app.synced(enabled))
+        app.sync(enabled, "render.set_enabled", { window, enabled: window === "main" || visible });
       const cell = cells[i] as Cell;
       if (cell.camera) {
-        sync(`camera:${window}`, "render.set_view_override", {
+        app.sync(`camera:${window}`, "render.set_view_override", {
           window,
           override: viewOverride(cell.camera),
         });
       }
-      sync(`mode:${window}`, "render.set_view_mode", { window, mode: cell.mode });
-      sync(`grid:${window}`, "render.set_grid", {
+      app.sync(`mode:${window}`, "render.set_view_mode", { window, mode: cell.mode });
+      app.sync(`grid:${window}`, "render.set_grid", {
         window,
         grid: show.grid ? { plane: "xz" } : null,
       });
@@ -1182,10 +1180,10 @@ export function createViewport(options: ViewportOptions) {
       center: [...GIZMO_CENTER],
     };
     appWindows().forEach((window, i) => {
-      if (!added.has(window)) return;
+      if (!has(app, window)) return;
       const view = g && i < count ? lensOf(i) : undefined;
       const handle = grab ? grab.drag.handle : hot?.cell === i ? hot.handle : undefined;
-      sync(`gizmo:${window}`, "render.debug_draw", {
+      app.sync(`gizmo:${window}`, "render.debug_draw", {
         layer: `editor.gizmo:${window}`,
         shapes:
           g && view ? gizmoShapes(g, view.lens, view.scale, colors, handle, grab?.drag) : null,
@@ -1196,21 +1194,21 @@ export function createViewport(options: ViewportOptions) {
     const color = t.color.viewport;
     const { ids, active } = options.selection();
     const outlined = (of: readonly string[]) => (show.outline ? drawn(of) : []);
-    sync("highlight:hover", "render.set_highlight", {
+    app.sync("highlight:hover", "render.set_highlight", {
       entities: [...hovered],
       layer: "hover",
       order: 0,
       color: [...linearColor(color.hover)],
       windows: shown,
     });
-    sync("highlight:selection", "render.set_highlight", {
+    app.sync("highlight:selection", "render.set_highlight", {
       entities: outlined(ids),
       layer: "selection",
       order: 1,
       color: [...linearColor(color.selection)],
       windows: shown,
     });
-    sync("highlight:active", "render.set_highlight", {
+    app.sync("highlight:active", "render.set_highlight", {
       entities: outlined(active === null ? [] : [active]),
       layer: "active",
       order: 2,
@@ -1221,10 +1219,8 @@ export function createViewport(options: ViewportOptions) {
 
   /** The cell's camera as it is before a call changes it, so its first change shows. */
   function adopt(i: number, camera: EditorCamera) {
-    synced.set(
-      `camera:${windowOf(i)}`,
-      JSON.stringify({ window: windowOf(i), override: viewOverride(camera) }),
-    );
+    const window = windowOf(i);
+    app.assume(`camera:${window}`, { window, override: viewOverride(camera) });
     (cells[i] as Cell).camera = camera;
   }
 
@@ -1699,7 +1695,7 @@ export function createViewport(options: ViewportOptions) {
       ...(isFocused && { defaultFocus: true }),
       // `cover` keeps the picture filling its box while a new Window size is on its way.
       image: {
-        source: { windowTexture: { app, window: windowOf(i) } },
+        source: { windowTexture: { app: app.id, window: windowOf(i) } },
         fit: "cover",
       },
       style: {
@@ -1721,7 +1717,7 @@ export function createViewport(options: ViewportOptions) {
         },
       },
       // A drop places into main, which the Play App's picture does not show.
-      ...(options.drop && app === EDITED_APP && { drop: options.drop(i) }),
+      ...(options.drop && app === main && { drop: options.drop(i) }),
       onPointerDown: (e) => pointerDown(i, e),
       onDrag: (e) => (grab ? dragGrab(e.x, e.y, e.modifiers) : drag(e.x, e.y, e.dx, e.dy)),
       onPointerUp: () => pointerUp(),
@@ -1894,18 +1890,6 @@ export function createViewport(options: ViewportOptions) {
   }
 
   return {
-    /** Reads the camera each View of main shows, the GPU and the upscaler, and sets the ground grid. */
-    /** Reads the GPU, for the warning markers, and main's camera. */
-    async start(): Promise<void> {
-      const device = (await call("render.device_info", {}).catch(() => undefined)) as Optional<{
-        adapter: { description: string; device: string; fallback: boolean };
-      }>;
-      if (device?.adapter.fallback) {
-        warnings.software = device.adapter.description || device.adapter.device || "WebGPU";
-      }
-      await readMain(0);
-    },
-
     /**
      * Takes the stored defaults from the settings' `[viewport]` table, at start and on each edit of
      * it, only the keys that changed since the last read or write; a wrong value is left out, and
@@ -1943,27 +1927,20 @@ export function createViewport(options: ViewportOptions) {
       options.requestFrame();
     },
 
-    /** Forgets what it sent to and read from `main`, which is now another App, and starts over. */
-    reset(): Promise<void> {
-      readFor = "";
-      for (const cell of cells) cell.camera = undefined;
-      synced.clear();
-      added.clear();
-      added.add("main");
-      warnings.software = undefined;
+    /** Forgets main's cameras, for another Project's. */
+    reset(): void {
+      for (const cell of [...cells, ...(editing?.cells ?? [])]) cell.camera = undefined;
       warnings.upscaler = undefined;
-      drilled = undefined;
-      hovered = [];
       viewAt = -Infinity;
-      return this.start();
     },
 
     /** Once a frame, after the UI is laid out: flies, picks, and sends what changed to main. */
     frame(dt: number, now: number): void {
       follow();
+      if (deviceDue) void readDevice();
       // A Selection with nothing inside the drilled instance, as after Escape or a click outside, leaves it.
       if (drilled !== undefined) {
-        const index = options.lastIndex();
+        const index = app.lastIndex;
         const inside = options.selection().ids.some((id) => {
           const e = index?.entityOf(id);
           return e !== undefined && index?.promoted(e) === drilled;
@@ -2039,7 +2016,7 @@ export function createViewport(options: ViewportOptions) {
         viewports: windows().map((window, i) => {
           const camera = cells[i]?.camera;
           return {
-            app,
+            app: app.id,
             window,
             mode: (cells[i] as Cell).mode,
             camera: camera
@@ -2210,7 +2187,7 @@ export function createViewport(options: ViewportOptions) {
         title: (m) => m.viewport.frameAll,
         keys: ["Shift+F"],
         when: inViewport,
-        run: () => frameBox(options.entities()),
+        run: () => frameBox(app.cache.hierarchy),
       });
       commands.register({
         id: "viewport.set-camera",

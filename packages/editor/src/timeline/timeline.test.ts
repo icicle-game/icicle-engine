@@ -232,6 +232,39 @@ test("while playing a key deleted goes from main's clip file onto main's Undo, w
   expect(await fileTimes(editor)).toEqual([0, 1, 2]);
 });
 
+test("while playing the commands that write main's World wait for Stop, with the reason; a key edit of its clip file does not", async () => {
+  const editor = await timeline();
+  const reasons = async () => {
+    const commands = await editor.agent.call("editor.commands", {});
+    return ["add-player", "assign-clip", "make-editable", "add-key"].map(
+      (id) => commands.find((c) => c.id === `timeline.${id}`)?.disabledReason,
+    );
+  };
+  expect((await reasons())[1]).toBeUndefined();
+  await editor.run("play.toggle");
+  await settle(editor);
+  const wait = "Available while not playing";
+  expect(await reasons()).toEqual([wait, wait, wait, undefined]);
+  await expect(editor.run("timeline.assign-clip", { clip: IMPORTED })).rejects.toMatchObject({
+    kind: "editor.command_disabled",
+  });
+  await editor.run("play.toggle");
+  expect((await reasons())[1]).toBeUndefined();
+});
+
+test("a pose preview shows again on an App that takes main's place", async () => {
+  const editor = await timeline();
+  const half = await at(editor, 0.5, "ruler");
+  await input(editor, pointer("down", half), pointer("up", half));
+  await settle(editor);
+  const poses = () => editor.sent.filter((m) => m.method === "animation.preview").length;
+  const before = poses();
+  expect(before).toBeGreaterThan(0);
+  await editor.rebuildMain();
+  await settle(editor);
+  expect(poses()).toBeGreaterThan(before);
+});
+
 test("while playing the playhead follows the Play App's Animation Player and a press on the ruler leaves it there", async () => {
   const editor = await timeline();
   await editor.run("play.toggle");

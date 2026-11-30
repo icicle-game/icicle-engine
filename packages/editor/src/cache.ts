@@ -22,6 +22,8 @@ export interface ProtocolCache {
    * A pull while another is under way joins it.
    */
   pull(): Promise<void>;
+  /** Empties the cache, and drops what a pull under way reads; the next pull meets a new App. */
+  forget(): void;
 }
 
 /** How many changes of structure the cache remembers the Entities of. */
@@ -34,11 +36,13 @@ const LOG_CAPACITY = 10_000;
  * A cache of the App behind `client`; `onChange` hears each pull that changed what it holds, with
  * the Selection ids (Scene Id, else `#<entity>`) of the Entities despawned since the last one and
  * not spawned again, and the ids of the Components written or added since, or nothing when the
- * whole World was read afresh.
+ * whole World was read afresh. `onReplaced` hears a pull that met another App than the last, once
+ * the cache holds the new one and before `onChange` does.
  */
 export function createProtocolCache(
   client: InspectionClient,
   onChange: (gone: readonly string[], components: Optional<ReadonlySet<string>>) => void = () => {},
+  onReplaced: () => void = () => {},
 ): ProtocolCache {
   let instance: Optional<string>;
   let cursor: Optional<string>;
@@ -50,6 +54,8 @@ export function createProtocolCache(
   let log: LogRecord[] = [];
   let logStart = 0;
   let pulling: Optional<Promise<void>>;
+  /** Counts the times it forgot, so what a pull from before one read is dropped. */
+  let era = 0;
 
   /** Appends the records `log.read` gave up to `end`; true when there were any. */
   function append(records: readonly LogRecord[], end: number): boolean {
@@ -62,13 +68,15 @@ export function createProtocolCache(
     return records.length > 0;
   }
 
-  async function readAll(): Promise<void> {
+  async function readAll(at: number): Promise<void> {
     const [info, changes, order, read] = await Promise.all([
       client.call("app.info"),
       client.call("world.changes", {}),
       client.call("world.hierarchy"),
       client.call("log.read", {}),
     ]);
+    if (at !== era) return;
+    const replaced = instance !== undefined && info.instance !== instance;
     instance = info.instance;
     cursor = changes.cursor;
     hierarchy = order.order;
@@ -77,17 +85,19 @@ export function createProtocolCache(
     wholeAt = structure;
     log = [];
     append(read.records, read.cursor);
+    if (replaced) onReplaced();
     onChange([], undefined);
   }
 
-  async function follow(since: string): Promise<void> {
+  async function follow(since: string, at: number): Promise<void> {
     const [info, changes, read] = await Promise.all([
       client.call("app.info"),
       client.call("world.changes", { since }).catch(() => undefined),
       client.call("log.read", { since: logStart + log.length }),
     ]);
+    if (at !== era) return;
     // A cursor of the App that held the appId before means nothing to this one.
-    if (info.instance !== instance || !changes) return readAll();
+    if (info.instance !== instance || !changes) return readAll(at);
     cursor = changes.cursor;
     const gone = new Set<string>();
     for (const { kind, sceneId, entity } of changes.structural) {
@@ -101,7 +111,9 @@ export function createProtocolCache(
       components.some((c) => c === "icicle.SceneId" || c === "icicle.ChildOf"),
     );
     if (changes.structural.length > 0 || moved) {
-      hierarchy = (await client.call("world.hierarchy")).order;
+      const { order } = await client.call("world.hierarchy");
+      if (at !== era) return;
+      hierarchy = order;
       structure++;
       const renamed = changes.changed.filter(({ components }) =>
         components.some((c) => c === "icicle.SceneId" || c === "icicle.ChildOf"),
@@ -142,10 +154,24 @@ export function createProtocolCache(
       return logStart;
     },
     pull() {
-      pulling ??= (cursor === undefined ? readAll() : follow(cursor)).finally(() => {
-        pulling = undefined;
+      if (pulling) return pulling;
+      const pull = (cursor === undefined ? readAll(era) : follow(cursor, era)).finally(() => {
+        if (pulling === pull) pulling = undefined;
       });
-      return pulling;
+      pulling = pull;
+      return pull;
+    },
+    forget() {
+      era++;
+      pulling = undefined;
+      instance = undefined;
+      cursor = undefined;
+      hierarchy = [];
+      structure++;
+      touched = [];
+      wholeAt = structure;
+      log = [];
+      logStart = 0;
     },
   };
 }

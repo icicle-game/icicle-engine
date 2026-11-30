@@ -1,5 +1,4 @@
 import {
-  type Applied,
   type JsonObject,
   type JsonValue,
   type Nullable,
@@ -15,6 +14,7 @@ import {
   type UiNode,
   type UiTree,
 } from "@icicle-engine/ui";
+import type { AppSession } from "../app-session.ts";
 import { assetRefs } from "../assets/refs.ts";
 import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
 import type { BuildContext } from "../build-context.ts";
@@ -24,7 +24,6 @@ import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
-import { EDITED_APP } from "../panels.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import {
   entityRef,
@@ -162,14 +161,10 @@ function viewOf(shape: FieldShape): {
 }
 
 export interface InspectorOptions {
-  /** Calls a method of the App `appId`. */
-  readonly call: (
-    appId: string,
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<unknown>;
+  /** The edited App, whose Asset files a Material edit writes even while playing. */
+  readonly main: AppSession;
   /** The shown App: the edited App, or the Play App while playing. */
-  readonly world: () => string;
+  readonly world: () => AppSession;
   readonly selection: () => Selection;
   /** The Asset Path of the Active Asset while the Asset Selection changed after the Selection. */
   readonly asset: () => Optional<string>;
@@ -196,12 +191,7 @@ export interface InspectorOptions {
  * Undo Group (Play's own while playing).
  */
 export function createInspector(options: InspectorOptions) {
-  const { fields, rebuild } = options;
-  const call = (method: string, params: Record<string, unknown>) =>
-    options.call(options.world(), method, params);
-  /** The edited App's Asset files, which a Material edit writes even while playing. */
-  const files = (method: string, params: Record<string, unknown>) =>
-    options.call(EDITED_APP, method, params);
+  const { fields, rebuild, main } = options;
   let registry: Optional<CommandRegistry>;
   let schemas: Optional<Schemas>;
   let locked: Optional<Selection | { readonly asset: string }>;
@@ -227,12 +217,12 @@ export function createInspector(options: InspectorOptions) {
 
   const context = (): Optional<CommandContext> => registry?.context("button", true);
   const materials = createMaterialFiles({
-    call: files,
+    main,
     context,
     rebuild,
     now: options.now,
   });
-  const thumbnails = createThumbnails(files, rebuild);
+  const thumbnails = createThumbnails(main, rebuild);
   /** The fields the last build showed, by key, for the field commands. */
   let shownFields = new Map<string, { readonly bound: Bound; readonly shape: FieldShape }>();
   /** The Asset shown, by its Asset Path; none while Entities or the Scene are. */
@@ -280,6 +270,7 @@ export function createInspector(options: InspectorOptions) {
     );
 
   async function read() {
+    const app = options.world();
     const sel = target();
     const key = JSON.stringify(sel.ids);
     if (reading || (!stale && key === shown)) return;
@@ -287,21 +278,22 @@ export function createInspector(options: InspectorOptions) {
     stale = false;
     const since = writes;
     try {
-      schemas ??= (await call("registry.schema", {})) as Schemas;
+      const read = (await app.once("registry.schema")) as Schemas;
       if (sel.ids.length === 0) {
-        const read = (await call("world.get_resources", {})) as { resources: Values };
-        if (since === writes) resources = read.resources;
+        const { resources: values } = await app.call("world.get_resources", {});
+        if (since === writes) resources = values as Values;
       } else {
         const read = await Promise.all(
           sel.ids.map((id) =>
-            call("world.get_components", { entity: entityRef(id) }).then(
-              (r) => [id, (r as { components: Values }).components] as const,
+            app.call("world.get_components", { entity: entityRef(id) }).then(
+              (r) => [id, r.components as Values] as const,
               () => undefined,
             ),
           ),
         );
         if (since === writes) data = new Map(read.filter((r) => r !== undefined));
       }
+      schemas = read;
       if (since === writes) shown = key;
       else stale = true;
     } catch {
@@ -312,17 +304,16 @@ export function createInspector(options: InspectorOptions) {
     }
   }
 
-  /** Writes `ops` to the App `appId` inside `group`, telling of a failure with a Toast. */
+  /** Writes `ops` to `app` inside `group`, telling of a failure with a Toast. */
   const send = async (
-    appId: string,
+    app: AppSession,
     ops: readonly WorldOp[],
     label: UndoLabel,
     group: UndoGesture,
   ) => {
     if (ops.length === 0) return;
     try {
-      const applied = await options.call(appId, "world.apply", { ops: withRefs(ops) });
-      group.record(applied as Applied);
+      group.record(await app.call("world.apply", { ops: withRefs(ops) }));
     } catch (e) {
       stale = true;
       context()?.toast({
@@ -394,16 +385,14 @@ export function createInspector(options: InspectorOptions) {
   async function edit<T>(bound: Bound, shape: FieldShape, e: FieldEdit<T>): Promise<void> {
     const { owner } = bound;
     if (owner.kind === "material") return editMaterial({ ...bound, owner }, shape, e);
-    const ctx = context();
-    if (!ctx) return;
-    const { undo, world } = ctx;
+    const world = options.world();
     const f = { ...bound, owner };
     const { show, wire } = viewOf(shape);
     const label = (m: Messages) => m.inspector.change({ field: f.label });
     const target: FieldTarget<T, ReadonlyMap<string, T>, readonly WorldOp[]> = {
       key: f.key,
       label,
-      undo,
+      undo: world.undo,
       start: () =>
         new Map(idsOf(owner).map((id) => [id, show(getIn(valuesOf(owner, id), f.path)) as T])),
       next: (from, apply) => opsOf(f, (id) => wire(apply(from.get(id) as T))),
@@ -627,7 +616,7 @@ export function createInspector(options: InspectorOptions) {
   async function pick(f: Bound, kind: string, current: unknown, from: string) {
     const ctx = context();
     if (!ctx) return;
-    const refs = await assetRefs(call, kind).catch(() => []);
+    const refs = await assetRefs(options.world().call, kind).catch(() => []);
     const picked = await ctx.quickPick<Nullable<string>>({
       placeholder: (m) => m.inspector.searchAssets,
       anchor: from,
@@ -873,7 +862,7 @@ export function createInspector(options: InspectorOptions) {
                   hover: { background: t.color.state.hover, color: t.color.text.primary },
                 },
                 onClick() {
-                  const ctx = context();
+                  const app = options.world();
                   const mode = hidden === true ? "inherited" : "hidden";
                   const label = (m: Messages) =>
                     m.inspector.change({ field: m.inspector.visibility });
@@ -883,9 +872,9 @@ export function createInspector(options: InspectorOptions) {
                     entity,
                     components: { [VISIBILITY]: { mode } },
                   }));
-                  void ctx?.undo.group(label, async (group) => {
+                  void app.undo.group(label, async (group) => {
                     writes++;
-                    await send(ctx.world, ops, label, group);
+                    await send(app, ops, label, group);
                     stale = true;
                   });
                 },

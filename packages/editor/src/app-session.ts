@@ -1,0 +1,144 @@
+import {
+  createInspectionClient,
+  type InspectionClient,
+  type InspectionMethods,
+  type Optional,
+  type Send,
+} from "@icicle-engine/core/protocol-client";
+import { createProtocolCache, type ProtocolCache } from "./cache.ts";
+import type { SelectionStore } from "./commands/registry.ts";
+import { type EntityIndex, entityIndexReader } from "./selection/entities.ts";
+import { createUndoStack, type UndoStack } from "./undo.ts";
+
+/** Milliseconds between two reads of an App's frame stats and Views. */
+export const STATS_MS = 250;
+
+/**
+ * All the Editor knows of and keeps for the App under one appId. The App may be replaced, such as
+ * by a rebuild or another Project's: a pull of the cache that meets another Instance Id forgets
+ * what was read of and sent to the last one, so it is read and sent again, and tells so.
+ */
+export interface AppSession extends InspectionClient {
+  readonly id: string;
+  readonly cache: ProtocolCache;
+  /** Its Entities, as of its last structural change. */
+  index(): Promise<EntityIndex>;
+  /** The index last read, for what is drawn each frame; nothing before the first read. */
+  readonly lastIndex: Optional<EntityIndex>;
+  /** The Undo Groups of the writes to its World, which `forget` drops. */
+  readonly undo: UndoStack;
+  /**
+   * The answer of `method`, which holds as long as the App runs: the same promise until the App is
+   * replaced or the read fails.
+   */
+  once<M extends keyof InspectionMethods>(method: M): Promise<InspectionMethods[M]["result"]>;
+  /**
+   * Makes a call that sets render-side state, unless the App was last sent the same params for
+   * `key`; asked every frame, it reaches the App as the params change and once it is replaced.
+   */
+  sync(key: string, method: string, params: object): void;
+  /** Takes `params` as what the App has for `key` without a call. */
+  assume(key: string, params: object): void;
+  /** Whether the App has something for `key`. */
+  synced(key: string): boolean;
+  /** `fn` hears that the appId holds another App, or none, after everything here forgot the last. */
+  onReplaced(fn: () => void): void;
+  /** Forgets the App at once, for a caller that knows it is gone or replaced. */
+  forget(): void;
+}
+
+export interface AppSessionOptions {
+  readonly id: string;
+  /** Opens the endpoint of the appId, on the first call. */
+  readonly connect: (appId: string) => Send;
+  readonly selection: SelectionStore;
+  /** Milliseconds of the UI frame clock. */
+  readonly now: () => number;
+  /** The Undo the writes outside the World go on; the session's own by default. */
+  readonly files?: Optional<UndoStack>;
+  /** Hears each pull that changed what the cache holds, as `createProtocolCache` tells it. */
+  readonly changed?: Optional<
+    (gone: readonly string[], components: Optional<ReadonlySet<string>>) => void
+  >;
+  /** Hears each read of the Entity index. */
+  readonly indexed?: Optional<() => void>;
+}
+
+export function createAppSession(options: AppSessionOptions): AppSession {
+  const { id, now, changed, indexed = () => {} } = options;
+  let client: Optional<InspectionClient>;
+  const listeners: (() => void)[] = [];
+  const facts = new Map<string, Promise<unknown>>();
+  const sent = new Map<string, string>();
+  /**
+   * The status bar and the Viewport both poll `render.view_info`: one read serves every call with
+   * its params for a quarter second, under way or answered. A failed read is not kept.
+   */
+  const views = new Map<string, { readonly at: number; readonly answer: Promise<never> }>();
+
+  const raw: InspectionClient["call"] = (method, params) => {
+    client ??= createInspectionClient(options.connect(id));
+    return client.call(method, params);
+  };
+  const call: InspectionClient["call"] = (method, params) => {
+    // The Settings page reads back the upscaling it set at once.
+    if (method === "render.set_upscaling") views.clear();
+    if (method !== "render.view_info") return raw(method, params);
+    const key = JSON.stringify(params ?? {});
+    const last = views.get(key);
+    if (last && now() - last.at < STATS_MS) return last.answer;
+    const entry = { at: now(), answer: raw(method, params) as Promise<never> };
+    entry.answer.catch(() => views.get(key) === entry && views.delete(key));
+    views.set(key, entry);
+    return entry.answer;
+  };
+
+  const reader = () => entityIndexReader(call, cache, indexed);
+  const replaced = () => {
+    entities = reader();
+    facts.clear();
+    sent.clear();
+    views.clear();
+    for (const fn of listeners) fn();
+  };
+  const cache = createProtocolCache({ call }, changed, replaced);
+  let entities = reader();
+  const undo = createUndoStack({
+    apply: (ops) => call("world.apply", { ops }),
+    selection: options.selection,
+    files: options.files,
+  });
+
+  return {
+    id,
+    call,
+    cache,
+    undo,
+    index: () => entities.index(),
+    get lastIndex() {
+      return entities.last;
+    },
+    once(method) {
+      const known = facts.get(method);
+      if (known !== undefined) return known as never;
+      const read = call(method) as Promise<never>;
+      facts.set(method, read);
+      read.catch(() => facts.get(method) === read && facts.delete(method));
+      return read;
+    },
+    sync(key, method, params) {
+      const text = JSON.stringify(params);
+      if (sent.get(key) === text) return;
+      sent.set(key, text);
+      void call(method, params).catch(() => {});
+    },
+    assume: (key, params) => void sent.set(key, JSON.stringify(params)),
+    synced: (key) => sent.has(key),
+    onReplaced: (fn) => void listeners.push(fn),
+    forget() {
+      undo.clear();
+      cache.forget();
+      replaced();
+    },
+  };
+}

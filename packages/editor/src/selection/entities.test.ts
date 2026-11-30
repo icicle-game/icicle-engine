@@ -41,11 +41,7 @@ test("after a change of structure the index reads only the Entities that changed
     return toMain.call(method as never, params as never);
   };
   const cache = createProtocolCache(toMain);
-  const reader = entityIndexReader(
-    call,
-    () => cache,
-    () => {},
-  );
+  const reader = entityIndexReader(call, cache, () => {});
   await cache.pull();
   const first = await reader.index();
   expect(first.selectable).toEqual(["a", "c", "b", "d", "e", "f", ...many]);
