@@ -91,7 +91,7 @@ export interface CommandContext {
   readonly interactive: boolean;                      // 可以弹 Quick Pick / 输入框等用户
   readonly keys: ContextKeys;                         // 运行那一刻的 Context Key 快照
   readonly selection: SelectionStore;
-  readonly undo: UndoStack;                           // undo.group(label, fn)
+  readonly group: UndoRecorder;                       // 本次运行的 Undo Group；call 对 World 的写自动记入，其余写用 group.record
   call<M extends string>(appId: string, method: M, params: unknown): Promise<unknown>;
   quickPick<T>(spec: QuickPickSpec<T>): Promise<Optional<T>>;
   inputBox(spec: InputBoxSpec): Promise<Optional<string>>;
@@ -113,7 +113,7 @@ type CommandOutcome =
 ```
 
 - **不可用一定带原因**：`enabled` 返回的不是布尔而是原因选择器，所以"灰着却说不出为什么"在类型上写不出来；原因按 ADR-0063 以 `Available …` / `Requires …` 开头。
-- **一条命令就是一个 Undo Group**：`run` 里所有写都由 `registry.run` 包进一个 `undo.group(title)`，命令自己不必管边界（手势类除外，见"撤销"）。
+- **一条命令就是一个 Undo Group**：`registry.run` 给每次运行一个自己的组，`ctx.call` 对所示 World 的写与 `ctx.group.record` 记进它，命令自己不必管边界（手势类除外，见"撤销"）。组只收本次运行的写：运行期间别的命令、手势的写各进各的组，没有写的运行不留组。一次落下要跑几条命令时用 `registry.group(label, source, body)`，它们合成一个组。
 - **需要参数的命令自己发问**：`interactive` 为真且缺参数时，命令在 `run` 里用 `ctx.quickPick` / `ctx.inputBox` 问（`view.theme`、`layout.apply`、`scene.open`）；为假时缺必填参数就返回 `editor.invalid_args`，`message` 列出缺的参数。所以 agent 的调用永远不会停下来等人。
 - **运行前先提交编辑中的字段**：任何命令（`when` 里写了 `textInputFocus` 的除外）运行前，正在编辑的文本或数值字段按 Enter 提交；Ctrl+S 在 Inspector 里改到一半也会存进去。
 
@@ -185,7 +185,7 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
 | `dock.close-tab` | Ctrl+W | 焦点组的活动标签可关闭时 |
 | `dock.next-tab` / `dock.previous-tab` | Ctrl+PageDown、Ctrl+Tab / Ctrl+PageUp、Ctrl+Shift+Tab | 焦点组内切标签 |
 | `panel.focus-next` / `panel.focus-previous` | F6 / Shift+F6 | ADR-0062 的岛间循环，做成命令以便改键；`UiSurface` 自己不再认 F6 |
-| `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+9 | `hierarchy`、`viewport`、`game`、`inspector`、`assets`、`console`、`timeline`、`vfx-graph`、`profiler` |
+| `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+8 | `hierarchy`、`viewport`、`game`、`inspector`、`assets`、`console`、`timeline`、`vfx-graph` |
 
 **Entity**（`focusedPanel == 'viewport' \|\| focusedPanel == 'hierarchy'`）：
 
@@ -420,6 +420,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 | 连续按键（数值 Up / Down、`entity.move-up` / `-down`） | 同一目标上相邻两次按键间隔 < 500 ms，换目标或失焦即结束 |
 | 多选同时修改 | 与单选相同，一个组 |
 
+- **同时开着的组互不吸收**：每个组由开它的手势或命令持有，按结束的先后入栈；取消几个手势时后开始的先写回。
 - **标签**：每个组带一个标签（命令标题，或 "Change <字段名>"、"Move"、"Reparent"），Edit 菜单显示 `Undo Change Position` / `Redo Move`（ADR-0063），撤销后状态栏回执 `Undid Change Position`。
 - **深度** 256 个组；新组清空重做栈；Scene 保存时记下栈位置。
 - **手势没结束就换了 World**（Play、Stop、Play App 没了、载入另一个 Scene、换 Project）：手势被**取消**，和 Esc 一样写回手势前的值、不入栈；已经松手的手势照常写完入栈。取消时写不回去（被别的客户端改过）的组留在栈上。撤销、重做与取消一个接一个做，按住 Ctrl+Z 不会把同一组撤两次。

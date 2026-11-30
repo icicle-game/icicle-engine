@@ -55,7 +55,7 @@ import {
   type Selection,
   selectionOf,
 } from "../selection/selection.ts";
-import type { UndoLabel } from "../undo.ts";
+import type { UndoLabel, UndoRecorder } from "../undo.ts";
 import {
   autoPosition,
   type ConnectProblem,
@@ -528,15 +528,18 @@ export function createVfxGraph(options: VfxGraphOptions) {
     savePlaces();
     rebuild();
   }
-  /** Writes `next`, whose moved nodes stand where `after` says, as one undoable write. */
-  async function commitMoved(next: JsonObject, after: Places): Promise<void> {
+  /** Writes `next`, whose moved nodes stand where `after` says, as one undoable write in `group`. */
+  async function commitMoved(next: JsonObject, after: Places, group: UndoRecorder): Promise<void> {
     if (!open) return;
     const { path, commit } = open;
     const before = { ...placesOf(path) };
     show(path, after);
     try {
-      const [undo, redo] = [() => show(path, before), () => show(path, after)];
-      await commit(next, undefined, { undo, redo });
+      await commit(next, group, {
+        rejects: true,
+        undone: () => show(path, before),
+        redone: () => show(path, after),
+      });
     } catch (e) {
       show(path, before);
       throw e;
@@ -1110,8 +1113,8 @@ export function createVfxGraph(options: VfxGraphOptions) {
       show(path, after);
       void undo.group(
         (m) => m.vfx.moveNodes,
-        () =>
-          undo.record({
+        (group) =>
+          group.record({
             undo: async () => show(path, g.before),
             redo: async () => show(path, after),
           }),
@@ -1521,7 +1524,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
             },
           });
         },
-        async run(_ctx, args: SchemaValue<typeof addArgs>) {
+        async run(ctx, args: SchemaValue<typeof addArgs>) {
           const doc = open?.file;
           if (!doc) return undefined;
           const i = args.emitter ?? 0;
@@ -1529,7 +1532,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
             throw new Error(`The asset has no emitter ${i}.`);
           }
           const next = args.node === "emitter" ? withEmitter(doc) : withCollision(doc, i);
-          await commitMoved(next, placed(doc, next));
+          await commitMoved(next, placed(doc, next), ctx.group);
           return undefined;
         },
       });
@@ -1542,13 +1545,13 @@ export function createVfxGraph(options: VfxGraphOptions) {
           (selectedWire?.endsWith(":spawn.trigger") || selection.ids.some(deletable)
             ? undefined
             : (m: Messages) => m.vfx.requiresDeletable),
-        async run() {
+        async run(ctx) {
           const doc = open?.file;
           if (!doc || !open) return undefined;
           if (selectedWire?.endsWith(":spawn.trigger")) {
             const wire = selectedWire;
             selectedWire = undefined;
-            await open.commit(disconnected(doc, emitterOf(wire)));
+            await open.commit(disconnected(doc, emitterOf(wire)), ctx.group, { rejects: true });
             return undefined;
           }
           const ids = selection.ids;
@@ -1562,7 +1565,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
             moved[`${e - below}${id.slice(id.indexOf(":"))}`] = p;
           }
           selection = NO_SELECTION;
-          await commitMoved(withoutNodes(doc, ids), moved);
+          await commitMoved(withoutNodes(doc, ids), moved, ctx.group);
           return undefined;
         },
       });

@@ -206,3 +206,26 @@ test("entity.move-to reparents the Selection in Hierarchy order, keeping world p
   const lid = await client.call("world.get_components", { entity: "lid" });
   expect(lid.components).toMatchObject({ "icicle.Transform": { translation: [-4, 0, 0] } });
 });
+
+test("entity.move-to run right after another takes the order that one left", async () => {
+  const { main, agent } = await dndEditor();
+  const client = createInspectionClient(serveInspection(main));
+  await client.call("world.apply", {
+    ops: ["crate", "lid", "hinge"].map((sceneId) => ({
+      op: "spawn" as const,
+      sceneId,
+      components: { "icicle.Transform": {} },
+    })),
+  });
+  const move = async (entities: string[], args: object) => {
+    await agent.call("editor.run_command", { id: "selection.set", args: { entities } });
+    await agent.call("editor.run_command", { id: "entity.move-to", args: args as never });
+  };
+  await move(["lid"], { parent: null });
+  await move(["lid", "hinge"], { parent: "crate" });
+  const { order } = await client.call("world.hierarchy", {});
+  const ids = await Promise.all(
+    order.map(async (entity) => (await client.call("world.get_components", { entity })).sceneId),
+  );
+  expect(ids).toEqual(["crate", "hinge", "lid"]);
+});

@@ -79,12 +79,7 @@ export function createEntityCommands(options: EntityCommandOptions): EntityComma
   /** The Scene Ids of the Entities copied last, in Hierarchy order. */
   let copied: readonly string[] = [];
 
-  /** The shown App's Entities as they are now, after writes the cache has not heard of too. */
-  const current = async (): Promise<EntityIndex> => {
-    const app = world();
-    await app.cache.pull();
-    return app.index();
-  };
+  const current = () => world().current();
   /** The top-most of the selected Entities, each with whatever is below it, in Hierarchy order. */
   function topMost(index: EntityIndex, ctx: CommandContext): number[] {
     const chosen = new Set(ctx.selection.current.ids.flatMap((id) => index.entityOf(id) ?? []));

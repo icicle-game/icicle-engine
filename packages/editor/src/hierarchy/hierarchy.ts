@@ -224,7 +224,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         code: "editor.unknown_command",
         message: id,
       },
-    undo: main.undo,
+    group: async (label, body) => registry?.group(label, "drop", body),
     assets: () => world() === main,
   });
   /** The drop a drag over the rows would make, and the Entities it drags. */

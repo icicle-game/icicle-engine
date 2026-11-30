@@ -1,6 +1,6 @@
 import type { JsonValue } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { createUndoStack } from "../undo.ts";
+import { enUS } from "../i18n/en-US/index.ts";
 import { hierarchyDnd } from "./hierarchy.ts";
 import type { DropRow } from "./hierarchy-drop.ts";
 import { assetsPayload, entitiesPayload } from "./payloads.ts";
@@ -18,6 +18,7 @@ const ROW = 24;
 function hierarchy(selected: string[] = [], assets?: () => boolean) {
   const ran: [string, JsonValue][] = [];
   let shift = false;
+  let copy = false;
   const rows = [row("sun", 0), row("crate", 0), row("lid", 1)];
   const dnd = hierarchyDnd({
     rows: () => rows,
@@ -30,18 +31,21 @@ function hierarchy(selected: string[] = [], assets?: () => boolean) {
     selection: () => selected,
     select: (ids) => selected.splice(0, selected.length, ...ids),
     shift: () => shift,
-    copy: () => false,
+    copy: () => copy,
     run: async (id, args) => {
       ran.push([id, args]);
       return { ok: true };
     },
-    undo: createUndoStack({
-      apply: async () => ({ results: [], inverse: [] }) as never,
-      selection: { current: { ids: [], active: null }, set() {} } as never,
-    }),
+    group: async (label, body) => {
+      const grouped = (id: string, args: JsonValue) => {
+        ran.push([`${label(enUS)}: ${id}`, args]);
+        return Promise.resolve({ ok: true as const });
+      };
+      await body(grouped);
+    },
     assets,
   });
-  return { dnd, ran, selected, holdShift: () => (shift = true) };
+  return { dnd, ran, selected, holdShift: () => (shift = true), holdCtrl: () => (copy = true) };
 }
 
 test("dragging a row that is not selected selects it first and drags it alone", () => {
@@ -84,7 +88,19 @@ test("a drop of Entities answers its insertion line and moves them there, keepin
     ]);
 });
 
-test("a drop of Assets places each one there", async () => {
+test("a drop of Entities while Ctrl is held duplicates them and moves the copies, as one Undo Group", async () => {
+  const { dnd, ran, holdCtrl } = hierarchy(["sun"]);
+  holdCtrl();
+  dnd.listDrop.onDrop(entitiesPayload(["sun"], "sun"), [40, 36], "move");
+  await expect
+    .poll(() => ran)
+    .toEqual([
+      ["Duplicate: entity.duplicate", null],
+      ["Duplicate: entity.move-to", { parent: "crate", before: null, keepWorldTransform: true }],
+    ]);
+});
+
+test("a drop of Assets places each one there, as one Undo Group", async () => {
   const { dnd, ran } = hierarchy();
   const rock = assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] });
   expect(dnd.listDrop.accept(rock, [0, 36])).toMatchObject({ effect: "copy" });
@@ -97,7 +113,12 @@ test("a drop of Assets places each one there", async () => {
   dnd.listDrop.onDrop(rock, [0, 36], "copy");
   await expect
     .poll(() => ran)
-    .toEqual([["assets.place", { path: "models/rock.glb#scene", parent: "crate", before: null }]]);
+    .toEqual([
+      [
+        "Place Asset: assets.place",
+        { path: "models/rock.glb#scene", parent: "crate", before: null },
+      ],
+    ]);
 });
 
 test("while the rows take no Assets, as while playing, an Asset drop is refused and Entities still move", () => {

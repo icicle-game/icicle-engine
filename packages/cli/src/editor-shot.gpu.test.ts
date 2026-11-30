@@ -148,6 +148,23 @@ test("editor-shot --locale all shoots each Editor locale, a locale other than en
   expect(changed(en, await png(join(dir, "en-XA-glacier-default.png")))).toBeGreaterThan(0);
 });
 
+test("editor-shot poses a state that points at the Editor's UI alike in every locale", {
+  timeout: 300_000,
+}, async () => {
+  const shots = await shoot(
+    dir,
+    "--size",
+    "960x600",
+    "--theme",
+    "glacier",
+    "--locale",
+    "zh-CN",
+    "--state",
+    "menu,drag,selected",
+  );
+  expect(shots.map((s) => s.state)).toEqual(["menu", "drag", "selected"]);
+});
+
 test("editor-shot poses hover and focus through editor.input: the focus state draws the Viewport's focus ring", {
   timeout: 300_000,
 }, async () => {

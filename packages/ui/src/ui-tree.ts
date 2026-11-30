@@ -447,6 +447,7 @@ export interface UiNode {
   readonly drag?: Optional<UiDrag>;
   readonly drop?: Optional<UiDrop>;
   readonly hoverIntent?: Optional<UiHoverIntent>;
+  /** A click of the primary or the middle button, or Enter or Space on the focused node. */
   readonly onClick?: Optional<(event: UiPointerEvent) => void>;
   readonly onRightClick?: Optional<(event: UiPointerEvent) => void>;
   readonly onPointerDown?: Optional<(event: UiPointerEvent) => void>;

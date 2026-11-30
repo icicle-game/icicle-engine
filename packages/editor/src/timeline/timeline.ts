@@ -495,13 +495,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (g?.kind === "box") rebuild();
     if (g?.kind !== "keys" || !g.group) return;
     const { doc } = g.document;
-    const written = undo.group(
-      (m) => m.timeline.moveKeys,
-      async (group) => {
-        if (doc) await g.document.commit(doc, group);
-      },
-    );
-    g.group.end();
+    const written = doc && g.document.commit(doc, g.group);
+    g.group.end(written);
     await written;
   }
 
@@ -998,14 +993,16 @@ export function createTimeline(options: TimelineOptions): Timeline {
       title: (m) => m.commands.timelineAddKey,
       icon: "add-keyframe",
       enabled: needsEdit,
-      async run() {
+      async run(ctx) {
         const to = document;
         if (!to) return;
         const read = await call("animation.clip_channels", { clip: to.ref, at: time });
         if (!to.file) return;
         const channels = rows.size > 0 ? [...rows] : to.file.channels.map((_, i) => i);
         const values = channels.map((c) => read.channels[c]?.value ?? []);
-        await to.commit(insertKeys(to.file, channels, snap(time), values));
+        await to.commit(insertKeys(to.file, channels, snap(time), values), ctx.group, {
+          rejects: true,
+        });
       },
     });
     commands.register({
@@ -1014,9 +1011,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
       icon: "delete",
       enabled: () =>
         needsEdit() ?? (selected.length === 0 ? (m: Messages) => m.timeline.noKeys : undefined),
-      async run() {
+      async run(ctx) {
         const before = document?.file;
-        if (before) await document?.commit(deleteKeys(before, selected));
+        if (before)
+          await document?.commit(deleteKeys(before, selected), ctx.group, { rejects: true });
       },
     });
     commands.register({

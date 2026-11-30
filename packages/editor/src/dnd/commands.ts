@@ -16,7 +16,7 @@ export interface DndCommandOptions {
   /** The App the Editor edits, which Assets place into. */
   readonly main: AppSession;
   readonly assets: AssetCatalogue;
-  /** The shown App's Entities as of its last structural change. */
+  /** The shown App's Entities as they are now. */
   readonly index: () => Promise<EntityIndex>;
 }
 

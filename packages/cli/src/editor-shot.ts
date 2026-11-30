@@ -193,11 +193,14 @@ const states: Readonly<
   },
   /** The Console tab dragged over the bottom of Hierarchy: its capsule and the drop zone it shows. */
   async drag(editor) {
-    const named = (role: string, name: string) => (nodes: readonly EditorUiNode[]) =>
-      nodes.find((n) => n.role === role && n.name === name);
-    const [x, y] = await centerOf(editor, "tab", named("tab", "Console"));
+    const tab = (nodes: readonly EditorUiNode[], panel: string) =>
+      nodes.find((n) => n.role === "tab" && n.id.endsWith(`/tab-${panel}`));
+    const [x, y] = await centerOf(editor, "tab", (nodes) => tab(nodes, "console"));
     const { scale } = await editor.call("editor.ui_tree", { depth: 0 });
-    const [hx, hy] = await centerOf(editor, "group", named("group", "Hierarchy"));
+    const [hx, hy] = await centerOf(editor, "group", (nodes) => {
+      const hierarchy = tab(nodes, "hierarchy");
+      return nodes.find((n) => n.role === "group" && hierarchy?.id.startsWith(`${n.id}/`));
+    });
     // The bottom band of Hierarchy, where a drop splits it.
     const to = { x: hx, y: hy + 340 * scale };
     await editor.call("editor.input", {
@@ -328,7 +331,7 @@ const states: Readonly<
     await play.call("app.step", { frames: 745 });
     await editor.call("app.step", {});
     const [gx, gy] = await centerOf(editor, "image", (nodes) =>
-      nodes.find((n) => n.role === "image" && n.name === "Game"),
+      nodes.find((n) => n.role === "image" && n.id.endsWith("/game-picture")),
     );
     await editor.call("editor.input", {
       events: [
@@ -338,7 +341,7 @@ const states: Readonly<
     });
     await editor.call("app.step", {});
     const [x, y] = await centerOf(editor, "button", (nodes) =>
-      nodes.find((n) => n.role === "button" && n.name === "Stop"),
+      nodes.find((n) => n.role === "button" && n.id.endsWith("/play/play.toggle")),
     );
     await editor.call("editor.input", { events: [{ kind: "pointer", phase: "move", x, y }] });
     await editor.call("app.step", {});

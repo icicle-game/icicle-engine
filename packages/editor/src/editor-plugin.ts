@@ -1,5 +1,4 @@
 import {
-  type Applied,
   defineMethod,
   definePlugin,
   defineSystem,
@@ -738,21 +737,16 @@ export function editorPlugin({
   let assetsLast = false;
   /** The Active Asset of a press still held: the Inspector keeps what it shows, for a drag onto its fields. */
   let pressedAsset: Optional<{ readonly active: Optional<string> }>;
-  const registry = createCommandRegistry(
-    () => {
+  const registry = createCommandRegistry({
+    services: () => {
       const target = world();
       return {
         selection: selection.store,
-        undo: target.undo,
         world: target.id,
         async call(appId, method, ...params) {
           const app = apps.get(appId);
           if (!app) throw new Error(`The Editor has no App "${appId}".`);
-          const result = await app.call(method, ...params);
-          // Writes to the shown World join its groups; the Play App's go with it on Stop.
-          if (app === target && Array.isArray((result as Partial<Applied>)?.inverse))
-            target.undo.record(result as Applied);
-          return result;
+          return app.call(method, ...params);
         },
         quickPick: (spec) => palette.quickPick(spec),
         inputBox: (spec) => palette.inputBox(spec),
@@ -760,9 +754,10 @@ export function editorPlugin({
         toast,
       };
     },
-    commitField,
-    createKeyBursts(now, () => defaults.motion.delay.keyBurst),
-  );
+    undo: () => world().undo,
+    beforeRun: commitField,
+    joinOf: createKeyBursts(now, () => defaults.motion.delay.keyBurst),
+  });
   /** Warnings for the Editor's log that are not Toasts, such as Shortcut conflicts. */
   const toWarn: ((m: Messages) => string)[] = [];
   const shortcuts = createShortcuts({
@@ -902,7 +897,7 @@ export function editorPlugin({
     call: main.call,
     assets,
     run: (id, args) => registry.run(id, args, "drop", false),
-    undo,
+    group: (label, body) => registry.group(label, "drop", body),
     status,
     toast,
     folder: () => assetBrowser.folder(),
@@ -1021,7 +1016,7 @@ export function editorPlugin({
   layouts.register(registry);
   for (const panel of Object.values(panels)) panel.register?.(registry);
   selection.register(registry);
-  registerDndCommands(registry, { main, assets, index: () => world().index() });
+  registerDndCommands(registry, { main, assets, index: () => world().current() });
   /** Has every Panel drop the last Project and read what the one open keeps for it. */
   const opening = () => Promise.all(Object.values(panels).map((panel) => panel.opened?.()));
   /** While the Host puts another Project's App in main's place. */

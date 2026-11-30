@@ -1000,7 +1000,7 @@ export class UiSurface {
         let at: Nullable<LaidOutUiNode> = entry;
         while (at && !at.node.onRightClick) at = at.parent;
         at?.node.onRightClick?.(ev);
-      } else node?.onClick?.(ev);
+      } else if (e.button < 2) node?.onClick?.(ev);
     }
     return true;
   }

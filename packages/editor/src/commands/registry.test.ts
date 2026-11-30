@@ -1,4 +1,4 @@
-import { type Optional, schema } from "@icicle-engine/core";
+import { type Applied, type Optional, schema, type WorldOp } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { enUS } from "../i18n/en-US/index.ts";
 import { NO_SELECTION } from "../selection/selection.ts";
@@ -15,7 +15,6 @@ import {
 const selection = { current: NO_SELECTION, set() {} };
 const services = (): EditorServices => ({
   selection,
-  undo: createUndoStack({ apply: () => Promise.reject(new Error("No App.")), selection }),
   world: "main",
   call: () => Promise.resolve(null),
   quickPick: () => Promise.resolve(undefined),
@@ -23,6 +22,10 @@ const services = (): EditorServices => ({
   status() {},
   toast() {},
 });
+
+const noApp = createUndoStack({ apply: () => Promise.reject(new Error("No App.")), selection });
+const registryOf = (of: () => EditorServices = services, undo = noApp) =>
+  createCommandRegistry({ services: of, undo: () => undo });
 
 const command = (id: string, extra: Partial<EditorCommand<never>> = {}): EditorCommand<never> => ({
   id,
@@ -53,12 +56,12 @@ test.each([
   ["scene.save.as.copy", /id/],
   ["nowhere.go", /Namespace "nowhere"/],
 ])("registering the Editor Command %s throws", (id, message) => {
-  const registry = createCommandRegistry(services);
+  const registry = registryOf();
   expect(() => registry.register(command(id))).toThrow(message);
 });
 
 test("registering an Editor Command twice, or with a When Clause or Shortcut that does not parse, throws", () => {
-  const registry = createCommandRegistry(services);
+  const registry = registryOf();
   registry.register(command("scene.save"));
   expect(() => registry.register(command("scene.save"))).toThrow(/already/);
   expect(() => registry.register(command("scene.open", { when: "sceneOpen &&" }))).toThrow(
@@ -75,7 +78,7 @@ test("registering an Editor Command twice, or with a When Clause or Shortcut tha
 
 test("running an Editor Command answers with its result, or says why it did not run", async () => {
   const contexts: CommandContext[] = [];
-  const registry = createCommandRegistry(services);
+  const registry = registryOf();
   registry.register({
     id: "view.theme",
     title: () => "Theme",
@@ -130,7 +133,7 @@ test("running an Editor Command answers with its result, or says why it did not 
 test("an interactive run without args asks for them, answers at once with what it prompted, and runs with the answer", async () => {
   let pick: (value: Optional<{ theme: string }>) => void = () => {};
   const ran: string[] = [];
-  const registry = createCommandRegistry(() => ({
+  const registry = registryOf(() => ({
     ...services(),
     quickPick: <T>() =>
       new Promise<Optional<T>>((resolve) => {
@@ -171,7 +174,7 @@ test("an interactive run without args asks for them, answers at once with what i
 
 test("a failed run shows an error Toast naming the command, with the error as its detail", async () => {
   const toasts: Toast[] = [];
-  const registry = createCommandRegistry(() => ({
+  const registry = registryOf(() => ({
     ...services(),
     toast: (toast) => void toasts.push(toast),
   }));
@@ -190,7 +193,7 @@ test("a failed run shows an error Toast naming the command, with the error as it
 });
 
 test("a command takes its Shortcuts and When Clause from the default Keymap unless it gives its own", () => {
-  const registry = createCommandRegistry(services);
+  const registry = registryOf();
   registry.register(command("scene.save"));
   registry.register(command("play.pause"));
   registry.register(command("edit.undo", { keys: ["Ctrl+Alt+Z"], when: "canUndo" }));
@@ -201,4 +204,106 @@ test("a command takes its Shortcuts and When Clause from the default Keymap unle
     { id: "edit.undo", keys: ["Ctrl+Alt+Z"], when: "canUndo" },
     { id: "view.nothing", keys: undefined, when: undefined },
   ]);
+});
+
+/** A registry over a World whose writes the Undo takes back, as the batches `applied` tells of. */
+function withWorld() {
+  const applied: (readonly WorldOp[])[] = [];
+  let spawned = 0;
+  const undo = createUndoStack({
+    async apply(ops) {
+      applied.push(ops);
+      return { results: [], inverse: [] } as unknown as Applied;
+    },
+    selection,
+  });
+  const registry = registryOf(
+    () => ({
+      ...services(),
+      call: () =>
+        Promise.resolve({ inverse: [{ op: "despawn", entity: `e${++spawned}` }] } as never),
+    }),
+    undo,
+  );
+  const write = (ctx: CommandContext, world = "main") =>
+    ctx.call(world, "world.apply", { ops: [] }).then(() => undefined);
+  return { registry, undo, applied, write };
+}
+const despawn = (entity: string) => ({ op: "despawn", entity });
+
+test("a slow command's Undo Group keeps its own writes alone, and one that never ends leaves the Undo to the others", async () => {
+  const { registry, undo, applied, write } = withWorld();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  registry.register(
+    command("project.rebuild", {
+      async run(ctx) {
+        await promise;
+        return write(ctx);
+      },
+    }),
+  );
+  registry.register(command("play.toggle", { run: () => new Promise(() => {}) }));
+  registry.register(command("entity.delete", { run: (ctx) => write(ctx) }));
+  const rebuilt = registry.run("project.rebuild", undefined, "key", true);
+  void registry.run("play.toggle", undefined, "key", true);
+  await registry.run("entity.delete", undefined, "key", true);
+  expect([undo.depth, undo.undoLabel?.(enUS)]).toEqual([1, "entity.delete"]);
+  resolve();
+  await rebuilt;
+  expect([undo.depth, undo.undoLabel?.(enUS)]).toEqual([2, "project.rebuild"]);
+  await undo.undo();
+  await undo.undo();
+  expect(applied).toEqual([[despawn("e2")], [despawn("e1")]]);
+});
+
+test("a run's writes to another App than the shown one are not undoable, nor are those a context outside a run makes", async () => {
+  const { registry, undo, write } = withWorld();
+  registry.register(command("entity.delete", { run: (ctx) => write(ctx, "play") }));
+  expect(await registry.run("entity.delete", undefined, "key", true)).toEqual({ ok: true });
+  await write(registry.context("button", true));
+  expect(undo.depth).toBe(0);
+});
+
+test("the commands a drop runs are one Undo Group, without what else runs meanwhile", async () => {
+  const { registry, undo, applied, write } = withWorld();
+  registry.register(command("assets.place", { run: (ctx) => write(ctx) }));
+  registry.register(command("entity.delete", { run: (ctx) => write(ctx) }));
+  await registry.group(
+    () => "Drop",
+    "drop",
+    async (run) => {
+      await run("assets.place", undefined);
+      await registry.run("entity.delete", undefined, "key", true);
+      await run("assets.place", undefined);
+    },
+  );
+  expect([undo.depth, undo.undoLabel?.(enUS)]).toEqual([2, "Drop"]);
+  await undo.undo();
+  expect(applied).toEqual([[despawn("e3"), despawn("e1")]]);
+});
+
+test("a command a drop runs once another World shows goes on the Undo of that World, not in the drop's group", async () => {
+  const [main, game] = [withWorld(), withWorld()];
+  let shown = main.undo;
+  const registry = createCommandRegistry({
+    services: () => ({
+      ...services(),
+      call: () => Promise.resolve({ inverse: [despawn("e")] } as never),
+    }),
+    undo: () => shown,
+  });
+  registry.register(command("entity.duplicate", { run: (ctx) => main.write(ctx) }));
+  registry.register(command("entity.move-to", { run: (ctx) => main.write(ctx) }));
+  await registry.group(
+    () => "Duplicate",
+    "drop",
+    async (run) => {
+      await run("entity.duplicate", undefined);
+      shown = game.undo;
+      await run("entity.move-to", undefined);
+    },
+  );
+  expect([main.undo.depth, game.undo.depth]).toEqual([1, 1]);
+  await main.undo.undo();
+  expect(main.applied).toEqual([[despawn("e")]]);
 });

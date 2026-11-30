@@ -684,7 +684,6 @@ export function createViewport(options: ViewportOptions) {
       if (g.state !== "cancelled") await select({ ids, active: ids.at(-1) ?? null });
     } catch (e) {
       failed(g, e);
-      // A drag let go of meanwhile is taken back by its release.
       g.state = "cancelled";
       void g.group.cancel();
     }
@@ -746,7 +745,6 @@ export function createViewport(options: ViewportOptions) {
           },
         };
       });
-    // In the drag's Undo Group.
     await g.app
       .call("world.apply", { ops })
       .then(g.group.record)
@@ -765,12 +763,11 @@ export function createViewport(options: ViewportOptions) {
   /** Ends the drag: its last change is written before its Undo Group closes. */
   async function releaseGrab(g: Grab): Promise<void> {
     g.state = "released";
-    const written = g.app.undo.group(g.title, async (group) => {
+    const written = (async () => {
       await g.busy;
-      if (g.state === "cancelled") return group.cancel();
-      return sendChange(g);
-    });
-    g.group.end();
+      await sendChange(g);
+    })();
+    g.group.end(written);
     await written;
     if (grab !== g) return;
     if (g.state === "released") {

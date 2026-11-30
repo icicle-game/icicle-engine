@@ -512,6 +512,11 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       return {
         key: PANEL,
         style: { position: "relative", flexGrow: 1, flexDirection: "column", minHeight: 0 },
+        // The mouse's back and forward buttons.
+        onPointerDown(e) {
+          if (e.button === 3) run("assets.back");
+          if (e.button === 4) run("assets.forward");
+        },
         children: [
           toolbar(ctx),
           {
@@ -601,7 +606,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         } finally {
           // One that fails leaves those before it moved, which Undo takes back.
           if (moves.length > 0) {
-            ctx.undo.record({
+            ctx.group.record({
               undo: () => run(moves.map((m) => ({ from: m.to, to: m.from })).reverse()),
               redo: () => run(moves),
             });

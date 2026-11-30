@@ -1,9 +1,16 @@
-import type { InspectionMethods, JsonValue, Optional, Schema } from "@icicle-engine/core";
+import type {
+  Applied,
+  InspectionMethods,
+  JsonValue,
+  Nullable,
+  Optional,
+  Schema,
+} from "@icicle-engine/core";
 import type { IconName } from "@icicle-engine/ui";
 import type { CallParams } from "../app-session.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
 import type { Selection } from "../selection/selection.ts";
-import type { UndoStack } from "../undo.ts";
+import type { UndoLabel, UndoRecorder, UndoStack } from "../undo.ts";
 import { DEFAULT_KEYMAP, parseChord } from "./keymap.ts";
 import { parseWhen } from "./when.ts";
 
@@ -89,8 +96,6 @@ export class CommandError extends Error {
 /** What every Editor Command can reach, whoever runs it. */
 export interface EditorServices {
   readonly selection: SelectionStore;
-  /** Every run is one Undo Group; a gesture opens its own. Play's own groups while playing. */
-  readonly undo: UndoStack;
   /** The App whose World the Panels show and edit: the edited App, or the Play App while playing. */
   readonly world: string;
   /** Calls an Inspection or Host Method of the App `appId`, as its session's `call` does. */
@@ -109,6 +114,11 @@ export interface EditorServices {
 }
 
 export interface CommandContext extends EditorServices {
+  /**
+   * The run's Undo Group, which the World writes of `call` go in: the run records its writes
+   * outside the World. Nothing but the run's own writes is in it, however long it takes.
+   */
+  readonly group: UndoRecorder;
   readonly source: CommandSource;
   /** Whether the command may ask the user, such as with a Quick Pick. */
   readonly interactive: boolean;
@@ -172,6 +182,14 @@ export interface CommandRegistry {
   list(): readonly EditorCommand<never>[];
   /** The context a command runs in, or is asked whether it is enabled in. */
   context(source: CommandSource, interactive: boolean): CommandContext;
+  /** Runs what `body` runs, such as what one drop does, as one Undo Group of the shown World. */
+  group(
+    label: UndoLabel,
+    source: CommandSource,
+    body: (
+      run: (id: string, args: Optional<JsonValue>) => Promise<CommandOutcome>,
+    ) => Promise<void>,
+  ): Promise<void>;
   /** `anchor` is the node that ran it, such as a button, which a Quick Pick it asks opens below. */
   run(
     id: string,
@@ -274,22 +292,90 @@ function ask(
   return Promise.race([prompted, answered]);
 }
 
-/**
- * Editor Commands by id; `services` gives each run what it reaches, `beforeRun` runs before every
- * command whose When Clause does not read `textInputFocus`, such as to commit a field, and
- * `joinOf` gives the Undo Group a command's burst key joins.
- */
-export function createCommandRegistry(
-  services: () => EditorServices,
-  beforeRun?: () => void,
-  joinOf?: (burst: string) => string,
-): CommandRegistry {
+export interface CommandRegistryOptions {
+  /** What a run reaches. */
+  readonly services: () => EditorServices;
+  /** The Undo of the shown World, which the runs' groups go on. */
+  readonly undo: () => UndoStack;
+  /**
+   * Runs before every command whose When Clause does not read `textInputFocus`, such as to commit
+   * a field.
+   */
+  readonly beforeRun?: Optional<() => void>;
+  /** The join key of a command's burst key. */
+  readonly joinOf?: Optional<(burst: string) => string>;
+}
+
+export function createCommandRegistry(options: CommandRegistryOptions): CommandRegistry {
+  const { services, undo, beforeRun, joinOf } = options;
   const commands = new Map<string, EditorCommand<never>>();
   const context = (source: CommandSource, interactive: boolean): CommandContext => ({
     ...services(),
     source,
     interactive,
+    group: { record() {} },
   });
+  /** Runs a command in an Undo Group of its own, or in `into` while the World of that still shows. */
+  async function run(
+    into: Optional<{ readonly stack: UndoStack; readonly group: UndoRecorder }>,
+    ...[id, args, source, interactive, anchor]: Parameters<CommandRegistry["run"]>
+  ): Promise<CommandOutcome> {
+    const command = commands.get(id);
+    if (!command) {
+      return {
+        ok: false,
+        code: "editor.unknown_command",
+        message: `No Editor Command "${id}"; editor.commands lists them.`,
+      };
+    }
+    if (!command.when?.includes("textInputFocus")) beforeRun?.();
+    const base = context(source, interactive);
+    const stack = undo();
+    const ctx: CommandContext =
+      anchor === undefined
+        ? base
+        : { ...base, quickPick: (spec) => base.quickPick({ anchor, ...spec }) };
+    const disabled = command.enabled?.(ctx);
+    if (disabled) return { ok: false, code: "editor.command_disabled", message: disabled(enUS) };
+    const recorded = (given: never, group: UndoRecorder) =>
+      command.run(
+        {
+          ...ctx,
+          group,
+          async call(appId, method, ...params) {
+            const result = await ctx.call(appId, method, ...params);
+            // Another App's writes are no part of the shown World's Undo.
+            if (
+              appId === ctx.world &&
+              Array.isArray((result as Nullable<Partial<Applied>>)?.inverse)
+            ) {
+              group.record(result as Applied);
+            }
+            return result;
+          },
+        },
+        given,
+      );
+    /** Runs it as one Undo Group named by its title. */
+    const grouped = async (given: never) =>
+      into?.stack === stack
+        ? recorded(given, into.group)
+        : stack.group(
+            (msg) => command.title(msg).replace(/…$/, ""),
+            (group) => recorded(given, group),
+            command.burst && joinOf?.(command.burst(ctx)),
+          );
+    if (interactive && args === undefined && command.ask) return ask(command, ctx, grouped);
+    const mismatch = command.params?.check(args ?? {}, "args");
+    if (mismatch) {
+      return {
+        ok: false,
+        code: "editor.invalid_args",
+        message: `${mismatch.path} ${mismatch.message}`,
+      };
+    }
+    return execute(command, ctx, () => grouped((command.params ? (args ?? {}) : args) as never));
+  }
   return {
     register(given) {
       const { id } = given;
@@ -326,40 +412,12 @@ export function createCommandRegistry(
     get: (id) => commands.get(id),
     list: () => [...commands.values()],
     context,
-    async run(id, args, source, interactive, anchor) {
-      const command = commands.get(id);
-      if (!command) {
-        return {
-          ok: false,
-          code: "editor.unknown_command",
-          message: `No Editor Command "${id}"; editor.commands lists them.`,
-        };
-      }
-      if (!command.when?.includes("textInputFocus")) beforeRun?.();
-      const base = context(source, interactive);
-      const ctx: CommandContext =
-        anchor === undefined
-          ? base
-          : { ...base, quickPick: (spec) => base.quickPick({ anchor, ...spec }) };
-      const disabled = command.enabled?.(ctx);
-      if (disabled) return { ok: false, code: "editor.command_disabled", message: disabled(enUS) };
-      /** Runs it as one Undo Group named by its title. */
-      const grouped = (given: never) =>
-        ctx.undo.group(
-          (msg) => command.title(msg).replace(/…$/, ""),
-          () => command.run(ctx, given),
-          command.burst && joinOf?.(command.burst(ctx)),
-        );
-      if (interactive && args === undefined && command.ask) return ask(command, ctx, grouped);
-      const mismatch = command.params?.check(args ?? {}, "args");
-      if (mismatch) {
-        return {
-          ok: false,
-          code: "editor.invalid_args",
-          message: `${mismatch.path} ${mismatch.message}`,
-        };
-      }
-      return execute(command, ctx, () => grouped((command.params ? (args ?? {}) : args) as never));
+    run: (...args) => run(undefined, ...args),
+    async group(label, source, body) {
+      const stack = undo();
+      await stack.group(label, (group) =>
+        body((id, args) => run({ stack, group }, id, args, source, false)),
+      );
     },
   };
 }

@@ -1,26 +1,20 @@
-import {
-  IcicleError,
-  type InspectionMethods,
-  type JsonValue,
-  type Optional,
-} from "@icicle-engine/core";
+import { IcicleError, type InspectionMethods, type Optional } from "@icicle-engine/core";
 import { type DesignTokens, linearColor, type UiDrop, type UiSurface } from "@icicle-engine/ui";
 import type { Call } from "../app-session.ts";
 import type { AssetCatalogue } from "../assets/catalogue.ts";
-import type { CommandOutcome, Toast } from "../commands/registry.ts";
+import type { Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { baseName } from "../paths.ts";
-import type { UndoStack } from "../undo.ts";
 import { placeable, type Vec3 } from "./drop-recipes.ts";
+import type { RunCommand, RunGroup } from "./hierarchy.ts";
 import { assetsOf, filesOf } from "./payloads.ts";
 
 export interface DropOptions {
   /** Calls a method of the edited App, or a Host Method of its Host. */
   readonly call: Call;
   readonly assets: AssetCatalogue;
-  /** Runs an Editor Command as a drop does. */
-  readonly run: (id: string, args: JsonValue) => Promise<CommandOutcome>;
-  readonly undo: UndoStack;
+  readonly run: RunCommand;
+  readonly group: RunGroup;
   readonly status: (receipt: (msg: Messages) => string) => void;
   readonly toast: (toast: Toast) => void;
   /** The Assets folder imports go to, relative to the asset root. */
@@ -107,10 +101,10 @@ export function createDrops(options: DropOptions): Drops {
       return asset && placeable(asset.kind) ? [asset.path] : [];
     });
     if (placing.length === 0) return;
-    await options.undo.group(
+    await options.group(
       (m) => m.dnd.placeAsset,
-      async () => {
-        for (const path of placing) await options.run("assets.place", { path, at: [...at] });
+      async (run) => {
+        for (const path of placing) await run("assets.place", { path, at: [...at] });
       },
     );
   }

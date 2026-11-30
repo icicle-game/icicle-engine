@@ -37,6 +37,8 @@ export interface AppSession {
   readonly cache: ProtocolCache;
   /** Its Entities, as of its last structural change. */
   index(): Promise<EntityIndex>;
+  /** Its Entities as they are now, after writes the cache has not heard of too. */
+  current(): Promise<EntityIndex>;
   /** The index last read, for what is drawn each frame; nothing before the first read. */
   readonly lastIndex: Optional<EntityIndex>;
   /** The Undo Groups of the writes to its World, which `forget` drops. */
@@ -141,6 +143,12 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     cache,
     undo,
     index: () => entities.index(),
+    async current() {
+      // A pull under way may have been asked before the last write, so the one after it is waited for.
+      await cache.pull();
+      await cache.pull();
+      return entities.index();
+    },
     get lastIndex() {
       return entities.last;
     },

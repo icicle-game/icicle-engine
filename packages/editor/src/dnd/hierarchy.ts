@@ -1,7 +1,7 @@
 import type { JsonValue, Optional } from "@icicle-engine/core";
 import type { DesignTokens, UiDrag, UiDrop, UiNode } from "@icicle-engine/ui";
 import type { CommandOutcome } from "../commands/registry.ts";
-import type { UndoStack } from "../undo.ts";
+import type { UndoLabel } from "../undo.ts";
 import { placeable } from "./drop-recipes.ts";
 import {
   type DropPointer,
@@ -10,6 +10,14 @@ import {
   hierarchyDrop,
 } from "./hierarchy-drop.ts";
 import { assetsOf, entitiesOf, entitiesPayload } from "./payloads.ts";
+
+/** Runs an Editor Command as a drop does. */
+export type RunCommand = (id: string, args: JsonValue) => Promise<CommandOutcome>;
+/** Runs the Editor Commands `body` runs as one Undo Group called `label`. */
+export type RunGroup = (
+  label: UndoLabel,
+  body: (run: RunCommand) => Promise<void>,
+) => Promise<void>;
 
 export interface HierarchyDndOptions {
   /** The rows shown, in Hierarchy order. */
@@ -23,9 +31,8 @@ export interface HierarchyDndOptions {
   readonly shift: () => boolean;
   /** Whether Ctrl is held, which drops copies of the Entities and leaves them where they are. */
   readonly copy: () => boolean;
-  /** Runs an Editor Command as a drop does. */
-  readonly run: (id: string, args: JsonValue) => Promise<CommandOutcome>;
-  readonly undo: UndoStack;
+  readonly run: RunCommand;
+  readonly group: RunGroup;
   /** Whether the rows take Assets; Entities drop all the same. */
   readonly assets?: Optional<() => boolean>;
 }
@@ -87,28 +94,27 @@ export function hierarchyDnd(options: HierarchyDndOptions): HierarchyDnd {
         const { parent } = drop;
         if (entities) {
           const keepWorldTransform = !options.shift();
-          const move = () => options.run("entity.move-to", { parent, before, keepWorldTransform });
+          const move = (run: RunCommand) =>
+            run("entity.move-to", { parent, before, keepWorldTransform });
           if (!options.copy()) {
-            void move();
+            void move(options.run);
             return;
           }
           // The copies the duplicate selects are what moves, in one Undo Group with it.
-          void options.undo.group(
+          void options.group(
             (m) => m.commands.entityDuplicate,
-            async () => {
-              const copied = await options.run("entity.duplicate", null);
-              if (copied.ok) await move();
+            async (run) => {
+              const copied = await run("entity.duplicate", null);
+              if (copied.ok) await move(run);
             },
           );
           return;
         }
         const paths = placing(payload) ?? [];
-        void options.undo.group(
+        void options.group(
           (m) => m.dnd.placeAsset,
-          async () => {
-            for (const path of paths) {
-              await options.run("assets.place", { path, parent, before });
-            }
+          async (run) => {
+            for (const path of paths) await run("assets.place", { path, parent, before });
           },
         );
       },

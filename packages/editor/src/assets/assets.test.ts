@@ -228,6 +228,30 @@ test("the Assets Panel shows the Project's folders, then its files, as tiles nam
   expect(tree.findNode(`${folder.id}/thumb/stripe`)).toBeUndefined();
 });
 
+test("the mouse's side buttons over the Assets Panel go back and forward, whatever they are pressed on", async () => {
+  const { names, item, find, input, run, tree } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("materials");
+  const press = ({ rect }: EditorUiNode, button: number, bit: number) => {
+    const p = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, button };
+    return input(
+      { kind: "pointer", phase: "down", ...p, buttons: bit },
+      { kind: "pointer", phase: "up", ...p, buttons: 0 },
+    );
+  };
+  await run("assets.open", { path: "materials" });
+  await press(await item("chrome.imaterial"), 3, 8);
+  expect(await names()).toContain("notes.txt");
+  await press(await find("button", "Assets"), 4, 16);
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+  const chrome = await item("chrome.imaterial");
+  expect(tree.findNode(chrome.id)?.style?.background).toBeUndefined();
+  // The breadcrumb's root is no click of its own.
+  await press(await find("button", "Assets"), 4, 16);
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+  await press(await find("tab", "Console"), 3, 8);
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+});
+
 test("a double click opens a folder, the breadcrumb goes back up, and Backspace, Back and Forward move between folders", async () => {
   const { names, item, click, find, key, run } = await assetsEditor(await projectMain());
   await expect.poll(names).toContain("materials");

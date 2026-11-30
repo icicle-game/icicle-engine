@@ -163,13 +163,16 @@ test("a document shows what its file holds, and why a file cannot be read", asyn
 });
 
 test("a file another client changed shows; the Editor's own writes are not read as changes", async () => {
-  const { hero, frames, agent, commit } = await documents();
+  const { hero, main, frames, agent, commit } = await documents();
   await agent({ n: 5 });
   await frames();
   expect(hero.doc).toEqual({ n: 5 });
   const mine = { n: 6, note: "mine" };
   await commit(6);
-  await hero.commit(mine);
+  await main.undo.group(
+    () => "",
+    (group) => hero.commit(mine, group),
+  );
   await frames();
   expect(hero.doc).toBe(mine);
 });
@@ -264,12 +267,19 @@ test("a drag begun while a write lands shows in the App after it", async () => {
   expect(hero).toMatchObject({ doc: { n: 5 }, file: { n: 4 } });
 });
 
-test("writes that overlap land in order, as one Undo Group that goes back and forth without a conflict", async () => {
+test("writes that overlap land in order, each its own Undo Group, which go back and forth without a conflict", async () => {
   const { hero, main, commit, file } = await documents();
   await Promise.all([commit(2), commit(3), commit(4)]);
   expect(await file()).toEqual({ n: 4 });
-  for (const n of [1, 4]) {
-    await (n === 1 ? main.undo.undo() : main.undo.redo());
+  for (const [back, n] of [
+    [true, 3],
+    [true, 2],
+    [true, 1],
+    [false, 2],
+    [false, 3],
+    [false, 4],
+  ]) {
+    await (back ? main.undo.undo() : main.undo.redo());
     expect(await file()).toEqual({ n });
     expect(hero.doc).toEqual({ n });
   }
@@ -347,15 +357,24 @@ test("a write after a failed one is undone to what the file held, never to what 
   expect(hero.doc).toEqual({ n: 1 });
 });
 
-test("a command's write goes in the group it opened, and its failure rejects without a Toast", async () => {
-  const { hero, main, toasts, file } = await documents();
-  await main.undo.group(
-    () => "",
-    () => hero.commit({ n: 2 }),
-  );
+test("a write that rejects shows no Toast when it fails, and one that lands tells of its undo and redo", async () => {
+  const { hero, main, toasts } = await documents();
+  const told: string[] = [];
+  const write = (n: number) =>
+    main.undo.group(
+      () => "",
+      (group) =>
+        hero.commit({ n }, group, {
+          rejects: true,
+          undone: () => told.push(`undone ${n}`),
+          redone: () => told.push(`redone ${n}`),
+        }),
+    );
+  await write(2);
   await main.undo.undo();
-  expect(await file()).toEqual({ n: 1 });
-  await expect(hero.commit({ n: -1 })).rejects.toThrow("negative");
+  await main.undo.redo();
+  expect(told).toEqual(["undone 2", "redone 2"]);
+  await expect(write(-1)).rejects.toThrow("negative");
   expect(toasts).toEqual([]);
 });
 

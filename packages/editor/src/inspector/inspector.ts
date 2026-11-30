@@ -22,7 +22,7 @@ import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { assetText, baseName, refPath } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import { NO_SELECTION, type Selection, withRenamed } from "../selection/selection.ts";
-import type { UndoGesture, UndoLabel } from "../undo.ts";
+import type { UndoLabel, UndoRecorder } from "../undo.ts";
 import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
   componentTitle,
@@ -288,7 +288,7 @@ export function createInspector(options: InspectorOptions) {
     app: AppSession,
     ops: readonly WorldOp[],
     label: UndoLabel,
-    group: UndoGesture,
+    group: UndoRecorder,
   ) => {
     if (ops.length === 0) return;
     try {
@@ -341,6 +341,7 @@ export function createInspector(options: InspectorOptions) {
     f: Bound & { owner: { id: string } },
     shape: FieldShape,
     e: FieldEdit<T>,
+    into?: UndoRecorder,
   ): Promise<void> {
     const { show, wire } = viewOf(shape);
     const label = (m: Messages) => m.inspector.change({ field: f.label });
@@ -356,13 +357,18 @@ export function createInspector(options: InspectorOptions) {
       write: document.commit,
       revert: document.revert,
     };
-    return gestures.edit(target, e);
+    return gestures.edit(target, e, into);
   }
 
-  /** A field's edit, of the World shown when its gesture began. */
-  async function edit<T>(bound: Bound, shape: FieldShape, e: FieldEdit<T>): Promise<void> {
+  /** A field's edit, of the World shown when its gesture began; a command's, in its group `into`. */
+  async function edit<T>(
+    bound: Bound,
+    shape: FieldShape,
+    e: FieldEdit<T>,
+    into?: UndoRecorder,
+  ): Promise<void> {
     const { owner } = bound;
-    if (owner.kind === "material") return editMaterial({ ...bound, owner }, shape, e);
+    if (owner.kind === "material") return editMaterial({ ...bound, owner }, shape, e, into);
     const world = options.world();
     const f = { ...bound, owner };
     const { show, wire } = viewOf(shape);
@@ -387,7 +393,7 @@ export function createInspector(options: InspectorOptions) {
         rebuild();
       },
     };
-    const done = gestures.edit(target, e);
+    const done = gestures.edit(target, e, into);
     rebuild();
     return done;
   }
@@ -1426,11 +1432,11 @@ export function createInspector(options: InspectorOptions) {
         icon: "reset",
         palette: false,
         params: fieldArgs,
-        async run(_ctx, { field }: { field?: Optional<string> }) {
+        async run(ctx, { field }: { field?: Optional<string> }) {
           const f = fieldOf(field);
           if (!f) return undefined;
           const value = viewOf(f.shape).show(f.bound.default);
-          await edit(f.bound, f.shape, { phase: "set", apply: () => value });
+          await edit(f.bound, f.shape, { phase: "set", apply: () => value }, ctx.group);
           return undefined;
         },
       });
@@ -1452,12 +1458,12 @@ export function createInspector(options: InspectorOptions) {
           field: schema.optional(schema.string()),
           text: schema.optional(schema.string()),
         }),
-        async run(_ctx, { field, text }: { field?: Optional<string>; text?: Optional<string> }) {
+        async run(ctx, { field, text }: { field?: Optional<string>; text?: Optional<string> }) {
           const f = fieldOf(field);
           if (!f) return undefined;
           const pasted = text ?? (await options.surface()?.paste()) ?? "";
           const value = parsed(f.shape, f.bound.label, pasted);
-          await edit(f.bound, f.shape, { phase: "set", apply: () => value });
+          await edit(f.bound, f.shape, { phase: "set", apply: () => value }, ctx.group);
           return undefined;
         },
       });

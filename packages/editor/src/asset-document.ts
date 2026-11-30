@@ -8,7 +8,7 @@ import {
 import type { AppSession } from "./app-session.ts";
 import type { Toast } from "./commands/registry.ts";
 import { baseName, fileOf } from "./paths.ts";
-import type { UndoGesture } from "./undo.ts";
+import type { UndoRecorder } from "./undo.ts";
 
 /** What `asset.info` tells of an Asset. */
 type AssetInfo = InspectionMethods["asset.info"]["result"];
@@ -41,13 +41,20 @@ export interface AssetDocument<T> {
   preview(next: T): void;
   /**
    * Writes `next` to the file as one undoable write, after what is under way, unless another client
-   * changed the file since it was read. A write that fails shows the file again, here and in the App:
-   * with a `group` it tells of it with a Toast; without one, in a command's open group, it rejects.
-   * `also` follows each undo and redo of the write that lands.
+   * changed the file since it was read. A write that fails shows the file again, here and in the App,
+   * and tells of it with a Toast.
    */
-  commit(next: T, group?: UndoGesture, also?: { undo(): void; redo(): void }): Promise<void>;
+  commit(next: T, group: UndoRecorder, options?: CommitOptions): Promise<void>;
   /** Drops the previews: the App reads the file again. */
   revert(): Promise<void>;
+}
+
+export interface CommitOptions {
+  /** Whether a write that fails rejects rather than show a Toast, as for a command, which tells of it. */
+  readonly rejects?: Optional<boolean>;
+  /** Follow each undo and redo of the write that lands. */
+  readonly undone?: Optional<() => void>;
+  readonly redone?: Optional<() => void>;
 }
 
 export interface AssetDocuments<T> {
@@ -91,7 +98,7 @@ interface Entry<T> extends AssetDocument<T> {
  */
 export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): AssetDocuments<T> {
   const { main, kind, extension, decode, encode, toast, rebuild } = options;
-  const { call, undo } = main;
+  const { call } = main;
   const entries = new Map<string, Entry<T>>();
 
   function entry(path: string): Entry<T> {
@@ -224,7 +231,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
           await call("asset.preview", { ref, json: encode(mine.doc) }).then(given, () => {});
         });
       },
-      async commit(doc, group, also) {
+      async commit(doc, group, { rejects, undone, redone } = {}) {
         if (file === undefined || !editable) return;
         shown = waiting = undefined;
         file = doc;
@@ -239,9 +246,9 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
                   now = await put(force ? undefined : now, json, to);
                   then?.();
                 });
-              (group ?? undo).record({
-                undo: (force) => back(before.doc, before.json, force, also?.undo),
-                redo: (force) => back(doc, encode(doc), force, also?.redo),
+              group.record({
+                undo: (force) => back(before.doc, before.json, force, undone),
+                redo: (force) => back(doc, encode(doc), force, redone),
               });
             } catch (e) {
               failed = true;
@@ -251,7 +258,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
             }
           });
         } catch (e) {
-          if (!group) throw e;
+          if (rejects) throw e;
           toast({
             kind: "error",
             text: (m) => m.assets.notSaved({ name: baseName(path) }),

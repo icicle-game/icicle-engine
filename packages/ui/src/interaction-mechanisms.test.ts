@@ -1032,6 +1032,20 @@ describe("keyboard routing", () => {
     expect([closed, clicks]).toEqual([["outside", "outside"], 1]);
   });
 
+  test("the mouse's side buttons press a node without clicking it", () => {
+    const heard: string[] = [];
+    const { send } = setup({
+      key: "row",
+      style: abs(0, 0, 100, 40),
+      onPointerDown: (e) => heard.push(`down ${e.button}`),
+      onClick: (e) => heard.push(`click ${e.button}`),
+    });
+    for (const button of [1, 3, 4]) {
+      send(pointer("down", 15, 15, { button }), pointer("up", 15, 15, { button }));
+    }
+    expect(heard).toEqual(["down 1", "click 1", "down 3", "down 4"]);
+  });
+
   test("a right click on a node without onRightClick goes to the nearest ancestor with one", () => {
     const menus: string[] = [];
     let clicks = 0;

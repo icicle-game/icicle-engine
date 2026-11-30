@@ -180,6 +180,21 @@ test("forgetting an App tells so at once and leaves nothing of it, not even from
   expect((await s.app.index()).selectable).toEqual(["b"]);
 });
 
+test("the Entities as they are now include what was written while a pull was under way", async () => {
+  const s = await session("a");
+  await s.app.cache.pull();
+  await s.app.index();
+  const slow = Promise.withResolvers<void>();
+  s.slow(slow.promise);
+  const pull = s.app.cache.pull();
+  s.slow(Promise.resolve());
+  await s.app.call("world.apply", { ops: [{ op: "spawn", sceneId: "b", components: {} }] });
+  const now = s.app.current();
+  slow.resolve();
+  expect((await now).selectable).toEqual(["a", "b"]);
+  await pull;
+});
+
 test("a forgotten App's Undo Groups go with it, though not a replaced one's, whose World may be carried over", async () => {
   const s = await session("a");
   await s.app.cache.pull();

@@ -1,5 +1,11 @@
 import type { Optional } from "@icicle-engine/core";
-import { createKeyBursts, type UndoGesture, type UndoLabel, type UndoStack } from "../undo.ts";
+import {
+  createKeyBursts,
+  type UndoGesture,
+  type UndoLabel,
+  type UndoRecorder,
+  type UndoStack,
+} from "../undo.ts";
 import type { FieldEdit } from "./fields.ts";
 
 /** What a field edits: `T` is its value, `S` what a gesture starts from, `N` what it writes. */
@@ -12,9 +18,9 @@ export interface FieldTarget<T, S, N> {
   /** What to write once `apply` maps the values the gesture began with. */
   next(from: S, apply: (value: T) => T): N;
   /** Shows a frame of a drag, recording in `group` what it writes. */
-  preview(next: N, group: UndoGesture): void;
+  preview(next: N, group: UndoRecorder): void;
   /** Writes the result once the previews under way are done, recording it in `group`. */
-  write(next: N, group: UndoGesture): Promise<void>;
+  write(next: N, group: UndoRecorder): Promise<void>;
   /** Drops a cancelled drag's previews; resolves once none is under way. */
   revert(): void | Promise<void>;
 }
@@ -55,19 +61,26 @@ export function createFieldGestures(options: {
     },
     /** Cancels the drag under way, such as when what it edits goes. */
     cancel: (): Optional<Promise<void>> => drag?.group.cancel(),
-    /** Takes an edit of `given`; resolves once what it wrote is in its group. */
+    /**
+     * Takes an edit of `given`; resolves once what it wrote is in its group, or in `into` for a
+     * whole edit that is part of a command's run.
+     */
     async edit<T, S, N>(
       given: FieldTarget<T, S, N>,
       { phase, apply: map }: FieldEdit<T>,
+      into?: UndoRecorder,
     ): Promise<void> {
       const target = given as FieldTarget<unknown, unknown, unknown>;
       const apply = map as (value: unknown) => unknown;
       const held = drag?.target.key === target.key ? drag : undefined;
       if (phase === "cancel") return held?.group.cancel();
       if (phase === "set" || phase === "step") {
+        const write = (group: UndoRecorder) =>
+          target.write(target.next(target.start(), apply), group);
+        if (into) return write(into);
         return target.undo.group(
           target.label,
-          (group) => target.write(target.next(target.start(), apply), group),
+          write,
           phase === "step" ? joinOf(target.key) : undefined,
         );
       }
@@ -75,9 +88,8 @@ export function createFieldGestures(options: {
       if (phase === "drag") return on.preview(on.next(from, apply), group);
       drag = undefined;
       const next = on.next(from, apply);
-      // Let go of, it is no gesture to cancel any more: the group stays open for the write.
-      const written = on.undo.group(on.label, (last) => on.write(next, last));
-      group.end();
+      const written = on.write(next, group);
+      group.end(written);
       return written;
     },
   };

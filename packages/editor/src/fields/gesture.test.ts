@@ -2,7 +2,7 @@ import type { WorldOp } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { enUS } from "../i18n/en-US/index.ts";
 import { NO_SELECTION } from "../selection/selection.ts";
-import { createUndoStack, type UndoGesture } from "../undo.ts";
+import { createUndoStack } from "../undo.ts";
 import type { FieldPhase } from "./fields.ts";
 import { createFieldGestures } from "./gesture.ts";
 
@@ -27,7 +27,7 @@ function numberField() {
         start: () => file,
         next: (from, apply) => apply(from),
         preview: (v) => void log.push(`preview ${v}`),
-        async write(v, group: UndoGesture) {
+        async write(v, group) {
           const before = file;
           file = v;
           log.push(`write ${v}`);
