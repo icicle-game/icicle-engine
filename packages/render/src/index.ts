@@ -89,7 +89,6 @@ export {
   defineRenderFeature,
   defineRenderFeaturesFrom,
   type RenderConfig,
-  Renderer,
   type RenderFeatureContext,
   type RenderFeatureFactory,
   RenderFeatureKind,
@@ -97,6 +96,7 @@ export {
   RenderPlugin,
 } from "./extract/render-plugin.ts";
 export { RenderPlugins } from "./extract/render-plugins.ts";
+export { Renderer } from "./extract/renderer.ts";
 export {
   defaultLighting,
   type FrameInputs,

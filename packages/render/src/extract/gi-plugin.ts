@@ -18,7 +18,8 @@ import { AssetResidency } from "./asset-residency.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { GiRuntime, GlobalIllumination } from "./gi-resources.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
-import { defineRenderFeaturesFrom, liveRenderer, Renderer } from "./render-plugin.ts";
+import { defineRenderFeaturesFrom } from "./render-plugin.ts";
+import { liveRenderer, Renderer } from "./renderer.ts";
 import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 

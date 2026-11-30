@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { createPipelineCache, type PipelineCache } from "./pipeline-cache.ts";
 
 export type CapabilityTier = "T0" | "T1" | "T2";
@@ -24,6 +25,8 @@ export interface GpuSessionOptions {
   readonly tier?: CapabilityTier;
   /** Which of the App's GPU Sessions this is; 1 by default. */
   readonly generation?: number;
+  /** What `readBuffer` and `readTexture` fail with when the device is lost before they are done. */
+  readonly lostError?: () => Error;
 }
 
 export interface ResourceStats {
@@ -45,6 +48,19 @@ export interface GpuSession {
   createTexture(descriptor: GPUTextureDescriptor & { label: string }): GPUTexture;
   /** The live buffers and textures this session created. */
   stats(): ResourceStats;
+  /**
+   * The bytes of `size` from `offset` in a buffer, all of it by default, once the GPU has done the
+   * work submitted so far; a device lost meanwhile fails it with the session's `lostError`.
+   */
+  readBuffer(source: GPUBuffer, offset?: number, size?: number): Promise<ArrayBuffer>;
+  /**
+   * The texels of an uncompressed color texture's `[x, y, width, height]`, all of it by default,
+   * top row first without padding between rows; as `readBuffer` otherwise.
+   */
+  readTexture(
+    source: GPUTexture,
+    region?: readonly [number, number, number, number],
+  ): Promise<Uint8Array<ArrayBuffer>>;
   /** Destroys the device, or on a borrowed one only the buffers and textures this session created. */
   dispose(): void;
   /** Issues `drawCount` consecutive non-indexed indirect draws, each 16 bytes, starting at `offset`. */
@@ -54,6 +70,12 @@ export interface GpuSession {
     offset: number,
     drawCount: number,
   ): void;
+}
+
+/** Bytes of one texel of an uncompressed color format; undefined for any other. */
+function texelSize(format: GPUTextureFormat): Optional<number> {
+  const [, channels, bits] = /^(r|rg|rgba|bgra)(8|16|32)[a-z]+(?:-srgb)?$/.exec(format) ?? [];
+  return channels === undefined ? undefined : (channels.length * Number(bits)) / 8;
 }
 
 /**
@@ -101,6 +123,34 @@ export async function createGpuSession(
     };
     return resource;
   }
+  /** The bytes `copy` puts into a buffer of `size`. */
+  async function readBack(
+    label: string,
+    size: number,
+    copy: (encoder: GPUCommandEncoder, into: GPUBuffer) => void,
+  ): Promise<ArrayBuffer> {
+    const staging = track(
+      device.createBuffer({
+        label: `${label} readback`,
+        size,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      }),
+      buffers,
+    );
+    try {
+      const encoder = device.createCommandEncoder({ label: staging.label });
+      copy(encoder, staging);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      return staging.getMappedRange().slice(0);
+    } catch (e) {
+      // The buffer is nobody else's, so only losing the device, or disposing the session, aborts its map.
+      if ((e as Error).name === "AbortError" && options.lostError) throw options.lostError();
+      throw e;
+    } finally {
+      staging.destroy();
+    }
+  }
   return {
     device,
     tier,
@@ -113,6 +163,34 @@ export async function createGpuSession(
       bufferBytes: [...buffers].reduce((sum, b) => sum + b.size, 0),
       textures: textures.size,
     }),
+    readBuffer: (source, offset = 0, size = source.size - offset) =>
+      readBack(source.label, size, (encoder, into) =>
+        encoder.copyBufferToBuffer(source, offset, into, 0, size),
+      ),
+    async readTexture(source, [x, y, width, height] = [0, 0, source.width, source.height]) {
+      const texel = texelSize(source.format);
+      if (texel === undefined) {
+        throw new Error(
+          `Texture "${source.label}" cannot be read back: no texel size is known for format ${source.format}.`,
+        );
+      }
+      const row = width * texel;
+      const bytesPerRow = Math.ceil(row / 256) * 256;
+      const padded = new Uint8Array(
+        await readBack(source.label, bytesPerRow * height, (encoder, buffer) =>
+          encoder.copyTextureToBuffer(
+            { texture: source, origin: [x, y] },
+            { buffer, bytesPerRow },
+            [width, height],
+          ),
+        ),
+      );
+      const texels = new Uint8Array(row * height);
+      for (let i = 0; i < height; i++) {
+        texels.set(padded.subarray(i * bytesPerRow, i * bytesPerRow + row), i * row);
+      }
+      return texels;
+    },
     dispose() {
       if (!borrowed) return device.destroy();
       for (const resource of [...buffers, ...textures]) resource.destroy();

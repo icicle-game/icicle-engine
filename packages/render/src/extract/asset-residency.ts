@@ -53,12 +53,8 @@ import {
   TextureAssetKind,
 } from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
-import {
-  liveRenderer,
-  Renderer,
-  type RenderFeatureContext,
-  RenderPlugin,
-} from "./render-plugin.ts";
+import { type RenderFeatureContext, RenderPlugin } from "./render-plugin.ts";
+import { liveRenderer, Renderer } from "./renderer.ts";
 import {
   type AssetEvents,
   type Placement,

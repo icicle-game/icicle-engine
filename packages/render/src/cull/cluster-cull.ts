@@ -1342,19 +1342,7 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
           lodDistribution: [0, 0, 0, 0, 0, 0, 0, 0],
         };
       }
-      const bytes = STATS_WORDS * 4;
-      const readback = device.createBuffer({
-        label: "icicle.clusterStats.readback",
-        size: bytes,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const enc = device.createCommandEncoder({ label: "icicle.clusterStats" });
-      enc.copyBufferToBuffer(entry.buffer, 0, readback, 0, bytes);
-      device.queue.submit([enc.finish()]);
-      await readback.mapAsync(GPUMapMode.READ);
-      const data = new Uint32Array(readback.getMappedRange().slice(0));
-      readback.unmap();
-      readback.destroy();
+      const data = new Uint32Array(await session.readBuffer(entry.buffer, 0, STATS_WORDS * 4));
       return {
         candidateClusters: data[0] ?? 0,
         visiblePass1: data[1] ?? 0,
@@ -1369,20 +1357,10 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     async readPageFeedback(viewId) {
       const entry = workBuffers.get(viewId);
       if (!entry || entry.lastFeedbackCount === 0) return new Uint32Array(0);
-      const bytes = entry.lastFeedbackCount * 4;
-      const readback = device.createBuffer({
-        label: "icicle.pageFeedback.readback",
-        size: bytes,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const enc = device.createCommandEncoder({ label: "icicle.pageFeedback" });
-      enc.copyBufferToBuffer(entry.buffer, entry.lastFeedbackBase * 4, readback, 0, bytes);
-      device.queue.submit([enc.finish()]);
-      await readback.mapAsync(GPUMapMode.READ);
-      const data = new Uint32Array(readback.getMappedRange().slice(0));
-      readback.unmap();
-      readback.destroy();
-      return data;
+      const { buffer, lastFeedbackBase, lastFeedbackCount } = entry;
+      return new Uint32Array(
+        await session.readBuffer(buffer, lastFeedbackBase * 4, lastFeedbackCount * 4),
+      );
     },
 
     async ready() {

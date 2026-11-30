@@ -27,9 +27,10 @@ import { InstancePool } from "../pools/instance-pool.ts";
 import { sortKey } from "../sprites/sort-key.ts";
 import { AssetResidency, meshMaterialSlot } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
+import { renderSettled } from "./capture.ts";
 import type { MeshExtractTarget } from "./mesh-renderer.ts";
 import { type Rgba, straightAlpha } from "./preview.ts";
-import { type Renderer, readPixels, renderingRenderer, renderSettled } from "./render-plugin.ts";
+import { type Renderer, renderingRenderer } from "./renderer.ts";
 import { defaultLighting } from "./scene-lighting.ts";
 import {
   Pool,
@@ -286,7 +287,7 @@ async function shoot(
     return straightAlpha({
       width: size,
       height: size,
-      data: await readPixels(session, target, [0, 0, size, size]),
+      data: await session.readTexture(target),
     });
   } finally {
     target.destroy();

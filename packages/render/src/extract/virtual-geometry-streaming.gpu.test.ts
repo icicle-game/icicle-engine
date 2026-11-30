@@ -21,7 +21,8 @@ import { AssetResidencyPlugin } from "./asset-residency.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
-import { Renderer, RenderPlugin } from "./render-plugin.ts";
+import { RenderPlugin } from "./render-plugin.ts";
+import { Renderer } from "./renderer.ts";
 import { VisibilityBuffer, VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
 
 const redMaterial = JSON.stringify({

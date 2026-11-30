@@ -115,3 +115,94 @@ test("a session forced to T0 skips indirect draws with a nonzero firstInstance, 
   expect(pixels).toEqual([1, 0, 0, 0]);
   session.device.destroy();
 });
+
+const readable = GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC;
+
+test.each([
+  ["r8unorm", 1],
+  ["rg16float", 4],
+  ["rgba8unorm-srgb", 4],
+  ["bgra8unorm", 4],
+  ["r32uint", 4],
+  ["rgba16float", 8],
+  ["rgba32uint", 16],
+] as const)(
+  "readTexture reads a region of a %s texture top row first and without row padding, %i bytes a texel",
+  async (format, texel) => {
+    const session = await createGpuSession(navigator.gpu);
+    const texture = session.createTexture({ label: "t", size: [5, 3], format, usage: readable });
+    // Every byte of texel (x, y) is 10 y + x.
+    const bytes = Uint8Array.from({ length: 15 * texel }, (_, i) => {
+      const at = Math.floor(i / texel);
+      return 10 * Math.floor(at / 5) + (at % 5);
+    });
+    session.device.queue.writeTexture({ texture }, bytes, { bytesPerRow: 5 * texel }, [5, 3]);
+    const region = await session.readTexture(texture, [2, 1, 3, 2]);
+    const texels = [12, 13, 14, 22, 23, 24];
+    expect([...region]).toEqual(texels.flatMap((v) => Array(texel).fill(v)));
+    expect(new Uint8Array(region.buffer)).toEqual(region);
+    expect(await session.readTexture(texture)).toEqual(bytes);
+    expect(session.stats().buffers).toBe(0);
+    session.device.destroy();
+  },
+);
+
+test("readTexture refuses a format it knows no texel size of", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const texture = session.createTexture({
+    label: "depth",
+    size: [1, 1],
+    format: "depth24plus",
+    usage: readable,
+  });
+  await expect(session.readTexture(texture)).rejects.toThrow(
+    'Texture "depth" cannot be read back: no texel size is known for format depth24plus.',
+  );
+  session.device.destroy();
+});
+
+/** A session and a 16-byte buffer of the words 1 to 4. */
+async function words(lostError?: () => Error) {
+  const session = await createGpuSession(navigator.gpu, lostError && { lostError });
+  const buffer = session.createBuffer({
+    label: "words",
+    size: 16,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  });
+  session.device.queue.writeBuffer(buffer, 0, new Uint32Array([1, 2, 3, 4]));
+  return { session, buffer };
+}
+
+test("readBuffer reads a range of a buffer, all of it by default", async () => {
+  const { session, buffer } = await words();
+  expect([...new Uint32Array(await session.readBuffer(buffer))]).toEqual([1, 2, 3, 4]);
+  expect([...new Uint32Array(await session.readBuffer(buffer, 4, 8))]).toEqual([2, 3]);
+  expect(session.stats()).toMatchObject({ buffers: 1, bufferBytes: 16 });
+  session.device.destroy();
+});
+
+test("a read the device is lost under fails with the session's lost error and keeps no buffer", async () => {
+  const { session, buffer } = await words(() => new Error("gone for now"));
+  const texture = session.createTexture({
+    label: "t",
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: readable,
+  });
+  const during = [session.readBuffer(buffer), session.readTexture(texture)];
+  session.device.destroy();
+  const reads = await Promise.allSettled([...during, session.readBuffer(buffer)]);
+  for (const read of reads) {
+    expect(read).toMatchObject({ status: "rejected", reason: { message: "gone for now" } });
+  }
+  expect(session.stats().buffers).toBe(1);
+});
+
+test("a read that fails on a live device fails with its own error and keeps no buffer", async () => {
+  const { session, buffer } = await words(() => new Error("gone for now"));
+  session.device.pushErrorScope("validation");
+  await expect(session.readBuffer(buffer, 0, 3)).rejects.toMatchObject({ name: "OperationError" });
+  expect(await session.device.popErrorScope()).not.toBeNull();
+  expect(session.stats().buffers).toBe(1);
+  session.device.destroy();
+});

@@ -33,10 +33,6 @@ export async function decode(
     size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   });
-  const readback = device.createBuffer({
-    size,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginComputePass();
   pass.setPipeline(pipeline);
@@ -49,10 +45,8 @@ export async function decode(
   );
   pass.dispatchWorkgroups(workgroups);
   pass.end();
-  encoder.copyBufferToBuffer(out, 0, readback, 0, size);
   device.queue.submit([encoder.finish()]);
-  await readback.mapAsync(GPUMapMode.READ);
-  return Array.from(new Float32Array(readback.getMappedRange()));
+  return Array.from(new Float32Array(await session.readBuffer(out)));
 }
 
 const fields = 25;

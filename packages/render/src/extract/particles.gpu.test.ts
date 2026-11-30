@@ -20,8 +20,8 @@ import { encodeBakedTexture } from "../textures/baked-texture.ts";
 import { camera2d, camera3d, Projection } from "./camera.ts";
 import { ParticleRuntime } from "./particles.ts";
 import { ParticleSystem } from "./particles-ecs.ts";
-import { Renderer } from "./render-plugin.ts";
 import { RenderPlugins } from "./render-plugins.ts";
+import { Renderer } from "./renderer.ts";
 import { SceneLighting } from "./scene-lighting.ts";
 
 const redVfxToml = `
@@ -254,7 +254,17 @@ test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exp
   const hashBeforeLoss = worldHash(app.world).hash;
   const oldRuntime = app.world.resource(ParticleRuntime);
   const oldSession = app.world.resource(Renderer)?.session;
-  oldSession?.device.destroy();
+  // Lost while a count is being read, which the loss ends.
+  const { simulator } = oldRuntime as ParticleRuntime;
+  const readCounters = simulator.readCounters;
+  simulator.readCounters = (handle) => {
+    const counted = readCounters(handle);
+    oldSession?.device.destroy();
+    return counted;
+  };
+  await expect(client.call("particles.stats", { readback: true })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
   // Wait for onSession rebuild to complete.
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 25));

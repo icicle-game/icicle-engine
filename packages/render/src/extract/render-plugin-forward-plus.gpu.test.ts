@@ -22,7 +22,7 @@ import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
-import { Renderer } from "./render-plugin.ts";
+import { Renderer } from "./renderer.ts";
 import { ToonPlugin } from "./toon-plugin.ts";
 import { VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
 

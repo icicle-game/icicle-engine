@@ -2068,31 +2068,14 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     },
   };
 
-  async function readBufferU32(
-    src: GPUBuffer,
-    offset: number,
-    bytes: number,
-  ): Promise<Uint32Array> {
-    const staging = device.createBuffer({
-      label: "icicle.particles.readback",
-      size: bytes,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const enc = device.createCommandEncoder();
-    enc.copyBufferToBuffer(src, offset, staging, 0, bytes);
-    device.queue.submit([enc.finish()]);
-    await staging.mapAsync(GPUMapMode.READ);
-    const copy = new Uint32Array(staging.getMappedRange().slice(0));
-    staging.unmap();
-    staging.destroy();
-    return copy;
-  }
+  const readU32 = async (src: GPUBuffer, offset: number, bytes: number): Promise<Uint32Array> =>
+    new Uint32Array(await session.readBuffer(src, offset, bytes));
 
   async function readCounters(handle: ParticleEmitterHandle): Promise<ParticleCounterSnapshot> {
     const e = handle.emitterSlot;
     const [c, ind] = await Promise.all([
-      readBufferU32(arena.counters.buffer, e * EMITTER_COUNTER_BYTES, EMITTER_COUNTER_BYTES),
-      readBufferU32(arena.indirect.buffer, e * EMITTER_INDIRECT_BYTES, EMITTER_INDIRECT_BYTES),
+      readU32(arena.counters.buffer, e * EMITTER_COUNTER_BYTES, EMITTER_COUNTER_BYTES),
+      readU32(arena.indirect.buffer, e * EMITTER_INDIRECT_BYTES, EMITTER_INDIRECT_BYTES),
     ]);
     return {
       alive: c[0] as number,
@@ -2114,7 +2097,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
 
     let indices: number[];
     if (isRibbon) {
-      const c = await readBufferU32(
+      const c = await readU32(
         arena.counters.buffer,
         handle.emitterSlot * EMITTER_COUNTER_BYTES,
         EMITTER_COUNTER_BYTES,
@@ -2123,11 +2106,11 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       indices = Array.from({ length: snap.alive }, (_, i) => base + ((head + i) % cap));
     } else {
       const listOffset = (3 * base + (snap.pingPong === 0 ? cap : 2 * cap)) * 4;
-      const aliveList = await readBufferU32(arena.lists.buffer, listOffset, snap.alive * 4);
+      const aliveList = await readU32(arena.lists.buffer, listOffset, snap.alive * 4);
       indices = [...aliveList];
     }
 
-    const rawU32 = await readBufferU32(
+    const rawU32 = await readU32(
       arena.particles.buffer,
       base * PARTICLE_BYTES,
       cap * PARTICLE_BYTES,

@@ -220,24 +220,9 @@ export async function forwardPlusScene(
       await forwardPlus.ready();
       device.pushErrorScope("validation");
       graph.render(views.views);
-      const readback = device.createBuffer({
-        size: 256 * size,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer({ texture: target }, { buffer: readback, bytesPerRow: 256 }, [
-        size,
-        size,
-      ]);
-      device.queue.submit([encoder.finish()]);
+      const pixels = await session.readTexture(target);
       expect(await device.popErrorScope()).toBeNull();
-      await readback.mapAsync(GPUMapMode.READ);
-      const bytes = new Uint8Array(readback.getMappedRange());
-      const pixels = Array.from({ length: size }, (_, y) =>
-        Array.from(bytes.subarray(256 * y, 256 * y + 4 * size)),
-      ).flat();
-      readback.unmap();
-      return pixels;
+      return [...pixels];
     },
     pixel: (pixels, x, y) => pixels.slice(4 * (y * size + x), 4 * (y * size + x) + 4),
   };

@@ -14,8 +14,8 @@ import { Camera, camera3d, Projection } from "../extract/camera.ts";
 import { GiRuntime, GlobalIllumination } from "../extract/gi-plugin.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
 import { defineRenderFeature } from "../extract/render-feature.ts";
-import { Renderer, readPixels } from "../extract/render-plugin.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
+import { Renderer } from "../extract/renderer.ts";
 import { SceneLighting } from "../extract/scene-lighting.ts";
 import { ToonPlugin } from "../extract/toon-plugin.ts";
 import { RenderViews } from "../extract/views.ts";
@@ -285,7 +285,7 @@ async function renderFrames(app: ReturnType<typeof createApp>, count: number): P
   }
   const tex = views.targets.windows.get("main");
   if (!tex) throw new Error("Main window target missing");
-  return readPixels(renderer.session, tex, [0, 0, tex.width, tex.height]);
+  return renderer.session.readTexture(tex);
 }
 
 test("DDGI produces red/green color bleeding, responds to dynamic emitters, matches across forwardPlus and visibilityBuffer, and supports Toon, View Modes and gi.stats", async () => {

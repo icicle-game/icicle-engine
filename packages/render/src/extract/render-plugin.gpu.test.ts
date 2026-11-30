@@ -23,13 +23,8 @@ import { expect, test, vi } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { Camera, camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
-import {
-  defineRenderFeature,
-  Renderer,
-  RenderPathKind,
-  RenderPlugin,
-  renderingRenderer,
-} from "./render-plugin.ts";
+import { defineRenderFeature, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { Renderer, renderingRenderer } from "./renderer.ts";
 import { SpritePool } from "./sprites.ts";
 
 const shader = /* wgsl */ `
@@ -380,6 +375,108 @@ test("render.pick with a View picks only in that View, at a pixel of its target"
   });
   await app.dispose();
 });
+
+/** A target that renders into a new texture of its canvas's size each frame, as a canvas does. */
+const unsized = (): PresentationTarget => {
+  const canvas = { width: 0, height: 0 } as OffscreenCanvas;
+  let device: Optional<GPUDevice>;
+  return {
+    canvas,
+    configure: (configuration) => {
+      device = configuration.device;
+    },
+    unconfigure() {},
+    getCurrentTexture: () =>
+      (device as GPUDevice).createTexture({
+        size: [canvas.width, canvas.height],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      }),
+  };
+};
+
+test("a pick a Step renders another frame under is of that frame, though a canvas gives each its own texture", async () => {
+  const presentationTargets = new Map([["main", unsized()]]);
+  const { app, client } = await start(undefined, navigator.gpu, { presentationTargets });
+  const camera = app.world.spawn(...camera3d({ path: "acme.path" }));
+  const instances = new InstancePool();
+  instances.allocate(camera, 1);
+  app.world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  ids.set(`camera-${camera}`, 1);
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+  const { pipelines } = (app.world.resource(Renderer) as Renderer).session;
+  const compiling = () =>
+    pipelines.entries().some(([key, p]) => key.startsWith("icicle.pick") && p.status === "pending");
+  let resume = () => {};
+  const ready = vi.spyOn(pipelines, "ready").mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    await pipelines.ready();
+  });
+  const picked = client.call("render.pick", { x: 1, y: 1 });
+  await vi.waitFor(() => expect(ready).toHaveBeenCalled());
+  expect(compiling()).toBe(true);
+  app.step(1 / 60);
+  resume();
+  expect(await picked).toEqual({ entity: camera });
+  await app.dispose();
+});
+
+test("a screenshot or a pick whose pixels cannot be read leaves no more on the GPU than one that reads them", async () => {
+  const { app, client } = await start();
+  ids.set(`camera-${app.world.spawn(...camera3d({ path: "acme.path" }))}`, 1);
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+  const { session } = app.world.resource(Renderer) as Renderer;
+  for (const capture of [
+    () => client.call("render.screenshot", {}),
+    () => client.call("render.pick", { x: 1, y: 1 }),
+    () => client.call("render.pick_rect", { x: 0, y: 0, width: 4, height: 2 }),
+  ]) {
+    await capture();
+    const kept = session.stats();
+    await capture();
+    expect(session.stats()).toEqual(kept);
+    const read = vi.spyOn(session, "readTexture").mockRejectedValue(new Error("no pixels"));
+    await expect(capture()).rejects.toThrow("no pixels");
+    read.mockRestore();
+    expect(session.stats()).toEqual(kept);
+  }
+  await app.dispose();
+});
+
+test.each([
+  ["render.screenshot", {}],
+  ["render.pick", { x: 1, y: 1 }],
+  ["render.pick_rect", { x: 0, y: 0, width: 4, height: 2 }],
+] as const)(
+  "%s fails with icicle.bad_state when the GPU device is lost before its pixels are read",
+  async (method, params) => {
+    const { app, client } = await start();
+    app.world.spawn(...camera3d({ path: "acme.path" }));
+    app.step(1 / 60);
+    await client.call("render.ready");
+    app.step(1 / 60);
+    // Compiles what the capture itself draws with, so the one that fails is reading.
+    await client.call(method, params);
+    const { session } = app.world.resource(Renderer) as Renderer;
+    const read = session.readTexture;
+    session.readTexture = (...args) => {
+      const pixels = read(...args);
+      session.device.destroy();
+      return pixels;
+    };
+    await expect(client.call(method, params)).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+      message: "The GPU device was lost; the render side is rebuilding on a new one.",
+    });
+    await app.dispose();
+  },
+);
 
 test("render.pick_rect lists the Entities with a pixel in a rectangle of a Window, as the topmost View there shows them, most pixels first", async () => {
   const { app, client } = await start();
@@ -864,24 +961,6 @@ test("Renderer exposes only its public read-only contract and renderingRenderer 
 });
 
 test("a Host target of no size yet takes its Window's size: main's configured one, an added Window main's", async () => {
-  /** A target that renders into a texture of its canvas's size, as a Window Texture does. */
-  const unsized = (): PresentationTarget => {
-    const canvas = { width: 0, height: 0 } as OffscreenCanvas;
-    let device: Optional<GPUDevice>;
-    return {
-      canvas,
-      configure: (configuration) => {
-        device = configuration.device;
-      },
-      unconfigure() {},
-      getCurrentTexture: () =>
-        (device as GPUDevice).createTexture({
-          size: [canvas.width, canvas.height],
-          format: "rgba8unorm",
-          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-        }),
-    };
-  };
   const presentationTargets = new Map([
     ["main", unsized()],
     ["b", unsized()],

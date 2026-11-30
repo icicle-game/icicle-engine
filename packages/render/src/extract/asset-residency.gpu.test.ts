@@ -50,8 +50,8 @@ import {
   MeshRendererPlugin,
 } from "./mesh-renderer.ts";
 import { Path2d } from "./path-2d-plugin.ts";
-import { Renderer } from "./render-plugin.ts";
 import { RenderPlugins } from "./render-plugins.ts";
+import { Renderer } from "./renderer.ts";
 import { Sprite, SpritePool } from "./sprites.ts";
 
 const host: Host = {

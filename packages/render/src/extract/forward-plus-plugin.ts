@@ -22,11 +22,11 @@ import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import {
   defineRenderFeaturesFrom,
-  Renderer,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
 } from "./render-plugin.ts";
+import { Renderer } from "./renderer.ts";
 import { frameInputs } from "./scene-lighting.ts";
 import { meshThumbnailer, StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { RenderViews } from "./views.ts";

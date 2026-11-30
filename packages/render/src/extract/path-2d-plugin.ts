@@ -17,11 +17,11 @@ import { ShadingModelKind } from "../materials/shading-model.ts";
 import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
 import {
   defineRenderFeaturesFrom,
-  Renderer,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
 } from "./render-plugin.ts";
+import { Renderer } from "./renderer.ts";
 import { SpritePlugin, SpritePool } from "./sprites.ts";
 import { StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { RenderViews } from "./views.ts";

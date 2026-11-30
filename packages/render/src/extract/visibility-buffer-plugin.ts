@@ -14,12 +14,8 @@ import {
 import { AssetResidency } from "./asset-residency.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
-import {
-  defineRenderFeaturesFrom,
-  Renderer,
-  RenderFeatureKind,
-  RenderPathKind,
-} from "./render-plugin.ts";
+import { defineRenderFeaturesFrom, RenderFeatureKind, RenderPathKind } from "./render-plugin.ts";
+import { Renderer } from "./renderer.ts";
 import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 

@@ -67,10 +67,6 @@ struct Sample { handle: u32, uv: vec2f }
     size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   });
-  const readback = device.createBuffer({
-    size,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
 
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginComputePass();
@@ -88,10 +84,8 @@ struct Sample { handle: u32, uv: vec2f }
   );
   pass.dispatchWorkgroups(samples.length);
   pass.end();
-  encoder.copyBufferToBuffer(out, 0, readback, 0, size);
   device.queue.submit([encoder.finish()]);
-  await readback.mapAsync(GPUMapMode.READ);
-  const colors = Array.from(new Float32Array(readback.getMappedRange()), (c) =>
+  const colors = Array.from(new Float32Array(await session.readBuffer(out)), (c) =>
     Math.round(255 * c),
   );
   return samples.map((_, i) => colors.slice(4 * i, 4 * i + 4));

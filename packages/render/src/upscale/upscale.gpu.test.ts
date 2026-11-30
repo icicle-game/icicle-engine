@@ -17,8 +17,8 @@ import { createGpuSession } from "@icicle-engine/gpu";
 import { describe, expect, test, vi } from "vitest";
 import { camera3d } from "../extract/camera.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
-import { Renderer, readPixels } from "../extract/render-plugin.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
+import { Renderer } from "../extract/renderer.ts";
 import { RenderViews } from "../extract/views.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { createWgslFsr1 } from "./wgsl-fsr1.ts";
@@ -470,7 +470,7 @@ describe("upscaling pipeline", () => {
     const shows = ({ app }: typeof plain) => {
       const { session } = app.world.resource(Renderer) as Renderer;
       const target = app.world.resource(RenderViews)?.targets.windows.get("main");
-      return readPixels(session, target as GPUTexture, [0, 0, 64, 64]);
+      return session.readTexture(target as GPUTexture);
     };
     for (let i = 0; i < 6; i++) {
       for (const { app, cam, red } of [plain, captured]) {

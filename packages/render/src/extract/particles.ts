@@ -62,13 +62,8 @@ import {
   ParticleStepState,
   ParticleSystem,
 } from "./particles-ecs.ts";
-import {
-  defineRenderFeaturesFrom,
-  enableFeatureOnPaths,
-  liveRenderer,
-  Renderer,
-  RenderPlugin,
-} from "./render-plugin.ts";
+import { defineRenderFeaturesFrom, RenderPlugin } from "./render-plugin.ts";
+import { enableFeatureOnPaths, liveRenderer, Renderer } from "./renderer.ts";
 import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 import { drawn, InheritedVisibility, RenderHidden } from "./visibility.ts";
