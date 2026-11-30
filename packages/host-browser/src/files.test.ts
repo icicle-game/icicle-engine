@@ -57,12 +57,11 @@ test("a move or delete of a missing file rejects with NotFoundError; other failu
 
 test("a read asks the dev server for the file itself, whatever its name", async () => {
   const fetched: string[] = [];
-  const { fetch } = globalThis;
-  onTestFinished(() => void (globalThis.fetch = fetch));
-  globalThis.fetch = async (url) => {
+  onTestFinished(() => void vi.unstubAllGlobals());
+  vi.stubGlobal("fetch", async (url: URL) => {
     fetched.push(String(url));
     return new Response("text");
-  };
+  });
   const { read } = workerFiles(
     "http://localhost/game/",
     fakeScope((id) => ({ id })),
