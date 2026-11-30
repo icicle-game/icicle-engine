@@ -1,0 +1,70 @@
+import { execFile } from "node:child_process";
+import { cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { expect, onTestFinished, test } from "vitest";
+import { packageDesktop } from "./package-desktop.ts";
+
+const template = fileURLToPath(new URL("../../../templates/3d", import.meta.url));
+
+async function scratch(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-package-desktop-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("a packaged Project renders, without the repository, an installed Node or the folder it was packaged into", async () => {
+  const dir = await scratch();
+  const projectDir = join(dir, "my game");
+  await cp(template, projectDir, { recursive: true });
+  // Two versions of a package of which the Project names one, a package it does not name, and
+  // what builds left.
+  const installed = {
+    ".": { dependencies: { "@icicle-engine/core": "workspace:^", pad: "1.0.0", core: "1.0.0" } },
+    "node_modules/core": { version: "1.0.0" },
+    "node_modules/pad": { dependencies: { core: "2.0.0" } },
+    "node_modules/pad/node_modules/core": { version: "2.0.0" },
+    "node_modules/unused": {},
+    ".icicle": {},
+    dist: {},
+  };
+  for (const [path, json] of Object.entries(installed)) {
+    await mkdir(join(projectDir, path), { recursive: true });
+    await writeFile(join(projectDir, path, "package.json"), JSON.stringify(json));
+  }
+
+  const { outputDir, launcher } = await packageDesktop({
+    projectDir,
+    outDir: join(dir, "out"),
+    name: "my-game",
+  });
+  expect(await readdir(join(outputDir, "project"))).not.toContain(".icicle");
+  expect(await readdir(join(outputDir, "project"))).not.toContain("dist");
+  expect(await readdir(join(outputDir, "project", "node_modules"))).toEqual(["core", "pad"]);
+  const version = (from: string) =>
+    createRequire(join(outputDir, "project", from))("core/package.json").version;
+  expect(version("src/game.ts")).toBe("1.0.0");
+  expect(version("node_modules/pad/package.json")).toBe("2.0.0");
+
+  const moved = join(dir, "elsewhere");
+  await rename(outputDir, moved);
+  await rm(projectDir, { recursive: true });
+  const { stdout } = await promisify(execFile)(
+    join(moved, launcher.slice(outputDir.length + 1)),
+    ["--headless", "--adapter", "software", "--frames", "3", "--dt", "0.1"],
+    { cwd: dir, env: { PATH: "/usr/bin:/bin", SystemRoot: process.env.SystemRoot } },
+  );
+  const result = JSON.parse(stdout);
+  expect(result).toMatchObject({ ok: true, host: "desktop", adapter: "software", frames: 3 });
+  expect(result.presentedFrames).toBe(3);
+  expect(result.uploadedFrames).toBeGreaterThan(0);
+}, 120_000);
+
+test("a directory that is no Project is not packaged", async () => {
+  const dir = await scratch();
+  await expect(packageDesktop({ projectDir: dir, outDir: join(dir, "out") })).rejects.toThrow();
+  expect(await readdir(dir)).toEqual([]);
+});

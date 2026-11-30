@@ -212,7 +212,7 @@ export function createNativeWindow(
         ? { pixels: latest.pixels, bytesPerRow: latest.bytesPerRow, format: latest.format }
         : {}),
     });
-    if (res.presented && incrementFrame) presentedFrames = res.frameCount;
+    if (res.presented && incrementFrame) presentedFrames++;
     uploadedFrames = res.uploadedFrames;
     if (res.uploadedPixels && backing) backing.uploadedSeq = backing.latestSeq;
     if (res.rendererName) rendererName = res.rendererName;

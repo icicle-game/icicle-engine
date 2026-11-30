@@ -185,7 +185,7 @@ describe("native window on the GPU and multi-frame driver", () => {
 
     expect(result.frames).toBe(4);
     expect(stepped).toBe(4);
-    expect(result.presentedFrames).toBeGreaterThanOrEqual(4);
+    expect(result.presentedFrames).toBe(4);
     expect(result.host).toBe("desktop");
   });
 
