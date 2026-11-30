@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test("when the GPU is slower than the frames, the real-time Driver keeps at most 2 frames in flight and steps no faster than the GPU completes them", {
-  timeout: 120_000,
+  timeout: 240_000,
 }, async () => {
   const view = Object.assign(document.createElement("canvas"), { width: 512, height: 512 });
   document.body.append(view);
@@ -16,36 +16,43 @@ test("when the GPU is slower than the frames, the real-time Driver keeps at most
   const app = createInspectionClient(connect("play"));
   const stats = () => app.call("render.frame_stats") as Promise<FrameStats>;
 
-  // Doubles the fragment loop until a frame takes the GPU over 25 ms.
-  let iterations = 64;
-  let gpuFrameMs = 0;
-  for (let i = 0; i <= 12 && !(gpuFrameMs > 25); i++, iterations *= 2) {
+  // Doubles the fragment loop until a frame takes the GPU over 25 ms and it falls behind the frames
+  // asked of it: on a busy machine those may come slower than the display's.
+  for (let iterations = 64; ; iterations *= 2) {
+    expect(iterations).toBeLessThanOrEqual(64 * 2 ** 12);
     await app.call("acme.set_iterations", { iterations });
-    // The mean covers the last second; frames already queued ran the shorter loop.
-    await sleep(1500);
-    gpuFrameMs = (await stats()).gpuFrameMs ?? 0;
+    let s: FrameStats;
+    do {
+      // The mean covers the last second; frames already queued ran the shorter loop. Without one
+      // timed in it, how long a frame takes is not known yet, or it takes over a second.
+      await sleep(1500);
+      s = await stats();
+      expect(s.inFlight).toBeLessThanOrEqual(2);
+    } while (s.gpuFrameMs === undefined);
+    if (s.gpuFrameMs > 25 && (s.requestedFps ?? 0) > 1.2 * s.completedFps) break;
   }
-  expect(gpuFrameMs).toBeGreaterThan(25);
 
   const perfFrame = async () => (await app.call("perf.read", { names: [] })).frame;
-  // The App Worker answers both calls back to back, so the Step count and the stats are of one moment.
+  // The App Worker answers both calls back to back, so the Step count and the stats are of one
+  // moment, which is between `sent` and `at`.
   const sample = async () => {
+    const sent = performance.now();
     const [frame, s] = await Promise.all([perfFrame(), stats()]);
-    return { at: performance.now(), frame, ...s };
+    return { sent, at: performance.now(), frame, ...s };
   };
   const first = await sample();
   let last = first;
   const samples = [first];
-  while (last.at - first.at < 3000) {
+  // completedFps counts the frames completed in the last second, so the Steps it bounds are those
+  // of the same second: the GPU's pace changes from second to second on a busy machine.
+  const inLastSecond = () => samples.find((s) => s !== last && s.sent >= last.at - 1000);
+  while (last.at - first.at < 3000 || !inLastSecond()) {
     await sleep(100);
     last = await sample();
     expect(last.inFlight).toBeLessThanOrEqual(2);
     samples.push(last);
   }
-  // completedFps counts the frames completed in the last second, so the Steps it bounds are those
-  // of the same second: the GPU's pace changes from second to second on a busy machine.
-  const secondAgo = samples.find((s) => s.at >= last.at - 1000) ?? last;
   const { completedFps, requestedFps = 0 } = last;
-  expect(last.frame - secondAgo.frame).toBeLessThanOrEqual(completedFps * 1.15 + 2);
+  expect(last.frame - (inLastSecond() ?? last).frame).toBeLessThanOrEqual(completedFps * 1.15 + 2);
   expect(requestedFps).toBeGreaterThan(completedFps);
 });

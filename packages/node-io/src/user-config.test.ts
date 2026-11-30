@@ -1,9 +1,15 @@
+import * as fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseToml } from "@icicle-engine/core";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createUserPreferenceStore, systemLanguages, userConfigDir } from "./index.ts";
+
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof fs>();
+  return { ...real, watch: vi.fn(real.watch) };
+});
 
 async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-user-config-"));
@@ -116,6 +122,18 @@ test("watch works before the settings folder exists", async () => {
   onTestFinished(unwatch);
   await mkdir(join(dir, "editor"), { recursive: true });
   await writeFile(join(dir, "editor", "settings.toml"), '[appearance]\nlanguage = "zh-CN"\n');
+  await vi.waitFor(() => expect(edits).toBe(1));
+});
+
+test("a folder the system has no watcher left for is not followed; the other one is", async () => {
+  const dir = await tempDir();
+  vi.mocked(fs.watch).mockImplementationOnce(() => {
+    throw Object.assign(new Error("EMFILE: too many open files, watch"), { code: "EMFILE" });
+  });
+  let edits = 0;
+  const unwatch = createUserPreferenceStore(dir).watch(() => edits++);
+  onTestFinished(unwatch);
+  await writeFile(join(dir, "editor", "themes", "fjord.toml"), "contrast = 1\n");
   await vi.waitFor(() => expect(edits).toBe(1));
 });
 

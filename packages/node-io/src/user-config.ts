@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   type JsonObject,
   type JsonValue,
+  type Nullable,
   type Optional,
   parseToml,
   tomlText,
@@ -83,7 +84,7 @@ export interface UserPreferenceStore {
   /**
    * Makes `themes/`, then calls `listener` 100 ms after the last change to a Theme file,
    * `settings.toml` or `keymap.toml`, unless the change is only those files holding what the
-   * store last wrote or told of; returns the unwatch.
+   * store last wrote or told of; returns the unwatch. A folder the system cannot watch is left out.
    */
   watch(listener: () => void): () => void;
 }
@@ -198,11 +199,19 @@ export function createUserPreferenceStore(dir: string): UserPreferenceStore {
         clearTimeout(timer);
         timer = setTimeout(() => void settled(), 100);
       };
+      // The system may have no watcher left: all of a user's processes share its inotify instances.
+      const watched = (dir: string, edited: (name: Nullable<string>) => void) => {
+        try {
+          return [watch(dir, (_event, name) => edited(name))];
+        } catch {
+          return [];
+        }
+      };
       const watchers = [
-        watch(editorDir, (_event, name) => {
+        ...watched(editorDir, (name) => {
           if (name === null || WATCHED.some((f) => name === `${f}.toml`)) changed(false);
         }),
-        watch(themesDir, (_event, name) => {
+        ...watched(themesDir, (name) => {
           if (name === null || (name.endsWith(".toml") && !isWriteTemp(name))) changed(true);
         }),
       ];

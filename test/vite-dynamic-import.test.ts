@@ -13,7 +13,7 @@ test("a Vite dev server serves the modules that import Plugins and Executors by 
     root: fileURLToPath(new URL("..", import.meta.url)),
     configFile: false,
     customLogger,
-    server: { middlewareMode: true, ws: false },
+    server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
   try {

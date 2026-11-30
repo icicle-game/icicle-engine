@@ -721,7 +721,8 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
     lostRenderer.session.device.destroy();
     await lostRenderer.session.device.lost;
 
-    for (let attempt = 0; attempt < 100; attempt++) {
+    // Until the test times out: how soon another device comes depends on the machine's load.
+    for (;;) {
       app.step(1 / 60);
       const snap = await client.call("render.graph_snapshot", {}).catch(() => undefined);
       if (snap && snap.generation >= 2) break;
@@ -751,7 +752,10 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
   }
 });
 
-test("DDGI converges without divergence at high giIntensity, keeps relocated probes stationary, avoids dark corners, and renders giProbes cleanly", async () => {
+// Over 50 frames of a preset players use: 18 s of CPU on a CPU adapter, over a minute on a busy machine.
+test("DDGI converges without divergence at high giIntensity, keeps relocated probes stationary, avoids dark corners, and renders giProbes cleanly", {
+  timeout: 180_000,
+}, async () => {
   const files: Record<string, Uint8Array | string> = {
     "cube.mesh": unitCubeMesh("icicle.material:neutral.imaterial"),
     "neutral.imaterial": pbrMat([0.88, 0.88, 0.88, 1]),

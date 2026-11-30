@@ -275,14 +275,17 @@ const springBone = defineSystem({
     const n = Math.ceil(time.dt * 60 - 1e-3);
     if (!(n > 0)) return;
     const h = time.dt / n;
+    const byModel = new Map<Entity, { groups: number; from: Vec3; to: Vec3; radius: number }[]>();
+    colliders.forEach(({ model, groups }, { from, to, radius }) => {
+      const shape = { groups, from, to, radius };
+      const shapes = byModel.get(model);
+      if (shapes) shapes.push(shape);
+      else byModel.set(model, [shape]);
+    });
     chains.forEach((chain) => {
       if (chain.status === "duplicate" || chain.status === "nested") return;
-      const shapes: { from: Vec3; to: Vec3; radius: number }[] = [];
-      colliders.forEach((c, shape) => {
-        if (c.model === chain.model && (c.groups & chain.colliderGroups) !== 0) {
-          shapes.push({ from: shape.from, to: shape.to, radius: shape.radius });
-        }
-      });
+      const { colliderGroups } = chain;
+      const shapes = (byModel.get(chain.model) ?? []).filter((c) => c.groups & colliderGroups);
       const center = chain.space === "center" ? globals.get(chain.center)?.[0].matrix : undefined;
       const parent = parents.get(chain.root)?.[0].parent;
       const top = parent === undefined ? undefined : globals.get(parent)?.[0].matrix;
