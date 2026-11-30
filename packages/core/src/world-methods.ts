@@ -9,6 +9,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "./component.ts";
+import { createEntityHolders } from "./entity-holders.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { defineMethod } from "./inspection-method.ts";
 import { MessageKind } from "./message.ts";
@@ -206,6 +207,7 @@ function applyBatch(
   const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
   /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
   const respawns = new Map<Entity, number>();
+  const holders = createEntityHolders(w);
   /**
    * Builds an op's inverse now, naming Entities as `ref` does now, and again as the inverse is put
    * together: an Entity a later op despawned is then named `~k` after its spawn in the inverse, as
@@ -339,6 +341,7 @@ function applyBatch(
     const next = w.nextSibling(e);
     const buildInverse = (): Inverse => {
       const after = snapshot(w, e);
+      for (const [c, value] of after) holders.wrote(e, c, value);
       // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
       const moved = w.get(e, ChildOf)?.parent !== parent && next !== undefined;
       const gained = [...after.keys()].filter((c) => !before.has(c));
@@ -401,6 +404,7 @@ function applyBatch(
         );
         spawned[i] = e;
         const after = snapshot(w, e);
+        for (const [c, value] of after) holders.wrote(e, c, value);
         const inverse = orElse(
           () =>
             deferred((to) => [{ op: "despawn", entity: to(e), expect: encodeState(after, to) }]),
@@ -418,10 +422,34 @@ function applyBatch(
         const next = w.nextSibling(e);
         // A field pointing at an Entity respawned later goes in after every spawn.
         const derived = insideInstance(w, e);
+        const gone = new Set(doomed);
+        const dying = new Set([e]);
+        for (const d of dying) for (const child of w.children(d)) dying.add(child);
+        const held = holders
+          .holding(gone)
+          .filter((h) => h.entity === undefined || !dying.has(h.entity));
         const spawns = deferred((to) => {
           const ops = buildSubtreeSpawnOps(w, doomed, values, { refOf: to });
           // A spawn goes last among its siblings, its old place only when it was last.
           if (next !== undefined) ops.push(backTo(to, e, parent, next));
+          // What points at them held numbers that died with them.
+          const dead = (x: Entity) => (gone.has(x) ? x : to(x));
+          for (const { entity, of, value, fields } of held) {
+            const restored = encodeValue(w, of, value, to) as JsonObject;
+            const expect = encodeValue(w, of, value, dead) as JsonObject;
+            const some = (json: JsonObject) =>
+              Object.fromEntries(fields.map((name) => [name, json[name] as JsonValue]));
+            ops.push(
+              entity === undefined
+                ? { op: "set_resource", resource: of.id, value: restored, expect }
+                : {
+                    op: "mutate",
+                    entity: to(entity),
+                    components: { [of.id]: some(restored) },
+                    expect: { [of.id]: some(expect) },
+                  },
+            );
+          }
           return derived ? ops.map(restoring) : ops;
         });
         w.despawn(e);
@@ -548,6 +576,7 @@ function applyBatch(
         const value = commitWrite(w, r, prepare(r, op.value, join(path, "value")));
         w.insertResource(r as never, value as never);
         const is = w.resource(r as never);
+        holders.wrote(undefined, r, is);
         const inverse = orElse(
           () =>
             deferred((to) => [

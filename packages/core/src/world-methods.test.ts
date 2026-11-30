@@ -24,6 +24,7 @@ import {
   type WorldDetail,
   type WorldOp,
 } from "./protocol-client.ts";
+import { defineResource } from "./resource.ts";
 import { Update } from "./schedule.ts";
 import { defineSystem, readMessages } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
@@ -440,6 +441,95 @@ test("undoing a despawn whose subtree points at Entities further down it round-t
     ({ inverse } = await client.call("world.apply", { ops: inverse }));
     expect(await client.call("world.hash")).toEqual(empty);
   }
+});
+
+test.each<[string, WorldOp[]]>([
+  ["", [{ op: "despawn", entity: 1 }]],
+  [
+    " and then of what points at it",
+    [
+      { op: "despawn", entity: 1 },
+      { op: "despawn", entity: 2 },
+    ],
+  ],
+  [
+    " and of what points at it before",
+    [
+      { op: "despawn", entity: 2 },
+      { op: "despawn", entity: 1 },
+    ],
+  ],
+  [
+    " after pointing others at it",
+    [
+      { op: "mutate", entity: 3, components: { "game.Squad": { size: 5 } } },
+      { op: "insert", entity: 4, components: { "game.Target": { of: 1 } } },
+      { op: "set_resource", resource: "game.Focus", value: { on: 1 } },
+      { op: "despawn", entity: 1 },
+    ],
+  ],
+  [
+    " before pointing others elsewhere",
+    [
+      { op: "despawn", entity: 1 },
+      { op: "mutate", entity: 2, components: { "game.Target": { of: 4 } } },
+      { op: "remove", entity: 3, components: ["game.Squad"] },
+      { op: "set_resource", resource: "game.Focus", value: { on: null } },
+    ],
+  ],
+])(
+  "undoing the despawn of an Entity%s points at it again everything that did, round trip after round trip",
+  async (_, ops) => {
+    const Squad = defineComponent("game.Squad", { of: array(entity, 2), size: u32 });
+    const Focus = defineResource("game.Focus", { on: entity, zoom: f32 });
+    const game = definePlugin({ name: "game", register: [Target, Squad, Focus] });
+    const app = createApp({ plugins: [InspectionPlugin, game] });
+    const client = createInspectionClient(serveInspection(app));
+    const { results } = await client.call("world.apply", {
+      ops: [
+        { op: "spawn", components: {} },
+        { op: "spawn", components: {} },
+        { op: "spawn", components: { "game.Target": { of: "~1" } } },
+        { op: "spawn", components: { "game.Squad": { of: ["~0", "~1"], size: 2 } } },
+        { op: "spawn", components: {} },
+        { op: "set_resource", resource: "game.Focus", value: { on: "~1", zoom: 2 } },
+      ],
+    });
+    const numbers = results.map((r) => r?.entity);
+    const before = await client.call("world.hash");
+
+    let { inverse } = await client.call("world.apply", {
+      ops: JSON.parse(JSON.stringify(ops), (key, v) =>
+        (key === "entity" || key === "of" || key === "on") && v !== null ? numbers[v] : v,
+      ) as WorldOp[],
+    });
+    const done = await client.call("world.hash");
+    for (let round = 0; round < 3; round++) {
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await client.call("world.hash")).toEqual(before);
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await client.call("world.hash")).toEqual(done);
+    }
+  },
+);
+
+test("a failed batch that despawned an Entity leaves what points at it pointing at it", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {} },
+      { op: "spawn", components: { "game.Target": { of: "~0" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+  const ops = [...results, { entity: 999_999 }].map((r) => ({
+    op: "despawn" as const,
+    entity: r?.entity as number,
+  }));
+  await expect(client.call("world.apply", { ops })).rejects.toMatchObject({
+    kind: "icicle.no_entity",
+  });
+  expect(await client.call("world.hash")).toEqual(before);
 });
 
 test("an op whose expect does not hold fails with icicle.conflict and the whole batch leaves no trace", async () => {
