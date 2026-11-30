@@ -696,3 +696,28 @@ test("slices splits few Chunks into every range asked for, and many only until t
   };
   expect([1, 64, 100, 300, 600].map(slicesOf)).toEqual([8, 512, 600, 600, 600]);
 });
+
+test("slices still splits an Archetype of few Chunks beside one of many, and spreads both over the Slices", () => {
+  const world = createWorld(registryOf(Position, Velocity), { chunkRows: 8 });
+  for (let i = 0; i < 8; i++) world.spawn([Position]);
+  for (let i = 0; i < 600 * 8; i++) world.spawn([Position], [Velocity]);
+  const spec = query([read(Position)]);
+  const slices = (world.query(spec) as QueryData<typeof spec.terms>).slices(8);
+  expect(slices).toHaveLength(608);
+  const rows = new Map<Chunk, number[]>();
+  for (const [, chunk, from, to] of slices) {
+    for (let i = from; i < to; i++) rows.set(chunk, [...(rows.get(chunk) ?? []), i]);
+  }
+  expect(rows.size).toBe(601);
+  expect(new Set([...rows.values()].map(String))).toEqual(new Set(["0,1,2,3,4,5,6,7"]));
+  // However many Workers take equal shares of the Slices, each gets its part of the few Chunks' rows.
+  const few = world.archetypes[0]?.chunks[0];
+  for (const workers of [2, 4, 8]) {
+    const shares = Array.from({ length: workers }, (_, k) =>
+      slices.slice((k * 608) / workers, ((k + 1) * 608) / workers),
+    );
+    expect(shares.map((s) => s.filter(([, chunk]) => chunk === few).length)).toEqual(
+      new Array(workers).fill(8 / workers),
+    );
+  }
+});

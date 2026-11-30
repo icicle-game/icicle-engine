@@ -466,29 +466,31 @@ export function bindQuery<T extends readonly Term[]>(
       lastRun = previous;
     },
     slices(partitions = 1) {
-      const slices: Slice[] = [];
-      const matches = archetypes();
-      let parts = 1;
-      if (partitions > 1) {
-        let chunks = 0;
-        let rows = 1;
-        for (const archetype of matches.keys()) {
-          chunks += archetype.chunks.length;
-          rows = archetype.chunks[0]?.entities.length ?? rows;
-        }
-        parts = Math.min(partitions, rows, Math.ceil(ENOUGH_SLICES / chunks));
-      }
-      // Traverse the Chunks between ranges, spreading a Chunk's rows across Task Pool tasks.
-      for (let part = 0; part < parts; part++) {
-        for (const archetype of matches.keys()) {
-          for (const chunk of archetype.chunks) {
-            const from = Math.floor((part * chunk.length) / parts);
-            const to = Math.floor(((part + 1) * chunk.length) / parts);
-            if (to > from || parts === 1) slices.push([archetype, chunk, from, to]);
+      const matches = [...archetypes().keys()].filter((a) => a.chunks.length > 0);
+      // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
+      const parts = matches.map(({ chunks }) =>
+        Math.min(
+          partitions,
+          chunks[0]?.entities.length ?? 1,
+          Math.ceil(ENOUGH_SLICES / (matches.length * chunks.length)),
+        ),
+      );
+      // A Chunk's ranges go to different rounds and whole Chunks take turns, as a Task Pool task is a run of Slices.
+      const rounds = Array.from({ length: Math.max(1, ...parts) }, (): Slice[] => []);
+      let turn = 0;
+      matches.forEach((archetype, a) => {
+        const n = parts[a] as number;
+        for (const chunk of archetype.chunks) {
+          const first = n < rounds.length ? turn++ : 0;
+          for (let part = 0; part < n; part++) {
+            const from = Math.floor((part * chunk.length) / n);
+            const to = Math.floor(((part + 1) * chunk.length) / n);
+            const round = (first + Math.floor((part * rounds.length) / n)) % rounds.length;
+            if (to > from) rounds[round]?.push([archetype, chunk, from, to]);
           }
         }
-      }
-      return slices;
+      });
+      return rounds.flat();
     },
     only: undefined,
     *chunks() {
