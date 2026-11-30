@@ -1,5 +1,7 @@
+import type { Optional } from "@icicle-engine/core";
 import type { CachedPipeline, RenderPath, ViewFeature } from "@icicle-engine/gpu";
 import { cameraView } from "../extract/camera.ts";
+import { positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import type { ShadingBinSpec } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
@@ -10,7 +12,7 @@ import {
   type OpaqueGeometryOptions,
   viewSize,
 } from "../opaque-geometry/opaque-geometry.ts";
-import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import type { LinkedShader, ShaderLibrary } from "../shaders/link-shader.ts";
 import { barycentricsLibrary } from "./barycentrics.wesl.ts";
 
 export type VisibilityBufferOptions = OpaqueGeometryOptions;
@@ -22,7 +24,17 @@ export interface VisibilityBufferInstance
 }
 
 const offsetAlignment = 256;
-const MAX_SHADING_BINS = 64;
+/** How many Shading Bins one classify dispatch sorts tiles into. */
+const CLASSIFY_BINS = 64;
+
+const shadingBin = /* wgsl */ `
+struct ShadingBin {
+  bin: u32,
+  max_tiles: u32,
+  /** Of the View, in pixels. */
+  size: vec2u,
+}
+`;
 
 const visRasterEntry = /* wgsl */ `
 import icicle_draw::{view, materials, vertex, surface_input, Varyings};
@@ -44,28 +56,24 @@ const classifyTilesShader = /* wgsl */ `
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 
-struct ClassifyUniforms {
-  /** x = width, y = height, z = binCount, w = maxTiles. */
-  info: vec4u,
-  clear_color: vec4f,
-}
-
-@group(0) @binding(0) var<uniform> cfg: ClassifyUniforms;
+${shadingBin}
+/** The first Shading Bin this dispatch sorts into. */
+@group(0) @binding(0) var<uniform> cfg: ShadingBin;
 @group(0) @binding(1) var vis_buffer: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read> visible: array<vec2u>;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(5) var<storage, read_write> tile_lists: array<u32>;
 @group(0) @binding(6) var<storage, read_write> resolve_dispatch: array<atomic<u32>>;
-@group(0) @binding(7) var scene_color: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(8) var scene_normal: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(9) var scene_id: texture_storage_2d<r32uint, write>;
+@group(0) @binding(7) var scene_id: texture_storage_2d<r32uint, write>;
 
 var<workgroup> tile_mask: array<atomic<u32>, 2>;
 
+fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
+
 @compute @workgroup_size(64) fn reset_dispatch(@builtin(global_invocation_id) id: vec3u) {
   let b = id.x;
-  if (b >= ${MAX_SHADING_BINS}u) { return; }
+  if (b >= bin_count()) { return; }
   atomicStore(&resolve_dispatch[b * 4u], 0u);
   atomicStore(&resolve_dispatch[b * 4u + 1u], 1u);
   atomicStore(&resolve_dispatch[b * 4u + 2u], 1u);
@@ -80,33 +88,25 @@ var<workgroup> tile_mask: array<atomic<u32>, 2>;
   if (lidx < 2u) { atomicStore(&tile_mask[lidx], 0u); }
   workgroupBarrier();
 
-  let px = wg.x * 8u + lid.x;
-  let py = wg.y * 8u + lid.y;
-  if (px < cfg.info.x && py < cfg.info.y) {
-    let vis = textureLoad(vis_buffer, vec2u(px, py), 0).r;
-    if (vis == 0u) {
-      textureStore(scene_color, vec2u(px, py), cfg.clear_color);
-      textureStore(scene_normal, vec2u(px, py), vec4f(0.0));
-      textureStore(scene_id, vec2u(px, py), vec4u(0u));
-    } else {
-      let vis_idx = (vis - 1u) >> 7u;
-      let slot = visible[vis_idx].x;
-      let bin = header(&materials, instances[slot].material).shading_bin;
-      if (bin < ${MAX_SHADING_BINS}u) {
-        atomicOr(&tile_mask[bin >> 5u], 1u << (bin & 31u));
-      }
+  let px = wg.xy * 8u + lid.xy;
+  if (all(px < cfg.size)) {
+    let vis = textureLoad(vis_buffer, px, 0).r;
+    if (vis != 0u) {
+      let slot = visible[(vis - 1u) >> 7u].x;
+      textureStore(scene_id, px, vec4u(slot + 1u, 0u, 0u, 0u));
+      // Bins before this dispatch's wrap to large numbers.
+      let bin = header(&materials, instances[slot].material).shading_bin - cfg.bin;
+      if (bin < ${CLASSIFY_BINS}u) { atomicOr(&tile_mask[bin >> 5u], 1u << (bin & 31u)); }
     }
   }
   workgroupBarrier();
 
-  let bin_limit = min(cfg.info.z, ${MAX_SHADING_BINS}u);
-  if (lidx < bin_limit) {
+  let bin = cfg.bin + lidx;
+  if (bin < bin_count()) {
     let bit = (atomicLoad(&tile_mask[lidx >> 5u]) >> (lidx & 31u)) & 1u;
     if (bit != 0u) {
-      let at = atomicAdd(&resolve_dispatch[lidx * 4u], 1u);
-      if (at < cfg.info.w) {
-        tile_lists[lidx * cfg.info.w + at] = wg.x | (wg.y << 16u);
-      }
+      let at = atomicAdd(&resolve_dispatch[bin * 4u], 1u);
+      if (at < cfg.max_tiles) { tile_lists[bin * cfg.max_tiles + at] = wg.x | (wg.y << 16u); }
     }
   }
 }
@@ -125,12 +125,8 @@ import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, wireframe_base, neutral_lit,
 };
 
-struct ResolveBin {
-  /** x = bin, y = maxTiles, z = width, w = height. */
-  info: vec4u,
-}
-
-@group(0) @binding(1) var<uniform> bin_cfg: ResolveBin;
+${shadingBin}
+@group(0) @binding(1) var<uniform> bin_cfg: ShadingBin;
 @group(0) @binding(2) var<storage, read> geometry: array<u32>;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> materials: array<vec4u>;
@@ -139,19 +135,17 @@ struct ResolveBin {
 @group(0) @binding(7) var vis_buffer: texture_2d<u32>;
 @group(0) @binding(8) var scene_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var scene_normal: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(10) var scene_id: texture_storage_2d<r32uint, write>;
 
 ${shade}
 @compute @workgroup_size(8, 8) fn resolve(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_id) lid: vec3u,
 ) {
-  let packed = tile_lists[bin_cfg.info.x * bin_cfg.info.y + wg.x];
-  let px = (packed & 0xffffu) * 8u + lid.x;
-  let py = (packed >> 16u) * 8u + lid.y;
-  if (px >= bin_cfg.info.z || py >= bin_cfg.info.w) { return; }
+  let packed = tile_lists[bin_cfg.bin * bin_cfg.max_tiles + wg.x];
+  let px = vec2u(packed & 0xffffu, packed >> 16u) * 8u + lid.xy;
+  if (any(px >= bin_cfg.size)) { return; }
 
-  let vis = textureLoad(vis_buffer, vec2u(px, py), 0).r;
+  let vis = textureLoad(vis_buffer, px, 0).r;
   if (vis == 0u) { return; }
 
   let payload = vis - 1u;
@@ -161,7 +155,7 @@ ${shade}
   let slot = entry.x;
   let inst = instances[slot];
   let mat_h = header(&materials, inst.material);
-  if (mat_h.shading_bin != bin_cfg.info.x) { return; }
+  if (mat_h.shading_bin != bin_cfg.bin) { return; }
 
   let c = cluster(&geometry, entry.y);
   let k0 = cluster_vertex(&geometry, c, tri * 3u);
@@ -183,8 +177,9 @@ ${shade}
   let pc1 = view.clip_from_world * vec4f(pw1, 1.0);
   let pc2 = view.clip_from_world * vec4f(pw2, 1.0);
 
-  let vp = vec2f(f32(bin_cfg.info.z), f32(bin_cfg.info.w));
-  let ndc = vec2f(((f32(px) + 0.5) / vp.x) * 2.0 - 1.0, 1.0 - ((f32(py) + 0.5) / vp.y) * 2.0);
+  let vp = vec2f(bin_cfg.size);
+  let at = (vec2f(px) + 0.5) / vp;
+  let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
   let b = calc_bary_deriv(pc0, pc1, pc2, ndc, vp);
   let l = b.lambda;
 
@@ -232,8 +227,7 @@ ${shade}
   );
 
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
-  textureStore(scene_normal, vec2u(px, py), vec4f(view_n, 0.0));
-  textureStore(scene_id, vec2u(px, py), vec4u(slot + 1u, 0u, 0u, 0u));
+  textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
   let s = model::surface(params::load(&materials, mat_h.params), input);
   let v = normalize(view.camera.xyz - world_pos);
@@ -263,7 +257,7 @@ ${shade}
       rgb = mix(rgb, vec3f(0.0), 0.6 * a);
     }
   }
-  textureStore(scene_color, vec2u(px, py), vec4f(rgb, 1.0));
+  textureStore(scene_color, px, vec4f(rgb, 1.0));
 }
 `;
 
@@ -323,76 +317,50 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   });
   const { materials, link, linkModel, cull, shadow, raster, outline } = opaqueGeometry;
 
-  const roStorage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
-    binding,
-    visibility,
-    buffer: { type: "read-only-storage" },
-  });
-  const rwStorage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
-    binding,
-    visibility,
-    buffer: { type: "storage" },
-  });
-
-  const classifyLayout = device.createBindGroupLayout({
-    label: "icicle.vis.classify",
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "uint" } },
-      roStorage(2, GPUShaderStage.COMPUTE),
-      roStorage(3, GPUShaderStage.COMPUTE),
-      roStorage(4, GPUShaderStage.COMPUTE),
-      rwStorage(5, GPUShaderStage.COMPUTE),
-      rwStorage(6, GPUShaderStage.COMPUTE),
-      {
-        binding: 7,
+  /** Compute bindings in order, numbered from 0. */
+  const layoutOf = (
+    label: string,
+    ...bindings: Omit<GPUBindGroupLayoutEntry, "binding" | "visibility">[]
+  ): GPUBindGroupLayout =>
+    device.createBindGroupLayout({
+      label,
+      entries: bindings.map((bound, binding) => ({
+        binding,
         visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "rgba16float" },
-      },
-      {
-        binding: 8,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "rgba16float" },
-      },
-      {
-        binding: 9,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "r32uint" },
-      },
-    ],
-  });
-  const resolveLayout = device.createBindGroupLayout({
-    label: "icicle.vis.resolve",
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.COMPUTE,
-        buffer: { type: "uniform", hasDynamicOffset: true },
-      },
-      roStorage(2, GPUShaderStage.COMPUTE),
-      roStorage(3, GPUShaderStage.COMPUTE),
-      roStorage(4, GPUShaderStage.COMPUTE),
-      roStorage(5, GPUShaderStage.COMPUTE),
-      roStorage(6, GPUShaderStage.COMPUTE),
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "uint" } },
-      {
-        binding: 8,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "rgba16float" },
-      },
-      {
-        binding: 9,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "rgba16float" },
-      },
-      {
-        binding: 10,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: "write-only", format: "r32uint" },
-      },
-    ],
-  });
+        ...bound,
+      })),
+    });
+  const uniform = { buffer: { type: "uniform" } } as const;
+  const binUniform = { buffer: { type: "uniform", hasDynamicOffset: true } } as const;
+  const read = { buffer: { type: "read-only-storage" } } as const;
+  const write = { buffer: { type: "storage" } } as const;
+  const uints = { texture: { sampleType: "uint" } } as const;
+  const image = (format: GPUTextureFormat) =>
+    ({ storageTexture: { access: "write-only", format } }) as const;
+  const classifyLayout = layoutOf(
+    "icicle.vis.classify",
+    binUniform,
+    uints,
+    read,
+    read,
+    read,
+    write,
+    write,
+    image("r32uint"),
+  );
+  const resolveLayout = layoutOf(
+    "icicle.vis.resolve",
+    uniform,
+    binUniform,
+    read,
+    read,
+    read,
+    read,
+    read,
+    uints,
+    image("rgba16float"),
+    image("rgba16float"),
+  );
 
   const classifyPipeLayout = device.createPipelineLayout({
     bindGroupLayouts: [classifyLayout],
@@ -418,12 +386,16 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     },
   });
 
+  let errorColor: Optional<LinkedShader>;
   const resolvePipelines = new Map<string, CachedPipeline<GPUComputePipeline>>();
   function resolvePipelineOf(bin: ShadingBinSpec): CachedPipeline<GPUComputePipeline> {
     let cached = resolvePipelines.get(bin.key);
     if (cached) return cached;
+    errorColor ??= linkModel("icicle_vis::resolve", positionOnlyShadingModel.id);
     cached = session.pipelines.compute(`icicle.vis.resolve/${bin.key}/${tier}`, {
       shader: () => linkModel("icicle_vis::resolve", bin.modelId, bin.switches),
+      // A Shading Bin that failed still resolves, in the error color.
+      fallback: errorColor,
       descriptor: {
         label: `icicle.vis.resolve/${bin.key}`,
         layout: resolvePipeLayout,
@@ -441,17 +413,22 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     publishes: ["icicle.sceneColor", "icicle.sceneNormal", "icicle.sceneId"],
     setup(graph, context) {
       const view = cameraView(context);
-      const [width, height] = viewSize(view);
-      const size: [number, number] = [width, height];
+      const size = viewSize(view);
+      const [width, height] = size;
       const tilesX = Math.ceil(width / 8);
       const tilesY = Math.ceil(height / 8);
       const maxTiles = Math.max(1, tilesX * tilesY);
       const bins = materials.shadingBins;
       // Requested as soon as a Material brings a new Shading Bin.
       for (const bin of bins) resolvePipelineOf(bin);
-      const binCount = Math.min(bins.length, MAX_SHADING_BINS);
+      const binCount = bins.length;
+      const room = Math.max(1, binCount);
 
-      const sceneColor = graph.createTexture("icicle.sceneColor", { format: "rgba16float", size });
+      const sceneColor = graph.createTexture("icicle.sceneColor", {
+        format: "rgba16float",
+        size,
+        clear: view.clearColor ?? [0, 0, 0, 0],
+      });
       const sceneNormal = graph.createTexture("icicle.sceneNormal", {
         format: "rgba16float",
         size,
@@ -465,29 +442,23 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const materialBuffer = graph.published("icicle.materials");
       const visibleBuffer = graph.published("icicle.visibleClusters");
 
-      const classifyWords = new ArrayBuffer(32);
-      new Uint32Array(classifyWords, 0, 4).set([width, height, binCount, maxTiles]);
-      const cc = view.clearColor ?? [0, 0, 0, 0];
-      new Float32Array(classifyWords, 16, 4).set(cc);
-      const classifyUniforms = graph.uploadBuffer("icicle.visClassifyUniforms", classifyWords);
-
-      const binWords = new Uint32Array((offsetAlignment / 4) * Math.max(1, binCount));
-      for (let b = 0; b < Math.max(1, binCount); b++) {
+      const binWords = new Uint32Array((offsetAlignment / 4) * room);
+      for (let b = 0; b < room; b++) {
         binWords.set([b, maxTiles, width, height], (offsetAlignment / 4) * b);
       }
       const binUniforms = graph.uploadBuffer("icicle.visResolveBins", binWords);
-      const tileLists = graph.createBuffer("icicle.visTileLists", {
-        size: Math.max(16, 4 * maxTiles * Math.max(1, binCount)),
-      });
-      const resolveDispatch = graph.createBuffer("icicle.visResolveDispatch", {
-        size: 16 * MAX_SHADING_BINS,
-      });
+      // shortcut: each Shading Bin's list has room for every tile, 128 MiB at 4K from 259 bins on;
+      // share one list once Projects get there.
+      const tileLists = graph.createBuffer("icicle.visTileLists", { size: 4 * maxTiles * room });
+      const resolveDispatch = graph.createBuffer("icicle.visResolveDispatch", { size: 16 * room });
 
+      // Clears what no resolve reaches: the background, and Materials whose resolve is compiling.
+      graph.rasterPass("visClear", { color: [sceneColor, sceneNormal, sceneId] }, () => {});
       graph.computePass(
         "visClassify",
         {
           reads: [
-            [classifyUniforms, "uniform"],
+            [binUniforms, "uniform"],
             [visBuffer, "sampled"],
             [visibleBuffer, "storage"],
             [instanceBuffer, "storage"],
@@ -496,8 +467,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
           writes: [
             [tileLists, "storage"],
             [resolveDispatch, "storage"],
-            [sceneColor, "storage"],
-            [sceneNormal, "storage"],
             [sceneId, "storage"],
           ],
         },
@@ -506,24 +475,25 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
           const classifyGroup = device.createBindGroup({
             layout: classifyLayout,
             entries: [
-              { binding: 0, resource: { buffer: r.buffer(classifyUniforms) } },
+              { binding: 0, resource: { buffer: r.buffer(binUniforms), size: 16 } },
               { binding: 1, resource: r.texture(visBuffer).createView() },
               { binding: 2, resource: { buffer: r.buffer(visibleBuffer) } },
               { binding: 3, resource: { buffer: r.buffer(instanceBuffer) } },
               { binding: 4, resource: { buffer: r.buffer(materialBuffer) } },
               { binding: 5, resource: { buffer: r.buffer(tileLists) } },
               { binding: 6, resource: { buffer: r.buffer(resolveDispatch) } },
-              { binding: 7, resource: r.texture(sceneColor).createView() },
-              { binding: 8, resource: r.texture(sceneNormal).createView() },
-              { binding: 9, resource: r.texture(sceneId).createView() },
+              { binding: 7, resource: r.texture(sceneId).createView() },
             ],
           });
-          pass.setBindGroup(0, classifyGroup);
           pass.setPipeline(resetDispatchPipe.pipeline);
-          pass.dispatchWorkgroups(1);
+          pass.setBindGroup(0, classifyGroup, [0]);
+          pass.dispatchWorkgroups(Math.ceil(room / 64));
 
           pass.setPipeline(classifyPipe.pipeline);
-          pass.dispatchWorkgroups(tilesX, tilesY);
+          for (let first = 0; first < binCount; first += CLASSIFY_BINS) {
+            pass.setBindGroup(0, classifyGroup, [first * offsetAlignment]);
+            pass.dispatchWorkgroups(tilesX, tilesY);
+          }
         },
       );
 
@@ -546,11 +516,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
           writes: [
             [sceneColor, "storage"],
             [sceneNormal, "storage"],
-            [sceneId, "storage"],
           ],
         },
         (pass, r) => {
-          if (binCount === 0) return;
+          // Without its tiles classified, a dispatch would be whatever the pooled buffer last held.
+          if (!resetDispatchPipe.pipeline || !classifyPipe.pipeline) return;
           const resolveGroup = device.createBindGroup({
             layout: resolveLayout,
             entries: [
@@ -564,7 +534,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
               { binding: 7, resource: r.texture(visBuffer).createView() },
               { binding: 8, resource: r.texture(sceneColor).createView() },
               { binding: 9, resource: r.texture(sceneNormal).createView() },
-              { binding: 10, resource: r.texture(sceneId).createView() },
             ],
           });
           shading.bind(pass, r);

@@ -21,6 +21,7 @@ import {
   unlitShadingModel,
 } from "../forward-plus/shading-models.ts";
 import { readMaterial } from "../materials/material.ts";
+import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
 import { encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
@@ -735,4 +736,205 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
   expect(pxBehind[mid + 2]).toBeGreaterThan((pxBehind[mid + 1] as number) + 80);
 
   device.destroy();
+});
+
+const greens = Array.from({ length: 9 }, (_, i) => `green${i}`);
+const acmeColors = {
+  ...Object.fromEntries(["green", ...greens].map((name) => [name, "vec3f(0.0, 0.6, 0.0)"])),
+  blue: "vec3f(0.0, 0.0, 0.6)",
+  broken: "oops",
+};
+const acme = {
+  name: "acme",
+  edition: "2026_pre",
+  modules: Object.fromEntries(
+    Object.entries(acmeColors).map(([name, color]) => [
+      `./${name}.wesl`,
+      `
+import acme_${name}_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+struct Surface { color: vec3f }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(${color}); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.0); }
+`,
+    ]),
+  ),
+};
+const acmeModel = (name: string, switches: readonly string[] = []) =>
+  defineShadingModel({
+    id: `acme.${name}`,
+    version: 1,
+    shader: { library: acme, module: `acme::${name}` },
+    schema: {},
+    switches: [...switches],
+  });
+const green = acmeModel("green");
+const blue = acmeModel("blue");
+
+/** A quad over the middle of a View, drawn by the Visibility Buffer or by forward+. */
+async function quadScene(models: readonly ShadingModel[], path = visibilityBufferPath) {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  const size = 32;
+  const target = device.createTexture({
+    size: [size, size],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const ids = device.createBuffer({
+    size: 256 * size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  });
+  const geometry = new GeometryPool(session);
+  const instances = new InstancePool();
+  const textures = new TextureTable();
+  const pages = new TexturePages(session, {
+    renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+    bindGroup: 1,
+  });
+  const create = path === visibilityBufferPath ? createVisibilityBuffer : createForwardPlus;
+  const made = create({
+    session,
+    models,
+    geometry,
+    instances,
+    textures,
+    pages,
+    views: { views: [] },
+    frame: { lighting: defaultLighting, time: 0 },
+  });
+  const graph = createRenderGraph(session, {
+    features: [
+      ...made.features,
+      compositeFeature(session),
+      {
+        id: "test.ids",
+        after: ["icicle.visResolve", "icicle.opaque"],
+        before: ["icicle.tonemap"],
+        setup(graph) {
+          const id = graph.published("icicle.sceneId");
+          const out = graph.importBuffer("ids", ids);
+          graph.output(out);
+          graph.copyPass(
+            "ids",
+            { reads: [[id, "copy-src"]], writes: [[out, "copy-dst"]] },
+            (encoder, r) =>
+              encoder.copyTextureToBuffer(
+                { texture: r.texture(id) },
+                { buffer: r.buffer(out), bytesPerRow: 256 },
+                [size, size],
+              ),
+          );
+        },
+      },
+    ],
+  });
+  const view = makeCamera(
+    target,
+    { ...path, features: [...made.features.map((f) => f.id), "test.ids", "icicle.tonemap"] },
+    size,
+    3,
+  );
+  const mesh = geometry.add(quadMesh(0.5));
+  return {
+    session,
+    /** The Material Table slot of a new Material of `model`. */
+    material: (model: ShadingModel, switches: Readonly<Record<string, boolean>> = {}) =>
+      made.materials.add(readMaterial({ shadingModel: `${model.id}@1`, switches }, [...models])),
+    /** The middle's instance slot, which shows a quad of `material`. */
+    show(material: number, slot = instances.allocate(instances.length + 1, 1)): number {
+      instances.write(slot, {
+        world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+        bounds: mesh.bounds,
+        firstCluster: mesh.sections[0]?.firstCluster ?? 0,
+        clusterCount: 1,
+        leafClusterCount: 1,
+        material,
+        flags: 0,
+        deformVertexBase: mesh.vertexBase,
+        staticVertexBase: mesh.staticVertexBase,
+        instanceData: 0,
+      });
+      return slot;
+    },
+    hide: (slot: number) => instances.free(slot + 1),
+    ready: made.ready,
+    /** Renders a frame and reads its middle and its top left corner back. */
+    async render() {
+      graph.render([view]);
+      instances.advancePrevWorlds();
+      const middle = (size / 2) * size + size / 2;
+      const pixels = new Uint32Array((await readRgba(device, target)).buffer);
+      const id = new Uint32Array(
+        await session.readBuffer(ids, 256 * (size / 2) + 4 * (size / 2), 4),
+      )[0];
+      const color = (pixel: number) =>
+        [0, 8, 16].map((shift) => ((pixels[pixel] as number) >> shift) & 0xff);
+      return { middle: color(middle), corner: color(0), id };
+    },
+  };
+}
+
+test("a Material whose Shading Model fails to compile shows the error color, as forward+ shows it", async () => {
+  const shots = [];
+  for (const path of [visibilityBufferPath, forwardPlusPath]) {
+    const broken = acmeModel("broken");
+    const scene = await quadScene([broken], path);
+    const slot = scene.show(scene.material(broken));
+    await scene.render();
+    await scene.ready();
+    shots.push({ slot, ...(await scene.render()) });
+    scene.session.dispose();
+  }
+  const [vis, forward] = shots as [(typeof shots)[0], (typeof shots)[0]];
+  expect(vis.middle).toEqual(forward.middle);
+  expect(vis.middle).not.toEqual(vis.corner);
+  expect(vis.id).toBe(vis.slot + 1);
+});
+
+test("a Material whose resolve is still compiling shows the clear color under its own Pick ID, not what the last frame left", async () => {
+  const scene = await quadScene([green, blue]);
+  const first = scene.show(scene.material(green));
+  await scene.render();
+  await scene.ready();
+  await scene.render();
+  const shown = await scene.render();
+  expect(shown.middle[1]).toBeGreaterThan(100);
+  expect(shown.id).toBe(first + 1);
+
+  const second = scene.show(scene.material(blue));
+  scene.hide(first);
+  const pending = await scene.render();
+  expect(pending.middle).toEqual(pending.corner);
+  expect(pending.id).toBe(second + 1);
+  await scene.ready();
+  const settled = await scene.render();
+  expect(settled.middle[2]).toBeGreaterThan(100);
+
+  scene.hide(second);
+  expect(await scene.render()).toMatchObject({ middle: pending.corner, id: 0 });
+  scene.session.dispose();
+});
+
+test("a Material past the 64th Shading Bin is shaded", async () => {
+  const switches = ["a", "b", "c"];
+  const models = greens.map((name) => acmeModel(name, switches));
+  const scene = await quadScene(models);
+  const materials = models.flatMap((model) =>
+    Array.from({ length: 8 }, (_, on) =>
+      scene.material(
+        model,
+        Object.fromEntries(switches.map((name, i) => [name, ((on >> i) & 1) === 1])),
+      ),
+    ),
+  );
+  const slot = scene.show(materials[70] as number);
+  await scene.render();
+  await scene.ready();
+  const { middle, id } = await scene.render();
+  expect(middle[1]).toBeGreaterThan(100);
+  expect(id).toBe(slot + 1);
+  scene.session.dispose();
 });

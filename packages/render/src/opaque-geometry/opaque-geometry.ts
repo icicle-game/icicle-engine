@@ -186,9 +186,9 @@ export interface OpaqueGeometry {
     pass: {
       readonly name: string;
       readonly draws: MaterialPass;
-      readonly color?: readonly GraphTexture[];
+      readonly color?: Optional<readonly GraphTexture[]>;
       readonly depth: GraphTexture;
-      readonly pipeline?: CachedPipeline<GPURenderPipeline>;
+      readonly pipeline?: Optional<CachedPipeline<GPURenderPipeline>>;
     },
   ): void;
   /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
@@ -323,6 +323,7 @@ export function createOpaqueGeometry(
   const isShaded = (passId: string) =>
     passId === opaqueMaterialPass.id || passId === outlineMaterialPass.id;
 
+  let errorColor: Optional<LinkedShader>;
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
   /** A Draw Bucket's pipeline; none in a Material Pass the path does not draw. */
   function pipelineOf(spec: DrawBucketSpec): Optional<CachedPipeline<GPURenderPipeline>> {
@@ -333,6 +334,7 @@ export function createOpaqueGeometry(
     if (cached) return cached;
     const opaque = spec.passId === opaqueMaterialPass.id;
     const outline = spec.passId === outlineMaterialPass.id;
+    if (opaque) errorColor ??= linkModel(entries, positionOnlyShadingModel.id);
     cached = session.pipelines.render(`${key}/${tier}`, {
       shader: () =>
         linkModel(entries, spec.modelId, spec.switches, {
@@ -340,7 +342,7 @@ export function createOpaqueGeometry(
           icicle_alpha_mask: spec.alphaMode === "mask",
         }),
       // A failed opaque Draw Bucket still draws, in the error color.
-      ...(opaque && { fallback: linkModel(entries, positionOnlyShadingModel.id) }),
+      ...(opaque && errorColor && { fallback: errorColor }),
       descriptor: {
         label: key,
         layout: isShaded(spec.passId) ? shadedLayout : rasterLayout,

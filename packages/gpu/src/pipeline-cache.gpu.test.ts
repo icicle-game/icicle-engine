@@ -81,6 +81,31 @@ test("keys whose shaders link to the same code with the same state share one GPU
   session.device.destroy();
 });
 
+test("compute keys that link to the same code with the same state share one pipeline, and a broken one builds its fallback", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const layout = session.device.createPipelineLayout({ bindGroupLayouts: [] });
+  const code = "@compute @workgroup_size(1) fn one() {} @compute @workgroup_size(2) fn two() {}";
+  const compute = (key: string, shader: string, entryPoint: string, fallback?: string) =>
+    session.pipelines.compute(key, {
+      shader: () => source(shader),
+      descriptor: { label: key, layout, compute: { entryPoint } },
+      ...(fallback && { fallback: source(fallback) }),
+    });
+
+  const a = compute("a", code, "one");
+  const b = compute("b", code, "one");
+  const other = compute("c", code, "two");
+  const broken = compute("d", "fn oops(", "one", code);
+  await session.pipelines.ready();
+
+  expect(b.pipeline).toBe(a.pipeline);
+  expect(other.pipeline).not.toBe(a.pipeline);
+  expect(broken.status).toBe("failed");
+  expect(broken.pipeline).toBeInstanceOf(GPUComputePipeline);
+  expect(session.pipelines.entries().map(([key]) => key)).toEqual(["a", "b", "c", "d"]);
+  session.device.destroy();
+});
+
 /** WGSL that is its own source, as module `acme::broken`. */
 function source(code: string): ShaderSource {
   return {

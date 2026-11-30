@@ -49,31 +49,29 @@ export type RenderPipelineState = Omit<GPURenderPipelineDescriptor, "vertex" | "
   readonly fragment?: Omit<GPUFragmentState, "module">;
 };
 
-export interface RenderPipelineRequest {
-  /** Called once per key, so linking happens only on a cache miss. */
-  shader(): ShaderSource;
-  /** The pipeline descriptor; both stages use the shader's single module. */
-  readonly descriptor: RenderPipelineState;
-  /** Built with the same descriptor in place of a shader that fails, e.g. to draw an error color. */
-  readonly fallback?: ShaderSource;
-}
-
 export type ComputePipelineState = Omit<GPUComputePipelineDescriptor, "compute"> & {
   readonly compute?: Omit<GPUProgrammableStage, "module">;
 };
 
-export interface ComputePipelineRequest {
+export interface PipelineRequest<State> {
   /** Called once per key, so linking happens only on a cache miss. */
   shader(): ShaderSource;
-  readonly descriptor: ComputePipelineState;
+  /** The pipeline descriptor; every stage uses the shader's single module. */
+  readonly descriptor: State;
+  /** Built with the same descriptor in place of a shader that fails, e.g. to draw an error color. */
+  readonly fallback?: ShaderSource;
 }
 
-/** Creates pipelines asynchronously, once per key; never blocks a frame. */
+export type RenderPipelineRequest = PipelineRequest<RenderPipelineState>;
+export type ComputePipelineRequest = PipelineRequest<ComputePipelineState>;
+
+/**
+ * Creates pipelines asynchronously, once per key; never blocks a frame. Keys whose shaders link to
+ * the same code, with the same fallback and descriptor apart from labels, share one entry and one
+ * pipeline.
+ */
 export interface PipelineCache {
-  /**
-   * The pipeline for `key`, created from `request` on first use. Keys whose shaders link to the same
-   * code, with the same fallback and descriptor apart from labels, share one entry and one pipeline.
-   */
+  /** The pipeline for `key`, created from `request` on first use. */
   render(key: string, request: RenderPipelineRequest): CachedPipeline<GPURenderPipeline>;
   compute(key: string, request: ComputePipelineRequest): CachedPipeline<GPUComputePipeline>;
   /** Resolves once no pipeline is pending, including ones requested while waiting. */
@@ -95,12 +93,8 @@ const diagnosticsOf = (error: unknown): readonly ShaderDiagnostic[] =>
 
 export function createPipelineCache(device: GPUDevice): PipelineCache {
   const modules = new Map<string, GPUShaderModule>();
-  const renders = new Map<string, CachedPipeline<GPURenderPipeline>>();
-  // Render entries by what the pipeline is built from, so keys that differ only in name share one.
-  const shared = new Map<string, CachedPipeline<GPURenderPipeline>>();
   const ids = new WeakMap<object, number>();
   let nextId = 0;
-  const computes = new Map<string, CachedPipeline<GPUComputePipeline>>();
   const pending = new Set<Promise<void>>();
 
   async function compile(shader: ShaderSource): Promise<GPUShaderModule> {
@@ -123,43 +117,8 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
     return module;
   }
 
-  function cached<P>(
-    entries: Map<string, CachedPipeline<P>>,
-    key: string,
-    shader: () => ShaderSource,
-    create: (module: GPUShaderModule) => Promise<P>,
-    fallback?: ShaderSource,
-  ): CachedPipeline<P> {
-    const existing = entries.get(key);
-    if (existing) return existing;
-    const entry: { -readonly [K in keyof CachedPipeline<P>]: CachedPipeline<P>[K] } = {
-      status: "pending",
-      pipeline: undefined,
-      diagnostics: [],
-    };
-    entries.set(key, entry);
-    const job = (async () => {
-      try {
-        entry.pipeline = await create(await compile(shader()));
-        entry.status = "ready";
-      } catch (error) {
-        entry.status = "failed";
-        entry.diagnostics = diagnosticsOf(error);
-        if (!fallback) return;
-        try {
-          entry.pipeline = await create(await compile(fallback));
-        } catch (fallbackError) {
-          entry.diagnostics = [...entry.diagnostics, ...diagnosticsOf(fallbackError)];
-        }
-      }
-    })();
-    pending.add(job);
-    void job.finally(() => pending.delete(job));
-    return entry;
-  }
-
   /** The descriptor as text without labels; GPU objects such as layouts stand in by identity. */
-  function fingerprint(descriptor: RenderPipelineState): string {
+  function fingerprint(descriptor: object): string {
     return JSON.stringify(descriptor, (name, value) => {
       if (name === "label") return undefined;
       if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
@@ -169,9 +128,18 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
     });
   }
 
-  return {
-    render(key, { shader, descriptor, fallback }) {
-      const existing = renders.get(key);
+  /** The pipelines of one kind by key, which `create` makes from a descriptor and a compiled shader. */
+  function pipelinesOf<State extends object, P>(
+    create: (descriptor: State, module: GPUShaderModule) => Promise<P>,
+  ) {
+    const entries = new Map<string, CachedPipeline<P>>();
+    // Entries by what the pipeline is built from, so keys that differ only in name share one.
+    const shared = new Map<string, CachedPipeline<P>>();
+    const request = (
+      key: string,
+      { shader, descriptor, fallback }: PipelineRequest<State>,
+    ): CachedPipeline<P> => {
+      const existing = entries.get(key);
       if (existing) return existing;
       let linked: () => ShaderSource;
       let identity: Optional<string>;
@@ -186,36 +154,54 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
       }
       const twin = identity === undefined ? undefined : shared.get(identity);
       if (twin) {
-        renders.set(key, twin);
+        entries.set(key, twin);
         return twin;
       }
-      const entry = cached(
-        renders,
-        key,
-        linked,
-        (module) => {
-          const { vertex, fragment, ...rest } = descriptor;
-          return device.createRenderPipelineAsync({
-            ...rest,
-            vertex: { ...vertex, module },
-            ...(fragment && { fragment: { ...fragment, module } }),
-          });
-        },
-        fallback,
-      );
+      const entry: { -readonly [K in keyof CachedPipeline<P>]: CachedPipeline<P>[K] } = {
+        status: "pending",
+        pipeline: undefined,
+        diagnostics: [],
+      };
+      entries.set(key, entry);
       if (identity !== undefined) shared.set(identity, entry);
+      const job = (async () => {
+        try {
+          entry.pipeline = await create(descriptor, await compile(linked()));
+          entry.status = "ready";
+        } catch (error) {
+          entry.status = "failed";
+          entry.diagnostics = diagnosticsOf(error);
+          if (!fallback) return;
+          try {
+            entry.pipeline = await create(descriptor, await compile(fallback));
+          } catch (fallbackError) {
+            entry.diagnostics = [...entry.diagnostics, ...diagnosticsOf(fallbackError)];
+          }
+        }
+      })();
+      pending.add(job);
+      void job.finally(() => pending.delete(job));
       return entry;
-    },
-    compute: (key, { shader, descriptor }) =>
-      cached(computes, key, shader, (module) =>
-        device.createComputePipelineAsync({
-          ...descriptor,
-          compute: { ...descriptor.compute, module },
-        }),
-      ),
+    };
+    return { entries, request };
+  }
+
+  const renders = pipelinesOf(({ vertex, fragment, ...rest }: RenderPipelineState, module) =>
+    device.createRenderPipelineAsync({
+      ...rest,
+      vertex: { ...vertex, module },
+      ...(fragment && { fragment: { ...fragment, module } }),
+    }),
+  );
+  const computes = pipelinesOf(({ compute, ...rest }: ComputePipelineState, module) =>
+    device.createComputePipelineAsync({ ...rest, compute: { ...compute, module } }),
+  );
+  return {
+    render: renders.request,
+    compute: computes.request,
     async ready() {
       while (pending.size > 0) await Promise.all(pending);
     },
-    entries: () => [...renders, ...computes],
+    entries: () => [...renders.entries, ...computes.entries],
   };
 }
