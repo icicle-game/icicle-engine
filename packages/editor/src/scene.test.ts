@@ -6,24 +6,24 @@ test("editor.state gives the Project and its start Scene, unchanged", async () =
   const { state } = await projectEditor();
   expect(await state()).toMatchObject({
     project: { path: "/work/my-game", name: "my-game" },
-    scene: { path: "scenes/main.iscene", dirty: false },
+    scene: { path: "scenes/main.scene.toml", dirty: false },
   });
 });
 
 test("the Scene main started from with icicle editor --scene is the one the header names and Save writes", async () => {
   const { state, find, run, fileIds } = await projectEditor({
-    scene: "/work/my-game/assets/scenes/other.iscene",
+    scene: "/work/my-game/assets/scenes/other.scene.toml",
   });
-  expect((await state()).scene).toEqual({ path: "scenes/other.iscene", dirty: false });
-  await find("button", "other.iscene");
+  expect((await state()).scene).toEqual({ path: "scenes/other.scene.toml", dirty: false });
+  await find("button", "other.scene.toml");
   await run("entity.create-empty");
   await run("scene.save");
-  expect(fileIds("assets/scenes/other.iscene")).toHaveLength(2);
+  expect(fileIds("assets/scenes/other.scene.toml")).toHaveLength(2);
 });
 
 test("a --scene outside the asset root leaves the header on the Project's start Scene", async () => {
-  const { state } = await projectEditor({ scene: "/elsewhere/loose.iscene" });
-  expect((await state()).scene?.path).toBe("scenes/main.iscene");
+  const { state } = await projectEditor({ scene: "/elsewhere/loose.scene.toml" });
+  expect((await state()).scene?.path).toBe("scenes/main.scene.toml");
 });
 
 test("a change made through the Editor marks the Scene changed until it is saved; undo past the save marks it again, redo back clears it", async () => {
@@ -33,9 +33,9 @@ test("a change made through the Editor marks the Scene changed until it is saved
 
   await run("scene.save");
   expect((await state()).scene?.dirty).toBe(false);
-  expect(fileIds("assets/scenes/main.iscene")).toHaveLength(2);
-  expect((await agent.call("editor.state", {})).status).toBe("Saved main.iscene");
-  expect(files.held.has("assets/scenes/main.iscene")).toBe(true);
+  expect(fileIds("assets/scenes/main.scene.toml")).toHaveLength(2);
+  expect((await agent.call("editor.state", {})).status).toBe("Saved main.scene.toml");
+  expect(files.held.has("assets/scenes/main.scene.toml")).toBe(true);
 
   await run("edit.undo");
   expect((await state()).scene?.dirty).toBe(true);
@@ -46,18 +46,26 @@ test("a change made through the Editor marks the Scene changed until it is saved
 test("scene.save-as writes the Scene to another file and edits that one; scene.open loads one in place of the World with nothing to undo", async () => {
   const { run, state, fileIds, sceneIds } = await projectEditor();
   await run("entity.create-empty");
-  await run("scene.save-as", { path: "scenes/copy.iscene" });
-  expect(fileIds("assets/scenes/copy.iscene")).toHaveLength(2);
-  expect(fileIds("assets/scenes/main.iscene")).toEqual(["cube"]);
-  expect((await state()).scene).toEqual({ path: "scenes/copy.iscene", dirty: false });
+  await run("scene.save-as", { path: "scenes/copy.scene.toml" });
+  expect(fileIds("assets/scenes/copy.scene.toml")).toHaveLength(2);
+  expect(fileIds("assets/scenes/main.scene.toml")).toEqual(["cube"]);
+  expect((await state()).scene).toEqual({ path: "scenes/copy.scene.toml", dirty: false });
 
-  await run("scene.open", { path: "scenes/main.iscene" });
+  await run("scene.open", { path: "scenes/main.scene.toml" });
   expect(await sceneIds()).toEqual(["cube"]);
-  expect((await state()).scene).toEqual({ path: "scenes/main.iscene", dirty: false });
+  expect((await state()).scene).toEqual({ path: "scenes/main.scene.toml", dirty: false });
   expect((await state()).undo.canUndo).toBe(false);
-  await expect(run("scene.save-as", { path: "../outside.iscene" })).rejects.toMatchObject({
-    kind: "editor.invalid_args",
-  });
+  for (const path of [
+    "../outside.scene.toml",
+    "/abs.scene.toml",
+    "scenes\\a.scene.toml",
+    "scenes/.scene.toml",
+    "scenes/main.toml",
+  ]) {
+    await expect(run("scene.save-as", { path })).rejects.toMatchObject({
+      kind: "editor.invalid_args",
+    });
+  }
 });
 
 test("scene.new empties the World as an Untitled Scene, which scene.save asks a path for; scene.revert reloads the file", async () => {
@@ -70,7 +78,7 @@ test("scene.new empties the World as an Untitled Scene, which scene.save asks a 
     result: { prompted: "input" },
   });
 
-  await run("scene.open", { path: "scenes/main.iscene" });
+  await run("scene.open", { path: "scenes/main.scene.toml" });
   await run("entity.create-empty");
   expect(await sceneIds()).toHaveLength(2);
   await run("scene.revert");
@@ -156,7 +164,7 @@ test("another Scene loaded during a drag cancels it, and the pointer still held 
   const applied = () => h.sent.filter((m) => m.method === "world.apply").length;
   const during = applied();
   expect(during).toBeGreaterThan(0);
-  await h.run("scene.open", { path: "scenes/main.iscene" });
+  await h.run("scene.open", { path: "scenes/main.scene.toml" });
   // The write that takes the drag back comes before the World it is about goes.
   const methods = h.sent.map((m) => m.method);
   expect(methods.lastIndexOf("world.apply")).toBeLessThan(methods.lastIndexOf("scene.load"));
@@ -219,11 +227,11 @@ test("Esc during a drag of a field takes back even the write under way", async (
 });
 
 test("Open Scene lists the Project's own Scenes, with the open one highlighted", async () => {
-  const h = await projectEditor({}, {}, 1600, { assets: { "@game/level.iscene": "" } });
+  const h = await projectEditor({}, {}, 1600, { assets: { "@game/level.scene.toml": "" } });
   await h.agent.call("editor.run_command", { id: "scene.open", interactive: true });
   await h.frames();
   const listed = (await h.nodes()).filter(
     (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
   );
-  expect(listed.map((n) => n.name)).toEqual(["scenes/main.iscene", "scenes/other.iscene"]);
+  expect(listed.map((n) => n.name)).toEqual(["scenes/main.scene.toml", "scenes/other.scene.toml"]);
 });

@@ -552,7 +552,7 @@ thickness = 0.06
 mode = "billboard"
 blend = "premultiplied"
 `;
-  const source = memoryAssetSource("acme.files", { "vfx/dc.ivfx": vfxToml });
+  const source = memoryAssetSource("acme.files", { "vfx/dc.vfx.toml": vfxToml });
   const game = definePlugin({ name: "acme", requires: [RenderPlugins], register: [source] });
   const app = createApp({
     plugins: [InspectionPlugin, game],
@@ -570,7 +570,7 @@ blend = "premultiplied"
   await app.start();
   const client = createInspectionClient(serveInspection(app));
 
-  const vfxHandle = app.assets.load("icicle.vfx:vfx/dc.ivfx");
+  const vfxHandle = app.assets.load("icicle.vfx:vfx/dc.vfx.toml");
   await app.assets.settled();
   app.world.spawn(...camera3d({ path: "icicle.visibilityBuffer", clearColor: [0, 0, 0, 1] }), [
     Transform,

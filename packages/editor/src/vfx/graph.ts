@@ -1,7 +1,7 @@
 import type { JsonObject, Optional } from "@icicle-engine/core";
 
 /**
- * The VFX Graph of a `.ivfx` document: each Emitter is a chain of stage nodes joined by particle
+ * The VFX Graph of a `.vfx.toml` document: each Emitter is a chain of stage nodes joined by particle
  * wires the format fixes, and each sub-emitter an event wire from the Emitter whose particles
  * trigger it into its Spawn node. Every edit is a new document; none changes the one it is given.
  */

@@ -190,7 +190,7 @@ test("host.add_window and host.remove_window are control methods taking an appId
 test("host.create_app takes scene or sceneFrom, not both", async () => {
   const client = createInspectionClient(serveHost(methods));
   const before = created.length;
-  const both = { appId: "both", mode: "play", scene: "a.iscene", sceneFrom: "main" } as const;
+  const both = { appId: "both", mode: "play", scene: "a.scene.toml", sceneFrom: "main" } as const;
   await expect(client.call("host.create_app", both)).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "sceneFrom",

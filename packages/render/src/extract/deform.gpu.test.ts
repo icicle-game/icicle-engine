@@ -15,6 +15,7 @@ import {
   serveInspection,
   Transform,
   targetId,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -27,7 +28,7 @@ const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 /** A 2 m square facing +Z around (100, 0, 0), skinned wholly to one joint, in a glowing Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([99, -1, 0, 101, 1, 0]),
-  sections: [{ material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.material.toml", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -75,7 +76,7 @@ async function start(morph = false) {
         "square.mesh": encodeBakedMesh(square),
         "morphed.mesh": encodeBakedMesh(morphed),
         "both.mesh": encodeBakedMesh(both),
-        "grey.imaterial": JSON.stringify({
+        "grey.material.toml": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
@@ -284,7 +285,7 @@ const puppetScene = (variant: "skin" | "morph") => {
           },
         ];
   const used = new Set(entities.flatMap((e) => Object.keys(e.components)));
-  return JSON.stringify({
+  return tomlText({
     format: "icicle.scene@1",
     components: Object.fromEntries([...used].map((id) => [id, 1])),
     entities,
@@ -314,11 +315,11 @@ test.each(["skin", "morph"] as const)(
         memoryAssetSource("acme.files", {
           "square.mesh": encodeBakedMesh(square),
           "morphed.mesh": encodeBakedMesh(morphed),
-          "grey.imaterial": JSON.stringify({
+          "grey.material.toml": tomlText({
             shadingModel: "icicle.pbr@1",
             params: { emissiveFactor: [1, 1, 1] },
           }),
-          "puppet.iscene": puppetScene(variant),
+          "puppet.scene.toml": puppetScene(variant),
           "pull.clip": pull,
         }),
       ],
@@ -338,7 +339,7 @@ test.each(["skin", "morph"] as const)(
     });
     await app.start();
     const client = createInspectionClient(serveInspection(app));
-    const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.iscene" } };
+    const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.scene.toml" } };
     await client.call("world.apply", {
       ops: [
         // In front of "b", so a pose of both would pick "a".

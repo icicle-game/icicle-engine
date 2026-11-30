@@ -17,6 +17,7 @@ import { defineResource, ResourceKind } from "./resource.ts";
 import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { SceneId } from "./scene-id.ts";
 import { SceneInstance } from "./scene-instance.ts";
+import { tomlText } from "./toml.ts";
 import { SceneError } from "./value-codec.ts";
 
 interface NoteData {
@@ -66,7 +67,7 @@ async function noteApp(replaceNote?: AssetKind) {
           AssetSourceKind,
           memoryAssetSource("game.files", {
             "a.txt": "A",
-            "crate.iscene": JSON.stringify(crate),
+            "crate.scene.toml": tomlText(crate),
           }),
         )
         .add(AssetKindKind, note as AssetKind)
@@ -236,7 +237,7 @@ test("an inline Asset that does not decode, or of a kind that cannot be inline, 
 
 test("a Scene Instance's subtree, anonymous Assets included, stays out of the Scene and the World Hash", async () => {
   const app = await noteApp();
-  const scene = app.assets.load("icicle.scene:crate.iscene");
+  const scene = app.assets.load("icicle.scene:crate.scene.toml");
   app.world.spawn([SceneId, "box"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
@@ -255,7 +256,7 @@ test("a Scene Instance's subtree, anonymous Assets included, stays out of the Sc
   expect(saveScene(app.world).scene.entities).toEqual([
     {
       id: "box",
-      components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
+      components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
     },
   ]);
   expect(worldHash(app.world).hash).toBe(hash);

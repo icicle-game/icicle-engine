@@ -6,7 +6,7 @@ const templates = new URL("../templates/", import.meta.url);
 test("the Project Templates share their manifest, .gitignore and tsconfig.json byte for byte", async () => {
   const ids = await readdir(templates);
   expect(ids.sort()).toEqual(["2d", "3d"]);
-  for (const file of ["project.iproject", ".gitignore", "tsconfig.json"]) {
+  for (const file of ["icicle.toml", ".gitignore", "tsconfig.json"]) {
     const [first, ...rest] = await Promise.all(
       ids.map((id) => readFile(new URL(`${id}/${file}`, templates), "utf8")),
     );

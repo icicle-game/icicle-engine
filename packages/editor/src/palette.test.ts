@@ -405,7 +405,9 @@ async function paletteOn(query: string) {
 
 test("in the Palette # lists the Project's Assets by path; Enter shows one in its folder, selected, and opens a Scene", async () => {
   const p = await paletteOn("#");
-  await expect.poll(p.names).toEqual(["notes.txt", "scenes/main.iscene", "scenes/other.iscene"]);
+  await expect
+    .poll(p.names)
+    .toEqual(["notes.txt", "scenes/main.scene.toml", "scenes/other.scene.toml"]);
   await p.run("palette.open", { query: "#notes" });
   await p.frames(2);
   expect((await p.names())[0]).toBe("notes.txt");
@@ -414,7 +416,7 @@ test("in the Palette # lists the Project's Assets by path; Enter shows one in it
   await p.run("palette.open", { query: "# other" });
   await p.frames(2);
   await p.enter();
-  await expect.poll(async () => (await p.state()).scene?.path).toBe("scenes/other.iscene");
+  await expect.poll(async () => (await p.state()).scene?.path).toBe("scenes/other.scene.toml");
 });
 
 test("in the Palette @ lists the Scene's Entities by name, and Enter selects one", async () => {

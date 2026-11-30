@@ -1,18 +1,23 @@
-import type { Nullable, Optional } from "@icicle-engine/types";
-import { type AssetManifest, assetPath, NotFoundError, parseAssetManifest } from "./asset.ts";
+import type { Optional } from "@icicle-engine/types";
+import {
+  type AssetManifest,
+  assetPath,
+  endsIn,
+  NotFoundError,
+  parseAssetManifest,
+} from "./asset.ts";
 import type { JsonObject } from "./component.ts";
-import { IcicleError, type ProjectManifest } from "./protocol-client.ts";
+import { IcicleError, type ProjectManifest, sceneSuffix } from "./protocol-client.ts";
 import { invalidParams, unknownName } from "./protocol-error.ts";
 import type { Scene } from "./scene.ts";
 import { schema } from "./schema.ts";
-import { parseDocument, parseToml, TomlSyntaxError, tomlText } from "./toml.ts";
+import { parseToml, TomlSyntaxError, tomlText } from "./toml.ts";
 
 /** The Project Manifest's file name in the Project root. */
-export const projectManifestFile = "project.iproject";
+export const projectManifestFile = "icicle.toml";
 
 /** The hint for a directory without a Project Manifest. */
-export const noProjectManifestHint =
-  "A Project with icicle.json is converted by `icicle migrate <dir>`.";
+export const noProjectManifestHint: string = `A Project directory holds ${projectManifestFile}.`;
 
 /** A path relative to the Project root that stays inside it. */
 const inside = () =>
@@ -24,13 +29,17 @@ const inside = () =>
         : undefined,
   );
 
-/** An `icicle.scene:` reference to an `.iscene` file: an imported Scene has no file to load. */
+/** An `icicle.scene:` reference to a Scene file: an imported Scene has no file to load. */
 const sceneFileRef = () =>
   schema.raw<string>({ type: "string" }, (value, path) => {
-    const ref = typeof value === "string" && /^icicle\.scene:([^#]+\.iscene)$/.exec(value);
-    if (!ref) return { path, message: 'must be an "icicle.scene:" reference to an .iscene file' };
+    const prefix = "icicle.scene:";
+    const file =
+      typeof value === "string" && value.startsWith(prefix) && value.slice(prefix.length);
+    if (!file || file.includes("#") || !endsIn(file, sceneSuffix)) {
+      return { path, message: `must be an "${prefix}" reference to a ${sceneSuffix} file` };
+    }
     try {
-      assetPath(ref[1] as string);
+      assetPath(file);
     } catch (e) {
       return { path, message: `names a bad file: ${(e as Error).message.slice(0, -1)}` };
     }
@@ -53,11 +62,6 @@ const manifestSchema = schema.object({
 
 /** Checks a parsed Project Manifest; fails with `icicle.invalid_input` at the first bad field. */
 export function parseProjectManifest(json: unknown): ProjectManifest {
-  const format = (json as Nullable<{ format?: unknown }>)?.format;
-  if (format === "icicle.project@1") {
-    const message = `Project Manifest format "${format}" is older than this engine's; convert the Project with \`icicle migrate <dir>\`.`;
-    throw new IcicleError("icicle.invalid_input", message, { path: "format" });
-  }
   const mismatch = manifestSchema.check(json, "");
   if (mismatch) {
     const where = mismatch.path ? `"${mismatch.path}"` : "it";
@@ -123,8 +127,7 @@ export async function openProject(
       { hint },
     );
   const text = await read(projectManifestFile).catch((e: unknown) => {
-    const hint = `A Project directory holds ${projectManifestFile}. ${noProjectManifestHint}`;
-    throw bad("Project Manifest", projectManifestFile, e, hint);
+    throw bad("Project Manifest", projectManifestFile, e, noProjectManifestHint);
   });
   const manifest = projectManifestOf(text);
   let files: Optional<AssetManifest["assets"]>;
@@ -163,7 +166,7 @@ export async function readScene(
   path = "scene",
 ): Promise<Scene> {
   try {
-    return parseDocument(await read()) as unknown as Scene;
+    return parseToml(await read()) as unknown as Scene;
   } catch (e) {
     const { name: error, message } = e as Error;
     if (error === "NotFoundError") throw unknownName("Scene", name, [], path);

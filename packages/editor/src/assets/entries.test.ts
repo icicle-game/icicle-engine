@@ -5,15 +5,19 @@ import { entriesIn } from "./entries.ts";
 const assets = {
   paths: [
     "README.md",
-    "materials/Chrome.imaterial",
-    "materials/red_wall.imaterial",
+    "materials/Chrome.material.toml",
+    "materials/red_wall.material.toml",
     "models/hero.glb",
     "models/props/crate.glb",
-    "scenes/main.iscene",
+    "scenes/main.scene.toml",
     "textures/smoke.png",
   ],
   kindOf: (path: string) =>
-    path.endsWith(".glb") ? "icicle.gltf" : path.endsWith(".imaterial") ? "icicle.material" : "",
+    path.endsWith(".glb")
+      ? "icicle.gltf"
+      : path.endsWith(".material.toml")
+        ? "icicle.material"
+        : "",
 };
 
 test("a folder shows its subfolders, then its files, each by name", () => {
@@ -38,10 +42,10 @@ test("a folder shows its subfolders, then its files, each by name", () => {
 test("a filter finds the files under the folder whose name has its words, and t: those of a kind", () => {
   const found = (folder: string, text: string) =>
     entriesIn(assets, folder, text).map((e) => e.path);
-  expect(found("", "RED")).toEqual(["materials/red_wall.imaterial"]);
+  expect(found("", "RED")).toEqual(["materials/red_wall.material.toml"]);
   expect(found("", "t:material")).toEqual([
-    "materials/Chrome.imaterial",
-    "materials/red_wall.imaterial",
+    "materials/Chrome.material.toml",
+    "materials/red_wall.material.toml",
   ]);
   expect(found("", "t:model")).toEqual(["models/props/crate.glb", "models/hero.glb"]);
   expect(found("models", "t:model crate")).toEqual(["models/props/crate.glb"]);

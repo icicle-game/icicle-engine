@@ -7,23 +7,25 @@ import {
   AssetSourceKind,
   memoryAssetSource,
 } from "./asset.ts";
+import type { JsonObject } from "./component.ts";
 import { type Importer, ImporterKind } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
+import { tomlText } from "./toml.ts";
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const text: AssetKind<string> = {
   id: "game.text",
   decode: (bytes) => new TextDecoder().decode(bytes),
 };
-/** An authored kind of `.note` files, written as JSON. */
+/** An authored kind of `.game.note.toml` files. */
 const note: AssetKind<string> = {
   ...text,
   id: "game.note",
-  extensions: [".note"],
-  author: (json) => utf8(JSON.stringify(json)),
+  extensions: [".game.note.toml"],
+  author: (json) => utf8(tomlText(json as JsonObject)),
 };
 
 /** Imports `x.pack` to three Assets, the texture from the `tex.txt` it reads too. */
@@ -129,7 +131,7 @@ test("a changed Import Settings file reloads the Assets of its source file with 
   const a = app.assets.load("game.text:x.pack#mesh/a");
   await settle();
   const { cursor } = await client.call("asset.changes", {});
-  await change({ "x.pack.iimport": "upper = true\n" });
+  await change({ "x.pack.import.toml": "upper = true\n" });
   await settle();
   expect(app.assets.get(a)).toBe("PACK");
   expect(await reloads(client, cursor)).toEqual(["reloaded game.text:x.pack#mesh/a"]);
@@ -177,7 +179,7 @@ test("asset.file_changes reads, from a cursor, the paths the Asset Sources told 
   await client.call("asset.write", { path: "lib/./y.txt", base64: btoa("why") });
   await client.call("asset.configure", { path: "lib/x.pack", patch: { upper: true } });
   expect(await client.call("asset.file_changes", { since: first.cursor })).toEqual({
-    paths: ["lib/y.txt", "lib/x.pack.iimport"],
+    paths: ["lib/y.txt", "lib/x.pack.import.toml"],
     cursor: 4,
   });
 });
@@ -273,14 +275,14 @@ test("a file changed by someone else after the App wrote it reloads, and so does
 });
 
 test("the echo of a write arriving after a preview leaves the preview's data", async () => {
-  const { app, client, tell, settle } = await watched({ "n.note": '{"v":"old"}' });
-  const n = app.assets.load("game.note:n.note");
+  const { app, client, tell, settle } = await watched({ "n.game.note.toml": 'v = "old"\n' });
+  const n = app.assets.load("game.note:n.game.note.toml");
   await settle();
-  await client.call("asset.write", { path: "n.note", json: { v: "A" } });
-  await client.call("asset.preview", { ref: "game.note:n.note", json: { v: "B" } });
+  await client.call("asset.write", { path: "n.game.note.toml", json: { v: "A" } });
+  await client.call("asset.preview", { ref: "game.note:n.game.note.toml", json: { v: "B" } });
   await settle();
-  tell("n.note");
+  tell("n.game.note.toml");
   await settle();
-  expect(app.assets.get(n)).toBe('{"v":"B"}');
+  expect(app.assets.get(n)).toBe('v = "B"\n');
   expect(app.assets.info(n).previewed).toBe(true);
 });

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { JsonObject } from "@icicle-engine/core";
 import {
   createApp,
   createInspectionClient,
@@ -10,6 +11,7 @@ import {
   type Optional,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
@@ -548,8 +550,8 @@ test("at T2 Draw Buckets on one pipeline go out as one multi-draw even with anot
 });
 
 /** A Material file of `shadingModel` with `params`. */
-const materialFile = (shadingModel: string, params: object) =>
-  JSON.stringify({ shadingModel, params });
+const materialFile = (shadingModel: string, params: JsonObject) =>
+  tomlText({ shadingModel, params });
 
 const toonOutline = (
   base: number[],
@@ -574,7 +576,7 @@ const meshFile = (mesh: MeshData) =>
     ...mesh,
     sections: (mesh.sections as MeshData["sections"]).map((s) => ({
       ...s,
-      material: "icicle.material:floor.imaterial",
+      material: "icicle.material:floor.material.toml",
     })),
   });
 
@@ -590,25 +592,25 @@ async function destinationApp(gpu: GPU) {
     "ball.mesh": meshFile(sphere()),
     "floor.mesh": meshFile(floor()),
     "box.mesh": meshFile(cube()),
-    "floor.imaterial": materialFile("icicle.pbr@1", {
+    "floor.material.toml": materialFile("icicle.pbr@1", {
       baseColorFactor: [0.6, 0.62, 0.6, 1],
       metallicFactor: 0,
       roughnessFactor: 0.9,
     }),
-    "red.imaterial": materialFile("icicle.pbr@1", {
+    "red.material.toml": materialFile("icicle.pbr@1", {
       baseColorFactor: [0.8, 0.1, 0.08, 1],
       metallicFactor: 0,
       roughnessFactor: 0.35,
     }),
     // Shade hue far from the base hue, outlined 2 pixels wide.
-    "peach.imaterial": toonOutline(
+    "peach.material.toml": toonOutline(
       [0.95, 0.55, 0.4, 1],
       [0.35, 0.2, 0.6],
       [0.12, 0.06, 0.1],
       "screenCoordinates",
       0.0125,
     ),
-    "sky.imaterial": toonOutline(
+    "sky.material.toml": toonOutline(
       [0.35, 0.65, 0.95, 1],
       [0.15, 0.2, 0.5],
       [0.04, 0.06, 0.14],
@@ -648,7 +650,7 @@ async function destinationApp(gpu: GPU) {
         MeshRenderer,
         {
           mesh: assets.load(`icicle.mesh:${mesh}.mesh`),
-          material: assets.load(`icicle.material:${material}.imaterial`),
+          material: assets.load(`icicle.material:${material}.material.toml`),
         },
       ],
       [

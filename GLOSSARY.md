@@ -407,7 +407,7 @@ Editor 视口 Panel 里的一格，用编辑器相机显示一个 App 的一个 
 _Avoid_: View, Window, Split, Pane
 
 **Timeline**:
-Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；移动、删除、添加 `.ianim` 文件里的关键帧（每次手势一个 Undo Group）；Edit Mode 下播放头驱动 Pose Preview，Play 时播放头跟随 Play App 的 Animation Player，`.ianim` 文件仍可编辑（资产是文件，不属于被 Play 的 World），写 Edit App 的 World 的操作（加 Animation Player、指定 Clip、转为可编辑）要等停止。
+Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；移动、删除、添加 `.anim.toml` 文件里的关键帧（每次手势一个 Undo Group）；Edit Mode 下播放头驱动 Pose Preview，Play 时播放头跟随 Play App 的 Animation Player，`.anim.toml` 文件仍可编辑（资产是文件，不属于被 Play 的 World），写 Edit App 的 World 的操作（加 Animation Player、指定 Clip、转为可编辑）要等停止。
 _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
 
 **Game View**:
@@ -625,7 +625,7 @@ _Avoid_: Geometry chunk, Nanite page, Streaming tile
 ### 粒子与特效
 
 **VFX Effect**:
-以 `.ivfx` 文件编写的复合粒子特效资产，包含一组有序的 Emitter，其中靠后的 Emitter 可由靠前 Emitter 的死亡或碰撞事件触发。
+以 `.vfx.toml` 文件编写的复合粒子特效资产，包含一组有序的 Emitter，其中靠后的 Emitter 可由靠前 Emitter 的死亡或碰撞事件触发。
 _Avoid_: Particle asset, Niagara system, Effect preset
 
 **Emitter**:
@@ -751,7 +751,7 @@ GPU 上每帧由 Extract 写入的全部 Joint 世界变换，一个 Skeleton �
 _Avoid_: Bone buffer, Skeleton buffer, Palette
 
 **Animation Clip**:
-随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。从模型导入的 Clip 只读；`.ianim` 文件（TOML，与 `animation.clip_channels` 读出的形状相同）是可写的 Clip。
+随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。从模型导入的 Clip 只读；`.anim.toml` 文件（TOML，与 `animation.clip_channels` 读出的形状相同）是可写的 Clip。
 _Avoid_: Animation, Motion, Action, Track
 
 **Channel**:
@@ -869,7 +869,7 @@ Asset 的种类，以带命名空间的注册名加版本号标识，决定这�
 _Avoid_: Asset type, Resource type, Loader
 
 **Authored Asset**:
-引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，扩展名由该 Asset Kind 认领。
+引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，文件名结尾（如 `.material.toml`）由该 Asset Kind 认领。
 _Avoid_: Native asset, Engine file, Resource file, Prefab
 
 **Source File**:

@@ -10,6 +10,7 @@ import {
   SceneInstance,
   serveInspection,
   TransformPlugin,
+  tomlText,
 } from "@icicle-engine/core";
 import { afterEach, expect, test } from "vitest";
 import { editorPlugin } from "../editor-plugin.ts";
@@ -25,7 +26,7 @@ async function started(app: App): Promise<App> {
   return app;
 }
 
-const crate = JSON.stringify({
+const crate = tomlText({
   format: "icicle.scene@1",
   components: { "icicle.ChildOf": 1 },
   entities: [{ id: "Crate" }, { id: "Lid", components: { "icicle.ChildOf": { parent: "Crate" } } }],
@@ -36,7 +37,7 @@ async function selectionEditor() {
   const files = definePlugin({
     name: "test.files",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.iscene": crate }));
+      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene.toml": crate }));
     },
   });
   const main = await started(
@@ -45,7 +46,7 @@ async function selectionEditor() {
   main.world.spawn([SceneId, "a"]);
   main.world.spawn([SceneId, "b"]);
   main.world.spawn();
-  const scene = main.assets.load("icicle.scene:crate.iscene");
+  const scene = main.assets.load("icicle.scene:crate.scene.toml");
   main.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await main.assets.settled();
   main.step(0);

@@ -3,7 +3,6 @@ import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   NotFoundError,
-  noProjectManifestHint,
   type Optional,
   type ProjectManifest,
   projectManifestFile,
@@ -41,20 +40,16 @@ export interface IcicleOptions {
 }
 
 /**
- * The Project Manifest of the Project at `root`, or nothing when `root` is no Project; throws, saying
- * how to migrate, for one that is not valid or an old Project's `icicle.json`.
+ * The Project Manifest of the Project at `root`, or nothing when `root` is no Project; throws for one
+ * that is not valid.
  */
 function manifestOf(root: string): Optional<ProjectManifest> {
   const file = join(root, projectManifestFile);
-  if (!existsSync(file)) {
-    if (!existsSync(join(root, "icicle.json"))) return undefined;
-    throw new Error(`No Project Manifest "${file}", only an icicle.json. ${noProjectManifestHint}`);
-  }
+  if (!existsSync(file)) return undefined;
   try {
     return projectManifestOf(readFileSync(file, "utf8"));
   } catch (e) {
-    const why = (e as Error).message;
-    throw new Error(`The Project Manifest "${file}" is not valid: ${why} ${noProjectManifestHint}`);
+    throw new Error(`The Project Manifest "${file}" is not valid: ${(e as Error).message}`);
   }
 }
 

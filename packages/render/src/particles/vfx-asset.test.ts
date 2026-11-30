@@ -6,7 +6,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
-  parseDocument,
+  parseToml,
   serveInspection,
   tomlText,
 } from "@icicle-engine/core";
@@ -118,7 +118,7 @@ sortMode = "byDistance"
 `;
 
 test("readVfxEffect parses multi-emitter TOML, fills defaults, and round-trips canonically", () => {
-  const effect = readVfxEffect(parseDocument(sampleToml));
+  const effect = readVfxEffect(parseToml(sampleToml));
   expect(effect.format).toBe("icicle.vfx@1");
   expect(effect.boundsHalfExtent).toEqual([3, 3, 3]);
   expect(effect.emitters).toHaveLength(2);
@@ -134,7 +134,7 @@ test("readVfxEffect parses multi-emitter TOML, fills defaults, and round-trips c
   expect(tomlA).toContain("[[emitters]]");
   expect(tomlA).toContain("[[emitters.spawn.bursts]]");
 
-  const reparsed = readVfxEffect(parseDocument(tomlA));
+  const reparsed = readVfxEffect(parseToml(tomlA));
   expect(reparsed).toEqual(effect);
   expect(tomlText(writeVfxEffect(reparsed), vfxJsonSchema)).toBe(tomlA);
 });
@@ -264,7 +264,7 @@ test("curve bakers pad stops to fixed 8-stop arrays with identity defaults when 
 
 test("VfxAssetKind integrates with asset loading, dependencies, authoring, broken_refs and preview", async () => {
   const source = memoryAssetSource("acme.files", {
-    "vfx/fire.ivfx": sampleToml,
+    "vfx/fire.vfx.toml": sampleToml,
     "vfx/spark.png": new Uint8Array([1, 2, 3]),
   });
   const acme = definePlugin({
@@ -275,22 +275,22 @@ test("VfxAssetKind integrates with asset loading, dependencies, authoring, broke
   const app = createApp({ plugins: [InspectionPlugin, acme] });
   await app.start();
 
-  const handle = app.assets.load("icicle.vfx:vfx/fire.ivfx");
+  const handle = app.assets.load("icicle.vfx:vfx/fire.vfx.toml");
   await app.assets.settled();
   app.step(0);
 
   const loaded = app.assets.get(handle) as Optional<VfxEffect>;
   expect(loaded?.emitters).toHaveLength(2);
-  expect(VfxAssetKind.extensions).toEqual([".ivfx"]);
+  expect(VfxAssetKind.extensions).toEqual([".vfx.toml"]);
 
   // Texture references declared in emitters are tracked as asset dependencies.
   const sparkTex = app.assets.load("icicle.texture:vfx/spark.png");
-  expect(assetReferrers(app.world, sparkTex)).toEqual([{ asset: "icicle.vfx:vfx/fire.ivfx" }]);
+  expect(assetReferrers(app.world, sparkTex)).toEqual([{ asset: "icicle.vfx:vfx/fire.vfx.toml" }]);
 
   // asset.write writes canonical TOML through VfxAssetKind.author and asset.broken_refs scans it.
   const client = createInspectionClient(serveInspection(app));
   await client.call("asset.write", {
-    path: "vfx/burst.ivfx",
+    path: "vfx/burst.vfx.toml",
     json: {
       format: "icicle.vfx@1",
       emitters: [
@@ -305,26 +305,26 @@ test("VfxAssetKind integrates with asset loading, dependencies, authoring, broke
       ],
     },
   });
-  const writtenText = new TextDecoder().decode(await source.read("vfx/burst.ivfx"));
+  const writtenText = new TextDecoder().decode(await source.read("vfx/burst.vfx.toml"));
   expect(writtenText).toContain('format = "icicle.vfx@1"');
   expect(writtenText).toContain("[[emitters]]");
 
   const broken = await client.call("asset.broken_refs", {});
   expect(broken.broken.some((b) => b.ref === "icicle.mesh:missing.mesh")).toBe(true);
 
-  // asset.move rewrites references inside .ivfx documents.
+  // asset.move rewrites references inside .vfx.toml documents.
   const moveRes = await client.call("asset.move", {
     from: "vfx/spark.png",
     to: "textures/spark.png",
   });
-  expect(moveRes.rewritten).toContain("vfx/fire.ivfx");
-  expect(new TextDecoder().decode(await source.read("vfx/fire.ivfx"))).toContain(
+  expect(moveRes.rewritten).toContain("vfx/fire.vfx.toml");
+  expect(new TextDecoder().decode(await source.read("vfx/fire.vfx.toml"))).toContain(
     "icicle.texture:textures/spark.png",
   );
 
   // AssetPreview updates an asset in memory without writing to disk.
   await client.call("asset.preview", {
-    ref: "icicle.vfx:vfx/fire.ivfx",
+    ref: "icicle.vfx:vfx/fire.vfx.toml",
     json: {
       format: "icicle.vfx@1",
       emitters: [{ name: "preview_only", capacity: 32 }],
@@ -346,18 +346,18 @@ test("asset.info shows a ready VFX Effect's canonical JSON, defaults filled in",
         requires: [RenderAssetsPlugin],
         register: [
           memoryAssetSource("acme.files", {
-            "vfx/puff.ivfx": 'format = "icicle.vfx@1"\n[[emitters]]\nname = "puff"\n',
+            "vfx/puff.vfx.toml": 'format = "icicle.vfx@1"\n[[emitters]]\nname = "puff"\n',
           }),
         ],
       }),
     ],
   });
   await app.start();
-  app.assets.load("icicle.vfx:vfx/puff.ivfx");
+  app.assets.load("icicle.vfx:vfx/puff.vfx.toml");
   await app.assets.settled();
   app.step(0);
   const client = createInspectionClient(serveInspection(app));
-  const { details } = await client.call("asset.info", { ref: "icicle.vfx:vfx/puff.ivfx" });
+  const { details } = await client.call("asset.info", { ref: "icicle.vfx:vfx/puff.vfx.toml" });
   expect(details).toMatchObject({
     format: "icicle.vfx@1",
     emitters: [{ name: "puff", capacity: 256, spawn: { rate: 10 }, shape: { kind: "point" } }],

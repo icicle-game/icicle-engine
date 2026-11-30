@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import type { JsonObject } from "./component.ts";
 import { ComponentKind, defineComponent, f32 } from "./component.ts";
 import {
   type DriveOptions,
@@ -17,6 +18,7 @@ import { worldHash } from "./scene.ts";
 import { Render, Update } from "./schedule.ts";
 import { defineSystem, logger } from "./system.ts";
 import { Time } from "./time.ts";
+import { tomlText } from "./toml.ts";
 
 /**
  * A started App on a real-time Driver whose animation frames the test fires by hand; `runs`
@@ -368,9 +370,9 @@ test("a Redraw that throws logs the error and leaves the Driver paused; the next
 test("asset.preview on a paused App takes effect at the Redraw it asks for, without a Step", async () => {
   const note: AssetKind<string> = {
     id: "game.note",
-    extensions: [".note"],
+    extensions: [".game.note.toml"],
     decode: (bytes) => new TextDecoder().decode(bytes),
-    author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+    author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
   };
   const notes = definePlugin({
     name: "game",
@@ -378,21 +380,21 @@ test("asset.preview on a paused App takes effect at the Redraw it asks for, with
       void b
         .add(ComponentKind, Mark)
         .add(AssetKindKind, note)
-        .add(AssetSourceKind, memoryAssetSource("game.files", { "n.note": '{"v":1}' })),
+        .add(AssetSourceKind, memoryAssetSource("game.files", { "n.game.note.toml": "v = 1\n" })),
   });
   const { app, client, frame, requested, time } = await pausedDriven(notes);
-  const n = app.assets.load("game.note:n.note");
+  const n = app.assets.load("game.note:n.game.note.toml");
   await app.assets.settled();
   await client.call("app.step");
 
   const { generation } = await client.call("asset.preview", {
-    ref: "game.note:n.note",
+    ref: "game.note:n.game.note.toml",
     json: { v: 2 },
   });
   await app.assets.settled();
   expect(requested()).toBe(1);
   frame(48);
   expect(app.assets.info(n)).toMatchObject({ generation, pending: false, previewed: true });
-  expect(app.assets.get(n)).toBe('{"v":2}');
+  expect(app.assets.get(n)).toBe("v = 2\n");
   expect(time().frame).toBe(2);
 });

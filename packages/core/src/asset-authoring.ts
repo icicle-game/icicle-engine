@@ -18,7 +18,7 @@ import { projectManifestFile } from "./project.ts";
 import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
 import { conflict, invalidParams, unknownName } from "./protocol-error.ts";
 import type { Registry } from "./registry.ts";
-import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
+import { parseToml, TomlValueError, tomlText } from "./toml.ts";
 import { isObject } from "./value-codec.ts";
 import { mergePatch } from "./world-methods.ts";
 
@@ -64,12 +64,12 @@ function collectStrings(value: JsonValue, found: Set<string>): void {
 }
 
 /**
- * The reference strings among a document's values, each once in the order first found: TOML, or
- * JSON when it starts with "{". Throws when the text is neither.
+ * The reference strings among a TOML document's values, each once in the order first found. Throws
+ * when the text is not TOML.
  */
 function documentRefs(text: string): string[] {
   const found = new Set<string>();
-  collectStrings(parseDocument(text), found);
+  collectStrings(parseToml(text), found);
   return [...found].filter((s) => refParts(s) !== undefined);
 }
 
@@ -99,11 +99,8 @@ function replaceRefs(text: string, to: (ref: AssetRefParts) => Optional<string>)
  * formatting and comments stay; undefined when none changed. Throws when the text does not parse,
  * or when the replacement would change other values too.
  */
-export function rewriteStrings(
-  text: string,
-  to: (s: string) => Optional<string>,
-): Optional<string> {
-  const before = parseDocument(text);
+function rewriteStrings(text: string, to: (s: string) => Optional<string>): Optional<string> {
+  const before = parseToml(text);
   const found = new Set<string>();
   collectStrings(before, found);
   const map = new Map<string, string>();
@@ -117,7 +114,7 @@ export function rewriteStrings(
     for (const q of ['"', "'"]) after = after.split(`${q}${from}${q}`).join(`${q}${into}${q}`);
   }
   const expected = JSON.stringify(mapStrings(before, map));
-  if (JSON.stringify(parseDocument(after)) !== expected) {
+  if (JSON.stringify(parseToml(after)) !== expected) {
     throw new Error("replacing its references would change other values");
   }
   return after;
@@ -134,24 +131,19 @@ export interface GameMention {
 
 /**
  * The lines of the Game's code matching `match`: in `.ts`, `.tsx`, `.js` and `.mjs` files under
- * the directory of `gamePath` (or the Project Manifest's `game` when omitted), skipping dot
- * directories, `node_modules` and `dist`, by Project path and 1-based line. None without `files`
- * or a `game` path.
+ * the directory of the Project Manifest's `game`, skipping dot directories, `node_modules` and
+ * `dist`, by Project path and 1-based line. None without `files` or a `game` path.
  */
 export async function gameCodeMentions(
   files: Optional<HostFiles>,
   match: (line: string) => boolean,
-  gamePath?: string,
 ): Promise<GameMention[]> {
   if (!files) return [];
-  let game: unknown = gamePath;
-  if (game === undefined) {
-    try {
-      const manifest = parseDocument(decoder.decode(await files.read(projectManifestFile)));
-      game = (manifest as { game?: unknown }).game;
-    } catch {
-      return [];
-    }
+  let game: unknown;
+  try {
+    ({ game } = parseToml(decoder.decode(await files.read(projectManifestFile))));
+  } catch {
+    return [];
   }
   if (typeof game !== "string") return [];
   const dir = game
@@ -335,31 +327,24 @@ export async function writeAssetFile(
 const jsonBytes = (value: JsonValue): Uint8Array =>
   utf8.encode(`${JSON.stringify(value, null, 2)}\n`);
 
-export interface AuthorAssetOptions {
-  readonly param?: Optional<string>;
-  /** Format when neither an Asset Kind's `author` nor a claiming Importer matches; `"json"` by default. */
-  readonly fallback?: Optional<"json" | "toml">;
-}
-
 /**
  * The file's bytes for `value`: the canonical text of the Asset Kind authoring `path`, or of the
- * Import Settings of a file an Importer claims; else indented JSON (or plain TOML when `fallback`
- * is `"toml"`).
+ * Import Settings of a file an Importer claims; else TOML for a `.toml` file and indented JSON for
+ * any other. A value they cannot hold fails at `key`.
  */
 export function authorAssetBytes(
   registry: Registry,
   path: string,
   value: JsonValue,
-  options: AuthorAssetOptions = {},
+  key = "json",
 ): Uint8Array {
-  const key = options.param ?? "json";
   const kind = authoredKindOf(registry, path);
   const source = path.endsWith(importSettingsSuffix)
     ? path.slice(0, -importSettingsSuffix.length)
     : undefined;
   const importer =
     source === undefined ? undefined : longestClaim(enabledOf(registry, ImporterKind), source);
-  if (!kind?.author && !importer && options.fallback !== "toml") return jsonBytes(value);
+  if (!kind?.author && !importer && !path.toLowerCase().endsWith(".toml")) return jsonBytes(value);
   const what = kind?.author
     ? `a "${kind.id}" file`
     : source !== undefined
@@ -396,7 +381,7 @@ export async function readAssetDocument(app: App, path: string): Promise<JsonVal
   });
   try {
     const text = decoder.decode(bytes);
-    return clean.endsWith(".json") ? JSON.parse(text) : parseDocument(text);
+    return clean.endsWith(".json") ? JSON.parse(text) : parseToml(text);
   } catch (e) {
     throw new IcicleError("icicle.bad_state", `Cannot read "${clean}": ${(e as Error).message}`);
   }
@@ -476,7 +461,7 @@ export function configureAsset(
     const reloaded = await writeAssetFile(
       app,
       sidecar,
-      authorAssetBytes(app.registry, sidecar, settings, { param: "patch" }),
+      authorAssetBytes(app.registry, sidecar, settings, "patch"),
     );
     const defaults = importer.defaults as JsonObject;
     return { settings: { ...defaults, ...(settings as JsonObject) }, reloaded };
@@ -681,7 +666,7 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
   }
   let authored: Uint8Array;
   try {
-    authored = kind.author(parseDocument(decoder.decode(bytes)), app.registry);
+    authored = kind.author(JSON.parse(decoder.decode(bytes)), app.registry);
   } catch (e) {
     const why = (e as Error).message;
     throw new IcicleError(

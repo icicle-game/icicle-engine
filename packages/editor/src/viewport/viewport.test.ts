@@ -12,6 +12,7 @@ import {
   SceneInstance,
   serveInspection,
   TransformPlugin,
+  tomlText,
 } from "@icicle-engine/core";
 import {
   builtinTheme,
@@ -285,7 +286,7 @@ const { Shift: SHIFT, Control: CTRL, Alt: ALT } = InputModifier;
 
 /** An edited App with the Scene Instance `left` of a crate Scene: `left/Crate`, and `left/Lid` under it. */
 async function crateMain(): Promise<App> {
-  const crate = JSON.stringify({
+  const crate = tomlText({
     format: "icicle.scene@1",
     components: { "icicle.ChildOf": 1 },
     entities: [
@@ -296,13 +297,13 @@ async function crateMain(): Promise<App> {
   const files = definePlugin({
     name: "test.files",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.iscene": crate }));
+      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene.toml": crate }));
     },
   });
   const main = await started(
     createApp({ plugins: [InspectionPlugin, TransformPlugin, files], mode: "edit" }),
   );
-  const scene = main.assets.load("icicle.scene:crate.iscene");
+  const scene = main.assets.load("icicle.scene:crate.scene.toml");
   main.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await main.assets.settled();
   main.step(0);

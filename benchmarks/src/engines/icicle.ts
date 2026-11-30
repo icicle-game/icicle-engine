@@ -14,6 +14,7 @@ import {
   res,
   Time,
   Transform,
+  tomlText,
   Update,
   write,
 } from "@icicle-engine/core";
@@ -184,8 +185,8 @@ export function createIcicleRunner(): EngineRunner {
       if (!isHetero) {
         const geo = createSharedSphere();
         for (const m of MATERIAL_PRESETS) {
-          files[`${m.name}.imaterial`] = enc.encode(
-            JSON.stringify({
+          files[`${m.name}.material.toml`] = enc.encode(
+            tomlText({
               shadingModel: "icicle.pbr@2",
               params: {
                 baseColorFactor: [m.color[0], m.color[1], m.color[2], 1],
@@ -195,7 +196,7 @@ export function createIcicleRunner(): EngineRunner {
             }),
           );
         }
-        files["sphere.imesh"] = buildBakedMesh(geo, "icicle.material:m0.imaterial");
+        files["sphere.mesh"] = buildBakedMesh(geo, "icicle.material:m0.material.toml");
       }
 
       const FilesPlugin = definePlugin({
@@ -279,10 +280,10 @@ export function createIcicleRunner(): EngineRunner {
         [OrbitCam, { radius: placement.cameraRadius, height: placement.cameraHeight }],
       );
 
-      const sharedMesh = isHetero ? 0 : app.assets.load("icicle.mesh:sphere.imesh");
+      const sharedMesh = isHetero ? 0 : app.assets.load("icicle.mesh:sphere.mesh");
       const sharedMats = isHetero
         ? []
-        : MATERIAL_PRESETS.map((m) => app.assets.load(`icicle.material:${m.name}.imaterial`));
+        : MATERIAL_PRESETS.map((m) => app.assets.load(`icicle.material:${m.name}.material.toml`));
       const models = [pbrShadingModel, unlitShadingModel];
 
       const items = placement.items;

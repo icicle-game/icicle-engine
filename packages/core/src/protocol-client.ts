@@ -490,7 +490,7 @@ export interface InspectionMethods {
       kind?: Optional<string>;
       /** The `id@version` of the Importer that claims it. */
       importer?: Optional<string>;
-      /** Its Import Settings: the Importer's defaults overlaid with `<file>.iimport`, even ones the Importer rejects. */
+      /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.toml`, even ones the Importer rejects. */
       settings?: Optional<JsonValue>;
       /** Why the import failed. */
       error?: Optional<string>;
@@ -518,7 +518,7 @@ export interface InspectionMethods {
         extensions: string[];
         /** Asset Kinds loaded through it. */
         produces: string[];
-        /** JSON Schema of its Import Settings, the contents of `<file>.iimport`. */
+        /** JSON Schema of its Import Settings, the contents of `<file>.import.toml`. */
         settings: JsonValue;
         defaults: JsonValue;
       }[];
@@ -527,7 +527,7 @@ export interface InspectionMethods {
   "asset.kinds": {
     params: Record<never, never>;
     result: {
-      /** Every Asset Kind, with the file endings of its authored files, like `[".iscene"]`. */
+      /** Every Asset Kind, with the file endings of its authored files, like `[".scene.toml"]`. */
       kinds: { id: string; extensions: string[] }[];
     };
   };
@@ -577,9 +577,10 @@ export interface InspectionMethods {
   "asset.write": {
     /**
      * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
-     * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
-     * and JSON for the `<file>.iimport` of a file an Importer claims as canonical TOML by its
-     * settings schema, unchecked; other JSON is written indented.
+     * authors, such as a `.scene.toml` or `.material.toml`, is written as that kind's canonical text,
+     * and JSON for the `<file>.import.toml` of a file an Importer claims as canonical TOML by its
+     * settings schema, unchecked; other JSON is written as plain TOML to a `.toml` file and indented
+     * to any other.
      * With `create`, fails when the file exists.
      */
     params: {
@@ -624,7 +625,7 @@ export interface InspectionMethods {
     /**
      * A source file's Asset Path, and a JSON Merge Patch of its Import Settings in effect: null
      * deletes a setting, and an object patches an array item by item, keyed by index. Writes
-     * them to `<file>.iimport` as canonical TOML.
+     * them to `<file>.import.toml` as canonical TOML.
      */
     params: { path: string; patch: JsonObject };
     result: {
@@ -1190,14 +1191,14 @@ export interface HostAppsChanged {
   readonly params: { readonly apps: readonly HostApp[] };
 }
 
-/** `project.iproject` in the Project root; its paths are relative to that root. */
+/** `icicle.toml` in the Project root; its paths are relative to that root. */
 export interface ProjectManifest {
   readonly format: "icicle.project@2";
   /** The Game module: its default export is the Game's Plugin. */
   readonly game: string;
   /** The asset root, which Asset Paths are relative to. */
   readonly assets: string;
-  /** An `icicle.scene:` reference to the `.iscene` file the Project opens with. */
+  /** An `icicle.scene:` reference to the `.scene.toml` file the Project opens with. */
   readonly startScene?: string;
   /** Project-wide settings, such as import defaults. */
   readonly settings?: JsonObject;
@@ -1213,7 +1214,15 @@ export function startScenePath(manifest: ProjectManifest): Optional<string> {
 export const endpointFile = ".icicle/endpoint.json";
 
 /** What a source file's name ends with in the name of its Import Settings file. */
-export const importSettingsSuffix = ".iimport";
+export const importSettingsSuffix = ".import.toml";
+/** What a Scene file's name ends with. */
+export const sceneSuffix = ".scene.toml";
+/** What a Material file's name ends with. */
+export const materialSuffix = ".material.toml";
+/** What a VFX file's name ends with. */
+export const vfxSuffix = ".vfx.toml";
+/** What an Animation Clip file's name ends with. */
+export const animationClipSuffix = ".anim.toml";
 
 /** What the Endpoint File holds: where a server running the Project's Apps serves them. */
 export interface EndpointFile {

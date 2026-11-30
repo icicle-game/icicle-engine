@@ -6,6 +6,7 @@ import {
   memoryAssetSource,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
@@ -345,7 +346,7 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
     ...quadMesh(1.5, 0, 2),
     sections: [
       {
-        material: "icicle.material:mat.imaterial",
+        material: "icicle.material:mat.material.toml",
         firstCluster: 0,
         clusterCount: 1,
         leafClusterCount: 1,
@@ -353,7 +354,7 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
     ],
   });
   const matBytes = new TextEncoder().encode(
-    JSON.stringify({
+    tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [0.8, 0.3, 0.2, 1] },
     }),
@@ -363,7 +364,7 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
     register: [
       memoryAssetSource("vis.files", {
         "quad.mesh": meshBytes,
-        "mat.imaterial": matBytes,
+        "mat.material.toml": matBytes,
       }),
     ],
   });
@@ -460,7 +461,7 @@ test("triangles View Mode produces stable per-triangle colors across stationary 
     ...twoClusterMesh(),
     sections: [
       {
-        material: "icicle.material:mat.imaterial",
+        material: "icicle.material:mat.material.toml",
         firstCluster: 0,
         clusterCount: 2,
         leafClusterCount: 2,
@@ -468,7 +469,7 @@ test("triangles View Mode produces stable per-triangle colors across stationary 
     ],
   });
   const matBytes = new TextEncoder().encode(
-    JSON.stringify({
+    tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [0.8, 0.3, 0.2, 1] },
     }),
@@ -478,7 +479,7 @@ test("triangles View Mode produces stable per-triangle colors across stationary 
     register: [
       memoryAssetSource("vis.triangles.files", {
         "two-cluster.mesh": meshBytes,
-        "mat.imaterial": matBytes,
+        "mat.material.toml": matBytes,
       }),
     ],
   });

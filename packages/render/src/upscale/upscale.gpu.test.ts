@@ -12,6 +12,7 @@ import {
   type PresentationTarget,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { createGpuSession } from "@icicle-engine/gpu";
 import { describe, expect, test, vi } from "vitest";
@@ -43,13 +44,13 @@ const TestAssetsPlugin = definePlugin({
   name: "acme.upscaleAssets",
   register: [
     memoryAssetSource("acme.upscaleFiles", {
-      "red.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:red.imaterial", 1.2)),
-      "blue.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:blue.imaterial", 1.2)),
-      "red.imaterial": JSON.stringify({
+      "red.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:red.material.toml", 1.2)),
+      "blue.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:blue.material.toml", 1.2)),
+      "red.material.toml": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.9, 0.25, 0.15, 1] },
       }),
-      "blue.imaterial": JSON.stringify({
+      "blue.material.toml": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.15, 0.45, 0.95, 1] },
       }),

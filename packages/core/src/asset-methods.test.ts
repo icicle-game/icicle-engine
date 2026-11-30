@@ -12,8 +12,14 @@ import { ComponentKind, defineComponent } from "./component.ts";
 import { importSettingsSuffix } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
+import {
+  createInspectionClient,
+  type IcicleError,
+  type JsonObject,
+  type JsonValue,
+} from "./protocol-client.ts";
 import { SceneId } from "./scene-id.ts";
+import { parseToml, tomlText } from "./toml.ts";
 
 const Label = defineComponent("game.Label", { text: asset("game.text") });
 const Skin = defineComponent("game.Skin", { surface: asset("game.surface") });
@@ -27,13 +33,13 @@ const text: AssetKind<string> = {
   },
 };
 
-/** An authored kind of `.imaterial` files, written as JSON; JSON whose `rough` is a string does not decode. */
+/** An authored kind of `.game.surface.toml` files; one whose `rough` is a string does not decode. */
 const mat: AssetKind<string> = {
   id: "game.surface",
-  extensions: [".imaterial"],
+  extensions: [".game.surface.toml"],
   decode(bytes, ctx) {
     const s = new TextDecoder().decode(bytes);
-    const json = s.startsWith("{") ? JSON.parse(s) : {};
+    const json = parseToml(s);
     if (typeof json.rough === "string") {
       throw Object.assign(new Error("rough: must be a number"), {
         issues: [{ path: "rough", message: "must be a number" }],
@@ -42,13 +48,13 @@ const mat: AssetKind<string> = {
     if (typeof json.base === "string") ctx.load(json.base);
     return s;
   },
-  author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+  author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
 };
 
-/** Lists, a line each, the references of the Assets it loads with it; its `.ilist` files are not written by it. */
+/** Lists, a line each, the references of the Assets it loads with it; its `.game.list.toml` files are not written by it. */
 const list: AssetKind<string[]> = {
   id: "game.list",
-  extensions: [".ilist"],
+  extensions: [".game.list.toml"],
   decode(bytes, ctx) {
     const refs = new TextDecoder().decode(bytes).split("\n");
     for (const ref of refs) ctx.load(ref);
@@ -264,7 +270,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.toml; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1012,7 +1018,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
+        "summary": "Gives an authored Asset, such as a Material of a .material.toml file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1041,7 +1047,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Reads an authored Asset, such as a .iscene or .imaterial, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML, or as JSON when it starts with {.",
+        "summary": "Reads an authored Asset, such as a .scene.toml or .material.toml, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1310,7 +1316,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1322,19 +1328,19 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
   const { client } = await connect({
     "textures/b.png": "",
     "textures/a.png": "",
-    "textures/a.png.iimport": "",
-    "scenes/main.iscene": "{}",
+    "textures/a.png.import.toml": "",
+    "scenes/main.scene.toml": "{}",
     // The source mounted at "@game/" shadows this one.
     "@game/hidden.txt": "",
   });
   expect(await client.call("asset.list", { prefix: "textures/" })).toEqual({
-    paths: ["textures/a.png", "textures/a.png.iimport", "textures/b.png"],
+    paths: ["textures/a.png", "textures/a.png.import.toml", "textures/b.png"],
   });
   expect((await client.call("asset.list", {})).paths).toEqual([
     "@game/white.txt",
-    "scenes/main.iscene",
+    "scenes/main.scene.toml",
     "textures/a.png",
-    "textures/a.png.iimport",
+    "textures/a.png.import.toml",
     "textures/b.png",
   ]);
 });
@@ -1342,22 +1348,22 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
 test("asset.kinds lists each Asset Kind with the file endings it claims", async () => {
   const { client } = await connect({});
   const { kinds } = await client.call("asset.kinds");
-  expect(kinds).toContainEqual({ id: "icicle.scene", extensions: [".iscene"] });
+  expect(kinds).toContainEqual({ id: "icicle.scene", extensions: [".scene.toml"] });
   expect(kinds).toContainEqual({ id: "game.text", extensions: [] });
 });
 
 test("asset.file gives the kind of a file an Asset Kind claims, and lists the file as its Asset", async () => {
-  const { app, client } = await connect({ "s.iscene": "{}" });
-  expect(await client.call("asset.file", { path: "s.iscene" })).toEqual({
-    path: "s.iscene",
+  const { app, client } = await connect({ "s.scene.toml": "" });
+  expect(await client.call("asset.file", { path: "s.scene.toml" })).toEqual({
+    path: "s.scene.toml",
     kind: "icicle.scene",
-    assets: [{ path: "s.iscene", kind: "icicle.scene" }],
+    assets: [{ path: "s.scene.toml", kind: "icicle.scene" }],
   });
-  app.assets.load("icicle.scene:s.iscene");
+  app.assets.load("icicle.scene:s.scene.toml");
   await app.assets.settled();
   app.step(0);
-  expect((await client.call("asset.file", { path: "s.iscene" })).assets).toEqual([
-    { path: "s.iscene", kind: "icicle.scene", state: "ready" },
+  expect((await client.call("asset.file", { path: "s.scene.toml" })).assets).toEqual([
+    { path: "s.scene.toml", kind: "icicle.scene", state: "ready" },
   ]);
 });
 
@@ -1679,19 +1685,19 @@ test("asset.write fails on a bad path, bad content, or a path no writable Asset 
   });
 });
 
-test("asset.read parses an authored Asset, Import Settings or .json file: TOML, or JSON when it starts with {", async () => {
+test("asset.read parses an authored Asset, Import Settings or .json file: the first two as TOML, the last as JSON", async () => {
   const { client } = await connect({
-    "m.imaterial": '# A material\nshadingModel = "game.lit@1"\n[params]\nrough = 0.5\n',
-    "s.iscene": '{ "format": "icicle.scene@1", "entities": [] }',
+    "m.game.surface.toml": '# A material\nshadingModel = "game.lit@1"\n[params]\nrough = 0.5\n',
+    "s.scene.toml": 'format = "icicle.scene@1"\nentities = []\n',
     [`a.png${importSettingsSuffix}`]: "srgb = false\n",
     "notes/d.json": "[1, 2]",
   });
   const read = async (path: string) => (await client.call("asset.read", { path })).json;
-  expect(await read("m.imaterial")).toEqual({
+  expect(await read("m.game.surface.toml")).toEqual({
     shadingModel: "game.lit@1",
     params: { rough: 0.5 },
   });
-  expect(await read("s.iscene")).toEqual({ format: "icicle.scene@1", entities: [] });
+  expect(await read("s.scene.toml")).toEqual({ format: "icicle.scene@1", entities: [] });
   expect(await read(`a.png${importSettingsSuffix}`)).toEqual({ srgb: false });
   expect(await read("notes/d.json")).toEqual([1, 2]);
 });
@@ -1699,7 +1705,7 @@ test("asset.read parses an authored Asset, Import Settings or .json file: TOML, 
 test("asset.read fails for a file that is not a document or does not exist, and with icicle.bad_state where it does not parse", async () => {
   const { fail } = await connect({
     "a.png": "png",
-    "bad.imaterial": 'shadingModel = "x"\nrough = \n',
+    "bad.game.surface.toml": 'shadingModel = "x"\nrough = \n',
   });
   for (const path of ["a.png", "a.png#frame"]) {
     expect(await fail("asset.read", { path })).toMatchObject({
@@ -1707,61 +1713,68 @@ test("asset.read fails for a file that is not a document or does not exist, and 
       path: "path",
     });
   }
-  expect(await fail("asset.read", { path: "bda.imaterial" })).toMatchObject({
+  expect(await fail("asset.read", { path: "bda.game.surface.toml" })).toMatchObject({
     kind: "icicle.unknown_name",
     path: "path",
-    candidates: ["bad.imaterial"],
+    candidates: ["bad.game.surface.toml"],
   });
-  expect(await fail("asset.read", { path: "bad.imaterial" })).toMatchObject({
+  expect(await fail("asset.read", { path: "bad.game.surface.toml" })).toMatchObject({
     kind: "icicle.bad_state",
-    message: expect.stringMatching(/"bad\.imaterial": line 2, column \d+/),
+    message: expect.stringMatching(/"bad\.game\.surface\.toml": line 2, column \d+/),
   });
 });
 
 test("asset.write with create writes a new file, and fails without changing one that exists", async () => {
-  const { client, fail } = await connect({ "m.imaterial": "a = 0\n" });
+  const { client, fail } = await connect({ "m.game.surface.toml": "a = 0\n" });
   expect(
-    await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
+    await fail("asset.write", { path: "m.game.surface.toml", json: { a: 1 }, create: true }),
   ).toMatchObject({ kind: "icicle.conflict", path: "path" });
-  expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({ json: { a: 0 } });
-  await client.call("asset.write", { path: "n.imaterial", json: { a: 1 }, create: true });
-  expect(await client.call("asset.read", { path: "n.imaterial" })).toEqual({ json: { a: 1 } });
+  expect(await client.call("asset.read", { path: "m.game.surface.toml" })).toEqual({
+    json: { a: 0 },
+  });
+  await client.call("asset.write", { path: "n.game.surface.toml", json: { a: 1 }, create: true });
+  expect(await client.call("asset.read", { path: "n.game.surface.toml" })).toEqual({
+    json: { a: 1 },
+  });
 });
 
 test("asset.write with create fails, writing nothing, when it cannot tell whether the file exists", async () => {
-  const source = memoryAssetSource("game.files", { "m.imaterial": "a = 0\n" });
+  const source = memoryAssetSource("game.files", { "m.game.surface.toml": "a = 0\n" });
   const read = source.read.bind(source);
   const { fail } = await connect(
     {},
     {
       ...source,
-      read: (path) => (path === "m.imaterial" ? Promise.reject(new Error("EACCES")) : read(path)),
+      read: (path) =>
+        path === "m.game.surface.toml" ? Promise.reject(new Error("EACCES")) : read(path),
     },
   );
   expect(
-    await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
+    await fail("asset.write", { path: "m.game.surface.toml", json: { a: 1 }, create: true }),
   ).toMatchObject({ message: expect.stringMatching(/EACCES/) });
-  expect(new TextDecoder().decode(await read("m.imaterial"))).toBe("a = 0\n");
+  expect(new TextDecoder().decode(await read("m.game.surface.toml"))).toBe("a = 0\n");
 });
 
 test("asset.preview gives an authored Asset new data at the start of a Step under its Handle, leaving its file; a reload reads the file again", async () => {
-  const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}', "a.txt": "hi" });
-  const m = app.assets.load("game.surface:m.imaterial");
+  const { app, client } = await connect({ "m.game.surface.toml": "rough = 0.5", "a.txt": "hi" });
+  const m = app.assets.load("game.surface:m.game.surface.toml");
   await app.assets.settled();
   app.step(0);
   const { cursor } = await client.call("asset.changes", {});
 
   expect(
     await client.call("asset.preview", {
-      ref: "game.surface:./m.imaterial",
+      ref: "game.surface:./m.game.surface.toml",
       json: { rough: 0.9, base: "game.text:a.txt" },
     }),
   ).toEqual({ handle: m, generation: 2 });
-  expect(app.assets.get(m)).toBe('{"rough":0.5}');
+  expect(app.assets.get(m)).toBe("rough = 0.5");
   await app.assets.settled();
   app.step(0);
-  expect(app.assets.get(m)).toBe('{"rough":0.9,"base":"game.text:a.txt"}');
-  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).toMatchObject({
+  expect(app.assets.get(m)).toBe('rough = 0.9\nbase = "game.text:a.txt"\n');
+  expect(
+    await client.call("asset.info", { ref: "game.surface:m.game.surface.toml" }),
+  ).toMatchObject({
     handle: m,
     state: "ready",
     previewed: true,
@@ -1770,46 +1783,49 @@ test("asset.preview gives an authored Asset new data at the start of a Step unde
   expect(app.assets.dependsOn(m)).toEqual([a]);
   expect((await client.call("asset.changes", { since: cursor })).events).toMatchObject([
     { ref: "game.text:a.txt", event: "loaded" },
-    { ref: "game.surface:m.imaterial", event: "reloaded", generation: 2 },
+    { ref: "game.surface:m.game.surface.toml", event: "reloaded", generation: 2 },
   ]);
-  expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({
+  expect(await client.call("asset.read", { path: "m.game.surface.toml" })).toEqual({
     json: { rough: 0.5 },
   });
 
-  await client.call("asset.reload", { ref: "game.surface:m.imaterial" });
+  await client.call("asset.reload", { ref: "game.surface:m.game.surface.toml" });
   await app.assets.settled();
   app.step(0);
-  expect(app.assets.get(m)).toBe('{"rough":0.5}');
-  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).not.toHaveProperty(
-    "previewed",
-  );
+  expect(app.assets.get(m)).toBe("rough = 0.5");
+  expect(
+    await client.call("asset.info", { ref: "game.surface:m.game.surface.toml" }),
+  ).not.toHaveProperty("previewed");
 });
 
 test("asset.preview of an Asset not yet requested requests it, and its data loads from the preview, the file not even there", async () => {
   const { app, client } = await connect({});
   const { handle } = await client.call("asset.preview", {
-    ref: "game.surface:new.imaterial",
+    ref: "game.surface:new.game.surface.toml",
     json: { rough: 1 },
   });
   await app.assets.settled();
   app.step(0);
-  expect(app.assets.get(handle)).toBe('{"rough":1}');
+  expect(app.assets.get(handle)).toBe("rough = 1\n");
   expect((await client.call("asset.changes", {})).events).toMatchObject([
-    { ref: "game.surface:new.imaterial", event: "loaded" },
+    { ref: "game.surface:new.game.surface.toml", event: "loaded" },
   ]);
 });
 
 test("asset.preview fails, changing nothing, for a reference that is no authored file's Asset, or JSON its kind does not decode", async () => {
-  const { app, fail } = await connect({ "m.imaterial": '{"rough":0.5}', "a.ilist": "" });
-  const m = app.assets.load("game.surface:m.imaterial");
+  const { app, fail } = await connect({
+    "m.game.surface.toml": "rough = 0.5",
+    "a.game.list.toml": "",
+  });
+  const m = app.assets.load("game.surface:m.game.surface.toml");
   await app.assets.settled();
   app.step(0);
   for (const ref of [
-    "game.surface:m.imaterial#part",
-    "game.text:m.imaterial",
+    "game.surface:m.game.surface.toml#part",
+    "game.text:m.game.surface.toml",
     "game.surface:m.txt",
-    "game.list:a.ilist",
-    "game.nope:m.imaterial",
+    "game.list:a.game.list.toml",
+    "game.nope:m.game.surface.toml",
   ]) {
     expect(await fail("asset.preview", { ref, json: {} })).toMatchObject({
       kind: "icicle.invalid_params",
@@ -1817,7 +1833,7 @@ test("asset.preview fails, changing nothing, for a reference that is no authored
     });
   }
   expect(
-    await fail("asset.preview", { ref: "game.surface:m.imaterial", json: { rough: "x" } }),
+    await fail("asset.preview", { ref: "game.surface:m.game.surface.toml", json: { rough: "x" } }),
   ).toMatchObject({
     kind: "icicle.invalid_params",
     path: "json",
@@ -1830,19 +1846,19 @@ test("asset.preview fails, changing nothing, for a reference that is no authored
 
 test("asset.preview leaves the World Hash as it is without the preview", async () => {
   const hashed = async (json?: JsonValue) => {
-    const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}' });
-    const m = app.assets.load("game.surface:m.imaterial");
+    const { app, client } = await connect({ "m.game.surface.toml": "rough = 0.5" });
+    const m = app.assets.load("game.surface:m.game.surface.toml");
     app.world.spawn([Skin, { surface: m }]);
     await app.assets.settled();
     app.step(0);
-    if (json) await client.call("asset.preview", { ref: "game.surface:m.imaterial", json });
+    if (json) await client.call("asset.preview", { ref: "game.surface:m.game.surface.toml", json });
     await app.assets.settled();
     app.step(0);
     return [app.assets.get(m), (await client.call("world.hash")).hash];
   };
   const [plain, hash] = await hashed();
   const [previewed, previewedHash] = await hashed({ rough: 0.9 });
-  expect([plain, previewed]).toEqual(['{"rough":0.5}', '{"rough":0.9}']);
+  expect([plain, previewed]).toEqual(["rough = 0.5", "rough = 0.9\n"]);
   expect(previewedHash).toBe(hash);
 });
 
@@ -1920,7 +1936,7 @@ test("asset.jobs counts the loads reading their bytes, those decoding them and t
 test("asset.copy copies a file with its Import Settings to a new path, and fails, writing nothing, onto one that exists", async () => {
   const settings = `models/hero.vrm${importSettingsSuffix}`;
   const { client, fail } = await connect({
-    "a.imaterial": '{"rough":1}',
+    "a.game.surface.toml": "rough = 1",
     "models/hero.vrm": "bytes",
     [settings]: "scale = 2\n",
   });
@@ -1941,12 +1957,18 @@ test("asset.copy copies a file with its Import Settings to a new path, and fails
   expect(
     await client.call("asset.read", { path: `models/hero-2.vrm${importSettingsSuffix}` }),
   ).toEqual({ json: { scale: 2 } });
-  expect(await fail("asset.copy", { from: "models/hero.vrm", to: "a.imaterial" })).toMatchObject({
+  expect(
+    await fail("asset.copy", { from: "models/hero.vrm", to: "a.game.surface.toml" }),
+  ).toMatchObject({
     kind: "icicle.conflict",
     path: "to",
   });
-  expect(await client.call("asset.read", { path: "a.imaterial" })).toEqual({ json: { rough: 1 } });
-  expect(await fail("asset.copy", { from: "none.imaterial", to: "b.imaterial" })).toMatchObject({
+  expect(await client.call("asset.read", { path: "a.game.surface.toml" })).toEqual({
+    json: { rough: 1 },
+  });
+  expect(
+    await fail("asset.copy", { from: "none.game.surface.toml", to: "b.game.surface.toml" }),
+  ).toMatchObject({
     kind: "icicle.unknown_name",
     path: "from",
   });

@@ -1,5 +1,4 @@
 import type { JsonObject, Optional } from "@icicle-engine/core";
-import { baseName, fileOf } from "../paths.ts";
 
 export type Vec3 = readonly [number, number, number];
 
@@ -27,14 +26,11 @@ export function dropRecipe(kind: string, path: string, at: Vec3): Optional<JsonO
 /** Whether a Drop Recipe places Assets of `kind`. */
 export const placeable = (kind: string): boolean => RECIPES[kind] !== undefined;
 
-/** The Scene Id a placed Asset gets: its file's name without the ending, `-2`, `-3`… when taken. */
+/** The Scene Id a placed Asset of the file name `stem` gets: that, `-2`, `-3`… when taken. */
 export async function uniqueSceneId(
-  path: string,
+  stem: string,
   taken: (sceneId: string) => Promise<boolean>,
 ): Promise<string> {
-  const name = baseName(fileOf(path));
-  const dot = name.lastIndexOf(".");
-  const stem = (dot > 0 ? name.slice(0, dot) : name) || "asset";
   let id = stem;
   for (let n = 2; await taken(id); n++) id = `${stem}-${n}`;
   return id;

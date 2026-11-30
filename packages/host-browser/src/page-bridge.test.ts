@@ -711,7 +711,7 @@ describe("add_window, remove_window, and rebuild races", () => {
   });
 
   test("the Page Bridge's own calls to an App go through one port", async () => {
-    const { bridge, workers } = setupBridge({ files: { "/project.iproject": projectManifest } });
+    const { bridge, workers } = setupBridge({ files: { "/icicle.toml": projectManifest } });
     await bridge.openProject();
     const host = createInspectionClient(bridge.connect());
     await host.call("host.create_app", { appId: "a", mode: "edit" });
@@ -729,7 +729,7 @@ describe("add_window, remove_window, and rebuild races", () => {
     const dom = createFakeDom();
     let canvasCreations = 0;
     const { bridge, workers } = setupBridge({
-      files: { "/project.iproject": projectManifest },
+      files: { "/icicle.toml": projectManifest },
       workerOptions: () => ({
         onRpc: async ({ method }) => {
           if (method === "render.add_window") {
@@ -763,7 +763,7 @@ describe("add_window, remove_window, and rebuild races", () => {
   test("host.add_window failure rolls back the worker target and removes the created canvas", async () => {
     const dom = createFakeDom();
     const { bridge, workers } = setupBridge({
-      files: { "/project.iproject": projectManifest },
+      files: { "/icicle.toml": projectManifest },
       workerOptions: () => ({
         onRpc: ({ method }) => {
           if (method === "render.add_window") throw new Error("too many windows");
@@ -793,7 +793,7 @@ describe("add_window, remove_window, and rebuild races", () => {
     const dom = createFakeDom();
     const order: string[] = [];
     const { bridge, workers } = setupBridge({
-      files: { "/project.iproject": projectManifest },
+      files: { "/icicle.toml": projectManifest },
       workerOptions: () => ({
         onRpc: async ({ method }) => {
           if (method === "render.add_window") {
@@ -833,7 +833,7 @@ describe("add_window, remove_window, and rebuild races", () => {
     const rebuildStartGate = deferred<void>();
     const dom = createFakeDom();
     const { bridge, workers } = setupBridge({
-      files: { "/project.iproject": projectManifest },
+      files: { "/icicle.toml": projectManifest },
       workerOptions: (index) => ({
         onStart: async (_msg, w) => {
           if (index === 1) await rebuildStartGate.promise;
@@ -1060,7 +1060,7 @@ describe("resource cleanup (relayClients and connect signal)", () => {
 describe("HMR events, debounced game-changed, and unified icicle:file", () => {
   test("icicle:game-changed debounces rapid events by 200 ms and rebuilds only Edit Mode Apps of the Project's Game", async () => {
     const { bridge, workers, hot, clock } = setupBridge({
-      files: { "/project.iproject": projectManifest },
+      files: { "/icicle.toml": projectManifest },
       omitClearTimeout: true,
     });
     await bridge.openProject();
@@ -1089,9 +1089,9 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
   test("host.create_app with sceneFrom loads the World another App saves in memory", async () => {
     const { bridge, workers } = setupBridge({
       files: {
-        "/project.iproject": projectManifest,
-        "/fallback.iscene": { status: 200, body: "<html>", contentType: "text/html" },
-        "/bad.iscene": "= 1",
+        "/icicle.toml": projectManifest,
+        "/fallback.scene.toml": { status: 200, body: "<html>", contentType: "text/html" },
+        "/bad.scene.toml": "= 1",
       },
     });
     await bridge.openProject();
@@ -1112,9 +1112,9 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
       candidates: ["main", "play"],
     });
     for (const [scene, kind] of [
-      ["gone.iscene", "icicle.unknown_name"],
-      ["fallback.iscene", "icicle.unknown_name"],
-      ["bad.iscene", "icicle.invalid_params"],
+      ["gone.scene.toml", "icicle.unknown_name"],
+      ["fallback.scene.toml", "icicle.unknown_name"],
+      ["bad.scene.toml", "icicle.invalid_params"],
     ] as const) {
       await expect(
         host.call("host.create_app", { appId: "other", mode: "play", scene }),
@@ -1177,12 +1177,12 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
   test("icicle:files-changed forwards to every mounted worker and vite:ws:connect announces inspectable apps and host status", async () => {
     const { bridge, workers, hot } = setupBridge({
       files: {
-        "/project.iproject": projectManifest,
+        "/icicle.toml": projectManifest,
         "/baked/manifest.json": JSON.stringify({
           format: "icicle.assetManifest@1",
-          assets: { "scenes/start.iscene": "hash-start.iscene" },
+          assets: { "scenes/start.scene.toml": "hash-start.scene.toml" },
         }),
-        "/baked/hash-start.iscene": 'format = "icicle.scene@2"\n',
+        "/baked/hash-start.scene.toml": 'format = "icicle.scene@2"\n',
       },
     });
     await bridge.openProject();
@@ -1190,7 +1190,7 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
     await host.call("host.create_app", {
       appId: "edit",
       mode: "edit",
-      scene: "assets/scenes/start.iscene",
+      scene: "assets/scenes/start.scene.toml",
     });
     await bridge.mount("/private.ts", { appId: "private", inspect: false });
 

@@ -10,7 +10,7 @@ export { importSettingsSuffix };
 export interface ImportContext<S> {
   /** The source file's Asset Path. */
   readonly path: string;
-  /** The Importer's defaults overlaid with the source file's `<file>.iimport`. */
+  /** The Importer's defaults overlaid with the source file's `<file>.import.toml`. */
   readonly settings: S;
   /** Reads a file by Asset Path, the source file included, and records it as a dependency. */
   read(path: string): Promise<Uint8Array>;
@@ -111,7 +111,7 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
-/** A source file's Import Settings: the Importer's defaults overlaid with its `.iimport` (TOML), unchecked. */
+/** A source file's Import Settings: the Importer's defaults overlaid with its `.import.toml` (TOML), unchecked. */
 export async function importSettings<S>(
   importer: Importer<S>,
   path: string,

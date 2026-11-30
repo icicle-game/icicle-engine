@@ -8,6 +8,7 @@ import {
   serveInspection,
   Transform,
   TransformPlugin,
+  tomlText,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -25,7 +26,7 @@ import { RenderPlugin } from "./render-plugin.ts";
 import { Renderer } from "./renderer.ts";
 import { VisibilityBuffer, VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
 
-const redMaterial = JSON.stringify({
+const redMaterial = tomlText({
   shadingModel: "icicle.unlit@2",
   params: { baseColorFactor: [0.9, 0.2, 0.2, 1] },
 });
@@ -93,7 +94,7 @@ function buildThreePageStreamedMesh(
     bounds: new Float32Array([-1, -1, -0.1, 1, 1, 0.1]),
     sections: [
       {
-        material: "icicle.material:red.imaterial",
+        material: "icicle.material:red.material.toml",
         firstCluster: 0,
         clusterCount: 3,
         leafClusterCount: 1,
@@ -183,7 +184,7 @@ test("GPU feedback streams multi-page Mesh chunks on demand, reports render.resi
   const { meshBytes, chunks } = buildThreePageStreamedMesh("statue");
   const source = makeBakedSource(
     "test.baked",
-    { "red.imaterial": redMaterial, "statue.mesh": meshBytes },
+    { "red.material.toml": redMaterial, "statue.mesh": meshBytes },
     Object.fromEntries(Object.entries(chunks).map(([id, bytes]) => [`statue.mesh#${id}`, bytes])),
   );
   const app = createApp({
@@ -281,7 +282,7 @@ test("tight Residency Budget triggers bottom-up LRU eviction of unused leaf page
   const meshB = buildThreePageStreamedMesh("meshB", 1200);
   const source = makeBakedSource(
     "test.baked",
-    { "red.imaterial": redMaterial, "a.mesh": meshA.meshBytes, "b.mesh": meshB.meshBytes },
+    { "red.material.toml": redMaterial, "a.mesh": meshA.meshBytes, "b.mesh": meshB.meshBytes },
     {
       ...Object.fromEntries(
         Object.entries(meshA.chunks).map(([id, bytes]) => [`a.mesh#${id}`, bytes]),
@@ -381,7 +382,7 @@ test("device loss rebuilds GeometryPool and GeometryStreamer cleanly, restoring 
   const { meshBytes, chunks } = buildThreePageStreamedMesh("rebuild");
   const source = makeBakedSource(
     "test.baked",
-    { "red.imaterial": redMaterial, "rebuild.mesh": meshBytes },
+    { "red.material.toml": redMaterial, "rebuild.mesh": meshBytes },
     Object.fromEntries(Object.entries(chunks).map(([id, bytes]) => [`rebuild.mesh#${id}`, bytes])),
   );
 

@@ -15,6 +15,7 @@ import { definePlugin } from "./plugin.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene-id.ts";
 import { SceneInstance } from "./scene-instance.ts";
+import { tomlText } from "./toml.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -70,13 +71,13 @@ test("an Asset's referrers are the Entity fields, array items and Resource field
 });
 
 test("Entities in a Scene Instance's subtree refer to Assets too, as does the Scene that loaded them", async () => {
-  const sign = JSON.stringify({
+  const sign = tomlText({
     format: "icicle.scene@1",
     components: { "game.Label": 1 },
     entities: [{ id: "Board", components: { "game.Label": { text: "game.text:a.txt" } } }],
   });
-  const app = await gameApp(memoryAssetSource("game.files", { "sign.iscene": sign }));
-  const scene = app.assets.load("icicle.scene:sign.iscene");
+  const app = await gameApp(memoryAssetSource("game.files", { "sign.scene.toml": sign }));
+  const scene = app.assets.load("icicle.scene:sign.scene.toml");
   const instance = app.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
@@ -87,7 +88,7 @@ test("Entities in a Scene Instance's subtree refer to Assets too, as does the Sc
   ]);
   expect(assetReferrers(app.world, app.assets.load("game.text:a.txt"))).toEqual([
     { entity: board, sceneId: "left/Board", component: "game.Label", field: "text" },
-    { asset: "icicle.scene:sign.iscene" },
+    { asset: "icicle.scene:sign.scene.toml" },
   ]);
 });
 

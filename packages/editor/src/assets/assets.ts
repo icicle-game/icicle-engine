@@ -1,10 +1,12 @@
 import {
   InputModifier,
   type JsonValue,
+  materialSuffix,
   type Nullable,
   type Optional,
   parseToml,
   type SchemaValue,
+  sceneSuffix,
   schema,
   tomlText,
 } from "@icicle-engine/core";
@@ -78,12 +80,6 @@ const importArgs = schema.object({ paths: schema.array(schema.string()) });
 /** The smallest and largest Thumbnail sizes Ctrl+wheel steps between. */
 const THUMB = { min: 64, max: 160, step: 16 };
 
-/** `path` without its last `.ending`, and the ending. */
-function split(path: string): [string, string] {
-  const dot = path.lastIndexOf(".");
-  return dot > path.lastIndexOf("/") + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
-}
-
 /**
  * The Assets Panel: the Project's files by folder as tiles or rows, with Thumbnails the edited App
  * draws, a breadcrumb, a filter, the Asset Selection, drags out to the Viewport, the Hierarchy and
@@ -108,7 +104,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   const taken = (path: string) => assets.paths.includes(path) || isFolder(path);
   /** `path`, or the first of `<stem>-2<ending>`, `-3`… that no file or folder takes; a copy of `a-2` is `a-3`. */
   const free = (path: string) => {
-    const [stem, ending] = split(path);
+    const [stem, ending] = assets.split(path);
     const base = stem.replace(/-\d+$/, "");
     let next = path;
     for (let n = 2; taken(next); n++) next = `${base}-${n}${ending}`;
@@ -290,7 +286,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     const ref = e.folder ? undefined : thumbnailRef(e.kind, e.path);
     const image = ref === undefined ? undefined : thumbnails.get(ref);
     const selected = selection.ids.includes(e.path);
-    const label = e.folder ? e.name : split(e.name)[0];
+    const label = e.folder ? e.name : assets.split(e.name)[0];
     return item(ctx, e, {
       role: "gridcell",
       style: { flexDirection: "column", alignItems: "center", gap: 4, padding: [4, 0, 2, 0] },
@@ -878,13 +874,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         id: "assets.new-material",
         title: (m) => m.assets.newMaterial,
         icon: "material",
-        run: create("new-material.imaterial", { shadingModel: "icicle.pbr@1", params: {} }),
+        run: create(`new-material${materialSuffix}`, { shadingModel: "icicle.pbr@1", params: {} }),
       });
       commands.register({
         id: "assets.new-scene",
         title: (m) => m.assets.newScene,
         icon: "scene",
-        run: create("new-scene.iscene", { format: "icicle.scene@1", entities: [] }),
+        run: create(`new-scene${sceneSuffix}`, { format: "icicle.scene@1", entities: [] }),
       });
       commands.register({
         id: "assets.quick-open",

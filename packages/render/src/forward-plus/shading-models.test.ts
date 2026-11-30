@@ -6,6 +6,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   serveInspection,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { RenderAssetsPlugin } from "../extract/asset-kinds.ts";
@@ -72,7 +73,7 @@ test("a glTF unlit material validates against icicle.unlit, and left-out params 
 
 test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () => {
   const files = memoryAssetSource("acme.files", {
-    "red.imaterial": JSON.stringify({
+    "red.material.toml": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0, 0, 1], roughnessFactor: 0.5 },
       renderState,
@@ -85,7 +86,7 @@ test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () 
   });
   const app = createApp({ plugins: [acme] });
   await app.start();
-  const red = app.assets.load("icicle.material:red.imaterial");
+  const red = app.assets.load("icicle.material:red.material.toml");
   await app.assets.settled();
   app.step(0);
 

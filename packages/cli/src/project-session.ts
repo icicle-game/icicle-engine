@@ -38,7 +38,7 @@ export const projectFiles = (root: string): OpenedProject => ({
   hierarchy: projectEditorFile(root, "hierarchy.toml"),
   vfxGraph: projectEditorFile(root, "vfx-graph.toml"),
   assets: projectEditorFile(root, "assets.toml"),
-  recovery: projectEditorFile(root, "recovery.iscene"),
+  recovery: projectEditorFile(root, "recovery.json"),
 });
 
 /**

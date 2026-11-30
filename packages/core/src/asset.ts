@@ -31,6 +31,7 @@ import {
 import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { First } from "./schedule.ts";
 import { defineSystem, logger, type PlacedSystem, resMut, world, writeMessages } from "./system.ts";
+import { parseToml } from "./toml.ts";
 import type { WorldData } from "./world.ts";
 
 /** Refers to an Asset within one run; 0 refers to none. Persisted as the Asset's reference string. */
@@ -69,11 +70,15 @@ export interface AssetKind<T = unknown> {
    * Scene cannot hold an anonymous Asset of this kind.
    */
   inline?(data: T, registry: Registry): JsonObject;
-  /** File endings of this kind's authored files, like [".iscene"], in any letter case; such a file is an Asset of this kind. */
+  /**
+   * Endings of this kind's authored TOML files, in any letter case; such a file is an Asset of this
+   * kind. `.<word>.toml` for a kind of the engine, `.<namespace>.<word>.toml` for any other, the
+   * namespace being its id's first part.
+   */
   readonly extensions?: readonly string[];
   /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
   readonly bakedVersion?: number;
-  /** The canonical authored file of its JSON form: the shape `decode` reads as JSON. */
+  /** The canonical authored file of its JSON form, which `decode` reads back. */
   author?(json: JsonValue, registry: Registry): Uint8Array;
 }
 
@@ -125,8 +130,17 @@ export function defineAssetKind<T>(spec: AssetKind<T>): DefinedAssetKind<T> {
   return AssetKindKind.define(spec as AssetKind) as DefinedAssetKind<T>;
 }
 
+/** The form an Asset Kind's authored endings have, and what matches it. */
+function endingForm(id: string): [form: string, pattern: RegExp] {
+  const namespace = id.split(".", 1)[0] as string;
+  const prefix = namespace === "icicle" ? "." : `.${namespace}.`;
+  const word = "(?!import\\.)[a-z][a-z0-9]*(-[a-z0-9]+)*";
+  return [`${prefix}<word>.toml`, new RegExp(`^${prefix.replaceAll(".", "\\.")}${word}\\.toml$`)];
+}
+
 /**
- * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension.
+ * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension,
+ * or an Asset Kind claims one not of its form.
  */
 function claimedExtensions(registry: Registry): {
   kinds: AssetKind[];
@@ -140,6 +154,19 @@ function claimedExtensions(registry: Registry): {
   ];
   const claims = new Map<string, (typeof claimants)[number]>();
   const issues: BuildIssue[] = [];
+  for (const { id, plugin, value } of kinds) {
+    const [form, pattern] = endingForm(id);
+    for (const ext of value.extensions ?? []) {
+      if (pattern.test(ext)) continue;
+      issues.push({
+        code: "asset/ending-form",
+        kind: AssetKindKind.id,
+        id,
+        plugins: [plugin],
+        message: `Asset Kind "${id}" (Plugin "${plugin}") claims "${ext}", but its authored files must end in "${form}", like "${form.replace("<word>", "level")}".`,
+      });
+    }
+  }
   for (const c of claimants) {
     for (const ext of c.e.value.extensions ?? []) {
       const first = claims.get(ext.toLowerCase());
@@ -599,18 +626,70 @@ interface Request {
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
-/** Whether `file` ends in `ending` in any letter case, as cameras and Windows write `.PNG`. */
-export const endsIn = (file: string, ending: string): boolean =>
-  file.toLowerCase().endsWith(ending.toLowerCase());
+/**
+ * Whether `file` ends in `ending` after a name of its own, in any letter case, as cameras and
+ * Windows write `.PNG`.
+ */
+export function endsIn(file: string, ending: string): boolean {
+  const name = file.slice(file.lastIndexOf("/") + 1);
+  return name.length > ending.length && name.toLowerCase().endsWith(ending.toLowerCase());
+}
 
-/** The one of `claimants` claiming the file's longest ending. */
-export function longestClaim<T extends { readonly extensions?: Optional<readonly string[]> }>(
+/** What claims files by their endings. */
+export interface AssetClaimant {
+  readonly extensions?: Optional<readonly string[]>;
+}
+
+function claimOf<T extends AssetClaimant>(
   claimants: readonly T[],
   file: string,
-): Optional<T> {
+): Optional<readonly [ending: string, claimant: T]> {
+  // Import Settings are no Asset of their own.
+  if (file.endsWith(importSettingsSuffix)) return undefined;
   return claimants
     .flatMap((c) => (c.extensions ?? []).filter((e) => endsIn(file, e)).map((e) => [e, c] as const))
-    .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+    .sort(([a], [b]) => b.length - a.length)[0];
+}
+
+/** What claims files in an App with `registry`: its enabled Asset Kinds and Importers. */
+export const assetClaimants = (registry: Registry): AssetClaimant[] => [
+  ...enabledOf(registry, AssetKindKind),
+  ...enabledOf(registry, ImporterKind),
+];
+
+/** The one of `claimants` claiming the file's longest ending; none claims an Import Settings file. */
+export const longestClaim = <T extends AssetClaimant>(
+  claimants: readonly T[],
+  file: string,
+): Optional<T> => claimOf(claimants, file)?.[1];
+
+/**
+ * `path` up to its ending, and the ending: the longest one `claimants` claim, else from the last
+ * dot of its name; an Import Settings file's starts with its source file's.
+ */
+export function splitEnding(
+  claimants: readonly AssetClaimant[],
+  path: string,
+): [stem: string, ending: string] {
+  if (endsIn(path, importSettingsSuffix)) {
+    const at = path.length - importSettingsSuffix.length;
+    const [stem, ending] = splitEnding(claimants, path.slice(0, at));
+    return [stem, ending + path.slice(at)];
+  }
+  const dot = path.lastIndexOf(".");
+  const ending =
+    claimOf(claimants, path)?.[0].length ??
+    (dot > path.lastIndexOf("/") + 1 ? path.length - dot : 0);
+  return [path.slice(0, path.length - ending), path.slice(path.length - ending)];
+}
+
+/**
+ * The JSON form of an Asset at `path` whose kind authors `ending` files: such a file is TOML, what
+ * an Importer makes or a Scene holds inline is JSON.
+ */
+export function parseAsset(ending: string, path: string, bytes: Uint8Array): JsonValue {
+  const text = new TextDecoder().decode(bytes);
+  return !path.includes("#") && endsIn(path, ending) ? parseToml(text) : JSON.parse(text);
 }
 
 /** Enabled entries of `kind` in `registry`, unwrapped. */
@@ -993,9 +1072,12 @@ export function createAssets(
           `"${ref}" names no authored Asset: a file its Asset Kind claims and writes.`,
         );
       }
+      if (typeof json !== "object" || json === null || Array.isArray(json)) {
+        throw new TypeError("must be an object");
+      }
       const loads = new Set<AssetHandle>();
       const data = await kind.decode(
-        utf8.encode(JSON.stringify(json)),
+        kind.author(json, registry),
         makeContext(path, (handle) => void loads.add(handle)),
       );
       const [entry] = bind(canonical);

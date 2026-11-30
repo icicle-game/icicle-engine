@@ -32,7 +32,7 @@ test("the header is one 48 px row: the Main Menu button, Project / Scene, the Pl
   const { find, nodes } = await projectEditor();
   expect(rectOf(await find("button", "Main Menu"))).toEqual({ x: 0, y: 0, width: 48, height: 48 });
   const project = await find("button", "my-game");
-  const scene = await find("button", "main.iscene");
+  const scene = await find("button", "main.scene.toml");
   expect(project.rect).toMatchObject({ x: 52, y: 10, height: 28 });
   expect(scene.rect.x).toBeGreaterThan(project.rect.x + project.rect.width);
   for (const [name, x] of [
@@ -99,7 +99,7 @@ test("the Main Menu button opens the Main Menu below it, whose File menu lists t
 test("the header's buttons open the Palette, the Scene and Theme Quick Picks and the Layouts", async () => {
   for (const [name, popup] of [
     ["Search commands", "palette"],
-    ["main.iscene", "quick-pick"],
+    ["main.scene.toml", "quick-pick"],
     ["Change Theme…", "quick-pick"],
     ["Default", "quick-pick"],
   ] as const) {
@@ -110,7 +110,7 @@ test("the header's buttons open the Palette, the Scene and Theme Quick Picks and
 });
 
 test("the Scene, Theme and Layout Quick Picks open below their header button, at least 320 wide and 8 inside the window", async () => {
-  for (const name of ["main.iscene", "Change Theme…", "Default"]) {
+  for (const name of ["main.scene.toml", "Change Theme…", "Default"]) {
     const { find, click, nodes } = await projectEditor();
     const button = await find("button", name);
     await click(button);

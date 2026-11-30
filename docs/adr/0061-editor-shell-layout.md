@@ -9,7 +9,7 @@
 ```
 1600 × 900（默认密度；一格字符不按比例，坐标以标注为准）
 y=0    ┌───────────────────────────────────────────────────────────────────────────────────────────────────────┐
-       │ [≡] my-game ▾ / main.iscene ●   [ > | || | >| ] Playing 00:12 [Search  Ctrl K][Default ▾][◐][⚙] _ □ x │
+       │ [≡] my-game ▾ / main.scene.toml ●   [ > | || | >| ] Playing 00:12 [Search  Ctrl K][Default ▾][◐][⚙] _ □ x │
 y=48   ├─┬────────────────┬─┬────────────────────────────────────────────────────────┬─┬─────────────────────┬─┤
        │ │ Hierarchy    ⋯ │ │ Viewport  Game          (tabs on app color)            │ │ Inspector  [lock] ⋯ │ │
        │ │ [Filter     ]  │ │ ╭────────────────────────────────────────────────────╮ │ │                     │ │
@@ -22,10 +22,10 @@ y=48   ├─┬────────────────┬─┬──�
 y=652  │ │                │ ├────────────────────────────────────────────────────────┤ │                     │ │
 y=656  │ │                │ │ Assets  Console                                  ⋯     │ │                     │ │
        │ │                │ │ assets / models                  [Filter     ]         │ │                     │ │
-       │ │                │ │ [citadel.glb] [hero.imaterial] [campfire.ivfx]         │ │                     │ │
+       │ │                │ │ [citadel.glb] [hero.material.toml] [campfire.vfx.toml]         │ │                     │ │
        │ │                │ │                       1004 x 216                       │ │                     │ │
 y=872  ├─┴────────────────┴─┴────────────────────────────────────────────────────────┴─┴─────────────────────┴─┤
-y=876  │ ● Playing  Saved main.iscene  ⊗0 ⚠2     Importing 3/12  1 sel · 1,204 ent  60 fps · 16.6 ms  Arc B580 │
+y=876  │ ● Playing  Saved main.scene.toml  ⊗0 ⚠2     Importing 3/12  1 sel · 1,204 ent  60 fps · 16.6 ms  Arc B580 │
 y=900  └───────────────────────────────────────────────────────────────────────────────────────────────────────┘
        x=0 4              264 268                                                    1272 1276               1596 1600
 ```
@@ -38,7 +38,7 @@ y=900  └───────────────────────�
 |---|---|---|
 | 左 | **主菜单按钮**：应用标志（20 px 单色字形）本身就是汉堡按钮，Tooltip 标题 "Main Menu"、快捷键 "Alt"，单按 Alt 或 F10 也打开；菜单是 File / Edit / Entity / View / Window / Help 六个子菜单，每一项都是 Editor Command | 48×48，占满头部高度 |
 |  | **Project 按钮** `my-game ▾`：Recent Projects、Open Project…、New Project…、Reveal in File Manager、Close Project（回到起始界面） | 高 28，文字 `type.bodyStrong`，最宽 200，超出省略 |
-|  | `/` 分隔（三级文字色）+ **Scene 按钮** `main.iscene ●`：点开列出 Project 里的 `.iscene`（`asset.list`）；有未保存的修改时名字后跟 6 px 圆点，用二级文字色而不是强调色 | 文字最宽 240 |
+|  | `/` 分隔（三级文字色）+ **Scene 按钮** `main.scene.toml ●`：点开列出 Project 里的 `.scene.toml`（`asset.list`）；有未保存的修改时名字后跟 6 px 圆点，用二级文字色而不是强调色 | 文字最宽 240 |
 | 中 | **Play 段控件** `[▶ Play \| ⏸ Pause \| ⏭ Step]`：三段 32×28，只圆外侧两角；以窗口而不是剩余空间水平居中，所以永远不动；底色是组件 Token `header.controlBg`（见下） | 96×28，x = W/2 − 48 |
 |  | **Play 状态标签**：挂在段控件右侧 8 px，不参与居中：Edit 时不显示；`Playing · 00:12.4`、`Paused · frame 742`，等宽数字，二级文字色 | 最宽 160 |
 | 右 | **Command Palette 入口**：画成搜索框（`surface.input` 底，`radius.sm`），占位文字 "Search commands"，右侧键帽 "Ctrl K"；点击打开 Command Palette（居中、贴头部下沿 8 px，宽 `min(0.62·W, 600)`） | 240×28；窗口宽 < 1440 时缩成 28×28 的搜索图标 |
@@ -95,8 +95,8 @@ Play 状态在三处同时可见：
 
 - 视口 Panel 叫 **Viewport**，不叫 Scene：Scene 是 Asset，头部的 Scene 按钮才是它。
 - 底部 Panel 叫 **Assets**（Asset Browser），不叫 Content 或 Project：词表里 Asset 明确避免 Content，Project 是整个目录。ADR-0060 里的 "Content Browser" 指的就是它。
-- **没有 Material Panel。** 在 Assets 里选中一个 Asset（例如 `.imaterial`）时，Inspector 检视这个 Asset（预览球 + 参数）。Inspector 跟随最后一次选中的东西：Selection（Entity）或 Assets 里的 Asset；头部的锁定按钮把当前目标钉住，不再跟随。
-- 按需 Panel 从 Window 菜单、Command Palette、`Ctrl+数字`或双击对应 Asset（`.ivfx` 开 VFX Graph）打开，开到 home 并成为活动标签。
+- **没有 Material Panel。** 在 Assets 里选中一个 Asset（例如 `.material.toml`）时，Inspector 检视这个 Asset（预览球 + 参数）。Inspector 跟随最后一次选中的东西：Selection（Entity）或 Assets 里的 Asset；头部的锁定按钮把当前目标钉住，不再跟随。
+- 按需 Panel 从 Window 菜单、Command Palette、`Ctrl+数字`或双击对应 Asset（`.vfx.toml` 开 VFX Graph）打开，开到 home 并成为活动标签。
 
 **默认 Layout 是三列**：Hierarchy 占左列全高，Inspector 占右列全高，中列上是 Viewport/Game 组、下是 Assets/Console 组。底部组只在中列下面，不横跨左右两列。中列是唯一的伸缩组：窗口变大变小时左右列宽和底部组高保持像素值不变，只有中上组吸收差值；拖动分隔条改的也是像素值。默认值（再取 4 的倍数）：
 
@@ -154,7 +154,7 @@ Panel 内工具条的规则：
 | # | 项 | 示例 | 数据来源 | 点击 |
 |---|---|---|---|---|
 | 1 | Play 状态 | `○ Edit` / `● Playing` / `● Paused` | Editor 自己的 Play 状态（`editor.state.play`） | 无 |
-| 2 | 消息 | 最新一条警告或错误日志，或 Editor 的操作回执（"Saved main.iscene"），省略到可用宽度 | `log.read` | 打开 Console |
+| 2 | 消息 | 最新一条警告或错误日志，或 Editor 的操作回执（"Saved main.scene.toml"），省略到可用宽度 | `log.read` | 打开 Console |
 | 3 | 计数 | `⊗ 0  ⚠ 2`，大于 0 时才用语义色 | `log.read` | 打开 Console 并按级别过滤 |
 | 4 | 后台任务 | `Importing 3 of 12`，没有任务时整项不显示；不用转圈动画 | **新：`asset.jobs`** | 打开 Console |
 | 5 | 选择与规模 | `1 selected · 1,204 entities` | Selection + `world.stats` | 无 |

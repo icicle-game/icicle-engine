@@ -42,9 +42,9 @@ test.each(["3d", "2d"])(
     expect(drawn).toMatchObject({ ok: true, errors: [], frames: 30 });
     expect(drawn.shots).toMatchObject([{ name: "end", likelyBlank: false }]);
 
-    const saved = join(dir, "saved.iscene");
+    const saved = join(dir, "saved.scene.toml");
     expect(await run(project, "--frames", "0", "--save", saved)).toMatchObject({ ok: true });
-    const scene = join(project, "assets/scenes/main.iscene");
+    const scene = join(project, "assets/scenes/main.scene.toml");
     expect(await readFile(saved, "utf8")).toBe(await readFile(scene, "utf8"));
   },
 );

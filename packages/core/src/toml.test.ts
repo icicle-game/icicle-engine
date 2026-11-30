@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
-import { parseDocument, parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
+import { parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
 
 const f32: JsonObject = { type: "number" };
 const vec = (n: number): JsonObject => ({ type: "array", items: f32, minItems: n });
@@ -387,11 +387,4 @@ test("parsed tables have no prototype, so keys like toString are plain data", ()
   expect(Object.getPrototypeOf((doc.t as JsonObject).u)).toBe(null);
   expect(Object.getPrototypeOf((doc.e as JsonObject[])[0])).toBe(null);
   expect("hasOwnProperty" in doc).toBe(false);
-});
-
-test("a document starting with { after whitespace is read as JSON, anything else as TOML", () => {
-  expect(parseDocument(' \n {"a": 1, "n": null}')).toEqual({ a: 1, n: null });
-  expect(parseDocument("a = 1")).toEqual({ a: 1 });
-  expect(() => parseDocument('{"a": }')).toThrow(SyntaxError);
-  expect(thrown(() => parseDocument("a = "))).toBeInstanceOf(TomlSyntaxError);
 });

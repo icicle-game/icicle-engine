@@ -69,7 +69,6 @@ const keptLatin = new Set([
   // 2D and 3D.
   "D",
   "icicle",
-  "iscene",
   // Component and Asset type names.
   "Animation",
   "Player",

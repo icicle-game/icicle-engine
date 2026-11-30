@@ -3,10 +3,13 @@ import {
   ComponentKind,
   defineComponent,
   definePlugin,
+  type ImportContext,
+  ImporterKind,
   type JsonObject,
   type JsonValue,
   type Plugin,
-  parseDocument,
+  parseToml,
+  schema,
   tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -53,11 +56,17 @@ const withComponent = (id: string): Plugin =>
 const meshKind = definePlugin({
   name: "icicle.meshStandIn",
   build: (app) =>
-    void app.add(AssetKindKind, {
-      id: "icicle.mesh",
-      extensions: [".mesh"],
-      decode: (bytes: Uint8Array) => bytes,
-    }),
+    void app
+      .add(AssetKindKind, { id: "icicle.mesh", decode: (bytes: Uint8Array) => bytes })
+      .add(ImporterKind, {
+        id: "icicle.meshFile",
+        version: 1,
+        extensions: [".mesh"],
+        produces: ["icicle.mesh"],
+        settings: schema.object({}),
+        defaults: {},
+        import: async (ctx: ImportContext<unknown>) => ({ "": await ctx.read(ctx.path) }),
+      }),
 });
 
 test("a rebuilt main's own Components can be added at once, and their cards show", async () => {
@@ -269,8 +278,8 @@ const vfxKind = definePlugin({
   build: (app) =>
     void app.add(AssetKindKind, {
       id: "icicle.vfx",
-      extensions: [".ivfx"],
-      decode: (bytes: Uint8Array) => parseDocument(new TextDecoder().decode(bytes)),
+      extensions: [".vfx.toml"],
+      decode: (bytes: Uint8Array) => parseToml(new TextDecoder().decode(bytes)),
       describe: (doc: unknown) => doc as JsonValue,
       author: (json: JsonValue) => new TextEncoder().encode(tomlText(json as JsonObject)),
     }),
@@ -279,10 +288,10 @@ const vfxKind = definePlugin({
 test("the VFX Graph's open asset is loaded in a rebuilt main, which did not load it yet", async () => {
   const h = await projectEditor({}, {}, 1600, {
     plugins: [vfxKind],
-    assets: { "vfx/fountain.ivfx": 'format = "icicle.vfx@1"\n[emitters.jet]\ncapacity = 8\n' },
+    assets: { "vfx/fountain.vfx.toml": 'format = "icicle.vfx@1"\n[emitters.jet]\ncapacity = 8\n' },
   });
-  await h.run("vfx.open", { path: "vfx/fountain.ivfx" });
+  await h.run("vfx.open", { path: "vfx/fountain.vfx.toml" });
   await h.frames(6);
   const again = await during(h, () => h.rebuildMain());
-  expect(again("main", "asset.load")).toEqual([{ ref: "icicle.vfx:vfx/fountain.ivfx" }]);
+  expect(again("main", "asset.load")).toEqual([{ ref: "icicle.vfx:vfx/fountain.vfx.toml" }]);
 });

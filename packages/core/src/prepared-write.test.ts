@@ -7,6 +7,7 @@ import {
   defineComponent,
   defineObjectComponent,
   entity,
+  type JsonObject,
   type JsonValue,
   u32,
 } from "./component.ts";
@@ -19,6 +20,7 @@ import { defineResource, ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene-id.ts";
 import { Update } from "./schedule.ts";
 import { defineSystem, readMessages } from "./system.ts";
+import { tomlText } from "./toml.ts";
 import { NO_ENTITY } from "./value-codec.ts";
 
 const Health = defineComponent("game.Health", { hp: u32 });
@@ -65,7 +67,7 @@ async function connect() {
         .addSystems(Update, [onHit])
         .add(
           AssetSourceKind,
-          memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(crate) }),
+          memoryAssetSource("game.files", { "crate.scene.toml": tomlText(crate) }),
         );
     },
   });
@@ -83,7 +85,7 @@ async function connect() {
       {
         op: "spawn",
         sceneId: "box",
-        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
       },
     ],
   });
@@ -113,10 +115,10 @@ async function connect() {
 }
 
 const snippet = (id: string, value: object) =>
-  JSON.stringify({
+  tomlText({
     format: "icicle.components@1",
     versions: { [id]: 1 },
-    components: { [id]: value },
+    components: { [id]: value as JsonObject },
   });
 const sceneOf = (
   entities: readonly { id: string; components: Record<string, object> }[],
@@ -366,7 +368,7 @@ test("a batch checks each ChildOf against what its earlier ops made of the Hiera
     components: parent === undefined ? {} : childOf({ parent }),
   });
   const insert = (entity: string, components: object) => ({ op: "insert", entity, components });
-  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } };
+  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } };
   const tree = [spawn(), spawn("~0"), spawn("~1")];
   const last: [object[], string][] = [
     [[insert("~0", instance), spawn("~1")], "is a Scene Instance or was made by one"],

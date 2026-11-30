@@ -8,9 +8,11 @@ import {
   type Host,
   type InspectionClient,
   InspectionPlugin,
+  type JsonObject,
   memoryAssetSource,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import {
@@ -28,29 +30,29 @@ import {
 import { expect, test } from "vitest";
 import { square } from "../packages/render/src/test/forward-plus-scene.ts";
 
-const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const toml = (value: unknown) => new TextEncoder().encode(tomlText(value as JsonObject));
 const quad = (material: string): BakedMesh => ({
   ...square,
   sections: [{ material, firstCluster: 0, clusterCount: 1 }],
 });
 const files: Record<string, Uint8Array> = {
-  "orange.mesh": encodeBakedMesh(quad("icicle.material:orange.imaterial")),
-  "monitor.mesh": encodeBakedMesh(quad("icicle.material:monitor.imaterial")),
-  "orange.imaterial": json({
+  "orange.mesh": encodeBakedMesh(quad("icicle.material:orange.material.toml")),
+  "monitor.mesh": encodeBakedMesh(quad("icicle.material:monitor.material.toml")),
+  "orange.material.toml": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorFactor: [1, 0.4, 0, 1] },
   }),
-  "monitor.imaterial": json({
+  "monitor.material.toml": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.image:7" },
   }),
-  "ground.mesh": encodeBakedMesh(quad("icicle.material:ground.imaterial")),
-  "ground.imaterial": json({
+  "ground.mesh": encodeBakedMesh(quad("icicle.material:ground.material.toml")),
+  "ground.material.toml": toml({
     shadingModel: "icicle.pbr@1",
     params: { metallicFactor: 0 },
   }),
-  "caster.mesh": encodeBakedMesh(quad("icicle.material:caster.imaterial")),
-  "caster.imaterial": json({
+  "caster.mesh": encodeBakedMesh(quad("icicle.material:caster.material.toml")),
+  "caster.material.toml": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.image:7" },
     renderState: { alphaMode: "mask" },
@@ -320,7 +322,10 @@ test("a Sprite, and a Sprite whose 2D Material does, sample the image another Vi
     [Transform, { translation: [-0.22, 0, 0] }],
   );
   world.spawn(
-    [Sprite, { material: assets.load("icicle.material:monitor.imaterial"), size: [0.36, 0.24] }],
+    [
+      Sprite,
+      { material: assets.load("icicle.material:monitor.material.toml"), size: [0.36, 0.24] },
+    ],
     [Transform, { translation: [0.22, 0, 0] }],
   );
   await settle();

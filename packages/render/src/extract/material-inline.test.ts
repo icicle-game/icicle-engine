@@ -9,17 +9,18 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   serveInspection,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import type { Material } from "../materials/material.ts";
 import { MeshRendererPlugin } from "./mesh-renderer.ts";
 
 const Look = defineResource("acme.Look", { material: asset("icicle.material") });
-const skin = "icicle.material:skin.imaterial";
+const skin = "icicle.material:skin.material.toml";
 
 async function started() {
   const files = {
-    "skin.imaterial": JSON.stringify({
+    "skin.material.toml": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1], baseColorTexture: "icicle.texture:skin.png" },
       renderState: { doubleSided: true },

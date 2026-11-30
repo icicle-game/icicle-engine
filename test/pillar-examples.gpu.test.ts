@@ -42,7 +42,7 @@ async function verifyExample(spec: ExampleSpec): Promise<void> {
     );
   }
 
-  const run = await icicle("run", spec.project, "--script", `${spec.project}/checks.irun`);
+  const run = await icicle("run", spec.project, "--script", `${spec.project}/checks.run.toml`);
   expect(run.out.errors).toEqual([]);
   expect(run.code).toBe(0);
   expect(run.out.worldHash).toMatch(/^[0-9a-f]{16}$/);

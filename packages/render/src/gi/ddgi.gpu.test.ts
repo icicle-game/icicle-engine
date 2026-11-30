@@ -8,6 +8,7 @@ import {
   type Plugin,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { Camera, camera3d, Projection } from "../extract/camera.ts";
@@ -130,7 +131,7 @@ const pbrMat = (
   emissiveFactor: [number, number, number] = [0, 0, 0],
   roughnessFactor = 0.85,
 ): string =>
-  JSON.stringify({
+  tomlText({
     shadingModel: "icicle.pbr@2",
     params: { baseColorFactor, metallicFactor: 0, roughnessFactor, emissiveFactor },
   });
@@ -139,7 +140,7 @@ const toonMat = (
   baseColorFactor: [number, number, number, number],
   giEqualizationFactor = 0.9,
 ): string =>
-  JSON.stringify({
+  tomlText({
     shadingModel: "icicle.toon@2",
     params: { baseColorFactor, shadeColorFactor: [0.3, 0.3, 0.3], giEqualizationFactor },
   });
@@ -290,22 +291,22 @@ async function renderFrames(app: ReturnType<typeof createApp>, count: number): P
 
 test("DDGI produces red/green color bleeding, responds to dynamic emitters, matches across forwardPlus and visibilityBuffer, and supports Toon, View Modes and gi.stats", async () => {
   const files: Record<string, Uint8Array | string> = {
-    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-    "white.imaterial": pbrMat([0.9, 0.9, 0.9, 1]),
-    "red.imaterial": pbrMat([0.9, 0.05, 0.05, 1], [1.8, 0.02, 0.02]),
-    "green.imaterial": pbrMat([0.05, 0.9, 0.05, 1], [0.02, 1.8, 0.02]),
-    "blue.imaterial": pbrMat([0.05, 0.1, 0.9, 1], [0.02, 0.05, 3.0]),
-    "toon.imaterial": toonMat([0.9, 0.9, 0.9, 1], 0.9),
+    "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+    "white.material.toml": pbrMat([0.9, 0.9, 0.9, 1]),
+    "red.material.toml": pbrMat([0.9, 0.05, 0.05, 1], [1.8, 0.02, 0.02]),
+    "green.material.toml": pbrMat([0.05, 0.9, 0.05, 1], [0.02, 1.8, 0.02]),
+    "blue.material.toml": pbrMat([0.05, 0.1, 0.9, 1], [0.02, 0.05, 3.0]),
+    "toon.material.toml": toonMat([0.9, 0.9, 0.9, 1], 0.9),
   };
 
   const app = await createGiTestApp(files, [64, 64]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const white = app.assets.load("icicle.material:white.imaterial");
-    const red = app.assets.load("icicle.material:red.imaterial");
-    const green = app.assets.load("icicle.material:green.imaterial");
-    const blue = app.assets.load("icicle.material:blue.imaterial");
-    const toon = app.assets.load("icicle.material:toon.imaterial");
+    const white = app.assets.load("icicle.material:white.material.toml");
+    const red = app.assets.load("icicle.material:red.material.toml");
+    const green = app.assets.load("icicle.material:green.material.toml");
+    const blue = app.assets.load("icicle.material:blue.material.toml");
+    const toon = app.assets.load("icicle.material:toon.material.toml");
     await app.assets.settled();
 
     // Dim sky/ground and sun so indirect bounce from colored walls dominates.
@@ -430,19 +431,19 @@ test("DDGI produces red/green color bleeding, responds to dynamic emitters, matc
 
 test("Chebyshev visibility prevents light leaking through a thin opaque wall and probe relocation pushes probes out of geometry", async () => {
   const files: Record<string, Uint8Array | string> = {
-    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-    "white.imaterial": pbrMat([0.9, 0.9, 0.9, 1]),
-    "dark.imaterial": pbrMat([0.08, 0.08, 0.08, 1]),
-    "bright.imaterial": pbrMat([1, 1, 1, 1], [15.0, 15.0, 15.0]),
+    "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+    "white.material.toml": pbrMat([0.9, 0.9, 0.9, 1]),
+    "dark.material.toml": pbrMat([0.08, 0.08, 0.08, 1]),
+    "bright.material.toml": pbrMat([1, 1, 1, 1], [15.0, 15.0, 15.0]),
   };
 
   const probes = probeReader();
   const app = await createGiTestApp(files, [48, 48], [probes.plugin]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const white = app.assets.load("icicle.material:white.imaterial");
-    const dark = app.assets.load("icicle.material:dark.imaterial");
-    const bright = app.assets.load("icicle.material:bright.imaterial");
+    const white = app.assets.load("icicle.material:white.material.toml");
+    const dark = app.assets.load("icicle.material:dark.material.toml");
+    const bright = app.assets.load("icicle.material:bright.material.toml");
     await app.assets.settled();
 
     app.world.insertResource(SceneLighting, {
@@ -551,16 +552,16 @@ test("Chebyshev visibility prevents light leaking through a thin opaque wall and
 
 test("DDGI rendering is deterministic across repeated headless runs", async () => {
   const files: Record<string, Uint8Array | string> = {
-    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-    "white.imaterial": pbrMat([0.85, 0.85, 0.85, 1]),
-    "amber.imaterial": pbrMat([0.9, 0.5, 0.1, 1], [4.0, 2.0, 0.2]),
+    "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+    "white.material.toml": pbrMat([0.85, 0.85, 0.85, 1]),
+    "amber.material.toml": pbrMat([0.9, 0.5, 0.1, 1], [4.0, 2.0, 0.2]),
   };
   const runOnce = async (): Promise<Uint8Array> => {
     const app = await createGiTestApp(files, [32, 32]);
     try {
       const mesh = app.assets.load("icicle.mesh:cube.mesh");
-      const white = app.assets.load("icicle.material:white.imaterial");
-      const amber = app.assets.load("icicle.material:amber.imaterial");
+      const white = app.assets.load("icicle.material:white.material.toml");
+      const amber = app.assets.load("icicle.material:amber.material.toml");
       await app.assets.settled();
 
       const e1 = app.world.spawn();
@@ -597,15 +598,15 @@ test("DDGI rendering is deterministic across repeated headless runs", async () =
 async function emissiveBoxApp() {
   const app = await createGiTestApp(
     {
-      "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-      "white.imaterial": pbrMat([0.85, 0.85, 0.85, 1]),
-      "amber.imaterial": pbrMat([0.9, 0.5, 0.1, 1], [4.0, 2.0, 0.2]),
+      "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+      "white.material.toml": pbrMat([0.85, 0.85, 0.85, 1]),
+      "amber.material.toml": pbrMat([0.9, 0.5, 0.1, 1], [4.0, 2.0, 0.2]),
     },
     [32, 32],
   );
   const mesh = app.assets.load("icicle.mesh:cube.mesh");
-  const white = app.assets.load("icicle.material:white.imaterial");
-  const amber = app.assets.load("icicle.material:amber.imaterial");
+  const white = app.assets.load("icicle.material:white.material.toml");
+  const amber = app.assets.load("icicle.material:amber.material.toml");
   await app.assets.settled();
   app.world.spawn(
     [Transform, { translation: [0, 0, -2], scale: [4, 4, 0.5] }],
@@ -658,15 +659,15 @@ test("GI starts from scratch at the first frame its pipelines have compiled for,
 
 test("sunlit non-emissive red wall bounces indirect red light onto an unlit white wall and GI rebuilds cleanly after GPU device loss", async () => {
   const files: Record<string, Uint8Array | string> = {
-    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-    "white.imaterial": pbrMat([0.9, 0.9, 0.9, 1]),
-    "redDiffuse.imaterial": pbrMat([0.95, 0.04, 0.04, 1]),
+    "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+    "white.material.toml": pbrMat([0.9, 0.9, 0.9, 1]),
+    "redDiffuse.material.toml": pbrMat([0.95, 0.04, 0.04, 1]),
   };
   const app = await createGiTestApp(files, [48, 48]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const white = app.assets.load("icicle.material:white.imaterial");
-    const redDiffuse = app.assets.load("icicle.material:redDiffuse.imaterial");
+    const white = app.assets.load("icicle.material:white.material.toml");
+    const redDiffuse = app.assets.load("icicle.material:redDiffuse.material.toml");
     await app.assets.settled();
 
     // Strong sun shining down and from +X over the short white wall directly onto the non-emissive red wall.
@@ -757,21 +758,21 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
   timeout: 180_000,
 }, async () => {
   const files: Record<string, Uint8Array | string> = {
-    "cube.mesh": unitCubeMesh("icicle.material:neutral.imaterial"),
-    "neutral.imaterial": pbrMat([0.88, 0.88, 0.88, 1]),
-    "red.imaterial": pbrMat([0.92, 0.12, 0.1, 1]),
-    "green.imaterial": pbrMat([0.12, 0.85, 0.15, 1]),
-    "strip.imaterial": pbrMat([1.0, 0.95, 0.85, 1], [6.0, 5.0, 3.5]),
+    "cube.mesh": unitCubeMesh("icicle.material:neutral.material.toml"),
+    "neutral.material.toml": pbrMat([0.88, 0.88, 0.88, 1]),
+    "red.material.toml": pbrMat([0.92, 0.12, 0.1, 1]),
+    "green.material.toml": pbrMat([0.12, 0.85, 0.15, 1]),
+    "strip.material.toml": pbrMat([1.0, 0.95, 0.85, 1], [6.0, 5.0, 3.5]),
   };
 
   const probes = probeReader();
   const app = await createGiTestApp(files, [64, 48], [probes.plugin]);
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const neutral = app.assets.load("icicle.material:neutral.imaterial");
-    const red = app.assets.load("icicle.material:red.imaterial");
-    const green = app.assets.load("icicle.material:green.imaterial");
-    const strip = app.assets.load("icicle.material:strip.imaterial");
+    const neutral = app.assets.load("icicle.material:neutral.material.toml");
+    const red = app.assets.load("icicle.material:red.material.toml");
+    const green = app.assets.load("icicle.material:green.material.toml");
+    const strip = app.assets.load("icicle.material:strip.material.toml");
     await app.assets.settled();
 
     app.world.insertResource(SceneLighting, {
@@ -914,8 +915,8 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
 test("the giProbes View Mode draws without validation errors in a View that covers part of its target", async () => {
   const app = await createGiTestApp(
     {
-      "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-      "white.imaterial": pbrMat([0.9, 0.9, 0.9, 1]),
+      "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+      "white.material.toml": pbrMat([0.9, 0.9, 0.9, 1]),
     },
     [64, 64],
   );
@@ -955,12 +956,12 @@ function sceneLight(srgb: number): number {
 
 test("inside a closed room that glows, walls gather what their own light and albedo add up to", async () => {
   const app = await createGiTestApp({
-    "cube.mesh": unitCubeMesh("icicle.material:glow.imaterial"),
-    "glow.imaterial": pbrMat([0.5, 0.5, 0.5, 1], [0.25, 0.25, 0.25]),
+    "cube.mesh": unitCubeMesh("icicle.material:glow.material.toml"),
+    "glow.material.toml": pbrMat([0.5, 0.5, 0.5, 1], [0.25, 0.25, 0.25]),
   });
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const material = app.assets.load("icicle.material:glow.imaterial");
+    const material = app.assets.load("icicle.material:glow.material.toml");
     await app.assets.settled();
     app.world.insertResource(SceneLighting, {
       sunDirection: [0, 1, 0],
@@ -1022,12 +1023,12 @@ test("inside a closed room that glows, walls gather what their own light and alb
 
 test("history fades to what hysteresis says, except where a probe's light changes outright", async () => {
   const app = await createGiTestApp({
-    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
-    "white.imaterial": pbrMat([0.5, 0.5, 0.5, 1]),
+    "cube.mesh": unitCubeMesh("icicle.material:white.material.toml"),
+    "white.material.toml": pbrMat([0.5, 0.5, 0.5, 1]),
   });
   try {
     const mesh = app.assets.load("icicle.mesh:cube.mesh");
-    const material = app.assets.load("icicle.material:white.imaterial");
+    const material = app.assets.load("icicle.material:white.material.toml");
     await app.assets.settled();
     const light = (sky: number) =>
       app.world.insertResource(SceneLighting, {

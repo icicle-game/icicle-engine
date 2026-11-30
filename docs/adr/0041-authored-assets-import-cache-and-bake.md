@@ -2,7 +2,7 @@
 
 本 ADR 取代 ADR-0024，重申它的骨架，并补上它当时留空的格式、缓存、重新导入、移动与发行。
 
-引擎的资产分三层。**作者资产**是引擎定义的 TOML 文本，由人和 agent 直接编写，进版本库，扩展名按类型命名：Scene 是 `.iscene`，Material 是 `.imaterial`；以后新增的作者资产沿用 `.i<类型>`，由它的 Asset Kind 认领扩展名。作者资产没有 Importer，Asset Kind 直接解析文件字节。预制体不是单独的类型：被 Scene Instance 引用的 `.iscene` 就是嵌套场景。**源文件**是外部格式（glTF、GLB、VRM、PNG、JPEG，以后加 KTX2 等），进版本库，由 Importer 认领扩展名；它旁边可选的 `<文件名>.iimport` 是 Import Settings（TOML），缺省时全部取 Importer 的默认值，只有"文件不存在"才等于没有设置。**导入产物**是 Importer 输出的 Baked Data（Baked Mesh、Baked Texture、Animation Clip、VRM 元数据，以及导入出的 Material、Scene 文本），格式由引擎定义，随版本自由变化，不需要迁移；它只存在于 Import Cache 和发行包里，从不作为作者文件出现在资产目录中。Project Manifest（`.iproject`）和 Run Script（`.irun`）不是 Asset，但同样是按类型命名的 TOML 文件。各文件的 TOML 写法由 ADR-0046 规定。
+引擎的资产分三层。**作者资产**是引擎定义的 TOML 文本，由人和 agent 直接编写，进版本库，文件名以类型结尾：Scene 是 `.scene.toml`，Material 是 `.material.toml`，由它的 Asset Kind 认领；命名规则见 ADR-0067。作者资产没有 Importer，Asset Kind 直接解析文件字节。预制体不是单独的类型：被 Scene Instance 引用的 `.scene.toml` 就是嵌套场景。**源文件**是外部格式（glTF、GLB、VRM、PNG、JPEG，以后加 KTX2 等），进版本库，由 Importer 认领扩展名；它旁边可选的 `<文件名>.import.toml` 是 Import Settings（TOML），缺省时全部取 Importer 的默认值，只有"文件不存在"才等于没有设置。**导入产物**是 Importer 输出的 Baked Data（Baked Mesh、Baked Texture、Animation Clip、VRM 元数据，以及导入出的 Material、Scene 文本），格式由引擎定义，随版本自由变化，不需要迁移；它只存在于 Import Cache 和发行包里，从不作为作者文件出现在资产目录中。Project Manifest（`icicle.toml`）和 Run Script（`.run.toml`）不是 Asset，但同样是 TOML 文件。各文件的 TOML 写法由 ADR-0046 规定。
 
 事实来源是源文件加 Import Settings，再加作者资产。Importer 是确定性纯函数：输入是源文件字节、Import Settings 和它经上下文读到的文件，输出是一个或多个 Asset 的 Baked Data；不碰 World 和 GPU，不读时钟，不用随机数，不用 Host 的原生解码器，同样的输入得到逐字节相同的输出。同一个 Importer 在两处运行，结果相同：开发期加载资产时（浏览器、Node、Editor 都一样，不需要构建步骤），以及 `icicle bake`；发行版只加载 Baked Data，不运行 Importer。Asset Kind、Importer、Asset Source 和 Material Mapper 是资产 Plugin 定义的 Registry 种类（ADR-0017）；Importer 和 Asset Kind 都可以认领扩展名，两者之间、同类之间认领同一扩展名都按平级冲突报错。扩展名的认领不区分大小写（相机和 Windows 写出的 `.PNG`、`.GLB` 照样导入），Asset Path 仍区分大小写。Asset Source 按路径前缀挂载，Plugin 的内置资产挂在 `@<Namespace>/` 下。
 
@@ -32,9 +32,9 @@
 
 ## Consequences
 
-- `AssetKind` 多了 `extensions`、`bakedVersion`、`author`；`AssetSource` 多了可选的 `watch`、`move`、`baked`。`.iscene` 由 `icicle.scene` 认领，`.imaterial` 由 `icicle.material` 认领。Importer 的输出（包括算法）变化时必须提升 `version`；`render` 改 Baked Mesh 或 Baked Texture 的布局时必须提升 `bakedVersion`。
-- 导入出的 Scene 和 Material 的 Baked Data 仍是 JSON 文本，它们的 Asset Kind 按首个非空白字符区分 JSON 与 TOML。
+- `AssetKind` 多了 `extensions`、`bakedVersion`、`author`；`AssetSource` 多了可选的 `watch`、`move`、`baked`。`.scene.toml` 由 `icicle.scene` 认领，`.material.toml` 由 `icicle.material` 认领。Importer 的输出（包括算法）变化时必须提升 `version`；`render` 改 Baked Mesh 或 Baked Texture 的布局时必须提升 `bakedVersion`。
+- 导入出的 Scene 和 Material 的 Baked Data 仍是 JSON 文本，它们的 Asset Kind 按路径是不是自己认领的文件区分 TOML 与 JSON（ADR-0067）。
 - `vite build` 不再复制资产目录，发行需要在其后运行 `icicle bake`。Baked Texture 未压缩，纹理多的游戏发行体积大，要靠传输压缩，以后用 KTX2。Game 自己注册 Importer，所以发行 bundle 里仍有导入代码，只是发行期不运行。
 - Import Key 改用 SHA-256（WebCrypto）；没有 `crypto.subtle` 的 Host 不缓存。缓存键不进 World Hash。
 - `asset.move` 改变运行中 Asset 的引用字符串，所以 World Hash 随之改变，之后保存的 Scene 写的是新路径。
-- Asset Source 的 `read` 仍要区分"不存在"（`NotFoundError`）与"读取失败"，`.iimport` 同样遵守。
+- Asset Source 的 `read` 仍要区分"不存在"（`NotFoundError`）与"读取失败"，`.import.toml` 同样遵守。

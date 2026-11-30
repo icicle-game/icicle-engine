@@ -69,7 +69,7 @@ export interface AssetDocumentsOptions<T> {
   readonly main: AppSession;
   /** The Asset Kind, such as `icicle.material`. */
   readonly kind: string;
-  /** The ending of the files it authors, such as `.imaterial`. */
+  /** The ending of the files it authors, such as `.material.toml`. */
   readonly extension: string;
   /**
    * What the Panel takes an Asset as: `info` tells of data that took effect, `json` is what its file

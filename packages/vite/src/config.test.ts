@@ -24,23 +24,19 @@ test("each Project root keeps its own pre-bundled dependencies under .icicle, so
 });
 
 test.each([
-  ["an older Project Manifest", "project.iproject", 'format = "icicle.project@1"\n'],
-  ["a Project Manifest that does not parse", "project.iproject", "format = "],
-  ["an icicle.json and no Project Manifest", "icicle.json", "{}"],
-])(
-  "a build of %s fails, and the dev server warns of it, saying how to migrate",
-  async (_, file, text) => {
-    const project = await mkdtemp(join(tmpdir(), "icicle-old-"));
-    await writeFile(join(project, file), text);
-    const config = { root: project, configFile: false as const, plugins: [icicle()] };
-    await expect(resolveConfig(config, "build")).rejects.toThrow(/Project Manifest/);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await resolveConfig(config, "serve");
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/icicle migrate/));
-    warn.mockRestore();
-    await rm(project, { recursive: true });
-  },
-);
+  ["an invalid Project Manifest", 'format = "icicle.project@2"\n'],
+  ["a Project Manifest that does not parse", "format = "],
+])("a build of %s fails, and the dev server warns of it", async (_, text) => {
+  const project = await mkdtemp(join(tmpdir(), "icicle-bad-"));
+  await writeFile(join(project, "icicle.toml"), text);
+  const config = { root: project, configFile: false as const, plugins: [icicle()] };
+  await expect(resolveConfig(config, "build")).rejects.toThrow(/Project Manifest/);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await resolveConfig(config, "serve");
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/icicle\.toml" is not valid/));
+  warn.mockRestore();
+  await rm(project, { recursive: true });
+});
 
 test("a cacheDir the config gives stays as it is", async () => {
   const cacheDir = join(tmpdir(), "icicle-cache");

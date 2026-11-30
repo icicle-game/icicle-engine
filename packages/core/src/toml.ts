@@ -25,11 +25,6 @@ export function parseToml(text: string): JsonObject {
   }
 }
 
-/** JSON when the text starts with "{" after whitespace, TOML otherwise. */
-export function parseDocument(text: string): JsonValue {
-  return text.trimStart().startsWith("{") ? (JSON.parse(text) as JsonValue) : parseToml(text);
-}
-
 /** A value the canonical TOML text cannot hold, at `path` (like `entities[3].components.game.Foo.items[2]`). */
 export class TomlValueError extends RangeError {
   readonly path: string;

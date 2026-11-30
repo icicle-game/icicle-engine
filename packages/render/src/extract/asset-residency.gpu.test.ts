@@ -17,6 +17,7 @@ import {
   SystemKind,
   serveInspection,
   Transform,
+  tomlText,
   Update,
   u32,
   vec3f,
@@ -82,7 +83,7 @@ const flat = model("acme.flat");
 const crate: BakedMesh = {
   bounds: new Float32Array([0, 0, 0, 2, 4, 4]),
   sections: ["red", "blue", "red"].map((name, i) => ({
-    material: `icicle.material:${name}.imaterial`,
+    material: `icicle.material:${name}.material.toml`,
     firstCluster: i,
     clusterCount: 1,
   })),
@@ -108,11 +109,11 @@ const files: Record<string, string | Uint8Array> = {
     height: 1,
     levels: [new Uint8Array([200, 90, 40, 255])],
   }),
-  "red.imaterial": JSON.stringify({
+  "red.material.toml": tomlText({
     shadingModel: "acme.flat@1",
     params: { color: [1, 0, 0], albedo: "icicle.texture:rust.tex" },
   }),
-  "blue.imaterial": JSON.stringify({
+  "blue.material.toml": tomlText({
     shadingModel: "acme.flat@1",
     params: { color: [0, 0, 1], albedo: "icicle.texture:gone.png" },
   }),
@@ -163,7 +164,7 @@ test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in c
   const { session } = world.resource(Renderer) as Renderer;
 
   const mesh = app.assets.load("icicle.mesh:crate.mesh");
-  const blue = app.assets.load("icicle.material:blue.imaterial");
+  const blue = app.assets.load("icicle.material:blue.material.toml");
   const a = world.spawn([MeshRenderer, { mesh }], [Transform, {}]);
   const b = world.spawn([MeshRenderer, { mesh, material: blue }], [Transform, {}]);
   app.step(0);
@@ -194,7 +195,7 @@ test("the Steps after resident Assets are released still run", async () => {
   const app = await start([AssetResidencyPlugin]);
   const refs = [
     "icicle.mesh:crate.mesh",
-    "icicle.material:red.imaterial",
+    "icicle.material:red.material.toml",
     "icicle.texture:rust.tex",
   ];
   const handles = refs.map((ref) => app.assets.load(ref));
@@ -331,7 +332,7 @@ test("a whole-page Texture its Size Tier's Residency Budget has no room for is r
 /** One triangle among 5000 vertices: more than the Geometry Pool starts with room for. */
 const big: BakedMesh = {
   ...crate,
-  sections: [{ material: "icicle.material:red.imaterial", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:red.material.toml", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 3, 1]),
   clusterBounds: new Float32Array(8),
   positions: new Float32Array(3 * 5000),
@@ -535,8 +536,8 @@ test("render.residency reports each page group's and stream's use against its bu
     groups: groups(tierUsed, 0),
     geometry,
     assets: [
-      { ref: "icicle.material:blue.imaterial", placement: "resident" },
-      { ref: "icicle.material:red.imaterial", placement: "resident" },
+      { ref: "icicle.material:blue.material.toml", placement: "resident" },
+      { ref: "icicle.material:red.material.toml", placement: "resident" },
       {
         ref: "icicle.mesh:big.mesh",
         placement: "refused",
@@ -660,7 +661,7 @@ test("a Texture past the device's layer limit is not resident and samples as mag
 });
 
 test("placing a Mesh does not undo a Release of its Material asked for in the same Step", async () => {
-  const red = "icicle.material:red.imaterial";
+  const red = "icicle.material:red.material.toml";
   const release = defineSystem({
     id: "acme.release",
     on: Update,
@@ -688,7 +689,7 @@ test("a Mesh that lists no loads is drawn once its Materials are there, never re
     const mesh = app.assets.create(`icicle.mesh:#${name}`, bare(material));
     return app.world.spawn([MeshRenderer, { mesh }], [Transform, {}]);
   };
-  const requested = spawn("file", "icicle.material:red.imaterial");
+  const requested = spawn("file", "icicle.material:red.material.toml");
   const created = spawn("anonymous", "icicle.material:#late");
   const drawn = () => {
     const { instances } = app.world.resource(MeshExtract) as MeshExtractTarget;
@@ -924,11 +925,11 @@ test("a Material Asset is written into the forward+ and 2D Material Tables whose
     model("acme.decal", (pass) => pass === "icicle.transparent2d"),
   ];
   for (const m of models) {
-    files[`${m.id}.imaterial`] = JSON.stringify({ shadingModel: `${m.id}@1` });
+    files[`${m.id}.material.toml`] = tomlText({ shadingModel: `${m.id}@1` });
   }
   const app = await start([RenderPlugins], [flat, ...models]);
   const crate = app.assets.load("icicle.mesh:crate.mesh");
-  const handles = models.map((m) => app.assets.load(`icicle.material:${m.id}.imaterial`));
+  const handles = models.map((m) => app.assets.load(`icicle.material:${m.id}.material.toml`));
   await app.assets.settled();
   app.step(0);
 
@@ -990,7 +991,7 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
     ],
   });
   const app = await start([InspectionPlugin, Acme]);
-  app.assets.load("icicle.material:red.imaterial");
+  app.assets.load("icicle.material:red.material.toml");
   await app.assets.settled();
   app.step(0);
 
@@ -1013,7 +1014,7 @@ test("loading a batch of skinned Meshes in one Step grows the Geometry Pool once
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const skinned: BakedMesh = {
     ...crate,
-    sections: [{ material: "icicle.material:red.imaterial", firstCluster: 0, clusterCount: 1 }],
+    sections: [{ material: "icicle.material:red.material.toml", firstCluster: 0, clusterCount: 1 }],
     clusters: new Uint32Array([0, 0, 3, 1]),
     clusterBounds: new Float32Array(8),
     joints: new Uint16Array(12),

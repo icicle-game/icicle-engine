@@ -4,11 +4,13 @@ import {
   definePlugin,
   type JsonObject,
   type JsonValue,
+  materialSuffix,
   type Optional,
   type Plugin,
-  parseDocument,
+  parseAsset,
   type Registry,
   tomlText,
+  vfxSuffix,
 } from "@icicle-engine/core";
 import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
 import {
@@ -57,7 +59,6 @@ const shadingModels = (registry: Registry): ShadingModel[] =>
     .filter((e) => e.enabled)
     .map((e) => e.value);
 
-const utf8Decode = new TextDecoder();
 const utf8Encode = new TextEncoder();
 
 interface ModelFieldInfo {
@@ -94,13 +95,13 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
 }
 
 /**
- * The Asset Kind `icicle.material`: a Material as TOML or JSON text, checked against its Shading Model's Material
+ * The Asset Kind `icicle.material`: a Material as TOML, or JSON as an Importer makes it, checked against its Shading Model's Material
  * Schema; it loads the texture Assets it refers to with it. Scenes hold an anonymous Material
  * inline as its Material JSON.
  */
 export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Material>({
   id: "icicle.material",
-  extensions: [".imaterial"],
+  extensions: [materialSuffix],
   inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
   author(json, registry) {
     const name = (json as JsonObject).shadingModel;
@@ -111,7 +112,7 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
   },
   decode(bytes, ctx) {
     const models = shadingModels(ctx.registry);
-    const material = readMaterial(parseDocument(utf8Decode.decode(bytes)), models);
+    const material = readMaterial(parseAsset(materialSuffix, ctx.path, bytes), models);
     const model = models.find((m) => m.id === material.shadingModel);
     if (!model) return material;
     const { textures, unevaluated: unevaluatedFields } = fieldInfoOf(model);
@@ -133,18 +134,18 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
 });
 
 /**
- * Authored `.ivfx` TOML/JSON Asset Kind (`icicle.vfx`), loading referenced textures and meshes;
+ * The Asset Kind `icicle.vfx`: a VFX Effect as TOML, loading referenced textures and meshes;
  * asset.info shows its canonical JSON, every default filled in.
  */
 export const VfxAssetKind: DefinedAssetKind<VfxEffect> = defineAssetKind<VfxEffect>({
   id: "icicle.vfx",
-  extensions: [".ivfx"],
+  extensions: [vfxSuffix],
   inline: (effect) => writeVfxEffect(effect),
   describe: (effect) => writeVfxEffect(effect),
   author: (json: JsonValue) =>
     utf8Encode.encode(tomlText(writeVfxEffect(readVfxEffect(json)), vfxJsonSchema)),
   decode(bytes, ctx) {
-    const effect = readVfxEffect(parseDocument(utf8Decode.decode(bytes)));
+    const effect = readVfxEffect(parseAsset(vfxSuffix, ctx.path, bytes));
     for (const emitter of effect.emitters) {
       const { texture, mesh } = emitter.render;
       if (texture?.startsWith("icicle.texture:")) ctx.load(texture);

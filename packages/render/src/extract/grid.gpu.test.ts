@@ -6,6 +6,7 @@ import {
   memoryAssetSource,
   serveInspection,
   Transform,
+  tomlText,
   type World,
   worldHash,
 } from "@icicle-engine/core";
@@ -27,10 +28,10 @@ async function start(width = 8, height = 8) {
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
-            { material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 },
+            { material: "icicle.material:grey.material.toml", firstCluster: 0, clusterCount: 1 },
           ],
         }),
-        "grey.imaterial": JSON.stringify({
+        "grey.material.toml": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [0.2, 0.2, 0.2] },
         }),

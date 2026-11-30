@@ -326,7 +326,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -356,7 +356,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.preview",
     summary:
-      "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
+      "Gives an authored Asset, such as a Material of a .material.toml file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
     effect: "write",
     params: schema.object({ ref: schema.string(), json }),
     result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
@@ -386,7 +386,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.read",
     summary:
-      "Reads an authored Asset, such as a .iscene or .imaterial, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML, or as JSON when it starts with {.",
+      "Reads an authored Asset, such as a .scene.toml or .material.toml, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML.",
     effect: "read",
     params: schema.object({ path: schema.string() }),
     result: schema.object({ json }),
@@ -395,7 +395,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.configure",
     summary:
-      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.toml; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),

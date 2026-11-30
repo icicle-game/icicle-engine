@@ -10,7 +10,9 @@ import {
   InputModifier,
   type InspectionClient,
   type JsonObject,
+  materialSuffix,
   type Optional,
+  vfxSuffix,
 } from "@icicle-engine/core";
 import {
   type EditorPluginOptions,
@@ -128,13 +130,13 @@ const states: Readonly<
    */
   async "vfx-graph"(editor, main) {
     await editor.call("editor.run_command", { id: "layout.apply", args: { id: "vfx" } });
-    const paths = (await main.call("asset.list", {})).paths.filter((p) => p.endsWith(".ivfx"));
+    const paths = (await main.call("asset.list", {})).paths.filter((p) => p.endsWith(vfxSuffix));
     const docs = await Promise.all(paths.map((path) => main.call("asset.read", { path })));
     const path = paths[docs.findIndex((d) => JSON.stringify(d.json).includes("subEmitter"))];
     if (paths[0] === undefined) {
       throw new IcicleError(
         "icicle.invalid_input",
-        'The "vfx-graph" state needs a Project with a .ivfx asset.',
+        'The "vfx-graph" state needs a Project with a .vfx.toml asset.',
       );
     }
     await editor.call("editor.run_command", {
@@ -297,11 +299,11 @@ const states: Readonly<
   /** The Inspector on the Project's first Material file, once its preview has been drawn. */
   async material(editor, main) {
     const { paths } = await main.call("asset.list", {});
-    const path = paths.find((p) => p.endsWith(".imaterial"));
+    const path = paths.find((p) => p.endsWith(materialSuffix));
     if (path === undefined) {
       throw new IcicleError(
         "icicle.invalid_input",
-        'The "material" state needs a .imaterial file.',
+        'The "material" state needs a .material.toml file.',
       );
     }
     await editor.call("editor.run_command", { id: "assets.select", args: { paths: [path] } });
@@ -408,7 +410,7 @@ const states: Readonly<
   /** The Console showing the Editor App's own log, which holds the error Toast of a failed command. */
   async "console-editor"(editor) {
     await editor
-      .call("editor.run_command", { id: "scene.open", args: { path: "scenes/missing.iscene" } })
+      .call("editor.run_command", { id: "scene.open", args: { path: "scenes/missing.scene.toml" } })
       .catch(() => {});
     await editor.call("editor.run_command", { id: "panel.focus.console" });
     return editor.call("editor.run_command", { id: "console.source", args: { source: "editor" } });

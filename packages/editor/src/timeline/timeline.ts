@@ -1,4 +1,5 @@
 import {
+  animationClipSuffix,
   type EntityRef,
   IcicleError,
   type JsonObject,
@@ -123,7 +124,7 @@ const clipName = (ref: string) => {
   return baseName(path.slice(path.indexOf("#") + 1));
 };
 
-/** The clip as a `.ianim` file holds it. */
+/** The clip as a `.anim.toml` file holds it. */
 const fileJson = ({ duration, targetPaths, channels }: ClipData): JsonObject => ({
   duration,
   ...(targetPaths && { targetPaths: { ...targetPaths } }),
@@ -141,7 +142,7 @@ const isKind = (e: unknown, kind: string) => e instanceof IcicleError && e.kind 
 /**
  * The Timeline Panel: the Animation Clip of the Active Entity's Animation Player as a track per
  * Channel, a playhead that poses its Scene Instance with `animation.preview`, playback, zoom and
- * pan, and key edits written to the clip's `.ianim` file as Undo Groups.
+ * pan, and key edits written to the clip's `.anim.toml` file as Undo Groups.
  */
 export function createTimeline(options: TimelineOptions): Timeline {
   const { surface, rebuild, requestFrame, main } = options;
@@ -155,7 +156,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   const documents = createAssetDocuments<ClipData>({
     main,
     kind: KIND,
-    extension: ".ianim",
+    extension: animationClipSuffix,
     async decode({ ref }) {
       const read = await call("animation.clip_channels", { clip: ref });
       return { duration: read.duration, targetPaths: read.targetPaths, channels: read.channels };
@@ -1056,11 +1057,11 @@ export function createTimeline(options: TimelineOptions): Timeline {
         const path = refPath(ref);
         const hash = path.indexOf("#");
         const file = hash < 0 ? path : path.slice(0, hash);
-        const stem = file.replace(/\.[^./]*$/, "");
+        const stem = options.assets.split(file)[0];
         const base = hash < 0 ? stem : `${stem}-${clipName(ref)}`;
         let written: Optional<string>;
         for (let n = 1; written === undefined && n < 100; n++) {
-          const to = `${base}${n === 1 ? "" : `-${n}`}.ianim`;
+          const to = `${base}${n === 1 ? "" : `-${n}`}${animationClipSuffix}`;
           try {
             await call("asset.write", { path: to, json: fileJson(data), create: true });
             written = to;
@@ -1068,7 +1069,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
             if (!isKind(e, "icicle.conflict")) throw e;
           }
         }
-        if (written === undefined) throw new Error(`Every name like "${base}.ianim" is taken.`);
+        if (written === undefined)
+          throw new Error(`Every name like "${base}${animationClipSuffix}" is taken.`);
         const next = `${KIND}:${written}`;
         const { player } = target;
         const read = await call("world.get_components", { entity: player, components: [PLAYER] });

@@ -826,21 +826,21 @@ test("with the toon Plugin, a VRM's Material loads checked against icicle.toon",
 test("Import Settings `materials` remap a Material by name: its Sections refer to the given Material, the rest keep their own", async () => {
   const files = {
     "props/panel.glb": await glb(quadAndTriangle()),
-    "props/panel.glb.iimport":
-      '[materials]\nRed = "icicle.material:materials/red.imaterial"\nGlow = ""\n',
+    "props/panel.glb.import.toml":
+      '[materials]\nRed = "icicle.material:materials/red.material.toml"\nGlow = ""\n',
   };
   const result = await run(files, "props/panel.glb");
   expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections.map((s) => s.material)).toEqual([
-    "icicle.material:materials/red.imaterial",
+    "icicle.material:materials/red.material.toml",
     "icicle.material:props/panel.glb#material/Glow",
   ]);
   // The remapped Material is still imported, so what refers to it keeps working.
   expect(result.assets["material/Red"]).toBeDefined();
   expect(gltfImporter.version).toBe(10);
-  expect(gltfImporter.remap?.("material/Red", "icicle.material:m.imaterial")).toEqual({
-    materials: { Red: "icicle.material:m.imaterial" },
+  expect(gltfImporter.remap?.("material/Red", "icicle.material:m.material.toml")).toEqual({
+    materials: { Red: "icicle.material:m.material.toml" },
   });
-  expect(gltfImporter.remap?.("scene", "icicle.scene:s.iscene")).toBeUndefined();
+  expect(gltfImporter.remap?.("scene", "icicle.scene:s.scene.toml")).toBeUndefined();
   // The Editor shows the setting as a table of Material references.
   expect(gltfImporter.settings.json).toMatchObject({
     properties: {
@@ -851,7 +851,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
     },
   });
 
-  const bad = { ...files, "props/panel.glb.iimport": "[materials]\nRed = 3\n" };
+  const bad = { ...files, "props/panel.glb.import.toml": "[materials]\nRed = 3\n" };
   await expect(run(bad, "props/panel.glb")).rejects.toThrow(
     'are invalid: materials.Red must be an "icicle.material" reference or ""',
   );
@@ -886,7 +886,7 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
 
   const files = {
     "hero.vrm": await vrmFile(),
-    "hero.vrm.iimport": "outlineNormals = false\n",
+    "hero.vrm.import.toml": "outlineNormals = false\n",
   };
   const off = await run(files, "hero.vrm");
   expect(decodeBakedMesh(off.assets["mesh/Face"]!).outlineNormals).toBeUndefined();
@@ -894,12 +894,12 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
   const remapped = await run(
     {
       "hero.vrm": await vrmFile(),
-      "hero.vrm.iimport": '[materials]\nFace = "icicle.material:face.imaterial"\n',
+      "hero.vrm.import.toml": '[materials]\nFace = "icicle.material:face.material.toml"\n',
     },
     "hero.vrm",
   );
   // Material binds act on the Material the Mesh draws with.
-  expect(json(remapped.assets.vrm).materials).toEqual(["icicle.material:face.imaterial"]);
+  expect(json(remapped.assets.vrm).materials).toEqual(["icicle.material:face.material.toml"]);
 });
 
 test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morph Target its #vrm binds by node", async () => {

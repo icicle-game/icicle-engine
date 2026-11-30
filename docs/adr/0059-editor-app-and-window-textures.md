@@ -26,7 +26,7 @@
 | 相机 | 每格的编辑器相机位姿、预设和速度在 Editor App 里；只在变化时发 `render.set_view_override`，飞行时每帧至多一次；对焦用 `render.bounds` 按包围盒算距离 |
 | Gizmo | 每格一层 `render.debug_draw {layer: "editor.gizmo:<window>", windows: [window]}`，由被编辑的 App 和物体同帧画出，也出现在该 Window 的截图里；命中与拖动换算在 Editor 里用自己发出的相机和 Window 尺寸完成，选中物的父矩阵读 `icicle.GlobalTransform`；缩放手柄沿物体的局部轴画 |
 | 网格 | `render.set_grid {window}` |
-| 撤销 | Undo Group 以一次手势为界：拖动开始时开组，拖动中每帧至多一次 `world.apply`，组记住第一帧返回的逆操作和最后一帧的正操作，抬起指针时关组；撤销是 apply 那组逆操作（带 `expect`，冲突时提示可强制）。Undo Group 只记 `main` 上的写；Play App 上的改动不入栈，停止时随它丢弃。每次关组后去抖 2 s 用 `scene.save` 写恢复用 Scene 到 `.icicle/editor/recovery.iscene` |
+| 撤销 | Undo Group 以一次手势为界：拖动开始时开组，拖动中每帧至多一次 `world.apply`，组记住第一帧返回的逆操作和最后一帧的正操作，抬起指针时关组；撤销是 apply 那组逆操作（带 `expect`，冲突时提示可强制）。Undo Group 只记 `main` 上的写；Play App 上的改动不入栈，停止时随它丢弃。每次关组后去抖 2 s 用 `scene.save` 写恢复用 Scene 到 `.icicle/editor/recovery.json` |
 | Play | `host.create_app {appId: "play", mode: "play", sceneFrom: "main", paused?}`；再对 `play` 调 `render.add_window {window: "viewport"}`、设 View Override、Highlight、Gizmo 图层，对 `main` 停画它的格子；图像节点改取 `play` 的纹理。暂停、单步、继续是 `app.pause` / `app.step` / `app.resume`。停止是 `host.dispose_app {appId: "play"}`，再恢复 `main` 的格子。不再有呈现目标重绑 |
 | 代码改了 | `host.rebuild_app {appId}`；Editor 看到 Instance Id 变了就重发该 App 的渲染侧状态（ADR-0027） |
 | 存、开场景 | `scene.save` / `scene.load`，路径是 Project 路径 |

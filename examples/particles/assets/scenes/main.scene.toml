@@ -41,7 +41,7 @@ id = "floor"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/floor.imaterial"
+material = "icicle.material:materials/floor.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, -1.5]
@@ -52,7 +52,7 @@ id = "pillar-center"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.imaterial"
+material = "icicle.material:materials/pillar.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.95, 0.8, 0.45]
@@ -63,7 +63,7 @@ id = "pillar-right"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.imaterial"
+material = "icicle.material:materials/pillar.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [2.4, 0.5, 0.0]
@@ -74,7 +74,7 @@ id = "pillar-left"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.imaterial"
+material = "icicle.material:materials/pillar.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-1.4, 0.6, -1.2]
@@ -85,7 +85,7 @@ id = "pedestal-campfire"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.imaterial"
+material = "icicle.material:materials/pillar.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-5.8, 0.25, -2.5]
@@ -96,7 +96,7 @@ id = "pedestal-lightning"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.imaterial"
+material = "icicle.material:materials/pillar.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [5.8, 0.55, -2.5]
@@ -106,7 +106,7 @@ scale = [1.4, 1.1, 1.4]
 id = "fountain"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/fountain.ivfx"
+effect = "icicle.vfx:vfx/fountain.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -120,7 +120,7 @@ translation = [0.0, 0.15, 0.0]
 id = "vortex"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/vortex_ribbon.ivfx"
+effect = "icicle.vfx:vfx/vortex_ribbon.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -134,7 +134,7 @@ translation = [-2.9, 0.25, 0.4]
 id = "debris"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/debris.ivfx"
+effect = "icicle.vfx:vfx/debris.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -148,7 +148,7 @@ translation = [2.4, 2.3, 0.0]
 id = "campfire"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/campfire.ivfx"
+effect = "icicle.vfx:vfx/campfire.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -162,7 +162,7 @@ translation = [-5.8, 0.55, -2.5]
 id = "explosion"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/explosion.ivfx"
+effect = "icicle.vfx:vfx/explosion.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -176,7 +176,7 @@ translation = [0.0, 0.9, -4.8]
 id = "magic_portal"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/magic_portal.ivfx"
+effect = "icicle.vfx:vfx/magic_portal.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -190,7 +190,7 @@ translation = [-3.2, 0.4, -4.8]
 id = "weather_snow"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/weather_snow.ivfx"
+effect = "icicle.vfx:vfx/weather_snow.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -204,7 +204,7 @@ translation = [0.0, 5.6, -1.5]
 id = "lightning_arc"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/lightning_arc.ivfx"
+effect = "icicle.vfx:vfx/lightning_arc.vfx.toml"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0

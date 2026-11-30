@@ -21,6 +21,7 @@ export {
 export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";
 export {
   type AssetChange,
+  type AssetClaimant,
   type AssetContext,
   type AssetEntry,
   AssetEvent,
@@ -37,6 +38,7 @@ export {
   type Assets,
   AssetsResource,
   asset,
+  assetClaimants,
   assetPath,
   bakedAssetSource,
   type DefinedAssetKind,
@@ -47,11 +49,11 @@ export {
   longestClaim,
   memoryAssetSource,
   NotFoundError,
+  parseAsset,
   parseAssetRef,
+  splitEnding,
 } from "./asset.ts";
 export {
-  type AuthorAssetOptions,
-  authorAssetBytes,
   type BrokenAssetReason,
   type BrokenAssetRef,
   brokenAssetRefs,
@@ -63,12 +65,10 @@ export {
   type ExtractAssetResult,
   extractAsset,
   type GameMention,
-  gameCodeMentions,
   type MoveAssetResult,
   moveAsset,
   type ReloadedAsset,
   readAssetDocument,
-  rewriteStrings,
 } from "./asset-authoring.ts";
 export {
   type AssetReferrer,
@@ -251,6 +251,7 @@ export {
 export {
   type Applied,
   type AppliedOne,
+  animationClipSuffix,
   type Changes,
   type ComponentValues,
   createInspectionClient,
@@ -272,6 +273,7 @@ export {
   type InspectionMethods,
   type LogLevel,
   type LogRecord,
+  materialSuffix,
   type OpenRpcDocument,
   type PosePreviewState,
   type ProjectManifest,
@@ -284,7 +286,9 @@ export {
   type StepProfile,
   type StepProfileEntry,
   type StepProfileSpan,
+  sceneSuffix,
   startScenePath,
+  vfxSuffix,
   type WorldDetail,
   type WorldDifference,
   type WorldOp,
@@ -429,7 +433,7 @@ export {
 export { type TaskWorkerLifeline, taskWorkerDied } from "./task-pool.ts";
 export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
-export { parseDocument, parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
+export { parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
 export {
   angle2d,
   GlobalTransform,

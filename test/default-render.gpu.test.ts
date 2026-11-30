@@ -9,6 +9,7 @@ import {
   type Host,
   type InspectionClient,
   InspectionPlugin,
+  type JsonObject,
   memoryAssetSource,
   type PluginRef,
   replace,
@@ -16,6 +17,7 @@ import {
   SceneInstance,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import type { RenderFeature } from "@icicle-engine/gpu";
 import { encodePng, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
@@ -294,7 +296,7 @@ test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose
     height: 2,
     data: new Uint8Array([w, k, k, w].flat()),
   });
-  const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const toml = (value: unknown) => new TextEncoder().encode(tomlText(value as JsonObject));
   const sprite = (x: number, material?: string) => ({
     components: {
       "icicle.Sprite": {
@@ -322,21 +324,21 @@ test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose
         },
       },
       { id: "plain", ...sprite(-0.22) },
-      { id: "tinted", ...sprite(0.22, "icicle.material:tint.imaterial") },
+      { id: "tinted", ...sprite(0.22, "icicle.material:tint.material.toml") },
     ],
   };
   const { app, client, shot } = await start(
     {
       "checker.png": checker,
-      "tint.imaterial": json({
+      "tint.material.toml": toml({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 0.3, 0.1, 1] },
       }),
-      "sprites.iscene": json(scene),
+      "sprites.scene.toml": toml(scene),
     },
     [RenderPlugin, Path2dPlugin],
   );
-  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.iscene") }]);
+  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene.toml") }]);
   await settle(app);
 
   const plugins = app.registryReport().plugins.map((p) => p.name);

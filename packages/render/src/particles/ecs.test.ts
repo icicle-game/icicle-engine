@@ -108,12 +108,12 @@ rate = 20.0
     const plugin = definePlugin({
       name: "acme",
       requires: [TransformPlugin, VisibilityPlugin, RenderAssetsPlugin, ParticleEcsPlugin],
-      register: [memoryAssetSource("acme.files", { "spark.ivfx": vfxText })],
+      register: [memoryAssetSource("acme.files", { "spark.vfx.toml": vfxText })],
     });
     const app = createApp({ plugins: [plugin], mode });
     await app.start();
     if (!populate) return { app, e: 0 };
-    const effect = app.assets.load("icicle.vfx:spark.ivfx");
+    const effect = app.assets.load("icicle.vfx:spark.vfx.toml");
     await app.assets.settled();
     const e = app.world.spawn(
       [SceneId, "vfx-1"],

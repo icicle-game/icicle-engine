@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 test("host.create_app builds Apps of the same Scene on single, parallel and a third-party Executor; 30 frames step them to the same World Hash", async () => {
   await openProject({ root: "/test/swarm-project/" });
   const host = createInspectionClient(connect());
-  const scene = "assets/start.iscene";
+  const scene = "assets/start.scene.toml";
   const stepped = async (appId: string, executor: HostExecutor) => {
     const params = { appId, mode: "play", scene, paused: true, executor } as const;
     const created = await host.call("host.create_app", params);

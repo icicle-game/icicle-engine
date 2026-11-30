@@ -9,6 +9,7 @@ import {
   type Optional,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
@@ -44,16 +45,16 @@ async function open(gpu: GPU, width: number, height: number, scene: (app: App) =
   const images = new Map<string, RgbaImage>();
   const files = {
     "cube.glb": await cubeGlb(),
-    "gray.imaterial": JSON.stringify({
+    "gray.material.toml": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 0.5 },
     }),
-    "cut.imaterial": JSON.stringify({
+    "cut.material.toml": tomlText({
       shadingModel: "icicle.pbr@1",
       renderState: { alphaMode: "mask" },
       params: { baseColorFactor: [0.9, 0.1, 0.1, 0.2] },
     }),
-    "toon.imaterial": JSON.stringify({
+    "toon.material.toml": tomlText({
       shadingModel: "icicle.toon@1",
       params: {
         baseColorFactor: [0.3, 0.6, 0.9, 1],
@@ -114,7 +115,7 @@ export async function modeScene(gpu: GPU): Promise<ModeScene> {
           MeshRenderer,
           {
             mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
-            material: material ? assets.load(`icicle.material:${material}.imaterial`) : 0,
+            material: material ? assets.load(`icicle.material:${material}.material.toml`) : 0,
           },
         ],
         [Transform, { translation, rotation, scale }],

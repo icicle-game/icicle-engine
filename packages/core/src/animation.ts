@@ -43,7 +43,12 @@ import {
   restoreInvalidPreview,
 } from "./pose-preview-state.ts";
 import { resolveEntity } from "./prepared-write.ts";
-import { IcicleError, type JsonObject, type PosePreviewState } from "./protocol-client.ts";
+import {
+  animationClipSuffix,
+  IcicleError,
+  type JsonObject,
+  type PosePreviewState,
+} from "./protocol-client.ts";
 import { invalidParams } from "./protocol-error.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
@@ -60,7 +65,7 @@ import {
   writeMessages,
 } from "./system.ts";
 import { Time } from "./time.ts";
-import { parseDocument, tomlText } from "./toml.ts";
+import { parseToml, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { NO_ENTITY, shortestF32 } from "./value-codec.ts";
 import type { World } from "./world.ts";
@@ -210,7 +215,7 @@ function resolvePath(
 
 const utf8 = { encode: new TextEncoder(), decode: new TextDecoder() };
 
-/** The clip a `.ianim` document holds, its arrays checked so a broken file fails with why. */
+/** The clip a `.anim.toml` document holds, its arrays checked so a broken file fails with why. */
 function clipDocument(doc: unknown, path: string): AnimationClipData {
   const { channels } = (doc ?? {}) as { channels?: unknown };
   const arrays = (c: unknown) => {
@@ -224,16 +229,16 @@ function clipDocument(doc: unknown, path: string): AnimationClipData {
 }
 
 /**
- * The Asset Kind `icicle.animationClip`: the bytes `encodeAnimationClip` makes, or a `.ianim` file
- * holding an `AnimationClipData` as TOML or JSON text.
+ * The Asset Kind `icicle.animationClip`: the bytes `encodeAnimationClip` makes, or a `.anim.toml` file
+ * holding an `AnimationClipData` as TOML.
  */
 export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKind<AnimationClip>({
   id: "icicle.animationClip",
-  extensions: [".ianim"],
+  extensions: [animationClipSuffix],
   author: (json) => utf8.encode.encode(tomlText(json as JsonObject)),
   decode(source: Uint8Array, ctx: AssetContext): AnimationClip {
-    const bytes = endsIn(ctx.path.split("#", 1)[0] as string, ".ianim")
-      ? encodeAnimationClip(clipDocument(parseDocument(utf8.decode.decode(source)), ctx.path))
+    const bytes = endsIn(ctx.path, animationClipSuffix)
+      ? encodeAnimationClip(clipDocument(parseToml(utf8.decode.decode(source)), ctx.path))
       : source;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const length = view.getUint32(0, true);
@@ -911,7 +916,7 @@ const clipKeys = defineMethod({
 const clipChannels = defineMethod({
   id: "animation.clip_channels",
   summary:
-    "Reads a ready Animation Clip's Channels, by Target Id then Property Path: each one's interpolation, key times in seconds and values one key after another, as a .ianim file holds them; with at, also each one's value sampled at that second.",
+    "Reads a ready Animation Clip's Channels, by Target Id then Property Path: each one's interpolation, key times in seconds and values one key after another, as a .anim.toml file holds them; with at, also each one's value sampled at that second.",
   effect: "read",
   params: schema.object({ clip: schema.string(), at: schema.optional(schema.number()) }),
   result: schema.object({

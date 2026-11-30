@@ -4,6 +4,7 @@ import {
   longestClaim,
   type Nullable,
   type Optional,
+  splitEnding,
 } from "@icicle-engine/core";
 import type { AppSession } from "../app-session.ts";
 import type { CommandContext, QuickPickItem } from "../commands/registry.ts";
@@ -19,6 +20,8 @@ export interface AssetCatalogue {
    * the Importer's own id (a model's `icicle.gltf`); empty when nothing claims it.
    */
   kindOf(path: string): string;
+  /** A path up to its ending, and the ending: the longest one claimed, else from its last dot. */
+  split(path: string): [stem: string, ending: string];
   /**
    * The Asset an Asset Path stands for and its kind: an authored file's own, or the Scene an
    * imported model makes; a sub-Asset `file#mesh/Name` is of kind `icicle.mesh`.
@@ -100,6 +103,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
       return own;
     },
     kindOf,
+    split: (path) => splitEnding([...kinds, ...importers], path),
     assetOf(path) {
       const [file = path, sub] = path.split("#", 2);
       // shortcut: sub-Asset names start with their kind's last segment, as the glTF Importer names them.

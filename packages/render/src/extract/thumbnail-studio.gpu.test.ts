@@ -5,6 +5,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   serveInspection,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { ForwardPlusPlugin } from "./forward-plus-plugin.ts";
@@ -17,7 +18,7 @@ test("the transparent pixels around a white Material's Thumbnail are white, so i
     requires: [ForwardPlusPlugin],
     register: [
       memoryAssetSource("acme.files", {
-        "white.imaterial": JSON.stringify({
+        "white.material.toml": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { baseColorFactor: [1, 1, 1, 1], emissiveFactor: [8, 8, 8] },
         }),
@@ -36,7 +37,7 @@ test("the transparent pixels around a white Material's Thumbnail are white, so i
     },
   });
   await app.start();
-  const ref = "icicle.material:white.imaterial";
+  const ref = "icicle.material:white.material.toml";
   app.assets.load(ref);
   await app.assets.settled();
   app.step(1 / 60);

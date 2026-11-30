@@ -134,7 +134,7 @@ test("with no App open, a request without appId goes to the page that hosts the 
 });
 
 test("the dev server of a Project keeps its Endpoint File: the Relay's url and the Apps open to it, latest last, until it closes", async () => {
-  await writeFile(join(root, "project.iproject"), manifest);
+  await writeFile(join(root, "icicle.toml"), manifest);
   await serve();
   const file = join(root, ".icicle", "endpoint.json");
   const endpoint = async () => JSON.parse(await readFile(file, "utf8").catch(() => "null"));
@@ -151,7 +151,7 @@ test("the dev server of a Project keeps its Endpoint File: the Relay's url and t
 });
 
 test("a dev server that closes leaves the Endpoint File another server of the Project has written since", async () => {
-  await writeFile(join(root, "project.iproject"), manifest);
+  await writeFile(join(root, "icicle.toml"), manifest);
   const file = join(root, ".icicle", "endpoint.json");
   const url = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}")).url;
   await serve();
@@ -169,7 +169,7 @@ test("a change to code the Project's Game module imports reaches pages as icicle
   await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
   await writeFile(join(root, "src", "n.ts"), "export const n = 1;\n");
   await writeFile(join(root, "src", "other.ts"), "export const m = 1;\n");
-  await writeFile(join(root, "project.iproject"), manifest);
+  await writeFile(join(root, "icicle.toml"), manifest);
   const p = await page();
   // Loading the Game, as an App Worker does, puts it and its imports in the module graph.
   expect((await fetch(`${base}/src/game.ts`)).ok).toBe(true);
@@ -226,8 +226,8 @@ async function write(path: string, text: string) {
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
-  expect(await write("assets/scenes/main.iscene", "{}")).toEqual({ id: 1 });
-  expect(await readFile(join(root, "assets/scenes/main.iscene"), "utf8")).toBe("{}");
+  expect(await write("assets/scenes/main.scene.toml", "{}")).toEqual({ id: 1 });
+  expect(await readFile(join(root, "assets/scenes/main.scene.toml"), "utf8")).toBe("{}");
 });
 
 test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
@@ -261,9 +261,9 @@ async function list(dir: string) {
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
-  await write("assets/scenes/main.iscene", "{}");
+  await write("assets/scenes/main.scene.toml", "{}");
   await write("assets/a.png", "");
-  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.iscene"] });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.toml"] });
   expect(await list("missing")).toEqual({ id: 2, paths: [] });
   await symlink(dir, join(root, "link"));
   for (const path of ["..", dir, "link"]) {
@@ -340,7 +340,7 @@ test("a page deletes a file under the Project root through the Relay, which remo
 
 test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
   await writeFile(
-    join(root, "project.iproject"),
+    join(root, "icicle.toml"),
     'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
   );
   await write("content/assets/models/a.png", "a");
@@ -394,7 +394,7 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
 
 test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
   await writeFile(
-    join(root, "project.iproject"),
+    join(root, "icicle.toml"),
     'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./assets/"\n',
   );
   await mkdir(join(root, "assets", "tex"), { recursive: true });

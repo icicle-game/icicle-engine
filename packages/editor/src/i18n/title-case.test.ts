@@ -78,7 +78,7 @@ test("Sentence case capitalizes the first word, Panel names, acronyms and quoted
     "Requires a selection",
     "“Default” isn't a project.",
     "The GPU is lost.",
-    "Couldn't save “main.iscene”. Check that the folder is writable.",
+    "Couldn't save “main.scene.toml”. Check that the folder is writable.",
   ]) {
     expect(isSentenceCase(sentence), sentence).toBe(true);
   }
@@ -86,7 +86,7 @@ test("Sentence case capitalizes the first word, Panel names, acronyms and quoted
     "No Entities in this scene.",
     "requires a selection",
     "Open The Theme",
-    "Couldn't save “main.iscene”. check that the Folder is writable.",
+    "Couldn't save “main.scene.toml”. check that the Folder is writable.",
   ]) {
     expect(isSentenceCase(sentence), sentence).toBe(false);
   }

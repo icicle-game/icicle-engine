@@ -14,6 +14,7 @@ import {
   serveInspection,
   Transform,
   TransformPlugin,
+  tomlText,
 } from "@icicle-engine/core";
 import {
   builtinTheme,
@@ -43,7 +44,7 @@ const flat = (nodes: readonly EditorUiNode[]): EditorUiNode[] =>
 
 const { Shift: SHIFT, Control: CTRL } = InputModifier;
 
-const crate = JSON.stringify({
+const crate = tomlText({
   format: "icicle.scene@1",
   components: { "icicle.ChildOf": 1 },
   entities: [{ id: "Crate" }, { id: "Lid", components: { "icicle.ChildOf": { parent: "Crate" } } }],
@@ -57,7 +58,7 @@ async function sceneMain(more?: (main: App) => void): Promise<App> {
   const files = definePlugin({
     name: "test.files",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.iscene": crate }));
+      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene.toml": crate }));
     },
   });
   const main = await started(
@@ -81,7 +82,7 @@ async function sceneMain(more?: (main: App) => void): Promise<App> {
       spawn("lamp", "wall"),
     ],
   });
-  const scene = main.assets.load("icicle.scene:crate.iscene");
+  const scene = main.assets.load("icicle.scene:crate.scene.toml");
   main.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   more?.(main);
   await main.assets.settled();

@@ -385,7 +385,7 @@ function readLit(issues: VfxIssue[], v: unknown, path: string): boolean {
   return false;
 }
 
-/** Validates and normalizes a raw parsed TOML/JSON document into a `VfxEffect`. */
+/** Validates and normalizes a raw parsed document into a `VfxEffect`. */
 export function readVfxEffect(raw: unknown): VfxEffect {
   const issues: VfxIssue[] = [];
   if (!isRecord(raw)) {
@@ -844,7 +844,7 @@ const intArray = (len: number): JsonObject => ({
   maxItems: len,
 });
 
-/** Canonical JSON Schema for `.ivfx` TOML serialization and validation. */
+/** Canonical JSON Schema for `.vfx.toml` TOML serialization and validation. */
 export const vfxJsonSchema: JsonObject = {
   type: "object",
   required: ["format", "emitters"],

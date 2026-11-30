@@ -102,22 +102,22 @@ test("host.create_app with sceneFrom starts from another App's World, saved in m
 test("host.create_app fails at scene for a Project path that names no file, or no Scene", async () => {
   const root = await mkdtemp(join(tmpdir(), "icicle-"));
   onTestFinished(() => rm(root, { recursive: true }));
-  await writeFile(join(root, "bad.iscene"), "= 1");
+  await writeFile(join(root, "bad.scene.toml"), "= 1");
   await writeFile(
-    join(root, "lamp.iscene"),
+    join(root, "lamp.scene.toml"),
     'format = "icicle.scene@1"\n[[entities]]\nid = "lamp"\n',
   );
   host = await createAppHost({ game, root });
   const main = createInspectionClient(host.connect("main"));
   for (const [scene, kind] of [
-    ["gone.iscene", "icicle.unknown_name"],
-    ["bad.iscene", "icicle.invalid_params"],
+    ["gone.scene.toml", "icicle.unknown_name"],
+    ["bad.scene.toml", "icicle.invalid_params"],
   ] as const) {
     await expect(
       main.call("host.create_app", { appId: "play", mode: "play", scene }),
     ).rejects.toMatchObject({ kind, path: "scene", message: expect.stringContaining(scene) });
   }
-  await main.call("host.create_app", { appId: "play", mode: "play", scene: "lamp.iscene" });
+  await main.call("host.create_app", { appId: "play", mode: "play", scene: "lamp.scene.toml" });
   const { scene } = await createInspectionClient(host.connect("play")).call("scene.save");
   expect(scene?.entities.map((e) => e.id)).toEqual(["lamp"]);
 });
@@ -240,7 +240,7 @@ async function projectDir(
   const root = await directory();
   await writeFile(join(root, "game.js"), source);
   await writeFile(
-    join(root, "project.iproject"),
+    join(root, "icicle.toml"),
     'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
   );
   return root;
@@ -304,7 +304,7 @@ test("host.import_files copies files into a folder of the Project's asset root, 
   const root = await directory();
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
-    join(root, "project.iproject"),
+    join(root, "icicle.toml"),
     'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
   );
   const outside = await directory();
@@ -332,6 +332,23 @@ test("host.import_files copies files into a folder of the Project's asset root, 
   expect((await client.call("host.import_files", { paths: [crate], folder: "" })).imported).toEqual(
     [{ source: crate, path: "crate.png" }],
   );
+  const level = join(outside, "level.v2.scene.toml");
+  const settings = join(outside, "crate.png.import.toml");
+  await writeFile(level, "");
+  await writeFile(settings, "");
+  expect(
+    (
+      await client.call("host.import_files", {
+        paths: [level, level, settings, settings],
+        folder: "",
+      })
+    ).imported.map((i) => i.path),
+  ).toEqual([
+    "level.v2.scene.toml",
+    "level.v2-2.scene.toml",
+    "crate.png.import.toml",
+    "crate-2.png.import.toml",
+  ]);
   for (const folder of ["../elsewhere", "/abs"]) {
     await expect(
       client.call("host.import_files", { paths: [crate], folder }),
@@ -343,7 +360,7 @@ test("host.reveal shows a Project path in the system's file manager, and host.pi
   const root = await directory();
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
-    join(root, "project.iproject"),
+    join(root, "icicle.toml"),
     'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
   );
   await mkdir(join(root, "assets"));
@@ -446,18 +463,18 @@ test("a baked Project's Apps load every Scene under its asset root from its bake
     join(root, "baked/manifest.json"),
     JSON.stringify({
       format: "icicle.assetManifest@1",
-      assets: { "other.iscene": "00.bin", "gone.iscene": "01.bin" },
+      assets: { "other.scene.toml": "00.bin", "gone.scene.toml": "01.bin" },
     }),
   );
   await writeFile(join(root, "baked/00.bin"), sceneOf("baked"));
-  await writeFile(join(root, "assets/other.iscene"), sceneOf("source"));
+  await writeFile(join(root, "assets/other.scene.toml"), sceneOf("source"));
   host = await createAppHost({ game: root });
-  for (const scene of ["assets/other.iscene", join(root, "assets/other.iscene")]) {
+  for (const scene of ["assets/other.scene.toml", join(root, "assets/other.scene.toml")]) {
     await host.create({ appId: "play", mode: "play", scene });
     expect(await sceneIds("play")).toEqual(["baked"]);
     await host.dispose("play");
   }
-  for (const scene of ["assets/gone.iscene", "assets/none.iscene"]) {
+  for (const scene of ["assets/gone.scene.toml", "assets/none.scene.toml"]) {
     await expect(
       client("main").call("host.create_app", { appId: "play", mode: "play", scene }),
     ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "scene" });
@@ -465,7 +482,7 @@ test("a baked Project's Apps load every Scene under its asset root from its bake
   await host.close();
 
   host = await createAppHost({ game: root, assets: join(root, "assets") });
-  await host.create({ appId: "play", mode: "play", scene: "assets/other.iscene" });
+  await host.create({ appId: "play", mode: "play", scene: "assets/other.scene.toml" });
   expect(await sceneIds("play")).toEqual(["source"]);
 });
 

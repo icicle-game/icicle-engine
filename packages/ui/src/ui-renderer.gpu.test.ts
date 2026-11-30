@@ -11,6 +11,7 @@ import {
   RedrawRequest,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import {
   type BakedMesh,
@@ -65,16 +66,16 @@ const WorldUiAssetsPlugin = definePlugin({
   register: [
     memoryAssetSource("acme.uiFiles", {
       "panel.mesh": encodeBakedMesh(
-        makeTexturedQuadMesh("icicle.material:panel.imaterial", 1.2, 0.9),
+        makeTexturedQuadMesh("icicle.material:panel.material.toml", 1.2, 0.9),
       ),
       "occluder.mesh": encodeBakedMesh(
-        makeTexturedQuadMesh("icicle.material:occluder.imaterial", 0.55, 0.55),
+        makeTexturedQuadMesh("icicle.material:occluder.material.toml", 0.55, 0.55),
       ),
-      "panel.imaterial": JSON.stringify({
+      "panel.material.toml": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 1, 1, 1], baseColorTexture: "icicle.image:0" },
       }),
-      "occluder.imaterial": JSON.stringify({
+      "occluder.material.toml": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.05, 0.9, 0.1, 1] },
       }),

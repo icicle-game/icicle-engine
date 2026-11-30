@@ -73,10 +73,10 @@ test("punctuation takes the Face of the script run around it", () => {
 });
 
 test("in Chinese text quotes take the CJK Face even next to Latin letters", () => {
-  const zh = instances("无法保存“main.iscene”", { ...ui, lang: "zh-CN" });
+  const zh = instances("无法保存“main.scene.toml”", { ...ui, lang: "zh-CN" });
   expect([zh[4], zh.at(-1)]).toEqual([noto, noto]);
   expect(zh[5]).toBe(inter);
-  const en = instances("无法保存“main.iscene”", { ...ui, lang: "en" });
+  const en = instances("无法保存“main.scene.toml”", { ...ui, lang: "en" });
   expect([en[4], en.at(-1)]).toEqual([noto, inter]);
 });
 

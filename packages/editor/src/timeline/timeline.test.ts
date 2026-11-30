@@ -5,6 +5,7 @@ import {
   InputModifier,
   type JsonObject,
   targetId,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { type ProjectEditor, projectEditor } from "../project-editor.fixture.ts";
@@ -12,11 +13,11 @@ import type { EditorUiNode } from "../protocol.ts";
 import { frameAll, timeToX } from "./time.ts";
 
 const HIPS = targetId("Hips");
-const AUTHORED = "icicle.animationClip:moves.ianim";
+const AUTHORED = "icicle.animationClip:moves.anim.toml";
 const IMPORTED = "icicle.animationClip:walk.clip";
 
 /** A puppet with an animated Hips. */
-const puppet = JSON.stringify({
+const puppet = tomlText({
   format: "icicle.scene@1",
   components: { "icicle.Transform": 1, "icicle.AnimationTarget": 1 },
   entities: [
@@ -57,9 +58,9 @@ async function timeline(
   const editor = await projectEditor({}, host, 1600, {
     plugins: [AnimationPlugin],
     assets: {
-      "puppet.iscene": puppet,
+      "puppet.scene.toml": puppet,
       "walk.clip": encodeAnimationClip({ channels: moves.channels as never }),
-      "moves.ianim": JSON.stringify(moves),
+      "moves.anim.toml": tomlText(moves),
     },
   });
   await editor.main.call("world.apply", {
@@ -68,7 +69,7 @@ async function timeline(
         op: "spawn",
         sceneId: "dancer",
         components: {
-          "icicle.SceneInstance": { scene: "icicle.scene:puppet.iscene" },
+          "icicle.SceneInstance": { scene: "icicle.scene:puppet.scene.toml" },
           "icicle.AnimationPlayer": { clip: [player, null, null, null], weight: [1, 0, 0, 0] },
         },
       },
@@ -127,7 +128,7 @@ async function input(editor: ProjectEditor, ...events: JsonObject[]): Promise<vo
 }
 
 const fileTimes = async (editor: ProjectEditor) => {
-  const { json } = await editor.main.call("asset.read", { path: "moves.ianim" });
+  const { json } = await editor.main.call("asset.read", { path: "moves.anim.toml" });
   return (json as typeof moves).channels[0]?.times;
 };
 
@@ -145,7 +146,7 @@ test("the Timeline shows each channel of the selected entity's clip as a track n
   const editor = await timeline();
   const tracks = (await editor.nodes()).filter((n) => n.role === "listitem");
   expect(tracks.map((n) => n.name)).toEqual(["Hips · translation"]);
-  expect(await names(editor)).toContain("moves.ianim");
+  expect(await names(editor)).toContain("moves.anim.toml");
 });
 
 test("pressing and dragging on the ruler previews the pose at the frame under the pointer, and never writes the World's Scene", async () => {
@@ -212,7 +213,7 @@ test("Add Key keys the selected track at the playhead with the clip's value ther
   await editor.click({ rect: { ...track.rect, width: 40 } });
   await editor.run("timeline.add-key");
   await settle(editor);
-  const { json } = await editor.main.call("asset.read", { path: "moves.ianim" });
+  const { json } = await editor.main.call("asset.read", { path: "moves.anim.toml" });
   expect((json as typeof moves).channels[0]).toMatchObject({
     times: [0, 0.5, 1, 2],
     values: [0, 0, 0, 1, 0, 0, 2, 0, 0, 4, 0, 0],
@@ -326,7 +327,7 @@ test("a key deleted leaves the numbers of the others in the file as they were", 
   const times = [0, 1.1, 2];
   const channels = [{ ...moves.channels[0], times, values }];
   await editor.main.call("asset.write", {
-    path: "moves.ianim",
+    path: "moves.anim.toml",
     json: { ...moves, duration: 2, channels } as JsonObject,
   });
   await editor.frames(2, 0.3);
@@ -334,7 +335,7 @@ test("a key deleted leaves the numbers of the others in the file as they were", 
   await input(editor, pointer("down", await at(editor, 1.1)), pointer("up", await at(editor, 1.1)));
   await editor.run("timeline.delete-keys");
   await settle(editor);
-  const { json } = await editor.main.call("asset.read", { path: "moves.ianim" });
+  const { json } = await editor.main.call("asset.read", { path: "moves.anim.toml" });
   expect((json as typeof moves).channels[0]).toMatchObject({
     times: [0, 2],
     values: [0.1, 0.2, 0.3, 4.3, -0.6, 1e-3],
@@ -361,7 +362,7 @@ test("Space plays the preview from the playhead and pauses it again; playback lo
   expect(editor.sent.filter((m) => m.method === "animation.preview").length).toBe(count);
 });
 
-test("an imported clip is read-only until Make Editable copies it to a .ianim file the Animation Player then plays, which undo puts back", async () => {
+test("an imported clip is read-only until Make Editable copies it to a .anim.toml file the Animation Player then plays, which undo puts back", async () => {
   const editor = await timeline(IMPORTED);
   const command = (await editor.agent.call("editor.commands", {})).find(
     (c) => c.id === "timeline.delete-keys",
@@ -369,7 +370,7 @@ test("an imported clip is read-only until Make Editable copies it to a .ianim fi
   expect(command?.disabledReason).toBe("Imported clips are read-only");
   await editor.run("timeline.make-editable");
   await settle(editor);
-  const { json } = await editor.main.call("asset.read", { path: "walk.ianim" });
+  const { json } = await editor.main.call("asset.read", { path: "walk.anim.toml" });
   expect((json as typeof moves).channels[0]?.times).toEqual([0, 1, 2]);
   const slots = async () => {
     const { components } = await editor.main.call("world.get_components", {
@@ -378,18 +379,18 @@ test("an imported clip is read-only until Make Editable copies it to a .ianim fi
     });
     return (components["icicle.AnimationPlayer"] as { clip: string[] }).clip[0];
   };
-  expect(await slots()).toBe("icicle.animationClip:walk.ianim");
-  expect(await names(editor)).toContain("walk.ianim");
+  expect(await slots()).toBe("icicle.animationClip:walk.anim.toml");
+  expect(await names(editor)).toContain("walk.anim.toml");
   await editor.run("edit.undo");
   expect(await slots()).toBe(IMPORTED);
 });
 
 test("Make Editable numbers a name that is taken, and tells at once why a file cannot be written", async () => {
   const editor = await timeline(IMPORTED);
-  await editor.main.call("asset.write", { path: "walk.ianim", json: { channels: [] } });
+  await editor.main.call("asset.write", { path: "walk.anim.toml", json: { channels: [] } });
   await editor.run("timeline.make-editable");
   await settle(editor);
-  expect(await names(editor)).toContain("walk-2.ianim");
+  expect(await names(editor)).toContain("walk-2.anim.toml");
 
   let writes = 0;
   const refused = await timeline(IMPORTED, true, {
@@ -494,7 +495,7 @@ test("a clip another client gives the Animation Player shows without the Selecti
 /** Another client's edit of the clip's file: its middle key `at`. */
 const agentMoves = (editor: ProjectEditor, at: number) =>
   editor.main.call("asset.write", {
-    path: "moves.ianim",
+    path: "moves.anim.toml",
     json: { ...moves, channels: moves.channels.map((c) => ({ ...c, times: [0, at, 2] })) },
   });
 
@@ -524,7 +525,7 @@ test("a key let go over what another client wrote meanwhile tells so, shows that
   await settle(editor);
   expect(await fileTimes(editor)).toEqual([0, 0.5, 2]);
   expect((await editor.state()).toasts.map((t) => t.text)).toEqual([
-    "Couldn't save “moves.ianim”.",
+    "Couldn't save “moves.anim.toml”.",
   ]);
   expect((await editor.state()).undo.depth).toBe(0);
   expect(await editor.main.call("asset.info", { ref: AUTHORED })).not.toHaveProperty("previewed");
@@ -590,5 +591,5 @@ test("Assign Clip lists every Animation Clip of the Project by its name", async 
   const listed = (await editor.nodes()).filter(
     (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
   );
-  expect(listed.map((n) => n.name)).toEqual(["moves.ianim"]);
+  expect(listed.map((n) => n.name)).toEqual(["moves.anim.toml"]);
 });

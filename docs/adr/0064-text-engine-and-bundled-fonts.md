@@ -42,7 +42,7 @@
 | `mono` | JetBrains Mono → Noto Sans SC → 系统回退 | light | 无（`calt` 保持字体默认） |
 | `icon` | ADR-0065 构建的 `icicle-icons.ttf`，放在 `packages/text/fonts/`，没有回退 | none，亚像素档位固定为 0，不经 shaping（码点经 `itx_glyph_for` 直接得到 glyph id） | 无 |
 
-- **按脚本分段，按字簇回退**：先按 Unicode Script 把文字切成段，Common 与 Inherited 类字符并入前一段（在开头时并入后一段）。段的 Face 是回退链里第一个覆盖该段任一"强"字符的 Face。段内再按字素簇（`Intl.Segmenter`）取字：强字符簇取链里第一个覆盖整簇（Inherited 字符不计）的 Face，Common 字符簇先试段的 Face，它没有时才往后找；相邻同 Face 的字簇合成一个子段 shaping，字簇内部从不切开。所以 `“中文”` 的引号取 Noto 的全角字形，`Hello “world”` 的引号取 Inter 的；一段中文里只有 GB2312 以外的那个字换成系统回退字体，其余仍是 Noto Sans SC。`lang` 以 `zh` 开头时，`“”‘’…—·` 无论挨着什么都取 CJK Face，满足界面文案 ADR 对 zh-CN 标点的要求：`无法保存“main.iscene”` 的引号是全宽的。所有 Face 都缺的字画成主 Face 的 `.notdef`，并记进缺字表。
+- **按脚本分段，按字簇回退**：先按 Unicode Script 把文字切成段，Common 与 Inherited 类字符并入前一段（在开头时并入后一段）。段的 Face 是回退链里第一个覆盖该段任一"强"字符的 Face。段内再按字素簇（`Intl.Segmenter`）取字：强字符簇取链里第一个覆盖整簇（Inherited 字符不计）的 Face，Common 字符簇先试段的 Face，它没有时才往后找；相邻同 Face 的字簇合成一个子段 shaping，字簇内部从不切开。所以 `“中文”` 的引号取 Noto 的全角字形，`Hello “world”` 的引号取 Inter 的；一段中文里只有 GB2312 以外的那个字换成系统回退字体，其余仍是 Noto Sans SC。`lang` 以 `zh` 开头时，`“”‘’…—·` 无论挨着什么都取 CJK Face，满足界面文案 ADR 对 zh-CN 标点的要求：`无法保存“main.scene.toml”` 的引号是全宽的。所有 Face 都缺的字画成主 Face 的 `.notdef`，并记进缺字表。
 - **系统回退是 Host 的可选能力**：`Host.fontFallback?: (codePoint: number) => Promise<Optional<HostFontFile>>`，其中 `HostFontFile = { bytes: Uint8Array; index: number; name: string; path: string }`。
   - 只有 Desktop Host 实现它。Linux 上调 `fc-match -f '%{file}\n%{index}' 'sans-serif:charset=<hex>'`；Windows 上依次试 `msyh.ttc`、`msjh.ttc`、`YuGothR.ttc`、`malgun.ttf`、`seguisym.ttf`；macOS 上依次试 `PingFang.ttc`、`Hiragino Sans GB.ttc`、`AppleSDGothicNeo.ttc`、`Apple Symbols.ttf`。
   - Text Engine 遇到第一次缺的码点时，本帧照画 `.notdef`，同时异步请求回退。回退返回后，把那个 Face 追加到所有字族的链尾，作废含 `.notdef` 的 shaping 与排版缓存，并把 UI 树标脏。

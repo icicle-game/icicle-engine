@@ -7,6 +7,7 @@ import {
   SceneId,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -17,7 +18,7 @@ import { MeshRenderer } from "./mesh-renderer.ts";
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles. */
 const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.material.toml", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -43,7 +44,7 @@ async function start() {
     register: [
       memoryAssetSource("acme.files", {
         "square.mesh": encodeBakedMesh(square),
-        "grey.imaterial": JSON.stringify({
+        "grey.material.toml": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [0.5, 0.5, 0.5] },
         }),

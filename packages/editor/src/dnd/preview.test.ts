@@ -47,7 +47,9 @@ test("a preview of several items follows the first one's name with +N", () => {
   );
   expect(icons(assets)).toEqual(["scene"]);
   expect(texts(assets)).toEqual(["rock.glb"]);
-  const clip = preview(assetsPayload({ paths: ["moves.ianim"], kinds: ["icicle.animationClip"] }));
+  const clip = preview(
+    assetsPayload({ paths: ["moves.anim.toml"], kinds: ["icicle.animationClip"] }),
+  );
   expect(icons(clip)).toEqual(["animation"]);
 });
 

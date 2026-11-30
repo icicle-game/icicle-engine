@@ -7,6 +7,7 @@ import {
   memoryAssetSource,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
 import { camera3d } from "../extract/camera.ts";
@@ -33,18 +34,18 @@ const BenchmarkAssets = definePlugin({
   name: "acme.upscaleBenchmarkAssets",
   register: [
     memoryAssetSource("acme.upscaleBenchFiles", {
-      "fg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:fg.imaterial", 0.7)),
-      "bg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:bg.imaterial", 2.2)),
-      "accent.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:accent.imaterial", 0.45)),
-      "fg.imaterial": JSON.stringify({
+      "fg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:fg.material.toml", 0.7)),
+      "bg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:bg.material.toml", 2.2)),
+      "accent.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:accent.material.toml", 0.45)),
+      "fg.material.toml": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.95, 0.12, 0.08] },
       }),
-      "bg.imaterial": JSON.stringify({
+      "bg.material.toml": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.08, 0.32, 0.9] },
       }),
-      "accent.imaterial": JSON.stringify({
+      "accent.material.toml": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.15, 0.85, 0.3] },
       }),

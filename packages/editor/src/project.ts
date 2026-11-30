@@ -27,7 +27,7 @@ export interface OpenedProject {
   readonly vfxGraph?: Optional<LayoutStore>;
   /** `.icicle/editor/assets.toml`: the Assets Panel's folder, view and Thumbnail size. */
   readonly assets?: Optional<LayoutStore>;
-  /** `.icicle/editor/recovery.iscene`. */
+  /** `.icicle/editor/recovery.json`. */
   readonly recovery?: Optional<RecoveryStore>;
 }
 

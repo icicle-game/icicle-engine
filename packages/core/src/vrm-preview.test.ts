@@ -11,6 +11,7 @@ import {
   type ExpressionState,
   type IcicleError,
 } from "./protocol-client.ts";
+import { tomlText } from "./toml.ts";
 import { Expressions, VrmPlugin } from "./vrm.ts";
 
 const FACE = targetId("Face");
@@ -61,7 +62,7 @@ const talk: AnimationClipData = {
 };
 
 const instance = (vrm = "face.vrm") => ({
-  "icicle.SceneInstance": { scene: "icicle.scene:face.iscene" },
+  "icicle.SceneInstance": { scene: "icicle.scene:face.scene.toml" },
   "icicle.vrm.Model": { vrm: `icicle.vrm:${vrm}` },
 });
 
@@ -69,7 +70,7 @@ const instance = (vrm = "face.vrm") => ({
 async function faces(mode: AppMode = "edit", files: Record<string, string> = {}) {
   const source = memoryAssetSource("game.files", {
     "face.vrm": faceVrm,
-    "face.iscene": JSON.stringify(faceScene),
+    "face.scene.toml": tomlText(faceScene),
     "talk.clip": encodeAnimationClip(talk),
     ...files,
   });
@@ -202,8 +203,8 @@ test.each([
   } else if (how === "pose b") {
     await client.call("animation.preview", { entity: "b", clip: CLIP, time: 0 });
   } else if (how === "reload") {
-    await source.write?.("face.iscene", new TextEncoder().encode(JSON.stringify(faceScene)));
-    app.assets.reload("icicle.scene:face.iscene");
+    await source.write?.("face.scene.toml", new TextEncoder().encode(tomlText(faceScene)));
+    app.assets.reload("icicle.scene:face.scene.toml");
     await app.assets.settled();
   } else {
     await client.call("world.despawn_entity", { entity: "a/Face" });

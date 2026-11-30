@@ -15,7 +15,7 @@ import { invalidParams } from "./protocol-error.ts";
 import type { Registrable } from "./registry.ts";
 import { SceneId } from "./scene-id.ts";
 import { schema } from "./schema.ts";
-import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
+import { parseToml, TomlValueError, tomlText } from "./toml.ts";
 import {
   asInvalidParams,
   coverage,
@@ -175,7 +175,7 @@ const pasteComponents = defineMethod({
     const targets = entities.map((ref, i) => resolveEntity(w, ref, `entities[${i}]`));
     let doc: JsonValue;
     try {
-      doc = parseDocument(text);
+      doc = parseToml(text);
     } catch (e) {
       throw invalidParams("text", `is not a Component Snippet: ${(e as Error).message}`);
     }

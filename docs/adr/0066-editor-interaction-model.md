@@ -433,7 +433,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 **先就地，再状态栏，最后才 Toast。** 成功的直接操作不发消息——值变了、轮廓出现了，那就是反馈。
 
 1. **就地**：默认。改值、选择、落下、切换都以界面自身的变化为准。
-2. **状态栏回执**（ADR-0061 第 2 项）：效果在屏幕上看不见的命令写一条过去时回执（ADR-0063：`Saved main.iscene`、`Copied 3 entities`、`Undid Move`、`Theme: Basalt`）。显示 4 s（`delay.statusReceipt`），新的替换旧的，之后回到显示最新一条警告或错误日志；只做 `motion.hover` 的淡入淡出。耗时超过 300 ms 的命令在后台任务项显示进度（`Importing 3 of 12`，ADR-0061），不弹模态框、不转圈。
+2. **状态栏回执**（ADR-0061 第 2 项）：效果在屏幕上看不见的命令写一条过去时回执（ADR-0063：`Saved main.scene.toml`、`Copied 3 entities`、`Undid Move`、`Theme: Basalt`）。显示 4 s（`delay.statusReceipt`），新的替换旧的，之后回到显示最新一条警告或错误日志；只做 `motion.hover` 的淡入淡出。耗时超过 300 ms 的命令在后台任务项显示进度（`Importing 3 of 12`，ADR-0061），不弹模态框、不转圈。
 3. **Toast**：只用于（a）用户发起的操作失败（保存、导入、撤销冲突）；（b）用户必须知道的后台结果（导入有失败）；（c）ADR-0060 / ADR-0063 规定的回退提示（主题文件坏了、语言偏好非法）；（d）需要用户选择的事（`Force Undo`）。游戏自己的日志从不弹 Toast，只进 Console 与状态栏计数。
    - **位置**：Dock 区右下角，距右边 12、距状态栏 12（`x = W − 4 − 12 − 360`，底边 `H − 24 − 12`），新的在下、旧的往上推，间隔 8。
    - **外观**：宽 360，`surface.overlay`、`radius.md`、`elevation.mid`、1 px `border.default`、内边距 12；左侧 16 的状态图标（`status.*` 色），`text`（ADR-0063，`type.body` `text.primary`），`detail`（原样数据，`text.secondary`，最多 3 行）；最多两个动作（文字按钮，就是 Editor Command）；右上角 16 的关闭按钮。

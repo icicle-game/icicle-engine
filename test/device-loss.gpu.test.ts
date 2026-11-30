@@ -11,6 +11,7 @@ import {
   SceneInstance,
   serveInspection,
   Transform,
+  tomlText,
   worldHash,
 } from "@icicle-engine/core";
 import type { GpuSession, ViewFeature } from "@icicle-engine/gpu";
@@ -103,7 +104,7 @@ async function start(
       height: 2,
       data: new Uint8Array([w, k, w, k, k, w, k, w].flat()),
     }),
-    "tint.imaterial": JSON.stringify({
+    "tint.material.toml": tomlText({
       shadingModel: "icicle.unlit@1",
       params: { baseColorFactor: [1, 0.3, 0.1, 1] },
     }),
@@ -134,7 +135,7 @@ async function start(
       Sprite,
       {
         texture: assets.load("icicle.texture:checker.png"),
-        material: assets.load("icicle.material:tint.imaterial"),
+        material: assets.load("icicle.material:tint.material.toml"),
         size: [0.4, 0.2],
       },
     ],

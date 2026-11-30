@@ -136,7 +136,7 @@ const withFile = (o: LoadOptions, path: string, bytes: Uint8Array | string): Loa
 
 test.each<[string, (o: LoadOptions) => LoadOptions]>([
   ["the Importer's version", (o) => ({ ...o, importer: { ...o.importer, version: 2 } })],
-  ["the Import Settings", (o) => withFile(o, "x.pack.iimport", "scale = 2\n")],
+  ["the Import Settings", (o) => withFile(o, "x.pack.import.toml", "scale = 2\n")],
   ["a Material Mapper's version", (o) => ({ ...o, mappers: [{ ...mapper, version: 2 }] })],
   [
     "the Baked Data version of a kind it produces",
@@ -149,7 +149,7 @@ test.each<[string, (o: LoadOptions) => LoadOptions]>([
   const options: LoadOptions = {
     importer,
     files: memoryFiles(),
-    assets: { ...sourceFiles(), "x.pack.iimport": "scale = 1\n" },
+    assets: { ...sourceFiles(), "x.pack.import.toml": "scale = 1\n" },
     mappers: [mapper],
   };
   await loadAll(options);

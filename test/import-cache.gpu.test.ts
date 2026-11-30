@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Nullable } from "@icicle-engine/core";
+import { tomlText } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -31,11 +32,11 @@ const records = async () =>
 
 test("a second icicle run of the showcase loads its imports from the Import Cache, leaving it as it was, to the same World Hash", async () => {
   const dir = await mkdtemp(join(tmpdir(), "icicle-cache-"));
-  const script = join(dir, "cached.irun");
+  const script = join(dir, "cached.run.toml");
   const ref = "icicle.mesh:models/props.glb#mesh/Box";
   await writeFile(
     script,
-    JSON.stringify({
+    tomlText({
       format: "icicle.run@1",
       steps: [{ frame: 1, call: "asset.info", params: { ref }, expect: { cached: true } }],
     }),

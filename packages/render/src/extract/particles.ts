@@ -674,7 +674,7 @@ export type ParticleConfig = { readonly budget?: number };
 const configSchema = schema.object({ budget: schema.optional(budgetSchema) });
 
 /**
- * Full GPU Particle & VFX Plugin: registers `.ivfx` asset support, `ParticleSystem` /
+ * Full GPU Particle & VFX Plugin: registers `.vfx.toml` asset support, `ParticleSystem` /
  * `ParticleForceField` ECS components, GPU compute simulation & 3D/2D render features,
  * 4 Perf Counters, Inspection Protocol methods (`particles.stats`, `particles.preview`,
  * `particles.burst`), and automatic device-loss rebuild via `Renderer.onSession`.

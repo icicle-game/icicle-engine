@@ -11,6 +11,7 @@ import {
   SceneId,
   serveInspection,
   Transform,
+  tomlText,
   Update,
   worldHash,
 } from "@icicle-engine/core";
@@ -90,10 +91,15 @@ async function createTestApp(
 
 test("a ParticleSystem the Residency Budget has no room for draws nothing, warns once, and is drawn once there is room", async () => {
   const big = redVfxToml.replace("capacity = 64", "capacity = 4096");
-  const app = await createTestApp("play", { "big.ivfx": big, "red.ivfx": redVfxToml }, [], 0);
+  const app = await createTestApp(
+    "play",
+    { "big.vfx.toml": big, "red.vfx.toml": redVfxToml },
+    [],
+    0,
+  );
   const client = createInspectionClient(serveInspection(app));
   const [bigEffect, redEffect] = ["big", "red"].map((n) =>
-    app.assets.load(`icicle.vfx:${n}.ivfx`),
+    app.assets.load(`icicle.vfx:${n}.vfx.toml`),
   ) as [number, number];
   await app.assets.settled();
   const { cursor } = app.log.read();
@@ -112,8 +118,8 @@ test("a ParticleSystem the Residency Budget has no room for draws nothing, warns
   ).toEqual([
     [
       "icicle.particles.extract",
-      `Entity ${second} has no particles of icicle.vfx:red.ivfx: ${reason}`,
-      { entity: second, ref: "icicle.vfx:red.ivfx", reason },
+      `Entity ${second} has no particles of icicle.vfx:red.vfx.toml: ${reason}`,
+      { entity: second, ref: "icicle.vfx:red.vfx.toml", reason },
     ],
   ]);
 
@@ -127,10 +133,10 @@ test("an effect the Residency Budget has no room for all Emitters of takes room 
   const emitter = redVfxToml.slice(redVfxToml.indexOf("[[emitters]]"));
   const sized = (capacity: number) => emitter.replace("= 64", `= ${capacity}`);
   const effects = {
-    "two.ivfx": `format = "icicle.vfx@1"\n${sized(4000)}${sized(97).replace("sparks", "more")}`,
+    "two.vfx.toml": `format = "icicle.vfx@1"\n${sized(4000)}${sized(97).replace("sparks", "more")}`,
   };
   const app = await createTestApp("play", effects, [], 0);
-  const effect = app.assets.load("icicle.vfx:two.ivfx");
+  const effect = app.assets.load("icicle.vfx:two.vfx.toml");
   await app.assets.settled();
   app.world.spawn([Transform, {}], [ParticleSystem, { effect, seed: 7 }]);
   app.step(1 / 60);
@@ -158,10 +164,10 @@ test("scenes with no ParticleSystem add zero particle passes to RenderGraph", as
 });
 
 test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exposes stats/burst/counters, hot-reloads, and recovers device loss", async () => {
-  const app = await createTestApp("play", { "vfx/red.ivfx": redVfxToml });
+  const app = await createTestApp("play", { "vfx/red.vfx.toml": redVfxToml });
   const client = createInspectionClient(serveInspection(app));
 
-  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.ivfx");
+  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.vfx.toml");
   await app.assets.settled();
   app.world.spawn(...camera3d({ clearColor: [0, 0, 0, 1] }), [
     Transform,
@@ -228,9 +234,9 @@ test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exp
   ).toBe(true);
   app.world.despawn(camEnt);
 
-  // Hot-reload .ivfx via asset.preview (change color to bright green) and verify update.
+  // Hot-reload .vfx.toml via asset.preview (change color to bright green) and verify update.
   await client.call("asset.preview", {
-    ref: "icicle.vfx:vfx/red.ivfx",
+    ref: "icicle.vfx:vfx/red.vfx.toml",
     json: {
       format: "icicle.vfx@1",
       emitters: [
@@ -281,9 +287,9 @@ test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exp
 
 test("lit particles are drawn under the current Scene Lighting", async () => {
   const lit = redVfxToml.replace("[1.0, 0.1, 0.1, 1.0]", "[1.0, 1.0, 1.0, 1.0]");
-  const app = await createTestApp("play", { "lit.ivfx": `${lit}lit = true\n` });
+  const app = await createTestApp("play", { "lit.vfx.toml": `${lit}lit = true\n` });
   const client = createInspectionClient(serveInspection(app));
-  const effect = app.assets.load("icicle.vfx:lit.ivfx");
+  const effect = app.assets.load("icicle.vfx:lit.vfx.toml");
   await app.assets.settled();
   app.world.spawn(...camera3d({ clearColor: [0, 0, 0, 1] }), [
     Transform,
@@ -313,10 +319,10 @@ test("lit particles are drawn under the current Scene Lighting", async () => {
 });
 
 test("2D Render Path renders particles via icicle.particles.render2d", async () => {
-  const app = await createTestApp("play", { "vfx/red.ivfx": redVfxToml });
+  const app = await createTestApp("play", { "vfx/red.vfx.toml": redVfxToml });
   const client = createInspectionClient(serveInspection(app));
 
-  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.ivfx");
+  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.vfx.toml");
   await app.assets.settled();
   app.world.spawn(...camera2d({ clearColor: [0, 0, 0, 1] }), [
     Projection,
@@ -345,10 +351,10 @@ test("2D Render Path renders particles via icicle.particles.render2d", async () 
 });
 
 test("particles.preview scrubs particles in Edit Mode without mutating World Hash", async () => {
-  const app = await createTestApp("edit", { "vfx/red.ivfx": redVfxToml });
+  const app = await createTestApp("edit", { "vfx/red.vfx.toml": redVfxToml });
   const client = createInspectionClient(serveInspection(app));
 
-  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.ivfx");
+  const vfxHandle = app.assets.load("icicle.vfx:vfx/red.vfx.toml");
   await app.assets.settled();
   app.world.spawn(...camera3d({ clearColor: [0, 0, 0, 1] }), [
     Transform,
@@ -380,11 +386,11 @@ test("particles.preview scrubs particles in Edit Mode without mutating World Has
 
 test("a Texture and a Mesh that a playing effect draws with stay released once released", async () => {
   const files = {
-    "vfx/textured.ivfx": redVfxToml.replace(
+    "vfx/textured.vfx.toml": redVfxToml.replace(
       'mode = "billboard"',
       'mode = "billboard"\ntexture = "icicle.texture:spark.tex"',
     ),
-    "vfx/meshes.ivfx": redVfxToml.replace(
+    "vfx/meshes.vfx.toml": redVfxToml.replace(
       'mode = "billboard"',
       'mode = "mesh"\nmesh = "icicle.mesh:rock.mesh"',
     ),
@@ -401,7 +407,9 @@ test("a Texture and a Mesh that a playing effect draws with stay released once r
     }),
     "rock.mesh": encodeBakedMesh({
       bounds: new Float32Array([0, 0, 0, 1, 1, 0]),
-      sections: [{ material: "icicle.material:rock.imaterial", firstCluster: 0, clusterCount: 1 }],
+      sections: [
+        { material: "icicle.material:rock.material.toml", firstCluster: 0, clusterCount: 1 },
+      ],
       clusters: new Uint32Array([0, 0, 3, 1]),
       clusterBounds: new Float32Array(8),
       clusterVertices: new Uint32Array([0, 1, 2]),
@@ -410,7 +418,7 @@ test("a Texture and a Mesh that a playing effect draws with stay released once r
       normals: new Float32Array(Array.from({ length: 3 }, () => [0, 0, 1, 1, 0, 0, 1]).flat()),
       attributes: new Uint32Array(9),
     }),
-    "rock.imaterial": JSON.stringify({ shadingModel: "icicle.pbr@1" }),
+    "rock.material.toml": tomlText({ shadingModel: "icicle.pbr@1" }),
   };
   const refs = ["icicle.texture:spark.tex", "icicle.mesh:rock.mesh"];
   let releasing = false;
@@ -428,7 +436,7 @@ test("a Texture and a Mesh that a playing effect draws with stay released once r
   for (const effect of ["textured", "meshes"]) {
     app.world.spawn(
       [Transform, {}],
-      [ParticleSystem, { effect: app.assets.load(`icicle.vfx:vfx/${effect}.ivfx`) }],
+      [ParticleSystem, { effect: app.assets.load(`icicle.vfx:vfx/${effect}.vfx.toml`) }],
     );
   }
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 4] }]);

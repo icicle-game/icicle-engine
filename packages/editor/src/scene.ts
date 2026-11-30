@@ -1,4 +1,4 @@
-import { type Nullable, type Optional, schema } from "@icicle-engine/core";
+import { endsIn, type Nullable, type Optional, sceneSuffix, schema } from "@icicle-engine/core";
 import type { Call } from "./app-session.ts";
 import type { AssetCatalogue } from "./assets/catalogue.ts";
 import type {
@@ -68,9 +68,9 @@ function assetPathOf(path: Optional<string>, root: string): Optional<string> {
   return file?.startsWith(under) ? file.slice(under.length) : undefined;
 }
 
-/** An Asset Path of a Scene file the Editor may write: inside the asset root, ending in `.iscene`. */
+/** An Asset Path of a Scene file the Editor may write: inside the asset root. */
 const scenePath = (path: string) =>
-  /^[^\\/][^\\]*\.iscene$/i.test(path) && !path.split("/").includes("..");
+  endsIn(path, sceneSuffix) && !/^\/|\\/.test(path) && !path.split("/").includes("..");
 
 /**
  * The Project and the Scene the Editor edits in `main`: which file it came from, whether it has
@@ -118,8 +118,9 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   const askPath = (ctx: CommandContext) =>
     ctx.inputBox({
       placeholder: (m) => m.commands.sceneFileName,
-      value: scene?.path ?? "scenes/untitled.iscene",
-      validate: (text) => (scenePath(text) ? undefined : (m) => m.commands.sceneFileInvalid),
+      value: scene?.path ?? `scenes/untitled${sceneSuffix}`,
+      validate: (text) =>
+        scenePath(text) ? undefined : (m) => m.commands.sceneFileInvalid({ ending: sceneSuffix }),
     });
   /**
    * Whether to go on with what drops the Scene's changes: at once when it has none; else the user
@@ -155,7 +156,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   const needsChanges = () =>
     needsProject() ??
     (dirty() && scene?.path ? undefined : (m: Messages) => m.commands.requiresChanges);
-  const notScenePath = "must be the Asset Path of a .iscene file, such as scenes/main.iscene";
+  const notScenePath = `must be the Asset Path of a ${sceneSuffix} file, such as scenes/main${sceneSuffix}`;
   const path = schema.raw<string>({ type: "string" }, (value, at) =>
     typeof value === "string" && scenePath(value) ? undefined : { path: at, message: notScenePath },
   );

@@ -447,7 +447,7 @@ test("a rename in the Play App holds while playing, and after Stop the lock and 
 test("an Asset the Inspector shows stays when another client renames the selected Entity", async () => {
   const h = await projectEditor();
   await h.run("selection.set", { entities: ["cube"] });
-  await h.run("assets.select", { paths: ["scenes/main.iscene"] });
+  await h.run("assets.select", { paths: ["scenes/main.scene.toml"] });
   await h.frames(4);
   const named = async () =>
     (await h.nodes()).some((n) => n.role === "textbox" && n.name === "Name");
@@ -578,7 +578,7 @@ test("a collapsed card stays collapsed in the next session", async () => {
 test("with nothing selected the Inspector is titled with the open Scene's name", async () => {
   const h = await projectEditor();
   const heads = (await h.nodes()).filter((n) => n.id.includes("/inspector-head/"));
-  expect(heads.map((n) => n.name)).toContain("main.iscene");
+  expect(heads.map((n) => n.name)).toContain("main.scene.toml");
 });
 
 test("the header shows the icon the Hierarchy gives the Entity, and a card its Component's", async () => {

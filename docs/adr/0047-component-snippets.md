@@ -2,7 +2,7 @@
 
 Editor 要能把一个 Entity 上的 Component 复制到别的 Entity 上，包括在 Play App 里复制、粘到 Edit App 里。`world.get_components` 给出的 JSON 不能直接放进剪贴板：其中 Entity 字段是数值，只在一个 App 的一次运行里有效；它也分不出 f32 和整数，写不出和 Scene 文件同形的规范文本。所以复制粘贴是 Scene Plugin 的两个 Inspection Method。`scene.copy_components` 把一个 Entity 的若干 Component 写成**组件片段**：`format = "icicle.components@1"`，加一张 `versions` 版本表，再加 `components` 下每个 Component 一张表。值按 Scene 的规则编码：省略默认值，Entity 字段写 Scene Id，资产写引用字符串，匿名资产内联。`scene.paste_components` 读回片段，按版本迁移，在本 World 里解析 Scene Id，再对每个目标 Entity 的每个 Component 发一个 `insert`。已有的 Component 整个替换，未写出的字段回到默认值；没有的就添加，Required Component 照常补上。这些写入一次原子完成，并返回逆操作。
 
-片段的文本格式就是 Scene 文件的文本格式（ADR-0046），用同一个发射器写、同一个解析器读：`tomlText` 加上每个 Component 的 `sceneValueSchema`，读取用 `parseDocument`，所以 JSON 写的片段也能读。null 与空位的约定和 Scene 相同：含 Entity 的字段缺席表示无目标，数组空位写 `""`。全是默认值的 Component 和 Tag 写成空表；和 Scene 不同，被 Required 补上的 Component 也不省略。Scene 换格式，片段随之换。Editor 只负责把文本放进系统剪贴板、再取出来。agent 用同样两个方法，或者直接手写片段。
+片段的文本格式就是 Scene 文件的文本格式（ADR-0046），用同一个发射器写、同一个解析器读：`tomlText` 加上每个 Component 的 `sceneValueSchema`，读取用 `parseToml`，只认 TOML。null 与空位的约定和 Scene 相同：含 Entity 的字段缺席表示无目标，数组空位写 `""`。全是默认值的 Component 和 Tag 写成空表；和 Scene 不同，被 Required 补上的 Component 也不省略。Scene 换格式，片段随之换。Editor 只负责把文本放进系统剪贴板、再取出来。agent 用同样两个方法，或者直接手写片段。
 
 ## Considered Options
 

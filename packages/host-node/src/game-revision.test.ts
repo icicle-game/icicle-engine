@@ -53,7 +53,7 @@ await host.close();
 `;
 
 const files = {
-  "project.iproject": 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n',
+  "icicle.toml": 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n',
   "src/game.ts": `
 import { appendFileSync } from "node:fs";
 import { isMainThread } from "node:worker_threads";

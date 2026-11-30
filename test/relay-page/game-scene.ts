@@ -5,6 +5,7 @@ import {
   memoryAssetSource,
   type Plugin,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import {
   type BakedMesh,
@@ -20,7 +21,7 @@ import {
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a red PBR Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ material: "icicle.material:red.imaterial", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:red.material.toml", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -37,7 +38,7 @@ const game: Plugin = definePlugin({
   register: () => [
     memoryAssetSource("acme.files", {
       "square.mesh": encodeBakedMesh(square),
-      "red.imaterial": JSON.stringify({
+      "red.material.toml": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { baseColorFactor: [0.8, 0.1, 0.1, 1] },
       }),

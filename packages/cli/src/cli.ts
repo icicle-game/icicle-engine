@@ -31,8 +31,6 @@ import {
   type Flag,
   flagsUsage,
   loadGame,
-  type Migration,
-  migrateProject,
   parseAppInputs,
   projectInputs,
   runHeadless,
@@ -149,10 +147,6 @@ const commands: Readonly<Record<string, Command>> = {
     usage: ["<a.json> <b.json>", "Names the first frame two Run Results of --hash-every part at."],
     run: diff,
   },
-  migrate: {
-    usage: ["[projectDir]", "Converts a Project's older files to their current formats."],
-    run: migrate,
-  },
   bake: {
     usage: ["[projectDir] [flags]", "Bakes a Project for release, after vite build.", bakeFlags],
     run: bakeCommand,
@@ -263,29 +257,6 @@ async function diff(args: string[], io: Io): Promise<number> {
   const exitCode = result.frame === null ? 0 : 1;
   io.stdout.write(`${JSON.stringify({ ok: exitCode === 0, exitCode, ...result })}\n`);
   return exitCode;
-}
-
-/**
- * Converts a Project's JSON files to TOML ones, printing `old → new` per file, then the lines of
- * Game code that still mention an old name; exits 1 at the first file it cannot convert.
- */
-async function migrate(args: string[], io: Io): Promise<number> {
-  const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
-  const dir = projectDir(positionals) ?? ".";
-  let migration: Migration;
-  try {
-    migration = await migrateProject(dir);
-  } catch (e) {
-    io.stderr.write(`${(e as Error).message}\n`);
-    return 1;
-  }
-  const { moved, mentions } = migration;
-  const lines =
-    moved.length > 0 ? moved.map(([from, to]) => `${from} → ${to}`) : ["Nothing to migrate."];
-  if (mentions.length > 0)
-    lines.push("mentions:", ...mentions.map((m) => `  ${m.file}:${m.line}: ${m.text}`));
-  io.stdout.write(`${lines.join("\n")}\n`);
-  return 0;
 }
 
 /**

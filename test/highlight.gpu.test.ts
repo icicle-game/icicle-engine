@@ -14,6 +14,7 @@ import {
   SceneInstance,
   serveInspection,
   Transform,
+  tomlText,
   worldHash,
 } from "@icicle-engine/core";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
@@ -261,7 +262,7 @@ test("render.set_highlight with windows outlines only on the Views onto those Wi
 });
 
 const toon = (mode: string, width: number) =>
-  JSON.stringify({
+  tomlText({
     shadingModel: "icicle.toon@1",
     params: {
       baseColorFactor: [0.3, 0.6, 0.9, 1],
@@ -280,8 +281,8 @@ async function cubes(model?: ShadingModel) {
   const images = new Map<string, RgbaImage>();
   const files = {
     "cube.glb": await cubeGlb(),
-    "meters.imaterial": toon("worldCoordinates", 0.2),
-    "heights.imaterial": toon("screenCoordinates", 0.06),
+    "meters.material.toml": toon("worldCoordinates", 0.2),
+    "heights.material.toml": toon("screenCoordinates", 0.06),
   };
   const Scene = definePlugin({
     name: "acme",
@@ -309,7 +310,7 @@ async function cubes(model?: ShadingModel) {
         MeshRenderer,
         {
           mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
-          material: material ? assets.load(`icicle.material:${material}.imaterial`) : 0,
+          material: material ? assets.load(`icicle.material:${material}.material.toml`) : 0,
         },
       ],
       [Transform, { translation, scale }],

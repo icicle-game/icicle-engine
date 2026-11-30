@@ -8,6 +8,7 @@ import {
   memoryAssetSource,
   serveInspection,
   Transform,
+  tomlText,
 } from "@icicle-engine/core";
 import {
   type BakedMesh,
@@ -66,9 +67,9 @@ const IntegrationAssetsPlugin = definePlugin({
   register: [
     memoryAssetSource("acme.m4Files", {
       "world-panel.mesh": encodeBakedMesh(
-        makeTexturedQuadMesh("icicle.material:world-panel.imaterial", 1.1, 0.8),
+        makeTexturedQuadMesh("icicle.material:world-panel.material.toml", 1.1, 0.8),
       ),
-      "world-panel.imaterial": JSON.stringify({
+      "world-panel.material.toml": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 1, 1, 1], baseColorTexture: "icicle.image:0" },
       }),

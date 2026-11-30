@@ -24,7 +24,7 @@ test("copyProjectTemplate copies a template creating missing parents and skippin
   const base = await tempDir();
   const templates = join(base, "node_modules", "pkg", "templates");
   const files = [
-    "project.iproject",
+    "icicle.toml",
     "src/game.ts",
     ".icicle/tsconfig.json",
     "dist/bundle.js",
@@ -38,7 +38,7 @@ test("copyProjectTemplate copies a template creating missing parents and skippin
   const dest = join(base, "out", "nested", "my-game");
   const result = await copyProjectTemplate(templates, "tiny", dest);
   expect(result).toEqual({ ok: true, dir: dest });
-  expect((await readdir(dest)).sort()).toEqual(["project.iproject", "src"]);
+  expect((await readdir(dest)).sort()).toEqual(["icicle.toml", "src"]);
   expect(await readFile(join(dest, "src", "game.ts"), "utf8")).toBe("src/game.ts");
 });
 
@@ -47,7 +47,7 @@ test("copyProjectTemplate rejects unknown or escaping template names without cre
   const templates = join(base, "templates");
   await mkdir(join(templates, "3d"), { recursive: true });
   await mkdir(join(templates, "2d"), { recursive: true });
-  await writeFile(join(templates, "3d", "project.iproject"), "ok");
+  await writeFile(join(templates, "3d", "icicle.toml"), "ok");
 
   const target = join(base, "new-proj");
   for (const name of ["", ".", "..", "3D", "../templates/3d", "3d/../2d", join(templates, "3d")]) {
@@ -64,7 +64,7 @@ test("copyProjectTemplate rejects non-empty targets and allows existing empty di
   const base = await tempDir();
   const templates = join(base, "templates");
   await mkdir(join(templates, "3d"), { recursive: true });
-  await writeFile(join(templates, "3d", "project.iproject"), "template");
+  await writeFile(join(templates, "3d", "icicle.toml"), "template");
 
   const nonEmpty = join(base, "occupied");
   await mkdir(nonEmpty);
@@ -79,7 +79,7 @@ test("copyProjectTemplate rejects non-empty targets and allows existing empty di
   const empty = join(base, "empty");
   await mkdir(empty);
   expect(await copyProjectTemplate(templates, "3d", empty)).toEqual({ ok: true, dir: empty });
-  expect(await readFile(join(empty, "project.iproject"), "utf8")).toBe("template");
+  expect(await readFile(join(empty, "icicle.toml"), "utf8")).toBe("template");
 });
 
 test("multi-root template discovery skips non-project packages and turns monorepo examples into standalone Projects", async () => {
@@ -87,16 +87,16 @@ test("multi-root template discovery skips non-project packages and turns monorep
   const templates = join(base, "templates");
   const examples = join(base, "examples");
   await mkdir(join(templates, "3d"), { recursive: true });
-  await writeFile(join(templates, "3d", "project.iproject"), "t3d");
-  // Non-project example (has package.json, no project.iproject) is skipped.
+  await writeFile(join(templates, "3d", "icicle.toml"), "t3d");
+  // Non-project example (has package.json, no icicle.toml) is skipped.
   await mkdir(join(examples, "hello"), { recursive: true });
   await writeFile(join(examples, "hello", "package.json"), "{}");
-  // Project example (has both package.json and project.iproject) is included and sanitized on copy.
+  // Project example (has both package.json and icicle.toml) is included and sanitized on copy.
   const exFiles = [
-    "project.iproject",
+    "icicle.toml",
     "index.html",
     "src/game.ts",
-    "assets/scenes/main.iscene",
+    "assets/scenes/main.scene.toml",
     "package.json",
     "vite.config.ts",
     "tsconfig.json",
@@ -119,8 +119,8 @@ test("multi-root template discovery skips non-project packages and turns monorep
   expect(copied).toEqual({ ok: true, dir: dest });
   expect((await readdir(dest)).sort()).toEqual([
     "assets",
+    "icicle.toml",
     "index.html",
-    "project.iproject",
     "src",
     "tsconfig.json",
   ]);

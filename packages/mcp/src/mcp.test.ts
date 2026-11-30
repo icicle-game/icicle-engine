@@ -233,7 +233,7 @@ test("icicle_run runs a Run Script file in a fresh App and returns the Run Resul
   const mcp = await connectProject();
   const result = await mcp.callTool({
     name: "icicle_run",
-    arguments: { script: "checks.irun", seed: 3 },
+    arguments: { script: "checks.run.toml", seed: 3 },
   });
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toMatchObject({
@@ -284,7 +284,7 @@ test("readOnly rejects write and control methods before reaching the App, in cal
   expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
   // A read method's call that writes to a path is a write; its tool writes to the engine's own folder.
   for (const [method, params] of [
-    ["scene.save", { path: "readonly.iscene" }],
+    ["scene.save", { path: "readonly.scene.toml" }],
     ["render.screenshot", { path: "readonly.png" }],
   ] as const) {
     const saved = await call(method, params);
@@ -305,7 +305,7 @@ test("readOnly rejects write and control methods before reaching the App, in cal
   const write = await run("world.spawn_entity", { components: {} });
   expect(write.isError).toBe(true);
   expect(textOf(write)).toMatchObject({ kind: "icicle.forbidden" });
-  const save = await run("scene.save", { path: "readonly.iscene" });
+  const save = await run("scene.save", { path: "readonly.scene.toml" });
   expect(textOf(save)).toMatchObject({ kind: "icicle.forbidden" });
   const read = await run("world.hash", {});
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
@@ -375,7 +375,15 @@ async function servedApp(): Promise<Serving> {
 test("bin.ts stdio smoke: --mode, --seed and --scene build the started App and icicle_run's", {
   timeout: 20_000,
 }, async () => {
-  const mcp = await startBin([project, "--mode", "edit", "--seed", "9", "--scene", "probe.iscene"]);
+  const mcp = await startBin([
+    project,
+    "--mode",
+    "edit",
+    "--seed",
+    "9",
+    "--scene",
+    "probe.scene.toml",
+  ]);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });
   expect(textOf(await call("app.info"))).toMatchObject({ mode: "edit", seed: 9 });

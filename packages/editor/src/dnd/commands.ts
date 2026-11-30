@@ -8,6 +8,7 @@ import {
 import type { AppSession } from "../app-session.ts";
 import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
+import { baseName, fileOf } from "../paths.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { selectionOf } from "../selection/selection.ts";
 import { dropRecipe, uniqueSceneId, type Vec3 } from "./drop-recipes.ts";
@@ -71,7 +72,8 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
         const of = asset ? `, an Asset of kind ${asset.kind},` : "";
         throw new Error(`No Drop Recipe places "${path}"${of}; scenes, meshes and effects place.`);
       }
-      const sceneId = await uniqueSceneId(asset.path, (id) =>
+      const [stem] = assets.split(baseName(fileOf(asset.path)));
+      const sceneId = await uniqueSceneId(stem, (id) =>
         main.call("world.get_components", { entity: id, components: [] }).then(
           () => true,
           () => false,

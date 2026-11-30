@@ -53,7 +53,7 @@ type Schemas = {
 type Owner =
   | { readonly kind: "component"; readonly id: string; readonly entities: readonly string[] }
   | { readonly kind: "resource"; readonly id: string }
-  /** `id` is the Asset Path of a `.imaterial` file. */
+  /** `id` is the Asset Path of a `.material.toml` file. */
   | { readonly kind: "material"; readonly id: string };
 
 interface Bound {

@@ -23,7 +23,7 @@ export function isWriteTemp(path: string): boolean {
 
 /**
  * A file the Editor keeps of the Project at `dir` in `.icicle/editor/`, such as its Layout,
- * `layout.toml`, or the recovery save of an unsaved Scene, `recovery.iscene`.
+ * `layout.toml`, or the recovery save of an unsaved Scene, `recovery.json`.
  */
 export function projectEditorFile(
   dir: string,

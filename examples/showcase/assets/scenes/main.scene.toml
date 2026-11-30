@@ -49,7 +49,7 @@ halfExtents = [6.0, 0.1, 6.0]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/props.glb#mesh/Box"
-material = "icicle.material:materials/ground.imaterial"
+material = "icicle.material:materials/ground.material.toml"
 
 [entities.components."icicle.RigidBody"]
 kind = "static"
@@ -154,7 +154,7 @@ id = "badge"
 [entities.components."icicle.Sprite"]
 texture = "icicle.texture:textures/badge.png"
 size = [0.36, 0.36]
-material = "icicle.material:materials/badge.imaterial"
+material = "icicle.material:materials/badge.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-1.35, 0.65, 0.0]

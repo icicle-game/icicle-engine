@@ -13,7 +13,7 @@ const manifest = {
   format: "icicle.project@2" as const,
   game: "src/game.ts",
   assets: "assets",
-  startScene: "icicle.scene:scenes/main.iscene",
+  startScene: "icicle.scene:scenes/main.scene.toml",
   settings: { pixelsPerUnit: 100 },
 };
 
@@ -28,13 +28,15 @@ test.each([
   [{ ...manifest, game: undefined }, "game"],
   [{ ...manifest, assets: 3 }, "assets"],
   [{ ...manifest, game: "/abs/game.ts" }, "game"],
-  [{ ...manifest, startScene: "assets/scenes/main.iscene" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.material:scenes/main.iscene" }, "startScene"],
+  [{ ...manifest, startScene: "assets/scenes/main.scene.toml" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.material:scenes/main.scene.toml" }, "startScene"],
   [{ ...manifest, startScene: "icicle.scene:models/hero.glb#scene" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:scenes/main.iscene#a" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/main.scene.toml#a" }, "startScene"],
   [{ ...manifest, startScene: "icicle.scene:scenes/main.scene.json" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:../outside.iscene" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:/abs.iscene" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:../outside.scene.toml" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:/abs.scene.toml" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/.scene.toml" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/main.toml" }, "startScene"],
   [{ ...manifest, extra: true }, "extra"],
 ])("an invalid Project Manifest fails with icicle.invalid_input at the bad field", (json, path) => {
   expect(() => parseProjectManifest(json)).toThrow(
@@ -42,20 +44,8 @@ test.each([
   );
 });
 
-test("a Project Manifest in the older format fails with icicle.invalid_input naming icicle migrate", () => {
-  const old = { ...manifest, format: "icicle.project@1", startScene: "assets/scenes/main.iscene" };
-  expect(() => parseProjectManifest(old)).toThrow(
-    expect.objectContaining({
-      kind: "icicle.invalid_input",
-      path: "format",
-      message:
-        'Project Manifest format "icicle.project@1" is older than this engine\'s; convert the Project with `icicle migrate <dir>`.',
-    }),
-  );
-});
-
 test("the start Scene's Project path is its Asset Path under the asset root", () => {
-  expect(startScenePath(manifest)).toBe("assets/scenes/main.iscene");
+  expect(startScenePath(manifest)).toBe("assets/scenes/main.scene.toml");
   const { startScene: _, ...none } = manifest;
   expect(startScenePath(none)).toBeUndefined();
 });
@@ -67,7 +57,7 @@ test("a Project Manifest is written as canonical TOML and read back from it", ()
       'format = "icicle.project@2"',
       'game = "src/game.ts"',
       'assets = "assets"',
-      'startScene = "icicle.scene:scenes/main.iscene"',
+      'startScene = "icicle.scene:scenes/main.scene.toml"',
       "",
       "[settings]",
       "pixelsPerUnit = 100",
@@ -102,45 +92,47 @@ const assetManifest = (assets: Record<string, string>) =>
   JSON.stringify({ format: "icicle.assetManifest@1", assets });
 
 test("an opened Project that is not baked keeps its asset root and its Scene files", async () => {
-  const opened = await openProject("/p", filesOf({ "project.iproject": projectText(manifest) }));
+  const opened = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
   expect(opened).toMatchObject({ root: "/p", manifest, assets: "assets", baked: false });
-  expect(opened.sceneFile("assets/scenes/main.iscene")).toBe("assets/scenes/main.iscene");
+  expect(opened.sceneFile("assets/scenes/main.scene.toml")).toBe("assets/scenes/main.scene.toml");
 });
 
 test("a baked Project has baked/ for its asset root, and every Scene under its own asset root is the baked file", async () => {
   const files = {
-    "project.iproject": projectText({ ...manifest, assets: "./game/assets/" }),
+    "icicle.toml": projectText({ ...manifest, assets: "./game/assets/" }),
     "baked/manifest.json": assetManifest({
-      "scenes/main.iscene": "aa.bin",
-      "scenes/other.iscene": "bb.bin",
+      "scenes/main.scene.toml": "aa.bin",
+      "scenes/other.scene.toml": "bb.bin",
     }),
   };
   const opened = await openProject("/p", filesOf(files));
   expect(opened).toMatchObject({ assets: "baked", baked: true });
-  expect(opened.sceneFile("game/assets/scenes/main.iscene")).toBe("baked/aa.bin");
-  expect(opened.sceneFile("./game/x/../assets//scenes/other.iscene")).toBe("baked/bb.bin");
+  expect(opened.sceneFile("game/assets/scenes/main.scene.toml")).toBe("baked/aa.bin");
+  expect(opened.sceneFile("./game/x/../assets//scenes/other.scene.toml")).toBe("baked/bb.bin");
   for (const kept of [
-    "game/assets/scenes/new.iscene",
-    "scenes/main.iscene",
+    "game/assets/scenes/new.scene.toml",
+    "scenes/main.scene.toml",
     "game/assets/toString",
-    "../game/assets/scenes/main.iscene",
-    "/game/assets/scenes/main.iscene",
+    "../game/assets/scenes/main.scene.toml",
+    "/game/assets/scenes/main.scene.toml",
   ]) {
     expect(opened.sceneFile(kept)).toBe(kept);
   }
   // Its own asset root given instead, such as to bake it again.
   const source = await openProject("/p", filesOf(files), { baked: false });
   expect(source).toMatchObject({ assets: "./game/assets/", baked: false });
-  expect(source.sceneFile("game/assets/scenes/main.iscene")).toBe("game/assets/scenes/main.iscene");
+  expect(source.sceneFile("game/assets/scenes/main.scene.toml")).toBe(
+    "game/assets/scenes/main.scene.toml",
+  );
 });
 
 test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {
   await expect(openProject("/p", filesOf({}))).rejects.toMatchObject({
     kind: "icicle.invalid_input",
-    message: expect.stringContaining("/p/project.iproject"),
-    hint: expect.stringContaining("icicle migrate"),
+    message: expect.stringContaining("/p/icicle.toml"),
+    hint: "A Project directory holds icicle.toml.",
   });
-  const bad = { "project.iproject": projectText(manifest), "baked/manifest.json": "{" };
+  const bad = { "icicle.toml": projectText(manifest), "baked/manifest.json": "{" };
   await expect(openProject("http://h/p/", filesOf(bad))).rejects.toMatchObject({
     kind: "icicle.invalid_input",
     message: expect.stringContaining('"http://h/p/baked/manifest.json"'),
@@ -148,7 +140,7 @@ test("a Project without a readable Project Manifest or Asset Manifest fails with
   });
   // A baked/ that cannot be read is no Project without one.
   const down = (path: string) =>
-    path === "project.iproject" ? filesOf(bad)(path) : Promise.reject(new Error("EACCES"));
+    path === "icicle.toml" ? filesOf(bad)(path) : Promise.reject(new Error("EACCES"));
   await expect(openProject("/p", down)).rejects.toMatchObject({
     kind: "icicle.invalid_input",
     message: expect.stringContaining("EACCES"),
@@ -156,17 +148,17 @@ test("a Project without a readable Project Manifest or Asset Manifest fails with
 });
 
 test("a Scene file that is not there fails with icicle.unknown_name at scene, and one that cannot be read or parsed with icicle.invalid_params", async () => {
-  expect(await readScene("a.iscene", async () => 'format = "icicle.scene@1"\n')).toEqual({
+  expect(await readScene("a.scene.toml", async () => 'format = "icicle.scene@1"\n')).toEqual({
     format: "icicle.scene@1",
   });
   await expect(
-    readScene("a.iscene", () => Promise.reject(new NotFoundError("gone"))),
+    readScene("a.scene.toml", () => Promise.reject(new NotFoundError("gone"))),
   ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "scene" });
   for (const read of [async () => "format = \n", () => Promise.reject(new Error("gone"))]) {
-    await expect(readScene("a.iscene", read)).rejects.toMatchObject({
+    await expect(readScene("a.scene.toml", read)).rejects.toMatchObject({
       kind: "icicle.invalid_params",
       path: "scene",
-      message: expect.stringContaining('"a.iscene"'),
+      message: expect.stringContaining('"a.scene.toml"'),
     });
   }
 });

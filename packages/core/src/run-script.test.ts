@@ -11,6 +11,7 @@ import { Update } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import { defineSystem, res } from "./system.ts";
 import { Time } from "./time.ts";
+import { TomlSyntaxError } from "./toml.ts";
 
 const run = async (app: App, script: RunScript) =>
   createScriptRunner(app, script).runTo(Math.max(0, ...script.steps.map((s) => s.frame)));
@@ -227,7 +228,7 @@ target = { "$null" = true }
 items = [1, { "$null" = true }]
 `;
 
-test('a Run Script file writes null as { "$null" = true } and reads it back as null, from TOML or JSON', () => {
+test('a Run Script file writes null as { "$null" = true } and reads it back as null; JSON is no Run Script file', () => {
   const script: RunScript = {
     format: "icicle.run@1",
     steps: [
@@ -241,14 +242,7 @@ test('a Run Script file writes null as { "$null" = true } and reads it back as n
   };
   expect(runScriptText(script)).toBe(nullsToml);
   expect(readRunScript(nullsToml)).toEqual(script);
-  const json = {
-    format: "icicle.run@1",
-    steps: [{ frame: 1, call: "a", params: { x: { $null: true } } }],
-  };
-  expect(readRunScript(JSON.stringify(json))).toEqual({
-    format: "icicle.run@1",
-    steps: [{ frame: 1, call: "a", params: { x: null } }],
-  });
+  expect(() => readRunScript(JSON.stringify(script))).toThrow(TomlSyntaxError);
 });
 
 test("a null read from a Run Script file reaches the method as null, and an expected null demands null", async () => {

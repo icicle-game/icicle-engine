@@ -54,15 +54,15 @@ test("icicle editor without a Project starts on the Start Screen, makes a Projec
   });
   const made = join(games, "made");
   const templates = fileURLToPath(new URL("../../../templates/3d/", import.meta.url));
-  expect(await readFile(join(made, "project.iproject"), "utf8")).toBe(
-    await readFile(join(templates, "project.iproject"), "utf8"),
+  expect(await readFile(join(made, "icicle.toml"), "utf8")).toBe(
+    await readFile(join(templates, "icicle.toml"), "utf8"),
   );
   expect(await apps()).toEqual(["editor", "main"]);
   const saved = await rpc<{ scene: { entities: unknown[] } }>(main, "scene.save");
   expect(saved.scene.entities.length).toBeGreaterThan(0);
   expect(await rpc(editor, "editor.state")).toMatchObject({
     project: { path: made, name: "made" },
-    scene: { path: "scenes/main.iscene", dirty: false },
+    scene: { path: "scenes/main.scene.toml", dirty: false },
   });
   const recent = parseToml(await readFile(join(dir, "config", "editor", "recent.toml"), "utf8"));
   expect(recent).toMatchObject({ projects: [{ path: made }] });

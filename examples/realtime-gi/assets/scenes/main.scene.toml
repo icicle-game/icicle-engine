@@ -54,7 +54,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.imaterial"
+material = "icicle.material:materials/neutral.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, 0.0]
@@ -68,7 +68,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.imaterial"
+material = "icicle.material:materials/neutral.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 2.0, -3.1]
@@ -82,7 +82,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/red_wall.imaterial"
+material = "icicle.material:materials/red_wall.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-3.1, 2.0, 0.0]
@@ -96,7 +96,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/green_wall.imaterial"
+material = "icicle.material:materials/green_wall.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [3.1, 2.0, 0.0]
@@ -110,7 +110,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.imaterial"
+material = "icicle.material:materials/neutral.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 4.1, -2.0]
@@ -124,7 +124,7 @@ parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.imaterial"
+material = "icicle.material:materials/neutral.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 4.1, 2.0]
@@ -146,7 +146,7 @@ parent = "emissive-strips"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/emissive_strip.imaterial"
+material = "icicle.material:materials/emissive_strip.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-2.9, 3.4, -0.5]
@@ -160,7 +160,7 @@ parent = "emissive-strips"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/emissive_strip.imaterial"
+material = "icicle.material:materials/emissive_strip.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [2.9, 3.4, -0.5]
@@ -171,7 +171,7 @@ id = "moving-occluder"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/occluder.imaterial"
+material = "icicle.material:materials/occluder.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.6, -1.6]
@@ -187,7 +187,7 @@ id = "matte-sphere"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
-material = "icicle.material:materials/matte_orb.imaterial"
+material = "icicle.material:materials/matte_orb.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-1.65, 0.65, 0.4]
@@ -198,7 +198,7 @@ id = "chrome-sphere"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
-material = "icicle.material:materials/chrome.imaterial"
+material = "icicle.material:materials/chrome.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [1.65, 0.65, 0.4]

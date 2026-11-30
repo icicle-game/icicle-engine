@@ -14,6 +14,7 @@ import {
   serveInspection,
   stopDriver,
   Transform,
+  tomlText,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -31,7 +32,7 @@ import { VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.material.toml", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -77,11 +78,11 @@ async function start(size = 8, requires: readonly Plugin[] = [ForwardPlusPlugin]
     register: [
       memoryAssetSource("acme.files", {
         "square.mesh": encodeBakedMesh(square),
-        "grey.imaterial": JSON.stringify({
+        "grey.material.toml": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
-        "broken.imaterial": JSON.stringify({ shadingModel: "acme.broken@1" }),
+        "broken.material.toml": tomlText({ shadingModel: "acme.broken@1" }),
       }),
       broken,
     ],
@@ -251,7 +252,7 @@ test("with no Camera, render.set_view_override renders a View of the default 3D 
 
 test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shading Model's pipeline failed", async () => {
   const { app, mesh, render, client } = await start();
-  const material = app.assets.load("icicle.material:broken.imaterial");
+  const material = app.assets.load("icicle.material:broken.material.toml");
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
@@ -280,7 +281,7 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
 
 test("render.screenshot of a paused frame whose pipeline fails still returns, naming the pipeline and why it failed", async () => {
   const { app, mesh, render, client } = await start();
-  const material = app.assets.load("icicle.material:broken.imaterial");
+  const material = app.assets.load("icicle.material:broken.material.toml");
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
@@ -332,7 +333,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.
       },
       schema: {},
     });
-    const material = "icicle.material:clock.imaterial";
+    const material = "icicle.material:clock.material.toml";
     const Scene = definePlugin({
       name: "acme",
       requires: [VisibilityBufferPlugin],
@@ -342,7 +343,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.
             ...square,
             sections: [{ material, firstCluster: 0, clusterCount: 1 }],
           }),
-          "clock.imaterial": JSON.stringify({ shadingModel: "acme.clock@1" }),
+          "clock.material.toml": tomlText({ shadingModel: "acme.clock@1" }),
         }),
         clock,
       ],
@@ -458,10 +459,10 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
-            { material: "icicle.material:inked.imaterial", firstCluster: 0, clusterCount: 1 },
+            { material: "icicle.material:inked.material.toml", firstCluster: 0, clusterCount: 1 },
           ],
         }),
-        "inked.imaterial": JSON.stringify({
+        "inked.material.toml": tomlText({
           shadingModel: "icicle.toon@1",
           params: { outlineWidthMode: "screenCoordinates", outlineWidthFactor: 0.1 },
         }),

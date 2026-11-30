@@ -38,7 +38,7 @@ id = "floor"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/floor.imaterial"
+material = "icicle.material:materials/floor.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, -6.0]
@@ -49,7 +49,7 @@ id = "occluder-left"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/wall.imaterial"
+material = "icicle.material:materials/wall.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [-3.6, 1.4, 1.2]
@@ -60,7 +60,7 @@ id = "occluder-right"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/wall.imaterial"
+material = "icicle.material:materials/wall.material.toml"
 
 [entities.components."icicle.Transform"]
 translation = [3.6, 1.4, 1.2]

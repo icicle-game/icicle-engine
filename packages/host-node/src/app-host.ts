@@ -7,6 +7,7 @@ import {
   type AppMode,
   addressedDriver,
   appsChanged,
+  assetClaimants,
   createInspectionClient,
   drive,
   type HostApp,
@@ -691,7 +692,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     if (current.project) return current.project;
     if (current.base.game === undefined) throw noProject();
     throw new IcicleError("icicle.bad_state", "The App was served from a Game, not a Project.", {
-      hint: `Serve a Project directory, one with ${projectManifestFile}, to have a Project. ${noProjectManifestHint}`,
+      hint: `Serve a Project directory, one with ${projectManifestFile}, to have a Project.`,
     });
   };
   const methods = hostMethods({
@@ -700,7 +701,12 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     project: () => opened().manifest,
     importFiles: (params) => {
       const { root: projectRoot, manifest } = opened();
-      return importFiles(resolve(projectRoot, manifest.assets), params);
+      const main = table.get("main")?.app;
+      return importFiles(
+        resolve(projectRoot, manifest.assets),
+        params,
+        main && assetClaimants(main.registry),
+      );
     },
     ...(systemFiles && {
       async reveal({ path, root = "project" }) {

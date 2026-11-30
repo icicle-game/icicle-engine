@@ -1,4 +1,4 @@
-import { endsIn, type JsonObject, type Optional } from "@icicle-engine/core";
+import { endsIn, type JsonObject, materialSuffix, type Optional } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
@@ -22,9 +22,9 @@ const THUMBNAIL_DEBOUNCE = 150;
 /** Logical pixels a side of the preview; the Thumbnail is drawn at twice that. */
 export const PREVIEW_SIZE = 128;
 
-const isMaterialFile = (path: string) => endsIn(path, ".imaterial") && !path.includes("#");
+const isMaterialFile = (path: string) => endsIn(path, materialSuffix) && !path.includes("#");
 
-/** `icicle.material:materials/hero.imaterial` as `materials/hero.imaterial`, for a `.imaterial` file only. */
+/** `icicle.material:materials/hero.material.toml` as `materials/hero.material.toml`, for a `.material.toml` file only. */
 export function materialFile(ref: unknown): Optional<string> {
   if (typeof ref !== "string" || !ref.startsWith("icicle.material:")) return undefined;
   const path = ref.slice("icicle.material:".length);
@@ -67,7 +67,7 @@ export interface MaterialFilesOptions {
 }
 
 /**
- * The `.imaterial` files the Inspector edits, each a document of the edited App's, and the one it
+ * The `.material.toml` files the Inspector edits, each a document of the edited App's, and the one it
  * shows drawn on a sphere by `render.thumbnail`, again once edits pause.
  */
 export function createMaterialFiles(options: MaterialFilesOptions) {
@@ -76,7 +76,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
   const documents = createAssetDocuments<JsonObject>({
     main,
     kind: "icicle.material",
-    extension: ".imaterial",
+    extension: materialSuffix,
     async decode(_, json) {
       ({ models } = await main.once("render.shading_models"));
       return json as JsonObject;
