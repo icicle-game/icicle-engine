@@ -28,7 +28,7 @@ call = "world.apply"
 
 [steps.params]
 ops = [
-  { op = "mutate", entity = "dancer", components = { "icicle.AnimationPlayer" = { clip = { 1 = "icicle.animationClip:models/dancer.glb#animation/Hop" }, time = { 1 = 0 }, weight = { 0 = 0, 1 = 1 } } } },
+  { op = "mutate", entity = "dancer", components = { "icicle.AnimationPlayer" = { clip = { 1 = "icicle.animationClip:bbtatkkre9#animation/Hop" }, time = { 1 = 0 }, weight = { 0 = 0, 1 = 1 } } } },
 ]
 
 [[steps]]

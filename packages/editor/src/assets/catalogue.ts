@@ -1,6 +1,7 @@
 import {
   type InspectionMethods,
   importSettingsSuffix,
+  isAssetId,
   longestClaim,
   type Nullable,
   type Optional,
@@ -8,7 +9,7 @@ import {
 } from "@icicle-engine/core";
 import type { AppSession } from "../app-session.ts";
 import type { CommandContext, QuickPickItem } from "../commands/registry.ts";
-import { refPath } from "../paths.ts";
+import { fileOf } from "../paths.ts";
 import { type KindLook, kindLook } from "./looks.ts";
 
 /** The edited App's Assets: its Project's files, what claims each and what it imports to. */
@@ -29,6 +30,13 @@ export interface AssetCatalogue {
    * imported model makes; a sub-Asset `file#mesh/Name` is of kind `icicle.mesh`.
    */
   assetOf(path: string): Optional<{ readonly kind: string; readonly path: string }>;
+  /**
+   * The Asset Path of what `ref` refers to, with its `#` name; nothing when no file has its Asset Id
+   * or it has none, as an Asset made in memory.
+   */
+  pathOf(ref: string): Optional<string>;
+  /** The reference to the Asset of `kind` at `path`, by its file's Asset Id once it has one. */
+  refOf(kind: string, path: string): string;
   /** A reference to every Asset of `kind` there is now, packages' too. */
   refsOf(kind: string): Promise<string[]>;
   /** The Project's own files as a Quick Pick lists them, all or those of one kind. */
@@ -59,6 +67,9 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
   let importers: InspectionMethods["asset.importers"]["result"]["importers"] = [];
   let all: readonly string[] = [];
   let own: readonly string[] = [];
+  /** Asset Ids by path, and the other way round. */
+  let ids: ReadonlyMap<string, string> = new Map();
+  let paths: ReadonlyMap<string, string> = new Map();
   let cursor: Optional<number>;
   let pulling: Optional<Promise<void>>;
   /** Counts the Apps that were replaced, so what was read of one is dropped. */
@@ -70,9 +81,15 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
   };
   main.onReplaced(forget);
 
-  function listed(paths: readonly string[], changed: readonly string[]) {
-    all = paths;
-    own = paths.filter((p) => !p.startsWith("@") && !p.endsWith(importSettingsSuffix));
+  function listed(
+    { files }: InspectionMethods["asset.list"]["result"],
+    changed: readonly string[],
+  ) {
+    all = files.map((f) => f.path);
+    own = all.filter((p) => !p.startsWith("@") && !p.endsWith(importSettingsSuffix));
+    const known = files.flatMap((f) => (f.id === undefined ? [] : [[f.path, f.id] as const]));
+    ids = new Map(known);
+    paths = new Map(known.map(([path, id]) => [id, path]));
     for (const fn of listeners) fn(changed);
   }
 
@@ -89,7 +106,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
     ({ kinds } = claims);
     ({ importers } = imports);
     ({ cursor } = changes);
-    if (list) listed(list.paths, changes.paths);
+    if (list) listed(list, changes.paths);
   }
 
   function kindOf(path: string): string {
@@ -121,14 +138,24 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
       const made = importer?.produces[0];
       return made === undefined ? undefined : { kind: made, path };
     },
+    pathOf(ref) {
+      const target = ref.slice(ref.indexOf(":") + 1);
+      const file = fileOf(target);
+      const path = isAssetId(file) ? paths.get(file) : file;
+      return path ? path + target.slice(file.length) : undefined;
+    },
+    refOf(kind, path) {
+      const file = fileOf(path);
+      return `${kind}:${ids.get(file) ?? file}${path.slice(file.length)}`;
+    },
     async refsOf(kind) {
       await catalogue.pull();
       const refs = await Promise.all(
         all.map(async (path): Promise<string[]> => {
-          if (longestClaim(kinds, path)?.id === kind) return [`${kind}:${path}`];
+          if (longestClaim(kinds, path)?.id === kind) return [catalogue.refOf(kind, path)];
           if (!longestClaim(importers, path)?.produces.includes(kind)) return [];
           const file = await call("asset.file", { path }).catch(() => ({ assets: [] }));
-          return file.assets.filter((a) => a.kind === kind).map((a) => `${kind}:${a.path}`);
+          return file.assets.filter((a) => a.kind === kind).map((a) => a.ref);
         }),
       );
       return refs.flat();
@@ -151,7 +178,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
         ...(current !== null && { activeId: current }),
         items: [
           { id: "", label: (m) => m.inspector.none, value: null },
-          ...refs.map((ref) => ({ id: ref, label: refPath(ref), value: ref })),
+          ...refs.map((ref) => ({ id: ref, label: catalogue.pathOf(ref) ?? ref, value: ref })),
         ],
       });
     },
@@ -166,13 +193,14 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
     },
     async relist() {
       const at = era;
-      const { paths } = await call("asset.list");
-      if (at === era) listed(paths, []);
+      const list = await call("asset.list");
+      if (at === era) listed(list, []);
     },
     reset() {
       forget();
       all = [];
       own = [];
+      ids = paths = new Map();
     },
   };
   return catalogue;

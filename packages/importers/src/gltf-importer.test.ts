@@ -270,6 +270,7 @@ test("asset.file and asset.info expose an imported Clip with each Channel's Targ
   app.step(0);
   const client = createInspectionClient(serveInspection(app));
   expect((await client.call("asset.file", { path: "rig.glb" })).assets).toContainEqual({
+    ref,
     path,
     kind: "icicle.animationClip",
     state: "ready",
@@ -836,7 +837,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   ]);
   // The remapped Material is still imported, so what refers to it keeps working.
   expect(result.assets["material/Red"]).toBeDefined();
-  expect(gltfImporter.version).toBe(10);
+  expect(gltfImporter.version).toBe(11);
   expect(gltfImporter.remap?.("material/Red", "icicle.material:m.material.toml")).toEqual({
     materials: { Red: "icicle.material:m.material.toml" },
   });
@@ -855,6 +856,20 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   await expect(run(bad, "props/panel.glb")).rejects.toThrow(
     'are invalid: materials.Red must be an "icicle.material" reference or ""',
   );
+});
+
+test("of Assets with one name the first keeps it and later ones get a suffix no other has", async () => {
+  const doc = quadAndTriangle();
+  for (const name of ["Red.1", "Red", ""]) doc.createMaterial(name);
+  const result = await run({ "panel.glb": await glb(doc) }, "panel.glb");
+  const materials = Object.keys(result.assets).filter((n) => n.startsWith("material/"));
+  expect(materials.sort()).toEqual([
+    "material/4",
+    "material/Glow",
+    "material/Red",
+    "material/Red.1",
+    "material/Red.2",
+  ]);
 });
 
 test("a VRM carries its skin and Morph Target streams, Outline Normals and its raw VRM JSON with node Scene Ids and Material references", async () => {

@@ -5,6 +5,7 @@ import {
   type AssetManifest,
   type AssetStore,
   AssetsResource,
+  type BrokenAssetRef,
   brokenAssetRefs,
   createApp,
   IcicleError,
@@ -22,11 +23,24 @@ export interface BakeResult {
   readonly assets: number;
 }
 
-const reasons = {
+const reasons: Record<BrokenAssetRef["reason"], string> = {
+  unknown_kind: "names no registered Asset Kind",
+  unknown_id: "names an Asset Id no file has",
+  duplicate_id: "is an Asset Id several files have",
+  path_ref: "names a file by its path",
   missing_file: "names a missing file",
   missing_asset: "names an Asset its file does not make",
-  unknown_kind: "names no registered Asset Kind",
-} as const;
+  wrong_kind: "names an Asset of another kind",
+};
+
+/** A broken reference in a line: where it is, why it is broken, and what would mend it. */
+export function brokenRefText(b: BrokenAssetRef): string {
+  const at = b.line === undefined ? b.file : `${b.file}:${b.line}`;
+  const path = b.path === undefined || b.ref.includes(b.path) ? "" : ` (${b.path})`;
+  const others = b.candidates?.length ? `: ${b.candidates.join(", ")}` : "";
+  const fix = b.fix === undefined ? "" : `; write "${b.fix}"`;
+  return `${at}: "${b.ref}"${path} ${reasons[b.reason]}${others}${fix}.`;
+}
 
 /**
  * Bakes the Project at `dir` for release. Builds its App without starting it, so no GPU is needed,
@@ -55,8 +69,7 @@ export async function bake(
   try {
     const broken = await brokenAssetRefs(app);
     if (broken.length > 0) {
-      const problems = broken.map((b) => `${b.file}: "${b.ref}" ${reasons[b.reason]}.`);
-      return { problems, assets: 0 };
+      return { problems: broken.map(brokenRefText), assets: 0 };
     }
     const store = app.world.resource(AssetsResource) as AssetStore;
     const files = (await fileAssetSource("icicle.files", assets).list?.()) ?? [];
@@ -92,6 +105,13 @@ export async function bake(
       }
     }
     if (problems.length > 0) return { problems, assets: 0 };
+    const packed = [...new Set(Object.keys(written).map((p) => p.split("#", 1)[0] as string))];
+    const ids = Object.fromEntries(
+      packed.sort().flatMap((file) => {
+        const id = store.ids.idOf(file);
+        return id === undefined ? [] : [[file, id]];
+      }),
+    );
     const sorted = Object.fromEntries(Object.entries(written).sort(([a], [b]) => (a < b ? -1 : 1)));
     const sortedChunks = Object.fromEntries(
       Object.entries(writtenChunks).sort(([a], [b]) => (a < b ? -1 : 1)),
@@ -99,6 +119,7 @@ export async function bake(
     const manifest: AssetManifest = {
       format: "icicle.assetManifest@1",
       assets: sorted,
+      ids,
       ...(Object.keys(sortedChunks).length > 0 && { chunks: sortedChunks }),
     };
     await writeWhole(

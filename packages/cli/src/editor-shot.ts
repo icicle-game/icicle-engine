@@ -40,6 +40,10 @@ import { uiScaleOf } from "./launch.ts";
 import { projectSession, shippedTemplates, startTemplates } from "./project-session.ts";
 import { themeIds } from "./theme.ts";
 
+/** The Asset Paths of the files in `main`. */
+const filesOf = async (main: InspectionClient) =>
+  (await main.call("asset.list", {})).files.map((f) => f.path);
+
 /** The 3D Project Template, which `--demo` shoots. */
 export const demoProject: string = fileURLToPath(new URL("../../../templates/3d", import.meta.url));
 
@@ -130,7 +134,7 @@ const states: Readonly<
    */
   async "vfx-graph"(editor, main) {
     await editor.call("editor.run_command", { id: "layout.apply", args: { id: "vfx" } });
-    const paths = (await main.call("asset.list", {})).paths.filter((p) => p.endsWith(vfxSuffix));
+    const paths = (await filesOf(main)).filter((p) => p.endsWith(vfxSuffix));
     const docs = await Promise.all(paths.map((path) => main.call("asset.read", { path })));
     const path = paths[docs.findIndex((d) => JSON.stringify(d.json).includes("subEmitter"))];
     if (paths[0] === undefined) {
@@ -298,7 +302,7 @@ const states: Readonly<
   },
   /** The Inspector on the Project's first Material file, once its preview has been drawn. */
   async material(editor, main) {
-    const { paths } = await main.call("asset.list", {});
+    const paths = await filesOf(main);
     const path = paths.find((p) => p.endsWith(materialSuffix));
     if (path === undefined) {
       throw new IcicleError(
@@ -379,7 +383,7 @@ const states: Readonly<
   },
   /** The Assets Panel open on the Project's first folder, with time for main to draw its Thumbnails. */
   async assets(editor, main) {
-    const { paths } = await main.call("asset.list", {});
+    const paths = await filesOf(main);
     const first = paths.find((p) => p.includes("/") && !p.startsWith("@"));
     await editor.call("editor.run_command", {
       id: "assets.open",

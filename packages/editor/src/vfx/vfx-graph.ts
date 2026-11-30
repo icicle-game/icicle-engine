@@ -1308,20 +1308,27 @@ export function createVfxGraph(options: VfxGraphOptions) {
       case "text":
         return fields.text(ctx, { key, label, value: String(value ?? ""), onEdit: onEdit() });
       case "asset": {
+        const { assets } = options;
         const ref = typeof value === "string" && value !== "" ? value : null;
+        const path = ref === null ? undefined : assets.pathOf(ref);
         const pick = onEdit<Nullable<string>>();
         return fields.asset(ctx, {
           key,
           label,
           assetKind: param.assetKind ?? "",
           value: ref,
-          text: ref ? assetText(ref) : ctx.msg.inspector.none,
+          text:
+            path !== undefined
+              ? assetText(path)
+              : ref
+                ? ctx.msg.inspector.missing
+                : ctx.msg.inspector.none,
           onEdit: pick,
           async onPick(anchor) {
             const from = registry?.context("button", true);
             if (!from) return;
             const kind = param.assetKind ?? "";
-            const picked = await options.assets.pick(from, kind, { current: ref, anchor });
+            const picked = await assets.pick(from, kind, { current: ref, anchor });
             // The runtime reads an empty reference as none.
             if (picked !== undefined) void pick({ phase: "set", apply: () => picked ?? "" });
           },

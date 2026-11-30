@@ -20,8 +20,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+const SCENE = "scene1aaaa";
+const PAIR = "wards1aaaa";
 const scene = (...refs: string[]) =>
   [
+    `id = "${SCENE}"`,
     'format = "icicle.scene@1"',
     'components = { "game.Label" = 1 }',
     ...refs.flatMap((ref, i) => [
@@ -39,7 +42,7 @@ async function project(root: string, assets: Record<string, string> = {}) {
     format: "icicle.project@2",
     game: "src/game.ts",
     assets: "assets",
-    startScene: "icicle.scene:scenes/main.scene.toml",
+    startScene: `icicle.scene:${SCENE}`,
   } as const;
   const files = {
     "icicle.toml": projectText(manifest),
@@ -54,14 +57,16 @@ async function project(root: string, assets: Record<string, string> = {}) {
 
 const assets = {
   "words.pair": "hello|world",
-  [`words.pair${importSettingsSuffix}`]: "fail = false\n",
+  [`words.pair${importSettingsSuffix}`]: `id = "${PAIR}"\nfail = false\n`,
   "notes.txt": "plain",
   "scenes/main.scene.toml": scene(
-    "game.text:words.pair#left",
-    "game.text:words.pair#right",
+    `game.text:${PAIR}#left`,
+    `game.text:${PAIR}#right`,
     "game.text:notes.txt",
   ),
 };
+/** The Scene as it is baked: its Asset Id is in the Asset Manifest. */
+const bakedScene = assets["scenes/main.scene.toml"].replace(/^id = .*/, "");
 
 const contentName = (bytes: Uint8Array | string) =>
   `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.bin`;
@@ -75,14 +80,15 @@ test("bake writes each imported Asset's Baked Data and each other file as it is,
     format: "icicle.assetManifest@1",
     assets: {
       "notes.txt": contentName("plain"),
-      "scenes/main.scene.toml": contentName(assets["scenes/main.scene.toml"]),
+      "scenes/main.scene.toml": contentName(bakedScene),
       "words.pair#left": contentName("hello"),
       "words.pair#right": contentName("world"),
     },
+    ids: { "scenes/main.scene.toml": SCENE, "words.pair": PAIR },
   });
   const baked = async (path: string) => readFile(join(out, "baked", manifest.assets[path]), "utf8");
   expect(await baked("words.pair#left")).toBe("hello");
-  expect(await baked("scenes/main.scene.toml")).toBe(assets["scenes/main.scene.toml"]);
+  expect(await baked("scenes/main.scene.toml")).toBe(bakedScene);
   expect((await readdir(join(out, "baked"))).sort()).toEqual(
     ["manifest.json", ...Object.values(manifest.assets)].sort(),
   );
@@ -180,11 +186,14 @@ test("bake writes emitted chunks into manifest.chunks without polluting assets, 
   expect(manifest2.chunks).toEqual(manifest.chunks);
 
   // Loading through bakedAssetSource + AssetStore.readChunk returns the exact chunk bytes without importing.
-  const { AssetsResource, bakedAssetSource, createApp, definePlugin } = await import(
-    "@icicle-engine/core"
-  );
+  const { AssetsResource, bakedAssetSource, createApp, definePlugin, parseAssetManifest } =
+    await import("@icicle-engine/core");
   const { default: game } = await import("./test/game-pair.ts");
-  const source = bakedAssetSource("test.baked", (file) => readFile(join(out, "baked", file)));
+  const source = bakedAssetSource(
+    "test.baked",
+    (file) => readFile(join(out, "baked", file)),
+    () => parseAssetManifest(JSON.stringify(manifest)),
+  );
   const app = createApp({
     plugins: [game, definePlugin({ name: "test.source", register: [source] })],
   });

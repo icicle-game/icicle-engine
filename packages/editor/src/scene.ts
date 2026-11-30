@@ -195,7 +195,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         scene = {
           path:
             assetPathOf(options.startedFrom?.(), `${options.project}/${manifest.assets}`) ??
-            manifest.startScene?.replace(/^icicle\.scene:/, "") ??
+            assetPathOf(manifest.startScenePath, manifest.assets) ??
             null,
           saved: undo.position,
         };

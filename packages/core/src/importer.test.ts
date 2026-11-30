@@ -77,10 +77,10 @@ test("a file an Importer claims loads as the Baked Data it imports, by the name 
   expect(await loaded(app, "game.text:a.txt#lines/1")).toBe("CD");
   expect(await loaded(app, "game.text:a.md")).toBe("ab");
   expect(await loaded(app, "game.text:a.txt#lines/9")).toBe(
-    'Importer "game.upper" made no Asset "a.txt#lines/9".',
+    'Importer "game.upper" made no Asset "a.txt#lines/9"; it made "#lines/0", "#lines/1".',
   );
   expect(await loaded(app, "game.text:a.txt#constructor")).toBe(
-    'Importer "game.upper" made no Asset "a.txt#constructor".',
+    'Importer "game.upper" made no Asset "a.txt#constructor"; it made "#lines/0", "#lines/1".',
   );
 });
 
@@ -93,12 +93,12 @@ test("a failed load writes an error log record with the Asset Path, the Importer
       frame: 0,
       level: "error",
       source: "icicle.applyAssetLoads",
-      msg: 'Asset "game.text:a.txt#lines/9" failed to load: Importer "game.upper" made no Asset "a.txt#lines/9".',
+      msg: 'Asset "game.text:a.txt#lines/9" failed to load: Importer "game.upper" made no Asset "a.txt#lines/9"; it made "#lines/0".',
       data: {
         ref: "game.text:a.txt#lines/9",
         path: "a.txt#lines/9",
         importer: "game.upper@1",
-        error: 'Importer "game.upper" made no Asset "a.txt#lines/9".',
+        error: 'Importer "game.upper" made no Asset "a.txt#lines/9"; it made "#lines/0".',
       },
     },
     {
@@ -318,6 +318,7 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.toml 
   await settle();
   expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toEqual({
     ref: "game.text:a.txt#lines/0",
+    path: "a.txt#lines/0",
     handle: 1,
     state: "ready",
     generation: 1,
@@ -329,6 +330,7 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.toml 
   });
   expect(await client.call("asset.info", { ref: "game.text:a.md" })).toEqual({
     ref: "game.text:a.md",
+    path: "a.md",
     handle: 2,
     state: "ready",
     generation: 1,
@@ -460,10 +462,15 @@ test("asset.file reads a source file's Import Settings and lists every Asset it 
     settings: { suffix: "!" },
     dependencies: ["a.split"],
     assets: [
-      { path: "a.split", kind: "game.text" },
-      { path: "a.split#lines/0", kind: "game.text" },
-      { path: "a.split#lines/1", kind: "game.text", state: "ready" },
-      { path: "a.split#count", kind: "game.count" },
+      { ref: "game.text:a.split", path: "a.split", kind: "game.text" },
+      { ref: "game.text:a.split#lines/0", path: "a.split#lines/0", kind: "game.text" },
+      {
+        ref: "game.text:a.split#lines/1",
+        path: "a.split#lines/1",
+        kind: "game.text",
+        state: "ready",
+      },
+      { ref: "game.count:a.split#count", path: "a.split#count", kind: "game.count" },
     ],
   });
 });
@@ -486,7 +493,7 @@ test("asset.file still lists the Assets requested of a file whose import now fai
   app.step(0);
   await client.call("asset.write", { path: "a.txt.import.toml", json: { suffix: 1 } });
   expect((await client.call("asset.file", { path: "a.txt" })).assets).toEqual([
-    { path: "a.txt#lines/0", kind: "game.text", state: "ready" },
+    { ref: "game.text:a.txt#lines/0", path: "a.txt#lines/0", kind: "game.text", state: "ready" },
   ]);
 });
 
@@ -498,8 +505,8 @@ test("asset.file finds an import for each file an Importer claims, of the one ki
     settings: { suffix: "" },
     dependencies: ["b.txt"],
     assets: [
-      { path: "b.txt", kind: "game.text" },
-      { path: "b.txt#lines/0", kind: "game.text" },
+      { ref: "game.text:b.txt", path: "b.txt", kind: "game.text" },
+      { ref: "game.text:b.txt#lines/0", path: "b.txt#lines/0", kind: "game.text" },
     ],
   });
   expect(await client.call("asset.file", { path: "notes.md" })).toEqual({

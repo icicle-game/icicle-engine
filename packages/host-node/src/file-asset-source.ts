@@ -1,13 +1,18 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   type AddressedPlugin,
+  type AssetManifest,
   bakedAssetSource,
   type DefinedAssetSource,
   defineAssetSource,
   definePlugin,
   type HostFiles,
+  type Optional,
   type Plugin,
+  parseAssetManifest,
 } from "@icicle-engine/core";
-import { rootFs } from "@icicle-engine/node-io";
+import { assetIdScanner, rootFs } from "@icicle-engine/node-io";
 
 /** Serves the directory `root` as the Asset Source `icicle.files`. */
 export const AssetDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
@@ -28,9 +33,15 @@ export const assetDirectory = (root: string): AddressedPlugin => ({
 export const BakedDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
   name: "icicle.baked",
   defaults: { root: "." },
-  register: ({ root }) => [
-    bakedAssetSource("icicle.baked", fileAssetSource("icicle.baked", root).read),
-  ],
+  register({ root }) {
+    let manifest: Optional<AssetManifest>;
+    return [
+      bakedAssetSource("icicle.baked", fileAssetSource("icicle.baked", root).read, () => {
+        manifest ??= parseAssetManifest(readFileSync(join(root, "manifest.json"), "utf8"));
+        return manifest;
+      }),
+    ];
+  },
 });
 
 /** BakedDirectoryPlugin over `root`, by address, so Task Pool Workers can import it again. */
@@ -50,6 +61,7 @@ export function fileAssetSource(id: string, root: string): DefinedAssetSource {
     read: files.read,
     write: files.write,
     list: () => files.list(),
+    ids: assetIdScanner(root),
     move: files.move,
     remove: files.remove,
   });

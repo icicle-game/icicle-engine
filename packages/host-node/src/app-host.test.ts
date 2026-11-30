@@ -464,6 +464,7 @@ test("a baked Project's Apps load every Scene under its asset root from its bake
     JSON.stringify({
       format: "icicle.assetManifest@1",
       assets: { "other.scene.toml": "00.bin", "gone.scene.toml": "01.bin" },
+      ids: {},
     }),
   );
   await writeFile(join(root, "baked/00.bin"), sceneOf("baked"));

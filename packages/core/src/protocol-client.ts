@@ -78,7 +78,7 @@ export interface InspectionMethods {
     params: { appId: string; executor?: Optional<HostExecutor> };
     result: HostApp;
   };
-  "host.project": { params: Record<never, never>; result: ProjectManifest };
+  "host.project": { params: Record<never, never>; result: ProjectInfo };
   /**
    * Copies files at absolute `paths` into `folder` of the Project's asset root, where the asset
    * watcher imports them; `path` is each copy's Asset Path.
@@ -415,7 +415,46 @@ export interface InspectionMethods {
   "asset.list": {
     /** Lists every file by default. */
     params: { prefix?: Optional<string> };
-    result: { paths: string[] };
+    /** Sorted by path. `id` is the file's Asset Id; `kind` the Asset Kind that claims an authored file. */
+    result: { files: { path: string; id?: Optional<string>; kind?: Optional<string> }[] };
+  };
+  "asset.resolve": {
+    /** A reference string by Asset Id or Asset Path, or a bare id or path, with a `#` name or not. */
+    params: { ref: string };
+    result: {
+      /** The canonical reference, when an Asset Kind is known. */
+      ref?: Optional<string>;
+      id?: Optional<string>;
+      /** With the `#` name given; absent when no file has the id. */
+      path?: Optional<string>;
+      kind?: Optional<string>;
+      /** Where a file with the id was last, when none has it now. */
+      lastPath?: Optional<string>;
+    };
+  };
+  "asset.assign_ids": {
+    /**
+     * Only `paths` get ids, and no reference is rewritten; every file by default. `dryRun` only
+     * lists. With `fix`, of files that came with one id the one with the shortest path keeps it.
+     */
+    params: {
+      paths?: Optional<readonly string[]>;
+      dryRun?: Optional<boolean>;
+      fix?: Optional<boolean>;
+    };
+    result: {
+      /** The files given an id; `copyOf` the file whose id it had as a copy, `restored` for the id it lost. */
+      assigned: readonly {
+        readonly path: string;
+        readonly id: string;
+        readonly copyOf?: Optional<string>;
+        readonly restored?: Optional<true>;
+      }[];
+      /** The files whose ids it could not settle, and why. */
+      problems: readonly { readonly path: string; readonly problem: string }[];
+      /** The files whose references by path are by id now. */
+      rewritten: readonly string[];
+    };
   };
   /** A batch starts with the first request while none runs and ends when the last one finishes. */
   "asset.jobs": {
@@ -432,11 +471,15 @@ export interface InspectionMethods {
     };
   };
   "asset.info": {
-    /** A reference string, `"<Asset Kind>:<Asset Path>"`. */
+    /** A reference string, `"<Asset Kind>:<Asset Id>"` or `"<Asset Kind>:<Asset Path>"`. */
     params: { ref: string };
     result: {
       /** The canonical reference string. */
       ref: string;
+      /** Its Asset Path with its `#` name; absent for an anonymous Asset, or when no file is known. */
+      path?: Optional<string>;
+      /** The Asset Id of its file. */
+      id?: Optional<string>;
       handle: number;
       state: "loading" | "ready" | "failed" | "released";
       /** Counts the requests to load or reload it, and its releases. */
@@ -467,8 +510,8 @@ export interface InspectionMethods {
     params: { since?: Optional<number> };
     result: {
       /**
-       * Each load or release that took effect, in order: `generation` is the request's. A rename by
-       * asset.move gives the new `ref` and the old one as `from`.
+       * Each load or release that took effect, in order: `generation` is the request's. A rename of
+       * one by path, as its file gets an Asset Id, gives the new `ref` and the old one as `from`.
        */
       events: {
         ref: string;
@@ -499,6 +542,8 @@ export interface InspectionMethods {
     /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
+      /** The file's Asset Id. */
+      id?: Optional<string>;
       /** The Asset Kind that claims it, whose Asset the file itself is. */
       kind?: Optional<string>;
       /** The `id@version` of the Importer that claims it. */
@@ -515,6 +560,7 @@ export interface InspectionMethods {
        * not make; `state` only for those requested.
        */
       assets: {
+        ref: string;
         path: string;
         kind: string;
         state?: Optional<"loading" | "ready" | "failed" | "released">;
@@ -595,7 +641,8 @@ export interface InspectionMethods {
      * and JSON for the `<file>.import.toml` of a file an Importer claims as canonical TOML by its
      * settings schema, unchecked; other JSON is written as plain TOML to a `.toml` file and indented
      * to any other.
-     * With `create`, fails when the file exists.
+     * References by path in the JSON are written by id. A file keeps its Asset Id; with `create`, it
+     * gets a new one, and the write fails when the file exists.
      */
     params: {
       path: string;
@@ -615,7 +662,7 @@ export interface InspectionMethods {
   "asset.read": {
     /** An authored Asset, Import Settings or `.json` file's Asset Path. */
     params: { path: string };
-    /** The file parsed: a `.json` file as JSON, any other as TOML, or as JSON when it starts with "{". */
+    /** The file parsed: a `.json` file as JSON, any other as TOML, without its Asset Id. */
     result: { json: JsonValue };
   };
   "asset.delete": {
@@ -687,8 +734,24 @@ export interface InspectionMethods {
       broken: {
         /** The Asset Path of the file holding the reference, or the Project Manifest's file name. */
         file: string;
+        /** The line of a file of the Game's code, 1-based. */
+        line?: Optional<number>;
+        /** For a file with a duplicate id, that id. */
         ref: string;
-        reason: "missing_file" | "missing_asset" | "unknown_kind";
+        reason:
+          | "unknown_kind"
+          | "unknown_id"
+          | "duplicate_id"
+          | "path_ref"
+          | "missing_file"
+          | "missing_asset"
+          | "wrong_kind";
+        /** The Asset Path of the file it names, or where its id was last. */
+        path?: Optional<string>;
+        /** The reference to write instead of one by path. */
+        fix?: Optional<string>;
+        /** For a duplicate id, every file with it; for a missing Asset, the names its file makes. */
+        candidates?: Optional<readonly string[]>;
       }[];
     };
   };
@@ -1212,16 +1275,16 @@ export interface ProjectManifest {
   readonly game: string;
   /** The asset root, which Asset Paths are relative to. */
   readonly assets: string;
-  /** An `icicle.scene:` reference to the `.scene.toml` file the Project opens with. */
+  /** An `icicle.scene:` reference, by Asset Id, to the `.scene.toml` file the Project opens with. */
   readonly startScene?: string;
   /** Project-wide settings, such as import defaults. */
   readonly settings?: JsonObject;
 }
 
-/** The Project path of the manifest's start Scene, for `scene.load` and `host.create_app`. */
-export function startScenePath(manifest: ProjectManifest): Optional<string> {
-  const ref = manifest.startScene;
-  return ref && `${manifest.assets}/${ref.slice("icicle.scene:".length)}`;
+/** A Project as a Host has it open: its Project Manifest, and where its start Scene is now. */
+export interface ProjectInfo extends ProjectManifest {
+  /** The Project path of the start Scene's file, for `scene.load` and `host.create_app`; absent when there is none. */
+  readonly startScenePath?: string;
 }
 
 /** The Endpoint File's path in the Project root. */

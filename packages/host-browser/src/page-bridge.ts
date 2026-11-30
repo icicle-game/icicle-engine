@@ -9,7 +9,7 @@ import {
   type OpenedProject,
   type Optional,
   openProject as openProjectFiles,
-  type ProjectManifest,
+  type ProjectInfo,
   readScene,
   type Scene,
   type Send,
@@ -115,6 +115,8 @@ export interface PageBridgeEnv {
   readonly fetch: typeof globalThis.fetch;
   readonly baseUrl: string | URL;
   readonly hot?: Optional<PageBridgeHot>;
+  /** Whether the dev server behind `hot` has the Relay, which a Vite server without the icicle plugin lacks. */
+  readonly relay?: Optional<boolean>;
   /** The system clipboard; a page that is not a secure context has none. */
   readonly clipboard?: Optional<Pick<Clipboard, "readText" | "writeText">>;
   readonly setTimeout?: Optional<(fn: () => void, ms: number) => unknown>;
@@ -122,7 +124,7 @@ export interface PageBridgeEnv {
 }
 
 export interface PageBridge {
-  openProject(options?: ProjectOptions): Promise<ProjectManifest>;
+  openProject(options?: ProjectOptions): Promise<ProjectInfo>;
   mount(game: string | URL, options?: MountOptions): Promise<MountedApp>;
   connect(appId?: string, options?: ConnectOptions): Send;
   writeProjectFile(path: string, data: Uint8Array | string): Promise<void>;
@@ -270,6 +272,10 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
 
   /** Asks the dev server to do one thing with the Project's files. */
   function askServer(request: FileRequest): Promise<FileReply> {
+    // Without a Relay no file can be given an id, and none is known.
+    if (request.op === "ids" && !(hot && env.relay)) {
+      return Promise.resolve({ id: 0, ids: [], readOnly: true });
+    }
     if (!hot) {
       return Promise.reject(
         new Error("Only a page on the dev server can reach the Project's files."),
@@ -300,6 +306,8 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         kind: "file-reply",
         id,
         ...(reply.paths !== undefined && { paths: reply.paths }),
+        ...(reply.ids !== undefined && { ids: reply.ids }),
+        ...(reply.readOnly && { readOnly: true }),
       });
     } catch (e) {
       const { message, name } = e as Error;
@@ -313,14 +321,15 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
    * rebuilds its Edit Apps. A Project with `baked/manifest.json`, as `icicle bake` writes it, loads
    * its Assets from `baked/` instead of its asset root.
    */
-  async function openProject(options: ProjectOptions = {}): Promise<ProjectManifest> {
+  async function openProject(options: ProjectOptions = {}): Promise<ProjectInfo> {
     const root = new URL(options.root ?? "/", env.baseUrl);
     const read = async (path: string) =>
       new TextDecoder().decode(await fetchFile(new URL(path, root), path, undefined, env.fetch));
-    const opened = await openProjectFiles(root.href, read);
+    const ids = async () => (await askServer({ op: "ids" })).ids ?? [];
+    const opened = await openProjectFiles(root.href, read, { ids });
     project = { opened, options, read };
     announce();
-    return opened.manifest;
+    return opened.info;
   }
 
   /**
@@ -432,6 +441,10 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
           root,
           ...start,
           ...(project?.opened.baked && { baked: true }),
+          // Files get ids from the Apps that edit them, or from the one App a page runs.
+          ...(options.assets !== undefined &&
+            (options.mode === "edit" || apps.size === 0) &&
+            !project?.opened.baked && { assignIds: true }),
           ...(offscreen !== undefined && { canvas: offscreen }),
         },
         offscreen ? [offscreen] : [],
@@ -849,7 +862,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     apps: listApps,
     project: () => {
       if (!project) throw noProject();
-      return project.opened.manifest;
+      return project.opened.info;
     },
     async createApp({ appId, mode, scene, sceneFrom, paused = false, executor }) {
       if (!project) throw noProject();
@@ -941,7 +954,9 @@ let defaultBridge: Optional<PageBridge>;
 
 function browserBridge(): PageBridge {
   if (!defaultBridge) {
+    // Vite gives a module these only where it finds them written out.
     const hot = (import.meta as ImportMeta & { hot?: PageBridgeHot }).hot;
+    const env = (import.meta as ImportMeta & { env?: { ICICLE_RELAY?: boolean } }).env;
     defaultBridge = createPageBridge({
       spawnWorker: () =>
         new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" }),
@@ -949,6 +964,7 @@ function browserBridge(): PageBridge {
       fetch: globalThis.fetch.bind(globalThis),
       baseUrl: location.href,
       hot,
+      relay: env?.ICICLE_RELAY === true,
       clipboard: navigator.clipboard,
     });
   }
@@ -961,7 +977,7 @@ function browserBridge(): PageBridge {
  * rebuilds its Edit Apps. A Project with `baked/manifest.json`, as `icicle bake` writes it, loads
  * its Assets from `baked/` instead of its asset root.
  */
-export function openProject(options?: ProjectOptions): Promise<ProjectManifest> {
+export function openProject(options?: ProjectOptions): Promise<ProjectInfo> {
   return browserBridge().openProject(options);
 }
 

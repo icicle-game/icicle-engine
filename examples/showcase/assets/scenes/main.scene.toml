@@ -1,3 +1,4 @@
+id = "hac6k7xyb3"
 format = "icicle.scene@1"
 
 [components]
@@ -48,8 +49,8 @@ id = "ground"
 halfExtents = [6.0, 0.1, 6.0]
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Box"
-material = "icicle.material:materials/ground.material.toml"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
+material = "icicle.material:c9ff67a6y9"
 
 [entities.components."icicle.RigidBody"]
 kind = "static"
@@ -62,7 +63,7 @@ scale = [12.0, 0.2, 12.0]
 id = "mascot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/mascot.glb#mesh/Mascot"
+mesh = "icicle.mesh:m7sd9d4a54#mesh/Mascot"
 
 [entities.components."icicle.Transform"]
 translation = [0.2, 0.0, 0.4]
@@ -74,7 +75,7 @@ speed = 0.8
 id = "orb"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Sphere"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Sphere"
 
 [entities.components."icicle.Transform"]
 translation = [2.3, 0.6, 0.6]
@@ -87,7 +88,7 @@ id = "crate-0"
 halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Box"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
 
 [entities.components."icicle.RigidBody"]
 kind = "dynamic"
@@ -104,7 +105,7 @@ id = "crate-1"
 halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Box"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
 
 [entities.components."icicle.RigidBody"]
 kind = "dynamic"
@@ -121,7 +122,7 @@ id = "crate-2"
 halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Box"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
 
 [entities.components."icicle.RigidBody"]
 kind = "dynamic"
@@ -138,7 +139,7 @@ id = "crate-3"
 halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/props.glb#mesh/Box"
+mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
 
 [entities.components."icicle.RigidBody"]
 kind = "dynamic"
@@ -152,9 +153,9 @@ scale = [0.7, 0.7, 0.7]
 id = "badge"
 
 [entities.components."icicle.Sprite"]
-texture = "icicle.texture:textures/badge.png"
+texture = "icicle.texture:f8b53pds60"
 size = [0.36, 0.36]
-material = "icicle.material:materials/badge.material.toml"
+material = "icicle.material:bm82y2wzef"
 
 [entities.components."icicle.Transform"]
 translation = [-1.35, 0.65, 0.0]
@@ -163,11 +164,11 @@ translation = [-1.35, 0.65, 0.0]
 id = "dancer"
 
 [entities.components."icicle.AnimationPlayer"]
-clip = ["icicle.animationClip:models/dancer.glb#animation/Sway", "", "", ""]
+clip = ["icicle.animationClip:bbtatkkre9#animation/Sway", "", "", ""]
 weight = [1.0, 0.0, 0.0, 0.0]
 
 [entities.components."icicle.SceneInstance"]
-scene = "icicle.scene:models/dancer.glb#scene"
+scene = "icicle.scene:bbtatkkre9#scene"
 
 [entities.components."icicle.Transform"]
 translation = [1.25, 0.0, 1.5]

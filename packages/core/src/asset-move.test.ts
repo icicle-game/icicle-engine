@@ -113,6 +113,9 @@ async function connect(
   return { app, client, fail, read, host, snapshot };
 }
 
+/** The Asset Id `models/hero.vrm` gets. */
+const HERO = "wkxea045rb";
+
 const heroFiles = {
   "models/hero.vrm": "hero",
   "models/hero.vrm.import.toml": 'note = "game.text:models/hero.vrm#mesh/Body"\n',
@@ -123,7 +126,7 @@ const heroFiles = {
   "notes.txt": "game.text:models/hero.vrm\n",
 };
 
-test("asset.move moves a file with its Import Settings and rewrites every reference to it, every other byte kept", async () => {
+test("asset.move moves a file with its Import Settings and makes every reference to it by path one by the id it gets, every other byte kept", async () => {
   const { client, read, host } = await connect(heroFiles);
   expect(
     await client.call("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" }),
@@ -141,26 +144,24 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
     project: true,
     mentions: [{ file: "src/main.ts", line: 2 }],
   });
-  expect(await read("scenes/a.scene.toml")).toBe(
-    scene.replaceAll("models/hero.vrm", "chars/hero.vrm"),
-  );
-  expect(await read("materials/m.game.mat.toml")).toBe('tex = "game.text:chars/hero.vrm"\n');
+  expect(await read("scenes/a.scene.toml")).toBe(scene.replaceAll("models/hero.vrm", HERO));
+  expect(await read("materials/m.game.mat.toml")).toBe(`tex = "game.text:${HERO}"\n`);
   expect(await read("other.vrm.import.toml")).toBe(
-    '# kept\nnote  =  "game.text:chars/hero.vrm#mesh/Body"\n',
+    `# kept\nnote  =  "game.text:${HERO}#mesh/Body"\n`,
   );
   expect(await read("chars/hero.vrm.import.toml")).toBe(
-    'note = "game.text:chars/hero.vrm#mesh/Body"\n',
+    `id = "${HERO}"\nnote = "game.text:${HERO}#mesh/Body"\n`,
   );
   expect(await read("chars/hero.vrm")).toBe("hero");
   expect(await read("notes.txt")).toBe("game.text:models/hero.vrm\n");
-  expect(host.text("icicle.toml")).toBe(
-    project["icicle.toml"].replace("models/hero.vrm", "chars/hero.vrm"),
-  );
+  expect(host.text("icicle.toml")).toBe(project["icicle.toml"].replace("models/hero.vrm", HERO));
   expect(host.text("src/main.ts")).toBe(project["src/main.ts"]);
-  expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([]);
+  expect((await client.call("asset.list", { prefix: "models/" })).files.map((f) => f.path)).toEqual(
+    [],
+  );
 });
 
-test("asset.move writes references in canonical form, and leaves those to files whose names only start alike", async () => {
+test("asset.move finds references by path in any form, and leaves those to files whose names only start alike", async () => {
   const { client, read } = await connect({
     "models/hero.vrm": "hero",
     "models/hero.vrm.png": "png",
@@ -168,7 +169,7 @@ test("asset.move writes references in canonical form, and leaves those to files 
   });
   await client.call("asset.move", { from: "models/hero.vrm", to: "hero.vrm" });
   expect(await read("m.game.mat.toml")).toBe(
-    'a = "game.text:hero.vrm"\nb = "game.text:models/hero.vrm.png"\n',
+    `a = "game.text:${HERO}"\nb = "game.text:models/hero.vrm.png"\n`,
   );
 });
 
@@ -198,6 +199,7 @@ test("asset.move of a directory moves every file under it and rewrites the refer
     moved: [
       { from: "models/hero.vrm", to: "assets3d/hero.vrm" },
       { from: "models/kit/skin.game.mat.toml", to: "assets3d/kit/skin.game.mat.toml" },
+      { from: "models/hero.vrm.import.toml", to: "assets3d/hero.vrm.import.toml" },
     ],
     rewritten: [
       "assets3d/kit/skin.game.mat.toml",
@@ -206,14 +208,15 @@ test("asset.move of a directory moves every file under it and rewrites the refer
     ],
     project: true,
   });
-  expect(await read("assets3d/kit/skin.game.mat.toml")).toBe(
-    'tex = "game.text:assets3d/hero.vrm"\n',
-  );
+  const skin = await read("assets3d/kit/skin.game.mat.toml");
+  expect(skin).toMatch(new RegExp(`^id = "\\w{10}"\ntex = "game.text:${HERO}"\n$`));
+  // Of a file that is not there, only its path is known.
   expect(await read("scenes/a.scene.toml")).toBe(
-    'a = "game.mat:assets3d/kit/skin.game.mat.toml"\nb = "game.text:assets3d/gone.vrm"\n',
+    `a = "game.mat:${skin.slice(6, 16)}"\nb = "game.text:assets3d/gone.vrm"\n`,
   );
-  expect((await client.call("asset.list", {})).paths).toEqual([
+  expect((await client.call("asset.list", {})).files.map((f) => f.path)).toEqual([
     "assets3d/hero.vrm",
+    "assets3d/hero.vrm.import.toml",
     "assets3d/kit/skin.game.mat.toml",
     "modelsX/x.game.mat.toml",
     "scenes/a.scene.toml",
@@ -226,16 +229,15 @@ game = "src/main.ts"
 assets = "assets"
 startScene = "icicle.scene:scenes/a.scene.toml"   # where the Editor opens
 `;
-  const { client, host } = await connect(heroFiles, undefined, manifest);
+  const { client, host, read } = await connect(heroFiles, undefined, manifest);
   expect(
     await client.call("asset.move", { from: "scenes/a.scene.toml", to: "levels/first.scene.toml" }),
   ).toMatchObject({ project: true });
-  expect(host.text("icicle.toml")).toBe(
-    manifest.replace("scenes/a.scene.toml", "levels/first.scene.toml"),
-  );
+  const id = (await read("levels/first.scene.toml")).slice(6, 16);
+  expect(host.text("icicle.toml")).toBe(manifest.replace("scenes/a.scene.toml", id));
 });
 
-test("a running Asset of a moved file keeps its Handle under the new reference, and asset.changes says it was renamed", async () => {
+test("a running Asset of a moved file keeps its Handle, under the reference by the id the file gets, and asset.changes says it was renamed", async () => {
   const { app, client } = await connect(heroFiles);
   const old = "game.text:models/hero.vrm#mesh/Body";
   await client.call("world.spawn_entity", {
@@ -247,13 +249,13 @@ test("a running Asset of a moved file keeps its Handle under the new reference, 
   const { handle } = await client.call("asset.info", { ref: old });
   const { cursor } = await client.call("asset.changes", {});
   await client.call("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" });
-  const ref = "game.text:chars/hero.vrm#mesh/Body";
+  const ref = `game.text:${HERO}#mesh/Body`;
   expect(await client.call("asset.info", { ref })).toMatchObject({ handle, ref });
   expect((await client.call("scene.save", {})).scene).toMatchObject({
     entities: [{ id: "hero", components: { "game.Label": { text: ref } } }],
   });
   expect((await client.call("asset.changes", { since: cursor })).events).toEqual([
-    { ref, handle, generation: 2, event: "renamed", from: old },
+    { ref, handle, generation: 1, event: "renamed", from: old },
   ]);
   await app.assets.settled();
   app.step(0);
@@ -310,21 +312,44 @@ f = ["game.text:#inline/1", "not a ref: x", "game.text:models/gone.vrm"]
 `,
     "x/m.game.mat.toml": 'tex = "game.text:x/missing.txt"\n',
   });
+  const missing = {
+    file: "x/m.game.mat.toml",
+    ref: "game.text:x/missing.txt",
+    reason: "missing_file",
+    path: "x/missing.txt",
+  };
   expect(await client.call("asset.broken_refs", {})).toEqual({
     broken: [
-      { file: "scenes/a.scene.toml", ref: "game.text:models/gone.vrm", reason: "missing_file" },
+      {
+        file: "icicle.toml",
+        ref: "game.text:models/hero.vrm",
+        reason: "path_ref",
+        path: "models/hero.vrm",
+      },
+      {
+        file: "scenes/a.scene.toml",
+        ref: "game.text:models/hero.vrm#mesh/Body",
+        reason: "path_ref",
+        path: "models/hero.vrm",
+      },
+      {
+        file: "scenes/a.scene.toml",
+        ref: "game.text:models/gone.vrm",
+        reason: "missing_file",
+        path: "models/gone.vrm",
+      },
       {
         file: "scenes/a.scene.toml",
         ref: "game.text:models/hero.vrm#mesh/Nope",
         reason: "missing_asset",
+        path: "models/hero.vrm",
+        candidates: ["#mesh/Body"],
       },
       { file: "scenes/a.scene.toml", ref: "game.nope:models/hero.vrm", reason: "unknown_kind" },
-      { file: "x/m.game.mat.toml", ref: "game.text:x/missing.txt", reason: "missing_file" },
+      missing,
     ],
   });
-  expect(await client.call("asset.broken_refs", { prefix: "x/" })).toEqual({
-    broken: [{ file: "x/m.game.mat.toml", ref: "game.text:x/missing.txt", reason: "missing_file" }],
-  });
+  expect(await client.call("asset.broken_refs", { prefix: "x/" })).toEqual({ broken: [missing] });
 });
 
 /** The hero model with Import Settings, referred to from a Scene, the Project Manifest and itself. */
@@ -374,7 +399,9 @@ test("asset.delete of a directory deletes every file under it, and its requested
   ]);
   expect(broken).toHaveLength(3);
   expect(reloaded).toEqual([{ ref, generation: 2 }]);
-  expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([]);
+  expect((await client.call("asset.list", { prefix: "models/" })).files.map((f) => f.path)).toEqual(
+    [],
+  );
   await app.assets.settled();
   app.step(0);
   expect(app.assets.info(handle)).toMatchObject({ state: "failed", generation: 2 });
@@ -412,7 +439,7 @@ test("asset.move writes the rewritten files, the moved ones included, before it 
     {
       ...source,
       write: (path, bytes) =>
-        path === "models/hero.vrm.import.toml"
+        path === "other.vrm.import.toml"
           ? Promise.reject(new Error("disk full"))
           : write(path, bytes),
     },
@@ -423,7 +450,7 @@ test("asset.move writes the rewritten files, the moved ones included, before it 
   expect(done).toContainEqual({ write: "materials/m.game.mat.toml" });
   expect(done.some((d) => "move" in d)).toBe(false);
   expect(await read("models/hero.vrm")).toBe("hero");
-  expect(await read("models/hero.vrm.import.toml")).toBe(heroFiles["models/hero.vrm.import.toml"]);
+  expect(await read("other.vrm.import.toml")).toBe(heroFiles["other.vrm.import.toml"]);
 
   const moving = memoryAssetSource("game.files", heroFiles);
   const move = moving.move?.bind(moving) as NonNullable<AssetSource["move"]>;
@@ -444,8 +471,21 @@ test("asset.move writes the rewritten files, the moved ones included, before it 
     to: "chars/hero.vrm",
   });
   expect(await second.read("models/hero.vrm.import.toml")).toBe(
-    'note = "game.text:chars/hero.vrm#mesh/Body"\n',
+    `id = "${HERO}"\nnote = "game.text:${HERO}#mesh/Body"\n`,
   );
+});
+
+test("asset.move changes nothing when the file cannot get an id", async () => {
+  const source = memoryAssetSource("game.files", heroFiles);
+  const { fail, snapshot } = await connect(
+    {},
+    { ...source, write: () => Promise.reject(new Error("disk full")) },
+  );
+  const before = await snapshot();
+  expect(await fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" })).toMatchObject(
+    { kind: "icicle.bad_state", message: /disk full/ },
+  );
+  expect(await snapshot()).toEqual(before);
 });
 
 test("asset.move fails, changing no file, when a file that may hold references cannot be read or does not parse", async () => {

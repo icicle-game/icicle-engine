@@ -4,7 +4,7 @@
 
 引擎定义格式、由人和 agent 编写、进版本库的文件一律是 TOML：Project Manifest 是 Project 根目录下固定名字的 `icicle.toml`，Scene 是 `.scene.toml`，Material 是 `.material.toml`，Import Settings 是紧挨源文件的 `<源文件全名>.import.toml`，Run Script 是 `.run.toml`。命名规则见 ADR-0067。数据模型不随格式变化：Inspection Protocol 里的 Scene、Material、Run Script 仍是同样的 JSON 对象，格式版本号（`icicle.scene@1` 等）只描述数据形状，与语法无关。TOML 只出现在文件边界。不是作者文件的照旧：`package.json`、Endpoint File、Import Cache 记录、Asset Manifest、Baked Data、命令输出和测试快照。Editor 自己的偏好与 Layout 文件也是 TOML，但不进版本库，直接用解析库读写，不走规范写法。
 
-读宽写窄。读取用 smol-toml，接受 TOML 1.1；语法错误报行列，结构错误仍由各格式原有的解码器报带路径的错（如 `entities[3].components.icicle.Transform.translation[1]`）。作者文件与组件片段只读 TOML；Importer 产出的 Scene 和 Material 是 JSON 文本（ADR-0067）。写出只有一个函数：给定值和它的 JSON Schema，按 Schema 的属性声明顺序排键（其余键保持给定顺序），按 Schema 的 `number` / `integer` 区分浮点和整数，只输出 TOML 1.0 的子集。表中的对象写成子表标题，只有 Scene 的实体和 Run Script 的步骤写成表数组，其余数组内联；所有键都以 `$` 开头的对象写成内联表；字符串只用基本字符串，只转义 TOML 要求转义的字符，所以资产引用永远是不含转义的原文。浮点写成 JS 最短往返十进制，没有小数点时补 `.0`，`-0.0`、`nan`、`inf` 原样写出；f32 的最短十进制由生产方取。同样的数据写出的字节因此逐字节相同；引擎重写文件时不保留注释。
+读宽写窄。读取用 smol-toml，接受 TOML 1.1；语法错误报行列，结构错误仍由各格式原有的解码器报带路径的错（如 `entities[3].components.icicle.Transform.translation[1]`）。作者文件与组件片段只读 TOML；Importer 产出的 Scene 和 Material 是 JSON 文本（ADR-0067）。写出只有一个函数：给定值和它的 JSON Schema，按 Schema 的属性声明顺序排键（其余键保持给定顺序），按 Schema 的 `number` / `integer` 区分浮点和整数，只输出 TOML 1.0 的子集。表中的对象写成子表标题，只有 Scene 的实体和 Run Script 的步骤写成表数组，其余数组内联；所有键都以 `$` 开头的对象写成内联表；字符串只用基本字符串，只转义 TOML 要求转义的字符，所以资产引用永远是不含转义的原文。浮点写成 JS 最短往返十进制，没有小数点时补 `.0`，`-0.0`、`nan`、`inf` 原样写出；f32 的最短十进制由生产方取。同样的数据写出的字节因此逐字节相同；引擎重写文件时不保留注释。有 Asset Id 的文件以 `id = "…"` 为第一行，不属于任何 Schema，由 AssetStore 加和剥（ADR-0068）。
 
 TOML 没有 null。作为对象成员的 null 省略这个键；Scene 里 Entity 和 Asset 字段数组的空位写 `""`，读入时 `""` 与 null 同义；含 Entity 的字段在文件里缺席，表示无目标，而不是原始的 Entity 0，因为文件里的 Entity 只能是 Scene Id。Run Script 里的 null 有语义（期望值为 null 与“不检查”不同），写作 `{ "$null" = true }`。其余位置出现无法表示的 null，写出时报错并给出路径。
 
@@ -16,7 +16,7 @@ Scene 的布局是一个 `format` 键、一张 Component 版本表 `[components]
 - **由 Component Schema 驱动发射器**：拒绝。只有 Scene 有 Component Schema；所有作者文件都有引擎生成的 JSON Schema，一个由 JSON Schema 驱动的发射器就覆盖了全部格式。
 - **每个 Component 一行内联表**：拒绝。改一个字段要改整行，合并冲突粒度变粗，内联的匿名资产会变成超长行。
 - **null 一律写成占位值**：拒绝。省略键对 Scene 足够；只有 Run Script 需要区分 null 与缺席。
-- **保留注释的往返编辑**：拒绝。现有的保留格式库会改写数值类型或删掉注释，而引擎写出的本来就是规范输出。保留原文只在移动资产时按 token 替换引用。
+- **保留注释的往返编辑**：拒绝。现有的保留格式库会改写数值类型或删掉注释，而引擎写出的本来就是规范输出。保留原文只在改写引用时按 token 替换。
 - **兼容期内同时读旧文件名**：拒绝。每个读取点都多一条要测、日后要删的分支；引擎没有发布，一次性改完的代价更小。
 - **Scene 版本表改名**：拒绝。会变成数据模型的改动，带来全仓库的修改和格式升级，换来的只是可读性。
 - **Project Manifest 用自由文件名**：拒绝。浏览器和 core 必须不列目录就能找到它。

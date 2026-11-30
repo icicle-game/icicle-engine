@@ -165,6 +165,7 @@ export async function projectEditor(
     game: "src/game.ts",
     assets: "assets",
     startScene: "icicle.scene:scenes/main.scene.toml",
+    startScenePath: "assets/scenes/main.scene.toml",
   };
   let play: Optional<App>;
   const due: ((now: number) => void)[] = [];

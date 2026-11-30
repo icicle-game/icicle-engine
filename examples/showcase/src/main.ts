@@ -1,6 +1,5 @@
 import {
   createInspectionClient,
-  startScenePath,
   type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core/protocol-client";
@@ -37,7 +36,7 @@ try {
   await createInspectionClient(connect()).call("host.create_app", {
     appId: "main",
     mode: "play",
-    scene: startScenePath(manifest),
+    scene: manifest.startScenePath,
   });
   // A status line from the App itself, which a production build, with no Relay, still has.
   const app = createInspectionClient(connect("main"));

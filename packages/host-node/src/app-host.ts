@@ -5,6 +5,8 @@ import {
   type AnyPlugin,
   type App,
   type AppMode,
+  type AssetStore,
+  AssetsResource,
   addressedDriver,
   appsChanged,
   assetClaimants,
@@ -168,7 +170,7 @@ export function createWindowTextures(): HostWindowTextures {
 }
 
 /** What a Host with a native window lends one App besides the Shared Device. */
-export type LentHostFields = Omit<SharedHostFields, "gpuDevice" | "windowTextures">;
+export type LentHostFields = Omit<SharedHostFields, "gpuDevice" | "windowTextures" | "assignIds">;
 
 export interface AppHostOptions extends LaunchInputs {
   /**
@@ -178,6 +180,8 @@ export interface AppHostOptions extends LaunchInputs {
    * Project.
    */
   readonly editor?: Optional<(appHost: AppHost) => AnyPlugin>;
+  /** Serves the Apps to read only, so no Edit Mode App gives files without an Asset Id one. */
+  readonly readOnly?: Optional<boolean>;
   /** Starts the Driver of `main`, the App the Host starts with, paused. */
   readonly paused?: Optional<boolean>;
   /** Seconds each Step of every App takes; real time, as the Driver bounds it, by default. */
@@ -309,6 +313,7 @@ const nextFrame = (callback: (now: number) => void) =>
 export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const {
     editor,
+    readOnly = false,
     paused = false,
     fixedDt,
     onAppsChanged,
@@ -530,6 +535,8 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         shared: {
           ...fields,
           gpuDevice,
+          // Baked Data has no files to give ids.
+          assignIds: !readOnly && !studio && !base.baked && (mode ?? base.mode) === "edit",
           ...(presentationTargets && { presentationTargets }),
           ...(studio && { windowTextures }),
         },
@@ -698,15 +705,20 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const methods = hostMethods({
     ...nativeWindow,
     apps,
-    project: () => opened().manifest,
-    importFiles: (params) => {
+    project: () => opened().info,
+    async importFiles(params) {
       const { root: projectRoot, manifest } = opened();
       const main = table.get("main")?.app;
-      return importFiles(
+      const result = await importFiles(
         resolve(projectRoot, manifest.assets),
         params,
         main && assetClaimants(main.registry),
       );
+      // Also of one copied from this very Project, whose id is another file's.
+      const store = main?.world.resource(AssetsResource) as Optional<AssetStore>;
+      const paths = result.imported.map(({ path }) => path);
+      await store?.assignIds({ paths, random: true });
+      return result;
     },
     ...(systemFiles && {
       async reveal({ path, root = "project" }) {

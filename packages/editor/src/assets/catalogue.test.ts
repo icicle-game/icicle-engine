@@ -47,6 +47,11 @@ const PATHS = [
   "textures/smoke.png",
 ];
 
+const IDS: Readonly<Record<string, string>> = {
+  "fx/spark.vfx.toml": "spark1aaaa",
+  "models/hero.glb": "hera1aaaaa",
+};
+
 /** A catalogue of a stand-in App, and the App's side of it. */
 function catalogue() {
   let files = PATHS;
@@ -57,7 +62,9 @@ function catalogue() {
   const calls: string[] = [];
   const heard: (readonly string[])[] = [];
   const answers: Record<string, (params: JsonObject) => unknown> = {
-    "asset.list": () => ({ paths: files }),
+    "asset.list": () => ({
+      files: files.map((path) => ({ path, ...(IDS[path] !== undefined && { id: IDS[path] }) })),
+    }),
     "asset.kinds": () => ({ kinds: KINDS }),
     "asset.importers": () => ({ importers: IMPORTERS }),
     "asset.file_changes": ({ since }) => ({ paths: since === cursor ? [] : told, cursor }),
@@ -65,8 +72,11 @@ function catalogue() {
       if (path === "models/broken.glb") throw new Error("broken");
       return {
         assets: [
-          { path: `${path}#mesh/Body`, kind: "icicle.mesh" },
-          { path: `${path}#animation/Walk`, kind: "icicle.animationClip" },
+          { ref: "icicle.mesh:an-id#mesh/Body", kind: "icicle.mesh" },
+          {
+            ref: `icicle.animationClip:${IDS[path as string] ?? path}#animation/Walk`,
+            kind: "icicle.animationClip",
+          },
         ],
       };
     },
@@ -193,15 +203,38 @@ test("the Assets of a kind are authored files and what imports make, packages' t
   const { assets, calls } = catalogue();
   expect(await assets.refsOf("icicle.animationClip")).toEqual([
     "icicle.animationClip:@game/walk.glb#animation/Walk",
-    "icicle.animationClip:models/hero.glb#animation/Walk",
+    "icicle.animationClip:hera1aaaaa#animation/Walk",
     "icicle.animationClip:moves.anim.toml",
   ]);
   calls.length = 0;
   expect(await assets.refsOf("icicle.vfx")).toEqual([
     "icicle.vfx:@game/fx/glow.vfx.toml",
-    "icicle.vfx:fx/spark.vfx.toml",
+    "icicle.vfx:spark1aaaa",
   ]);
   expect(calls).not.toContain("asset.file");
+});
+
+test("a reference reads as the path of the file with its Asset Id, one by path as that path, and one no file has as nothing", async () => {
+  const assets = await pulled();
+  expect(assets.pathOf("icicle.vfx:spark1aaaa")).toBe("fx/spark.vfx.toml");
+  expect(assets.pathOf("icicle.mesh:hera1aaaaa#mesh/Body")).toBe("models/hero.glb#mesh/Body");
+  expect(assets.pathOf("icicle.vfx:@game/fx/glow.vfx.toml")).toBe("@game/fx/glow.vfx.toml");
+  expect(assets.pathOf("icicle.texture:textures/smoke.png")).toBe("textures/smoke.png");
+  expect(assets.pathOf("icicle.vfx:gane1aaaaa")).toBeUndefined();
+  expect(assets.pathOf("icicle.mesh:#made")).toBeUndefined();
+  assets.reset();
+  expect(assets.pathOf("icicle.vfx:spark1aaaa")).toBeUndefined();
+});
+
+test("a path is referred to by its file's Asset Id, or by itself while it has none", async () => {
+  const assets = await pulled();
+  expect(assets.refOf("icicle.vfx", "fx/spark.vfx.toml")).toBe("icicle.vfx:spark1aaaa");
+  expect(assets.refOf("icicle.mesh", "models/hero.glb#mesh/Body")).toBe(
+    "icicle.mesh:hera1aaaaa#mesh/Body",
+  );
+  expect(assets.refOf("icicle.texture", "textures/smoke.png")).toBe(
+    "icicle.texture:textures/smoke.png",
+  );
 });
 
 test("the files an Assets pick can open are the Project's own, all or of one kind, each with its kind's icon", async () => {
@@ -236,24 +269,24 @@ test("a pick lists None and the kind's Assets by path, opens below the button th
   } as unknown as CommandContext;
   const pick = () =>
     assets.pick(ctx, "icicle.vfx", {
-      current: "icicle.vfx:fx/spark.vfx.toml",
+      current: "icicle.vfx:spark1aaaa",
       anchor: "field/button",
     });
   expect(await pick()).toBeUndefined();
   expect(asked[0]).toMatchObject({
-    activeId: "icicle.vfx:fx/spark.vfx.toml",
+    activeId: "icicle.vfx:spark1aaaa",
     anchor: "field/button",
     items: [
       { id: "", value: null },
       { label: "@game/fx/glow.vfx.toml", value: "icicle.vfx:@game/fx/glow.vfx.toml" },
-      { label: "fx/spark.vfx.toml", value: "icicle.vfx:fx/spark.vfx.toml" },
+      { label: "fx/spark.vfx.toml", value: "icicle.vfx:spark1aaaa" },
     ],
   });
   expect(asked[0]?.placeholder(enUS)).toBe("Search assets");
   answer = null;
   expect(await pick()).toBeNull();
-  answer = "icicle.vfx:fx/spark.vfx.toml";
-  expect(await pick()).toBe("icicle.vfx:fx/spark.vfx.toml");
+  answer = "icicle.vfx:spark1aaaa";
+  expect(await pick()).toBe("icicle.vfx:spark1aaaa");
 });
 
 test("a pull reads the files again only when the App tells of changed ones, and tells which", async () => {

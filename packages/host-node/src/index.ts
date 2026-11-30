@@ -57,6 +57,12 @@ export { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 export { type NodeHostOptions, nodeHost } from "./node-host.ts";
 export { decodePng, encodePng, type RgbaImage } from "./png.ts";
 export {
+  assignProjectIds,
+  checkProjectIds,
+  listAssetIds,
+  type ProjectIdsResult,
+} from "./project-ids.ts";
+export {
   type HttpServeOptions,
   type HttpServing,
   type InProcessServing,

@@ -96,19 +96,24 @@ const clampToEdge = 33071;
 const maxMorphTargets = 128;
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
-/** `<prefix>/<name>` where the name is usable and unique among the items, `<prefix>/<index>` otherwise. */
+/**
+ * `<prefix>/<name>` per item, or `<prefix>/<index>` without a usable name. The first item of a name
+ * has it, later ones add ".1", ".2" and so on, so one more item renames none before it.
+ */
 function names(items: readonly { name?: string }[], prefix: string): string[] {
-  const counts = new Map<string, number>();
-  for (const { name } of items) {
-    if (name && !/[#:\\]/.test(name)) counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const taken = new Set([...counts].filter(([, count]) => count === 1).map(([name]) => name));
-  return items.map(({ name }, i) => {
-    if (name && counts.get(name) === 1) return `${prefix}/${name}`;
-    let index = String(i);
-    while (taken.has(index)) index += "_";
-    taken.add(index);
-    return `${prefix}/${index}`;
+  const usable = items.map(({ name }) => (name && !/[#:\\]/.test(name) ? name : undefined));
+  const taken = new Set(usable);
+  const given = new Set<string>();
+  return usable.map((own, i) => {
+    let name = own ?? String(i);
+    if (own !== undefined && !given.has(own)) given.add(own);
+    else {
+      for (let n = 1; taken.has(name); n++) {
+        name = own === undefined ? `${i}${"_".repeat(n)}` : `${own}.${n}`;
+      }
+      taken.add(name);
+    }
+    return `${prefix}/${name}`;
   });
 }
 
@@ -519,7 +524,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 10,
+  version: 11,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",

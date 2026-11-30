@@ -274,6 +274,25 @@ test("a page lists the files under a directory of the Project root through the R
   }
 });
 
+test("a page gets the Asset Ids of the files under the Project's asset root through the Relay, and whether it may only read", async () => {
+  await write("icicle.toml", 'format = "icicle.project@2"\ngame = "g.ts"\nassets = "assets"\n');
+  await write("assets/a.scene.toml", 'id = "aaaa1aaaaa"\n');
+  await write("assets/m/hero.glb.import.toml", 'id = "hera1aaaaa"\n');
+  await write("other.scene.toml", 'id = "bbbb1aaaaa"\n');
+  const ask = async () => {
+    const p = await page();
+    p.send("icicle:file", { id: 5, op: "ids" });
+    return p.next("icicle:file");
+  };
+  const ids = [
+    ["a.scene.toml", "aaaa1aaaaa"],
+    ["m/hero.glb", "hera1aaaaa"],
+  ];
+  expect(await ask()).toEqual({ id: 5, ids });
+  await serve({ readOnly: true });
+  expect(await ask()).toEqual({ id: 5, ids, readOnly: true });
+});
+
 async function move(from: string, to: string) {
   const p = await page();
   p.send("icicle:file", { id: 3, op: "move", path: from, to });

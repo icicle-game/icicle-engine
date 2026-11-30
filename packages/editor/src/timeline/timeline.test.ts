@@ -379,7 +379,9 @@ test("an imported clip is read-only until Make Editable copies it to a .anim.tom
     });
     return (components["icicle.AnimationPlayer"] as { clip: string[] }).clip[0];
   };
-  expect(await slots()).toBe("icicle.animationClip:walk.anim.toml");
+  expect(await slots()).toBe(
+    (await editor.main.call("asset.info", { ref: "icicle.animationClip:walk.anim.toml" })).ref,
+  );
   expect(await names(editor)).toContain("walk.anim.toml");
   await editor.run("edit.undo");
   expect(await slots()).toBe(IMPORTED);

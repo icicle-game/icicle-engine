@@ -272,6 +272,7 @@ export function createApp(options: AppOptions): App {
   world.insertResource(Rng, { state: appConfig.seed });
   const assets = createAssets(registry, {
     ...(host.files && { files: host.files }),
+    assignIds: host.assignIds,
     warn: (message) => log.write("warn", "icicle.assets", message),
   });
   world.insertResource(AssetsResource, assets);
@@ -391,6 +392,8 @@ export function createApp(options: AppOptions): App {
     await Promise.race([pool?.ready, stopStarting.promise]);
     assertStarting();
     await executor.start();
+    assertStarting();
+    await assets.startIds();
     for (const resolved of resolution.plugins) {
       assertStarting();
       await resolved.plugin.start?.(ctx, resolved.config);

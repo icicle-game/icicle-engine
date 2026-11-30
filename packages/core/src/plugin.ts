@@ -97,6 +97,8 @@ export interface Host {
   spawnTaskWorker?(lifeline: TaskWorkerLifeline): TaskWorker;
   /** Host IO: files by path relative to the Project root, which they cannot leave. */
   readonly files?: HostFiles;
+  /** Whether the App is an editing session: its files without an Asset Id get one. */
+  readonly assignIds?: Optional<boolean>;
   /** Optional native upscaler backend (DLSS, FSR, XeSS, MetalFX); omitted on pure WebGPU Hosts. */
   readonly upscaler?: Optional<NativeUpscaler>;
   /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */

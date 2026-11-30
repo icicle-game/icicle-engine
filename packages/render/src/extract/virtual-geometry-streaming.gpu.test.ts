@@ -162,17 +162,17 @@ function makeBakedSource(
     chunkMap[k] = file;
     blobs.set(file, v);
   }
-  blobs.set(
-    "manifest.json",
-    utf8.encode(
-      JSON.stringify({ format: "icicle.assetManifest@1", assets: assetMap, chunks: chunkMap }),
-    ),
+  const format = "icicle.assetManifest@1" as const;
+  const manifest = { format, assets: assetMap, chunks: chunkMap, ids: {} };
+  return bakedAssetSource(
+    id,
+    async (file) => {
+      const bytes = blobs.get(file);
+      if (!bytes) throw new Error(`Missing baked blob "${file}".`);
+      return bytes.slice();
+    },
+    () => manifest,
   );
-  return bakedAssetSource(id, async (file) => {
-    const bytes = blobs.get(file);
-    if (!bytes) throw new Error(`Missing baked blob "${file}".`);
-    return bytes.slice();
-  });
 }
 
 /** Yields briefly so async GPU mapAsync + chunk read Promises resolve between steps. */

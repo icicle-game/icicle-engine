@@ -1,3 +1,4 @@
+id = "b22qvpc9yf"
 format = "icicle.vfx@1"
 boundsHalfExtent = [5.0, 4.0, 5.0]
 
@@ -47,6 +48,6 @@ thickness = 0.12
 [emitters.render]
 mode = "mesh"
 blend = "alpha"
-mesh = "icicle.mesh:models/stage.glb#mesh/Debris"
+mesh = "icicle.mesh:prnbea30ya#mesh/Debris"
 lit = true
 sortMode = "none"

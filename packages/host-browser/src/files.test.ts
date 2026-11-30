@@ -1,6 +1,18 @@
-import { NotFoundError } from "@icicle-engine/core";
-import { expect, test } from "vitest";
-import { type WorkerMessageScope, workerFiles } from "./files.ts";
+import {
+  type AddressedPlugin,
+  type AssetStore,
+  AssetsResource,
+  createApp,
+  NotFoundError,
+} from "@icicle-engine/core";
+import { expect, onTestFinished, test, vi } from "vitest";
+import {
+  bakedAssets,
+  openAssets,
+  projectAssets,
+  type WorkerMessageScope,
+  workerFiles,
+} from "./files.ts";
 import type { FileRequest, PageToWorker, WorkerToPage } from "./worker-protocol.ts";
 
 /** Stands in for the Worker's message scope: answers each file-request with `reply`. */
@@ -65,4 +77,54 @@ test("two workerFiles instances on separate scopes do not share request state or
   expect(listB).toEqual(["b.png"]);
   expect(seenA).toEqual([{ op: "list", path: "assets" }]);
   expect(seenB).toEqual([{ op: "list", path: "assets" }]);
+});
+
+/** The Asset Store of an App with the Asset Source `plugin` adds, on this thread. */
+async function storeWith(plugin: AddressedPlugin) {
+  const app = createApp({ plugins: [plugin] });
+  onTestFinished(() => app.dispose());
+  return app.world.resource(AssetsResource) as AssetStore;
+}
+
+test("an App takes the Project's Asset Ids from one answer of the dev server, which tells whether it may give files some", async () => {
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const asked: FileRequest[] = [];
+  const scope = fakeScope((id, request) => {
+    asked.push(request);
+    return { id, ids: [["m/hero.glb", "hera1aaaaa"]] };
+  });
+  const root = "http://localhost/ids/";
+  expect(await openAssets(root, false, scope)).toBe(true);
+  expect(asked).toEqual([{ op: "ids" }]);
+  const store = await storeWith(projectAssets(root, "assets"));
+  expect(store.ids.pathOf("hera1aaaaa")).toBe("m/hero.glb");
+  expect(asked).toHaveLength(1);
+
+  const readOnly = fakeScope((id) => ({ id, ids: [], readOnly: true }));
+  expect(await openAssets("http://localhost/read/", false, readOnly)).toBe(false);
+});
+
+test("an App of Baked Data takes the Asset Ids of its Asset Manifest and may give none", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      format: "icicle.assetManifest@1",
+      assets: { "m/hero.glb#scene": "00.bin" },
+      ids: { "m/hero.glb": "hera1aaaaa" },
+    }),
+  );
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const root = "http://localhost/baked-ids/";
+  expect(
+    await openAssets(
+      root,
+      true,
+      fakeScope(() => {
+        throw new Error("A page of Baked Data asks no dev server.");
+      }),
+    ),
+  ).toBe(false);
+  const store = await storeWith(bakedAssets(root));
+  expect(store.ids.pathOf("hera1aaaaa")).toBe("m/hero.glb");
 });

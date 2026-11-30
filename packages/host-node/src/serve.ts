@@ -86,6 +86,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   let server: Optional<HttpServing>;
   const appHost = await createAppHost({
     ...app,
+    readOnly,
     paused: true,
     onAppsChanged: () => server?.appsChanged(),
   });

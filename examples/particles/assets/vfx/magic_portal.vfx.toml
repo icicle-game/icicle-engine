@@ -1,3 +1,4 @@
+id = "fzq5hwpw90"
 format = "icicle.vfx@1"
 boundsHalfExtent = [4.5, 4.5, 4.5]
 
@@ -45,7 +46,7 @@ scrollSpeed = 0.9
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.25
 lit = false
 sortMode = "none"
@@ -87,7 +88,7 @@ falloff = 0.35
 [emitters.render]
 mode = "ribbon"
 blend = "additive"
-texture = "icicle.texture:textures/ribbon.png"
+texture = "icicle.texture:vx9hf3xjaj"
 softParticleFade = 0.2
 lit = false
 sortMode = "none"

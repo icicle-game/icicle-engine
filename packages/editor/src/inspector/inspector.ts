@@ -19,12 +19,12 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { componentIcon, entityIcon } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
-import { assetText, baseName, refPath } from "../paths.ts";
+import { assetText, baseName } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import { entityNumber } from "../selection/ids.ts";
 import { NO_SELECTION, type Selection, selectionOf, withRenamed } from "../selection/selection.ts";
 import type { UndoLabel, UndoRecorder } from "../undo.ts";
-import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
+import { createMaterialFiles, isMaterialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
   componentTitle,
   eulerOf,
@@ -222,10 +222,12 @@ export function createInspector(options: InspectorOptions) {
   /** The Material file the Inspector shows: the Asset's, or the one Entity's MeshRenderer's. */
   const shownMaterial = (): Optional<string> => {
     const asset = inspectedAsset();
-    if (asset !== undefined) return materialFile(`icicle.material:${asset}`);
+    if (asset !== undefined) return isMaterialFile(asset) ? asset : undefined;
     const { ids } = target();
     const renderer = ids.length === 1 ? data.get(ids[0] as string)?.[MESH_RENDERER] : undefined;
-    return materialFile((renderer as Optional<JsonObject>)?.material);
+    const ref = (renderer as Optional<JsonObject>)?.material;
+    const path = typeof ref === "string" ? options.assets.pathOf(ref) : undefined;
+    return path !== undefined && isMaterialFile(path) ? path : undefined;
   };
   const valuesOf = (owner: Owner, id: string): unknown =>
     owner.kind === "resource"
@@ -506,7 +508,8 @@ export function createInspector(options: InspectorOptions) {
         });
       case "asset": {
         const ref = typeof value === "string" ? value : undefined;
-        const drawn = ref && thumbnailRef(shape.assetKind, refPath(ref));
+        const file = ref ? options.assets.pathOf(ref) : undefined;
+        const drawn = file !== undefined && thumbnailRef(shape.assetKind, file);
         return fields.asset(ctx, {
           ...base,
           assetKind: shape.assetKind,
@@ -514,7 +517,12 @@ export function createInspector(options: InspectorOptions) {
           // An unset field reads as no value at all; it is at its default, None.
           value: value === MIXED ? MIXED : ref || null,
           default: null,
-          text: ref ? assetText(ref) : ctx.msg.inspector.none,
+          text:
+            file !== undefined
+              ? assetText(file)
+              : ref
+                ? ctx.msg.inspector.missing
+                : ctx.msg.inspector.none,
           thumbnail: drawn ? thumbnails.get(drawn) : undefined,
           onPick: (from) => void pick(bound, shape.assetKind, value, from),
         });
@@ -920,7 +928,7 @@ export function createInspector(options: InspectorOptions) {
   /** The Asset's file name, and its Asset Path with whether the file holds what shows. */
   function assetHeader(ctx: BuildContext, path: string): UiNode {
     const { t, msg } = ctx;
-    const material = materialFile(`icicle.material:${path}`) !== undefined;
+    const material = isMaterialFile(path);
     const { state } = materials.at(path);
     const saved =
       state === "previewing"
@@ -1043,7 +1051,7 @@ export function createInspector(options: InspectorOptions) {
   const assetView = (ctx: BuildContext, path: string): UiNode => ({
     key: `asset-${path}`,
     style: { flexDirection: "column", padding: [0, 0, 8, 0] },
-    children: materialFile(`icicle.material:${path}`)
+    children: isMaterialFile(path)
       ? materialBody(ctx, path)
       : [padded(caption(ctx, "nothing", ctx.msg.inspector.nothingToEdit))],
   });

@@ -161,7 +161,7 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
     } catch (e) {
       throw invalidParams("ref", `is invalid: ${(e as Error).message}`);
     }
-    const { kind, path: assetPath } = parseAssetRef(ref);
+    const { kind } = parseAssetRef(ref);
     const thumbnailers = app.registry.entries(ThumbnailerKind).filter((e) => e.enabled);
     const thumbnailer = thumbnailers.find((e) => e.id === kind)?.value;
     if (!thumbnailer) {
@@ -170,6 +170,7 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
     }
     const asset = readyAsset(store, ref);
     const { host } = app;
+    const { generation, path: assetPath = parseAssetRef(ref).path } = store.info(asset);
     const write = params.file !== false;
     if (write && !host.writeImage) {
       throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
@@ -178,7 +179,6 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
       ? (params.path ??
         ownedPath(`.icicle/thumbnails/${kind}`, `${assetPath.replaceAll("#", "/")}.${size}`, "ref"))
       : undefined;
-    const { generation } = store.info(asset);
     const images = drawn.get(store) ?? new Map();
     drawn.set(store, images);
     const key = `${ref} ${size}`;

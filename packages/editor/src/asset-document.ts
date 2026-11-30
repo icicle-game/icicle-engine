@@ -104,6 +104,8 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
   function entry(path: string): Entry<T> {
     const ref = `${kind}:${path}`;
     const editable = endsIn(path, extension) && !path.includes("#");
+    /** `ref` as the App writes it. */
+    let known = ref;
     /** What the file holds, as last read or written, and as the JSON that was then. */
     let landed: Optional<T>;
     let held: Optional<JsonObject>;
@@ -138,7 +140,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
       queue = done.catch(() => {});
       return done;
     };
-    const given = () => options.given?.(ref);
+    const given = () => options.given?.(known);
     const reload = () => call("asset.reload", { ref }).then(given, () => {});
 
     /** Writes `json` over `expected` in the file, which is `doc` then; answers what the file holds. */
@@ -147,7 +149,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
         throw new IcicleError("icicle.conflict", `"${path}" changed since this edit.`);
       const { reloaded } = await call("asset.write", { path, json });
       landed = doc;
-      generation = reloaded.find((r) => r.ref === ref)?.generation ?? -1;
+      generation = reloaded.find((r) => r.ref === known)?.generation ?? -1;
       given();
       held = await read();
       return held;
@@ -161,6 +163,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
         if (!loading) await call("asset.load", { ref });
         const info = await call("asset.info", { ref });
         loading = info.pending;
+        known = info.ref;
         if (loading) {
           stale = true;
           return;

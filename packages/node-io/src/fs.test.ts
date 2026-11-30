@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
 import { expect, onTestFinished, test } from "vitest";
-import { isWriteTemp, projectEditorFile, rootFs, writeWhole } from "./index.ts";
+import { assetIdScanner, isWriteTemp, projectEditorFile, rootFs, writeWhole } from "./index.ts";
 
 async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-fs-"));
@@ -136,4 +136,54 @@ test("rootFs works cleanly when root does not exist yet", async () => {
   await expect(fs.read("a.txt")).rejects.toBeInstanceOf(NotFoundError);
   await fs.write("a.txt", new TextEncoder().encode("hi"));
   expect(new TextDecoder().decode(await fs.read("a.txt"))).toBe("hi");
+});
+
+test("assetIdScanner finds each file's Asset Id at once, again after a change, and passes over dot directories, node_modules and files that hold none", async () => {
+  const dir = await tempDir();
+  const write = (path: string, text: string) =>
+    writeWhole(join(dir, path), new TextEncoder().encode(text));
+  expect(assetIdScanner(join(dir, "gone"))()).toEqual([]);
+  await write("a.scene.toml", 'id = "aaaa1aaaaa"\nformat = "icicle.scene@1"\n');
+  await write("m/hero.glb", "glTF");
+  await write("m/hero.glb.import.toml", 'id = "hera1aaaaa"\n');
+  await write("m/bare.glb.import.toml", "sdfResolution = 0\n");
+  await write("notes.txt", 'id = "nates1aaaa"\n');
+  await write(".icicle/b.scene.toml", 'id = "bbbb1aaaaa"\n');
+  await write("node_modules/p/c.scene.toml", 'id = "cccc1aaaaa"\n');
+  const scan = assetIdScanner(dir);
+  expect(scan()).toEqual([
+    ["a.scene.toml", "aaaa1aaaaa"],
+    ["m/hero.glb", "hera1aaaaa"],
+  ]);
+  await write("a.scene.toml", 'id = "aaaa2aaaaa"\nformat = "icicle.scene@1"\n');
+  await write("m/bare.glb.import.toml", 'id = "bare1aaaaa"\nsdfResolution = 0\n');
+  await rm(join(dir, "m/hero.glb.import.toml"));
+  expect(scan()).toEqual([
+    ["a.scene.toml", "aaaa2aaaaa"],
+    ["m/bare.glb", "bare1aaaaa"],
+  ]);
+});
+
+test("assetIdScanner looks at 10,000 files in well under a second, and reads none again that stays", async () => {
+  const dir = await tempDir();
+  const folders = Array.from({ length: 100 }, (_, n) => join(dir, `f${n}`));
+  for (const folder of folders) {
+    await mkdir(folder);
+    await Promise.all(
+      Array.from({ length: 100 }, (_, n) =>
+        writeFile(
+          join(folder, `${n}.png.import.toml`),
+          `id = "a${n.toString().padStart(9, "0")}"\n`,
+        ),
+      ),
+    );
+  }
+  const scan = assetIdScanner(dir);
+  const first = performance.now();
+  expect(scan()).toHaveLength(10_000);
+  const again = performance.now();
+  expect(scan()).toHaveLength(10_000);
+  // Ample for a slow disk; a warm one takes about a tenth.
+  expect(again - first).toBeLessThan(3000);
+  expect(performance.now() - again).toBeLessThan(1500);
 });

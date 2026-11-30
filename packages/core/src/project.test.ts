@@ -7,7 +7,6 @@ import {
   projectText,
   readScene,
 } from "./project.ts";
-import { startScenePath } from "./protocol-client.ts";
 
 const manifest = {
   format: "icicle.project@2" as const,
@@ -42,12 +41,6 @@ test.each([
   expect(() => parseProjectManifest(json)).toThrow(
     expect.objectContaining({ kind: "icicle.invalid_input", path }),
   );
-});
-
-test("the start Scene's Project path is its Asset Path under the asset root", () => {
-  expect(startScenePath(manifest)).toBe("assets/scenes/main.scene.toml");
-  const { startScene: _, ...none } = manifest;
-  expect(startScenePath(none)).toBeUndefined();
 });
 
 test("a Project Manifest is written as canonical TOML and read back from it", () => {
@@ -88,8 +81,8 @@ const filesOf = (files: Record<string, string>) => async (path: string) => {
   if (text === undefined) throw new NotFoundError(`No file "${path}".`);
   return text;
 };
-const assetManifest = (assets: Record<string, string>) =>
-  JSON.stringify({ format: "icicle.assetManifest@1", assets });
+const assetManifest = (assets: Record<string, string>, ids: Record<string, string> = {}) =>
+  JSON.stringify({ format: "icicle.assetManifest@1", assets, ids });
 
 test("an opened Project that is not baked keeps its asset root and its Scene files", async () => {
   const opened = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
@@ -124,6 +117,56 @@ test("a baked Project has baked/ for its asset root, and every Scene under its o
   expect(source.sceneFile("game/assets/scenes/main.scene.toml")).toBe(
     "game/assets/scenes/main.scene.toml",
   );
+});
+
+test("the start Scene is found by its Asset Id where its file is, and one no one file has is told of when it is needed", async () => {
+  const id = "k7m2qx9rtv";
+  const files = {
+    "icicle.toml": projectText({ ...manifest, startScene: `icicle.scene:${id}` }),
+  };
+  const ids = (held: [string, string][]) => (assets: string) =>
+    assets === "assets" ? held : Promise.reject(new Error(assets));
+  const moved = await openProject("/p", filesOf(files), {
+    ids: ids([
+      ["a.scene.toml", "a111111111"],
+      ["levels/one.scene.toml", id],
+    ]),
+  });
+  expect(moved.startScene()).toBe("assets/levels/one.scene.toml");
+  expect(moved.info).toEqual({
+    ...moved.manifest,
+    startScenePath: "assets/levels/one.scene.toml",
+  });
+  const baked = await openProject(
+    "/p",
+    filesOf({
+      ...files,
+      "baked/manifest.json": assetManifest({ "x.scene.toml": "aa.bin" }, { "x.scene.toml": id }),
+    }),
+  );
+  expect(baked.startScene()).toBe("assets/x.scene.toml");
+  expect(baked.sceneFile(baked.startScene() as string)).toBe("baked/aa.bin");
+  for (const held of [
+    [],
+    [
+      ["a.scene.toml", id],
+      ["b.scene.toml", id],
+    ],
+  ] as [string, string][][]) {
+    const lost = await openProject("/p", filesOf(files), { ids: ids(held) });
+    expect(lost.info).not.toHaveProperty("startScenePath");
+    expect(() => lost.startScene()).toThrow(
+      expect.objectContaining({
+        kind: "icicle.invalid_input",
+        message: expect.stringContaining(`icicle.scene:${id}`),
+      }),
+    );
+  }
+  const { startScene: _, ...none } = manifest;
+  const without = await openProject("/p", filesOf({ "icicle.toml": projectText(none) }));
+  expect(without.startScene()).toBeUndefined();
+  const byPath = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
+  expect(byPath.startScene()).toBe("assets/scenes/main.scene.toml");
 });
 
 test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {

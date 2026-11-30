@@ -1,3 +1,4 @@
+id = "h30hrqv6qs"
 format = "icicle.scene@1"
 
 [components]
@@ -53,8 +54,8 @@ id = "floor"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:pstepnnj2d"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, 0.0]
@@ -67,8 +68,8 @@ id = "back-wall"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:pstepnnj2d"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 2.0, -3.1]
@@ -81,8 +82,8 @@ id = "left-red-wall"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/red_wall.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:e5p3w3a87g"
 
 [entities.components."icicle.Transform"]
 translation = [-3.1, 2.0, 0.0]
@@ -95,8 +96,8 @@ id = "right-green-wall"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/green_wall.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:c39p8gbkc7"
 
 [entities.components."icicle.Transform"]
 translation = [3.1, 2.0, 0.0]
@@ -109,8 +110,8 @@ id = "ceiling-back"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:pstepnnj2d"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 4.1, -2.0]
@@ -123,8 +124,8 @@ id = "ceiling-front"
 parent = "room"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/neutral.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:pstepnnj2d"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 4.1, 2.0]
@@ -145,8 +146,8 @@ id = "emissive-strip-left"
 parent = "emissive-strips"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/emissive_strip.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:y93km828hr"
 
 [entities.components."icicle.Transform"]
 translation = [-2.9, 3.4, -0.5]
@@ -159,8 +160,8 @@ id = "emissive-strip-right"
 parent = "emissive-strips"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/emissive_strip.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:y93km828hr"
 
 [entities.components."icicle.Transform"]
 translation = [2.9, 3.4, -0.5]
@@ -170,8 +171,8 @@ scale = [0.18, 0.2, 3.6]
 id = "moving-occluder"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Box"
-material = "icicle.material:materials/occluder.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Box"
+material = "icicle.material:e6ecrj0ma6"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.6, -1.6]
@@ -186,8 +187,8 @@ speed = 0.85
 id = "matte-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
-material = "icicle.material:materials/matte_orb.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Sphere"
+material = "icicle.material:rwaazw40pn"
 
 [entities.components."icicle.Transform"]
 translation = [-1.65, 0.65, 0.4]
@@ -197,8 +198,8 @@ scale = [1.3, 1.3, 1.3]
 id = "chrome-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/atrium.glb#mesh/Sphere"
-material = "icicle.material:materials/chrome.material.toml"
+mesh = "icicle.mesh:specb7bsh8#mesh/Sphere"
+material = "icicle.material:d73n5598vx"
 
 [entities.components."icicle.Transform"]
 translation = [1.65, 0.65, 0.4]
@@ -208,7 +209,7 @@ scale = [1.3, 1.3, 1.3]
 id = "toon-mascot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/mascot.glb#mesh/Mascot"
+mesh = "icicle.mesh:yw0ckkzsf9#mesh/Mascot"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 0.0, 0.7]

@@ -1,4 +1,4 @@
 format = "icicle.project@2"
 game = "src/game.ts"
 assets = "assets"
-startScene = "icicle.scene:scenes/main.scene.toml"
+startScene = "icicle.scene:jjy7qfqsp1"

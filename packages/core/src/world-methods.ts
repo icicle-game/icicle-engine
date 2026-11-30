@@ -1,5 +1,6 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
+import { assetIdOf, withAssetId } from "./asset-id.ts";
 import { changeFeed } from "./change-feed.ts";
 import {
   type AnyComponent,
@@ -47,6 +48,7 @@ import { TomlValueError } from "./toml.ts";
 import { globalMatrix, Transform, transformUnder } from "./transform.ts";
 import {
   asInvalidParams,
+  assetsOf,
   buildSubtreeSpawnOps,
   collectSubtree,
   encodeValue,
@@ -1191,7 +1193,17 @@ export const sceneMethods: readonly Registrable[] = [
           path: e.path,
         });
       }
-      await filesOf(app).write(path, new TextEncoder().encode(text));
+      const files = filesOf(app);
+      const assets = assetsOf(app.world as WorldData);
+      // The file keeps its Asset Id; a new one of an editing session gets one.
+      const was = await files.read(path).then(
+        (bytes) => assetIdOf(new TextDecoder().decode(bytes)),
+        () => undefined,
+      );
+      const id = was ?? (app.host.assignIds ? assets.newId() : undefined);
+      const written = id === undefined ? text : withAssetId(text, id);
+      await files.write(path, new TextEncoder().encode(written));
+      await assets.refreshIds();
       return { path, uncovered: saved.uncovered };
     },
   }),

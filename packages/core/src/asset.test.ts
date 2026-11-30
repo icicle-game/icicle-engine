@@ -9,7 +9,6 @@ import {
   type AssetStore,
   AssetsResource,
   asset,
-  assetPath,
   bakedAssetSource,
   longestClaim,
   memoryAssetSource,
@@ -17,6 +16,7 @@ import {
   parseAsset,
   splitEnding,
 } from "./asset.ts";
+import { assetPath } from "./asset-ref.ts";
 import { array, ComponentKind, defineComponent, type JsonObject, jsonSchema } from "./component.ts";
 import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
@@ -65,6 +65,7 @@ test("a load takes effect at the start of the next Step, not when its read compl
   expect(a).toBe(1);
   expect(assets.info(a)).toEqual({
     ref: "game.text:a.txt",
+    path: "a.txt",
     state: "loading",
     generation: 1,
     pending: true,
@@ -116,7 +117,7 @@ test.each([
   ["game.text:/a.txt", 'Asset Path "/a.txt" must be relative'],
   ["game.text:a.txt#", 'Asset Path "a.txt#" needs one name after "#"'],
   ["game.text:", 'Asset Path "" names no file'],
-  ["a.txt", '"a.txt" is not "<Asset Kind>:<Asset Path>"'],
+  ["a.txt", '"a.txt" is not "<Asset Kind>:<Asset Id or Asset Path>"'],
   ["game.mesh:a.txt", '"game.mesh:a.txt" names no registered Asset Kind "game.mesh"'],
 ])("load(%j) throws", async (ref, message) => {
   const { assets } = await appWith(memoryAssetSource("game.files", {}));
@@ -352,6 +353,7 @@ test("a failed load reports why, at the start of a Step", async () => {
   app.step(0);
   expect(assets.info(missing)).toEqual({
     ref: "game.text:missing.txt",
+    path: "missing.txt",
     state: "failed",
     generation: 1,
     pending: false,
@@ -395,14 +397,14 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
   const manifest = {
     format: "icicle.assetManifest@1",
     assets: { "a.pair#left": "1.bin", "a.pair#right": "2.bin", "notes.txt": "3.bin" },
-  };
+    ids: { "a.pair": "k7m2qx9rtv" },
+  } as const;
   const baked = memoryAssetSource("game.baked", {
-    "manifest.json": JSON.stringify(manifest),
     "1.bin": "L",
     "2.bin": "R",
     "3.bin": "N",
   });
-  const source = bakedAssetSource("game.release", baked.read);
+  const source = bakedAssetSource("game.release", baked.read, () => manifest);
   const game = definePlugin({
     name: "game",
     build: (app) =>
@@ -412,6 +414,7 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
   await app.start();
   const refs = ["a.pair#left", "a.pair#right", "notes.txt", "a.pair#gone"];
   const handles = refs.map((p) => app.assets.load(`game.text:${p}`));
+  expect(app.assets.load("game.text:k7m2qx9rtv#left")).toBe(handles[0]);
   await app.assets.settled();
   app.step(0);
   expect(handles.slice(0, 3).map((h) => app.assets.get(h))).toEqual(["L", "R", "N"]);
@@ -584,6 +587,7 @@ test("a release takes effect at the start of the next Step and writes a released
   app.step(0);
   expect(assets.info(a)).toEqual({
     ref: "game.text:a.txt",
+    path: "a.txt",
     state: "released",
     generation: 2,
     pending: false,
@@ -679,6 +683,7 @@ test("reread decodes a ready Asset's source again without changing the Asset or 
   expect(assets.get(a)).toBe("uploaded");
   expect(assets.info(a)).toEqual({
     ref: "game.text:a.txt",
+    path: "a.txt",
     state: "ready",
     generation: 1,
     pending: false,

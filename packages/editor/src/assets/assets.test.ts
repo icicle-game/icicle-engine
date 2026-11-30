@@ -224,7 +224,9 @@ async function assetsEditor(
   const state = () => agent.call("editor.state");
   const of = (method: string) => calls.filter((m) => m.method === method).map((m) => m.params);
   const files = async () =>
-    (await createInspectionClient(serveInspection(main)).call("asset.list", {})).paths;
+    (await createInspectionClient(serveInspection(main)).call("asset.list", {})).files.map(
+      (f) => f.path,
+    );
   return {
     editor,
     agent,

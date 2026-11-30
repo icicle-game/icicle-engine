@@ -1,3 +1,4 @@
+id = "sp1b9cmn93"
 format = "icicle.vfx@1"
 boundsHalfExtent = [4.5, 4.5, 4.5]
 
@@ -44,7 +45,7 @@ scrollSpeed = 4.0
 [emitters.render]
 mode = "stretchedBillboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.12
 lit = false
 sortMode = "none"
@@ -89,7 +90,7 @@ thickness = 0.07
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.15
 lit = false
 sortMode = "none"

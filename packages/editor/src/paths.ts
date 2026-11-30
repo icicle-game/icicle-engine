@@ -8,11 +8,11 @@ export const folderOf = (path: string): string => path.slice(0, Math.max(0, path
 /** The file an Asset Path is in: itself, without a sub-Asset's `#name`. */
 export const fileOf = (path: string): string => path.split("#", 1)[0] as string;
 
-/** The Asset Path of a reference `<Asset Kind>:<Asset Path>`. */
+/** What a reference `<Asset Kind>:<Asset Path>` by path names. */
 export const refPath = (ref: string): string => ref.slice(ref.indexOf(":") + 1);
 
-/** `icicle.mesh:models/cube.glb#mesh/Cube` as `cube.glb › Cube`. */
-export function assetText(ref: string): string {
-  const [file = "", name] = refPath(ref).split("#", 2);
+/** `models/cube.glb#mesh/Cube` as `cube.glb › Cube`. */
+export function assetText(path: string): string {
+  const [file = "", name] = path.split("#", 2);
   return name === undefined ? baseName(file) : `${baseName(file)} › ${baseName(name)}`;
 }

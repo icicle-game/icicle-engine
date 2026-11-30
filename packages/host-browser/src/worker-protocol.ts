@@ -10,17 +10,25 @@ import type {
 
 export type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
+/** Asset Ids by path relative to the asset root. */
+export type AssetIds = readonly (readonly [path: string, id: string])[];
+
 /** What an App Worker or the Page Bridge asks of the Project's files under the Project root. */
 export type FileRequest =
   | { readonly op: "write"; readonly path: string; readonly base64: string }
   | { readonly op: "move"; readonly path: string; readonly to: string }
   | { readonly op: "remove"; readonly path: string }
-  | { readonly op: "list"; readonly path: string };
+  | { readonly op: "list"; readonly path: string }
+  /** The Asset Ids of the files under the Project's asset root. */
+  | { readonly op: "ids" };
 
 /** The page's or dev server's answer to one FileRequest. */
 export interface FileReply {
   readonly id: number;
   readonly paths?: Optional<readonly string[]>;
+  readonly ids?: Optional<AssetIds>;
+  /** With `ids`, whether agents may only read, so no App gives files ids. */
+  readonly readOnly?: Optional<boolean>;
   readonly error?: Optional<string>;
   /** "NotFoundError" when the file is missing. */
   readonly name?: Optional<string>;
@@ -45,6 +53,8 @@ export interface StartMessage {
   /** Whether the Project was baked: its `baked/` is served instead of the asset root. */
   readonly baked?: Optional<boolean>;
   readonly canvas?: Optional<OffscreenCanvas>;
+  /** Whether the App gives files without an Asset Id one. */
+  readonly assignIds?: Optional<boolean>;
   readonly workers?: Optional<number>;
   readonly paused?: Optional<boolean>;
   /** An address's module is an absolute URL. */

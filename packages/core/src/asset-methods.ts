@@ -1,14 +1,9 @@
 import type { App } from "./app.ts";
-import {
-  type AssetHandle,
-  AssetKindKind,
-  authoredKindOf,
-  enabledOf,
-  parseAssetRef,
-} from "./asset.ts";
+import { type AssetHandle, AssetKindKind, authoredKindOf, enabledOf } from "./asset.ts";
 import {
   assetFileExists,
   assetFilePath,
+  assignAssetIds,
   authorAssetBytes,
   brokenAssetRefs,
   configureAsset,
@@ -21,8 +16,10 @@ import {
   storeOf,
   writeAssetFile,
 } from "./asset-authoring.ts";
+import { isAssetId } from "./asset-id.ts";
+import { assetPath, parseAssetRef, splitName, withCanonicalRefs } from "./asset-ref.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
-import { ImporterKind } from "./importer.ts";
+import { ImporterKind, importSettingsSuffix } from "./importer.ts";
 import { defineMethod } from "./inspection-method.ts";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
 import { conflict, invalidParams, unknownName } from "./protocol-error.ts";
@@ -60,11 +57,93 @@ function requested(app: App, ref: string): AssetHandle {
 export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.list",
-    summary: "Lists the Asset Paths of the source files under a prefix, sorted.",
+    summary:
+      "Lists the source files under a prefix, sorted by Asset Path: each with its Asset Id, if it has one, and for a file an Asset Kind claims, that kind.",
     effect: "read",
     params: schema.object({ prefix: schema.optional(schema.string()) }),
-    result: schema.object({ paths: schema.array(schema.string()) }),
-    handle: async ({ prefix = "" }, app) => ({ paths: await storeOf(app).list(prefix) }),
+    result: schema.object({
+      files: schema.array(
+        schema.object({
+          path: schema.string(),
+          id: schema.optional(schema.string()),
+          kind: schema.optional(schema.string()),
+        }),
+      ),
+    }),
+    async handle({ prefix = "" }, app) {
+      const store = storeOf(app);
+      const paths = await store.list(prefix);
+      return {
+        files: paths.map((path) => {
+          const id = store.ids.idOf(path);
+          const kind = authoredKindOf(app.registry, path)?.id;
+          return { path, ...(id !== undefined && { id }), ...(kind !== undefined && { kind }) };
+        }),
+      };
+    },
+  }),
+  defineMethod({
+    id: "asset.resolve",
+    summary:
+      "Says which Asset a reference, by Asset Id or Asset Path, or a bare id or path names: its canonical reference, when an Asset Kind is known, the id and path of its file, absent when there is none, and the kind. Of an id whose file is gone, lastPath is where it was.",
+    effect: "read",
+    params: schema.object({ ref: schema.string() }),
+    result: schema.object({
+      ref: schema.optional(schema.string()),
+      id: schema.optional(schema.string()),
+      path: schema.optional(schema.string()),
+      kind: schema.optional(schema.string()),
+      lastPath: schema.optional(schema.string()),
+    }),
+    async handle(params, app) {
+      const store = storeOf(app);
+      await store.refreshIds();
+      const given = params.ref.includes(":")
+        ? parseAssetRef(param("ref", () => store.canonical(params.ref)))
+        : { kind: undefined, path: param("ref", () => assetPath(params.ref)) };
+      const [target, name] = splitName(given.path);
+      if (target === "") return { ref: params.ref, kind: given.kind };
+      const id = isAssetId(target) ? target : store.ids.idOf(target);
+      const file = store.fileOf(target);
+      const kind =
+        given.kind ??
+        (file !== undefined && name === "" ? authoredKindOf(app.registry, file)?.id : undefined);
+      const lastPath = file === undefined ? store.ids.lastPathOf(target) : undefined;
+      return {
+        ...(kind !== undefined && { ref: `${kind}:${id ?? target}${name}`, kind }),
+        ...(id !== undefined && { id }),
+        ...(file !== undefined && { path: file + name }),
+        ...(lastPath !== undefined && { lastPath: lastPath + name }),
+      };
+    },
+  }),
+  defineMethod({
+    id: "asset.assign_ids",
+    summary:
+      "Gives each file an Asset Kind or Importer claims an Asset Id when it has none, at the start of an authored file or of a source file's Import Settings, and each copy of a file one of its own, then rewrites in place the references by path in authored Assets, Import Settings and the Project Manifest as ones by id. With paths, only gives those files ids; with dryRun, only lists; with fix, of files that came with one id the one with the shortest path keeps it. Lists the files it gave ids, those whose ids it could not settle and why, and the files it rewrote.",
+    effect: "write",
+    params: schema.object({
+      paths: schema.optional(schema.array(schema.string())),
+      dryRun: schema.optional(schema.boolean()),
+      fix: schema.optional(schema.boolean()),
+    }),
+    result: schema.object({
+      assigned: schema.array(
+        schema.object({
+          path: schema.string(),
+          id: schema.string(),
+          copyOf: schema.optional(schema.string()),
+          restored: schema.optional(schema.literal(true)),
+        }),
+      ),
+      problems: schema.array(schema.object({ path: schema.string(), problem: schema.string() })),
+      rewritten: schema.array(schema.string()),
+    }),
+    handle: ({ paths, ...options }, app) =>
+      assignAssetIds(app, {
+        ...options,
+        ...(paths && { paths: paths.map((p) => assetFilePath(storeOf(app), p, "paths")) }),
+      }),
   }),
   defineMethod({
     id: "asset.jobs",
@@ -83,11 +162,13 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.info",
     summary:
-      "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
+      "Describes a requested Asset: its canonical reference, its Asset Path and the Asset Id of its file, its Handle, its state, why it failed, and the import that made it.",
     effect: "read",
     params: schema.object({ ref: schema.string() }),
     result: schema.object({
       ref: schema.string(),
+      path: schema.optional(schema.string()),
+      id: schema.optional(schema.string()),
       handle: schema.integer(),
       state: schema.enum("loading", "ready", "failed", "released"),
       generation: schema.integer(),
@@ -152,7 +233,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.changes",
     summary:
-      "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename asset.move made, with the reference it had before.",
+      "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename of one by path, when its file got an Asset Id or moved without one, with the reference it had before.",
     effect: "read",
     params: schema.object({ since: schema.optional(schema.integer()) }),
     result: schema.object({
@@ -187,6 +268,7 @@ export const assetMethods: readonly Registrable[] = [
     params: schema.object({ path: schema.string() }),
     result: schema.object({
       path: schema.string(),
+      id: schema.optional(schema.string()),
       kind: schema.optional(schema.string()),
       importer: schema.optional(schema.string()),
       settings: schema.optional(json),
@@ -195,6 +277,7 @@ export const assetMethods: readonly Registrable[] = [
       warnings: schema.optional(schema.array(schema.string())),
       assets: schema.array(
         schema.object({
+          ref: schema.string(),
           path: schema.string(),
           kind: schema.string(),
           state: schema.optional(schema.enum("loading", "ready", "failed", "released")),
@@ -202,8 +285,8 @@ export const assetMethods: readonly Registrable[] = [
       ),
     }),
     async handle(params, app) {
-      const path = assetFilePath(params.path);
       const store = storeOf(app);
+      const path = assetFilePath(store, params.path);
       // shortcut: rehashes the files its import read on every call; keep the last result per file if large glTFs make it slow.
       const found = await store.importFile(path);
       const { importer, settings, result, error } = found ?? {};
@@ -217,15 +300,18 @@ export const assetMethods: readonly Registrable[] = [
       const requestedHere = new Map<string, AssetHandle>();
       // Then the Assets requested of the file that the import did not make, as when it fails.
       for (const { handle, ref } of store.entries()) {
-        const { kind, path: asset } = parseAssetRef(ref);
-        if (asset.split("#", 1)[0] !== path) continue;
+        const { kind } = parseAssetRef(ref);
+        const asset = store.info(handle).path;
+        if (asset?.split("#", 1)[0] !== path) continue;
         requestedHere.set(ref, handle);
         if (!assets.some((a) => a.kind === kind && a.path === asset)) {
           assets.push({ path: asset, kind });
         }
       }
+      const id = store.ids.idOf(path);
       return {
         path,
+        ...(id !== undefined && { id }),
         ...(authored !== undefined && { kind: authored }),
         ...(importer && { importer: `${importer.id}@${importer.version}` }),
         ...(settings !== undefined && { settings: settings as JsonValue }),
@@ -233,8 +319,9 @@ export const assetMethods: readonly Registrable[] = [
         ...(result && { dependencies: [...result.reads] }),
         ...(result && result.warnings.length > 0 && { warnings: [...result.warnings] }),
         assets: assets.map((a) => {
-          const handle = requestedHere.get(`${a.kind}:${a.path}`);
-          return { ...a, ...(handle !== undefined && { state: store.info(handle).state }) };
+          const ref = `${a.kind}:${id ?? path}${a.path.slice(path.length)}`;
+          const handle = requestedHere.get(ref);
+          return { ref, ...a, ...(handle !== undefined && { state: store.info(handle).state }) };
         }),
       };
     },
@@ -338,7 +425,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -348,21 +435,29 @@ export const assetMethods: readonly Registrable[] = [
     }),
     result: schema.object({ reloaded: reloadedSchema }),
     async handle(params, app) {
-      const path = assetFilePath(params.path);
+      const store = storeOf(app);
+      const path = assetFilePath(store, params.path);
       if ("json" in params === "base64" in params) {
         throw invalidParams("", "must give exactly one of json and base64");
       }
       const bytes =
         params.base64 === undefined
-          ? authorAssetBytes(app.registry, path, params.json as JsonValue)
+          ? authorAssetBytes(
+              app.registry,
+              path,
+              // Only what holds references to Assets: a string of another file may merely look like one.
+              store.takesId(path) || path.endsWith(importSettingsSuffix)
+                ? withCanonicalRefs(params.json as JsonValue, store.canonical)
+                : (params.json as JsonValue),
+            )
           : param("base64", () =>
               Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
             );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
-      if (params.create && (await assetFileExists(storeOf(app), path))) {
+      if (params.create && (await assetFileExists(store, path))) {
         throw conflict("path", "names a file that exists");
       }
-      return { reloaded: await writeAssetFile(app, path, bytes) };
+      return { reloaded: await writeAssetFile(app, path, bytes, { create: params.create }) };
     },
   }),
   defineMethod({
@@ -376,8 +471,9 @@ export const assetMethods: readonly Registrable[] = [
       const store = storeOf(app);
       const ref = param("ref", () => store.canonical(params.ref));
       const { kind: id, path } = parseAssetRef(ref);
-      const kind = authoredKindOf(app.registry, path);
-      if (path.includes("#") || kind?.id !== id || !kind.author) {
+      const file = path.includes("#") ? undefined : store.fileOf(path);
+      const kind = file === undefined ? undefined : authoredKindOf(app.registry, file);
+      if (kind?.id !== id || !kind.author) {
         throw invalidParams(
           "ref",
           "names no authored Asset: a file its Asset Kind claims and writes",
@@ -421,7 +517,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.move",
     summary:
-      "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
+      "Moves a file, with its Import Settings, or a directory. Its Asset Id, which a file without one gets first, goes with it, so references hold and running Assets keep their Handles; references to it by path in authored Assets, Import Settings and the Project Manifest are rewritten by id in place, keeping their formatting. Lists the lines of the Game's code that mention an old path, which it never changes.",
     effect: "write",
     params: schema.object({ from: schema.string(), to: schema.string() }),
     result: schema.object({
@@ -435,7 +531,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.copy",
     summary:
-      "Copies a file, with its Import Settings, to a new Asset Path; the copy imports as a file of its own. Fails when the new path, or that of its Import Settings, names a file or directory that exists.",
+      "Copies a file, with its Import Settings, to a new Asset Path; the copy has an Asset Id of its own. Fails when the new path, or that of its Import Settings, names a file or directory that exists.",
     effect: "write",
     params: schema.object({ from: schema.string(), to: schema.string() }),
     result: schema.object({
@@ -446,7 +542,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.extract",
     summary:
-      "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
+      "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form with an Asset Id of its own, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
     effect: "write",
     params: schema.object({ ref: schema.string(), to: schema.string() }),
     result: schema.object({
@@ -473,15 +569,27 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.broken_refs",
     summary:
-      "Lists the references, in authored Assets, Import Settings and the Project Manifest (under a prefix if given), that name a file that is missing, an Asset its file does not make, or an Asset Kind none registered.",
+      "Lists the references, in authored Assets, Import Settings, the Project Manifest and by id in the Game's code (only files under a prefix if given), that name an Asset Kind none registered, an Asset Id no file or several have, a file by path that takes an id (with the reference to write instead), a file that is missing, an Asset its file does not make, or one of another kind; and the files with an id another has too.",
     effect: "read",
     params: schema.object({ prefix: schema.optional(schema.string()) }),
     result: schema.object({
       broken: schema.array(
         schema.object({
           file: schema.string(),
+          line: schema.optional(schema.integer()),
           ref: schema.string(),
-          reason: schema.enum("missing_file", "missing_asset", "unknown_kind"),
+          reason: schema.enum(
+            "unknown_kind",
+            "unknown_id",
+            "duplicate_id",
+            "path_ref",
+            "missing_file",
+            "missing_asset",
+            "wrong_kind",
+          ),
+          path: schema.optional(schema.string()),
+          fix: schema.optional(schema.string()),
+          candidates: schema.optional(schema.array(schema.string())),
         }),
       ),
     }),

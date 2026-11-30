@@ -5,6 +5,7 @@ export {
   endpointUrl,
 } from "./endpoint.ts";
 export {
+  assetIdScanner,
   isWriteTemp,
   projectEditorFile,
   type RootFs,

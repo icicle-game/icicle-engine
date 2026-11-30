@@ -4,14 +4,22 @@ import {
   AssetKindKind,
   type AssetStore,
   AssetsResource,
-  assetPath,
   assetSources,
   authoredKindOf,
   enabledOf,
   longestClaim,
   mountIn,
-  parseAssetRef,
 } from "./asset.ts";
+import type { AssetIdProblem, AssignedId, AssignIdsOptions } from "./asset-assign.ts";
+import { isAssetId, withAssetId } from "./asset-id.ts";
+import {
+  type AssetRefParts,
+  assetPath,
+  collectStrings,
+  refParts,
+  rewriteStrings,
+  withCanonicalRefs,
+} from "./asset-ref.ts";
 import { ImporterKind, importSettings, importSettingsSuffix } from "./importer.ts";
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
@@ -25,43 +33,9 @@ import { mergePatch } from "./world-methods.ts";
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A namespaced Asset Kind id and a colon, as every reference string starts. */
-const refStart = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+:/;
 const gameCode = /\.(ts|tsx|js|mjs)$/;
 const skippedDir = (segment: string) =>
   segment.startsWith(".") || segment === "node_modules" || segment === "dist";
-
-interface AssetRefParts {
-  readonly kind: string;
-  readonly file: string;
-  readonly name: string;
-}
-
-/**
- * A reference string to a file's Asset as its kind, its file's canonical Asset Path, and its `#`
- * name (with the `#`, or `""`); undefined for any other string, anonymous references included.
- */
-function refParts(s: string): Optional<AssetRefParts> {
-  if (!refStart.test(s)) return undefined;
-  try {
-    const { kind, path } = parseAssetRef(s);
-    if (path.startsWith("#")) return undefined;
-    const hash = path.indexOf("#");
-    return hash < 0
-      ? { kind, file: path, name: "" }
-      : { kind, file: path.slice(0, hash), name: path.slice(hash) };
-  } catch {
-    return undefined;
-  }
-}
-
-function collectStrings(value: JsonValue, found: Set<string>): void {
-  if (typeof value === "string") found.add(value);
-  else if (Array.isArray(value)) for (const v of value) collectStrings(v, found);
-  else if (value !== null && typeof value === "object") {
-    for (const v of Object.values(value)) collectStrings(v, found);
-  }
-}
 
 /**
  * The reference strings among a TOML document's values, each once in the order first found. Throws
@@ -73,16 +47,6 @@ function documentRefs(text: string): string[] {
   return [...found].filter((s) => refParts(s) !== undefined);
 }
 
-/** `value` with each string `to` maps replaced. */
-function mapStrings(value: JsonValue, to: ReadonlyMap<string, string>): JsonValue {
-  if (typeof value === "string") return to.get(value) ?? value;
-  if (Array.isArray(value)) return value.map((v) => mapStrings(v, to));
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, to)]));
-  }
-  return value;
-}
-
 /**
  * The document with each reference that `to` maps (given its parts) replaced by the reference it
  * returns, as {@link rewriteStrings} replaces strings; undefined when none changed.
@@ -92,32 +56,6 @@ function replaceRefs(text: string, to: (ref: AssetRefParts) => Optional<string>)
     const ref = refParts(s);
     return ref && to(ref);
   });
-}
-
-/**
- * The document with each string value that `to` maps replaced, quoted tokens in the text itself so
- * formatting and comments stay; undefined when none changed. Throws when the text does not parse,
- * or when the replacement would change other values too.
- */
-function rewriteStrings(text: string, to: (s: string) => Optional<string>): Optional<string> {
-  const before = parseToml(text);
-  const found = new Set<string>();
-  collectStrings(before, found);
-  const map = new Map<string, string>();
-  for (const s of found) {
-    const into = to(s);
-    if (into !== undefined && into !== s) map.set(s, into);
-  }
-  if (map.size === 0) return undefined;
-  let after = text;
-  for (const [from, into] of map) {
-    for (const q of ['"', "'"]) after = after.split(`${q}${from}${q}`).join(`${q}${into}${q}`);
-  }
-  const expected = JSON.stringify(mapStrings(before, map));
-  if (JSON.stringify(parseToml(after)) !== expected) {
-    throw new Error("replacing its references would change other values");
-  }
-  return after;
 }
 
 /** A line of Game code matching a scan predicate. */
@@ -204,26 +142,26 @@ async function refHolders(
     }
     return { file, ...(project && { project }), text, refs };
   };
-  const paths = (await store.list(prefix)).filter(
-    (p) => p.endsWith(importSettingsSuffix) || authoredKindOf(registry, p) !== undefined,
-  );
   const held = await Promise.all([
     ...(prefix === "" && files
       ? [holder(projectManifestFile, () => files.read(projectManifestFile), true)]
       : []),
-    ...paths.map((p) => holder(p, () => store.read(p))),
+    ...(await store.list(prefix))
+      .filter((p) => p.endsWith(importSettingsSuffix) || authoredKindOf(registry, p) !== undefined)
+      .map((p) => holder(p, () => store.readRaw(p))),
   ]);
   return held.filter((h) => h !== undefined);
 }
 
+/** The references whose file is among `only`. */
 function scanRefs(
+  store: AssetStore,
   holders: readonly RefHolder[],
-  only?: ReadonlySet<string>,
+  only: ReadonlySet<string>,
 ): { file: string; ref: string }[] {
+  const target = (ref: string) => store.fileOf((refParts(ref) as AssetRefParts).target);
   return holders.flatMap(({ file, refs }) =>
-    refs
-      .filter((ref) => !only || only.has(refParts(ref)?.file as string))
-      .map((ref) => ({ file, ref })),
+    refs.filter((ref) => only.has(target(ref) as string)).map((ref) => ({ file, ref })),
   );
 }
 
@@ -238,11 +176,17 @@ export function param<T>(key: string, f: () => T): T {
   }
 }
 
-/** The canonical Asset Path of a file, failing at `key` for a bad one or one with a `#` name. */
-export function assetFilePath(given: string, key = "path"): string {
+/**
+ * The canonical Asset Path of a file given by its path or Asset Id, failing at `key` for a bad one,
+ * one with a `#` name, or an id no file has.
+ */
+export function assetFilePath(store: AssetStore, given: string, key = "path"): string {
   const path = param(key, () => assetPath(given));
   if (path.includes("#")) throw invalidParams(key, "names an Asset inside a file, not a file");
-  return path;
+  if (!isAssetId(path)) return path;
+  const file = store.ids.pathOf(path);
+  if (file === undefined) throw unknownName("Asset Id", path, [], key);
+  return file;
 }
 
 /** Whether the file exists; rejects when it cannot be read for another reason. */
@@ -313,10 +257,11 @@ export async function writeAssetFile(
   app: App,
   path: string,
   bytes: Uint8Array,
+  options?: { readonly create?: Optional<boolean> },
 ): Promise<ReloadedAsset[]> {
   const store = storeOf(app);
   try {
-    return reloadsOf(store, await store.write(path, bytes));
+    return reloadsOf(store, await store.write(path, bytes, options));
   } catch (e) {
     // The store's RangeError means no Asset Source may write the path.
     if (e instanceof RangeError) throw new IcicleError("icicle.forbidden", e.message);
@@ -363,8 +308,8 @@ export function authorAssetBytes(
 
 /** Reads an authored Asset, Import Settings or `.json` file, parsed into JSON. */
 export async function readAssetDocument(app: App, path: string): Promise<JsonValue> {
-  const clean = assetFilePath(path);
   const store = storeOf(app);
+  const clean = assetFilePath(store, path);
   if (
     !authoredKindOf(app.registry, clean)?.author &&
     !clean.endsWith(importSettingsSuffix) &&
@@ -387,53 +332,162 @@ export async function readAssetDocument(app: App, path: string): Promise<JsonVal
   }
 }
 
-export type BrokenAssetReason = "missing_file" | "missing_asset" | "unknown_kind";
+export type BrokenAssetReason =
+  | "unknown_kind"
+  | "unknown_id"
+  | "duplicate_id"
+  | "path_ref"
+  | "missing_file"
+  | "missing_asset"
+  | "wrong_kind";
 
 export interface BrokenAssetRef {
   readonly file: string;
+  /** The line of the Game's code that holds it, 1-based. */
+  readonly line?: Optional<number>;
   readonly ref: string;
   readonly reason: BrokenAssetReason;
+  /** The Asset Path of the file it names, or where its id was last. */
+  readonly path?: Optional<string>;
+  /** The reference to write instead of one by path. */
+  readonly fix?: Optional<string>;
+  /** For a duplicate id, every file with it; for a missing Asset, the names its file makes. */
+  readonly candidates?: Optional<readonly string[]>;
 }
 
+/** A reference by Asset Id in code, as a string holds it. */
+const codeRef =
+  /(?<![\w.-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:#[^"'`\s$]*)?(?![\w.-])/g;
+
 /**
- * Lists references in authored Assets, Import Settings and (without a prefix) the Project Manifest
- * that name no registered kind, no file, or no Asset its file makes.
+ * Lists what keeps references in authored Assets, Import Settings and (without a prefix) the Project
+ * Manifest and the Game's code from naming an Asset: ones by the path of a file that takes an id, of
+ * an id no file or several have, of no registered kind, no file, or no Asset of their kind that their
+ * file makes; and the files that have an id of another's.
  */
 export async function brokenAssetRefs(app: App, prefix = ""): Promise<BrokenAssetRef[]> {
   const store = storeOf(app);
   const kinds = new Set(enabledOf(app.registry, AssetKindKind).map((k) => k.id));
   const listed = new Set(await store.list(""));
   const there = new Map<string, Promise<boolean>>();
-  const made = new Map<string, Promise<Optional<string[]>>>();
+  type Made = Optional<{ names: string[]; kindOf: (name: string) => string }>;
+  const made = new Map<string, Promise<Made>>();
   // A file that cannot be read is there, if broken in another way.
   const fileThere = (file: string) =>
     listed.has(file) || assetFileExists(store, file).catch(() => true);
-  const names = async (file: string) => {
+  const makes = async (file: string): Promise<Made> => {
     const found = await store.importFile(file);
-    if (!found) return [];
-    return found.result && Object.keys(found.result.assets);
+    if (!found) return { names: [], kindOf: () => "" };
+    const { importer, result } = found;
+    return (
+      result && {
+        names: Object.keys(result.assets),
+        kindOf: (name) => importer.kindOf?.(name) ?? (importer.produces[0] as string),
+      }
+    );
+  };
+  const check = async (ref: string): Promise<Optional<Omit<BrokenAssetRef, "file" | "ref">>> => {
+    const { kind, target, name } = refParts(ref) as AssetRefParts;
+    if (!kinds.has(kind)) return { reason: "unknown_kind" };
+    const path = store.fileOf(target);
+    if (path === undefined) {
+      const holders = store.ids.holdersOf(target);
+      if (holders.length > 1) return { reason: "duplicate_id", candidates: holders };
+      const last = store.ids.lastPathOf(target);
+      return { reason: "unknown_id", ...(last !== undefined && { path: last }) };
+    }
+    if (!there.has(path)) there.set(path, Promise.resolve(fileThere(path)));
+    if (!(await there.get(path))) return { reason: "missing_file", path };
+    if (name === "") {
+      const owner = authoredKindOf(app.registry, path);
+      if (owner && owner.id !== kind) return { reason: "wrong_kind", path };
+    } else {
+      if (!made.has(path)) made.set(path, makes(path));
+      const assets = await made.get(path);
+      if (assets && !assets.names.includes(name.slice(1))) {
+        const candidates = assets.names.filter((n) => n !== "").map((n) => `#${n}`);
+        return { reason: "missing_asset", path, ...(candidates.length > 0 && { candidates }) };
+      }
+      if (assets && assets.kindOf(name.slice(1)) !== kind) return { reason: "wrong_kind", path };
+    }
+    if (path !== target || !store.takesId(path)) return undefined;
+    const fix = store.canonical(ref);
+    return { reason: "path_ref", path, ...(fix !== ref && { fix }) };
   };
   const broken: BrokenAssetRef[] = [];
-  for (const { file, ref } of scanRefs(
-    await refHolders(store, app.registry, app.host.files, prefix),
-  )) {
-    const { kind, file: target, name } = refParts(ref) as AssetRefParts;
-    if (!kinds.has(kind)) {
-      broken.push({ file, ref, reason: "unknown_kind" });
-      continue;
+  for (const id of store.ids.duplicates()) {
+    const holders = store.ids.holdersOf(id);
+    for (const file of holders) {
+      if (file.startsWith(prefix)) {
+        broken.push({ file, ref: id, reason: "duplicate_id", candidates: holders });
+      }
     }
-    if (!there.has(target)) there.set(target, Promise.resolve(fileThere(target)));
-    if (!(await there.get(target))) {
-      broken.push({ file, ref, reason: "missing_file" });
-      continue;
+  }
+  const holders = await refHolders(store, app.registry, app.host.files, prefix);
+  for (const { file, refs } of holders) {
+    for (const ref of refs) {
+      const why = await check(ref);
+      if (why) broken.push({ file, ref, ...why });
     }
-    if (name === "") continue;
-    if (!made.has(target)) made.set(target, names(target));
-    const assets = await made.get(target);
-    if (assets && !assets.includes(name.slice(1)))
-      broken.push({ file, ref, reason: "missing_asset" });
+  }
+  if (prefix !== "") return broken;
+  const code = await gameCodeMentions(app.host.files, (line) => line.search(codeRef) >= 0);
+  for (const { file, line, text } of code) {
+    for (const [ref] of text.matchAll(codeRef)) {
+      const parts = refParts(ref);
+      if (!parts || !isAssetId(parts.target) || !kinds.has(parts.kind)) continue;
+      const why = await check(ref);
+      if (why) broken.push({ file, line, ref, ...why });
+    }
   }
   return broken;
+}
+
+export interface AssignAssetIdsResult {
+  readonly assigned: readonly AssignedId[];
+  readonly problems: readonly AssetIdProblem[];
+  /** The files whose references by path are by id now, the Project Manifest's file name among them. */
+  readonly rewritten: readonly string[];
+}
+
+/**
+ * Gives each file that takes an Asset Id and has none its id, and each copy one of its own, then
+ * makes the references by path in authored Assets, Import Settings and the Project Manifest ones by
+ * id; with `paths`, only gives those files ids.
+ */
+export async function assignAssetIds(
+  app: App,
+  options: AssignIdsOptions = {},
+): Promise<AssignAssetIdsResult> {
+  const store = storeOf(app);
+  const { assigned, problems } = await store.assignIds(options);
+  if (options.dryRun || options.paths) return { assigned, problems, rewritten: [] };
+  const holders = await refHolders(store, app.registry, app.host.files);
+  const unchanged: AssetIdProblem[] = [];
+  const rewrites = holders.flatMap((h) => {
+    try {
+      return rewriteHolders([h], (text) =>
+        replaceRefs(text, (ref) => {
+          const given = `${ref.kind}:${ref.target}${ref.name}`;
+          const path = store.fileOf(ref.target);
+          return path === ref.target && store.ids.idOf(path) !== undefined
+            ? store.canonical(given)
+            : undefined;
+        }),
+      );
+    } catch (e) {
+      // One whose text is the problem already is told of.
+      if (problems.some((p) => p.path === h.file)) return [];
+      unchanged.push({ path: h.file, problem: `keeps its references: ${(e as Error).message}` });
+      return [];
+    }
+  });
+  for (const r of rewrites) await writeHolder(app, r)();
+  return {
+    assigned,
+    problems: [...problems, ...unchanged],
+    rewritten: rewrites.map((r) => r.file).sort(),
+  };
 }
 
 export interface ConfigureAssetResult {
@@ -450,13 +504,16 @@ export function configureAsset(
   path: string,
   patch: JsonObject,
 ): Promise<ConfigureAssetResult> {
-  const clean = assetFilePath(path);
   const store = storeOf(app);
+  const clean = assetFilePath(store, path);
   const run = async (): Promise<ConfigureAssetResult> => {
     const importer = longestClaim(enabledOf(app.registry, ImporterKind), clean);
     if (!importer) throw invalidParams("path", "is a file no Importer claims");
     const current = await importSettings(importer, clean, store.read);
-    const settings = mergePatch(current as JsonValue, patch, "patch");
+    const settings = withCanonicalRefs(
+      mergePatch(current as JsonValue, patch, "patch"),
+      store.canonical,
+    );
     const sidecar = `${clean}${importSettingsSuffix}`;
     const reloaded = await writeAssetFile(
       app,
@@ -478,11 +535,11 @@ export interface MoveAssetResult {
   readonly mentions: { file: string; line: number }[];
 }
 
-/** Moves a file (with its Import Settings) or a directory and rewrites references to them in place. */
+/** Moves a file (with its Import Settings) or a directory; references to them by path become ones by id, in place. */
 export async function moveAsset(app: App, from: string, to: string): Promise<MoveAssetResult> {
   const store = storeOf(app);
-  const src = assetFilePath(from, "from");
-  const dst = assetFilePath(to, "to");
+  const src = assetFilePath(store, from, "from");
+  const dst = assetFilePath(store, to, "to");
   const all = await store.list("");
   const existing = new Set(all);
   const isDir = !existing.has(src);
@@ -528,12 +585,27 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
     }
   }
   const hostFiles = app.host.files;
+  // A file without an id gets one first, so references by id hold wherever it goes from then on.
+  const lacking = files.filter((f) => store.takesId(f) && store.ids.idOf(f) === undefined);
+  const plan = await store.assignIds({ paths: lacking, dryRun: true });
+  const ids = new Map(plan.assigned.flatMap((a) => (a.copyOf ? [] : [[a.path, a.id]])));
+  const idFor = (path: string) => store.ids.idOf(path) ?? ids.get(path);
   const rewrites = rewriteHolders(await refHolders(store, app.registry, hostFiles), (t) =>
-    replaceRefs(t, ({ kind, file, name }) => {
-      const to = target(file);
-      return to === undefined ? undefined : `${kind}:${to}${name}`;
+    replaceRefs(t, ({ kind, target: path, name }) => {
+      const to = target(path);
+      return to === undefined ? undefined : `${kind}:${idFor(path) ?? to}${name}`;
     }),
   );
+  const { problems } = await store.assignIds({ paths: [...ids.keys()] });
+  for (const path of ids.keys()) {
+    if (store.ids.idOf(path) === undefined) {
+      const why = problems.map((p) => `"${p.path}" ${p.problem}`).join("; ");
+      throw new IcicleError("icicle.bad_state", `Cannot move "${path}": ${why}.`);
+    }
+    const holder = `${path}${importSettingsSuffix}`;
+    if (authoredKindOf(app.registry, path) || existing.has(holder)) continue;
+    moved.push({ from: holder, to: `${target(path)}${importSettingsSuffix}` });
+  }
   // Every rewrite first, the files that move included, written where they are; then the moves.
   await inSteps("move", [
     ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
@@ -557,9 +629,9 @@ export async function copyAsset(
   to: string,
 ): Promise<{ copied: { from: string; to: string }[] }> {
   const store = storeOf(app);
-  const src = assetFilePath(from, "from");
-  const dst = assetFilePath(to, "to");
   const existing = new Set(await store.list(""));
+  const src = assetFilePath(store, from, "from");
+  const dst = assetFilePath(store, to, "to");
   if (!existing.has(src)) throw unknownName("file", from, existing, "from");
   const sidecar = `${src}${importSettingsSuffix}`;
   const copied = [
@@ -569,8 +641,10 @@ export async function copyAsset(
   const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
   if (copied.some((c) => taken(c.to)))
     throw conflict("to", "names a file or directory that exists");
-  // The Import Settings first, so the copy imports with them.
-  for (const c of [...copied].reverse()) await writeAssetFile(app, c.to, await store.read(c.from));
+  // The Import Settings first, so the copy imports with them; the copy gets an Asset Id of its own.
+  for (const c of [...copied].reverse()) {
+    await writeAssetFile(app, c.to, await store.read(c.from), { create: true });
+  }
   return { copied };
 }
 
@@ -592,7 +666,7 @@ export async function deleteAsset(
   options: DeleteAssetOptions = {},
 ): Promise<DeleteAssetResult> {
   const store = storeOf(app);
-  const clean = assetFilePath(path);
+  const clean = assetFilePath(store, path);
   const all = await store.list("");
   const sidecar = `${clean}${importSettingsSuffix}`;
   const deleted = all.includes(clean)
@@ -609,8 +683,9 @@ export async function deleteAsset(
   const holders = (await refHolders(store, app.registry, app.host.files)).filter(
     (h) => !gone.has(h.file),
   );
-  const broken = scanRefs(holders, gone);
-  const mentions = await gamePathMentions(app.host.files, deleted);
+  const broken = scanRefs(store, holders, gone);
+  const ids = deleted.flatMap((file) => store.ids.idOf(file) ?? []);
+  const mentions = await gamePathMentions(app.host.files, [...deleted, ...ids]);
   if (options.dryRun) return { deleted, broken, mentions, reloaded: [] };
   // The store reloads the requested Assets the files fed: those of the deleted files fail.
   const handles = await store.remove(deleted).catch(async (e: Error) => {
@@ -639,15 +714,25 @@ export interface ExtractAssetResult {
 export async function extractAsset(app: App, ref: string, to: string): Promise<ExtractAssetResult> {
   const store = storeOf(app);
   const canonical = param("ref", () => store.canonical(ref));
-  const { kind: id, path } = parseAssetRef(canonical);
-  const hash = path.indexOf("#");
-  if (hash <= 0) throw invalidParams("ref", "names no Asset imported from a source file");
-  const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
+  const {
+    kind: id,
+    target: source,
+    name: hashName,
+  } = refParts(canonical) ?? {
+    kind: "",
+    target: "",
+    name: "",
+  };
+  const file = store.fileOf(source);
+  const name = hashName.slice(1);
+  if (name === "" || file === undefined) {
+    throw invalidParams("ref", "names no Asset imported from a source file");
+  }
   const kind = enabledOf(app.registry, AssetKindKind).find((k) => k.id === id);
   if (!kind?.author || !kind.extensions?.length) {
     throw invalidParams("ref", `is of kind "${id}", which has no authored file format`);
   }
-  const dst = assetFilePath(to, "to");
+  const dst = assetFilePath(store, to, "to");
   if (authoredKindOf(app.registry, dst) !== kind) {
     const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
     throw invalidParams("to", `must end with ${endings}, as "${id}" files do`);
@@ -661,7 +746,7 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
   const bytes = Object.hasOwn(assets, name) ? assets[name] : undefined;
   const { importer } = found;
   if (!bytes || (importer.kindOf?.(name) ?? importer.produces[0]) !== id) {
-    const known = Object.keys(assets).map((n) => `${id}:${file}#${n}`);
+    const known = Object.keys(assets).map((n) => `${id}:${source}#${n}`);
     throw unknownName("Asset", canonical, known, "ref");
   }
   let authored: Uint8Array;
@@ -674,11 +759,17 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
       `Cannot write "${canonical}" as a "${id}" file: ${why}`,
     );
   }
-  const target = `${id}:${dst}`;
+  // Chosen first, so a rewrite that fails leaves no file.
+  const fresh = store.takesId(dst) ? store.newId() : undefined;
+  if (fresh !== undefined) authored = utf8.encode(withAssetId(decoder.decode(authored), fresh));
+  const target = `${id}:${fresh ?? dst}`;
   const rewrites = rewriteHolders(await refHolders(store, app.registry, app.host.files), (t) =>
-    replaceRefs(t, (r) => (`${r.kind}:${r.file}${r.name}` === canonical ? target : undefined)),
+    replaceRefs(t, (r) => {
+      const ref = `${r.kind}:${r.target}${r.name}`;
+      return r.kind === id && store.canonical(ref) === canonical ? target : undefined;
+    }),
   );
-  await writeAssetFile(app, dst, authored);
+  await writeAssetFile(app, dst, authored, { create: true });
   const patch = importer.remap?.(name, target);
   let settings: Optional<JsonValue>;
   const remap = async () => {

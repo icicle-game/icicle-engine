@@ -234,7 +234,7 @@ test("--assets serves a directory as an Asset Source", async () => {
     script,
     tomlText({
       format: "icicle.run@1",
-      steps: [{ frame: 0, call: "asset.list", expect: { paths: ["ui/a.txt"] } }],
+      steps: [{ frame: 0, call: "asset.list", expect: { files: [{ path: "ui/a.txt" }] } }],
     }),
   );
   const { code, stdout } = await icicle("run", game, "--assets", assets, "--script", script);
@@ -248,7 +248,7 @@ test("serve --assets serves a directory as an Asset Source", async () => {
   await writeFile(join(assets, "b.txt"), "hi");
   const url = await served("--assets", assets);
   const { stdout } = await icicle("rpc", "--url", url, "asset.list");
-  expect(JSON.parse(stdout)).toEqual({ paths: ["b.txt"] });
+  expect(JSON.parse(stdout)).toEqual({ files: [{ path: "b.txt" }] });
 });
 
 test("--config sets Plugin config: a System that throws exits 3", async () => {
@@ -401,6 +401,8 @@ test("schema --without leaves a Plugin out", async () => {
   expect(Object.keys(JSON.parse(stdout).registry.components)).not.toContain("game.Counter");
 });
 
+const SCENE = "scene1aaaa";
+
 /** Makes `dir` a Project: its Game re-exports the test Game; it has one asset and a start Scene. */
 async function project() {
   await mkdir(join(dir, "src"));
@@ -415,12 +417,15 @@ async function project() {
     components: { "game.Counter": 1 },
     entities: [{ id: "a", components: { "game.Counter": { n: 5 } } }],
   };
-  await writeFile(join(dir, "assets", "scenes", "main.scene.toml"), tomlText(scene));
+  await writeFile(
+    join(dir, "assets", "scenes", "main.scene.toml"),
+    `id = "${SCENE}"\n${tomlText(scene)}`,
+  );
   const manifest = {
     format: "icicle.project@2",
     game: "src/game.ts",
     assets: "assets",
-    startScene: "icicle.scene:scenes/main.scene.toml",
+    startScene: `icicle.scene:${SCENE}`,
   } as const;
   await writeFile(join(dir, "icicle.toml"), projectText(manifest));
   return manifest;
@@ -432,7 +437,12 @@ test("run of a Project directory runs its Game with its asset root and start Sce
   const listed = {
     frame: 0,
     call: "asset.list",
-    expect: { paths: ["a.txt", "scenes/main.scene.toml"] },
+    expect: {
+      files: [
+        { path: "a.txt" },
+        { path: "scenes/main.scene.toml", id: SCENE, kind: "icicle.scene" },
+      ],
+    },
   };
   await writeFile(script, tomlText({ format: "icicle.run@1", steps: [listed] }));
   const byProject = await icicle("run", dir, "--frames", "2", "--script", script);
@@ -454,7 +464,10 @@ test("serve of a Project directory answers host.project with its Project Manifes
   const manifest = await project();
   const url = await served(dir);
   const { stdout } = await icicle("rpc", "--url", url, "host.project");
-  expect(JSON.parse(stdout)).toEqual(manifest);
+  expect(JSON.parse(stdout)).toEqual({
+    ...manifest,
+    startScenePath: "assets/scenes/main.scene.toml",
+  });
   const path = ".icicle/editor/play.scene.toml";
   await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
   expect(parseToml(await readFile(join(dir, path), "utf8"))).toMatchObject({
@@ -660,7 +673,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, new, desktop, editor, editor-shot or theme.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, ids, new, desktop, editor, editor-shot or theme.',
     },
   ]);
 });
@@ -688,6 +701,59 @@ test("bake exits 1 listing each broken reference", async () => {
   await expect(stat(join(dir, "dist", "baked", "manifest.json"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+});
+
+test("ids gives each file an Asset Id and each reference to one by path its id, keeping what has one; --list prints them", async () => {
+  await project();
+  const bare = join(dir, "assets", "bare.scene.toml");
+  const text = 'format = "icicle.scene@1"\n';
+  await writeFile(bare, text);
+  const user = join(dir, "assets", "user.scene.toml");
+  await writeFile(user, `${text}ref = "icicle.scene:bare.scene.toml"\n`);
+  await writeFile(
+    join(dir, "icicle.toml"),
+    (await readFile(join(dir, "icicle.toml"), "utf8")).replace(SCENE, "scenes/main.scene.toml"),
+  );
+
+  expect(await icicle("ids", dir, "--check")).toMatchObject({
+    code: 1,
+    stdout: "",
+    stderr: expect.stringContaining(
+      'bare.scene.toml: has no Asset Id.\nuser.scene.toml: has no Asset Id.\nicicle.toml: "icicle.scene:scenes/main.scene.toml" names a file by its path',
+    ),
+  });
+  expect(await readFile(bare, "utf8")).toBe(text);
+
+  const given = await icicle("ids", dir);
+  expect(given.code).toBe(0);
+  const id = /^(\S+) bare\.scene\.toml$/m.exec(given.stdout)?.[1];
+  expect(await readFile(bare, "utf8")).toBe(`id = "${id}"\n${text}`);
+  expect(await readFile(user, "utf8")).toContain(`ref = "icicle.scene:${id}"`);
+  expect(await readFile(join(dir, "icicle.toml"), "utf8")).toContain(`"icicle.scene:${SCENE}"`);
+
+  expect(await icicle("ids", dir, "--check")).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect((await icicle("ids", dir)).stdout).toBe("");
+  expect((await icicle("ids", dir, "--list")).stdout).toContain(
+    `${id} bare.scene.toml\n${SCENE} scenes/main.scene.toml\n`,
+  );
+});
+
+test("ids leaves an Asset Id two files came with to --fix, which lets the shortest path keep it", async () => {
+  await project();
+  const main = join(dir, "assets", "scenes", "main.scene.toml");
+  await writeFile(join(dir, "assets", "m.scene.toml"), await readFile(main, "utf8"));
+  const unsettled = await icicle("ids", dir);
+  expect(unsettled.code).toBe(1);
+  expect(unsettled.stderr).toContain(`has the Asset Id "${SCENE}" that`);
+  expect((await icicle("ids", dir, "--check")).stderr).toContain("several files have");
+  const { code, stdout } = await icicle("ids", dir, "--fix");
+  expect(code).toBe(0);
+  expect(stdout).toMatch(/^\S+ scenes\/main\.scene\.toml \(a copy of m\.scene\.toml\)\n$/);
+  expect((await icicle("ids", dir, "--check")).code).toBe(0);
+});
+
+test("ids takes one of its flags at a time", async () => {
+  expect((await icicle("ids", dir, "--list", "--check")).code).toBe(2);
 });
 
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */

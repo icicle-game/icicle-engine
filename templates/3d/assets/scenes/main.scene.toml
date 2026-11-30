@@ -1,3 +1,4 @@
+id = "nh0q9r6fev"
 format = "icicle.scene@1"
 
 [components]
@@ -45,4 +46,4 @@ id = "cube"
 speed = 0.8
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/cube.glb#mesh/Cube"
+mesh = "icicle.mesh:w97938tygd#mesh/Cube"

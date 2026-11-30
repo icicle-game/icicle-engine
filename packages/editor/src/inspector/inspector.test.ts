@@ -65,7 +65,14 @@ const THUMBNAIL = btoa(
 const assetAnswers: Readonly<Record<string, (params: { path: string }) => JsonValue>> = {
   "asset.load": () => ({}),
   "render.thumbnail": () => ({ pixelHash: "cafe", preview: { base64: THUMBNAIL } }),
-  "asset.list": () => ({ paths: ["models/cube.glb", "models/ball.glb", "readme.txt"] }),
+  "asset.list": () => ({
+    files: [
+      { path: "models/cube.glb" },
+      { path: "models/ball.glb" },
+      { path: "models/cone.glb", id: "cane1aaaaa" },
+      { path: "readme.txt" },
+    ],
+  }),
   "asset.kinds": () => ({ kinds: [{ id: "game.mesh", extensions: [] }] }),
   "asset.importers": () => ({
     importers: [{ produces: ["game.mesh"], extensions: [".glb"] }],
@@ -73,7 +80,10 @@ const assetAnswers: Readonly<Record<string, (params: { path: string }) => JsonVa
   "asset.file": ({ path }) => ({
     path,
     assets: [
-      { path: `${path}#mesh/${path.includes("cube") ? "Cube" : "Ball"}`, kind: "game.mesh" },
+      {
+        ref: `game.mesh:${path}#mesh/${path.includes("cube") ? "Cube" : "Ball"}`,
+        kind: "game.mesh",
+      },
     ],
   }),
 };
@@ -509,6 +519,21 @@ test("an asset field shows its reference by file and name and picks from the Pro
     "game.mesh:models/ball.glb#mesh/Ball",
   );
   expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
+});
+
+test("an asset field shows a reference by Asset Id as its file's name, and one no file has as missing, never the id", async () => {
+  const s = await inspecting();
+  const shown = async (mesh: string) => {
+    await s.mainClient.call("world.apply", {
+      ops: [{ op: "mutate", entity: "cube", components: { "game.Spin": { mesh } } }],
+    });
+    await s.select("cube");
+    return s.inside(await s.find("button", "Mesh"));
+  };
+  expect(await shown("game.mesh:cane1aaaaa#mesh/Cone")).toContain("cone.glb › Cone");
+  const missing = await shown("game.mesh:gane1aaaaa#mesh/Cone");
+  expect(missing).toContain("Missing");
+  expect(missing.join()).not.toContain("gane1aaaaa");
 });
 
 test("an asset field takes an Asset of its kind dragged onto it, as one Undo Group, and no other", async () => {

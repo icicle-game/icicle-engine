@@ -1,13 +1,14 @@
 import type { Optional } from "@icicle-engine/types";
-import {
-  type AssetManifest,
-  assetPath,
-  endsIn,
-  NotFoundError,
-  parseAssetManifest,
-} from "./asset.ts";
+import { type AssetManifest, endsIn, NotFoundError, parseAssetManifest } from "./asset.ts";
+import { isAssetId, withoutAssetId } from "./asset-id.ts";
+import { assetPath } from "./asset-ref.ts";
 import type { JsonObject } from "./component.ts";
-import { IcicleError, type ProjectManifest, sceneSuffix } from "./protocol-client.ts";
+import {
+  IcicleError,
+  type ProjectInfo,
+  type ProjectManifest,
+  sceneSuffix,
+} from "./protocol-client.ts";
 import { invalidParams, unknownName } from "./protocol-error.ts";
 import type { Scene } from "./scene.ts";
 import { schema } from "./schema.ts";
@@ -35,6 +36,7 @@ const sceneFileRef = () =>
     const prefix = "icicle.scene:";
     const file =
       typeof value === "string" && value.startsWith(prefix) && value.slice(prefix.length);
+    if (file && isAssetId(file)) return undefined;
     if (!file || file.includes("#") || !endsIn(file, sceneSuffix)) {
       return { path, message: `must be an "${prefix}" reference to a ${sceneSuffix} file` };
     }
@@ -96,8 +98,23 @@ export interface OpenedProject {
   readonly assets: string;
   /** Whether `assets` holds what `icicle bake` wrote. */
   readonly baked: boolean;
+  /** The Project Manifest, and where the start Scene is, unless no file is it. */
+  readonly info: ProjectInfo;
+  /** The path of the start Scene's file from the Project root, none without one; throws when no file is it. */
+  startScene(): Optional<string>;
   /** The path of the file to read for the Scene at `path`, both from the Project root. */
   sceneFile(path: string): string;
+}
+
+export interface OpenOptions {
+  /** Whether to run what `icicle bake` made of it, if it did; true by default. */
+  readonly baked?: boolean;
+  /** The Asset Ids of the files under the Project's asset root, by path from it. */
+  readonly ids?: (
+    assets: string,
+  ) =>
+    | Iterable<readonly [path: string, id: string]>
+    | Promise<Iterable<readonly [path: string, id: string]>>;
 }
 
 /** The segments of `path`, without `.` or empty ones, nor `..` but those leaving the root. */
@@ -118,7 +135,7 @@ function segmentsOf(path: string): string[] {
 export async function openProject(
   root: string,
   read: (path: string) => Promise<string>,
-  { baked = true }: { readonly baked?: boolean } = {},
+  { baked = true, ids }: OpenOptions = {},
 ): Promise<OpenedProject> {
   const bad = (what: string, file: string, e: unknown, hint: string) =>
     new IcicleError(
@@ -130,10 +147,10 @@ export async function openProject(
     throw bad("Project Manifest", projectManifestFile, e, noProjectManifestHint);
   });
   const manifest = projectManifestOf(text);
-  let files: Optional<AssetManifest["assets"]>;
+  let packed: Optional<AssetManifest>;
   if (baked) {
     try {
-      files = parseAssetManifest(await read("baked/manifest.json"));
+      packed = parseAssetManifest(await read("baked/manifest.json"));
     } catch (e) {
       if (!(e instanceof NotFoundError)) {
         const hint = "Run icicle bake again to write it anew.";
@@ -141,11 +158,31 @@ export async function openProject(
       }
     }
   }
+  const files = packed?.assets;
+  const target = manifest.startScene?.slice("icicle.scene:".length);
+  let scene = target;
+  if (target !== undefined && isAssetId(target)) {
+    const held = packed ? Object.entries(packed.ids) : ((await ids?.(manifest.assets)) ?? []);
+    const found = [...held].filter(([, id]) => id === target).map(([path]) => path);
+    scene = found.length === 1 ? found[0] : undefined;
+  }
+  const startScenePath = scene === undefined ? undefined : `${manifest.assets}/${scene}`;
   return {
     root,
     manifest,
     assets: files ? "baked" : manifest.assets,
     baked: files !== undefined,
+    info: { ...manifest, ...(startScenePath !== undefined && { startScenePath }) },
+    startScene() {
+      if (target === undefined || startScenePath !== undefined) return startScenePath;
+      throw new IcicleError(
+        "icicle.invalid_input",
+        `The start Scene "${manifest.startScene}" names no file: no one file has that Asset Id.`,
+        {
+          hint: "icicle ids lists the Project's ids; set startScene in icicle.toml to its Scene's.",
+        },
+      );
+    },
     sceneFile(path) {
       const under = segmentsOf(manifest.assets);
       const segments = segmentsOf(path);
@@ -166,7 +203,7 @@ export async function readScene(
   path = "scene",
 ): Promise<Scene> {
   try {
-    return parseToml(await read()) as unknown as Scene;
+    return parseToml(withoutAssetId(await read())) as unknown as Scene;
   } catch (e) {
     const { name: error, message } = e as Error;
     if (error === "NotFoundError") throw unknownName("Scene", name, [], path);

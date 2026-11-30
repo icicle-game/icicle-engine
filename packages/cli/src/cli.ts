@@ -24,12 +24,15 @@ import { type RunDesktopAppOptions, runDesktopApp } from "@icicle-engine/host-de
 import {
   type AppHost,
   appFlags,
+  assignProjectIds,
   bake,
+  checkProjectIds,
   connectHttp,
   diffRuns,
   exitCodeOf,
   type Flag,
   flagsUsage,
+  listAssetIds,
   loadGame,
   parseAppInputs,
   projectInputs,
@@ -83,6 +86,17 @@ export interface Io {
 
 const bakeFlags = {
   out: { type: "string", value: "<dir>", help: "Where to bake into; <dir>/dist by default" },
+} as const;
+const idsFlags = {
+  list: { type: "boolean", help: "Print the Asset Id of each file instead" },
+  check: {
+    type: "boolean",
+    help: "Write nothing: list what is left to settle, broken references too, and exit 1 if any is",
+  },
+  fix: {
+    type: "boolean",
+    help: "Let the file with the shortest path keep an Asset Id several files came with",
+  },
 } as const;
 const rpcFlags = {
   url: {
@@ -150,6 +164,14 @@ const commands: Readonly<Record<string, Command>> = {
   bake: {
     usage: ["[projectDir] [flags]", "Bakes a Project for release, after vite build.", bakeFlags],
     run: bakeCommand,
+  },
+  ids: {
+    usage: [
+      "[projectDir] [--list | --check | --fix]",
+      "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.",
+      idsFlags,
+    ],
+    run: idsCommand,
   },
   new: {
     usage: ["<dir> [flags]", "Creates a Project from a Project Template.", newFlags],
@@ -278,6 +300,23 @@ async function bakeCommand(args: string[], io: Io): Promise<number> {
   }
   io.stdout.write(`Baked ${assets} Assets into ${join(out, "baked")}.\n`);
   return 0;
+}
+
+/** Gives a Project's files Asset Ids; exits 1 listing on stderr what is left to settle. */
+async function idsCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: idsFlags });
+  const dir = projectDir(positionals) ?? ".";
+  if (Object.keys(values).length > 1) throw usageError("Give one of --list, --check and --fix.");
+  if (values.list) {
+    for (const [id, path] of await listAssetIds(dir)) io.stdout.write(`${id} ${path}\n`);
+    return 0;
+  }
+  const { changes, problems } = values.check
+    ? { changes: [], problems: await checkProjectIds(dir) }
+    : await assignProjectIds(dir, { fix: values.fix ?? false });
+  for (const line of changes) io.stdout.write(`${line}\n`);
+  for (const line of problems) io.stderr.write(`${line}\n`);
+  return problems.length > 0 ? 1 : 0;
 }
 
 /** The Editor's preferences in the user config directory. */

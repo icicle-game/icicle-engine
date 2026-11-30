@@ -1,3 +1,4 @@
+id = "pz329jhr1x"
 format = "icicle.vfx@1"
 boundsHalfExtent = [6.0, 6.0, 6.0]
 
@@ -42,7 +43,7 @@ colorOverLife = [[0.0, 3.6, 2.4, 0.9, 1.0], [0.4, 2.4, 0.65, 0.12, 0.88], [1.0, 
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/flipbook.png"
+texture = "icicle.texture:v67svjx88v"
 flipbook = [2, 2]
 softParticleFade = 0.4
 lit = false
@@ -85,7 +86,7 @@ colorOverLife = [[0.0, 3.0, 2.2, 1.2, 0.95], [1.0, 0.8, 0.3, 0.05, 0.0]]
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/smoke.png"
+texture = "icicle.texture:xt3e13zqgm"
 softParticleFade = 0.3
 lit = false
 sortMode = "none"
@@ -136,7 +137,7 @@ thickness = 0.08
 [emitters.render]
 mode = "stretchedBillboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.15
 lit = false
 sortMode = "none"

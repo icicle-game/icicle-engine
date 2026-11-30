@@ -276,7 +276,7 @@ test("project.close drops main and goes back to the Start Screen; with unsaved c
 test("a closed Project's files are gone from the Palette", async () => {
   const { run, nodes } = await projectsEditor(
     { open: "/work/my-game" },
-    { "asset.list": () => ({ paths: ["notes.txt"] }) },
+    { "asset.list": () => ({ files: [{ path: "notes.txt" }] }) },
   );
   const listed = async () => {
     await run("palette.open", { query: "#" });

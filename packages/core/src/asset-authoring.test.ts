@@ -10,6 +10,7 @@ import {
 } from "./asset.ts";
 import {
   authorAssetBytes,
+  type BrokenAssetRef,
   brokenAssetRefs,
   configureAsset,
   deleteAsset,
@@ -128,18 +129,16 @@ test("brokenAssetRefs finds missing files, missing sub-assets and unknown kinds 
     ].join("\n"),
     "x/m.game.mat.toml": 'tex = "game.text:x/missing.txt"\n',
   });
-  expect(await brokenAssetRefs(app)).toEqual([
-    { file: "scenes/a.game.mat.toml", ref: "game.text:models/gone.vrm", reason: "missing_file" },
-    {
-      file: "scenes/a.game.mat.toml",
-      ref: "game.text:models/hero.vrm#mesh/Nope",
-      reason: "missing_asset",
-    },
-    { file: "scenes/a.game.mat.toml", ref: "game.nope:models/hero.vrm", reason: "unknown_kind" },
-    { file: "x/m.game.mat.toml", ref: "game.text:x/missing.txt", reason: "missing_file" },
+  const broken = (b: BrokenAssetRef) => `${b.file} ${b.ref} ${b.reason}`;
+  expect((await brokenAssetRefs(app)).map(broken)).toEqual([
+    "scenes/a.game.mat.toml game.text:models/hero.vrm#mesh/Body path_ref",
+    "scenes/a.game.mat.toml game.text:models/gone.vrm missing_file",
+    "scenes/a.game.mat.toml game.text:models/hero.vrm#mesh/Nope missing_asset",
+    "scenes/a.game.mat.toml game.nope:models/hero.vrm unknown_kind",
+    "x/m.game.mat.toml game.text:x/missing.txt missing_file",
   ]);
-  expect(await brokenAssetRefs(app, "x/")).toEqual([
-    { file: "x/m.game.mat.toml", ref: "game.text:x/missing.txt", reason: "missing_file" },
+  expect((await brokenAssetRefs(app, "x/")).map(broken)).toEqual([
+    "x/m.game.mat.toml game.text:x/missing.txt missing_file",
   ]);
   await app.dispose();
 });
@@ -184,12 +183,14 @@ test("readAssetDocument, configureAsset, moveAsset, deleteAsset and extractAsset
     "game.mat:models/hero.vrm#material/Skin",
     "materials/skin.game.mat.toml",
   );
+  const skin = textOf(await source.read("materials/skin.game.mat.toml"));
+  expect(skin).toMatch(/^id = "\w{10}"\ncolor = "red"\n$/);
+  const skinRef = `game.mat:${skin.slice(6, 16)}`;
   expect(extracted).toEqual({
     path: "materials/skin.game.mat.toml",
     rewritten: ["materials/m.game.mat.toml"],
-    settings: { scale: 3, mat: "game.mat:materials/skin.game.mat.toml" },
+    settings: { scale: 3, mat: skinRef },
   });
-  expect(textOf(await source.read("materials/skin.game.mat.toml"))).toBe('color = "red"\n');
 
   const moved = await moveAsset(app, "models/hero.vrm", "chars/hero.vrm");
   expect(moved.moved).toEqual([
@@ -202,7 +203,7 @@ test("readAssetDocument, configureAsset, moveAsset, deleteAsset and extractAsset
   expect(dry.deleted).toEqual(["materials/skin.game.mat.toml"]);
   expect(dry.broken).toContainEqual({
     file: "materials/m.game.mat.toml",
-    ref: "game.mat:materials/skin.game.mat.toml",
+    ref: skinRef,
   });
   await deleteAsset(app, "materials/skin.game.mat.toml");
   await expect(source.read("materials/skin.game.mat.toml")).rejects.toMatchObject({

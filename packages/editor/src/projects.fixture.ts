@@ -180,6 +180,7 @@ export async function projectsEditor(
     game: "src/game.ts",
     assets: "assets",
     startScene: "icicle.scene:scenes/main.scene.toml",
+    startScenePath: "assets/scenes/main.scene.toml",
   };
   const answers: Record<string, (params: JsonObject) => unknown> = {
     "host.project": () => manifest,

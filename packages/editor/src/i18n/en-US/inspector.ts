@@ -13,6 +13,7 @@ export const inspector = {
   componentActions: "Component Actions",
   pickAsset: "Pick Asset",
   none: "None",
+  missing: "Missing",
   searchComponents: "Search components",
   searchAssets: "Search assets",
   notEditable: "Requires an editor for this kind of value",

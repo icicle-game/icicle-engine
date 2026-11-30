@@ -35,12 +35,11 @@ import {
   saveScene,
   sceneText,
   serveInspection,
-  startScenePath,
   type WorldDifference,
   worldDetail,
   worldHash,
 } from "@icicle-engine/core";
-import { writeWhole } from "@icicle-engine/node-io";
+import { assetIdScanner, writeWhole } from "@icicle-engine/node-io";
 import { assetDirectory, bakedDirectory } from "./file-asset-source.ts";
 import { moduleUrl } from "./game-revision.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
@@ -248,7 +247,8 @@ export async function openProject(
     readFile(join(root, path), "utf8").catch((e: NodeJS.ErrnoException) => {
       throw e.code === "ENOENT" ? new NotFoundError(e.message) : e;
     });
-  return openProjectFiles(root, read, options);
+  const ids = (assets: string) => assetIdScanner(join(root, assets))();
+  return openProjectFiles(root, read, { ...options, ids });
 }
 
 /** The file to read for the Scene at `path`, absolute or from the Project root. */
@@ -279,7 +279,7 @@ export async function openInputs<T extends AppInputs>(
     return { inputs: { ...inputs, scene: resolve(inputs.root ?? ".", given) }, project };
   }
   const { root, manifest, baked } = project;
-  const scene = given ?? startScenePath(manifest);
+  const scene = given ?? project.startScene();
   const swapped = {
     ...inputs,
     game: join(root, manifest.game),

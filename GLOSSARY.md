@@ -311,7 +311,7 @@ Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资�
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset 引用）和项目级设置。
+Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset Reference）和项目级设置。
 _Avoid_: Config, Project settings file, package.json
 
 **Project Template**:
@@ -861,7 +861,7 @@ _Avoid_: Smoothing, Extrapolation, Render transform
 ### 资产
 
 **Asset**:
-由 Asset Path 标识的共享数据，来自作者资产文件，或从源文件导入，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
+由 Asset Id 标识的共享数据，来自作者资产文件，或从源文件导入，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
 _Avoid_: Resource（Resource 是 ECS 的全局单例）, Content, File
 
 **Asset Kind**:
@@ -880,13 +880,25 @@ _Avoid_: Native asset, Engine file, Resource file, Prefab
 由 Importer 认领的外部格式文件，例如 glTF、PNG；它连同 Import Settings 是导入产物的事实来源。
 _Avoid_: Raw asset, Original, Input file
 
+**Asset Id**:
+Asset 文件的持久身份：10 位的短串，写在作者资产或 Import Settings 的第一行；移动和改名不改变它，每个文件一个。
+_Avoid_: GUID, UUID, UID, Asset GUID, Asset Key
+
+**Asset Reference**:
+指向一个 Asset 的文本 `<Asset Kind>:<Asset Id>`，可带 `#` 后的名字指向同一源文件导入出的某一个 Asset；引擎写出的文件和协议结果只用它。
+_Avoid_: Asset link, Asset URL, Asset pointer
+
 **Asset Path**:
-Asset 的持久身份：相对 Asset Source 根目录的路径，可带 `#` 后的名字指向同一源文件导入出的某一个 Asset。
-_Avoid_: GUID, UID, Asset ID, URL
+Asset 文件的地址：相对 Asset Source 根目录的路径，可带 `#` 后的名字；代码和协议参数里可以代替 Asset Id 书写，随文件移动而变。内置资产（`@<Namespace>/…`）的路径固定，就是它的身份。
+_Avoid_: URL, File name, 把路径当身份
+
+**Asset Index**:
+Asset Id 与 Asset Path 的双向对照，由各 Asset Source 的文件得出，不是事实来源。
+_Avoid_: Asset registry, Asset database, GUID map
 
 **Asset Handle**:
-组件字段里引用 Asset 的数值，只在一次运行内有效；持久化时换回 Asset Path。
-_Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
+组件字段里引用 Asset 的数值，只在一次运行内有效；持久化时换回 Asset Reference。
+_Avoid_: Asset Id（那是文件里的持久身份）, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 
 **Anonymous Asset**:
 代码直接创建、没有源文件的 Asset，引用写作 `<Asset Kind>:#<名字>`；和加载一样在下一次 Step 开头生效，再次创建时新数据原地替换旧数据。例如 VRM 实例按需克隆的 Material。World Hash 按内容计入它，与名字和 Handle 无关；Scene 把它内联成对象（Asset Kind 的 `inline` 给出，Material 就是 Material JSON），加载时以内容 hash 命名为 `#inline/<hash>`；种类没有 `inline` 时保存报错并给出字段路径。
@@ -905,7 +917,7 @@ _Avoid_: File system, VFS, Storage, Loader
 _Avoid_: Loader, Converter, Processor, Asset pipeline
 
 **Import Settings**:
-某个源文件交给 Importer 的参数，存放在源文件旁，可选；缺省的项取 Importer 声明的默认值。
+某个源文件交给 Importer 的参数，与它的 Asset Id 一起存放在源文件旁；缺省的项取 Importer 声明的默认值。
 _Avoid_: Meta file, Import options, Preset
 
 **Baked Data**:
@@ -929,7 +941,7 @@ _Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
 _Avoid_: Build, Cook, Export, Compile
 
 **Asset Manifest**:
-Bake 产出的索引，把 Asset Path 对应到 Baked Data 文件；发行版只靠它加载 Asset。
+Bake 产出的索引，把 Asset Path 与 Asset Id 对应到 Baked Data 文件；发行版只靠它加载 Asset。
 _Avoid_: Bundle, Pak, Catalog
 
 **Material Mapper**:

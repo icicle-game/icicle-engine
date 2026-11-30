@@ -10,7 +10,7 @@
 | Animation Clip | `<名字>.anim.toml` |
 | Run Script | `<名字>.run.toml` |
 | Project Manifest | Project 根目录下固定名字 `icicle.toml` |
-| Import Settings | `<源文件全名>.import.toml` |
+| Import Settings 与源文件的 Asset Id（ADR-0068） | `<源文件全名>.import.toml` |
 | Plugin 的 Asset Kind | `<名字>.<命名空间>.<类型>.toml` |
 
 **是 TOML 这件事写在文件名里。** GitHub、ripgrep、Neovim、任何装了 TOML 扩展的编辑器都不用配置就认出这些文件；没见过引擎的人和 agent 也知道怎么读。类型放在倒数第二段，`**/*.material.toml` 按类型 glob，`**/*.toml` 拿到全部，`git status` 里一眼看出改的是什么。同名不同类型可以并存（`hero.material.toml` 与 `hero.vfx.toml`），所以主名里不写类型前缀。

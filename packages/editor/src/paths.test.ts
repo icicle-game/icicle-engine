@@ -18,8 +18,8 @@ test("an Asset Path has a folder and a file, and a reference an Asset Path", () 
   expect(refPath("icicle.mesh:models/hero.glb#mesh/Body")).toBe("models/hero.glb#mesh/Body");
 });
 
-test("a reference reads as its file's name, then its sub-Asset's", () => {
-  expect(assetText("icicle.mesh:models/cube.glb#mesh/Cube")).toBe("cube.glb › Cube");
-  expect(assetText("icicle.scene:models/cube.glb#scene")).toBe("cube.glb › scene");
-  expect(assetText("icicle.texture:ui/moss.png")).toBe("moss.png");
+test("an Asset Path reads as its file's name, then its sub-Asset's", () => {
+  expect(assetText("models/cube.glb#mesh/Cube")).toBe("cube.glb › Cube");
+  expect(assetText("models/cube.glb#scene")).toBe("cube.glb › scene");
+  expect(assetText("ui/moss.png")).toBe("moss.png");
 });

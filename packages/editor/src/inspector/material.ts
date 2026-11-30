@@ -22,14 +22,9 @@ const THUMBNAIL_DEBOUNCE = 150;
 /** Logical pixels a side of the preview; the Thumbnail is drawn at twice that. */
 export const PREVIEW_SIZE = 128;
 
-const isMaterialFile = (path: string) => endsIn(path, materialSuffix) && !path.includes("#");
-
-/** `icicle.material:materials/hero.material.toml` as `materials/hero.material.toml`, for a `.material.toml` file only. */
-export function materialFile(ref: unknown): Optional<string> {
-  if (typeof ref !== "string" || !ref.startsWith("icicle.material:")) return undefined;
-  const path = ref.slice("icicle.material:".length);
-  return isMaterialFile(path) ? path : undefined;
-}
+/** Whether `path` is of a Material's own file, not one a source file imports to. */
+export const isMaterialFile = (path: string): boolean =>
+  endsIn(path, materialSuffix) && !path.includes("#");
 
 /**
  * `doc` as a Material of `model`: the params, Render State and switches the new model also has

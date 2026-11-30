@@ -8,7 +8,7 @@ import {
   type HostWindowState,
   type InspectionMethods,
   type OpenRpcDocument,
-  type ProjectManifest,
+  type ProjectInfo,
   type Send,
 } from "./protocol-client.ts";
 import { invalidParams, unknownMethod } from "./protocol-error.ts";
@@ -102,7 +102,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       summary: "Gives the Project Manifest of the Project the Host has open.",
       effect: "read",
       params: schema.object({}),
-      result: schema.raw<ProjectManifest>({ type: "object" }),
+      result: schema.raw<ProjectInfo>({ type: "object" }),
       handle: project,
     }),
   ];

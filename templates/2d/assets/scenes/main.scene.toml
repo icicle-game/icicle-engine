@@ -1,3 +1,4 @@
+id = "nh0q9r6fev"
 format = "icicle.scene@1"
 
 [components]
@@ -46,5 +47,5 @@ id = "disc"
 speed = 0.8
 
 [entities.components."icicle.Sprite"]
-texture = "icicle.texture:sprites/disc.png"
+texture = "icicle.texture:y3dtq2kdkt"
 size = [2.0, 2.0]

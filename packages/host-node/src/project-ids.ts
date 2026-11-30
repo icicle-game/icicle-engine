@@ -1,0 +1,93 @@
+import { join } from "node:path";
+import {
+  type App,
+  type AssetStore,
+  AssetsResource,
+  assignAssetIds,
+  brokenAssetRefs,
+  createApp,
+  IcicleError,
+} from "@icicle-engine/core";
+import { brokenRefText } from "./bake.ts";
+import { assetDirectory } from "./file-asset-source.ts";
+import { loadGame, openProject } from "./headless.ts";
+import { nodeHost } from "./node-host.ts";
+
+/** Builds the App of the Project at `dir`, without starting it, for `use`. */
+async function withProjectApp<T>(dir: string, use: (app: App) => Promise<T>): Promise<T> {
+  const project = await openProject(dir, { baked: false });
+  if (!project)
+    throw new IcicleError("icicle.invalid_input", `"${dir}" is not a Project directory.`);
+  const { root, manifest } = project;
+  const app = createApp({
+    plugins: [
+      assetDirectory(join(root, manifest.assets)),
+      await loadGame(join(root, manifest.game)),
+    ],
+    host: nodeHost({ root }),
+  });
+  try {
+    return await use(app);
+  } finally {
+    await app.dispose();
+  }
+}
+
+/** The Asset Id of each file of the Project at `dir` that has one, by its Asset Path, in order. */
+export function listAssetIds(dir: string): Promise<(readonly [id: string, path: string])[]> {
+  return withProjectApp(dir, async (app) => {
+    const { ids, list } = app.world.resource(AssetsResource) as AssetStore;
+    return (await list("")).flatMap((path) => {
+      const id = ids.idOf(path);
+      return id === undefined ? [] : [[id, path] as const];
+    });
+  });
+}
+
+export interface ProjectIdsResult {
+  /** What was changed, a line each. */
+  readonly changes: readonly string[];
+  /** What is left to settle, a line each. */
+  readonly problems: readonly string[];
+}
+
+/**
+ * Gives the files of the Project at `dir` that have no Asset Id one, and writes references by id
+ * where its files refer by path. Of files that came with one id `fix` lets that with the shortest
+ * path keep it.
+ */
+export function assignProjectIds(
+  dir: string,
+  { fix = false }: { readonly fix?: boolean } = {},
+): Promise<ProjectIdsResult> {
+  return withProjectApp(dir, async (app) => {
+    const { assigned, problems, rewritten } = await assignAssetIds(app, { fix });
+    return {
+      changes: [
+        ...assigned.map((a) => `${a.id} ${a.path}${a.copyOf ? ` (a copy of ${a.copyOf})` : ""}`),
+        ...rewritten.map((file) => `Rewrote the references in ${file}`),
+      ],
+      problems: problems.map((p) => `${p.path}: ${p.problem}.`),
+    };
+  });
+}
+
+/** What keeps the Project at `dir` from having an Asset Id in each file and reference; writes nothing. */
+export function checkProjectIds(dir: string): Promise<string[]> {
+  return withProjectApp(dir, async (app) => {
+    const { assigned, problems } = await assignAssetIds(app, { dryRun: true });
+    const broken = await brokenAssetRefs(app);
+    return [
+      ...assigned.map((a) =>
+        a.copyOf
+          ? `${a.path}: is a copy of ${a.copyOf} with its Asset Id.`
+          : `${a.path}: has no Asset Id.`,
+      ),
+      ...problems
+        // Told as broken references, with every file that has it.
+        .filter((p) => !broken.some((b) => b.reason === "duplicate_id" && b.file === p.path))
+        .map((p) => `${p.path}: ${p.problem}.`),
+      ...broken.map(brokenRefText),
+    ];
+  });
+}

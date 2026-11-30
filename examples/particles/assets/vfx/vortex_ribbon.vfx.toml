@@ -1,3 +1,4 @@
+id = "erdjk36j8n"
 format = "icicle.vfx@1"
 boundsHalfExtent = [4.0, 4.0, 4.0]
 
@@ -45,7 +46,7 @@ falloff = 0.8
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.3
 lit = false
 sortMode = "none"
@@ -87,7 +88,7 @@ falloff = 0.5
 [emitters.render]
 mode = "ribbon"
 blend = "additive"
-texture = "icicle.texture:textures/ribbon.png"
+texture = "icicle.texture:vx9hf3xjaj"
 softParticleFade = 0.2
 lit = false
 sortMode = "none"

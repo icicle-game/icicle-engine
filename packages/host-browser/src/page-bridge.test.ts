@@ -429,6 +429,7 @@ function setupBridge(
     workerOptions?: (index: number) => FakeWorkerOptions;
     files?: Record<string, string | { status: number; body?: string; contentType?: string }>;
     hot?: Optional<FakeHot>;
+    relay?: boolean;
     omitClearTimeout?: boolean;
     clipboard?: PageBridgeEnv["clipboard"];
   } = {},
@@ -448,6 +449,7 @@ function setupBridge(
     fetch: createFetch(options.files ?? {}),
     baseUrl: "http://localhost:5173/index.html",
     hot,
+    relay: options.relay ?? true,
     clipboard: options.clipboard,
     setTimeout: clock.setTimeout,
     ...(options.omitClearTimeout ? {} : { clearTimeout: clock.clearTimeout }),
@@ -1174,6 +1176,29 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
     ]);
   });
 
+  test("a Worker's question for the Asset Ids reaches the dev server once, and gets its answer", async () => {
+    const { bridge, workers, hot } = setupBridge();
+    await bridge.mount("/game.ts", { appId: "a", inspect: true });
+    workers[0]?.emit({ kind: "file-request", id: 1, request: { op: "ids" } satisfies FileRequest });
+    const [sent] = (hot?.sent ?? []).filter((entry) => entry.event === "icicle:file");
+    const id = (sent?.data as Optional<{ readonly id: number }>)?.id;
+    const ids = [["a.scene.toml", "aaaa1aaaaa"]];
+    hot?.emit("icicle:file", { id, ids, readOnly: true });
+    await flush();
+    expect(workers[0]?.fileReplies).toEqual([{ kind: "file-reply", id: 1, ids, readOnly: true }]);
+  });
+
+  test("a page whose dev server has no Relay knows no Asset Ids and gives none, asking nobody", async () => {
+    const { bridge, workers, hot } = setupBridge({ relay: false });
+    await bridge.mount("/game.ts", { appId: "a", inspect: true });
+    workers[0]?.emit({ kind: "file-request", id: 1, request: { op: "ids" } satisfies FileRequest });
+    await flush();
+    expect(workers[0]?.fileReplies).toEqual([
+      { kind: "file-reply", id: 1, ids: [], readOnly: true },
+    ]);
+    expect(hot?.sent.filter((entry) => entry.event === "icicle:file")).toEqual([]);
+  });
+
   test("icicle:files-changed forwards to every mounted worker and vite:ws:connect announces inspectable apps and host status", async () => {
     const { bridge, workers, hot } = setupBridge({
       files: {
@@ -1181,6 +1206,7 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
         "/baked/manifest.json": JSON.stringify({
           format: "icicle.assetManifest@1",
           assets: { "scenes/start.scene.toml": "hash-start.scene.toml" },
+          ids: {},
         }),
         "/baked/hash-start.scene.toml": 'format = "icicle.scene@2"\n',
       },

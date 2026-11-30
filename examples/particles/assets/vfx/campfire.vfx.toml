@@ -1,3 +1,4 @@
+id = "fp2mes83ev"
 format = "icicle.vfx@1"
 boundsHalfExtent = [4.0, 5.0, 4.0]
 
@@ -42,7 +43,7 @@ scrollSpeed = 1.2
 [emitters.render]
 mode = "billboard"
 blend = "additive"
-texture = "icicle.texture:textures/flipbook.png"
+texture = "icicle.texture:v67svjx88v"
 flipbook = [2, 2]
 softParticleFade = 0.35
 lit = false
@@ -85,7 +86,7 @@ scrollSpeed = 0.9
 [emitters.render]
 mode = "stretchedBillboard"
 blend = "additive"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.15
 lit = false
 sortMode = "none"
@@ -130,7 +131,7 @@ scrollSpeed = 0.45
 [emitters.render]
 mode = "billboard"
 blend = "premultiplied"
-texture = "icicle.texture:textures/smoke.png"
+texture = "icicle.texture:xt3e13zqgm"
 softParticleFade = 0.55
 lit = true
 sortMode = "byDistance"

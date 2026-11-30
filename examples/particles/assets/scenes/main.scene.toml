@@ -1,3 +1,4 @@
+id = "y3wfy40213"
 format = "icicle.scene@1"
 
 [components]
@@ -40,8 +41,8 @@ rotation = [-0.15, 0.0, 0.0, 0.988686]
 id = "floor"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/floor.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:tpv5gcmz1b"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, -1.5]
@@ -51,8 +52,8 @@ scale = [24.0, 0.2, 18.0]
 id = "pillar-center"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
 
 [entities.components."icicle.Transform"]
 translation = [0.95, 0.8, 0.45]
@@ -62,8 +63,8 @@ scale = [0.8, 1.6, 0.8]
 id = "pillar-right"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
 
 [entities.components."icicle.Transform"]
 translation = [2.4, 0.5, 0.0]
@@ -73,8 +74,8 @@ scale = [1.4, 1.0, 1.4]
 id = "pillar-left"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
 
 [entities.components."icicle.Transform"]
 translation = [-1.4, 0.6, -1.2]
@@ -84,8 +85,8 @@ scale = [0.9, 1.2, 0.9]
 id = "pedestal-campfire"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
 
 [entities.components."icicle.Transform"]
 translation = [-5.8, 0.25, -2.5]
@@ -95,8 +96,8 @@ scale = [1.8, 0.5, 1.8]
 id = "pedestal-lightning"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/stage.glb#mesh/Box"
-material = "icicle.material:materials/pillar.material.toml"
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
 
 [entities.components."icicle.Transform"]
 translation = [5.8, 0.55, -2.5]
@@ -106,7 +107,7 @@ scale = [1.4, 1.1, 1.4]
 id = "fountain"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/fountain.vfx.toml"
+effect = "icicle.vfx:y9trnfcdk3"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -120,7 +121,7 @@ translation = [0.0, 0.15, 0.0]
 id = "vortex"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/vortex_ribbon.vfx.toml"
+effect = "icicle.vfx:erdjk36j8n"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -134,7 +135,7 @@ translation = [-2.9, 0.25, 0.4]
 id = "debris"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/debris.vfx.toml"
+effect = "icicle.vfx:b22qvpc9yf"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -148,7 +149,7 @@ translation = [2.4, 2.3, 0.0]
 id = "campfire"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/campfire.vfx.toml"
+effect = "icicle.vfx:fp2mes83ev"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -162,7 +163,7 @@ translation = [-5.8, 0.55, -2.5]
 id = "explosion"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/explosion.vfx.toml"
+effect = "icicle.vfx:pz329jhr1x"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -176,7 +177,7 @@ translation = [0.0, 0.9, -4.8]
 id = "magic_portal"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/magic_portal.vfx.toml"
+effect = "icicle.vfx:fzq5hwpw90"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -190,7 +191,7 @@ translation = [-3.2, 0.4, -4.8]
 id = "weather_snow"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/weather_snow.vfx.toml"
+effect = "icicle.vfx:rj5n448mgw"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0
@@ -204,7 +205,7 @@ translation = [0.0, 5.6, -1.5]
 id = "lightning_arc"
 
 [entities.components."icicle.ParticleSystem"]
-effect = "icicle.vfx:vfx/lightning_arc.vfx.toml"
+effect = "icicle.vfx:sp1b9cmn93"
 playing = 1
 loop = "asset"
 playbackSpeed = 1.0

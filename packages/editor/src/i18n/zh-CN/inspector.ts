@@ -12,6 +12,7 @@ export const inspector = {
   componentActions: "组件操作",
   pickAsset: "选择资产",
   none: "无",
+  missing: "缺失",
   searchComponents: "搜索组件",
   searchAssets: "搜索资产",
   notEditable: "需要能编辑此类值的编辑器",

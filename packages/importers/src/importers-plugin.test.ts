@@ -144,9 +144,19 @@ test("asset.file lists a glTF's Assets, #scene first, each of the kind its name 
   const client = createInspectionClient(serveInspection(app));
   expect((await client.call("asset.file", { path: "tri.glb" })).assets).toEqual([
     // The whole file first, so the asset browser shows it; the Mesh requested its Material.
-    { path: "tri.glb#scene", kind: "icicle.scene" },
-    { path: "tri.glb#material/default", kind: "icicle.material", state: "ready" },
-    { path: "tri.glb#mesh/Tri", kind: "icicle.mesh", state: "ready" },
+    { ref: "icicle.scene:tri.glb#scene", path: "tri.glb#scene", kind: "icicle.scene" },
+    {
+      ref: "icicle.material:tri.glb#material/default",
+      path: "tri.glb#material/default",
+      kind: "icicle.material",
+      state: "ready",
+    },
+    {
+      ref: "icicle.mesh:tri.glb#mesh/Tri",
+      path: "tri.glb#mesh/Tri",
+      kind: "icicle.mesh",
+      state: "ready",
+    },
   ]);
   expect(gltfImporter.kindOf?.("vrm")).toBe("icicle.vrm");
   expect(gltfImporter.kindOf?.("texture/0/linear")).toBe("icicle.texture");
@@ -166,8 +176,12 @@ test("asset.file lists a glTF whose Scene draws no Mesh with its Materials first
   await app.start();
   const client = createInspectionClient(serveInspection(app));
   expect((await client.call("asset.file", { path: "paint.glb" })).assets).toEqual([
-    { path: "paint.glb#material/Paint", kind: "icicle.material" },
-    { path: "paint.glb#scene", kind: "icicle.scene" },
+    {
+      ref: "icicle.material:paint.glb#material/Paint",
+      path: "paint.glb#material/Paint",
+      kind: "icicle.material",
+    },
+    { ref: "icicle.scene:paint.glb#scene", path: "paint.glb#scene", kind: "icicle.scene" },
   ]);
 });
 
@@ -215,15 +229,18 @@ test("extracting a glTF's Material writes canonical TOML that loads to the impor
     ref: "icicle.material:tri.glb#material/Red",
     to: "materials/red.material.toml",
   });
+  const red = (
+    await client.call("asset.resolve", { ref: "icicle.material:materials/red.material.toml" })
+  ).ref as string;
   expect(result).toEqual({
     path: "materials/red.material.toml",
     rewritten: [],
-    settings: { materials: { Red: "icicle.material:materials/red.material.toml" } },
+    settings: { materials: { Red: red } },
   });
-  expect(await text("materials/red.material.toml")).toMatch(/^shadingModel = "icicle\.pbr@1"\n/);
-  expect(parseToml(await text("tri.glb.import.toml"))).toEqual({
-    materials: { Red: "icicle.material:materials/red.material.toml" },
-  });
+  expect(await text("materials/red.material.toml")).toMatch(
+    /^id = "[0-9a-z]{10}"\nshadingModel = "icicle\.pbr@1"\n/,
+  );
+  expect(parseToml(await text("tri.glb.import.toml"))).toMatchObject({ materials: { Red: red } });
 
   const imported = app.assets.load("icicle.material:tri.glb#material/Red");
   const extracted = app.assets.load("icicle.material:materials/red.material.toml");

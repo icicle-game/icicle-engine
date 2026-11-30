@@ -1,0 +1,2 @@
+# Two branches that each add Import Settings conflict instead of merging to two ids in one file.
+*.import.toml -merge

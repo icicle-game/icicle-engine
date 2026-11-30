@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -11,7 +12,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { NotFoundError, type Optional } from "@icicle-engine/core";
+import {
+  ASSET_ID_HEAD,
+  assetIdsIn,
+  mayHoldAssetId,
+  NotFoundError,
+  type Optional,
+} from "@icicle-engine/core";
 
 /** Matches temporary files created by `writeWhole` before they are renamed into place. */
 const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
@@ -80,6 +87,60 @@ async function pruneEmpty(stop: string, dir: string): Promise<void> {
     if (!removed) return;
   }
 }
+
+/**
+ * Finds the Asset Ids of the files under `root`, as an Asset Source's `ids` gives them. Each call
+ * looks at every file, but reads only the starts of those that changed since the last one; it passes
+ * over dot directories and `node_modules`.
+ */
+export function assetIdScanner(root: string): () => (readonly [path: string, id: string])[] {
+  /** The start of each `.toml` file, as of its change time and size. */
+  let heads = new Map<string, { readonly stamp: string; readonly text: string }>();
+  const head = (path: string): string => {
+    const fd = openSync(join(root, path), "r");
+    try {
+      const bytes = new Uint8Array(ASSET_ID_HEAD);
+      return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+        bytes.subarray(0, readSync(fd, bytes, 0, bytes.length, 0)),
+      );
+    } finally {
+      closeSync(fd);
+    }
+  };
+  return () => {
+    const found = new Map<string, { readonly stamp: string; readonly text: string }>();
+    const walk = (dir: string): void => {
+      let entries: ReturnType<typeof readdirNamed>;
+      try {
+        entries = readdirNamed(join(root, dir));
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const path = `${dir}${entry.name}`;
+        if (entry.isDirectory()) {
+          if (!entry.name.startsWith(".") && entry.name !== "node_modules") walk(`${path}/`);
+          continue;
+        }
+        if (!entry.isFile() || !mayHoldAssetId(path)) continue;
+        try {
+          const { mtimeMs, ctimeMs, size } = statSync(join(root, path));
+          const stamp = `${mtimeMs} ${ctimeMs} ${size}`;
+          const known = heads.get(path);
+          found.set(path, known?.stamp === stamp ? known : { stamp, text: head(path) });
+        } catch {
+          // Gone, or unreadable, since the directory was listed: it has no id to find.
+        }
+      }
+    };
+    walk("");
+    heads = found;
+    return [...assetIdsIn(found, ({ text }) => text)];
+  };
+}
+
+const readdirNamed = (dir: string) =>
+  readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
 
 export interface RootFsOptions {
   /** Name for the root directory used in out-of-root error messages; `"root"` by default. */

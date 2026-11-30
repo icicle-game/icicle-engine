@@ -9,8 +9,16 @@ const list = {
   ...read,
   id: "asset.list",
   params: schema.object({ prefix: schema.optional(schema.string()) }),
-  result: schema.object({ paths: schema.array(schema.string()) }),
-  handle: () => ({ paths: [] }),
+  result: schema.object({
+    files: schema.array(
+      schema.object({
+        path: schema.string(),
+        id: schema.optional(schema.string()),
+        kind: schema.optional(schema.string()),
+      }),
+    ),
+  }),
+  handle: () => ({ files: [] }),
 } as const;
 
 test("a declared method whose Schemas say what InspectionMethods does compiles", () => {

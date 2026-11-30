@@ -136,11 +136,11 @@ const populateCitadelSystem = defineSystem({
     const assets = w.resource(AssetsResource);
     if (!assets) return;
 
-    const knotMesh = assets.load("icicle.mesh:models/sculptures.glb#mesh/TorusKnot");
-    const sphereMesh = assets.load("icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere");
-    const boxMesh = assets.load("icicle.mesh:models/sculptures.glb#mesh/Box");
-    const wallMat = assets.load("icicle.material:materials/wall.material.toml");
-    const floorMat = assets.load("icicle.material:materials/floor.material.toml");
+    const knotMesh = assets.load("icicle.mesh:pxv88pgwpn#mesh/TorusKnot");
+    const sphereMesh = assets.load("icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere");
+    const boxMesh = assets.load("icicle.mesh:pxv88pgwpn#mesh/Box");
+    const wallMat = assets.load("icicle.material:km3djrvw40");
+    const floorMat = assets.load("icicle.material:fcms5em3km");
 
     const rng = makeRng(0x1c1c1e04);
     const spawnInst = (

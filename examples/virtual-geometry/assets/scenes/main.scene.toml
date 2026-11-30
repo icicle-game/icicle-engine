@@ -1,3 +1,4 @@
+id = "jjy7qfqsp1"
 format = "icicle.scene@1"
 
 [components]
@@ -37,8 +38,8 @@ targetY = 1.1
 id = "floor"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/floor.material.toml"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/Box"
+material = "icicle.material:fcms5em3km"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, -0.1, -6.0]
@@ -48,8 +49,8 @@ scale = [26.0, 0.2, 28.0]
 id = "occluder-left"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/wall.material.toml"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/Box"
+material = "icicle.material:km3djrvw40"
 
 [entities.components."icicle.Transform"]
 translation = [-3.6, 1.4, 1.2]
@@ -59,8 +60,8 @@ scale = [3.6, 2.8, 0.4]
 id = "occluder-right"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/Box"
-material = "icicle.material:materials/wall.material.toml"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/Box"
+material = "icicle.material:km3djrvw40"
 
 [entities.components."icicle.Transform"]
 translation = [3.6, 1.4, 1.2]
@@ -70,7 +71,7 @@ scale = [3.6, 2.8, 0.4]
 id = "hero-knot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/TorusKnot"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/TorusKnot"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.25, -1.0]
@@ -83,7 +84,7 @@ speed = 0.6
 id = "near-left-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere"
 
 [entities.components."icicle.Transform"]
 translation = [-3.4, 1.1, -2.5]
@@ -95,7 +96,7 @@ speed = -0.45
 id = "near-right-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere"
 
 [entities.components."icicle.Transform"]
 translation = [3.4, 1.1, -2.5]
@@ -107,7 +108,7 @@ speed = 0.45
 id = "mid-left-knot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/TorusKnot"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/TorusKnot"
 
 [entities.components."icicle.Transform"]
 translation = [-4.2, 1.3, -7.0]
@@ -117,7 +118,7 @@ scale = [1.3, 1.3, 1.3]
 id = "mid-center-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.3, -7.0]
@@ -127,7 +128,7 @@ scale = [1.35, 1.35, 1.35]
 id = "mid-right-knot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/TorusKnot"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/TorusKnot"
 
 [entities.components."icicle.Transform"]
 translation = [4.2, 1.3, -7.0]
@@ -137,7 +138,7 @@ scale = [1.3, 1.3, 1.3]
 id = "far-left-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere"
 
 [entities.components."icicle.Transform"]
 translation = [-5.0, 1.5, -13.5]
@@ -147,7 +148,7 @@ scale = [1.6, 1.6, 1.6]
 id = "far-center-knot"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/TorusKnot"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/TorusKnot"
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.5, -13.5]
@@ -157,7 +158,7 @@ scale = [1.6, 1.6, 1.6]
 id = "far-right-sphere"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:models/sculptures.glb#mesh/DisplacedSphere"
+mesh = "icicle.mesh:pxv88pgwpn#mesh/DisplacedSphere"
 
 [entities.components."icicle.Transform"]
 translation = [5.0, 1.5, -13.5]

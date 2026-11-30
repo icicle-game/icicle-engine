@@ -1,8 +1,4 @@
-import {
-  createInspectionClient,
-  type JsonObject,
-  startScenePath,
-} from "@icicle-engine/core/protocol-client";
+import { createInspectionClient, type JsonObject } from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 import type { ViewMode } from "@icicle-engine/render";
 
@@ -21,7 +17,7 @@ try {
   await createInspectionClient(connect()).call("host.create_app", {
     appId: "main",
     mode: "play",
-    scene: startScenePath(manifest),
+    scene: manifest.startScenePath,
   });
 
   const app = createInspectionClient(connect("main"));

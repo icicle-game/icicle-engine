@@ -13,7 +13,13 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import { describe, located } from "./errors.ts";
-import { bakedAssets, projectAssets, type WorkerMessageScope, workerFiles } from "./files.ts";
+import {
+  bakedAssets,
+  openAssets,
+  projectAssets,
+  type WorkerMessageScope,
+  workerFiles,
+} from "./files.ts";
 import { browserHost } from "./host.ts";
 import { workerInput } from "./worker-input.ts";
 import type {
@@ -87,6 +93,7 @@ async function handleStart(data: StartMessage): Promise<void> {
       post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
+    const writable = assets !== undefined && (await openAssets(root, data.baked === true, scope));
     const appTargets = new Map<string, PresentationTarget>();
     const context = data.canvas?.getContext("webgpu");
     if (context) appTargets.set("main", wrapTarget(context, "main"));
@@ -99,7 +106,10 @@ async function handleStart(data: StartMessage): Promise<void> {
           : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input),
+      host: {
+        ...browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input),
+        assignIds: writable && data.assignIds === true,
+      },
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),

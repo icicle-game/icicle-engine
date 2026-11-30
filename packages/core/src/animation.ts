@@ -9,8 +9,8 @@ import {
   type DefinedAssetKind,
   defineAssetKind,
   endsIn,
-  parseAssetRef,
 } from "./asset.ts";
+import { parseAssetRef } from "./asset-ref.ts";
 import {
   array,
   type Component,

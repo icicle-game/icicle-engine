@@ -1,16 +1,23 @@
 /** Host IO in the browser: the Project's files on the dev server. */
 import {
   type AddressedPlugin,
+  type AssetManifest,
   bakedAssetSource,
   defineAssetSource,
   definePlugin,
   type HostFiles,
   NotFoundError,
-  type Optional,
   type Plugin,
+  parseAssetManifest,
 } from "@icicle-engine/core";
 import { fetchFile } from "./fetch-file.ts";
-import type { FileReply, FileRequest, PageToWorker, WorkerToPage } from "./worker-protocol.ts";
+import type {
+  AssetIds,
+  FileReply,
+  FileRequest,
+  PageToWorker,
+  WorkerToPage,
+} from "./worker-protocol.ts";
 
 export type { FileReply, FileRequest };
 
@@ -54,18 +61,15 @@ function channelOf(scope: WorkerMessageScope): ScopeChannel {
 }
 
 /** Asks the page, through `scope`, to do one FileRequest. */
-function askPage(
-  scope: WorkerMessageScope,
-  request: FileRequest,
-): Promise<Optional<readonly string[]>> {
+function askPage(scope: WorkerMessageScope, request: FileRequest): Promise<FileReply> {
   const channel = channelOf(scope);
   return new Promise((resolve, reject) => {
     const id = ++channel.nextAsk;
-    channel.asked.set(id, ({ paths, error, name }) =>
-      error === undefined
-        ? resolve(paths)
-        : reject(name === "NotFoundError" ? new NotFoundError(error) : new Error(error)),
-    );
+    channel.asked.set(id, (reply) => {
+      const { error, name } = reply;
+      if (error === undefined) resolve(reply);
+      else reject(name === "NotFoundError" ? new NotFoundError(error) : new Error(error));
+    });
     const message: WorkerToPage = { kind: "file-request", id, request };
     scope.postMessage(message);
   });
@@ -97,10 +101,34 @@ export function workerFiles(
     read: (path) => fetchFile(new URL(inside(path), root), path, { cache: "no-store" }),
     write: async (path, bytes) =>
       void (await askPage(scope, { op: "write", path, base64: toBase64(bytes) })),
-    list: async (path) => [...((await askPage(scope, { op: "list", path })) ?? [])],
+    list: async (path) => [...((await askPage(scope, { op: "list", path })).paths ?? [])],
     move: async (from, to) => void (await askPage(scope, { op: "move", path: from, to })),
     remove: async (path) => void (await askPage(scope, { op: "remove", path })),
   };
+}
+
+/** What `openAssets` read for the Asset Sources of the Project at each root, which answer at once. */
+const openedIds = new Map<string, AssetIds>();
+const openedManifests = new Map<string, AssetManifest>();
+
+/**
+ * Reads which file has which Asset Id of the Project at `root`, or with `baked` its Asset Manifest,
+ * for the Asset Sources of an App built after: they tell of it at once, on this thread alone.
+ * Resolves to whether the App may give files ids.
+ */
+export async function openAssets(
+  root: string,
+  baked: boolean,
+  scope: WorkerMessageScope = globalThis as unknown as WorkerMessageScope,
+): Promise<boolean> {
+  if (!baked) {
+    const { ids = [], readOnly = false } = await askPage(scope, { op: "ids" });
+    openedIds.set(root, ids);
+    return !readOnly;
+  }
+  const bytes = await fetchFile(new URL("baked/manifest.json", root), "baked/manifest.json");
+  openedManifests.set(root, parseAssetManifest(new TextDecoder().decode(bytes)));
+  return false;
 }
 
 /** Serves the Project's asset root `dir` as the Asset Source `icicle.project`; `root` is the Project's URL. */
@@ -118,6 +146,7 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
         read: (path) => files.read(under(path)),
         write: (path, bytes) => files.write(under(path), bytes),
         list: () => files.list(dir),
+        ids: () => openedIds.get(root) ?? [],
         move: (from, to) => files.move(under(from), under(to)),
         watch(onChange) {
           // The page passes on the dev server's file changes, relative to the Project root.
@@ -156,7 +185,12 @@ export const BakedAssetsPlugin: Plugin<{ root: string }> = definePlugin({
   register({ root }) {
     const base = new URL("baked/", root);
     const read = (file: string) => fetchFile(new URL(file, base), file);
-    return [bakedAssetSource("icicle.baked", read)];
+    const manifest = () => {
+      const opened = openedManifests.get(root);
+      if (!opened) throw new Error(`The Asset Manifest of "${root}" was not read.`);
+      return opened;
+    };
+    return [bakedAssetSource("icicle.baked", read, manifest)];
   },
 });
 

@@ -39,7 +39,7 @@ export {
   AssetsResource,
   asset,
   assetClaimants,
-  assetPath,
+  assetIdsIn,
   bakedAssetSource,
   type DefinedAssetKind,
   type DefinedAssetSource,
@@ -50,10 +50,18 @@ export {
   memoryAssetSource,
   NotFoundError,
   parseAsset,
-  parseAssetRef,
+  parseAssetManifest,
   splitEnding,
 } from "./asset.ts";
+export type {
+  AssetIdProblem,
+  AssignedId,
+  AssignIdsOptions,
+  AssignIdsResult,
+} from "./asset-assign.ts";
 export {
+  type AssignAssetIdsResult,
+  assignAssetIds,
   type BrokenAssetReason,
   type BrokenAssetRef,
   brokenAssetRefs,
@@ -70,6 +78,15 @@ export {
   type ReloadedAsset,
   readAssetDocument,
 } from "./asset-authoring.ts";
+export {
+  ASSET_ID_HEAD,
+  assetIdOf,
+  isAssetId,
+  mayHoldAssetId,
+  withAssetId,
+  withoutAssetId,
+} from "./asset-id.ts";
+export { assetPath, parseAssetRef } from "./asset-ref.ts";
 export {
   type AssetReferrer,
   assetReferences,
@@ -277,6 +294,7 @@ export {
   materialSuffix,
   type OpenRpcDocument,
   type PosePreviewState,
+  type ProjectInfo,
   type ProjectManifest,
   type RpcNotify,
   type SceneInstanceState,
@@ -288,7 +306,6 @@ export {
   type StepProfileEntry,
   type StepProfileSpan,
   sceneSuffix,
-  startScenePath,
   vfxSuffix,
   type WorldDetail,
   type WorldDifference,

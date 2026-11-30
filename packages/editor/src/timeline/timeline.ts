@@ -28,7 +28,7 @@ import { commandLink, emptyState, iconButton, textStyle } from "../controls/cont
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { Panel } from "../panels.ts";
-import { baseName, fileOf, refPath } from "../paths.ts";
+import { baseName, fileOf } from "../paths.ts";
 import { entityNumber } from "../selection/ids.ts";
 import type { Selection } from "../selection/selection.ts";
 import type { UndoGesture } from "../undo.ts";
@@ -119,10 +119,7 @@ type Gesture =
 const clipArgs = schema.object({ clip: schema.string() });
 
 /** A clip's short name: its `#` name's last part, or its file's name. */
-const clipName = (ref: string) => {
-  const path = refPath(ref);
-  return baseName(path.slice(path.indexOf("#") + 1));
-};
+const clipName = (path: string) => baseName(path.slice(path.indexOf("#") + 1));
 
 /** The clip as a `.anim.toml` file holds it. */
 const fileJson = ({ duration, targetPaths, channels }: ClipData): JsonObject => ({
@@ -170,7 +167,14 @@ export function createTimeline(options: TimelineOptions): Timeline {
       pose();
     },
   });
-  options.assets.onChanged(documents.changed);
+  options.assets.onChanged((paths) => {
+    documents.changed(paths);
+    // A clip whose file moved is shown from where it is now.
+    openClip();
+  });
+  /** The Asset Path of a clip or Scene; empty when no file has it. */
+  const pathOf = (ref: string) => options.assets.pathOf(ref) ?? "";
+  const nameOf = (ref: string) => clipName(pathOf(ref));
   /** The clip shown, as its document, and what it last showed, whose keys `selected` names. */
   let document: Optional<AssetDocument<ClipData>>;
   let seen: Optional<ClipData>;
@@ -234,14 +238,14 @@ export function createTimeline(options: TimelineOptions): Timeline {
       entity = parent;
     }
     if (player === undefined) return { kind: "no-player", entity: active };
-    const file = (scene && fileOf(refPath(scene))) || undefined;
+    const file = (scene && fileOf(pathOf(scene))) || undefined;
     return { kind: "player", player, instance: found, slots, clips: slots, file };
   }
 
   /** The clips the file imports to, which an import of it afresh lists. */
   async function clipsOf(file: string): Promise<string[]> {
     const listed = await call("asset.file", { path: file }).catch(() => undefined);
-    return (listed?.assets ?? []).flatMap((a) => (a.kind === KIND ? [`${KIND}:${a.path}`] : []));
+    return (listed?.assets ?? []).flatMap((a) => (a.kind === KIND ? [a.ref] : []));
   }
 
   /** Reads the target again, keeping the clip shown when the target still has it. */
@@ -253,7 +257,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     target = next;
     const file = next.kind === "player" ? next.file : undefined;
     const clips = next.kind === "player" ? next.clips : [];
-    const ofFile = (ref: string) => file !== undefined && refPath(ref).startsWith(`${file}#`);
+    const ofFile = (ref: string) => file !== undefined && pathOf(ref).startsWith(`${file}#`);
     const keep =
       clip !== undefined && (clips.includes(clip) || ofFile(clip)) && instance() === before;
     if (!keep) {
@@ -270,11 +274,17 @@ export function createTimeline(options: TimelineOptions): Timeline {
     rebuild();
   }
 
+  /** Takes the clip's document from where its file is. */
+  function openClip() {
+    const path = clip === undefined ? undefined : options.assets.pathOf(clip);
+    if (path !== document?.path) document = path === undefined ? undefined : documents.at(path);
+  }
+
   function show(ref: Optional<string>) {
     if (ref === clip) return;
     cancelTracks();
     clip = ref;
-    document = ref === undefined ? undefined : documents.at(refPath(ref));
+    openClip();
     document?.frame();
     view = undefined;
     selected = [];
@@ -622,7 +632,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         {
           key: "clip-picker",
           role: "button",
-          name: clip === undefined ? msg.timeline.clip : clipName(clip),
+          name: clip === undefined ? msg.timeline.clip : nameOf(clip),
           tooltip: ctx.commandTooltip("timeline.pick-clip"),
           style: {
             height: t.size.control,
@@ -645,7 +655,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
               key: "name",
               style: { flexShrink: 1, minWidth: 0 },
               text: verbatim({
-                content: clip === undefined ? msg.timeline.clip : clipName(clip),
+                content: clip === undefined ? msg.timeline.clip : nameOf(clip),
                 style: textStyle(ctx.t.type.body),
                 maxLines: 1,
               }),
@@ -1032,8 +1042,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
           ...(clip !== undefined && { activeId: clip }),
           items: (target.kind === "player" ? target.clips : []).map((ref) => ({
             id: ref,
-            label: clipName(ref),
-            keys: refPath(ref),
+            label: nameOf(ref),
+            keys: pathOf(ref),
             value: { clip: ref },
           })),
         }),
@@ -1054,11 +1064,11 @@ export function createTimeline(options: TimelineOptions): Timeline {
         const ref = clip;
         const data = document?.doc;
         if (!ref || !data || target.kind !== "player") return;
-        const path = refPath(ref);
+        const path = pathOf(ref);
         const hash = path.indexOf("#");
         const file = hash < 0 ? path : path.slice(0, hash);
         const stem = options.assets.split(file)[0];
-        const base = hash < 0 ? stem : `${stem}-${clipName(ref)}`;
+        const base = hash < 0 ? stem : `${stem}-${nameOf(ref)}`;
         let written: Optional<string>;
         for (let n = 1; written === undefined && n < 100; n++) {
           const to = `${base}${n === 1 ? "" : `-${n}`}${animationClipSuffix}`;
@@ -1071,7 +1081,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
         }
         if (written === undefined)
           throw new Error(`Every name like "${base}${animationClipSuffix}" is taken.`);
-        const next = `${KIND}:${written}`;
+        await options.assets.relist();
+        const next = options.assets.refOf(KIND, written);
         const { player } = target;
         const read = await call("world.get_components", { entity: player, components: [PLAYER] });
         const slots = (read.components[PLAYER] as { clip: (string | null)[] }).clip;
@@ -1114,8 +1125,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
           placeholder: (m) => m.commands.searchClips,
           items: items.map((ref) => ({
             id: ref,
-            label: clipName(ref),
-            keys: refPath(ref),
+            label: nameOf(ref),
+            keys: pathOf(ref),
             value: { clip: ref },
           })),
         });

@@ -129,29 +129,31 @@ test("extracting an imported Material writes it as its authored file, remaps the
     ref: "game.mat:models/hero.glb#material/Skin",
     to: "materials/skin.game.mat.toml",
   });
+  const written = await read("materials/skin.game.mat.toml");
+  const id = written.slice(6, 16);
+  expect(written).toBe(`id = "${id}"\ncolor = [1, 0.5, 0]\nname = "Skin"\n`);
   expect(result).toEqual({
     path: "materials/skin.game.mat.toml",
     rewritten: ["icicle.toml", "materials/look.game.mat.toml"],
-    settings: { materials: { Skin: "game.mat:materials/skin.game.mat.toml" } },
+    settings: { materials: { Skin: `game.mat:${id}` } },
   });
-  expect(await read("materials/skin.game.mat.toml")).toBe('color = [1, 0.5, 0]\nname = "Skin"\n');
   // Only the exact reference changes; the rest of the text stays as it was.
   expect(await read("materials/look.game.mat.toml")).toBe(`# Refers to the model's Materials
-base = "game.mat:materials/skin.game.mat.toml"   # kept comment
+base = "game.mat:${id}"   # kept comment
 other = "game.mat:models/other.glb#material/Skin"
 whole = "game.mesh:models/hero.glb#mesh/Body"
 `);
-  expect(host.text("icicle.toml")).toContain('skin = "game.mat:materials/skin.game.mat.toml"');
+  expect(host.text("icicle.toml")).toContain(`skin = "game.mat:${id}"`);
   expect(parseToml(await read("models/hero.glb.import.toml"))).toEqual({
-    materials: { Skin: "game.mat:materials/skin.game.mat.toml" },
+    materials: { Skin: `game.mat:${id}` },
   });
 
   // The remap written, the model's loaded Assets import again at the start of the next Step.
   await app.assets.settled();
   app.step(0);
-  expect(text(app.assets.get(body) as Uint8Array)).toBe("game.mat:materials/skin.game.mat.toml");
+  expect(text(app.assets.get(body) as Uint8Array)).toBe(`game.mat:${id}`);
   expect(app.assets.info(body)).toMatchObject({
-    settings: { materials: { Skin: "game.mat:materials/skin.game.mat.toml" } },
+    settings: { materials: { Skin: `game.mat:${id}` } },
   });
   const { events } = await client.call("asset.changes", { since: cursor });
   expect(events.map((e) => `${e.event} ${e.ref}`)).toEqual([
@@ -170,8 +172,9 @@ test("extracting a Material keeps the model's other remaps", async () => {
     ref: "game.mat:models/hero.glb#material/Skin",
     to: "skin.game.mat.toml",
   });
+  const id = (await read("skin.game.mat.toml")).slice(6, 16);
   const both = {
-    materials: { Eye: "game.mat:eye.game.mat.toml", Skin: "game.mat:skin.game.mat.toml" },
+    materials: { Eye: "game.mat:eye.game.mat.toml", Skin: `game.mat:${id}` },
   };
   expect(settings).toEqual(both);
   expect(parseToml(await read("models/hero.glb.import.toml"))).toEqual(both);

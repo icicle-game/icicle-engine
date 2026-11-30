@@ -10,6 +10,7 @@ import {
   projectText,
 } from "@icicle-engine/core";
 import {
+  assetIdScanner,
   createEndpointFile,
   isWriteTemp,
   localInspectionMiddleware,
@@ -148,6 +149,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
         // dependencies this one serves. Not node_modules: a Project without dependencies has none.
         ...(cacheDir === undefined && { cacheDir: join(resolve(root), ".icicle", "vite") }),
+        // Tells the page it can ask this dev server.
+        ...(!building && { define: { "import.meta.env.ICICLE_RELAY": "true" } }),
         // The Import Cache and Editor state change there; no page needs to hear of it.
         server: { headers: isolation, watch: { ignored: ["**/.icicle/**"] } },
         preview: { headers: isolation },
@@ -259,10 +262,21 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       });
       const files = rootFs(root, { label: "Project root", pruneStop: () => assetRoot(root) });
 
+      const scanners = new Map<string, ReturnType<typeof assetIdScanner>>();
+      const scanIds = (dir: string) => {
+        const scan = scanners.get(dir) ?? assetIdScanner(dir);
+        scanners.set(dir, scan);
+        return scan();
+      };
       server.ws.on("icicle:file", async (request: FileRequest, page: PageClient) => {
         try {
           if (request.op === "list") {
             page.send("icicle:file", { id: request.id, paths: await files.list(request.path) });
+            return;
+          }
+          if (request.op === "ids") {
+            const ids = scanIds(assetRoot(root));
+            page.send("icicle:file", { id: request.id, ids, ...(readOnly && { readOnly }) });
             return;
           }
           if (request.op === "write") {
@@ -460,6 +474,7 @@ type FileRequest = { readonly id: number } & (
   | { readonly op: "move"; readonly path: string; readonly to: string }
   | { readonly op: "remove"; readonly path: string }
   | { readonly op: "list"; readonly path: string }
+  | { readonly op: "ids" }
 );
 
 /** A failed file request's answer: its message, named NotFoundError when the file is missing. */

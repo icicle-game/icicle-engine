@@ -1,3 +1,4 @@
+id = "rj5n448mgw"
 format = "icicle.vfx@1"
 boundsHalfExtent = [9.0, 6.0, 9.0]
 
@@ -47,7 +48,7 @@ thickness = 0.06
 [emitters.render]
 mode = "billboard"
 blend = "alpha"
-texture = "icicle.texture:textures/spark.png"
+texture = "icicle.texture:xpv21s34cm"
 softParticleFade = 0.2
 lit = true
 sortMode = "none"
@@ -85,7 +86,7 @@ colorOverLife = [[0.0, 0.78, 0.9, 1.0, 0.0], [0.3, 0.78, 0.9, 1.0, 0.24], [1.0, 
 [emitters.render]
 mode = "billboard"
 blend = "premultiplied"
-texture = "icicle.texture:textures/smoke.png"
+texture = "icicle.texture:xt3e13zqgm"
 softParticleFade = 0.65
 lit = true
 sortMode = "byDistance"
