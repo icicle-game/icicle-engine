@@ -156,6 +156,8 @@ export function createScreen({ now, driven, realTime, changed }: ScreenOptions):
     },
     read() {
       settle();
+      // A Driver may have come since they were printed.
+      arm();
       return entries().map(({ message, remaining }) => ({
         ...message,
         remaining: remaining === Infinity ? null : remaining,

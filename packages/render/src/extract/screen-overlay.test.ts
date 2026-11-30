@@ -1,6 +1,7 @@
+import type { Host, World } from "@icicle-engine/core";
 import { loadTextEngine } from "@icicle-engine/text";
-import { expect, test } from "vitest";
-import { composeScreen } from "./screen-overlay.ts";
+import { expect, test, vi } from "vitest";
+import { composeScreen, createScreenText } from "./screen-overlay.ts";
 
 const engine = await loadTextEngine();
 const white = [1, 1, 1] as const;
@@ -72,4 +73,26 @@ test("messages past the bottom inset are left out, and a Window with no room sho
   expect(compose(many, { width: 400, height: 20 })).toBeUndefined();
   expect(compose(many, { width: 20, height: 400 })).toBeUndefined();
   expect(compose([])).toBeUndefined();
+});
+
+test("text that changes rasterizes no glyph it drew before again", async () => {
+  const text = createScreenText(
+    { resource: () => undefined } as unknown as World,
+    {} as Host,
+    () => {},
+  );
+  await text.load();
+  const spy = vi.spyOn(engine, "rasterize");
+  const draw = (s: string) =>
+    composeScreen({ layout: engine.layout, rasterize: text.rasterize }, [line(s)], {
+      width: 400,
+      height: 300,
+    });
+  const first = draw("12 12");
+  const calls = spy.mock.calls.length;
+  expect(calls).toBeGreaterThan(0);
+  expect(draw("12 12")).toEqual(first);
+  expect(spy.mock.calls.length).toBe(calls);
+  spy.mockRestore();
+  text.dispose();
 });

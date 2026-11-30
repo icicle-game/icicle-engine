@@ -5,7 +5,7 @@ import {
   InspectionPlugin,
   serveInspection,
 } from "@icicle-engine/core";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { camera2d } from "./camera.ts";
 import { RenderPlugins } from "./render-plugins.ts";
 import { Renderer, stateOf } from "./renderer.ts";
@@ -76,6 +76,29 @@ test("a printed message is drawn over the Window's frame once the Text Engine ha
   await client.call("screen.clear", {});
   app.step(1 / 60);
   expect(differ(await shown(), plain)).toBe(0);
+});
+
+test("a Window that is removed leaves no picture of its messages on the GPU", async () => {
+  const { app, client, shot } = await start();
+  await client.call("render.add_window", { window: "second" });
+  await client.call("render.set_view_override", {
+    window: "second",
+    override: {
+      transform: { translation: [0, 0, 5], rotation: [0, 0, 0, 1] },
+      projection: { kind: "orthographic", height: 2, near: 0.1, far: 10 },
+    },
+  } as never);
+  await client.call("screen.print", { text: "one", window: "second", duration: null });
+  app.step(1 / 60);
+  const { session } = stateOf(app.world.resource(Renderer) as Renderer);
+  const made = vi.spyOn(session, "createTexture");
+  await shot({ messages: true, window: "second" });
+  const picture = made.mock.results
+    .map((r) => r.value as GPUTexture)
+    .find((t) => t.label === "screen messages second") as GPUTexture;
+  const destroy = vi.spyOn(picture, "destroy");
+  await client.call("render.remove_window", { window: "second" });
+  expect(destroy).toHaveBeenCalledOnce();
 });
 
 test("a message of one Window shows only there, and render.set_screen_layout moves each Window's", async () => {

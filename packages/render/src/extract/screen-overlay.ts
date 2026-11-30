@@ -10,7 +10,7 @@ import {
   type World,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
-import type { TextEngine } from "@icicle-engine/text";
+import type { RasterizedGlyph, TextEngine } from "@icicle-engine/text";
 import { fullscreenVertex } from "../features/fullscreen.ts";
 import type { ScreenLayout } from "../protocol.ts";
 import { type RendererState, type RenderWindow, rendererStateOf, windowOf } from "./renderer.ts";
@@ -27,6 +27,9 @@ const MAX_WIDTH = 640;
 const MAX_LINES = 8;
 /** How dark the chip behind a message is, of 255. */
 const CHIP = 168;
+
+/** The most rasterized glyphs kept, as text that changes each frame draws the same few again. */
+const GLYPHS = 4096;
 
 const style = { family: "ui", size: FONT_SIZE, lineHeight: LINE_HEIGHT, weight: 500 };
 
@@ -124,6 +127,8 @@ ${fullscreenVertex}`;
 /** The App's Text Engine once a message first asks for it, which loads its module and fonts. */
 export interface ScreenText {
   engine: Optional<TextEngine>;
+  /** The loaded engine's `rasterize`, each glyph kept. */
+  readonly rasterize: TextEngine["rasterize"];
   /** Settles once the engine has loaded or failed to. */
   load(): Promise<void>;
   dispose(): void;
@@ -142,15 +147,28 @@ export function createScreenText(
   let stop: Optional<() => void>;
   let disposed = false;
   const redraw = () => world.resource(RedrawRequest)?.request();
+  const glyphs = new Map<string, RasterizedGlyph>();
   const text: ScreenText = {
     engine: undefined,
+    rasterize(...glyph) {
+      const key = glyph.join();
+      const known = glyphs.get(key);
+      if (known) return known;
+      if (glyphs.size >= GLYPHS) glyphs.clear();
+      const made = (text.engine as TextEngine).rasterize(...glyph);
+      glyphs.set(key, made);
+      return made;
+    },
     load() {
       loading ??= import("@icicle-engine/text")
         .then(async ({ loadTextEngine }) => {
           const engine = await loadTextEngine();
           if (disposed) return;
           if (host.fontFallback) engine.useFallback(host.fontFallback);
-          stop = engine.onFacesChanged(redraw);
+          stop = engine.onFacesChanged(() => {
+            glyphs.clear();
+            redraw();
+          });
           text.engine = engine;
           redraw();
         })
@@ -182,6 +200,8 @@ export interface ScreenOverlay {
       readonly rendered: boolean;
     }>,
   ): void;
+  /** Drops what it keeps of a Window that is gone. */
+  forget(window: string): void;
   /** Settles once the messages showing can be drawn. */
   ready(): Promise<void>;
 }
@@ -228,7 +248,14 @@ export function createScreenOverlay(
     const key = JSON.stringify([texts, width, height, layout, engine?.revision]);
     if (last?.key === key) return last.shown;
     last?.shown?.texture.destroy();
-    const drawn = engine && composeScreen(engine, texts, { width, height }, layout);
+    const drawn =
+      engine &&
+      composeScreen(
+        { layout: engine.layout, rasterize: text.rasterize },
+        texts,
+        { width, height },
+        layout,
+      );
     let shown: Optional<Shown>;
     if (drawn) {
       const size = [drawn.width, drawn.height];
@@ -268,6 +295,10 @@ export function createScreenOverlay(
         pass.end();
       }
       if (encoder) device.queue.submit([encoder.finish()]);
+    },
+    forget(window) {
+      made.get(window)?.shown?.texture.destroy();
+      made.delete(window);
     },
     async ready() {
       if (messages().length === 0) return;

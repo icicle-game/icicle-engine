@@ -342,6 +342,7 @@ const removeWindow = defineMethod({
     window.own?.destroy();
     state.windows.delete(id);
     state.screenLayouts.delete(id);
+    state.screen.forget(id);
     viewsOf(app).removeWindow(id);
     return {};
   },

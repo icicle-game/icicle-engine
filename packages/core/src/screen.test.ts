@@ -215,6 +215,30 @@ test("in Edit Mode, whose Steps take no time, messages age in real time", async 
   expect(await texts()).toEqual([]);
 });
 
+test("a message printed before a Driver came ages in real time once a paused App shows it", async () => {
+  vi.useFakeTimers();
+  const { app, client, texts } = await screenApp(undefined, { host: clockHost() });
+  await client.call("screen.print", { text: "gone" });
+  const frames: ((now: number) => void)[] = [];
+  let steps = 0;
+  app.onStep(() => void steps++);
+  drive(app, (callback) => void frames.push(callback));
+  const frame = () => {
+    for (const run of frames.splice(0)) run(Date.now());
+  };
+  frame();
+  await client.call("app.pause", {});
+  frame();
+  frame();
+  // As the Renderer reads what it draws.
+  expect(await texts()).toEqual(["gone"]);
+  const before = steps;
+  vi.advanceTimersByTime(2100);
+  frame();
+  expect(steps).toBe(before + 1);
+  expect(await texts()).toEqual([]);
+});
+
 test("a disposed App leaves no timer", async () => {
   vi.useFakeTimers();
   const { app, client } = await screenApp(undefined, { mode: "edit", host: clockHost() });
