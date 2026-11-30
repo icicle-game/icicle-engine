@@ -115,8 +115,6 @@ export interface ClusterCuller {
   readStats(viewId: string): Promise<ClusterStats>;
   /** Reads back the latest GPU streaming page feedback words for `viewId` (on-demand async copy). */
   readPageFeedback(viewId: string): Promise<Uint32Array>;
-  /** Clears per-View HZB history validity (e.g. after camera cut or test reset). */
-  resetHistory(viewId?: string): void;
   readonly ready: () => Promise<void>;
 }
 
@@ -1377,11 +1375,6 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       readback.unmap();
       readback.destroy();
       return data;
-    },
-
-    resetHistory(viewId) {
-      if (viewId === undefined) history.clear();
-      else history.delete(viewId);
     },
 
     async ready() {

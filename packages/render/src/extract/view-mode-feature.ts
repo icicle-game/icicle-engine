@@ -542,7 +542,7 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
           const buffer = graph.createBuffer("viewModeGiProbesParams", { size: data.byteLength });
           const probeDepth = graph.createTexture("viewModeGiProbesDepth", {
             format: "depth24plus",
-            size: [view.viewport[2], view.viewport[3]],
+            size: [view.target.width, view.target.height],
             clear: 0,
           });
           graph.copyPass("viewModeGiProbesParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {

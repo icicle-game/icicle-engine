@@ -40,14 +40,14 @@ declare module "@icicle-engine/gpu" {
   }
 }
 
-export const PARTICLE_BYTES = 64;
-export const EMITTER_COUNTER_BYTES = 64;
+const PARTICLE_BYTES = 64;
+const EMITTER_COUNTER_BYTES = 64;
 export const EMITTER_INDIRECT_BYTES = 64;
-export const EMITTER_CONFIG_BYTES = 640;
-export const FORCE_FIELD_BYTES = 64;
-export const SUB_EMITTER_EVENT_BYTES = 48;
+const EMITTER_CONFIG_BYTES = 640;
+const FORCE_FIELD_BYTES = 64;
+const SUB_EMITTER_EVENT_BYTES = 48;
 export const MAX_FORCE_FIELDS = 64;
-export const EVENTS_PER_EMITTER = 256;
+const EVENTS_PER_EMITTER = 256;
 export const EMITTER_DISPATCH_STRIDE = 256;
 
 const WORKGROUP_SIZE = 64;
@@ -83,7 +83,7 @@ const COLLISION_INDEX: Record<VfxCollisionMode, number> = {
   globalSdf: 3,
 };
 
-export const RENDER_MODE_INDEX: Record<VfxRenderMode, number> = {
+const RENDER_MODE_INDEX: Record<VfxRenderMode, number> = {
   billboard: 0,
   stretchedBillboard: 1,
   horizontalBillboard: 2,
@@ -112,7 +112,7 @@ const FORCE_SHAPE_INDEX = {
 } as const;
 
 /** Shared WGSL structs, PRNG, curve evaluation, and 3D Curl Noise used by particle compute & render passes. */
-export const particleCommonWesl: string = /* wgsl */ `
+const particleCommonWesl: string = /* wgsl */ `
 const PARTICLE_FLAG_LOCAL_SPACE = ${FLAG_LOCAL_SPACE}u;
 const PARTICLE_FLAG_ALIGN_TO_VELOCITY = ${FLAG_ALIGN_TO_VELOCITY}u;
 const PARTICLE_FLAG_KILL_ON_HIT = ${FLAG_KILL_ON_HIT}u;
@@ -1189,7 +1189,6 @@ export interface ParticleSimulator {
   setForceFields(fields: readonly ParticleForceFieldInput[]): void;
   setDepthHistoryCamera(camera: Optional<DepthHistoryCamera>): void;
   markDepthHistoryWritten(viewId: string, width: number, height: number): void;
-  markReset(handle: ParticleEmitterHandle): void;
   readCounters(handle: ParticleEmitterHandle): Promise<ParticleCounterSnapshot>;
   readParticles(handle: ParticleEmitterHandle): Promise<ReadbackParticle[]>;
   ready(): Promise<void>;
@@ -1845,14 +1844,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     return false;
   }
 
-  function markReset(handle: ParticleEmitterHandle): void {
-    const slot = activeEmitters.get(handle.emitterSlot);
-    if (slot) {
-      slot.needsInit = true;
-      pendingSim = true;
-    }
-  }
-
   function setForceFields(fields: readonly ParticleForceFieldInput[]): void {
     const count = Math.min(fields.length, MAX_FORCE_FIELDS);
     forceFieldCount = count;
@@ -2353,7 +2344,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
     setForceFields,
     setDepthHistoryCamera,
     markDepthHistoryWritten,
-    markReset,
     readCounters,
     readParticles,
     async ready() {

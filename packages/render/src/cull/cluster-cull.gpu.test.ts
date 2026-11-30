@@ -487,7 +487,7 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
     streamedLod[o + 10] = 0 | 0x100; // level 0, isLeaf
     streamedLod[o + 11] = 1 | (0xffff << 16); // localPage = 1, childPage = none
   }
-  const streamedMesh = geometry.addStreamed({
+  const streamedMesh = geometry.add({
     bounds: [-1, -1, 0, 1, 1, 0],
     sections: [{ firstCluster: 0, clusterCount: 3, leafClusterCount: 2 }],
     clusters: new Uint32Array([0, 0, 4, 2, 0, 0, 4, 2, 0, 0, 4, 2]),

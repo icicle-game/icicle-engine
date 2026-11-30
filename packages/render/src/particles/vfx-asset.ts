@@ -1,8 +1,8 @@
 import type { JsonObject, Optional } from "@icicle-engine/core";
 
-export const VFX_FORMAT_V1 = "icicle.vfx@1" as const;
-export const MAX_VFX_EMITTERS = 16;
-export const MAX_VFX_CAPACITY = 262_144;
+const VFX_FORMAT_V1 = "icicle.vfx@1" as const;
+const MAX_VFX_EMITTERS = 16;
+const MAX_VFX_CAPACITY = 262_144;
 export const MAX_VFX_CURVE_STOPS = 8;
 
 export type VfxSimulationSpace = "world" | "local";

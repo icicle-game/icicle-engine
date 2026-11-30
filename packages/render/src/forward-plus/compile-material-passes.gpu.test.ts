@@ -1,7 +1,7 @@
 import { type Fields, f32 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { defineShadingModel } from "../materials/shading-model.ts";
-import { compileMaterialPasses } from "./compile-material-passes.ts";
+import { compileMaterialPasses } from "../test/compile-material-passes.ts";
 import { pbrShadingModel, unlitShadingModel } from "./shading-models.ts";
 
 const acme = {

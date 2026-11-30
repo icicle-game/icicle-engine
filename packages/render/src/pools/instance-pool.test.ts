@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { InstancePool } from "./instance-pool.ts";
 
+function clusters(pool: InstancePool): Map<number, number> {
+  const byMaterial = new Map<number, number>();
+  pool.forEachMaterialClusters((material, count) => byMaterial.set(material, count));
+  return byMaterial;
+}
+
 test("an Entity keeps its contiguous slots, and freed slots are reused", () => {
   const pool = new InstancePool();
   expect(pool.allocate(100, 1)).toBe(0);
@@ -22,7 +28,7 @@ test("an Entity keeps its contiguous slots, and freed slots are reused", () => {
   expect(pool.length).toBe(9);
 });
 
-test("clustersByMaterial sums the Clusters of every record per Material, freed ones counting none", () => {
+test("forEachMaterialClusters sums the Clusters of every record per Material, freed ones counting none", () => {
   const pool = new InstancePool();
   const record = (clusterCount: number, material: number) => ({
     world: Array(12).fill(0),
@@ -39,7 +45,7 @@ test("clustersByMaterial sums the Clusters of every record per Material, freed o
   const two = pool.allocate(200, 2);
   pool.write(two, record(4, 0));
   pool.write(two + 1, record(5, 2));
-  expect(pool.clustersByMaterial()).toEqual(
+  expect(clusters(pool)).toEqual(
     new Map([
       [0, 7],
       [2, 5],
@@ -47,13 +53,13 @@ test("clustersByMaterial sums the Clusters of every record per Material, freed o
   );
 
   pool.free(200);
-  expect(pool.clustersByMaterial()).toEqual(new Map([[0, 3]]));
+  expect(clusters(pool)).toEqual(new Map([[0, 3]]));
 
   // Overwriting a slot's material or clusterCount updates totals incrementally.
   pool.write(0, record(5, 4));
-  expect(pool.clustersByMaterial()).toEqual(new Map([[4, 5]]));
+  expect(clusters(pool)).toEqual(new Map([[4, 5]]));
   pool.write(0, record(0, 4));
-  expect(pool.clustersByMaterial()).toEqual(new Map());
+  expect(clusters(pool)).toEqual(new Map());
 });
 
 test("writeWorld updates only the world matrix across an Entity's slots while keeping other fields", () => {
@@ -84,7 +90,7 @@ test("writeWorld updates only the world matrix across an Entity's slots while ke
   const next = new Float32Array([0, 0, 0, 0, 1, 0, 0, 9, 0, 1, 0, 8, 0, 0, 1, 7]);
   pool.writeWorld(first, 2, next, 4);
   // Material cluster counts and slot ownership remain intact.
-  expect(pool.clustersByMaterial()).toEqual(
+  expect(clusters(pool)).toEqual(
     new Map([
       [7, 4],
       [8, 6],
@@ -124,51 +130,4 @@ test("clustersVersion increments only when a Material's Cluster total changes", 
 
   pool.free(1);
   expect(pool.clustersVersion).toBeGreaterThan(v2);
-});
-
-test("prevWorlds tracks each slot's previous-frame world matrix across birth, motion, stillness, and free", () => {
-  const pool = new InstancePool();
-  const worldAt = (x: number) => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0];
-  const rec = (x: number) => ({
-    world: worldAt(x),
-    bounds: [0, 0, 0, 1],
-    firstCluster: 0,
-    clusterCount: 3,
-    leafClusterCount: 2,
-    sdfId: 5,
-    material: 0,
-    flags: 0,
-    deformVertexBase: 0,
-    staticVertexBase: 0,
-    instanceData: 0,
-  });
-
-  // Birth frame: prevWorld initializes to the birth world.
-  pool.advancePrevWorlds();
-  const s = pool.allocate(1, 1);
-  pool.write(s, rec(1));
-  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(1));
-
-  // Frame 1: entity moves from x=1 to x=2; prevWorld stays x=1 for reprojection.
-  pool.advancePrevWorlds();
-  pool.writeWorld(s, 1, worldAt(2));
-  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(1));
-
-  // Frame 2: entity moves again from x=2 to x=5; prevWorld advances to x=2.
-  pool.advancePrevWorlds();
-  pool.writeWorld(s, 1, worldAt(5));
-  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(2));
-
-  // Frame 3: entity stays still at x=5; prevWorld catches up to x=5.
-  pool.advancePrevWorlds();
-  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(5));
-
-  // Freeing zeroes prevWorld; reallocating the slot treats it as fresh again.
-  pool.free(1);
-  expect(Array.from(pool.prevWorldOf(s))).toEqual(Array(12).fill(0));
-  pool.advancePrevWorlds();
-  const s2 = pool.allocate(2, 1);
-  expect(s2).toBe(s);
-  pool.write(s2, rec(9));
-  expect(Array.from(pool.prevWorldOf(s2))).toEqual(worldAt(9));
 });

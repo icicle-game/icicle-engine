@@ -388,20 +388,16 @@ test("features run in before/after anchor order, ties broken by registration ord
   expect(graph.snapshot().passes.map((p) => p.feature)).toEqual(order);
 });
 
-test("a replacement runs under the replaced id and position; a disabled feature does not run", () => {
+test("a disabled feature does not run", () => {
   const { session } = fakeSession();
   const graph = createRenderGraph(session, {
-    features: [drawing("icicle.cull"), drawing("icicle.opaque"), drawing("icicle.bloom")],
-    replace: { "icicle.cull": drawing("acme.hizCull") },
+    features: [drawing("icicle.opaque"), drawing("icicle.bloom")],
     disable: ["icicle.bloom"],
   });
-  graph.render([view(["icicle.cull", "icicle.opaque", "icicle.bloom"])]);
+  graph.render([view(["icicle.opaque", "icicle.bloom"])]);
   const { views, passes } = graph.snapshot();
-  expect(views[0]?.features).toEqual(["icicle.cull", "icicle.opaque"]);
-  expect(passes.map((p) => [p.id, p.feature])).toEqual([
-    ["main/acme.hizCull", "icicle.cull"],
-    ["main/icicle.opaque", "icicle.opaque"],
-  ]);
+  expect(views[0]?.features).toEqual(["icicle.opaque"]);
+  expect(passes.map((p) => p.feature)).toEqual(["icicle.opaque"]);
 });
 
 const publisher = drawing("icicle.prepass", {
@@ -425,15 +421,8 @@ test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string
     'Render Features "a", "b" have cyclic before/after anchors',
   ],
   [
-    "a replacement that drops a Published Resource",
-    { replace: { "icicle.prepass": drawing("acme.prepass") } },
-    [publisher],
-    ["icicle.prepass"],
-    '"acme.prepass" cannot replace Render Feature "icicle.prepass": it does not publish "icicle.sceneDepth"',
-  ],
-  [
-    "replacing an unregistered feature",
-    { replace: { "icicle.nope": drawing("acme.x") } },
+    "disabling an unregistered feature",
+    { disable: ["icicle.nope"] },
     [],
     [],
     'No Render Feature "icicle.nope" is registered',

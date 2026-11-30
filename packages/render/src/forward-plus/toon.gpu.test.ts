@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { readMaterial } from "../materials/material.ts";
+import { compileMaterialPasses } from "../test/compile-material-passes.ts";
 import { forwardPlusScene, square } from "../test/forward-plus-scene.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
-import { compileMaterialPasses } from "./compile-material-passes.ts";
 import { toonShadingModel } from "./shading-models.ts";
 
 type Rgb = [number, number, number];

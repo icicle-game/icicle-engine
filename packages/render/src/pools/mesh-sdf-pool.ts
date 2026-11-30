@@ -8,15 +8,12 @@ export interface MeshSdfPoolOptions {
   readonly initialDescriptors?: Optional<number>;
   /** Initial voxel word capacity; 4096 by default. */
   readonly initialVoxels?: Optional<number>;
-  /** Optional Residency Budget in bytes; unlimited when omitted. */
-  readonly budget?: Optional<number>;
 }
 
 export interface MeshSdfPoolStats {
   readonly bytes: {
     readonly used: number;
     readonly capacity: number;
-    readonly budget?: Optional<number>;
   };
   readonly descriptors: {
     readonly used: number;
@@ -152,7 +149,6 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
  */
 export class MeshSdfPool {
   readonly #session: GpuSession;
-  readonly #budget: Optional<number>;
   #descriptorCapacity: number;
   #voxelCapacity: number;
   #nextDescriptor = 1;
@@ -164,7 +160,6 @@ export class MeshSdfPool {
 
   constructor(session: GpuSession, options: MeshSdfPoolOptions = {}) {
     this.#session = session;
-    this.#budget = options.budget;
     this.#descriptorCapacity = Math.max(2, options.initialDescriptors ?? 64);
     this.#voxelCapacity = Math.max(64, options.initialVoxels ?? 4096);
     this.#freeVoxels = [{ at: 0, count: this.#voxelCapacity }];
@@ -178,7 +173,7 @@ export class MeshSdfPool {
 
   /**
    * Adds a baked Mesh SDF (or `null` for an analytic `sdBox` fallback using `tightAabb`) and returns
-   * its 1-based `sdfId`. Throws `RangeError` if growth would exceed the Residency Budget or device limit.
+   * its 1-based `sdfId`. Throws `RangeError` if growth would exceed the device limit.
    */
   add(sdf: Nullable<BakedMeshSdf>, tightAabb: readonly number[]): number {
     const descriptorId = this.#freeDescriptors.pop() ?? this.#nextDescriptor;
@@ -287,7 +282,6 @@ export class MeshSdfPool {
       bytes: {
         used: usedWords * 4,
         capacity: totalWords * 4,
-        ...(this.#budget !== undefined && { budget: this.#budget }),
       },
       descriptors: {
         used: this.#allocations.size,
@@ -326,11 +320,6 @@ export class MeshSdfPool {
 
   #createBuffer(descriptors: number, voxels: number): GPUBuffer {
     const bytes = (POOL_HEADER_WORDS + descriptors * DESCRIPTOR_WORDS + voxels) * 4;
-    if (this.#budget !== undefined && bytes > this.#budget) {
-      throw new RangeError(
-        `The Mesh SDF Pool needs ${bytes} bytes, more than its Residency Budget of ${this.#budget}.`,
-      );
-    }
     const maxBytes = this.#session.device.limits.maxStorageBufferBindingSize;
     if (bytes > maxBytes) {
       throw new RangeError(

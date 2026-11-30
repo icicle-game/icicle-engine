@@ -112,19 +112,12 @@ export interface RenderViews {
   setUpscaling(window: string, options: Nullable<UpscalingOptions>, camera?: Entity): void;
   /** Returns the stored Window-level upscaling configuration for `window`, if any. */
   upscalingSetting(window: string): Optional<UpscalingOptions>;
-  /**
-   * Sets or clears a normalized `[x, y, width, height]` render-side viewport sub-rectangle applied
-   * to non-UI Views on `window` without mutating any Camera Component in the World.
-   */
-  setViewportRect(window: string, rect: Nullable<readonly [number, number, number, number]>): void;
   /** Whether `window` currently has a View Override set. */
   hasOverride(window: string): boolean;
   /** Drops a Window's View Override, View Mode, Ground Grid, upscaling, and Views, re-resolving state at once. */
   removeWindow(window: string): void;
   /** The resolved View Mode of View `id` ("lit" when unset). */
   modeOf(id: string): ViewMode;
-  /** The resolved upscaling settings of View `id`, or undefined when upscaling is off. */
-  upscalingOf(id: string): Optional<ResolvedUpscaling>;
   /** Whether View `id` was replaced or added by a View Override. */
   isOverridden(id: string): boolean;
   /**
@@ -332,43 +325,15 @@ export function createRenderViews(
   const modeSettings = new Map<string, ViewMode>();
   /** Upscaling options by `camera:<e>` or `window:<id>`. */
   const upscalingSettings = new Map<string, UpscalingOptions>();
-  /** Render-side normalized viewport sub-rect `[x, y, w, h]` for non-UI Views, by Window id. */
-  const viewportRects = new Map<string, readonly [number, number, number, number]>();
   const grids = new Map<string, GridSettings>();
   const temporalByView = new Map<string, TemporalViewState>();
   let views: readonly CameraView[] = [];
   let overridden = new Set<string>();
   let modes = new Map<string, ViewMode>();
-  let resolvedUpscaling = new Map<string, ResolvedUpscaling>();
-
-  function applyViewportRect(v: CameraView): CameraView {
-    if (v.window === undefined || v.path.id === "icicle.ui") return v;
-    const rect = viewportRects.get(v.window);
-    if (!rect) return v;
-    const tw = Math.max(1, v.target.width);
-    const th = Math.max(1, v.target.height);
-    const subX = Math.max(0, Math.min(tw - 1, Math.round(rect[0] * tw)));
-    const subY = Math.max(0, Math.min(th - 1, Math.round(rect[1] * th)));
-    const subW = Math.max(1, Math.min(tw - subX, Math.round(rect[2] * tw)));
-    const subH = Math.max(1, Math.min(th - subY, Math.round(rect[3] * th)));
-    const [oldX, oldY, oldW, oldH] = v.viewport;
-    const rx = Math.max(0, Math.min(tw - 1, subX + Math.round((oldX / tw) * subW)));
-    const ry = Math.max(0, Math.min(th - 1, subY + Math.round((oldY / th) * subH)));
-    const rw = Math.max(1, Math.min(tw - rx, Math.round((oldW / tw) * subW)));
-    const rh = Math.max(1, Math.min(th - ry, Math.round((oldH / th) * subH)));
-    let projection = v.projection;
-    if (oldW > 0 && oldH > 0 && projection.length >= 16 && (oldW !== rw || oldH !== rh)) {
-      const nextProj = [...projection];
-      const scaleAspect = oldW / oldH / (rw / rh);
-      nextProj[0] = (nextProj[0] ?? 1) * scaleAspect;
-      projection = nextProj;
-    }
-    return { ...v, viewport: [rx, ry, rw, rh], projection };
-  }
 
   /** Recomputes `views`, `overridden`, `modes`, and temporal/upscaling metadata from stored inputs. */
   function resolve(): void {
-    const nextViews = extracted.map(applyViewportRect);
+    const nextViews = [...extracted];
     const nextOverridden = new Set<string>();
     const added: CameraView[] = [];
     for (const [window, override] of overrides) {
@@ -386,7 +351,7 @@ export function createRenderViews(
         const target = targets.windows.get(window);
         const made = target && cameraless(window, target, targets);
         if (made) {
-          const applied = withOverride(applyViewportRect(made), override);
+          const applied = withOverride(made, override);
           added.push(applied);
           nextOverridden.add(applied.id);
         }
@@ -406,7 +371,6 @@ export function createRenderViews(
     }
 
     const nextModes = new Map<string, ViewMode>();
-    const nextUpscaling = new Map<string, ResolvedUpscaling>();
     const enriched = ordered.map((v): CameraView => {
       const lowest =
         v.window !== undefined &&
@@ -441,7 +405,6 @@ export function createRenderViews(
         options?.upscaler,
         options?.adapterInfo,
       );
-      if (resolved) nextUpscaling.set(v.id, resolved.upscaling);
 
       let temporal = temporalByView.get(v.id);
       if (!temporal) {
@@ -484,7 +447,6 @@ export function createRenderViews(
     views = enriched;
     overridden = nextOverridden;
     modes = nextModes;
-    resolvedUpscaling = nextUpscaling;
   }
 
   return {
@@ -546,17 +508,11 @@ export function createRenderViews(
     upscalingSetting(window) {
       return upscalingSettings.get(`window:${window}`);
     },
-    setViewportRect(window, rect) {
-      if (rect) viewportRects.set(window, rect);
-      else viewportRects.delete(window);
-      resolve();
-    },
     hasOverride(window) {
       return overrides.has(window);
     },
     removeWindow(window) {
       overrides.delete(window);
-      viewportRects.delete(window);
       modeSettings.delete(`window:${window}`);
       upscalingSettings.delete(`window:${window}`);
       for (const v of extracted) {
@@ -575,9 +531,6 @@ export function createRenderViews(
     },
     modeOf(id) {
       return modes.get(id) ?? "lit";
-    },
-    upscalingOf(id) {
-      return resolvedUpscaling.get(id);
     },
     isOverridden(id) {
       return overridden.has(id);

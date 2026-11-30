@@ -17,7 +17,7 @@ import {
   encodeBakedMesh,
   encodeMeshPage,
 } from "../pools/baked-mesh.ts";
-import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
+import { AssetResidencyPlugin } from "./asset-residency.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
@@ -359,7 +359,7 @@ test("tight Residency Budget triggers bottom-up LRU eviction of unused leaf page
 
     for (let i = 0; i < 16; i++) {
       await flushAsync();
-      await app.world.resource(AssetResidency)?.streamer?.flushRetired();
+      await app.world.resource(Renderer)?.session.device.queue.onSubmittedWorkDone();
       app.step(0);
     }
 

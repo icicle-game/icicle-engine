@@ -68,7 +68,6 @@ export {
 } from "./extract/particles.ts";
 export {
   countIntervalSpawns,
-  createParticleStepBuffer,
   cumulativeEmitterSpawns,
   type IntervalSpawnResult,
   ParticleEcsPlugin,
@@ -148,10 +147,6 @@ export {
   transparent2dMaterialPass,
 } from "./features/path-2d.ts";
 export {
-  type CompiledDrawBucket,
-  compileMaterialPasses,
-} from "./forward-plus/compile-material-passes.ts";
-export {
   createForwardPlus,
   type DrawBucketState,
   type ForwardPlusOptions,
@@ -182,7 +177,6 @@ export {
   giPresets,
 } from "./gi/ddgi.ts";
 export {
-  createDdgiBindGroupLayout,
   DDGI_DISTANCE_TILE,
   DDGI_IRRADIANCE_TILE,
   DDGI_UNIFORM_BYTES,
@@ -191,11 +185,6 @@ export {
   ddgiCommonWesl,
   deterministicRayRotation,
   giModuleWesl,
-  octBorderSource,
-  octDecode,
-  octEncode,
-  slotToGrid,
-  toroidalSlot,
 } from "./gi/ddgi-binding.ts";
 export {
   extractGiMaterial,
@@ -257,13 +246,8 @@ export {
   createParticleSimulator,
   type DepthHistoryCamera,
   type DepthHistoryTarget,
-  EMITTER_CONFIG_BYTES,
-  EMITTER_COUNTER_BYTES,
   EMITTER_INDIRECT_BYTES,
-  EVENTS_PER_EMITTER,
-  FORCE_FIELD_BYTES,
   MAX_FORCE_FIELDS,
-  PARTICLE_BYTES,
   type ParticleCounterSnapshot,
   type ParticleEmitterFrameParams,
   type ParticleEmitterHandle,
@@ -271,19 +255,14 @@ export {
   type ParticleSimulator,
   type ParticleSimulatorOptions,
   type ParticleSubEmitterLink,
-  particleCommonWesl,
   particleSimLibrary,
-  RENDER_MODE_INDEX,
   type ReadbackParticle,
-  SUB_EMITTER_EVENT_BYTES,
 } from "./particles/sim.ts";
 export {
   createParticleBitonicSorter,
   type ParticleBitonicSorter,
   type PlannedSortBatch,
   SORT_ENTRY_BYTES,
-  SORT_LOCAL_BLOCK,
-  SORT_WORKGROUP_SIZE,
   type SortBatchSpec,
   type SortCamera,
 } from "./particles/sort.ts";
@@ -292,11 +271,8 @@ export {
   type BakedSizeCurve,
   bakeColorCurve,
   bakeSizeCurve,
-  MAX_VFX_CAPACITY,
   MAX_VFX_CURVE_STOPS,
-  MAX_VFX_EMITTERS,
   readVfxEffect,
-  VFX_FORMAT_V1,
   type VfxBlendMode,
   type VfxBurst,
   type VfxCollisionConfig,
@@ -348,10 +324,6 @@ export {
   type GeometryStreamStats,
   geometryLibrary,
   type MeshData,
-  NO_STREAMING_PAGE_BASE,
-  PAGE_FLAG_PINNED,
-  PAGE_FLAG_RESIDENT,
-  type StreamedMeshData,
 } from "./pools/geometry-pool.ts";
 export {
   GeometryStreamer,
@@ -388,7 +360,6 @@ export {
 } from "./textures/baked-texture.ts";
 export {
   defaultTexturePageGroups,
-  layerBytes,
   type TexturePageGroup,
   type TexturePageGroupStats,
   TexturePages,
@@ -407,7 +378,6 @@ export {
   type MotionVectorsViewSource,
 } from "./upscale/motion-vectors.ts";
 export {
-  cameraParamsFromProjection,
   createUpscaleFeature,
   type UpscaleFeatureOptions,
 } from "./upscale/upscale-feature.ts";

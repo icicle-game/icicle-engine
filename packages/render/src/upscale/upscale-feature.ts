@@ -13,7 +13,7 @@ export interface UpscaleFeatureOptions {
 }
 
 /** Recovers `(near, far, fovY)` from a right-handed Reversed-Z column-major perspective matrix. */
-export function cameraParamsFromProjection(projection: readonly number[]): {
+function cameraParamsFromProjection(projection: readonly number[]): {
   readonly near: number;
   readonly far: number;
   readonly fovY: number;
@@ -215,7 +215,6 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
                 }
                 fsr.warmUp();
                 fsr1.dispatchFallback(
-                  r.device,
                   r.texture(sceneColor),
                   r.texture(output),
                   renderSize,

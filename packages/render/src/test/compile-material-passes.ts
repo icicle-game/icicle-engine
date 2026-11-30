@@ -1,11 +1,11 @@
 import { type CapabilityTier, createGpuSession } from "@icicle-engine/gpu";
+import { createForwardPlus, type DrawBucketState } from "../forward-plus/forward-plus.ts";
 import { type Material, readMaterial } from "../materials/material.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
 import { GeometryPool } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
-import { createForwardPlus, type DrawBucketState } from "./forward-plus.ts";
 
 export interface CompiledDrawBucket extends DrawBucketState {
   readonly tier: CapabilityTier;

@@ -1192,7 +1192,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   const visShadowFeature: ViewFeature = {
     id: "icicle.visShadow",
     after: ["icicle.visCull"],
-    publishes: ["icicle.shadowMap", "icicle.shadowCascades"],
+    publishes: ["icicle.shadowMap"],
     setup(graph, context) {
       const map = graph.createTexture("icicle.shadowMap", {
         format: "depth32float",
@@ -1202,7 +1202,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const { reads, encode } = drawing(graph, context.id, shadowMaterialPass);
       graph.rasterPass("visShadow", { depth: map, reads }, encode);
       graph.publish("icicle.shadowMap", map);
-      graph.publish("icicle.shadowCascades", graph.published("icicle.view"));
     },
   };
 

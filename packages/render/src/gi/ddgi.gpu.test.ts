@@ -833,3 +833,38 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
     await app.dispose();
   }
 });
+
+test("the giProbes View Mode draws without validation errors in a View that covers part of its target", async () => {
+  const app = await createGiTestApp(
+    {
+      "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
+      "white.imaterial": pbrMat([0.9, 0.9, 0.9, 1]),
+    },
+    [64, 64],
+  );
+  try {
+    const mesh = app.assets.load("icicle.mesh:cube.mesh");
+    await app.assets.settled();
+    app.world.spawn([Transform, {}], [MeshRenderer, { mesh }]);
+    app.world.spawn(...camera3d({ viewport: [0.5, 0.25, 0.5, 0.5] }), [
+      Transform,
+      { translation: [0, 0, 4] },
+    ]);
+    app.world.insertResource(GlobalIllumination, {
+      ...app.world.resource(GlobalIllumination),
+      enabled: true,
+      preset: "test",
+      debugProbeRadius: 0.3,
+    });
+    const lit = await renderFrames(app, 3);
+    const client = createInspectionClient(serveInspection(app));
+    await client.call("render.set_view_mode", { mode: "giProbes" });
+    const device = app.world.resource(Renderer)?.session.device as GPUDevice;
+    device.pushErrorScope("validation");
+    const probes = await renderFrames(app, 2);
+    expect(await device.popErrorScope()).toBeNull();
+    expect(probes).not.toEqual(lit);
+  } finally {
+    await app.dispose();
+  }
+});

@@ -140,5 +140,20 @@ test("uploadPrevWorlds provides a GPU mat3x4f array matching each slot's previou
     [0, 48],
   ]);
   expect(await readPrev(prevBuf2)).toEqual([...wA1, ...wB0]);
+
+  // Moving in two frames running, the previous transform is each time the one of the frame before.
+  pool.writeWorld(a, 1, wB0);
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
+  pool.advancePrevWorlds();
+  pool.writeWorld(a, 1, wA0);
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wB0, ...wB0]);
+
+  // A freed slot is zeroed, and reused it starts at its new transform.
+  pool.free(1);
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...Array(12).fill(0), ...wB0]);
+  pool.advancePrevWorlds();
+  expect(pool.allocate(3, 1)).toBe(a);
+  pool.write(a, { ...record(2), world: wA1 });
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
   session.device.destroy();
 });

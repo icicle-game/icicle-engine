@@ -534,7 +534,7 @@ const ids = array(${a.sections[0]?.firstCluster}u, ${b.sections[0]?.firstCluster
   expect(readback.slice(24, 36)).toEqual([21, 22, 23, 24, 21, 22, 23, 24, 0, -1, 0x300, 0]);
 });
 
-test("addStreamed, mountPage, unmountPage, releasePage, and vertex_bases manage Stream 11 pages cleanly", async () => {
+test("add of a streamed Mesh, mountPage, unmountPage, releasePage, and vertex_bases manage Stream 11 pages cleanly", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);
 
@@ -548,7 +548,7 @@ test("addStreamed, mountPage, unmountPage, releasePage, and vertex_bases manage 
   clusterLod[22] = 0 | 0x100; // level 0, isLeaf
   clusterLod[23] = 1 | (0xffff << 16); // localPage=1, childPage=none
 
-  const resident = pool.addStreamed({
+  const resident = pool.add({
     bounds: [0, 0, 0, 5, 5, 0],
     sections: [{ firstCluster: 0, clusterCount: 2, leafClusterCount: 1 }],
     clusters: new Uint32Array([0, 0, 3, 1, 0, 0, 3, 1]),

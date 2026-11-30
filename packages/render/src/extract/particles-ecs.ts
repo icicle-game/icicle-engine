@@ -133,7 +133,7 @@ export interface ParticleStepBuffer {
   drainBursts(): PendingParticleBurst[];
 }
 
-export function createParticleStepBuffer(): ParticleStepBuffer {
+function createParticleStepBuffer(): ParticleStepBuffer {
   const commands: ParticleStepCommand[] = [];
   const pendingBursts: PendingParticleBurst[] = [];
   const buffer: ParticleStepBuffer = {

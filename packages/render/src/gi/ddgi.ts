@@ -111,8 +111,6 @@ export interface Ddgi {
   readonly preset: GiPreset;
   readonly uniformBuffer: GPUBuffer;
   readonly probeBuffer: GPUBuffer;
-  readonly currentIrradiance: GPUTexture;
-  readonly currentDistance: GPUTexture;
   stats(): DdgiStats;
   reconfigure(preset: GiPreset, cascadeRadii?: readonly number[]): void;
   reset(): void;
@@ -1397,12 +1395,6 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     uniformBuffer,
     get probeBuffer() {
       return res.probes;
-    },
-    get currentIrradiance() {
-      return res.irradiance[ping] as GPUTexture;
-    },
-    get currentDistance() {
-      return res.distance[ping] as GPUTexture;
     },
     stats() {
       return {

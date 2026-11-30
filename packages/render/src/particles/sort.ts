@@ -11,8 +11,8 @@ import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import { EMITTER_DISPATCH_STRIDE, particleSimLibrary } from "./sim.ts";
 
 export const SORT_ENTRY_BYTES = 16;
-export const SORT_WORKGROUP_SIZE = 256;
-export const SORT_LOCAL_BLOCK = 512;
+const SORT_WORKGROUP_SIZE = 256;
+const SORT_LOCAL_BLOCK = 512;
 
 const SORT_STEP_STRIDE = EMITTER_DISPATCH_STRIDE; // 256B dynamic uniform alignment
 const SORT_VIEW_BYTES = 48; // 3 * vec4f

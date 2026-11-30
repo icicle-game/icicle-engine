@@ -1,5 +1,5 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
-import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
+import { orderFeatures } from "./feature-order.ts";
 import { type FrameStatsCollector, recordFrame, type TimedPassInfo } from "./frame-stats.ts";
 import type { GpuSession } from "./gpu-session.ts";
 import type { PipelineStatus, ShaderDiagnostic } from "./pipeline-cache.ts";
@@ -178,11 +178,6 @@ export interface View {
 export interface RenderGraphOptions {
   /** Every registered Render Feature, in registration order. */
   readonly features: readonly RenderFeature[];
-  /**
-   * Replacements by registered feature id. A replacement runs under the id, position and anchors
-   * of the feature it replaces, and must publish everything that feature publishes.
-   */
-  readonly replace?: Readonly<Record<string, RenderFeature>>;
   /** Registered feature ids that never run, whatever a Render Path names. */
   readonly disable?: readonly string[];
   /**
@@ -394,7 +389,13 @@ function fnv1a(text: string): string {
 export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
   const { device } = session;
   const { validate = true } = options;
-  const slots = orderFeatures(options.features, options.replace ?? {}, options.disable ?? []);
+  const features = orderFeatures(options.features);
+  const disabled = new Set(options.disable);
+  for (const id of disabled) {
+    if (!features.some((f) => f.id === id)) {
+      throw new Error(`No Render Feature "${id}" is registered`);
+    }
+  }
   const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
@@ -428,17 +429,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     // Published Resources and enabled feature ids by scope: "frame", then each View id.
     const publishedIn = new Map<string, Map<string, GraphResource>>();
     const enabledIn = new Map<string, Set<string>>();
-    /** Runs the setup of the enabled `slots` in one scope; returns their ids. */
+    /** Runs the setup of the `enabled` features in one scope; returns their ids. */
     const scope = (
       scopeId: string,
-      enabled: readonly FeatureSlot<RenderFeature>[],
+      enabled: readonly RenderFeature[],
       context: Optional<ViewContext>,
     ): string[] => {
       const publishedHere = new Map<string, GraphResource>();
       publishedIn.set(scopeId, publishedHere);
-      enabledIn.set(scopeId, new Set(enabled.map((s) => s.id)));
-      for (const slot of enabled) {
-        const { feature } = slot;
+      enabledIn.set(scopeId, new Set(enabled.map((f) => f.id)));
+      for (const feature of enabled) {
         const pass = (
           name: string,
           kind: PassKind,
@@ -450,7 +450,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           frame.passes.push({
             id: `${scopeId}/${name}`,
             kind,
-            feature: slot.id,
+            feature: feature.id,
             view: scopeId,
             accesses: [
               ...color.map((resource) => ({
@@ -497,10 +497,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             publishedIn.get(fromScope)?.get(name) ??
             (fromScope === scopeId ? publishedIn.get("frame")?.get(name) : undefined);
           if (resource) return resource;
-          const reads = `Render Feature "${slot.id}" reads "${name}"`;
-          const publisher = slots.find((s) => s.feature.publishes?.includes(name));
+          const reads = `Render Feature "${feature.id}" reads "${name}"`;
+          const publisher = features.find((f) => f.publishes?.includes(name));
           if (!publisher) throw new Error(`${reads}, which no Render Feature publishes`);
-          const where = publisher.feature.scope === "frame" ? "frame" : fromScope;
+          const where = publisher.scope === "frame" ? "frame" : fromScope;
           if (!enabledIn.get(where)?.has(publisher.id)) {
             throw new Error(
               `${reads}, but "${publisher.id}", which publishes it, is disabled in View "${where}"`,
@@ -551,7 +551,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           publish(name, resource) {
             if (!feature.publishes?.includes(name)) {
               throw new Error(
-                `Render Feature "${slot.id}" publishes "${name}" without declaring it in \`publishes\``,
+                `Render Feature "${feature.id}" publishes "${name}" without declaring it in \`publishes\``,
               );
             }
             publishedHere.set(name, resource);
@@ -566,16 +566,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         if (feature.scope === "frame") feature.setup(graph);
         else feature.setup(graph, context as ViewContext);
       }
-      return enabled.map((s) => s.id);
+      return enabled.map((f) => f.id);
     };
     frame.frameFeatures = scope(
       "frame",
-      slots.filter((s) => !s.disabled && s.feature.scope === "frame"),
+      features.filter((f) => !disabled.has(f.id) && f.scope === "frame"),
       undefined,
     );
     for (const view of views) {
       if (view.id === "frame") throw new Error('"frame" is reserved and cannot be a View id');
-      const missing = view.path.features.find((id) => !slots.some((s) => s.id === id));
+      const missing = view.path.features.find((id) => !features.some((f) => f.id === id));
       if (missing !== undefined) {
         throw new Error(
           `Render Path "${view.path.id}" names unregistered Render Feature "${missing}"`,
@@ -593,8 +593,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         target,
         options: view.path.options ?? {},
       };
-      const enabled = slots.filter(
-        (s) => !s.disabled && s.feature.scope !== "frame" && view.path.features.includes(s.id),
+      const enabled = features.filter(
+        (f) => !disabled.has(f.id) && f.scope !== "frame" && view.path.features.includes(f.id),
       );
       frame.views.push({
         id: view.id,

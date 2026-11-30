@@ -213,12 +213,7 @@ export class InstancePool {
     return this.#clustersVersion;
   }
 
-  /** Clusters of every record together, by Material Table slot. */
-  clustersByMaterial(): Map<number, number> {
-    return new Map(this.#clustersByMaterial);
-  }
-
-  /** Visits each Material Table slot with non-zero Clusters without copying the map. */
+  /** Visits each Material Table slot that records with Clusters use, with their Clusters together. */
   forEachMaterialClusters(visit: (material: number, clusters: number) => void): void {
     for (const [material, clusters] of this.#clustersByMaterial) visit(material, clusters);
   }
@@ -309,13 +304,6 @@ export class InstancePool {
   /** The Entity a slot belongs to, for picking from an instance ID. */
   entityOf(slot: number): Optional<number> {
     return this.#entities[slot];
-  }
-
-  /** Previous-frame 3x4 world matrix stored for `slot`. */
-  prevWorldOf(slot: number): Float32Array {
-    const at = slot * prevWorldWords;
-    if (at + prevWorldWords > this.#prevWorlds.length) return new Float32Array(prevWorldWords);
-    return this.#prevWorlds.subarray(at, at + prevWorldWords);
   }
 
   /**

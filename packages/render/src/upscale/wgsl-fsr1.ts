@@ -329,7 +329,6 @@ export interface WgslFsr1 {
   ): GraphTexture;
   /** Runs an immediate EASU dispatch into `output` when an external native upscaler declines execution. */
   dispatchFallback(
-    device: GPUDevice,
     input: GPUTexture,
     output: GPUTexture,
     renderSize: readonly [number, number],
@@ -339,7 +338,7 @@ export interface WgslFsr1 {
 
 /** Creates the Core-WebGPU pure WGSL FSR 1 spatial upscaler. */
 export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
-  const { tier } = session;
+  const { device, tier } = session;
   const getEasuPipe = () =>
     session.pipelines.compute(`icicle.upscale.fsr1.easu/${tier}`, {
       shader: () => easuShader,
@@ -354,7 +353,7 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
   const sharedRcas = rcas ?? createWgslRcas(session);
 
   return {
-    dispatchFallback(device, input, output, renderSize, displaySize) {
+    dispatchFallback(input, output, renderSize, displaySize) {
       let pipe = getEasuPipe().pipeline;
       if (!pipe) {
         if (!fallbackPipe) {
@@ -382,7 +381,7 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
         1 / Math.max(1, dh),
       ]);
       if (!fallbackUniform) {
-        fallbackUniform = device.createBuffer({
+        fallbackUniform = session.createBuffer({
           label: "icicle.upscale.fsr1.easu.fallbackParams",
           size: params.byteLength,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,

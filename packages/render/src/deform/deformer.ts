@@ -306,7 +306,8 @@ export function createDeformer({ session, geometry, instances }: DeformerOptions
   });
   const pipeline = (module: string, entryPoint: string) =>
     session.pipelines.compute(`icicle.deform/${entryPoint}/${tier}`, {
-      shader: () => libraries.link({ root: `icicle_deform::${module}`, tier }),
+      shader: () =>
+        libraries.link({ root: `icicle_deform::${module}`, tier, features: device.features }),
       descriptor: { layout: "auto", compute: { entryPoint } },
     });
   const deformPipeline = pipeline("deform", "deform");

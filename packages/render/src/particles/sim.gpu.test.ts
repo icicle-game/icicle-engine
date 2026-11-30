@@ -6,6 +6,7 @@ import { readMaterial } from "../materials/material.ts";
 import { MaterialTable } from "../materials/material-table.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
+import { globalSdfFeature } from "../test/global-sdf-feature.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
 import {
@@ -440,7 +441,7 @@ test("Global SDF collision bounces particles against scene geometry", async () =
     elapsed: 0.08,
   });
 
-  await stepSim(sim, [globalSdf.feature]);
+  await stepSim(sim, [globalSdfFeature(globalSdf)]);
   const after = await sim.readParticles(handle);
   expect(after).toHaveLength(3);
   // Falling from y=0.3 at vy=-8 for dt=0.08 reaches y=-0.34 inside slab -> SDF reflects upward!

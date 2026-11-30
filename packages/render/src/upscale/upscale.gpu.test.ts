@@ -13,12 +13,14 @@ import {
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
+import { createGpuSession } from "@icicle-engine/gpu";
 import { describe, expect, test, vi } from "vitest";
 import { camera3d } from "../extract/camera.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
 import { RenderViews } from "../extract/views.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
+import { createWgslFsr1 } from "./wgsl-fsr1.ts";
 
 /** Encodes a front-facing quad mesh referencing `materialRef`. */
 function makeQuadMesh(materialRef: string, halfSize = 1.4): BakedMesh {
@@ -445,6 +447,24 @@ describe("upscaling pipeline", () => {
     expect(reactShot.failedPipelines).toBeUndefined();
 
     await app.dispose();
+  });
+
+  test("the fallback dispatch's uniform belongs to the session, which frees it when it is disposed", async () => {
+    const { device } = await createGpuSession(navigator.gpu);
+    const session = await createGpuSession(device);
+    const fsr1 = createWgslFsr1(session);
+    const texture = (usage: number) =>
+      device.createTexture({ format: "rgba16float", size: [8, 8], usage });
+    const input = texture(GPUTextureUsage.TEXTURE_BINDING);
+    const output = texture(GPUTextureUsage.STORAGE_BINDING);
+    const created = vi.spyOn(device, "createBuffer");
+    fsr1.dispatchFallback(input, output, [8, 8], [8, 8]);
+    fsr1.dispatchFallback(input, output, [8, 8], [8, 8]);
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(session.stats().buffers).toBe(1);
+    session.dispose();
+    expect(session.stats().buffers).toBe(0);
+    device.destroy();
   });
 
   test("falls back safely to WGSL without black frames when native evaluate() returns false or throws, and destroys stale native contexts", async () => {

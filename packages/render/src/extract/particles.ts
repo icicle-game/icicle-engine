@@ -198,8 +198,8 @@ function resolveMeshBinding(
   if (!meshRef || !residency) return undefined;
   const assets = world.resource(AssetsResource);
   if (!assets) return undefined;
-  const handle = assets.load(meshRef);
-  const resident = residency.mesh(handle);
+  const handle = assets.lookup(meshRef);
+  const resident = handle === undefined ? undefined : residency.mesh(handle);
   if (!resident || resident.mesh.sections.length === 0) return undefined;
   const firstSec = resident.mesh.sections[0];
   if (!firstSec) return undefined;
@@ -227,8 +227,8 @@ function resolveTextureHandle(
   if (!texRef || !residency) return 0;
   const assets = world.resource(AssetsResource);
   if (!assets) return 0;
-  const handle = assets.load(texRef);
-  return residency.textureHandle(handle);
+  const handle = assets.lookup(texRef);
+  return handle === undefined ? 0 : residency.textureHandle(handle);
 }
 
 function selectPrimary3dView(views: readonly CameraView[]): Optional<CameraView> {

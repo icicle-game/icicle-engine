@@ -4,11 +4,11 @@ import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import type { BakedMeshPage, BakedMeshStreaming } from "./baked-mesh.ts";
 
 /** Page base sentinel for non-streamed or deformed instances. */
-export const NO_STREAMING_PAGE_BASE = 0xffffffff;
+const NO_STREAMING_PAGE_BASE = 0xffffffff;
 /** Stream 11 (`pages`) flag bit 0: page geometry is mounted and readable on the GPU. */
-export const PAGE_FLAG_RESIDENT = 1;
+const PAGE_FLAG_RESIDENT = 1;
 /** Stream 11 (`pages`) flag bit 1: page is permanently pinned (Page 0 root) and never evicted. */
-export const PAGE_FLAG_PINNED = 2;
+const PAGE_FLAG_PINNED = 2;
 
 /** A Mesh's Baked Data with its vertex streams; every stream goes to the GPU in one write. */
 export interface MeshData {
@@ -45,9 +45,6 @@ export interface MeshData {
   /** Streaming page table when the Mesh is split into an inline root page and on-demand page chunks. */
   readonly streaming?: Optional<BakedMeshStreaming>;
 }
-
-/** A `MeshData` whose streaming page table is present (uploaded via `addStreamed`). */
-export type StreamedMeshData = MeshData & { readonly streaming: BakedMeshStreaming };
 
 /** GPU stream allocation owned by one mounted streaming page (`localPage >= 1`). */
 export interface GeometryPageAllocation {
@@ -87,7 +84,7 @@ export interface GeometryMesh {
   readonly pageBase?: Optional<number>;
   /** Number of page slots allocated in Stream 11 (`pages`); absent for non-streamed Meshes. */
   readonly pageCount?: Optional<number>;
-  /** Streaming page table when uploaded via `addStreamed`. */
+  /** Streaming page table of a streamed Mesh. */
   readonly streaming?: Optional<BakedMeshStreaming>;
 }
 
@@ -523,21 +520,16 @@ export class GeometryPool {
     }
   }
 
-  /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
-  add(mesh: MeshData): GeometryMesh {
-    if (mesh.streaming) return this.addStreamed(mesh as StreamedMeshData);
-    return this.#addInternal(mesh, false);
-  }
-
   /**
-   * Uploads a streamed Mesh: Page 0's vertices/slots/triangles, all Clusters' metadata, and
-   * Stream 11 (`pages`) entries with Page 0 marked `RESIDENT | PINNED` and Pages `1..N-1` unmounted.
+   * Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do.
+   * Of a streamed Mesh only Page 0 is uploaded, resident and pinned, with every Cluster's metadata;
+   * Pages `1..N-1` start unmounted.
    */
-  addStreamed(mesh: StreamedMeshData): GeometryMesh {
-    if (mesh.streaming.pages.length === 0) {
+  add(mesh: MeshData): GeometryMesh {
+    if (mesh.streaming?.pages.length === 0) {
       throw new RangeError("Streamed Mesh must have at least Page 0.");
     }
-    return this.#addInternal(mesh, true);
+    return this.#addInternal(mesh, mesh.streaming !== undefined);
   }
 
   #validateVertexStreams(

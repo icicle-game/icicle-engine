@@ -11,6 +11,7 @@ import { MaterialTable } from "../materials/material-table.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { globalSdfFeature } from "../test/global-sdf-feature.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
 import { createGlobalSdf } from "./global-sdf.ts";
@@ -180,7 +181,7 @@ import icicle::global_sdf::{
     });
 
     const runAndRead = async (): Promise<Float32Array> => {
-      const graph = createRenderGraph(session, { features: [globalSdf.feature] });
+      const graph = createRenderGraph(session, { features: [globalSdfFeature(globalSdf)] });
       graph.render([]);
       const enc = session.device.createCommandEncoder();
       const pass = enc.beginComputePass();
@@ -389,7 +390,7 @@ import icicle::global_sdf::{GlobalSdfUniforms, sample_global_surface};
       addressModeW: "clamp-to-edge",
     });
 
-    const graph = createRenderGraph(session, { features: [globalSdf.feature] });
+    const graph = createRenderGraph(session, { features: [globalSdfFeature(globalSdf)] });
     graph.render([]);
     const enc = session.device.createCommandEncoder();
     const pass = enc.beginComputePass();
@@ -564,7 +565,7 @@ import icicle::global_sdf::{
       addressModeW: "clamp-to-edge",
     });
 
-    const graph = createRenderGraph(session, { features: [globalSdf.feature] });
+    const graph = createRenderGraph(session, { features: [globalSdfFeature(globalSdf)] });
     graph.render([]);
     const enc = session.device.createCommandEncoder();
     const pass = enc.beginComputePass();

@@ -953,7 +953,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const shadowFeature: ViewFeature = {
     id: "icicle.shadow",
     after: ["icicle.cull"],
-    publishes: ["icicle.shadowMap", "icicle.shadowCascades"],
+    publishes: ["icicle.shadowMap"],
     setup(graph, context) {
       const map = graph.createTexture("icicle.shadowMap", {
         format: "depth32float",
@@ -963,8 +963,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const { reads, encode } = drawing(graph, context.id, shadowMaterialPass);
       graph.rasterPass("shadow", { depth: map, reads }, encode);
       graph.publish("icicle.shadowMap", map);
-      // The cascade's matrix is `light_clip_from_world` of the View's uniforms.
-      graph.publish("icicle.shadowCascades", graph.published("icicle.view"));
     },
   };
 

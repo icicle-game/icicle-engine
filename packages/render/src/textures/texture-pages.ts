@@ -28,7 +28,7 @@ export const texturePageGroupKey = ({ usage = "wrap", format, size }: TexturePag
   `${usage}/${format}/${size}`;
 
 /** The bytes one layer of a group takes on the GPU: its page, and for `wrap` every mip level below it. */
-export function layerBytes({ usage = "wrap", size }: TexturePageGroup): number {
+function layerBytes({ usage = "wrap", size }: TexturePageGroup): number {
   if (usage === "atlas") return 4 * size * size;
   let bytes = 0;
   for (let s = size; s >= 1; s >>= 1) bytes += 4 * s * s;

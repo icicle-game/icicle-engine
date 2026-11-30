@@ -135,11 +135,6 @@ export class MaterialTable {
     return this.#shadingBins;
   }
 
-  /** The shading bin index of the Material in `slot`, or undefined if empty. */
-  shadingBinOf(slot: number): Optional<number> {
-    return this.#slots[slot]?.shadingBin;
-  }
-
   /** Monotonic version incremented whenever a slot's Draw Buckets may have changed. */
   get bucketsVersion(): number {
     return this.#bucketsVersion;

@@ -51,80 +51,6 @@ export function ddgiGraphBinding(
   }
 }
 
-/** Encodes a unit 3D direction to octahedral coordinates in [-1, 1]^2. */
-export function octEncode(nx: number, ny: number, nz: number): [number, number] {
-  const l1 = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
-  const inv = l1 > 1e-6 ? 1 / l1 : 0;
-  let px = nx * inv;
-  let py = ny * inv;
-  if (nz < 0) {
-    const sx = px >= 0 ? 1 : -1;
-    const sy = py >= 0 ? 1 : -1;
-    const ox = (1 - Math.abs(py)) * sx;
-    const oy = (1 - Math.abs(px)) * sy;
-    px = ox;
-    py = oy;
-  }
-  return [px, py];
-}
-
-/** Decodes octahedral coordinates in [-1, 1]^2 to a unit 3D direction. */
-export function octDecode(ex: number, ey: number): [number, number, number] {
-  let x = ex;
-  let y = ey;
-  const z = 1 - Math.abs(x) - Math.abs(y);
-  if (z < 0) {
-    const sx = x >= 0 ? 1 : -1;
-    const sy = y >= 0 ? 1 : -1;
-    const ox = (1 - Math.abs(y)) * sx;
-    const oy = (1 - Math.abs(x)) * sy;
-    x = ox;
-    y = oy;
-  }
-  const len = Math.hypot(x, y, z) || 1;
-  return [x / len, y / len, z / len];
-}
-
-/** Maps a 1px octahedral border texel `(tx, ty)` in `[0, size-1]^2` to its inner source texel. */
-export function octBorderSource(tx: number, ty: number, size: number): [number, number] {
-  const maxI = size - 1;
-  const innerMax = size - 2;
-  const onX = tx === 0 || tx === maxI;
-  const onY = ty === 0 || ty === maxI;
-  if (onX && onY) {
-    return [tx === 0 ? innerMax : 1, ty === 0 ? innerMax : 1];
-  }
-  if (onY) {
-    return [maxI - tx, ty === 0 ? 1 : innerMax];
-  }
-  return [tx === 0 ? 1 : innerMax, maxI - ty];
-}
-
-/** Maps a world probe grid coordinate into its toroidal physical slot `[0, dims)`. */
-export function toroidalSlot(
-  gx: number,
-  gy: number,
-  gz: number,
-  dims: readonly [number, number, number],
-): [number, number, number] {
-  const mod = (v: number, d: number) => ((v % d) + d) % d;
-  return [mod(gx, dims[0]), mod(gy, dims[1]), mod(gz, dims[2])];
-}
-
-/** Recovers the unique world grid coordinate in `[minGrid, minGrid + dims)` occupying `slot`. */
-export function slotToGrid(
-  slot: readonly [number, number, number],
-  minGrid: readonly [number, number, number],
-  dims: readonly [number, number, number],
-): [number, number, number] {
-  const mod = (v: number, d: number) => ((v % d) + d) % d;
-  return [
-    minGrid[0] + mod(slot[0] - mod(minGrid[0], dims[0]), dims[0]),
-    minGrid[1] + mod(slot[1] - mod(minGrid[1], dims[1]), dims[1]),
-    minGrid[2] + mod(slot[2] - mod(minGrid[2], dims[2]), dims[2]),
-  ];
-}
-
 /**
  * Deterministic per-frame 3x3 ray rotation matrix keyed solely by `frameIndex` (row-major 9 floats).
  * Frame 0 returns identity; subsequent frames use a 3D low-discrepancy plastic sequence mapped via
@@ -171,7 +97,7 @@ export function deterministicRayRotation(
 }
 
 /** Shared `@group(3)` bind group layout for reading DDGI in fragment and compute shading passes. */
-export function createDdgiBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+function createDdgiBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
   const visibility = fragmentStage | computeStage;
   return device.createBindGroupLayout({
     label: "icicle.gi.ddgi",
@@ -199,14 +125,14 @@ export interface DdgiBindResources {
   readonly dummyGroup: GPUBindGroup;
 }
 
-const dummyCache = new WeakMap<GPUDevice, DdgiBindResources>();
+const dummyCache = new WeakMap<GpuSession, DdgiBindResources>();
 
 /**
- * Returns the cached `@group(3)` layout, linear sampler, and a 1x1 dummy bind group with
+ * Returns the session's cached `@group(3)` layout, linear sampler, and a 1x1 dummy bind group with
  * `cascade_count = 0` so shading passes stay pipeline-unified when GI is disabled.
  */
 export function ddgiBindResources(session: GpuSession): DdgiBindResources {
-  const existing = dummyCache.get(session.device);
+  const existing = dummyCache.get(session);
   if (existing) return existing;
   const { device } = session;
   const layout = createDdgiBindGroupLayout(device);
@@ -251,7 +177,7 @@ export function ddgiBindResources(session: GpuSession): DdgiBindResources {
     ],
   });
   const res: DdgiBindResources = { layout, sampler, dummyGroup };
-  dummyCache.set(device, res);
+  dummyCache.set(session, res);
   return res;
 }
 

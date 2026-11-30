@@ -1,15 +1,22 @@
 import {
+  AssetsResource,
   createApp,
   createInspectionClient,
   definePlugin,
+  defineSystem,
   InspectionPlugin,
   memoryAssetSource,
+  type Registrable,
+  resMut,
   SceneId,
   serveInspection,
   Transform,
+  Update,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
+import { encodeBakedMesh } from "../pools/baked-mesh.ts";
+import { encodeBakedTexture } from "../textures/baked-texture.ts";
 import { camera2d, camera3d, Projection } from "./camera.ts";
 import { ParticleRuntime } from "./particles.ts";
 import { ParticleSystem } from "./particles-ecs.ts";
@@ -48,12 +55,16 @@ mode = "billboard"
 blend = "premultiplied"
 `;
 
-async function createTestApp(mode: "play" | "edit", files: Record<string, string | Uint8Array>) {
+async function createTestApp(
+  mode: "play" | "edit",
+  files: Record<string, string | Uint8Array>,
+  register: readonly Registrable[] = [],
+) {
   const source = memoryAssetSource("acme.files", files);
   const game = definePlugin({
     name: "acme",
     requires: [RenderPlugins],
-    register: [source],
+    register: [source, ...register],
   });
   const app = createApp({
     plugins: [InspectionPlugin, game],
@@ -263,5 +274,76 @@ test("particles.preview scrubs particles in Edit Mode without mutating World Has
   expect(stats.details[0]?.emitters[0]?.alive).toBe(4);
   expect(worldHash(app.world).hash).toBe(hashBefore);
 
+  await app.dispose();
+});
+
+test("a Texture and a Mesh that a playing effect draws with stay released once released", async () => {
+  const files = {
+    "vfx/textured.ivfx": redVfxToml.replace(
+      'mode = "billboard"',
+      'mode = "billboard"\ntexture = "icicle.texture:spark.tex"',
+    ),
+    "vfx/meshes.ivfx": redVfxToml.replace(
+      'mode = "billboard"',
+      'mode = "mesh"\nmesh = "icicle.mesh:rock.mesh"',
+    ),
+    "spark.tex": encodeBakedTexture({
+      colorSpace: "srgb",
+      usage: "atlas",
+      sampler: "nearest-clamp",
+      sourceSize: [1, 1],
+      pixelsPerUnit: 100,
+      anchor: [0.5, 0.5],
+      width: 1,
+      height: 1,
+      levels: [new Uint8Array([255, 255, 255, 255])],
+    }),
+    "rock.mesh": encodeBakedMesh({
+      bounds: new Float32Array([0, 0, 0, 1, 1, 0]),
+      sections: [{ material: "icicle.material:rock.imaterial", firstCluster: 0, clusterCount: 1 }],
+      clusters: new Uint32Array([0, 0, 3, 1]),
+      clusterBounds: new Float32Array(8),
+      clusterVertices: new Uint32Array([0, 1, 2]),
+      clusterTriangles: new Uint8Array([0, 1, 2]),
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: new Float32Array(Array.from({ length: 3 }, () => [0, 0, 1, 1, 0, 0, 1]).flat()),
+      attributes: new Uint32Array(9),
+    }),
+    "rock.imaterial": JSON.stringify({ shadingModel: "icicle.pbr@1" }),
+  };
+  const refs = ["icicle.texture:spark.tex", "icicle.mesh:rock.mesh"];
+  let releasing = false;
+  const app = await createTestApp("play", files, [
+    defineSystem({
+      id: "acme.release",
+      on: Update,
+      params: { assets: resMut(AssetsResource) },
+      run({ assets }) {
+        if (releasing) for (const ref of refs) assets.release(ref);
+        releasing = false;
+      },
+    }),
+  ]);
+  for (const effect of ["textured", "meshes"]) {
+    app.world.spawn(
+      [Transform, {}],
+      [ParticleSystem, { effect: app.assets.load(`icicle.vfx:vfx/${effect}.ivfx`) }],
+    );
+  }
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 4] }]);
+  await app.assets.settled();
+  app.step(1 / 60);
+  await app.assets.settled();
+  app.step(1 / 60);
+  const handles = refs.map((ref) => app.assets.load(ref));
+  const states = () => handles.map((handle) => app.assets.info(handle)?.state);
+  expect(states()).toEqual(["ready", "ready"]);
+
+  releasing = true;
+  for (let i = 0; i < 3; i++) {
+    app.step(1 / 60);
+    await app.assets.settled();
+  }
+  expect(states()).toEqual(["released", "released"]);
   await app.dispose();
 });

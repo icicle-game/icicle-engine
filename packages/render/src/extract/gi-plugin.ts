@@ -8,7 +8,6 @@ import {
   type Plugin,
   SystemKind,
   schema,
-  Time,
   world,
 } from "@icicle-engine/core";
 import type { FrameFeature } from "@icicle-engine/gpu";
@@ -123,8 +122,6 @@ const extractGi = defineSystem({
       ground: [0.1, 0.08, 0.06],
     };
     const frameIndex = runtime.giFrameIndex++;
-    // Keep deterministic frame progression independent of wall-clock; Time.frame informs callers.
-    void world.resource(Time);
     globalSdf.update({ cameraPos, cameraForward, frameIndex });
     ddgi.update({
       cameraPos,

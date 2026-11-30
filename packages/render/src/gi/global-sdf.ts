@@ -1,11 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
-import type {
-  FrameFeature,
-  GpuSession,
-  GraphBuffer,
-  GraphBuilder,
-  GraphTexture,
-} from "@icicle-engine/gpu";
+import type { GpuSession, GraphBuffer, GraphBuilder, GraphTexture } from "@icicle-engine/gpu";
 import type { MaterialTable } from "../materials/material-table.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
 import { type MeshSdfPool, meshSdfLibrary } from "../pools/mesh-sdf-pool.ts";
@@ -60,8 +54,6 @@ export interface GlobalSdf {
   readonly sdfTexture: GPUTexture;
   readonly surfaceTexture: GPUTexture;
   readonly uniformBuffer: GPUBuffer;
-  /** Standalone `scope: "frame"` feature running `gi.global_sdf` and publishing the 3 resources. */
-  readonly feature: FrameFeature;
   /** Updates camera origin snapping and frame index for the next dispatch. */
   update(params: GlobalSdfUpdateParams): void;
   /** Reconfigures cascade count, resolution or radii, recreating 3D textures as needed. */
@@ -384,16 +376,6 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     return { sdf: sdfTex, surface: surfTex, uniforms };
   }
 
-  const feature: FrameFeature = {
-    id: "icicle.gi.global_sdf",
-    scope: "frame",
-    after: ["icicle.deform.bounds"],
-    publishes: ["icicle.globalSdf", "icicle.globalSurface", "icicle.globalSdfUniforms"],
-    setup(graph) {
-      record(graph, true);
-    },
-  };
-
   return {
     get cascadeCount() {
       return cascadeCount;
@@ -411,7 +393,6 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
       return volumes.surface;
     },
     uniformBuffer,
-    feature,
     update(params) {
       cameraPos = params.cameraPos;
       cameraForward = params.cameraForward ?? [0, 0, 0];

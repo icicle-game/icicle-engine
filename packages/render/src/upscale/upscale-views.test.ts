@@ -24,7 +24,7 @@ test("setUpscaling computes renderSize, jitteredProjection and keeps projection 
     paths: [{ id: "icicle.forwardPlus", features: [] }],
   });
   app.world.insertResource(RenderViews, views);
-  const cam = app.world.spawn(...camera3d());
+  app.world.spawn(...camera3d());
   app.step(1 / 60);
 
   // Disabled by default: no upscaling metadata or jitter.
@@ -51,7 +51,6 @@ test("setUpscaling computes renderSize, jitteredProjection and keeps projection 
   expect(v0?.jitteredProjection).toBeDefined();
   expect(v0?.jitteredProjection).not.toEqual(baseProj);
   expect(v0?.resetHistory).toBe(true);
-  expect(views.upscalingOf(`camera-${cam}`)).toEqual(v0?.upscaling);
 
   // Without advanceTemporal(), re-extracting does not advance jitter phase or history.
   const j0 = v0?.jitterPx;
@@ -77,7 +76,6 @@ test("setUpscaling computes renderSize, jitteredProjection and keeps projection 
   views.setUpscaling("main", { enabled: false });
   expect(views.views[0]?.upscaling).toBeUndefined();
   expect(views.views[0]?.renderSize).toBeUndefined();
-  expect(views.upscalingOf(`camera-${cam}`)).toBeUndefined();
 
   await app.dispose();
 });

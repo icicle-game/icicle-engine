@@ -256,14 +256,6 @@ export class GeometryStreamer implements PageFeedbackSink {
     this.#scheduleLoads();
   }
 
-  /** Waits for submitted GPU work and releases all pending retired page allocations. */
-  async flushRetired(): Promise<void> {
-    if (this.#disposed || this.#retired.length === 0) return;
-    await this.#session.device.queue.onSubmittedWorkDone().catch(() => {});
-    for (const item of this.#retired) item.ready = true;
-    this.#drainRetired();
-  }
-
   /** Current streaming statistics for `render.residency`. */
   stats(): GeometryStreamingStats {
     let total = 0;
