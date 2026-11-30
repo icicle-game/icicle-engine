@@ -49,7 +49,7 @@ export const ICON_FONT_SHA256 = "…";
 
 自绘 SVG 的规则与 Lucide 相同，构建脚本校验，不合规就失败：`viewBox="0 0 24 24"`，根元素 `fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`；只用 `path`、`circle`、`ellipse`、`rect`、`line`、`polyline`，不用 `transform`、渐变、文字或子元素上的 `stroke-width`；内容落在 1..23 之内（至少 1 单位留白）；坐标取整数或 .5；平行笔画边到边至少 2 单位。
 
-实测（原型，Lucide 1.73.0，上述三个版本）：125 个 Lucide 图标 × 5 档 = 626 个字形，133 KB；下面的清单（124 个 Lucide 加 10 个自绘）约 145 KB。
+实测（原型，Lucide 1.73.0，上述三个版本）：125 个 Lucide 图标 × 5 档 = 626 个字形，133 KB；下面的清单（125 个 Lucide 加 10 个自绘）约 145 KB。
 
 ## 尺寸档与描边
 
@@ -111,7 +111,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 
 ## 图标清单
 
-一个 Icon Name 只表达一种含义，一个 Lucide 图形也只给一个 Icon Name；同一个概念在不同处（例如 Timeline Panel 与 Animation Clip、VFX Graph Panel 与粒子组件和 VFX 资产）用同一个名字。下表是重设计需要的全部 134 个（124 个 Lucide、10 个自绘）；以后加图标就是在清单里加一行再构建。
+一个 Icon Name 只表达一种含义，一个 Lucide 图形也只给一个 Icon Name；同一个概念在不同处（例如 Timeline Panel 与 Animation Clip、VFX Graph Panel 与粒子组件和 VFX 资产）用同一个名字。下表是全部 135 个（125 个 Lucide、10 个自绘）；以后加图标就是在清单里加一行再构建。
 
 **头部、窗口与 Play**（ADR-0061 的头部）
 
@@ -159,7 +159,8 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 | Icon Name | 来源 | | Icon Name | 来源 |
 |---|---|---|---|---|
 | `folder` | `folder`（也是 Assets Panel） | | `script` | `file-code` |
-| `folder-open` | `folder-open` | | `file` | `file` |
+| `folder-open` | `folder-open` | | `shader` | `blend` |
+| `file` | `file` | | | |
 | `model` | `boxes` | | `missing` | `file-x`（引用的资产不存在） |
 | `texture` | `image` | | `material` | 自绘（Inspector 检视 Material 资产时也用它） |
 

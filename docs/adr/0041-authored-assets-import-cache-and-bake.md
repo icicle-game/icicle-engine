@@ -1,6 +1,6 @@
 # 资产：作者资产是按类型命名的 TOML 文件，源文件经确定性 Importer 导入到项目内的 Import Cache；icicle bake 产出发行用的 Baked Data
 
-> 资产的身份已由 ADR-0068 改为 Asset Id；下文已删去"身份是 Asset Path、`asset.move` 改写引用"的规定。
+> 资产的身份已由 ADR-0068 改为 Asset Id；下文已删去"身份是 Asset Path、`asset.move` 改写引用"的规定。Asset Path 已由 ADR-0071 改为从 Project 根目录算起，代码也是 Asset。
 
 本 ADR 取代 ADR-0024，重申它的骨架，并补上它当时留空的格式、缓存、重新导入、移动与发行。
 
@@ -10,11 +10,11 @@
 
 开发期的导入结果写进 Project 内的 **Import Cache**（`.icicle/cache/`，不进版本库）。缓存键是 SHA-256 的 Import Key，覆盖 Importer 的 id 与版本、Import Settings、Material Mapper 的 id 与版本、产出的每种 Asset Kind 的 Baked Data 布局版本，以及每个读入文件的路径与内容。每个源文件一条记录，记下读入文件清单和全部子资产的 Baked Data。加载时按记录重算 Import Key，相同就直接使用，否则重新导入并覆盖记录。因为 Importer 是确定性的，命中缓存与重新导入的结果逐字节相同；Importer 和 Baked Data 布局的作者因此必须在输出变化时提升版本。删掉缓存只会变慢。没有可写文件的 Host 不缓存。
 
-Asset Path 是相对 Asset Source 根的路径，正斜杠，区分大小写，不含 `..`、`:`、`"` 和控制字符；同一源文件导入出的多个 Asset 用 `#` 后的名字区分。身份与引用的写法见 ADR-0068。组件字段里存的是只在一次运行内有效的 Asset Handle，World Hash 按引用字符串计。引用只出现在引擎自己的文本格式里。断引用由只读的 `asset.broken_refs` 报告，`icicle bake` 在烘焙前也做同样的检查。想单独维护模型里的某个 Material 或 Scene 时，用 `asset.extract` 把它写成作者资产；Material 同时写入源文件 Import Settings 的重映射，模型导入出的 Scene 从此引用这个文件。
+Asset Path 是从 Project 根目录算起的路径（ADR-0071），正斜杠，区分大小写，不含 `..`、`:`、`"` 和控制字符；同一源文件导入出的多个 Asset 用 `#` 后的名字区分。身份与引用的写法见 ADR-0068。组件字段里存的是只在一次运行内有效的 Asset Handle，World Hash 按引用字符串计。引用只出现在引擎自己的文本格式里。断引用由只读的 `asset.broken_refs` 报告，`icicle bake` 在烘焙前也做同样的检查。想单独维护模型里的某个 Material 或 Scene 时，用 `asset.extract` 把它写成作者资产；Material 同时写入源文件 Import Settings 的重映射，模型导入出的 Scene 从此引用这个文件。
 
-加载是异步的，但只在 Step 开头生效：`assets.load` 立即返回 Handle；已完成的加载在 `first` Schedule 的第一个 System 里按请求顺序生效，并写出资产事件；状态是 loading、ready、failed 之一；没就绪的网格不画，没就绪或失败的纹理先指向占位纹理；Headless run 的固定步长 Driver 在每次 Step 前等待 `settled()`。重新加载就地替换数据，Handle 不变。Asset Source 可以报告文件变化：开发期 dev server 监听资产目录，把变化转给页面和 Editor 里的 App。源文件、它的 Import Settings，或它的导入读过的任何文件一变，受影响的 Asset 就重新加载，仍在 Step 开头生效。Headless run 和 `icicle serve` 不监听。
+加载是异步的，但只在 Step 开头生效：`assets.load` 立即返回 Handle；已完成的加载在 `first` Schedule 的第一个 System 里按请求顺序生效，并写出资产事件；状态是 loading、ready、failed 之一；没就绪的网格不画，没就绪或失败的纹理先指向占位纹理；Headless run 的固定步长 Driver 在每次 Step 前等待 `settled()`。重新加载就地替换数据，Handle 不变。Asset Source 可以报告文件变化：开发期 dev server 监听 Project 的两个目录（资产与代码），把变化转给页面和 Editor 里的 App。源文件、它的 Import Settings，或它的导入读过的任何文件一变，受影响的 Asset 就重新加载，仍在 Step 开头生效。Headless run 和 `icicle serve` 不监听。
 
-`icicle bake` 在发行前运行（`vite build` 之后，因为 Vite 会清空输出目录）：它先做 `asset.broken_refs` 的检查，再导入资产目录下的每个源文件（命中 Import Cache 就复用），把每个 Asset 的 Baked Data 和其余文件（作者资产等，Import Settings 除外）的原文按内容 hash 命名写到 `<out>/baked/`，最后写 Asset Manifest `<out>/baked/manifest.json`（Asset Path → 文件，以及各文件的 Asset Id）。有断引用或导入失败时列出问题、以退出码 1 结束，不写 Asset Manifest。发行版的 Host（浏览器的 `openProject`、Node 的 `icicle run <dir>`）在 Project 根下发现 `baked/manifest.json` 时，挂一个只按 manifest 读 Baked Data 的 Asset Source，不运行 Importer；Project Manifest 里位于资产目录下的起始 Scene 也按 manifest 读出。作者资产在发行包里仍是 TOML 原文。`icicle bake` 是开发工具，打包的 Editor 不带它。
+`icicle bake` 在发行前运行（`vite build` 之后，因为 Vite 会清空输出目录）：它先做 `asset.broken_refs` 的检查，再导入资产目录下的每个源文件（命中 Import Cache 就复用），把每个 Asset 的 Baked Data 和其余文件（作者资产等，Import Settings 与代码除外）的原文按内容 hash 命名写到 `<out>/baked/`，最后写 Asset Manifest `<out>/baked/manifest.json`（Asset Path → 文件，以及各文件的 Asset Id；`vite build` 写下的 Game 的 chunk 路径原样保留）。有断引用或导入失败时列出问题、以退出码 1 结束，不写 Asset Manifest。发行版的 Host（浏览器的 `openProject`、Node 的 `icicle run <dir>`）在 Project 根下发现 `baked/manifest.json` 时，挂一个只按 manifest 读 Baked Data 的 Asset Source，不运行 Importer；Project Manifest 里的起始 Scene 也按 manifest 读出。作者资产在发行包里仍是 TOML 原文。`icicle bake` 是开发工具，打包的 Editor 不带它。
 
 ## Considered Options
 

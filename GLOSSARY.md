@@ -307,11 +307,11 @@ Editor 的界面自己所在的 App，appId 为 `editor`；它的 World 只有�
 _Avoid_: Editor World, Shell App, Editor Plugin, in-App Editor（装进 Game App 里的 Editor 已删除）
 
 **Project**:
-Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资产根目录和 Project Manifest。
+Editor 和 CLI 打开游戏的单位：一个目录，包含 Project Manifest、资产目录和代码目录；这两个目录里的文件是 Asset，其余不是。
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset Reference）和项目级设置。
+Project 根目录下固定名字的清单文件，声明资产目录、代码目录、Game 与起始 Scene（Asset Reference）和项目级设置。
 _Avoid_: Config, Project settings file, package.json
 
 **Project Template**:
@@ -415,7 +415,7 @@ Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽
 _Avoid_: Game window, Game panel, Play view
 
 **Asset Browser**:
-Editor 中按目录浏览 Project 资产根目录下 Asset 文件的 Panel；在其中选中的 Asset 由 Inspector 检视。
+Editor 中按目录浏览 Project 的资产与代码的 Panel；在其中选中的 Asset 由 Inspector 检视。
 _Avoid_: Content Browser, Project panel, Asset panel
 
 **Start Screen**:
@@ -880,12 +880,20 @@ _Avoid_: File name, Display name, 把名字当身份
 引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，文件名结尾（如 `.material.toml`）由该 Asset Kind 认领。
 _Avoid_: Native asset, Engine file, Resource file, Prefab
 
+**Script**:
+Project 代码目录里的一个 TypeScript 或 JavaScript 文件，是 Asset；Game 是其中一个。组件与 System 以注册名为身份，不以它为身份。
+_Avoid_: Code file, Module, Behaviour, 把挂在 Entity 上的东西叫 Script
+
+**Shader**:
+Project 代码目录里的一个 WESL 或 WGSL 文件，是 Asset。
+_Avoid_: Shader Asset, Material shader, 把 Shading Model 叫 Shader
+
 **Source File**:
 由 Importer 认领的外部格式文件，例如 glTF、PNG；它连同 Import Settings 是导入产物的事实来源。
 _Avoid_: Raw asset, Original, Input file
 
 **Asset Id**:
-Asset 文件的持久身份：10 位的短串，写在作者资产或 Import Settings 的第一行；移动和改名不改变它，每个文件一个。
+Asset 文件的持久身份：10 位的短串，写在作者资产或 Import Settings 的第一行，或代码旁的 `.uid` 文件里；移动和改名不改变它，每个文件一个。
 _Avoid_: GUID, UUID, UID, Asset GUID, Asset Key
 
 **Asset Reference**:
@@ -893,7 +901,7 @@ _Avoid_: GUID, UUID, UID, Asset GUID, Asset Key
 _Avoid_: Asset link, Asset URL, Asset pointer
 
 **Asset Path**:
-Asset 文件的地址：相对 Asset Source 根目录的路径，可带 `#` 后的名字；代码和协议参数里可以代替 Asset Id 书写，随文件移动而变。内置资产（`@<Namespace>/…`）的路径固定，就是它的身份。
+Asset 文件的地址：从 Project 根目录算起的路径，可带 `#` 后的名字；代码和协议参数里可以代替 Asset Id 书写，随文件移动而变。内置资产（`@<Namespace>/…`）的路径固定，就是它的身份。
 _Avoid_: URL, File name, 把路径当身份
 
 **Asset Index**:
@@ -941,7 +949,7 @@ _Avoid_: Fingerprint, Checksum, Cache key
 _Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
 
 **Bake**:
-在发行前对资产目录下的每个文件运行 Importer 或原样收下，产出按内容命名的 Baked Data 文件和 Asset Manifest。
+在发行前对除代码之外的每个 Asset 文件运行 Importer 或原样收下，产出按内容命名的 Baked Data 文件和 Asset Manifest。
 _Avoid_: Build, Cook, Export, Compile
 
 **Asset Manifest**:

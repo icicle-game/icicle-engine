@@ -1,6 +1,6 @@
 # Project 不需要 package.json：从随引擎发布的模板目录新建，IDE 类型由打开时生成的 tsconfig 提供，新建不是 Host Method
 
-一个 Project 只由 Project Manifest、Game 模块和资产根目录组成。Project Manifest 是根目录下的 `icicle.toml`，只有四个字段：格式版本、Game 模块路径、资产根目录，以及可选的起始 Scene；起始 Scene 写成 `icicle.scene:` 开头的 Asset 引用，所以移动资产时会和其他引用一起被改写。另外还有可选的项目级设置。不写项目名（目录名就是项目名），不写引擎版本（Editor 只带一份引擎，文件能否读取由格式版本把关），不写插件列表（以 Game 模块的 Plugin 为准），也不写画面分辨率（由 Game 的渲染插件选项决定）。
+一个 Project 只由 Project Manifest、资产目录和代码目录组成。Project Manifest 是根目录下的 `icicle.toml`，只有五个字段：格式版本、资产目录 `assets`、代码目录 `code`、Game，以及可选的起始 Scene；Game 与起始 Scene 写成 `icicle.script:`、`icicle.scene:` 开头的 Asset Reference，按 id 指名，文件移动之后仍然有效（ADR-0071）。另外还有可选的项目级设置。不写项目名（目录名就是项目名），不写引擎版本（Editor 只带一份引擎，文件能否读取由格式版本把关），不写插件列表（以 Game 模块的 Plugin 为准），也不写画面分辨率（由 Game 的渲染插件选项决定）。
 
 新建 Project 就是把一个 Project Template 目录原样复制到目标位置。模板随引擎发布，每个模板本身都是一个可以打开的 Project，目前有 3D 和 2D 两个。新 Project 里没有 `package.json` 和 `node_modules`：Editor 打开的 Project 中，`@icicle-engine/*` 总是解析到 Editor 随附的引擎。Game 需要第三方包时，由用户自己放 `package.json` 并安装，Editor 不做依赖管理。
 
@@ -21,6 +21,6 @@ IDE 的类型提示分两层。Project 提交一个只 extends `.icicle/tsconfig
 
 - 新 Project 只要有 Editor 就能编辑和运行，不需要 Node 或包管理器；发行构建仍然需要装有 Node 的环境。
 - 用 `icicle new` 建出的 Project，在 Editor 第一次打开它之前没有 `.icicle/tsconfig.json`，IDE 会报 extends 的文件找不到。
-- 起始 Scene 只能是资产根目录下的 `.scene.toml` 文件，不能指向模型导入出的 Scene。
+- 起始 Scene 只能是 `.scene.toml` 文件，不能指向模型导入出的 Scene。
 - Project Manifest 的格式是 `icicle.project@2`；Host 不读旧格式。
 - 模板目录随制品发布，路径相对于随附引擎的根目录。

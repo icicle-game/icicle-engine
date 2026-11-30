@@ -298,7 +298,7 @@ export function createMcpServer(
         properties: {
           ref: {
             type: "string",
-            description: "<Asset Kind>:<Asset Path>, like icicle.texture:a.png.",
+            description: "<Asset Kind>:<Asset Id or Asset Path>, like icicle.texture:assets/a.png.",
           },
           size: {
             type: "integer",

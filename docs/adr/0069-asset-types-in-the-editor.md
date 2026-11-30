@@ -4,14 +4,14 @@
 
 ## 外观的单一来源
 
-- `AssetKind` 与 `Importer` 可选声明 `look: { label?, icon?, hue? }`（`AssetLook`），经 `asset.kinds`、`asset.importers` 给出。`label` 是英文名；`icon` 是 Icon Name（ADR-0065）；`hue` 是七个语义色之一（`scene`、`mesh`、`material`、`texture`、`animation`、`audio`、`vfx`）。core 不依赖 ui，所以三者都是普通字符串，由 Editor 核对：不认识的图标退回 `file`，不认识的颜色退回 `other`。
+- `AssetKind` 与 `Importer` 可选声明 `look: { label?, icon?, hue? }`（`AssetLook`），经 `asset.kinds`、`asset.importers` 给出。`label` 是英文名；`icon` 是 Icon Name（ADR-0065）；`hue` 是八个语义色之一（`scene`、`mesh`、`material`、`texture`、`animation`、`audio`、`vfx`、`script`）。core 不依赖 ui，所以三者都是普通字符串，由 Editor 核对：不认识的图标退回 `file`，不认识的颜色退回 `other`。
 - 产出一种 Asset Kind 的 Importer，源文件按那个 Asset Kind 显示（`.png` 是 Texture）；产出多种的按 Importer 自己的外观（`.glb` 是 Model）。
 - 引擎自带种类的名字在 Editor 的消息目录里按 id 翻译（`assetTypes`）；Plugin 的种类显示它声明的 `label`，没有就由 id 最后一段得出（`game.lootTable` → Loot Table），不翻译。没有人认领的文件是 File。
-- Plugin 只能从七色里选，不能自带颜色：自带颜色会撞色，也过不了主题的对比度底线。
+- Plugin 只能从八色里选，不能自带颜色：自带颜色会撞色，也过不了主题的对比度底线。
 
 ## Asset Browser
 
-- 图块第一行是不含后缀的主名（源文件也是），第二行是类型名；有缩略图时左下角叠类型图标，没有时图标就是主体；底边 3 px 类型色条。文件夹不变。颜色从不单独承担含义（WCAG 1.4.1）。
+- 图块第一行是不含后缀的主名（源文件也是），第二行是类型名；有缩略图时左下角叠类型图标，没有时图标就是主体；底边 3 px 类型色条。文件夹不变。根是 Project（面包屑写它的名字），下面是资产目录与代码目录（ADR-0071），它们不能移动、改名、删除；存 Asset Id 的文件与 Import Settings 不显示。在根上新建、导入的进资产目录，New Script 进代码目录。双击 Script、Shader 用代码编辑器打开。颜色从不单独承担含义（WCAG 1.4.1）。
 - 列表视图行首竖色条、图标、主名、类型列；列头即排序。排序按名称（再按类型）或按类型（再按名称），随 Project 保存。
 - 同一文件夹里主名与类型都相同（`a.png`、`a.jpg`）时，这些文件补显示后缀。
 - 类型过滤 chip 只列当前文件夹之下实际有的类型，可多选（OR）；`t:` 匹配类型的名字（当前语言与英文）或 id。
@@ -32,7 +32,7 @@
 
 ## 颜色
 
-七色的色相不变，明度错开（ADR-0060）：等明度时 mesh/texture、animation/vfx 在绿色盲下的 OKLab 距离只有 0.004–0.008。测试按 Machado 2009（强度 1）对每个内置主题核对正常、红色盲、绿色盲三种视觉下两两距离 > 0.055，且对 `surface.panel` 与 `surface.raised` ≥ 3:1。图标仍不染色（ADR-0065）。
+八色的色相不变，明度错开（ADR-0060）：等明度时 mesh/texture、animation/vfx 在绿色盲下的 OKLab 距离只有 0.004–0.008。测试按 Machado 2009（强度 1）对每个内置主题核对正常、红色盲、绿色盲三种视觉下两两距离 > 0.055，且对 `surface.panel` 与 `surface.raised` ≥ 3:1。图标仍不染色（ADR-0065）。
 
 ## Considered Options
 
