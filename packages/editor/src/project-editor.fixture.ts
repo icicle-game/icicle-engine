@@ -2,6 +2,7 @@ import {
   type App,
   AssetSourceKind,
   createApp,
+  createHostInputQueue,
   createInspectionClient,
   DriverPlugin,
   definePlugin,
@@ -94,6 +95,8 @@ export interface ProjectEditor {
   /** `n` frames of the Play App's real-time Driver, `dt` seconds apart. */
   playFrames(n?: number, dt?: number): Promise<void>;
   frames(n?: number, dt?: number): Promise<void>;
+  /** The pointer cursor the Editor last asked its main Window's Host for. */
+  cursor(): Optional<string>;
   run(id: string, args?: JsonObject): Promise<unknown>;
   state(): Promise<EditorState>;
   /** The Scene Ids of `main`'s World. */
@@ -211,9 +214,11 @@ export async function projectEditor(
       return serveHost(methods, app && serveInspection(app))(message, signal);
     };
   let editorApp: Optional<App>;
+  const input = createHostInputQueue();
   const editor = await started(
     createApp({
       plugins: [InspectionPlugin, editorPlugin({ project: "/work/my-game", ...options, connect })],
+      host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, input },
     }),
   );
   editorApp = editor;
@@ -278,6 +283,7 @@ export async function projectEditor(
     play: () => play,
     playFrames,
     frames,
+    cursor: () => input.cursors.get("main"),
     run,
     state,
     sceneIds,

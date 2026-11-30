@@ -68,7 +68,7 @@ import { createFeedback, toastStack } from "./feedback.ts";
 import { createFields } from "./fields/fields.ts";
 import { createFieldGallery } from "./fields/gallery.ts";
 import { createGameView } from "./game-view.ts";
-import { header, type WindowAction } from "./header.ts";
+import { header, type WindowAction, type WindowEdge, windowEdges } from "./header.ts";
 import { createHierarchy } from "./hierarchy/hierarchy.ts";
 import { kindIcon } from "./hierarchy/rows.ts";
 import { enUS, type Messages } from "./i18n/en-US/index.ts";
@@ -552,7 +552,12 @@ export function editorPlugin({
         fade: (id) => void tree?.motion.presence(id, false),
       }),
     ].filter((p) => p !== undefined);
-    tree.root = { ...base, drop: drops.files, children: [...(base.children ?? []), ...portals] };
+    const edges = nativeWindow && !nativeWindow.maximized ? windowEdges(windowControl) : [];
+    tree.root = {
+      ...base,
+      drop: drops.files,
+      children: [...(base.children ?? []), ...edges, ...portals],
+    };
   }
   /**
    * Uses the Theme the appearance names. While it does not load the Editor keeps the Theme it
@@ -850,11 +855,11 @@ export function editorPlugin({
       .catch(() => {});
   // The controls show only while the Host answers host.window, so it has host.window_control too.
   // Close quits as app.quit does, asking first about a Scene with unsaved changes.
-  const windowControl = (action: WindowAction) =>
+  const windowControl = (action: WindowAction, edge?: WindowEdge) =>
     action === "close"
       ? void registry.run("app.quit", undefined, "button", true)
       : void client(edited)
-          .call("host.window_control", { action })
+          .call("host.window_control", { action, ...(edge && { edge }) })
           .then(readWindow)
           .catch(() => {});
   const status = (given: (m: Messages) => string) => {

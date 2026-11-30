@@ -16,8 +16,53 @@ import { verbatim } from "./i18n/pseudo.ts";
 import type { MenuButtonHandlers } from "./menus/menu.ts";
 import type { EditorState } from "./protocol.ts";
 
-/** What the header's window controls and drag handle ask of the native window. */
-export type WindowAction = "minimize" | "maximize" | "restore" | "close" | "start_move";
+/** What the header's window controls and drag handle, and the window's edges, ask of the native window. */
+export type WindowAction =
+  | "minimize"
+  | "maximize"
+  | "restore"
+  | "close"
+  | "start_move"
+  | "start_resize";
+export type WindowEdge = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se";
+
+/** How thick a window edge's resize grip is, and how long a corner's runs along each side. */
+const EDGE = 5;
+const CORNER = 10;
+const EDGE_CURSOR: Record<WindowEdge, string> = {
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+  nw: "nwse-resize",
+  se: "nwse-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+};
+
+/**
+ * The narrow grips along a borderless window's edges and corners, over everything below them,
+ * where a press hands the native window's resizing to the system.
+ */
+export function windowEdges(control: (action: "start_resize", edge: WindowEdge) => void): UiNode[] {
+  const along = (edge: WindowEdge) => {
+    const v = edge.includes("n") ? { top: 0 } : edge.includes("s") ? { bottom: 0 } : undefined;
+    const h = edge.includes("w") ? { left: 0 } : edge.includes("e") ? { right: 0 } : undefined;
+    return {
+      ...(v ?? { top: CORNER, bottom: CORNER }),
+      ...(h ?? { left: CORNER, right: CORNER }),
+      ...(v ? { height: h ? CORNER : EDGE } : {}),
+      ...(h ? { width: v ? CORNER : EDGE } : {}),
+    };
+  };
+  return (["n", "s", "e", "w", "nw", "ne", "sw", "se"] as const).map((edge) => ({
+    key: `resize-${edge}`,
+    style: { position: "absolute", ...along(edge), cursor: EDGE_CURSOR[edge] },
+    onPointerDown(e: UiPointerEvent) {
+      if (e.button === 0) control("start_resize", edge);
+    },
+  }));
+}
 
 /** What the header shows and does. */
 export interface HeaderView {

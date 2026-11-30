@@ -184,6 +184,68 @@ test("on a Host with a native window the header has its controls, is a drag hand
   expect(sent).toEqual([{ action: "restore" }]);
 });
 
+test("off a maximized native window, its edges and corners show a resize cursor and a press there starts resizing from that edge", async () => {
+  const sent: JsonObject[] = [];
+  let maximized = false;
+  const { find, click, frames, agent, cursor } = await projectEditor(
+    {},
+    {
+      "host.window": () => ({
+        width: 1600,
+        height: 900,
+        scaleFactor: 1,
+        maximized,
+        minimized: false,
+        focused: true,
+      }),
+      "host.window_control": (params) => {
+        sent.push(params);
+        if (params.action === "maximize") maximized = true;
+        return { done: true };
+      },
+    },
+  );
+  await frames();
+  const press = async (x: number, y: number) => {
+    sent.length = 0;
+    await agent.call("editor.input", {
+      events: [
+        { kind: "pointer", phase: "move", x, y },
+        { kind: "pointer", phase: "down", x, y },
+      ],
+    });
+    await frames();
+    const shown = cursor();
+    await agent.call("editor.input", { events: [{ kind: "pointer", phase: "up", x, y }] });
+    await frames(30, 0.05);
+    return { sent: [...sent], cursor: shown };
+  };
+  for (const [x, y, edge, shape] of [
+    [800, 1, "n", "ns-resize"],
+    [800, 898, "s", "ns-resize"],
+    [1, 450, "w", "ew-resize"],
+    [1598, 450, "e", "ew-resize"],
+    [2, 2, "nw", "nwse-resize"],
+    [1597, 897, "se", "nwse-resize"],
+    [1597, 2, "ne", "nesw-resize"],
+    [2, 897, "sw", "nesw-resize"],
+  ] as const) {
+    expect(await press(x, y), edge).toEqual({
+      sent: [{ action: "start_resize", edge }],
+      cursor: shape,
+    });
+  }
+  // Just inside the narrow edges a press is the Panel's again.
+  expect(await press(1590, 450)).toMatchObject({ sent: [] });
+  expect((await press(1590, 450)).cursor).not.toBe("ew-resize");
+
+  await click(await find("button", "Maximize"));
+  await frames();
+  expect(await press(1598, 450)).toMatchObject({ sent: [] });
+  expect((await press(1598, 450)).cursor).not.toBe("ew-resize");
+  expect(await press(800, 1)).toMatchObject({ sent: [] });
+});
+
 test("in a light Theme the Play control sits on the panel surface, which stands out from the header", async () => {
   const { run, frames, tree } = await projectEditor();
   await run("view.theme", { theme: "glacier-light", persist: false });
