@@ -32,6 +32,14 @@ import { isObject } from "./value-codec.ts";
 
 const json = schema.raw<JsonValue>({});
 
+const look = schema.optional(
+  schema.object({
+    label: schema.optional(schema.string()),
+    icon: schema.optional(schema.string()),
+    hue: schema.optional(schema.string()),
+  }),
+);
+
 const reloadedSchema = schema.array(
   schema.object({ ref: schema.string(), generation: schema.integer() }),
 );
@@ -234,7 +242,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.importers",
     summary:
-      "Lists the Importers: the file endings each claims, the Asset Kinds it produces, and its Import Settings schema and defaults.",
+      "Lists the Importers: the file endings each claims, the Asset Kinds it produces, the look it declares, and its Import Settings schema and defaults.",
     effect: "read",
     params: schema.empty(),
     result: schema.object({
@@ -244,6 +252,7 @@ export const assetMethods: readonly Registrable[] = [
           version: schema.integer(),
           extensions: schema.array(schema.string()),
           produces: schema.array(schema.string()),
+          look,
           settings: json,
           defaults: json,
         }),
@@ -255,6 +264,7 @@ export const assetMethods: readonly Registrable[] = [
         version: i.version,
         extensions: [...i.extensions],
         produces: [...i.produces],
+        ...(i.look && { look: i.look }),
         settings: i.settings.json,
         defaults: i.defaults as JsonValue,
       })),
@@ -262,18 +272,20 @@ export const assetMethods: readonly Registrable[] = [
   }),
   defineMethod({
     id: "asset.kinds",
-    summary: "Lists the Asset Kinds and the file endings of the authored files each claims.",
+    summary:
+      "Lists the Asset Kinds, the file endings of the authored files each claims, and the look it declares.",
     effect: "read",
     params: schema.empty(),
     result: schema.object({
       kinds: schema.array(
-        schema.object({ id: schema.string(), extensions: schema.array(schema.string()) }),
+        schema.object({ id: schema.string(), extensions: schema.array(schema.string()), look }),
       ),
     }),
     handle: (_, app) => ({
       kinds: enabledOf(app.registry, AssetKindKind).map((k) => ({
         id: k.id,
         extensions: [...(k.extensions ?? [])],
+        ...(k.look && { look: k.look }),
       })),
     }),
   }),

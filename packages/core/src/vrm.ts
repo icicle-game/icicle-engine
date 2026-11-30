@@ -191,6 +191,7 @@ function readEyeRest(value: Raw): Optional<EyeRest> {
 
 export const VrmKind: DefinedAssetKind<Vrm> = defineAssetKind<Vrm>({
   id: "icicle.vrm",
+  look: { label: "VRM", icon: "avatar", hue: "mesh" },
   decode(bytes: Uint8Array, ctx: AssetContext): Vrm {
     const raw: Raw = JSON.parse(new TextDecoder().decode(bytes));
     const nodes: Nullable<string>[] = raw.nodes ?? [];

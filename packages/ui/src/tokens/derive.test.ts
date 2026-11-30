@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { UiColor } from "../ui-tree.ts";
-import { colorText, composite, contrastRatio, oklch } from "./color.ts";
+import { colorText, composite, contrastRatio, oklch, toOklab } from "./color.ts";
 import { type ColorTokens, colorToken, deriveColorTokens } from "./derive.ts";
 import { BUILTIN_THEMES, type ThemeSeeds } from "./theme.ts";
 
@@ -10,6 +10,38 @@ const seedsOf = (id: string): ThemeSeeds => {
   return theme.seeds;
 };
 const hex = (c: UiColor) => colorText(c).slice(0, 7).toUpperCase();
+
+const toLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const toSrgb = (v: number) => {
+  const x = Math.min(1, Math.max(0, v));
+  return x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+};
+type Row = readonly [number, number, number];
+/** A color as seen without one kind of cone: a linear RGB matrix of Machado et al. 2009 at severity 1. */
+const dichromat =
+  (rows: readonly [Row, Row, Row]) =>
+  (c: UiColor): UiColor => {
+    const rgb = [toLinear(c[0]), toLinear(c[1]), toLinear(c[2])] as const;
+    const at = (m: Row) => toSrgb(m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2]);
+    return [at(rows[0]), at(rows[1]), at(rows[2]), c[3]];
+  };
+const VISIONS = {
+  normal: (c: UiColor) => c,
+  protan: dichromat([
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+  ]),
+  deutan: dichromat([
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.01182, 0.04294, 0.968881],
+  ]),
+};
+const labDistance = (x: UiColor, y: UiColor) => {
+  const [a, b] = [toOklab(x), toOklab(y)];
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+};
 
 describe("deriveColorTokens", () => {
   const glacier = deriveColorTokens(seedsOf("glacier"), {}).color;
@@ -82,6 +114,28 @@ describe("deriveColorTokens", () => {
     expect(glacier.status.successMuted[3]).toBe(0.14);
     expect(glacier.assetType.other).toEqual(glacier.text.tertiary);
   });
+
+  test.each(BUILTIN_THEMES)(
+    "$name's asset type colors stay apart for normal, protan and deutan vision, and stand out on the surfaces they are drawn on",
+    ({ seeds }) => {
+      const { color } = deriveColorTokens(seeds, {});
+      const { other: _, ...hues } = color.assetType;
+      const names = Object.keys(hues) as (keyof typeof hues)[];
+      expect(names).toHaveLength(7);
+      for (const name of names) {
+        for (const on of [color.surface.panel, color.surface.raised]) {
+          expect(contrastRatio(hues[name], on), name).toBeGreaterThan(3);
+        }
+      }
+      const pairs = names.flatMap((a, i) => names.slice(i + 1).map((b) => [a, b] as const));
+      for (const [vision, seen] of Object.entries(VISIONS)) {
+        const least = pairs
+          .map(([a, b]) => ({ a, b, distance: labDistance(seen(hues[a]), seen(hues[b])) }))
+          .reduce((x, y) => (y.distance < x.distance ? y : x));
+        expect(least.distance, `${vision}: ${least.a}/${least.b}`).toBeGreaterThan(0.055);
+      }
+    },
+  );
 
   test("every built-in theme passes every contrast floor", () => {
     for (const theme of BUILTIN_THEMES) {

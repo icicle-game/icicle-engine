@@ -6,6 +6,19 @@ import type { UpscaleQuality, UpscalerKind } from "./upscale.ts";
 export type { Nullable, Optional, UpscaleQuality, UpscalerKind };
 
 /**
+ * How a tool shows what an Asset Kind loads or an Importer reads; a tool shows its own for a part
+ * left out, and for an icon or a hue it does not know.
+ */
+export interface AssetLook {
+  /** The type's name in English, as `"Particle Field"`; a tool may show its own translation. */
+  readonly label?: Optional<string>;
+  /** An icon of the Editor's set, as `"material"`. */
+  readonly icon?: Optional<string>;
+  /** The Theme's asset type color: `scene`, `mesh`, `material`, `texture`, `animation`, `audio` or `vfx`. */
+  readonly hue?: Optional<string>;
+}
+
+/**
  * Params and result of each Inspection Method, by name. Packages that register methods add theirs:
  * `declare module "@icicle-engine/core/protocol-client" { interface InspectionMethods { … } }`.
  */
@@ -518,6 +531,7 @@ export interface InspectionMethods {
         extensions: string[];
         /** Asset Kinds loaded through it. */
         produces: string[];
+        look?: Optional<AssetLook>;
         /** JSON Schema of its Import Settings, the contents of `<file>.import.toml`. */
         settings: JsonValue;
         defaults: JsonValue;
@@ -528,7 +542,7 @@ export interface InspectionMethods {
     params: Record<never, never>;
     result: {
       /** Every Asset Kind, with the file endings of its authored files, like `[".scene.toml"]`. */
-      kinds: { id: string; extensions: string[] }[];
+      kinds: { id: string; extensions: string[]; look?: Optional<AssetLook> }[];
     };
   };
   "asset.load": {

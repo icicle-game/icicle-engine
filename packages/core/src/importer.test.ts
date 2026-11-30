@@ -34,6 +34,7 @@ const upper: Importer<{ suffix: string }> = {
   version: 1,
   extensions: [".txt"],
   produces: ["game.text"],
+  look: { label: "Loud Text", icon: "script" },
   settings: schema.object({ suffix: schema.string() }),
   defaults: { suffix: "" },
   async import(ctx) {
@@ -285,7 +286,7 @@ test.each([
   expect(await loaded(app, "game.text:a.txt")).toContain(message);
 });
 
-test("asset.importers lists the Importers with their Import Settings schema and defaults", async () => {
+test("asset.importers lists the Importers with their Import Settings schema, defaults and the look they declare", async () => {
   const app = createApp({ plugins: [InspectionPlugin, game] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
@@ -296,6 +297,7 @@ test("asset.importers lists the Importers with their Import Settings schema and 
         version: 1,
         extensions: [".txt"],
         produces: ["game.text"],
+        look: { label: "Loud Text", icon: "script" },
         settings: upper.settings.json,
         defaults: { suffix: "" },
       },

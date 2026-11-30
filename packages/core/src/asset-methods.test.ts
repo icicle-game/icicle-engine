@@ -37,6 +37,7 @@ const text: AssetKind<string> = {
 const mat: AssetKind<string> = {
   id: "game.surface",
   extensions: [".game.surface.toml"],
+  look: { label: "Surface", icon: "material", hue: "material" },
   decode(bytes, ctx) {
     const s = new TextDecoder().decode(bytes);
     const json = parseToml(s);
@@ -617,6 +618,22 @@ test("rpc.discover describes the asset methods", async () => {
                     "id": {
                       "type": "string",
                     },
+                    "look": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "hue": {
+                          "type": "string",
+                        },
+                        "icon": {
+                          "type": "string",
+                        },
+                        "label": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [],
+                      "type": "object",
+                    },
                     "produces": {
                       "items": {
                         "type": "string",
@@ -647,7 +664,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Lists the Importers: the file endings each claims, the Asset Kinds it produces, and its Import Settings schema and defaults.",
+        "summary": "Lists the Importers: the file endings each claims, the Asset Kinds it produces, the look it declares, and its Import Settings schema and defaults.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -808,6 +825,22 @@ test("rpc.discover describes the asset methods", async () => {
                     "id": {
                       "type": "string",
                     },
+                    "look": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "hue": {
+                          "type": "string",
+                        },
+                        "icon": {
+                          "type": "string",
+                        },
+                        "label": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [],
+                      "type": "object",
+                    },
                   },
                   "required": [
                     "id",
@@ -824,7 +857,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Lists the Asset Kinds and the file endings of the authored files each claims.",
+        "summary": "Lists the Asset Kinds, the file endings of the authored files each claims, and the look it declares.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1345,10 +1378,19 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
   ]);
 });
 
-test("asset.kinds lists each Asset Kind with the file endings it claims", async () => {
+test("asset.kinds lists each Asset Kind with the file endings it claims and the look it declares", async () => {
   const { client } = await connect({});
   const { kinds } = await client.call("asset.kinds");
-  expect(kinds).toContainEqual({ id: "icicle.scene", extensions: [".scene.toml"] });
+  expect(kinds).toContainEqual({
+    id: "icicle.scene",
+    extensions: [".scene.toml"],
+    look: { label: "Scene", icon: "scene", hue: "scene" },
+  });
+  expect(kinds).toContainEqual({
+    id: "game.surface",
+    extensions: [".game.surface.toml"],
+    look: { label: "Surface", icon: "material", hue: "material" },
+  });
   expect(kinds).toContainEqual({ id: "game.text", extensions: [] });
 });
 

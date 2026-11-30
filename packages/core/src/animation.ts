@@ -235,6 +235,7 @@ function clipDocument(doc: unknown, path: string): AnimationClipData {
 export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKind<AnimationClip>({
   id: "icicle.animationClip",
   extensions: [animationClipSuffix],
+  look: { label: "Animation Clip", icon: "animation", hue: "animation" },
   author: (json) => utf8.encode.encode(tomlText(json as JsonObject)),
   decode(source: Uint8Array, ctx: AssetContext): AnimationClip {
     const bytes = endsIn(ctx.path, animationClipSuffix)

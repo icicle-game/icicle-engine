@@ -1,5 +1,5 @@
 import type { Optional } from "@icicle-engine/types";
-import { importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
+import { type AssetLook, importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
 import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 import { parseToml } from "./toml.ts";
@@ -58,6 +58,8 @@ export interface Importer<S = unknown> {
   readonly extensions: readonly string[];
   /** The Asset Kinds loaded through it; other kinds get the file's bytes as they are. */
   readonly produces: readonly string[];
+  /** How a tool shows its source files; by default as the kind it produces, when that is one. */
+  readonly look?: AssetLook;
   /** The Asset Kind of the Asset it imports by the name after `#`; the first it produces by default. */
   kindOf?(name: string): string;
   readonly settings: Schema<S>;

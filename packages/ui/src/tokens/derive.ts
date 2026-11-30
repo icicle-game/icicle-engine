@@ -217,7 +217,8 @@ export function deriveColorTokens(
       [surface.panel, 3],
       [surface.control, 3],
     ]);
-  const asset = (h: number) => oklch(pick(0.72, 0.56), 0.1, h);
+  // Lightness is staggered so the hues a protan or deutan eye confuses stay apart.
+  const asset = (h: number, d: number, l: number) => oklch(pick(d, l), 0.1, h);
 
   const derived: ColorTokens = {
     surface,
@@ -252,13 +253,13 @@ export function deriveColorTokens(
     },
     axis: { x: axisColor(25, 0.19), y: axisColor(140, 0.18), z: axisColor(255, 0.17) },
     assetType: {
-      scene: asset(285),
-      mesh: asset(200),
-      material: asset(150),
-      texture: asset(330),
-      animation: asset(75),
-      audio: asset(30),
-      vfx: asset(110),
+      scene: asset(285, 0.66, 0.48),
+      mesh: asset(200, 0.72, 0.48),
+      material: asset(150, 0.84, 0.6),
+      texture: asset(330, 0.6, 0.42),
+      animation: asset(75, 0.78, 0.42),
+      audio: asset(30, 0.72, 0.48),
+      vfx: asset(110, 0.6, 0.54),
       other: text.tertiary,
     },
     shadow: { color: dark ? [0, 0, 0, 1] : oklch(0.25, 2 * chroma, hue) },

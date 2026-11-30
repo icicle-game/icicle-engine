@@ -529,6 +529,7 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
     "icicle.vrm",
     AnimationClipKind.id,
   ],
+  look: { label: "Model", icon: "model", hue: "mesh" },
   kindOf: (name) =>
     name.startsWith("animation/") ? AnimationClipKind.id : `icicle.${name.split("/", 1)[0]}`,
   settings,

@@ -42,6 +42,7 @@ export const sceneInlineAsset = (json: JsonObject): Optional<AssetHandle> => inl
 export const SceneAssetKind: DefinedAssetKind<Scene> = defineAssetKind<Scene>({
   id: "icicle.scene",
   extensions: [sceneSuffix],
+  look: { label: "Scene", icon: "scene", hue: "scene" },
   author: (json, registry) =>
     new TextEncoder().encode(sceneText(json as unknown as Scene, registry)),
   decode(bytes, ctx) {

@@ -35,6 +35,7 @@ import { textureThumbnailer } from "./thumbnails.ts";
 export const MeshAssetKind: DefinedAssetKind<BakedMesh> = defineAssetKind<BakedMesh>({
   id: "icicle.mesh",
   bakedVersion: 4,
+  look: { label: "Mesh", icon: "mesh", hue: "mesh" },
   decode(bytes, ctx) {
     const mesh = decodeBakedMesh(bytes);
     for (const section of mesh.sections) ctx.load(section.material);
@@ -50,6 +51,7 @@ export const MeshAssetKind: DefinedAssetKind<BakedMesh> = defineAssetKind<BakedM
 /** The Asset Kind `icicle.texture`: a Baked Texture. */
 export const TextureAssetKind: DefinedAssetKind<BakedTexture> = defineAssetKind<BakedTexture>({
   id: "icicle.texture",
+  look: { label: "Texture", icon: "texture", hue: "texture" },
   decode: (bytes) => decodeBakedTexture(bytes),
 });
 
@@ -102,6 +104,7 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
 export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Material>({
   id: "icicle.material",
   extensions: [materialSuffix],
+  look: { label: "Material", icon: "material", hue: "material" },
   inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
   author(json, registry) {
     const name = (json as JsonObject).shadingModel;
@@ -140,6 +143,7 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
 export const VfxAssetKind: DefinedAssetKind<VfxEffect> = defineAssetKind<VfxEffect>({
   id: "icicle.vfx",
   extensions: [vfxSuffix],
+  look: { label: "VFX Effect", icon: "vfx", hue: "vfx" },
   inline: (effect) => writeVfxEffect(effect),
   describe: (effect) => writeVfxEffect(effect),
   author: (json: JsonValue) =>

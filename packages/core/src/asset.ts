@@ -20,6 +20,7 @@ import {
 } from "./importer.ts";
 import { defineMessage, type MessageOf } from "./message.ts";
 import type { HostFiles } from "./plugin.ts";
+import type { AssetLook } from "./protocol-client.ts";
 import {
   AppBuildError,
   type BuildIssue,
@@ -76,6 +77,8 @@ export interface AssetKind<T = unknown> {
    * namespace being its id's first part.
    */
   readonly extensions?: readonly string[];
+  /** How a tool shows its Assets. */
+  readonly look?: AssetLook;
   /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
   readonly bakedVersion?: number;
   /** The canonical authored file of its JSON form, which `decode` reads back. */

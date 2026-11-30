@@ -251,6 +251,7 @@ export {
 export {
   type Applied,
   type AppliedOne,
+  type AssetLook,
   animationClipSuffix,
   type Changes,
   type ComponentValues,
