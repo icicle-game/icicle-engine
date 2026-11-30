@@ -37,6 +37,7 @@ import type { LinkedShader, ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
+import { drawLibrary } from "./draw.wesl.ts";
 import { createSunShadow } from "./sun-shadow.ts";
 import { packView, type ViewMatrices, viewLibrary, viewMatrices } from "./view-uniform.ts";
 
@@ -124,15 +125,14 @@ export interface OpaquePath {
   /** The ids of its Render Features; `shade` is the one that makes `icicle.sceneColor`. */
   readonly features: Readonly<Record<"cull" | "shadow" | "raster" | "shade" | "outline", string>>;
   readonly libraries: (models: readonly ShadingModel[]) => readonly ShaderLibrary[];
-  /** The modules that hold an entry module for each Shading Model; without `opaque` nothing draws that pass. */
-  readonly entries: {
-    readonly raster: string;
-    readonly shadow: string;
-    readonly outline: string;
-    readonly opaque?: Optional<string>;
+  /** How it rasters: the module with an entry module for each Shading Model, and the textures besides depth by the name they are published under. */
+  readonly raster: {
+    readonly entries: string;
+    readonly conditions?: Optional<Readonly<Record<string, boolean>>>;
+    readonly targets: Readonly<Record<string, GPUTextureFormat>>;
   };
-  /** The textures it rasters besides depth, by the name they are published under. */
-  readonly targets: Readonly<Record<string, GPUTextureFormat>>;
+  /** The module with the opaque pass's entry module for each Shading Model; without it nothing draws that pass. */
+  readonly opaque?: Optional<string>;
   /** The stages that read the sun's shadow map. */
   readonly shadowStages: GPUShaderStageFlags;
 }
@@ -211,6 +211,13 @@ const passName = (feature: string): string => feature.slice("icicle.".length);
 // The fixed part of a Draw Bucket's dynamic offset at T0.
 const offsetAlignment = 256;
 
+/** How Draw Buckets are drawn: not at all without `entries`. */
+interface BucketDraw {
+  readonly entries: Optional<string>;
+  readonly conditions?: Optional<Readonly<Record<string, boolean>>>;
+  readonly formats: readonly GPUTextureFormat[];
+}
+
 /** What culling one View this frame left for the passes that draw it. */
 interface CulledView {
   readonly matrices: ViewMatrices;
@@ -240,6 +247,7 @@ export function createOpaqueGeometry(
     materialTableLibrary,
     pages.library,
     ...path.libraries([...models.values()]),
+    drawLibrary(models.values()),
     ...[...models.values()].flatMap((m) => [m.params, m.shader.library]),
   ]) {
     libraries.register(library);
@@ -295,7 +303,7 @@ export function createOpaqueGeometry(
       passCount: materialPasses.length,
       primaryPass: materialPasses.indexOf(prepassMaterialPass),
       shadowPass: materialPasses.indexOf(shadowMaterialPass),
-      secondaryPassMask: path.entries.opaque ? 1 << materialPasses.indexOf(opaqueMaterialPass) : 0,
+      secondaryPassMask: path.opaque ? 1 << materialPasses.indexOf(opaqueMaterialPass) : 0,
       outlinePass: materialPasses.indexOf(outlineMaterialPass),
     },
     virtualGeometry: options.virtualGeometry,
@@ -306,16 +314,11 @@ export function createOpaqueGeometry(
 
   const color: GPUTextureFormat = "rgba16float";
   /** How the Draw Buckets of each Material Pass are drawn. */
-  const drawn: Readonly<
-    Record<string, { entries: Optional<string>; formats: readonly GPUTextureFormat[] }>
-  > = {
-    [prepassMaterialPass.id]: {
-      entries: path.entries.raster,
-      formats: Object.values(path.targets),
-    },
-    [shadowMaterialPass.id]: { entries: path.entries.shadow, formats: [] },
-    [opaqueMaterialPass.id]: { entries: path.entries.opaque, formats: [color] },
-    [outlineMaterialPass.id]: { entries: path.entries.outline, formats: [color, "r32uint"] },
+  const drawn: Readonly<Record<string, BucketDraw>> = {
+    [prepassMaterialPass.id]: { ...path.raster, formats: Object.values(path.raster.targets) },
+    [shadowMaterialPass.id]: { entries: "icicle_draw::shadow", formats: [] },
+    [opaqueMaterialPass.id]: { entries: path.opaque, formats: [color] },
+    [outlineMaterialPass.id]: { entries: "icicle_draw::outline", formats: [color, "r32uint"] },
   };
   const isShaded = (passId: string) =>
     passId === opaqueMaterialPass.id || passId === outlineMaterialPass.id;
@@ -323,7 +326,7 @@ export function createOpaqueGeometry(
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
   /** A Draw Bucket's pipeline; none in a Material Pass the path does not draw. */
   function pipelineOf(spec: DrawBucketSpec): Optional<CachedPipeline<GPURenderPipeline>> {
-    const { entries, formats = [] } = drawn[spec.passId] ?? {};
+    const { entries, formats = [], conditions } = drawn[spec.passId] ?? {};
     if (!entries) return undefined;
     const key = `${path.keyPrefix}${spec.key}`;
     let cached = pipelines.get(key);
@@ -333,6 +336,7 @@ export function createOpaqueGeometry(
     cached = session.pipelines.render(`${key}/${tier}`, {
       shader: () =>
         linkModel(entries, spec.modelId, spec.switches, {
+          ...conditions,
           icicle_alpha_mask: spec.alphaMode === "mask",
         }),
       // A failed opaque Draw Bucket still draws, in the error color.
@@ -618,7 +622,7 @@ export function createOpaqueGeometry(
   const raster: ViewFeature = {
     id: path.features.raster,
     after: [path.features.shadow],
-    publishes: [...Object.keys(path.targets), "icicle.sceneDepth", "icicle.hzb"],
+    publishes: [...Object.keys(path.raster.targets), "icicle.sceneDepth", "icicle.hzb"],
     setup(graph, context) {
       const size = viewSize(cameraView(context));
       const depth = graph.createTexture("icicle.sceneDepth", {
@@ -626,7 +630,7 @@ export function createOpaqueGeometry(
         size,
         clear: 0,
       });
-      const targets = Object.entries(path.targets).map(
+      const targets = Object.entries(path.raster.targets).map(
         ([target, format]) => [target, graph.createTexture(target, { format, size })] as const,
       );
       const name = passName(path.features.raster);

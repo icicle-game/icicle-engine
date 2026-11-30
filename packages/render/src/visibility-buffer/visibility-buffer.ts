@@ -3,13 +3,13 @@ import { cameraView } from "../extract/camera.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import type { ShadingBinSpec } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import { alphaTest, modelEntry, shade } from "../opaque-geometry/draw.wesl.ts";
 import {
   createOpaqueGeometry,
   type OpaqueGeometry,
   type OpaqueGeometryOptions,
   viewSize,
 } from "../opaque-geometry/opaque-geometry.ts";
-import { viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { barycentricsLibrary } from "./barycentrics.wesl.ts";
 
@@ -24,144 +24,8 @@ export interface VisibilityBufferInstance
 const offsetAlignment = 256;
 const MAX_SHADING_BINS = 64;
 
-const visDraw = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
-import icicle_instance_pool::Instance;
-import icicle_view::{View, cascade_shadow};
-import icicle::shading::SurfaceInput;
-import icicle::frame::set_time;
-
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> geometry: array<u32>;
-@group(0) @binding(2) var<storage, read> instances: array<Instance>;
-@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
-@group(0) @binding(4) var<storage, read> visible: array<vec2u>;
-@if(icicle_tier_t0) @group(0) @binding(5) var<uniform> bucket: vec4u;
-
-@group(2) @binding(0) var shadow_map: texture_depth_2d_array;
-@group(2) @binding(1) var shadow_sampler: sampler_comparison;
-
-@if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
-@if(!icicle_tier_t0) fn first_visible() -> u32 { return 0u; }
-
-struct Varyings {
-  @builtin(position) @invariant clip: vec4f,
-  @location(0) world: vec3f,
-  @location(1) normal: vec3f,
-  @location(2) tangent: vec4f,
-  @location(3) uv: vec2f,
-  @location(4) color: vec4f,
-  @location(5) @interpolate(flat) slot: u32,
-  @location(6) @interpolate(flat) material: u32,
-  @location(7) uv1: vec2f,
-  @location(8) @interpolate(flat) vis_id: u32,
-}
-
-fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
-  let r0 = world[0].xyz;
-  let r1 = world[1].xyz;
-  let r2 = world[2].xyz;
-  let cofactor = vec3f(dot(cross(r1, r2), n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
-  return normalize(cofactor) * sign(dot(r0, cross(r1, r2)));
-}
-
-fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
-  var out: Varyings;
-  let vis_idx = first_visible() + instance_index;
-  let entry = visible[vis_idx];
-  let c = cluster(&geometry, entry.y);
-  let tri = vertex_index / 3u;
-  if (tri >= c.triangle_count) { return out; }
-  let inst = instances[entry.x];
-  let corner = cluster_vertex(&geometry, c, vertex_index);
-  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
-  let deformed = vbases.x + corner;
-  let unchanged = vbases.y + corner;
-  let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
-  out.clip = clip_from_world * vec4f(world, 1.0);
-  out.world = world;
-  out.normal = world_normal(normal(&geometry, deformed), inst.world);
-  let t = tangent(&geometry, deformed);
-  out.tangent = vec4f(vec4f(t.xyz, 0.0) * inst.world, t.w);
-  out.uv = uv(&geometry, unchanged);
-  out.uv1 = uv1(&geometry, unchanged);
-  out.color = color(&geometry, unchanged);
-  out.slot = entry.x;
-  out.material = inst.material;
-  out.vis_id = ((vis_idx << 7u) | tri) + 1u;
-  return out;
-}
-
-fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
-  let entry = visible[first_visible() + instance_index];
-  let inst = instances[entry.x];
-  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
-  let v = vbases.x + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
-  return world_normal(outline_direction(&geometry, v), inst.world);
-}
-
-fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
-  set_time(view.frame.x);
-  let n = select(-in.normal, in.normal, front);
-  let g = view.frame.z;
-  return SurfaceInput(
-    in.world,
-    n,
-    in.tangent,
-    in.uv,
-    dpdx(in.uv) * g,
-    dpdy(in.uv) * g,
-    in.uv1,
-    dpdx(in.uv1) * g,
-    dpdy(in.uv1) * g,
-    in.color,
-    in.slot,
-    front,
-  );
-}
-
-/** How much sun reaches \`world\`. */
-fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
-}
-`;
-
-const visViewMode = /* wgsl */ `
-import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context};
-import icicle::pbr::{Surface, direct, indirect};
-
-${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
-const wireframe_base = vec3f(0.05);
-
-fn neutral_lit(
-  input: SurfaceInput,
-  v: vec3f,
-  sky: vec3f,
-  ground: vec3f,
-  sun_dir: vec3f,
-  sun_col: vec3f,
-  shadow_factor: f32,
-) -> vec3f {
-  let n = normalize(input.normal);
-  let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
-  set_hemisphere(sky, ground);
-  set_gi_context(input.position, n, v);
-  let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);
-  return indirect(s, v) + direct(s, sun, v);
-}
-`;
-
-const alphaTest = /* wgsl */ `
-@if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
-  let h = header(&materials, material);
-  if (model::coverage(params::load(&materials, h.params), input) < h.alpha_cutoff) { discard; }
-}
-@if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
-`;
-
 const visRasterEntry = /* wgsl */ `
-import icicle_vis::draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_draw::{view, materials, vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 ${alphaTest}
@@ -173,85 +37,6 @@ ${alphaTest}
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) u32 {
   alpha_test(surface_input(in, front), in.material);
   return in.vis_id;
-}
-`;
-
-const visShadowEntry = /* wgsl */ `
-import icicle_vis::draw::{view, materials, vertex, surface_input, Varyings};
-import icicle_material_table::header;
-import icicle::shading::SurfaceInput;
-${alphaTest}
-
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  return vertex(v, i, view.light_clip_from_world);
-}
-
-@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) {
-  alpha_test(surface_input(in, front), in.material);
-}
-`;
-
-const visOutlineEntry = /* wgsl */ `
-import icicle_vis::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
-import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::{set_hemisphere, set_gi_context};
-import icicle_vis::view_mode::{mode_unlit, mode_lighting, neutral_lit};
-${alphaTest}
-
-fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
-  set_gi_context(input.position, normalize(input.normal), v);
-  let sun = LightSample(
-    normalize(view.sun_direction.xyz),
-    view.sun_color.rgb,
-    sun_shadow(input.position, input.normal),
-    light_directional,
-  );
-  return model::indirect(s, v) + model::direct(s, sun, v);
-}
-
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  var out = vertex(v, i, view.clip_from_world);
-  if (out.clip.w == 0.0) { return out; }
-  let p = params::load(&materials, header(&materials, out.material).params);
-  let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);
-  let extent = model::outline_extent(p, input);
-  let n = outward(v, i);
-  if (extent.space == outline_world) {
-    out.world += n * extent.width;
-    out.clip = view.clip_from_world * vec4f(out.world, 1.0);
-  } else if (extent.space == outline_screen) {
-    let aspect = vec2f(view.frame.y, 1.0);
-    let toward = (view.clip_from_world * vec4f(n, 0.0)).xy * aspect;
-    if (any(toward != vec2f(0.0))) {
-      let offset = normalize(toward) / aspect * 2.0 * extent.width * out.clip.w;
-      out.clip += vec4f(offset, 0.0, 0.0);
-    }
-  }
-  return out;
-}
-
-struct Outline {
-  @location(0) color: vec4f,
-  @location(1) id: u32,
-}
-
-@fragment fn fs(in: Varyings) -> Outline {
-  let input = surface_input(in, true);
-  alpha_test(input, in.material);
-  let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
-  let v = normalize(view.camera.xyz - in.world);
-  let mode = view.mode.x;
-  var color: vec3f;
-  if (mode == mode_unlit) {
-    color = model::outline_color(s, vec3f(1.0), v).rgb;
-  } else if (mode == mode_lighting) {
-    color = neutral_lit(input, v, view.sky.rgb, view.ground.rgb, view.sun_direction.xyz, view.sun_color.rgb, sun_shadow(input.position, input.normal));
-  } else {
-    color = model::outline_color(s, shade(s, input, v), v).rgb;
-  }
-  return Outline(vec4f(color, 1.0), in.slot + 1u);
 }
 `;
 
@@ -332,11 +117,11 @@ import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 import icicle_barycentrics::calc_bary_deriv;
-import icicle_view::{View, cascade_shadow};
+import icicle_draw::{view, world_normal, sun_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
 import icicle::frame::set_time;
-import icicle_vis::view_mode::{
+import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, wireframe_base, neutral_lit,
 };
 
@@ -345,7 +130,6 @@ struct ResolveBin {
   info: vec4u,
 }
 
-@group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> bin_cfg: ResolveBin;
 @group(0) @binding(2) var<storage, read> geometry: array<u32>;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
@@ -357,34 +141,7 @@ struct ResolveBin {
 @group(0) @binding(9) var scene_normal: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var scene_id: texture_storage_2d<r32uint, write>;
 
-@group(2) @binding(0) var shadow_map: texture_depth_2d_array;
-@group(2) @binding(1) var shadow_sampler: sampler_comparison;
-
-fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
-  let r0 = world[0].xyz;
-  let r1 = world[1].xyz;
-  let r2 = world[2].xyz;
-  let cofactor = vec3f(dot(cross(r1, r2), n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
-  return normalize(cofactor) * sign(dot(r0, cross(r1, r2)));
-}
-
-/** How much sun reaches \`world\`. */
-fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
-}
-
-fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
-  set_gi_context(input.position, normalize(input.normal), v);
-  let sun = LightSample(
-    normalize(view.sun_direction.xyz),
-    view.sun_color.rgb,
-    sun_shadow(input.position, input.normal),
-    light_directional,
-  );
-  return model::indirect(s, v) + model::direct(s, sun, v);
-}
-
+${shade}
 @compute @workgroup_size(8, 8) fn resolve(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_id) lid: vec3u,
@@ -512,19 +269,12 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 
 function visLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
   const modules: Record<string, string> = {
-    "./draw.wesl": visDraw,
-    "./view_mode.wesl": visViewMode,
     "./classify.wesl": classifyTilesShader,
   };
   for (const model of models) {
     const id = snakeCase(model.id);
-    const imports = `import ${model.shader.module} as model;\nimport ${model.params.name} as params;\n`;
-    modules[`./raster/${id}.wesl`] = `${imports}${visRasterEntry}`;
-    modules[`./shadow/${id}.wesl`] = `${imports}${visShadowEntry}`;
-    modules[`./resolve/${id}.wesl`] = `${imports}${resolveEntry}`;
-    if (model.functions.includes("outline_extent") && model.functions.includes("outline_color")) {
-      modules[`./outline/${id}.wesl`] = `${imports}${visOutlineEntry}`;
-    }
+    modules[`./raster/${id}.wesl`] = modelEntry(model, visRasterEntry);
+    modules[`./resolve/${id}.wesl`] = modelEntry(model, resolveEntry);
   }
   return { name: "icicle_vis", edition: "2026_pre", modules };
 }
@@ -564,12 +314,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       outline: "icicle.visOutline",
     },
     libraries: (models) => [barycentricsLibrary, visLibrary(models)],
-    entries: {
-      raster: "icicle_vis::raster",
-      shadow: "icicle_vis::shadow",
-      outline: "icicle_vis::outline",
+    raster: {
+      entries: "icicle_vis::raster",
+      conditions: { icicle_vis_id: true },
+      targets: { "icicle.visBuffer": "r32uint" },
     },
-    targets: { "icicle.visBuffer": "r32uint" },
     shadowStages: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
   });
   const { materials, link, linkModel, cull, shadow, raster, outline } = opaqueGeometry;
