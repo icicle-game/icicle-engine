@@ -13,6 +13,7 @@ import {
   Extract,
   type Field,
   GlobalTransform,
+  logger,
   MorphWeights,
   type ObjectResource,
   type Optional,
@@ -108,13 +109,17 @@ const terms = [read(GlobalTransform), read(MeshRenderer), read(InheritedVisibili
 /** Targets Extract has placed every MeshRenderer in, and the Render Hiding version it placed them under. */
 const placed = new WeakMap<MeshExtractTarget, Optional<number>>();
 
+/** The Entities each target's Instance Pool had no room for, and why. */
+const refused = new WeakMap<MeshExtractTarget, Map<number, string>>();
+
 // Gaining or losing one moves the row to another Chunk, which the `changed` Queries below place again.
 const deforming = [Deformed, SkinnedMesh, MorphWeights];
 const instanceDeformed = 1;
 
 /**
  * Writes one Entity's records, first taking a slot per Section if its slot count does not match;
- * a deformed one draws from its exclusive region. One not `shown` gets no slots and no region.
+ * a deformed one draws from its exclusive region. One not `shown` gets no slots and no region, nor
+ * does one the Instance Pool has no room for, which goes into `full`.
  */
 function place(
   target: MeshExtractTarget,
@@ -124,6 +129,7 @@ function place(
   mesh: number,
   material: number,
   shown: boolean,
+  full: Map<number, string>,
   checkOverrides = true,
   checkDeforming = true,
 ): void {
@@ -136,13 +142,22 @@ function place(
       )
     : undefined;
   const count = resolved?.mesh.sections.length ?? 0;
+  if (full.size > 0) full.delete(entity);
   if (instances.slotsOf(entity)?.count !== count) {
     instances.free(entity);
-    if (count > 0) instances.allocate(entity, count);
+    try {
+      if (count > 0) instances.allocate(entity, count);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      full.set(entity, error.message);
+    }
   }
   const first = instances.slotsOf(entity)?.first;
   const deformed = checkDeforming && deforming.some((c) => entities.get(entity, c) !== undefined);
-  const region = resolved && deformed ? deformer?.place(entity, resolved.mesh) : undefined;
+  const region =
+    resolved && first !== undefined && deformed
+      ? deformer?.place(entity, resolved.mesh)
+      : undefined;
   if (region === undefined) deformer?.free(entity);
   if (!resolved || first === undefined) return;
   const { vertexBase, staticVertexBase, bounds } = resolved.mesh;
@@ -169,6 +184,7 @@ const extractMeshRenderers = defineSystem({
   on: Extract,
   params: {
     world: world(),
+    log: logger(),
     loaded: readMessages(AssetEvent),
     added: readMessages(added(MeshRenderer)),
     removed: readMessages(removed(MeshRenderer)),
@@ -184,6 +200,7 @@ const extractMeshRenderers = defineSystem({
   },
   run({
     world,
+    log,
     loaded,
     added,
     removed,
@@ -207,17 +224,28 @@ const extractMeshRenderers = defineSystem({
     const reload =
       [...loaded].length > 0 || !placed.has(target) || placed.get(target) !== hidden?.version;
     placed.set(target, hidden?.version);
+    const full = refused.get(target) ?? new Map<number, string>();
+    refused.set(target, full);
+    const warned = new Set(full.keys());
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) {
       target.instances.free(entity);
       target.deformer?.free(entity);
+      full.delete(entity);
+    }
+    const placeEntity = (entity: number): void => {
+      const row = all.get(entity);
+      if (!row) return;
+      const [g, m, v] = row;
+      place(target, world, entity, g.matrix, m.mesh, m.material, drawn(v, hidden, entity), full);
+    };
+    // Room may have come free since; the first that still has none ends the tries.
+    for (const entity of warned) {
+      placeEntity(entity);
+      if (full.has(entity)) break;
     }
     for (const { entity } of [...added, ...tagged, ...untagged, ...overridden, ...restored]) {
-      const row = all.get(entity);
-      if (row) {
-        const [g, m, v] = row;
-        place(target, world, entity, g.matrix, m.mesh, m.material, drawn(v, hidden, entity));
-      }
+      placeEntity(entity);
     }
     const done = new Set<Chunk>();
     const placeChunk = (chunk: Chunk, from: number, to: number): void => {
@@ -248,6 +276,7 @@ const extractMeshRenderers = defineSystem({
           mesh,
           material,
           drawn({ state }, hidden, entity),
+          full,
           checkOverrides,
           checkDeforming,
         );
@@ -278,6 +307,13 @@ const extractMeshRenderers = defineSystem({
         }
       }
     });
+    const entities = [...full.keys()].filter((entity) => !warned.has(entity));
+    if (entities.length > 0) {
+      const reason = full.get(entities[0] as number) as string;
+      const who =
+        entities.length === 1 ? "1 MeshRenderer is" : `${entities.length} MeshRenderers are`;
+      log.warn(`${who} not drawn: ${reason}`, { entities: entities.slice(0, 16), reason });
+    }
     target.instances.upload(target.session);
   },
 });

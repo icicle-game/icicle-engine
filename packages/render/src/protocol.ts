@@ -31,7 +31,7 @@ export interface AssetPlacement {
   /** A downgraded Texture's edge length, and its own. */
   readonly size?: Optional<number>;
   readonly from?: Optional<number>;
-  /** Why it is downgraded or refused. */
+  /** Why it is downgraded or refused, or a Mesh is resident without all of its Mesh SDFs. */
   readonly reason?: Optional<string>;
 }
 

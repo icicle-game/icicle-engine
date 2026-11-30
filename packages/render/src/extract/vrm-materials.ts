@@ -126,8 +126,9 @@ function blendRoot(
   });
   const of = clones.get(root) ?? new Map<AssetHandle, AssetHandle>();
   for (const ref of new Set(data.expressions.flatMap((e) => movesOf(e).map((b) => b.material)))) {
-    const material = assets.load(ref);
-    const base = assets.get(material) as Optional<Material>;
+    // The Meshes that draw with it load it; one released stays released.
+    const material = assets.lookup(ref);
+    const base = material && (assets.get(material) as Optional<Material>);
     if (!base) continue;
     const next = blend(base, binds.get(ref) ?? []);
     const clone = of.get(material);

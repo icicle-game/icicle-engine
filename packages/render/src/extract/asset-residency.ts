@@ -28,6 +28,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import type { PageFeedbackSink } from "../cull/cluster-cull.ts";
 import { deformData } from "../deform/deformer.ts";
 import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
@@ -45,7 +46,12 @@ import {
   texturePageGroupKey,
 } from "../textures/texture-pages.ts";
 import type { TextureTable, TextureTableEntry } from "../textures/texture-table.ts";
-import { RenderAssetsPlugin } from "./asset-kinds.ts";
+import {
+  MaterialAssetKind,
+  MeshAssetKind,
+  RenderAssetsPlugin,
+  TextureAssetKind,
+} from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
 import {
   liveRenderer,
@@ -53,6 +59,12 @@ import {
   type RenderFeatureContext,
   RenderPlugin,
 } from "./render-plugin.ts";
+import {
+  type AssetEvents,
+  type Placement,
+  Placements,
+  type ResidentKind,
+} from "./resident-kinds.ts";
 
 export type { AssetPlacement, GeometryStreamingStats, ResidencyReport };
 
@@ -70,11 +82,12 @@ export interface ResidentMesh {
  * Materials in each Material Table fed to it.
  */
 export interface AssetResidency {
+  /** The Asset Kinds it makes resident; on a new GPU device, Assets of them are read again. */
+  readonly kinds: readonly string[];
   readonly geometry: GeometryPool;
-  /** On-demand Virtual Geometry page streamer; present on the engine's asset residency. */
-  readonly streamer?: Optional<GeometryStreamer>;
-  /** Resident Mesh SDF pool; present on the engine's asset residency. */
-  readonly meshSdf?: Optional<MeshSdfPool>;
+  readonly meshSdf: MeshSdfPool;
+  /** Where GPU culling reports which pages of streamed Meshes it needs; without it, none stream in. */
+  readonly feedbackSink?: Optional<PageFeedbackSink>;
   /** Undefined while the Mesh is not resident. */
   mesh(mesh: AssetHandle): Optional<ResidentMesh>;
   /** The Texture Handle a Texture samples through, white until it is resident; 0 for none. */
@@ -86,18 +99,14 @@ export interface AssetResidency {
    */
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number>;
   /**
-   * Makes resident the Assets that took effect this Step, in request order; a released one gives
-   * back what it held. One with no room within the device's limits and the Residency Budgets is
-   * resident a Size Tier down or not at all, writing a `warn` to `log`; the Asset stays as it is.
+   * Runs in each Extract. Makes resident the Assets that took effect this Step, in request order; a
+   * released one gives back what it held. One with no room within the device's limits and the
+   * Residency Budgets is resident a Size Tier down, in part or not at all, writing a `warn` to
+   * `log`; the Asset stays as it is.
    */
-  apply(
-    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
-    log?: Logger,
-  ): void;
-  /** Runs synchronous Extract-stage streaming maintenance (retire + LRU evict + mount ready pages). */
-  tick?(): void;
-  /** Runs immediately after a frame's GPU commands are submitted to start non-blocking feedback readback. */
-  afterRender?(): void;
+  beginFrame(events: AssetEvents, log?: Logger): void;
+  /** Runs once the frame's GPU commands are submitted. */
+  endFrame?(): void;
   /** Cleans up GPU readback resources (e.g. when replaced on device loss). */
   dispose?(): void;
   /** What it holds, for `render.residency`; without it, that method fails with `icicle.bad_state`. */
@@ -130,232 +139,182 @@ export function createAssetResidency(options: AssetResidencyOptions): AssetResid
   return new Residency(options);
 }
 
-class Residency implements AssetResidency {
+class Meshes implements ResidentKind {
+  readonly id = MeshAssetKind.id;
   readonly geometry: GeometryPool;
+  readonly sdf: MeshSdfPool;
   readonly streamer: GeometryStreamer;
-  readonly meshSdf: MeshSdfPool;
-  readonly #options: AssetResidencyOptions;
-  readonly #textures = new Map<AssetHandle, TextureTableEntry>();
-  readonly #meshes = new Map<AssetHandle, ResidentMesh>();
-  /** Resident Materials, texture params by their canonical reference. */
-  readonly #materials = new Map<AssetHandle, Material>();
-  /** Each Material Table's slots by Material. */
-  readonly #tables = new Map<MaterialTable, Map<AssetHandle, number>>();
-  readonly #placements = new Map<AssetHandle, AssetPlacement>();
+  readonly resident = new Map<AssetHandle, ResidentMesh>();
+  readonly #assets: AssetStore;
+  /** The batch's Meshes with their deform streams, computed once. */
+  readonly #prepared = new Map<AssetHandle, MeshData>();
 
-  constructor(options: AssetResidencyOptions) {
-    this.#options = options;
-    this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
+  constructor({ session, assets, budgets, onStreamingWorkReady }: AssetResidencyOptions) {
+    this.#assets = assets;
+    this.geometry = new GeometryPool(session, { budget: budgets?.geometry });
+    this.sdf = new MeshSdfPool(session);
     this.streamer = new GeometryStreamer({
-      session: options.session,
+      session,
       geometry: this.geometry,
-      readChunk: (handle, chunkId) => options.assets.readChunk(handle, chunkId),
-      onWorkReady: options.onStreamingWorkReady,
+      readChunk: (handle, chunkId) => assets.readChunk(handle, chunkId),
+      onWorkReady: onStreamingWorkReady,
     });
-    this.meshSdf = new MeshSdfPool(options.session);
-    if (options.budgets) options.pages.budgets = options.budgets;
-    options.pages.onRepack = (moves) => {
-      options.textures.move(moves);
-      for (const [asset, entry] of this.#textures) {
+  }
+
+  /** Runs `place`, growing the Geometry Pool at most once, up front, for the Meshes `events` load. */
+  batch(events: AssetEvents, place: () => void): void {
+    for (const { asset, event } of events) {
+      if (event === "released" || event === "failed" || this.#prepared.has(asset)) continue;
+      if (!this.#assets.info(asset).ref.startsWith(`${this.id}:`)) continue;
+      const baked = this.#assets.get(asset) as Optional<BakedMesh>;
+      if (!baked?.positions) continue;
+      const deform = deformData(baked);
+      this.#prepared.set(asset, deform ? { ...baked, deform } : baked);
+    }
+    const reserve = this.#prepared.size > 1 ? this.#prepared.values() : undefined;
+    try {
+      this.geometry.batch(place, { reserve });
+    } finally {
+      this.#prepared.clear();
+    }
+  }
+
+  place(asset: AssetHandle, _ref: string, data: unknown): Placement {
+    this.remove(asset);
+    const baked = data as BakedMesh;
+    // The Mesh's decode requested them; one released since stays released.
+    const materials = baked.sections.map((s) => this.#assets.lookup(s.material) ?? 0);
+    const mesh = this.geometry.add(this.#prepared.get(asset) ?? baked);
+    if (mesh.streaming) this.streamer.registerMesh(asset, mesh);
+    let reason: Optional<string>;
+    const sdfIds = baked.sections.map((_, i) => {
+      try {
+        return this.sdf.add(baked.sdfs?.[i] ?? null, mesh.aabb);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        reason ??= error.message;
+        return 0;
+      }
+    });
+    this.resident.set(asset, { mesh, materials, sdfIds });
+    this.#assets.replace(asset, mesh);
+    return { placement: "resident", ...(reason !== undefined && { reason }) };
+  }
+
+  remove(asset: AssetHandle): void {
+    const old = this.resident.get(asset);
+    if (!old) return;
+    this.streamer.unregisterMesh(asset);
+    this.geometry.release(old.mesh);
+    for (const sdfId of old.sdfIds ?? []) this.sdf.release(sdfId);
+    this.resident.delete(asset);
+  }
+}
+
+class Textures implements ResidentKind {
+  readonly id = TextureAssetKind.id;
+  /** Where each resident Texture is, which a repack moves. */
+  readonly resident = new Map<AssetHandle, TextureTableEntry>();
+  readonly #assets: AssetStore;
+  readonly #pages: TexturePages;
+  readonly #table: TextureTable;
+
+  constructor({ assets, pages, textures, budgets }: AssetResidencyOptions) {
+    this.#assets = assets;
+    this.#pages = pages;
+    this.#table = textures;
+    if (budgets) pages.budgets = budgets;
+    pages.onRepack = (moves) => {
+      textures.move(moves);
+      for (const [asset, entry] of this.resident) {
         const to = moves.get(entry);
         if (!to) continue;
-        this.#textures.set(asset, to);
-        options.assets.replace(asset, to);
+        this.resident.set(asset, to);
+        assets.replace(asset, to);
       }
     };
   }
 
-  mesh(mesh: AssetHandle): Optional<ResidentMesh> {
-    return this.#meshes.get(mesh);
+  place(asset: AssetHandle, ref: string, data: unknown): Placement {
+    this.#free(asset);
+    const baked = data as BakedTexture;
+    const { entry, size, reason } = this.#add(baked);
+    this.#table.place(ref, entry);
+    this.resident.set(asset, entry);
+    this.#assets.replace(asset, entry);
+    if (reason === undefined) return { placement: "resident" };
+    return { placement: "downgraded", size, from: baked.width, reason };
   }
 
-  textureHandle(texture: AssetHandle): number {
-    const { assets, textures } = this.#options;
-    return texture === 0 ? 0 : textures.handleOf(assets.info(texture).ref);
+  remove(asset: AssetHandle, ref: string, released: boolean): void {
+    this.#free(asset);
+    this.#table.place(ref, released ? this.#pages.white : this.#pages.magenta);
   }
 
-  tick(): void {
-    this.streamer.tick();
+  #free(asset: AssetHandle): void {
+    const old = this.resident.get(asset);
+    if (old) this.#pages.remove(old);
+    this.resident.delete(asset);
   }
 
-  afterRender(): void {
-    this.streamer.onSubmitted();
+  /** A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits. */
+  #add(baked: BakedTexture): { entry: TextureTableEntry; size: number; reason: Optional<string> } {
+    let placed = baked;
+    let why: Optional<RangeError>;
+    for (;;) {
+      try {
+        const entry = this.#pages.add(placed);
+        return { entry, size: placed.width, reason: why?.message };
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        why ??= error;
+        if (placed.usage !== "wrap" || placed.levels.length < 2) throw why;
+        const [width, height] = [placed.width >> 1, placed.height >> 1];
+        placed = { ...placed, width, height, levels: placed.levels.slice(1) };
+      }
+    }
+  }
+}
+
+class Materials implements ResidentKind {
+  readonly id = MaterialAssetKind.id;
+  readonly #assets: AssetStore;
+  readonly #resident = new Map<AssetHandle, Material>();
+  /** Each Material Table's slots by Material. */
+  readonly #tables = new Map<MaterialTable, Map<AssetHandle, number>>();
+
+  constructor({ assets }: AssetResidencyOptions) {
+    this.#assets = assets;
   }
 
-  dispose(): void {
-    this.streamer.dispose();
-  }
-
-  report(): ResidencyReport {
-    const groups = [...this.#options.pages.stats()];
-    // Where a Texture is comes from its entry, which a repack moves.
-    const assets = [...this.#placements].map(([asset, { ref, placement, ...why }]) => {
-      const entry = this.#textures.get(asset);
-      if (!entry) return { ref, placement, ...why };
-      const group = (groups[entry.group] as TexturePageGroupStats).key;
-      return { ref, placement, group, layer: entry.layer, ...why };
-    });
-    assets.sort((a, b) => (a.ref < b.ref ? -1 : 1));
-    const streaming = this.streamer.stats();
-    return {
-      groups,
-      geometry: this.geometry.stats(),
-      ...(streaming.pages.total > 0 && { streaming }),
-      assets,
-    };
-  }
-
-  addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number> {
+  addTable(table: MaterialTable): (material: AssetHandle) => Optional<number> {
     const slots = new Map<AssetHandle, number>();
     this.#tables.set(table, slots);
-    for (const [asset, material] of this.#materials) this.#write(table, slots, asset, material);
+    for (const [asset, material] of this.#resident) this.#write(table, slots, asset, material);
     return (material) => slots.get(material);
   }
 
-  apply(
-    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
-    log?: Logger,
-  ): void {
-    const { assets, pages, textures } = this.#options;
-    // Prepare batch MeshData (computing deform streams once) so GeometryPool grows at most once up front.
-    const prepared = new Map<AssetHandle, MeshData>();
-    for (const { asset, event } of events) {
-      if (event === "released" || event === "failed") continue;
-      if (!assets.info(asset).ref.startsWith("icicle.mesh:")) continue;
-      const baked = assets.get(asset) as Optional<BakedMesh>;
-      if (!baked?.positions || prepared.has(asset)) continue;
-      const deform = deformData(baked);
-      prepared.set(asset, deform ? { ...baked, deform } : baked);
+  place(asset: AssetHandle, _ref: string, data: unknown): Placement {
+    const material = this.#canonical(data as Material);
+    this.#resident.set(asset, material);
+    for (const [table, slots] of this.#tables) this.#write(table, slots, asset, material);
+    return { placement: "resident" };
+  }
+
+  remove(asset: AssetHandle): void {
+    this.#resident.delete(asset);
+    for (const [table, slots] of this.#tables) this.#write(table, slots, asset, undefined);
+  }
+
+  /** The Material with its texture params by their canonical reference, as Textures are placed. */
+  #canonical(material: Material): Material {
+    const params: Record<string, unknown> = { ...material.params };
+    for (const [name, value] of Object.entries(params)) {
+      if (typeof value === "string" && value.startsWith(`${TextureAssetKind.id}:`)) {
+        params[name] = this.#assets.canonical(value);
+      }
     }
-    this.geometry.batch(
-      () => {
-        for (const { asset, event } of events) {
-          const { ref } = assets.info(asset);
-          // A released Asset gives its GPU storage back and, like one that failed, is drawn as not loaded.
-          const released = event === "released";
-          const failed = released || event === "failed";
-          const data = assets.get(asset);
-          switch (ref.slice(0, ref.indexOf(":"))) {
-            case "icicle.texture": {
-              const old = this.#textures.get(asset);
-              if (old) pages.remove(old);
-              this.#textures.delete(asset);
-              if (failed) {
-                textures.place(ref, released ? pages.white : pages.magenta);
-                this.#placements.set(asset, { ref, placement: "placeholder" });
-                break;
-              }
-              const baked = data as BakedTexture;
-              let placed = baked;
-              let entry: Optional<TextureTableEntry>;
-              let reason = "";
-              // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
-              for (;;) {
-                try {
-                  entry = pages.add(placed);
-                  break;
-                } catch (error) {
-                  if (!(error instanceof RangeError)) throw error;
-                  reason ||= error.message;
-                  if (placed.usage !== "wrap" || placed.levels.length < 2) break;
-                  const [width, height] = [placed.width >> 1, placed.height >> 1];
-                  placed = { ...placed, width, height, levels: placed.levels.slice(1) };
-                }
-              }
-              if (!entry) {
-                // The Asset stays ready; only the GPU has no room for it.
-                textures.place(ref, pages.magenta);
-                log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
-                this.#placements.set(asset, { ref, placement: "refused", reason });
-                break;
-              }
-              if (placed !== baked) {
-                const [size, from] = [placed.width, baked.width];
-                log?.warn(
-                  `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
-                  { ref, size, from, reason },
-                );
-                this.#placements.set(asset, { ref, placement: "downgraded", size, from, reason });
-              } else this.#placements.set(asset, { ref, placement: "resident" });
-              textures.place(ref, entry);
-              this.#textures.set(asset, entry);
-              assets.replace(asset, entry);
-              break;
-            }
-            case "icicle.mesh": {
-              const old = this.#meshes.get(asset);
-              if (old) {
-                this.streamer.unregisterMesh(asset);
-                this.geometry.release(old.mesh);
-                for (const sdfId of old.sdfIds ?? []) this.meshSdf.release(sdfId);
-              }
-              this.#meshes.delete(asset);
-              if (failed) {
-                this.#placements.set(asset, { ref, placement: "placeholder" });
-                break;
-              }
-              const baked = data as BakedMesh;
-              let mesh: GeometryMesh;
-              try {
-                mesh = this.geometry.add(prepared.get(asset) ?? baked);
-              } catch (error) {
-                if (!(error instanceof RangeError)) throw error;
-                // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
-                const reason = error.message;
-                log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
-                this.#placements.set(asset, { ref, placement: "refused", reason });
-                break;
-              }
-              if (mesh.streaming) this.streamer.registerMesh(asset, mesh);
-              const sdfIds = baked.sections.map((_, i) => {
-                try {
-                  return this.meshSdf.add(baked.sdfs?.[i] ?? null, mesh.aabb);
-                } catch {
-                  return 0;
-                }
-              });
-              this.#placements.set(asset, { ref, placement: "resident" });
-              // Already requested by the Mesh's decode, so these only look the Handles up.
-              const defaults = baked.sections.map((s) => assets.load(s.material));
-              this.#meshes.set(asset, { mesh, materials: defaults, sdfIds });
-              assets.replace(asset, mesh);
-              break;
-            }
-            case "icicle.material": {
-              let resident: Optional<Material>;
-              this.#placements.set(asset, {
-                ref,
-                placement: failed ? "placeholder" : "resident",
-              });
-              if (failed) this.#materials.delete(asset);
-              else {
-                // Texture params refer to Textures by their canonical reference, as they are placed.
-                const material = data as Material;
-                let params = material.params;
-                let changed = false;
-                for (const [name, value] of Object.entries(material.params)) {
-                  if (typeof value === "string" && value.startsWith("icicle.texture:")) {
-                    const canonical = assets.canonical(value);
-                    if (canonical !== value) {
-                      if (!changed) {
-                        params = { ...material.params };
-                        changed = true;
-                      }
-                      (params as Record<string, unknown>)[name] = canonical;
-                    }
-                  }
-                }
-                resident = changed ? { ...material, params } : material;
-                this.#materials.set(asset, resident);
-              }
-              for (const [table, slots] of this.#tables) this.#write(table, slots, asset, resident);
-              break;
-            }
-          }
-        }
-      },
-      prepared.size > 1 ? { reserve: prepared.values() } : undefined,
-    );
+    return { ...material, params };
   }
 
   /** Puts the Material in the table if it takes part there, else takes it out. */
@@ -373,6 +332,86 @@ class Residency implements AssetResidency {
       table.remove(slot);
       slots.delete(asset);
     }
+  }
+}
+
+class Residency implements AssetResidency {
+  readonly #options: AssetResidencyOptions;
+  readonly #meshes: Meshes;
+  readonly #textures: Textures;
+  readonly #materials: Materials;
+  readonly #placements: Placements;
+
+  constructor(options: AssetResidencyOptions) {
+    this.#options = options;
+    this.#meshes = new Meshes(options);
+    this.#textures = new Textures(options);
+    this.#materials = new Materials(options);
+    this.#placements = new Placements(options.assets, [
+      this.#meshes,
+      this.#textures,
+      this.#materials,
+    ]);
+  }
+
+  get kinds(): readonly string[] {
+    return this.#placements.kinds;
+  }
+
+  get geometry(): GeometryPool {
+    return this.#meshes.geometry;
+  }
+
+  get meshSdf(): MeshSdfPool {
+    return this.#meshes.sdf;
+  }
+
+  get feedbackSink(): PageFeedbackSink {
+    return this.#meshes.streamer;
+  }
+
+  mesh(mesh: AssetHandle): Optional<ResidentMesh> {
+    return this.#meshes.resident.get(mesh);
+  }
+
+  textureHandle(texture: AssetHandle): number {
+    const { assets, textures } = this.#options;
+    return texture === 0 ? 0 : textures.handleOf(assets.info(texture).ref);
+  }
+
+  addMaterialTable(table: MaterialTable): (material: AssetHandle) => Optional<number> {
+    return this.#materials.addTable(table);
+  }
+
+  beginFrame(events: AssetEvents, log?: Logger): void {
+    this.#meshes.batch(events, () => this.#placements.apply(events, log));
+    this.#meshes.streamer.tick();
+  }
+
+  endFrame(): void {
+    this.#meshes.streamer.onSubmitted();
+  }
+
+  dispose(): void {
+    this.#meshes.streamer.dispose();
+  }
+
+  report(): ResidencyReport {
+    const groups = [...this.#options.pages.stats()];
+    const assets = [...this.#placements].map(([asset, { ref, placement, ...why }]) => {
+      const entry = this.#textures.resident.get(asset);
+      if (!entry) return { ref, placement, ...why };
+      const group = (groups[entry.group] as TexturePageGroupStats).key;
+      return { ref, placement, group, layer: entry.layer, ...why };
+    });
+    assets.sort((a, b) => (a.ref < b.ref ? -1 : 1));
+    const streaming = this.#meshes.streamer.stats();
+    return {
+      groups,
+      geometry: this.geometry.stats(),
+      ...(streaming.pages.total > 0 && { streaming }),
+      assets,
+    };
   }
 }
 
@@ -446,9 +485,8 @@ const applyAssets = defineSystem({
           log.warn(`${ref} was released while it still has ${who}.`, { ref, referrers: count });
         }
       }
-      residency?.apply(events, log);
     }
-    residency?.tick?.();
+    residency?.beginFrame(events, log);
   },
 });
 
@@ -458,11 +496,9 @@ const afterRenderAssets = defineSystem({
   after: ["icicle.render.frame"],
   params: { world: world() },
   run({ world }) {
-    world.resource(AssetResidency)?.afterRender?.();
+    world.resource(AssetResidency)?.endFrame?.();
   },
 });
-
-const residentKinds = ["icicle.mesh:", "icicle.texture:", "icicle.material:"];
 
 /**
  * Makes `residency` hold every Asset that took effect, as on a new GPU device, reading each from its
@@ -473,7 +509,7 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
     assets
       .entries()
       .flatMap(({ handle, ref }) =>
-        residentKinds.some((k) => ref.startsWith(k)) &&
+        residency.kinds.includes(ref.slice(0, ref.indexOf(":"))) &&
         ["ready", "failed"].includes(assets.info(handle).state)
           ? [handle]
           : [],
@@ -502,7 +538,7 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
     assets.replace(asset, data);
     return { asset, event: "loaded" };
   });
-  residency.apply(events);
+  residency.beginFrame(events);
 }
 
 const bytesSchema = schema.object({
@@ -519,7 +555,7 @@ const streamSchema = schema.object({
 const residencyMethod = defineMethod({
   id: "render.residency",
   summary:
-    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh, Texture and Material whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
+    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh, Texture and Material whose load took effect: resident, with a reason when only in part, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
   effect: "read",
   params: schema.object({ ref: schema.optional(schema.string()) }),
   result: schema.object({

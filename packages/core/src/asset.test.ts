@@ -14,7 +14,7 @@ import {
   memoryAssetSource,
   NotFoundError,
 } from "./asset.ts";
-import { array, ComponentKind, defineComponent, jsonSchema } from "./component.ts";
+import { array, ComponentKind, defineComponent, type JsonObject, jsonSchema } from "./component.ts";
 import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
@@ -592,6 +592,45 @@ test("reread decodes a ready Asset's source again without changing the Asset or 
     pending: false,
   });
   expect(events).toEqual(["loaded 1"]);
+});
+
+test("reread leaves the Assets its decode refers to as they are: a released one stays released and a pending Release is not undone", async () => {
+  const pair: AssetKind<unknown> = {
+    id: "game.pair",
+    decode: (_, ctx) => [
+      ...["a", "b"].map((name) => ctx.load(`game.text:${name}.txt`)),
+      ctx.loadInline?.("game.note", { c: 1 }),
+    ],
+  };
+  const note: AssetKind<JsonObject> = {
+    id: "game.note",
+    decode: (bytes) => JSON.parse(new TextDecoder().decode(bytes)),
+    inline: (data) => data,
+  };
+  const { app, events } = await appWith(
+    memoryAssetSource("game.files", { pair: "", "a.txt": "a", "b.txt": "b" }),
+    pair,
+    note,
+  );
+  const assets = app.world.resource(AssetsResource) as AssetStore;
+  const handle = assets.load("game.pair:pair");
+  await assets.settled();
+  app.step(0);
+  await assets.settled();
+  app.step(0);
+  const [a, b, c] = assets.get(handle) as [number, number, number];
+  const state = () => [a, b, c].map((h) => assets.info(h).state);
+  expect(state()).toEqual(["ready", "ready", "ready"]);
+
+  for (const h of [a, c]) assets.release(assets.info(h).ref);
+  app.step(0);
+  assets.release("game.text:b.txt");
+  events.length = 0;
+  expect(await assets.reread(handle)).toEqual([a, b, c]);
+  await assets.settled();
+  app.step(0);
+  expect(events).toEqual([`released ${b}`]);
+  expect(state()).toEqual(["released", "released", "released"]);
 });
 
 test("an anonymous Asset holds the data it was created with, taking effect at the start of the next Step as a load does", async () => {

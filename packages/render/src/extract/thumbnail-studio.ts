@@ -131,7 +131,7 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
   let studio = studios.get(residency);
   if (studio) return studio;
   const { session, pages, textures } = renderer;
-  const instances = new InstancePool();
+  const instances = new InstancePool(session);
   const view: Studio["view"] = { views: [] };
   const forwardPlus = createForwardPlus({
     session,

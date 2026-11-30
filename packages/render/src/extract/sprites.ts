@@ -36,6 +36,7 @@ import {
   write,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import { GrowableBuffer, grownCapacity, storageRefusal } from "../pools/growable-buffer.ts";
 import { sortKey } from "../sprites/sort-key.ts";
 import { SortedSprites } from "../sprites/sorted-sprites.ts";
 import { uploadWords } from "../storage-words.ts";
@@ -211,8 +212,9 @@ export class Pool implements SpritePool {
   readonly #dirty = new Set<number>();
   readonly #before = new Uint32Array(recordWords);
   #reordered = true;
-  #buffers: { -readonly [K in keyof SpritePoolBuffers]?: GPUBuffer } = {};
-  /** The GPU Session `#buffers` live in. */
+  #records: Optional<GrowableBuffer>;
+  #order: { sorted?: GPUBuffer; segments?: GPUBuffer } = {};
+  /** The GPU Session the buffers live in. */
   #session: Optional<GpuSession>;
 
   get records(): Uint32Array {
@@ -281,19 +283,21 @@ export class Pool implements SpritePool {
   upload(session: GpuSession): SpritePoolBuffers {
     // A new GPU Session after a device loss gets every record again.
     if (session !== this.#session) {
-      this.#buffers = {};
+      const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+      this.#records = new GrowableBuffer(session, "icicle.spritePool", usage);
+      this.#order = {};
       this.#session = session;
       this.#reordered = true;
     }
-    const buffers = this.#buffers;
+    const storage = this.#records as GrowableBuffer;
     const records = this.records;
-    if (!buffers.records || buffers.records.size < records.byteLength) {
-      buffers.records?.destroy();
-      buffers.records = session.createBuffer({
-        label: "icicle.spritePool",
-        size: Math.max(16, this.#words.u32.byteLength),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
+    const grown = grownCapacity(
+      { bytes: storage.size },
+      { bytes: Math.max(recordBytes, records.byteLength) },
+      (c) => storageRefusal(session, "The Sprite Pool", [c.bytes]),
+    );
+    if (grown) {
+      storage.grow(grown.bytes);
       for (let slot = 0; slot < this.#entities.length; slot++) this.#dirty.add(slot);
     }
     const dirty = [...this.#dirty].sort((a, b) => a - b);
@@ -302,22 +306,23 @@ export class Pool implements SpritePool {
       let end = first + 1;
       while (dirty[++i] === end) end++;
       const run = records.subarray(first * recordWords, end * recordWords);
-      session.device.queue.writeBuffer(buffers.records, first * recordWords * 4, run);
+      session.device.queue.writeBuffer(storage.buffer, first * recordWords * 4, run);
     }
     this.#dirty.clear();
-    if (this.#reordered || !buffers.sorted || !buffers.segments) {
+    const order = this.#order;
+    if (this.#reordered || !order.sorted || !order.segments) {
       const { slots, segments } = this.sorted;
-      buffers.sorted = uploadWords(
+      order.sorted = uploadWords(
         session,
         "icicle.sortedSprites",
-        buffers.sorted,
+        order.sorted,
         new Uint32Array(slots),
       );
       const table = new Uint32Array(segments.flatMap((s) => [s.first, s.count]));
-      buffers.segments = uploadWords(session, "icicle.spriteSegments", buffers.segments, table);
+      order.segments = uploadWords(session, "icicle.spriteSegments", order.segments, table);
       this.#reordered = false;
     }
-    return { records: buffers.records, sorted: buffers.sorted, segments: buffers.segments };
+    return { records: storage.buffer, sorted: order.sorted, segments: order.segments };
   }
 }
 

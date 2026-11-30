@@ -159,6 +159,34 @@ test("a VRM root's clone of a Material moves its UV scale and offset from the Ma
   });
 });
 
+test("blending leaves a released Material released, and requests none nothing else loaded", async () => {
+  const { app, root, assets } = await started();
+  vrm.setExpression(app.world, root, "happy", 0.5);
+  app.step(0);
+  app.step(0);
+  assets.release(skin);
+  app.step(0);
+  app.step(0);
+  expect(assets.info(assets.lookup(skin) as number)).toMatchObject({
+    state: "released",
+    pending: false,
+  });
+
+  const model = JSON.stringify({
+    VRMC_vrm: { specVersion: "1.0", expressions: { preset: { happy } } },
+    nodes: [],
+    materials: ["icicle.material:other.imaterial"],
+  });
+  const other = await started("play", { "other.vrm": model, "other.imaterial": "" });
+  other.app.world.insert(other.root, VrmModel, {
+    vrm: other.app.assets.load("icicle.vrm:other.vrm"),
+  });
+  await other.assets.settled();
+  other.app.step(0);
+  other.app.step(0);
+  expect(other.assets.lookup("icicle.material:other.imaterial")).toBeUndefined();
+});
+
 /** A Scene whose one Entity, Body, draws with the skin. */
 const bodyScene = {
   format: "icicle.scene@1",

@@ -61,6 +61,33 @@ test("upload sends the changed records, and the sorted slots and segments only w
   session.device.destroy();
 });
 
+test("the records' buffer grows no bigger than the device allows a storage buffer, though the pool would double", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const app = createApp({ plugins: [SpritePlugin] });
+  await app.start();
+  const pool = app.world.resource(SpritePool) as SpritePool;
+  const spawn = () => void app.world.spawn([Sprite, {}], [Transform, {}]);
+  for (let i = 0; i < 2; i++) spawn();
+  app.step(0);
+  // Room for 3 records, so the pool of 2 cannot double for the third.
+  const bytes = 4 * (pool.records.length / 2);
+  const limits = { maxStorageBufferBindingSize: 3 * bytes, maxBufferSize: 3 * bytes };
+  const tight = { ...session, device: { limits, queue: session.device.queue } } as typeof session;
+  const two = pool.upload(tight).records;
+  spawn();
+  app.step(0);
+  const { records } = pool.upload(tight);
+  expect(records).not.toBe(two);
+  expect(records.size).toBe(3 * bytes);
+  expect(await read(session, records, pool.records.length)).toEqual([...pool.records]);
+  spawn();
+  app.step(0);
+  expect(() => pool.upload(tight)).toThrow(
+    `The Sprite Pool needs ${4 * bytes} bytes, more than the ${3 * bytes} the device allows a storage buffer.`,
+  );
+  session.device.destroy();
+});
+
 /** An App with every render Plugin and one 2D Camera. */
 async function start() {
   const app = createApp({

@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { GrowableBuffer } from "./growable-buffer.ts";
+import { GrowableBuffer, grownCapacity, storageRefusal } from "./growable-buffer.ts";
 import { RangeAllocator } from "./range-allocator.ts";
 
 /** One instance as the GPU reads it; an Entity with N Sections has N of them. */
@@ -191,6 +191,9 @@ export class InstancePool {
   readonly #slots = new Map<number, Slots>();
   // shortcut: freed ranges are never merged, so many multi-Section frees fragment; merge when that shows.
   readonly #space = new RangeAllocator({ merge: false });
+  readonly #session: Optional<GpuSession>;
+  /** Slots the arrays below have room for. */
+  #capacity = 0;
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
   #prevWorlds = new Float32Array(0);
   readonly #dirty = createDirtyBitset();
@@ -202,16 +205,26 @@ export class InstancePool {
   #records: Optional<GrowableBuffer>;
   #prevRecords: Optional<GrowableBuffer>;
 
-  #ensureCapacity(slot: number): void {
-    if (this.#words.u32.length < (slot + 1) * recordWords) {
-      const cap = 2 * (slot + 1);
-      const words = new Uint32Array(cap * recordWords);
-      words.set(this.#words.u32);
-      this.#words = { u32: words, f32: new Float32Array(words.buffer) };
-      const prev = new Float32Array(cap * prevWorldWords);
-      prev.set(this.#prevWorlds);
-      this.#prevWorlds = prev;
-    }
+  /** Takes no more than the device of `session`, when given, allows a storage buffer. */
+  constructor(session?: Optional<GpuSession>) {
+    this.#session = session;
+  }
+
+  /** Makes room for `slots`; throws a RangeError when the device does not allow it. */
+  #ensureCapacity(slots: number): void {
+    const grown = grownCapacity({ slots: this.#capacity }, { slots }, (c) =>
+      this.#session
+        ? storageRefusal(this.#session, "The Instance Pool", [c.slots * recordWords * 4])
+        : undefined,
+    );
+    if (!grown) return;
+    this.#capacity = grown.slots;
+    const words = new Uint32Array(grown.slots * recordWords);
+    words.set(this.#words.u32);
+    this.#words = { u32: words, f32: new Float32Array(words.buffer) };
+    const prev = new Float32Array(grown.slots * prevWorldWords);
+    prev.set(this.#prevWorlds);
+    this.#prevWorlds = prev;
   }
 
   #adjustClusters(material: number, delta: number): void {
@@ -275,8 +288,12 @@ export class InstancePool {
     return found;
   }
 
-  /** Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot. */
+  /**
+   * Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot.
+   * Throws a RangeError, taking none, when its device has no room for more.
+   */
   allocate(entity: number, count: number): number {
+    if (this.#space.fit(count) === undefined) this.#ensureCapacity(this.#space.end + count);
     const first = this.#space.allocate(count);
     for (let s = first; s < first + count; s++) {
       this.#entities[s] = entity;
@@ -298,15 +315,11 @@ export class InstancePool {
     const { u32 } = this.#words;
     for (let s = slots.first; s < slots.first + slots.count; s++) {
       const at = s * recordWords;
-      if (at + recordWords <= u32.length) {
-        const oldClusters = u32[at + 17] as number;
-        if (oldClusters > 0) this.#adjustClusters(u32[at + 18] as number, -oldClusters);
-        u32.fill(0, at, at + recordWords);
-      }
+      const oldClusters = u32[at + 17] as number;
+      if (oldClusters > 0) this.#adjustClusters(u32[at + 18] as number, -oldClusters);
+      u32.fill(0, at, at + recordWords);
       const prevAt = s * prevWorldWords;
-      if (prevAt + prevWorldWords <= this.#prevWorlds.length) {
-        this.#prevWorlds.fill(0, prevAt, prevAt + prevWorldWords);
-      }
+      this.#prevWorlds.fill(0, prevAt, prevAt + prevWorldWords);
       this.#freshSlots.delete(s);
       this.#stalePrevSlots.delete(s);
       markDirtyBit(this.#dirty, s);
@@ -333,17 +346,14 @@ export class InstancePool {
     const { f32 } = this.#words;
     for (const slot of this.#stalePrevSlots) {
       const at = slot * recordWords;
-      if (at + prevWorldWords <= f32.length) {
-        this.#prevWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
-        markDirtyBit(this.#prevDirty, slot);
-      }
+      this.#prevWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
+      markDirtyBit(this.#prevDirty, slot);
     }
     this.#stalePrevSlots.clear();
   }
 
   /** Sets a slot's record; the next `upload` sends it. */
   write(slot: number, record: InstanceRecord): void {
-    this.#ensureCapacity(slot);
     const { u32, f32 } = this.#words;
     const at = slot * recordWords;
     const oldClusters = u32[at + 17] as number;

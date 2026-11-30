@@ -520,7 +520,10 @@ export interface AssetStore extends Assets {
   >;
   /** Replaces a ready Asset's data in place, as an upload does to drop the CPU copy. */
   replace(handle: AssetHandle, data: unknown): void;
-  /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
+  /**
+   * Reads and decodes the Asset's source again, leaving it and the Assets it refers to as they are,
+   * as a new GPU device needs data an upload dropped.
+   */
   reread(handle: AssetHandle): Promise<unknown>;
   /**
    * Reads an auxiliary chunk emitted alongside `handle`'s source file, emitting no AssetEvent
@@ -1060,7 +1063,16 @@ export function createAssets(
       if (entry.path.startsWith("#")) return entry.data;
       // shortcut: a previewed Asset rereads its file, not the preview; hold the preview's data if a lost device must keep it.
       const [bytes] = await baked(entry);
-      return entry.kind.decode(bytes, makeContext(entry.path));
+      // The Assets it refers to are requested only if they never were: one released stays so.
+      const ctx = makeContext(entry.path);
+      return entry.kind.decode(bytes, {
+        ...ctx,
+        load: (ref) => store.lookup(ref) ?? ctx.load(ref),
+        loadInline(kind, json) {
+          const inline = decodeInlineAsset(registry, store.canonical, kind, json);
+          return store.lookup(inline.ref) ?? store.loadInline(inline);
+        },
+      });
     },
     async readChunk(handle, chunkId) {
       const entry = entryOf(handle);

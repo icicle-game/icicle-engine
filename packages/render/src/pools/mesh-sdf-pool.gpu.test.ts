@@ -256,7 +256,7 @@ test("AssetResidency populates MeshSdfPool and wires sdfId into InstancePool rec
 
     const residency = app.world.resource(AssetResidency);
     expect(residency).toBeDefined();
-    if (!residency?.meshSdf) return;
+    if (!residency) return;
     const resident = residency.mesh(meshHandle);
     expect(resident?.sdfIds).toHaveLength(1);
     const sdfId = resident?.sdfIds?.[0] ?? 0;

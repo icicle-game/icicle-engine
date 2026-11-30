@@ -658,6 +658,57 @@ test("a Texture past the device's layer limit is not resident and samples as mag
   await app.dispose();
 });
 
+test("placing a Mesh does not undo a Release of its Material asked for in the same Step", async () => {
+  const red = "icicle.material:red.imaterial";
+  const release = defineSystem({
+    id: "acme.release",
+    on: Update,
+    params: { world: world() },
+    run: ({ world }) => world.resource(AssetsResource)?.release(red),
+  });
+  const Release = definePlugin({ name: "acme.release", register: [release] });
+  const app = await start([AssetResidencyPlugin, Release]);
+  app.assets.load("icicle.mesh:crate.mesh");
+  await app.assets.settled();
+  app.step(0);
+  app.step(0);
+  const assets = app.world.resource(AssetsResource) as AssetStore;
+  expect(assets.info(assets.lookup(red) as number).state).toBe("released");
+  await app.dispose();
+});
+
+test("a Mesh whose Mesh SDFs have no room is drawn without them, warning and reporting why", async () => {
+  files["solid.mesh"] = encodeBakedMesh(crate);
+  const app = await start([InspectionPlugin, AssetResidencyPlugin]);
+  const residency = app.world.resource(AssetResidency) as AssetResidency;
+  const { cursor } = app.log.read();
+  const reason = "The Mesh SDF Pool needs 2 bytes, more than the 1 the device allows.";
+  // Every Section past the first finds the pool full.
+  const add = residency.meshSdf.add.bind(residency.meshSdf);
+  let added = 0;
+  residency.meshSdf.add = (...args) => {
+    if (added++ > 0) throw new RangeError(reason);
+    return add(...args);
+  };
+  const ref = "icicle.mesh:solid.mesh";
+  const mesh = app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+  const [first, ...rest] = residency.mesh(mesh)?.sdfIds ?? [];
+  expect(first).toBeGreaterThan(0);
+  expect(rest).toEqual([0, 0]);
+  const warnings = app.log.read({ since: cursor, level: "warn" }).records;
+  const ours = warnings.filter((r) => r.source === "icicle.assetResidency");
+  expect(ours.map((r) => [r.msg, r.data])).toEqual([
+    [`${ref} is resident only in part: ${reason}`, { ref, reason }],
+  ]);
+  const client = createInspectionClient(serveInspection(app));
+  expect((await client.call("render.residency", { ref })).assets).toEqual([
+    { ref, placement: "resident", reason },
+  ]);
+  await app.dispose();
+});
+
 /** A 1022×509 atlas image whose pixels tell where they are and which image they belong to. */
 function patterned(id: number): Uint8Array {
   const [width, height] = [1022, 509];
@@ -890,16 +941,18 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
           const assets = world.resource(AssetsResource) as AssetStore;
           const engine = createAssetResidency({ session, assets, pages, textures });
           return {
+            kinds: engine.kinds,
             geometry: engine.geometry,
+            meshSdf: engine.meshSdf,
             mesh: (mesh) => engine.mesh(mesh),
             textureHandle: (texture) => engine.textureHandle(texture),
             addMaterialTable(table) {
               fed.push(table);
               return engine.addMaterialTable(table);
             },
-            apply(events) {
+            beginFrame(events) {
               applied += events.length;
-              engine.apply(events);
+              engine.beginFrame(events);
             },
           };
         },

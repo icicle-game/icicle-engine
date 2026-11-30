@@ -8,6 +8,8 @@ Asset 的生命周期只由显式调用决定：`assets.load` 持有一个 Asset
 
 GPU 粒子池也受 Residency Budget（`icicle.particles` 的 `budget`）和设备上限约束，和 Geometry Pool 同一套规则：先翻倍，翻倍超限就只扩到够用，仍超限就拒绝。放不下的 ParticleSystem 整个不模拟也不画，按 Entity 和 VFX Effect 的代数写一条 App 日志；World 不变。粒子池的空间随 Entity 生灭腾出，所以每次 Extract 都会再试，腾出后自动出现。
 
+Mesh SDF 池和 Instance Pool 不设预算，只受设备上限约束。网格放得下而 Mesh SDF 放不下时，网格照常驻留和绘制，只是缺 SDF 的 Section 不参与全局光照，写一条 App 日志，`render.residency` 在这个网格上报告原因。Instance Pool 放不下的 MeshRenderer 不画，每次 Extract 把新放不下的合成一条 App 日志；腾出空间后和粒子一样自动出现。
+
 Scene Asset 的数据生效时（`reloaded`，或者 Release 之后重新 `loaded`），已经由它生成子树的 Scene Instance 会整棵重建子树。子树本来就是派生内容，不入档，也不进 World Hash。
 
 ## Considered Options

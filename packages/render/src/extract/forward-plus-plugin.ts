@@ -79,7 +79,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
   async start({ world, registry }) {
     await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
       const residency = world.resource(AssetResidency) as AssetResidency;
-      const instances = new InstancePool();
+      const instances = new InstancePool(session);
       const forwardPlus = createForwardPlus({
         session,
         models: registry.entries(ShadingModelKind).map((e) => e.value),
@@ -89,7 +89,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
         pages,
         views: world.resource(RenderViews) as RenderViews,
         frame: frameInputs(world),
-        feedbackSink: residency.streamer,
+        feedbackSink: residency.feedbackSink,
       });
       const deformer = createDeformer({ session, geometry: residency.geometry, instances });
       world.insertResource(ForwardPlus, forwardPlus);

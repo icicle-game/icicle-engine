@@ -67,7 +67,7 @@ export const VisibilityBufferPlugin: Plugin = definePlugin({
         materials: forwardPlus.materials,
         views: world.resource(RenderViews) as RenderViews,
         frame: frameInputs(world),
-        feedbackSink: residency.streamer,
+        feedbackSink: residency.feedbackSink,
       });
       world.insertResource(VisibilityBuffer, vb);
     });

@@ -1,3 +1,4 @@
+import type { GpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { InstancePool } from "./instance-pool.ts";
 
@@ -130,4 +131,22 @@ test("clustersVersion increments only when a Material's Cluster total changes", 
 
   pool.free(1);
   expect(pool.clustersVersion).toBeGreaterThan(v2);
+});
+
+test("a pool takes no more slots than records fit in a storage buffer of its device, and has room again once some are freed", () => {
+  // A record is 28 words (112 bytes), so 5 fit.
+  const limits = { maxStorageBufferBindingSize: 112 * 5 + 111, maxBufferSize: 1 << 20 };
+  const pool = new InstancePool({ device: { limits } } as GpuSession);
+  pool.allocate(100, 3);
+  expect(() => pool.allocate(200, 3)).toThrow(
+    new RangeError(
+      "The Instance Pool needs 672 bytes, more than the 671 the device allows a storage buffer.",
+    ),
+  );
+  expect([pool.length, pool.entities, pool.slotsOf(200)]).toEqual([3, 1, undefined]);
+  expect(pool.allocate(200, 2)).toBe(3);
+  pool.free(100);
+  expect(pool.allocate(300, 1)).toBe(0);
+  expect(() => pool.allocate(400, 3)).toThrow(RangeError);
+  expect(pool.allocate(400, 2)).toBe(1);
 });
