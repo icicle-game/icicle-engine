@@ -23,6 +23,7 @@ import { createFilter } from "../controls/filter.ts";
 import { createList } from "../controls/list.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import type { Menus } from "../menus/menu.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 
 const LIST = "console-list";
@@ -80,6 +81,7 @@ export interface ConsoleOptions {
   /** Whether the Play App runs, whose log shows from Play to Stop unless the Editor's was picked. */
   readonly playing: () => boolean;
   readonly surface: () => Optional<UiSurface>;
+  readonly menus: Menus;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
 }
@@ -92,6 +94,7 @@ export function createConsole({
   cache: cacheOf,
   playing,
   surface,
+  menus,
   rebuild,
   requestFrame,
 }: ConsoleOptions) {
@@ -139,6 +142,11 @@ export function createConsole({
     surface,
     rebuild,
     requestFrame,
+    menus,
+    menu: (row) =>
+      row === null
+        ? []
+        : ["console.copy", "console.copy-all", "console.clear"].map((command) => ({ command })),
   });
   const filter = createFilter({
     panel: "console",
@@ -220,57 +228,66 @@ export function createConsole({
         : r.level === "warn"
           ? t.color.status.warningMuted
           : undefined;
-    const background = list.background(t, g.seq) ?? tint;
+    const background = list.background(t, g.seq);
     return list.row(g.seq, {
       key: `row-${g.seq}`,
       role: "listitem",
       name: first,
-      style: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        padding: [0, 8],
-        background,
-      },
-      variants: rowHover(t, background),
+      style: { padding: [0, 4], background: tint },
       children: [
         {
-          ...icon(level.icon, t.size.icon),
-          key: "level",
-          style: { flexShrink: 0, color: iconToneColor(t, level.tone) },
-        },
-        {
-          key: "msg",
+          key: "body",
           style: {
             flexGrow: 1,
-            flexShrink: 1,
             minWidth: 0,
-            color: r.level === "debug" ? t.color.text.secondary : t.color.text.primary,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            padding: [0, 4],
+            radius: t.radius.sm,
+            background,
           },
-          text: verbatim({ content: first, style: textStyle(t.type.mono) }),
-        },
-        ...(g.count > 1
-          ? [
-              {
-                key: "count",
-                style: {
-                  flexShrink: 0,
-                  padding: [0, 6] as const,
-                  radius: t.radius.sm,
-                  background: tint ?? t.color.surface.raised,
-                  color: t.color.text.secondary,
-                },
-                text: {
-                  content: msg.console.repeated({ count: g.count }),
-                  style: { ...textStyle(t.type.caption), family: "mono" },
-                },
+          variants: rowHover(t, background),
+          children: [
+            {
+              ...icon(level.icon, t.size.icon),
+              key: "level",
+              style: { flexShrink: 0, color: iconToneColor(t, level.tone) },
+            },
+            {
+              key: "msg",
+              style: {
+                flexGrow: 1,
+                flexShrink: 1,
+                minWidth: 0,
+                color: r.level === "debug" ? t.color.text.secondary : t.color.text.primary,
               },
-            ]
-          : []),
-        {
-          key: "source",
-          style: { flexShrink: 0, color: t.color.text.tertiary },
-          text: verbatim({ content: r.source, style: textStyle(t.type.caption) }),
+              text: verbatim({ content: first, style: textStyle(t.type.mono) }),
+            },
+            ...(g.count > 1
+              ? [
+                  {
+                    key: "count",
+                    style: {
+                      flexShrink: 0,
+                      padding: [0, 6] as const,
+                      radius: t.radius.sm,
+                      background: tint ?? t.color.surface.raised,
+                      color: t.color.text.secondary,
+                    },
+                    text: {
+                      content: msg.console.repeated({ count: g.count }),
+                      style: { ...textStyle(t.type.caption), family: "mono" },
+                    },
+                  },
+                ]
+              : []),
+            {
+              key: "source",
+              style: { flexShrink: 0, color: t.color.text.tertiary },
+              text: verbatim({ content: r.source, style: textStyle(t.type.caption) }),
+            },
+          ],
         },
       ],
     });

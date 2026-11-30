@@ -250,6 +250,27 @@ test("a double click opens a folder, the breadcrumb goes back up, and Backspace,
   await expect(run("assets.parent-folder")).rejects.toThrow("Available inside a folder");
 });
 
+test("another folder keeps the keys: its first item takes the focus, an empty folder does itself, and going up focuses the folder left", async () => {
+  const { item, click, key, run, state, names, nodes } = await assetsEditor(await projectMain());
+  await run("assets.new-folder", { name: "empty" });
+  const focused = async () => {
+    const { focus } = await state();
+    return [focus.panel, (await nodes()).find((n) => n.states.includes("focused"))?.name];
+  };
+  await click(await item("materials"), 0, 2);
+  expect(await focused()).toEqual(["assets", "chrome.imaterial"]);
+  await key("ArrowRight");
+  expect(await focused()).toEqual(["assets", "red_wall.imaterial"]);
+  await key("Backspace");
+  expect(await focused()).toEqual(["assets", "materials"]);
+
+  await click(await item("empty"), 0, 2);
+  expect(await names()).toEqual([]);
+  expect(await focused()).toEqual(["assets", "Assets"]);
+  await key("Backspace");
+  expect(await focused()).toEqual(["assets", "empty"]);
+});
+
 test("the filter finds files by name anywhere below the folder, and t: by kind", async () => {
   const { names, find, click, input, run, nodes } = await assetsEditor(await projectMain());
   await expect.poll(names).toContain("materials");

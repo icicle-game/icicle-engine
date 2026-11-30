@@ -1,4 +1,4 @@
-import type { Nullable, Optional } from "@icicle-engine/core";
+import { type Nullable, type Optional, shortestF32 } from "@icicle-engine/core";
 import {
   colorText,
   composite,
@@ -33,7 +33,6 @@ import {
   type NumberSpec,
   scrubSpeed,
   scrubValue,
-  shortestF32,
   stepValue,
   typedValue,
 } from "./number.ts";

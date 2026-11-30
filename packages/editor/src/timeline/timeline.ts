@@ -1067,7 +1067,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
             await call("asset.write", { path: to, json: fileJson(data), create: true });
             written = to;
           } catch (e) {
-            if (!isKind(e, "icicle.invalid_params")) throw e;
+            if (!isKind(e, "icicle.conflict")) throw e;
           }
         }
         if (written === undefined) throw new Error(`Every name like "${base}.ianim" is taken.`);

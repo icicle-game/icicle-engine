@@ -28,6 +28,13 @@ export interface EntityIndex {
   componentsOf(entity: number): readonly string[];
 }
 
+/** The id in `to` of the Entity that `id` named in `from`; `id` itself when that one is gone. */
+export function idIn(id: string, from: EntityIndex, to: EntityIndex): string {
+  const entity = from.entityOf(id);
+  const next = entity === undefined ? id : to.idOf(entity);
+  return to.entityOf(next) === entity ? next : id;
+}
+
 interface Row {
   readonly entity: number;
   readonly sceneId?: Optional<string>;
@@ -141,7 +148,7 @@ function indexOf(rows: ReadonlyMap<number, Row>, order: readonly number[]): Enti
 export function entityIndexReader(
   call: Call,
   cache: Pick<ProtocolCache, "structure" | "touchedSince">,
-  changed: () => void,
+  changed: (from: Optional<EntityIndex>, to: EntityIndex) => void,
 ): { index(): Promise<EntityIndex>; readonly last: Optional<EntityIndex> } {
   let read: Optional<{ readonly structure: number; readonly index: Promise<EntityIndex> }>;
   /** The rows the last read left, as of `structure`. */
@@ -170,8 +177,9 @@ export function entityIndexReader(
         read = { structure, index };
         void index.then(
           (i) => {
+            const from = last;
             last = i;
-            changed();
+            changed(from, i);
           },
           () => {
             rows = undefined;

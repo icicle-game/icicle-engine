@@ -8,6 +8,7 @@ import {
   asset,
   type DefinedAssetKind,
   defineAssetKind,
+  endsIn,
   parseAssetRef,
 } from "./asset.ts";
 import {
@@ -61,7 +62,7 @@ import {
 import { Time } from "./time.ts";
 import { parseDocument, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
-import { NO_ENTITY } from "./value-codec.ts";
+import { NO_ENTITY, shortestF32 } from "./value-codec.ts";
 import type { World } from "./world.ts";
 import { entityRef } from "./world-methods.ts";
 
@@ -231,7 +232,7 @@ export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKin
   extensions: [".ianim"],
   author: (json) => utf8.encode.encode(tomlText(json as JsonObject)),
   decode(source: Uint8Array, ctx: AssetContext): AnimationClip {
-    const bytes = ctx.path.split("#", 1)[0]?.endsWith(".ianim")
+    const bytes = endsIn(ctx.path.split("#", 1)[0] as string, ".ianim")
       ? encodeAnimationClip(clipDocument(parseDocument(utf8.decode.decode(source)), ctx.path))
       : source;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -937,14 +938,14 @@ const clipChannels = defineMethod({
         target: ch.target,
         path: ch.path,
         interpolation: ch.interpolation,
-        times: Array.from(ch.times),
-        values: Array.from(ch.values),
-        ...(at !== undefined && { value }),
+        times: Array.from(ch.times, shortestF32),
+        values: Array.from(ch.values, shortestF32),
+        ...(at !== undefined && { value: value.map(shortestF32) }),
       };
     });
     return {
       clip: ref,
-      duration: clip.duration,
+      duration: shortestF32(clip.duration),
       ...(clip.targetPaths && { targetPaths: { ...clip.targetPaths } }),
       channels,
     };

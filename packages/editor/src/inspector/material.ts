@@ -1,4 +1,4 @@
-import type { JsonObject, Optional } from "@icicle-engine/core";
+import { endsIn, type JsonObject, type Optional } from "@icicle-engine/core";
 import type { RgbaImage } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
@@ -22,7 +22,7 @@ const THUMBNAIL_DEBOUNCE = 150;
 /** Logical pixels a side of the preview; the Thumbnail is drawn at twice that. */
 export const PREVIEW_SIZE = 128;
 
-const isMaterialFile = (path: string) => path.endsWith(".imaterial") && !path.includes("#");
+const isMaterialFile = (path: string) => endsIn(path, ".imaterial") && !path.includes("#");
 
 /** `icicle.material:materials/hero.imaterial` as `materials/hero.imaterial`, for a `.imaterial` file only. */
 export function materialFile(ref: unknown): Optional<string> {

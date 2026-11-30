@@ -84,15 +84,22 @@ export function createPlay({ main, game, save, changed, leaving, started, stoppe
       return clock;
     },
 
-    /** Once an Editor frame: reads the Play clock; a Play App gone from the Host stops Play. */
+    /**
+     * Once an Editor frame: reads the Play clock and whether the Play App is paused, as any client
+     * may have left it; a Play App gone from the Host stops Play.
+     */
     frame(now: number): void {
       if (state === "stopped" || busy || polling || now - polled < CLOCK_MS) return;
       polled = now;
       polling = true;
+      const asked = state;
       game
         .call("app.info", {})
-        .then(({ time, frame }) => {
-          if (state === "stopped" || (time === clock.time && frame === clock.frame)) return;
+        .then(({ time, frame, paused }) => {
+          // A command since has the newer answer.
+          if (state !== asked || busy) return;
+          set(paused ? "paused" : "running");
+          if (time === clock.time && frame === clock.frame) return;
           clock = { time, frame };
           changed();
         })

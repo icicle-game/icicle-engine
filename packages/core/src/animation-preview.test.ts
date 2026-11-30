@@ -692,6 +692,24 @@ test("a .ianim file is an authored Animation Clip: asset.write keeps it as TOML,
   expect(await client.call("asset.read", { path: "moves.ianim" })).toEqual({ json });
 });
 
+test("animation.clip_channels gives a .ianim file's numbers as the file holds them, not as their floats widen", async () => {
+  const { app, client } = await puppets();
+  const ref = "icicle.animationClip:moves.ianim";
+  const times = [0.1, 0.35, 0.7];
+  const values = [0.1, -0.2, 16.777216, 1e-7, 123456.7, 0.3, 0.108021475, -0.6, 2.2];
+  const channel = { target: HIPS, path: "translation", times, values };
+  await client.call("asset.write", {
+    path: "moves.ianim",
+    json: { duration: 1.1, channels: [channel] },
+  });
+  await client.call("asset.load", { ref });
+  await app.assets.settled();
+  app.step(0);
+  const read = await client.call("animation.clip_channels", { clip: ref });
+  expect(read.duration).toBe(1.1);
+  expect(read.channels[0]).toMatchObject({ times, values });
+});
+
 test("animation.clip_keys reads in Play Mode and on a read-only connection, and leaves out Target paths a clip does not record", async () => {
   const { app } = await puppets("play");
   const readOnly = createInspectionClient(serveInspection(app, { readOnly: true }));

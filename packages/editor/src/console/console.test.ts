@@ -7,13 +7,22 @@ import {
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
-import { UiRuntime, type UiTree } from "@icicle-engine/ui";
+import {
+  builtinTheme,
+  DEFAULT_THEME_ID,
+  type LaidOutUiNode,
+  resolveDesignTokens,
+  type ThemeDefinition,
+  UiRuntime,
+  type UiTree,
+} from "@icicle-engine/ui";
 import { afterEach, expect, test } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "../editor-plugin.ts";
 import { clipped, untranslated } from "../i18n/pseudo.ts";
 import { projectEditor } from "../project-editor.fixture.ts";
 import type { EditorUiNode } from "../protocol.ts";
 
+const glacier = builtinTheme(DEFAULT_THEME_ID) as ThemeDefinition;
 const apps: App[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.dispose()));
@@ -165,6 +174,49 @@ test("a click selects a row, Ctrl adds one, Shift takes the run from the last, a
   expect(((await run("console.copy-all")).result as { count: number }).count).toBe(4);
   await input({ kind: "key", key: "a", code: "KeyA", modifiers: 2 });
   expect(await selected()).toEqual(["one", "two", "three", "four"]);
+});
+
+test("a right-click on a row selects it and opens its menu, whose commands copy it, copy all and clear", async () => {
+  const { main, agent, rows, input, nodes, find, click } = await consoleEditor();
+  for (const text of ["one", "two"]) main.log.write("info", "game", text);
+  await input();
+  const { rect } = (await rows())[1] as EditorUiNode;
+  const at = { x: rect.x + 60, y: rect.y + 12 };
+  await input(
+    { kind: "pointer", phase: "down", ...at, button: 2 },
+    { kind: "pointer", phase: "up", ...at, button: 2, buttons: 0 },
+  );
+  expect((await rows())[1]?.states).toContain("selected");
+  expect((await nodes()).filter((n) => n.role === "menuitem").map((n) => n.name)).toEqual([
+    "Copy",
+    "Copy All",
+    "Clear Console",
+  ]);
+  await click(await find("menuitem", "Copy"));
+  expect((await agent.call("editor.state")).status).toBe("Copied 1 message");
+});
+
+test("a selected row is a rounded block set in from both sides of it, over the row's level tint", async () => {
+  const { main, rows, click, settle, tree } = await consoleEditor();
+  main.log.write("error", "game", "Save failed");
+  await settle();
+  const t = resolveDesignTokens({ theme: glacier, density: "default", reduceMotion: false });
+  const parts = async () => {
+    const row = tree.findLayout(((await rows())[0] as EditorUiNode).id) as LaidOutUiNode;
+    const block = tree.findLayout(`${row.id}/body`) as LaidOutUiNode;
+    return { row, block };
+  };
+  const { row, block } = await parts();
+  expect(row.node.style?.background).toEqual(t.color.status.dangerMuted);
+  expect(block.node.style?.background).toBeUndefined();
+  await click((await rows())[0] as EditorUiNode);
+  const picked = await parts();
+  expect(picked.row.node.style?.background).toEqual(t.color.status.dangerMuted);
+  expect(picked.block.node.style).toMatchObject({
+    background: t.color.selection.focused,
+    radius: t.radius.sm,
+  });
+  expect([picked.block.x - picked.row.x, picked.row.width - picked.block.width]).toEqual([4, 8]);
 });
 
 test("the Clear Console button on the tab strip empties the list, and later records show after it", async () => {

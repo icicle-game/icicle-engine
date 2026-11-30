@@ -382,6 +382,80 @@ test("locked, the Inspector keeps showing its Entities while the Selection chang
   expect((await s.nodes()).some((n) => n.name === "Marker")).toBe(false);
 });
 
+test("the Selection and a locked Inspector follow their Entities through a rename, its undo and one by another client", async () => {
+  const s = await inspecting();
+  await s.select("cube");
+  await s.run("inspector.toggle-lock");
+  await s.select("ball");
+  const rename = (entity: string, name: string) =>
+    s.mainClient.call("world.apply", {
+      ops: [{ op: "insert", entity, components: { "icicle.SceneId": name } }],
+    });
+  const locked = async () => {
+    expect(await s.find("button", "Marker")).toBeDefined();
+    const { id } = await s.find("textbox", "Name");
+    return s.tree.findLayout(id)?.node.textInput?.value;
+  };
+  for (const [step, name] of [
+    [() => s.run("entity.rename", { entity: "cube", name: "crate" }), "crate"],
+    [() => s.run("edit.undo"), "cube"],
+    [() => s.run("edit.redo"), "crate"],
+    [() => rename("crate", "box"), "box"],
+  ] as const) {
+    await step();
+    await s.settle();
+    expect(await locked()).toBe(name);
+  }
+  // It shows nothing else on the way.
+  await rename("box", "case");
+  for (let i = 0; i < 8; i++) {
+    expect(["box", "case"]).toContain(await locked());
+    s.editor.step(1 / 60);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  expect(await locked()).toBe("case");
+  await rename("ball", "orb");
+  await s.settle();
+  expect((await s.state()).selection).toEqual({ entities: ["orb"], active: "orb" });
+});
+
+test("a rename in the Play App holds while playing, and after Stop the lock and the Selection are main's again", async () => {
+  const h = await projectEditor();
+  const title = async () => {
+    await h.frames(6);
+    const { id } = await h.find("textbox", "Name");
+    return h.tree.findLayout(id)?.node.textInput?.value;
+  };
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.run("inspector.toggle-lock");
+  await h.run("play.toggle");
+  await h.frames(6);
+  await h.endpoint("play").call("world.apply", {
+    ops: [{ op: "insert", entity: "cube", components: { "icicle.SceneId": "crate" } }],
+  });
+  expect(await title()).toBe("crate");
+  expect((await h.state()).selection.entities).toEqual(["crate"]);
+  await h.run("play.toggle");
+  expect(await title()).toBe("cube");
+  expect((await h.state()).selection.entities).toEqual(["cube"]);
+});
+
+test("an Asset the Inspector shows stays when another client renames the selected Entity", async () => {
+  const h = await projectEditor();
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.run("assets.select", { paths: ["scenes/main.iscene"] });
+  await h.frames(4);
+  const named = async () =>
+    (await h.nodes()).some((n) => n.role === "textbox" && n.name === "Name");
+  expect(await named()).toBe(false);
+  await h.main.call("world.apply", {
+    ops: [{ op: "insert", entity: "cube", components: { "icicle.SceneId": "crate" } }],
+  });
+  await h.frames(6);
+  expect((await h.state()).selection.entities).toEqual(["crate"]);
+  expect(await named()).toBe(false);
+});
+
 test("the name field renames the Entity's Scene Id and keeps it selected", async () => {
   const s = await inspecting();
   await s.select("cube");

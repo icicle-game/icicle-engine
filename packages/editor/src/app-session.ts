@@ -78,8 +78,8 @@ export interface AppSessionOptions {
   readonly changed?: Optional<
     (gone: readonly string[], components: Optional<ReadonlySet<string>>) => void
   >;
-  /** Hears each read of the Entity index. */
-  readonly indexed?: Optional<() => void>;
+  /** Hears each read of the Entity index, with the one before of the same App. */
+  readonly indexed?: Optional<(from: Optional<EntityIndex>, to: EntityIndex) => void>;
 }
 
 export function createAppSession(options: AppSessionOptions): AppSession {
@@ -111,7 +111,15 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     return entry.answer;
   };
 
-  const reader = () => entityIndexReader(call, cache, indexed);
+  const reader = () => {
+    // A read of the last App that ends once it is replaced tells nothing of this one.
+    const mine: ReturnType<typeof entityIndexReader> = entityIndexReader(
+      call,
+      cache,
+      (from, to) => void (mine === entities && indexed(from, to)),
+    );
+    return mine;
+  };
   const replaced = () => {
     entities = reader();
     facts.clear();

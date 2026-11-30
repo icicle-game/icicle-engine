@@ -1,4 +1,4 @@
-import { InputModifier, type Optional } from "@icicle-engine/core";
+import { InputModifier, type Optional, shortestF32 } from "@icicle-engine/core";
 
 /** How a number field reads, steps and limits its value. */
 export interface NumberSpec {
@@ -33,19 +33,6 @@ export function scrubSpeed(spec: NumberSpec, width: number, start: number): numb
 /** Shift moves ten times as fast, Ctrl a tenth. */
 export function modifierFactor(modifiers: number): number {
   return (modifiers & InputModifier.Shift ? 10 : 1) * (modifiers & InputModifier.Control ? 0.1 : 1);
-}
-
-/**
- * The 32-bit float nearest `value`, as the number with the fewest digits that is that float: it
- * stores the same, and a file reads `0.53` rather than `0.5299999713897705`.
- */
-export function shortestF32(value: number): number {
-  const target = Math.fround(value);
-  for (let p = 1; p < 17; p++) {
-    const v = Number(target.toPrecision(p));
-    if (Math.fround(v) === target) return v;
-  }
-  return target;
 }
 
 /** `value` rounded to the decimals a move of `speed` shows, or the step, kept in the hard range. */

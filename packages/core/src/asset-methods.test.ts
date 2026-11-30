@@ -1722,7 +1722,7 @@ test("asset.write with create writes a new file, and fails without changing one 
   const { client, fail } = await connect({ "m.imaterial": "a = 0\n" });
   expect(
     await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
-  ).toMatchObject({ kind: "icicle.invalid_params", path: "path" });
+  ).toMatchObject({ kind: "icicle.conflict", path: "path" });
   expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({ json: { a: 0 } });
   await client.call("asset.write", { path: "n.imaterial", json: { a: 1 }, create: true });
   expect(await client.call("asset.read", { path: "n.imaterial" })).toEqual({ json: { a: 1 } });
@@ -1942,7 +1942,7 @@ test("asset.copy copies a file with its Import Settings to a new path, and fails
     await client.call("asset.read", { path: `models/hero-2.vrm${importSettingsSuffix}` }),
   ).toEqual({ json: { scale: 2 } });
   expect(await fail("asset.copy", { from: "models/hero.vrm", to: "a.imaterial" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.conflict",
     path: "to",
   });
   expect(await client.call("asset.read", { path: "a.imaterial" })).toEqual({ json: { rough: 1 } });

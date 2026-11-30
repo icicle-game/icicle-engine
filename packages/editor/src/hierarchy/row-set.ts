@@ -1,5 +1,5 @@
 import type { AppSession } from "../app-session.ts";
-import type { EntityIndex } from "../selection/entities.ts";
+import { type EntityIndex, idIn } from "../selection/entities.ts";
 import { entityNumber } from "../selection/ids.ts";
 
 /**
@@ -46,9 +46,8 @@ export function createRowSet(main: AppSession, game: AppSession, world: () => Ap
     },
     follow(from, to) {
       const moved = rows.keys.flatMap((key) => {
-        const entity = from.entityOf(key);
-        const next = entity === undefined ? key : to.idOf(entity);
-        return next === key || to.entityOf(next) !== entity ? [] : [{ key, next }];
+        const next = idIn(key, from, to);
+        return next === key ? [] : [{ key, next }];
       });
       const inMain = world() === main;
       // An Entity renamed in the Play App still has its name in main, and not the new one.

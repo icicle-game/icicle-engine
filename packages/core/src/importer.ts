@@ -54,7 +54,7 @@ export const MaterialMapperKind: Kind<MaterialMapper, "add" | "replace" | "disab
 export interface Importer<S = unknown> {
   readonly id: string;
   readonly version: number;
-  /** File name endings it claims, like `".png"`; the longest matching ending wins. */
+  /** File name endings it claims in any letter case, like `".png"`; the longest matching ending wins. */
   readonly extensions: readonly string[];
   /** The Asset Kinds loaded through it; other kinds get the file's bytes as they are. */
   readonly produces: readonly string[];

@@ -69,7 +69,7 @@ export interface AssetKind<T = unknown> {
    * Scene cannot hold an anonymous Asset of this kind.
    */
   inline?(data: T, registry: Registry): JsonObject;
-  /** File endings of this kind's authored files, like [".iscene"]; such a file is an Asset of this kind. */
+  /** File endings of this kind's authored files, like [".iscene"], in any letter case; such a file is an Asset of this kind. */
   readonly extensions?: readonly string[];
   /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
   readonly bakedVersion?: number;
@@ -142,9 +142,9 @@ function claimedExtensions(registry: Registry): {
   const issues: BuildIssue[] = [];
   for (const c of claimants) {
     for (const ext of c.e.value.extensions ?? []) {
-      const first = claims.get(ext);
+      const first = claims.get(ext.toLowerCase());
       if (!first) {
-        claims.set(ext, c);
+        claims.set(ext.toLowerCase(), c);
         continue;
       }
       const [a, b] = [first.e, c.e];
@@ -599,15 +599,17 @@ interface Request {
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
+/** Whether `file` ends in `ending` in any letter case, as cameras and Windows write `.PNG`. */
+export const endsIn = (file: string, ending: string): boolean =>
+  file.toLowerCase().endsWith(ending.toLowerCase());
+
 /** The one of `claimants` claiming the file's longest ending. */
 export function longestClaim<T extends { readonly extensions?: Optional<readonly string[]> }>(
   claimants: readonly T[],
   file: string,
 ): Optional<T> {
   return claimants
-    .flatMap((c) =>
-      (c.extensions ?? []).filter((e) => file.endsWith(e)).map((e) => [e, c] as const),
-    )
+    .flatMap((c) => (c.extensions ?? []).filter((e) => endsIn(file, e)).map((e) => [e, c] as const))
     .sort(([a], [b]) => b.length - a.length)[0]?.[1];
 }
 
@@ -678,17 +680,11 @@ export function createAssets(
   const authoredKind = (file: string): Optional<AssetKind> => longestClaim(claimed.kinds, file);
   /** The Importer of the file's longest claimed ending. */
   const claimant = (file: string): Optional<Importer<unknown>> => longestClaim(importers, file);
-  const importerOf = (kind: string, file: string): Optional<Importer<unknown>> => {
-    let found: Optional<Importer<unknown>>;
-    let longest = 0;
-    for (const i of importers) {
-      if (!i.produces.includes(kind)) continue;
-      for (const ext of i.extensions) {
-        if (file.endsWith(ext) && ext.length > longest) [found, longest] = [i, ext.length];
-      }
-    }
-    return found;
-  };
+  const importerOf = (kind: string, file: string): Optional<Importer<unknown>> =>
+    longestClaim(
+      importers.filter((i) => i.produces.includes(kind)),
+      file,
+    );
   const bakedVersion = (kind: string) => kinds.get(kind)?.bakedVersion ?? 0;
   /** The imports under way, by Importer and source file; the Assets of one file share its import. */
   const importing = new Map<string, ReturnType<typeof importCached>>();

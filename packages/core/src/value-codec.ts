@@ -139,13 +139,15 @@ export const refOf = (w: WorldData, handle: AssetHandle): Nullable<string> =>
 export const sceneIdOf = (w: World, e: Entity): Optional<string> =>
   w.alive(e) ? w.get(e, SceneId) : undefined;
 
-/** The shortest decimal that reads back as the same f32. */
-export const shortestF32 = (x: number): number => {
-  for (let digits = 1; digits < 9; digits++) {
+/** The shortest decimal that reads back as the f32 nearest `value`. */
+export const shortestF32 = (value: number): number => {
+  const x = Math.fround(value);
+  // Any decimal of 6 digits survives a normal f32, and 9 digits tell every f32 apart.
+  for (let digits = Math.abs(x) < 2 ** -126 ? 1 : 6; digits < 9; digits++) {
     const y = Number(x.toPrecision(digits));
-    if (Object.is(Math.fround(y), x)) return y;
+    if (Math.fround(y) === x) return x === 0 ? x : y;
   }
-  return x;
+  return Number(x.toPrecision(9));
 };
 
 /**

@@ -1,4 +1,5 @@
 import {
+  endsIn,
   IcicleError,
   type InspectionMethods,
   type JsonObject,
@@ -42,8 +43,9 @@ export interface AssetDocument<T> {
    * Writes `next` to the file as one undoable write, after what is under way, unless another client
    * changed the file since it was read. A write that fails shows the file again, here and in the App:
    * with a `group` it tells of it with a Toast; without one, in a command's open group, it rejects.
+   * `also` follows each undo and redo of the write that lands.
    */
-  commit(next: T, group?: UndoGesture): Promise<void>;
+  commit(next: T, group?: UndoGesture, also?: { undo(): void; redo(): void }): Promise<void>;
   /** Drops the previews: the App reads the file again. */
   revert(): Promise<void>;
 }
@@ -94,7 +96,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
 
   function entry(path: string): Entry<T> {
     const ref = `${kind}:${path}`;
-    const editable = path.endsWith(extension) && !path.includes("#");
+    const editable = endsIn(path, extension) && !path.includes("#");
     /** What the file holds, as last read or written, and as the JSON that was then. */
     let landed: Optional<T>;
     let held: Optional<JsonObject>;
@@ -222,7 +224,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
           await call("asset.preview", { ref, json: encode(mine.doc) }).then(given, () => {});
         });
       },
-      async commit(doc, group) {
+      async commit(doc, group, also) {
         if (file === undefined || !editable) return;
         shown = waiting = undefined;
         file = doc;
@@ -232,13 +234,14 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
             try {
               let now = await put(before.json, encode(doc), doc);
               failed = false;
-              const back = (to: T, json: JsonObject, force: boolean) =>
+              const back = (to: T, json: JsonObject, force: boolean, then?: () => void) =>
                 send(async () => {
                   now = await put(force ? undefined : now, json, to);
+                  then?.();
                 });
               (group ?? undo).record({
-                undo: (force) => back(before.doc, before.json, force),
-                redo: (force) => back(doc, encode(doc), force),
+                undo: (force) => back(before.doc, before.json, force, also?.undo),
+                redo: (force) => back(doc, encode(doc), force, also?.redo),
               });
             } catch (e) {
               failed = true;

@@ -160,12 +160,23 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
 
   function go(to: string, from: "back" | "forward" | "new" = "new") {
     if (to === folder) return;
+    const s = surface();
+    const items = s?.tree.findKey(ITEMS);
+    const focused = s?.state.focusedId;
+    const held = items && (focused === items.id || focused?.startsWith(`${items.id}/`));
+    const left = folder;
     if (from === "back") forward.push(folder);
     else back.push(folder);
     if (from === "new") forward.length = 0;
     folder = to;
     save();
     rebuild();
+    if (!held) return;
+    // The items shown go, and the focus with them: to the folder left on the way up, else to the first.
+    s?.focus(items.id);
+    const shown = entries();
+    const next = shown.find((e) => `${left}/`.startsWith(`${e.path}/`)) ?? shown[0];
+    if (next) list.focus(next.path);
   }
 
   /** Renames `path` in its tile, in the folder it is in and past a filter that hides it. */
@@ -462,12 +473,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       const items: UiNode =
         shown.length === 0
           ? {
-              ...emptyState(
-                ctx,
-                "assets-empty",
-                filtered ? msg.assets.noMatches : msg.assets.empty,
-                { actions: filtered ? [] : links() },
-              ),
+              ...emptyState(ctx, ITEMS, filtered ? msg.assets.noMatches : msg.assets.empty, {
+                actions: filtered ? [] : links(),
+              }),
+              name: msg.panels.assets,
+              focusable: true,
+              defaultFocus: true,
               onRightClick: (p) => list.openMenu(null, p),
             }
           : list.node({

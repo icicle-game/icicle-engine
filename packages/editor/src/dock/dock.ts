@@ -134,6 +134,8 @@ export function createDock(options: DockOptions) {
   let drawn = "";
   /** The Panel to focus once its island is laid out; at start the first one, by pointer so without a ring. */
   let pendingFocus: Optional<{
+    /** The tab that has the focus until content that takes it is laid out. */
+    tab?: Optional<string>;
     readonly panel: string;
     readonly modality: UiInputModality;
     /** The focus as it was asked for: one that moved into the Panel since stays. */
@@ -779,7 +781,8 @@ export function createDock(options: DockOptions) {
         if (first && !pendingFocus) askFocus(first.active, "pointer", true);
       }
       // The start's focus gives way to one the user already gave.
-      if (pendingFocus?.start && s.state.focusedId !== null) {
+      const { focusedId } = s.state;
+      if (pendingFocus?.start && focusedId !== null && focusedId !== pendingFocus.tab) {
         pendingFocus = undefined;
       }
       if (pendingFocus !== undefined && !focusIn(s, pendingFocus.panel, pendingFocus.modality)) {
@@ -1055,20 +1058,32 @@ export function createDock(options: DockOptions) {
 
   /** Puts the keyboard focus in `panel` once its island is laid out. */
   function focusIn(s: UiSurface, panel: string, modality: UiInputModality): boolean {
-    const g = layout && groupOf(layout, panel);
-    const island = g && s.tree.findKey(`island-${g.id}`);
-    if (!island || island.node.panel !== panel) return false;
-    if (s.focusedPanel() === panel && s.state.focusedId !== pendingFocus?.from) {
+    const { focusedId } = s.state;
+    const tab = pendingFocus?.tab;
+    if (
+      tab !== undefined
+        ? focusedId !== tab
+        : s.focusedPanel() === panel && focusedId !== pendingFocus?.from
+    ) {
       pendingFocus = undefined;
       return true;
     }
+    const g = layout && groupOf(layout, panel);
+    const island = g && s.tree.findKey(`island-${g.id}`);
+    if (!island || island.node.panel !== panel) return tab !== undefined;
     const inside = s.tree.paintList.find(
       (e) => e.id.startsWith(`${island.id}/`) && e.node.defaultFocus === true,
     );
-    const target = inside ?? s.tree.findKey(`tab-${panel}`);
-    if (!target) return false;
-    s.focus(target.id, modality);
-    pendingFocus = undefined;
+    if (inside) {
+      s.focus(inside.id, modality);
+      pendingFocus = undefined;
+      return true;
+    }
+    // Content that is still loading takes the focus from the tab once it shows.
+    const fallback = s.tree.findKey(`tab-${panel}`);
+    if (!fallback) return false;
+    if (tab === undefined) s.focus(fallback.id, modality);
+    if (pendingFocus) pendingFocus.tab = fallback.id;
     return true;
   }
 }

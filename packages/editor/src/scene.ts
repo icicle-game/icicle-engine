@@ -70,7 +70,7 @@ function assetPathOf(path: Optional<string>, root: string): Optional<string> {
 
 /** An Asset Path of a Scene file the Editor may write: inside the asset root, ending in `.iscene`. */
 const scenePath = (path: string) =>
-  /^[^\\/][^\\]*\.iscene$/.test(path) && !path.split("/").includes("..");
+  /^[^\\/][^\\]*\.iscene$/i.test(path) && !path.split("/").includes("..");
 
 /**
  * The Project and the Scene the Editor edits in `main`: which file it came from, whether it has

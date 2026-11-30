@@ -271,7 +271,7 @@ function sceneJson(
   jointIndices: ReadonlyMap<Node, number>,
   targets: ReadonlyMap<Node, number>,
 ) {
-  const f32s = (v: number[]) => v.map((x) => shortestF32(Math.fround(x)));
+  const f32s = (v: number[]) => v.map(shortestF32);
   const same = (a: number[], b: number[]) => a.every((x, i) => x === b[i]);
   const taken = new Set(ids.values());
   let skeleton = "Skeleton";
@@ -295,7 +295,7 @@ function sceneJson(
           renderer.morphCount > 0 && {
             "icicle.MorphWeights": {
               weights: Array.from({ length: maxMorphTargets }, (_, i) =>
-                i < renderer.morphCount ? shortestF32(Math.fround(weights?.[i] ?? 0)) : 0,
+                i < renderer.morphCount ? shortestF32(weights?.[i] ?? 0) : 0,
               ),
             },
           }),
@@ -519,7 +519,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 8,
+  version: 9,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",

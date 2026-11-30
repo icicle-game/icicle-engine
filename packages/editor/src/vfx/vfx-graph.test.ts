@@ -203,6 +203,7 @@ async function vfxEditor(locale?: Locale) {
     tree,
     agent,
     mainClient,
+    source,
     store,
     settle,
     run,
@@ -458,6 +459,58 @@ test("an undone Delete of an emitter puts its moved nodes back where they stood"
   near((await spawn(1)).y, splash.y);
   near((await spawn(2)).x, moved.x);
   near((await spawn(2)).y, moved.y);
+});
+
+test("a Delete or an added node whose write fails leaves the nodes where they stand and no Undo Group of their places", async () => {
+  const s = await fountain();
+  const spawn = async (i: number) => ((await s.cards("spawn"))[i] as EditorUiNode).rect;
+  const splash = await spawn(1);
+  const grab = [splash.x + splash.width / 2, splash.y + 8];
+  await s.drag(grab, [(grab[0] as number) + 40, (grab[1] as number) + 30]);
+  const [moved, kept] = [await spawn(1), s.store.text];
+  near(moved.x, splash.x + 40);
+  const { depth } = (await s.state()).undo;
+  s.source.write = () => Promise.reject(new Error("The disk is full."));
+
+  await s.click((await s.cards("spawn"))[0] as EditorUiNode);
+  await s.key("Delete");
+  await s.settle(10);
+  expect((await s.file()).emitters).toHaveLength(3);
+  expect(await spawn(1)).toEqual(moved);
+
+  const graph = await s.byId("/vfx-canvas");
+  await s.input({ kind: "pointer", phase: "move", x: graph.rect.x + 200, y: graph.rect.y + 300 });
+  await s.key("Tab");
+  await s.type("emitter");
+  await s.key("Enter");
+  await s.settle(10);
+  expect(await s.cards("spawn")).toHaveLength(3);
+  expect(s.store.text).toBe(kept);
+  expect((await s.state()).undo.depth).toBe(depth);
+});
+
+test("an undone added node leaves no place behind: the next one stands where a new one does", async () => {
+  const s = await fountain();
+  const graph = await s.byId("/vfx-canvas");
+  const wheel = { kind: "wheel", x: graph.rect.x + 1, y: graph.rect.y + 1, dx: 0 };
+  await s.input({ ...wheel, dy: 10, modifiers: InputModifier.Control });
+  await s.run("vfx.add-node", { node: "emitter" });
+  const unplaced = ((await s.cards("spawn"))[3] as EditorUiNode).rect;
+  await s.run("edit.undo");
+  await s.click((await s.cards("spawn"))[0] as EditorUiNode);
+  await s.input({ kind: "pointer", phase: "move", x: graph.rect.x + 500, y: graph.rect.y + 60 });
+  await s.key("Tab");
+  await s.type("emitter");
+  await s.key("Enter");
+  await s.settle(10);
+  const placed = ((await s.cards("spawn"))[3] as EditorUiNode).rect;
+  expect(placed).not.toEqual(unplaced);
+  await s.run("edit.undo");
+  await s.run("edit.redo");
+  expect(((await s.cards("spawn"))[3] as EditorUiNode).rect).toEqual(placed);
+  await s.run("edit.undo");
+  await s.run("vfx.add-node", { node: "emitter" });
+  expect(((await s.cards("spawn"))[3] as EditorUiNode).rect).toEqual(unplaced);
 });
 
 test("Open VFX Asset lists the Project's own effects", async () => {

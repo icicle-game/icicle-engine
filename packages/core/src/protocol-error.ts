@@ -12,6 +12,10 @@ export const invalidParams = (path: string, why: string, extra: Details = {}): I
     { path, ...extra },
   );
 
+/** The icicle.conflict of the param at `path`: `why`, like `names a file that exists`. */
+export const conflict = (path: string, why: string): IcicleError =>
+  new IcicleError("icicle.conflict", `"${path}" ${why}.`, { path });
+
 /** The icicle.unknown_name of the param at `path`: `name` is no `what`, like `Component`, of those `known`. */
 export const unknownName = (
   what: string,

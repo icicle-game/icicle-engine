@@ -16,7 +16,7 @@ import { ImporterKind, importSettings, importSettingsSuffix } from "./importer.t
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
 import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
-import { invalidParams, unknownName } from "./protocol-error.ts";
+import { conflict, invalidParams, unknownName } from "./protocol-error.ts";
 import type { Registry } from "./registry.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import { isObject } from "./value-codec.ts";
@@ -522,10 +522,10 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   const importers = enabledOf(app.registry, ImporterKind);
   const claim = (f: string) => authoredKindOf(app.registry, f) ?? longestClaim(importers, f);
   const taken = (p: string) => existing.has(p) || all.some((q) => q.startsWith(`${p}/`));
-  if (taken(dst)) throw invalidParams("to", "names a file or directory that exists");
+  if (taken(dst)) throw conflict("to", "names a file or directory that exists");
   const sources = assetSources(app.registry);
   for (const m of moved) {
-    if (taken(m.to)) throw invalidParams("to", `would replace "${m.to}"`);
+    if (taken(m.to)) throw conflict("to", `would replace "${m.to}"`);
     const [was, now] = [claim(m.from), claim(m.to)];
     if (was !== now) {
       const name = (c: typeof was) => (c ? `"${c.id}"` : "nothing");
@@ -583,7 +583,7 @@ export async function copyAsset(
   ];
   const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
   if (copied.some((c) => taken(c.to)))
-    throw invalidParams("to", "names a file or directory that exists");
+    throw conflict("to", "names a file or directory that exists");
   // The Import Settings first, so the copy imports with them.
   for (const c of [...copied].reverse()) await writeAssetFile(app, c.to, await store.read(c.from));
   return { copied };
@@ -667,7 +667,7 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
     const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
     throw invalidParams("to", `must end with ${endings}, as "${id}" files do`);
   }
-  if (await assetFileExists(store, dst)) throw invalidParams("to", "names a file that exists");
+  if (await assetFileExists(store, dst)) throw conflict("to", "names a file that exists");
   const found = await store.importFile(file);
   if (!found) throw invalidParams("ref", "names no Asset imported from a source file");
   if (!found.result)

@@ -25,7 +25,7 @@ import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-refe
 import { ImporterKind } from "./importer.ts";
 import { defineMethod } from "./inspection-method.ts";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
-import { invalidParams, unknownName } from "./protocol-error.ts";
+import { conflict, invalidParams, unknownName } from "./protocol-error.ts";
 import type { Registrable } from "./registry.ts";
 import { schema } from "./schema.ts";
 import { isObject } from "./value-codec.ts";
@@ -348,7 +348,7 @@ export const assetMethods: readonly Registrable[] = [
             );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
       if (params.create && (await assetFileExists(storeOf(app), path))) {
-        throw invalidParams("path", "names a file that exists");
+        throw conflict("path", "names a file that exists");
       }
       return { reloaded: await writeAssetFile(app, path, bytes) };
     },

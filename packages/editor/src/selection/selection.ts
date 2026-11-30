@@ -31,6 +31,13 @@ export function withRemoved<K>(s: Selection<K>, ids: readonly K[]): Selection<K>
   );
 }
 
+/** `s` with each id as `to` gives it; `s` itself when none changes. */
+export function withRenamed<K>(s: Selection<K>, to: (id: K) => K): Selection<K> {
+  return s.ids.every((id) => to(id) === id)
+    ? s
+    : selectionOf(s.ids.map(to), s.active === null ? null : to(s.active));
+}
+
 /** `s` with `id` added and Active, or removed when it was selected. */
 export function withToggled<K>(s: Selection<K>, id: K): Selection<K> {
   return s.ids.includes(id) ? withRemoved(s, [id]) : withAdded(s, [id]);

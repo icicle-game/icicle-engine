@@ -178,7 +178,11 @@ test("asset.extract rejects a ref that is no imported Asset with an authored for
   const { fail, snapshot } = await connect({ ...heroFiles, "taken.imaterial": "" });
   const before = await snapshot();
   const cases: [JsonObject, string, kind?: string][] = [
-    [{ ref: "game.mat:models/hero.glb#material/Skin", to: "taken.imaterial" }, "to"],
+    [
+      { ref: "game.mat:models/hero.glb#material/Skin", to: "taken.imaterial" },
+      "to",
+      "icicle.conflict",
+    ],
     [{ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.toml" }, "to"],
     [{ ref: "game.mat:materials/look.imaterial", to: "copy.imaterial" }, "ref"],
     [{ ref: "game.mesh:models/hero.glb#mesh/Body", to: "body.imaterial" }, "ref"],

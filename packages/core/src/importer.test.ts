@@ -111,6 +111,13 @@ test("a failed load writes an error log record with the Asset Path, the Importer
   expect(app.assets.info(1).importer).toBe("game.upper@1");
 });
 
+test("an Importer claims its endings in any letter case, as cameras and Windows write them; the path keeps its own", async () => {
+  const files = { "IMG.TXT": "ab", "img.txt": "cd", "IMG.TXT.iimport": 'suffix = "!"\n' };
+  const app = await appWith(files, upper);
+  expect(await loaded(app, "game.text:IMG.TXT")).toBe("AB!");
+  expect(await loaded(app, "game.text:img.txt")).toBe("CD");
+});
+
 test("Import Settings come from the file's .iimport, and a reload imports with changed ones", async () => {
   const files = { "a.txt": "ab", "a.txt.iimport": 'suffix = "!"\n' };
   const app = await appWith(files, upper);
@@ -205,6 +212,12 @@ test("two Plugins that do not require each other cannot claim one extension", ()
   expect(() => createApp({ plugins: [game, acme] })).toThrow(
     'Importers "game.upper" (Plugin "game") and "acme.lower" (Plugin "acme") both claim ".txt".',
   );
+});
+
+test("two Plugins that do not require each other cannot claim one extension in two letter cases", () => {
+  const shout = { ...lower, extensions: [".TXT"] };
+  const acme = definePlugin({ name: "acme", build: (app) => app.add(ImporterKind, shout) });
+  expect(() => createApp({ plugins: [game, acme] })).toThrow('both claim ".TXT"');
 });
 
 test("an Asset Kind cannot claim an extension an Importer or another Asset Kind of an unrelated Plugin claims", () => {

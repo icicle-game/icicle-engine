@@ -70,9 +70,16 @@ import type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferen
 import { createProjects, type OpenedProject, type ProjectSession } from "./project.ts";
 import type { EditorCommandInfo, EditorState, EditorThemeInfo, EditorUiTree } from "./protocol.ts";
 import { createSceneSession, type RecoveryStore } from "./scene.ts";
+import { idIn } from "./selection/entities.ts";
 import { entityNumber } from "./selection/ids.ts";
 import { createSelectionModel } from "./selection/model.ts";
-import { NO_SELECTION, type Selection, selectionOf, withRemoved } from "./selection/selection.ts";
+import {
+  NO_SELECTION,
+  type Selection,
+  selectionOf,
+  withRemoved,
+  withRenamed,
+} from "./selection/selection.ts";
 import {
   createSettings,
   SETTINGS_PAGES,
@@ -400,6 +407,18 @@ export function editorPlugin({
     } else if (app === main) mainSelection = withRemoved(mainSelection, gone);
     rebuild();
   };
+  /** What is selected and locked on in `app` keeps its Entities, under the ids `follow` gives them. */
+  const renamed = (app: AppSession, follow: (s: Selection) => Selection) => {
+    inspector.renamed(app, follow);
+    if (app === world()) {
+      const { current } = selection.store;
+      const next = follow(current);
+      const wasAsset = assetsLast;
+      if (next !== current) selection.store.set(next);
+      // It is the same Selection, so an Asset the Inspector shows stays.
+      assetsLast = wasAsset;
+    } else if (app === main) mainSelection = follow(mainSelection);
+  };
   const appSession = (id: string, files?: UndoStack): AppSession => {
     const app = createAppSession({
       id,
@@ -408,7 +427,10 @@ export function editorPlugin({
       now: () => now(),
       files,
       changed: (gone, components) => changed(app, gone, components),
-      indexed: () => rebuild(),
+      indexed(from, to) {
+        if (from) renamed(app, (s) => withRenamed(s, (id) => idIn(id, from, to)));
+        rebuild();
+      },
     });
     app.onReplaced(() => {
       void cancelGestures();
@@ -814,6 +836,7 @@ export function editorPlugin({
     cache: (source) => ({ game: main, play: game, editor: self })[source].cache,
     playing: () => play.state !== "stopped",
     surface,
+    menus,
     rebuild,
     requestFrame: () => redraw?.(),
   });

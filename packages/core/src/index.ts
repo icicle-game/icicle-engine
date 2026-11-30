@@ -43,6 +43,7 @@ export {
   type DefinedAssetSource,
   defineAssetKind,
   defineAssetSource,
+  endsIn,
   longestClaim,
   memoryAssetSource,
   NotFoundError,

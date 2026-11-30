@@ -256,11 +256,11 @@ test("asset.move changes no file when the target exists, the new name changes wh
   const { fail, snapshot } = await connect(heroFiles);
   const before = await snapshot();
   expect(await fail("asset.move", { from: "models/hero.vrm", to: "other.vrm" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.conflict",
     path: "to",
   });
   expect(await fail("asset.move", { from: "models", to: "materials/m.imaterial" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.conflict",
     path: "to",
   });
   expect(

@@ -431,6 +431,9 @@ type Gesture =
       at: Vec;
     };
 
+/** Where the moved nodes of an asset stand, by node id. */
+type Places = Record<string, Vec>;
+
 export interface VfxGraphOptions {
   readonly main: AppSession;
   readonly assets: AssetCatalogue;
@@ -472,7 +475,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
   let open: Optional<AssetDocument<JsonObject>>;
   const views = new Map<string, View>();
   /** Where moved nodes stand, by asset path then node id. */
-  let places: Record<string, Record<string, Vec>> = {};
+  let places: Record<string, Places> = {};
   let selection: Selection<string> = NO_SELECTION;
   let selectedWire: Optional<string>;
   let gesture: Optional<Gesture>;
@@ -519,19 +522,25 @@ export function createVfxGraph(options: VfxGraphOptions) {
     return [e.x - (c?.x ?? 0), e.y - (c?.y ?? 0)];
   };
   const savePlaces = () => void options.store?.write(tomlText(places as never)).catch(() => {});
-  /** Puts `path`'s moved nodes where `after` says, in the open Undo Group, which puts back `before`. */
-  function replaced(
-    path: string,
-    before: Readonly<Record<string, Vec>>,
-    after: Readonly<Record<string, Vec>>,
-  ) {
-    const show = (to: Readonly<Record<string, Vec>>) => async () => {
-      places[path] = { ...to };
-      savePlaces();
-      rebuild();
-    };
-    void show(after)();
-    undo.record({ undo: show(before), redo: show(after) });
+  /** Puts `path`'s moved nodes where `to` says. */
+  function show(path: string, to: Places) {
+    places[path] = { ...to };
+    savePlaces();
+    rebuild();
+  }
+  /** Writes `next`, whose moved nodes stand where `after` says, as one undoable write. */
+  async function commitMoved(next: JsonObject, after: Places): Promise<void> {
+    if (!open) return;
+    const { path, commit } = open;
+    const before = { ...placesOf(path) };
+    show(path, after);
+    try {
+      const [undo, redo] = [() => show(path, before), () => show(path, after)];
+      await commit(next, undefined, { undo, redo });
+    } catch (e) {
+      show(path, before);
+      throw e;
+    }
   }
 
   function load(path: string) {
@@ -1098,9 +1107,14 @@ export function createVfxGraph(options: VfxGraphOptions) {
     if (g.kind === "move" && g.moved && open) {
       const path = open.path;
       const after = { ...placesOf(path) };
+      show(path, after);
       void undo.group(
         (m) => m.vfx.moveNodes,
-        () => replaced(path, g.before, after),
+        () =>
+          undo.record({
+            undo: async () => show(path, g.before),
+            redo: async () => show(path, after),
+          }),
       );
     }
     if (g.kind === "box") {
@@ -1403,20 +1417,20 @@ export function createVfxGraph(options: VfxGraphOptions) {
     emitter: schema.optional(schema.integer()),
   });
 
-  /** Puts the nodes `next` added to `doc` where Tab or a right click asked. */
-  function place(doc: JsonObject, next: JsonObject) {
+  /** The places with the nodes `next` added to `doc` where Tab or a right click asked. */
+  function placed(doc: JsonObject, next: JsonObject): Places {
     const to = placeAt;
     placeAt = undefined;
-    if (!to || !open) return;
+    const shown = { ...(open && placesOf(open.path)) };
+    if (!to) return shown;
     const before = new Set(graphOf(doc).nodes.map((n) => n.id));
     const added = graphOf(next).nodes.filter((n) => !before.has(n.id));
     const [ox, oy] = autoPosition(added[0]?.id ?? "0:spawn");
-    const shown = placesOf(open.path);
     for (const n of added) {
       const [x, y] = autoPosition(n.id);
       shown[n.id] = [Math.round(to[0] + x - ox), Math.round(to[1] + y - oy)];
     }
-    savePlaces();
+    return shown;
   }
 
   return {
@@ -1514,8 +1528,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
             throw new Error(`The asset has no emitter ${i}.`);
           }
           const next = args.node === "emitter" ? withEmitter(doc) : withCollision(doc, i);
-          place(doc, next);
-          await open?.commit(next);
+          await commitMoved(next, placed(doc, next));
           return undefined;
         },
       });
@@ -1547,9 +1560,8 @@ export function createVfxGraph(options: VfxGraphOptions) {
             const below = [...removed].filter((r) => r < e).length;
             moved[`${e - below}${id.slice(id.indexOf(":"))}`] = p;
           }
-          if (removed.size > 0) replaced(open.path, { ...shown }, moved);
           selection = NO_SELECTION;
-          await open.commit(withoutNodes(doc, ids));
+          await commitMoved(withoutNodes(doc, ids), moved);
           return undefined;
         },
       });

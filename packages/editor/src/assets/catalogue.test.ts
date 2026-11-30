@@ -118,12 +118,15 @@ test("a file's kind is its authored Asset Kind, else the one kind its Importer m
   expect(kindOf("README.md")).toBe("");
 });
 
-test("a file is of the kind the App loads it as: its longest claimed ending, in the case it was claimed in", async () => {
+test("a file is of the kind the App loads it as: its longest claimed ending, in any letter case", async () => {
   const { kindOf, assetOf } = await pulled();
   expect(kindOf("data/loot.table.toml")).toBe("game.table");
   expect(kindOf("data/loot.toml")).toBe("game.toml");
-  expect(kindOf("textures/smoke.PNG")).toBe("");
-  expect(assetOf("models/rock.GLB")).toBeUndefined();
+  expect(kindOf("textures/smoke.PNG")).toBe("icicle.texture");
+  expect(assetOf("models/rock.GLB")).toEqual({
+    kind: "icicle.scene",
+    path: "models/rock.GLB#scene",
+  });
 });
 
 test("a path stands for an authored file's Asset, an imported model's Scene or a sub-Asset by its name", async () => {

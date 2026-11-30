@@ -21,7 +21,7 @@ import { componentIcon, entityIcon } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { assetText, baseName, refPath } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
-import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
+import { NO_SELECTION, type Selection, withRenamed } from "../selection/selection.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
 import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
@@ -152,6 +152,11 @@ export interface InspectorOptions {
   readonly sceneName?: Optional<(msg: Messages) => Optional<string>>;
 }
 
+/** What the Inspector is locked on: Entities, none for the Scene, or an Asset. */
+type Lock = Selection | { readonly asset: string };
+const followedLock = (lock: Lock, follow: (s: Selection) => Selection): Lock =>
+  "asset" in lock ? lock : follow(lock);
+
 /**
  * The Inspector Panel: the Components of the Selection, or of the Entities it is locked on, as
  * cards of fields driven by `registry.schema`; with nothing selected, the Scene's Resources; or the
@@ -163,7 +168,11 @@ export function createInspector(options: InspectorOptions) {
   const { fields, rebuild, main } = options;
   let registry: Optional<CommandRegistry>;
   let schemas: Optional<Schemas>;
-  let locked: Optional<Selection | { readonly asset: string }>;
+  let locked: Optional<Lock>;
+  /** The lock as it was in main while the Play App, which renames Entities of its own, shows. */
+  let mainLock: Optional<Lock>;
+  /** The App shown as of the last frame. */
+  let inspected: Optional<AppSession>;
   /** The target Entities' Components by Scene Id, as last read or written. */
   let data = new Map<string, Values>();
   let resources: Values = {};
@@ -801,7 +810,22 @@ export function createInspector(options: InspectorOptions) {
     };
   }
 
-  /** Gives the Entity `from` the Scene Id `to`, and keeps it selected and locked on. */
+  /** `app`'s Entities have other ids, which `follow` gives a Selection of them. */
+  function renamed(app: AppSession, follow: (s: Selection) => Selection): void {
+    if (app !== options.world()) {
+      if (app === main) mainLock = mainLock && followedLock(mainLock, follow);
+      return;
+    }
+    const { ids } = target();
+    // What shows goes on showing until it is read under the new ids.
+    follow(target()).ids.forEach((id, i) => {
+      const was = data.get(ids[i] as string);
+      if (was) data.set(id, was);
+    });
+    locked = locked && followedLock(locked, follow);
+  }
+
+  /** Gives the Entity `from` the Scene Id `to`, and keeps it selected. */
   async function rename(from: string, to: string) {
     const outcome = await registry?.run(
       "entity.rename",
@@ -813,11 +837,7 @@ export function createInspector(options: InspectorOptions) {
     writes++;
     const was = data.get(from);
     if (was) data.set(to, was);
-    if (locked && !("asset" in locked)) {
-      const { ids, active } = locked;
-      const swap = (id: string) => (id === from ? to : id);
-      locked = selectionOf(ids.map(swap), active === null ? null : swap(active));
-    }
+    renamed(options.world(), (s) => withRenamed(s, (id) => (id === from ? to : id)));
     stale = true;
     rebuild();
   }
@@ -1238,6 +1258,12 @@ export function createInspector(options: InspectorOptions) {
 
     /** Reads the targets again when they changed or the shown App did. */
     frame(): void {
+      const world = options.world();
+      if (world !== inspected) {
+        if (world === main) locked = locked && (mainLock ?? locked);
+        mainLock = world === main ? undefined : locked;
+        inspected = world;
+      }
       void read();
       materials.frame(shownMaterial());
     },
@@ -1246,6 +1272,8 @@ export function createInspector(options: InspectorOptions) {
     stale(): void {
       stale = true;
     },
+
+    renamed: (app: AppSession, follow: (s: Selection) => Selection): void => renamed(app, follow),
 
     /** Another Project's Entities are not those it was locked on, though one has the same Scene Id. */
     opened(): void {
@@ -1380,6 +1408,7 @@ export function createInspector(options: InspectorOptions) {
         run() {
           const asset = options.asset();
           locked = locked ? undefined : asset !== undefined ? { asset } : options.selection();
+          mainLock = undefined;
           stale = true;
           rebuild();
         },

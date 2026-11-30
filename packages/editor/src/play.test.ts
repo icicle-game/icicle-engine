@@ -65,6 +65,25 @@ test("play.pause pauses the Play App and resumes it; play.step pauses a running 
   expect((await game.call("app.info", {})).frame).toBe(4);
 });
 
+test("Play shows paused or running as the Play App is, whichever client paused it, resumed it or made it anew", async () => {
+  const h = await projectEditor();
+  await h.run("play.toggle");
+  const game = h.endpoint("play");
+  const shown = async () => {
+    await h.frames(10);
+    return (await h.state()).play;
+  };
+  await game.call("app.pause", {});
+  expect(await shown()).toBe("paused");
+  await game.call("app.resume", {});
+  expect(await shown()).toBe("running");
+  await h.run("play.pause");
+  const host = h.endpoint("main");
+  await host.call("host.dispose_app", { appId: "play" });
+  await host.call("host.create_app", { appId: "play", mode: "play", sceneFrom: "main" });
+  expect(await shown()).toBe("running");
+});
+
 test("while playing Undo and Redo are unavailable, and Play's button stops it", async () => {
   const h = await projectEditor();
   await h.run("entity.create-empty");

@@ -1,6 +1,7 @@
 import {
   AnimationPlugin,
   encodeAnimationClip,
+  IcicleError,
   InputModifier,
   type JsonObject,
   targetId,
@@ -48,8 +49,12 @@ const moves = {
  * A Project whose `dancer` is a puppet instance with an Animation Player on `player`'s clip, and
  * whose `cube` has none; the Timeline is open and `dancer` selected.
  */
-async function timeline(player = AUTHORED, ready = true): Promise<ProjectEditor> {
-  const editor = await projectEditor({}, {}, 1600, {
+async function timeline(
+  player = AUTHORED,
+  ready = true,
+  host: Parameters<typeof projectEditor>[1] = {},
+): Promise<ProjectEditor> {
+  const editor = await projectEditor({}, host, 1600, {
     plugins: [AnimationPlugin],
     assets: {
       "puppet.iscene": puppet,
@@ -315,6 +320,27 @@ test("while playing a runtime Entity selected by its Entity Id shows its own cli
   expect(await names(editor)).toContain("No Animation Player on this entity.");
 });
 
+test("a key deleted leaves the numbers of the others in the file as they were", async () => {
+  const editor = await timeline();
+  const values = [0.1, 0.2, 0.3, 1.1, 0.7, 0.9, 4.3, -0.6, 1e-3];
+  const times = [0, 1.1, 2];
+  const channels = [{ ...moves.channels[0], times, values }];
+  await editor.main.call("asset.write", {
+    path: "moves.ianim",
+    json: { ...moves, duration: 2, channels } as JsonObject,
+  });
+  await editor.frames(2, 0.3);
+  await settle(editor);
+  await input(editor, pointer("down", await at(editor, 1.1)), pointer("up", await at(editor, 1.1)));
+  await editor.run("timeline.delete-keys");
+  await settle(editor);
+  const { json } = await editor.main.call("asset.read", { path: "moves.ianim" });
+  expect((json as typeof moves).channels[0]).toMatchObject({
+    times: [0, 2],
+    values: [0.1, 0.2, 0.3, 4.3, -0.6, 1e-3],
+  });
+});
+
 test("Space plays the preview from the playhead and pauses it again; playback loops at the clip's end", async () => {
   const editor = await timeline();
   const near = await at(editor, 1.9, "ruler");
@@ -356,6 +382,25 @@ test("an imported clip is read-only until Make Editable copies it to a .ianim fi
   expect(await names(editor)).toContain("walk.ianim");
   await editor.run("edit.undo");
   expect(await slots()).toBe(IMPORTED);
+});
+
+test("Make Editable numbers a name that is taken, and tells at once why a file cannot be written", async () => {
+  const editor = await timeline(IMPORTED);
+  await editor.main.call("asset.write", { path: "walk.ianim", json: { channels: [] } });
+  await editor.run("timeline.make-editable");
+  await settle(editor);
+  expect(await names(editor)).toContain("walk-2.ianim");
+
+  let writes = 0;
+  const refused = await timeline(IMPORTED, true, {
+    "asset.write": () => {
+      writes++;
+      throw new IcicleError("icicle.invalid_params", "Clips may not be empty.");
+    },
+  });
+  await expect(refused.run("timeline.make-editable")).rejects.toThrow();
+  expect((await refused.state()).toasts).toMatchObject([{ detail: "Clips may not be empty." }]);
+  expect(writes).toBe(1);
 });
 
 test("the Timeline tells what is missing: a selection, then an Animation Player, which its button adds", async () => {
@@ -404,6 +449,17 @@ test("Choose Animation Clip shows another clip, an imported one read-only with M
   expect(await names(editor)).toEqual(expect.arrayContaining(["walk.clip", "Make Clip Editable"]));
   const tracks = (await editor.nodes()).filter((n) => n.role === "listitem");
   expect(tracks.map((n) => n.name)).toEqual(["#" + HIPS + " · translation"]);
+});
+
+test("a Timeline focused while its clip loads has the keys once it shows", async () => {
+  const editor = await timeline(AUTHORED, false);
+  await editor.frames(3);
+  await settle(editor, 12);
+  expect((await editor.state()).focus.panel).toBe("timeline");
+  await input(editor, { kind: "key", key: "ArrowRight", code: "ArrowRight" });
+  expect(
+    editor.sent.filter((m) => m.method === "animation.preview").at(-1)?.params.time,
+  ).toBeCloseTo(1 / 30, 6);
 });
 
 test("Right and Left step the playhead a frame, and with Shift ten frames", async () => {
