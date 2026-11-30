@@ -26,7 +26,13 @@ import {
   type WindowTextures,
 } from "@icicle-engine/core";
 import { userConfigDir, userThemesDir } from "@icicle-engine/node-io";
-import { type AppInputs, openProject, projectInputs, startApp } from "./headless.ts";
+import {
+  type AppInputs,
+  type LaunchInputs,
+  openProject,
+  projectInputs,
+  startApp,
+} from "./headless.ts";
 import { importFiles } from "./import-files.ts";
 import { createNodeGpu } from "./node-gpu.ts";
 import type { SharedHostFields } from "./node-host.ts";
@@ -158,9 +164,7 @@ export type AppRole = HostApp["role"];
 /** What a Host with a native window lends one App besides the Shared Device. */
 export type LentHostFields = Omit<SharedHostFields, "gpuDevice" | "windowTextures">;
 
-export interface AppHostOptions extends Omit<AppInputs, "game"> {
-  /** The Game or Project `main` runs; none starts the Host without Game Apps until `open`. */
-  readonly game?: Optional<AppInputs["game"]>;
+export interface AppHostOptions extends LaunchInputs {
   /** Starts the Driver of `main`, the App the Host starts with, paused. */
   readonly paused?: Optional<boolean>;
   /** Hears each App the App table gains or loses. */
@@ -272,7 +276,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   } = inputs;
   const nameOf = (game: AnyPlugin | string) => (typeof game === "string" ? game : game.name);
   /** What the Host runs its Game Apps from. */
-  async function target(given: AppHostOptions) {
+  async function target(given: LaunchInputs) {
     const { game } = given;
     if (game === undefined) {
       return { project: undefined, startScene: undefined, base: given, gameName: undefined };
@@ -356,7 +360,6 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       });
     }
     if (game === undefined) throw noProject();
-    const root = resolve(base.root ?? ".");
     starting.add(appId);
     try {
       const scene = sceneFrom === undefined ? o.scene : await savedWorld(sceneFrom);
@@ -375,10 +378,10 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         {
           ...base,
           game,
-          ...(scene !== undefined && {
-            scene: typeof scene === "string" ? resolve(root, scene) : scene,
-          }),
+          ...(scene !== undefined && { scene }),
           ...(o.mode !== undefined && { mode: o.mode }),
+          // No Task Pool Worker can import the Editor App's Plugin.
+          ...(role === "editor" && { executor: "single" }),
           ...(o.executor !== undefined && { executor: o.executor }),
         },
         [addressedDriver],

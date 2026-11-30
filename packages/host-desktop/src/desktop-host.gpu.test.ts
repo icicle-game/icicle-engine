@@ -151,12 +151,11 @@ describe("desktop host GPU and multi-frame driver", () => {
     });
 
     const result = await runDesktopApp({
-      game: gpuDemoPlugin,
+      app: { game: gpuDemoPlugin, gpu: activeAdapter },
       title: "Icicle Multi-Frame Test",
       width: 320,
       height: 180,
       headless: true,
-      adapter: activeAdapter,
       maxFrames: 4,
       fixedDt: 1 / 60,
       presentEachFrame: true,
@@ -218,13 +217,12 @@ describe("desktop host GPU and multi-frame driver", () => {
       },
     });
     const desktop = await createDesktopAppHost({
-      game,
+      app: { game, gpu: activeAdapter },
       editor: () => editor,
       id: "gpu-desktop-app-host",
       width: 320,
       height: 180,
       headless: true,
-      adapter: activeAdapter,
       upscaler: "none",
     });
     try {

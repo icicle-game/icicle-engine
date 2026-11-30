@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { IcicleError } from "@icicle-engine/core";
 import { availableTheme, themeInfo } from "@icicle-engine/editor";
+import { usageError } from "@icicle-engine/host-node";
 import { createUserPreferenceStore, userConfigDir } from "@icicle-engine/node-io";
 import { BUILTIN_THEMES, resolveThemeCatalog, type ThemeEntry } from "@icicle-engine/ui";
 
@@ -19,11 +19,9 @@ export async function themeIds(named: string): Promise<string[]> {
   return [...builtins, ...files.map((f) => f.id)];
 }
 
-const usage = (message: string) =>
-  new IcicleError(
-    "icicle.invalid_input",
-    `${message}\nUsage: icicle theme list [--json] | icicle theme check <id|file.toml> [--json]`,
-  );
+export const themeFlags = {
+  json: { type: "boolean", help: "Prints JSON" },
+} as const;
 
 const diagnosticLines = (entry: ThemeEntry) =>
   entry.diagnostics.map((d) => `${d.severity} ${d.path === "" ? "" : `${d.path}: `}${d.message}`);
@@ -50,7 +48,7 @@ export async function themeCommand(
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
-    options: { json: { type: "boolean" } },
+    options: themeFlags,
   });
   const [action, target, ...extra] = positionals;
   const files = await createUserPreferenceStore(userConfigDir()).listThemes();
@@ -67,7 +65,7 @@ export async function themeCommand(
     return 0;
   }
   if (action !== "check" || target === undefined || extra.length > 0) {
-    throw usage("Name list, or check and one Theme id or file.");
+    throw usageError("Name list, or check and one Theme id or file.");
   }
   const isFile = target.endsWith(".toml");
   let id = target;
@@ -81,7 +79,7 @@ export async function themeCommand(
   const catalog = resolveThemeCatalog(BUILTIN_THEMES, catalogFiles);
   // A file is checked as the user Theme it is, even when it reuses a built-in id.
   const entry = catalog.find((e) => e.id === id && (!isFile || e.source === "user"));
-  if (!entry) throw usage(`No Theme "${id}"; icicle theme list lists them.`);
+  if (!entry) throw usageError(`No Theme "${id}"; icicle theme list lists them.`);
   if (values.json) {
     io.stdout.write(`${JSON.stringify(themeInfo(entry))}\n`);
   } else {

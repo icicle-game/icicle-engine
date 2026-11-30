@@ -5,22 +5,21 @@ import { createInterface } from "node:readline";
 import { type AnyPlugin, IcicleError, type Optional, type Send } from "@icicle-engine/core";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
 import { type AppHost, createAppHost } from "./app-host.ts";
-import type { AppInputs } from "./headless.ts";
+import type { AppInputs, LaunchInputs } from "./headless.ts";
 
 export interface ServeInProcessOptions extends AppInputs {
   /** Answers write and control methods with `icicle.forbidden`. */
   readonly readOnly?: Optional<boolean>;
 }
 
-export interface ServeOptions extends Omit<ServeInProcessOptions, "game"> {
-  /** The Game or Project `main` runs; only an Editor over HTTP may start without one. */
-  readonly game?: Optional<AppInputs["game"]>;
+/** Only an Editor over HTTP may start without a `game`. */
+export interface ServeOptions extends LaunchInputs, Pick<ServeInProcessOptions, "readOnly"> {
   /**
    * Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc[/<appId>]` instead of stdio, which
    * cannot push notifications and reaches only `main`; port 15710 by default, 0 picks a free one.
    * A Project's server writes the Project's Endpoint File, with every appId, while it serves.
    */
-  readonly http?: { readonly port?: number };
+  readonly http?: Optional<{ readonly port?: number }>;
   /**
    * Over HTTP, also starts the Editor App `editor` with the Plugin this makes, in play mode; its
    * only way to the other Apps is `connect`, which gives an endpoint of the App `appId`. The App

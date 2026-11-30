@@ -1,12 +1,9 @@
 import {
   type AnyPlugin,
-  type AppMode,
   createInspectionClient,
   IcicleError,
   type InspectionMethods,
-  type JsonObject,
   type Optional,
-  type Scene,
   type Send,
   type UpscaleQuality,
   type UpscalerKind,
@@ -15,6 +12,7 @@ import {
   type AppHost,
   createAppHost,
   type HttpServing,
+  type LaunchInputs,
   type SystemFiles,
   serveHttp,
   systemFiles,
@@ -33,16 +31,12 @@ import {
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
 
-export interface DesktopAppHostOptions extends DesktopHostOptions {
-  /** The Game or Project `main` runs; only an Editor may start without one. */
-  readonly game?: Optional<AnyPlugin | string>;
-  readonly scene?: Optional<Scene | string>;
-  readonly seed?: Optional<number>;
-  readonly mode?: Optional<AppMode>;
-  readonly without?: Optional<readonly string[]>;
-  readonly configure?: Optional<Readonly<Record<string, JsonObject>>>;
-  readonly assets?: Optional<string>;
-  readonly baked?: Optional<boolean>;
+export interface DesktopAppHostOptions extends Omit<DesktopHostOptions, "adapter" | "root"> {
+  /**
+   * What the Apps are built and started from, on the hardware GPU by default; only an Editor may
+   * start without a Game.
+   */
+  readonly app: LaunchInputs;
   /**
    * Makes the Editor App's Plugin, given an endpoint of each App in the Host and the App Host,
    * which opens another Project. With it the Host also runs the App `editor`, which presents to
@@ -80,6 +74,8 @@ export async function createDesktopAppHost(
   options: DesktopAppHostOptions,
 ): Promise<DesktopAppHost> {
   const addon = options.addon ?? loadDesktopNativeAddon();
+  const { app } = options;
+  const gpu = app.gpu ?? "hardware";
   let appHost: Optional<AppHost>;
   /**
    * The OS asking to close the window runs the Editor's Quit, which asks about unsaved changes
@@ -98,6 +94,7 @@ export async function createDesktopAppHost(
   const desktop = createDesktopHost({
     ...options,
     addon,
+    adapter: gpu,
     ...(options.editor !== undefined && {
       onCloseRequest: () => void quit().catch(() => controls?.close("main")),
     }),
@@ -154,16 +151,8 @@ export async function createDesktopAppHost(
 
   try {
     appHost = await createAppHost({
-      ...(options.game !== undefined && { game: options.game }),
-      ...(options.scene !== undefined && { scene: options.scene }),
-      ...(options.seed !== undefined && { seed: options.seed }),
-      ...(options.mode !== undefined && { mode: options.mode }),
-      ...(options.without !== undefined && { without: options.without }),
-      ...(options.configure !== undefined && { configure: options.configure }),
-      ...(options.assets !== undefined && { assets: options.assets }),
-      ...(options.baked !== undefined && { baked: options.baked }),
-      ...(options.root !== undefined && { root: options.root }),
-      gpu: options.adapter ?? "hardware",
+      ...app,
+      gpu,
       requestFrame(callback) {
         frame = callback;
       },
@@ -303,7 +292,7 @@ export interface RunDesktopAppResult {
  * HTTP (writing `.icicle/endpoint.json`) so agents and MCP clients can attach to it.
  */
 export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunDesktopAppResult> {
-  const adapter = options.adapter ?? "hardware";
+  const adapter = options.app.gpu ?? "hardware";
   const upscalerPreference = options.upscaler ?? "auto";
   const probe = probeDesktopUpscalers(options.addon ?? undefined);
   const upscalerDiagnostic = diagnoseDesktopUpscaler(upscalerPreference, probe, { adapter });
@@ -354,7 +343,6 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
   };
   const running = await createDesktopAppHost({
     ...options,
-    adapter,
     upscaler: upscalerPreference,
     onAppsChanged() {
       server?.appsChanged();

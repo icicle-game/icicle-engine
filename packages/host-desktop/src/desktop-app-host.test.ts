@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createInspectionClient,
   defineMethod,
@@ -16,7 +19,7 @@ import {
   Update,
 } from "@icicle-engine/core";
 import type { AppHost } from "@icicle-engine/host-node";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, onTestFinished, test } from "vitest";
 import { createDesktopAppHost, type DesktopAppHost, runDesktopApp } from "./desktop-driver.ts";
 import type { DesktopNativeAddon, NativePollResult, NativeWindowState } from "./native-addon.ts";
 
@@ -106,12 +109,11 @@ async function withEditor() {
   const editors: Host[] = [];
   let connect: Optional<(appId: string) => Send>;
   desktop = await createDesktopAppHost({
-    game: recording("game", games),
+    app: { game: recording("game", games), mode: "edit" },
     editor: (given) => {
       connect = given;
       return recording("studio", editors);
     },
-    mode: "edit",
     addon,
     id: "native",
     headless: true,
@@ -125,7 +127,7 @@ test("without an Editor App, main presents to the native window and gets its inp
   const addon = fakeAddon();
   const hosts: Host[] = [];
   desktop = await createDesktopAppHost({
-    game: recording("game", hosts),
+    app: { game: recording("game", hosts) },
     addon,
     id: "native",
     headless: true,
@@ -168,7 +170,7 @@ test("the desktop Host answers host.reveal and host.pick_files with the system's
   await desktop?.close();
   const picked: unknown[] = [];
   desktop = await createDesktopAppHost({
-    game: recording("game", []),
+    app: { game: recording("game", []) },
     addon: fakeAddon(),
     id: "native",
     headless: true,
@@ -322,7 +324,7 @@ test("with an Editor App, the OS asking to close the window runs app.quit intera
   const addon = fakeAddon();
   const runs: unknown[] = [];
   desktop = await createDesktopAppHost({
-    game: recording("game", []),
+    app: { game: recording("game", []), mode: "edit" },
     editor: () =>
       definePlugin({
         name: "icicle.editor",
@@ -340,7 +342,6 @@ test("with an Editor App, the OS asking to close the window runs app.quit intera
           }),
         ],
       }),
-    mode: "edit",
     addon,
     id: "native",
     headless: true,
@@ -360,8 +361,7 @@ test("with an Editor App, the OS asking to close the window runs app.quit intera
 test("without an Editor App, the OS asking to close the window closes it", async () => {
   const addon = fakeAddon();
   desktop = await createDesktopAppHost({
-    game: recording("game", []),
-    mode: "play",
+    app: { game: recording("game", []), mode: "play" },
     addon,
     id: "native",
     headless: true,
@@ -400,12 +400,11 @@ test("the desktop's upscaler flags go to each main the Host starts, such as the 
     while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
   };
   const running = runDesktopApp({
-    game: render,
+    app: { game: render, mode: "edit" },
     editor: (_connect, appHost) => {
       host = appHost;
       return recording("studio", []);
     },
-    mode: "edit",
     addon,
     id: "native",
     headless: true,
@@ -426,18 +425,20 @@ test("the desktop's upscaler flags go to each main the Host starts, such as the 
 test("a frame long after the last one Steps by at most a tenth of a second", async () => {
   const steps: number[] = [];
   desktop = await createDesktopAppHost({
-    game: definePlugin({
-      name: "game",
-      build: (app) =>
-        void app.addSystems(Update, [
-          defineSystem({
-            id: "game.dt",
-            params: { time: res(Time) },
-            run: ({ time }) => void steps.push(time.dt),
-          }),
-        ]),
-    }),
-    mode: "play",
+    app: {
+      mode: "play",
+      game: definePlugin({
+        name: "game",
+        build: (app) =>
+          void app.addSystems(Update, [
+            defineSystem({
+              id: "game.dt",
+              params: { time: res(Time) },
+              run: ({ time }) => void steps.push(time.dt),
+            }),
+          ]),
+      }),
+    },
     addon: fakeAddon(),
     id: "native",
     headless: true,
@@ -445,4 +446,37 @@ test("a frame long after the last one Steps by at most a tenth of a second", asy
   });
   for (const now of [1000, 1016, 6016, 6032]) desktop.frame(now);
   expect(steps.map((dt) => Number(dt.toFixed(3)))).toEqual([0, 0.016, 0.1, 0.016]);
+});
+
+test("every field of the launch description reaches the Apps, the Executor and Task Pool Workers too", async () => {
+  const root = await mkdtemp(join(tmpdir(), "icicle-desktop-"));
+  onTestFinished(() => rm(root, { recursive: true }));
+  await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
+  await writeFile(
+    join(root, "a.iscene"),
+    'format = "icicle.scene@1"\n\n[[entities]]\nid = "lamp"\n',
+  );
+  desktop = await createDesktopAppHost({
+    app: {
+      game: join(root, "game.ts"),
+      root,
+      scene: "a.iscene",
+      mode: "edit",
+      seed: 9,
+      executor: "parallel",
+      workers: 1,
+    },
+    addon: fakeAddon(),
+    id: "native",
+    headless: true,
+    upscaler: "none",
+  });
+  const agent = createInspectionClient(desktop.appHost.connect("main"));
+  expect(await agent.call("app.info")).toMatchObject({
+    mode: "edit",
+    seed: 9,
+    executor: "parallel",
+    threads: 1,
+  });
+  expect((await agent.call("scene.save")).scene?.entities.map((e) => e.id)).toEqual(["lamp"]);
 });

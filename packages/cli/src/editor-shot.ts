@@ -21,13 +21,20 @@ import {
   type Locale,
   type UserPreferenceStore,
 } from "@icicle-engine/editor";
-import { createAppHost } from "@icicle-engine/host-node";
+import {
+  type BooleanFlag,
+  createAppHost,
+  oneOf,
+  type StringFlag,
+  usageError,
+} from "@icicle-engine/host-node";
 import {
   createUserPreferenceStore,
   projectEditorFile,
   userConfigDir,
 } from "@icicle-engine/node-io";
 import { BUILTIN_THEMES } from "@icicle-engine/ui";
+import { uiScaleOf } from "./launch.ts";
 import { projectSession, shippedTemplates, startTemplates } from "./project-session.ts";
 import { themeIds } from "./theme.ts";
 
@@ -481,29 +488,65 @@ function recentPreferences(themes: Optional<UserPreferenceStore>): UserPreferenc
   };
 }
 
-export const editorShotUsage: string = `Usage: icicle editor-shot <projectDir> | --demo --out <dir> [options]
-Runs main and the Editor App on a headless App Host, sets each state by protocol calls such as
-editor.run_command, and writes the Editor App's render.screenshot, text by the Text Engine's
-bundled fonts, to <out>/<theme>-<state>.png, or <out>/<locale>-<theme>-<state>.png in a locale
-other than en-US.
-  --demo                       shoot the 3D Project Template
-  --theme <id>[,<id>]|all      default all, the built-in ones: ${BUILTIN_THEMES.map((t) => t.id).join(", ")};
-                               or user Theme ids of the user config directory
-  --size <width>x<height>      default 1600x900
-  --ui-scale <factor>          default 1; the Editor's UI scale, 0.75 to 2
-  --scale <s>[,<s>]            instead of --ui-scale: shoot <size> logical pixels at each UI scale,
-                               <size> times s device pixels, to <out>/<theme>-<state>@<s>x.png
-  --locale <tag>[,<tag>]|all   default en-US; one of ${LOCALES.join(", ")}
-  --state <state>[,<state>]    default default; one of ${editorShotStates.join(", ")}
-  --adapter software|hardware  default software
-  --hide-stats                 hide the Viewport's stats HUD, whose frame times differ per shot
-Unlike a real window: no pointer, so no hover.`;
+export const editorShotFlags: Record<
+  "theme" | "size" | "ui-scale" | "locale" | "state" | "adapter",
+  StringFlag & { readonly default: string }
+> &
+  Record<"out" | "scale", StringFlag> &
+  Record<"demo" | "hide-stats", BooleanFlag> = {
+  demo: { type: "boolean", help: "Shoots the 3D Project Template" },
+  out: { type: "string", value: "<dir>", help: "Where to write the screenshots" },
+  theme: {
+    type: "string",
+    default: "all",
+    value: "<id>[,<id>]|all",
+    help: `User Theme ids, or built-in ones, all of these by default: ${BUILTIN_THEMES.map((t) => t.id).join(", ")}`,
+  },
+  size: {
+    type: "string",
+    default: "1600x900",
+    value: "<width>x<height>",
+    help: "1600x900 by default",
+  },
+  "ui-scale": {
+    type: "string",
+    default: "1",
+    value: "<factor>",
+    help: "The Editor's UI scale, 0.75 to 2; 1 by default",
+  },
+  scale: {
+    type: "string",
+    value: "<s>[,<s>]",
+    help: "Instead of --ui-scale: shoots <size> logical pixels at each UI scale, <size> times s device pixels, to <out>/<theme>-<state>@<s>x.png",
+  },
+  locale: {
+    type: "string",
+    default: "en-US",
+    value: "<tag>[,<tag>]|all",
+    help: `en-US by default; one of ${LOCALES.join(", ")}`,
+  },
+  state: {
+    type: "string",
+    default: "default",
+    value: "<state>[,<state>]",
+    help: `default by default; one of ${editorShotStates.join(", ")}`,
+  },
+  adapter: {
+    type: "string",
+    default: "software",
+    value: "software|hardware",
+    help: "The GPU; software by default",
+  },
+  "hide-stats": {
+    type: "boolean",
+    help: "Hides the Viewport's stats HUD, whose frame times differ per shot",
+  },
+};
 
 function checkStates(names: readonly string[]): void {
   const unknown = names.filter((s) => !editorShotStates.includes(s));
   if (unknown.length > 0) {
-    throw new IcicleError(
-      "icicle.invalid_input",
+    throw usageError(
       `Unknown editor state "${unknown.join('", "')}"; use ${editorShotStates.join(", ")}.`,
     );
   }
@@ -706,39 +749,21 @@ export async function editorShot(
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
-    options: {
-      demo: { type: "boolean" },
-      out: { type: "string" },
-      theme: { type: "string", default: "all" },
-      size: { type: "string", default: "1600x900" },
-      "ui-scale": { type: "string", default: "1" },
-      scale: { type: "string" },
-      locale: { type: "string", default: "en-US" },
-      state: { type: "string", default: "default" },
-      adapter: { type: "string", default: "software" },
-      "hide-stats": { type: "boolean" },
-      help: { type: "boolean" },
-    },
+    options: editorShotFlags,
   });
-  if (values.help) {
-    io.stdout.write(`${editorShotUsage}\n`);
-    return 0;
-  }
-  const bad = (message: string) =>
-    new IcicleError("icicle.invalid_input", `${message}\n${editorShotUsage}`);
   const project = values.demo ? demoProject : positionals[0];
   if (project === undefined || positionals.length > (values.demo ? 0 : 1)) {
-    throw bad("Name one Project directory or --demo.");
+    throw usageError("Name one Project directory or --demo.");
   }
-  if (values.out === undefined) throw bad("Name the output directory with --out.");
+  if (values.out === undefined) throw usageError("Name the output directory with --out.");
   const size = /^(\d+)x(\d+)$/.exec(values.size);
-  if (!size) throw bad(`--size takes <width>x<height>, not "${values.size}".`);
+  if (!size) throw usageError(`--size takes <width>x<height>, not "${values.size}".`);
   const named = values.theme === "all" ? BUILTIN_THEMES.map((t) => t.id).join(",") : values.theme;
   const ids = await themeIds(named);
   const themes = named.split(",");
   const unknown = themes.find((id) => !ids.includes(id));
   if (unknown !== undefined) {
-    throw bad(`--theme takes all or theme ids (${ids.join(", ")}), not "${unknown}".`);
+    throw usageError(`--theme takes all or theme ids (${ids.join(", ")}), not "${unknown}".`);
   }
   // User Themes come from the user config directory; the rest of its preferences stay out of shots.
   const { watch: _, ...store } = createUserPreferenceStore(userConfigDir());
@@ -747,20 +772,13 @@ export async function editorShot(
   const locales = (values.locale === "all" ? LOCALES : values.locale.split(",")) as Locale[];
   const badLocale = locales.find((tag) => !LOCALES.includes(tag));
   if (badLocale !== undefined) {
-    throw bad(`--locale takes all or Editor locales (${LOCALES.join(", ")}), not "${badLocale}".`);
+    throw usageError(
+      `--locale takes all or Editor locales (${LOCALES.join(", ")}), not "${badLocale}".`,
+    );
   }
-  const uiScale = Number(values["ui-scale"]);
-  if (!(uiScale >= 0.75 && uiScale <= 2)) {
-    throw bad(`--ui-scale takes a factor from 0.75 to 2, not "${values["ui-scale"]}".`);
-  }
-  const scales = values.scale?.split(",").map(Number);
-  const badScale = scales?.find((v) => !(v >= 0.75 && v <= 2));
-  if (badScale !== undefined)
-    throw bad(`--scale takes UI scales from 0.75 to 2, not "${badScale}".`);
-  const adapter = values.adapter;
-  if (adapter !== "software" && adapter !== "hardware") {
-    throw bad(`--adapter must be software or hardware, not "${adapter}".`);
-  }
+  const uiScale = uiScaleOf("ui-scale", values["ui-scale"]);
+  const scales = values.scale?.split(",").map((text) => uiScaleOf("scale", text));
+  const adapter = oneOf("adapter", values.adapter, ["software", "hardware"]) ?? "software";
   const names = values.state.split(",");
   checkStates(names);
   // The Host's root holds the Import Cache and Editor preferences: a scratch one keeps the Project

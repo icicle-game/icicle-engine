@@ -138,9 +138,8 @@ test("runDesktopApp applies upscaleQuality/upscaleSharpness and rejects unavaila
   });
 
   const okResult = await runDesktopApp({
-    game: GamePlugin,
+    app: { game: GamePlugin, gpu: "software" },
     headless: true,
-    adapter: "software",
     width: 320,
     height: 180,
     upscaler: "wgsl-fsr",
@@ -159,9 +158,8 @@ test("runDesktopApp applies upscaleQuality/upscaleSharpness and rejects unavaila
 
   await expect(
     runDesktopApp({
-      game: GamePlugin,
+      app: { game: GamePlugin, gpu: "software" },
       headless: true,
-      adapter: "software",
       upscaler: "metalfx",
       maxFrames: 1,
     }),

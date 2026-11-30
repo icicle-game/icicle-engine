@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const hooks = join(root, "packages/host-node/src/engine-hooks.ts");
 const bin = join(root, "packages/cli/src/bin.ts");
-const gpu = process.env.ICICLE_GPU === "hardware" ? "hardware" : "lavapipe";
+const gpu = process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
 
 let dir: string;
 beforeEach(async () => {
@@ -38,7 +38,7 @@ test.each(["3d", "2d"])(
     const project = join(dir, "game");
     await cp(join(root, "templates", template), project, { recursive: true });
 
-    const drawn = await run(project, "--gpu", gpu, "--frames", "30", "--shot", "30:end");
+    const drawn = await run(project, "--adapter", gpu, "--frames", "30", "--shot", "30:end");
     expect(drawn).toMatchObject({ ok: true, errors: [], frames: 30 });
     expect(drawn.shots).toMatchObject([{ name: "end", likelyBlank: false }]);
 

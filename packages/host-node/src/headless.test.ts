@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import {
   logger,
   parseToml,
   query,
+  type RunScript,
   readMessages,
   type Scene,
   schema,
@@ -450,4 +451,26 @@ test("diffRuns validates each run's Run Script before replaying", async () => {
     kind: "icicle.invalid_script",
     path: "format",
   });
+});
+
+test("a Scene path is relative to the Project root, whatever the working directory", async () => {
+  const root = join(dir, "project");
+  await mkdir(join(root, "scenes"), { recursive: true });
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "game.ts"\nassets = "scenes"\n',
+  );
+  await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
+  await writeFile(
+    join(root, "scenes", "a.iscene"),
+    'format = "icicle.scene@1"\n\n[[entities]]\nid = "lamp"\n',
+  );
+  const script: RunScript = {
+    format: "icicle.run@1",
+    steps: [{ frame: 0, call: "world.get_components", params: { entity: "lamp" } }],
+  };
+  const result = await run({ game: root, scene: "scenes/a.iscene", script, hashEvery: 1 });
+  expect(result.errors).toEqual([]);
+  // What diffRuns replays loads the same Scene.
+  expect(result.inputs?.scene).toBe(join(root, "scenes", "a.iscene"));
 });

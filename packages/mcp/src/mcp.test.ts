@@ -356,8 +356,7 @@ async function servedApp(): Promise<Serving> {
 test("bin.ts stdio smoke: --mode, --seed and --scene build the started App and icicle_run's", {
   timeout: 20_000,
 }, async () => {
-  const scene = join(project, "probe.iscene");
-  const mcp = await startBin([project, "--mode", "edit", "--seed", "9", "--scene", scene]);
+  const mcp = await startBin([project, "--mode", "edit", "--seed", "9", "--scene", "probe.iscene"]);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });
   expect(textOf(await call("app.info"))).toMatchObject({ mode: "edit", seed: 9 });

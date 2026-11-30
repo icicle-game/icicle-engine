@@ -58,7 +58,10 @@ export interface RunOptions {
    * whose asset root and start Scene are then the defaults of `assets` and `scene`.
    */
   readonly game: AnyPlugin | string;
-  /** A Scene, or the path of a Scene file, loaded before the first Step. */
+  /**
+   * A Scene, or the path of a Scene file, from the Project directory or else `root`, loaded before
+   * the first Step.
+   */
   readonly scene?: Scene | string;
   /** Steps to run; by default the Run Script's last frame, or 1 without one. */
   readonly frames?: number;
@@ -265,12 +268,17 @@ async function readAssetManifest(file: string): Promise<Optional<AssetManifest["
 
 /**
  * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
- * Scene. A Project with `baked/manifest.json`, as `icicle bake` writes it, has `baked/` for its
- * asset root, and a start Scene under the asset root is read from there by the Asset Manifest.
+ * Scene, and a Scene's path made absolute. A Project with `baked/manifest.json`, as `icicle bake`
+ * writes it, has `baked/` for its asset root, and a start Scene under the asset root is read from
+ * there by the Asset Manifest.
  */
 export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> {
   const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
-  if (!project) return inputs;
+  const given =
+    typeof inputs.scene === "string"
+      ? resolve(project?.root ?? inputs.root ?? ".", inputs.scene)
+      : inputs.scene;
+  if (!project) return given === undefined ? inputs : { ...inputs, scene: given };
   const { root, manifest } = project;
   const bakedDir = join(root, "baked");
   const baked =
@@ -280,8 +288,7 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
   const start = startScenePath(manifest);
   const asset = manifest.startScene && parseAssetRef(manifest.startScene).path;
   const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
-  const scene =
-    inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start && join(root, start));
+  const scene = given ?? (bakedStart ? join(bakedDir, bakedStart) : start && join(root, start));
   return {
     ...inputs,
     game: join(root, manifest.game),
@@ -308,6 +315,12 @@ export type AppInputs = Pick<
   | "baked"
   | "root"
 >;
+
+/** What a Host's Game Apps are built and started from; without `game` it has none until a Project opens. */
+export type LaunchInputs = Omit<AppInputs, "game"> & {
+  /** The Game or Project `main` runs. */
+  readonly game?: Optional<AppInputs["game"]>;
+};
 
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
@@ -407,13 +420,15 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       hashes.push({ frame, hash: worldHash((app as App).world).hash });
   };
   let perf: RunResult["perf"] = null;
+  let inputs = options;
   try {
     const script = options.script
       ? await readJson(options.script, "Run Script", readRunScript)
       : emptyScript;
     // The Host writes shots under the root of its IO, the Project directory of a Project run.
-    const { root = "." } = await projectInputs(options);
-    app = await startApp(options);
+    inputs = await projectInputs(options);
+    const { root = "." } = inputs;
+    app = await startApp(inputs);
 
     const shotSteps = (options.shots ?? []).map(({ frame, name = `frame-${frame}` }) => ({
       frame,
@@ -485,7 +500,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     dt,
     frames: runner?.frame ?? 0,
     worldHash: end?.hash ?? null,
-    ...(every !== undefined && { hashes, inputs: inputsOf(options) }),
+    ...(every !== undefined && { hashes, inputs: inputsOf(inputs) }),
     uncovered: end?.uncovered ?? [],
     shots,
     expects,

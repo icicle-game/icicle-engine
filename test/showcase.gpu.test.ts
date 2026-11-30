@@ -100,7 +100,7 @@ test("4. the Single-Thread Executor and Task Pools of 1 and 4 reach the same Wor
 
 test("5. the saved end Scene loads back to the same World Hash", async () => {
   const { code, out } = await icicle(
-    ...["run", project, "--scene", ".icicle/out/end.iscene", "--frames", "0"],
+    ...["run", project, "--scene", join(root, ".icicle/out/end.iscene"), "--frames", "0"],
   );
   expect(code).toBe(0);
   expect(out.worldHash).toBe(worldHash);

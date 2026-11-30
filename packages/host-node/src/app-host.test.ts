@@ -347,3 +347,16 @@ test("host.import_files needs a Project", async () => {
     }),
   ).rejects.toMatchObject({ kind: "icicle.bad_state" });
 });
+
+test("the Executor flags build the Game Apps, not the Editor App, whose Plugin no Task Pool Worker can import", async () => {
+  const root = await directory();
+  await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
+  host = await createAppHost({ game: join(root, "game.ts"), executor: "parallel", workers: 1 });
+  await host.create({ appId: "play", mode: "play" });
+  await host.create({ appId: "editor", role: "editor", game, mode: "play" });
+  expect(host.apps().map(({ appId, executor }) => [appId, executor])).toEqual([
+    ["main", "parallel"],
+    ["play", "parallel"],
+    ["editor", "single"],
+  ]);
+});

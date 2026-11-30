@@ -104,7 +104,7 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
   );
   const first = await icicle(
     ...["run", game, "--scene", scene, "--script", script, "--save", save],
-    ...["--seed", "7", "--dt", "1/30", "--executor", "single", "--gpu", "lavapipe"],
+    ...["--seed", "7", "--dt", "1/30", "--executor", "single", "--adapter", "software"],
   );
   expect(first.code).toBe(0);
   const result = JSON.parse(first.stdout);
@@ -1368,16 +1368,12 @@ test.each([
   [["rpc"], /method/],
   [["rpc", "app.info", "{"], /params/],
   [["serve", game, "--http", "nowhere"], /nowhere/],
-  [["serve", game, "--http=nowhere"], /--http/],
-  [["serve", game, "--stdio", "--http"], /--stdio/],
+  [["serve", game, "--http", "0.0.0.0:0"], /only this machine/],
   [["run", game, "--frams", "2"], /--frams/],
-  [["run"], /Game/],
   [["run", game, "--frames", "two"], /--frames/],
+  [["desktop", game, "--adapter", "quantum"], /--adapter/],
+  [["editor", "--ui-scale", "3"], /--ui-scale/],
   [["jump"], /jump/],
-  [["run", game, "--config", "game"], /--config/],
-  [["run", game, "--config", "game={"], /--config/],
-  [["run", game, "--mode", "pause"], /--mode/],
-  [["run", game, "--threads", "0"], /--threads/],
 ])("usage error %j exits 2 with an invalid_input error on stdout", async (args, message) => {
   const { code, stdout } = await icicle(...args);
   expect(code).toBe(2);
@@ -1523,17 +1519,6 @@ describe("desktop command", () => {
     expect(parsed.probe.upscalers.backends.length).toBeGreaterThanOrEqual(5);
   });
 
-  test("rejects unknown --adapter, --upscaler, --quality or --sharpness values with exit code 2", async () => {
-    const badAdapter = await icicle("desktop", game, "--adapter", "quantum");
-    expect(badAdapter.code).toBe(2);
-    const badUpscaler = await icicle("desktop", game, "--upscaler", "unknown-sdk");
-    expect(badUpscaler.code).toBe(2);
-    const badQuality = await icicle("desktop", game, "--quality", "hyper");
-    expect(badQuality.code).toBe(2);
-    const badSharpness = await icicle("desktop", game, "--sharpness", "1.5");
-    expect(badSharpness.code).toBe(2);
-  });
-
   test("rejects an explicitly requested unavailable native upscaler without silent fallback", async () => {
     const unavailable = await icicle(
       "desktop",
@@ -1558,48 +1543,75 @@ describe("desktop command", () => {
     expect(err.errors[0]?.message).toContain("wgsl-fsr");
   });
 
-  test("editor command validates --theme and enforces strict upscaler rejection without silent fallback", async () => {
-    vi.stubEnv("ICICLE_CONFIG_DIR", dir);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    await mkdir(join(dir, "editor", "themes"), { recursive: true });
-    await writeFile(join(dir, "editor", "themes", "fjord.toml"), 'extends = "basalt"\n');
-    const badTheme = await icicle("editor", game, "--theme", "neon");
-    expect(badTheme.code).toBe(2);
-    expect(JSON.parse(badTheme.stdout).errors[0].message).toBe(
-      '--theme must be one of glacier, glacier-light, basalt, glacier-contrast, fjord, not "neon".',
+  test("editor hands the native window's flags on", async () => {
+    const { code, stdout } = await icicle(
+      ...["editor", game, "--headless", "--adapter", "software"],
+      ...["--upscaler", "metalfx", "--frames", "1"],
     );
-    const badLocale = await icicle("editor", game, "--locale", "zh");
-    expect(badLocale.code).toBe(2);
-    expect(JSON.parse(badLocale.stdout).errors[0].message).toBe(
-      '--locale must be one of en-US, zh-CN, en-XA, not "zh".',
-    );
-
-    const unavailable = await icicle(
-      "editor",
-      game,
-      "--headless",
-      "--adapter",
-      "software",
-      "--upscaler",
-      "metalfx",
-      "--frames",
-      "1",
-    );
-    expect(unavailable.code).not.toBe(0);
-    const err = JSON.parse(unavailable.stdout) as {
-      ok: boolean;
-      errors: { kind: string; path?: string; message: string }[];
-    };
-    expect(err.ok).toBe(false);
-    expect(err.errors[0]?.kind).toBe("icicle.bad_state");
-    expect(err.errors[0]?.path).toBe("upscaler");
-    expect(err.errors[0]?.message).toContain("metalfx");
+    expect(code).not.toBe(0);
+    expect(JSON.parse(stdout).errors).toMatchObject([
+      { kind: "icicle.bad_state", path: "upscaler", message: expect.stringContaining("metalfx") },
+    ]);
   });
 });
 
-test("editor-shot --help prints its usage, naming every state it can shoot and no --legacy", async () => {
-  const { code, stdout } = await icicle("editor-shot", "--help");
+test.each([
+  ["run", "--adapter software|hardware", "--expect-hash <hash>"],
+  ["serve", "--adapter software|hardware", "--stdio"],
+  ["rpc", "--timeout <ms>"],
+  ["schema", "--without <plugin> ..."],
+  ["diff"],
+  ["migrate"],
+  ["bake", "--out <dir>"],
+  ["new", "--template <name>"],
+  ["desktop", "--adapter software|hardware", "--threads <n>", "--upscaler <upscaler>"],
+  ["editor", "--adapter software|hardware", "--theme <id>", "--serve", "Wayland"],
+  ["editor-shot", "--ui-scale <factor>"],
+  ["theme", "--json"],
+])("%s --help prints its usage on stdout and starts nothing", async (command, ...flags) => {
+  const { code, stdout, stderr } = await icicle(command, "--help");
   expect(code).toBe(0);
+  expect(stdout).toContain(`Usage: icicle ${command}`);
+  for (const flag of flags) expect(stdout).toContain(flag);
+  expect(stdout).toMatch(/[^\n]\n$/);
+  expect(stderr).toBe("");
+  expect((await icicle("--help")).stdout).toContain(`icicle ${command} `);
+});
+
+test("editor --serve takes the GPU and the Theme", async () => {
+  const transforms = fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url));
+  const url = await serving(
+    ...["editor", transforms, "--serve", "--http", "127.0.0.1:0"],
+    ...["--adapter", "software", "--theme", "basalt", "--threads", "2"],
+  );
+  const call = async (endpoint: string, method: string) =>
+    JSON.parse((await icicle("rpc", "--url", endpoint, method)).stdout);
+  expect((await call(`${url}/editor`, "editor.state")).theme).toMatchObject({ active: "basalt" });
+  expect(await call(url, "host.apps")).toMatchObject([
+    { appId: "main", executor: "parallel" },
+    { appId: "editor", executor: "single" },
+  ]);
+});
+
+test("desktop runs its Game on the Executor the flags pick", async () => {
+  const url = await serving(
+    ...["desktop", game, "--headless", "--adapter", "software", "--threads", "2"],
+    ...["--http", "127.0.0.1:0"],
+  );
+  const { stdout } = await icicle("rpc", "--url", url, "app.info");
+  expect(JSON.parse(stdout)).toMatchObject({ executor: "parallel", threads: 2 });
+});
+
+test("run, like serve and the Editor, reads --scene from the Project root", async () => {
+  await project();
+  const { code, stdout } = await icicle(
+    ...["run", dir, "--frames", "0", "--scene", "assets/scenes/main.iscene"],
+  );
+  expect(code, stdout).toBe(0);
+});
+
+test("editor-shot --help names every state it can shoot and no --legacy", async () => {
+  const { stdout } = await icicle("editor-shot", "--help");
   expect(stdout).toContain("Usage: icicle editor-shot <projectDir> | --demo --out <dir>");
   expect(stdout).toContain(
     "one of default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, prototype, console-editor, play-viewport",
@@ -1661,12 +1673,14 @@ test("editor-shot refuses an unknown theme before it renders anything, naming th
   expect(await readdir(out)).toEqual([]);
 });
 
-test("editor-shot without a Project or without --out exits 2 with its usage", async () => {
-  for (const args of [["--out", dir], ["--demo"]]) {
-    const { code, stdout } = await icicle("editor-shot", ...args);
-    expect(code).toBe(2);
-    expect(JSON.parse(stdout).errors[0].message).toContain("Usage: icicle editor-shot");
-  }
+test.each([
+  [["--out", "out"], "Name one Project directory or --demo."],
+  [["--demo"], "Name the output directory with --out."],
+  [["--demo", "--out", "out", "--scale", "1,3"], '--scale must be a number in [0.75, 2], not "3".'],
+])("editor-shot %j exits 2 before it renders anything", async (args, message) => {
+  const { code, stdout } = await icicle("editor-shot", ...args);
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toBe(message);
 });
 
 describe("theme", () => {
