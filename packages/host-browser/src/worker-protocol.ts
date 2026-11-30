@@ -26,6 +26,12 @@ export interface FileReply {
   readonly name?: Optional<string>;
 }
 
+/** The page's answer, on the port of a `clipboard` message. */
+export interface ClipboardReply {
+  readonly text?: Optional<string>;
+  readonly error?: Optional<string>;
+}
+
 export interface StartMessage {
   readonly kind: "start";
   /** An absolute URL, so Task Pool Workers import the same module. */
@@ -54,6 +60,8 @@ export type PageToWorker =
   | ({ readonly kind: "file-reply" } & FileReply)
   | { readonly kind: "files-changed"; readonly paths: readonly string[] }
   | { readonly kind: "input-events"; readonly events: readonly HostInputEvent[] }
+  /** A paste by the keyboard, whose key comes in `input-events`. */
+  | { readonly kind: "pasted"; readonly text: string }
   | { readonly kind: "window-scale"; readonly window: string; readonly scaleFactor: number };
 
 /** Every message an App Worker sends to the Page Bridge. */
@@ -71,5 +79,7 @@ export type WorkerToPage =
     }
   | { readonly kind: "file-request"; readonly id: number; readonly request: FileRequest }
   | { readonly kind: "ime-state"; readonly window: string; readonly state: Nullable<HostImeState> }
+  /** Reads the system clipboard, or writes `write` to it. */
+  | { readonly kind: "clipboard"; readonly write?: Optional<string> }
   | { readonly kind: "cursor"; readonly window: string; readonly cursor: string }
   | { readonly kind: "pointer-lock"; readonly window: string; readonly locked: boolean };

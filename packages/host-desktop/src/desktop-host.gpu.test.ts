@@ -72,6 +72,8 @@ describe("desktop host GPU and multi-frame driver", () => {
       handle.host.input?.setImeState?.("main", null);
       handle.host.input?.setCursor?.("main", "pointer");
       expect(Array.isArray(handle.host.input?.drain())).toBe(true);
+      await handle.host.input?.writeClipboard?.("icicle");
+      expect(await handle.host.input?.readClipboard?.()).toBe("icicle");
 
       // Frameless window controls work cleanly without throwing on headless desktop host.
       expect(handle.host.windowControls).toBeDefined();

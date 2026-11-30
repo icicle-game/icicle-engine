@@ -995,7 +995,7 @@ Host 当前把原生窗口的键盘与指针交给哪个 App 的哪个 Window；
 _Avoid_: Mouse capture, Keyboard focus（那是界面控件的焦点）, Input target
 
 **Host Input**:
-由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标与输入法候选框回传通道。
+由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标、输入法候选框、指针锁定的回传通道和系统剪贴板的读写；其中的焦点事件指 OS 窗口（浏览器里是页面）的焦点，App 得到或失去 Input Focus 时也发。
 _Avoid_: DOM events, Window events, Raw input
 
 **GPU UI**:

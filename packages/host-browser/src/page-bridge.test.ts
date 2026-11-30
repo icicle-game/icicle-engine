@@ -211,9 +211,9 @@ class FakeWorker implements BridgeWorker {
     this.#options = options;
   }
 
-  emit(data: WorkerToPage): void {
+  emit(data: WorkerToPage, ports: readonly unknown[] = []): void {
     if (this.terminated) return;
-    const event = { data } as MessageEvent<WorkerToPage>;
+    const event = { data, ports } as MessageEvent<WorkerToPage>;
     for (const listener of [...this.#messageListeners]) listener(event);
   }
 
@@ -410,6 +410,7 @@ function setupBridge(
     files?: Record<string, string | { status: number; body?: string; contentType?: string }>;
     hot?: Optional<FakeHot>;
     omitClearTimeout?: boolean;
+    clipboard?: PageBridgeEnv["clipboard"];
   } = {},
 ) {
   const workers: FakeWorker[] = [];
@@ -427,6 +428,7 @@ function setupBridge(
     fetch: createFetch(options.files ?? {}),
     baseUrl: "http://localhost:5173/index.html",
     hot,
+    clipboard: options.clipboard,
     setTimeout: clock.setTimeout,
     ...(options.omitClearTimeout ? {} : { clearTimeout: clock.clearTimeout }),
   };
@@ -445,6 +447,19 @@ describe("isolation and mount lifecycle", () => {
     const hostB = createInspectionClient(b.bridge.connect());
     expect((await hostA.call("host.apps")).map((app) => app.appId)).toEqual(["main"]);
     expect(await hostB.call("host.apps")).toEqual([]);
+  });
+
+  test("an App reads the page's clipboard", async () => {
+    const { bridge, workers } = setupBridge({
+      clipboard: { readText: async () => "copied", writeText: async () => {} },
+    });
+    await bridge.mount("/game.ts");
+    const replies: unknown[] = [];
+    workers[0]?.emit({ kind: "clipboard" }, [
+      { postMessage: (reply: unknown) => replies.push(reply) },
+    ]);
+    await flush();
+    expect(replies).toEqual([{ text: "copied" }]);
   });
 
   test("concurrent mount calls on the same appId reject the second while the first is starting, and disposing an old handle leaves a newer mount intact", async () => {

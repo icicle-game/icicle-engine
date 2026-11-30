@@ -108,6 +108,8 @@ function makeMockAddon(
     pollEvents: () => ({ events: [], resized: [], closeRequested: [], quit: false }),
     setImeState: () => true,
     setCursor: () => true,
+    getClipboardText: () => "",
+    setClipboardText: () => true,
     presentFrame: () => ({ presented: true, frameCount: 1 }),
     createUpscalerContext: () => 42,
     evaluateUpscaler: (_id, params) => {

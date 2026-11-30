@@ -1495,6 +1495,39 @@ describe("text editing", () => {
     expect(sent).toBe(0);
   });
 
+  test("what was asked for before the controller has a Host reaches the Host it gets, once", () => {
+    const tree = new UiTree(two(a), 200, 200);
+    tree.layout(engine);
+    const ctrl = new UiInteractionController("main");
+    ctrl.focus(tree, "root/a");
+    ctrl.dispatchEvent(tree, pointer("move", 10, 10));
+    const host = createHostInputQueue();
+    const sent: string[] = [];
+    const setImeState = host.setImeState?.bind(host);
+    host.setImeState = (window, state) => {
+      sent.push("ime");
+      setImeState?.(window, state);
+    };
+    ctrl.update(tree, host);
+    ctrl.update(tree, host);
+    expect(host.imeStates.get("main")?.text).toBe("");
+    expect(host.cursors.get("main")).toBe("text");
+    expect(sent).toEqual(["ime"]);
+  });
+
+  test("a Host that refuses the clipboard leaves copy and paste to the controller's own", async () => {
+    const s = setup(two(a));
+    const refuse = () => Promise.reject(new Error("The clipboard is not allowed."));
+    Object.assign(s.host, { readClipboard: refuse, writeClipboard: refuse });
+    s.frame();
+    s.ctrl.copy("kept");
+    expect(await s.ctrl.paste()).toBe("kept");
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(key("v", "KeyV", InputModifier.Control));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shownIn(s, "root/a")).toBe("kept");
+  });
+
   test("a paste that arrives after its field was left is dropped, even once the focus is back", async () => {
     const s = setup(two(a));
     let arrive = (_: string) => {};

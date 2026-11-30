@@ -20,7 +20,7 @@ import {
 import { located } from "./errors.ts";
 import { fetchFile } from "./fetch-asset-source.ts";
 import { toBase64 } from "./files.ts";
-import { attachCanvasInput, type InputBridgeCanvas } from "./input-bridge.ts";
+import { attachCanvasInput, type InputBridgeCanvas, serveClipboard } from "./input-bridge.ts";
 import type {
   Executor,
   FileReply,
@@ -114,6 +114,8 @@ export interface PageBridgeEnv {
   readonly fetch: typeof globalThis.fetch;
   readonly baseUrl: string | URL;
   readonly hot?: Optional<PageBridgeHot>;
+  /** The system clipboard; a page that is not a secure context has none. */
+  readonly clipboard?: Optional<Pick<Clipboard, "readText" | "writeText">>;
   readonly setTimeout?: Optional<(fn: () => void, ms: number) => unknown>;
   readonly clearTimeout?: Optional<(handle: unknown) => void>;
 }
@@ -426,6 +428,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     };
     worker.addEventListener("message", onFileRequest);
     stops(worker).add(() => worker.removeEventListener("message", onFileRequest));
+    stops(worker).add(serveClipboard(worker, env.clipboard));
     const root = String(project?.root ?? new URL("/", env.baseUrl));
     type StartReply = Extract<WorkerToPage, { kind: "started" | "start-failed" }>;
     const reply = await new Promise<StartReply>((resolve) => {
@@ -983,6 +986,7 @@ function browserBridge(): PageBridge {
       fetch: globalThis.fetch.bind(globalThis),
       baseUrl: location.href,
       hot,
+      clipboard: navigator.clipboard,
     });
   }
   return defaultBridge;

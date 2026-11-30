@@ -238,8 +238,8 @@ export interface DesktopNativeAddon {
   getWindowState?(windowId: string): Optional<NativeWindowState>;
   closeWindow?(windowId: string): boolean;
   startWindowDrag?(windowId: string, mode: "move" | HostWindowResizeEdge): boolean;
-  getClipboardText?(windowId: string): string;
-  setClipboardText?(windowId: string, text: string): boolean;
+  getClipboardText(windowId: string): string;
+  setClipboardText(windowId: string, text: string): boolean;
   pollEvents(): NativePollResult;
   setImeState(windowId: string, state: Nullable<HostImeState>): boolean;
   setCursor(windowId: string, cursor: string): boolean;

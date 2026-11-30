@@ -1,126 +1,30 @@
 import { InputModifier } from "@icicle-engine/core";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import {
-  attachCanvasInput,
-  type InputBridgeCanvas,
-  type InputBridgeTextarea,
-  wheelNotches,
-} from "./input-bridge.ts";
-import type { BridgeWorker } from "./page-bridge.ts";
-import type { PageToWorker, WorkerToPage } from "./worker-protocol.ts";
-
-class FakeTarget {
-  readonly listeners = new Map<string, Set<(event: unknown) => void>>();
-
-  addEventListener(type: string, listener: (event: unknown) => void): void {
-    let set = this.listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(listener);
-  }
-
-  removeEventListener(type: string, listener: (event: unknown) => void): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  dispatch(type: string, event: Record<string, unknown>): void {
-    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
-  }
-}
-
-class FakeTextarea extends FakeTarget implements InputBridgeTextarea {
-  value = "";
-  readonly style: Record<string, string> = {};
-  focused = false;
-  removed = false;
-
-  focus(): void {
-    this.focused = true;
-  }
-
-  blur(): void {
-    this.focused = false;
-  }
-
-  remove(): void {
-    this.removed = true;
-  }
-}
-
-class FakeCanvas extends FakeTarget implements InputBridgeCanvas {
-  readonly style: Record<string, string> = {};
-  readonly textareas: FakeTextarea[] = [];
-  readonly view = new FakeTarget();
-  readonly ownerDocument = {
-    defaultView: this.view,
-    pointerLockElement: null as unknown,
-    exitPointerLock: () => {
-      this.ownerDocument.pointerLockElement = null;
-    },
-    createElement: (tag: string) => {
-      if (tag !== "textarea") throw new Error(`unexpected tag ${tag}`);
-      const ta = new FakeTextarea();
-      this.textareas.push(ta);
-      return ta;
-    },
-    body: {
-      appendChild: (_node: InputBridgeTextarea) => {},
-    },
-  };
-
-  getBoundingClientRect(): { readonly left: number; readonly top: number } {
-    return { left: 100, top: 50 };
-  }
-
-  requestPointerLock(): void {
-    this.ownerDocument.pointerLockElement = this;
-  }
-}
+  FakeBridgeWorker,
+  FakeCanvas,
+  FakeElement,
+  type FakeTextarea,
+} from "./fake-page.fixture.ts";
+import { attachCanvasInput, serveClipboard, wheelNotches } from "./input-bridge.ts";
+import { workerInput } from "./worker-input.ts";
+import type { PageToWorker } from "./worker-protocol.ts";
 
 const sentEvents = (worker: FakeBridgeWorker) =>
   worker.sent
     .filter((m): m is Extract<PageToWorker, { kind: "input-events" }> => m.kind === "input-events")
     .flatMap((m) => m.events);
 
-class FakeBridgeWorker implements BridgeWorker {
-  readonly sent: PageToWorker[] = [];
-  readonly #listeners = new Set<(e: MessageEvent<WorkerToPage>) => void>();
-
-  postMessage(message: PageToWorker): void {
-    this.sent.push(message);
-  }
-
-  addEventListener(type: "message" | "error", listener: unknown): void {
-    if (type === "message") {
-      this.#listeners.add(listener as (e: MessageEvent<WorkerToPage>) => void);
-    }
-  }
-
-  removeEventListener(type: "message" | "error", listener: unknown): void {
-    if (type === "message") {
-      this.#listeners.delete(listener as (e: MessageEvent<WorkerToPage>) => void);
-    }
-  }
-
-  emit(data: WorkerToPage): void {
-    for (const l of [...this.#listeners]) l({ data } as MessageEvent<WorkerToPage>);
-  }
-
-  terminate(): void {}
-}
-
 describe("host-browser canvas input and IME bridge", () => {
   test("batches pointer, wheel, and key events with canvas-local coordinates and modifier bits", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();
+    canvas.view.devicePixelRatio = 2;
     const flushes: (() => void)[] = [];
     const handle = attachCanvasInput(worker, "main", canvas, {
       scheduleFlush: (fn) => {
         flushes.push(fn);
       },
-      scaleFactor: 2,
     });
 
     // Initial window-scale message is sent immediately.
@@ -259,7 +163,7 @@ describe("host-browser canvas input and IME bridge", () => {
     place(10);
     const ta = canvas.textareas[0] as FakeTextarea;
     // A blurred field ends its composition with the text composed so far.
-    ta.blur = () => ta.dispatch("compositionend", { data: ta.value });
+    ta.addEventListener("blur", () => ta.dispatch("compositionend", { data: ta.value }));
     ta.dispatch("compositionstart", { data: "" });
     ta.value = "ni";
     ta.dispatch("compositionupdate", { data: "ni" });
@@ -268,40 +172,6 @@ describe("host-browser canvas input and IME bridge", () => {
     worker.emit({ kind: "ime-state", window: "main", state: null });
     expect(sentEvents(worker).slice(2)).toMatchObject([{ kind: "ime", phase: "cancel" }]);
     expect(ta.value).toBe("");
-    handle.dispose();
-  });
-
-  test("the page window losing focus lifts held keys and cancels the held pointer", () => {
-    const worker = new FakeBridgeWorker();
-    const canvas = new FakeCanvas();
-    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
-
-    canvas.dispatch("keydown", { code: "KeyW", key: "w" });
-    canvas.dispatch("pointerdown", { clientX: 110, clientY: 60, pointerId: 1, buttons: 1 });
-    canvas.view.dispatch("blur", {});
-
-    expect(sentEvents(worker).slice(2)).toEqual([
-      {
-        kind: "key",
-        window: "main",
-        phase: "up",
-        code: "KeyW",
-        key: "w",
-        repeat: false,
-        modifiers: 0,
-      },
-      {
-        kind: "pointer",
-        window: "main",
-        phase: "cancel",
-        pointerId: 1,
-        x: 10,
-        y: 10,
-        button: 0,
-        buttons: 0,
-        modifiers: 0,
-      },
-    ]);
     handle.dispose();
   });
 
@@ -367,6 +237,130 @@ describe("host-browser canvas input and IME bridge", () => {
 
     expect(sentEvents(worker).map((e) => e.kind === "key" && e.key)).toEqual(["Enter"]);
     handle.dispose();
+  });
+
+  test("the Window's scale follows the page's", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    canvas.view.rescale(2);
+    canvas.view.rescale(1);
+    handle.dispose();
+    canvas.view.rescale(3);
+    expect(worker.sent.map((m) => m.kind === "window-scale" && m.scaleFactor)).toEqual([1, 2, 1]);
+  });
+
+  test("keys held as another element of the page takes the keyboard are lifted, a drag goes on", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    canvas.focus();
+    canvas.dispatch("keydown", { code: "KeyW", key: "w" });
+    canvas.mouse("down", 130, 75);
+    new FakeElement(canvas.ownerDocument).focus();
+    canvas.mouse("up", 130, 75);
+    expect(sentEvents(worker).map((e) => ("phase" in e ? `${e.kind} ${e.phase}` : e.kind))).toEqual(
+      ["key down", "pointer down", "key up", "pointer up"],
+    );
+    handle.dispose();
+  });
+
+  test("a press on the canvas leaves the keyboard with the text field, and leaving the field gives it back", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    const { ownerDocument: doc } = canvas;
+    canvas.focus();
+    worker.emit({ kind: "ime-state", window: "main", state: { rect: [0, 0, 10, 10] } });
+    canvas.focus();
+    expect(doc.active).toBe(canvas.textareas[0]);
+    worker.emit({ kind: "ime-state", window: "main", state: null });
+    expect(doc.active).toBe(canvas);
+    // An IME that ends while another element of the page has the keyboard leaves it there.
+    worker.emit({ kind: "ime-state", window: "main", state: { rect: [0, 0, 10, 10] } });
+    const other = new FakeElement(doc);
+    other.focus();
+    worker.emit({ kind: "ime-state", window: "main", state: null });
+    expect(doc.active).toBe(other);
+    handle.dispose();
+  });
+
+  describe("the clipboard", () => {
+    const paste = (text: string) => {
+      const event = {
+        prevented: false,
+        clipboardData: { getData: () => text },
+        preventDefault() {
+          event.prevented = true;
+        },
+      };
+      return event;
+    };
+    function setup(clipboard?: Parameters<typeof serveClipboard>[1]) {
+      const worker = new FakeBridgeWorker();
+      const canvas = new FakeCanvas();
+      const input = workerInput(worker.scope);
+      attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+      const stop = serveClipboard(worker, clipboard);
+      worker.emit({ kind: "ime-state", window: "main", state: { rect: [0, 0, 10, 10] } });
+      return { input, canvas, stop, ta: canvas.textareas[0] as FakeTextarea };
+    }
+    const refuses = {
+      readText: () => Promise.reject(new Error("Read permission denied.")),
+      writeText: () => Promise.reject(new Error("Write permission denied.")),
+    };
+
+    test("Ctrl+V reads what the page's paste brings, once and without asking for permission", async () => {
+      const { input, canvas, ta } = setup(refuses);
+      for (const target of [ta, canvas]) {
+        target.dispatch("keydown", { code: "KeyV", key: "v", ctrlKey: true });
+        const event = paste("pasted");
+        target.dispatch("paste", event);
+        // Else the textarea would type the paste too.
+        expect(event.prevented).toBe(true);
+        expect(await input.readClipboard?.()).toBe("pasted");
+        await expect(input.readClipboard?.()).rejects.toThrow("Read permission denied.");
+      }
+    });
+
+    test("a paste nobody typed Ctrl+V for, such as a menu's, is typed", async () => {
+      const { input, ta } = setup(refuses);
+      ta.dispatch("keydown", { code: "KeyV", key: "v", ctrlKey: true });
+      ta.dispatch("keyup", { code: "KeyV", key: "v", ctrlKey: true });
+      const event = paste("pasted");
+      ta.dispatch("paste", event);
+      expect(event.prevented).toBe(false);
+      await expect(input.readClipboard?.()).rejects.toThrow("Read permission denied.");
+    });
+
+    test("a paste the App leaves unread for a second is dropped", async () => {
+      const { input, ta } = setup(refuses);
+      const now = vi.spyOn(performance, "now").mockReturnValue(5000);
+      onTestFinished(() => now.mockRestore());
+      ta.dispatch("keydown", { code: "KeyV", key: "v", ctrlKey: true });
+      ta.dispatch("paste", paste("pasted"));
+      now.mockReturnValue(6000);
+      await expect(input.readClipboard?.()).rejects.toThrow("Read permission denied.");
+    });
+
+    test("a copy after a paste the App left unread is what it reads", async () => {
+      let text = "";
+      const { input, ta } = setup({
+        readText: async () => text,
+        writeText: async (t) => {
+          text = t;
+        },
+      });
+      ta.dispatch("keydown", { code: "KeyV", key: "v", ctrlKey: true });
+      ta.dispatch("paste", paste("pasted"));
+      await input.writeClipboard?.("copied");
+      expect(await input.readClipboard?.()).toBe("copied");
+    });
+
+    test("a page the browser refuses, or that has no clipboard, rejects", async () => {
+      await expect(setup(refuses).input.writeClipboard?.("x")).rejects.toThrow("denied");
+      await expect(setup().input.readClipboard?.()).rejects.toThrow("secure context");
+    });
   });
 
   test("wheel deltas arrive in notches toward the top, as the Desktop Host gives them, whatever the DOM's unit", () => {

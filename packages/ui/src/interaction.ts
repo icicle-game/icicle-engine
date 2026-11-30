@@ -334,8 +334,10 @@ export class UiInteractionController {
     now: () => this.now(),
     copy: (text) => this.copy(text),
     paste: (insert) => {
-      const read = this.#host?.readClipboard?.();
-      if (read !== undefined) void read.then(insert).catch(() => {});
+      if (this.#host?.readClipboard)
+        void this.paste()
+          .then(insert)
+          .catch(() => {});
       else insert(this.#clipboard);
     },
     setIme: (state) => this.#host?.setImeState?.(this.windowId, state),
@@ -414,7 +416,7 @@ export class UiInteractionController {
 
   /** Dispatches one Host event; returns whether the UI used it. */
   dispatchEvent(tree: UiTree, event: HostInputEvent, hostInput?: HostInput): boolean {
-    this.#host = hostInput;
+    this.#bind(hostInput);
     switch (event.kind) {
       case "pointer":
         return this.#handlePointer(tree, event);
@@ -441,7 +443,7 @@ export class UiInteractionController {
    * a timer is still waiting, so the caller keeps drawing frames.
    */
   update(tree: UiTree, hostInput?: HostInput): boolean {
-    if (hostInput) this.#host = hostInput;
+    this.#bind(hostInput);
     const now = this.now();
     const list = tree.paintList;
     if (list !== this.#lastList) {
@@ -507,16 +509,27 @@ export class UiInteractionController {
     return false;
   }
 
+  /** Takes a Host's input; a new Host hears the cursor and IME asked for before it came. */
+  #bind(hostInput: Optional<HostInput>): void {
+    if (!hostInput || hostInput === this.#host) return;
+    this.#host = hostInput;
+    if (this.#lastCursor !== "") hostInput.setCursor?.(this.windowId, this.#lastCursor);
+    this.#text?.placeIme();
+  }
+
   /** Puts `text` on the clipboard a text field pastes from: the Host's, when it has one. */
   copy(text: string): void {
     this.#clipboard = text;
-    void this.#host?.writeClipboard?.(text);
+    void this.#host?.writeClipboard?.(text).catch(() => {});
   }
 
-  /** The clipboard's text: the Host's, when it has one, else what `copy` put on it last. */
-  paste(): Promise<string> {
-    const read = this.#host?.readClipboard;
-    return read ? read.call(this.#host) : Promise.resolve(this.#clipboard);
+  /** The clipboard's text: the Host's, when it has one and lets it be read, else what `copy` put on it last. */
+  async paste(): Promise<string> {
+    try {
+      return (await this.#host?.readClipboard?.()) ?? this.#clipboard;
+    } catch {
+      return this.#clipboard;
+    }
   }
 
   /** Moves the focus to `id`, or clears it; a move a Shortcut makes counts as from the keyboard. */

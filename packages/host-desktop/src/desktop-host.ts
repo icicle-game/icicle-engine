@@ -57,8 +57,6 @@ export interface DesktopWindowHandle {
   readonly closeRequested: boolean;
   setTitle(title: string): boolean;
   setSize(width: number, height: number): boolean;
-  getClipboardText(): string;
-  setClipboardText(text: string): boolean;
 }
 
 export interface DesktopHostHandle {
@@ -375,6 +373,12 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
       if (disposed) return;
       addon.setPointerLock?.(nativeWindowId, locked);
     },
+    async readClipboard(): Promise<string> {
+      return disposed ? "" : addon.getClipboardText(nativeWindowId);
+    },
+    async writeClipboard(text: string): Promise<void> {
+      if (!disposed) addon.setClipboardText(nativeWindowId, text);
+    },
   };
 
   const upscalerPref = options.upscaler ?? "auto";
@@ -461,14 +465,6 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     setSize(width: number, height: number): boolean {
       if (disposed) return false;
       return addon.setWindowSize?.(nativeWindowId, width, height) ?? false;
-    },
-    getClipboardText(): string {
-      if (disposed) return "";
-      return addon.getClipboardText?.(nativeWindowId) ?? "";
-    },
-    setClipboardText(text: string): boolean {
-      if (disposed) return false;
-      return addon.setClipboardText?.(nativeWindowId, text) ?? false;
     },
   };
 

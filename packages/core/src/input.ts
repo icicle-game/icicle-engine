@@ -8,14 +8,14 @@ export const InputModifier = {
   Meta: 8,
 } as const;
 
-/** Active IME composition window rectangle in logical window pixels. */
+/** The text field the Host's IME composes into; `rect` is in the Window's pointer coordinates. */
 export interface HostImeState {
   readonly rect: readonly [number, number, number, number];
   readonly text?: Optional<string>;
   readonly selection?: Optional<readonly [number, number]>;
 }
 
-/** Normalized input event delivered from a Host (browser page bridge, SDL3 desktop or test). */
+/** Normalized input event delivered from a Host (browser page, desktop window or test). */
 export type HostInputEvent =
   | {
       readonly kind: "pointer";
@@ -74,6 +74,11 @@ export type HostInputEvent =
       readonly paths: readonly string[];
     }
   | {
+      /**
+       * The OS window, in a browser the page, gained or lost the system focus, or the App gained or
+       * lost the Input Focus on it. Losing it first lifts every held key and pointer. Within the
+       * window nothing moves it: neither a text field taking the IME nor another element of the page.
+       */
       readonly kind: "focus";
       readonly window: string;
       readonly focused: boolean;
@@ -95,9 +100,9 @@ export interface HostInput {
    * unlocking shows the cursor again at the point where the lock began.
    */
   setPointerLock?(window: string, locked: boolean): void;
-  /** Reads plain text from the Host clipboard when supported. */
+  /** The system clipboard's plain text, "" when it has none; rejects when the system refuses. */
   readClipboard?(): Promise<string>;
-  /** Writes plain text to the Host clipboard when supported. */
+  /** Puts plain text on the system clipboard; rejects when the system refuses. */
   writeClipboard?(text: string): Promise<void>;
 }
 
@@ -108,8 +113,11 @@ export interface HostInput {
 export function createHeldInputTracker(): {
   /** Records `event`; false for a key or pointer `up` of something not held (drop it). */
   track(event: HostInputEvent): boolean;
-  /** Returns a key `up` for every held key and a pointer `cancel` for every held pointer. */
-  release(window: string): HostInputEvent[];
+  /**
+   * Returns a key `up` for every held key and, unless `keysOnly`, a pointer `cancel` for every held
+   * pointer.
+   */
+  release(window: string, keysOnly?: boolean): HostInputEvent[];
 } {
   const keys = new Map<string, Extract<HostInputEvent, { kind: "key" }>>();
   const pointers = new Map<string, Extract<HostInputEvent, { kind: "pointer" }>>();
@@ -144,7 +152,7 @@ export function createHeldInputTracker(): {
       }
       return true;
     },
-    release(window) {
+    release(window, keysOnly = false) {
       const out: HostInputEvent[] = [];
       for (const [id, e] of keys) {
         if (e.window !== window) continue;
@@ -152,7 +160,7 @@ export function createHeldInputTracker(): {
         out.push({ ...e, phase: "up", repeat: false, modifiers: 0 });
       }
       for (const [id, e] of pointers) {
-        if (e.window !== window) continue;
+        if (keysOnly || e.window !== window) continue;
         pointers.delete(id);
         out.push({
           kind: "pointer",

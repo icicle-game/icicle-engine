@@ -6,8 +6,9 @@ import {
   type Nullable,
   type Optional,
 } from "@icicle-engine/core";
+import { describe } from "./errors.ts";
 import type { BridgeWorker } from "./page-bridge.ts";
-import type { WorkerToPage } from "./worker-protocol.ts";
+import type { ClipboardReply, WorkerToPage } from "./worker-protocol.ts";
 
 /** Minimal DOM surface required from a hidden `<textarea>` used for OS IME composition. */
 export interface InputBridgeTextarea {
@@ -25,17 +26,26 @@ interface InputBridgeListenable {
   removeEventListener?(type: string, listener: (event: unknown) => void): void;
 }
 
+/** Minimal DOM surface required from the page's window. */
+interface InputBridgeView extends InputBridgeListenable {
+  readonly devicePixelRatio?: Optional<number>;
+  matchMedia?(query: string): InputBridgeListenable;
+}
+
 /** Minimal DOM surface required from a presented canvas to capture pointer/wheel/key events. */
 export interface InputBridgeCanvas {
   readonly style?: Optional<Record<string, string>>;
   addEventListener?(type: string, listener: (event: unknown) => void): void;
   removeEventListener?(type: string, listener: (event: unknown) => void): void;
   getBoundingClientRect?(): { readonly left: number; readonly top: number };
+  focus?(options?: { readonly preventScroll?: Optional<boolean> }): void;
   requestPointerLock?(): unknown;
+  setPointerCapture?(pointerId: number): void;
   readonly ownerDocument?: Optional<{
     createElement(tag: string): unknown;
     readonly body?: Optional<{ appendChild(node: InputBridgeTextarea): void }>;
-    readonly defaultView?: Optional<Nullable<InputBridgeListenable>>;
+    readonly defaultView?: Optional<Nullable<InputBridgeView>>;
+    readonly activeElement?: Optional<unknown>;
     readonly pointerLockElement?: Optional<unknown>;
     exitPointerLock?(): void;
   }>;
@@ -43,7 +53,6 @@ export interface InputBridgeCanvas {
 
 export interface CanvasInputOptions {
   readonly scheduleFlush?: Optional<(flush: () => void) => void>;
-  readonly scaleFactor?: Optional<number>;
 }
 
 export interface CanvasInputHandle {
@@ -81,8 +90,33 @@ export function wheelNotches(delta: number, deltaMode: number): number {
 }
 
 /**
- * Attaches DOM pointer, wheel, keyboard, focus, cursor, and hidden-`<textarea>` IME bridging
- * between a Window's canvas on the page main thread and its App Worker.
+ * Answers the App Worker's clipboard messages with `clipboard`, the page's; returns what stops it.
+ */
+export function serveClipboard(
+  worker: BridgeWorker,
+  clipboard: Optional<Pick<Clipboard, "readText" | "writeText">>,
+): () => void {
+  const answer = async (write: Optional<string>): Promise<ClipboardReply> => {
+    try {
+      if (!clipboard) throw new Error("Only a page in a secure context has the clipboard.");
+      if (write !== undefined) await clipboard.writeText(write);
+      return { text: write ?? (await clipboard.readText()) };
+    } catch (e) {
+      return { error: describe(e) };
+    }
+  };
+  const onMessage = ({ data, ports }: MessageEvent<WorkerToPage>): void => {
+    if (data?.kind !== "clipboard") return;
+    void answer(data.write).then((reply) => ports[0]?.postMessage(reply));
+  };
+  worker.addEventListener("message", onMessage);
+  return () => worker.removeEventListener("message", onMessage);
+}
+
+/**
+ * Attaches DOM pointer, wheel, keyboard, focus, cursor, scale, and hidden-`<textarea>` IME bridging
+ * between a Window's canvas on the page main thread and its App Worker. The keyboard is the
+ * canvas's, which takes a `tabindex`, or while the App has the IME the textarea's.
  */
 export function attachCanvasInput(
   worker: BridgeWorker,
@@ -94,6 +128,8 @@ export function attachCanvasInput(
   let flushScheduled = false;
   let disposed = false;
   let composing = false;
+  let imeOn = false;
+  let pasteKey = false;
   let textarea: Nullable<InputBridgeTextarea> = null;
   let lastPointer: readonly [number, number] = [0, 0];
   let lockPoint: Nullable<readonly [number, number]> = null;
@@ -128,13 +164,6 @@ export function attachCanvasInput(
   const enqueue = (event: HostInputEvent): void => {
     if (held.track(event)) send(event);
   };
-
-  const scaleFactor =
-    options.scaleFactor ??
-    (typeof globalThis.devicePixelRatio === "number" ? globalThis.devicePixelRatio : undefined);
-  if (scaleFactor !== undefined) {
-    worker.postMessage({ kind: "window-scale", window: windowId, scaleFactor });
-  }
 
   const canvasOrigin = (): readonly [number, number] => {
     const rect = canvas.getBoundingClientRect?.();
@@ -187,6 +216,7 @@ export function attachCanvasInput(
   };
 
   const keyEvent = (phase: "down" | "up", e: Record<string, unknown>): void => {
+    pasteKey = phase === "down" && e.ctrlKey === true && String(e.key).toLowerCase() === "v";
     // The input method consumed this key for its composition (keyCode 229 is "Process").
     if (e.isComposing || e.keyCode === 229) return;
     enqueue({
@@ -200,7 +230,33 @@ export function attachCanvasInput(
     });
   };
 
-  listen(canvas, "pointerdown", (e) => pointerEvent("down", e));
+  // The App asks for the clipboard as it gets the Ctrl+V; the page's paste hands it over unprompted.
+  const pasteEvent = (e: Record<string, unknown>): void => {
+    const data = e.clipboardData as Optional<{ getData(type: string): string }>;
+    if (!pasteKey || !data) return;
+    (e.preventDefault as Optional<() => void>)?.();
+    worker.postMessage({ kind: "pasted", text: data.getData("text/plain") });
+  };
+
+  const release = (keysOnly = false): void => {
+    for (const e of held.release(windowId, keysOnly)) send(e);
+  };
+  // The releases of keys go where the keyboard went; a pointer's stay with the canvas.
+  const blurEvent = (e: Record<string, unknown>): void => {
+    if (e.relatedTarget !== canvas && (textarea === null || e.relatedTarget !== textarea)) {
+      release(true);
+    }
+  };
+
+  listen(canvas, "pointerdown", (e) => {
+    pointerEvent("down", e);
+    try {
+      // Moves and the release outside the canvas stay this drag's.
+      canvas.setPointerCapture?.(Number(e.pointerId ?? 1));
+    } catch {
+      // A pointer that is locked or already gone cannot be captured.
+    }
+  });
   listen(canvas, "pointermove", (e) => pointerEvent("move", e));
   listen(canvas, "pointerup", (e) => pointerEvent("up", e));
   listen(canvas, "pointercancel", (e) => pointerEvent("cancel", e));
@@ -234,15 +290,33 @@ export function attachCanvasInput(
   });
   listen(canvas, "keydown", (e) => keyEvent("down", e));
   listen(canvas, "keyup", (e) => keyEvent("up", e));
-  listen(canvas, "focus", () => enqueue({ kind: "focus", window: windowId, focused: true }));
-  listen(canvas, "blur", () => enqueue({ kind: "focus", window: windowId, focused: false }));
+  listen(canvas, "paste", pasteEvent);
+  listen(canvas, "blur", blurEvent);
+  // A press on the canvas takes the keyboard from the textarea, which types while the IME is on.
+  listen(canvas, "focus", () => {
+    if (imeOn) textarea?.focus();
+  });
   const view = canvas.ownerDocument?.defaultView;
   if (view) {
-    // The OS stops sending releases once the page window loses focus.
+    listen(view, "focus", () => send({ kind: "focus", window: windowId, focused: true }));
     listen(view, "blur", () => {
-      for (const e of held.release(windowId)) send(e);
+      release();
+      send({ kind: "focus", window: windowId, focused: false });
     });
   }
+  let unfollow = (): void => {};
+  const followScale = (): void => {
+    unfollow();
+    const scaleFactor = view?.devicePixelRatio;
+    if (scaleFactor === undefined) return;
+    worker.postMessage({ kind: "window-scale", window: windowId, scaleFactor });
+    // A query of the one resolution changes as the scale leaves it.
+    const query = view?.matchMedia?.(`(resolution: ${scaleFactor}dppx)`);
+    query?.addEventListener?.("change", followScale);
+    unfollow = () => query?.removeEventListener?.("change", followScale);
+  };
+  followScale();
+  cleanups.push(() => unfollow());
 
   const ensureTextarea = (): Nullable<InputBridgeTextarea> => {
     if (textarea !== null) return textarea;
@@ -290,15 +364,22 @@ export function attachCanvasInput(
     });
     listen(el, "keydown", (e) => keyEvent("down", e));
     listen(el, "keyup", (e) => keyEvent("up", e));
+    listen(el, "paste", pasteEvent);
+    listen(el, "blur", blurEvent);
 
     textarea = el;
     return el;
   };
 
   const applyImeState = (state: Nullable<HostImeState>): void => {
+    imeOn = state !== null;
     if (state === null) {
       composing = false;
       if (textarea) {
+        // Back to the canvas; one that cannot have it leaves the keyboard to the page.
+        if (canvas.ownerDocument?.activeElement === textarea) {
+          canvas.focus?.({ preventScroll: true });
+        }
         textarea.blur();
         textarea.value = "";
         textarea.style.left = "-9999px";

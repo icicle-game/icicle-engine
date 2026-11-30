@@ -1,8 +1,10 @@
 import {
   createHeldInputTracker,
+  type HostImeState,
   type HostInput,
   type HostInputEvent,
   InputModifier,
+  type Nullable,
   type Optional,
 } from "@icicle-engine/core";
 
@@ -33,6 +35,15 @@ export interface InputRouter {
   retain(appIds: ReadonlySet<string>): void;
 }
 
+/** What an App asked its Host Input to show. */
+interface HostOutput {
+  readonly cursor: string;
+  readonly ime: Nullable<HostImeState>;
+  readonly locked: boolean;
+}
+
+const noOutput: HostOutput = { cursor: "default", ime: null, locked: false };
+
 const isHandback = (e: HostInputEvent) =>
   e.kind === "key" &&
   e.phase === "down" &&
@@ -43,8 +54,10 @@ const isHandback = (e: HostInputEvent) =>
  * Routes one native window's input to the App Window with the Input Focus, by default Window
  * `main` of `presenter`, the App that presents the native window. Shift+F1 is the Host's: it
  * reaches no App and hands the input back to the presenter, as a pointer press outside the focused
- * Window's rect does. Each App sees a focus event as it gains or loses the Input Focus, after the
- * release of every key and pointer it held.
+ * Window's rect does. An App has the focus while the native window has the system's and it has the
+ * Input Focus: it sees a focus event as either changes that, losing it after the release of every
+ * key and pointer it held. The native window shows the cursor, IME state and pointer lock the App
+ * with the Input Focus last asked for; every App has the system clipboard.
  */
 export function createInputRouter(
   presenter: string,
@@ -55,7 +68,9 @@ export function createInputRouter(
   const home: InputFocus = { appId: presenter, window: "main" };
   let focus = home;
   let buttons = 0;
-  let locked = false;
+  let windowFocused = true;
+  let shown = noOutput;
+  const outputs = new Map<string, HostOutput>();
   const queues = new Map<string, HostInputEvent[]>();
   const held = new Map<string, ReturnType<typeof createHeldInputTracker>>();
   const queue = (appId: string) => {
@@ -91,19 +106,32 @@ export function createInputRouter(
     );
   };
 
-  // A pointer the losing App locked would stay hidden from the App that gains the input.
-  const unlock = () => {
-    if (locked) native.setPointerLock?.("main", false);
-    locked = false;
+  const show = (next: HostOutput) => {
+    if (next.locked !== shown.locked) native.setPointerLock?.("main", next.locked);
+    if (next.cursor !== shown.cursor) native.setCursor?.("main", next.cursor);
+    if (next.ime !== shown.ime) native.setImeState?.("main", next.ime);
+    shown = next;
+  };
+  const output = (appId: string, change: Partial<HostOutput>) => {
+    const next = { ...(outputs.get(appId) ?? noOutput), ...change };
+    outputs.set(appId, next);
+    if (focus.appId === appId) show(next);
+  };
+  const notice = (focused: boolean) => {
+    const { appId, window } = focus;
+    if (windowFocused) queue(appId).push({ kind: "focus", window, focused });
   };
   const blur = () => {
     const { appId, window } = focus;
-    queue(appId).push(...tracker(appId).release(window), { kind: "focus", window, focused: false });
-    unlock();
+    queue(appId).push(...tracker(appId).release(window));
+    notice(false);
   };
   const enter = (next: InputFocus) => {
+    // Ends a composition into the App that loses the input, even when the next one has the IME too.
+    show({ ...shown, ime: null });
     focus = next;
-    queue(next.appId).push({ kind: "focus", window: next.window, focused: true });
+    show(outputs.get(next.appId) ?? noOutput);
+    notice(true);
   };
   const setFocus = (next: InputFocus) => {
     if (next.appId === focus.appId && next.window === focus.window) {
@@ -122,25 +150,19 @@ export function createInputRouter(
       return buttons !== 0;
     },
     input(appId) {
-      const focused = () => focus.appId === appId;
       return {
         drain: () => queue(appId).splice(0),
-        setImeState(_window, state) {
-          if (focused()) native.setImeState?.("main", state);
-        },
-        setCursor(_window, cursor) {
-          if (focused()) native.setCursor?.("main", cursor);
-        },
-        setPointerLock(_window, lock) {
-          if (!focused()) return;
-          locked = lock;
-          native.setPointerLock?.("main", lock);
-        },
+        setImeState: (_window, ime) => output(appId, { ime }),
+        setCursor: (_window, cursor) => output(appId, { cursor }),
+        setPointerLock: (_window, locked) => output(appId, { locked }),
+        ...(native.readClipboard && { readClipboard: native.readClipboard.bind(native) }),
+        ...(native.writeClipboard && { writeClipboard: native.writeClipboard.bind(native) }),
       };
     },
     route(events) {
       for (const e of events) {
         if (e.kind === "pointer") buttons = e.buttons;
+        if (e.kind === "focus") windowFocused = e.focused;
         if (isHandback(e)) {
           setFocus(home);
           continue;
@@ -151,14 +173,10 @@ export function createInputRouter(
     },
     setFocus,
     retain(appIds) {
-      for (const appId of [...queues.keys(), ...held.keys()]) {
-        if (appIds.has(appId)) continue;
-        queues.delete(appId);
-        held.delete(appId);
+      for (const map of [queues, held, outputs]) {
+        for (const appId of map.keys()) if (!appIds.has(appId)) map.delete(appId);
       }
-      if (appIds.has(focus.appId)) return;
-      unlock();
-      enter(home);
+      if (!appIds.has(focus.appId)) enter(home);
     },
   };
 }

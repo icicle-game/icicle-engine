@@ -6,13 +6,11 @@ import type { DesktopNativeAddon, NativeDroppedFiles, NativePollResult } from ".
 type FakeAddon = DesktopNativeAddon & {
   queue: HostInputEvent[];
   dropped: NativeDroppedFiles[];
-  locks: [string, boolean][];
 };
 
 function fakeAddon(): FakeAddon {
   const queue: HostInputEvent[] = [];
   const dropped: NativeDroppedFiles[] = [];
-  const locks: [string, boolean][] = [];
   const info = {
     id: "native",
     windowId: 1,
@@ -26,7 +24,6 @@ function fakeAddon(): FakeAddon {
   return {
     queue,
     dropped,
-    locks,
     createWindow: () => info,
     destroyWindow: () => true,
     getWindowMetrics: () => info,
@@ -37,55 +34,10 @@ function fakeAddon(): FakeAddon {
       closeRequested: [],
       quit: false,
     }),
-    setImeState: () => true,
-    setCursor: () => true,
-    setPointerLock: (window: string, locked: boolean) => {
-      locks.push([window, locked]);
-      return true;
-    },
   } as unknown as FakeAddon;
 }
 
-const key = (phase: "down" | "up", code: string): HostInputEvent => ({
-  kind: "key",
-  window: "native",
-  phase,
-  code,
-  key: code,
-  repeat: false,
-  modifiers: 0,
-});
-
 describe("desktop host input", () => {
-  test("losing window focus lifts held keys and cancels the held pointer before the focus event", () => {
-    const addon = fakeAddon();
-    const handle = createDesktopHost({ id: "native", headless: true, addon, upscaler: "none" });
-    const pointer = {
-      kind: "pointer",
-      window: "native",
-      pointerId: 1,
-      x: 5,
-      y: 6,
-      button: 0,
-      modifiers: 0,
-    } as const;
-    addon.queue.push(key("down", "KeyW"), { ...pointer, phase: "down", buttons: 1 });
-    expect(handle.host.input?.drain()).toHaveLength(2);
-
-    // GLFW reports focus loss first, then its own key and button releases.
-    addon.queue.push({ kind: "focus", window: "native", focused: false }, key("up", "KeyW"), {
-      ...pointer,
-      phase: "up",
-      buttons: 0,
-    });
-    expect(handle.host.input?.drain()).toEqual([
-      { ...key("up", "KeyW"), window: "main" },
-      { ...pointer, window: "main", phase: "cancel", buttons: 0 },
-      { kind: "focus", window: "main", focused: false },
-    ]);
-    handle.dispose();
-  });
-
   test("files dropped on a window arrive as a drop event at the pointer's last position", () => {
     const addon = fakeAddon();
     const handle = createDesktopHost({ id: "native", headless: true, addon, upscaler: "none" });
@@ -108,18 +60,6 @@ describe("desktop host input", () => {
       y: 48,
       paths: ["/home/u/rock.glb", "/home/u/moss.png"],
     });
-    handle.dispose();
-  });
-
-  test("pointer lock is forwarded to the native window", () => {
-    const addon = fakeAddon();
-    const handle = createDesktopHost({ id: "native", headless: true, addon, upscaler: "none" });
-    handle.host.input?.setPointerLock?.("main", true);
-    handle.host.input?.setPointerLock?.("main", false);
-    expect(addon.locks).toEqual([
-      ["native", true],
-      ["native", false],
-    ]);
     handle.dispose();
   });
 });

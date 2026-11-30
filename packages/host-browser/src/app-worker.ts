@@ -6,8 +6,6 @@ import {
   addressedInspectionPlugin,
   createApp,
   drive,
-  type HostInput,
-  type HostInputEvent,
   importExecutor,
   importPlugin,
   type Optional,
@@ -17,6 +15,7 @@ import {
 import { describe, located } from "./errors.ts";
 import { bakedAssets, projectAssets, type WorkerMessageScope, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
+import { workerInput } from "./worker-input.ts";
 import type { PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
@@ -41,22 +40,7 @@ function wrapTarget(context: GPUCanvasContext, scaleFactor?: number): MutablePre
 let started: Optional<App>;
 let targets: Optional<Map<string, MutablePresentationTarget>>;
 const windowScales = new Map<string, number>();
-const pendingInput: HostInputEvent[] = [];
-const workerInput: HostInput = {
-  drain() {
-    if (pendingInput.length === 0) return [];
-    return pendingInput.splice(0, pendingInput.length);
-  },
-  setImeState(window, state) {
-    post({ kind: "ime-state", window, state });
-  },
-  setCursor(window, cursor) {
-    post({ kind: "cursor", window, cursor });
-  },
-  setPointerLock(window, locked) {
-    post({ kind: "pointer-lock", window, locked });
-  },
-};
+const input = workerInput(scope);
 let inspect = false;
 let startRequested = false;
 
@@ -110,7 +94,7 @@ async function handleStart(data: StartMessage): Promise<void> {
           : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, workerInput),
+      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),
@@ -166,9 +150,6 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
       port.postMessage({});
       break;
     }
-    case "input-events":
-      if (data.events.length > 0) pendingInput.push(...data.events);
-      break;
     case "window-scale": {
       windowScales.set(data.window, data.scaleFactor);
       const target = targets?.get(data.window);
@@ -192,6 +173,8 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
     }
     case "file-reply":
     case "files-changed":
+    case "input-events":
+    case "pasted":
       break;
   }
 });

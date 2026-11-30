@@ -1,12 +1,5 @@
 export { fetchAssetSource } from "./fetch-asset-source.ts";
 export {
-  attachCanvasInput,
-  type CanvasInputHandle,
-  type CanvasInputOptions,
-  type InputBridgeCanvas,
-  type InputBridgeTextarea,
-} from "./input-bridge.ts";
-export {
   type BridgeChannel,
   type BridgePort,
   type BridgeWorker,
