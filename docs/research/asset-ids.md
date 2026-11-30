@@ -4,7 +4,7 @@
 
 ## 1. 结论
 
-1. **格式**：10 个字符，Crockford base32 小写（`0123456789abcdefghjkmnpqrstvwxyz`，没有 i l o u），首字符必须是字母，其余 9 位至少有一位数字，例如 `k7m2qx9rtv`。约 49.4 bit；1 万资产碰撞概率 6.6×10⁻⁸，10 万资产 6.6×10⁻⁶。8 位不够（10 万资产 0.67%），12 位的好处用不上。
+1. **格式**：10 个字符，Crockford base32 小写（`0123456789abcdefghjkmnpqrstvwxyz`，没有 i l o u），首字符必须是字母，其余 9 位至少有一位数字，例如 `k7m2qx9rtv`。约 49.4 bit；1 万资产碰撞概率 6.7×10⁻⁸，10 万资产 6.7×10⁻⁶。8 位不够（10 万资产 0.66%），12 位的好处用不上。
 2. **引用**：持久化文件里只有 `"<Asset Kind>:<id>[#<name>]"`，例如 `"icicle.mesh:k7m2qx9rtv#mesh/Box"`。不加 `uid://`：Kind 前缀已经说明这是引用。id 不含 `.`、`/`，而有 Kind 或 Importer 认领的资产路径必含 `.`，两者按字形就能分开。
 3. **存放**：作者资产写在文件第一行 `id = "…"`；源文件写在 `<文件名>` 的 Import Settings sidecar 里（由可选变成必有，通常只有 `id` 一行）。没有集中表；`id → 路径` 的 Asset Index 是可删的缓存。
 4. **子资产**：文件 id + `#name`，不给子资产发独立 id。名字的稳定性是 Importer 的契约。
@@ -95,7 +95,7 @@
 ### 4.6 Cocos Creator
 
 - 每个文件与目录一份 `.meta`。子资产 `<uuid>@<5 位 hex>`，`subMetas` 里存局部 id、名字与设置（[示例](https://github.com/cocos/cocos-engine/blob/f9a211f499130344768022d30b60850cf3b4f58a/editor/assets/Default-Particle.png.meta)）。构建时 UUID 压成 22 字符（2 位 hex + 20 位 base64），大小写敏感（[decode-uuid.ts](https://github.com/cocos/cocos-engine/blob/f9a211f499130344768022d30b60850cf3b4f58a/cocos/core/utils/decode-uuid.ts)）。
-- [meta 文档](https://docs.cocos.com/creator/3.8/manual/en/asset/meta.html)列出的团队事故：复制文件带走 meta 造成重复，资源树加载不全；**一人忘提交 meta，其他人打开时各自生成不同 UUID**，后提交者冲突，强行解决就丢引用。确定性补发（3.1 的 PR 99543）正是它的解药。
+- [meta 文档](https://docs.cocos.com/creator/3.8/manual/en/asset/meta.html)列出的团队事故：复制文件带走 meta 造成重复，资源树加载不全；**一人忘提交 meta，其他人打开时各自生成不同 UUID**，后提交者冲突，强行解决就丢引用。确定性补发（见 3.1 节，Godot PR 99543）正是它的解药。
 - 代码按路径加载 `resources` 目录：`resources.load("test_assets/image/spriteFrame", …)`，不带扩展名，同名不同类型要传类型参数（[文档](https://docs.cocos.com/creator/3.8/manual/en/asset/dynamic-load-resources.html)）。
 
 ### 4.7 Bevy
@@ -129,7 +129,7 @@
 
 | sidecar | 分支 b | 结果 |
 |---|---|---|
-| 只有 `id` 一行 | 移动 | git 不认作改名（相似度 0），正确报 rename/delete 冲突，两边 id 都对 |
+| 只有 `id` 一行 | 移动 | git 不认作改名（相似度低于 50% 阈值），正确报 rename/delete 冲突，两边 id 都对 |
 | `id` + 5 行设置 | 移动 | 相似度 80%，`a→c` 被当成改名，rename/rename 冲突；工作区里 **`moved.iimport` 的 id 变成了 `c` 的 id**，`git add` 后就是重复 id |
 | `id` + 5 行设置 | 改一个设置 | **无冲突，静默成功，b 的设置写进了无关的 `c.iimport`** |
 | 仿 Unity `.meta`（11 行样板） | 移动 | 同第 2 行 |
