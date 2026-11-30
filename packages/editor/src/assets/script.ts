@@ -1,22 +1,26 @@
 import { baseName } from "../paths.ts";
 
+const IMPORTS = [
+  "defineComponent",
+  "defineSystem",
+  "f32",
+  "query",
+  "read",
+  "res",
+  "Time",
+  "Transform",
+  "Update",
+  "write",
+];
+
 /** The text of a new Script at `stem`, its Asset Path without an ending: a Component and a System by its name. */
 export function scriptText(stem: string): string {
   const words = baseName(stem).split(/[-_]+/).filter(Boolean);
-  const Pascal = words.map((w) => w[0]?.toUpperCase() + w.slice(1)).join("");
+  const name = words.map((w) => w[0]?.toUpperCase() + w.slice(1)).join("");
+  const Pascal = IMPORTS.includes(name) ? `${name}Component` : name;
   const camel = Pascal[0]?.toLowerCase() + Pascal.slice(1);
   return `import {
-  defineComponent,
-  defineSystem,
-  f32,
-  query,
-  read,
-  res,
-  Time,
-  Transform,
-  Update,
-  write,
-} from "@icicle-engine/core";
+${IMPORTS.map((i) => `  ${i},\n`).join("")}} from "@icicle-engine/core";
 
 export const ${Pascal} = defineComponent("game.${Pascal}", {
   speed: f32,

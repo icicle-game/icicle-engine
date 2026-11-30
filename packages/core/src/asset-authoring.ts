@@ -38,6 +38,8 @@ import { mergePatch } from "./world-methods.ts";
 
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
+/** Keeps what text that is written back starts with. */
+const exact = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const gameCode = /\.[cm]?[jt]sx?$/;
 const page = /\.html?$/;
@@ -116,21 +118,27 @@ async function gamePathMentions(
 
 /**
  * What moving files does to the code that names them by relative paths: its new texts, by Asset Path
- * where it is, and where those paths are in code and pages in a way that cannot be rewritten.
+ * where it is, where those paths are in code and pages in a way that cannot be rewritten, and where
+ * the ones are that can.
  */
 async function codePathMoves(
   app: App,
   moves: PathMoves,
-): Promise<{ rewrites: RefHolder[]; mentions: { file: string; line: number }[] }> {
+): Promise<{
+  rewrites: RefHolder[];
+  mentions: { file: string; line: number }[];
+  rewritten: { file: string; line: number }[];
+}> {
   const store = storeOf(app);
   const sources = assetSources(app.registry);
   const rewrites: RefHolder[] = [];
+  const rewritten: { file: string; line: number }[] = [];
   const mentions: { file: string; line: number }[] = [];
   const tell = (file: string, lines: readonly number[]) =>
     mentions.push(...lines.map((line) => ({ file: moves.to(file) ?? file, line })));
   for (const file of moves.files) {
     if (file.startsWith("@") || !(gameCode.test(file) || page.test(file))) continue;
-    const source = decoder.decode(await store.readRaw(file));
+    const source = exact.decode(await store.readRaw(file));
     if (page.test(file)) {
       tell(file, movedPage(file, source, moves));
       continue;
@@ -139,7 +147,10 @@ async function codePathMoves(
     tell(file, lines);
     if (text === undefined) continue;
     if (!mountIn(sources, file)?.write) tell(file, told);
-    else rewrites.push({ file, text, refs: [] });
+    else {
+      rewrites.push({ file, text, refs: [] });
+      rewritten.push(...told.map((line) => ({ file, line })));
+    }
   }
   // What the Project has outside its directories is only told of.
   const files = app.host.files;
@@ -152,7 +163,7 @@ async function codePathMoves(
     if (page.test(file)) tell(file, movedPage(file, text, moves));
     else tell(file, movedCode(file, text, moves).told);
   }
-  return { rewrites, mentions };
+  return { rewrites, mentions, rewritten };
 }
 
 interface RefHolder {
@@ -171,7 +182,7 @@ async function refHolders(
   const holder = async (file: string, read: () => Promise<Uint8Array>, project?: true) => {
     let text: string;
     try {
-      text = decoder.decode(await read());
+      text = exact.decode(await read());
     } catch (e) {
       // The Host's files promise no NotFoundError, so a Project Manifest that cannot be read is none.
       if (project || (e as Optional<Error>)?.name === "NotFoundError") return undefined;
@@ -719,7 +730,7 @@ export async function copyAsset(
     let bytes = await store.read(c.from);
     if (gameCode.test(c.from)) {
       const to = (p: string) => (p === src ? dst : undefined);
-      const { text } = movedCode(src, decoder.decode(bytes), { files: existing, to });
+      const { text } = movedCode(src, exact.decode(bytes), { files: existing, to });
       if (text !== undefined) bytes = utf8.encode(text);
     }
     await writeAssetFile(app, c.to, bytes, { create: true });
@@ -764,7 +775,17 @@ export async function deleteAsset(
   );
   const broken = scanRefs(store, holders, gone);
   const ids = deleted.flatMap((file) => store.ids.idOf(file) ?? []);
-  const mentions = await gamePathMentions(app.host.files, [...deleted, ...ids]);
+  // What code imports of it is what a move of it would change.
+  const imports = await codePathMoves(app, {
+    files: new Set(all),
+    to: (p) => (gone.has(p) || p === clean ? `.deleted/${p}` : undefined),
+  });
+  const mentions = inOrder([
+    ...[...imports.mentions, ...imports.rewritten].filter(
+      ({ file }) => !file.startsWith(".deleted/") && !gone.has(file),
+    ),
+    ...(await gamePathMentions(app.host.files, [...deleted, ...ids])),
+  ]);
   if (options.dryRun) return { deleted, broken, mentions, reloaded: [] };
   // The store reloads the requested Assets the files fed: those of the deleted files fail.
   const handles = await store.remove(deleted).catch(async (e: Error) => {

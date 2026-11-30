@@ -1228,6 +1228,15 @@ test("New Script asks for a name and writes a Component and a System of that nam
   await run("assets.new-script", { name: "slow-door" });
   expect(await files()).toContain("src/parts/slow-door-2.ts");
   expect((of("asset.write") as { text: string }[]).at(-1)?.text).toContain("SlowDoor2");
+  // One named as what it imports declares another name.
+  for (const name of ["time", "Transform", "update"]) {
+    await run("assets.new-script", { name });
+    const { text } = (of("asset.write") as { text: string }[]).at(-1) as { text: string };
+    const [, imports = ""] = /import \{([^}]*)\}/.exec(text) ?? [];
+    const declared = /export const (\w+) = defineComponent\("game\.\1"/.exec(text)?.[1];
+    expect(imports.split(/\W+/)).not.toContain(declared);
+    expect(text).toContain(`read(${declared})`);
+  }
   for (const name of ["", "../x", "2x", "a b"]) {
     await expect(
       agent.call("editor.run_command", { id: "assets.new-script", args: { name } }),
@@ -1509,4 +1518,16 @@ test("a tile's Tooltip ends with its path and Asset Id, and Delete names the fil
   expect(all).toContain("Delete “chrome (Material)”, “lamp (Scene)”, “models” and 1 more?");
   // The Scene that refers to it goes too.
   expect(all.filter((n) => n?.startsWith("Breaks"))).toEqual([]);
+});
+
+test("Delete names the Scripts that import a Script", async () => {
+  const { run, agent, settle, nodes } = await assetsEditor(
+    await projectMain({ ...CODED, "src/parts/door.ts": 'import "../game.ts";\n' }),
+    codedProject,
+  );
+  await run("assets.select", { paths: ["src/game.ts"] });
+  await agent.call("editor.run_command", { id: "assets.delete", interactive: true });
+  await settle();
+  const names = (await nodes()).map((n) => n.name);
+  expect(names).toContain("Breaks references in “door (Script)”");
 });

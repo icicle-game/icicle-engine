@@ -94,12 +94,20 @@ function tokensOf(code: string): Token[] {
       }
     }
     if (c === "/") {
-      const last = tokens.at(-1);
+      const [before, last] = [tokens.at(-2), tokens.at(-1)];
+      const ends = (t: Optional<Token>, marks: RegExp) =>
+        t?.type === "string" ||
+        (t?.type === "word" && !beforeRegex.has(t.text)) ||
+        (t?.type === "punct" && marks.test(t.text));
+      // `x!`, `x++` and `x--` end a value.
+      const postfix =
+        last?.type === "punct" &&
+        before?.end === last.start &&
+        (last.text === "!"
+          ? ends(before, /[)\]]/)
+          : /[+-]/.test(last.text) && before.text === last.text);
       // `<` is before a `/` only where an element of JSX ends.
-      const divides =
-        last?.type === "string" ||
-        (last?.type === "word" && !beforeRegex.has(last.text)) ||
-        (last?.type === "punct" && /[)\]}<]/.test(last.text));
+      const divides = postfix || ends(last, /[)\]}<]/);
       const skip = divides ? undefined : matchAt(regex, at);
       if (skip !== undefined) {
         tokens.push({ type: "word", start: at, end: at + skip.length, text: "/" });
@@ -293,8 +301,12 @@ export function movedCode(path: string, text: string, moves: PathMoves): MovedCo
     let next = relativeTo(after, goal);
     if (use === "url" && !spec.startsWith(".")) next = next.replace(/^\.\//, "");
     if (spec.endsWith("/") && !next.endsWith("/")) next += "/";
-    out += text.slice(done, start) + next + tail;
-    done = end;
+    // No Asset Path has a double quote in it.
+    const quoted = /['`]|\$\{/.test(next);
+    out += quoted
+      ? `${text.slice(done, start - 1)}"${next}${tail}"`
+      : text.slice(done, start) + next + tail;
+    done = quoted ? end + 1 : end;
   }
   return {
     ...(done > 0 && { text: out + text.slice(done) }),

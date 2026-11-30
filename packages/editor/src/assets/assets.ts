@@ -1079,7 +1079,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
               ),
           );
           const deleted = new Set(runs.flatMap((r) => r?.deleted ?? []));
-          const broken = new Set(runs.flatMap((r) => r?.broken.map((b) => b.file) ?? []));
+          const broken = new Set(
+            runs.flatMap((r) => [
+              ...(r?.broken.map((b) => b.file) ?? []),
+              ...(r?.mentions.map((m) => m.file).filter((f) => assets.paths.includes(f)) ?? []),
+            ]),
+          );
           const left = [...broken].filter((file) => !deleted.has(file));
           const named = (m: Messages, path: string) => {
             if (isFolder(path)) return baseName(path);

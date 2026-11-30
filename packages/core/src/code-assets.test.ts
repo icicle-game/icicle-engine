@@ -452,6 +452,62 @@ test("comments, strings, regular expressions and JSX text stay as they are, what
   expect(told.mentions).toEqual([]);
 });
 
+test("what follows a postfix operator is no regular expression", async () => {
+  const at = (path: string) =>
+    `const q = a! / b[0]! / c()! / 2; const p = i++ / 2; const x = i-- / !/"/.test(y); import(${path});\n`;
+  const { read } = await moved(
+    { "src/a.ts": "", "src/b.ts": at('"./a.ts"') },
+    "src/a.ts",
+    "src/z.ts",
+  );
+  expect(await read("src/b.ts")).toBe(at('"./z.ts"'));
+});
+
+test("a path with quotes in it is imported in quotes it has none of", async () => {
+  const { read } = await moved(
+    {
+      "src/a.ts": "",
+      "src/b.ts": "import './a.ts';\nimport \"./a.ts\";\nimport(`./a.ts`);\n",
+    },
+    "src/a.ts",
+    "src/it's ${x}`/a.ts",
+  );
+  const path = '"./it\'s ${x}`/a.ts"';
+  expect(await read("src/b.ts")).toBe(`import ${path};\nimport ${path};\nimport(${path});\n`);
+});
+
+test("code and references that are rewritten keep their byte order mark and line ends", async () => {
+  const { store, client } = await open({
+    "src/a.ts": "",
+    "src/b.ts": '\uFEFFimport "./a.ts";\r\n',
+    "assets/a.scene": '\uFEFFid = "scena1aaaa"\r\nref = "icicle.script:src/a.ts"\r\n',
+  });
+  await client.call("asset.move", { from: "src/a.ts", to: "src/z.ts" });
+  const keep = new TextDecoder("utf-8", { ignoreBOM: true });
+  expect(keep.decode(await store.readRaw("src/b.ts"))).toBe('\uFEFFimport "./z.ts";\r\n');
+  expect(keep.decode(await store.readRaw("assets/a.scene"))).toMatch(
+    /^\uFEFFid = "scena1aaaa"\r\nref = "icicle\.script:[a-z0-9]{10}"\r\n$/,
+  );
+});
+
+test("deleting code tells of the code that imports it", async () => {
+  const { client } = await open({
+    "src/a.ts": 'import "./b.ts";\n',
+    "src/in/b.ts": 'import { a } from "../a";\nconst c = "../a.ts";\nimport "./c.ts";\n',
+    "src/in/c.ts": "",
+    "vite.config.ts": 'import "./src/a.ts";\n',
+  });
+  const told = [
+    { file: "src/in/b.ts", line: 1 },
+    { file: "src/in/b.ts", line: 2 },
+    { file: "vite.config.ts", line: 1 },
+  ];
+  const { mentions } = await client.call("asset.delete", { path: "src/a.ts", dryRun: true });
+  expect(mentions).toEqual(told);
+  expect(await client.call("asset.delete", { path: "src/a.ts" })).toMatchObject({ mentions: told });
+  expect(await client.call("asset.delete", { path: "src/in" })).toMatchObject({ mentions: [] });
+});
+
 test("what names moved files but cannot be rewritten is told of: pages, paths put together, other strings and code outside", async () => {
   const { told, others, read } = await moved(
     {
