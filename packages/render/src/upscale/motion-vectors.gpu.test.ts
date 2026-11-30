@@ -8,6 +8,7 @@ import {
 } from "@icicle-engine/gpu";
 import { describe, expect, test } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
@@ -228,6 +229,7 @@ describe.each(["forwardPlus", "visibilityBuffer"] as const)(
               textures,
               pages,
               views: viewsObj,
+              frame: { lighting: defaultLighting, time: 0 },
             })
           : createVisibilityBuffer({
               session,
@@ -237,6 +239,7 @@ describe.each(["forwardPlus", "visibilityBuffer"] as const)(
               textures,
               pages,
               views: viewsObj,
+              frame: { lighting: defaultLighting, time: 0 },
             });
 
       const basePath = pathKind === "forwardPlus" ? forwardPlusPath : visibilityBufferPath;
@@ -408,6 +411,7 @@ test("reactiveMask marks icicle.image:* materials and blends 3D particles via ma
     textures,
     pages,
     views: viewsObj,
+    frame: { lighting: defaultLighting, time: 0 },
   });
   const simulator = createParticleSimulator({ session });
   const particleRenderer = createParticleRenderer({
@@ -417,6 +421,7 @@ test("reactiveMask marks icicle.image:* materials and blends 3D particles via ma
     textures,
     geometry,
     views: viewsObj,
+    frame: { lighting: defaultLighting },
   });
 
   // Left quad uses an offscreen icicle.image:0 material (auto reactive=1); right quad uses a regular material (reactive=0).

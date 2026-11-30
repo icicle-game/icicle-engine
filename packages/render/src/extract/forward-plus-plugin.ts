@@ -1,14 +1,10 @@
 import {
   defineObjectResource,
   definePlugin,
-  defineSystem,
-  Extract,
   type ObjectResource,
   order,
   type Plugin,
   SystemKind,
-  Time,
-  world,
 } from "@icicle-engine/core";
 import { createDeformer } from "../deform/deformer.ts";
 import {
@@ -31,6 +27,7 @@ import {
   RenderPathKind,
   RenderPlugin,
 } from "./render-plugin.ts";
+import { frameInputs } from "./scene-lighting.ts";
 import { meshThumbnailer, StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { RenderViews } from "./views.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
@@ -42,17 +39,6 @@ export const ForwardPlus: ObjectResource<ForwardPlus> = defineObjectResource<For
   "icicle.ForwardPlus",
   { state: false },
 );
-
-/** Hands forward+ the elapsed time of the Step it renders, for `icicle::frame::time()`. */
-const extractTime = defineSystem({
-  id: "icicle.forwardPlus.time",
-  on: Extract,
-  params: { world: world() },
-  run({ world }) {
-    const forwardPlus = world.resource(ForwardPlus);
-    if (forwardPlus) forwardPlus.time = world.resource(Time).elapsed;
-  },
-});
 
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
@@ -88,7 +74,6 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     Deformer,
     order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] }),
     order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] }),
-    extractTime,
     extractDeform,
   ],
   async start({ world, registry }) {
@@ -103,6 +88,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
         textures,
         pages,
         views: world.resource(RenderViews) as RenderViews,
+        frame: frameInputs(world),
         feedbackSink: residency.streamer,
       });
       const deformer = createDeformer({ session, geometry: residency.geometry, instances });

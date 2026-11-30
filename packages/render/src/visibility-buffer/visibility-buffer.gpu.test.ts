@@ -12,6 +12,7 @@ import { expect, test } from "vitest";
 import { type CameraView, camera3d, projectionMatrix } from "../extract/camera.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import {
@@ -218,6 +219,7 @@ test.each(["T1", "T0"] as const)(
       textures,
       pages,
       views: viewsObj,
+      frame: { lighting: defaultLighting, time: 0 },
     });
     const vb = createVisibilityBuffer({
       session,
@@ -228,6 +230,7 @@ test.each(["T1", "T0"] as const)(
       pages,
       materials: fp.materials,
       views: viewsObj,
+      frame: { lighting: defaultLighting, time: 0 },
     });
 
     const pbrMat = fp.materials.add(
@@ -605,6 +608,7 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
     textures,
     pages,
     views: viewsObj,
+    frame: { lighting: defaultLighting, time: 0 },
   });
 
   // Alpha-masked material with alpha < alphaCutoff is discarded by visRaster, leaving background.

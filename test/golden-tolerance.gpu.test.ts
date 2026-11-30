@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { definePlugin } from "@icicle-engine/core";
 import { compareImages, decodePng, loadGame, runHeadless } from "@icicle-engine/host-node";
-import { ForwardPlus } from "@icicle-engine/render";
+import { type Lighting, SceneLighting } from "@icicle-engine/render";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
 const project = fileURLToPath(new URL("../examples/showcase/", import.meta.url));
@@ -26,8 +26,8 @@ async function start(name: string, sunColor: Rgb) {
     name: "tolerance",
     requires: [await loadGame(join(project, "src/game.ts"))],
     start({ world }) {
-      const forwardPlus = world.resource(ForwardPlus);
-      if (forwardPlus) forwardPlus.lighting = { ...forwardPlus.lighting, sunColor };
+      const lighting = world.resource(SceneLighting) as Lighting;
+      world.insertResource(SceneLighting, { ...lighting, sunColor });
     },
   });
   const result = await runHeadless({

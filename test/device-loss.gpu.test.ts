@@ -22,6 +22,7 @@ import {
   defineRenderFeature,
   Renderer,
   RenderPlugins,
+  SceneLighting,
   Sorting,
   Sprite,
 } from "@icicle-engine/render";
@@ -76,7 +77,10 @@ interface Run {
 }
 
 /** An App of the default render Plugins showing a glTF cube, a textured Sprite over it and a Debug Draw line. */
-async function start(gpu: GPU = navigator.gpu): Promise<Run> {
+async function start(
+  gpu: GPU = navigator.gpu,
+  path: "icicle.forwardPlus" | "icicle.visibilityBuffer" = "icicle.forwardPlus",
+): Promise<Run> {
   const images = new Map<string, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
@@ -120,7 +124,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
   let steps = 0;
   const { world, assets } = app;
   world.spawn([SceneInstance, { scene: assets.load("icicle.scene:cube.glb#scene") }]);
-  world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+  world.spawn(...camera3d({ path, clearColor: [0.02, 0.02, 0.05, 1] }), [
     Transform,
     { translation: [0, 0, 3] },
   ]);
@@ -137,8 +141,8 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
     [Transform, { translation: [0.2, -0.1, 0] }],
     [Sorting, {}],
   );
-  const path = await client.call("render.get_path", { id: "icicle.forwardPlus" });
-  await client.call("render.set_path", { ...path, features: [...path.features, "acme.badge"] });
+  const badged = await client.call("render.get_path", { id: path });
+  await client.call("render.set_path", { ...badged, features: [...badged.features, "acme.badge"] });
   await client.call("render.debug_draw", {
     layer: "acme",
     shapes: [
@@ -295,6 +299,38 @@ test("after the GPU device is lost, Render Hiding still holds on the new device"
   expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
   await app.dispose();
 });
+
+for (const path of ["icicle.forwardPlus", "icicle.visibilityBuffer"] as const) {
+  test(`${path} draws under the current Scene Lighting, and still does after the GPU device is lost`, async () => {
+    const lossy = await start(navigator.gpu, path);
+    const { app, client } = lossy;
+    await settle(lossy);
+    const byDefault = await lossy.shot();
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [-1, 0.2, 1],
+      sunColor: [0.2, 2, 0.2],
+      sky: [0.5, 0, 0],
+      ground: [0, 0, 0.5],
+    });
+    lossy.step();
+    const before = await lossy.shot();
+    expect(Buffer.from(before.data).equals(Buffer.from(byDefault.data))).toBe(false);
+
+    const lost = app.world.resource(Renderer) as Renderer;
+    lost.session.device.destroy();
+    await lost.session.device.lost;
+    for (let i = 0; i < 200 && (await generation(client)) !== 2; i++) {
+      lossy.step();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(await generation(client)).toBe(2);
+    await settle(lossy);
+
+    const after = await lossy.shot();
+    expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
+    await app.dispose();
+  });
+}
 
 test("when no new device can be had after the GPU device is lost, the App keeps stepping and render calls say the rebuild failed", async () => {
   let adapters = 0;

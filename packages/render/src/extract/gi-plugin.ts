@@ -19,6 +19,7 @@ import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { GiRuntime, GlobalIllumination } from "./gi-resources.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { defineRenderFeaturesFrom, liveRenderer, Renderer } from "./render-plugin.ts";
+import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 
 export { GiRuntime, GlobalIllumination };
@@ -114,19 +115,11 @@ const extractGi = defineSystem({
       const fl = Math.hypot(fx, fy, fz);
       if (fl > 1e-5) cameraForward = [fx / fl, fy / fl, fz / fl];
     }
-    const forwardPlus = world.resource(ForwardPlus);
-    const lighting = forwardPlus?.lighting ?? {
-      sunDirection: [0.4, 1, 0.3],
-      sunColor: [3, 3, 3],
-      sky: [0.3, 0.35, 0.4],
-      ground: [0.1, 0.08, 0.06],
-    };
     const frameIndex = runtime.giFrameIndex++;
     globalSdf.update({ cameraPos, cameraForward, frameIndex });
     ddgi.update({
       cameraPos,
       cameraForward,
-      lighting,
       frameIndex,
       giIntensity: cfg.giIntensity,
       hysteresis: cfg.hysteresis,
@@ -217,7 +210,7 @@ export const GiPlugin: Plugin = definePlugin({
             resolution: spec.sdfResolution,
             cascadeRadii: radii,
           });
-          ddgi = createDdgi({ session, preset, cascadeRadii: radii });
+          ddgi = createDdgi({ session, frame: frameInputs(world), preset, cascadeRadii: radii });
         }
         return { globalSdf, ddgi };
       };

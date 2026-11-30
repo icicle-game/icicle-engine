@@ -10,7 +10,7 @@ import {
 } from "@icicle-engine/core";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { ForwardPlus, Renderer, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
+import { Renderer, RenderPlugins, SceneLighting, ToonPlugin } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { gpuAt } from "./tier-gpu.ts";
 
@@ -44,12 +44,12 @@ async function dancerShots(gpu: GPU, times: readonly number[]) {
   });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
-  (app.world.resource(ForwardPlus) as ForwardPlus).lighting = {
+  app.world.insertResource(SceneLighting, {
     sunDirection: [0.6, 1, 0.8],
     sunColor: [1.6, 1.55, 1.5],
     sky: [0.32, 0.36, 0.45],
     ground: [0.12, 0.1, 0.08],
-  };
+  });
   await client.call("world.apply", {
     ops: [
       {

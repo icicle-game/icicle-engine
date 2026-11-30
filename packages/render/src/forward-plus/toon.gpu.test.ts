@@ -83,7 +83,7 @@ const size = 16;
 /** A forward+ scene under `lighting` holding the toon Material and shade.png. */
 async function toonScene(sunDirection: Rgb) {
   const s = await forwardPlusScene(navigator.gpu, undefined, [toonShadingModel], size);
-  s.forwardPlus.lighting = { ...lighting, sunDirection };
+  s.frame.lighting = { ...lighting, sunDirection };
   const shadeTexture: BakedTexture = {
     colorSpace: "srgb",
     usage: "atlas",

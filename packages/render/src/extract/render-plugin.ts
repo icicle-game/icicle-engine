@@ -82,6 +82,7 @@ import {
   RenderFeatureKind,
   RenderPathKind,
 } from "./render-feature.ts";
+import { defaultLighting, SceneLighting } from "./scene-lighting.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
 import { viewModeFeature } from "./view-mode-feature.ts";
@@ -1409,6 +1410,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const outline = highlight();
     return [
       Renderer,
+      SceneLighting,
       debug.feature,
       debug.method,
       outline.feature,
@@ -1476,6 +1478,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     ];
   },
   async start({ registry, world, host, onStep }, { width, height }) {
+    world.insertResource(SceneLighting, defaultLighting);
     const { gpu, gpuDevice } = host;
     if (!gpu && !gpuDevice) return;
     /** A GPU Session on the Host's Shared Device when it lends one, else on a device of its own. */

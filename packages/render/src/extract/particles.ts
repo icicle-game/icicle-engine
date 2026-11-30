@@ -49,7 +49,6 @@ import type { ParticleEmitterStats, ParticleSystemStats, ParticlesStats } from "
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
 import type { CameraView } from "./camera.ts";
-import { ForwardPlus } from "./forward-plus-plugin.ts";
 import {
   ParticleEcsPlugin,
   ParticleForceField,
@@ -64,9 +63,9 @@ import {
   Renderer,
   RenderPlugin,
 } from "./render-plugin.ts";
+import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 import { drawn, InheritedVisibility, RenderHidden } from "./visibility.ts";
-import { VisibilityBuffer } from "./visibility-buffer-plugin.ts";
 
 interface TrackedSystem {
   effectHandle: number;
@@ -255,12 +254,6 @@ const extractParticles = defineSystem({
     const hidden = world.resource(RenderHidden);
     const stepState = world.resource(ParticleStepState);
     const time = world.resource(Time);
-
-    // Sync lighting from active 3D path if present.
-    const fp = world.resource(ForwardPlus);
-    const vb = world.resource(VisibilityBuffer);
-    if (fp) renderer.lighting = fp.lighting;
-    else if (vb) renderer.lighting = vb.lighting;
 
     // Select primary 3D View for previous-frame depth-buffer particle collision.
     const renderViews = world.resource(RenderViews);
@@ -713,6 +706,7 @@ export const ParticlePlugin: Plugin = definePlugin({
         textures,
         geometry: residency?.geometry,
         views,
+        frame: frameInputs(world),
       });
 
       const runtime: ParticleRuntime = {

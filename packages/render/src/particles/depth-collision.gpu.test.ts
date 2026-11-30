@@ -14,6 +14,7 @@ import { type CameraView, camera3d, projectionMatrix } from "../extract/camera.t
 import { ParticleRuntime } from "../extract/particles.ts";
 import { ParticleSystem } from "../extract/particles-ecs.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel } from "../forward-plus/shading-models.ts";
@@ -123,6 +124,7 @@ async function createDepthScene(options: { wallZ?: number; size?: number } = {})
     textures,
     pages,
     views,
+    frame: { lighting: defaultLighting, time: 0 },
   });
 
   if (options.wallZ !== undefined) {
@@ -150,7 +152,15 @@ async function createDepthScene(options: { wallZ?: number; size?: number } = {})
   }
 
   const sim = createParticleSimulator({ session });
-  const pr = createParticleRenderer({ session, simulator: sim, pages, textures, geometry, views });
+  const pr = createParticleRenderer({
+    session,
+    simulator: sim,
+    pages,
+    textures,
+    geometry,
+    views,
+    frame: { lighting: defaultLighting },
+  });
   const comp = compositeFeature(session, views);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
@@ -636,6 +646,7 @@ test("depthBuffer collision bounces particles off a grazing-angle floor without 
     textures,
     pages,
     views,
+    frame: { lighting: defaultLighting, time: 0 },
   });
 
   // Horizontal floor quad at y = 0 covering [-6, 6] x [-6, 6].
@@ -672,7 +683,15 @@ test("depthBuffer collision bounces particles off a grazing-angle floor without 
   });
 
   const sim = createParticleSimulator({ session });
-  const pr = createParticleRenderer({ session, simulator: sim, pages, textures, geometry, views });
+  const pr = createParticleRenderer({
+    session,
+    simulator: sim,
+    pages,
+    textures,
+    geometry,
+    views,
+    frame: { lighting: defaultLighting },
+  });
   const comp = compositeFeature(session, views);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],

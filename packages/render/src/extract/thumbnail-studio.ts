@@ -30,6 +30,7 @@ import { type CameraView, type Projection, projectionMatrix } from "./camera.ts"
 import type { MeshExtractTarget } from "./mesh-renderer.ts";
 import { type Rgba, straightAlpha } from "./preview.ts";
 import { type Renderer, readPixels, renderingRenderer, renderSettled } from "./render-plugin.ts";
+import { defaultLighting } from "./scene-lighting.ts";
 import {
   Pool,
   type Sorting,
@@ -140,6 +141,7 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
     textures,
     pages,
     views: view,
+    frame: { lighting: defaultLighting, time: 0 },
     // One object about a meter across, a few meters from the camera.
     shadowMapSize: 512,
     shadowDistance: 8,

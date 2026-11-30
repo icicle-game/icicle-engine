@@ -20,8 +20,8 @@ import {
 } from "../cull/cluster-cull.ts";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
+import type { FrameInputs } from "../extract/scene-lighting.ts";
 import {
-  type Lighting,
   materialPasses,
   opaqueMaterialPass,
   outlineMaterialPass,
@@ -69,6 +69,8 @@ export interface VisibilityBufferOptions {
     readonly targets?: Optional<{ readonly images?: Optional<ReadonlyMap<number, GPUTexture>> }>;
     readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
+  /** The light and time to draw with, read anew each frame. */
+  readonly frame: FrameInputs;
   readonly shadowMapSize?: Optional<number>;
   readonly shadowDistance?: Optional<number>;
   readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
@@ -79,8 +81,6 @@ export interface VisibilityBufferInstance {
   readonly materials: MaterialTable;
   readonly path: RenderPath;
   readonly features: readonly ViewFeature[];
-  lighting: Lighting;
-  time: number;
   readClusterStats(viewId: string): Promise<ClusterStats>;
   readPageFeedback(viewId: string): Promise<Uint32Array>;
   ready(): Promise<void>;
@@ -660,7 +660,7 @@ export const visibilityBufferPath: RenderPath = {
 
 /** Creates the Visibility Buffer Render Path (`icicle.visibilityBuffer`). */
 export function createVisibilityBuffer(options: VisibilityBufferOptions): VisibilityBufferInstance {
-  const { session, geometry, instances, textures, pages, views } = options;
+  const { session, geometry, instances, textures, pages, views, frame } = options;
   const { device, tier } = session;
   const shadowMapSize = options.shadowMapSize ?? 2048;
   const shadowDistance = options.shadowDistance ?? 50;
@@ -933,7 +933,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     const clipFromWorld = view.jitteredProjection
       ? multiply(view.jitteredProjection, viewFromWorld)
       : unjitteredClipFromWorld;
-    const cascade = fitCascade(unjitteredClipFromWorld, instance.lighting.sunDirection, {
+    const cascade = fitCascade(unjitteredClipFromWorld, frame.lighting.sunDirection, {
       distance: shadowDistance,
       casters: shadowDistance,
       size: shadowMapSize,
@@ -952,7 +952,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       viewBuffers.set(view.id, buffer);
     }
     const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-    const { sunDirection, sunColor, sky, ground } = instance.lighting;
+    const { sunDirection, sunColor, sky, ground } = frame.lighting;
     const words = new Float32Array(viewWords);
     const t = view.transform;
     words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
@@ -965,7 +965,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     );
     const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
     new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
-    words[124] = instance.time;
+    words[124] = frame.time;
     words[125] = view.viewport[2] / view.viewport[3];
     words[126] = view.upscaling ? view.upscaling.renderScale : 1;
     device.queue.writeBuffer(buffer, 0, words);
@@ -1164,7 +1164,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
         shadowPlanes: frustumPlanes(cascade.clipFromWorld),
         shadowTexel: cascade.texel,
-        sunDirection: instance.lighting.sunDirection,
+        sunDirection: frame.lighting.sunDirection,
         bucketCount: buckets,
         totalCapacity: total,
         basesBuffer: baseBuffer,
@@ -1477,13 +1477,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       visResolveFeature,
       visOutlineFeature,
     ],
-    lighting: {
-      sunDirection: [0.4, 1, 0.3],
-      sunColor: [3, 3, 3],
-      sky: [0.3, 0.35, 0.4],
-      ground: [0.1, 0.08, 0.06],
-    },
-    time: 0,
     readClusterStats: (viewId) => culler.readStats(viewId),
     readPageFeedback: (viewId) => culler.readPageFeedback(viewId),
     async ready() {

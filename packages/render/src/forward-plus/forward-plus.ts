@@ -22,6 +22,7 @@ import {
 } from "../cull/cluster-cull.ts";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
+import type { FrameInputs } from "../extract/scene-lighting.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
@@ -60,20 +61,6 @@ export const materialPasses: readonly MaterialPass[] = [
   outlineMaterialPass,
 ];
 
-type Rgb = readonly [number, number, number];
-
-/** The skeleton's light: one sun and a sky/ground hemisphere. */
-export interface Lighting {
-  /** Toward the sun; normalized when used. */
-  readonly sunDirection: Rgb;
-  /** Linear RGB, intensity included. */
-  readonly sunColor: Rgb;
-  /** Linear RGB light arriving from straight up. */
-  readonly sky: Rgb;
-  /** Linear RGB light arriving from straight down. */
-  readonly ground: Rgb;
-}
-
 export interface ForwardPlusOptions {
   readonly session: GpuSession;
   /** The Shading Models Materials may use; `icicle.positionOnly` is always added. */
@@ -89,6 +76,8 @@ export interface ForwardPlusOptions {
     readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
     readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
+  /** The light and time to draw with, read anew each frame. */
+  readonly frame: FrameInputs;
   /** Edge of the square shadow map, in texels; 2048 by default. */
   readonly shadowMapSize?: number;
   /** How far from the camera the shadow cascade reaches, in meters; 50 by default. */
@@ -115,9 +104,6 @@ export interface ForwardPlus {
   readonly path: RenderPath;
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
-  lighting: Lighting;
-  /** Seconds summed over every Step's dt, i.e. `icicle.Time`'s `elapsed`; what `icicle::frame::time()` returns. */
-  time: number;
   /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
   drawBuckets(): DrawBucketState[];
   /** Reads back the latest GPU cluster culling statistics for `viewId`. */
@@ -519,7 +505,7 @@ export const forwardPlusPath: RenderPath = {
 
 /** The default 3D Render Path, `icicle.forwardPlus`, with the Material Table it draws from. */
 export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
-  const { session, geometry, instances, textures, pages, views } = options;
+  const { session, geometry, instances, textures, pages, views, frame } = options;
   const { device, tier } = session;
   const shadowMapSize = options.shadowMapSize ?? 2048;
   const shadowDistance = options.shadowDistance ?? 50;
@@ -679,7 +665,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     const clipFromWorld = view.jitteredProjection
       ? multiply(view.jitteredProjection, viewFromWorld)
       : unjitteredClipFromWorld;
-    const cascade = fitCascade(unjitteredClipFromWorld, forwardPlus.lighting.sunDirection, {
+    const cascade = fitCascade(unjitteredClipFromWorld, frame.lighting.sunDirection, {
       distance: shadowDistance,
       casters: shadowDistance,
       size: shadowMapSize,
@@ -699,7 +685,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       viewBuffers.set(view.id, buffer);
     }
     const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-    const { sunDirection, sunColor, sky, ground } = forwardPlus.lighting;
+    const { sunDirection, sunColor, sky, ground } = frame.lighting;
     const words = new Float32Array(viewWords);
     const t = view.transform;
     words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
@@ -712,7 +698,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     );
     const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
     new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
-    words[124] = forwardPlus.time;
+    words[124] = frame.time;
     words[125] = view.viewport[2] / view.viewport[3];
     words[126] = view.upscaling ? view.upscaling.renderScale : 1;
     device.queue.writeBuffer(buffer, 0, words);
@@ -822,7 +808,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
         shadowPlanes: frustumPlanes(cascade.clipFromWorld),
         shadowTexel: cascade.texel,
-        sunDirection: forwardPlus.lighting.sunDirection,
+        sunDirection: frame.lighting.sunDirection,
         bucketCount: buckets,
         totalCapacity: total,
         basesBuffer: baseBuffer,
@@ -1122,13 +1108,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       wireframeFeature,
       outlineFeature,
     ],
-    lighting: {
-      sunDirection: [0.4, 1, 0.3],
-      sunColor: [3, 3, 3],
-      sky: [0.3, 0.35, 0.4],
-      ground: [0.1, 0.08, 0.06],
-    },
-    time: 0,
     drawBuckets() {
       const room = capacities();
       return materials.drawBucketSpecs.map((spec, b) => {

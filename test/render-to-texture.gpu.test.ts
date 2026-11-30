@@ -17,11 +17,12 @@ import {
   type BakedMesh,
   camera2d,
   camera3d,
+  defaultLighting,
   encodeBakedMesh,
-  ForwardPlus,
   MeshRenderer,
   Renderer,
   RenderPlugins,
+  SceneLighting,
   Sprite,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
@@ -348,8 +349,7 @@ async function shadowScene(hidden: boolean) {
   const booted = await boot();
   const { world, assets } = booted.app;
   const far = 1000;
-  const forwardPlus = world.resource(ForwardPlus) as ForwardPlus;
-  forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [-1, 0, 1] };
+  world.insertResource(SceneLighting, { ...defaultLighting, sunDirection: [-1, 0, 1] });
   world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
     Transform,
     { translation: [0, 0, 3] },

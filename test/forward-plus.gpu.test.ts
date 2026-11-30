@@ -18,10 +18,10 @@ import {
   camera3d,
   compositeFeature,
   createForwardPlus,
+  defaultLighting,
   defineShadingModel,
   encodeBakedMesh,
   encodeOctahedral,
-  ForwardPlus,
   GeometryPool,
   InstancePool,
   type MeshData,
@@ -31,6 +31,7 @@ import {
   Renderer,
   RenderPlugins,
   readMaterial,
+  SceneLighting,
   TexturePages,
   TextureTable,
   ToonPlugin,
@@ -237,6 +238,7 @@ async function renderScene(
       bindGroup: 1,
     }),
     views,
+    frame: { lighting: { ...defaultLighting, sunDirection: [0.5, 1, 0.4] }, time: 0 },
     shadowMapSize: 1024,
     shadowDistance: 20,
   });
@@ -318,7 +320,6 @@ async function renderScene(
     );
     place(ellipsoid, squash.at, 1, green);
   }
-  forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [0.5, 1, 0.4] };
 
   const target = device.createTexture({
     size: [width, height],
@@ -669,13 +670,12 @@ async function destinationApp(gpu: GPU) {
     Transform,
     { translation: [0, 3.2, 7.5], rotation: [Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2)] },
   ]);
-  const forwardPlus = world.resource(ForwardPlus) as ForwardPlus;
-  forwardPlus.lighting = {
+  world.insertResource(SceneLighting, {
     sunDirection: [1, 0.6, 0.25],
     sunColor: [1.1, 1.06, 1],
     sky: [0.32, 0.36, 0.45],
     ground: [0.12, 0.1, 0.08],
-  };
+  });
   const client = createInspectionClient(serveInspection(app));
   await assets.settled();
   const shot = async () => {

@@ -1,6 +1,7 @@
 import { createGpuSession, createRenderGraph, type RenderPath } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel } from "../forward-plus/shading-models.ts";
@@ -146,9 +147,18 @@ async function createSortHarness() {
     textures,
     pages,
     views,
+    frame: { lighting: defaultLighting, time: 0 },
   });
   const sim = createParticleSimulator({ session });
-  const pr = createParticleRenderer({ session, simulator: sim, pages, textures, geometry, views });
+  const pr = createParticleRenderer({
+    session,
+    simulator: sim,
+    pages,
+    textures,
+    geometry,
+    views,
+    frame: { lighting: defaultLighting },
+  });
   const comp = compositeFeature(session, views);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],

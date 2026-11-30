@@ -13,7 +13,7 @@ import {
 } from "@icicle-engine/core";
 import { compareImages, encodePng, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { camera3d, ForwardPlus, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
+import { camera3d, RenderPlugins, SceneLighting, ToonPlugin } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { faceVrm, type SkinTexture } from "./vrm-face.ts";
 
@@ -90,12 +90,12 @@ async function twoFaces(preset: object, left: SkinTexture, right: SkinTexture) {
     Transform,
     { translation: [0, 0, 1.6] },
   ]);
-  (world.resource(ForwardPlus) as ForwardPlus).lighting = {
+  world.insertResource(SceneLighting, {
     sunDirection: [0, 0.5, 1],
     sunColor: [1, 1, 1],
     sky: [0.35, 0.38, 0.45],
     ground: [0.12, 0.1, 0.08],
-  };
+  });
   const client = createInspectionClient(serveInspection(app));
   const steps = async (n: number) => {
     for (let i = 0; i < n; i++) {

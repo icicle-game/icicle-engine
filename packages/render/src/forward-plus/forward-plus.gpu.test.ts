@@ -190,7 +190,7 @@ test("a Shading Model reads the time summed over every Step from icicle::frame",
     square,
     s.forwardPlus.materials.add(readMaterial({ shadingModel: "acme.clock@1" }, [clock])),
   );
-  s.forwardPlus.time = 0.5;
+  s.frame.time = 0.5;
 
   const pixels = await s.render();
   s.session.device.destroy();

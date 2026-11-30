@@ -13,7 +13,7 @@ import {
 } from "@icicle-engine/core";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { camera3d, ForwardPlus, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
+import { camera3d, RenderPlugins, SceneLighting, ToonPlugin } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { faceVrm } from "./vrm-face.ts";
 
@@ -47,12 +47,12 @@ test("a VRM's blink Expression closes its eyes on screen, through the Morph Targ
     Transform,
     { translation: [0, 0, 1.4] },
   ]);
-  (world.resource(ForwardPlus) as ForwardPlus).lighting = {
+  world.insertResource(SceneLighting, {
     sunDirection: [0.3, 0.5, 1],
     sunColor: [1, 1, 1],
     sky: [0.35, 0.38, 0.45],
     ground: [0.12, 0.1, 0.08],
-  };
+  });
   const client = createInspectionClient(serveInspection(app));
   const shot = async (blink: number) => {
     vrm.setExpression(world, face, "blink", blink);

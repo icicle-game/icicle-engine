@@ -15,7 +15,7 @@ import {
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import { JoltPhysicsPlugin } from "@icicle-engine/physics-jolt";
-import { ForwardPlus, RenderPlugin, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
+import { RenderPlugin, RenderPlugins, SceneLighting, ToonPlugin } from "@icicle-engine/render";
 
 /** Turns its Entity about the world Y axis at `speed` radians per second. */
 export const Spin: ComponentOf<{ readonly speed: number }> = defineComponent("showcase.Spin", {
@@ -55,15 +55,12 @@ const game: Plugin = definePlugin({
   ],
   register: [Spin, spin],
   start({ world }) {
-    const forwardPlus = world.resource(ForwardPlus);
-    if (forwardPlus) {
-      forwardPlus.lighting = {
-        sunDirection: [0.8, 1, 0.45],
-        sunColor: [2.6, 2.5, 2.3],
-        sky: [0.32, 0.36, 0.45],
-        ground: [0.12, 0.1, 0.08],
-      };
-    }
+    world.insertResource(SceneLighting, {
+      sunDirection: [0.8, 1, 0.45],
+      sunColor: [2.6, 2.5, 2.3],
+      sky: [0.32, 0.36, 0.45],
+      ground: [0.12, 0.1, 0.08],
+    });
   },
 });
 export default game;

@@ -12,7 +12,7 @@ import type {
 } from "@icicle-engine/gpu";
 import type { CameraView } from "../extract/camera.ts";
 import { clipFromWorld } from "../extract/camera.ts";
-import type { Lighting } from "../forward-plus/forward-plus.ts";
+import type { FrameInputs, Lighting } from "../extract/scene-lighting.ts";
 import { icicleLibrary } from "../forward-plus/shading-models.ts";
 import { fitCascade, invert } from "../forward-plus/view-math.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
@@ -541,6 +541,8 @@ export interface ParticleRendererOptions {
     readonly views: readonly CameraView[];
     readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
+  /** The light to draw under, read anew each frame. */
+  readonly frame: Pick<FrameInputs, "lighting">;
   readonly shadowDistance?: Optional<number>;
   readonly shadowMapSize?: Optional<number>;
 }
@@ -548,19 +550,11 @@ export interface ParticleRendererOptions {
 export interface ParticleRenderer {
   readonly renderFeature: ViewFeature;
   readonly render2dFeature: ViewFeature;
-  lighting: Lighting;
   readonly drawsLastFrame: number;
   setDraws(draws: readonly ParticleDrawEntry[]): void;
   ready(): Promise<void>;
   destroy(): void;
 }
-
-const DEFAULT_LIGHTING: Lighting = {
-  sunDirection: [0.4, 1.0, 0.3],
-  sunColor: [3.0, 3.0, 3.0],
-  sky: [0.3, 0.35, 0.4],
-  ground: [0.1, 0.08, 0.06],
-};
 
 function writeViewUniform(
   out: Float32Array,
@@ -697,7 +691,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   const shadowDistance = options.shadowDistance ?? 50;
   const shadowMapSize = options.shadowMapSize ?? 2048;
 
-  let lighting: Lighting = DEFAULT_LIGHTING;
   let drawList: ParticleDrawEntry[] = [];
   let drawsLastFrame = 0;
   const sorter = createParticleBitonicSorter(session);
@@ -1042,7 +1035,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     writeViewUniform(
       viewData,
       view,
-      lighting,
+      options.frame.lighting,
       Boolean(sceneDepth),
       Boolean(shadowMap),
       shadowDistance,
@@ -1202,12 +1195,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   return {
     renderFeature,
     render2dFeature,
-    get lighting() {
-      return lighting;
-    },
-    set lighting(next: Lighting) {
-      lighting = next;
-    },
     get drawsLastFrame() {
       return drawsLastFrame;
     },

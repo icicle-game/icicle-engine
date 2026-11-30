@@ -28,6 +28,7 @@ import {
   Renderer,
   RenderPlugins,
   readMaterial,
+  SceneLighting,
   unlitShadingModel,
 } from "@icicle-engine/render";
 import {
@@ -262,14 +263,12 @@ export function createIcicleRunner(): EngineRunner {
       const renderer = app.world.resource(Renderer);
       device = renderer?.session.device ?? null;
       const forwardPlus = app.world.resource(ForwardPlus);
-      if (forwardPlus) {
-        forwardPlus.lighting = {
-          sunDirection: [0.55, 0.85, 0.45],
-          sunColor: [2.6, 2.5, 2.35],
-          sky: [0.35, 0.45, 0.65],
-          ground: [0.12, 0.1, 0.09],
-        };
-      }
+      app.world.insertResource(SceneLighting, {
+        sunDirection: [0.55, 0.85, 0.45],
+        sunColor: [2.6, 2.5, 2.35],
+        sky: [0.35, 0.45, 0.65],
+        ground: [0.12, 0.1, 0.09],
+      });
 
       const placement = isHierarchy ? buildHierarchyPlacements(count) : buildPlacements(count);
       const cam = orbitCamera(0, placement.cameraRadius, placement.cameraHeight);

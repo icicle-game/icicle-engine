@@ -14,7 +14,7 @@ import {
   write,
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { ForwardPlus, RenderPlugin, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
+import { RenderPlugin, RenderPlugins, SceneLighting, ToonPlugin } from "@icicle-engine/render";
 
 /** Slides an occluder smoothly along the world X axis to demonstrate dynamic GI updates. */
 export const Oscillate: ComponentOf<{
@@ -74,15 +74,12 @@ const game: Plugin = definePlugin({
   ],
   register: [Oscillate, Spin, oscillateSystem, spinSystem],
   start({ world }) {
-    const forwardPlus = world.resource(ForwardPlus);
-    if (forwardPlus) {
-      forwardPlus.lighting = {
-        sunDirection: [0.55, 1.0, 0.28],
-        sunColor: [4.0, 3.7, 3.2],
-        sky: [0.22, 0.26, 0.34],
-        ground: [0.08, 0.07, 0.06],
-      };
-    }
+    world.insertResource(SceneLighting, {
+      sunDirection: [0.55, 1.0, 0.28],
+      sunColor: [4.0, 3.7, 3.2],
+      sky: [0.22, 0.26, 0.34],
+      ground: [0.08, 0.07, 0.06],
+    });
   },
 });
 export default game;

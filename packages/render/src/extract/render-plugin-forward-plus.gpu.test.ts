@@ -8,6 +8,7 @@ import {
   f32,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   SceneId,
   serveInspection,
   stopDriver,
@@ -19,10 +20,11 @@ import { defineShadingModel } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
-import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
+import { ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
 import { Renderer } from "./render-plugin.ts";
 import { ToonPlugin } from "./toon-plugin.ts";
+import { VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
 
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
 const square: BakedMesh = {
@@ -302,13 +304,80 @@ test("render.screenshot names no failed pipeline when none failed", async () => 
   await app.dispose();
 });
 
-test("forward+ time, what icicle::frame::time returns, is icicle.Time's elapsed at each Step's frame", async () => {
-  const { app } = await start();
-  app.step(0.25);
-  app.step(0.5);
-  expect(app.world.resource(ForwardPlus)?.time).toBe(0.75);
-  await app.dispose();
-});
+for (const path of ["icicle.forwardPlus", "icicle.visibilityBuffer"]) {
+  test(`${path} draws with icicle::frame::time() as the seconds summed over every Step`, async () => {
+    const clock = defineShadingModel({
+      id: "acme.clock",
+      version: 1,
+      shader: {
+        library: {
+          name: "acme_clock",
+          edition: "2026_pre",
+          modules: {
+            "./clock.wesl": `
+import acme_clock_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::frame::time;
+struct Surface { color: vec3f }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(vec3f(time())); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.0); }
+`,
+          },
+        },
+        module: "acme_clock::clock",
+      },
+      schema: {},
+    });
+    const material = "icicle.material:clock.imaterial";
+    const Scene = definePlugin({
+      name: "acme",
+      requires: [VisibilityBufferPlugin],
+      register: [
+        memoryAssetSource("acme.files", {
+          "square.mesh": encodeBakedMesh({
+            ...square,
+            sections: [{ material, firstCluster: 0, clusterCount: 1 }],
+          }),
+          "clock.imaterial": JSON.stringify({ shadingModel: "acme.clock@1" }),
+        }),
+        clock,
+      ],
+    });
+    let image: Optional<{ readonly data: Uint8Array }>;
+    const app = createApp({
+      plugins: [InspectionPlugin, Scene],
+      host: {
+        sharedMemory: false,
+        threads: false,
+        canBlock: false,
+        coreBudget: 1,
+        gpu: navigator.gpu,
+        writeImage: async (_path, written) => {
+          image = written;
+        },
+      },
+      configure: { "icicle.render": { width: 8, height: 8 } },
+    });
+    await app.start();
+    const mesh = app.assets.load("icicle.mesh:square.mesh");
+    app.world.spawn([MeshRenderer, { mesh }], [Transform, {}]);
+    app.world.spawn(...camera3d({ path }), [Transform, { translation: [0, 0, 3] }]);
+    await app.assets.settled();
+    app.step(0.125);
+    const client = createInspectionClient(serveInspection(app));
+    await client.call("render.ready");
+    app.step(0.375);
+    await client.call("render.screenshot", {});
+
+    // 0.5 through PBR Neutral sRGB-encodes to 181.
+    const center = [...(image?.data ?? [])].slice(4 * (4 * 8 + 4), 4 * (4 * 8 + 4) + 3);
+    for (const channel of center) expect(Math.abs(channel - 181)).toBeLessThanOrEqual(2);
+    expect(center).toHaveLength(3);
+    await app.dispose();
+  });
+}
 
 test("render.pick on an outline pixel returns the outlined Entity", async () => {
   const Scene = definePlugin({

@@ -17,7 +17,7 @@ import {
   write,
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { ForwardPlus, MeshRenderer, RenderPlugin, RenderPlugins } from "@icicle-engine/render";
+import { MeshRenderer, RenderPlugin, RenderPlugins, SceneLighting } from "@icicle-engine/render";
 
 /** Turns its Entity about the world Y axis at `speed` radians per second. */
 export const Spin: ComponentOf<{ readonly speed: number }> = defineComponent("vg.Spin", {
@@ -238,15 +238,12 @@ const game: Plugin = definePlugin({
   requires: [[RenderPlugin, { width: 320, height: 180 }], RenderPlugins, ImportersPlugin],
   register: [Spin, OrbitCamera, populateCitadelSystem, spinSystem, orbitCameraSystem],
   start({ world: w }) {
-    const forwardPlus = w.resource(ForwardPlus);
-    if (forwardPlus) {
-      forwardPlus.lighting = {
-        sunDirection: [0.65, 1.0, 0.55],
-        sunColor: [2.8, 2.65, 2.45],
-        sky: [0.3, 0.36, 0.48],
-        ground: [0.12, 0.11, 0.1],
-      };
-    }
+    w.insertResource(SceneLighting, {
+      sunDirection: [0.65, 1.0, 0.55],
+      sunColor: [2.8, 2.65, 2.45],
+      sky: [0.3, 0.36, 0.48],
+      ground: [0.12, 0.11, 0.1],
+    });
   },
 });
 export default game;

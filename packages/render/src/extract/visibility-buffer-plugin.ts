@@ -1,13 +1,9 @@
 import {
   defineObjectResource,
   definePlugin,
-  defineSystem,
-  Extract,
   type ObjectResource,
   order,
   type Plugin,
-  Time,
-  world,
 } from "@icicle-engine/core";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import {
@@ -24,6 +20,7 @@ import {
   RenderFeatureKind,
   RenderPathKind,
 } from "./render-plugin.ts";
+import { frameInputs } from "./scene-lighting.ts";
 import { RenderViews } from "./views.ts";
 
 export type VisibilityBuffer = VisibilityBufferInstance;
@@ -31,20 +28,6 @@ export type VisibilityBuffer = VisibilityBufferInstance;
 /** The Visibility Buffer Render Path instance, created once the GPU Session exists. */
 export const VisibilityBuffer: ObjectResource<VisibilityBuffer> =
   defineObjectResource<VisibilityBuffer>("icicle.VisibilityBuffer", { state: false });
-
-/** Keeps `VisibilityBuffer` lighting and elapsed time in sync with `ForwardPlus` and `Time`. */
-const syncVisibilityBuffer = defineSystem({
-  id: "icicle.visibilityBuffer.sync",
-  on: Extract,
-  params: { world: world() },
-  run({ world }) {
-    const vb = world.resource(VisibilityBuffer);
-    if (!vb) return;
-    vb.time = world.resource(Time).elapsed;
-    const fp = world.resource(ForwardPlus);
-    if (fp) vb.lighting = fp.lighting;
-  },
-});
 
 /**
  * Registers the `icicle.visibilityBuffer` Render Path and its Render Features, sharing
@@ -67,7 +50,6 @@ export const VisibilityBufferPlugin: Plugin = definePlugin({
     order(RenderFeatureKind, "icicle.tonemap", {
       after: ["icicle.visResolve", "icicle.visOutline"],
     }),
-    syncVisibilityBuffer,
   ],
   async start({ world, registry }) {
     await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
@@ -84,9 +66,9 @@ export const VisibilityBufferPlugin: Plugin = definePlugin({
         pages,
         materials: forwardPlus.materials,
         views: world.resource(RenderViews) as RenderViews,
+        frame: frameInputs(world),
         feedbackSink: residency.streamer,
       });
-      vb.lighting = forwardPlus.lighting;
       world.insertResource(VisibilityBuffer, vb);
     });
   },

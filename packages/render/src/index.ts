@@ -96,6 +96,12 @@ export {
 } from "./extract/render-plugin.ts";
 export { RenderPlugins } from "./extract/render-plugins.ts";
 export {
+  defaultLighting,
+  type FrameInputs,
+  type Lighting,
+  SceneLighting,
+} from "./extract/scene-lighting.ts";
+export {
   Sorting,
   type SortingLayer,
   SortingLayers,
@@ -151,7 +157,6 @@ export {
   type DrawBucketState,
   type ForwardPlusOptions,
   forwardPlusPath,
-  type Lighting,
   materialPasses,
   opaqueMaterialPass,
   outlineMaterialPass,

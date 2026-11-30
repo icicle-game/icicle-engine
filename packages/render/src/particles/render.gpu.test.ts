@@ -2,6 +2,7 @@ import type { Optional } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph, type RenderPath } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel } from "../forward-plus/shading-models.ts";
@@ -148,6 +149,7 @@ async function renderSingleParticleMode(options: {
   };
   const view = makeCamera(target, path, 4);
   const views = { views: [view] };
+  const frame = { lighting: options.lighting ?? defaultLighting, time: 0 };
   const fp = createForwardPlus({
     session,
     models: [pbrShadingModel],
@@ -156,8 +158,8 @@ async function renderSingleParticleMode(options: {
     textures,
     pages,
     views,
+    frame,
   });
-  if (options.lighting) fp.lighting = options.lighting;
 
   if (options.wallZ !== undefined) {
     const wallMesh = geometry.add(makeQuadMesh(4));
@@ -197,8 +199,15 @@ async function renderSingleParticleMode(options: {
   }
 
   const sim = createParticleSimulator({ session });
-  const pr = createParticleRenderer({ session, simulator: sim, pages, textures, geometry, views });
-  pr.lighting = fp.lighting;
+  const pr = createParticleRenderer({
+    session,
+    simulator: sim,
+    pages,
+    textures,
+    geometry,
+    views,
+    frame,
+  });
   const comp = compositeFeature(session, views);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],

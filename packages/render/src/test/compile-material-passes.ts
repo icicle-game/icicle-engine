@@ -1,4 +1,5 @@
 import { type CapabilityTier, createGpuSession } from "@icicle-engine/gpu";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { createForwardPlus, type DrawBucketState } from "../forward-plus/forward-plus.ts";
 import { type Material, readMaterial } from "../materials/material.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
@@ -67,6 +68,7 @@ export async function compileMaterialPasses(
           bindGroup: 1,
         }),
         views: { views: [] },
+        frame: { lighting: defaultLighting, time: 0 },
       });
       for (const model of models) {
         for (const material of everyMaterial(model)) forwardPlus.materials.add(material);

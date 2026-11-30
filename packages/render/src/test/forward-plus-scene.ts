@@ -8,6 +8,7 @@ import {
 } from "@icicle-engine/gpu";
 import { expect } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
+import { defaultLighting, type Lighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, type ForwardPlus } from "../forward-plus/forward-plus.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
@@ -96,6 +97,8 @@ export const sphere: MeshData = (() => {
 export interface ForwardPlusScene {
   readonly session: GpuSession;
   readonly forwardPlus: ForwardPlus;
+  /** What `forwardPlus` draws with: `defaultLighting` at time 0 until changed. */
+  readonly frame: { lighting: Lighting; time: number };
   readonly graph: RenderGraph;
   readonly textures: TextureTable;
   readonly pages: TexturePages;
@@ -135,6 +138,7 @@ export async function forwardPlusScene(
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   });
   const views: { views: CameraView[] } = { views: [] };
+  const frame = { lighting: defaultLighting, time: 0 };
   const forwardPlus = createForwardPlus({
     session,
     models,
@@ -143,6 +147,7 @@ export async function forwardPlusScene(
     textures,
     pages,
     views,
+    frame,
   });
   views.views = [
     {
@@ -190,6 +195,7 @@ export async function forwardPlusScene(
   return {
     session,
     forwardPlus,
+    frame,
     graph,
     textures,
     pages,

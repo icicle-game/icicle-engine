@@ -1,6 +1,7 @@
 import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
+import { defaultLighting } from "../extract/scene-lighting.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
@@ -271,6 +272,7 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
     textures,
     pages,
     views: viewsObj,
+    frame: { lighting: defaultLighting, time: 0 },
   });
   const graph = createRenderGraph(session, {
     features: [

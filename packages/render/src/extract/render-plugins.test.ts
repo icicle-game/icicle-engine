@@ -7,6 +7,7 @@ import {
   InspectionPlugin,
   serveInspection,
   Transform,
+  worldHash,
 } from "@icicle-engine/core";
 import type { GpuSession, RenderFeature } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
@@ -19,6 +20,7 @@ import {
   RenderFeatureKind,
 } from "./render-plugin.ts";
 import { RenderPlugins } from "./render-plugins.ts";
+import { SceneLighting } from "./scene-lighting.ts";
 import { Sorting, Sprite } from "./sprites.ts";
 
 test("without a GPU on the Host, an App of the default render Plugins steps and renders nothing", async () => {
@@ -49,6 +51,31 @@ test("without a GPU on the Host, an App of the default render Plugins steps and 
     expect.arrayContaining(["render.gpu_profiles", "render.set_pass_timing"]),
   );
   expect(world.resource(FramePacing)).toBeUndefined();
+  await app.dispose();
+});
+
+test("Scene Lighting needs no GPU, defaults to a white sun, and stays out of the World Hash", async () => {
+  const app = createApp({ plugins: [RenderPlugins] });
+  await app.start();
+  const { world } = app;
+  expect(world.resource(SceneLighting)).toEqual({
+    sunDirection: [0.4, 1, 0.3],
+    sunColor: [3, 3, 3],
+    sky: [0.3, 0.35, 0.4],
+    ground: [0.1, 0.08, 0.06],
+  });
+
+  const before = worldHash(world);
+  const dusk = {
+    sunDirection: [1, 0.2, 0],
+    sunColor: [2, 1, 0.5],
+    sky: [0.1, 0.1, 0.3],
+    ground: [0, 0, 0],
+  } as const;
+  world.insertResource(SceneLighting, dusk);
+  expect(world.resource(SceneLighting)).toBe(dusk);
+  expect(worldHash(world)).toEqual(before);
+  expect(before.uncovered).not.toContain("icicle.SceneLighting");
   await app.dispose();
 });
 

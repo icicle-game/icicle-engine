@@ -14,10 +14,10 @@ import {
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import {
-  ForwardPlus,
   ParticleForceField,
   RenderPlugin,
   RenderPlugins,
+  SceneLighting,
 } from "@icicle-engine/render";
 
 /** Gently oscillates a wind force field's direction to create organic swaying plumes. */
@@ -51,15 +51,12 @@ const game: Plugin = definePlugin({
   requires: [[RenderPlugin, { width: 320, height: 180 }], RenderPlugins, ImportersPlugin],
   register: [WindSway, windSwaySystem],
   start({ world }) {
-    const forwardPlus = world.resource(ForwardPlus);
-    if (forwardPlus) {
-      forwardPlus.lighting = {
-        sunDirection: [0.6, 1.0, 0.45],
-        sunColor: [2.8, 2.6, 2.35],
-        sky: [0.24, 0.3, 0.42],
-        ground: [0.1, 0.09, 0.08],
-      };
-    }
+    world.insertResource(SceneLighting, {
+      sunDirection: [0.6, 1.0, 0.45],
+      sunColor: [2.8, 2.6, 2.35],
+      sky: [0.24, 0.3, 0.42],
+      ground: [0.1, 0.09, 0.08],
+    });
   },
 });
 export default game;

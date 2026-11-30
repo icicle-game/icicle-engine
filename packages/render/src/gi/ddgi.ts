@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/core";
 import type { GpuSession, GraphBuffer, GraphBuilder, GraphTexture } from "@icicle-engine/gpu";
-import type { Lighting } from "../forward-plus/forward-plus.ts";
+import type { FrameInputs } from "../extract/scene-lighting.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import {
   DDGI_DISTANCE_TILE,
@@ -74,6 +74,8 @@ export const giPresets: Readonly<Record<GiPreset, GiPresetSpec>> = {
 
 export interface DdgiOptions {
   readonly session: GpuSession;
+  /** The light probes gather, read anew each frame. */
+  readonly frame: Pick<FrameInputs, "lighting">;
   readonly preset?: Optional<GiPreset>;
   readonly cascadeRadii?: Optional<readonly number[]>;
 }
@@ -81,7 +83,6 @@ export interface DdgiOptions {
 export interface DdgiFrameParams {
   readonly cameraPos: readonly [number, number, number];
   readonly cameraForward?: Optional<readonly [number, number, number]>;
-  readonly lighting: Lighting;
   readonly frameIndex: number;
   readonly giIntensity: number;
   readonly hysteresis: number;
@@ -811,12 +812,6 @@ export function createDdgi(options: DdgiOptions): Ddgi {
   let frameIndex = 0;
   let params: DdgiFrameParams = {
     cameraPos: [0, 0, 0],
-    lighting: {
-      sunDirection: [0.4, 1, 0.3],
-      sunColor: [3, 3, 3],
-      sky: [0.3, 0.35, 0.4],
-      ground: [0.1, 0.08, 0.06],
-    },
     frameIndex: 0,
     giIntensity: 1,
     hysteresis: 0.95,
@@ -1157,7 +1152,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     f32.set([rot[3], rot[4], rot[5], 0], 52);
     f32.set([rot[6], rot[7], rot[8], 0], 56);
     // lighting (words 60..75)
-    const { sunDirection, sunColor, sky, ground } = params.lighting;
+    const { sunDirection, sunColor, sky, ground } = options.frame.lighting;
     f32.set([sunDirection[0], sunDirection[1], sunDirection[2], 0], 60);
     f32.set([sunColor[0], sunColor[1], sunColor[2], 0], 64);
     f32.set([sky[0], sky[1], sky[2], 0], 68);

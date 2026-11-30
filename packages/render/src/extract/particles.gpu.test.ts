@@ -22,6 +22,7 @@ import { ParticleRuntime } from "./particles.ts";
 import { ParticleSystem } from "./particles-ecs.ts";
 import { Renderer } from "./render-plugin.ts";
 import { RenderPlugins } from "./render-plugins.ts";
+import { SceneLighting } from "./scene-lighting.ts";
 
 const redVfxToml = `
 format = "icicle.vfx@1"
@@ -208,6 +209,39 @@ test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exp
   expect(newRuntime).not.toBe(oldRuntime);
   expect(worldHash(app.world).hash).toBe(hashBeforeLoss);
 
+  await app.dispose();
+});
+
+test("lit particles are drawn under the current Scene Lighting", async () => {
+  const lit = redVfxToml.replace("[1.0, 0.1, 0.1, 1.0]", "[1.0, 1.0, 1.0, 1.0]");
+  const app = await createTestApp("play", { "lit.ivfx": `${lit}lit = true\n` });
+  const client = createInspectionClient(serveInspection(app));
+  const effect = app.assets.load("icicle.vfx:lit.ivfx");
+  await app.assets.settled();
+  app.world.spawn(...camera3d({ clearColor: [0, 0, 0, 1] }), [
+    Transform,
+    { translation: [0, 0, 4] },
+  ]);
+  app.world.spawn([Transform, {}], [ParticleSystem, { effect, seed: 7 }]);
+  app.step(0);
+  await client.call("render.ready");
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+
+  const under = async (sunColor: readonly [number, number, number]) => {
+    const black = [0, 0, 0] as const;
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0, 0, 1],
+      sunColor,
+      sky: black,
+      ground: black,
+    });
+    return (await client.call("render.screenshot", {})).meanColor as number[];
+  };
+  const [red = 0, , blue = 0] = await under([0, 0, 3]);
+  expect(blue).toBeGreaterThan(red + 10);
+  expect(Math.max(...(await under([0, 0, 0])).slice(0, 3))).toBeLessThan(1);
   await app.dispose();
 });
 

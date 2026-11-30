@@ -9,11 +9,11 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { Camera, camera3d, Projection } from "../extract/camera.ts";
-import { ForwardPlus } from "../extract/forward-plus-plugin.ts";
 import { GiRuntime, GlobalIllumination } from "../extract/gi-plugin.ts";
 import { MeshRenderer } from "../extract/mesh-renderer.ts";
 import { Renderer, readPixels } from "../extract/render-plugin.ts";
 import { RenderPlugins } from "../extract/render-plugins.ts";
+import { SceneLighting } from "../extract/scene-lighting.ts";
 import { ToonPlugin } from "../extract/toon-plugin.ts";
 import { RenderViews } from "../extract/views.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -264,15 +264,12 @@ test("DDGI produces red/green color bleeding, responds to dynamic emitters, matc
     await app.assets.settled();
 
     // Dim sky/ground and sun so indirect bounce from colored walls dominates.
-    const fp = app.world.resource(ForwardPlus);
-    if (fp) {
-      fp.lighting = {
-        sunDirection: [0, 1, 0],
-        sunColor: [0.05, 0.05, 0.05],
-        sky: [0.01, 0.01, 0.01],
-        ground: [0.01, 0.01, 0.01],
-      };
-    }
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0, 1, 0],
+      sunColor: [0.05, 0.05, 0.05],
+      sky: [0.01, 0.01, 0.01],
+      ground: [0.01, 0.01, 0.01],
+    });
 
     const spawnBox = (
       pos: [number, number, number],
@@ -402,15 +399,12 @@ test("Chebyshev visibility prevents light leaking through a thin opaque wall and
     const bright = app.assets.load("icicle.material:bright.imaterial");
     await app.assets.settled();
 
-    const fp = app.world.resource(ForwardPlus);
-    if (fp) {
-      fp.lighting = {
-        sunDirection: [0, 1, 0],
-        sunColor: [0, 0, 0],
-        sky: [0, 0, 0],
-        ground: [0, 0, 0],
-      };
-    }
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0, 1, 0],
+      sunColor: [0, 0, 0],
+      sky: [0, 0, 0],
+      ground: [0, 0, 0],
+    });
 
     const spawnBox = (
       pos: [number, number, number],
@@ -584,15 +578,12 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
     await app.assets.settled();
 
     // Strong sun shining down and from +X over the short white wall directly onto the non-emissive red wall.
-    const fp = app.world.resource(ForwardPlus);
-    if (fp) {
-      fp.lighting = {
-        sunDirection: [0.55, 0.8, 0.2],
-        sunColor: [10.0, 10.0, 10.0],
-        sky: [0.01, 0.01, 0.01],
-        ground: [0.01, 0.01, 0.01],
-      };
-    }
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0.55, 0.8, 0.2],
+      sunColor: [10.0, 10.0, 10.0],
+      sky: [0.01, 0.01, 0.01],
+      ground: [0.01, 0.01, 0.01],
+    });
 
     // Non-emissive red wall facing +X (directly sunlit from above-right).
     const redWall = app.world.spawn();
@@ -652,6 +643,17 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
     const stats = await client.call("gi.stats", {});
     expect(stats.enabled).toBe(true);
     expect(stats.meshSdf.descriptorsUsed).toBeGreaterThanOrEqual(1);
+
+    // Under a black Scene Lighting the probes gather nothing, and the bounce fades out.
+    const black = [0, 0, 0] as const;
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0.55, 0.8, 0.2],
+      sunColor: black,
+      sky: black,
+      ground: black,
+    });
+    const unlit = await renderFrames(app, 8);
+    expect(Math.max(...meanRegionRgb(unlit, 48, 14, 14, 34, 34))).toBeLessThan(5);
   } finally {
     await app.dispose();
   }
@@ -675,15 +677,12 @@ test("DDGI converges without divergence at high giIntensity, keeps relocated pro
     const strip = app.assets.load("icicle.material:strip.imaterial");
     await app.assets.settled();
 
-    const fp = app.world.resource(ForwardPlus);
-    if (fp) {
-      fp.lighting = {
-        sunDirection: [0.3, 0.9, 0.25],
-        sunColor: [4.0, 3.8, 3.4],
-        sky: [0.25, 0.45, 0.9],
-        ground: [0.05, 0.05, 0.05],
-      };
-    }
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0.3, 0.9, 0.25],
+      sunColor: [4.0, 3.8, 3.4],
+      sky: [0.25, 0.45, 0.9],
+      ground: [0.05, 0.05, 0.05],
+    });
 
     const spawnBox = (
       pos: [number, number, number],
