@@ -1120,9 +1120,14 @@ test("editor --serve without a Project serves the Editor App alone on the Start 
     { appId: "main", role: "game", mode: "edit" },
   ]);
   expect((await rpc(`${url}/editor`, "editor.state")).project).toMatchObject({ path: dir });
-  expect(parseToml(await readFile(join(dir, "editor", "recent.toml"), "utf8"))).toMatchObject({
-    projects: [{ path: dir }],
-  });
+  // The Editor writes recent.toml without waiting for it, so it may land after the answer.
+  await vi.waitFor(
+    async () =>
+      expect(parseToml(await readFile(join(dir, "editor", "recent.toml"), "utf8"))).toMatchObject({
+        projects: [{ path: dir }],
+      }),
+    { timeout: 10_000 },
+  );
 });
 
 test("editor --serve of a folder that is no Project starts on the Start Screen, which says so", async () => {
