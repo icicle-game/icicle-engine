@@ -4,6 +4,7 @@ import {
   createGpuSession,
   createRenderGraph,
   type GpuSession,
+  type RenderFeature,
   type RenderGraph,
 } from "@icicle-engine/gpu";
 import { expect } from "vitest";
@@ -115,7 +116,8 @@ export interface ForwardPlusScene {
 
 /**
  * A forward+ scene seen by one camera 3 m away on +Z, looking down -Z with a 45° field of view,
- * rendered into a `size`-pixel square target, with the Render Features in `disable` turned off.
+ * rendered into a `size`-pixel square target, with the Render Features in `disable` turned off
+ * and forward+'s own of the same ids as those in `replace` left out for them.
  */
 export async function forwardPlusScene(
   gpu: GPU,
@@ -123,6 +125,7 @@ export async function forwardPlusScene(
   models: ShadingModel[],
   size = 8,
   disable: readonly string[] = [],
+  replace: readonly RenderFeature[] = [],
 ): Promise<ForwardPlusScene> {
   const session = await createGpuSession(gpu, tier ? { tier } : {});
   const geometry = new GeometryPool(session);
@@ -179,7 +182,7 @@ export async function forwardPlusScene(
   ];
   const graph = createRenderGraph(session, {
     features: [
-      ...forwardPlus.features,
+      ...forwardPlus.features.map((f) => replace.find(({ id }) => id === f.id) ?? f),
       compositeFeature(session),
       // The Render Path includes upscaling and overlay features that RenderPlugin registers; here they draw nothing.
       { id: "icicle.motion_vectors", setup() {} },

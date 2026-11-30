@@ -1,4 +1,5 @@
 import { f32 } from "@icicle-engine/core";
+import type { CapabilityTier, RenderFeature } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { readMaterial } from "../materials/material.ts";
 import { defineShadingModel } from "../materials/shading-model.ts";
@@ -202,4 +203,64 @@ test("a Shading Model reads the time summed over every Step from icicle::frame",
       .slice(0, 3)
       .map((v) => Math.abs(v - 181) <= 2),
   ).toEqual([true, true, true]);
+});
+
+/** Renders a square that samples an image; pixel (4, 4) and the passes that ran. */
+async function drawnWith(
+  tier: CapabilityTier,
+  disable: readonly string[],
+  replace: readonly RenderFeature[],
+) {
+  const s = await scene(navigator.gpu, tier, [pbrShadingModel], 8, disable, replace);
+  const image = { baseColorTexture: "icicle.image:0" };
+  s.add(
+    square,
+    s.forwardPlus.materials.add(
+      readMaterial({ shadingModel: "icicle.pbr@1", params: image }, [pbrShadingModel]),
+    ),
+  );
+  try {
+    const pixels = await s.render();
+    return {
+      pixel: s.pixel(pixels, 4, 4),
+      passes: s.graph.snapshot().passes.map((p) => p.id.slice("camera-1/".length)),
+    };
+  } finally {
+    s.session.device.destroy();
+  }
+}
+
+test.each(["T0", "T1"] as const)(
+  "a Render Feature in place of icicle.cull leaves out the occlusion pass and the depth pyramid, at %s",
+  async (tier) => {
+    const published = [
+      "icicle.view",
+      "icicle.geometryPool",
+      "icicle.instancePool",
+      "icicle.prevWorlds",
+      "icicle.materials",
+      "icicle.texturePages",
+      "icicle.drawBuckets",
+      "icicle.visibleClusters",
+    ];
+    const cull: RenderFeature = {
+      id: "icicle.cull",
+      publishes: published,
+      setup(graph) {
+        for (const name of published) {
+          graph.publish(name, graph.uploadBuffer(name, new Uint32Array(1024)));
+        }
+      },
+    };
+    const { pixel, passes } = await drawnWith(tier, [], [cull]);
+    expect(pixel).toEqual([0, 0, 0, 255]);
+    expect(passes).toContain("prepass");
+    expect(passes.filter((id) => /pass2|hzb/.test(id))).toEqual([]);
+  },
+);
+
+test("without icicle.cull, icicle.prepass names the resource it misses and the Render Feature that publishes it", async () => {
+  await expect(drawnWith("T1", ["icicle.cull", "icicle.shadow"], [])).rejects.toThrow(
+    'Render Feature "icicle.prepass" reads "icicle.view", but "icicle.cull", which publishes it, is disabled',
+  );
 });

@@ -220,7 +220,6 @@ interface BucketDraw {
 
 /** What culling one View this frame left for the passes that draw it. */
 interface CulledView {
-  readonly matrices: ViewMatrices;
   readonly frame: ViewCullFrame;
   readonly state: ViewCullState;
 }
@@ -310,7 +309,11 @@ export function createOpaqueGeometry(
     feedbackSink: options.feedbackSink,
   });
   const culled = new WeakMap<ViewContext, CulledView>();
-  const culledView = (context: ViewContext) => culled.get(context) as CulledView;
+  const matricesOf = (view: CameraView): ViewMatrices =>
+    viewMatrices(view, frame.lighting.sunDirection, {
+      distance: shadowDistance,
+      size: shadowMapSize,
+    });
 
   const color: GPUTextureFormat = "rgba16float";
   /** How the Draw Buckets of each Material Pass are drawn. */
@@ -366,6 +369,8 @@ export function createOpaqueGeometry(
     `${path.name}.bases`,
     GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   );
+  // Passes bind it even when nothing culls.
+  bases.grow(2 * offsetAlignment);
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
   let cachedCapacities: number[] = [];
@@ -453,10 +458,7 @@ export function createOpaqueGeometry(
       const view = cameraView(context);
       writeBases();
       const { lighting } = frame;
-      const matrices = viewMatrices(view, lighting.sunDirection, {
-        distance: shadowDistance,
-        size: shadowMapSize,
-      });
+      const matrices = matricesOf(view);
       const uniforms = graph.uploadBuffer(
         "icicle.view",
         packView(view, matrices, lighting, viewMode(view.id), frame.time),
@@ -484,7 +486,7 @@ export function createOpaqueGeometry(
         geometryBuffer,
       };
       const state = culler.setupPass1(graph, cullFrame);
-      culled.set(context, { matrices, frame: cullFrame, state });
+      culled.set(context, { frame: cullFrame, state });
 
       graph.publish("icicle.view", uniforms);
       graph.publish("icicle.geometryPool", geometryBuffer);
@@ -514,7 +516,7 @@ export function createOpaqueGeometry(
       }),
     );
     if (sampling.size === 0) return [];
-    const { cameraPlanes, shadowPlanes } = culledView(context).matrices;
+    const { cameraPlanes, shadowPlanes } = matricesOf(cameraView(context));
     const planes = pass === shadowMaterialPass ? shadowPlanes : cameraPlanes;
     const slots = instances.materialsInside(planes, sampling);
     return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
@@ -637,14 +639,17 @@ export function createOpaqueGeometry(
       );
       const name = passName(path.features.raster);
       const pass = { draws: prepassMaterialPass, color: targets.map(([, t]) => t), depth };
-      const { frame: cullFrame, state } = culledView(context);
       drawBucketsOf(graph, context, { ...pass, name });
-      culler.setupMidHzbAndPass2(graph, cullFrame, state, depth);
-      drawBucketsOf(graph, context, { ...pass, name: `${name}_pass2` }, true);
-      culler.setupFinalHzb(graph, state, depth);
+      // None when a Plugin's Render Feature culls in place of the path's own.
+      const pass1 = culled.get(context);
+      if (pass1) {
+        culler.setupMidHzbAndPass2(graph, pass1.frame, pass1.state, depth);
+        drawBucketsOf(graph, context, { ...pass, name: `${name}_pass2` }, true);
+        culler.setupFinalHzb(graph, pass1.state, depth);
+        graph.publish("icicle.hzb", pass1.state.currentHzb);
+      }
       for (const [target, texture] of targets) graph.publish(target, texture);
       graph.publish("icicle.sceneDepth", depth);
-      graph.publish("icicle.hzb", state.currentHzb);
     },
   };
 

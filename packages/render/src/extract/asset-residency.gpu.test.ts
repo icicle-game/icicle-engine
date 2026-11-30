@@ -25,6 +25,7 @@ import {
 } from "@icicle-engine/core";
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
+import { readMaterial } from "../materials/material.ts";
 import { param, texture } from "../materials/material-schema.ts";
 import { MaterialTable } from "../materials/material-table.ts";
 import { defineShadingModel } from "../materials/shading-model.ts";
@@ -674,6 +675,35 @@ test("placing a Mesh does not undo a Release of its Material asked for in the sa
   app.step(0);
   const assets = app.world.resource(AssetsResource) as AssetStore;
   expect(assets.info(assets.lookup(red) as number).state).toBe("released");
+  await app.dispose();
+});
+
+test("a Mesh that lists no loads is drawn once its Materials are there, never requested or created after it", async () => {
+  const app = await start([RenderPlugins]);
+  const bare = (material: string): BakedMesh => ({
+    ...crate,
+    sections: [{ material, firstCluster: 0, clusterCount: 1 }],
+  });
+  const spawn = (name: string, material: string) => {
+    const mesh = app.assets.create(`icicle.mesh:#${name}`, bare(material));
+    return app.world.spawn([MeshRenderer, { mesh }], [Transform, {}]);
+  };
+  const requested = spawn("file", "icicle.material:red.imaterial");
+  const created = spawn("anonymous", "icicle.material:#late");
+  const drawn = () => {
+    const { instances } = app.world.resource(MeshExtract) as MeshExtractTarget;
+    return [requested, created].map((e) => instances.slotsOf(e) !== undefined);
+  };
+  app.step(0);
+  await app.assets.settled();
+  app.step(0);
+  expect(drawn()).toEqual([true, false]);
+
+  const late = readMaterial({ shadingModel: "acme.flat@1" }, [flat]);
+  app.assets.create("icicle.material:#late", late);
+  await app.assets.settled();
+  app.step(0);
+  expect(drawn()).toEqual([true, true]);
   await app.dispose();
 });
 

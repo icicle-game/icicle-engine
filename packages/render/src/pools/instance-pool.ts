@@ -100,6 +100,18 @@ function clearDirtyBits(state: DirtyBitset): void {
   }
 }
 
+/** Copies a world matrix; whether that changed `to`. */
+function copyWorld(from: Float32Array, at: number, to: Float32Array, toAt: number): boolean {
+  let changed = false;
+  for (let i = 0; i < prevWorldWords; i++) {
+    const v = from[at + i] as number;
+    if (to[toAt + i] === v) continue;
+    to[toAt + i] = v;
+    changed = true;
+  }
+  return changed;
+}
+
 const storageBuffer = (session: GpuSession, label: string) =>
   new GrowableBuffer(session, label, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
 
@@ -348,20 +360,18 @@ export class InstancePool {
    * matrices of the one before, and what is written from here until the next is a redraw's.
    */
   advancePrevWorlds(): void {
+    const drawnWorlds = this.#drawnWorlds;
+    const prevWorlds = this.#prevWorlds;
     for (const slot of this.#drawnSlots) {
       const at = slot * prevWorldWords;
-      const world = this.#drawnWorlds.subarray(at, at + prevWorldWords);
-      if (world.every((v, i) => v === this.#prevWorlds[at + i])) continue;
-      this.#prevWorlds.set(world, at);
-      markDirtyBit(this.#prevDirty, slot);
+      if (copyWorld(drawnWorlds, at, prevWorlds, at)) markDirtyBit(this.#prevDirty, slot);
     }
     this.#drawnSlots.clear();
     [this.#drawnSlots, this.#writtenSlots] = [this.#writtenSlots, this.#drawnSlots];
     const { f32 } = this.#words;
     for (const slot of this.#drawnSlots) {
       this.#freshSlots.delete(slot);
-      const at = slot * recordWords;
-      this.#drawnWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
+      copyWorld(f32, slot * recordWords, drawnWorlds, slot * prevWorldWords);
     }
   }
 

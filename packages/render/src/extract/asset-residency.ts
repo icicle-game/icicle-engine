@@ -67,6 +67,7 @@ export type { AssetPlacement, GeometryStreamingStats, ResidencyReport };
 /** A Mesh as it is resident in the Geometry Pool, and each Section's default Material. */
 export interface ResidentMesh {
   readonly mesh: GeometryMesh;
+  /** 0 for an anonymous one not created yet. */
   readonly materials: readonly AssetHandle[];
   /** Per-Section descriptor indices in `MeshSdfPool`. */
   readonly sdfIds?: Optional<readonly number[]>;
@@ -144,6 +145,8 @@ class Meshes implements ResidentKind {
   readonly #assets: AssetStore;
   /** The batch's Meshes with their deform streams, computed once. */
   readonly #prepared = new Map<AssetHandle, MeshData>();
+  /** The Section Materials of the resident Meshes with one not created yet. */
+  readonly #unresolved = new Map<AssetHandle, readonly string[]>();
 
   constructor({ session, assets, budgets, onStreamingWorkReady }: AssetResidencyOptions) {
     this.#assets = assets;
@@ -159,6 +162,13 @@ class Meshes implements ResidentKind {
 
   /** Runs `place`, growing the Geometry Pool at most once, up front, for the Meshes `events` load. */
   batch(events: AssetEvents, place: () => void): void {
+    if (events.length > 0) {
+      for (const [asset, refs] of this.#unresolved) {
+        const materials = this.#resolve(refs);
+        this.resident.set(asset, { ...(this.resident.get(asset) as ResidentMesh), materials });
+        if (!materials.includes(0)) this.#unresolved.delete(asset);
+      }
+    }
     for (const { asset, event } of events) {
       if (event === "released" || event === "failed" || this.#prepared.has(asset)) continue;
       if (!this.#assets.info(asset).ref.startsWith(`${this.id}:`)) continue;
@@ -178,8 +188,8 @@ class Meshes implements ResidentKind {
   place(asset: AssetHandle, _ref: string, data: unknown): Placement {
     this.remove(asset);
     const baked = data as BakedMesh;
-    // The Mesh's decode requested them; one released since stays released.
-    const materials = baked.sections.map((s) => this.#assets.lookup(s.material) ?? 0);
+    const refs = baked.sections.map((s) => s.material);
+    const materials = this.#resolve(refs);
     const mesh = this.geometry.add(this.#prepared.get(asset) ?? baked);
     if (mesh.streaming) this.streamer.registerMesh(asset, mesh);
     let reason: Optional<string>;
@@ -193,6 +203,7 @@ class Meshes implements ResidentKind {
       }
     });
     this.resident.set(asset, { mesh, materials, sdfIds });
+    if (materials.includes(0)) this.#unresolved.set(asset, refs);
     this.#assets.replace(asset, mesh);
     return { placement: "resident", ...(reason !== undefined && { reason }) };
   }
@@ -204,6 +215,14 @@ class Meshes implements ResidentKind {
     this.geometry.release(old.mesh);
     for (const sdfId of old.sdfIds ?? []) this.sdf.release(sdfId);
     this.resident.delete(asset);
+    this.#unresolved.delete(asset);
+  }
+
+  /** The Materials' Handles, requesting only those never requested: one released stays released. */
+  #resolve(refs: readonly string[]): AssetHandle[] {
+    return refs.map(
+      (ref) => this.#assets.lookup(ref) ?? (ref.includes(":#") ? 0 : this.#assets.load(ref)),
+    );
   }
 }
 
