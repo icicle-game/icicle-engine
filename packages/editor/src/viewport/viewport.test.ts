@@ -100,7 +100,11 @@ async function viewportEditor(
             sent.push({ method, params });
             if (!method.startsWith("render.") && !(method in answers))
               return toMain(message, signal);
-            return JSON.stringify({ jsonrpc: "2.0", id, result: answers[method]?.(params) ?? {} });
+            return JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: (await answers[method]?.(params)) ?? {},
+            });
           },
         }),
       ],
@@ -776,8 +780,8 @@ test("the stats HUD reads Idle while main renders no frames", async () => {
 });
 
 /** An Editor with the Move tool on a cube at (0, 2, 0), straight ahead of main's camera 5 m away. */
-async function cubeSelected() {
-  const editor = await viewportEditor();
+async function cubeSelected(answers: Partial<Answers> = {}) {
+  const editor = await viewportEditor({ answers });
   await editor.mainClient.call("world.spawn_entity", {
     sceneId: "cube",
     components: { "icicle.Transform": { translation: [0, 2, 0] } },
@@ -959,6 +963,60 @@ test("Esc during a Shift drag takes the copy back and keeps the Selection", asyn
   expect(state.undo.depth).toBe(0);
   const { entities } = await mainClient.call("world.query", { with: ["icicle.Transform"] });
   expect(entities).toHaveLength(1);
+});
+
+test("a Gizmo drag main refuses to write tells of it with one Toast and leaves no Undo Group", async () => {
+  const { agent, input, frame, translation } = await cubeSelected({
+    "world.apply": () => {
+      throw new Error("The World is busy.");
+    },
+  });
+  await input(pointer("down", [cubeAt[0] + 60, cubeAt[1]]));
+  for (const dx of [100, 130, 160]) {
+    await input(pointer("move", [cubeAt[0] + dx, cubeAt[1]], { buttons: 1 }));
+    await frame();
+  }
+  await input(pointer("up", [cubeAt[0] + 160, cubeAt[1]]));
+  await frame();
+  expect(await translation()).toEqual([0, 2, 0]);
+  const state = await agent.call("editor.state");
+  expect(state.undo.depth).toBe(0);
+  expect(state.toasts).toMatchObject([
+    { kind: "error", text: "Couldn't run Move.", detail: "The World is busy." },
+  ]);
+});
+
+test("a Shift drag one of whose copies cannot be made tells of it and leaves nothing behind, even if already let go of", async () => {
+  const refused = Promise.withResolvers<never>();
+  let copies = 0;
+  const editor: Awaited<ReturnType<typeof cubeSelected>> = await cubeSelected({
+    "world.duplicate": (params) =>
+      copies++ === 0 ? editor.mainClient.call("world.duplicate", params as never) : refused.promise,
+  });
+  const { agent, mainClient, input, frame, translation } = editor;
+  await mainClient.call("world.spawn_entity", {
+    sceneId: "ball",
+    components: { "icicle.Transform": { translation: [0, 2, 0] } },
+  });
+  await agent.call("editor.run_command", {
+    id: "selection.set",
+    args: { entities: ["ball", "cube"] },
+  });
+  await frame();
+  await frame();
+  const shift = { modifiers: InputModifier.Shift };
+  await input(pointer("down", [cubeAt[0] + 60, cubeAt[1]], shift));
+  await input(pointer("move", [cubeAt[0] + 160, cubeAt[1]], { buttons: 1, ...shift }));
+  await input(pointer("up", [cubeAt[0] + 160, cubeAt[1]], shift));
+  expect((await mainClient.call("world.query", { with: [] })).entities).toHaveLength(3);
+  refused.reject(new Error("The World is busy."));
+  await frame();
+  await frame();
+  expect((await mainClient.call("world.query", { with: [] })).entities).toHaveLength(2);
+  expect(await translation()).toEqual([0, 2, 0]);
+  const state = await agent.call("editor.state");
+  expect([state.undo.depth, state.selection.entities]).toEqual([0, ["ball", "cube"]]);
+  expect(state.toasts).toMatchObject([{ kind: "error", detail: "The World is busy." }]);
 });
 
 test("a right press during a Gizmo drag puts the entity back and leaves no Undo Group", async () => {

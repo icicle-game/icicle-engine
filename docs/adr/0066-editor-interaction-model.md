@@ -421,6 +421,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 
 - **标签**：每个组带一个标签（命令标题，或 "Change <字段名>"、"Move"、"Reparent"），Edit 菜单显示 `Undo Change Position` / `Redo Move`（ADR-0063），撤销后状态栏回执 `Undid Change Position`。
 - **深度** 256 个组；新组清空重做栈；Scene 保存时记下栈位置。
+- **手势没结束就换了 World**（Play、Stop、Play App 没了、载入另一个 Scene、换 Project）：手势被**取消**，和 Esc 一样写回手势前的值、不入栈；已经松手的手势照常写完入栈。取消时写不回去（被别的客户端改过）的组留在栈上。撤销、重做与取消一个接一个做，按住 Ctrl+Z 不会把同一组撤两次。
 - **选择随撤销恢复**：每个组记下前后的 Selection；撤销恢复"之前"、重做恢复"之后"。单纯的选择变化不入栈。
 - **Play 期间** `edit.undo` / `edit.redo` 不可用，原因 "Available while not playing"：Play App 上的改动本来不入栈，而在 Play 时撤销 Edit App 上看不见的改动只会让人困惑。
 - **冲突**：撤销遇到 `icicle.conflict`（被别的客户端改过）时弹错误 Toast，带 `Force Undo` 与 `Cancel` 两个动作。

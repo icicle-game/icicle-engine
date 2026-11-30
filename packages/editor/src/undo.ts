@@ -15,10 +15,39 @@ export interface UndoAction {
   redo(force: boolean): Promise<void>;
 }
 
+/** A write for a group to keep: one to the World, or one outside it, which undo runs first. */
+export type UndoWrite = Pick<Applied, "inverse"> | UndoAction;
+
+/**
+ * A gesture's hold on the Undo Group it began in, whatever the Editor shows since. Once that group
+ * is closed, cancelled or cleared, nothing here changes anything.
+ */
+export interface UndoGesture {
+  record(write: UndoWrite): void;
+  /** Lets go of the group; with writes it goes on the stack and clears the redos once all let go. */
+  end(): void;
+  /**
+   * Stops the gestures of the group and then writes back the values it started from; the Selection
+   * comes back at once. A group that cannot be written back goes on the stack instead.
+   */
+  cancel(): Promise<void>;
+}
+
+export interface UndoBegin {
+  /** With the key the last group closed with, while it is still on top, reopens that group. */
+  readonly join?: Optional<string>;
+  /**
+   * What makes this a gesture, which a `cancel` takes back: lets go of what it drags at once, and
+   * resolves when no write of it is under way.
+   */
+  readonly stop?: Optional<() => void | Promise<void>>;
+}
+
 /**
  * The Editor's Undo Groups of writes to the edited App. A group holds the `world.apply` ops that
  * undo it, each expecting the values the group left, so an undo of something another client
- * changed since fails with `icicle.conflict` unless forced.
+ * changed since fails with `icicle.conflict` unless forced. Undos, redos and cancels run one after
+ * another.
  */
 export interface UndoStack {
   readonly canUndo: boolean;
@@ -33,23 +62,20 @@ export interface UndoStack {
    * unchanged while the stack is there.
    */
   readonly position: number;
-  /** Drops every group, such as when another Scene loads. */
+  /** Drops every group, such as when another Scene loads; gestures under way stop, unrestored. */
   clear(): void;
-  /**
-   * Opens a group, such as when a drag starts; inside an open group it joins that one. With the
-   * `join` key the last group closed with, while it is still on top, it reopens that group.
-   */
-  begin(label: UndoLabel, join?: string): void;
-  /** Closes what `begin` opened; a group with writes goes on the stack and clears the redos. */
-  end(): void;
-  /** Closes the open group without keeping it, writing back the values it started from. */
+  /** Cancels the gestures under way, but no command; resolves once every cancel and undo is done. */
   cancel(): Promise<void>;
+  /** Opens a group, such as when a drag starts; inside an open group it joins that one. */
+  begin(label: UndoLabel, options?: UndoBegin): UndoGesture;
   /** Runs `run` inside a group, joining the last one as `begin` does. */
-  group<T>(label: UndoLabel, run: () => T | Promise<T>, join?: string): Promise<T>;
+  group<T>(
+    label: UndoLabel,
+    run: (group: UndoGesture) => T | Promise<T>,
+    join?: string,
+  ): Promise<T>;
   /** Adds a write to the open group; a write outside any group is not undoable. */
-  record(applied: Pick<Applied, "inverse">): void;
-  /** Adds a write outside the World to the open group; undo runs it before the World's inverse. */
-  recordAction(action: UndoAction): void;
+  record(write: UndoWrite): void;
   /**
    * Undoes the last group and answers its label, or nothing when there is none. Throws, leaving
    * the stack as it was, when the write fails; `force` drops the expected values.
@@ -71,6 +97,27 @@ interface UndoGroup {
   readonly actions: readonly UndoAction[];
   readonly before: Selection;
   readonly after: Selection;
+}
+
+/** A group still taking writes. */
+interface OpenGroup {
+  readonly label: UndoLabel;
+  readonly join: Optional<string>;
+  readonly before: Selection;
+  ops: WorldOp[];
+  newest: number;
+  actions: UndoAction[];
+  /** Who holds it open. */
+  readonly holds: Set<Hold>;
+  closed: boolean;
+}
+
+interface Hold {
+  readonly label: UndoLabel;
+  readonly stop: Optional<() => Promise<void>>;
+  /** Its hold on the group of the stack the writes outside the World go on. */
+  readonly file: Optional<UndoGesture>;
+  group: OpenGroup;
 }
 
 const DEPTH = 256;
@@ -106,6 +153,25 @@ function resets(op: Optional<WorldOp>, next: WorldOp): boolean {
   );
 }
 
+function add(group: OpenGroup, write: UndoWrite): void {
+  if (!("inverse" in write)) {
+    group.actions.push(write);
+    return;
+  }
+  const { inverse } = write;
+  if (inverse.length === 0) return;
+  const newest = group.ops.slice(0, group.newest);
+  if (newest.length === inverse.length && inverse.every((op, i) => resets(newest[i], op))) {
+    // Another frame of the same change: keep the first frame's values, expect the latest.
+    group.ops = group.ops.map((op, i) =>
+      i < inverse.length ? ({ ...op, expect: (inverse[i] as Reset).expect } as WorldOp) : op,
+    );
+    return;
+  }
+  group.ops = [...inverse, ...shifted(group.ops, inverse.length)];
+  group.newest = inverse.length;
+}
+
 export function createUndoStack(options: {
   apply(ops: readonly WorldOp[]): Promise<Applied>;
   readonly selection: SelectionStore;
@@ -118,46 +184,112 @@ export function createUndoStack(options: {
   const { apply, selection, files } = options;
   let undos: UndoGroup[] = [];
   let redos: UndoGroup[] = [];
-  let open: Optional<{
-    label: UndoLabel;
-    ops: WorldOp[];
-    actions: UndoAction[];
-    /** How many of `ops`, from the start, undo the newest write. */
-    newest: number;
-    before: Selection;
-    join: Optional<string>;
-  }>;
-  let nesting = 0;
+  let open: Optional<OpenGroup>;
   let made = 0;
   /** The join key of the group on top, until an undo or redo. */
   let joinable: Optional<string>;
+  /** Counts the clears, so what began before one leaves the stack alone. */
+  let era = 0;
+  let queue: Promise<unknown> = Promise.resolve();
+  /** An undo or redo is under way, which a group that closes meanwhile waits out. */
+  let stepping = false;
 
-  const step = async (
-    from: UndoGroup[],
-    to: UndoGroup[],
-    force: boolean,
-    restore: "before" | "after",
-  ) => {
-    const group = from.at(-1);
-    if (!group) return undefined;
-    const ops = force
-      ? group.ops.map((op) => {
-          const { expect: _, ...rest } = op as WorldOp & { expect?: unknown };
-          return rest as WorldOp;
-        })
-      : group.ops;
-    const undoing = restore === "before";
-    if (undoing) for (const a of group.actions.toReversed()) await a.undo(force);
-    const { inverse } = ops.length > 0 ? await apply(ops) : { inverse: [] };
-    if (!undoing) for (const a of group.actions) await a.redo(force);
-    joinable = undefined;
-    from.pop();
-    to.push({ ...group, ops: inverse });
-    // Setting an unchanged Selection would turn the Inspector away from an Asset it shows.
-    const next = group[restore];
-    if (JSON.stringify(next) !== JSON.stringify(selection.current)) selection.set(next);
-    return group.label;
+  /** Runs `run` after everything queued before it. */
+  const serial = <T>(run: () => Promise<T>): Promise<T> => {
+    const done = queue.then(run);
+    queue = done.catch(() => {});
+    return done;
   };
+  const opened = (label: UndoLabel, join?: string): OpenGroup => ({
+    label,
+    join,
+    before: selection.current,
+    ops: [],
+    newest: 0,
+    actions: [],
+    holds: new Set(),
+    closed: false,
+  });
+  // Setting an unchanged Selection would turn the Inspector away from an Asset it shows.
+  const select = (next: Selection) => {
+    if (JSON.stringify(next) !== JSON.stringify(selection.current)) selection.set(next);
+  };
+
+  const push = ({ label, ops, actions, newest, before, join }: OpenGroup) => {
+    if (ops.length === 0 && actions.length === 0) return;
+    // A joined group changed the World again, so it is at a new position; actions alone do not.
+    const id = ops.length > 0 ? ++made : (undos.at(-1)?.id ?? 0);
+    const group = { id, label, ops, actions, newest, before, after: selection.current };
+    undos = [...undos, group].slice(-DEPTH);
+    redos = [];
+    joinable = join;
+  };
+
+  /**
+   * Takes the open group away from its gestures and `self`, and stops them; what else holds it
+   * goes on in a new group. Answers when the writes under way are done.
+   */
+  const detach = (group: OpenGroup, self?: Hold): Promise<unknown> => {
+    const holds = [...group.holds];
+    const stopped = holds.filter((h) => h === self || h.stop);
+    const rest = holds.filter((h) => !stopped.includes(h));
+    group.holds.clear();
+    open = rest[0] && opened(rest[0].label);
+    for (const hold of rest) {
+      hold.group = open as OpenGroup;
+      hold.group.holds.add(hold);
+    }
+    return Promise.allSettled(stopped.flatMap((h) => [h.stop?.(), h.file?.cancel()]));
+  };
+
+  const cancel = (group: OpenGroup, self?: Hold): Promise<void> => {
+    select(group.before);
+    const idle = detach(group, self);
+    const at = era;
+    return serial(async () => {
+      await idle;
+      group.closed = true;
+      if (at !== era) return;
+      try {
+        for (let a = group.actions.at(-1); a; a = group.actions.at(-1)) {
+          await a.undo(true);
+          group.actions.pop();
+        }
+        if (group.ops.length > 0) await apply(group.ops);
+      } catch {
+        // What it wrote is still there, so the Scene counts as changed and an undo can take it back.
+        if (at === era) push(group);
+      }
+    });
+  };
+
+  const step = (redo: boolean, force: boolean) =>
+    serial(async () => {
+      const [from, to] = redo ? [redos, undos] : [undos, redos];
+      const group = from.at(-1);
+      if (!group) return undefined;
+      const at = era;
+      const ops = force
+        ? group.ops.map((op) => {
+            const { expect: _, ...rest } = op as WorldOp & { expect?: unknown };
+            return rest as WorldOp;
+          })
+        : group.ops;
+      joinable = undefined;
+      stepping = true;
+      try {
+        if (!redo) for (const a of group.actions.toReversed()) await a.undo(force);
+        const { inverse } = ops.length > 0 ? await apply(ops) : { inverse: [] };
+        if (redo) for (const a of group.actions) await a.redo(force);
+        if (at !== era) return group.label;
+        from.pop();
+        to.push({ ...group, ops: inverse });
+      } finally {
+        if (at === era) stepping = false;
+      }
+      select(redo ? group.after : group.before);
+      return group.label;
+    });
 
   const stack: UndoStack = {
     get canUndo() {
@@ -179,67 +311,72 @@ export function createUndoStack(options: {
       return undos.at(-1)?.id ?? 0;
     },
     clear() {
+      era++;
       undos = [];
       redos = [];
       joinable = undefined;
-    },
-    begin(label, join) {
-      files?.begin(label, join);
-      if (nesting++ > 0) return;
-      const top = undos.at(-1);
-      if (join !== undefined && join === joinable && top) {
-        undos = undos.slice(0, -1);
-        open = { ...top, ops: [...top.ops], actions: [...top.actions], join };
-      } else open = { label, ops: [], actions: [], newest: 0, before: selection.current, join };
-    },
-    end() {
-      files?.end();
-      if (nesting === 0 || --nesting > 0 || !open) return;
-      const { label, ops, actions, newest, before, join } = open;
-      open = undefined;
-      if (ops.length === 0 && actions.length === 0) return;
-      // A joined group changed the World again, so it is at a new position; actions alone do not.
-      const id = ops.length > 0 ? ++made : (undos.at(-1)?.id ?? 0);
-      const group = { id, label, ops, actions, newest, before, after: selection.current };
-      undos = [...undos, group].slice(-DEPTH);
-      redos = [];
-      joinable = join;
+      // What is under way may wait on an App that is gone.
+      queue = Promise.resolve();
+      stepping = false;
+      if (!open) return;
+      open.closed = true;
+      void detach(open);
     },
     async cancel() {
-      await files?.cancel();
-      const { ops = [], actions = [] } = open ?? {};
-      open = undefined;
-      nesting = 0;
-      for (const a of actions.toReversed()) await a.undo(true);
-      if (ops.length > 0) await apply(ops);
+      if (open && [...open.holds].some((h) => h.stop)) void cancel(open);
+      await queue;
+    },
+    begin(label, { join, stop } = {}) {
+      let stopped: Optional<Promise<void>>;
+      const stopOnce =
+        stop &&
+        (() => {
+          stopped ??= (async () => stop())();
+          return stopped;
+        });
+      const file = files?.begin(label, { join, stop: stopOnce });
+      const top = undos.at(-1);
+      if (!open && join !== undefined && join === joinable && top) {
+        undos = undos.slice(0, -1);
+        open = { ...opened(top.label, join), ...top, ops: [...top.ops], actions: [...top.actions] };
+      }
+      open ??= opened(label, join);
+      const hold: Hold = { label, stop: stopOnce, file, group: open };
+      open.holds.add(hold);
+      return {
+        record(write) {
+          if (!("inverse" in write) && file) file.record(write);
+          else if (!hold.group.closed) add(hold.group, write);
+        },
+        end() {
+          file?.end();
+          const { group } = hold;
+          if (!group.holds.delete(hold) || group.holds.size > 0) return;
+          group.closed = true;
+          open = undefined;
+          const at = era;
+          if (stepping) void serial(async () => void (at === era && push(group)));
+          else push(group);
+        },
+        async cancel() {
+          if (hold.group.holds.has(hold)) await cancel(hold.group, hold);
+        },
+      };
     },
     async group(label, run, join) {
-      stack.begin(label, join);
+      const group = stack.begin(label, { join });
       try {
-        return await run();
+        return await run(group);
       } finally {
-        stack.end();
+        group.end();
       }
     },
-    record({ inverse }) {
-      if (!open || inverse.length === 0) return;
-      const newest = open.ops.slice(0, open.newest);
-      if (newest.length === inverse.length && inverse.every((op, i) => resets(newest[i], op))) {
-        // Another frame of the same change: keep the first frame's values, expect the latest.
-        open.ops = open.ops.map((op, i) =>
-          i < inverse.length ? ({ ...op, expect: (inverse[i] as Reset).expect } as WorldOp) : op,
-        );
-        return;
-      }
-      open.ops = [...inverse, ...shifted(open.ops, inverse.length)];
-      open.newest = inverse.length;
+    record(write) {
+      if (!("inverse" in write) && files) files.record(write);
+      else if (open) add(open, write);
     },
-    recordAction(action) {
-      if (files) files.recordAction(action);
-      else open?.actions.push(action);
-    },
-    undo: (force = false) => step(undos, redos, force, "before"),
-    redo: (force = false) => step(redos, undos, force, "after"),
+    undo: (force = false) => step(false, force),
+    redo: (force = false) => step(true, force),
   };
   return stack;
 }

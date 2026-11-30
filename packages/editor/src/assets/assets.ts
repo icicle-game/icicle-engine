@@ -1118,7 +1118,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             for (const m of pairs) await move(m);
             await relist();
           };
-          ctx.undo.recordAction({
+          ctx.undo.record({
             undo: () => back(moves.map((m) => ({ from: m.to, to: m.from })).reverse()),
             redo: () => back(moves),
           });

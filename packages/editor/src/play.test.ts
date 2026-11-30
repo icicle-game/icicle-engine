@@ -434,3 +434,105 @@ test("Play again shows none of the last Play's Entities, not even on its first f
   await h.frames(4);
   expect(await rows()).toEqual(["cube"]);
 });
+
+/** Where the Entity `cube` of an App stands along X. */
+const cubeX = async (client: Awaited<ReturnType<typeof viewportPlay>>["main"]) =>
+  (
+    (await client.call("world.get_components", { entity: "cube" })).components[
+      "icicle.Transform"
+    ] as { translation: number[] }
+  ).translation[0] ?? 0;
+
+/** The cube selected 2 m up, in the middle of the picture, and the pointer holding its X arrow. */
+async function gizmoDrag(playing: boolean) {
+  const h = await viewportPlay();
+  await h.main.call("world.apply", {
+    ops: [
+      {
+        op: "mutate",
+        entity: "cube",
+        components: { "icicle.Transform": { translation: [0, 2, 0] } },
+      },
+    ],
+  });
+  if (playing) await h.toggle();
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const input = async (...events: object[]) => {
+    await h.agent.call("editor.input", { events: events as never });
+    await h.frames(3);
+  };
+  await input(press("down", middle(h, 60)));
+  await input(press("move", middle(h, 160), { buttons: 1 }));
+  expect(await cubeX(playing ? h.endpoint("play") : h.main)).toBeGreaterThan(0.3);
+  /** The pointer goes on and lets go, as if nothing had happened. */
+  const goOn = async () => {
+    await input(press("move", middle(h, 260), { buttons: 1 }));
+    await input(press("up", middle(h, 260)));
+  };
+  /** A change of main by a command is an Undo Group of its own and marks the Scene changed. */
+  const expectUndoWorks = async () => {
+    const { scene, undo } = await h.state();
+    expect([scene?.dirty, undo.depth]).toEqual([false, 0]);
+    await h.run("entity.create-empty");
+    const after = await h.state();
+    expect([after.scene?.dirty, after.undo.depth]).toEqual([true, 1]);
+    await h.run("edit.undo");
+    expect(await h.sceneIds()).toEqual(["cube"]);
+  };
+  return { ...h, input, goOn, expectUndoWorks };
+}
+
+test("Play started during a Gizmo drag cancels it: main's Entity goes back before the Play App is made, and main's Undo works on after Stop", async () => {
+  const h = await gizmoDrag(false);
+  await h.toggle();
+  expect([await cubeX(h.main), await cubeX(h.endpoint("play"))]).toEqual([0, 0]);
+  await h.goOn();
+  expect([await cubeX(h.main), await cubeX(h.endpoint("play"))]).toEqual([0, 0]);
+  await h.run("play.toggle");
+  expect((await h.state()).selection.entities).toEqual(["cube"]);
+  await h.expectUndoWorks();
+});
+
+test("Stop during a Gizmo drag on the Play App ends the drag, and main's Undo works on", async () => {
+  const h = await gizmoDrag(true);
+  await h.toggle();
+  await h.goOn();
+  expect(await cubeX(h.main)).toBe(0);
+  await h.expectUndoWorks();
+});
+
+test("a Play App gone during a Gizmo drag ends the drag, and main's Undo works on", async () => {
+  const h = await gizmoDrag(true);
+  await h.endpoint("main").call("host.dispose_app", { appId: "play" });
+  // The Editor reads the Play clock ten times a second.
+  await h.frames(10);
+  expect((await h.state()).play).toBe("stopped");
+  await h.goOn();
+  expect(await cubeX(h.main)).toBe(0);
+  await h.expectUndoWorks();
+});
+
+test("Play started during a drag of an Inspector field cancels it, and the pointer still held drags nothing on the Play App", async () => {
+  const h = await viewportPlay();
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const { rect } = await h.find("slider", "Position X");
+  const at = (dx: number) =>
+    [rect.x + rect.width / 2 + dx, rect.y + rect.height / 2] as [number, number];
+  const input = async (...events: object[]) => {
+    await h.agent.call("editor.input", { events: events as never });
+    await h.frames(3);
+  };
+  await input(press("down", at(0)));
+  await input(press("move", at(10), { buttons: 1 }));
+  await input(press("move", at(60), { buttons: 1, dx: 50, dy: 0 }));
+  expect(await cubeX(h.main)).not.toBe(0);
+  await h.run("play.toggle");
+  await input(press("move", at(120), { buttons: 1, dx: 60, dy: 0 }), press("up", at(120)));
+  expect([await cubeX(h.main), await cubeX(h.endpoint("play"))]).toEqual([0, 0]);
+  await h.run("play.toggle");
+  expect((await h.state()).scene?.dirty).toBe(false);
+  await h.run("entity.create-empty");
+  expect((await h.state()).undo.depth).toBe(1);
+});

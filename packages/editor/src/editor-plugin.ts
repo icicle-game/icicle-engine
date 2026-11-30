@@ -950,11 +950,20 @@ export function editorPlugin({
     recovery: projectRecovery,
     call: (method, params) => client(edited).call(method as never, params as never),
     undo,
+    cancelGestures: () => cancelGestures(),
     selection: selection.store,
     toast,
     rebuild: () => rebuild(),
   });
   sceneSession.register(registry);
+  /**
+   * Cancels every gesture under way, on main and on the Play App, before what it edits is gone or
+   * no longer shown; resolves once its values are written back.
+   */
+  const cancelGestures = async (): Promise<void> => {
+    if (tree) controller()?.cancelGesture(tree);
+    await Promise.all([undo.cancel(), playUndo.cancel()]);
+  };
   const callApp = (appId: string, method: string, params?: unknown) =>
     client(appId).call(method as never, params as never);
   /** Whether Play brought Game to the front of the Viewport's group, which Stop then undoes. */
@@ -969,7 +978,9 @@ export function editorPlugin({
   const play = createPlay({
     call: callApp,
     changed: () => rebuild(),
+    leaving: cancelGestures,
     started() {
+      void cancelGestures();
       mainSelection = selection.store.current;
       // What the last Play App held is gone with it: its Entities never show in this one.
       playCache = undefined;
@@ -982,6 +993,7 @@ export function editorPlugin({
       broughtGame = true;
     },
     stopped() {
+      void cancelGestures();
       playUndo.clear();
       selection.store.set(mainSelection);
       inspector.stale();
@@ -1095,8 +1107,8 @@ export function editorPlugin({
   });
   const gallery = createFieldGallery(fields, rebuild);
   const inspector = createInspector({
-    call: (method, params) => callApp(world(), method, params),
-    files: (method, params) => callApp(edited, method, params),
+    call: callApp,
+    world,
     selection: () => selection.store.current,
     asset: () => (assetsLast ? activeAsset : undefined),
     fields,
@@ -1206,6 +1218,7 @@ export function editorPlugin({
       session: projectSession,
       preferences,
       current: () => opened?.path,
+      leaving: cancelGestures,
       switchTo,
       goOn: (ctx) => sceneSession.confirm(ctx),
       keys(id) {
@@ -1270,7 +1283,6 @@ export function editorPlugin({
   const undoing =
     (redo: boolean, force: boolean) =>
     async (ctx: CommandContext): Promise<undefined> => {
-      const label = redo ? undo.redoLabel : undo.undoLabel;
       try {
         const done = await (redo ? undo.redo(force) : undo.undo(force));
         // A group of file writes changes no World, so no Change Feed tells the Inspector.
@@ -1278,6 +1290,7 @@ export function editorPlugin({
         if (done)
           ctx.status((m) => (redo ? m.commands.redid : m.commands.undid)({ label: done(m) }));
       } catch (e) {
+        const label = redo ? undo.redoLabel : undo.undoLabel;
         if (!(e instanceof IcicleError) || e.kind !== "icicle.conflict" || !label) throw e;
         throw new CommandError(e.message, {
           kind: "error",

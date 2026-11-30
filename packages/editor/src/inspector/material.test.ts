@@ -444,3 +444,41 @@ test("while playing a Material edit writes main's file, never the Play App's, on
   await h.run("edit.undo");
   expect(await roughness(h.main)).toEqual({ metallicFactor: 0, roughnessFactor: 0.5 });
 });
+
+test("Play started during a drag of a Material param drops the preview, and leaves the file and main's Undo as they were", async () => {
+  const h = await projectEditor({}, renderAnswers, 1600, {
+    plugins: [materialStandIn(false)],
+    assets: MATERIAL_FILES,
+  });
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      await h.app.assets.settled();
+      h.app.step(1 / 60);
+      await h.frames(1);
+    }
+  };
+  const input = async (event: object) => {
+    await h.agent.call("editor.input", { events: [event] as never });
+    await settle();
+  };
+  await h.run("assets.select", { paths: ["materials/hero.imaterial"] });
+  await settle();
+  const { rect } = await h.find("slider", "Roughness Factor");
+  const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  await input({ kind: "pointer", phase: "down", x, y });
+  await input({ kind: "pointer", phase: "move", x: x + 3, y, buttons: 1 });
+  await input({ kind: "pointer", phase: "move", x: x + 3, y, dx: 10, dy: 0, buttons: 1 });
+  const previewed = async () => (await h.main.call("asset.info", { ref: HERO_REF })).previewed;
+  expect(await previewed()).toBe(true);
+  await h.run("play.toggle");
+  await settle();
+  expect(await previewed()).toBeFalsy();
+  await input({ kind: "pointer", phase: "move", x: x + 3, y, dx: 10, dy: 0, buttons: 1 });
+  await input({ kind: "pointer", phase: "up", x: x + 3, y });
+  expect(await previewed()).toBeFalsy();
+  await h.run("play.toggle");
+  expect(h.sent.some((m) => m.method === "asset.write")).toBe(false);
+  expect((await h.state()).undo.depth).toBe(0);
+  await h.run("entity.create-empty");
+  expect((await h.state()).undo.depth).toBe(1);
+});

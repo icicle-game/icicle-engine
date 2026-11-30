@@ -1,4 +1,5 @@
 import {
+  type Applied,
   InputModifier,
   type JsonObject,
   type JsonValue,
@@ -33,7 +34,7 @@ import type { UserPreferenceStore } from "../preferences.ts";
 import type { EditorState } from "../protocol.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { boxed, clicked, entityRef, type Selection } from "../selection/selection.ts";
-import type { UndoStack } from "../undo.ts";
+import type { UndoGesture, UndoLabel, UndoStack } from "../undo.ts";
 import {
   type Box,
   cameraFromPose,
@@ -252,16 +253,20 @@ type Selected = Target & { readonly id: string; readonly nested: boolean };
 interface Grab {
   readonly cell: number;
   readonly drag: Drag;
+  /** The App it writes, and its Undo Groups. */
+  readonly app: string;
+  readonly undo: UndoStack;
+  /** What its Undo Group is called. */
+  readonly title: UndoLabel;
+  readonly group: UndoGesture;
   /** What the drag moves as it started: the selected entities, or a Shift drag's copies of them. */
   starts: readonly Selected[];
-  /** The Selection when the drag started, which a cancel puts back. */
-  readonly selection: Selection;
-  /** The change the pointer asks for that main has not been sent yet. */
+  /** The change the pointer asks for that the App has not been sent yet. */
   pending: Optional<Change>;
   last: Optional<Change>;
-  busy: boolean;
-  ending: boolean;
-  cancelled: boolean;
+  /** The writes under way. */
+  busy: Optional<Promise<void>>;
+  state: "dragging" | "released" | "cancelled";
 }
 
 interface Picked {
@@ -581,18 +586,6 @@ export function createViewport(options: ViewportOptions) {
   };
 
   /**
-   * Where a Gizmo drag writes and keeps its group: the shown App and its groups, which while
-   * playing are Play's own, so a cancel puts its values back while nothing enters main's Undo.
-   */
-  function edits(): {
-    readonly undo: UndoStack;
-    write(method: string, params: Record<string, unknown>): Promise<unknown>;
-  } {
-    const ctx = (registry as CommandRegistry).context("button", true);
-    return { undo: ctx.undo, write: (m, p) => ctx.call(app, m, p) };
-  }
-
-  /**
    * Follows Play: the cells switch to the Play App's viewport Window from the focused cell's camera,
    * main's Windows stop drawing meanwhile, and Stop puts main's cells back as they were.
    */
@@ -782,26 +775,39 @@ export function createViewport(options: ViewportOptions) {
 
   /** Starts dragging the Gizmo handle at a window point of cell `i`, if there is one. */
   function beginGrab(i: number, x: number, y: number, modifiers: number): boolean {
-    const g = gizmo();
+    const shown = gizmo();
     const view = lensOf(i);
     const handle = handleAt(i, x, y);
-    if (grab || !g || !view || !handle || !registry) return false;
-    const drag = startDrag(g, handle, view.lens, ...view.at(x, y), view.scale);
+    if (grab || !shown || !view || !handle || !registry) return false;
+    const drag = startDrag(shown, handle, view.lens, ...view.at(x, y), view.scale);
     if (!drag) return false;
-    edits().undo.begin(TOOL_INFO[tool].title);
-    const copying = (modifiers & SHIFT) !== 0;
-    grab = {
+    const { undo, world } = registry.context("button", true);
+    // Play just started or stopped, and the cells still show the other App.
+    if (world !== app) return false;
+    const { title } = TOOL_INFO[tool];
+    const g: Grab = {
       cell: i,
       drag,
+      app,
+      undo,
+      title,
+      group: undo.begin(title, {
+        async stop() {
+          g.state = "cancelled";
+          await g.busy;
+          writes++;
+          if (grab === g) grab = undefined;
+          options.requestFrame();
+        },
+      }),
       starts: targets,
-      selection: options.selection(),
       pending: undefined,
       last: undefined,
-      busy: copying,
-      ending: false,
-      cancelled: false,
+      busy: undefined,
+      state: "dragging",
     };
-    if (copying) void duplicate(grab);
+    grab = g;
+    if ((modifiers & SHIFT) !== 0) g.busy = busyWith(g, duplicate(g));
     hoverAt = undefined;
     options.requestFrame();
     return true;
@@ -813,14 +819,13 @@ export function createViewport(options: ViewportOptions) {
    * with it, and its copy is selected too.
    */
   async function duplicate(g: Grab) {
-    const ctx = edits();
     try {
       const index = await options.index();
       const subtree = (e: number): number[] => [e, ...index.childrenOf(e).flatMap(subtree)];
       const nested = g.starts.filter((s) => s.nested);
       const copyOf = new Map<string, string>();
       for (const t of g.starts.filter((s) => !s.nested)) {
-        const copy = (await ctx.write("world.duplicate", { entity: entityRef(t.id) })) as {
+        const copy = (await write(g, "world.duplicate", { entity: entityRef(t.id) })) as {
           entity: number;
           sceneId?: Optional<string>;
         };
@@ -830,18 +835,18 @@ export function createViewport(options: ViewportOptions) {
         if (nested.length === 0 || root === undefined) continue;
         // The copy's subtree lies in Hierarchy order as the original's does.
         const original = subtree(root);
-        const { order } = (await call("world.hierarchy", {})) as { order: number[] };
+        const { order } = (await options.call(g.app, "world.hierarchy", {})) as {
+          order: number[];
+        };
         const at = order.indexOf(copy.entity);
         for (const n of nested) {
           const k = original.indexOf(index.entityOf(n.id) ?? -1);
           const e = order[at + k];
           if (k <= 0 || at < 0 || e === undefined) continue;
-          const { sceneId } = (await call("world.get_components", {
+          const { sceneId } = (await options.call(g.app, "world.get_components", {
             entity: e,
             components: [],
-          })) as {
-            sceneId?: Optional<string>;
-          };
+          })) as { sceneId?: Optional<string> };
           if (sceneId !== undefined) copyOf.set(n.id, sceneId);
         }
       }
@@ -850,25 +855,24 @@ export function createViewport(options: ViewportOptions) {
         return id === undefined ? [] : [{ ...t, id }];
       });
       const ids = g.starts.map((c) => c.id);
-      await select({ ids, active: ids.at(-1) ?? null });
-    } catch {
-      g.cancelled = true;
+      if (g.state !== "cancelled") await select({ ids, active: ids.at(-1) ?? null });
+    } catch (e) {
+      failed(g, e);
+      // A drag let go of meanwhile is taken back by its release.
+      g.state = "cancelled";
+      void g.group.cancel();
     }
-    g.busy = false;
-    void pump();
   }
 
   /** Ends the Gizmo drag, putting back what it changed. */
   function cancelGrab() {
-    if (!grab) return;
-    grab.cancelled = true;
-    void pump();
+    if (grab?.state === "dragging") void grab.group.cancel();
   }
 
   function dragGrab(x: number, y: number, modifiers: number) {
     const g = grab;
     const view = g && lensOf(g.cell);
-    if (!g || !view || g.ending || g.cancelled) return;
+    if (!g || !view || g.state !== "dragging") return;
     // Ctrl turns snapping the other way while it is held.
     const flip = (modifiers & CTRL) !== 0;
     g.pending = dragChange(
@@ -885,47 +889,68 @@ export function createViewport(options: ViewportOptions) {
     options.requestFrame();
   }
 
-  /**
-   * Writes main the change the drag asks for, once a frame, inside the drag's Undo Group; at the
-   * release writes the last one and closes the group, and a cancel takes the group back.
-   */
-  async function pump() {
-    const g = grab;
-    if (!g || g.busy || !registry) return;
-    const ctx = edits();
-    g.busy = true;
-    while (g.pending && !g.cancelled) {
-      const change = g.pending;
-      g.pending = undefined;
-      writes++;
-      const ops = g.starts
-        .filter((t) => !t.nested)
-        .map((t) => {
-          const { translation, rotation, scale } = applyChange(change, t);
-          return {
-            op: "mutate",
-            entity: entityRef(t.id),
-            components: {
-              "icicle.Transform": {
-                translation: [...translation],
-                rotation: [...rotation],
-                scale: [...scale],
-              },
+  function failed(g: Grab, e: unknown) {
+    // A write cut off by what cancelled the drag, such as its App stopping, is no news.
+    if (g.state === "cancelled") return;
+    registry?.context("button", true).toast({
+      kind: "error",
+      text: (m) => m.commands.failed({ title: g.title(m) }),
+      detail: e instanceof Error ? e.message : String(e),
+    });
+  }
+  /** A write of the drag to its App, in its Undo Group. */
+  async function write(g: Grab, method: string, params: Record<string, unknown>) {
+    const result = await options.call(g.app, method, params);
+    g.group.record(result as Applied);
+    return result;
+  }
+  /** Writes the App the latest change the drag asks for, if it has not been sent. */
+  async function sendChange(g: Grab): Promise<void> {
+    const change = g.pending;
+    if (!change || g.state === "cancelled") return;
+    g.pending = undefined;
+    writes++;
+    const ops = g.starts
+      .filter((t) => !t.nested)
+      .map((t) => {
+        const { translation, rotation, scale } = applyChange(change, t);
+        return {
+          op: "mutate",
+          entity: entityRef(t.id),
+          components: {
+            "icicle.Transform": {
+              translation: [...translation],
+              rotation: [...rotation],
+              scale: [...scale],
             },
-          };
-        });
-      await ctx.write("world.apply", { ops }).catch(() => {});
-      if (!g.ending && !g.cancelled) break;
-    }
-    g.busy = false;
-    if (!g.ending && !g.cancelled) return;
-    const last = g.last;
-    if (g.cancelled) {
-      // Takes a Shift drag's copies back too; the targets are still those the drag started on.
-      await ctx.undo.cancel().catch(() => {});
-      await select(g.selection).catch(() => {});
-    } else {
-      ctx.undo.end();
+          },
+        };
+      });
+    await write(g, "world.apply", { ops }).catch((e) => failed(g, e));
+  }
+  const busyWith = (g: Grab, work: Promise<void>): Promise<void> =>
+    work.finally(() => {
+      g.busy = undefined;
+    });
+  /** Once a frame, sends the drag's change unless a write is under way. */
+  function pump() {
+    const g = grab;
+    if (g?.pending && !g.busy && g.state === "dragging") g.busy = busyWith(g, sendChange(g));
+  }
+
+  /** Ends the drag: its last change is written before its Undo Group closes. */
+  async function releaseGrab(g: Grab): Promise<void> {
+    g.state = "released";
+    const written = g.undo.group(g.title, async (group) => {
+      await g.busy;
+      if (g.state === "cancelled") return group.cancel();
+      return sendChange(g);
+    });
+    g.group.end();
+    await written;
+    if (grab !== g) return;
+    if (g.state === "released") {
+      const { last } = g;
       targets = last
         ? g.starts.map((t) => (t.nested ? t : { ...t, local: applyChange(last, t) }))
         : g.starts;
@@ -938,6 +963,7 @@ export function createViewport(options: ViewportOptions) {
     grab = undefined;
     options.requestFrame();
   }
+
   /**
    * The Scene Ids of what a pick hit, each raised to the Scene Instance whose subtree it is in but
    * inside the one drilled into; `drill` drills into the instance of the first hit. `byNumber`
@@ -1839,8 +1865,7 @@ export function createViewport(options: ViewportOptions) {
 
   function pointerUp() {
     if (grab) {
-      grab.ending = true;
-      void pump();
+      if (grab.state === "dragging") void releaseGrab(grab);
       return;
     }
     const g = gesture;
@@ -1951,7 +1976,7 @@ export function createViewport(options: ViewportOptions) {
       void pickClick();
       if (!gesture && !grab) void pickHover();
       void readSelected();
-      void pump();
+      pump();
       void pollStats(now);
       if (!cells[0]?.camera) void readMain(now);
       syncRender();

@@ -283,6 +283,51 @@ test("a selected node's fields show beside the graph; a typed value writes the f
   expect((await s.nodes()).some((n) => n.name === "40.0/s")).toBe(true);
 });
 
+test("a dragged field previews the effect in main and writes the file once at its end; Esc shows the file again and leaves no Undo Group", async () => {
+  const s = await fountain();
+  await s.click((await s.cards("spawn"))[0] as EditorUiNode);
+  const [x = 0, y = 0] = s.center((await s.named("slider", "Rate"))[0] as EditorUiNode);
+  const hold = async () => {
+    await s.input({ kind: "pointer", phase: "down", x, y });
+    await s.input({ kind: "pointer", phase: "move", x: x + 4, y, buttons: 1 });
+    await s.input({ kind: "pointer", phase: "move", x: x + 4, y, dx: 10, dy: 0, buttons: 1 });
+    await s.settle();
+  };
+  await hold();
+  expect((await s.running()).emitters[0]?.spawn.rate).toBeGreaterThan(40);
+  expect((await s.file()).emitters[0]?.spawn).toMatchObject({ rate: 40 });
+  await s.key("Escape");
+  await s.input({ kind: "pointer", phase: "up", x: x + 4, y });
+  await s.settle();
+  expect((await s.running()).emitters[0]?.spawn.rate).toBe(40);
+  expect((await s.state()).undo.depth).toBe(0);
+
+  await hold();
+  await s.input({ kind: "pointer", phase: "up", x: x + 4, y });
+  await s.settle();
+  expect((await s.file()).emitters[0]?.spawn?.rate).toBeGreaterThan(40);
+  expect((await s.state()).undo).toMatchObject({ undoLabel: "Change Rate", depth: 1 });
+  await s.run("edit.undo");
+  expect((await s.file()).emitters[0]?.spawn).toMatchObject({ rate: 40 });
+});
+
+test("another asset opened during a drag of a field drops the drag, and nothing is written", async () => {
+  const s = await fountain();
+  const before = await s.file();
+  await s.click((await s.cards("spawn"))[0] as EditorUiNode);
+  const [x = 0, y = 0] = s.center((await s.named("slider", "Rate"))[0] as EditorUiNode);
+  await s.input({ kind: "pointer", phase: "down", x, y });
+  await s.input({ kind: "pointer", phase: "move", x: x + 4, y, buttons: 1 });
+  await s.input({ kind: "pointer", phase: "move", x: x + 4, y, dx: 10, dy: 0, buttons: 1 });
+  await s.run("vfx.open", { path: "vfx/other.ivfx" });
+  await s.settle(10);
+  await s.input({ kind: "pointer", phase: "up", x: x + 4, y });
+  await s.settle();
+  expect(await s.file()).toEqual(before);
+  expect((await s.running()).emitters[0]?.spawn.rate).toBe(40);
+  expect((await s.state()).undo.depth).toBe(0);
+});
+
 test("a drag from an event pin to a Spawn's trigger wires a sub-emitter, a drag between wrong pins tells why it can't, and a wire dragged off its trigger goes", async () => {
   const s = await fountain();
   const pin = async (node: string, name: string) =>

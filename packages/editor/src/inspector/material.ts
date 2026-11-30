@@ -2,6 +2,7 @@ import { IcicleError, type JsonObject, type Optional } from "@icicle-engine/core
 import type { RgbaImage } from "@icicle-engine/ui";
 import type { CommandContext } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
+import type { UndoGesture, UndoLabel } from "../undo.ts";
 import { pngPixels } from "./png.ts";
 
 /** A Shading Model as `render.shading_models` lists it: `<id>@<version>` and its Material JSON Schema. */
@@ -280,11 +281,8 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
       rebuild();
     },
 
-    /**
-     * Writes `next` to the file inside the open Undo Group, after the drag's previews; the App
-     * applies it at once.
-     */
-    async write(p: string, next: JsonObject, label: (m: Messages) => string): Promise<void> {
+    /** Writes `next` to the file inside `group`, after the drag's previews; the App applies it at once. */
+    async write(p: string, next: JsonObject, label: UndoLabel, group: UndoGesture): Promise<void> {
       const before = saved;
       edits++;
       doc = next;
@@ -297,7 +295,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
         };
         for (const r of reloaded) generation(r);
         if (before) {
-          context()?.undo.recordAction({
+          group.record({
             undo: (force) => rewrite(p, next, before, force),
             redo: (force) => rewrite(p, before, next, force),
           });

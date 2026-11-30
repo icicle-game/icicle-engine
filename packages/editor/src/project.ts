@@ -96,6 +96,8 @@ export interface ProjectsHost {
   readonly preferences: Optional<UserPreferenceStore>;
   /** The path of the Project open; none on the Start Screen. */
   current(): Optional<string>;
+  /** Awaited before main is replaced, such as to cancel the gestures under way. */
+  leaving(): Promise<void>;
   /** Moves the Editor to the Project opened, or to the Start Screen for none. */
   switchTo(opened: Optional<OpenedProject>): Promise<void>;
   /** Whether the Scene's changes may go: at once with none, else Save, Don't Save or Cancel. */
@@ -169,6 +171,7 @@ export function createProjects(host: ProjectsHost): Projects {
 
   async function open(path: string, at: "form" | "list" = "list"): Promise<undefined> {
     let opened: OpenedProject;
+    await host.leaving();
     try {
       opened = await session.open(path);
     } catch (e) {
@@ -421,6 +424,7 @@ export function createProjects(host: ProjectsHost): Projects {
         enabled: needsProject,
         ask: async (ctx) => ((await host.goOn(ctx)) ? {} : undefined),
         async run() {
+          await host.leaving();
           await session.close();
           await host.switchTo(undefined);
         },

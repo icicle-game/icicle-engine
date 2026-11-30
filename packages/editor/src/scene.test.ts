@@ -1,3 +1,4 @@
+import type { JsonObject } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { memoryRecovery, projectEditor } from "./project-editor.fixture.ts";
 
@@ -137,4 +138,82 @@ test("a recovery file a session left is offered with a Toast: restoring it loads
   await second.run("scene.discard-recovery");
   expect(other.text).toBeUndefined();
   expect(await second.sceneIds()).toEqual(["cube"]);
+});
+
+test("another Scene loaded during a drag cancels it, and the pointer still held drags nothing in that one", async () => {
+  const h = await projectEditor();
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const { rect } = await h.find("slider", "Position X");
+  const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const input = async (...events: JsonObject[]) => {
+    await h.agent.call("editor.input", { events: events as never });
+    await h.frames(3);
+  };
+  await input({ kind: "pointer", phase: "down", x, y });
+  await input({ kind: "pointer", phase: "move", x: x + 10, y, buttons: 1 });
+  await input({ kind: "pointer", phase: "move", x: x + 60, y, dx: 50, dy: 0, buttons: 1 });
+  const applied = () => h.sent.filter((m) => m.method === "world.apply").length;
+  const during = applied();
+  expect(during).toBeGreaterThan(0);
+  await h.run("scene.open", { path: "scenes/main.iscene" });
+  // The write that takes the drag back comes before the World it is about goes.
+  const methods = h.sent.map((m) => m.method);
+  expect(methods.lastIndexOf("world.apply")).toBeLessThan(methods.lastIndexOf("scene.load"));
+  expect(applied()).toBe(during + 1);
+  await input(
+    { kind: "pointer", phase: "move", x: x + 90, y, dx: 30, dy: 0, buttons: 1 },
+    { kind: "pointer", phase: "up", x: x + 90, y },
+  );
+  expect(applied()).toBe(during + 1);
+  const { scene, undo } = await h.state();
+  expect([scene?.dirty, undo.depth]).toEqual([false, 0]);
+  await h.run("entity.create-empty");
+  expect((await h.state()).undo.depth).toBe(1);
+});
+
+test("an Undo pressed while another is under way undoes the group before, and tells of its conflict by that group's label", async () => {
+  const h = await projectEditor();
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.run("entity.duplicate");
+  const [, copy] = await h.sceneIds();
+  await h.run("selection.set", { entities: [] });
+  await h.run("entity.create-empty");
+  await h.main.call("world.despawn_entity", { entity: copy as string });
+  const [first, second] = await Promise.allSettled([h.run("edit.undo"), h.run("edit.undo")]);
+  expect([first.status, second.status]).toEqual(["fulfilled", "rejected"]);
+  expect(await h.sceneIds()).toEqual(["cube"]);
+  const { undo, toasts } = await h.state();
+  expect(undo).toMatchObject({ depth: 1, undoLabel: "Duplicate" });
+  expect(toasts[0]?.text).toContain("Duplicate");
+});
+
+test("Esc during a drag of a field takes back even the write under way", async () => {
+  const held = Promise.withResolvers<void>();
+  const h: Awaited<ReturnType<typeof projectEditor>> = await projectEditor(
+    {},
+    {
+      "world.apply": async (params) => {
+        await held.promise;
+        return h.main.call("world.apply", params as never);
+      },
+    },
+  );
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const { rect } = await h.find("slider", "Position X");
+  const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const input = async (...events: JsonObject[]) => {
+    await h.agent.call("editor.input", { events: events as never });
+    await h.frames(3);
+  };
+  await input({ kind: "pointer", phase: "down", x, y });
+  await input({ kind: "pointer", phase: "move", x: x + 10, y, buttons: 1 });
+  await input({ kind: "pointer", phase: "move", x: x + 60, y, dx: 50, dy: 0, buttons: 1 });
+  await input({ kind: "key", key: "Escape" });
+  held.resolve();
+  await h.frames(4);
+  const { components } = await h.main.call("world.get_components", { entity: "cube" });
+  expect(components["icicle.Transform"]).toMatchObject({ translation: [0, 0, 0] });
+  expect((await h.state()).undo.depth).toBe(0);
 });

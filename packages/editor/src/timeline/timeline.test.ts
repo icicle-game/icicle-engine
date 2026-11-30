@@ -381,3 +381,52 @@ test("a clip another client gives the Animation Player shows without the Selecti
   await settle(editor);
   expect(await names(editor)).toContain("walk.clip");
 });
+
+test("Play started during a drag of a key puts it back, and the file and main's Undo stay as they were", async () => {
+  const editor = await timeline();
+  const start = await at(editor, 1);
+  const end = await at(editor, 1.5);
+  await input(editor, pointer("down", start));
+  await input(editor, pointer("move", end));
+  await editor.run("play.toggle");
+  await settle(editor);
+  expect(editor.sent.filter((m) => m.method === "asset.reload")).toHaveLength(1);
+  await input(editor, pointer("move", start), pointer("up", end));
+  await editor.run("play.toggle");
+  expect(editor.sent.some((m) => m.method === "asset.write")).toBe(false);
+  expect(await fileTimes(editor)).toEqual([0, 1, 2]);
+  await editor.run("entity.create-empty");
+  expect((await editor.state()).undo.depth).toBe(1);
+});
+
+test("another clip shown during a drag of a key puts the key back and writes neither file", async () => {
+  const editor = await timeline();
+  await input(editor, pointer("down", await at(editor, 1)));
+  await input(editor, pointer("move", await at(editor, 1.5)));
+  await editor.run("timeline.pick-clip", { clip: IMPORTED });
+  await settle(editor);
+  await input(editor, pointer("up", await at(editor, 1.5)));
+  expect(editor.sent.some((m) => m.method === "asset.write")).toBe(false);
+  expect(editor.sent.filter((m) => m.method === "asset.reload").map((m) => m.params.ref)).toEqual([
+    AUTHORED,
+  ]);
+  expect((await editor.state()).undo.depth).toBe(0);
+});
+
+test("a Play App gone during a drag of a key puts it back, as Stop does", async () => {
+  const editor = await timeline();
+  await editor.run("play.toggle");
+  await editor.run("panel.focus.timeline");
+  await settle(editor);
+  const [start, end] = [await at(editor, 1), await at(editor, 1.5)];
+  await input(editor, pointer("down", start));
+  await input(editor, pointer("move", end));
+  expect(editor.sent.some((m) => m.method === "asset.preview")).toBe(true);
+  await editor.endpoint("main").call("host.dispose_app", { appId: "play" });
+  await settle(editor, 12);
+  expect((await editor.state()).play).toBe("stopped");
+  expect(editor.sent.filter((m) => m.method === "asset.reload")).toHaveLength(1);
+  await input(editor, pointer("move", start), pointer("up", end));
+  expect(editor.sent.some((m) => m.method === "asset.write")).toBe(false);
+  expect((await editor.state()).undo.depth).toBe(0);
+});

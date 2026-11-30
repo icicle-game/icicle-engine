@@ -25,7 +25,7 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { EDITED_APP } from "../panels.ts";
 import type { Selection } from "../selection/selection.ts";
-import type { UndoStack } from "../undo.ts";
+import type { UndoGesture, UndoStack } from "../undo.ts";
 import { type ClipData, deleteKeys, insertKeys, type KeyRef, moveKeys } from "./keys.ts";
 import {
   FPS,
@@ -104,7 +104,8 @@ type Gesture =
       readonly from: ClipData;
       readonly keys: readonly KeyRef[];
       readonly x: number;
-      moved: boolean;
+      /** Its Undo Group, once the keys move. */
+      group: Optional<UndoGesture>;
     }
   | {
       readonly kind: "box";
@@ -276,6 +277,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   function show(ref: Optional<string>) {
     if (ref === clip) return;
+    cancelTracks();
     clip = ref;
     data = undefined;
     view = undefined;
@@ -431,13 +433,17 @@ export function createTimeline(options: TimelineOptions): Timeline {
     }
   }
 
-  /** Writes `after` to the clip's file as one undoable write, inside the open Undo Group. */
-  async function commit(before: ClipData, after: ClipData) {
+  /** Writes `after` to the clip's file as one undoable write, inside `group` or the open one. */
+  async function commit(
+    before: ClipData,
+    after: ClipData,
+    group: Pick<UndoGesture, "record"> = undo,
+  ) {
     const ref = clip;
     if (!ref) return;
     data = after;
     await call("asset.write", { path: pathOf(ref), json: fileJson(after) });
-    undo.recordAction({
+    group.record({
       undo: (force) => rewrite(ref, after, before, force),
       redo: (force) => rewrite(ref, before, after, force),
     });
@@ -538,7 +544,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
       return;
     }
     if (!isSelected(key)) selected = additive ? [...selected, key] : [key];
-    if (editable()) gesture = { kind: "keys", from: data, keys: selected, x: e.x, moved: false };
+    if (editable()) {
+      gesture = { kind: "keys", from: data, keys: selected, x: e.x, group: undefined };
+    }
     rebuild();
   }
 
@@ -553,9 +561,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
       return;
     }
     if (g.kind !== "keys") return;
-    if (!g.moved && Math.abs(e.x - g.x) <= DRAG) return;
-    if (!g.moved) undo.begin((m) => m.timeline.moveKeys);
-    g.moved = true;
+    if (!g.group && Math.abs(e.x - g.x) <= DRAG) return;
+    g.group ??= undo.begin((m) => m.timeline.moveKeys, { stop: () => stopTracks(g) });
     const moved = moveKeys(g.from, g.keys, (e.x - g.x) / view.scale);
     if (data && sameJson(fileJson(moved.clip), fileJson(data))) return;
     data = moved.clip;
@@ -569,32 +576,43 @@ export function createTimeline(options: TimelineOptions): Timeline {
     const g = gesture;
     gesture = undefined;
     if (g?.kind === "box") rebuild();
-    if (g?.kind !== "keys" || !g.moved) return;
-    try {
-      if (data) await commit(g.from, data);
-    } catch {
-      // The file kept the keys where they were.
-      data = g.from;
-      rebuild();
-    } finally {
-      undo.end();
-    }
+    if (g?.kind !== "keys" || !g.group) return;
+    const to = data;
+    const written = undo.group(
+      (m) => m.timeline.moveKeys,
+      async (group) => {
+        try {
+          if (to) await commit(g.from, to, group);
+        } catch {
+          // The file kept the keys where they were.
+          data = g.from;
+          rebuild();
+        }
+      },
+    );
+    g.group.end();
+    await written;
+  }
+
+  /** Puts the keys a drag moved back where they were. */
+  function stopTracks(g: Extract<Gesture, { kind: "keys" }>) {
+    gesture = undefined;
+    data = g.from;
+    selected = g.keys;
+    previewDue = undefined;
+    // The file never changed; reading it again ends the preview of the moved keys.
+    const reloaded = call("asset.reload", { ref: clip }).catch(() => {});
+    void reloaded.then(() => {
+      reloading = true;
+      pose();
+    });
+    rebuild();
   }
 
   function cancelTracks() {
     const g = gesture;
     gesture = undefined;
-    if (g?.kind === "keys" && g.moved && clip) {
-      data = g.from;
-      selected = g.keys;
-      previewDue = undefined;
-      void undo.cancel();
-      // The file never changed; reading it again ends the preview of the moved keys.
-      void call("asset.reload", { ref: clip }).then(() => {
-        reloading = true;
-        pose();
-      });
-    }
+    if (g?.kind === "keys") void g.group?.cancel();
     rebuild();
   }
 

@@ -31,6 +31,8 @@ export interface SceneSessionOptions {
   /** Calls a method of the edited App. */
   call(method: string, params?: unknown): Promise<unknown>;
   readonly undo: UndoStack;
+  /** Cancels the gestures under way; resolves once their values are written back. */
+  readonly cancelGestures: () => Promise<void>;
   readonly selection: SelectionStore;
   toast(toast: Toast): void;
   rebuild(): void;
@@ -102,6 +104,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   };
   /** Loads a Scene into `main` in place of its World; the Undo Groups of the last one go. */
   const replace = async (params: object) => {
+    await options.cancelGestures();
     await call("scene.load", { ...params, mode: "replace" });
     undo.clear();
     selection.set(NO_SELECTION);

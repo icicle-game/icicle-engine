@@ -1,4 +1,5 @@
 import {
+  type Applied,
   type JsonObject,
   type JsonValue,
   type Nullable,
@@ -19,9 +20,11 @@ import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
 import { type FieldEdit, type Fields, MIXED, type Mixed } from "../fields/fields.ts";
+import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
+import { EDITED_APP } from "../panels.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import {
   entityRef,
@@ -30,6 +33,7 @@ import {
   selectionOf,
   withRefs,
 } from "../selection/selection.ts";
+import type { UndoGesture, UndoLabel } from "../undo.ts";
 import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
   componentTitle,
@@ -158,10 +162,14 @@ function viewOf(shape: FieldShape): {
 }
 
 export interface InspectorOptions {
-  /** Calls a method of the shown App, for reads: the edited App, or the Play App while playing. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-  /** Calls a method of the edited App, whose Asset files a Material edit writes, even while playing. */
-  readonly files: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** Calls a method of the App `appId`. */
+  readonly call: (
+    appId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ) => Promise<unknown>;
+  /** The shown App: the edited App, or the Play App while playing. */
+  readonly world: () => string;
   readonly selection: () => Selection;
   /** The Asset Path of the Active Asset while the Asset Selection changed after the Selection. */
   readonly asset: () => Optional<string>;
@@ -188,7 +196,12 @@ export interface InspectorOptions {
  * Undo Group (Play's own while playing).
  */
 export function createInspector(options: InspectorOptions) {
-  const { call, fields, rebuild } = options;
+  const { fields, rebuild } = options;
+  const call = (method: string, params: Record<string, unknown>) =>
+    options.call(options.world(), method, params);
+  /** The edited App's Asset files, which a Material edit writes even while playing. */
+  const files = (method: string, params: Record<string, unknown>) =>
+    options.call(EDITED_APP, method, params);
   let registry: Optional<CommandRegistry>;
   let schemas: Optional<Schemas>;
   let locked: Optional<Selection | { readonly asset: string }>;
@@ -204,24 +217,22 @@ export function createInspector(options: InspectorOptions) {
   const collapsed = new Set<string>();
   const openGroups = new Set<string>();
   let scaleLock = false;
-  /** The values each target had when a field's drag began, by field key. */
-  const starts = new Map<string, Map<string, unknown>>();
-  let burst = { key: "", at: Number.NEGATIVE_INFINITY, id: 0 };
   let keyBurst = 500;
+  const gestures = createFieldGestures({ now: options.now, keyBurst: () => keyBurst });
   let copied: Optional<{ readonly component: string; readonly text: string }>;
   let nameDraft: Optional<string>;
-  /** The latest ops of a drag not yet sent, and the sends under way. */
-  let pending: Optional<readonly WorldOp[]>;
+  /** The send of a drag's latest ops not yet under way, and those that are. */
+  let pending: Optional<() => Promise<void>>;
   let pumping: Optional<Promise<void>>;
 
   const context = (): Optional<CommandContext> => registry?.context("button", true);
   const materials = createMaterialFiles({
-    call: options.files,
+    call: files,
     context,
     rebuild,
     now: options.now,
   });
-  const thumbnails = createThumbnails(options.files, rebuild);
+  const thumbnails = createThumbnails(files, rebuild);
   /** The fields the last build showed, by key, for the field commands. */
   let shownFields = new Map<string, { readonly bound: Bound; readonly shape: FieldShape }>();
   /** The Asset shown, by its Asset Path; none while Entities or the Scene are. */
@@ -301,29 +312,34 @@ export function createInspector(options: InspectorOptions) {
     }
   }
 
-  /** Writes `ops` to the shown App inside the open Undo Group, telling of a failure with a Toast. */
-  const send = async (ops: readonly WorldOp[], label: (m: Messages) => string) => {
-    const ctx = context();
-    if (!ctx || ops.length === 0) return;
+  /** Writes `ops` to the App `appId` inside `group`, telling of a failure with a Toast. */
+  const send = async (
+    appId: string,
+    ops: readonly WorldOp[],
+    label: UndoLabel,
+    group: UndoGesture,
+  ) => {
+    if (ops.length === 0) return;
     try {
-      await ctx.call(ctx.world, "world.apply", { ops: withRefs(ops) });
+      const applied = await options.call(appId, "world.apply", { ops: withRefs(ops) });
+      group.record(applied as Applied);
     } catch (e) {
       stale = true;
-      ctx.toast({
+      context()?.toast({
         kind: "error",
         text: (m) => m.commands.failed({ title: label(m) }),
         detail: e instanceof Error ? e.message : String(e),
       });
     }
   };
-  /** Sends a drag's latest ops, one batch at a time. */
-  const push = (ops: readonly WorldOp[], label: (m: Messages) => string) => {
-    pending = ops;
+  /** Makes a drag's latest `batch` the next one sent, one at a time. */
+  const push = (batch: () => Promise<void>) => {
+    pending = batch;
     pumping ??= (async () => {
       while (pending) {
         const next = pending;
         pending = undefined;
-        await send(next, label);
+        await next();
       }
     })().finally(() => {
       pumping = undefined;
@@ -347,107 +363,66 @@ export function createInspector(options: InspectorOptions) {
     });
   }
 
-  /** The join key of a key step on field `key`: steps within `keyBurst` of each other share one. */
-  const burstOf = (key: string) => {
-    const at = options.now();
-    if (burst.key !== key || at - burst.at >= keyBurst) {
-      burst = { key, at, id: burst.id + 1 };
-    } else burst.at = at;
-    return `${key}#${burst.id}`;
-  };
-
   /**
-   * What a Material field's edits do: a drag previews in the running App and writes the file when
-   * it ends, any other edit writes at once; each gesture one Undo Group.
+   * A Material field's edit: a drag previews in the running App and writes the file when it ends,
+   * any other edit writes at once.
    */
-  function materialEditOf<T>(f: Bound & { owner: { id: string } }, shape: FieldShape) {
+  async function editMaterial<T>(
+    f: Bound & { owner: { id: string } },
+    shape: FieldShape,
+    e: FieldEdit<T>,
+  ): Promise<void> {
     const { show, wire } = viewOf(shape);
     const label = (m: Messages) => m.inspector.change({ field: f.label });
     const file = f.owner.id;
-    const now = () => show(valueAt(f, file)) as T;
-    const next = (from: T, e: FieldEdit<T>) =>
-      setIn(materials.doc(file), f.path, wire(e.apply(from))) as JsonObject;
-    return (e: FieldEdit<T>): Optional<Promise<void>> => {
-      const undo = context()?.undo;
-      if (!undo || !materials.doc(file)) return;
-      if (e.phase === "set" || e.phase === "step") {
-        const join = e.phase === "step" ? burstOf(f.key) : undefined;
-        return undo.group(label, () => materials.write(file, next(now(), e), label), join);
-      } else if (e.phase === "cancel") {
-        if (!starts.delete(f.key)) return;
-        void materials.revert(file).then(() => undo.cancel());
-      } else {
-        let began = starts.get(f.key);
-        if (!began) {
-          began = new Map([[file, now()]]);
-          starts.set(f.key, began);
-          undo.begin(label);
-        }
-        const doc = next(began.get(file) as T, e);
-        if (e.phase === "drag") materials.preview(file, doc);
-        else {
-          starts.delete(f.key);
-          void materials.write(file, doc, label).then(() => undo.end());
-        }
-      }
+    const undo = context()?.undo;
+    if (!undo || !materials.doc(file)) return;
+    const target: FieldTarget<T, T, JsonObject> = {
+      key: f.key,
+      label,
+      undo,
+      start: () => show(valueAt(f, file)) as T,
+      next: (from, apply) => setIn(materials.doc(file), f.path, wire(apply(from))) as JsonObject,
+      preview: (doc) => materials.preview(file, doc),
+      write: (doc, group) => materials.write(file, doc, label, group),
+      revert: () => materials.revert(file),
     };
+    return gestures.edit(target, e);
   }
 
-  /** What a field's edits do: each gesture one Undo Group, key steps in a burst joining one. */
-  function editOf<T>(bound: Bound, shape: FieldShape) {
+  /** A field's edit, of the World shown when its gesture began. */
+  async function edit<T>(bound: Bound, shape: FieldShape, e: FieldEdit<T>): Promise<void> {
     const { owner } = bound;
-    if (owner.kind === "material") return materialEditOf<T>({ ...bound, owner }, shape);
+    if (owner.kind === "material") return editMaterial({ ...bound, owner }, shape, e);
+    const ctx = context();
+    if (!ctx) return;
+    const { undo, world } = ctx;
     const f = { ...bound, owner };
     const { show, wire } = viewOf(shape);
     const label = (m: Messages) => m.inspector.change({ field: f.label });
-    const now = (id: string) => show(getIn(valuesOf(f.owner, id), f.path)) as T;
-    return (e: FieldEdit<T>): Optional<Promise<void>> => {
-      const undo = context()?.undo;
-      if (!undo) return;
-      const to = (from: (id: string) => T) => (id: string) => wire(e.apply(from(id)));
-      let done: Optional<Promise<void>>;
-      if (e.phase === "set") {
-        done = undo.group(label, () => send(opsOf(f, to(now)), label));
-      } else if (e.phase === "step") {
-        const join = burstOf(f.key);
-        void undo.group(label, () => send(opsOf(f, to(now)), label), join);
-      } else if (e.phase === "cancel") {
-        const began = starts.get(f.key);
-        starts.delete(f.key);
-        if (!began) return;
+    const target: FieldTarget<T, ReadonlyMap<string, T>, readonly WorldOp[]> = {
+      key: f.key,
+      label,
+      undo,
+      start: () =>
+        new Map(idsOf(owner).map((id) => [id, show(getIn(valuesOf(owner, id), f.path)) as T])),
+      next: (from, apply) => opsOf(f, (id) => wire(apply(from.get(id) as T))),
+      preview: (ops, group) => push(() => send(world, ops, label, group)),
+      async write(ops, group) {
         pending = undefined;
-        void (async () => {
-          await pumping;
-          await undo.cancel().catch(() => {});
-          stale = true;
-          rebuild();
-        })();
-      } else {
-        let began = starts.get(f.key);
-        if (!began) {
-          began = new Map(idsOf(f.owner).map((id) => [id, now(id)]));
-          starts.set(f.key, began);
-          undo.begin(label);
-        }
-        const from = began;
-        push(
-          opsOf(
-            f,
-            to((id) => from.get(id) as T),
-          ),
-          label,
-        );
-        if (e.phase === "end") {
-          starts.delete(f.key);
-          void (async () => {
-            await pumping;
-            undo.end();
-          })();
-        }
-      }
-      rebuild();
-      return done;
+        await pumping;
+        await send(world, ops, label, group);
+      },
+      async revert() {
+        pending = undefined;
+        await pumping;
+        stale = true;
+        rebuild();
+      },
     };
+    const done = gestures.edit(target, e);
+    rebuild();
+    return done;
   }
 
   /** One field's row, with its context menu of the field commands; a group's has none. */
@@ -479,7 +454,7 @@ export function createInspector(options: InspectorOptions) {
     };
   }
 
-  /** The control of one field: its value merged across the targets, edited through `editOf`. */
+  /** The control of one field: its value merged across the targets, edited through `edit`. */
   function fieldControl(ctx: BuildContext, f: SchemaField, owner: Owner, path: string[]): UiNode {
     const key = `${owner.id}/${path.join("/")}`;
     const bound: Bound = { key, label: f.label, owner, path, default: f.default };
@@ -487,7 +462,10 @@ export function createInspector(options: InspectorOptions) {
     const { show } = viewOf(shape);
     const value = merged(idsOf(owner).map((id) => show(valueAt(bound, id))));
     const base = { key, label: f.label };
-    const on = <T>() => editOf<T>(bound, shape);
+    const on =
+      <T>() =>
+      (e: FieldEdit<T>) =>
+        edit(bound, shape, e);
     const def = show(f.default);
     switch (shape.kind) {
       case "number":
@@ -660,10 +638,11 @@ export function createInspector(options: InspectorOptions) {
       ],
     });
     if (picked === undefined) return;
-    editOf<Nullable<string>>(f, { kind: "asset", assetKind: kind })({
-      phase: "set",
-      apply: () => picked,
-    });
+    await edit<Nullable<string>>(
+      f,
+      { kind: "asset", assetKind: kind },
+      { phase: "set", apply: () => picked },
+    );
   }
 
   function cardMenu(component: string): MenuEntry[] {
@@ -904,9 +883,9 @@ export function createInspector(options: InspectorOptions) {
                     entity,
                     components: { [VISIBILITY]: { mode } },
                   }));
-                  void ctx?.undo.group(label, async () => {
+                  void ctx?.undo.group(label, async (group) => {
                     writes++;
-                    await send(ops, label);
+                    await send(ctx.world, ops, label, group);
                     stale = true;
                   });
                 },
@@ -1130,7 +1109,9 @@ export function createInspector(options: InspectorOptions) {
           const picked = models.find((m) => m.id === e.apply(current));
           const undo = context()?.undo;
           if (e.phase === "cancel" || !picked || picked.id === current || !undo) return;
-          void undo.group(label, () => materials.write(path, withShadingModel(doc, picked), label));
+          void undo.group(label, (group) =>
+            materials.write(path, withShadingModel(doc, picked), label, group),
+          );
         },
       }),
       ...schemaFields(properties.params ?? {}).map((f) =>
@@ -1520,12 +1501,11 @@ export function createInspector(options: InspectorOptions) {
           const snippet = text ?? (copied?.component === component ? copied.text : undefined);
           if (snippet === undefined) throw new Error(`No values of ${component} were copied.`);
           writes++;
-          const result = (await ctx.call(ctx.world, "scene.paste_components", {
+          await ctx.call(ctx.world, "scene.paste_components", {
             entities: having(component).map(entityRef),
             text: snippet,
             components: [component],
-          })) as { inverse: readonly WorldOp[] };
-          ctx.undo.record(result);
+          });
           stale = true;
           rebuild();
         },
@@ -1558,7 +1538,7 @@ export function createInspector(options: InspectorOptions) {
           const f = fieldOf(field);
           if (!f) return undefined;
           const value = viewOf(f.shape).show(f.bound.default);
-          await editOf(f.bound, f.shape)({ phase: "set", apply: () => value });
+          await edit(f.bound, f.shape, { phase: "set", apply: () => value });
           return undefined;
         },
       });
@@ -1585,7 +1565,7 @@ export function createInspector(options: InspectorOptions) {
           if (!f) return undefined;
           const pasted = text ?? (await options.surface()?.controller.paste()) ?? "";
           const value = parsed(f.shape, f.bound.label, pasted);
-          await editOf(f.bound, f.shape)({ phase: "set", apply: () => value });
+          await edit(f.bound, f.shape, { phase: "set", apply: () => value });
           return undefined;
         },
       });

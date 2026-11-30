@@ -31,9 +31,12 @@ async function stackOnMain() {
   let sets = 0;
   /** Each batch the stack wrote. */
   const sent: (readonly WorldOp[])[] = [];
+  /** What the stack's batches wait for. */
+  let held: Promise<void> = Promise.resolve();
   const stack = createUndoStack({
-    apply(ops) {
+    async apply(ops) {
       sent.push(ops);
+      await held;
       return editor.call("world.apply", { ops });
     },
     selection: {
@@ -46,10 +49,10 @@ async function stackOnMain() {
       },
     },
   });
+  /** A write of the Editor the caller records. */
+  const unrecorded = (...ops: WorldOp[]) => editor.call("world.apply", { ops });
   /** A write of the Editor inside the open Undo Group. */
-  const write = async (...ops: WorldOp[]) => {
-    stack.record(await editor.call("world.apply", { ops }));
-  };
+  const write = async (...ops: WorldOp[]) => stack.record(await unrecorded(...ops));
   const x = async (sceneId: string) => {
     const { components } = await agent.call("world.get_components", { entity: sceneId });
     return (components["icicle.Transform"] as { translation: number[] }).translation[0];
@@ -63,6 +66,13 @@ async function stackOnMain() {
     stack,
     sent,
     write,
+    unrecorded,
+    /** Makes the stack's batches wait until the function it answers is called. */
+    hold() {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held = promise;
+      return resolve;
+    },
     agent,
     x,
     exists,
@@ -115,9 +125,9 @@ test("a drag is one Undo Group whose undo is one write from the last frame's val
   await stack.group(label("Create"), () =>
     write({ op: "spawn", sceneId: "a", components: { "icicle.Transform": {} } }),
   );
-  stack.begin(label("Move"));
+  const drag = stack.begin(label("Move"));
   for (const at of [1, 2, 2, 3]) await write(move("a", at));
-  stack.end();
+  drag.end();
   expect(stack.depth).toBe(2);
 
   sent.length = 0;
@@ -150,15 +160,17 @@ test("a group begun with the join key of the last group, still on top, joins it;
   expect(stack.depth).toBe(3);
 });
 
-test("a cancelled drag puts back the values it started from and leaves no Undo Group", async () => {
-  const { stack, write, x } = await stackOnMain();
+test("a cancelled drag puts back the values and the Selection it started from and leaves no Undo Group", async () => {
+  const { stack, write, x, selection } = await stackOnMain();
   await stack.group(label("Create"), () =>
     write({ op: "spawn", sceneId: "a", components: { "icicle.Transform": {} } }),
   );
-  stack.begin(label("Move"));
+  selection.set(["a"]);
+  const drag = stack.begin(label("Move"));
   for (const at of [1, 2]) await write(move("a", at));
-  await stack.cancel();
-  expect(await x("a")).toBe(0);
+  selection.set(["copy"]);
+  await drag.cancel();
+  expect([await x("a"), selection.get()]).toEqual([0, ["a"]]);
   expect(stack.depth).toBe(1);
   expect(stack.undoLabel?.(enUS)).toBe("Create");
 });
@@ -244,7 +256,7 @@ test("a group of only writes outside the World, such as of an Asset file, leaves
   const saved = stack.position;
   selection.set(["a"]);
   await stack.group(label("Change Roughness"), () =>
-    stack.recordAction({ undo: async () => {}, redo: async () => {} }),
+    stack.record({ undo: async () => {}, redo: async () => {} }),
   );
   expect(stack.position).toBe(saved);
   await stack.undo();
@@ -263,7 +275,7 @@ test("a write outside the World joins the group as an action: undo runs its undo
   let fail = false;
   await stack.group(label("Move Keys"), async () => {
     await write(move("a", 1));
-    stack.recordAction({
+    stack.record({
       async undo(force) {
         ran.push(`undo force=${force} world x=${await x("a")}`);
         if (fail) throw new Error("The file changed.");
@@ -291,11 +303,181 @@ test("a write outside the World joins the group as an action: undo runs its undo
   // A group of only actions sends the World nothing.
   const batches = sent.length;
   await stack.group(label("Delete Keys"), () =>
-    stack.recordAction({ undo: async () => void ran.push("u"), redo: async () => {} }),
+    stack.record({ undo: async () => void ran.push("u"), redo: async () => {} }),
   );
   await stack.undo();
   expect([sent.length, ran.at(-1)]).toEqual([batches, "u"]);
   // An action outside any group is not undoable.
-  stack.recordAction({ undo: async () => {}, redo: async () => {} });
+  stack.record({ undo: async () => {}, redo: async () => {} });
   expect(stack.undoLabel?.(enUS)).toBe("Move Keys");
+});
+
+/** A stack on an App with the Entity `a` at 0, and nothing to undo. */
+async function withA() {
+  const s = await stackOnMain();
+  await s.unrecorded({ op: "spawn", sceneId: "a", components: { "icicle.Transform": {} } });
+  return s;
+}
+const gesture = { stop: () => {} };
+
+test("a gesture's group outlasts a command run beside it, and closes once however often it ends", async () => {
+  const { stack, unrecorded, x } = await withA();
+  const drag = stack.begin(label("Move"), gesture);
+  await stack.group(label("Play"), () => {});
+  expect(stack.depth).toBe(0);
+  drag.record(await unrecorded(move("a", 1)));
+  drag.end();
+  drag.end();
+  expect([stack.depth, stack.undoLabel?.(enUS)]).toEqual([1, "Move"]);
+  // Its group is closed: it neither adds to it nor takes it back.
+  drag.record(await unrecorded(move("a", 2)));
+  await drag.cancel();
+  expect([stack.depth, await x("a")]).toEqual([1, 2]);
+});
+
+test("cancelling a stack's gestures stops each, waits for the writes under way and takes them back, while a new gesture begins", async () => {
+  const { stack, unrecorded, x } = await withA();
+  let stopped = 0;
+  const sending = Promise.withResolvers<void>();
+  const drag = stack.begin(label("Move"), {
+    stop() {
+      stopped++;
+      return sending.promise;
+    },
+  });
+  drag.record(await unrecorded(move("a", 1)));
+  const cancelled = stack.cancel();
+  expect(stopped).toBe(1);
+  const next = stack.begin(label("Create"), gesture);
+  next.record(await unrecorded({ op: "spawn", sceneId: "b", components: {} }));
+  drag.record(await unrecorded(move("a", 2)));
+  sending.resolve();
+  await cancelled;
+  expect(await x("a")).toBe(0);
+  drag.end();
+  await drag.cancel();
+  expect([stack.depth, stopped]).toEqual([0, 1]);
+  next.end();
+  expect([stack.depth, stack.undoLabel?.(enUS)]).toEqual([1, "Create"]);
+});
+
+test("cancelling a stack's gestures leaves a command under way its group, and what it writes after a cancelled gesture is undoable", async () => {
+  const { stack, write, x } = await withA();
+  await stack.group(label("Play"), async () => {
+    await write(move("a", 1));
+    await stack.cancel();
+    expect(await x("a")).toBe(1);
+    const drag = stack.begin(label("Move"), gesture);
+    await write(move("a", 2));
+    await stack.cancel();
+    drag.end();
+    await write(move("a", 5));
+  });
+  expect([stack.depth, stack.undoLabel?.(enUS)]).toEqual([1, "Play"]);
+});
+
+test("a cancelled gesture whose values another client changed stays on the stack, so the Scene still counts as changed", async () => {
+  const { stack, unrecorded, agent, x } = await withA();
+  const position = stack.position;
+  const drag = stack.begin(label("Move"), gesture);
+  drag.record(await unrecorded(move("a", 1)));
+  await agent.call("world.apply", { ops: [move("a", 7)] });
+  await drag.cancel();
+  expect([await x("a"), stack.depth]).toEqual([7, 1]);
+  expect(stack.position).not.toBe(position);
+  await stack.undo(true);
+  expect(await x("a")).toBe(0);
+});
+
+test("clear stops the gestures under way without writing anything back, and no write of theirs lands on the stack after", async () => {
+  const { stack, unrecorded, sent } = await withA();
+  let stopped = 0;
+  const drag = stack.begin(label("Move"), { stop: () => void stopped++ });
+  drag.record(await unrecorded(move("a", 1)));
+  stack.clear();
+  drag.record(await unrecorded(move("a", 2)));
+  drag.end();
+  await drag.cancel();
+  expect([stopped, sent.length, stack.depth]).toEqual([1, 0, 0]);
+  await stack.group(label("Move"), async () => stack.record(await unrecorded(move("a", 3))));
+  expect(stack.depth).toBe(1);
+});
+
+test("a clear while a cancelled gesture waits for its writes drops what it would write back", async () => {
+  const { stack, unrecorded, sent } = await withA();
+  const sending = Promise.withResolvers<void>();
+  const drag = stack.begin(label("Move"), { stop: () => sending.promise });
+  drag.record(await unrecorded(move("a", 1)));
+  const cancelled = drag.cancel();
+  stack.clear();
+  sending.resolve();
+  await cancelled;
+  expect([sent.length, stack.depth]).toEqual([0, 0]);
+});
+
+test("an undo asked while another is under way undoes the group before it, never the same one twice", async () => {
+  const { stack, write, sent, hold, x } = await withA();
+  for (const at of [1, 2, 3]) {
+    await stack.group(label(`Move ${at}`), () => write(move("a", at)));
+  }
+  const go = hold();
+  const undone = [stack.undo(), stack.undo(), stack.redo()];
+  go();
+  expect((await Promise.all(undone)).map((l) => l?.(enUS))).toEqual(["Move 3", "Move 2", "Move 2"]);
+  expect([sent.length, stack.depth, await x("a")]).toEqual([3, 2, 2]);
+});
+
+test("a group that closes while an undo is under way goes on the stack after it and never joins the one undone", async () => {
+  const { stack, write, hold } = await withA();
+  await stack.group(label("Move"), () => write(move("a", 1)), "a");
+  const go = hold();
+  const undone = stack.undo();
+  await Promise.resolve();
+  await stack.group(
+    label("Create"),
+    () => write({ op: "spawn", sceneId: "b", components: {} }),
+    "a",
+  );
+  go();
+  await undone;
+  await stack.cancel();
+  expect([stack.depth, stack.undoLabel?.(enUS), stack.canRedo]).toEqual([1, "Create", false]);
+});
+
+test("a stack with another for its file writes keeps those there: a gesture ends and is cancelled on both", async () => {
+  const main = await withA();
+  const play = createUndoStack({
+    apply: () => Promise.reject(new Error("The Play App is gone.")),
+    selection: { current: NO_SELECTION, set: () => {} },
+    files: main.stack,
+  });
+  const ran: string[] = [];
+  const action = (name: string) => ({
+    undo: async () => void ran.push(`undo ${name}`),
+    redo: async () => {},
+  });
+  const kept = play.begin(label("Change Roughness"), gesture);
+  kept.record(action("kept"));
+  kept.end();
+  expect([play.depth, main.stack.depth]).toEqual([0, 1]);
+
+  const dropped = play.begin(label("Change Roughness"), gesture);
+  dropped.record(action("dropped"));
+  await play.cancel();
+  dropped.end();
+  expect([ran, main.stack.depth]).toEqual([["undo dropped"], 1]);
+});
+
+test("after a clear, undos work on though one before it never got its answer", async () => {
+  const { stack, write, hold, x } = await withA();
+  await stack.group(label("Move"), () => write(move("a", 1)));
+  hold();
+  void stack.undo();
+  await Promise.resolve();
+  stack.clear();
+  hold()();
+  await stack.group(label("Move"), () => write(move("a", 2)));
+  expect((await stack.undo())?.(enUS)).toBe("Move");
+  await stack.cancel();
+  expect(await x("a")).toBe(1);
 });

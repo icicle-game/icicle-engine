@@ -1,4 +1,4 @@
-import type { JsonObject } from "@icicle-engine/core";
+import type { JsonObject, Optional } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { projectsEditor } from "./projects.fixture.ts";
 import type { EditorUiNode } from "./protocol.ts";
@@ -378,4 +378,35 @@ test("the window's Close button quits at once without changes; with them it asks
   await clean.frames();
   await clean.click(await clean.find("button", "Close"));
   expect(sent).toEqual([{ action: "close" }]);
+});
+
+test("another Project opened during a drag cancels it, and the pointer still held drags nothing in that one", async () => {
+  const h = await projectsEditor({ open: "/work/my-game" });
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  const { rect } = await h.find("slider", "Position X");
+  const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const input = async (...events: object[]) => {
+    await h.agent.call("editor.input", { events: events as never });
+    await h.frames(4);
+  };
+  const cube = async () => {
+    const read = await h.main()?.call("world.get_components", { entity: "cube" });
+    const transform = read?.components["icicle.Transform"] as Optional<{ translation: number[] }>;
+    return transform?.translation[0];
+  };
+  await input({ kind: "pointer", phase: "down", x, y });
+  await input({ kind: "pointer", phase: "move", x: x + 10, y, buttons: 1 });
+  await input({ kind: "pointer", phase: "move", x: x + 60, y, dx: 50, dy: 0, buttons: 1 });
+  expect(await cube()).not.toBe(0);
+  await h.run("project.open", { path: "/work/other" });
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(4);
+  await input(
+    { kind: "pointer", phase: "move", x: x + 90, y, dx: 30, dy: 0, buttons: 1 },
+    { kind: "pointer", phase: "up", x: x + 90, y },
+  );
+  expect([await cube(), (await h.state()).undo.depth]).toEqual([0, 0]);
+  await h.run("entity.create-empty");
+  expect((await h.state()).undo.depth).toBe(1);
 });

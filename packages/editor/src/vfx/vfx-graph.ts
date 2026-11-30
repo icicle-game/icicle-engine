@@ -36,6 +36,7 @@ import type {
 } from "../commands/registry.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { FieldEdit, Fields } from "../fields/fields.ts";
+import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
 import type { NumberSpec } from "../fields/number.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
@@ -47,7 +48,7 @@ import {
   type Selection,
   selectionOf,
 } from "../selection/selection.ts";
-import type { UndoLabel, UndoStack } from "../undo.ts";
+import type { UndoGesture, UndoLabel, UndoStack } from "../undo.ts";
 import { chromeButton, chromeGroup } from "../viewport/viewport.ts";
 import {
   autoPosition,
@@ -489,14 +490,16 @@ export function createVfxGraph(options: VfxGraphOptions) {
   /** Preview and write calls in order; a preview waiting its turn takes the newest document. */
   let chain: Promise<unknown> = Promise.resolve();
   let nextPreview: Optional<JsonObject>;
-  /** The field a drag edits, and the value it began with. */
-  let dragging: Optional<{ readonly key: string; readonly start: unknown }>;
-  let burst = { key: "", at: Number.NEGATIVE_INFINITY, id: 0 };
   let tokens: Optional<DesignTokens>;
+  const gestures = createFieldGestures({
+    now: options.now,
+    keyBurst: () => tokens?.motion.delay.keyBurst ?? 500,
+  });
   let registry: Optional<CommandRegistry>;
 
   /** Forgets the open asset and reads where the Project's nodes were moved to. */
   async function loadPlaces() {
+    void gestures.cancel();
     open = undefined;
     views.clear();
     selection = NO_SELECTION;
@@ -538,11 +541,12 @@ export function createVfxGraph(options: VfxGraphOptions) {
       rebuild();
     };
     void show(after)();
-    undo.recordAction({ undo: show(before), redo: show(after) });
+    undo.record({ undo: show(before), redo: show(after) });
   }
 
   function load(path: string) {
     if (open?.path === path && open.error === undefined) return;
+    void gestures.cancel();
     const ref = `icicle.vfx:${path}`;
     const opened: Open = {
       path,
@@ -570,7 +574,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
   function poll() {
     const asset = open;
     if (!asset || asset.polling) return;
-    const idle = gesture === undefined && dragging === undefined && writing === 0;
+    const idle = gesture === undefined && !gestures.active && writing === 0;
     if (asset.doc !== undefined && (!idle || options.now() - asset.polledAt < POLL)) return;
     asset.polling = true;
     asset.polledAt = options.now();
@@ -592,7 +596,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
           rebuild();
           return;
         }
-        const busy = gesture !== undefined || dragging !== undefined || writing > 0;
+        const busy = gesture !== undefined || gestures.active || writing > 0;
         if (info.state !== "ready" || info.generation === asset.generation || busy) return;
         asset.generation = info.generation;
         asset.doc = asset.file = info.details as JsonObject;
@@ -621,8 +625,11 @@ export function createVfxGraph(options: VfxGraphOptions) {
     });
   }
 
-  /** Writes `next` as the asset's file, inside the open Undo Group; a failure puts back the file's. */
-  async function commit(next: JsonObject): Promise<void> {
+  /** Writes `next` as the asset's file, inside `group` or the open one; a failure puts back the file's. */
+  async function commit(
+    next: JsonObject,
+    group: Pick<UndoGesture, "record"> = undo,
+  ): Promise<void> {
     const asset = open;
     if (!asset?.file) return;
     const before = asset.file;
@@ -634,7 +641,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     chain = written.catch(() => {});
     try {
       let held = await written;
-      undo.recordAction({
+      group.record({
         undo: async (force) => {
           held = await rewrite(asset.path, force ? undefined : held, before);
         },
@@ -672,43 +679,35 @@ export function createVfxGraph(options: VfxGraphOptions) {
     return read();
   }
 
-  /** What a field's edits do: a whole edit or a drag one Undo Group, key steps in a burst one. */
-  function editOf<T>(
+  /** A field's edit: a drag previews, and writes the file when it ends. */
+  async function edit<T>(
     key: string,
-    current: () => T,
+    start: () => T,
     set: (v: T) => JsonObject,
     label: UndoLabel,
-  ): (e: FieldEdit<T>) => void {
-    return (e: FieldEdit<T>) => {
-      if (!open?.file) return;
-      if (e.phase === "set") {
-        void undo.group(label, () => commit(set(e.apply(current()))));
-      } else if (e.phase === "step") {
-        const now = options.now();
-        const window = tokens?.motion.delay.keyBurst ?? 500;
-        if (burst.key !== key || now - burst.at >= window)
-          burst = { key, at: now, id: burst.id + 1 };
-        else burst.at = now;
-        void undo.group(label, () => commit(set(e.apply(current()))), `${key}#${burst.id}`);
-      } else if (e.phase === "cancel") {
-        if (dragging?.key !== key) return;
-        dragging = undefined;
-        preview(open.file);
-        void undo.cancel();
-      } else {
-        if (dragging?.key !== key) {
-          dragging = { key, start: current() };
-          undo.begin(label);
-        }
-        const next = set(e.apply(dragging.start as T));
-        if (e.phase === "drag") preview(next);
-        else {
-          dragging = undefined;
-          void commit(next).finally(() => undo.end());
-        }
-      }
-      rebuild();
+    e: FieldEdit<T>,
+  ): Promise<void> {
+    if (!open?.file) return;
+    const target: FieldTarget<T, T, JsonObject> = {
+      key,
+      label,
+      undo,
+      start,
+      next: (from, apply) => set(apply(from)),
+      preview,
+      write: commit,
+      async revert() {
+        if (open?.file) preview(open.file);
+        // What main holds is the drag's until it has the file again, so it is not read before.
+        writing++;
+        await chain;
+        writing--;
+        rebuild();
+      },
     };
+    const done = gestures.edit(target, e);
+    rebuild();
+    return done;
   }
 
   // ---- Building ----
@@ -1302,13 +1301,13 @@ export function createVfxGraph(options: VfxGraphOptions) {
         else
           void undo.group(
             (m) => m.vfx.connect,
-            () => commit(connected(base, g.from, target)),
+            (group) => commit(connected(base, g.from, target), group),
           );
       } else if (!target && g.detach !== undefined) {
         const detach = g.detach;
         void undo.group(
           (m) => m.vfx.disconnect,
-          () => commit(disconnected(doc, detach)),
+          (group) => commit(disconnected(doc, detach), group),
         );
       }
     }
@@ -1420,13 +1419,16 @@ export function createVfxGraph(options: VfxGraphOptions) {
     const key = `vfx/${slot.i}/${where.join(".")}`;
     const value = read(slot);
     const undoLabel = (m: Messages) => m.inspector.change({ field: m.vfxParams[param.key] });
-    const edit = <T>() =>
-      editOf<T>(
-        key,
-        () => read(slot) as T,
-        (v) => written(slot, v),
-        undoLabel,
-      );
+    const onEdit =
+      <T>() =>
+      (e: FieldEdit<T>) =>
+        edit(
+          key,
+          () => read(slot) as T,
+          (v: T) => written(slot, v),
+          undoLabel,
+          e,
+        );
     const number = param.number && { number: param.number };
     switch (param.kind) {
       case "number":
@@ -1435,40 +1437,40 @@ export function createVfxGraph(options: VfxGraphOptions) {
           label,
           ...number,
           value: Number(value ?? 0),
-          onEdit: edit(),
+          onEdit: onEdit(),
         });
       case "vector": {
         const size = param.size ?? 3;
         const v = Array.isArray(value) ? value.map(Number) : Array<number>(size).fill(0);
-        return fields.vector(ctx, { key, label, ...number, value: v, onEdit: edit() });
+        return fields.vector(ctx, { key, label, ...number, value: v, onEdit: onEdit() });
       }
       case "color": {
         const [r = 1, g = 1, b = 1, a = 1] = Array.isArray(value) ? value.map(Number) : [];
-        return fields.color(ctx, { key, label, value: [r, g, b, a], onEdit: edit() });
+        return fields.color(ctx, { key, label, value: [r, g, b, a], onEdit: onEdit() });
       }
       case "toggle":
-        return fields.checkbox(ctx, { key, label, value: value === true, onEdit: edit() });
+        return fields.checkbox(ctx, { key, label, value: value === true, onEdit: onEdit() });
       case "choice":
         return fields.dropdown(ctx, {
           key,
           label,
           value: String(value ?? ""),
           options: (param.options ?? []).map((o) => ({ value: o, label: o })),
-          onEdit: edit(),
+          onEdit: onEdit(),
         });
       case "text":
-        return fields.text(ctx, { key, label, value: String(value ?? ""), onEdit: edit() });
+        return fields.text(ctx, { key, label, value: String(value ?? ""), onEdit: onEdit() });
       case "asset": {
         const ref = typeof value === "string" && value !== "" ? value : null;
-        const onEdit = edit<Nullable<string>>();
+        const pick = onEdit<Nullable<string>>();
         // The runtime reads an empty reference as none.
-        const set = (to: Nullable<string>) => onEdit({ phase: "set", apply: () => to ?? "" });
+        const set = (to: Nullable<string>) => pick({ phase: "set", apply: () => to ?? "" });
         return fields.asset(ctx, {
           key,
           label,
           value: ref,
           text: ref ? assetText(ref) : ctx.msg.inspector.none,
-          onEdit,
+          onEdit: pick,
           onPick: () => void pickAsset(param.assetKind ?? "", ref, set),
         });
       }
@@ -1501,7 +1503,9 @@ export function createVfxGraph(options: VfxGraphOptions) {
     const list = param.list as NonNullable<Param["list"]>;
     const items = itemsOf(i, param.path);
     const write = (label: (m: Messages) => string, next: JsonValue[]) =>
-      void undo.group(label, () => commit(withParam(open?.file ?? {}, i, param.path, next)));
+      void undo.group(label, (group) =>
+        commit(withParam(open?.file ?? {}, i, param.path, next), group),
+      );
     const listButton = (key: string, glyph: IconName, name: string, press: () => void): UiNode => ({
       key,
       role: "button",

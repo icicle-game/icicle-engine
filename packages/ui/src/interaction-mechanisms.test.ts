@@ -270,6 +270,50 @@ describe("pointer events", () => {
     expect(ctrl.state.capturedId).toBeNull();
   });
 
+  test("cancelGesture cancels what Esc would: a captured gesture, but nothing without one", () => {
+    const log: string[] = [];
+    const { tree, send, ctrl } = setup({
+      key: "root",
+      children: [
+        {
+          key: "field",
+          role: "slider",
+          style: abs(0, 0, 50, 10),
+          interactive: true,
+          onPointerCancel: () => log.push("cancel"),
+          onPointerUp: () => log.push("up"),
+        },
+      ],
+    });
+    expect(ctrl.cancelGesture(tree)).toBe(false);
+    send(pointer("down", 5, 5));
+    expect(ctrl.cancelGesture(tree)).toBe(true);
+    send(pointer("move", 9, 5, { buttons: 1 }), pointer("up", 9, 5));
+    expect(log).toEqual(["cancel"]);
+    expect(ctrl.state.capturedId).toBeNull();
+  });
+
+  test("a release the window never saw ends the captured gesture at the next event, as its release would", () => {
+    const log: string[] = [];
+    const { send } = setup({
+      key: "root",
+      children: [
+        {
+          key: "field",
+          role: "slider",
+          style: abs(0, 0, 50, 10),
+          onPointerDown: () => log.push("down"),
+          onPointerUp: () => log.push("up"),
+          onClick: () => log.push("click"),
+        },
+      ],
+    });
+    send(pointer("down", 5, 5), pointer("move", 90, 90));
+    expect(log).toEqual(["down", "up"]);
+    send(pointer("down", 5, 5), pointer("down", 6, 5));
+    expect(log).toEqual(["down", "up", "down", "up", "down"]);
+  });
+
   test("another button pressed during a captured gesture reaches the capturing node, which keeps the capture", () => {
     const log: string[] = [];
     const { send, ctrl } = setup({

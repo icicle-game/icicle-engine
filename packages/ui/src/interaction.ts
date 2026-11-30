@@ -792,6 +792,20 @@ export class UiInteractionController {
     }
   }
 
+  /**
+   * Cancels the drag or the captured gesture under way, as Esc does: a captured node's
+   * `onPointerCancel` puts things back. Answers whether there was one.
+   */
+  cancelGesture(tree: UiTree): boolean {
+    if (this.#drag) this.#endDrag(tree);
+    else if (this.#capturedId !== null) {
+      const captured = tree.findNode(this.#capturedId);
+      this.#release();
+      captured?.onPointerCancel?.();
+    } else return false;
+    return true;
+  }
+
   #release(): void {
     this.#capturedId = null;
     this.#activeId = null;
@@ -825,7 +839,7 @@ export class UiInteractionController {
         e.phase === "down" && (e.button === this.#press?.button || (e.buttons & held) === 0);
       if ((e.phase === "move" && e.buttons === 0) || again) {
         // Released outside the window, such as after a window manager drag took over.
-        this.#release();
+        this.#letGo(tree);
       } else return this.#capturedPointer(tree, e);
     }
 
@@ -1078,10 +1092,15 @@ export class UiInteractionController {
   #blurWindow(tree: UiTree): void {
     for (const o of [...this.#overlays(tree)].reverse()) o.node.portal?.onDismiss?.("blur");
     if (this.#drag) this.#endDrag(tree);
+    this.#scrollbarDrag = undefined;
+    this.#letGo(tree);
+  }
+
+  /** Ends a captured gesture where the pointer last was, as its release would, without a click. */
+  #letGo(tree: UiTree): void {
     const captured = this.#capturedId === null ? undefined : tree.findLayout(this.#capturedId);
     const press = this.#press;
     this.#release();
-    this.#scrollbarDrag = undefined;
     if (captured) {
       captured.node.onPointerUp?.({
         nodeId: captured.id,
@@ -1465,18 +1484,7 @@ export class UiInteractionController {
     this.#hideTooltip("dismiss");
     const chord = formatChord(e.key, e.code, e.modifiers);
 
-    if (e.key === "Escape") {
-      if (this.#drag) {
-        this.#endDrag(tree);
-        return true;
-      }
-      if (this.#capturedId !== null) {
-        const captured = tree.findNode(this.#capturedId);
-        this.#release();
-        captured?.onPointerCancel?.();
-        return true;
-      }
-    }
+    if (e.key === "Escape" && this.cancelGesture(tree)) return true;
     const overlays = this.#overlays(tree);
     if (e.key === "Escape" && overlays.length > 0 && !this.#imeComposing) {
       overlays[overlays.length - 1]?.node.portal?.onDismiss?.("escape");
