@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { type AssetManifest, endsIn, NotFoundError, parseAssetManifest } from "./asset.ts";
-import { isAssetId, withoutAssetId } from "./asset-id.ts";
+import { isAssetId, isPassedOver, withoutAssetId } from "./asset-id.ts";
 import { assetIdsSeenFile, createAssetIndex } from "./asset-index.ts";
 import { assetPath } from "./asset-ref.ts";
 import { scriptExtensions } from "./code-kinds.ts";
@@ -43,7 +43,7 @@ const fileRef = (kind: string, endings: readonly string[], like: string) =>
     return undefined;
   });
 
-/** A directory in the Project, as Asset Paths under it start: no `.`, `..`, `\\` or trailing `/`. */
+/** A directory in the Project, as Asset Paths under it start: no `.`, `..`, `\\` or trailing `/`, where Assets are found. */
 const mountedDir = (what: string, like: string) =>
   schema.raw<string>({ type: "string" }, (value, path) => {
     let canonical: Optional<string>;
@@ -52,7 +52,10 @@ const mountedDir = (what: string, like: string) =>
     } catch {
       // No path: told of below.
     }
-    return canonical !== undefined && canonical === value && !value.startsWith("@")
+    return canonical !== undefined &&
+      canonical === value &&
+      !value.startsWith("@") &&
+      !value.split("/").some(isPassedOver)
       ? undefined
       : { path, message: `must be ${what}: a directory in the Project, like "${like}"` };
   });
@@ -90,7 +93,11 @@ export function parseProjectManifest(json: unknown): ProjectManifest {
     throw new IcicleError("icicle.invalid_input", message, { path: mismatch.path });
   }
   const manifest = json as ProjectManifest;
-  const [assets, code] = projectDirs(manifest).map((dir) => `${dir}/`) as [string, string];
+  const [assets, code] = projectDirs(manifest).map((dir) => `${dir}/`.toLowerCase()) as [
+    string,
+    string,
+  ];
+  // In any letter case, as file systems may take them for one.
   if (assets.startsWith(code) || code.startsWith(assets)) {
     const message = 'Invalid Project Manifest: "code" must be a directory apart from "assets".';
     throw new IcicleError("icicle.invalid_input", message, { path: "code" });
