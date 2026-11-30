@@ -1,4 +1,4 @@
-import type { EntityRef, JsonValue, Optional } from "@icicle-engine/core";
+import type { JsonValue, Optional } from "@icicle-engine/core";
 import type { DesignTokens, UiDrag, UiDrop, UiNode } from "@icicle-engine/ui";
 import type { CommandOutcome } from "../commands/registry.ts";
 import type { UndoStack } from "../undo.ts";
@@ -14,8 +14,6 @@ import { assetsOf, entitiesOf, entitiesPayload } from "./payloads.ts";
 export interface HierarchyDndOptions {
   /** The rows shown, in Hierarchy order. */
   readonly rows: () => readonly DropRow[];
-  /** The Entity of a row's id, as the protocol names it. */
-  readonly ref: (id: string) => EntityRef;
   /** Where window point `at` is over the rows; nothing outside them. */
   readonly pointer: (at: readonly [number, number]) => Optional<DropPointer>;
   /** The Selection's Scene Ids in Hierarchy order. */
@@ -85,9 +83,8 @@ export function hierarchyDnd(options: HierarchyDndOptions): HierarchyDnd {
         const entities = entitiesOf(payload);
         const drop = dropAt(entities?.sceneIds ?? [], at);
         if (!drop) return;
-        const before =
-          drop.kind === "line" && drop.before !== null ? options.ref(drop.before) : null;
-        const parent = drop.parent === null ? null : options.ref(drop.parent);
+        const before = drop.kind === "line" ? drop.before : null;
+        const { parent } = drop;
         if (entities) {
           const keepWorldTransform = !options.shift();
           const move = () => options.run("entity.move-to", { parent, before, keepWorldTransform });

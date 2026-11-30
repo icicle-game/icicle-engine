@@ -949,6 +949,31 @@ test("Shift at the start of a Gizmo drag duplicates the Selection and drags the 
   expect((await agent.call("editor.state")).selection.entities).toEqual(["cube"]);
 });
 
+test("a Shift drag of an Entity without a Scene Id drags its copy, selected by its number", async () => {
+  const { agent, mainClient, input, frame } = await cubeSelected();
+  const { entity } = await mainClient.call("world.get_components", { entity: "cube" });
+  await mainClient.call("world.remove_components", { entity, components: ["icicle.SceneId"] });
+  await agent.call("editor.run_command", {
+    id: "selection.set",
+    args: { entities: [`#${entity}`] },
+  });
+  await frame();
+  await frame();
+  const shift = { modifiers: InputModifier.Shift };
+  await input(pointer("down", [cubeAt[0] + 60, cubeAt[1]], shift));
+  await input(pointer("move", [cubeAt[0] + 160, cubeAt[1]], { buttons: 1, ...shift }));
+  await input(pointer("up", [cubeAt[0] + 160, cubeAt[1]], shift));
+  await frame();
+  await frame();
+  const { entities } = await mainClient.call("world.query", { with: ["icicle.Transform"] });
+  const xs = entities.map(({ components }) =>
+    (components["icicle.Transform"] as { translation: number[] }).translation[0]?.toFixed(2),
+  );
+  expect(xs.sort()).toEqual(["0.00", (100 * METERS_PER_PIXEL).toFixed(2)]);
+  const copy = entities.find((e) => e.entity !== entity)?.entity;
+  expect((await agent.call("editor.state")).selection.entities).toEqual([`#${copy}`]);
+});
+
 test("Esc during a Shift drag takes the copy back and keeps the Selection", async () => {
   const { agent, mainClient, input, frame } = await cubeSelected();
   const shift = { modifiers: InputModifier.Shift };

@@ -18,13 +18,7 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
-import {
-  entityRef,
-  NO_SELECTION,
-  type Selection,
-  selectionOf,
-  withRefs,
-} from "../selection/selection.ts";
+import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
 import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
@@ -268,14 +262,14 @@ export function createInspector(options: InspectorOptions) {
     stale = false;
     const since = writes;
     try {
-      const read = (await app.once("registry.schema")) as Schemas;
+      const read = await app.once("registry.schema");
       if (sel.ids.length === 0) {
         const { resources: values } = await app.call("world.get_resources", {});
         if (since === writes) resources = values as Values;
       } else {
         const read = await Promise.all(
           sel.ids.map((id) =>
-            app.call("world.get_components", { entity: entityRef(id) }).then(
+            app.call("world.get_components", { entity: id }).then(
               (r) => [id, r.components as Values] as const,
               () => undefined,
             ),
@@ -303,7 +297,7 @@ export function createInspector(options: InspectorOptions) {
   ) => {
     if (ops.length === 0) return;
     try {
-      group.record(await app.call("world.apply", { ops: withRefs(ops) }));
+      group.record(await app.call("world.apply", { ops }));
     } catch (e) {
       stale = true;
       context()?.toast({
@@ -1171,7 +1165,7 @@ export function createInspector(options: InspectorOptions) {
   /** Writes `ops` as part of a command's run, then reads the targets again. */
   const applied = async (ctx: CommandContext, ops: readonly WorldOp[]): Promise<undefined> => {
     writes++;
-    if (ops.length > 0) await ctx.call(ctx.world, "world.apply", { ops: withRefs(ops) });
+    if (ops.length > 0) await ctx.call(ctx.world, "world.apply", { ops });
     stale = true;
     rebuild();
     return undefined;
@@ -1456,10 +1450,10 @@ export function createInspector(options: InspectorOptions) {
           const { ids, active } = target();
           const entity = active ?? ids[0];
           if (entity === undefined) throw new Error("Nothing is selected to copy a Component of.");
-          const { text } = (await ctx.call(ctx.world, "scene.copy_components", {
-            entity: entityRef(entity),
+          const { text } = await ctx.call(ctx.world, "scene.copy_components", {
+            entity,
             components: [component],
-          })) as { text: string };
+          });
           copied = { component, text };
           options.surface()?.copy(text);
           ctx.status((m) => m.inspector.copied({ name: componentTitle(component) }));
@@ -1480,7 +1474,7 @@ export function createInspector(options: InspectorOptions) {
           if (snippet === undefined) throw new Error(`No values of ${component} were copied.`);
           writes++;
           await ctx.call(ctx.world, "scene.paste_components", {
-            entities: having(component).map(entityRef),
+            entities: having(component),
             text: snippet,
             components: [component],
           });

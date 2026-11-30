@@ -1,10 +1,15 @@
 import type { Optional } from "@icicle-engine/core";
+import type { Call } from "../app-session.ts";
 import type { ProtocolCache } from "../cache.ts";
+import { entityNumber, selectionId } from "./ids.ts";
 
 /** What the Selection and the Hierarchy need to know of each Entity of the edited App. */
 export interface EntityIndex {
   sceneIdOf(entity: number): Optional<string>;
-  entityOf(sceneId: string): Optional<number>;
+  /** The Entity a Selection id names. */
+  entityOf(id: string): Optional<number>;
+  /** An Entity's Selection id. */
+  idOf(entity: number): string;
   /**
    * The Entity a pick of `entity` selects: the outermost Scene Instance whose subtree it is in,
    * since that subtree is derived and an edit of it is lost; else `entity` itself.
@@ -32,21 +37,19 @@ interface Row {
 
 const PAGE = 1000;
 
-type Call = (method: string, params: Record<string, unknown>) => Promise<unknown>;
-
 /** Every Entity's Scene Id, parent and Component names, read a page at a time. */
 async function readRows(call: Call): Promise<Map<number, Row>> {
   const rows = new Map<number, Row>();
   let cursor: Optional<string>;
   do {
-    const page = (await call("world.query", {
+    const page = await call("world.query", {
       with: [],
       select: ["icicle.ChildOf"],
       names: true,
       limit: PAGE,
       ...(cursor !== undefined && { cursor }),
-    })) as { entities: Row[]; next?: Optional<string> };
-    for (const row of page.entities) rows.set(row.entity, row);
+    });
+    for (const row of page.entities) rows.set(row.entity, row as Row);
     cursor = page.next;
   } while (cursor !== undefined);
   return rows;
@@ -60,9 +63,7 @@ async function rereadRows(
 ): Promise<void> {
   await Promise.all(
     [...entities].map(async (entity) => {
-      const read = (await call("world.get_components", { entity }).catch(
-        () => undefined,
-      )) as Optional<{ sceneId?: Optional<string>; components: Record<string, unknown> }>;
+      const read = await call("world.get_components", { entity }).catch(() => undefined);
       if (!read) {
         rows.delete(entity);
         return;
@@ -114,10 +115,11 @@ function indexOf(rows: ReadonlyMap<number, Row>, order: readonly number[]): Enti
     (children.get(entity) ?? []).flatMap((c) => [c, ...below(c)]);
   return {
     sceneIdOf: (entity) => sceneIds.get(entity),
-    entityOf: (sceneId) => {
-      const id = /^#\d+$/.test(sceneId) ? Number(sceneId.slice(1)) : undefined;
-      return id === undefined ? entities.get(sceneId) : names.has(id) ? id : undefined;
+    entityOf: (id) => {
+      const entity = entityNumber(id);
+      return entity === undefined ? entities.get(id) : names.has(entity) ? entity : undefined;
     },
+    idOf: (entity) => selectionId(entity, sceneIds.get(entity)),
     promoted,
     derived: (entity) => (instances.has(entity) ? below(entity) : []),
     selectable: order.flatMap((e) => {
@@ -150,7 +152,7 @@ export function entityIndexReader(
     const touched = kept && cache.touchedSince(kept.structure);
     const [map, order] = await Promise.all([
       kept && touched ? rereadRows(call, kept.map, touched).then(() => kept.map) : readRows(call),
-      call("world.hierarchy", {}) as Promise<{ order: number[] }>,
+      call("world.hierarchy"),
     ]);
     rows = { structure, map };
     return indexOf(map, order.order);

@@ -8,7 +8,20 @@ import {
 import { createProtocolCache, type ProtocolCache } from "./cache.ts";
 import type { SelectionStore } from "./commands/registry.ts";
 import { type EntityIndex, entityIndexReader } from "./selection/entities.ts";
+import { withEntityRefs } from "./selection/ids.ts";
 import { createUndoStack, type UndoStack } from "./undo.ts";
+
+/** The params of Inspection Method `M`, which may be left out when it needs none. */
+export type CallParams<M extends keyof InspectionMethods> =
+  Record<never, never> extends InspectionMethods[M]["params"]
+    ? [params?: InspectionMethods[M]["params"]]
+    : [params: InspectionMethods[M]["params"]];
+
+/** Calls an Inspection or Host Method of one App; a Selection id names an Entity in its params. */
+export type Call = <M extends keyof InspectionMethods>(
+  method: M,
+  ...params: CallParams<M>
+) => Promise<InspectionMethods[M]["result"]>;
 
 /** Milliseconds between two reads of an App's frame stats and Views. */
 export const STATS_MS = 250;
@@ -18,8 +31,9 @@ export const STATS_MS = 250;
  * by a rebuild or another Project's: a pull of the cache that meets another Instance Id forgets
  * what was read of and sent to the last one, so it is read and sent again, and tells so.
  */
-export interface AppSession extends InspectionClient {
+export interface AppSession {
   readonly id: string;
+  readonly call: Call;
   readonly cache: ProtocolCache;
   /** Its Entities, as of its last structural change. */
   index(): Promise<EntityIndex>;
@@ -36,7 +50,11 @@ export interface AppSession extends InspectionClient {
    * Makes a call that sets render-side state, unless the App was last sent the same params for
    * `key`; asked every frame, it reaches the App as the params change and once it is replaced.
    */
-  sync(key: string, method: string, params: object): void;
+  sync<M extends keyof InspectionMethods>(
+    key: string,
+    method: M,
+    params: InspectionMethods[M]["params"],
+  ): void;
   /** Takes `params` as what the App has for `key` without a call. */
   assume(key: string, params: object): void;
   /** Whether the App has something for `key`. */
@@ -76,18 +94,18 @@ export function createAppSession(options: AppSessionOptions): AppSession {
    */
   const views = new Map<string, { readonly at: number; readonly answer: Promise<never> }>();
 
-  const raw: InspectionClient["call"] = (method, params) => {
+  const send = (method: string, params: unknown): Promise<never> => {
     client ??= createInspectionClient(options.connect(id));
-    return client.call(method, params);
+    return client.call(method, withEntityRefs(params)) as Promise<never>;
   };
-  const call: InspectionClient["call"] = (method, params) => {
+  const call = (method: string, params?: unknown): Promise<never> => {
     // The Settings page reads back the upscaling it set at once.
     if (method === "render.set_upscaling") views.clear();
-    if (method !== "render.view_info") return raw(method, params);
+    if (method !== "render.view_info") return send(method, params);
     const key = JSON.stringify(params ?? {});
     const last = views.get(key);
     if (last && now() - last.at < STATS_MS) return last.answer;
-    const entry = { at: now(), answer: raw(method, params) as Promise<never> };
+    const entry = { at: now(), answer: send(method, params) };
     entry.answer.catch(() => views.get(key) === entry && views.delete(key));
     views.set(key, entry);
     return entry.answer;
@@ -121,7 +139,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     once(method) {
       const known = facts.get(method);
       if (known !== undefined) return known as never;
-      const read = call(method) as Promise<never>;
+      const read = call(method);
       facts.set(method, read);
       read.catch(() => facts.get(method) === read && facts.delete(method));
       return read;

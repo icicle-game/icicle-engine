@@ -6,7 +6,7 @@ import type { EntityIndex } from "../selection/entities.ts";
 export interface HierarchyRow {
   readonly entity: number;
   readonly sceneId: Optional<string>;
-  /** The Scene Id, or `#<entity>` for an Entity without one, which cannot be selected. */
+  /** Its Selection id. */
   readonly key: string;
   readonly depth: number;
   readonly icon: IconName;
@@ -15,10 +15,6 @@ export interface HierarchyRow {
   /** Shown only as the ancestor of an Entity the filter matched. */
   readonly context: boolean;
 }
-
-/** The key of an Entity in the Hierarchy's sets: its Scene Id, or `#<entity>`. */
-export const rowKey = (index: EntityIndex, entity: number): string =>
-  index.sceneIdOf(entity) ?? `#${entity}`;
 
 /** A Component's name without its namespace, as the filter and its menu name it. */
 export const shortName = (component: string): string =>
@@ -74,7 +70,7 @@ export function hierarchyRows(
   if (filtered) {
     kept = new Set();
     for (const e of index.order) {
-      if (!matches(filter, rowKey(index, e), index.componentsOf(e))) continue;
+      if (!matches(filter, index.idOf(e), index.componentsOf(e))) continue;
       for (let a: Optional<number> = e; a !== undefined && !kept.has(a); a = index.parentOf(a)) {
         kept.add(a);
       }
@@ -82,7 +78,7 @@ export function hierarchyRows(
   }
   const visit = (e: number, depth: number) => {
     if (kept && !kept.has(e)) return;
-    const key = rowKey(index, e);
+    const key = index.idOf(e);
     const children = index.childrenOf(e);
     const unfolded = filtered || open(key);
     depthOf.set(e, depth);

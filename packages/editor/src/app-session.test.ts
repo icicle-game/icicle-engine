@@ -4,13 +4,14 @@ import {
   createInspectionClient,
   InspectionPlugin,
   type JsonObject,
+  type Nullable,
   type Optional,
   type Send,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, onTestFinished, test } from "vitest";
-import { type AppSession, createAppSession } from "./app-session.ts";
+import { type AppSession, type Call, createAppSession } from "./app-session.ts";
 import { NO_SELECTION } from "./selection/selection.ts";
 
 /** An endpoint of a started Edit App holding an Entity for each of `sceneIds`. */
@@ -110,11 +111,11 @@ test("what holds as long as the App runs is read once, again once it is replaced
 test("render-side state is sent as it changes, and all of it again to an App that took the appId", async () => {
   const s = await session();
   await s.app.cache.pull();
-  const send = (grid: object | null) => {
+  const send = (grid: Nullable<{ plane: "xz" }>) => {
     s.app.sync("grid", "render.set_grid", { window: "main", grid });
-    s.app.sync("camera", "render.set_view_override", { window: "main" });
+    s.app.sync("camera", "render.set_view_override", { window: "main", override: null });
   };
-  s.app.assume("camera", { window: "main" });
+  s.app.assume("camera", { window: "main", override: null });
   expect([s.app.synced("camera"), s.app.synced("grid")]).toEqual([true, false]);
   send(null);
   send(null);
@@ -211,4 +212,55 @@ test("writes outside the World go on the Undo of the session that keeps the file
     (group) => group.record(action),
   );
   expect([game.undo.depth, main.undo.depth]).toEqual([0, 1]);
+});
+
+test("a call takes a Selection id wherever a method takes an Entity, and nothing else is changed", async () => {
+  const s = await session();
+  for (const method of [
+    "world.apply",
+    "render.set_view_mode",
+    "render.set_highlight",
+    "asset.write",
+  ])
+    s.answers[method] = () => null;
+  await s.app.call("world.apply", {
+    ops: [
+      { op: "reparent", entity: "#3", parent: "#4", before: "#5" },
+      { op: "reparent", entity: "cube", parent: null, before: "#tag" },
+      { op: "insert", entity: "#6", components: { "game.Tint": { color: "#123456" } } },
+    ],
+  });
+  expect(s.of("world.apply")).toEqual([
+    {
+      ops: [
+        { op: "reparent", entity: 3, parent: 4, before: 5 },
+        { op: "reparent", entity: "cube", parent: null, before: "#tag" },
+        { op: "insert", entity: 6, components: { "game.Tint": { color: "#123456" } } },
+      ],
+    },
+  ]);
+  await s.app.call("render.set_view_mode", { camera: "#7", mode: "lit" });
+  expect(s.of("render.set_view_mode")).toEqual([{ camera: 7, mode: "lit" }]);
+  s.app.sync("outline", "render.set_highlight", { entities: ["#8", "cube", 9] });
+  expect(s.of("render.set_highlight")).toEqual([{ entities: [8, "cube", 9] }]);
+  await s.app.call("asset.write", { path: "#1", json: { entity: "#2" } });
+  expect(s.of("asset.write")).toEqual([{ path: "#1", json: { entity: "#2" } }]);
+});
+
+test("a call names a method the protocol has, with its params, and answers its result", () => {
+  // Compiled only.
+  (call: Call) => {
+    // @ts-expect-error No such method.
+    void call("asset.lst", {});
+    // @ts-expect-error A param of the wrong type.
+    void call("asset.info", { ref: 1 });
+    // @ts-expect-error A param the method does not take.
+    void call("asset.info", { ref: "", path: "" });
+    // @ts-expect-error Params left out of a method that needs some.
+    void call("asset.info");
+    void call("app.info");
+    // @ts-expect-error A result the method does not answer.
+    const listed: Promise<{ files: string[] }> = call("asset.list", {});
+    return listed;
+  };
 });

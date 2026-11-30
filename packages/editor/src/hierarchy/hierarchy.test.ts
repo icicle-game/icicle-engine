@@ -12,6 +12,7 @@ import {
   SceneId,
   SceneInstance,
   serveInspection,
+  Transform,
   TransformPlugin,
 } from "@icicle-engine/core";
 import {
@@ -459,6 +460,48 @@ test("Create Child spawns an Entity under the Active one, opens it and selects t
   expect(await names()).toEqual(["camera", child, "room", "left"]);
   const indent = async (name: string) => tree.findLayout(`${(await row(name)).id}/body/kind`)?.x;
   expect((await indent(child as string)) ?? 0).toBe(((await indent("camera")) ?? 0) + 12);
+});
+
+test("an Entity without a Scene Id, selected by its Entity Id, takes a child and a name as any other", async () => {
+  const main = await sceneMain((app) => void app.world.spawn([Transform, {}]));
+  const { row, click, key, run, names, selection, input } = await hierarchyEditor(main);
+  await click(await row("Entity 6"));
+  await run("entity.create-child");
+  await input();
+  const [child] = (await selection()).entities;
+  expect(await names()).toEqual(["camera", "room", "left", "Entity 6", child]);
+
+  await click(await row("Entity 6"));
+  await key("F2");
+  await input({ kind: "text", text: "pedestal" });
+  await key("Enter");
+  expect(await names()).toEqual(["camera", "room", "left", "pedestal", child]);
+  expect((await selection()).entities).toEqual(["pedestal"]);
+  await run("edit.undo");
+  await input();
+  expect(await names()).toContain("Entity 6");
+});
+
+test("a copy of an Entity without a Scene Id is selected by its Entity Id", async () => {
+  const main = await sceneMain((app) => void app.world.spawn([Transform, {}]));
+  const { row, click, key, names, selection } = await hierarchyEditor(main);
+  await click(await row("Entity 6"));
+  await key("d", CTRL);
+  const copy = (await names()).find((n) => n?.startsWith("Entity ") && n !== "Entity 6");
+  expect((await selection()).entities).toEqual([copy?.replace("Entity ", "#")]);
+});
+
+test("Entities without a Scene Id move, in Hierarchy order, under one without", async () => {
+  const main = await sceneMain((app) => {
+    for (let i = 0; i < 3; i++) app.world.spawn([Transform, {}]);
+  });
+  const { run, names, input } = await hierarchyEditor(main);
+  await run("selection.set", { entities: ["#7", "#6", "camera"] });
+  await run("entity.move-to", { parent: "#8" });
+  await input();
+  await run("selection.set", { entities: ["#7"] });
+  await input();
+  expect(await names()).toEqual(["room", "left", "Entity 8", "camera", "Entity 6", "Entity 7"]);
 });
 
 test("the eye of a hovered or selected row hides its Entity and every one below it from the Viewport, and shows them again", async () => {

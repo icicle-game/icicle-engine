@@ -154,18 +154,14 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     void options.store?.write(tomlText({ folder, view, thumbnail: thumb })).catch(() => {});
 
   async function relist(): Promise<void> {
-    const listed = (await call("asset.list", {})) as { paths: string[] };
-    paths = listed.paths;
+    ({ paths } = await call("asset.list"));
     made = made.filter((m) => !paths.some((p) => p.startsWith(`${m}/`)));
     if (!isFolder(folder)) folder = "";
     rebuild();
   }
   async function readTable(): Promise<void> {
-    const [kinds, importers] = (await Promise.all([
-      call("asset.kinds", {}),
-      call("asset.importers", {}),
-    ])) as [Pick<KindTable, "kinds">, Pick<KindTable, "importers">];
-    table = { kinds: kinds.kinds, importers: importers.importers };
+    const [kinds, importers] = await Promise.all([call("asset.kinds"), call("asset.importers")]);
+    table = { ...kinds, ...importers };
   }
 
   function select(next: Selection) {
@@ -785,10 +781,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       pulling ??= (async () => {
         const at = era;
         if (cursor === undefined) await readTable();
-        const changed = (await call(
-          "asset.file_changes",
-          cursor === undefined ? {} : { since: cursor },
-        )) as { paths: string[]; cursor: number };
+        const changed = await call("asset.file_changes", { since: cursor });
         if (at !== era) return;
         const first = cursor === undefined;
         cursor = changed.cursor;
@@ -1046,7 +1039,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         enabled: () => (can("host.reveal") ? undefined : (m) => m.commands.requiresFileManager),
         async run(ctx, args: SchemaValue<typeof pathArgs>) {
           const path = args.path ?? selection.active ?? folder;
-          const manifest = (await ctx.call(EDITED_APP, "host.project", {})) as { assets: string };
+          const manifest = await ctx.call(EDITED_APP, "host.project");
           const root = manifest.assets.replace(/^\.\/?|\/+$/g, "");
           const shown = [root, path].filter((p) => p !== "").join("/");
           await ctx.call(EDITED_APP, "host.reveal", { path: shown });
@@ -1062,9 +1055,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             ? undefined
             : (m) => m.commands.requiresFileDialog,
         async ask(ctx) {
-          const picked = (await ctx.call(EDITED_APP, "host.pick_files", { multiple: true })) as {
-            paths: string[];
-          };
+          const picked = await ctx.call(EDITED_APP, "host.pick_files", { multiple: true });
           return picked.paths.length === 0 ? undefined : { paths: picked.paths };
         },
         async run(_ctx, { paths: chosen }: SchemaValue<typeof importArgs>) {

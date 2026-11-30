@@ -1,9 +1,7 @@
 import {
-  type Applied,
   InputModifier,
   type JsonObject,
   type JsonValue,
-  type Nullable,
   type Optional,
   schema,
 } from "@icicle-engine/core";
@@ -22,7 +20,7 @@ import {
   type UiStyle,
   type UiSurface,
 } from "@icicle-engine/ui";
-import { type AppSession, STATS_MS } from "../app-session.ts";
+import { type AppSession, type Call, STATS_MS } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandRegistry } from "../commands/registry.ts";
 import { groundPoint } from "../dnd/drop-point.ts";
@@ -30,7 +28,8 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import type { EditorState } from "../protocol.ts";
-import { boxed, clicked, entityRef, type Selection } from "../selection/selection.ts";
+import { selectionId } from "../selection/ids.ts";
+import { boxed, clicked, type Selection } from "../selection/selection.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
 import {
   type Box,
@@ -273,19 +272,15 @@ export interface FrameStats {
  * Reads a Game App's frame stats with `render.frame_stats`, and the mean wall time of its Steps
  * since the last read with `perf.profiles`; nothing when the App does not answer.
  */
-export function frameStatsReader(
-  call: (method: string, params: Record<string, unknown>) => Promise<unknown>,
-): () => Promise<Optional<FrameStats>> {
+export function frameStatsReader(call: Call): () => Promise<Optional<FrameStats>> {
   let since: Optional<number>;
   let cpu: Optional<number>;
   return async () => {
     const [read, steps] = await Promise.all([
-      call("render.frame_stats", {}).catch(() => undefined) as Promise<
-        Optional<{ completedFps: number; gpuFrameMs?: Optional<number> }>
-      >,
+      call("render.frame_stats").catch(() => undefined),
       call("perf.profiles", { ...(since !== undefined && { since }), limit: 120 }).catch(
         () => undefined,
-      ) as Promise<Optional<{ cursor: number; profiles: { wallMs: number }[] }>>,
+      ),
     ]);
     if (steps) {
       const { profiles } = steps;
@@ -469,8 +464,7 @@ export function createViewport(options: ViewportOptions) {
   const { main, game } = options;
   /** The App the cells show: the edited App, or the Play App while playing. */
   let app = main;
-  const call = (method: string, params: Record<string, unknown>): Promise<unknown> =>
-    app.call(method, params);
+  const call: Call = (method, ...params) => app.call(method, ...params);
   let registry: Optional<CommandRegistry>;
   let theme: Optional<DesignTokens>;
   let tool: ViewportTool = "move";
@@ -615,9 +609,7 @@ export function createViewport(options: ViewportOptions) {
   /** Reads main's GPU, for the warning markers. */
   async function readDevice() {
     deviceDue = false;
-    const device = (await main.once("render.device_info").catch(() => undefined)) as Optional<{
-      adapter: { description: string; device: string; fallback: boolean };
-    }>;
+    const device = await main.once("render.device_info").catch(() => undefined);
     if (deviceDue) return;
     warnings.software = device?.adapter.fallback
       ? device.adapter.description || device.adapter.device || "WebGPU"
@@ -694,12 +686,7 @@ export function createViewport(options: ViewportOptions) {
     readingSelected = true;
     const since = writes;
     const read = async (entity: string | number, components: string[]) =>
-      (
-        (await call("world.get_components", {
-          entity: typeof entity === "string" ? entityRef(entity) : entity,
-          components,
-        })) as { components: JsonObject }
-      ).components;
+      (await call("world.get_components", { entity, components })).components;
     const ids = activeLast(options.selection());
     /** Whether an ancestor of `id` is selected too. */
     const nested = async (id: string) => {
@@ -710,15 +697,13 @@ export function createViewport(options: ViewportOptions) {
         a !== undefined;
         a = index?.parentOf(a)
       ) {
-        if (ids.includes(index?.sceneIdOf(a) ?? `#${a}`)) return true;
+        if (index && ids.includes(index.idOf(a))) return true;
       }
       return false;
     };
     const [box, found] = await Promise.all([
       pivot === "center" && ids.length > 0
-        ? (call("render.bounds", { entities: ids.map(entityRef) }).catch(
-            () => undefined,
-          ) as Promise<Optional<Nullable<Box>>>)
+        ? call("render.bounds", { entities: ids }).catch(() => undefined)
         : undefined,
       Promise.all(
         ids.map(async (id): Promise<Optional<Selected>> => {
@@ -811,12 +796,9 @@ export function createViewport(options: ViewportOptions) {
       const nested = g.starts.filter((s) => s.nested);
       const copyOf = new Map<string, string>();
       for (const t of g.starts.filter((s) => !s.nested)) {
-        const copy = (await write(g, "world.duplicate", { entity: entityRef(t.id) })) as {
-          entity: number;
-          sceneId?: Optional<string>;
-        };
-        if (copy.sceneId === undefined) throw new Error("The copy has no Scene Id.");
-        copyOf.set(t.id, copy.sceneId);
+        const copy = await g.app.call("world.duplicate", { entity: t.id });
+        g.group.record(copy);
+        copyOf.set(t.id, selectionId(copy.entity, copy.sceneId));
         const root = index.entityOf(t.id);
         if (nested.length === 0 || root === undefined) continue;
         // The copy's subtree lies in Hierarchy order as the original's does.
@@ -831,7 +813,7 @@ export function createViewport(options: ViewportOptions) {
             entity: e,
             components: [],
           });
-          if (sceneId !== undefined) copyOf.set(n.id, sceneId);
+          copyOf.set(n.id, selectionId(e, sceneId));
         }
       }
       g.starts = g.starts.flatMap((t) => {
@@ -882,12 +864,6 @@ export function createViewport(options: ViewportOptions) {
       detail: e instanceof Error ? e.message : String(e),
     });
   }
-  /** A write of the drag to its App, in its Undo Group. */
-  async function write(g: Grab, method: string, params: Record<string, unknown>) {
-    const result = await g.app.call(method, params);
-    g.group.record(result as Applied);
-    return result;
-  }
   /** Writes the App the latest change the drag asks for, if it has not been sent. */
   async function sendChange(g: Grab): Promise<void> {
     const change = g.pending;
@@ -899,8 +875,8 @@ export function createViewport(options: ViewportOptions) {
       .map((t) => {
         const { translation, rotation, scale } = applyChange(change, t);
         return {
-          op: "mutate",
-          entity: entityRef(t.id),
+          op: "mutate" as const,
+          entity: t.id,
           components: {
             "icicle.Transform": {
               translation: [...translation],
@@ -910,7 +886,11 @@ export function createViewport(options: ViewportOptions) {
           },
         };
       });
-    await write(g, "world.apply", { ops }).catch((e) => failed(g, e));
+    // In the drag's Undo Group.
+    await g.app
+      .call("world.apply", { ops })
+      .then(g.group.record)
+      .catch((e) => failed(g, e));
   }
   const busyWith = (g: Grab, work: Promise<void>): Promise<void> =>
     work.finally(() => {
@@ -950,13 +930,13 @@ export function createViewport(options: ViewportOptions) {
 
   /**
    * The Scene Ids of what a pick hit, each raised to the Scene Instance whose subtree it is in but
-   * inside the one drilled into; `drill` drills into the instance of the first hit. `byNumber`
-   * selects one without a Scene Id as `#<entity>`.
+   * inside the one drilled into; `drill` drills into the instance of the first hit. `unnamed`
+   * selects one without a Scene Id too.
    */
   async function selected(
     hits: readonly Picked[],
     drill = false,
-    byNumber = false,
+    unnamed = false,
   ): Promise<string[]> {
     const index = await app.index().catch(() => undefined);
     const first = hits[0]?.entity;
@@ -969,8 +949,8 @@ export function createViewport(options: ViewportOptions) {
       const own = root === undefined || root === hit.entity;
       const id = own ? hit.sceneId : index?.sceneIdOf(root as number);
       const entity = own ? hit.entity : root;
-      if (id === undefined) return byNumber && typeof entity === "number" ? [`#${entity}`] : [];
-      return [id];
+      if (id !== undefined) return [id];
+      return unnamed && typeof entity === "number" ? [selectionId(entity, id)] : [];
     });
     return [...new Set(ids)];
   }
@@ -979,17 +959,19 @@ export function createViewport(options: ViewportOptions) {
     const index = app.lastIndex;
     return ids.flatMap((id) => {
       const entity = index?.entityOf(id);
-      return [entityRef(id), ...(entity === undefined ? [] : (index?.derived(entity) ?? []))];
+      return [id, ...(entity === undefined ? [] : (index?.derived(entity) ?? []))];
     });
   }
 
+  /** What cell `i` shows at its pixel `x`, `y`; nothing when the App cannot tell. */
+  const pick = (i: number, [x, y]: readonly [number, number]): Promise<Optional<Picked>> =>
+    call("render.pick", { window: windowOf(i), x, y }).then(
+      (hit) => hit ?? undefined,
+      () => undefined,
+    );
   async function pickAt(i: number, x: number, y: number): Promise<Optional<Picked>> {
     const at = pixelOf(i, x, y);
-    if (!at) return undefined;
-    const hit = (await call("render.pick", { window: windowOf(i), x: at[0], y: at[1] }).catch(
-      () => undefined,
-    )) as Optional<Nullable<Picked>>;
-    return hit ?? undefined;
+    return at && pick(i, at);
   }
 
   async function pickClick() {
@@ -1001,11 +983,7 @@ export function createViewport(options: ViewportOptions) {
       return;
     }
     picking = true;
-    const hit = (await call("render.pick", {
-      window: windowOf(pending.cell),
-      x: at[0],
-      y: at[1],
-    }).catch(() => undefined)) as Optional<Picked | null>;
+    const hit = await pick(pending.cell, at);
     picking = false;
     if (hit?.stale && !pending.retried) {
       pending.retried = true;
@@ -1023,13 +1001,13 @@ export function createViewport(options: ViewportOptions) {
     if (!a || !p) return;
     const width = Math.max(1, Math.round(Math.abs(g.at[0] - g.start[0]) * p.scale));
     const height = Math.max(1, Math.round(Math.abs(g.at[1] - g.start[1]) * p.scale));
-    const found = (await call("render.pick_rect", {
+    const found = await call("render.pick_rect", {
       window: windowOf(g.cell),
       x: a[0],
       y: a[1],
       width,
       height,
-    }).catch(() => undefined)) as Optional<{ entities: Picked[] }>;
+    }).catch(() => undefined);
     if (!found) return;
     await select(boxed(options.selection(), await selected(found.entities), g.modifiers));
   }
@@ -1045,11 +1023,7 @@ export function createViewport(options: ViewportOptions) {
       return;
     }
     hoverPicking = true;
-    const hit = (await call("render.pick", {
-      window: windowOf(hoverAt.cell),
-      x: at[0],
-      y: at[1],
-    }).catch(() => undefined)) as Optional<Picked | null>;
+    const hit = await pick(hoverAt.cell, at);
     hoverPicking = false;
     // Outlines what a click there selects: the Scene Instance the hit is in, unless drilled into.
     const index = app.lastIndex;
@@ -1096,15 +1070,7 @@ export function createViewport(options: ViewportOptions) {
     reading = true;
     viewAt = now;
     const at = reads;
-    const info = (await call("render.view_info", {}).catch(() => undefined)) as Optional<{
-      views: {
-        window: string | null;
-        view: number[];
-        projection: number[];
-        upscaler?: Optional<{ backend: string }>;
-      }[];
-      windows: { id: string; upscaling: { enabled: boolean; backend: string } }[];
-    }>;
+    const info = await call("render.view_info").catch(() => undefined);
     reading = false;
     const view = info?.views.find((v) => v.window === "main");
     if (!view || cells[0]?.camera || at !== reads) return;
@@ -1221,9 +1187,7 @@ export function createViewport(options: ViewportOptions) {
   }
 
   async function frameBox(entities: readonly (string | number)[]): Promise<undefined> {
-    const bounds = (await call("render.bounds", {
-      entities: [...entities],
-    })) as Optional<Box | null>;
+    const bounds = await call("render.bounds", { entities: [...entities] });
     if (!bounds) throw new Error("Nothing in it draws a box to frame.");
     updateFocused((c) => frame(c, bounds));
     return undefined;
@@ -1810,7 +1774,7 @@ export function createViewport(options: ViewportOptions) {
     const { ids } = options.selection();
     if (kind === "orbit" && ids.length > 0) {
       const g = gesture;
-      void (call("render.bounds", { entities: drawn(ids) }) as Promise<Optional<Nullable<Box>>>)
+      void call("render.bounds", { entities: drawn(ids) })
         .then((box) => {
           if (box) g.pivot = middleOf(box);
         })

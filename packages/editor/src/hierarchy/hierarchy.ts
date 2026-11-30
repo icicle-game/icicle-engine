@@ -1,5 +1,4 @@
 import {
-  type Applied,
   type JsonObject,
   type JsonValue,
   type Nullable,
@@ -28,9 +27,10 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import type { EntityIndex } from "../selection/entities.ts";
+import { entityNumber, selectionId } from "../selection/ids.ts";
 import { createListSelection } from "../selection/list.ts";
-import { entityRef, NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
-import { type HierarchyRow, hierarchyRows, rowKey, shortName } from "./rows.ts";
+import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
+import { type HierarchyRow, hierarchyRows, shortName } from "./rows.ts";
 
 const TREE = "hierarchy-tree";
 const FILTER = "hierarchy-filter";
@@ -104,11 +104,11 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   const hidden = new Set<string>();
   // The number of an Entity without a Scene Id is another Entity's in another App.
   main.onReplaced(() => {
-    for (const key of hidden) if (key.startsWith("#")) hidden.delete(key);
+    for (const key of hidden) if (entityNumber(key) !== undefined) hidden.delete(key);
   });
   let text = "";
   let hovered: Optional<string>;
-  /** The Scene Id being renamed in place. */
+  /** The Entity being renamed in place. */
   let renaming: Optional<string>;
   let focusRename = false;
   let focusFilter = false;
@@ -147,7 +147,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   function save() {
     openVersion++;
-    const expanded = [...open].filter((k) => !k.startsWith("#")).sort();
+    const expanded = [...open].filter((k) => entityNumber(k) === undefined).sort();
     void options.store?.write(tomlText({ expanded })).catch(() => {});
   }
   function setOpen(keys: readonly string[], to: boolean) {
@@ -164,7 +164,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   }
   /** `entity` and the keys of every Entity below it. */
   const subtree = (index: EntityIndex, entity: number): string[] => [
-    rowKey(index, entity),
+    index.idOf(entity),
     ...index.childrenOf(entity).flatMap((c) => subtree(index, c)),
   ];
 
@@ -211,7 +211,6 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   const held = (code: string) => surface()?.state.pressedKeys.has(code) === true;
   const dnd = hierarchyDnd({
     rows: () => rows().map(dropRow),
-    ref: (id) => (id.startsWith("#") ? Number(id.slice(1)) : id),
     pointer: pointerAt,
     selection: () => rows().flatMap((r) => (selection.current.ids.includes(r.key) ? [r.key] : [])),
     select: (ids) => select(selectionOf(ids)),
@@ -251,7 +250,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     if (!index || entity === undefined) return false;
     const up: string[] = [];
     for (let a = index.parentOf(entity); a !== undefined; a = index.parentOf(a))
-      up.push(rowKey(index, a));
+      up.push(index.idOf(a));
     setOpen(up, true);
     centre = sceneId;
     requestFrame();
@@ -317,7 +316,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       lineHeight: t.type.body.lineHeight,
     };
     const label: UiNode =
-      renaming !== undefined && renaming === r.sceneId
+      renaming === r.key
         ? {
             key: RENAME,
             role: "textbox",
@@ -728,7 +727,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   /** Sends Render Hiding as the hidden rows or the Entities below them change; a Play App gets main's. */
   function syncHidden(index: EntityIndex) {
     const hides = [...hidden].flatMap((key) => {
-      const e = key.startsWith("#") ? Number(key.slice(1)) : index.entityOf(key);
+      const e = index.entityOf(key);
       if (e === undefined) return [];
       const below = (x: number): number[] => [x, ...index.childrenOf(x).flatMap(below)];
       return below(e);
@@ -745,7 +744,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       if (!chosen.has(e)) return [];
       for (let a = index.parentOf(e); a !== undefined; a = index.parentOf(a))
         if (chosen.has(a)) return [];
-      return [rowKey(index, e)];
+      return [index.idOf(e)];
     });
   }
 
@@ -789,7 +788,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
                     const r = shown[i] as HierarchyRow;
                     return rowNode(ctx, r, focused, {
                       into: drop?.kind === "into" && drop.row === i,
-                      dragged: r.sceneId !== undefined && dragged.has(r.sceneId),
+                      dragged: dragged.has(r.key),
                     });
                   },
                   style: { flexGrow: 1, flexBasis: 0, minHeight: 0, padding: [0, 0, 8, 0] },
@@ -973,9 +972,9 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         icon: "delete",
         enabled: needsSelection,
         async run(ctx) {
-          const ops = topMost(ctx.selection.current.ids).map((id) => ({
-            op: "despawn",
-            entity: entityRef(id),
+          const ops = topMost(ctx.selection.current.ids).map((entity) => ({
+            op: "despawn" as const,
+            entity,
           }));
           await ctx.call(ctx.world, "world.apply", { ops });
           ctx.selection.set(NO_SELECTION);
@@ -988,12 +987,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         async run(ctx) {
           const copies: string[] = [];
           for (const entity of topMost(ctx.selection.current.ids)) {
-            const copy = (await ctx.call(ctx.world, "world.duplicate", {
-              entity: entityRef(entity),
-            })) as {
-              sceneId?: Optional<string>;
-            };
-            if (copy.sceneId !== undefined) copies.push(copy.sceneId);
+            const copy = await ctx.call(ctx.world, "world.duplicate", { entity });
+            copies.push(selectionId(copy.entity, copy.sceneId));
           }
           ctx.selection.set(selectionOf(copies));
           return { entities: copies };
@@ -1007,15 +1002,12 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         async run(ctx) {
           const parent = ctx.selection.current.active as string;
           const sceneId = `entity-${crypto.randomUUID().slice(0, 8)}`;
-          const applied = (await ctx.call(ctx.world, "world.apply", {
+          const applied = await ctx.call(ctx.world, "world.apply", {
             ops: [
-              {
-                op: "spawn",
-                sceneId,
-                components: { "icicle.Transform": {}, "icicle.ChildOf": { parent } },
-              },
+              { op: "spawn", sceneId, components: { "icicle.Transform": {} } },
+              { op: "reparent", entity: sceneId, parent },
             ],
-          })) as Applied;
+          });
           setOpen([parent], true);
           ctx.selection.set(selectionOf([sceneId]));
           return { entity: applied.results[0]?.entity ?? null, sceneId };

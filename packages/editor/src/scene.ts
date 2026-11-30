@@ -1,4 +1,5 @@
 import { type Nullable, type Optional, schema } from "@icicle-engine/core";
+import type { Call } from "./app-session.ts";
 import type {
   CommandContext,
   CommandRegistry,
@@ -29,7 +30,7 @@ export interface SceneSessionOptions {
   readonly startedFrom?: Optional<() => Optional<string>>;
   readonly recovery: Optional<RecoveryStore>;
   /** Calls a method of the edited App. */
-  call(method: string, params?: unknown): Promise<unknown>;
+  readonly call: Call;
   readonly undo: UndoStack;
   /** Cancels the gestures under way; resolves once their values are written back. */
   readonly cancelGestures: () => Promise<void>;
@@ -188,10 +189,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
       recovered = undefined;
       if (options.project === undefined) return rebuild();
       try {
-        const manifest = (await call("host.project", {})) as {
-          assets: string;
-          startScene?: Optional<string>;
-        };
+        const manifest = await call("host.project");
         assets = manifest.assets;
         scene = {
           path:
@@ -223,7 +221,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
       const at = undo.position;
       void call("scene.save", {})
         .then(async (saved) => {
-          await recovery.write(JSON.stringify((saved as { scene: unknown }).scene));
+          await recovery.write(JSON.stringify(saved.scene));
           recovered = at;
           // Saved or reloaded while it was written: the file is stale.
           if (!dirty()) forget();
@@ -253,7 +251,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         enabled: needsProject,
         params: schema.object({ path }),
         async ask(ctx) {
-          const { paths } = (await call("asset.list", {})) as { paths: string[] };
+          const { paths } = await call("asset.list");
           const picked = await ctx.quickPick({
             placeholder: (m) => m.commands.searchScenes,
             activeId: scene?.path ?? undefined,

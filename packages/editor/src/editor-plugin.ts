@@ -100,14 +100,9 @@ import {
 import { createProjects, type OpenedProject, type ProjectSession } from "./project.ts";
 import type { EditorCommandInfo, EditorState, EditorThemeInfo, EditorUiTree } from "./protocol.ts";
 import { createSceneSession, type RecoveryStore } from "./scene.ts";
+import { entityNumber } from "./selection/ids.ts";
 import { createSelectionModel } from "./selection/model.ts";
-import {
-  entityRef,
-  NO_SELECTION,
-  type Selection,
-  selectionOf,
-  withRemoved,
-} from "./selection/selection.ts";
+import { NO_SELECTION, type Selection, selectionOf, withRemoved } from "./selection/selection.ts";
 import {
   createSettings,
   SETTINGS_PAGES,
@@ -420,6 +415,8 @@ export function editorPlugin({
   });
   /** main's Selection while playing, which Stop gives back. */
   let mainSelection: Selection = NO_SELECTION;
+  /** The Selection ids in `s` that name another Entity, if any, in another App. */
+  const numbered = (s: Selection) => s.ids.filter((id) => entityNumber(id) !== undefined);
   /** What `app` holds changed, as its cache tells it. */
   const changed = (
     app: AppSession,
@@ -447,12 +444,7 @@ export function editorPlugin({
     app.onReplaced(() => {
       void cancelGestures();
       // Scene Ids hold across Apps; the number of an Entity without one is another Entity's now.
-      const { ids } = app === world() ? selection.store.current : mainSelection;
-      changed(
-        app,
-        ids.filter((id) => typeof entityRef(id) === "number"),
-        undefined,
-      );
+      changed(app, numbered(app === world() ? selection.store.current : mainSelection), undefined);
     });
     return app;
   };
@@ -904,10 +896,10 @@ export function editorPlugin({
       selection: selection.store,
       undo: target.undo,
       world: target.id,
-      async call(appId, method, params) {
+      async call(appId, method, ...params) {
         const app = apps.get(appId);
         if (!app) throw new Error(`The Editor has no App "${appId}".`);
-        const result = await app.call(method, params);
+        const result = await app.call(method, ...params);
         // Writes to the shown World join its groups; the Play App's go with it on Stop.
         if (app === target && Array.isArray((result as Partial<Applied>)?.inverse))
           target.undo.record(result as Applied);
@@ -958,6 +950,7 @@ export function editorPlugin({
     started() {
       void cancelGestures();
       mainSelection = selection.store.current;
+      selection.prune(numbered(mainSelection));
       inspector.stale();
       const g = sharedGroup();
       if (!focusGameView || !g || g.active === "game") return;
@@ -1140,7 +1133,7 @@ export function editorPlugin({
   viewport.register(registry);
   timeline.register(registry);
   selection.register(registry);
-  registerDndCommands(registry, { edited, index: () => world().index() });
+  registerDndCommands(registry, { main, index: () => world().index() });
   /** While the Host puts another Project's App in main's place. */
   let moving = false;
   /**
@@ -1227,9 +1220,9 @@ export function editorPlugin({
     icon: "entity",
     async run(ctx) {
       const sceneId = `entity-${crypto.randomUUID().slice(0, 8)}`;
-      const applied = (await ctx.call(ctx.world, "world.apply", {
+      const applied = await ctx.call(ctx.world, "world.apply", {
         ops: [{ op: "spawn", sceneId, components: { "icicle.Transform": {} } }],
-      })) as Applied;
+      });
       ctx.selection.set(selectionOf([sceneId]));
       return { entity: applied.results[0]?.entity ?? null, sceneId };
     },
@@ -1563,21 +1556,19 @@ export function editorPlugin({
   main.onReplaced(() => {
     if (upscaling) void main.call("render.set_upscaling", upscaling).catch(() => {});
   });
+  const upscalingArgs = schema.object({
+    enabled: schema.optional(schema.boolean()),
+    backend: schema.optional(schema.enum(...UPSCALER_CHOICES)),
+    quality: schema.optional(schema.enum(...UPSCALE_QUALITIES)),
+  });
   registry.register({
     id: "viewport.upscaling",
     title: (m) => m.commands.viewportUpscaling,
     palette: false,
-    params: schema.object({
-      enabled: schema.optional(schema.boolean()),
-      backend: schema.optional(schema.enum(...UPSCALER_CHOICES)),
-      quality: schema.optional(schema.enum(...UPSCALE_QUALITIES)),
-    }),
-    async run(
-      ctx,
-      args: { enabled?: Optional<boolean>; backend?: Optional<string>; quality?: Optional<string> },
-    ) {
+    params: upscalingArgs,
+    async run(ctx, args: SchemaValue<typeof upscalingArgs>) {
       const now = feed.upscaling;
-      const asked = {
+      const asked: UpscalingRequest = {
         window: "main",
         enabled: args.enabled ?? now?.enabled ?? true,
         backend: args.backend ?? now?.backend ?? "auto",
@@ -1585,7 +1576,7 @@ export function editorPlugin({
       };
       try {
         await ctx.call(edited, "render.set_upscaling", asked);
-        upscaling = asked as UpscalingRequest;
+        upscaling = asked;
         upscalingError = undefined;
       } catch (e) {
         upscalingError = (e as Error).message;

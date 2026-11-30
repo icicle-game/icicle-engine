@@ -25,11 +25,6 @@ export function thumbnailRef(kind: string, path: string): Optional<string> {
   return DRAWN.has(kind) ? `${kind}:${path}` : undefined;
 }
 
-interface Answer {
-  readonly pixelHash: string;
-  readonly preview?: Optional<{ readonly base64: string }>;
-}
-
 /** The longest side of a Thumbnail in pixels: a 64 px tile at twice the UI scale. */
 const SIZE = 128;
 /** Tries, a quarter second apart, while the Asset loads. */
@@ -49,17 +44,17 @@ export function createThumbnails(app: AppSession, drawn: () => void): Thumbnails
     await call("asset.load", { ref });
     for (let tries = 1; ; tries++) {
       try {
-        const answer = (await call("render.thumbnail", {
+        const answer = await call("render.thumbnail", {
           ref,
           size: SIZE,
           inline: "preview",
           file: false,
-        })) as Optional<Answer>;
-        const base64 = answer?.preview?.base64;
-        if (!answer || base64 === undefined) return undefined;
+        });
+        const base64 = answer.preview?.base64;
+        if (base64 === undefined) return undefined;
         return { pixels: pngPixels(base64), cacheKey: `thumbnail:${ref}:${answer.pixelHash}` };
       } catch (e) {
-        const { state } = (await call("asset.info", { ref })) as { state: string };
+        const { state } = await call("asset.info", { ref });
         // shortcut: retries on a timer while the Asset loads; follow asset.changes if this ever shows up in profiles.
         if (tries >= TRIES || state === "failed") throw e;
         await new Promise((resolve) => setTimeout(resolve, 250));

@@ -78,7 +78,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
     kind: "icicle.material",
     extension: ".imaterial",
     async decode(_, json) {
-      ({ models } = (await main.once("render.shading_models")) as { models: ShadingModelInfo[] });
+      ({ models } = await main.once("render.shading_models"));
       return json as JsonObject;
     },
     encode: (doc) => doc,
@@ -95,13 +95,13 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
   async function draw(document: AssetDocument<JsonObject>) {
     drawing = true;
     try {
-      const result = (await main.call("render.thumbnail", {
+      const result = await main.call("render.thumbnail", {
         ref: document.ref,
         size: PREVIEW_SIZE * 2,
         inline: "preview",
         file: false,
-      })) as { pixelHash: string; preview: { base64: string } };
-      if (document !== shown) return;
+      });
+      if (document !== shown || !result.preview) return;
       thumbnail = { pixels: pngPixels(result.preview.base64), key: result.pixelHash };
       rebuild();
     } catch {

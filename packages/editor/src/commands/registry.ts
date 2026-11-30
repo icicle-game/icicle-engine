@@ -1,5 +1,6 @@
-import type { JsonValue, Optional, Schema } from "@icicle-engine/core";
+import type { InspectionMethods, JsonValue, Optional, Schema } from "@icicle-engine/core";
 import type { IconName } from "@icicle-engine/ui";
+import type { CallParams } from "../app-session.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
 import type { Selection } from "../selection/selection.ts";
 import type { UndoStack } from "../undo.ts";
@@ -92,8 +93,12 @@ export interface EditorServices {
   readonly undo: UndoStack;
   /** The App whose World the Panels show and edit: the edited App, or the Play App while playing. */
   readonly world: string;
-  /** Calls an Inspection or Host Method of the App `appId`, as a JSON-RPC message. */
-  call(appId: string, method: string, params?: unknown): Promise<unknown>;
+  /** Calls an Inspection or Host Method of the App `appId`, as its session's `call` does. */
+  call<M extends keyof InspectionMethods>(
+    appId: string,
+    method: M,
+    ...params: CallParams<M>
+  ): Promise<InspectionMethods[M]["result"]>;
   /** The item the user picks; nothing when they close the Quick Pick. */
   quickPick<T>(spec: QuickPickSpec<T>): Promise<Optional<T>>;
   /** The text the user enters; nothing when they close the input box. */

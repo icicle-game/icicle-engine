@@ -24,6 +24,7 @@ import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import { entityNumber } from "../selection/ids.ts";
 import type { Selection } from "../selection/selection.ts";
 import type { UndoGesture } from "../undo.ts";
 import { type ClipData, deleteKeys, insertKeys, type KeyRef, moveKeys } from "./keys.ts";
@@ -151,7 +152,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   const { call, undo } = main;
   let registry: Optional<CommandRegistry>;
   let target: Target = { kind: "none" };
-  /** What the Selection and the Undo Stack were when the target was last read. */
+  /** What the Selection, the Undo Stack and Play were when the target was last read. */
   let followed = "";
   let resolving = 0;
   let clip: Optional<string>;
@@ -203,21 +204,21 @@ export function createTimeline(options: TimelineOptions): Timeline {
   // ---- The target and its clip ----
 
   async function readTarget(active: string): Promise<Target> {
+    // The number of a Play App's Entity is another one's in main.
+    const app = options.playing() && entityNumber(active) !== undefined ? options.game : main;
     let entity: EntityRef = active;
     let player: Optional<EntityRef>;
     let found: Optional<EntityRef>;
     let slots: string[] = [];
     let scene: Optional<string>;
     for (let depth = 0; depth < 64; depth++) {
-      let read: { entity: number; sceneId?: Optional<string>; components: JsonObject };
-      try {
-        read = (await call("world.get_components", {
+      const read = await app
+        .call("world.get_components", {
           entity,
           components: [PLAYER, INSTANCE, "icicle.ChildOf"],
-        })) as typeof read;
-      } catch {
-        break;
-      }
+        })
+        .catch(() => undefined);
+      if (!read) break;
       const ref = read.sceneId ?? read.entity;
       const p = read.components[PLAYER] as Optional<{ clip: (string | null)[] }>;
       if (player === undefined && p) {
@@ -229,7 +230,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
         found = ref;
         scene = i.scene;
       }
-      const parent = (read.components["icicle.ChildOf"] as Optional<{ parent: number }>)?.parent;
+      const up = read.components["icicle.ChildOf"] as Optional<{ parent: number }>;
+      const parent: Optional<number> = up?.parent;
       if (parent === undefined || (player !== undefined && found !== undefined)) break;
       entity = parent;
     }
@@ -240,9 +242,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   /** The clips the file imports to, which an import of it afresh lists. */
   async function clipsOf(file: string): Promise<string[]> {
-    const listed = (await call("asset.file", { path: file }).catch(() => undefined)) as Optional<{
-      assets: { path: string; kind: string }[];
-    }>;
+    const listed = await call("asset.file", { path: file }).catch(() => undefined);
     return (listed?.assets ?? []).flatMap((a) =>
       a.kind === KIND.slice(0, -1) ? [`${KIND}${a.path}`] : [],
     );
@@ -293,7 +293,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   async function endPreview() {
     posed = false;
     playing = false;
-    await call("animation.clear_preview", {}).catch(() => {});
+    await call("animation.clear_preview").catch(() => {});
   }
 
   function pose() {
@@ -328,7 +328,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     checking = true;
     void call("asset.info", { ref: clip })
       .then((info) => {
-        if (!(info as { pending: boolean }).pending) reloading = false;
+        if (!info.pending) reloading = false;
       })
       .catch(() => {
         reloading = false;
@@ -348,7 +348,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       .call("world.get_components", { entity: target.player, components: [PLAYER] })
       .then(
         (read) => {
-          const p = (read as { components: JsonObject }).components[PLAYER] as Optional<{
+          const p = read.components[PLAYER] as Optional<{
             clip: (string | null)[];
             time: number[];
           }>;
@@ -1136,10 +1136,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         if (written === undefined) throw new Error(`Every name like "${base}.ianim" is taken.`);
         const next = `${KIND}${written}`;
         const { player } = target;
-        const read = (await call("world.get_components", {
-          entity: player,
-          components: [PLAYER],
-        })) as { components: JsonObject };
+        const read = await call("world.get_components", { entity: player, components: [PLAYER] });
         const slots = (read.components[PLAYER] as { clip: (string | null)[] }).clip;
         if (slots.includes(ref)) {
           await ctx.call(main.id, "world.mutate_components", {
@@ -1189,10 +1186,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       async run(ctx, { clip: ref }: SchemaValue<typeof clipArgs>) {
         if (target.kind !== "player") return;
         const { player } = target;
-        const read = (await call("world.get_components", {
-          entity: player,
-          components: [PLAYER],
-        })) as { components: JsonObject };
+        const read = await call("world.get_components", { entity: player, components: [PLAYER] });
         const p = read.components[PLAYER] as { clip: (string | null)[]; weight: number[] };
         const free = Math.max(
           0,
@@ -1214,12 +1208,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   /** Every Animation Clip of the Project: `.ianim` files and the clips models import to. */
   async function projectClips(): Promise<string[]> {
-    const { paths } = (await call("asset.list", {})) as { paths: string[] };
+    const { paths } = await call("asset.list");
     const clips = paths.filter((p) => p.endsWith(".ianim")).map((p) => `${KIND}${p}`);
     for (const path of paths.filter((p) => /\.(glb|gltf)$/i.test(p))) {
-      const file = (await call("asset.file", { path }).catch(() => undefined)) as Optional<{
-        assets: { path: string; kind: string }[];
-      }>;
+      const file = await call("asset.file", { path }).catch(() => undefined);
       for (const a of file?.assets ?? [])
         if (a.kind === KIND.slice(0, -1)) clips.push(`${KIND}${a.path}`);
     }
@@ -1265,7 +1257,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
     frame(dt: number): void {
       const active = options.selection().active ?? undefined;
-      const key = `${active}|${undo.position}`;
+      const key = `${active}|${undo.position}|${options.playing()}`;
       if (key !== followed) {
         followed = key;
         void follow(active);

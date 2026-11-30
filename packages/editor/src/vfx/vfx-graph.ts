@@ -1451,10 +1451,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
   });
 
   async function vfxAssets(): Promise<string[]> {
-    const [{ paths }, { kinds }] = (await Promise.all([
-      call("asset.list", {}),
-      call("asset.kinds", {}),
-    ])) as [{ paths: string[] }, { kinds: { id: string; extensions: string[] }[] }];
+    const [{ paths }, { kinds }] = await Promise.all([call("asset.list"), call("asset.kinds")]);
     const endings = kinds.find((k) => k.id === "icicle.vfx")?.extensions ?? [];
     return paths.filter((p) => endings.some((e) => p.endsWith(e)));
   }

@@ -1,8 +1,8 @@
-import { type EntityRef, InputModifier, type Nullable, type WorldOp } from "@icicle-engine/core";
+import { InputModifier, type Nullable } from "@icicle-engine/core";
 
 const { Shift: SHIFT, Control: CTRL } = InputModifier;
 
-/** An ordered set of ids, the Selection by Scene Id or an Asset Selection, and its Active one. */
+/** An ordered set of ids, the Selection by Selection id or an Asset Selection, and its Active one. */
 export interface Selection<K = string> {
   readonly ids: readonly K[];
   /** One of `ids`; null only when there are none. */
@@ -10,18 +10,6 @@ export interface Selection<K = string> {
 }
 
 export const NO_SELECTION: Selection<never> = { ids: [], active: null };
-
-/**
- * The Entity a Selection id names in the shown App: its Scene Id, or `#<entity>` for an Entity
- * without one, such as one the Game spawned while playing.
- */
-export const entityRef = (id: string): EntityRef => (/^#\d+$/.test(id) ? Number(id.slice(1)) : id);
-
-/** `ops` with each Entity named by a Selection id named as the protocol does. */
-export const withRefs = (ops: readonly WorldOp[]): WorldOp[] =>
-  ops.map((op) =>
-    "entity" in op && typeof op.entity === "string" ? { ...op, entity: entityRef(op.entity) } : op,
-  ) as WorldOp[];
 
 /** `ids` without repeats; `active` when it is one of them, else the last. */
 export function selectionOf<K>(ids: readonly K[], active?: Nullable<K>): Selection<K> {

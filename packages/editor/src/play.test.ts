@@ -398,6 +398,19 @@ test("while playing a runtime Entity without a Scene Id is selected by its Entit
   expect((components["icicle.Transform"] as { translation: number[] }).translation[0]).toBe(3);
 });
 
+test("an Entity of main selected by its Entity Id is no other one of the Play App, and is selected again after Stop", async () => {
+  const h = await projectEditor();
+  const { entity } = await h.main.call("world.spawn_entity", { components: {} });
+  await h.run("selection.set", { entities: [`#${entity}`, "cube"], active: `#${entity}` });
+  await h.run("play.toggle");
+  expect((await h.state()).selection).toEqual({ entities: ["cube"], active: "cube" });
+  await h.run("play.toggle");
+  expect((await h.state()).selection).toEqual({
+    entities: [`#${entity}`, "cube"],
+    active: `#${entity}`,
+  });
+});
+
 test("while playing a click in the Viewport selects a runtime Entity without a Scene Id, which leaves the Selection once despawned", async () => {
   let hit: unknown = null;
   const h = await viewportPlay({ "render.pick": () => hit });

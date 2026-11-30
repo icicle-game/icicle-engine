@@ -21,7 +21,6 @@ function hierarchy(selected: string[] = [], assets?: () => boolean) {
   const rows = [row("sun", 0), row("crate", 0), row("lid", 1)];
   const dnd = hierarchyDnd({
     rows: () => rows,
-    ref: (id) => id,
     pointer: ([x, y]) => ({
       row: Math.min(rows.length, Math.floor(y / ROW)),
       fy: (y % ROW) / ROW,

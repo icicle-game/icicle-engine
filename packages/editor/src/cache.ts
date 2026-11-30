@@ -1,4 +1,5 @@
 import type { InspectionClient, LogRecord, Optional } from "@icicle-engine/core/protocol-client";
+import { selectionId } from "./selection/ids.ts";
 
 /** What the Editor knows of one App, kept current from the App's Change Feed. */
 export interface ProtocolCache {
@@ -34,7 +35,7 @@ const LOG_CAPACITY = 10_000;
 
 /**
  * A cache of the App behind `client`; `onChange` hears each pull that changed what it holds, with
- * the Selection ids (Scene Id, else `#<entity>`) of the Entities despawned since the last one and
+ * the Selection ids of the Entities despawned since the last one and
  * not spawned again, and the ids of the Components written or added since, or nothing when the
  * whole World was read afresh. `onReplaced` hears a pull that met another App than the last, once
  * the cache holds the new one and before `onChange` does.
@@ -101,8 +102,7 @@ export function createProtocolCache(
     cursor = changes.cursor;
     const gone = new Set<string>();
     for (const { kind, sceneId, entity } of changes.structural) {
-      // One without a Scene Id is selected by its number.
-      const id = sceneId ?? `#${entity}`;
+      const id = selectionId(entity, sceneId);
       if (kind === "despawn") gone.add(id);
       else if (kind === "spawn") gone.delete(id);
     }

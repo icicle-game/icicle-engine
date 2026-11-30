@@ -1,5 +1,11 @@
-import { IcicleError, type JsonValue, type Optional } from "@icicle-engine/core";
+import {
+  IcicleError,
+  type InspectionMethods,
+  type JsonValue,
+  type Optional,
+} from "@icicle-engine/core";
 import { type DesignTokens, linearColor, type UiDrop, type UiSurface } from "@icicle-engine/ui";
+import type { Call } from "../app-session.ts";
 import type { CommandOutcome, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import type { UndoStack } from "../undo.ts";
@@ -9,7 +15,7 @@ import { assetsOf, fileName, filesOf } from "./payloads.ts";
 
 export interface DropOptions {
   /** Calls a method of the edited App, or a Host Method of its Host. */
-  readonly call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  readonly call: Call;
   /** Runs an Editor Command as a drop does. */
   readonly run: (id: string, args: JsonValue) => Promise<CommandOutcome>;
   readonly undo: UndoStack;
@@ -19,11 +25,6 @@ export interface DropOptions {
   readonly folder: () => string;
   readonly surface: () => Optional<UiSurface>;
   readonly tokens: () => Optional<DesignTokens>;
-}
-
-interface ImportAnswer {
-  readonly imported: readonly { readonly source: string; readonly path: string }[];
-  readonly failed: readonly { readonly source: string; readonly error: string }[];
 }
 
 /** The radius of the drop marker's cross and ground circle, in meters. */
@@ -69,12 +70,12 @@ export function createDrops(options: DropOptions): Drops {
 
   /** Imports `paths` into `folder`, the Assets folder by default; the Asset Paths of the copies. */
   async function importFiles(paths: readonly string[], folder?: string): Promise<string[]> {
-    let answer: ImportAnswer;
+    let answer: InspectionMethods["host.import_files"]["result"];
     try {
-      answer = (await call("host.import_files", {
+      answer = await call("host.import_files", {
         paths: [...paths],
         folder: folder ?? options.folder(),
-      })) as ImportAnswer;
+      });
     } catch (e) {
       if (e instanceof IcicleError && e.kind === "icicle.method_not_found") {
         options.toast({ kind: "error", text: (m) => m.dnd.importUnsupported });
@@ -161,10 +162,10 @@ export function createDrops(options: DropOptions): Drops {
             return undefined;
           }
           refused = undefined;
-          const { components } = (await call("world.get_components", {
+          const { components } = await call("world.get_components", {
             entity,
             components: ["icicle.MeshRenderer"],
-          })) as { components: Record<string, unknown> };
+          });
           return components["icicle.MeshRenderer"] === undefined ? undefined : entity;
         })
         .catch(() => undefined)
@@ -282,7 +283,7 @@ export function createDrops(options: DropOptions): Drops {
         .then(async ([px, py, pz]) => {
           const color = [...(options.tokens()?.color.viewport.hover ?? [1, 1, 1, 1])];
           const axis = (d: Vec3) => ({
-            kind: "polyline",
+            kind: "polyline" as const,
             points: [
               [px - d[0] * MARKER, py - d[1] * MARKER, pz - d[2] * MARKER],
               [px + d[0] * MARKER, py + d[1] * MARKER, pz + d[2] * MARKER],
@@ -295,7 +296,7 @@ export function createDrops(options: DropOptions): Drops {
             axis([0, 1, 0]),
             axis([0, 0, 1]),
             {
-              kind: "arc",
+              kind: "arc" as const,
               center: [px, py, pz],
               x: [MARKER, 0, 0],
               y: [0, 0, MARKER],

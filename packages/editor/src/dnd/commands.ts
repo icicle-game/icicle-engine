@@ -1,25 +1,19 @@
 import {
-  type Applied,
   type EntityRef,
   type Nullable,
   type Optional,
   schema,
   type WorldOp,
 } from "@icicle-engine/core";
+import type { AppSession, Call } from "../app-session.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { selectionOf } from "../selection/selection.ts";
-import {
-  dropRecipe,
-  type KindTable,
-  placedAsset,
-  uniqueSceneId,
-  type Vec3,
-} from "./drop-recipes.ts";
+import { dropRecipe, placedAsset, uniqueSceneId, type Vec3 } from "./drop-recipes.ts";
 
 export interface DndCommandOptions {
   /** The App the Editor edits, which Assets place into. */
-  readonly edited: string;
+  readonly main: AppSession;
   /** The shown App's Entities as of its last structural change. */
   readonly index: () => Promise<EntityIndex>;
 }
@@ -39,13 +33,10 @@ interface MoveArgs {
 
 /** The Asset that `path` places and its kind, by what the edited App's kinds and Importers claim. */
 export async function placementOf(
-  call: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  call: Call,
   path: string,
 ): Promise<Optional<{ readonly kind: string; readonly path: string }>> {
-  const [kinds, importers] = (await Promise.all([
-    call("asset.kinds", {}),
-    call("asset.importers", {}),
-  ])) as [Pick<KindTable, "kinds">, Pick<KindTable, "importers">];
+  const [kinds, importers] = await Promise.all([call("asset.kinds"), call("asset.importers")]);
   return placedAsset(path, { ...kinds, ...importers });
 }
 
@@ -62,9 +53,7 @@ const optionalRef = schema.optional(refOrNull);
  * and `entity.move-to`.
  */
 export function registerDndCommands(registry: CommandRegistry, options: DndCommandOptions): void {
-  const { edited } = options;
-  const call = (ctx: CommandContext, method: string, params: Record<string, unknown>) =>
-    ctx.call(edited, method, params);
+  const { main, index: entities } = options;
 
   registry.register({
     id: "assets.place",
@@ -79,9 +68,9 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
     }),
     // A placement writes main, which the Panels do not show while playing.
     enabled: (ctx) =>
-      ctx.world === edited ? undefined : (m) => m.commands.availableWhileNotPlaying,
+      ctx.world === main.id ? undefined : (m) => m.commands.availableWhileNotPlaying,
     async run(ctx, { path, at = [0, 0, 0], parent, before }: PlaceArgs) {
-      const asset = await placementOf((method, params) => call(ctx, method, params), path);
+      const asset = await placementOf(main.call, path);
       const components =
         asset && dropRecipe(asset.kind, asset.path, at.slice(0, 3) as unknown as Vec3);
       if (!asset || !components) {
@@ -89,7 +78,7 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
         throw new Error(`No Drop Recipe places "${path}"${of}; scenes, meshes and effects place.`);
       }
       const sceneId = await uniqueSceneId(asset.path, (id) =>
-        call(ctx, "world.get_components", { entity: id, components: [] }).then(
+        main.call("world.get_components", { entity: id, components: [] }).then(
           () => true,
           () => false,
         ),
@@ -104,7 +93,7 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
           keepWorldTransform: false,
         });
       }
-      const applied = (await call(ctx, "world.apply", { ops })) as Applied;
+      const applied = await ctx.call(main.id, "world.apply", { ops });
       ctx.selection.set(selectionOf([sceneId]));
       return { entity: applied.results[0]?.entity ?? null, sceneId };
     },
@@ -120,25 +109,25 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
       entity: schema.union(schema.string(), schema.integer()),
     }),
     enabled: (ctx) =>
-      ctx.world === edited ? undefined : (m) => m.commands.availableWhileNotPlaying,
+      ctx.world === main.id ? undefined : (m) => m.commands.availableWhileNotPlaying,
     async run(ctx, { path, entity }: { path: string; entity: EntityRef }) {
-      const asset = await placementOf((method, params) => call(ctx, method, params), path);
+      const asset = await placementOf(main.call, path);
       if (asset?.kind !== "icicle.material") {
         throw new Error(`"${path}" is no Material; only a Material draws an object.`);
       }
-      const read = (await call(ctx, "world.get_components", {
+      const read = await main.call("world.get_components", {
         entity,
         components: ["icicle.MeshRenderer"],
-      })) as { entity: number; sceneId?: Optional<string>; components: Record<string, unknown> };
+      });
       if (read.components["icicle.MeshRenderer"] === undefined) {
         throw new Error(`"${entity}" has no MeshRenderer for a Material to draw.`);
       }
-      if ((await options.index()).promoted(read.entity) !== read.entity) {
+      if ((await entities()).promoted(read.entity) !== read.entity) {
         throw new Error(
           `"${entity}" is part of a Scene Instance, which its Scene rebuilds on reload; apply the Material in that Scene.`,
         );
       }
-      await call(ctx, "world.apply", {
+      await ctx.call(main.id, "world.apply", {
         ops: [
           {
             op: "mutate",
@@ -153,12 +142,10 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
 
   /** The Selection in Hierarchy order. */
   const ordered = async (ctx: CommandContext): Promise<string[]> => {
-    const index = await options.index();
-    const at = (id: string) => {
-      const i = index.selectable.indexOf(id);
-      return i < 0 ? Number.POSITIVE_INFINITY : i;
-    };
-    return [...ctx.selection.current.ids].sort((a, b) => at(a) - at(b));
+    const index = await entities();
+    const at = new Map(index.order.map((e, i) => [index.idOf(e), i]));
+    const of = (id: string) => at.get(id) ?? Number.POSITIVE_INFINITY;
+    return [...ctx.selection.current.ids].sort((a, b) => of(a) - of(b));
   };
   registry.register({
     id: "entity.move-to",
@@ -172,7 +159,7 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
     enabled: (ctx) =>
       ctx.selection.current.ids.length > 0 ? undefined : (m) => m.dnd.requiresSelection,
     async ask(ctx) {
-      const index = await options.index();
+      const index = await entities();
       const selected = new Set(ctx.selection.current.ids);
       return ctx.quickPick<MoveArgs>({
         placeholder: (m) => m.dnd.searchParents,

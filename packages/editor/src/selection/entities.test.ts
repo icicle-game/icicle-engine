@@ -7,6 +7,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { afterEach, expect, test } from "vitest";
+import type { Call } from "../app-session.ts";
 import { createProtocolCache } from "../cache.ts";
 import { entityIndexReader } from "./entities.ts";
 
@@ -35,8 +36,8 @@ test("after a change of structure the index reads only the Entities that changed
   const many = Array.from({ length: 1000 }, (_, i) => `x${i}`);
   await agent.call("world.apply", { ops: many.map((id) => spawn(id)) });
   const toMain = createInspectionClient(serveInspection(main));
-  const calls: { method: string; params: Record<string, unknown> }[] = [];
-  const call = (method: string, params: Record<string, unknown>) => {
+  const calls: { method: string; params: unknown }[] = [];
+  const call: Call = (method, ...[params]) => {
     calls.push({ method, params });
     return toMain.call(method as never, params as never);
   };

@@ -295,6 +295,26 @@ test("while playing the playhead follows the Play App's Animation Player and a p
   expect(editor.sent.filter((m) => m.method === "animation.preview")).toEqual([]);
 });
 
+test("while playing a runtime Entity selected by its Entity Id shows its own clip, never that of main's Entity with that number", async () => {
+  const editor = await timeline();
+  await editor.run("play.toggle");
+  const game = editor.endpoint("play");
+  await settle(editor, 4);
+  const player = { "icicle.AnimationPlayer": { clip: [IMPORTED, null, null, null] } };
+  const { entity } = await game.call("world.spawn_entity", { components: player });
+  await editor.run("selection.set", { entities: [`#${entity}`] });
+  await settle(editor, 4);
+  expect(await names(editor)).toContain("walk.clip");
+
+  // main's, which the Editor does not show.
+  let bare = 0;
+  while (bare <= entity)
+    bare = (await editor.main.call("world.spawn_entity", { components: player })).entity;
+  await editor.run("selection.set", { entities: [`#${bare}`] });
+  await settle(editor, 4);
+  expect(await names(editor)).toContain("No Animation Player on this entity.");
+});
+
 test("Space plays the preview from the playhead and pauses it again; playback loops at the clip's end", async () => {
   const editor = await timeline();
   const near = await at(editor, 1.9, "ruler");
