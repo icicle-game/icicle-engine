@@ -888,6 +888,8 @@ export function placePortal(
   return [clamp(x, width, vw), clamp(y, height, vh)];
 }
 
+const clampScale = (scale: number) => Math.max(0.5, Math.min(2.5, scale));
+
 /**
  * A Surface's UI: a tree of keyed nodes rebuilt whole when invalidated, reusing Build Boundary
  * subtrees, with Portals laid out and painted as their own roots on higher UI Layers.
@@ -898,7 +900,9 @@ export function placePortal(
 export class UiTree {
   width: number;
   height: number;
-  scale: number;
+  /** Pixels of what it is shown on per logical pixel of the system; a Window's UI follows its Window's. */
+  systemScale = 1;
+  #ownScale: number;
   readonly state: UiStateStore = new UiStateStore();
   /** Transitions and presences; set its `tokens` for Reduce Motion. */
   readonly motion: UiAnimationStore = new UiAnimationStore(this.state, (id) => {
@@ -961,7 +965,7 @@ export class UiTree {
   constructor(root: UiNode | UiBuild, width = 0, height = 0, scale = 1) {
     this.width = width;
     this.height = height;
-    this.scale = Math.max(0.5, Math.min(2.5, scale));
+    this.#ownScale = clampScale(scale);
     if (typeof root === "function") {
       this.#build = root;
       this.#root = {};
@@ -1038,8 +1042,14 @@ export class UiTree {
     this.height = height;
   }
 
+  /** Pixels per logical pixel of the tree: the system's scale times its own. */
+  get scale(): number {
+    return this.systemScale * this.#ownScale;
+  }
+
+  /** Sets the tree's own scale. */
   setScale(scale: number): void {
-    this.scale = Math.max(0.5, Math.min(2.5, scale));
+    this.#ownScale = clampScale(scale);
   }
 
   get paintList(): readonly LaidOutUiNode[] {

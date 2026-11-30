@@ -19,7 +19,6 @@ describe("host-browser canvas input and IME bridge", () => {
   test("batches pointer, wheel, and key events with canvas-local coordinates and modifier bits", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();
-    canvas.view.devicePixelRatio = 2;
     const flushes: (() => void)[] = [];
     const handle = attachCanvasInput(worker, "main", canvas, {
       scheduleFlush: (fn) => {
@@ -27,8 +26,7 @@ describe("host-browser canvas input and IME bridge", () => {
       },
     });
 
-    // Initial window-scale message is sent immediately.
-    expect(worker.sent[0]).toEqual({ kind: "window-scale", window: "main", scaleFactor: 2 });
+    expect(worker.sent[0]).toEqual({ kind: "window-shown", window: "main", width: 800 });
 
     canvas.dispatch("pointerdown", {
       clientX: 130,
@@ -154,6 +152,26 @@ describe("host-browser canvas input and IME bridge", () => {
     expect(ta.removed).toBe(true);
   });
 
+  test("a moved IME rect leaves the keyboard with the page's element that has it", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const { ownerDocument: doc } = canvas;
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    const place = (x: number) =>
+      worker.emit({ kind: "ime-state", window: "main", state: { rect: [x, 0, 1, 16] } });
+    place(10);
+    const ta = canvas.textareas[0] as FakeTextarea;
+    const other = new FakeElement(doc);
+    other.focus();
+    place(30);
+    expect([doc.active, ta.style.left]).toEqual([other, "130px"]);
+    // A press on a canvas that takes no keyboard leaves it with the page.
+    other.blur();
+    place(40);
+    expect(doc.active).toBe(ta);
+    handle.dispose();
+  });
+
   test("a moved IME rect leaves a composition running, and ending it cancels what it composed", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();
@@ -178,6 +196,7 @@ describe("host-browser canvas input and IME bridge", () => {
   test("pointer lock reports relative motion at the lock point and exits on unlock", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();
+    canvas.show(400, 300);
     const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
 
     canvas.dispatch("pointerdown", { clientX: 130, clientY: 75, pointerId: 1, buttons: 1 });
@@ -196,8 +215,8 @@ describe("host-browser canvas input and IME bridge", () => {
     canvas.dispatch("pointermove", { clientX: 131, clientY: 75, movementX: 1, pointerId: 1 });
 
     const [, locked, unlocked] = sentEvents(worker);
-    expect(locked).toMatchObject({ phase: "move", x: 30, y: 25, dx: 7, dy: -2 });
-    expect(unlocked).toMatchObject({ phase: "move", x: 31, y: 25 });
+    expect(locked).toMatchObject({ phase: "move", x: 60, y: 50, dx: 14, dy: -4 });
+    expect(unlocked).toMatchObject({ phase: "move", x: 62, y: 50 });
     expect(unlocked).not.toHaveProperty("dx");
     handle.dispose();
   });
@@ -239,15 +258,14 @@ describe("host-browser canvas input and IME bridge", () => {
     handle.dispose();
   });
 
-  test("the Window's scale follows the page's", () => {
+  test("the App Worker hears how wide the page shows the Window", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();
     const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
-    canvas.view.rescale(2);
-    canvas.view.rescale(1);
+    canvas.show(400, 300);
     handle.dispose();
-    canvas.view.rescale(3);
-    expect(worker.sent.map((m) => m.kind === "window-scale" && m.scaleFactor)).toEqual([1, 2, 1]);
+    canvas.show(200, 150);
+    expect(worker.sent.map((m) => m.kind === "window-shown" && m.width)).toEqual([800, 400]);
   });
 
   test("keys held as another element of the page takes the keyboard are lifted, a drag goes on", () => {

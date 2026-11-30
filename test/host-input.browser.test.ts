@@ -14,6 +14,7 @@ declare module "vitest/browser" {
       from: [number, number],
       to: [number, number],
       steps?: number,
+      clicked?: "middle" | "right",
     ) => Promise<void>;
   }
 }
@@ -37,14 +38,31 @@ function setup() {
   cleanup = handle.dispose;
   canvas.focus();
   input.drain();
+  const { sent } = worker;
   const heard = () => input.drain().map((e) => ("phase" in e ? `${e.kind} ${e.phase}` : e.kind));
-  return { canvas, input, heard, ime: { rect: [10, 10, 20, 20] as const } };
+  return { canvas, input, heard, sent, ime: { rect: [10, 10, 20, 20] as const } };
 }
 
 test("a drag off the canvas is heard to its release outside", async () => {
   const { heard } = setup();
   await commands.mouseDrag("canvas", [0.5, 0.5], [1.8, 1.8], 2);
   expect(heard().slice(-4)).toEqual(["pointer down", "pointer move", "pointer move", "pointer up"]);
+});
+
+test("a right click in the middle of a drag is heard, on a canvas shown at half its size", async () => {
+  const { canvas, input, sent } = setup();
+  canvas.style.width = canvas.style.height = "50px";
+  await commands.mouseDrag("canvas", [0.5, 0.5], [0.8, 0.8], 1, "right");
+  const pressed = input.drain().flatMap((e) => (e.kind === "pointer" ? [e] : []));
+  expect(pressed.slice(-5).map((e) => [e.phase, e.button, e.buttons])).toEqual([
+    ["down", 0, 1],
+    ["move", -1, 1],
+    ["down", 2, 3],
+    ["up", 2, 1],
+    ["up", 0, 0],
+  ]);
+  expect(Math.abs((pressed.at(-1)?.x ?? 0) - 80)).toBeLessThan(3);
+  expect(sent.flatMap((m) => (m.kind === "window-shown" ? [m.width] : [])).at(-1)).toBe(50);
 });
 
 test("the keyboard goes to the IME's text field and back without the page losing the focus", async () => {

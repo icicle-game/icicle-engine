@@ -1,6 +1,6 @@
 import type { Nullable } from "@icicle-engine/core";
 import type { WorkerMessageScope } from "./files.ts";
-import type { InputBridgeCanvas, InputBridgeTextarea } from "./input-bridge.ts";
+import type { InputBridgeCanvas, InputBridgeTextarea, InputBridgeView } from "./input-bridge.ts";
 import type { BridgeWorker } from "./page-bridge.ts";
 import type { PageToWorker, WorkerToPage } from "./worker-protocol.ts";
 
@@ -22,22 +22,33 @@ class FakeTarget {
 }
 
 class FakeView extends FakeTarget {
-  devicePixelRatio = 1;
-  readonly #queries: { readonly query: string; readonly target: FakeTarget }[] = [];
+  readonly #observers = new Set<() => void>();
+  readonly ResizeObserver: NonNullable<InputBridgeView["ResizeObserver"]>;
 
-  matchMedia(query: string): FakeTarget {
-    const target = new FakeTarget();
-    this.#queries.push({ query, target });
-    return target;
+  constructor() {
+    super();
+    const observers = this.#observers;
+    this.ResizeObserver = class {
+      readonly #callback: () => void;
+
+      constructor(callback: () => void) {
+        this.#callback = callback;
+      }
+
+      observe(): void {
+        observers.add(this.#callback);
+        this.#callback();
+      }
+
+      disconnect(): void {
+        observers.delete(this.#callback);
+      }
+    };
   }
 
-  /** The window moves to a display of another scale, or the page is zoomed. */
-  rescale(scale: number): void {
-    const changed = [this.devicePixelRatio, scale].map((s) => `(resolution: ${s}dppx)`);
-    this.devicePixelRatio = scale;
-    for (const { query, target } of [...this.#queries]) {
-      if (changed.includes(query)) target.dispatch("change");
-    }
+  /** The page lays out what is observed anew. */
+  resized(): void {
+    for (const fn of this.#observers) fn();
   }
 }
 
@@ -106,9 +117,13 @@ export class FakeTextarea extends FakeElement implements InputBridgeTextarea {
   }
 }
 
-/** A canvas of 800 x 600 at (100, 50) of its page. */
+/** A canvas of 800 x 600 pixels at (100, 50) of its page. */
 export class FakeCanvas extends FakeElement implements InputBridgeCanvas {
+  readonly width = 800;
+  readonly height = 600;
+  #shown: { readonly width: number; readonly height: number } = { width: 800, height: 600 };
   #captured: unknown;
+  #buttons = 0;
 
   get view(): FakeView {
     return this.ownerDocument.defaultView;
@@ -118,8 +133,19 @@ export class FakeCanvas extends FakeElement implements InputBridgeCanvas {
     return this.ownerDocument.textareas;
   }
 
-  getBoundingClientRect(): { readonly left: number; readonly top: number } {
-    return { left: 100, top: 50 };
+  getBoundingClientRect(): {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } {
+    return { left: 100, top: 50, ...this.#shown };
+  }
+
+  /** The page shows the canvas at another size. */
+  show(width: number, height: number): void {
+    this.#shown = { width, height };
+    this.view.resized();
   }
 
   requestPointerLock(): void {
@@ -131,12 +157,24 @@ export class FakeCanvas extends FakeElement implements InputBridgeCanvas {
   }
 
   /** The mouse at a point of the page, which the canvas hears of inside it or while it captures it. */
-  mouse(phase: "down" | "move" | "up", x: number, y: number): void {
-    const inside = x >= 100 && y >= 50 && x < 900 && y < 650;
+  mouse(phase: "down" | "move" | "up", x: number, y: number, pressed = 0): void {
+    const inside =
+      x >= 100 && y >= 50 && x < 100 + this.#shown.width && y < 50 + this.#shown.height;
     if (!inside && this.#captured !== 1) return;
-    const buttons = phase === "up" ? 0 : 1;
-    this.dispatch(`pointer${phase}`, { clientX: x, clientY: y, pointerId: 1, button: 0, buttons });
-    if (phase === "up") this.#captured = undefined;
+    const others = this.#buttons;
+    const bit = [1, 4, 2][pressed] ?? 0;
+    if (phase === "down") this.#buttons |= bit;
+    if (phase === "up") this.#buttons &= ~bit;
+    // Only the first button down and the last one up have events of their own.
+    const type = phase === "down" ? others === 0 : phase === "up" ? this.#buttons === 0 : false;
+    this.dispatch(`pointer${type ? phase : "move"}`, {
+      clientX: x,
+      clientY: y,
+      pointerId: 1,
+      button: phase === "move" ? -1 : pressed,
+      buttons: this.#buttons,
+    });
+    if (this.#buttons === 0) this.#captured = undefined;
   }
 }
 

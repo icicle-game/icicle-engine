@@ -8,7 +8,7 @@ export const InputModifier = {
   Meta: 8,
 } as const;
 
-/** The text field the Host's IME composes into; `rect` is in the Window's pointer coordinates. */
+/** The text field the Host's IME composes into; `rect` is in the Window's pixels, as the pointer's. */
 export interface HostImeState {
   readonly rect: readonly [number, number, number, number];
   readonly text?: Optional<string>;
@@ -18,6 +18,10 @@ export interface HostImeState {
 /** Normalized input event delivered from a Host (browser page, desktop window or test). */
 export type HostInputEvent =
   | {
+      /**
+       * In pixels of the Window, however large the system shows them. Each button has its `down`
+       * and `up`, also while another is held; a `move` is `button` -1.
+       */
       readonly kind: "pointer";
       readonly window: string;
       readonly phase: "down" | "move" | "up" | "cancel";

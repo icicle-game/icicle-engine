@@ -12,6 +12,7 @@ import type {
   FileRequest,
   PageToPort,
   PageToWorker,
+  PortToPage,
   StartMessage,
   WorkerToPage,
 } from "./worker-protocol.ts";
@@ -193,6 +194,8 @@ interface FakeWorkerOptions {
     worker: FakeWorker,
   ) => Promise<void> | void;
   readonly onRemoveWindow?: (window: string, worker: FakeWorker) => Promise<void> | void;
+  /** Why it serves no port. */
+  readonly refuses?: string;
 }
 
 class FakeWorker implements BridgeWorker {
@@ -314,6 +317,10 @@ class FakeWorker implements BridgeWorker {
             return;
           }
           const { seq, message: raw } = event.data;
+          if (this.#options.refuses !== undefined) {
+            port.postMessage({ seq, refused: this.#options.refuses } satisfies PortToPage);
+            return;
+          }
           void Promise.resolve().then(async () => {
             if (this.terminated) return;
             const parsed = JSON.parse(raw) as {
@@ -691,6 +698,32 @@ describe("concurrent rebuild races and rollback", () => {
 });
 
 describe("add_window, remove_window, and rebuild races", () => {
+  test("calls to an App Worker that does not serve the Inspection Protocol fail, however many", async () => {
+    const { bridge } = setupBridge({ workerOptions: () => ({ refuses: "Not served." }) });
+    await bridge.mount("/game.ts", { inspect: true });
+    const client = createInspectionClient(bridge.connect("main"));
+    for (let i = 0; i < 2; i++) {
+      await expect(client.call("app.info")).rejects.toMatchObject({
+        kind: "icicle.bad_state",
+        message: "Not served.",
+      });
+    }
+  });
+
+  test("the Page Bridge's own calls to an App go through one port", async () => {
+    const { bridge, workers } = setupBridge({ files: { "/project.iproject": projectManifest } });
+    await bridge.openProject();
+    const host = createInspectionClient(bridge.connect());
+    await host.call("host.create_app", { appId: "a", mode: "edit" });
+    for (const window of ["one", "two"]) {
+      await host.call("host.add_window", { appId: "a", window });
+      await host.call("host.remove_window", { appId: "a", window });
+    }
+    await host.call("host.create_app", { appId: "b", mode: "edit", sceneFrom: "a" });
+    await host.call("host.rebuild_app", { appId: "a" });
+    expect(workers.map((w) => w.rpcPorts.length)).toEqual([1, 1, 1]);
+  });
+
   test("concurrent host.add_window for the same window deduplicates to one worker call", async () => {
     const addGate = deferred<void>();
     const dom = createFakeDom();

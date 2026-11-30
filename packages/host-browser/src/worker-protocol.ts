@@ -62,12 +62,22 @@ export type PageToWorker =
   | { readonly kind: "input-events"; readonly events: readonly HostInputEvent[] }
   /** A paste by the keyboard, whose key comes in `input-events`. */
   | { readonly kind: "pasted"; readonly text: string }
-  | { readonly kind: "window-scale"; readonly window: string; readonly scaleFactor: number };
+  /** How wide the page shows the Window's canvas, in CSS pixels. */
+  | { readonly kind: "window-shown"; readonly window: string; readonly width: number };
 
 /** Every message the Page Bridge sends on a port it opened with `open-port`; `end` is the last. */
 export type PageToPort =
   | { readonly seq: number; readonly message: string }
   | { readonly end: true };
+
+/**
+ * Every message an App Worker sends on such a port: what it answered a call, why it serves no call
+ * of the port's, or a notification.
+ */
+export type PortToPage =
+  | { readonly seq: number; readonly response: Optional<string> }
+  | { readonly seq: number; readonly refused: string }
+  | { readonly notification: string };
 
 /** Every message an App Worker sends to the Page Bridge. */
 export type WorkerToPage =

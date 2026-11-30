@@ -28,7 +28,10 @@ export type PresentationTarget = Pick<
   GPUCanvasContext,
   "configure" | "unconfigure" | "getCurrentTexture" | "canvas"
 > & {
-  /** Physical-to-logical pixel ratio (`devicePixelRatio` / OS DPI scale); defaults to 1. */
+  /**
+   * How many of its pixels one logical pixel of the system, in a browser a CSS pixel, is now;
+   * defaults to 1.
+   */
   readonly scaleFactor?: Optional<number>;
   /** Presents the acquired frame on native desktop surfaces; omitted by browser canvases. */
   present?(): void;

@@ -26,8 +26,8 @@ interface Rig {
   readonly input: HostInput;
   readonly system: System;
   key(phase: "down" | "up", code: string): void;
-  /** In the coordinates of the window, which is 800 x 600. */
-  pointer(phase: "down" | "move" | "up", x: number, y: number): void;
+  /** In the pixels of the window, 800 x 600 that the system shows as 400 x 300. */
+  pointer(phase: "down" | "move" | "up", x: number, y: number, button?: number): void;
   windowFocus(focused: boolean): void;
 }
 
@@ -35,7 +35,7 @@ function desktop(): Rig {
   const queue: HostInputEvent[] = [];
   const system: System = { cursor: "", ime: null, locked: false, clipboard: "" };
   const addon = {
-    createWindow: () => ({ pixelWidth: 800, pixelHeight: 600, scaleFactor: 1 }),
+    createWindow: () => ({ pixelWidth: 800, pixelHeight: 600, scaleFactor: 2 }),
     pollEvents: () => ({
       events: queue.splice(0),
       droppedFiles: [],
@@ -62,23 +62,20 @@ function desktop(): Rig {
   } as unknown as DesktopNativeAddon;
   const { input } = createNativeWindow(addon);
   const window = "main";
+  let buttons = 0;
   return {
     input,
     system,
     key: (phase, code) =>
       queue.push({ kind: "key", window, phase, code, key: code, repeat: false, modifiers: 0 }),
-    pointer: (phase, x, y) =>
-      queue.push({
-        kind: "pointer",
-        window,
-        phase,
-        pointerId: 1,
-        x,
-        y,
-        button: 0,
-        buttons: phase === "up" ? 0 : 1,
-        modifiers: 0,
-      }),
+    pointer(phase, x, y, pressed = 0) {
+      const bit = [1, 4, 2][pressed] ?? 0;
+      if (phase === "down") buttons |= bit;
+      if (phase === "up") buttons &= ~bit;
+      const button = phase === "move" ? -1 : pressed;
+      const at = { pointerId: 1, x, y, button, buttons, modifiers: 0 };
+      queue.push({ kind: "pointer", window, phase, ...at });
+    },
     windowFocus: (focused) => queue.push({ kind: "focus", window, focused }),
   };
 }
@@ -103,6 +100,7 @@ function routed(): Rig {
 function browser(): Rig {
   const worker = new FakeBridgeWorker();
   const canvas = new FakeCanvas();
+  canvas.show(400, 300);
   const doc = canvas.ownerDocument;
   const input = workerInput(worker.scope);
   let clipboard = "";
@@ -125,7 +123,8 @@ function browser(): Rig {
         const textarea = canvas.textareas[0];
         if (!textarea?.focused) return null;
         const px = (side: string) => Number.parseInt(textarea.style[side] ?? "", 10);
-        return [px("left") - 100, px("top") - 50, px("width"), px("height")] as const;
+        const [left, top] = [px("left") - 100, px("top") - 50];
+        return [left * 2, top * 2, px("width") * 2, px("height") * 2] as const;
       },
       get locked() {
         return doc.pointerLockElement === canvas;
@@ -138,7 +137,7 @@ function browser(): Rig {
       },
     },
     key: (phase, code) => doc.active?.dispatch(`key${phase}`, { code, key: code, repeat: false }),
-    pointer: (phase, x, y) => canvas.mouse(phase, x + 100, y + 50),
+    pointer: (phase, x, y, button) => canvas.mouse(phase, x / 2 + 100, y / 2 + 50, button),
     windowFocus(focused) {
       // The element with the keyboard hears of it before the page's window.
       doc.active?.dispatch(focused ? "focus" : "blur", { relatedTarget: null });
@@ -190,6 +189,24 @@ describe.each([
       "main down 5,6",
       "main move 900,6",
       "main up -40,700",
+    ]);
+  });
+
+  test("a button pressed and let go while another is held is heard as a press and a release", () => {
+    const { input, pointer } = rig();
+    pointer("down", 5, 6);
+    pointer("down", 7, 6, 2);
+    pointer("move", 9, 6);
+    pointer("up", 9, 6, 2);
+    pointer("up", 9, 6);
+    expect(
+      input.drain().map((e) => e.kind === "pointer" && [e.phase, e.x, e.button, e.buttons]),
+    ).toEqual([
+      ["down", 5, 0, 1],
+      ["down", 7, 2, 3],
+      ["move", 9, -1, 3],
+      ["up", 9, 2, 1],
+      ["up", 9, 0, 0],
     ]);
   });
 

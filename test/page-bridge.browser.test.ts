@@ -18,6 +18,21 @@ test("two Apps on one page each answer the clients connected to their appId", as
   ]);
 });
 
+test("an App Worker whose App has not started refuses a port's calls", async () => {
+  const worker = new Worker(
+    new URL("../packages/host-browser/src/app-worker.ts", import.meta.url),
+    { type: "module" },
+  );
+  const { port1, port2 } = new MessageChannel();
+  const answer = new Promise((resolve) => {
+    port1.onmessage = ({ data }) => resolve(data);
+  });
+  worker.postMessage({ kind: "open-port", readOnly: false, push: false }, [port2]);
+  port1.postMessage({ seq: 1, message: "{}" });
+  expect(await answer).toEqual({ seq: 1, refused: expect.stringContaining("not started") });
+  worker.terminate();
+});
+
 test("the App Worker's Host reports shared memory and blocking on a cross-origin isolated page", async () => {
   await mount(gameA, { appId: "host", inspect: true });
   expect(await createInspectionClient(connect("host")).call("fixture.host")).toMatchObject({
@@ -65,6 +80,21 @@ test("a mounted App presents to the page's canvas: a clear to a color reads back
   });
   const client = createInspectionClient(connect("canvas"));
   expect(await client.call("fixture.clear", { color: [1, 0.4, 0, 1] })).toEqual([255, 102, 0, 255]);
+});
+
+test("a presentation target's scale is its canvas's pixels per CSS pixel, as the page shows it now", async () => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 40 });
+  canvas.style.width = "20px";
+  document.body.append(canvas);
+  await mount(new URL("./relay-page/game-clear.ts", import.meta.url), {
+    appId: "scale",
+    inspect: true,
+    canvas,
+  });
+  const client = createInspectionClient(connect("scale"));
+  await expect.poll(() => client.call("fixture.scale")).toBe(2);
+  canvas.style.width = "10px";
+  await expect.poll(() => client.call("fixture.scale")).toBe(4);
 });
 
 test("a paused App stops stepping on animation frames and app.step advances it one frame at a time", async () => {

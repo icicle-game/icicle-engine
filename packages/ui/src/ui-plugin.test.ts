@@ -1,6 +1,13 @@
-import type { HostInputEvent, World } from "@icicle-engine/core";
+import {
+  createHostInputQueue,
+  type HostInput,
+  type HostInputEvent,
+  type Optional,
+  type PresentationTarget,
+  type World,
+} from "@icicle-engine/core";
 import { RenderViews } from "@icicle-engine/render";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { UiRuntimeState } from "./ui-plugin.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
@@ -28,6 +35,56 @@ describe("the UI frame clock", () => {
     expect(runtime.time).toBeCloseTo(0.5, 9);
     runtime.tick(0.5);
     expect(runtime.time).toBeUndefined();
+  });
+});
+
+describe("the scale of a Window's UI", () => {
+  const button: UiNode = {
+    key: "button",
+    interactive: true,
+    style: { position: "absolute", left: 50, top: 50, width: 20, height: 20 },
+  };
+  function setup(target: { scaleFactor?: Optional<number> }, uiScale?: number) {
+    const presentationTargets = new Map([["main", target as PresentationTarget]]);
+    const runtime = new UiRuntimeState({ atlas, presentationTargets });
+    const tree = new UiTree({ key: "root", children: [button] }, 200, 200, uiScale);
+    tree.layout();
+    const surface = runtime.setWindowUi("main", tree);
+    const hovers = (x: number, y: number) => {
+      runtime.queueInput([
+        {
+          kind: "pointer",
+          window: "main",
+          phase: "move",
+          pointerId: 1,
+          x,
+          y,
+          button: -1,
+          buttons: 0,
+          modifiers: 0,
+        },
+      ]);
+      runtime.drainHostInput();
+      return surface.state.hoveredId !== null;
+    };
+    return { tree, hovers };
+  }
+
+  test("is the system's times its own, and follows the system's", () => {
+    const target = { scaleFactor: 2 };
+    const { tree, hovers } = setup(target, 1.5);
+    expect([hovers(180, 180), tree.scale]).toEqual([true, 3]);
+    target.scaleFactor = 1;
+    expect([hovers(180, 180), tree.scale]).toEqual([false, 1.5]);
+    tree.setScale(1);
+    expect([hovers(60, 60), tree.scale]).toEqual([true, 1]);
+  });
+
+  test("is its own in a Window of fewer pixels than the system shows it at, or of no known scale", () => {
+    for (const target of [{ scaleFactor: 0.5 }, {}]) {
+      const { tree, hovers } = setup(target, 1.5);
+      expect([hovers(90, 90), tree.scale]).toEqual([true, 1.5]);
+    }
   });
 });
 
@@ -61,15 +118,21 @@ describe("UI on a world panel", () => {
   });
 
   /** A 1 m panel with a button filling it, centred `x` metres from the view's middle. */
-  function setup(panels: readonly number[], hud?: UiNode) {
+  function setup(
+    panels: readonly number[],
+    hud?: UiNode,
+    hostInput?: HostInput,
+    more: UiNode = {},
+  ) {
     const log: string[] = [];
-    const runtime = new UiRuntimeState({ atlas, world });
+    const runtime = new UiRuntimeState({ atlas, world, hostInput });
     panels.forEach((x, i) => {
       const tree = new UiTree(
         {
           key: "root",
           interactive: true,
-          style: { width: 100, height: 100 },
+          style: { width: 100, height: 100, cursor: "pointer" },
+          ...more,
           onPointerEnter: () => log.push(`${i} enter`),
           onPointerLeave: () => log.push(`${i} leave`),
           onDrag: (e) => log.push(`${i} drag ${e.dx}`),
@@ -136,6 +199,112 @@ describe("UI on a world panel", () => {
     ]);
     expect(runtime.imageSurface(0)?.holdsPointer).toBe(false);
     expect(send(pointer("move", 80))).toEqual(["1 leave", "0 enter"]);
+  });
+
+  const bar = (style: UiNode["style"]): UiNode => ({
+    key: "hud",
+    style: { width: 200, height: 200 },
+    children: [
+      {
+        key: "bar",
+        interactive: true,
+        style: { width: 20, height: 200, background: [0, 0, 0, 1], ...style },
+      },
+    ],
+  });
+
+  test("its Window shows the cursor of what the pointer is on", () => {
+    const host = createHostInputQueue();
+    const { send } = setup([0], bar({ cursor: "text" }), host);
+    const cursors = [100, 10, 100, 45, 10].map((x) => {
+      send(pointer("move", x));
+      return host.cursors.get("main");
+    });
+    expect(cursors).toEqual(["pointer", "text", "pointer", "default", "text"]);
+    expect([...host.cursors.keys()]).toEqual(["main"]);
+  });
+
+  test("taking the panel's UI away takes its cursor and IME along", () => {
+    const host = createHostInputQueue();
+    const { send, runtime } = setup([0], undefined, host, { textInput: { value: "" } });
+    send(pointer("down", 100, 1), pointer("up", 100));
+    expect([host.cursors.get("main"), host.imeStates.get("main")]).toEqual([
+      "pointer",
+      expect.anything(),
+    ]);
+    runtime.removeImageUi(0);
+    runtime.drainHostInput();
+    expect([host.cursors.get("main"), host.imeStates.get("main")]).toEqual(["default", null]);
+  });
+
+  test("the pointer lock a panel's gesture asks for is its Window's", () => {
+    const host = createHostInputQueue();
+    const { send } = setup([0], undefined, host, {
+      onPointerDown: (e) => e.capture({ pointerLock: true }),
+    });
+    send(pointer("down", 100, 1));
+    expect([...host.pointerLocks]).toEqual([["main", true]]);
+    send(pointer("up", 100));
+    expect([...host.pointerLocks]).toEqual([["main", false]]);
+  });
+
+  test("its IME candidate box is where its Window shows the field, and follows the panel", () => {
+    const host = createHostInputQueue();
+    const { send, runtime } = setup([0.25], undefined, host, { textInput: { value: "" } });
+    send(pointer("down", 125, 1), pointer("up", 125));
+    const rect = () => host.imeStates.get("main")?.rect.map((n) => Math.round(n));
+    // 100 px of the panel's UI show as 100 px of the Window, from (75, 50).
+    expect(rect()).toEqual([75, 50, 100, 100]);
+    expect([...host.imeStates.keys()]).toEqual(["main"]);
+    runtime.registerWorldSurface("panel-0", {
+      image: 0,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0.5, 0, 0, 1, 0],
+      width: 0.5,
+      height: 0.5,
+    });
+    runtime.drainHostInput();
+    expect(rect()).toEqual([75, 25, 50, 50]);
+    // 5 m away in perspective, a fifth as large and as far from the middle.
+    const { projection } = view;
+    onTestFinished(() => {
+      view.projection = projection;
+    });
+    view.projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 0];
+    runtime.drainHostInput();
+    expect(rect()).toEqual([95, 85, 10, 10]);
+  });
+
+  test("a field of the HUD takes the IME from a panel's after ending its composition, and gives it back", () => {
+    const host = createHostInputQueue();
+    const asked: (string | null)[] = [];
+    const input: HostInput = {
+      ...host,
+      setImeState: (_, state) => asked.push(state && `${state.rect[0]}`),
+    };
+    const hud = bar({ cursor: "text" });
+    const field = { ...hud, children: [{ ...hud.children?.[0], textInput: { value: "" } }] };
+    const { send, runtime } = setup([0], field, input, { textInput: { value: "" } });
+    send(pointer("down", 100, 1), pointer("up", 100));
+    expect(asked.at(-1)).toBe("50");
+    asked.length = 0;
+    send(pointer("down", 10, 1), pointer("up", 10));
+    expect(asked.slice(0, 2)).toEqual([null, "0"]);
+    runtime.windowSurface("main")?.focus(null);
+    runtime.drainHostInput();
+    expect(asked.slice(-2)).toEqual([null, "50"]);
+  });
+
+  test("a press on a focused field asks for the IME again, which the page may have moved off", () => {
+    const host = createHostInputQueue();
+    let asked = 0;
+    const input: HostInput = { ...host, setImeState: () => asked++ };
+    const { send } = setup([0], undefined, input, { textInput: { value: "" } });
+    send(pointer("down", 100, 1), pointer("up", 100));
+    const before = asked;
+    send();
+    expect(asked).toBe(before);
+    send(pointer("down", 100, 1), pointer("up", 100));
+    expect(asked).toBeGreaterThan(before);
   });
 
   test("the window losing focus ends a panel's gesture", () => {

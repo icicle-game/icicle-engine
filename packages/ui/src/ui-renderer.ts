@@ -793,7 +793,7 @@ export function createUiRenderer({
 
       const [vx, vy, vw, vh] = view.viewport;
       if (vw <= 0 || vh <= 0) return;
-      const s = Math.max(0.5, Math.min(2.5, surface.tree.scale || 1));
+      const s = surface.tree.scale;
 
       const buffers = buffersFor(context.id);
       buffers.drawn = true;

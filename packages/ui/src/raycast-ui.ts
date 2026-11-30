@@ -13,6 +13,49 @@ export interface UiRayHit {
   readonly pixel: readonly [number, number];
 }
 
+/** The inverse of a row-major 3x4 affine matrix's linear part, row-major 3x3; none for a flat one. */
+export function invertLinear(m: readonly number[]): Optional<readonly number[]> {
+  const [m0, m1, m2, , m4, m5, m6, , m8, m9, m10] = m as unknown as readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const c00 = m5 * m10 - m6 * m9;
+  const c01 = m2 * m9 - m1 * m10;
+  const c02 = m1 * m6 - m2 * m5;
+  const det = m0 * c00 + m4 * c01 + m8 * c02;
+  if (Math.abs(det) < 1e-12) return undefined;
+  return [
+    c00,
+    c01,
+    c02,
+    m6 * m8 - m4 * m10,
+    m0 * m10 - m2 * m8,
+    m2 * m4 - m0 * m6,
+    m4 * m9 - m5 * m8,
+    m1 * m8 - m0 * m9,
+    m0 * m5 - m1 * m4,
+  ].map((c) => c / det);
+}
+
+/** A row-major 3x3 matrix times a vector. */
+export function applyLinear(
+  m: readonly number[],
+  [x, y, z]: readonly [number, number, number],
+): [number, number, number] {
+  const row = (r: number) =>
+    (m[r] as number) * x + (m[r + 1] as number) * y + (m[r + 2] as number) * z;
+  return [row(0), row(3), row(6)];
+}
+
 /**
  * Intersects a world-space ray `(rayOrigin + t * rayDir)` against a 3D UI quad lying on the local
  * `z = 0` plane (`[-panelWidth/2, panelWidth/2] x [-panelHeight/2, panelHeight/2]`) transformed by
@@ -28,50 +71,15 @@ export function raycastUiQuad(
   textureHeight = 1,
   doubleSided = false,
 ): Optional<UiRayHit> {
-  const m0 = panelTransform[0] as number;
-  const m1 = panelTransform[1] as number;
-  const m2 = panelTransform[2] as number;
-  const tx = panelTransform[3] as number;
-  const m4 = panelTransform[4] as number;
-  const m5 = panelTransform[5] as number;
-  const m6 = panelTransform[6] as number;
-  const ty = panelTransform[7] as number;
-  const m8 = panelTransform[8] as number;
-  const m9 = panelTransform[9] as number;
-  const m10 = panelTransform[10] as number;
-  const tz = panelTransform[11] as number;
-
-  // Invert the 3x3 linear part of panelTransform.
-  const c00 = m5 * m10 - m6 * m9;
-  const c01 = m2 * m9 - m1 * m10;
-  const c02 = m1 * m6 - m2 * m5;
-  const det = m0 * c00 + m4 * c01 + m8 * c02;
-  if (Math.abs(det) < 1e-12) return undefined;
-  const invDet = 1 / det;
-
-  const i00 = c00 * invDet;
-  const i01 = c01 * invDet;
-  const i02 = c02 * invDet;
-  const i10 = (m6 * m8 - m4 * m10) * invDet;
-  const i11 = (m0 * m10 - m2 * m8) * invDet;
-  const i12 = (m2 * m4 - m0 * m6) * invDet;
-  const i20 = (m4 * m9 - m5 * m8) * invDet;
-  const i21 = (m1 * m8 - m0 * m9) * invDet;
-  const i22 = (m0 * m5 - m1 * m4) * invDet;
-
-  const ox = rayOrigin[0] - tx;
-  const oy = rayOrigin[1] - ty;
-  const oz = rayOrigin[2] - tz;
-  const localOx = i00 * ox + i01 * oy + i02 * oz;
-  const localOy = i10 * ox + i11 * oy + i12 * oz;
-  const localOz = i20 * ox + i21 * oy + i22 * oz;
-
-  const dx = rayDir[0];
-  const dy = rayDir[1];
-  const dz = rayDir[2];
-  const localDx = i00 * dx + i01 * dy + i02 * dz;
-  const localDy = i10 * dx + i11 * dy + i12 * dz;
-  const localDz = i20 * dx + i21 * dy + i22 * dz;
+  const inverse = invertLinear(panelTransform);
+  if (!inverse) return undefined;
+  const [localOx, localOy, localOz] = applyLinear(inverse, [
+    rayOrigin[0] - (panelTransform[3] as number),
+    rayOrigin[1] - (panelTransform[7] as number),
+    rayOrigin[2] - (panelTransform[11] as number),
+  ]);
+  const [dx, dy, dz] = rayDir;
+  const [localDx, localDy, localDz] = applyLinear(inverse, rayDir);
 
   if (Math.abs(localDz) < 1e-9) return undefined;
   // Front face normal is +Z, so a front-facing ray moves along -Z (localDz < 0).

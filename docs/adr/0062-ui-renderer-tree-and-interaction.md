@@ -13,7 +13,7 @@ ADR-0058 要求每角圆角、设备像素对齐、多层软阴影与只在视�
 
 ## 设备像素对齐
 
-- 布局一律用逻辑像素浮点，布局阶段不取整。设备缩放 `s = PresentationTarget.scaleFactor × uiScale`（`uiScale` 0.75–2，步长 0.25，ADR-0060）；逻辑视口尺寸 `= 设备尺寸 / s`，不取整，从而消除现在 `vw / round(vw / s)` 与 `s` 不一致的问题。世界空间 UI 的 `s` 是图像像素与逻辑像素之比。
+- 布局一律用逻辑像素浮点，布局阶段不取整。设备缩放 `s = max(1, PresentationTarget.scaleFactor) × uiScale`（`uiScale` 0.75–2，步长 0.25，ADR-0060；`scaleFactor` 是 Window 像素与系统逻辑像素之比，浏览器里是 canvas 像素与 CSS 像素之比，不是 `devicePixelRatio`；canvas 被页面放大显示时不把界面缩到 1× 以下）；逻辑视口尺寸 `= 设备尺寸 / s`，不取整，从而消除现在 `vw / round(vw / s)` 与 `s` 不一致的问题。世界空间 UI 的 `s` 是图像像素与逻辑像素之比。
 - **对齐只在绘制阶段的一处做**（`paint.ts` 的 `snapRect` / `snapStroke`），着色器收到的已是设备像素：
   - 盒子的四条边各自四舍五入：`X0 = round(x·s)`、`X1 = round((x + w)·s)`，`Y` 同理；尺寸由取整后的边相减得出，所以相邻盒子共用的边永远落在同一像素上。逻辑尺寸大于 0 而取整后为 0 的，补成 1 设备像素。
   - 描边、边框与线宽：`snapStroke(w) = w === 0 ? 0 : max(1, ceil(w·s − 0.5))`（半值向零取，至少 1 设备像素）。所以 1 px 发丝线在 1.25×、1.5× 下都是一整行像素，2 px 焦点环在 1.25× 下是 2 像素。

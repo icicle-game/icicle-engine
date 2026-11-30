@@ -6,13 +6,16 @@ import {
   type Entity,
   First,
   GlobalTransform,
+  type HostImeState,
   type HostInput,
   type HostInputEvent,
   IcicleError,
   type Init,
+  type Nullable,
   type ObjectResource,
   type Optional,
   type Plugin,
+  type PresentationTarget,
   RedrawRequest,
   schema,
   Time,
@@ -30,7 +33,7 @@ import {
   RenderViews,
 } from "@icicle-engine/render";
 import { loadTextEngine, type TextEngineReport } from "@icicle-engine/text";
-import { raycastUiQuad, type UiRayHit } from "./raycast-ui.ts";
+import { applyLinear, invertLinear, raycastUiQuad, type UiRayHit } from "./raycast-ui.ts";
 import { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { createUiRenderer, type UiRenderer, uiRenderPath } from "./ui-renderer.ts";
 import { UiSurface, type UiSurfaceOptions } from "./ui-surface.ts";
@@ -53,6 +56,30 @@ export interface WorldUiSurfaceOptions {
   readonly camera?: Optional<Entity>;
   /** Whether rays hitting the back (-Z) face are accepted; defaults to `false`. */
   readonly doubleSided?: Optional<boolean>;
+}
+
+/** A registered panel as a 3D View of its Window shows it. */
+interface ShownPanel {
+  readonly reg: WorldUiSurfaceOptions;
+  readonly view: CameraView;
+  /** World from panel, row-major 3x4. */
+  readonly transform: readonly number[];
+}
+
+/** What a Surface asked its Host Input to show. */
+interface SurfaceOutput {
+  cursor: string;
+  ime: Nullable<HostImeState>;
+  locked: boolean;
+}
+
+/** What a Window shows of what its Surfaces asked for. */
+interface WindowOutput {
+  cursor: string;
+  /** The IME state the Host was sent, as JSON, and whose it is. */
+  ime: string;
+  imeOf: Optional<UiSurface>;
+  locked: boolean;
 }
 
 function unprojectWindowRay(
@@ -116,6 +143,46 @@ function unprojectWindowRay(
   };
 }
 
+/** The box `rect` of a panel shows in, in pixels of the Window of `view`; its logical pixels are `tree`'s. */
+function panelRectInWindow(
+  { view, transform, reg }: ShownPanel,
+  tree: UiTree,
+  rect: HostImeState["rect"],
+): HostImeState["rect"] {
+  const [vx, vy, vw, vh] = view.viewport;
+  const worldToView = invertLinear(view.transform);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const at = (m: readonly number[], i: number) => m[i] as number;
+  for (const corner of [0, 1, 2, 3]) {
+    const u = (rect[0] + (corner & 1 ? rect[2] : 0)) / tree.scale / tree.width;
+    const v = (rect[1] + (corner & 2 ? rect[3] : 0)) / tree.scale / tree.height;
+    const lx = (u - 0.5) * reg.width;
+    const ly = (0.5 - v) * reg.height;
+    const world = (row: number) =>
+      at(transform, row) * lx +
+      at(transform, row + 1) * ly +
+      at(transform, row + 3) -
+      at(view.transform, row + 3);
+    const p = worldToView && applyLinear(worldToView, [world(0), world(4), world(8)]);
+    if (!p) continue;
+    const clip = (row: number) =>
+      at(view.projection, row) * p[0] +
+      at(view.projection, 4 + row) * p[1] +
+      at(view.projection, 8 + row) * p[2] +
+      at(view.projection, 12 + row);
+    const w = clip(3);
+    if (w <= 0) continue;
+    xs.push(vx + (clip(0) / w / 2 + 0.5) * vw);
+    ys.push(vy + (0.5 - clip(1) / w / 2) * vh);
+  }
+  // A panel behind its Camera shows nowhere.
+  if (xs.length === 0) return [vx, vy, 1, 1];
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return [x, y, Math.max(...xs) - x, Math.max(...ys) - y];
+}
+
 /**
  * Spawns a screen-space 2D HUD Camera rendered at native display resolution after `icicle.tonemap`.
  */
@@ -158,7 +225,8 @@ export function uiWorldCamera(
 
 /**
  * Runtime registry connecting UI Surfaces to window HUD Cameras, offscreen image Cameras, and Host
- * input events.
+ * Input: each Window's events go to its Surfaces, its HUD's and those on world panels it shows, and
+ * it shows the cursor of the one the pointer is on and the IME of the one that asked last.
  */
 export class UiRuntimeState {
   readonly atlas: GlyphAtlas;
@@ -168,6 +236,12 @@ export class UiRuntimeState {
   /** Per Window, the world panel's UI the pointer is on, or whose gesture it holds. */
   readonly #worldPointers: Map<string, UiSurface> = new Map();
   readonly #hostInput: Optional<HostInput>;
+  readonly #targets: Optional<ReadonlyMap<string, PresentationTarget>>;
+  /** The Host Input each Surface is given, which notes its output. */
+  readonly #inputs: Map<UiSurface, HostInput> = new Map();
+  /** In the order they last asked for the IME. */
+  readonly #outputs: Map<UiSurface, SurfaceOutput> = new Map();
+  readonly #shown: Map<string, WindowOutput> = new Map();
   readonly #queued: HostInputEvent[] = [];
   readonly #world: Optional<World>;
   readonly #stopFaces: () => void;
@@ -184,12 +258,15 @@ export class UiRuntimeState {
   constructor(options: {
     readonly atlas: GlyphAtlas;
     readonly hostInput?: Optional<HostInput>;
+    /** The Windows' presentation targets, whose scale their UI follows. */
+    readonly presentationTargets?: Optional<ReadonlyMap<string, PresentationTarget>>;
     readonly world?: Optional<World>;
     /** The Host clock in milliseconds. */
     readonly now?: Optional<() => number>;
   }) {
     this.atlas = options.atlas;
     this.#hostInput = options.hostInput;
+    this.#targets = options.presentationTargets;
     this.#world = options.world;
     this.#now = options.now;
     // A paused App draws the text again with the fallback font once it has loaded.
@@ -237,13 +314,15 @@ export class UiRuntimeState {
     options?: Pick<UiSurfaceOptions, "separateOutput" | "publishOverlay">,
   ): UiSurface {
     const surface = new UiSurface(tree, { ...options, windowId, now: this.clock });
+    this.removeWindowUi(windowId);
     this.#windowSurfaces.set(windowId, surface);
     return surface;
   }
 
   /** Binds a UI tree to offscreen image channel `icicle.image:<image>` for 3D world-space UI. */
   setImageUi(image: number, tree: UiTree): UiSurface {
-    const surface = new UiSurface(tree, { windowId: `image:${image}`, now: this.clock });
+    const surface = new UiSurface(tree, { now: this.clock });
+    this.removeImageUi(image);
     this.#imageSurfaces.set(image, surface);
     return surface;
   }
@@ -259,11 +338,105 @@ export class UiRuntimeState {
   }
 
   removeWindowUi(windowId: string): void {
+    this.#forget(this.#windowSurfaces.get(windowId));
     this.#windowSurfaces.delete(windowId);
   }
 
   removeImageUi(image: number): void {
+    this.#forget(this.#imageSurfaces.get(image));
     this.#imageSurfaces.delete(image);
+  }
+
+  #forget(surface: Optional<UiSurface>): void {
+    if (!surface) return;
+    this.#inputs.delete(surface);
+    this.#outputs.delete(surface);
+    for (const [window, on] of this.#worldPointers) {
+      if (on === surface) this.#worldPointers.delete(window);
+    }
+  }
+
+  /** The Host Input `surface` is given. */
+  #inputOf(surface: UiSurface): Optional<HostInput> {
+    const host = this.#hostInput;
+    if (!host) return undefined;
+    let input = this.#inputs.get(surface);
+    if (input) return input;
+    const noOutput: SurfaceOutput = { cursor: "", ime: null, locked: false };
+    const ask = (change: Partial<SurfaceOutput>) => {
+      // A Surface taken away shows nothing more.
+      if (this.#inputs.get(surface) !== input) return;
+      const output = { ...(this.#outputs.get(surface) ?? noOutput), ...change };
+      // Asked again, the IME is sent again: the page may have moved the keyboard off it.
+      if (change.ime !== undefined) this.#outputs.delete(surface);
+      this.#outputs.set(surface, output);
+      this.#show(change.ime ? surface : undefined);
+    };
+    input = {
+      drain: () => [],
+      setCursor: (_window, cursor) => ask({ cursor }),
+      setImeState: (_window, ime) => ask({ ime }),
+      setPointerLock: (_window, locked) => ask({ locked }),
+      ...(host.readClipboard && { readClipboard: host.readClipboard.bind(host) }),
+      ...(host.writeClipboard && { writeClipboard: host.writeClipboard.bind(host) }),
+    };
+    this.#inputs.set(surface, input);
+    return input;
+  }
+
+  /** The first panel that shows `surface`. */
+  #panelOf(surface: UiSurface): Optional<WorldUiSurfaceOptions> {
+    for (const reg of this.#worldSurfaces.values()) {
+      if (this.#imageSurfaces.get(reg.image) === surface) return reg;
+    }
+    return undefined;
+  }
+
+  /** Shows in each Window what its Surfaces ask for, the IME again when it is `again`'s. */
+  #show(again?: Optional<UiSurface>): void {
+    const host = this.#hostInput;
+    if (!host) return;
+    const windows = new Set([...this.#shown.keys(), ...this.#windowSurfaces.keys()]);
+    for (const { window = "main" } of this.#worldSurfaces.values()) windows.add(window);
+    for (const window of windows) {
+      const shown = this.#shown.get(window) ?? {
+        cursor: "",
+        ime: "null",
+        imeOf: undefined,
+        locked: false,
+      };
+      this.#shown.set(window, shown);
+      const hud = this.#windowSurfaces.get(window);
+      const panel = this.#worldPointers.get(window);
+      const of = (s: Optional<UiSurface>) => (s ? this.#outputs.get(s) : undefined);
+
+      const locked = [hud, panel].some((s) => of(s)?.locked);
+      if (locked !== shown.locked) host.setPointerLock?.(window, locked);
+      shown.locked = locked;
+
+      // Nothing asked for leaves the Window's cursor alone until something was.
+      const cursor = of(panel ?? hud)?.cursor || (shown.cursor && "default");
+      if (cursor !== shown.cursor) host.setCursor?.(window, cursor);
+      shown.cursor = cursor;
+
+      let imeOf: Optional<UiSurface>;
+      let state: Nullable<HostImeState> = null;
+      for (const [surface, { ime }] of this.#outputs) {
+        if (!ime) continue;
+        const reg = surface === hud ? undefined : this.#panelOf(surface);
+        if (surface !== hud && (reg?.window ?? (reg && "main")) !== window) continue;
+        imeOf = surface;
+        const at = reg && this.#shownPanel(reg);
+        state = at ? { ...ime, rect: panelRectInWindow(at, surface.tree, ime.rect) } : ime;
+      }
+      const ime = JSON.stringify(state);
+      // Ends a composition into the field that loses the IME.
+      if (shown.imeOf && imeOf && imeOf !== shown.imeOf) host.setImeState?.(window, null);
+      if (ime !== shown.ime || (imeOf && (imeOf === again || imeOf !== shown.imeOf)))
+        host.setImeState?.(window, state);
+      shown.ime = ime;
+      shown.imeOf = imeOf;
+    }
   }
 
   /**
@@ -293,9 +466,12 @@ export class UiRuntimeState {
   }
 
   /** Drains pending Host input events and dispatches them to the bound 2D HUD and 3D world UI Surfaces. */
-  drainHostInput(overrideInput?: HostInput): void {
-    const input = overrideInput ?? this.#hostInput;
-    const events = [...(input?.drain() ?? []), ...this.#queued.splice(0)];
+  drainHostInput(): void {
+    for (const [window, { tree }] of this.#windowSurfaces) {
+      // A Window of fewer pixels than the system shows it at keeps its UI readable.
+      tree.systemScale = Math.max(1, this.#targets?.get(window)?.scaleFactor ?? 1);
+    }
+    const events = [...(this.#hostInput?.drain() ?? []), ...this.#queued.splice(0)];
     for (const event of events) {
       const windowSurface = this.#windowSurfaces.get(event.window);
       const scale = windowSurface?.tree.scale ?? 1;
@@ -303,9 +479,9 @@ export class UiRuntimeState {
         scale !== 1 && (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop")
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
-      const used = windowSurface?.dispatch(hudEvent, input) ?? false;
+      const used = windowSurface?.dispatch(hudEvent, this.#inputOf(windowSurface)) ?? false;
       if (event.kind === "pointer" || event.kind === "wheel") {
-        this.#dispatchWorld(event, used ? undefined : this.#worldHit(event), input);
+        this.#dispatchWorld(event, used ? undefined : this.#worldHit(event));
       } else if (!used) {
         const surfaces = [...this.#worldSurfaces.values()].flatMap((reg) =>
           (reg.window ?? "main") === event.window ? (this.#imageSurfaces.get(reg.image) ?? []) : [],
@@ -313,14 +489,15 @@ export class UiRuntimeState {
         // An image may be on several panels.
         for (const surface of new Set(surfaces)) {
           if (event.kind === "focus" || surface.state.focusedId !== null)
-            surface.dispatch(event, input);
+            surface.dispatch(event, this.#inputOf(surface));
         }
       }
     }
     let waiting = false;
     for (const surface of [...this.#windowSurfaces.values(), ...this.#imageSurfaces.values()]) {
-      if (surface.update(input)) waiting = true;
+      if (surface.update(this.#inputOf(surface))) waiting = true;
     }
+    this.#show();
     // A hover intent or tooltip waits on the clock, which only frames move.
     if (waiting) this.#world?.resource(RedrawRequest)?.request();
   }
@@ -338,33 +515,20 @@ export class UiRuntimeState {
   #worldHit(
     event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
   ): Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }> {
-    const views = this.#world?.resource(RenderViews)?.views ?? [];
     let best: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>;
     for (const reg of this.#worldSurfaces.values()) {
-      const targetWindow = reg.window ?? "main";
-      if (targetWindow !== event.window) continue;
+      if ((reg.window ?? "main") !== event.window) continue;
       const surface = this.#imageSurfaces.get(reg.image);
-      if (!surface) continue;
+      const panel = surface && this.#shownPanel(reg);
+      if (!panel) continue;
 
-      const panelTransform =
-        reg.entity !== undefined
-          ? this.#world?.get(reg.entity, GlobalTransform)?.matrix
-          : reg.transform;
-      if (!panelTransform) continue;
-
-      const view =
-        reg.camera !== undefined
-          ? views.find((v) => v.window === targetWindow && v.camera === reg.camera)
-          : views.find((v) => v.window === targetWindow && v.path.id !== "icicle.ui");
-      if (!view) continue;
-
-      const ray = unprojectWindowRay(view, event.x, event.y);
+      const ray = unprojectWindowRay(panel.view, event.x, event.y);
       if (!ray) continue;
 
       const hit = raycastUiQuad(
         ray.origin,
         ray.dir,
-        panelTransform,
+        panel.transform,
         reg.width,
         reg.height,
         surface.tree.width,
@@ -376,10 +540,26 @@ export class UiRuntimeState {
     return best;
   }
 
+  /** `reg` as its Camera, or else the first 3D View of its Window, shows it. */
+  #shownPanel(reg: WorldUiSurfaceOptions): Optional<ShownPanel> {
+    const window = reg.window ?? "main";
+    const transform =
+      reg.entity !== undefined
+        ? this.#world?.get(reg.entity, GlobalTransform)?.matrix
+        : reg.transform;
+    const view = this.#world
+      ?.resource(RenderViews)
+      ?.views.find(
+        (v) =>
+          v.window === window &&
+          (reg.camera !== undefined ? v.camera === reg.camera : v.path.id !== "icicle.ui"),
+      );
+    return transform && view && { reg, view, transform };
+  }
+
   #dispatchWorld(
     event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
     over: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>,
-    input: Optional<HostInput>,
   ): void {
     if (event.kind === "pointer") {
       const on = this.#worldPointers.get(event.window);
@@ -388,7 +568,7 @@ export class UiRuntimeState {
         if (on.holdsPointer && event.buttons !== 0 && event.phase !== "cancel") return;
         this.#worldPointers.delete(event.window);
         const { pointerX: x, pointerY: y } = on.state;
-        on.dispatch({ ...event, window: on.windowId, phase: "cancel", x, y }, input);
+        on.dispatch({ ...event, phase: "cancel", x, y }, this.#inputOf(on));
       }
       if (over) this.#worldPointers.set(event.window, over.surface);
     }
@@ -396,7 +576,7 @@ export class UiRuntimeState {
     const { hit, surface } = over;
     if (surface.tree.paintList.length === 0) surface.tree.layout(this.atlas.engine);
     const [x, y] = hit.pixel;
-    surface.dispatch({ ...event, window: surface.windowId, x, y }, input);
+    surface.dispatch({ ...event, x, y }, this.#inputOf(surface));
   }
 
   destroy(): void {
@@ -518,6 +698,7 @@ export const UiPlugin: Plugin = definePlugin({
     const runtime = new UiRuntimeState({
       atlas,
       hostInput: host.input,
+      presentationTargets: host.presentationTargets,
       world: w,
       ...(host.now && { now: () => host.now?.() ?? 0 }),
     });

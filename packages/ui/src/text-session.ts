@@ -137,7 +137,7 @@ export class UiTextSession {
     const entry = this.#entry;
     if (!entry) return;
     const edit = this.#edit(entry);
-    const s = this.#tree.scale || 1;
+    const s = this.#tree.scale;
     const field = this.#layout(entry, edit.text);
     const r = field?.layout.caretRect(edit.focus);
     const rect: readonly [number, number, number, number] =

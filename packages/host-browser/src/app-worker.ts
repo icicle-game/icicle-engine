@@ -16,30 +16,35 @@ import { describe, located } from "./errors.ts";
 import { bakedAssets, projectAssets, type WorkerMessageScope, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
 import { workerInput } from "./worker-input.ts";
-import type { PageToPort, PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
+import type {
+  PageToPort,
+  PageToWorker,
+  PortToPage,
+  StartMessage,
+  WorkerToPage,
+} from "./worker-protocol.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
 const scope = globalThis as unknown as WorkerMessageScope;
 
-interface MutablePresentationTarget extends PresentationTarget {
-  scaleFactor?: Optional<number>;
-}
-
-function wrapTarget(context: GPUCanvasContext, scaleFactor?: number): MutablePresentationTarget {
-  const wrapped: MutablePresentationTarget = {
+function wrapTarget(context: GPUCanvasContext, window: string): PresentationTarget {
+  return {
     canvas: context.canvas,
     configure: (config) => context.configure(config),
     unconfigure: () => context.unconfigure(),
     getCurrentTexture: () => context.getCurrentTexture(),
-    ...(scaleFactor !== undefined ? { scaleFactor } : {}),
+    get scaleFactor() {
+      const width = shownWidths.get(window);
+      return width ? context.canvas.width / width : 1;
+    },
   };
-  return wrapped;
 }
 
 /** Set once the App has started; until then an error nothing catches fails the start. */
 let started: Optional<App>;
-let targets: Optional<Map<string, MutablePresentationTarget>>;
-const windowScales = new Map<string, number>();
+let targets: Optional<Map<string, PresentationTarget>>;
+/** How wide the page shows each Window, in CSS pixels. */
+const shownWidths = new Map<string, number>();
 const input = workerInput(scope);
 let inspect = false;
 let startRequested = false;
@@ -82,9 +87,9 @@ async function handleStart(data: StartMessage): Promise<void> {
       post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
-    const appTargets = new Map<string, MutablePresentationTarget>();
+    const appTargets = new Map<string, PresentationTarget>();
     const context = data.canvas?.getContext("webgpu");
-    if (context) appTargets.set("main", wrapTarget(context, windowScales.get("main")));
+    if (context) appTargets.set("main", wrapTarget(context, "main"));
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -138,7 +143,7 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
       const port = event.ports[0];
       if (!port || !targets) return;
       const ctx = data.canvas.getContext("webgpu") as GPUCanvasContext;
-      targets.set(data.window, wrapTarget(ctx, windowScales.get(data.window)));
+      targets.set(data.window, wrapTarget(ctx, data.window));
       port.postMessage({});
       break;
     }
@@ -146,32 +151,33 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
       const port = event.ports[0];
       if (!port || !targets) return;
       targets.delete(data.window);
-      windowScales.delete(data.window);
+      shownWidths.delete(data.window);
       port.postMessage({});
       break;
     }
-    case "window-scale": {
-      windowScales.set(data.window, data.scaleFactor);
-      const target = targets?.get(data.window);
-      if (target) target.scaleFactor = data.scaleFactor;
+    case "window-shown":
+      shownWidths.set(data.window, data.width);
       break;
-    }
     case "open-port": {
       const port = event.ports[0];
-      if (!port || !started || !inspect) return;
-      const notify = data.push
-        ? (notification: string) => port.postMessage({ notification })
-        : undefined;
+      if (!port) return;
+      const reply = (message: PortToPage) => port.postMessage(message);
+      const notify = data.push ? (notification: string) => reply({ notification }) : undefined;
       const ended = new AbortController();
       const { readOnly } = data;
-      const send = serveInspection(started, { readOnly, notify, signal: ended.signal });
+      const send =
+        started && inspect
+          ? serveInspection(started, { readOnly, notify, signal: ended.signal })
+          : undefined;
+      const refused = started ? "The App was mounted without inspect." : "The App has not started.";
       port.addEventListener("message", async ({ data: request }: MessageEvent<PageToPort>) => {
         if ("end" in request) {
           ended.abort();
           port.close();
           return;
         }
-        port.postMessage({ seq: request.seq, response: await send(request.message) });
+        const { seq, message } = request;
+        reply(send ? { seq, response: await send(message) } : { seq, refused });
       });
       port.start();
       break;

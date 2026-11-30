@@ -15,6 +15,14 @@ const game: Plugin = definePlugin({
   name: "fixture",
   register: [
     defineMethod({
+      id: "fixture.scale",
+      summary: "The presentation target's scale factor.",
+      effect: "read",
+      params: schema.empty(),
+      result: schema.number(),
+      handle: () => target?.scaleFactor ?? 0,
+    }),
+    defineMethod({
       id: "fixture.clear",
       summary: "Clears the presented frame to `color` and returns its first pixel as RGBA bytes.",
       effect: "write",

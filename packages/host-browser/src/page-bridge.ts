@@ -26,6 +26,7 @@ import type {
   FileRequest,
   PageToPort,
   PageToWorker,
+  PortToPage,
   WorkerToPage,
 } from "./worker-protocol.ts";
 
@@ -479,14 +480,17 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   ): Send {
     const { port1, port2 } = env.createChannel();
     worker.postMessage({ kind: "open-port", readOnly, push: notify !== undefined }, [port2]);
-    const pending = new Map<number, { resolve(response?: string): void; reject(e: Error): void }>();
+    const pending = new Map<
+      number,
+      { resolve(response: Optional<string>): void; reject(e: Error): void }
+    >();
     let next = 0;
-    const onMessage = ({
-      data,
-    }: MessageEvent<{ seq: number; response?: string } | { notification: string }>) => {
+    const onMessage = ({ data }: MessageEvent<PortToPage>) => {
       if ("notification" in data) return notify?.(data.notification);
-      pending.get(data.seq)?.resolve(data.response);
+      const call = pending.get(data.seq);
       pending.delete(data.seq);
+      if ("refused" in data) call?.reject(new IcicleError("icicle.bad_state", data.refused));
+      else call?.resolve(data.response);
     };
     port1.addEventListener("message", onMessage);
     port1.start?.();
@@ -515,8 +519,13 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       });
   }
 
+  const clients = new WeakMap<BridgeWorker, ReturnType<typeof createInspectionClient>>();
   /** The Page Bridge's own client of the App in `worker`. */
-  const clientOf = (worker: BridgeWorker) => createInspectionClient(openPort(worker));
+  function clientOf(worker: BridgeWorker): ReturnType<typeof createInspectionClient> {
+    const client = clients.get(worker) ?? createInspectionClient(openPort(worker));
+    clients.set(worker, client);
+    return client;
+  }
 
   const unknownApp = (appId: string, path = "appId") =>
     unknownName("App", appId, [], path, { candidates: [...apps.keys()] });

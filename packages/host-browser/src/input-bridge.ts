@@ -27,9 +27,12 @@ interface InputBridgeListenable {
 }
 
 /** Minimal DOM surface required from the page's window. */
-interface InputBridgeView extends InputBridgeListenable {
-  readonly devicePixelRatio?: Optional<number>;
-  matchMedia?(query: string): InputBridgeListenable;
+export interface InputBridgeView extends InputBridgeListenable {
+  readonly ResizeObserver?: Optional<
+    new (
+      callback: () => void,
+    ) => { observe(target: InputBridgeCanvas): void; disconnect(): void }
+  >;
 }
 
 /** Minimal DOM surface required from a presented canvas to capture pointer/wheel/key events. */
@@ -37,7 +40,15 @@ export interface InputBridgeCanvas {
   readonly style?: Optional<Record<string, string>>;
   addEventListener?(type: string, listener: (event: unknown) => void): void;
   removeEventListener?(type: string, listener: (event: unknown) => void): void;
-  getBoundingClientRect?(): { readonly left: number; readonly top: number };
+  /** The Window's size in pixels, which the App sets. */
+  readonly width: number;
+  readonly height: number;
+  getBoundingClientRect?(): {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
   focus?(options?: { readonly preventScroll?: Optional<boolean> }): void;
   requestPointerLock?(): unknown;
   setPointerCapture?(pointerId: number): void;
@@ -75,6 +86,10 @@ function modifiersOf(event: DomModifierEvent): number {
     (event.metaKey ? InputModifier.Meta : 0)
   );
 }
+
+/** The DOM's `buttons` bit of its first `button`s; the bits of later ones are in order. */
+const BUTTON_BITS = [1, 4, 2];
+const buttonBit = (button: number): number => BUTTON_BITS[button] ?? 1 << button;
 
 /** Pixels a browser scrolls for one wheel notch, and lines (Firefox's `deltaMode` 1). */
 const PIXELS_PER_NOTCH = 100;
@@ -114,7 +129,7 @@ export function serveClipboard(
 }
 
 /**
- * Attaches DOM pointer, wheel, keyboard, focus, cursor, scale, and hidden-`<textarea>` IME bridging
+ * Attaches DOM pointer, wheel, keyboard, focus, cursor, size, and hidden-`<textarea>` IME bridging
  * between a Window's canvas on the page main thread and its App Worker. The keyboard is the
  * canvas's, which takes a `tabindex`, or while the App has the IME the textarea's.
  */
@@ -165,9 +180,21 @@ export function attachCanvasInput(
     if (held.track(event)) send(event);
   };
 
-  const canvasOrigin = (): readonly [number, number] => {
-    const rect = canvas.getBoundingClientRect?.();
-    return rect ? [rect.left, rect.top] : [0, 0];
+  /** Where the page shows the canvas, and how many of the Window's pixels a CSS pixel of it is. */
+  const shown = () => {
+    const { left, top, width, height } = canvas.getBoundingClientRect?.() ?? {
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+    };
+    const sx = width > 0 ? canvas.width / width : 1;
+    const sy = height > 0 ? canvas.height / height : 1;
+    return { left, top, width, sx, sy };
+  };
+  const pointOf = (e: Record<string, unknown>): readonly [number, number] => {
+    const { left, top, sx, sy } = shown();
+    return [(Number(e.clientX ?? 0) - left) * sx, (Number(e.clientY ?? 0) - top) * sy];
   };
 
   const listen = (
@@ -185,10 +212,10 @@ export function attachCanvasInput(
     phase: "down" | "move" | "up" | "cancel",
     e: Record<string, unknown>,
   ): void => {
-    const [ox, oy] = canvasOrigin();
     const locked = lockPoint !== null && canvas.ownerDocument?.pointerLockElement === canvas;
-    if (!locked) lastPointer = [Number(e.clientX ?? 0) - ox, Number(e.clientY ?? 0) - oy];
+    if (!locked) lastPointer = pointOf(e);
     const [x, y] = locked && lockPoint ? lockPoint : lastPointer;
+    const { sx, sy } = shown();
     enqueue({
       kind: "pointer",
       window: windowId,
@@ -199,7 +226,7 @@ export function attachCanvasInput(
       button: Number(e.button ?? 0),
       buttons: Number(e.buttons ?? 0),
       modifiers: modifiersOf(e as DomModifierEvent),
-      ...(locked ? { dx: Number(e.movementX ?? 0), dy: Number(e.movementY ?? 0) } : {}),
+      ...(locked ? { dx: Number(e.movementX ?? 0) * sx, dy: Number(e.movementY ?? 0) * sy } : {}),
     });
   };
 
@@ -257,16 +284,21 @@ export function attachCanvasInput(
       // A pointer that is locked or already gone cannot be captured.
     }
   });
-  listen(canvas, "pointermove", (e) => pointerEvent("move", e));
+  listen(canvas, "pointermove", (e) => {
+    const button = Number(e.button ?? -1);
+    // A button pressed or let go while another is held comes as a move that names it.
+    if (button < 0) pointerEvent("move", e);
+    else pointerEvent(Number(e.buttons ?? 0) & buttonBit(button) ? "down" : "up", e);
+  });
   listen(canvas, "pointerup", (e) => pointerEvent("up", e));
   listen(canvas, "pointercancel", (e) => pointerEvent("cancel", e));
   listen(canvas, "wheel", (e) => {
-    const [ox, oy] = canvasOrigin();
+    const [x, y] = pointOf(e);
     enqueue({
       kind: "wheel",
       window: windowId,
-      x: Number(e.clientX ?? 0) - ox,
-      y: Number(e.clientY ?? 0) - oy,
+      x,
+      y,
       dx: wheelNotches(Number(e.deltaX ?? 0), Number(e.deltaMode ?? 0)),
       dy: wheelNotches(Number(e.deltaY ?? 0), Number(e.deltaMode ?? 0)),
       modifiers: modifiersOf(e as DomModifierEvent),
@@ -278,12 +310,12 @@ export function attachCanvasInput(
     (e.preventDefault as Optional<() => void>)?.();
     const files = (e.dataTransfer as Optional<{ files?: ArrayLike<{ name: string }> }>)?.files;
     if (!files || files.length === 0) return;
-    const [ox, oy] = canvasOrigin();
+    const [x, y] = pointOf(e);
     send({
       kind: "drop",
       window: windowId,
-      x: Number(e.clientX ?? 0) - ox,
-      y: Number(e.clientY ?? 0) - oy,
+      x,
+      y,
       // A page sees no file system paths, only the dropped files' names.
       paths: Array.from(files, (f) => f.name),
     });
@@ -304,19 +336,13 @@ export function attachCanvasInput(
       send({ kind: "focus", window: windowId, focused: false });
     });
   }
-  let unfollow = (): void => {};
-  const followScale = (): void => {
-    unfollow();
-    const scaleFactor = view?.devicePixelRatio;
-    if (scaleFactor === undefined) return;
-    worker.postMessage({ kind: "window-scale", window: windowId, scaleFactor });
-    // A query of the one resolution changes as the scale leaves it.
-    const query = view?.matchMedia?.(`(resolution: ${scaleFactor}dppx)`);
-    query?.addEventListener?.("change", followScale);
-    unfollow = () => query?.removeEventListener?.("change", followScale);
-  };
-  followScale();
-  cleanups.push(() => unfollow());
+  if (view?.ResizeObserver) {
+    const observer = new view.ResizeObserver(() =>
+      worker.postMessage({ kind: "window-shown", window: windowId, width: shown().width }),
+    );
+    observer.observe(canvas);
+    cleanups.push(() => observer.disconnect());
+  }
 
   const ensureTextarea = (): Nullable<InputBridgeTextarea> => {
     if (textarea !== null) return textarea;
@@ -372,6 +398,7 @@ export function attachCanvasInput(
   };
 
   const applyImeState = (state: Nullable<HostImeState>): void => {
+    const wasOn = imeOn;
     imeOn = state !== null;
     if (state === null) {
       composing = false;
@@ -389,14 +416,17 @@ export function attachCanvasInput(
     }
     const el = ensureTextarea();
     if (!el) return;
-    const [ox, oy] = canvasOrigin();
-    el.style.left = `${Math.round(ox + state.rect[0])}px`;
-    el.style.top = `${Math.round(oy + state.rect[1])}px`;
-    el.style.width = `${Math.max(1, Math.round(state.rect[2]))}px`;
-    el.style.height = `${Math.max(1, Math.round(state.rect[3]))}px`;
+    const { left, top, sx, sy } = shown();
+    const [x, y, width, height] = state.rect;
+    el.style.left = `${Math.round(left + x / sx)}px`;
+    el.style.top = `${Math.round(top + y / sy)}px`;
+    el.style.width = `${Math.max(1, Math.round(width / sx))}px`;
+    el.style.height = `${Math.max(1, Math.round(height / sy))}px`;
     // Clearing the value would end a composition under way.
     if (!composing) el.value = "";
-    el.focus();
+    // An IME that only moves leaves the keyboard with the page's element that has it.
+    const { activeElement: active, body } = canvas.ownerDocument ?? {};
+    if (!wasOn || !active || active === body || active === canvas) el.focus();
   };
 
   const onWorkerMessage = ({ data }: MessageEvent<WorkerToPage>): void => {
