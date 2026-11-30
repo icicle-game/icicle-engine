@@ -362,6 +362,7 @@ export {
   worldDetail,
   worldHash,
 } from "./scene.ts";
+export { SceneId } from "./scene-id.ts";
 export { SceneAssetKind, SceneInstance, SpawnedScene, sceneInlineAsset } from "./scene-instance.ts";
 export {
   type AmbiguityPolicy,
@@ -453,7 +454,7 @@ export {
   vendorJitterSign,
   vendorMotionVectorScale,
 } from "./upscale.ts";
-export { SceneError, SceneId, sceneValueSchema, shortestF32 } from "./value-codec.ts";
+export { SceneError, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {
   ExpressionPreview,
   Expressions,
@@ -476,6 +477,7 @@ export {
   type Column,
   createWorld,
   type Init,
+  type SceneIds,
   type World,
   type WorldOptions,
 } from "./world.ts";

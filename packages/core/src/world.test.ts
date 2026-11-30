@@ -18,6 +18,7 @@ import {
   vec3f,
 } from "./component.ts";
 import { AppBuildError, createRegistryBuilder } from "./registry.ts";
+import { SceneId } from "./scene-id.ts";
 import { type Archetype, type Chunk, type Column, createWorld, type World } from "./world.ts";
 
 function registryOf(...components: AnyComponent[]) {
@@ -287,4 +288,47 @@ test("a Chunk larger than a Page gets a Page of its own", () => {
   const world = createWorld(registryOf(Path), { chunkRows: 4, pageBytes: 64 });
   const e = world.spawn([Path, { speed: 4 }]);
   expect(world.get(e, Path)?.speed).toBe(4);
+});
+
+test("the World finds a Scene Id where a scan of its Archetypes last does, through every structural change", () => {
+  const Tag = defineTag("game.Tag");
+  const builder = createRegistryBuilder();
+  builder.add("icicle", ComponentKind, SceneId);
+  builder.add("game", ComponentKind, Tag);
+  const world = createWorld(builder.build(), { chunkRows: 2 });
+  const scan = () => {
+    const ids = new Map<string, Entity>();
+    for (const archetype of world.archetypes) {
+      for (const chunk of archetype.chunks) {
+        chunk.objects(SceneId)?.forEach((id, row) => {
+          if (row < chunk.length) ids.set(id as string, chunk.entities[row] as Entity);
+        });
+      }
+    }
+    return ids;
+  };
+  const live: Entity[] = [];
+  let seed = 1;
+  const random = (n: number) => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed % n;
+  };
+  // Few ids for many Entities, so most are held more than once.
+  const id = () => `id-${random(6)}`;
+  for (let i = 0; i < 2_000; i++) {
+    const e = live[random(Math.max(1, live.length))];
+    const what = e === undefined || live.length < 4 ? 0 : random(live.length > 16 ? 8 : 7);
+    if (what < 2 || e === undefined) live.push(world.spawn([SceneId, id()]));
+    else if (what === 2) live.push(world.spawn([Tag]));
+    else if (what === 3) world.insert(e, SceneId, id());
+    else if (what === 4) world.remove(e, SceneId);
+    else if (what === 5) world.insert(e, Tag);
+    else if (what === 6) world.remove(e, Tag);
+    else for (const gone of live.splice(random(8), 8)) world.despawn(gone);
+    const expected = scan();
+    expect([...world.sceneIds.keys()].sort()).toEqual([...expected.keys()].sort());
+    for (let n = 0; n < 6; n++) {
+      expect(world.sceneIds.get(`id-${n}`)).toBe(expected.get(`id-${n}`));
+    }
+  }
 });

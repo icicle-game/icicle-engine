@@ -3,33 +3,23 @@ import { type AssetHandle, AssetKindKind, type AssetStore, AssetsResource } from
 import {
   type AnyComponent,
   ComponentKind,
-  defineObjectComponent,
   type Entity,
   type Field,
   type Fields,
   isEntity,
   type JsonObject,
   type JsonValue,
-  type ObjectComponent,
   type Words,
 } from "./component.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { type EntityRef, IcicleError, type WorldOp } from "./protocol-client.ts";
 import { closest, type Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
-import type { World, WorldData } from "./world.ts";
+import { SceneId } from "./scene-id.ts";
+import type { WorldData } from "./world.ts";
 
 /** Never alive: an index this high is never allocated. */
 export const NO_ENTITY: number = Number.MAX_SAFE_INTEGER;
-
-/**
- * An Entity's stable name, valid across runs, made of `[A-Za-z0-9_.:/-]`.
- * Unique within a World; Scenes refer to Entities by it.
- */
-export const SceneId: ObjectComponent<string> = defineObjectComponent<string>("icicle.SceneId", {
-  serialize: { save: (id) => id, load: (json) => json as string },
-});
-
-export const sceneIdPattern: RegExp = /^[A-Za-z0-9_.:/-]+$/;
 
 const utf8 = new TextEncoder();
 
@@ -140,9 +130,7 @@ export const restorable = (c: AnyComponent): boolean => !c.derived && (!c.object
 
 /** The App's Assets, which turn Asset Handles into reference strings and back. */
 export const assetsOf = (w: WorldData): AssetStore => {
-  const assets = w.registry.entries(ResourceKind).some((e) => e.value === AssetsResource)
-    ? w.resource(AssetsResource)
-    : undefined;
+  const assets = w.registry.entry(ResourceKind, AssetsResource.id) && w.resource(AssetsResource);
   if (!assets) throw new Error("This World has no Assets, so it cannot resolve Asset Handles.");
   return assets;
 };
@@ -150,24 +138,9 @@ export const assetsOf = (w: WorldData): AssetStore => {
 export const refOf = (w: WorldData, handle: AssetHandle): Nullable<string> =>
   handle === 0 ? null : assetsOf(w).info(handle).ref;
 
-/** Every Scene Id in the World and its Entity. */
-export function sceneIds(world: World): Map<string, Entity> {
-  const ids = new Map<string, Entity>();
-  for (const archetype of world.archetypes) {
-    if (!archetype.has(SceneId)) continue;
-    for (const chunk of archetype.chunks) {
-      const held = chunk.objects(SceneId) as string[];
-      for (let row = 0; row < chunk.length; row++) {
-        ids.set(held[row] as string, chunk.entities[row] as Entity);
-      }
-    }
-  }
-  return ids;
-}
-
 /** The Scene Id of a live Entity, if it has one. */
 export const sceneIdOf = (w: WorldData, e: Entity): Optional<string> =>
-  w.alive(e) && w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : undefined;
+  w.alive(e) ? w.get(e, SceneId) : undefined;
 
 /** The shortest decimal that reads back as the same f32. */
 export const shortestF32 = (x: number): number => {
@@ -438,6 +411,15 @@ export const migrated = (
 /** Whether `e` carries a Component that spawns a derived Scene Instance subtree. */
 export const isSceneInstance = (w: WorldData, e: Entity): boolean =>
   w.locate(e)[0].components.some((c) => c.sceneInstance);
+
+/** Whether a Scene Instance made the Entity. */
+export function insideInstance(w: WorldData, e: Entity): boolean {
+  let a = w.get(e, ChildOf)?.parent;
+  for (; a !== undefined && w.alive(a); a = w.get(a, ChildOf)?.parent) {
+    if (isSceneInstance(w, a)) return true;
+  }
+  return false;
+}
 
 /** `root` and its owned descendants in breadth-first order, stopping at Scene Instance subtrees. */
 export function collectSubtree(w: WorldData, root: Entity): Entity[] {

@@ -178,7 +178,7 @@ function resolvePath(
   const match = /^(.+)\.(\w+)(?:\[(\d+)\])?$/.exec(ALIASES[path] ?? path);
   if (!match) throw fail('is not "<Component>.<field>" with an optional "[index]"');
   const [, id = "", field = "", index] = match;
-  const c = registry.entries(ComponentKind).find((e) => e.id === id)?.value;
+  const c = registry.entry(ComponentKind, id)?.value;
   if (!c) throw fail(`names no registered Component "${id}"`);
   const f = c.object ? undefined : c.fields[field];
   if (!f) throw fail(`names no field "${field}" of "${id}"`);

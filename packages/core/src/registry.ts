@@ -214,6 +214,11 @@ export interface Entry<T> {
 export interface Registry {
   /** Entries of one kind in registration order; an entry's position is its dense index. */
   entries<T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>): readonly Entry<T>[];
+  /** The entry of one kind with this id, disabled or not. */
+  entry<T extends Identified, V extends Verb = Verb>(
+    kind: Kind<T, V>,
+    id: string,
+  ): Optional<Entry<T>>;
   /** Kinds that have entries, in the order of their first entry. */
   kinds(): readonly AnyKind[];
 }
@@ -550,6 +555,8 @@ function resolve(
     kinds: () => [...byKind.keys()],
     entries: <T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>) =>
       [...known(kind as AnyKind).values()] as unknown as Entry<T>[],
+    entry: <T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>, id: string) =>
+      known(kind as AnyKind).get(id) as unknown as Optional<Entry<T>>,
   };
 }
 

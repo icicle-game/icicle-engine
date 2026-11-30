@@ -31,6 +31,8 @@ test("added entries are read back per kind in registration order", () => {
   builder.add("game", WidgetKind, b);
   builder.add("game", WidgetKind, a);
   const registry = builder.build();
+  expect(registry.entry(WidgetKind, "game.b")?.value).toBe(b);
+  expect(registry.entry(WidgetKind, "game.c")).toBeUndefined();
   expect(registry.entries(WidgetKind)).toEqual([
     {
       id: "game.b",

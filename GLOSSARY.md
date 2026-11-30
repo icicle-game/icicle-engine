@@ -965,7 +965,7 @@ _Avoid_: Memory limit, VRAM quota, Pool size
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:
-引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下。
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下；撤销一次销毁把子树里的 Entity 放回原处除外。
 _Avoid_: Prefab instance, Nested scene, Model
 
 ### 超分、自绘 UI 与桌面宿主

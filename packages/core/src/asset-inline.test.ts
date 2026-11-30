@@ -15,8 +15,9 @@ import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
 import { loadScene, saveScene, worldHash } from "./scene.ts";
+import { SceneId } from "./scene-id.ts";
 import { SceneInstance } from "./scene-instance.ts";
-import { SceneError, SceneId, sceneIds } from "./value-codec.ts";
+import { SceneError } from "./value-codec.ts";
 
 interface NoteData {
   readonly text: string;
@@ -239,7 +240,7 @@ test("a Scene Instance's subtree, anonymous Assets included, stays out of the Sc
   app.world.spawn([SceneId, "box"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
-  const [, lid] = [...sceneIds(app.world).values()];
+  const lid = app.world.sceneIds.get("box/lid");
   const inside = (app.world.get(lid as number, Note) as { note: number }).note;
   expect(app.assets.info(inside).ref).toMatch(/^game\.note:#inline\//);
   const hash = worldHash(app.world).hash;

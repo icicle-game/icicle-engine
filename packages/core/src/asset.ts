@@ -180,7 +180,8 @@ export function decodeInlineAsset(
   kind: string,
   json: JsonObject,
 ): InlineAsset {
-  const found = registry.entries(AssetKindKind).find((e) => e.enabled && e.id === kind)?.value;
+  const entry = registry.entry(AssetKindKind, kind);
+  const found = entry?.enabled ? entry.value : undefined;
   if (!found?.inline) throw new Error(`cannot hold a "${kind}" Asset inline`);
   const loads: string[] = [];
   const data = found.decode(utf8.encode(JSON.stringify(json)), {

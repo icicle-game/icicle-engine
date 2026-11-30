@@ -11,7 +11,6 @@ import {
   type ExpressionState,
   type IcicleError,
 } from "./protocol-client.ts";
-import { sceneIds } from "./value-codec.ts";
 import { Expressions, VrmPlugin } from "./vrm.ts";
 
 const FACE = targetId("Face");
@@ -342,7 +341,7 @@ test("in Play Mode vrm.expression_state reads icicle.vrm.Expressions after the S
     path: "components.icicle.vrm.Expressions.weights[0]",
   });
   // A System may still write a weight above 1, which the Step clamps.
-  app.world.insert(sceneIds(app.world).get("a") as Entity, Expressions, {
+  app.world.insert(app.world.sceneIds.get("a") as Entity, Expressions, {
     weights: weights({ 0: 2, 10: 1 }) as Tuple<number, 128>,
   });
   await client.call("world.insert_components", {

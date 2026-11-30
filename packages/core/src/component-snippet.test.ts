@@ -23,7 +23,8 @@ import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { assetsOf, NO_ENTITY, SceneId } from "./value-codec.ts";
+import { SceneId } from "./scene-id.ts";
+import { assetsOf, NO_ENTITY } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
 
 const note: AssetKind<{ text: string }> = {

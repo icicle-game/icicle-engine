@@ -37,6 +37,37 @@ test("the Hierarchy lists each parent's children in the order they were attached
   expect(children(b as Entity)).toEqual([]);
 });
 
+test("nextSibling follows children and roots through every move, and none is after the last", () => {
+  const { world } = worldWith();
+  const p = world.spawn();
+  const q = world.spawn();
+  const [a, b, c] = [1, 2, 3].map(() => world.spawn([ChildOf, { parent: p }])) as [
+    Entity,
+    Entity,
+    Entity,
+  ];
+  const chain = (first: Entity): Entity[] => {
+    const next = world.nextSibling(first);
+    return next === undefined ? [first] : [first, ...chain(next)];
+  };
+  expect([chain(a), chain(p)]).toEqual([
+    [a, b, c],
+    [p, q],
+  ]);
+  world.reorder(a);
+  world.insert(q, ChildOf, { parent: p });
+  world.remove(b, ChildOf);
+  expect([chain(c), chain(p)]).toEqual([
+    [c, a, q],
+    [p, b],
+  ]);
+  world.despawn(a);
+  // The index is used again, under another generation.
+  const d = world.spawn([ChildOf, { parent: p }]);
+  expect(chain(c)).toEqual([c, q, d]);
+  expect(() => world.nextSibling(a)).toThrow(`Entity ${a} is not alive.`);
+});
+
 test("hasChildren and forEachChild report parenthood and visit children in sibling order without copying", async () => {
   const visited: Entity[] = [];
   const flags: boolean[] = [];

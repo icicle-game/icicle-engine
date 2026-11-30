@@ -102,8 +102,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       const handle = requested(app, ref);
       const info = store.info(handle);
       const { kind } = parseAssetRef(info.ref);
-      const describe = app.registry.entries(AssetKindKind).find((e) => e.id === kind)
-        ?.value.describe;
+      const describe = app.registry.entry(AssetKindKind, kind)?.value.describe;
       const details = info.state === "ready" ? describe?.(store.get(handle)) : undefined;
       return { handle, ...info, ...(details !== undefined && { details }) };
     },

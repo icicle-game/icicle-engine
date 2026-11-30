@@ -44,6 +44,7 @@ import {
   type Registrable,
   type Registry,
 } from "./registry.ts";
+import { SceneId } from "./scene-id.ts";
 import {
   SceneAssetKind,
   SceneInstance,
@@ -65,7 +66,6 @@ import {
 import { resourceCursor, SystemKind } from "./system.ts";
 import { createTaskPool, type TaskPool, type TaskWorkerLifeline } from "./task-pool.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
-import { SceneId } from "./value-codec.ts";
 import { createWorld, type World, type WorldData } from "./world.ts";
 
 export type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";

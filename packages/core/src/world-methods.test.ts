@@ -28,6 +28,9 @@ import { Update } from "./schedule.ts";
 import { defineSystem, readMessages } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
 
+/** Node's, as this package has no Node types. */
+declare const process: { threadCpuUsage(since?: object): { readonly user: number } };
+
 const Health = defineComponent("game.Health", { hp: f32, max: u32 });
 const Mood = defineComponent("game.Mood", { mood: enumOf("calm", "angry") });
 const Target = defineComponent("game.Target", { of: entity });
@@ -703,6 +706,56 @@ test("a fixed-length string field reads and writes as its text; one longer than 
     at("ops[0].components.game.Label.text"),
   );
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("an Entity may be given the Scene Id it already has", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", { sceneId: "a", components: {} });
+  const before = await client.call("world.hash");
+  const id = { "icicle.SceneId": "a" };
+  expect(await client.call("world.insert_components", { entity, components: id })).toMatchObject({
+    sceneId: "a",
+    inverse: [],
+  });
+  await client.call("world.mutate_components", { entity: "a", components: id });
+  const { inverse } = await client.call("world.insert_components", {
+    entity: "a",
+    components: { ...id, "game.Health": { hp: 1 } },
+  });
+  await client.call("world.apply", { ops: inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("a batch eight times as long takes about eight times the work, not its square", {
+  timeout: 30_000,
+}, async () => {
+  /** The CPU time of batches of `n` ops, in microseconds, which other processes hardly change. */
+  const work = async (n: number) => {
+    const { client } = connect();
+    const batch = async (of: (i: number) => WorldOp) => {
+      const ops = Array.from({ length: n }, (_, i) => of(i));
+      return (await client.call("world.apply", { ops })).inverse;
+    };
+    const start = process.threadCpuUsage();
+    await batch((i) => ({ op: "spawn", sceneId: `e${i}`, components: {} }));
+    await batch((i) => ({
+      op: "insert",
+      entity: `e${i}`,
+      components: { "game.Target": { of: `e${Math.min(i + 1, n - 1)}` } },
+    }));
+    await batch((i) => ({
+      op: "insert",
+      entity: `e${i}`,
+      components: { "icicle.SceneId": `f${i}` },
+    }));
+    const before = await client.call("world.hash");
+    const inverse = await batch((i) => ({ op: "despawn", entity: `f${i}` }));
+    await client.call("world.apply", { ops: inverse });
+    expect(await client.call("world.hash")).toEqual(before);
+    return process.threadCpuUsage(start).user;
+  };
+  await work(500);
+  expect((await work(4_000)) / (await work(500))).toBeLessThan(24);
 });
 
 test("a Scene Id names one Entity: taking one that is in use fails with icicle.conflict", async () => {

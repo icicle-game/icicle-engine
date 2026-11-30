@@ -15,6 +15,7 @@ import { checkTree, commitWrite, prepareWrite, type WriteSource } from "./prepar
 import type { Scene, SceneEntity, WorldDetail } from "./protocol-client.ts";
 import type { Registry } from "./registry.ts";
 import type { AnyResource } from "./resource.ts";
+import { SceneId, sceneIdPattern } from "./scene-id.ts";
 import { tomlText } from "./toml.ts";
 import {
   assetsOf,
@@ -29,9 +30,6 @@ import {
   refersToEntities,
   refOf,
   SceneError,
-  SceneId,
-  sceneIdPattern,
-  sceneIds,
   sceneValueJson,
   valueSchema,
   versioned,
@@ -449,14 +447,13 @@ export function loadScene(
   const entities: readonly SceneEntity[] = scene.entities ?? [];
   if (!Array.isArray(entities)) fail("entities", "must be an array");
   const positions = new Map<string, number>();
-  const taken = mode === "additive" ? sceneIds(w) : new Map<string, Entity>();
   entities.forEach((e: unknown, i) => {
     const id = isObject(e) ? e.id : undefined;
     if (typeof id !== "string" || !(sceneIdPattern.test(id) || /^~\d+$/.test(id))) {
       fail(`entities[${i}].id`, "must be a Scene Id of [A-Za-z0-9_.:/-] or ~<n>");
     }
     if (positions.has(id as string)) fail(`entities[${i}].id`, `repeats "${id}"`);
-    const owner = taken.get(sceneIdOf(id as string) ?? "");
+    const owner = mode === "additive" ? w.sceneIds.get(sceneIdOf(id as string) ?? "") : undefined;
     if (owner !== undefined) fail(`entities[${i}].id`, `already names Entity ${owner}`);
     positions.set(id as string, i);
   });

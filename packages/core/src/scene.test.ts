@@ -22,10 +22,11 @@ import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { defineResource } from "./resource.ts";
 import { loadScene, saveScene, worldHash } from "./scene.ts";
+import { SceneId } from "./scene-id.ts";
 import { Rng } from "./time.ts";
 import { parseToml } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
-import { SceneError, SceneId } from "./value-codec.ts";
+import { SceneError } from "./value-codec.ts";
 
 const Health = defineComponent("game.Health", { hp: f32, max: u32 });
 const Target = defineComponent("game.Target", { of: entity });

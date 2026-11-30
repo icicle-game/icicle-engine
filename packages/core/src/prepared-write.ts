@@ -14,12 +14,12 @@ import type { AnyResource } from "./resource.ts";
 import {
   assetsOf,
   decodeFields,
+  insideInstance,
   isSceneInstance,
   mapLeaves,
   NO_ENTITY,
   refersToEntities,
   SceneError,
-  sceneIds,
 } from "./value-codec.ts";
 import type { World, WorldData } from "./world.ts";
 
@@ -43,12 +43,11 @@ export function resolveEntity(w: World, ref: EntityRef, path: string): Entity {
       hint: "Entity numbers hold for one run and die with their Entity; refer to Entities by Scene Id.",
     });
   }
-  const ids = sceneIds(w);
-  const found = ids.get(ref);
+  const found = w.sceneIds.get(ref);
   if (found !== undefined) return found;
   throw new IcicleError("icicle.no_entity", `No Entity has Scene Id "${ref}".`, {
     path,
-    candidates: closest(ref, [...ids.keys()]),
+    candidates: closest(ref, [...w.sceneIds.keys()]),
   });
 }
 
@@ -169,7 +168,8 @@ const parentIn = (w: WorldData, e: Entity): Optional<Entity> => w.get(e, ChildOf
 
 /**
  * Fails unless `e`, or a new Entity, may go under `parent`, or among the roots without one. A
- * Scene Instance's subtree is its Scene's: spawning it again would undo the move.
+ * Scene Instance's subtree is its Scene's: spawning it again would undo the move. To `restore` an
+ * Entity where it was, only the parent has to be there.
  */
 export function checkMove(
   w: WorldData,
@@ -177,13 +177,13 @@ export function checkMove(
   parent: Optional<Entity>,
   entityPath: string,
   parentPath: string,
+  restore = false,
 ): void {
   if (parent === NO_ENTITY) throw new SceneError(parentPath, "must name the parent");
   if (parent !== undefined) resolveEntity(w, parent, parentPath);
-  for (let a = e === undefined ? e : parentIn(w, e); a !== undefined; a = parentIn(w, a)) {
-    if (isSceneInstance(w, a)) {
-      throw new SceneError(entityPath, "was made by a Scene Instance, whose Scene places it");
-    }
+  if (restore) return;
+  if (e !== undefined && insideInstance(w, e)) {
+    throw new SceneError(entityPath, "was made by a Scene Instance, whose Scene places it");
   }
   if (parent === undefined) return;
   checkAncestors(
@@ -202,12 +202,13 @@ export function checkChildOf(
   writes: Iterable<readonly [AnyComponent, unknown]>,
   entityPath: string,
   componentsPath: string,
+  restore = false,
 ): void {
   for (const [c, value] of writes) {
     if (c !== ChildOf) continue;
     const { parent } = value as ChildOf;
     if (e !== undefined && parentIn(w, e) === parent && w.alive(parent)) continue;
-    checkMove(w, e, parent, entityPath, `${componentsPath}.${ChildOf.id}.parent`);
+    checkMove(w, e, parent, entityPath, `${componentsPath}.${ChildOf.id}.parent`, restore);
   }
 }
 

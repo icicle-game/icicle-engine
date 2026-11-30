@@ -12,6 +12,7 @@ import {
 } from "./prepared-write.ts";
 import { IcicleError } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
+import { SceneId } from "./scene-id.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import {
@@ -21,8 +22,6 @@ import {
   migrated,
   NO_ENTITY,
   SceneError,
-  SceneId,
-  sceneIds,
   sceneValueJson,
   sceneValueSchema,
   versioned,
@@ -151,12 +150,11 @@ function prepareSnippet(
   names?.forEach((id, i) => {
     if (!(id in given)) throw invalid(`components[${i}]`, "is not in the Component Snippet");
   });
-  const live = sceneIds(w);
   const source: WriteSource = {
     inlineAssets: true,
     entity(id, at) {
       if (typeof id !== "string") throw new SceneError(at, "must be a Scene Id");
-      const t = live.get(id);
+      const t = w.sceneIds.get(id);
       if (t === undefined) unresolved.push(at.slice("text.".length));
       return t ?? NO_ENTITY;
     },

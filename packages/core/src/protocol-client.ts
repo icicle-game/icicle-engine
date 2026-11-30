@@ -791,7 +791,13 @@ export function diffWorlds(a: WorldDetail, b: WorldDetail): WorldDifference[] {
  * Component holds the given fields (`{}`: just present; `null`: absent), or the Resource does.
  */
 export type WorldOp =
-  | { readonly op: "spawn"; readonly components: ComponentValues; readonly sceneId?: string }
+  | {
+      readonly op: "spawn";
+      readonly components: ComponentValues;
+      readonly sceneId?: string;
+      /** As inverses have it: puts back what a despawn took from a Scene Instance, which takes no other Entity. */
+      readonly restore?: boolean;
+    }
   | { readonly op: "despawn"; readonly entity: EntityRef; readonly expect?: ComponentValues }
   | {
       readonly op: "insert";
@@ -822,6 +828,8 @@ export type WorldOp =
       readonly before?: Nullable<EntityRef>;
       /** Rewrites its Transform so its world placement stays as it was. */
       readonly keepWorldTransform?: boolean;
+      /** As inverses have it: puts the Entity back among its siblings, also in a Scene Instance. */
+      readonly restore?: boolean;
       readonly expect?: ComponentValues;
     }
   | {

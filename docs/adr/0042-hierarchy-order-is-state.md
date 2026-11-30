@@ -21,5 +21,6 @@ Scene Instance 不生成"自己套自己"的子树：某个祖先是同一个 Sc
 - 根的生成顺序现在属于内容：同样的实体按不同顺序生成，hash 不同。Entity 编号和分配历史仍然不影响 hash。
 - 名次字写在实体自己的字的末尾，所以规范顺序仍先按 Component 内容排，名次只在内容相同时区分。
 - 撤销销毁时，逆操作多一个 `reparent`，实体回到原来的位置，不再排到末尾（取代 ADR-0019 Consequences 中的对应条目）。
+- Scene Instance 生成的 Entity 可以销毁，也可以撤销：这时逆操作的 `spawn` 和 `reparent` 带 `restore: true`。带它的 `spawn` 可以进 Scene Instance，但父必须存活；带它的 `reparent` 只能在现有的兄弟之间归位，不能换父。不带它时仍然拒绝。服务端不记录谁被销毁过（撤销历史在客户端，ADR-0018），所以不核对它是否真的来自一次销毁。
 - 第一次保存旧文件时可能出现一次性的重排 diff。写死的 World Hash golden 需要重新生成。
 - System 的 `hierarchy()` 参数只提供 `children`，不提供根顺序。

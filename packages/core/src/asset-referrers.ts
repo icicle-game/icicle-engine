@@ -1,7 +1,8 @@
 import type { AssetHandle } from "./asset.ts";
 import type { AnyComponent, Entity, Field } from "./component.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
-import { assetsOf, mapLeaves, SceneId } from "./value-codec.ts";
+import { SceneId } from "./scene-id.ts";
+import { assetsOf, mapLeaves } from "./value-codec.ts";
 import type { World, WorldData } from "./world.ts";
 
 /** What holds an Asset Handle: an Entity's field, a Resource's field, or another Asset's data. */

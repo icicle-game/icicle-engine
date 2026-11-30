@@ -26,6 +26,7 @@ import {
   ResourceKind,
   type ResourceValue,
 } from "./resource.ts";
+import { SceneId } from "./scene-id.ts";
 
 export interface WorldOptions {
   /** Rows per Chunk; a power of two. */
@@ -70,6 +71,16 @@ export type Init<C extends AnyComponent = AnyComponent> = C extends Component
     ? readonly [C, T?]
     : never;
 
+/** The Scene Ids in a World. */
+export interface SceneIds {
+  /**
+   * The Entity with this Scene Id; of several, as only a System can make, the last in iteration
+   * order.
+   */
+  get(id: string): Optional<Entity>;
+  keys(): Iterable<string>;
+}
+
 /**
  * Entities and their Components; this API changes structure directly and runs between Steps.
  * Each change writes the Lifecycle Messages of the tracked Components it adds or removes.
@@ -92,6 +103,10 @@ export interface World {
   hasChildren(e: Entity): boolean;
   /** Calls `fn` for each child of `e` in sibling order, doing nothing if it is not alive. */
   forEachChild(e: Entity, fn: (child: Entity) => void): void;
+  /** The sibling after a live Entity, among its parent's children or the roots; none for the last. */
+  nextSibling(e: Entity): Optional<Entity>;
+  /** Kept up to date on every structural change. App Thread only. */
+  readonly sceneIds: SceneIds;
   /** The Entities without a parent, in root order. App Thread only. */
   roots(): readonly Entity[];
   /**
@@ -404,12 +419,47 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     };
   };
 
+  const holders = new Map<string, Set<Entity>>();
+  /** Takes note that the Entity's Scene Id goes from `old` to `id`. */
+  const rename = (e: Entity, old: Optional<string>, id: Optional<string>): void => {
+    if (old === id) return;
+    if (old !== undefined) {
+      const had = holders.get(old);
+      had?.delete(e);
+      if (had?.size === 0) holders.delete(old);
+    }
+    if (id === undefined) return;
+    const has = holders.get(id);
+    if (has) has.add(e);
+    else holders.set(id, new Set([e]));
+  };
+  /** Whether `a` comes before `b` in iteration order. */
+  const isBefore = (a: Entity, b: Entity): boolean => {
+    const [archetypeA, chunkA, rowA] = locate(a);
+    const [archetypeB, chunkB, rowB] = locate(b);
+    if (archetypeA !== archetypeB) return archetypeA.id < archetypeB.id;
+    if (chunkA === chunkB) return rowA < rowB;
+    return archetypeA.chunks.indexOf(chunkA) < archetypeA.chunks.indexOf(chunkB);
+  };
+  const sceneIds: SceneIds = {
+    get(id) {
+      let last: Optional<Entity>;
+      for (const e of holders.get(id) ?? []) if (last === undefined || isBefore(last, e)) last = e;
+      return last;
+    },
+    keys: () => holders.keys(),
+  };
+
   /** Sets one Component of a row; omitted fields become zero. */
   const write = (at: Row, c: AnyComponent, value: unknown): void => {
     const [archetype, chunk, row] = at;
     const slot = archetype.slots.get(c) as number;
     chunk.ticks[slot] = tick;
     const objects = chunk.held[slot];
+    if (c === SceneId) {
+      const e = chunk.entities[row] as Entity;
+      rename(e, objects?.[row] as Optional<string>, value as Optional<string>);
+    }
     if (objects) objects[row] = value;
     const column = chunk.columns[slot];
     if (!column || c.object) return;
@@ -670,6 +720,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const row = locate(e);
     lifecycle(removed, e, row[0].infos);
     world.observe?.("despawn", e, row[0].components);
+    rename(e, read(row, SceneId) as Optional<string>, undefined);
     unplace(row);
     const index = e % INDEX;
     const [words, at] = loc(index);
@@ -773,6 +824,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const [archetype] = row;
       if (!archetype.slots.has(c)) return;
       if (c === ChildOf) detach(e);
+      if (c === SceneId) rename(e, read(row, SceneId) as Optional<string>, undefined);
       move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
       lifecycle(removed, e, [infoOf(c)]);
       world.observe?.("remove", e, [c]);
@@ -794,6 +846,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       link(e, list, to);
       world.observe?.("reorder", e, [ChildOf]);
     },
+    nextSibling(e: Entity) {
+      locate(e);
+      const next = linkOf((e % INDEX) + 1, NEXT);
+      return next === 0 ? undefined : next - 1 + linkOf(next, 0) * INDEX;
+    },
     roots() {
       const found: Entity[] = [];
       for (let link = firstRoot; link !== 0; link = linkOf(link, NEXT)) {
@@ -813,6 +870,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     hasChildren,
     forEachChild,
     locate,
+    sceneIds,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
     // shortcut: the whole structure is listed each time; send changes only if dispatch cost shows.
     layout: (): WorldLayout => ({

@@ -34,6 +34,7 @@ import {
 import { closest, type Kind, type Verb } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { loadScene, saveScene, sceneSchema, sceneText, worldDetail, worldHash } from "./scene.ts";
+import { SceneId, sceneIdPattern } from "./scene-id.ts";
 import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
 import { parseDocument, TomlValueError } from "./toml.ts";
@@ -43,13 +44,11 @@ import {
   buildSubtreeSpawnOps,
   collectSubtree,
   encodeValue,
+  insideInstance,
   isObject,
   restorable,
   SceneError,
-  SceneId,
   sceneIdOf,
-  sceneIdPattern,
-  sceneIds,
 } from "./value-codec.ts";
 import type { World, WorldData } from "./world.ts";
 
@@ -68,10 +67,9 @@ function named<T extends { readonly id: string }, V extends Verb>(
   name: string,
   path: string,
 ): T {
-  const entries = w.registry.entries(kind);
-  const found = entries.find((e) => e.id === name);
+  const found = w.registry.entry(kind, name);
   if (found) return found.value;
-  const ids = entries.map((e) => e.id);
+  const ids = w.registry.entries(kind).map((e) => e.id);
   throw new IcicleError("icicle.unknown_name", `No ${what} is registered as "${name}".`, {
     path,
     candidates: closest(name, ids),
@@ -134,12 +132,9 @@ function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
   return new Map(archetype.components.map((c) => [c, w.get(e, c as never)]));
 }
 
-/** The sibling after `e`, among its parent's children or the roots. */
-function nextOf(w: World, e: Entity): Optional<Entity> {
-  const parent = w.get(e, ChildOf)?.parent;
-  const list = parent === undefined ? w.roots() : w.children(parent);
-  return list[list.indexOf(e) + 1];
-}
+/** An op of the inverse that puts back an Entity a Scene Instance made. */
+const restoring = (op: WorldOp): WorldOp =>
+  op.op === "spawn" || op.op === "reparent" ? { ...op, restore: true } : op;
 
 /** The op that puts `e` back under `parent` (a root without one), just before `next` (last without one). */
 const backTo = (
@@ -229,14 +224,19 @@ function applyBatch(
       });
   };
 
-  /** Checks the JSON of one value and prepares it. */
-  const prepare = (c: AnyComponent | AnyResource, json: JsonValue, path: string): unknown => {
+  /** Checks the JSON of one value, for the Entity `e` if it is there already, and prepares it. */
+  const prepare = (
+    c: AnyComponent | AnyResource,
+    json: JsonValue,
+    path: string,
+    e?: Entity,
+  ): unknown => {
     if (c === SceneId) {
       if (typeof json !== "string" || !sceneIdPattern.test(json)) {
         throw invalid(path, "must be a Scene Id of [A-Za-z0-9_.:/-]");
       }
-      const owner = sceneIds(w).get(json);
-      if (owner !== undefined) {
+      const owner = w.sceneIds.get(json);
+      if (owner !== undefined && (e === undefined || sceneIdOf(w, e) !== json)) {
         throw new IcicleError(
           "icicle.conflict",
           `Scene Id "${json}" already names Entity ${owner}.`,
@@ -261,19 +261,24 @@ function applyBatch(
       sameValue(c.fields[name] as Field<unknown>, of(given, name), of(value, name)),
     );
   };
-  const prepareAll = (values: ComponentValues, path: string): [AnyComponent, unknown][] =>
+  const prepareAll = (
+    values: ComponentValues,
+    path: string,
+    e?: Entity,
+  ): [AnyComponent, unknown][] =>
     Object.entries(values).map(([name, json]) => {
       const at = join(path, name);
       const c = componentNamed(w, name, at);
-      return [c, prepare(c, json, at)];
+      return [c, prepare(c, json, at, e)];
     });
   /** The values to write to `e`, or to a new Entity, once they all and their ChildOf are checked. */
   const commitAll = (
     e: Optional<Entity>,
     prepared: readonly (readonly [AnyComponent, unknown])[],
     path: string,
+    restore = rollback,
   ): [AnyComponent, unknown][] => {
-    if (!rollback) checkChildOf(w, e, prepared, join(path, "entity"), join(path, "components"));
+    checkChildOf(w, e, prepared, join(path, "entity"), join(path, "components"), restore);
     return prepared.map(([c, value]) => [c, commitWrite(w, c, value)]);
   };
 
@@ -330,7 +335,7 @@ function applyBatch(
   const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
     const before = snapshot(w, e);
     const parent = w.get(e, ChildOf)?.parent;
-    const next = nextOf(w, e);
+    const next = w.nextSibling(e);
     const buildInverse = (): Inverse => {
       const after = snapshot(w, e);
       // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
@@ -390,7 +395,9 @@ function applyBatch(
         if (op.sceneId !== undefined) {
           prepared.push([SceneId, prepare(SceneId, op.sceneId, join(path, "sceneId"))]);
         }
-        const e = w.spawn(...(commitAll(undefined, prepared, path) as never[]));
+        const e = w.spawn(
+          ...(commitAll(undefined, prepared, path, rollback || op.restore) as never[]),
+        );
         spawned[i] = e;
         const after = snapshot(w, e);
         const inverse = orElse(
@@ -407,13 +414,15 @@ function applyBatch(
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
         const parent = w.get(e, ChildOf)?.parent;
-        const next = nextOf(w, e);
+        const next = w.nextSibling(e);
         // A field pointing at an Entity respawned later goes in after every spawn.
-        const spawns = deferred((to) => [
-          ...buildSubtreeSpawnOps(w, doomed, values, { refOf: to }),
+        const derived = insideInstance(w, e);
+        const spawns = deferred((to) => {
+          const ops = buildSubtreeSpawnOps(w, doomed, values, { refOf: to });
           // A spawn goes last among its siblings, its old place only when it was last.
-          ...(next === undefined ? [] : [backTo(to, e, parent, next)]),
-        ]);
+          if (next !== undefined) ops.push(backTo(to, e, parent, next));
+          return derived ? ops.map(restoring) : ops;
+        });
         w.despawn(e);
         const inverse: Inverse = (base) => {
           for (const [n, d] of doomed.entries()) respawns.set(d, base + n);
@@ -423,7 +432,7 @@ function applyBatch(
       }
       case "insert": {
         const e = target(op.entity, join(path, "entity"));
-        const inits = commitAll(e, prepareAll(op.components, join(path, "components")), path);
+        const inits = commitAll(e, prepareAll(op.components, join(path, "components"), e), path);
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
         });
@@ -461,7 +470,7 @@ function applyBatch(
           const c = componentNamed(w, name, at);
           if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
           const current = encodeValue(w, c, w.get(e, c as never), (x) => x);
-          return [c, prepare(c, mergePatch(current, patch, at), at)] as const;
+          return [c, prepare(c, mergePatch(current, patch, at), at, e)] as const;
         });
         const inits = commitAll(e, prepared, path);
         return change(e, () => {
@@ -471,7 +480,11 @@ function applyBatch(
       case "reparent": {
         const e = target(op.entity, join(path, "entity"));
         const parent = op.parent === null ? undefined : target(op.parent, join(path, "parent"));
-        if (!rollback) checkMove(w, e, parent, join(path, "entity"), join(path, "parent"));
+        const was = w.get(e, ChildOf)?.parent;
+        // A restore may only put the Entity back among the siblings it has.
+        if (!rollback && !(op.restore && parent === was)) {
+          checkMove(w, e, parent, join(path, "entity"), join(path, "parent"));
+        }
         const before = op.before == null ? undefined : target(op.before, join(path, "before"));
         if (before === e) throw invalid(join(path, "before"), "is the Entity itself");
         if (before !== undefined && w.get(before, ChildOf)?.parent !== parent) {
@@ -480,8 +493,7 @@ function applyBatch(
             parent === undefined ? "is not a root" : `is not a child of Entity ${parent}`,
           );
         }
-        const was = w.get(e, ChildOf)?.parent;
-        const next = nextOf(w, e);
+        const next = w.nextSibling(e);
         const old = w.get(e, Transform);
         // The world placement changes only with the parent; under a parent that cannot be inverted it is lost.
         const placed =
@@ -495,12 +507,13 @@ function applyBatch(
         w.reorder(e, before);
         if (placed) insert(e, Transform, placed);
         const now = w.get(e, Transform);
-        const moved = parent !== was || nextOf(w, e) !== next;
+        const moved = parent !== was || w.nextSibling(e) !== next;
         const inverse = deferred((to) => [
           ...(moved
             ? [
                 {
                   ...backTo(to, e, was, next),
+                  ...(op.restore && { restore: true }),
                   expect: { [ChildOf.id]: parent === undefined ? null : { parent: to(parent) } },
                 },
               ]
@@ -604,7 +617,11 @@ const entityInfo: Schema<EntityInfo> = schema.object(entityShape) as Schema<neve
 
 /** Each op's params, besides `op` itself. */
 const opShapes = {
-  spawn: { components: values, sceneId: schema.optional(schema.string()) },
+  spawn: {
+    components: values,
+    sceneId: schema.optional(schema.string()),
+    restore: schema.optional(schema.boolean()),
+  },
   despawn: { entity: entityRef, expect: schema.optional(values) },
   insert: { entity: entityRef, components: values, expect: schema.optional(values) },
   remove: { entity: entityRef, components: names, expect: schema.optional(values) },
@@ -614,6 +631,7 @@ const opShapes = {
     parent: schema.union(entityRef, schema.literal(null)),
     before: schema.optional(schema.union(entityRef, schema.literal(null))),
     keepWorldTransform: schema.optional(schema.boolean()),
+    restore: schema.optional(schema.boolean()),
     expect: schema.optional(values),
   },
   set_resource: { resource: schema.string(), value: json, expect: schema.optional(json) },
@@ -718,7 +736,7 @@ const worldSpawnEntity = single(
 function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
   const subtree = collectSubtree(w, root);
   const indexOf = new Map(subtree.map((e, i) => [e, i]));
-  const taken = new Set(sceneIds(w).keys());
+  const taken = new Set(w.sceneIds.keys());
   const fresh = (id: string): string => {
     const base = id.replace(/-\d+$/, "");
     let n = 1;
@@ -742,7 +760,7 @@ function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
     op: "reparent",
     entity: "~0",
     parent: w.get(root, ChildOf)?.parent ?? null,
-    before: nextOf(w, root) ?? null,
+    before: w.nextSibling(root) ?? null,
   };
   return [...ops, place];
 }
