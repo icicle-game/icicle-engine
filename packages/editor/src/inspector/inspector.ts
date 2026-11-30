@@ -21,7 +21,8 @@ import { componentIcon, entityIcon } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { assetText, baseName, refPath } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
-import { NO_SELECTION, type Selection, withRenamed } from "../selection/selection.ts";
+import { entityNumber } from "../selection/ids.ts";
+import { NO_SELECTION, type Selection, selectionOf, withRenamed } from "../selection/selection.ts";
 import type { UndoLabel, UndoRecorder } from "../undo.ts";
 import { createMaterialFiles, materialFile, PREVIEW_SIZE, withShadingModel } from "./material.ts";
 import {
@@ -156,6 +157,12 @@ export interface InspectorOptions {
 type Lock = Selection | { readonly asset: string };
 const followedLock = (lock: Lock, follow: (s: Selection) => Selection): Lock =>
   "asset" in lock ? lock : follow(lock);
+/** `lock` in another App, where an Entity's number is another one's; none when that leaves no Entity. */
+function lockElsewhere(lock: Optional<Lock>): Optional<Lock> {
+  if (!lock || "asset" in lock || lock.ids.length === 0) return lock;
+  const left = lock.ids.filter((id) => entityNumber(id) === undefined);
+  return left.length === 0 ? undefined : selectionOf(left, lock.active);
+}
 
 /**
  * The Inspector Panel: the Components of the Selection, or of the Entities it is locked on, as
@@ -169,7 +176,7 @@ export function createInspector(options: InspectorOptions) {
   let registry: Optional<CommandRegistry>;
   let schemas: Optional<Schemas>;
   let locked: Optional<Lock>;
-  /** The lock as it was in main while the Play App, which renames Entities of its own, shows. */
+  /** The lock as it was in main, unless it was toggled since, while the Play App shows. */
   let mainLock: Optional<Lock>;
   /** The App shown as of the last frame. */
   let inspected: Optional<AppSession>;
@@ -1267,8 +1274,9 @@ export function createInspector(options: InspectorOptions) {
     frame(): void {
       const world = options.world();
       if (world !== inspected) {
-        if (world === main) locked = locked && (mainLock ?? locked);
-        mainLock = world === main ? undefined : locked;
+        const was = locked;
+        locked = (world === main ? mainLock : undefined) ?? lockElsewhere(locked);
+        mainLock = world === main ? undefined : was;
         inspected = world;
       }
       void read();
@@ -1280,11 +1288,17 @@ export function createInspector(options: InspectorOptions) {
       stale = true;
     },
 
+    /** `app` is another App now. */
+    replaced(app: AppSession): void {
+      if (app === options.world()) locked = lockElsewhere(locked);
+      else if (app === main) mainLock = lockElsewhere(mainLock);
+    },
+
     renamed: (app: AppSession, follow: (s: Selection) => Selection): void => renamed(app, follow),
 
     /** Another Project's Entities are not those it was locked on, though one has the same Scene Id. */
     opened(): void {
-      locked = undefined;
+      locked = mainLock = undefined;
       nameDraft = undefined;
       stale = true;
     },

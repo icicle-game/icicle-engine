@@ -668,10 +668,10 @@ describe("hit testing", () => {
 
   test("a Portal fading out, and everything in it, is not hit", () => {
     let open = true;
-    const tree = new UiTree((ctx) => ({
+    const tree = new UiTree(() => ({
       children: [
         button("under"),
-        ...(ctx.presence("root/menu", open).mounted
+        ...(tree.motion.presence("root/menu", open).mounted
           ? [
               {
                 key: "menu",

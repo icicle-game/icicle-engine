@@ -146,7 +146,7 @@ interface UiPaintStyle {
 
 - **id 是键的路径**：挂树时由父 id 加 `/` 加键算出（`root/dock/hierarchy/row:7f3a`）。同级键重复立即抛错。列表行用 SceneId、资产路径等稳定数据做键；动效、焦点、滚动、文本编辑状态都靠 id 跨重建存活。节点 kind 字段删除，行为由 `role`、内容与处理器决定。
 - **状态变体在绘制时解析**：悬停、按下、焦点可见只改绘制属性，由绘制阶段按交互状态套 `variants`，所以悬停不触发重建与重排。`variants` 只能写 `UiPaintStyle`，布局属性在类型上就进不去。
-- **Build Boundary**：`ctx.memo(key, deps, build)`，`key` 全局唯一（如 `"panel:hierarchy"`），`deps` 与上次逐项 `Object.is` 相等就返回上次的子树对象。每个 Panel 的内容、每个浮层各是一个 Boundary，deps 取该 Panel 用到的协议缓存版本号、`ctx.t`（Token 对象）、所在岛的尺寸和 Panel 自己的界面状态版本。换主题时 Token 对象换掉，所有 Boundary 失效，整树重建（ADR-0060 的行为不变）。
+- **Build Boundary**：`ctx.memo(key, deps, build)`，`key` 全局唯一（如 `"panel:hierarchy"`），`deps` 与上次逐项 `Object.is` 相等就返回上次的子树对象。编辑器里每个 Panel 的内容是一个 Boundary，在 Dock 装配 Panel 处统一包上，Panel 自己不写 deps：`ctx.t`（Token 对象）、共享版本（Selection、Entity 索引、语言、Shortcut 等凡是多个 Panel 读的东西变了就加一）、Panel 自己的版本、Play 状态、Panel 是否有焦点、拖动的目标、所在岛的尺寸。`rebuild` 因此分三种：所有 Panel、某个 Panel、只有 Panel 之外的外壳与浮层。浮层不设 Boundary：关着时不花钱，开着时只有它在变，而它显示的命令可用性什么都读。Component 的值变了不动共享版本：Panel 自己读值，读到新值才重建自己。**漏掉依赖由检查兜底**：`UiTree.checkBoundaries`（环境变量 `ICICLE_CHECK_BOUNDARIES`，单元与 gpu-node 测试常开）在复用一个 Boundary 时另建一份逐项比对（处理器除外，虚拟列表比已建的行），不同就抛错。构建函数不得靠副作用推进状态，因为不变时它不跑。换主题时 Token 对象换掉，所有 Boundary 失效，整树重建（ADR-0060 的行为不变）。
 - **`UiStateStore`**（每个 Surface 一份）：按 id 存滚动位置、文本编辑状态、动效状态与 presence；连续 2 帧没出现在树里的 id 被回收，正在退出动画的除外。
 - **Portal**：
 
@@ -167,7 +167,7 @@ interface UiPaintStyle {
   ```
 
   Portal 节点写在逻辑上的拥有者下面（菜单写在菜单按钮下面），但作为单独的根布局与绘制：先排基础树，再按 Layer 次序排各 Portal；Portal 以 max-content 测量，限制在窗口内缩 8 的范围。锚点节点消失时 Portal 收到 `onDismiss`。
-- **每帧流程**：分发输入（用上一帧的布局与命中结果）→ 处理器修改 Editor 状态并使相关 Boundary 失效 → 有失效才构建（Boundary 复用）→ 有新树才布局（缓存命中跳过）→ 交互状态、动效或树有变才绘制 → 实例流变了才上传 → 录制绘制。什么都没变的帧只重放上一帧的绘制（视口纹理每帧在变，Editor 帧仍要合成）。没有周期性的无条件重建。
+- **每帧流程**：分发输入（用上一帧的布局与命中结果）→ 处理器修改 Editor 状态并使相关 Boundary 失效 → 有失效才构建（Boundary 复用；一帧里多次失效合成一次，只有下一个输入事件分发前会先构建，因为处理器读构建算出的东西）→ 有新树才布局（缓存命中跳过）→ 交互状态、动效或树有变才绘制 → 实例流变了才上传 → 录制绘制。什么都没变的帧只重放上一帧的绘制（视口纹理每帧在变，Editor 帧仍要合成）。没有周期性的无条件重建。
 
 ## 布局扩展
 
@@ -193,7 +193,7 @@ interface UiPaintStyle {
 
 - `transition: "auto"`（交互节点默认，其余默认 `"none"`）：绘制属性（背景、边框色、文字色、透明度、outline）每次变化都用阻尼过渡；进入按下用 `motion.press`，其余用 `motion.hover`。
 - `layoutTransition: true`：节点的绘制矩形从上次布局位置以 `motion.layout` 弹簧移到新位置（FLIP），子树随之平移，不逐帧重排。用于标签指示线、Dock 落位、拖动排序。
-- `presence`：构建函数用 `ctx.presence(id, open)` 得到 `{ mounted }`，`mounted` 为真时继续构建该节点。`"fade"` 只改透明度；`"fade-slide"` 加 4 px 平移（方向取 Portal 的 placement），用于菜单、Tooltip、弹出层；`"collapse"` 对高度做弹簧并裁剪，用于折叠区。进入用 `motion.enter`，退出用 `motion.exit`；退出完成后 Boundary 失效，下次构建把它去掉。
+- `presence`：拥有者用 `tree.motion.presence(id, open)` 开始进入或退出，并把节点留在构建里到退出时长过完。`"fade"` 只改透明度；`"fade-slide"` 加 4 px 平移（方向取 Portal 的 placement），用于菜单、Tooltip、弹出层；`"collapse"` 对高度做弹簧并裁剪，用于折叠区。进入用 `motion.enter`，退出用 `motion.exit`。
 - 组透明度直接乘进各颜色，不开离屏层；淡入淡出时重叠的子元素会各自半透明，这是接受的代价。
 
 dt 取帧时钟并钳到 ≤ 1/15 s；游戏 UI 用 App 的 Step dt，保持确定。`store.active` 为真时 Surface 请求下一帧（ADR-0040 的 Redraw），全部到位后停止，空闲时不重绘。`reduceMotion` 时所有时长取 0、弹簧直接到位；换主题、Density、UI 缩放时 `snapAll()`（ADR-0060）。

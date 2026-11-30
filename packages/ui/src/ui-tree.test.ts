@@ -11,6 +11,7 @@ import {
   type UiNode,
   type UiPlacement,
   UiTree,
+  virtualList,
 } from "./ui-tree.ts";
 
 const box = (
@@ -94,6 +95,7 @@ describe("Build Boundaries", () => {
         return box("hierarchy", [box(`v${version}`)]);
       });
     const tree = new UiTree((ctx) => ({ children: [panel(ctx), box(`frame${frame++}`)] }));
+    tree.checkBoundaries = false;
     tree.build();
     const first = tree.root.children?.[0];
     tree.invalidate();
@@ -136,6 +138,7 @@ describe("Build Boundaries", () => {
         ],
       })),
     );
+    tree.checkBoundaries = false;
     tree.build();
     tree.invalidate();
     tree.build(); // outer reused: inner is not called but must stay cached
@@ -155,6 +158,50 @@ describe("Build Boundaries", () => {
       children: [ctx.memo("same", [], () => box("a")), ctx.memo("same", [], () => box("b"))],
     }));
     expect(() => tree.build()).toThrow(/"same"/);
+  });
+
+  test("checkBoundaries throws where a reused boundary differs from what it would build now", () => {
+    let label = "a";
+    const tree = new UiTree((ctx) =>
+      ctx.memo("panel", [], () => box("panel", [{ key: "row", name: label, onClick() {} }])),
+    );
+    tree.checkBoundaries = true;
+    tree.build();
+    tree.invalidate();
+    tree.build();
+    label = "b";
+    tree.invalidate();
+    expect(() => tree.build()).toThrow(/"panel" is stale.*children\.0\.name.*"a".*"b"/);
+  });
+
+  test("checkBoundaries looks at the rows a virtual list shows, and into nested boundaries", () => {
+    let label = "a";
+    const tree = new UiTree(
+      (ctx) =>
+        ctx.memo("outer", [], () => ({
+          children: [
+            ctx.memo("inner", [], () => {
+              const name = label;
+              return virtualList({
+                key: "rows",
+                count: 3,
+                rowHeight: 10,
+                row: (i) => ({ name: `${name}${i}` }),
+                style: { height: 30 },
+              });
+            }),
+          ],
+        })),
+      100,
+      100,
+    );
+    tree.checkBoundaries = true;
+    tree.layout();
+    tree.invalidate();
+    tree.layout();
+    label = "b";
+    tree.invalidate();
+    expect(() => tree.layout()).toThrow(/"outer" is stale.*row 0\.name.*"a0".*"b0"/);
   });
 });
 
@@ -670,10 +717,10 @@ describe("paint", () => {
     expect(tree.findLayout("root/bar")?.x).toBe(50);
   });
 
-  test("ctx.presence fades a Portal in, and out of the tree once closed", () => {
+  test("a presence fades a Portal in, and out of the tree once closed", () => {
     let open = true;
-    const tree = new UiTree((ctx) => ({
-      children: ctx.presence("root/menu", open).mounted
+    const tree = new UiTree(() => ({
+      children: tree.motion.presence("root/menu", open).mounted
         ? [
             {
               key: "menu",
@@ -708,6 +755,8 @@ describe("paint", () => {
     expect(alpha()).toBeLessThan(1);
     expect(tree.findNode("root/menu")).toBeDefined();
     for (let i = 0; i < 60 && tree.motion.active; i++) frame();
+    tree.invalidate();
+    frame();
     expect(tree.findNode("root/menu")).toBeUndefined();
     expect(list.count).toBe(0);
     expect(frame().changed).toBe(false);

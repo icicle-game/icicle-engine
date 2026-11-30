@@ -29,6 +29,7 @@ Test layers, chosen by file suffix:
 
 - `*.test.ts`: unit, Node, no GPU.
 - `*.gpu.test.ts`: gpu-node, Node + Dawn. `navigator.gpu` is preinstalled and is lavapipe; `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers`.
+- Unit and gpu-node tests run with `ICICLE_CHECK_BOUNDARIES` set: an Editor Panel whose reused Build Boundary differs from what it would build now throws `Build Boundary "panel:..." is stale at ...`; what it names changed without that Panel's `rebuild`.
 - `*.browser.test.ts`: browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
 
 A new package needs a row in the allowed-edge table in `test/package-graph.test.ts`, a `tsconfig.json` whose `references` match its `@icicle-engine/*` dependencies, and an entry in the root `tsconfig.json`.

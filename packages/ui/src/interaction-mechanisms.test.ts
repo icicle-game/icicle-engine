@@ -815,7 +815,6 @@ describe("focus", () => {
   });
 
   test("a submenu and its menu fading out together hand the focus back to the menu's opener", () => {
-    let open = true;
     const overlay = (k: string, x: number, item: string): UiNode => ({
       key: k,
       presence: "fade",
@@ -823,21 +822,17 @@ describe("focus", () => {
       style: abs(x, 0, 40, 40),
       children: [button(item, 0)],
     });
-    const { surface, tree, frame } = setup(
-      (ctx: { presence: (id: string, open: boolean) => { mounted: boolean } }) => ({
-        key: "root",
-        children: [
-          button("opener", 0),
-          ...(ctx.presence("root/menu", open).mounted ? [overlay("menu", 40, "item")] : []),
-          ...(ctx.presence("root/sub", open).mounted ? [overlay("sub", 80, "subitem")] : []),
-        ],
-      }),
-    );
-    tree.invalidate();
+    const { surface, tree, frame } = setup({
+      key: "root",
+      children: [button("opener", 0), overlay("menu", 40, "item"), overlay("sub", 80, "subitem")],
+    });
+    const show = (open: boolean) => {
+      for (const id of ["root/menu", "root/sub"]) tree.motion.presence(id, open);
+    };
+    show(true);
     frame();
     for (const id of ["root/opener", "root/menu/item", "root/sub/subitem"]) surface.focus(id);
-    open = false;
-    tree.invalidate();
+    show(false);
     frame();
     expect(surface.state.focusedId).toBe("root/opener");
   });

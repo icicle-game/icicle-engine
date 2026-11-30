@@ -54,6 +54,9 @@ const mouseDrag: BrowserCommand<
   await context.page.mouse.up();
 };
 
+// A UI Build Boundary that its deps do not rebuild when it should throws.
+const checkBoundaries = { ICICLE_CHECK_BOUNDARIES: "1" };
+
 const config: ViteUserConfig = defineConfig({
   test: {
     projects: [
@@ -70,12 +73,14 @@ const config: ViteUserConfig = defineConfig({
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
           testTimeout: 30_000,
+          env: checkBoundaries,
         },
       },
       {
         test: {
           name: "gpu-node",
           environment: "node",
+          env: checkBoundaries,
           // A native Dawn crash takes down one child process, not the runner.
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],

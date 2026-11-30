@@ -262,6 +262,7 @@ export function createList<K>(options: ListOptions<K>): List<K> {
           selectionColor: t.color.selection.focused,
           onChange(text) {
             now.draft = text;
+            rebuild();
           },
           onSubmit: () => endRename(true, true),
           onEscape: () => endRename(false, true),

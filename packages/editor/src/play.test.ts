@@ -430,6 +430,63 @@ test("an Entity of main selected by its Entity Id is no other one of the Play Ap
   });
 });
 
+test("an Inspector locked on an Entity by its number shows no other App's: it is unlocked in Play and locked again after Stop, and a lock made in Play goes with it", async () => {
+  const h = await projectEditor();
+  const locked = async () => (await h.find("button", "Lock Inspector")).states?.includes("checked");
+  const read = (appId: string, entity: number) =>
+    h.sent.some(
+      (m) => m.appId === appId && m.method === "world.get_components" && m.params.entity === entity,
+    );
+  const { entity } = await h.main.call("world.spawn_entity", { components: {} });
+  await h.run("selection.set", { entities: [`#${entity}`] });
+  await h.run("inspector.toggle-lock");
+  await h.frames(6);
+  expect(read("main", entity)).toBe(true);
+  await h.run("play.toggle");
+  await h.endpoint("play").call("world.spawn_entity", { components: {} });
+  await h.frames(6);
+  expect(await locked()).toBeFalsy();
+  expect(read("play", entity)).toBe(false);
+  await h.run("play.toggle");
+  await h.frames(6);
+  expect(await locked()).toBe(true);
+
+  await h.run("inspector.toggle-lock");
+  await h.run("play.toggle");
+  const inPlay = await h.endpoint("play").call("world.spawn_entity", { components: {} });
+  await h.frames(6);
+  await h.run("selection.set", { entities: [`#${inPlay.entity}`] });
+  await h.run("inspector.toggle-lock");
+  await h.frames(6);
+  expect(await locked()).toBe(true);
+  h.sent.length = 0;
+  await h.run("play.toggle");
+  await h.frames(6);
+  expect(await locked()).toBeFalsy();
+  expect(read("main", inPlay.entity)).toBe(false);
+});
+
+test("an Inspector locked on an Entity by its number and one by its Scene Id stays locked on the latter in Play and in a rebuilt main", async () => {
+  const h = await projectEditor();
+  const { entity } = await h.main.call("world.spawn_entity", { components: {} });
+  await h.run("selection.set", { entities: [`#${entity}`, "cube"] });
+  await h.run("inspector.toggle-lock");
+  await h.frames(6);
+  const title = async () => {
+    const { id } = await h.find("textbox", "Name");
+    return h.tree.findLayout(id)?.node.textInput?.value;
+  };
+  await h.run("play.toggle");
+  await h.frames(6);
+  expect(await title()).toBe("cube");
+  await h.run("play.toggle");
+  await h.frames(6);
+  expect((await h.nodes()).some((n) => n.role === "textbox" && n.name === "Name")).toBe(false);
+  await h.rebuildMain();
+  await h.frames(6);
+  expect(await title()).toBe("cube");
+});
+
 test("while playing a click in the Viewport selects a runtime Entity without a Scene Id, which leaves the Selection once despawned", async () => {
   let hit: unknown = null;
   const h = await viewportPlay({ "render.pick": () => hit });

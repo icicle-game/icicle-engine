@@ -437,7 +437,9 @@ export function createFields(options: {
             }),
           click: () => startEdit(id, value, spec),
         })),
-      onFocus: () => refocus.delete(id),
+      onFocus() {
+        if (refocus.delete(id)) rebuild();
+      },
       onKeyDown(e: UiKeyEvent) {
         if (o.disabled) return;
         if (e.key === "ArrowUp" || e.key === "ArrowDown") {

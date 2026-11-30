@@ -516,7 +516,12 @@ export function createVfxGraph(options: VfxGraphOptions) {
   const view = (): View => (open && views.get(open.path)) ?? { x: 24, y: 48, zoom: 1 };
   const setView = (v: View) => {
     if (open) views.set(open.path, v);
+    rebuild();
   };
+  /** The canvas size the last build drew the grid for. */
+  let drawnFor = "";
+  const sizeOf = (c: Optional<{ readonly width: number; readonly height: number }>) =>
+    `${c?.width ?? 0}x${c?.height ?? 0}`;
   const local = (e: { readonly x: number; readonly y: number }): Vec => {
     const c = canvas();
     return [e.x - (c?.x ?? 0), e.y - (c?.y ?? 0)];
@@ -816,6 +821,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     const c = canvas();
     const width = c?.width ?? 0;
     const height = c?.height ?? 0;
+    drawnFor = sizeOf(c);
     const { nodes, wires } = graphOf(doc);
     const all = emittersOf(doc);
     const g = gesture;
@@ -995,7 +1001,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
           const [dx, dy] = e.modifiers & SHIFT ? [e.dy, 0] : [e.dx, e.dy];
           setView({ ...v, x: v.x - dx * step, y: v.y - dy * step });
         }
-        rebuild();
       },
       onKeyDown: (e) => {
         if (e.chord === "Tab") {
@@ -1409,7 +1414,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
     const doc = open?.doc;
     if (!c || !doc) return;
     setView(framed(graphOf(doc).nodes, at, [c.width, c.height]));
-    rebuild();
   }
 
   // ---- Commands ----
@@ -1458,11 +1462,10 @@ export function createVfxGraph(options: VfxGraphOptions) {
     frame(): void {
       // A gesture on the canvas writes the document it began on.
       if (!gesture) open?.frame();
-      if (open?.doc && !views.has(open.path)) {
-        const c = canvas();
-        // A newly shown asset starts framed, at 100%.
-        if (c && c.width > 0) frameAll();
-      }
+      const c = canvas();
+      // A newly shown asset starts framed, at 100%.
+      if (open?.doc && !views.has(open.path) && c && c.width > 0) frameAll();
+      if (c && sizeOf(c) !== drawnFor) rebuild();
     },
 
     opened: (): Promise<void> => opened(),

@@ -25,6 +25,7 @@ import {
   describeUiTree,
   layoutUiText,
   resolveDesignTokens,
+  type UiBuildContext,
   type UiNode,
   UiPlugin,
   UiRuntime,
@@ -358,6 +359,7 @@ export function editorPlugin({
     toast: (given) => toast(given),
     changed() {
       ui?.tree.motion.snapAll();
+      ui?.tree.setScale(appearance.current.uiScale);
       rebuild();
     },
   });
@@ -395,11 +397,15 @@ export function editorPlugin({
   ) => {
     if (app === main) timeline.changed(components);
     if (app === world()) {
+      // Read before the Inspector reads its targets again, so it has the ids of what was renamed.
+      void app.index().catch(() => {});
       selection.prune(gone);
       inspector.stale();
       viewport.stale();
     } else if (app === main) mainSelection = withRemoved(mainSelection, gone);
-    rebuild();
+    // A Panel that shows Component values is built again once it has read them.
+    if (components) rebuildConsole();
+    else rebuild();
   };
   /** What is selected and locked on in `app` keeps its Entities, under the ids `follow` gives them. */
   const renamed = (app: AppSession, follow: (s: Selection) => Selection) => {
@@ -413,6 +419,8 @@ export function editorPlugin({
       assetsLast = wasAsset;
     } else if (app === main) mainSelection = follow(mainSelection);
   };
+  const rebuildConsole = panelRebuild("console");
+  const rebuildViewport = panelRebuild("viewport");
   const appSession = (id: string, files?: UndoStack): AppSession => {
     const app = createAppSession({
       id,
@@ -428,6 +436,7 @@ export function editorPlugin({
     });
     app.onReplaced(() => {
       void cancelGestures();
+      inspector.replaced(app);
       // Scene Ids hold across Apps; the number of an Entity without one is another Entity's now.
       changed(app, numbered(app === world() ? selection.store.current : mainSelection), undefined);
     });
@@ -445,7 +454,7 @@ export function editorPlugin({
   /** The Editor App itself, whose log the Console reads as any client would. */
   const self = appSession(EDITOR_APP);
   const apps = new Map([main, game, self].map((app) => [app.id, app]));
-  const feed = createStatusFeed(main, () => rebuild());
+  const feed = createStatusFeed(main, rebuildViewport);
   /** Milliseconds of the UI frame clock. */
   const now = () => runtime?.clock() ?? 0;
   /** New for each receipt, so each fades in; and when it came. */
@@ -464,18 +473,66 @@ export function editorPlugin({
   let chrome = 0;
   /** The tokens of the last build, which a shown Tooltip is drawn with. */
   let tokens: Optional<DesignTokens>;
+  /** Count the changes of what any Panel may show, and of what only one does. */
+  let shared = 0;
+  const own = new Map<PanelId, number>();
+  /** Builds the UI again from the current state before the next frame is drawn. */
   function rebuild() {
-    if (!ui) return;
+    shared++;
+    rebuildShell();
+  }
+  /** Builds what is around the Panels and over them, and of the Panels those that changed. */
+  function rebuildShell() {
+    ui?.tree.invalidate();
+  }
+  /** What builds the Panels `ids` again, whose own state no other Panel shows. */
+  function panelRebuild(...ids: readonly PanelId[]): () => void {
+    return () => {
+      for (const id of ids) own.set(id, (own.get(id) ?? 0) + 1);
+      rebuildShell();
+    };
+  }
+  /** The build under way, for the Panels' Build Boundaries. */
+  let building: Optional<UiBuildContext>;
+  /** Panel `id` as a Build Boundary of what Panels share, its own state and its place. */
+  function boundary(id: PanelId, panel: Panel): Panel {
+    return {
+      ...panel,
+      build(ctx) {
+        const { tree, state } = ui as UiSurface;
+        const at = tree.findKey(`body-${id}`);
+        const deps = [
+          ctx.t,
+          shared,
+          own.get(id),
+          play.state,
+          ui?.focusedPanel() === id,
+          state.drag?.targetId,
+          at?.width,
+          at?.height,
+        ];
+        return (building as UiBuildContext).memo(`panel:${id}`, deps, () => panel.build(ctx));
+      },
+    };
+  }
+  /** The tokens of the Theme and preferences in use, the same until one changes. */
+  function resolveTokens(): DesignTokens {
+    const theme = themeEditor.shown();
+    const { density, reduceMotion } = appearance.current;
+    if (
+      tokens?.theme !== theme ||
+      tokens.density !== density ||
+      tokens.reduceMotion !== reduceMotion
+    )
+      tokens = resolveDesignTokens({ theme, density, reduceMotion });
+    return tokens;
+  }
+  function build(ui: UiSurface, build: UiBuildContext): UiNode {
+    building = build;
     const { tree } = ui;
-    const t = resolveDesignTokens({
-      theme: themeEditor.shown(),
-      density: appearance.current.density,
-      reduceMotion: appearance.current.reduceMotion,
-    });
-    tokens = t;
+    const t = resolveTokens();
     chrome = t.size.header + t.size.statusBar + t.size.island.gap;
     const { locale } = appearance;
-    tree.setScale(appearance.current.uiScale);
     tree.motion.tokens = t.motion;
     tree.wheelStep = 3 * t.size.row;
     tree.locale = locale;
@@ -552,7 +609,7 @@ export function editorPlugin({
       toastStack(ctx, feedback, {
         title: (id) => registry.get(id)?.title,
         run: (id) => void registry.run(id, undefined, "button", true),
-        rebuild,
+        rebuild: rebuildShell,
         fade: (id) => void ui?.tree.motion.presence(id, false),
       }),
     ].filter((p) => p !== undefined);
@@ -560,7 +617,7 @@ export function editorPlugin({
       nativeWindow && !nativeWindow.maximized && !nativeWindow.fullscreen
         ? windowEdges(windowControl)
         : [];
-    tree.root = {
+    return {
       ...base,
       drop: drops.files,
       children: [...(base.children ?? []), ...edges, ...portals],
@@ -612,7 +669,7 @@ export function editorPlugin({
       void preferences?.writeSetting("palette", "recent", [...recent], "history");
       void registry.run(id, undefined, "palette", true);
     },
-    rebuild: () => rebuild(),
+    rebuild: rebuildShell,
     reveal: (index) => ui?.tree.scrollToIndex(PALETTE_LIST, index),
     widthOf: (id) => ui?.tree.findLayout(id)?.width,
     focus(id) {
@@ -654,7 +711,7 @@ export function editorPlugin({
       return registry;
     },
     keysOf: (command) => shortcuts.keysOf(command),
-    rebuild: () => rebuild(),
+    rebuild: rebuildShell,
     focus(id) {
       ui?.focus(id, "pointer");
     },
@@ -675,14 +732,14 @@ export function editorPlugin({
     focusGameView: () => play.focusGameView,
     feed,
     upscalingError: () => upscalingError,
-    rebuild: () => rebuild(),
+    rebuild: rebuildShell,
   });
   /** Toasts not yet written to the Editor App's log, which keeps each one after it closes. */
   const toLog: Toast[] = [];
   const toast = (given: Toast) => {
     feedback.toast(given);
     toLog.push(given);
-    rebuild();
+    rebuildShell();
   };
   /** The Main Menu as the header's button and `menu.open` open it. */
   const mainMenuEntries = () =>
@@ -714,7 +771,7 @@ export function editorPlugin({
       .call("host.window", {})
       .then(({ maximized, fullscreen }) => {
         nativeWindow = { maximized, fullscreen };
-        rebuild();
+        rebuildShell();
       })
       .catch(() => {});
   // The controls show only while the Host answers host.window, so it has host.window_control too.
@@ -730,7 +787,7 @@ export function editorPlugin({
     feedback.status(given);
     receiptId++;
     receiptAt = now();
-    rebuild();
+    rebuildShell();
   };
   /** The Asset Selection's Active Asset Path, and whether it changed after the Selection did. */
   let activeAsset: Optional<string>;
@@ -821,7 +878,7 @@ export function editorPlugin({
     main,
     game,
     save,
-    changed: () => rebuild(),
+    changed: rebuildShell,
     async leaving() {
       await cancelGestures();
       await code.current();
@@ -851,14 +908,14 @@ export function editorPlugin({
     main,
     game,
     surface,
-    rebuild: () => rebuild(),
+    rebuild: panelRebuild("game"),
   });
   const logPanel = createConsole({
     cache: (source) => ({ game: main, play: game, editor: self })[source].cache,
     playing: () => play.state !== "stopped",
     surface,
     menus,
-    rebuild,
+    rebuild: rebuildConsole,
     requestFrame: () => redraw?.(),
   });
   const hierarchy = createHierarchy({
@@ -870,7 +927,7 @@ export function editorPlugin({
     surface,
     menus,
     addPoint: () => viewport.addPoint(),
-    rebuild,
+    rebuild: panelRebuild("hierarchy"),
     requestFrame: () => redraw?.(),
   });
   const assetBrowser = createAssetBrowser({
@@ -878,7 +935,7 @@ export function editorPlugin({
     assets,
     surface,
     menus,
-    rebuild,
+    rebuild: panelRebuild("assets"),
     requestFrame: () => redraw?.(),
     changed(next) {
       const active = next.active ?? undefined;
@@ -888,6 +945,7 @@ export function editorPlugin({
       }
       activeAsset = active;
       assetsLast = true;
+      rebuild();
     },
     can: (method) => hostCan.has(method),
     importFiles: (paths, folder) => drops.importFiles(paths, folder),
@@ -909,7 +967,7 @@ export function editorPlugin({
     game,
     selection: () => selection.store.current,
     surface,
-    rebuild,
+    rebuild: rebuildViewport,
     requestFrame: () => redraw?.(),
     feed,
     drop: (i) =>
@@ -925,11 +983,11 @@ export function editorPlugin({
     preferences,
   });
   const fields = createFields({
-    rebuild,
+    rebuild: panelRebuild("inspector", "field-gallery"),
     surface,
     reverted: (field) => status((m) => m.inspector.reverted({ field })),
   });
-  const gallery = createFieldGallery(fields, rebuild);
+  const gallery = createFieldGallery(fields, panelRebuild("field-gallery"));
   const inspector = createInspector({
     main,
     assets,
@@ -939,7 +997,7 @@ export function editorPlugin({
     fields,
     menus,
     surface,
-    rebuild,
+    rebuild: panelRebuild("inspector"),
     now,
     preferences,
     sceneName: (msg) => sceneSession.view()?.scene(msg),
@@ -952,11 +1010,11 @@ export function editorPlugin({
     playing: () => play.state !== "stopped",
     surface,
     toast,
-    rebuild,
+    rebuild: panelRebuild("timeline"),
     requestFrame: () => redraw?.(),
   });
   const themeEditor = createThemeEditor({
-    fields: createFields({ rebuild, surface }),
+    fields: createFields({ rebuild: panelRebuild("theme-editor"), surface }),
     theme: () => appearance.theme,
     path: () => appearance.find(appearance.theme.id)?.path,
     isOpen: () => !dock.layout || groupOf(dock.layout, "theme-editor") !== undefined,
@@ -965,13 +1023,13 @@ export function editorPlugin({
     quickPick: (spec) => palette.quickPick(spec),
     validateId: appearance.newThemeReason,
     toast,
-    rebuild: () => rebuild(),
+    rebuild: panelRebuild("theme-editor"),
   });
   const vfxGraph = createVfxGraph({
     main,
     assets,
     fields: createFields({
-      rebuild,
+      rebuild: panelRebuild("vfx-graph"),
       surface,
       reverted: (field) => status((m) => m.inspector.reverted({ field })),
     }),
@@ -979,7 +1037,7 @@ export function editorPlugin({
     run: (id, source) => void registry.run(id, undefined, source, true),
     status,
     toast,
-    rebuild,
+    rebuild: panelRebuild("vfx-graph"),
     now,
     store: projectVfxGraph,
   });
@@ -996,11 +1054,11 @@ export function editorPlugin({
     "field-gallery": gallery,
   };
   const dock = createDock({
-    panels: PANELS.map((p) => ({ ...p, content: panels[p.id] })),
+    panels: PANELS.map((p) => ({ ...p, content: boundary(p.id, panels[p.id]) })),
     play: () => play.state,
     store: projectLayout,
     surface,
-    rebuild,
+    rebuild: rebuildShell,
     status,
     requestFrame: () => redraw?.(),
     menus,
@@ -1060,7 +1118,7 @@ export function editorPlugin({
         return command && shortcuts.keysOf(command)[0];
       },
       run: (id, args) => void registry.run(id, args, "button", true),
-      rebuild: () => rebuild(),
+      rebuild: rebuildShell,
       nativeFolder: () =>
         hostCan.has("host.pick_files")
           ? main.call("host.pick_files", { folder: true }).then(({ paths }) => paths[0])
@@ -1312,7 +1370,7 @@ export function editorPlugin({
               shown === undefined ? text(enUS) : `${text(enUS)}\n${shown}`,
             );
           }
-          if (feedback.tick()) rebuild();
+          if (feedback.tick()) rebuildShell();
         },
       }),
       defineMethod({
@@ -1428,7 +1486,12 @@ export function editorPlugin({
       await Promise.all([appearance.load(settings), dock.load(), layouts.load(), opening()]);
       unwatch = preferences?.watch?.(() => void reload(preferences));
       world.spawn(...uiHudCamera({ clear: "color", clearColor: [0, 0, 0, 1] }), [Transform, {}]);
-      const tree = new UiTree({ key: "shell" }, 0, 0, appearance.current.uiScale);
+      const tree: UiTree = new UiTree(
+        (ctx) => (ui ? build(ui, ctx) : { key: "shell" }),
+        0,
+        0,
+        appearance.current.uiScale,
+      );
       tree.tooltipView = (tip) => tooltipView(tokens as DesignTokens, tip);
       runtime = world.resource(UiRuntime) as UiRuntime;
       ui = runtime.setWindowUi("main", tree);
@@ -1438,6 +1501,7 @@ export function editorPlugin({
       };
       if (notAProject !== undefined) projects?.failed(notAProject);
       rebuild();
+      tree.build();
       void projects?.load();
       void sceneSession.start();
       void readWindow();
@@ -1475,7 +1539,7 @@ export function editorPlugin({
         previewCopies = dragCopies();
         // A resize may be a maximize or restore the OS made.
         if (nativeWindow && tree.width !== built.width) void readWindow();
-        if (receiptPhase() !== built.phase || tree.width !== built.width) rebuild();
+        if (receiptPhase() !== built.phase || tree.width !== built.width) rebuildShell();
       });
     },
     dispose() {

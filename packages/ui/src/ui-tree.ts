@@ -628,14 +628,10 @@ export class UiStateStore {
 export interface UiBuildContext {
   /**
    * A Build Boundary: returns the subtree `build` gave last time under `key` while every one of
-   * `deps` is `Object.is` to last time's. `key` is unique across the whole build.
+   * `deps` is `Object.is` to last time's. `key` is unique across the whole build, and `build` gives
+   * the same nodes while the deps do, which `UiTree.checkBoundaries` checks.
    */
   memo(key: string, deps: readonly unknown[], build: () => UiNode): UiNode;
-  /**
-   * Whether to build the node `id` with a `presence`: true while `open` and, once not, until it has
-   * left. A finished exit invalidates every Build Boundary.
-   */
-  presence(id: string, open: boolean): { readonly mounted: boolean };
   readonly state: UiStateStore;
 }
 
@@ -889,6 +885,26 @@ export function placePortal(
   return [clamp(x, width, vw), clamp(y, height, vh)];
 }
 
+const { process } = globalThis as {
+  process?: Optional<{ env?: Optional<Readonly<Record<string, Optional<string>>>> }>;
+};
+const checksBoundaries = process?.env?.ICICLE_CHECK_BOUNDARIES !== undefined;
+
+/** Whether `v` is an array or an object literal, compared by what it holds. */
+function plain(v: unknown): v is Readonly<Record<string, unknown>> {
+  if (typeof v !== "object" || v === null) return false;
+  const proto: unknown = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null || Array.isArray(v);
+}
+
+const shortText = (v: unknown) =>
+  (typeof v === "object"
+    ? (JSON.stringify(v) ?? "")
+    : typeof v === "string"
+      ? `"${v}"`
+      : String(v)
+  ).slice(0, 80);
+
 const clampScale = (scale: number) => Math.max(0.5, Math.min(2.5, scale));
 
 /**
@@ -907,8 +923,6 @@ export class UiTree {
   readonly state: UiStateStore = new UiStateStore();
   /** Transitions and presences; set its `tokens` for Reduce Motion. */
   readonly motion: UiAnimationStore = new UiAnimationStore(this.state, (id) => {
-    this.#memoStale = true;
-    this.#dirty = true;
     if (id === TOOLTIP && this.#tooltip?.closing) this.#tooltip = null;
   });
   /** How a shown tooltip looks; without it no tooltip shows. */
@@ -925,9 +939,13 @@ export class UiTree {
   #clocked = true;
   #root: UiNode;
   #build: Optional<UiBuild>;
+  /**
+   * Whether a build throws at a Build Boundary it reuses whose deps miss something it shows: where
+   * what it would build now differs, event handlers aside. On with ICICLE_CHECK_BOUNDARIES set.
+   */
+  checkBoundaries: boolean = checksBoundaries;
   #dirty = false;
   #memo = new Map<string, MemoEntry>();
-  #memoStale = false;
   #paintList: LaidOutUiNode[] = [];
   #byId = new Map<string, LaidOutUiNode>();
   #modalFloor = 0;
@@ -948,7 +966,10 @@ export class UiTree {
   }> = null;
   readonly #virtualBuilt = new WeakMap<
     UiVirtual,
-    { readonly columns: number; rows: Map<number, UiNode> }
+    {
+      readonly columns: number;
+      rows: Map<number, { readonly item: UiNode; readonly placed: UiNode }>;
+    }
   >();
   /** The box size each virtual list was mounted for this pass: id, width, height. */
   #virtualSizes: [string, number, number][] = [];
@@ -976,7 +997,9 @@ export class UiTree {
     }
   }
 
+  /** The whole tree, built first when stale. */
   get root(): UiNode {
+    this.build();
     return this.#root;
   }
 
@@ -995,8 +1018,7 @@ export class UiTree {
     const build = this.#build;
     if (!build || !this.#dirty) return false;
     this.#dirty = false;
-    const previous = this.#memoStale ? new Map<string, MemoEntry>() : this.#memo;
-    this.#memoStale = false;
+    const previous = this.#memo;
     const next = new Map<string, MemoEntry>();
     const nesting: string[][] = [];
     const claim = (key: string): void => {
@@ -1011,13 +1033,25 @@ export class UiTree {
         if (kept) keep(inner, kept);
       }
     };
+    // While checking, the boundaries inside the one checked build afresh too.
+    let checking = false;
+    const check = (key: string, kept: UiNode, buildNode: () => UiNode) => {
+      checking = true;
+      try {
+        const stale = this.#difference(kept, buildNode(), "");
+        if (stale !== undefined) throw new Error(`Build Boundary "${key}" is stale at ${stale}`);
+      } finally {
+        checking = false;
+      }
+    };
     const ctx: UiBuildContext = {
       state: this.state,
-      presence: (id, open) => this.motion.presence(id, open),
       memo: (key, deps, buildNode) => {
+        if (checking) return buildNode();
         claim(key);
         const last = previous.get(key);
         if (last && sameList(last.deps, deps)) {
+          if (this.checkBoundaries) check(key, last.node, buildNode);
           keep(key, last);
           return last.node;
         }
@@ -1036,6 +1070,29 @@ export class UiTree {
     this.#root = build(ctx);
     this.#memo = next;
     return true;
+  }
+
+  /** Where a node kept from an earlier build shows something else than `fresh`, if anywhere. */
+  #difference(kept: unknown, fresh: unknown, path: string): Optional<string> {
+    if (Object.is(kept, fresh) || (typeof kept === "function" && typeof fresh === "function"))
+      return undefined;
+    const at = (key: string) => (path === "" ? key : `${path}.${key}`);
+    if (!plain(kept) || !plain(fresh) || Array.isArray(kept) !== Array.isArray(fresh))
+      return `${path}: ${shortText(kept)}, not ${shortText(fresh)}`;
+    for (const key of new Set([...Object.keys(kept), ...Object.keys(fresh)])) {
+      const found = this.#difference(kept[key], fresh[key], at(key));
+      if (found !== undefined) return found;
+    }
+    const rows = this.#virtualBuilt.get(kept as unknown as UiVirtual)?.rows ?? [];
+    for (const [index, { item }] of rows) {
+      const found = this.#difference(
+        item,
+        (fresh as unknown as UiVirtual).item(index),
+        at(`row ${index}`),
+      );
+      if (found !== undefined) return found;
+    }
+    return undefined;
   }
 
   setViewport(width: number, height: number): void {
@@ -1102,15 +1159,15 @@ export class UiTree {
       built = { columns, rows: new Map() };
       this.#virtualBuilt.set(v, built);
     }
-    const rows = new Map<number, UiNode>();
+    const rows: typeof built.rows = new Map();
     for (let row = first; row < end; row++) {
       for (let column = 0; column < columns; column++) {
         const index = row * columns + column;
         if (index >= v.count) break;
-        let placed = built.rows.get(index);
-        if (!placed) {
+        let shown = built.rows.get(index);
+        if (!shown) {
           const item = v.item(index);
-          placed = {
+          const placed = {
             ...item,
             key: item.key ?? index,
             style: {
@@ -1122,10 +1179,11 @@ export class UiTree {
                 ? { left: pl, right: pr }
                 : { left: pl + column * (v.cellWidth + gap), width: v.cellWidth }),
             },
-          };
+          } satisfies UiNode;
+          shown = { item, placed };
         }
-        rows.set(index, placed);
-        this.#virtualIndex.set(`${id}/${String(placed.key)}`, index);
+        rows.set(index, shown);
+        this.#virtualIndex.set(`${id}/${String(shown.placed.key)}`, index);
       }
     }
     built.rows = rows;
@@ -1138,7 +1196,7 @@ export class UiTree {
         flexShrink: 0,
       },
     };
-    return [extent, ...rows.values(), ...(node.children ?? [])];
+    return [extent, ...[...rows.values()].map((r) => r.placed), ...(node.children ?? [])];
   }
 
   #layoutPass(

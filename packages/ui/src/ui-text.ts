@@ -37,8 +37,9 @@ export function uiTextMeasure(
   text: UiText,
   locale?: string,
 ): (availableWidth: Optional<number>, mode: MeasureMode) => readonly [number, number] {
+  let intrinsic: Optional<TextLayout>;
   return (availableWidth, mode) => {
-    const intrinsic = layoutUiText(engine, text, undefined, locale);
+    intrinsic ??= layoutUiText(engine, text, undefined, locale);
     if (mode === "min-content") {
       const min = intrinsic.minContentWidth;
       return [min, layoutUiText(engine, text, min, locale).height];

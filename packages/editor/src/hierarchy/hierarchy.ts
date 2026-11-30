@@ -464,21 +464,20 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   }
   let rowHeight = 24;
 
+  /** The types of Component the Entities have, short. */
+  function types(): string[] {
+    const index = entities();
+    const names = index?.order.flatMap((e) =>
+      index
+        .componentsOf(e)
+        .filter((c) => !derived?.has(c))
+        .map(shortName),
+    );
+    return [...new Set(names)].sort();
+  }
+
   function toolbar(ctx: BuildContext): UiNode {
     const { t, msg } = ctx;
-    const index = entities();
-    const types = index
-      ? [
-          ...new Set(
-            index.order.flatMap((e) =>
-              index
-                .componentsOf(e)
-                .filter((c) => !derived?.has(c))
-                .map(shortName),
-            ),
-          ),
-        ].sort()
-      : [];
     return {
       key: "hierarchy-toolbar",
       role: "toolbar",
@@ -499,7 +498,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
           tooltip: { title: msg.hierarchy.filterType },
           on: /(^|\s)t:/.test(filter.text),
           ...options.menus.button(() =>
-            types.map((type) => {
+            types().map((type) => {
               const word = `t:${type}`;
               const words = filter.text.split(/\s+/).filter((w) => w !== "");
               const on = words.includes(word);
