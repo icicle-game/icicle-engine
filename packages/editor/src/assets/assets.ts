@@ -1038,6 +1038,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           const ending = isFolder(path) ? "" : assets.split(path)[1];
           const bare =
             ending !== "" && name.endsWith(ending) ? name.slice(0, -ending.length) : name;
+          if (bare.trim() === "") throw new Error(`"${name}" is no file name.`);
           const to = join(folderOf(path), bare + ending);
           const held = list.focused === path;
           if (to !== path) await relocate(ctx, [path], () => to);

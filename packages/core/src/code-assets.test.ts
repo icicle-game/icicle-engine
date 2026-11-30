@@ -291,6 +291,25 @@ test("the Project's other files are no Assets, and its directories stay", async 
   expect(others.get("project.icicle")).toBe(manifest);
 });
 
+test("nothing moves, is copied or made where no Asset is found", async () => {
+  const { fail, client, list } = await open({ ...game, "src/ui/a.ts": "", "assets/a.scene": "" });
+  const before = await list();
+  for (const [method, params] of [
+    ["asset.move", { from: "src/ui/a.ts", to: "src/.old/a.ts" }],
+    ["asset.move", { from: "src/ui", to: "src/.ui" }],
+    ["asset.move", { from: "src/ui", to: "src/node_modules" }],
+    ["asset.copy", { from: "assets/a.scene", to: "assets/.b/a.scene" }],
+    ["asset.write", { path: "src/.new/a.ts", text: "", create: true }],
+  ] as const) {
+    expect(await fail(method, params), JSON.stringify(params)).toMatchObject({
+      kind: "icicle.invalid_params",
+      message: expect.stringContaining("where no Asset is found"),
+    });
+  }
+  expect(await list()).toEqual(before);
+  await client.call("asset.move", { from: "src/ui", to: "src/ui.v2" });
+});
+
 test("a copy of code in another folder imports what its original does", async () => {
   const { read, client } = await open({
     ...game,

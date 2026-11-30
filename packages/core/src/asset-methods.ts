@@ -13,6 +13,7 @@ import {
   moveAsset,
   param,
   readAssetDocument,
+  refusePassedOver,
   storeOf,
   writeAssetFile,
 } from "./asset-authoring.ts";
@@ -456,6 +457,7 @@ export const assetMethods: readonly Registrable[] = [
             : param("base64", () =>
                 Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
               );
+      if (params.create) refusePassedOver(path, "path");
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
       if (params.create && (await assetFileExists(store, path))) {
         throw conflict("path", "names a file that exists");

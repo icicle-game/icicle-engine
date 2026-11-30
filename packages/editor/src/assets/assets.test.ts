@@ -1520,6 +1520,18 @@ test("a tile's Tooltip ends with its path and Asset Id, and Delete names the fil
   expect(all.filter((n) => n?.startsWith("Breaks"))).toEqual([]);
 });
 
+test("a rename to no name is refused", async () => {
+  const { agent, files } = await assetsEditor(await projectMain(CODED), codedProject);
+  const before = await files();
+  for (const name of ["", " ", ".material"]) {
+    const args = { path: "assets/chrome.material", name };
+    await expect(agent.call("editor.run_command", { id: "assets.rename", args })).rejects.toThrow(
+      "is no file name",
+    );
+  }
+  expect(await files()).toEqual(before);
+});
+
 test("Delete names the Scripts that import a Script", async () => {
   const { run, agent, settle, nodes } = await assetsEditor(
     await projectMain({ ...CODED, "src/parts/door.ts": 'import "../game.ts";\n' }),

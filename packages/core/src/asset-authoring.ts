@@ -16,7 +16,7 @@ import {
   sidecarSuffixes,
 } from "./asset.ts";
 import type { AssetIdProblem, AssignedId, AssignIdsOptions } from "./asset-assign.ts";
-import { isAssetId, withAssetId } from "./asset-id.ts";
+import { isAssetId, isPassedOver, withAssetId } from "./asset-id.ts";
 import {
   type AssetRefParts,
   assetPath,
@@ -244,6 +244,12 @@ export function assetFilePath(store: AssetStore, given: string, key = "path"): s
   const file = store.ids.pathOf(path);
   if (file === undefined) throw unknownName("Asset Id", path, [], key);
   return file;
+}
+
+/** Fails at `key` when no Asset is found at `path`, for a directory it is in. */
+export function refusePassedOver(path: string, key: string): void {
+  if (!path.split("/").slice(0, -1).some(isPassedOver)) return;
+  throw invalidParams(key, "is in a dot directory or node_modules, where no Asset is found");
 }
 
 /** Whether the file exists; rejects when it cannot be read for another reason. */
@@ -637,6 +643,7 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   const sources = assetSources(app.registry);
   refuseMount(sources, src, "from");
   for (const m of moved) {
+    refusePassedOver(m.to, "to");
     if (taken(m.to)) throw conflict("to", `would replace "${m.to}"`);
     const [was, now] = [claim(m.from), claim(m.to)];
     if (was !== now) {
@@ -720,6 +727,7 @@ export async function copyAsset(
   const existing = new Set(await store.list(""));
   const src = assetFilePath(store, from, "from");
   const dst = assetFilePath(store, to, "to");
+  refusePassedOver(dst, "to");
   if (!existing.has(src)) throw unknownName("file", from, existing, "from");
   const copied = filesOf(existing, src).map((from) => ({ from, to: dst + from.slice(src.length) }));
   const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
@@ -833,6 +841,7 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
     throw invalidParams("ref", `is of kind "${id}", which has no authored file format`);
   }
   const dst = assetFilePath(store, to, "to");
+  refusePassedOver(dst, "to");
   if (authoredKindOf(app.registry, dst) !== kind) {
     const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
     throw invalidParams("to", `must end with ${endings}, as "${id}" files do`);
