@@ -21,77 +21,17 @@ import {
 import type { AppHost } from "@icicle-engine/host-node";
 import { afterEach, expect, onTestFinished, test } from "vitest";
 import { createDesktopAppHost, type DesktopAppHost, runDesktopApp } from "./desktop-driver.ts";
-import type { DesktopNativeAddon, NativePollResult, NativeWindowState } from "./native-addon.ts";
-
-interface FakeAddon extends DesktopNativeAddon {
-  readonly queue: HostInputEvent[];
-  /** The native windows the OS asks to close at the next poll, as Alt+F4 does. */
-  readonly closing: string[];
-  readonly calls: string[];
-  state: NativeWindowState;
-}
-
-function fakeAddon(): FakeAddon {
-  const queue: HostInputEvent[] = [];
-  const closing: string[] = [];
-  const calls: string[] = [];
-  const metrics = { width: 800, height: 600, pixelWidth: 1600, pixelHeight: 1200, scaleFactor: 2 };
-  const info = {
-    id: "native",
-    windowId: 1,
-    ...metrics,
-    nativeHandle: { kind: "null", displayHandle: "", windowHandle: "", metalLayerHandle: "" },
-  } as const;
-  const addon = {
-    queue,
-    closing,
-    calls,
-    state: { maximized: false, minimized: false, focused: true },
-    createWindow: () => info,
-    destroyWindow: () => true,
-    getWindowMetrics: () => metrics,
-    getWindowState: () => addon.state,
-    pollEvents: (): NativePollResult => ({
-      events: queue.splice(0),
-      resized: [],
-      closeRequested: closing.splice(0),
-      quit: false,
-    }),
-    setImeState: () => true,
-    setCursor: () => true,
-    setPointerLock: () => true,
-    setWindowSize: (_id: string, w: number, h: number) => calls.push(`size ${w}x${h}`) > 0,
-    minimizeWindow: () => calls.push("minimize") > 0,
-    toggleMaximizeWindow: () => calls.push("toggle-maximize") > 0,
-    isWindowMaximized: () => addon.state.maximized,
-    restoreWindow: () => calls.push("restore") > 0,
-    closeWindow: () => calls.push("close") > 0,
-    startWindowDrag: (_id: string, mode: string) => calls.push(`drag ${mode}`) > 0,
-  };
-  return addon as unknown as FakeAddon;
-}
+import { fakeAddon, pointer } from "./fake-addon.fixture.ts";
 
 const key = (phase: "down" | "up", code: string, modifiers = 0): HostInputEvent => ({
   kind: "key",
-  window: "native",
+  window: "main",
   phase,
   code,
   key: code,
   repeat: false,
   modifiers,
 });
-const pointer = (phase: "down" | "move" | "up", x: number, y: number): HostInputEvent => ({
-  kind: "pointer",
-  window: "native",
-  phase,
-  pointerId: 1,
-  x,
-  y,
-  button: 0,
-  buttons: phase === "up" ? 0 : 1,
-  modifiers: 0,
-});
-
 /** The Host each App started with, in start order. */
 function recording(name: string, hosts: Host[]) {
   return definePlugin({ name, build() {}, start: ({ host }) => void hosts.push(host) });
@@ -115,7 +55,6 @@ async function withEditor() {
       return recording("studio", editors);
     },
     addon,
-    id: "native",
     headless: true,
     upscaler: "none",
   });
@@ -129,24 +68,22 @@ test("without an Editor App, main presents to the native window and gets its inp
   desktop = await createDesktopAppHost({
     app: { game: recording("game", hosts) },
     addon,
-    id: "native",
     headless: true,
     upscaler: "none",
   });
   const [main] = hosts;
-  expect(main?.presentationTargets).toBe(desktop.desktop.host.presentationTargets);
+  expect(main?.presentationTargets?.get("main")).toBe(desktop.window.target);
   addon.queue.push(key("down", "KeyW"));
   desktop.frame(0);
-  expect(main?.input?.drain()).toEqual([{ ...key("down", "KeyW"), window: "main" }]);
+  expect(main?.input?.drain()).toEqual([key("down", "KeyW")]);
   const agent = createInspectionClient(desktop.appHost.connect("main"));
   expect((await agent.call("host.window")).inputFocus).toEqual({ appId: "main", window: "main" });
 });
 
 test("the Editor and Game Apps look missing glyphs up in the system's fonts", async () => {
-  const { desktop, games, editor } = await withEditor();
-  expect(desktop.desktop.host.fontFallback).toBeTypeOf("function");
-  expect(editor?.fontFallback).toBe(desktop.desktop.host.fontFallback);
-  expect(games[0]?.fontFallback).toBe(desktop.desktop.host.fontFallback);
+  const { games, editor } = await withEditor();
+  expect(editor?.fontFallback).toBeTypeOf("function");
+  expect(games[0]?.fontFallback).toBe(editor?.fontFallback);
 });
 
 test("the Editor App reaches host.import_files, the one way it can bring in files dropped on the native window", async () => {
@@ -172,7 +109,6 @@ test("the desktop Host answers host.reveal and host.pick_files with the system's
   desktop = await createDesktopAppHost({
     app: { game: recording("game", []) },
     addon: fakeAddon(),
-    id: "native",
     headless: true,
     upscaler: "none",
     systemFiles: {
@@ -194,11 +130,11 @@ test("with an Editor App, the editor presents to the native window and gets its 
     "edit",
   );
   const [main] = games;
-  expect(editor?.presentationTargets).toBe(desktop.desktop.host.presentationTargets);
-  expect(main?.presentationTargets).not.toBe(desktop.desktop.host.presentationTargets);
+  expect(editor?.presentationTargets?.get("main")).toBe(desktop.window.target);
+  expect(main?.presentationTargets?.get("main")).not.toBe(desktop.window.target);
   addon.queue.push(key("down", "KeyW"));
   desktop.frame(0);
-  expect(drained(editor)).toEqual([{ ...key("down", "KeyW"), window: "main" }]);
+  expect(drained(editor)).toEqual([key("down", "KeyW")]);
   expect(drained(main)).toEqual([]);
   const agent = createInspectionClient(desktop.appHost.connect("main"));
   expect(await agent.call("host.window")).toEqual({
@@ -220,28 +156,28 @@ test("host.set_input_focus hands keys and pointer to a Play App Window, pointer 
   // The press that clicks into the Game View reaches the editor, which then hands input over.
   addon.queue.push(pointer("down", 150, 80));
   desktop.frame(0);
-  expect(drained(editor)).toEqual([{ ...pointer("down", 150, 80), window: "main" }]);
+  expect(drained(editor)).toEqual([pointer("down", 150, 80)]);
   const rect = { x: 100, y: 50, width: 200, height: 100 };
   await client.call("host.set_input_focus", { appId: "play", window: "main", rect });
   expect((await client.call("host.window")).inputFocus).toEqual({ appId: "play", window: "main" });
   addon.queue.push(pointer("up", 150, 80), key("down", "KeyW"), pointer("down", 120, 60));
   desktop.frame(16);
   expect(drained(editor)).toEqual([
-    { ...pointer("up", 150, 80), window: "main", phase: "cancel", buttons: 0 },
+    { ...pointer("up", 150, 80), phase: "cancel", buttons: 0 },
     { kind: "focus", window: "main", focused: false },
   ]);
   // The release of a press the Play App never saw is dropped.
   expect(drained(play)).toEqual([
     { kind: "focus", window: "main", focused: true },
-    { ...key("down", "KeyW"), window: "main" },
-    { ...pointer("down", 20, 10), window: "main" },
+    key("down", "KeyW"),
+    pointer("down", 20, 10),
   ]);
 
   addon.queue.push(key("down", "F1", InputModifier.Shift), key("up", "F1"));
   desktop.frame(32);
   expect(drained(play)).toEqual([
-    { ...key("down", "KeyW"), window: "main", phase: "up" },
-    { ...pointer("down", 20, 10), window: "main", phase: "cancel", buttons: 0 },
+    { ...key("down", "KeyW"), phase: "up" },
+    { ...pointer("down", 20, 10), phase: "cancel", buttons: 0 },
     { kind: "focus", window: "main", focused: false },
   ]);
   expect(drained(editor)).toEqual([{ kind: "focus", window: "main", focused: true }]);
@@ -267,7 +203,7 @@ test("a press outside rect, or disposing the focused App, hands input back to th
   expect(drained(games[1]).at(-1)).toEqual({ kind: "focus", window: "main", focused: false });
   expect(drained(editor)).toEqual([
     { kind: "focus", window: "main", focused: true },
-    { ...pointer("down", 10, 10), window: "main" },
+    pointer("down", 10, 10),
   ]);
 
   await client.call("host.set_input_focus", { appId: "play", window: "main", rect });
@@ -283,41 +219,22 @@ test("a press outside rect, or disposing the focused App, hands input back to th
   ).rejects.toMatchObject({ kind: "icicle.unknown_name", candidates: ["main", "editor"] });
 });
 
-test("host.window_control acts on the native window; start_move and start_resize only while a pointer button is held", async () => {
+test("host.window_control acts on the native window, which host.window then describes", async () => {
   const { addon, desktop } = await withEditor();
   const agent = createInspectionClient(desktop.appHost.connect("main"));
   const control = (params: InspectionMethods["host.window_control"]["params"]) =>
     agent.call("host.window_control", params);
   expect(await control({ action: "start_move" })).toEqual({ done: false });
-  expect(await control({ action: "resize", width: 640, height: 480 })).toEqual({ done: true });
   await expect(control({ action: "resize", width: 640 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "height",
   });
-  expect(await control({ action: "maximize" })).toEqual({ done: true });
-  addon.state = { ...addon.state, maximized: true };
-  expect(await control({ action: "maximize" })).toEqual({ done: true });
-  expect(await control({ action: "restore" })).toEqual({ done: true });
   expect(await control({ action: "minimize" })).toEqual({ done: true });
-  addon.queue.push(pointer("down", 5, 5));
-  desktop.frame(0);
-  expect(await control({ action: "start_resize", edge: "se" })).toEqual({ done: true });
-  expect(await control({ action: "start_move" })).toEqual({ done: true });
-  await expect(control({ action: "start_resize" })).rejects.toMatchObject({
-    kind: "icicle.invalid_params",
-    path: "edge",
-  });
+  expect(addon.calls).toEqual(["minimize"]);
+  addon.state = { maximized: true, minimized: true, focused: false };
+  expect(await agent.call("host.window")).toMatchObject(addon.state);
   expect(await control({ action: "close" })).toEqual({ done: true });
-  expect(desktop.desktop.window.closeRequested).toBe(true);
-  expect(addon.calls).toEqual([
-    "size 640x480",
-    "toggle-maximize",
-    "restore",
-    "minimize",
-    "drag se",
-    "drag move",
-    "close",
-  ]);
+  expect(desktop.window.closeRequested).toBe(true);
 });
 
 test("with an Editor App, the OS asking to close the window runs app.quit interactively and the window stays open until the Editor closes it", async () => {
@@ -343,19 +260,18 @@ test("with an Editor App, the OS asking to close the window runs app.quit intera
         ],
       }),
     addon,
-    id: "native",
     headless: true,
     upscaler: "none",
   });
-  addon.closing.push("native");
+  addon.closing.push("main");
   desktop.frame(0);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(runs).toEqual([{ id: "app.quit", interactive: true }]);
-  expect(desktop.desktop.window.closeRequested).toBe(false);
+  expect(desktop.window.closeRequested).toBe(false);
   await createInspectionClient(desktop.appHost.connect("editor")).call("host.window_control", {
     action: "close",
   });
-  expect(desktop.desktop.window.closeRequested).toBe(true);
+  expect(desktop.window.closeRequested).toBe(true);
 });
 
 test("without an Editor App, the OS asking to close the window closes it", async () => {
@@ -363,20 +279,15 @@ test("without an Editor App, the OS asking to close the window closes it", async
   desktop = await createDesktopAppHost({
     app: { game: recording("game", []), mode: "play" },
     addon,
-    id: "native",
     headless: true,
     upscaler: "none",
   });
-  addon.closing.push("native");
+  addon.closing.push("main");
   desktop.frame(0);
-  expect(desktop.desktop.window.closeRequested).toBe(true);
+  expect(desktop.window.closeRequested).toBe(true);
 });
 
 test("the desktop's upscaler flags go to each main the Host starts, such as the one opening another Project starts", async () => {
-  const addon = Object.assign(fakeAddon(), {
-    probeVulkan: () => ({ available: false, loaderPath: "", error: "", devices: [] }),
-    probeUpscalers: () => ({ platform: "linux", preferredNative: null, backends: [] }),
-  });
   const upscaling: unknown[] = [];
   const render = definePlugin({
     name: "icicle.render",
@@ -405,8 +316,7 @@ test("the desktop's upscaler flags go to each main the Host starts, such as the 
       host = appHost;
       return recording("studio", []);
     },
-    addon,
-    id: "native",
+    addon: fakeAddon(),
     headless: true,
     upscaler: "wgsl-fsr",
     upscaleQuality: "quality",
@@ -440,7 +350,6 @@ test("a frame long after the last one Steps by at most a tenth of a second", asy
       }),
     },
     addon: fakeAddon(),
-    id: "native",
     headless: true,
     upscaler: "none",
   });
@@ -467,7 +376,6 @@ test("every field of the launch description reaches the Apps, the Executor and T
       workers: 1,
     },
     addon: fakeAddon(),
-    id: "native",
     headless: true,
     upscaler: "none",
   });
@@ -483,8 +391,6 @@ test("every field of the launch description reaches the Apps, the Executor and T
 
 test("the Editor App reaches the native window's Host Methods while it starts, and the window is gone when it fails to", async () => {
   const addon = fakeAddon();
-  const destroyed: string[] = [];
-  addon.destroyWindow = (id) => destroyed.push(id) > 0;
   const focused: unknown[] = [];
   const starting = createDesktopAppHost({
     app: { game: recording("game", []), mode: "edit" },
@@ -499,11 +405,10 @@ test("the Editor App reaches the native window's Host Methods while it starts, a
         },
       }),
     addon,
-    id: "native",
     headless: true,
     upscaler: "none",
   });
   await expect(starting).rejects.toThrow("no Editor today");
   expect(focused).toEqual([null]);
-  expect(destroyed).toEqual(["native"]);
+  expect(addon.calls).toEqual(["destroy main"]);
 });

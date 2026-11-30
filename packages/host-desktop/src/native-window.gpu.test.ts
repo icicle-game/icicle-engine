@@ -3,51 +3,32 @@ import {
   definePlugin,
   defineSystem,
   type Host,
+  type HostInputEvent,
   type Optional,
   type PresentationTarget,
 } from "@icicle-engine/core";
+import { nodeHost } from "@icicle-engine/host-node";
 import { describe, expect, test } from "vitest";
 import { createDesktopAppHost, runDesktopApp } from "./desktop-driver.ts";
-import { createDesktopHost } from "./desktop-host.ts";
 import { loadDesktopNativeAddon } from "./native-addon.ts";
+import { createNativeWindow } from "./native-window.ts";
 
 const activeAdapter: "hardware" | "software" =
   process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
 
-describe("desktop host GPU and multi-frame driver", () => {
-  test("creates a headless GLFW desktop host with WebGPU PresentationTarget, HostInput, clipboard and native upscaler", async () => {
-    const handle = createDesktopHost({
-      id: "gpu-host-main",
-      title: "Icicle Desktop GPU Test",
-      width: 320,
-      height: 180,
-      headless: true,
-      adapter: activeAdapter,
-    });
+describe("native window on the GPU and multi-frame driver", () => {
+  test("a headless GLFW window presents WebGPU frames and has input, the clipboard and window controls", async () => {
+    const addon = loadDesktopNativeAddon();
+    const window = createNativeWindow(addon, { width: 320, height: 180, headless: true });
+    const { target, input } = window;
     try {
-      expect(handle.host.name).toBe("desktop");
-      expect(handle.host.sharedMemory).toBe(true);
-      expect(handle.host.threads).toBe(true);
-      expect(handle.host.input).toBeDefined();
-      expect(handle.host.upscaler).toBeDefined();
+      expect(target.canvas.width).toBeGreaterThanOrEqual(320);
+      expect(target.canvas.height).toBeGreaterThanOrEqual(180);
+      expect(target.scaleFactor).toBeGreaterThan(0);
 
-      const target = handle.host.presentationTargets?.get("main");
-      expect(target).toBeDefined();
-      expect(target?.canvas.width).toBeGreaterThanOrEqual(320);
-      expect(target?.canvas.height).toBeGreaterThanOrEqual(180);
-      expect(target?.scaleFactor).toBeGreaterThan(0);
-
-      const adapter = await handle.host.gpu?.requestAdapter();
-      expect(adapter).not.toBeNull();
-      const device = await adapter?.requestDevice();
-      expect(device).toBeDefined();
-      if (!device || !target) return;
-
-      target.configure({
-        device,
-        format: "rgba8unorm",
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-      });
+      const adapter = await nodeHost({ adapter: activeAdapter }).gpu?.requestAdapter();
+      const device = (await adapter?.requestDevice()) as GPUDevice;
+      target.configure({ device, format: "rgba8unorm" });
       const tex = target.getCurrentTexture();
       expect(tex.width).toBe(target.canvas.width);
       expect(tex.height).toBe(target.canvas.height);
@@ -66,69 +47,108 @@ describe("desktop host GPU and multi-frame driver", () => {
       pass.end();
       device.queue.submit([encoder.finish()]);
       target.present?.();
-      expect(handle.window.presentedFrames).toBe(1);
+      expect(window.presentation).toMatchObject({ presentedFrames: 1, uploadedFrames: 0 });
+      await window.flush();
+      expect(window.presentation).toMatchObject({
+        presentedFrames: 1,
+        uploadedFrames: 1,
+        rendererName: expect.stringContaining("glfw"),
+      });
 
-      handle.host.input?.setImeState?.("main", { rect: [8, 8, 120, 24] });
-      handle.host.input?.setImeState?.("main", null);
-      handle.host.input?.setCursor?.("main", "pointer");
-      expect(Array.isArray(handle.host.input?.drain())).toBe(true);
-      await handle.host.input?.writeClipboard?.("icicle");
-      expect(await handle.host.input?.readClipboard?.()).toBe("icicle");
+      input.setImeState?.("main", { rect: [8, 8, 120, 24] });
+      input.setImeState?.("main", null);
+      input.setCursor?.("main", "pointer");
+      input.drain();
+      await input.writeClipboard?.("icicle");
+      expect(await input.readClipboard?.()).toBe("icicle");
 
-      // Frameless window controls work cleanly without throwing on headless desktop host.
-      expect(handle.host.windowControls).toBeDefined();
-      expect(typeof handle.host.windowControls?.isMaximized("main")).toBe("boolean");
-      handle.host.windowControls?.startMove("main");
-      handle.host.windowControls?.startResize("main", "se");
-      // Starting native move/resize emits synthetic pointer cancel events so UI never traps capture.
-      const drained = handle.host.input?.drain() ?? [];
-      expect(drained.filter((e) => e.kind === "pointer" && e.phase === "cancel").length).toBe(2);
-      // Native addon rejects invalid drag modes and unknown window IDs.
-      const addon = loadDesktopNativeAddon();
-      expect(addon.startWindowDrag?.(handle.window.id, "bogus" as "move")).toBe(false);
-      expect(addon.startWindowDrag?.("missing-window", "move")).toBe(false);
-      handle.host.windowControls?.minimize("main");
-      handle.host.windowControls?.toggleMaximize("main");
-      handle.host.windowControls?.close("main");
-      expect(handle.window.closeRequested).toBe(true);
+      expect(window.state()).toMatchObject({ width: 320, height: 180, minimized: false });
+      expect(window.control({ action: "resize", width: 400, height: 200 })).toBe(true);
+      expect(window.state()).toMatchObject({ width: 400, height: 200 });
+      // Starting a native move or resize cancels the press, so UI never traps capture.
+      addon.startWindowDrag("main", "move");
+      addon.startWindowDrag("main", "se");
+      const cancels = input.drain().filter((e) => e.kind === "pointer" && e.phase === "cancel");
+      expect(cancels.length).toBe(2);
+      expect(addon.startWindowDrag("main", "bogus" as "move")).toBe(false);
+      expect(addon.startWindowDrag("missing-window", "move")).toBe(false);
+      for (const action of ["minimize", "maximize", "restore", "close"] as const) {
+        expect(window.control({ action })).toBe(true);
+      }
+      expect(window.closeRequested).toBe(true);
 
-      target.unconfigure();
       device.destroy();
     } finally {
-      handle.dispose();
+      window.dispose();
     }
-    // Disposing the window scrubs its pending closeRequested/events so subsequent tests stay isolated.
-    const postDispose = loadDesktopNativeAddon().pollEvents();
-    expect(postDispose.closeRequested).not.toContain("gpu-host-main");
+    expect(addon.destroyWindow("main")).toBe(false);
   });
 
-  test("creates a frameless (decorated: false) desktop host cleanly", () => {
-    const handle = createDesktopHost({
-      id: "gpu-host-frameless",
+  test("creates a frameless window", () => {
+    const window = createNativeWindow(loadDesktopNativeAddon(), {
       width: 320,
       height: 180,
       decorated: false,
       headless: true,
-      adapter: activeAdapter,
     });
     try {
-      expect(handle.window.width).toBeGreaterThan(0);
-      expect(handle.window.height).toBeGreaterThan(0);
-      expect(handle.host.windowControls).toBeDefined();
+      expect(window.state()).toMatchObject({ width: 320, height: 180 });
     } finally {
-      handle.dispose();
+      window.dispose();
     }
+  });
+
+  test("the Apps and the native window are gone when the last frame cannot be shown", async () => {
+    const addon = loadDesktopNativeAddon();
+    const gone: string[] = [];
+    let stepping = false;
+    const running = runDesktopApp({
+      app: {
+        gpu: activeAdapter,
+        game: definePlugin({
+          name: "game",
+          async start({ host, onStep }) {
+            const device = await (host.gpuDevice as () => Promise<GPUDevice>)();
+            const target = host.presentationTargets?.get("main") as PresentationTarget;
+            target.configure({ device, format: "rgba8unorm" });
+            onStep(() => {
+              target.getCurrentTexture();
+              stepping = true;
+              target.present?.();
+              stepping = false;
+            });
+          },
+          dispose: () => void gone.push("app"),
+        }),
+      },
+      addon: {
+        ...addon,
+        presentFrame(id, frame) {
+          if (!stepping) throw new Error("no display");
+          return addon.presentFrame(id, frame);
+        },
+        destroyWindow: (id) => gone.push(`window ${id}`) > 0 && addon.destroyWindow(id),
+      },
+      width: 64,
+      height: 32,
+      headless: true,
+      upscaler: "none",
+      maxFrames: 1,
+    });
+    await expect(running).rejects.toThrow("no display");
+    expect(gone).toEqual(["app", "window main"]);
   });
 
   test("steps a multi-frame WebGPU App through runDesktopApp and presents each frame", async () => {
     let device: Optional<GPUDevice>;
+    let target: Optional<PresentationTarget>;
     let stepped = 0;
     const gpuDemoPlugin = definePlugin({
       name: "game.desktop_gpu_demo",
       async start({ host }) {
         const adapter = await host.gpu?.requestAdapter();
         device = await adapter?.requestDevice();
-        const target = host.presentationTargets?.get("main");
+        target = host.presentationTargets?.get("main");
         if (device && target) {
           target.configure({
             device,
@@ -143,6 +163,7 @@ describe("desktop host GPU and multi-frame driver", () => {
             id: "game.render_clear",
             run() {
               stepped++;
+              target?.present?.();
             },
           }),
         ]);
@@ -160,7 +181,6 @@ describe("desktop host GPU and multi-frame driver", () => {
       headless: true,
       maxFrames: 4,
       fixedDt: 1 / 60,
-      presentEachFrame: true,
     });
 
     expect(result.frames).toBe(4);
@@ -218,10 +238,15 @@ describe("desktop host GPU and multi-frame driver", () => {
         });
       },
     });
+    const addon = loadDesktopNativeAddon();
+    const queue: HostInputEvent[] = [];
     const desktop = await createDesktopAppHost({
       app: { game, gpu: activeAdapter },
       editor: () => editor,
-      id: "gpu-desktop-app-host",
+      addon: {
+        ...addon,
+        pollEvents: () => ({ ...addon.pollEvents(), events: queue.splice(0) }),
+      },
       width: 320,
       height: 180,
       headless: true,
@@ -230,14 +255,14 @@ describe("desktop host GPU and multi-frame driver", () => {
     try {
       desktop.frame(0);
       desktop.frame(16);
-      expect(desktop.desktop.window.presentedFrames).toBeGreaterThanOrEqual(1);
+      expect(desktop.window.presentation.presentedFrames).toBeGreaterThanOrEqual(1);
       expect(editorHost?.windowTextures?.get("main", "main")?.width).toBe(64);
       const agent = createInspectionClient(desktop.appHost.connect("editor"));
       const rect = { x: 10, y: 10, width: 32, height: 16 };
       await agent.call("host.set_input_focus", { appId: "main", window: "main", rect });
-      desktop.input.route([
-        { kind: "wheel", window: "main", x: 18, y: 14, dx: 0, dy: 1, modifiers: 0 },
-      ]);
+      const at = { window: "main", x: 18, y: 14, modifiers: 0 };
+      queue.push({ kind: "wheel", dx: 0, dy: 1, ...at });
+      desktop.frame(32);
       // 32 x 16 logical pixels show the 64 x 32 Window.
       expect(gameHost?.input?.drain()).toEqual([
         { kind: "focus", window: "main", focused: true },

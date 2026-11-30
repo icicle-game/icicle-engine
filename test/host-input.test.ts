@@ -5,12 +5,13 @@ import type {
   Nullable,
   Optional,
 } from "@icicle-engine/core";
-import { createDesktopHost, type DesktopNativeAddon } from "@icicle-engine/host-desktop";
+import type { DesktopNativeAddon } from "@icicle-engine/host-desktop";
 import { describe, expect, test } from "vitest";
 import { FakeBridgeWorker, FakeCanvas } from "../packages/host-browser/src/fake-page.fixture.ts";
 import { attachCanvasInput, serveClipboard } from "../packages/host-browser/src/input-bridge.ts";
 import { workerInput } from "../packages/host-browser/src/worker-input.ts";
 import { createInputRouter } from "../packages/host-desktop/src/input-focus.ts";
+import { createNativeWindow } from "../packages/host-desktop/src/native-window.ts";
 
 /** What the system shows and holds for the App. */
 interface System {
@@ -35,7 +36,12 @@ function desktop(): Rig {
   const system: System = { cursor: "", ime: null, locked: false, clipboard: "" };
   const addon = {
     createWindow: () => ({ pixelWidth: 800, pixelHeight: 600, scaleFactor: 1 }),
-    pollEvents: () => ({ events: queue.splice(0), resized: [], closeRequested: [], quit: false }),
+    pollEvents: () => ({
+      events: queue.splice(0),
+      droppedFiles: [],
+      resized: [],
+      closeRequested: [],
+    }),
     setImeState: (_: string, state: Nullable<HostImeState>) => {
       system.ime = state?.rect ?? null;
       return true;
@@ -54,10 +60,10 @@ function desktop(): Rig {
       return true;
     },
   } as unknown as DesktopNativeAddon;
-  const { host } = createDesktopHost({ id: "native", headless: true, addon, upscaler: "none" });
-  const window = "native";
+  const { input } = createNativeWindow(addon);
+  const window = "main";
   return {
-    input: host.input as HostInput,
+    input,
     system,
     key: (phase, code) =>
       queue.push({ kind: "key", window, phase, code, key: code, repeat: false, modifiers: 0 }),

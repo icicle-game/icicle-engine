@@ -222,8 +222,6 @@ export {
   type Host,
   type HostFiles,
   type HostFontFile,
-  type HostWindowControls,
-  type HostWindowResizeEdge,
   importPlugin,
   type Plugin,
   type PluginAddress,

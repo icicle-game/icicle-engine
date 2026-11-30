@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { fakeAddon } from "./fake-addon.fixture.ts";
 import type { DesktopNativeAddon, NativeUpscalerEvaluateParams } from "./native-addon.ts";
 import {
   createDesktopNativeUpscaler,
@@ -17,17 +18,7 @@ function makeMockAddon(
   const evaluated: NativeUpscalerEvaluateParams[] = [];
   const destroyed: number[] = [];
   const executed = options?.executed ?? true;
-  const addon: DesktopNativeAddon = {
-    getVersion: () => ({
-      addonVersion: "0.1.0",
-      napiVersion: 9,
-      platform: "win32",
-      arch: "x64",
-      textLocale: "C.UTF-8",
-      glfwLoaded: true,
-      glfwVersion: "3.4.0",
-      glfwPlatform: "win32",
-    }),
+  const addon = fakeAddon({
     probeVulkan: () => ({ available: true, loaderPath: "vulkan-1.dll", error: "", devices: [] }),
     probeUpscalers: () => ({
       platform: "win32",
@@ -98,19 +89,6 @@ function makeMockAddon(
         },
       ],
     }),
-    createWindow: () => {
-      throw new Error("unused");
-    },
-    destroyWindow: () => false,
-    getWindowMetrics: () => {
-      throw new Error("unused");
-    },
-    pollEvents: () => ({ events: [], resized: [], closeRequested: [], quit: false }),
-    setImeState: () => true,
-    setCursor: () => true,
-    getClipboardText: () => "",
-    setClipboardText: () => true,
-    presentFrame: () => ({ presented: true, frameCount: 1 }),
     createUpscalerContext: () => 42,
     evaluateUpscaler: (_id, params) => {
       evaluated.push(params);
@@ -120,7 +98,7 @@ function makeMockAddon(
       destroyed.push(id);
       return true;
     },
-  };
+  });
   return { addon, evaluated, destroyed };
 }
 

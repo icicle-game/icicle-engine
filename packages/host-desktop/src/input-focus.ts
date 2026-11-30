@@ -24,8 +24,6 @@ export interface InputFocus {
 
 export interface InputRouter {
   readonly focus: InputFocus;
-  /** Whether a pointer button is held on the native window. */
-  readonly pointerHeld: boolean;
   /** The Host Input of the App `appId`: the native events routed to it, as its Windows'. */
   input(appId: string): HostInput;
   /** Hands each native event to the Input Focus. */
@@ -67,7 +65,6 @@ export function createInputRouter(
 ): InputRouter {
   const home: InputFocus = { appId: presenter, window: "main" };
   let focus = home;
-  let buttons = 0;
   let windowFocused = true;
   let shown = noOutput;
   const outputs = new Map<string, HostOutput>();
@@ -146,9 +143,6 @@ export function createInputRouter(
     get focus() {
       return focus;
     },
-    get pointerHeld() {
-      return buttons !== 0;
-    },
     input(appId) {
       return {
         drain: () => queue(appId).splice(0),
@@ -161,7 +155,6 @@ export function createInputRouter(
     },
     route(events) {
       for (const e of events) {
-        if (e.kind === "pointer") buttons = e.buttons;
         if (e.kind === "focus") windowFocused = e.focused;
         if (isHandback(e)) {
           setFocus(home);

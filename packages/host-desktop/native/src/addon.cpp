@@ -316,11 +316,8 @@ napi_value fnCreateWindow(napi_env env, napi_callback_info info) {
       opts.title = readStringProp(env, args[0], "title", opts.title);
       opts.width = readIntProp(env, args[0], "width", opts.width);
       opts.height = readIntProp(env, args[0], "height", opts.height);
-      opts.resizable = readBoolProp(env, args[0], "resizable", opts.resizable);
       opts.decorated = readBoolProp(env, args[0], "decorated", opts.decorated);
-      opts.highDpi = readBoolProp(env, args[0], "highDpi", opts.highDpi);
       opts.hidden = readBoolProp(env, args[0], "hidden", opts.hidden);
-      opts.vulkan = readBoolProp(env, args[0], "vulkan", opts.vulkan);
     }
   }
 
@@ -469,7 +466,6 @@ napi_value fnPollEvents(napi_env env, napi_callback_info /*info*/) {
     napi_set_element(env, closeArr, static_cast<uint32_t>(i), makeString(env, res.closeRequested[i]));
   }
   setProp(env, obj, "closeRequested", closeArr);
-  setProp(env, obj, "quit", makeBool(env, res.quit));
   return obj;
 }
 
@@ -532,15 +528,6 @@ napi_value fnSetPointerLock(napi_env env, napi_callback_info info) {
   return makeBool(env, setDesktopPointerLock(winId, locked));
 }
 
-napi_value fnSetWindowTitle(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value args[2] = {nullptr, nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  std::string title = argc >= 2 ? readString(env, args[1], "") : "";
-  return makeBool(env, setDesktopWindowTitle(winId, title));
-}
-
 napi_value fnSetWindowSize(napi_env env, napi_callback_info info) {
   size_t argc = 3;
   napi_value args[3] = {nullptr, nullptr, nullptr};
@@ -551,14 +538,6 @@ napi_value fnSetWindowSize(napi_env env, napi_callback_info info) {
   if (argc >= 2) napi_get_value_int32(env, args[1], &w);
   if (argc >= 3) napi_get_value_int32(env, args[2], &h);
   return makeBool(env, setDesktopWindowSize(winId, w, h));
-}
-
-napi_value fnFocusWindow(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value args[1] = {nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  return makeBool(env, focusDesktopWindow(winId));
 }
 
 napi_value fnMinimizeWindow(napi_env env, napi_callback_info info) {
@@ -577,14 +556,6 @@ napi_value fnToggleMaximizeWindow(napi_env env, napi_callback_info info) {
   return makeBool(env, toggleMaximizeDesktopWindow(winId));
 }
 
-napi_value fnIsWindowMaximized(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value args[1] = {nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  return makeBool(env, isDesktopWindowMaximized(winId));
-}
-
 napi_value fnRestoreWindow(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
@@ -601,22 +572,14 @@ napi_value fnGetWindowState(napi_env env, napi_callback_info info) {
   WindowState state;
   napi_value out = nullptr;
   if (!getDesktopWindowState(winId, state)) {
-    napi_get_undefined(env, &out);
-    return out;
+    napi_throw_error(env, "ICICLE_DESKTOP_WINDOW", ("Unknown desktop window: " + winId).c_str());
+    return nullptr;
   }
   napi_create_object(env, &out);
   setProp(env, out, "maximized", makeBool(env, state.maximized));
   setProp(env, out, "minimized", makeBool(env, state.minimized));
   setProp(env, out, "focused", makeBool(env, state.focused));
   return out;
-}
-
-napi_value fnCloseWindow(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value args[1] = {nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  return makeBool(env, closeDesktopWindow(winId));
 }
 
 napi_value fnStartWindowDrag(napi_env env, napi_callback_info info) {
@@ -797,15 +760,11 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "createWindow", fnCreateWindow);
   exportFn(env, exports, "destroyWindow", fnDestroyWindow);
   exportFn(env, exports, "getWindowMetrics", fnGetWindowMetrics);
-  exportFn(env, exports, "setWindowTitle", fnSetWindowTitle);
   exportFn(env, exports, "setWindowSize", fnSetWindowSize);
-  exportFn(env, exports, "focusWindow", fnFocusWindow);
   exportFn(env, exports, "minimizeWindow", fnMinimizeWindow);
   exportFn(env, exports, "toggleMaximizeWindow", fnToggleMaximizeWindow);
-  exportFn(env, exports, "isWindowMaximized", fnIsWindowMaximized);
   exportFn(env, exports, "restoreWindow", fnRestoreWindow);
   exportFn(env, exports, "getWindowState", fnGetWindowState);
-  exportFn(env, exports, "closeWindow", fnCloseWindow);
   exportFn(env, exports, "startWindowDrag", fnStartWindowDrag);
   exportFn(env, exports, "getClipboardText", fnGetClipboardText);
   exportFn(env, exports, "setClipboardText", fnSetClipboardText);

@@ -1,8 +1,8 @@
 import {
   createInspectionClient,
   IcicleError,
-  type InspectionMethods,
   type Optional,
+  type PresentationTarget,
   type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
@@ -15,46 +15,49 @@ import {
   serveHttp,
   systemFiles,
 } from "@icicle-engine/host-node";
+import { systemFontFallback } from "./font-fallback.ts";
+import { createInputRouter } from "./input-focus.ts";
+import { type DesktopNativeAddon, loadDesktopNativeAddon } from "./native-addon.ts";
 import {
-  createDesktopHost,
-  type DesktopHostHandle,
-  type DesktopHostOptions,
-} from "./desktop-host.ts";
-import { createInputRouter, type InputRouter } from "./input-focus.ts";
-import { loadDesktopNativeAddon } from "./native-addon.ts";
-import {
+  createDesktopNativeUpscaler,
   type DesktopUpscalerDiagnostic,
   type DesktopUpscalerProbeSummary,
   diagnoseDesktopUpscaler,
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
+import {
+  createNativeWindow,
+  type NativeWindow,
+  type NativeWindowOptions,
+} from "./native-window.ts";
 
 /**
  * An Editor App presents to the native window and has its input; `main` then renders to Window
  * Textures. The system's file manager and file dialog are the default `systemFiles`.
  */
 export interface DesktopAppHostOptions
-  extends Omit<DesktopHostOptions, "adapter" | "root">,
+  extends Omit<NativeWindowOptions, "onCloseRequest">,
     Pick<AppHostOptions, "editor" | "onAppsChanged" | "systemFiles"> {
   /**
    * What the Apps are built and started from, on the hardware GPU by default; only an Editor may
    * start without a Game.
    */
   readonly app: LaunchInputs;
+  /** Native upscaler preference; `"auto"`, the default, probes vendor SDKs and falls back to WGSL. */
+  readonly upscaler?: Optional<"auto" | UpscalerKind>;
+  /** The native addon already loaded. */
+  readonly addon?: Optional<DesktopNativeAddon>;
 }
 
 /** An App Host whose Apps share one native window: one App presents it, one has its input. */
 export interface DesktopAppHost {
   readonly appHost: AppHost;
-  readonly desktop: DesktopHostHandle;
-  readonly input: InputRouter;
+  readonly window: NativeWindow;
   /** Polls the native window, hands its input to the Input Focus and runs one frame of the Apps. */
   frame(now: number): void;
-  /** Uploads the last frame, disposes every App, then the native window. */
+  /** Disposes every App, then the native window. */
   close(): Promise<void>;
 }
-
-type WindowControl = InspectionMethods["host.window_control"]["params"];
 
 /** The longest Step a frame makes, in milliseconds, however long the frame took. */
 const maxStepMs = 100;
@@ -85,66 +88,24 @@ export async function createDesktopAppHost(
     const answer = await appHost?.connect("editor")(asked);
     if (answer === undefined || "error" in JSON.parse(answer)) throw new Error(answer);
   };
-  const desktop = createDesktopHost({
+  const { upscaler: preference = "auto", editor } = options;
+  const upscaler =
+    preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1"
+      ? undefined
+      : createDesktopNativeUpscaler({ preference, addon });
+  const window = createNativeWindow(addon, {
     ...options,
-    addon,
-    adapter: gpu,
-    ...(options.editor !== undefined && {
-      onCloseRequest: () => void quit().catch(() => controls?.close("main")),
-    }),
+    onCloseRequest: editor && (() => void quit().catch(() => window.control({ action: "close" }))),
   });
-  const presenter = options.editor === undefined ? "main" : "editor";
-  const nativeId = desktop.window.id;
-  const controls = desktop.host.windowControls;
-  const nativeInput = desktop.host.input;
-  const input = createInputRouter(presenter, nativeInput ?? { drain: () => [] }, (appId, window) =>
+  const presenter = editor === undefined ? "main" : "editor";
+  const presentationTargets = new Map<string, PresentationTarget>([["main", window.target]]);
+  const fontFallback = systemFontFallback();
+  const input = createInputRouter(presenter, window.input, (appId, window) =>
     appHost?.windowTextures.get(appId, window),
   );
   let frame: Optional<(now: number) => void>;
 
-  const control = ({ action, width, height, edge }: WindowControl) => {
-    switch (action) {
-      case "minimize":
-        controls?.minimize("main");
-        return true;
-      case "maximize":
-        if (!controls?.isMaximized("main")) controls?.toggleMaximize("main");
-        return true;
-      case "restore":
-        return addon.restoreWindow?.(nativeId) ?? false;
-      case "close":
-        controls?.close("main");
-        return true;
-      case "resize":
-        for (const [path, value] of [
-          ["width", width],
-          ["height", height],
-        ] as const) {
-          if (value === undefined || value <= 0) {
-            throw new IcicleError("icicle.invalid_params", `resize takes a positive ${path}.`, {
-              path,
-            });
-          }
-        }
-        return desktop.window.setSize(width as number, height as number);
-      case "start_move":
-        if (!input.pointerHeld) return false;
-        controls?.startMove("main");
-        return true;
-      case "start_resize":
-        if (edge === undefined) {
-          throw new IcicleError("icicle.invalid_params", "start_resize takes an edge.", {
-            path: "edge",
-          });
-        }
-        if (!input.pointerHeld) return false;
-        controls?.startResize("main", edge);
-        return true;
-    }
-  };
-
   try {
-    const { editor } = options;
     appHost = await createAppHost({
       ...app,
       ...(editor && {
@@ -166,26 +127,16 @@ export async function createDesktopAppHost(
       lend: (appId) => ({
         name: "desktop",
         input: input.input(appId),
-        ...(desktop.host.fontFallback && { fontFallback: desktop.host.fontFallback }),
-        ...(desktop.host.upscaler && { upscaler: desktop.host.upscaler }),
-        ...(appId === presenter && { presentationTargets: desktop.host.presentationTargets }),
+        fontFallback,
+        ...(upscaler && { upscaler }),
+        ...(appId === presenter && { presentationTargets }),
       }),
       nativeWindow: {
         window() {
-          const { width, height, scaleFactor } = addon.getWindowMetrics(nativeId);
-          const state = addon.getWindowState?.(nativeId);
-          const { appId, window } = input.focus;
-          return {
-            width,
-            height,
-            scaleFactor,
-            maximized: state?.maximized ?? controls?.isMaximized("main") ?? false,
-            minimized: state?.minimized ?? false,
-            focused: state?.focused ?? false,
-            inputFocus: { appId, window },
-          };
+          const { appId, window: id } = input.focus;
+          return { ...window.state(), inputFocus: { appId, window: id } };
         },
-        windowControl: (params) => ({ done: control(params) }),
+        windowControl: (params) => ({ done: window.control(params) }),
         setInputFocus({ appId, window, rect }) {
           const appIds = (appHost?.apps() ?? []).map((a) => a.appId);
           if (!appIds.includes(appId)) {
@@ -213,7 +164,7 @@ export async function createDesktopAppHost(
       },
     });
   } catch (e) {
-    desktop.dispose();
+    window.dispose();
     throw e;
   }
   const host = appHost;
@@ -222,23 +173,21 @@ export async function createDesktopAppHost(
 
   return {
     appHost: host,
-    desktop,
-    input,
+    window,
     frame(now) {
       // The Apps see a clock that advances at most maxStepMs a frame, so a stall Steps by little.
       clock += last === undefined ? 0 : Math.min(maxStepMs, Math.max(0, now - last));
       last = now;
-      input.route(nativeInput?.drain() ?? []);
+      input.route(window.input.drain());
       const next = frame;
       frame = undefined;
       next?.(clock);
     },
     async close() {
-      await desktop.flushPresent();
       try {
         await host.close();
       } finally {
-        desktop.dispose();
+        window.dispose();
       }
     },
   };
@@ -249,8 +198,6 @@ export interface RunDesktopAppOptions extends DesktopAppHostOptions {
   readonly maxFrames?: Optional<number>;
   /** Uses a deterministic fixed timestep (seconds) per frame when provided. */
   readonly fixedDt?: Optional<number>;
-  /** Calls `presentationTarget.present()` after each step even if no RenderPlugin presented. */
-  readonly presentEachFrame?: Optional<boolean>;
   /** Optional upscaling quality preset applied when upscaling is configured. */
   readonly upscaleQuality?: Optional<UpscaleQuality>;
   /** Optional upscaling sharpening strength in `[0, 1]` applied when upscaling is configured. */
@@ -268,14 +215,11 @@ export interface RunDesktopAppOptions extends DesktopAppHostOptions {
   readonly onListening?: Optional<(url: string) => void>;
 }
 
-export interface RunDesktopAppResult {
+export interface RunDesktopAppResult extends Readonly<NativeWindow["presentation"]> {
   readonly ok: boolean;
-  readonly host: string;
+  readonly host: "desktop";
   readonly adapter: "hardware" | "software";
   readonly frames: number;
-  readonly presentedFrames: number;
-  readonly uploadedFrames: number;
-  readonly rendererName: string;
   readonly upscalerPreference: "auto" | UpscalerKind;
   readonly upscalerDiagnostic: DesktopUpscalerDiagnostic;
   readonly probe: DesktopUpscalerProbeSummary;
@@ -290,7 +234,7 @@ export interface RunDesktopAppResult {
 export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunDesktopAppResult> {
   const adapter = options.app.gpu ?? "hardware";
   const upscalerPreference = options.upscaler ?? "auto";
-  const probe = probeDesktopUpscalers(options.addon ?? undefined);
+  const probe = probeDesktopUpscalers(options.addon);
   const upscalerDiagnostic = diagnoseDesktopUpscaler(upscalerPreference, probe, { adapter });
   if (!upscalerDiagnostic.available) {
     throw new IcicleError(
@@ -346,7 +290,7 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       options.onAppsChanged?.();
     },
   });
-  const { appHost, desktop } = running;
+  const { appHost, window } = running;
   host = appHost;
 
   try {
@@ -361,31 +305,24 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
     }
 
     const { maxFrames, fixedDt } = options;
-    const target = desktop.host.presentationTargets?.get("main");
     let frames = 0;
     const start = performance.now();
 
-    while (!options.signal?.aborted && !desktop.window.closeRequested) {
+    while (!options.signal?.aborted && !window.closeRequested) {
       if (maxFrames !== undefined && frames >= maxFrames) break;
-      const beforePresented = desktop.window.presentedFrames;
       running.frame(fixedDt === undefined ? performance.now() : start + frames * fixedDt * 1000);
       frames++;
-      if (options.presentEachFrame && desktop.window.presentedFrames === beforePresented) {
-        target?.present?.();
-      }
       // Lets protocol answers and HTTP requests in between frames.
       await new Promise<void>((r) => setTimeout(r, 1));
     }
-    await desktop.flushPresent();
+    await window.flush();
 
     return {
       ok: true,
-      host: desktop.host.name ?? "desktop",
+      host: "desktop",
       adapter,
       frames,
-      presentedFrames: desktop.window.presentedFrames,
-      uploadedFrames: desktop.window.uploadedFrames,
-      rendererName: desktop.window.rendererName,
+      ...window.presentation,
       upscalerPreference,
       upscalerDiagnostic,
       probe,

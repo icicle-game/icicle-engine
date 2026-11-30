@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import {
   type HostImeState,
   type HostInputEvent,
-  type HostWindowResizeEdge,
   IcicleError,
+  type InspectionMethods,
   type Nullable,
   type Optional,
   type UpscaleQuality,
@@ -93,16 +93,13 @@ export interface UpscalerProbeReport {
   readonly backends: readonly NativeUpscalerProbeEntry[];
 }
 
-export interface NativeWindowOptions {
-  readonly id?: Optional<string>;
+export interface NativeWindowConfig {
+  readonly id: string;
   readonly title?: Optional<string>;
   readonly width?: Optional<number>;
   readonly height?: Optional<number>;
-  readonly resizable?: Optional<boolean>;
   readonly decorated?: Optional<boolean>;
-  readonly highDpi?: Optional<boolean>;
   readonly hidden?: Optional<boolean>;
-  readonly vulkan?: Optional<boolean>;
 }
 
 export interface NativeWindowHandleInfo {
@@ -154,9 +151,8 @@ export interface NativeDroppedFiles {
 export interface NativePollResult {
   readonly events: readonly HostInputEvent[];
   readonly resized: readonly NativeWindowResize[];
-  readonly droppedFiles?: Optional<readonly NativeDroppedFiles[]>;
+  readonly droppedFiles: readonly NativeDroppedFiles[];
   readonly closeRequested: readonly string[];
-  readonly quit: boolean;
 }
 
 export interface NativePresentInfo {
@@ -174,9 +170,9 @@ export interface NativePresentInfo {
 export interface NativePresentResult {
   readonly presented: boolean;
   readonly frameCount: number;
-  readonly uploadedPixels?: Optional<boolean>;
-  readonly uploadedFrames?: Optional<number>;
-  readonly rendererName?: Optional<string>;
+  readonly uploadedPixels: boolean;
+  readonly uploadedFrames: number;
+  readonly rendererName: string;
 }
 
 export interface NativeUpscalerContextConfig {
@@ -223,27 +219,25 @@ export interface DesktopNativeAddon {
   getVersion(): NativeAddonVersion;
   probeVulkan(): VulkanProbeResult;
   probeUpscalers(): UpscalerProbeReport;
-  createWindow(options?: NativeWindowOptions): NativeWindowInfo;
+  createWindow(config: NativeWindowConfig): NativeWindowInfo;
   destroyWindow(windowId: string): boolean;
   getWindowMetrics(windowId: string): NativeWindowMetrics;
-  setWindowTitle?(windowId: string, title: string): boolean;
-  setWindowSize?(windowId: string, width: number, height: number): boolean;
-  focusWindow?(windowId: string): boolean;
-  minimizeWindow?(windowId: string): boolean;
-  toggleMaximizeWindow?(windowId: string): boolean;
-  isWindowMaximized?(windowId: string): boolean;
+  setWindowSize(windowId: string, width: number, height: number): boolean;
+  minimizeWindow(windowId: string): boolean;
+  toggleMaximizeWindow(windowId: string): boolean;
   /** Restores a minimized or maximized window to its normal size. */
-  restoreWindow?(windowId: string): boolean;
-  /** Undefined for an unknown window id. */
-  getWindowState?(windowId: string): Optional<NativeWindowState>;
-  closeWindow?(windowId: string): boolean;
-  startWindowDrag?(windowId: string, mode: "move" | HostWindowResizeEdge): boolean;
+  restoreWindow(windowId: string): boolean;
+  getWindowState(windowId: string): NativeWindowState;
+  startWindowDrag(
+    windowId: string,
+    mode: "move" | NonNullable<InspectionMethods["host.window_control"]["params"]["edge"]>,
+  ): boolean;
   getClipboardText(windowId: string): string;
   setClipboardText(windowId: string, text: string): boolean;
   pollEvents(): NativePollResult;
   setImeState(windowId: string, state: Nullable<HostImeState>): boolean;
   setCursor(windowId: string, cursor: string): boolean;
-  setPointerLock?(windowId: string, locked: boolean): boolean;
+  setPointerLock(windowId: string, locked: boolean): boolean;
   presentFrame(windowId: string, info: NativePresentInfo): NativePresentResult;
   createUpscalerContext(config: NativeUpscalerContextConfig): number;
   evaluateUpscaler(
@@ -261,17 +255,9 @@ export const defaultNativeAddonPath: string = resolve(
 
 const loadedAddons = new Map<string, DesktopNativeAddon>();
 
-/** Resolves the path of the compiled native desktop addon binary. */
-export function resolveDesktopNativeAddonPath(customPath?: string): string {
-  if (customPath) return resolve(customPath);
-  const fromEnv = process.env.ICICLE_DESKTOP_ADDON;
-  if (fromEnv) return resolve(fromEnv);
-  return defaultNativeAddonPath;
-}
-
-/** Loads the compiled `icicle-desktop.node` N-API addon, caching per resolved path. */
-export function loadDesktopNativeAddon(customPath?: string): DesktopNativeAddon {
-  const addonPath = resolveDesktopNativeAddonPath(customPath);
+/** Loads the compiled N-API addon, `ICICLE_DESKTOP_ADDON` if set, caching per path. */
+export function loadDesktopNativeAddon(): DesktopNativeAddon {
+  const addonPath = resolve(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath);
   const cached = loadedAddons.get(addonPath);
   if (cached) return cached;
   if (!existsSync(addonPath)) {
@@ -289,14 +275,5 @@ export function loadDesktopNativeAddon(customPath?: string): DesktopNativeAddon 
       "icicle.gpu",
       `Desktop native addon failed to load from "${addonPath}": ${(e as Error).message}`,
     );
-  }
-}
-
-/** Attempts to load the desktop native addon, returning undefined if not yet built or unsupported. */
-export function tryLoadDesktopNativeAddon(customPath?: string): Optional<DesktopNativeAddon> {
-  try {
-    return loadDesktopNativeAddon(customPath);
-  } catch {
-    return undefined;
   }
 }

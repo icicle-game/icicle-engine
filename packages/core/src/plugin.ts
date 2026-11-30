@@ -39,21 +39,6 @@ export interface WindowTextures {
   get(appId: string, window: string): Optional<GPUTexture>;
 }
 
-/** Resize edge or corner for interactive frameless window resizing. */
-export type HostWindowResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-
-/** Optional native desktop window controls for integrated frameless titlebars; omitted on Web. */
-export interface HostWindowControls {
-  minimize(window: string): void;
-  toggleMaximize(window: string): void;
-  isMaximized(window: string): boolean;
-  close(window: string): void;
-  /** Initiates an interactive OS window move (titlebar drag). */
-  startMove(window: string): void;
-  /** Initiates an interactive OS window edge/corner resize. */
-  startResize(window: string, edge: HostWindowResizeEdge): void;
-}
-
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
 export interface Host {
   /** Which Host this is, such as `browser` or `node`; `app.info` reports it. */
@@ -113,8 +98,6 @@ export interface Host {
   readonly upscaler?: Optional<NativeUpscaler>;
   /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */
   readonly input?: Optional<HostInput>;
-  /** Optional native desktop window controls for frameless integrated titlebars; omitted on Web. */
-  readonly windowControls?: Optional<HostWindowControls>;
   /**
    * A system font that has a glyph for the code point, for text no Bundled Font covers; undefined
    * when there is none. Absent on Hosts whose output must not depend on the machine's fonts.

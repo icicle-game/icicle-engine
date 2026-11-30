@@ -32,17 +32,14 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     },
   );
 
-  test("manages a headless GLFW window lifecycle, title, resize, clipboard, IME, cursor, pointer lock, polling and presentation", () => {
+  test("manages a headless GLFW window lifecycle, resize, clipboard, IME, cursor, pointer lock, polling and presentation", () => {
     const addon = loadDesktopNativeAddon();
     const win = addon.createWindow({
       id: "test-main",
       title: "Icicle Desktop Headless Test",
       width: 640,
       height: 360,
-      resizable: true,
-      highDpi: true,
       hidden: true,
-      vulkan: false,
     });
     try {
       expect(win.id).toBe("test-main");
@@ -53,23 +50,22 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(win.pixelHeight).toBeGreaterThanOrEqual(360);
       expect(win.scaleFactor).toBeGreaterThan(0);
 
-      expect(addon.setWindowTitle?.("test-main", "Updated GLFW Title")).toBe(true);
-      expect(addon.setWindowSize?.("test-main", 800, 450)).toBe(true);
+      expect(addon.setWindowSize("test-main", 800, 450)).toBe(true);
       const metrics = addon.getWindowMetrics("test-main");
       expect(metrics.width).toBe(800);
       expect(metrics.height).toBe(450);
 
-      expect(addon.getWindowState?.("test-main")).toEqual({
+      expect(addon.getWindowState("test-main")).toEqual({
         maximized: false,
         minimized: false,
         focused: expect.any(Boolean),
       });
-      expect(addon.getWindowState?.("missing-window")).toBeUndefined();
-      expect(addon.restoreWindow?.("test-main")).toBe(true);
-      expect(addon.restoreWindow?.("missing-window")).toBe(false);
+      expect(() => addon.getWindowState("missing-window")).toThrow("missing-window");
+      expect(addon.restoreWindow("test-main")).toBe(true);
+      expect(addon.restoreWindow("missing-window")).toBe(false);
 
-      expect(addon.setClipboardText?.("test-main", "icicle-glfw-clipboard")).toBe(true);
-      expect(typeof addon.getClipboardText?.("test-main")).toBe("string");
+      expect(addon.setClipboardText("test-main", "icicle-glfw-clipboard")).toBe(true);
+      expect(typeof addon.getClipboardText("test-main")).toBe("string");
 
       expect(
         addon.setImeState("test-main", {
@@ -85,16 +81,15 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(addon.setCursor("test-main", "ew-resize")).toBe(true);
       expect(addon.setCursor("test-main", "default")).toBe(true);
 
-      expect(addon.setPointerLock?.("test-main", true)).toBe(true);
-      expect(addon.setPointerLock?.("test-main", false)).toBe(true);
-      expect(addon.setPointerLock?.("missing-window", true)).toBe(false);
+      expect(addon.setPointerLock("test-main", true)).toBe(true);
+      expect(addon.setPointerLock("test-main", false)).toBe(true);
+      expect(addon.setPointerLock("missing-window", true)).toBe(false);
 
       const poll = addon.pollEvents();
       expect(Array.isArray(poll.events)).toBe(true);
       expect(Array.isArray(poll.resized)).toBe(true);
       expect(Array.isArray(poll.droppedFiles)).toBe(true);
       expect(Array.isArray(poll.closeRequested)).toBe(true);
-      expect(typeof poll.quit).toBe("boolean");
 
       const presented = addon.presentFrame("test-main", {
         width: metrics.pixelWidth,

@@ -1,14 +1,15 @@
 import {
-  createApp,
+  type AssetStore,
+  AssetsResource,
   createInspectionClient,
   definePlugin,
-  InspectionPlugin,
   memoryAssetSource,
-  serveInspection,
+  type Optional,
+  type PluginContext,
   Transform,
 } from "@icicle-engine/core";
 import {
-  createDesktopHost,
+  createDesktopAppHost,
   probeDesktopUpscalers,
   runDesktopApp,
 } from "@icicle-engine/host-desktop";
@@ -53,51 +54,54 @@ const DesktopSceneAssets = definePlugin({
   ],
 });
 
-test("desktopHost drives RenderPlugins with upscaling enabled, dispatching native Vulkan Compute on hardware or WGSL FSR on software", async () => {
+test("the desktop App Host drives RenderPlugins with upscaling enabled, dispatching native Vulkan Compute on hardware or WGSL FSR on software", async () => {
   const probe = probeDesktopUpscalers();
   const expectedBackend =
     activeAdapter === "hardware" && probe.upscalers.preferredNative
       ? probe.upscalers.preferredNative
       : "wgsl-fsr";
 
-  const handle = createDesktopHost({
-    id: "upscale-e2e",
-    title: "Icicle Desktop Upscale E2E",
+  let game: Optional<PluginContext>;
+  const desktop = await createDesktopAppHost({
+    app: {
+      game: definePlugin({
+        name: "game",
+        requires: [RenderPlugins, DesktopSceneAssets],
+        start(ctx) {
+          game = ctx;
+        },
+      }),
+      gpu: activeAdapter,
+    },
     width: 320,
     height: 180,
     headless: true,
-    adapter: activeAdapter,
     upscaler: "auto",
   });
 
-  const app = createApp({
-    plugins: [InspectionPlugin, RenderPlugins, DesktopSceneAssets],
-    host: handle.host,
-    configure: { "icicle.render": { width: 320, height: 180 } },
-  });
-
   try {
-    await app.start();
-    const mesh = app.assets.load("icicle.mesh:quad.mesh");
-    app.world.spawn(
+    const { world } = game as unknown as PluginContext;
+    const assets = world.resource(AssetsResource) as AssetStore;
+    const mesh = assets.load("icicle.mesh:quad.mesh");
+    world.spawn(
       ...camera3d({
         clearColor: [0.05, 0.08, 0.14, 1],
       }),
       [Transform, { translation: [0, 0, 4] }],
     );
-    app.world.spawn([MeshRenderer, { mesh }], [Transform, { translation: [0, 0, 0] }]);
+    world.spawn([MeshRenderer, { mesh }], [Transform, { translation: [0, 0, 0] }]);
 
-    const client = createInspectionClient(serveInspection(app));
-    await app.assets.settled();
+    const client = createInspectionClient(desktop.appHost.connect("main"));
+    await assets.settled();
     await client.call("render.set_upscaling", {
       enabled: true,
       backend: "auto",
       quality: "quality",
       sharpness: 0.2,
     });
-    for (let i = 0; i < 6; i++) {
-      handle.pollEvents();
-      app.step(1 / 60);
+    // The Driver passes frames without a Step while the GPU is behind.
+    for (let i = 0; desktop.window.presentation.presentedFrames < 6; i++) {
+      desktop.frame((i * 1000) / 60);
       await new Promise((r) => setTimeout(r, 10));
     }
     await client.call("render.ready", {});
@@ -109,14 +113,13 @@ test("desktopHost drives RenderPlugins with upscaling enabled, dispatching nativ
         true,
       );
     }
-    const views = app.world.resource(RenderViews);
+    const views = world.resource(RenderViews);
     const activeView = views?.views[0];
     expect(activeView?.upscaling?.backend).toBe(expectedBackend);
     expect(activeView?.renderSize?.[0]).toBeLessThan(320);
-    expect(handle.window.presentedFrames).toBeGreaterThanOrEqual(6);
-    await handle.flushPresent();
-    expect(handle.window.uploadedFrames).toBeGreaterThanOrEqual(1);
-    expect(handle.window.rendererName.length).toBeGreaterThan(0);
+    await desktop.window.flush();
+    expect(desktop.window.presentation.uploadedFrames).toBeGreaterThanOrEqual(1);
+    expect(desktop.window.presentation.rendererName.length).toBeGreaterThan(0);
 
     // Screenshot confirms the rendered quad survived upscaling + tonemapping without blank frames.
     const shot = await client.call("render.screenshot", {});
@@ -125,8 +128,7 @@ test("desktopHost drives RenderPlugins with upscaling enabled, dispatching nativ
     expect(shot.likelyBlank).toBe(false);
     expect(shot.failedPipelines).toBeUndefined();
   } finally {
-    await app.dispose();
-    handle.dispose();
+    await desktop.close();
   }
 });
 
@@ -147,7 +149,6 @@ test("runDesktopApp applies upscaleQuality/upscaleSharpness and rejects unavaila
     upscaleSharpness: 0.4,
     maxFrames: 2,
     fixedDt: 1 / 60,
-    presentEachFrame: true,
   });
   expect(okResult.ok).toBe(true);
   expect(okResult.upscalerDiagnostic).toMatchObject({

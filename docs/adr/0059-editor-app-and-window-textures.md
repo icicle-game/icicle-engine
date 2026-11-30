@@ -71,7 +71,7 @@
 - 修订 ADR-0027：Debug Draw 多线宽与填充三角形，Highlight 接受 EntityRef；Gizmo 仍由 Debug Draw 画。
 - 修订 ADR-0039：Edit App 的格子 Window 依次叫 `main`、`viewport-2`、`viewport-3`、`viewport-4`；在 Desktop Host 上，Window 交给 Editor 的方式是 Window Texture 而不是 canvas。
 - 修订 ADR-0048：User Preferences 仍存为用户配置目录里的文件，但运行中的 Editor 经 Editor App 的 `editor.*` 方法列出与切换主题，立即生效。
-- 修订 ADR-0057：Desktop Host 从"一个 App、一个呈现目标"变为 App 表加 Shared Device，原生窗口只由 Editor App（或单独运行时的 Game App）呈现；新增 `host.window`、`host.window_control`、`host.set_input_focus`。现有 `Host.windowControls` 只给 Desktop Host 实现这些方法用，Editor 不再直接调用。
+- 修订 ADR-0057：Desktop Host 从"一个 App、一个呈现目标"变为 App 表加 Shared Device，原生窗口只由 Editor App（或单独运行时的 Game App）呈现；新增 `host.window`、`host.window_control`、`host.set_input_focus`。`Host.windowControls` 已删除：窗口控制只经这些 Host Method，由 Desktop Host 的原生窗口模块实现。
 - ADR-0018 与 ADR-0040 不变：进程内传输本来就在 ADR-0018 里；暂停的 Play App 与 Edit App 只在有写入或渲染侧状态变化时 Redraw，Window Texture 保留上一帧，Editor 照常合成。
 - Game App 之间、Game App 与 Editor App 之间不再有设备隔离：一个 App 触发设备丢失，所有 App 的渲染侧一起重建，World 不受影响。Capability Tier 由 Shared Device 定，App 不能各自强制更低的 Tier。
 - 无头截图与桌面窗口走同一条合成路径：Node App Host 同样提供 Shared Device 和 Window Texture，只是 Editor App 的 `main` 画进自建纹理。整张编辑器的截图就是对 `editor` 调 `render.screenshot`；交互状态用 `editor.run_command` 和对 `main` 的协议调用摆出来。

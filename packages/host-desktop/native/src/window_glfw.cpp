@@ -722,7 +722,6 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   if (g_windowsById.count(opts.id) > 0) {
     destroyDesktopWindow(opts.id);
   }
-  g_pendingPoll.quit = false;
   for (auto it = g_pendingPoll.closeRequested.begin(); it != g_pendingPoll.closeRequested.end();) {
     if (*it == opts.id) {
       it = g_pendingPoll.closeRequested.erase(it);
@@ -732,10 +731,10 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   }
 
   glfwDefaultWindowHints();
-  glfwWindowHint(GLFW_RESIZABLE, opts.resizable ? GLFW_TRUE : GLFW_FALSE);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
   glfwWindowHint(GLFW_DECORATED, opts.decorated ? GLFW_TRUE : GLFW_FALSE);
   glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
-  glfwWindowHint(GLFW_SCALE_TO_MONITOR, opts.highDpi ? GLFW_TRUE : GLFW_FALSE);
+  glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
 
   const bool useGlPresenter = (!opts.hidden && g_activePlatform != GLFW_PLATFORM_NULL);
   if (useGlPresenter) {
@@ -757,7 +756,7 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   if (!win && useGlPresenter) {
     // Retry with GLFW_NO_API if OpenGL 3.3 Core context creation fails on exotic headless setups.
     glfwDefaultWindowHints();
-    glfwWindowHint(GLFW_RESIZABLE, opts.resizable ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, opts.decorated ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -904,9 +903,6 @@ bool destroyDesktopWindow(const std::string& windowId) {
   }
   g_windowsById.erase(it);
   scrubPendingPollForWindow(windowId);
-  if (g_windowsById.empty()) {
-    g_pendingPoll.quit = false;
-  }
   return true;
 }
 
@@ -921,24 +917,10 @@ bool getDesktopWindowMetrics(
   return true;
 }
 
-bool setDesktopWindowTitle(const std::string& windowId, const std::string& title) {
-  auto it = g_windowsById.find(windowId);
-  if (it == g_windowsById.end() || !it->second.handle) return false;
-  glfwSetWindowTitle(it->second.handle, title.c_str());
-  return true;
-}
-
 bool setDesktopWindowSize(const std::string& windowId, int width, int height) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle || width <= 0 || height <= 0) return false;
   glfwSetWindowSize(it->second.handle, width, height);
-  return true;
-}
-
-bool focusDesktopWindow(const std::string& windowId) {
-  auto it = g_windowsById.find(windowId);
-  if (it == g_windowsById.end() || !it->second.handle) return false;
-  glfwFocusWindow(it->second.handle);
   return true;
 }
 
@@ -960,12 +942,6 @@ bool toggleMaximizeDesktopWindow(const std::string& windowId) {
   return true;
 }
 
-bool isDesktopWindowMaximized(const std::string& windowId) {
-  auto it = g_windowsById.find(windowId);
-  if (it == g_windowsById.end() || !it->second.handle) return false;
-  return glfwGetWindowAttrib(it->second.handle, GLFW_MAXIMIZED) == GLFW_TRUE;
-}
-
 bool restoreDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle) return false;
@@ -980,17 +956,6 @@ bool getDesktopWindowState(const std::string& windowId, WindowState& out) {
   out.maximized = glfwGetWindowAttrib(win, GLFW_MAXIMIZED) == GLFW_TRUE;
   out.minimized = glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE;
   out.focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) == GLFW_TRUE;
-  return true;
-}
-
-bool closeDesktopWindow(const std::string& windowId) {
-  auto it = g_windowsById.find(windowId);
-  if (it == g_windowsById.end() || !it->second.handle) return false;
-  glfwSetWindowShouldClose(it->second.handle, GLFW_TRUE);
-  auto& cr = g_pendingPoll.closeRequested;
-  if (std::find(cr.begin(), cr.end(), windowId) == cr.end()) {
-    cr.push_back(windowId);
-  }
   return true;
 }
 

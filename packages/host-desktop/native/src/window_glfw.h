@@ -12,11 +12,8 @@ struct WindowCreateOptions {
   std::string title = "Icicle Desktop";
   int width = 1280;
   int height = 720;
-  bool resizable = true;
   bool decorated = true;
-  bool highDpi = true;
   bool hidden = false;
-  bool vulkan = true;
 };
 
 struct NativeWindowHandle {
@@ -86,7 +83,6 @@ struct PollEventsResult {
   std::vector<WindowResizeEvent> resized;
   std::vector<DroppedFilesEvent> droppedFiles;
   std::vector<std::string> closeRequested;
-  bool quit = false;
 };
 
 struct ImeStateInput {
@@ -121,12 +117,9 @@ bool ensureGlfwReady(
 bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::string& errorOut);
 bool destroyDesktopWindow(const std::string& windowId);
 bool getDesktopWindowMetrics(const std::string& windowId, WindowMetrics& out, std::string& errorOut);
-bool setDesktopWindowTitle(const std::string& windowId, const std::string& title);
 bool setDesktopWindowSize(const std::string& windowId, int width, int height);
-bool focusDesktopWindow(const std::string& windowId);
 bool minimizeDesktopWindow(const std::string& windowId);
 bool toggleMaximizeDesktopWindow(const std::string& windowId);
-bool isDesktopWindowMaximized(const std::string& windowId);
 bool restoreDesktopWindow(const std::string& windowId);
 struct WindowState {
   bool maximized = false;
@@ -134,7 +127,6 @@ struct WindowState {
   bool focused = false;
 };
 bool getDesktopWindowState(const std::string& windowId, WindowState& out);
-bool closeDesktopWindow(const std::string& windowId);
 bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode);
 std::string getDesktopClipboardText(const std::string& windowId);
 bool setDesktopClipboardText(const std::string& windowId, const std::string& text);
