@@ -490,6 +490,36 @@ describe("upscaling pipeline", () => {
     await captured.app.dispose();
   });
 
+  test("a native upscaler makes way for spatial FSR 1 in a View whose Render Path has no motion vectors, and gets its context back with them", async () => {
+    let contexts = 0;
+    const upscaler: NativeUpscaler = {
+      ...nativeUpscaler,
+      createContext: () => {
+        contexts++;
+        return { evaluate: () => true, destroy: () => void contexts-- };
+      },
+    };
+    const { app, client } = await startScene({ upscaler });
+    await client.call("render.set_upscaling", { enabled: true, backend: "auto" });
+    const path = await client.call("render.get_path", { id: "icicle.forwardPlus" });
+    const { features } = path;
+    const upscaling = async (over: readonly string[]) => {
+      await client.call("render.set_path", { ...path, features: [...over] });
+      app.step(1 / 60);
+      const { passes } = await client.call("render.graph_snapshot", {});
+      return {
+        native: passes.some((p) => p.id.endsWith("upscale.native")),
+        fsr1: passes.some((p) => p.id.includes("upscale.fsr1")),
+        contexts,
+      };
+    };
+    expect(await upscaling(features)).toEqual({ native: true, fsr1: false, contexts: 1 });
+    const without = features.filter((f) => f !== "icicle.motion_vectors");
+    expect(await upscaling(without)).toEqual({ native: false, fsr1: true, contexts: 0 });
+    expect(await upscaling(features)).toEqual({ native: true, fsr1: false, contexts: 1 });
+    await app.dispose();
+  });
+
   test("a capture leaves the native upscaler's own history alone", async () => {
     const evaluate = vi.fn(() => true);
     const createContext = vi.fn(() => ({ evaluate, destroy() {} }));
