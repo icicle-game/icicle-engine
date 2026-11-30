@@ -2,14 +2,20 @@ import type { Nullable, Optional } from "@icicle-engine/core";
 import type { BakedMeshSdf } from "@icicle-engine/render";
 
 export interface MeshSdfBakeOptions {
-  /** Target max-axis voxel resolution (`"auto"` -> 16, `0` disables SDF baking). */
+  /** Max-axis voxel resolution (`"auto"`: one voxel per 10 cm within 16..48, `0` disables SDF baking). */
   readonly resolution?: Optional<number | "auto">;
 }
 
-const DEFAULT_RESOLUTION = 16;
+const AUTO_VOXEL = 0.1;
+const AUTO_MIN_RESOLUTION = 16;
+const AUTO_MAX_RESOLUTION = 48;
 const MIN_RESOLUTION = 4;
 const MAX_RESOLUTION = 64;
 const OPEN_EDGE_THRESHOLD = 0.2;
+/** Thinner than this fraction of its longest axis, a closed Mesh has no inside worth telling apart. */
+const FLAT_RATIO = 1e-3;
+/** Half the thickness a surface without an inside is given, at most. */
+const MAX_SHELL = 0.05;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -367,11 +373,6 @@ export function bakeMeshSdf(
 ): Nullable<BakedMeshSdf> {
   const resOpt = options.resolution ?? "auto";
   if (resOpt === 0 || indices.length < 3) return null;
-  const targetRes =
-    resOpt === "auto"
-      ? DEFAULT_RESOLUTION
-      : clamp(Math.round(resOpt), MIN_RESOLUTION, MAX_RESOLUTION);
-
   // Tight AABB over referenced vertices.
   let minX = Infinity;
   let minY = Infinity;
@@ -398,6 +399,10 @@ export function bakeMeshSdf(
   const ez = maxZ - minZ;
   const maxExt = Math.max(ex, ey, ez, 1e-4);
   const minExt = Math.min(ex, ey, ez);
+  const targetRes =
+    resOpt === "auto"
+      ? clamp(Math.round(maxExt / AUTO_VOXEL), AUTO_MIN_RESOLUTION, AUTO_MAX_RESOLUTION)
+      : clamp(Math.round(resOpt), MIN_RESOLUTION, MAX_RESOLUTION);
 
   // Weld vertices by quantized position so split-normal closed meshes preserve topological edges.
   const weldScale = 1e5 / maxExt;
@@ -545,20 +550,23 @@ export function bakeMeshSdf(
   const openEdgeRatio = edgeCounts.length > 0 ? openEdges / edgeCounts.length : 1;
 
   const baseVoxel = maxExt / targetRes;
-  const singleSided = minExt < 0.25 * baseVoxel || openEdgeRatio > OPEN_EDGE_THRESHOLD;
+  const singleSided = minExt < FLAT_RATIO * maxExt || openEdgeRatio > OPEN_EDGE_THRESHOLD;
   const minAxisRes = Math.min(8, targetRes);
   const dx = clamp(Math.round((ex / maxExt) * targetRes), minAxisRes, targetRes);
   const dy = clamp(Math.round((ey / maxExt) * targetRes), minAxisRes, targetRes);
   const dz = clamp(Math.round((ez / maxExt) * targetRes), minAxisRes, targetRes);
 
-  const margin = Math.max(2 * baseVoxel, 1e-3);
-  const pMin: [number, number, number] = [minX - margin, minY - margin, minZ - margin];
-  const pMax: [number, number, number] = [maxX + margin, maxY + margin, maxZ + margin];
+  const shellThickness = Math.min(0.5 * baseVoxel, MAX_SHELL);
+  // Two voxels beyond each face, per axis, so a thin axis keeps voxels inside the Mesh.
+  const margin = (extent: number, dim: number) =>
+    Math.max((2 * extent) / Math.max(dim - 4, 1), singleSided ? 2 * shellThickness : 0, 1e-3);
+  const [mx, my, mz] = [margin(ex, dx), margin(ey, dy), margin(ez, dz)];
+  const pMin: [number, number, number] = [minX - mx, minY - my, minZ - mz];
+  const pMax: [number, number, number] = [maxX + mx, maxY + my, maxZ + mz];
   const sx = pMax[0] - pMin[0];
   const sy = pMax[1] - pMin[1];
   const sz = pMax[2] - pMin[2];
   const maxDist = Math.hypot(sx, sy, sz);
-  const shellThickness = 0.5 * Math.max(sx / dx, sy / dy, sz / dz);
 
   const triData: TriData = {
     count: triCount,

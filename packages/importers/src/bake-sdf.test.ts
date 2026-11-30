@@ -273,6 +273,52 @@ describe("bakeMeshSdf", () => {
     expect(above.dist).toBeGreaterThan(0.15);
   });
 
+  test.each([
+    [10, 3, 0.2],
+    [6, 3, 0.1],
+    [20, 0.15, 20],
+  ])(
+    "keeps a closed %s x %s x %s m slab solid with its faces where the Mesh has them",
+    (w, h, d) => {
+      const cube = splitVertexUnitCube();
+      const size = [w, h, d];
+      const positions = cube.positions.map((v, i) => v * (size[i % 3] as number));
+      const sdf = bakeMeshSdf(positions, cube.indices, cube.uvs);
+      if (!sdf) throw new Error("no Mesh SDF");
+      expect(sdf.flags & 1).toBe(0);
+      const thin = size.indexOf(Math.min(...size));
+      const at = (offset: number) => {
+        const p: [number, number, number] = [0.02, 0.02, 0.02];
+        p[thin] = offset;
+        return sampleBakedSdfCpu(sdf, ...p).dist;
+      };
+      const half = (size[thin] as number) / 2;
+      expect(at(0)).toBeLessThan(-0.6 * half);
+      expect(Math.abs(at(half))).toBeLessThan(0.3 * half);
+      expect(at(-half - 0.3)).toBeCloseTo(0.3, 1);
+    },
+  );
+
+  test("thickens a large open plane by no more than a few centimeters", () => {
+    const positions = new Float32Array([-10, 0, -10, 10, 0, -10, 10, 0, 10, -10, 0, 10]);
+    const sdf = bakeMeshSdf(positions, new Uint32Array([0, 2, 1, 0, 3, 2]));
+    if (!sdf) throw new Error("no Mesh SDF");
+    expect(sampleBakedSdfCpu(sdf, 0.3, 0, 0.3).dist).toBeLessThan(0);
+    expect(sampleBakedSdfCpu(sdf, 0.3, 0.25, 0.3).dist).toBeGreaterThan(0.18);
+  });
+
+  test("resolves a large Mesh more finely than a small one", () => {
+    const { positions, indices } = splitVertexUnitCube();
+    const size = (scale: number) =>
+      bakeMeshSdf(
+        positions.map((v) => v * scale),
+        indices,
+      )?.dims[0];
+    expect(size(1)).toBe(16);
+    expect(size(3)).toBe(30);
+    expect(size(100)).toBe(48);
+  });
+
   test("produces byte-identical output across repeated bakes and round-trips through encodeBakedMesh", async () => {
     const { positions, indices, uvs } = splitVertexUnitCube();
     const first = bakeMeshSdf(positions, indices, uvs, { resolution: 12 });
