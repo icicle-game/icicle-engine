@@ -383,6 +383,17 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       server.middlewares.use((req, res, next_) => {
         void inspection(req, res, next_).catch(next_);
       });
+      // Vite answers with what it makes of code, styles and pages; a page that edits them needs the files.
+      server.middlewares.use((req, res, next_) => {
+        const asked = rawFile.exec(req.url ?? "")?.[1];
+        const { base } = server.config;
+        if (!asked?.startsWith(base)) return next_();
+        const read = async () => files.read(decodeURIComponent(asked.slice(base.length)));
+        read().then(
+          (bytes) => res.setHeader("Content-Type", "application/octet-stream").end(bytes),
+          () => res.writeHead(404).end(),
+        );
+      });
     },
   };
 }
@@ -492,6 +503,9 @@ function oneModuleGraph(
     return chunkUrl(resolve(dirname(id), path));
   });
 }
+
+/** A request for a file itself that Vite would transform. */
+const rawFile = /^(\/[^?]*\.(?:[cm]?[jt]sx?|html?|css|less|s[ac]ss|styl|vue|svelte))\?icicle-file$/i;
 
 interface RpcReply {
   readonly id: number;

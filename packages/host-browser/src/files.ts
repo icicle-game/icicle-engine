@@ -99,7 +99,12 @@ export function workerFiles(
   return {
     // Never from the HTTP cache: a file rewritten within one tick of the file system clock at the
     // same size keeps its ETag, so revalidating would read the old bytes.
-    read: (path) => fetchFile(new URL(inside(path), root), path, { cache: "no-store" }),
+    // `icicle-file` asks for the file itself, not for what the dev server makes of code.
+    async read(path) {
+      const url = new URL(inside(path).split("/").map(encodeURIComponent).join("/"), root);
+      url.search = "icicle-file";
+      return fetchFile(url, path, { cache: "no-store" });
+    },
     write: async (path, bytes) =>
       void (await askPage(scope, { op: "write", path, base64: toBase64(bytes) })),
     list: async (path) => [...((await askPage(scope, { op: "list", path })).paths ?? [])],

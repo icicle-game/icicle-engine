@@ -14,6 +14,7 @@ afterAll(async () => {
   await commands.closeRelayPage("relay-project");
   await commands.relayWriteFile("relay-project", ".icicle", null);
   await commands.relayWriteFile("relay-project", "assets/notes", null);
+  await commands.relayWriteFile("relay-project", "src/code", null);
   await commands.relayWriteFile("relay-project", "assets/watched.png", null);
   await commands.relayWriteFile("relay-project", "assets/watched.png.import", null);
 });
@@ -120,6 +121,19 @@ test("asset.move in an App the Host creates moves a file on disk through the dev
     { path: "assets/notes/moved/c.json" },
   ]);
   expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
+});
+
+test("asset.move and asset.copy in an App the Host creates keep code as it is written", async () => {
+  const importing = 'import { a } from "./a.ts"; // kept\nexport const b: number = a;\n';
+  const text = "export const a: number = 1;\n";
+  await call("edit", "asset.write", { path: "src/code/a.ts", text });
+  await call("edit", "asset.write", { path: "src/code/b.ts", text: importing });
+  await call("edit", "asset.move", { from: "src/code/a.ts", to: "src/code/in/a.ts" });
+  await call("edit", "asset.copy", { from: "src/code/b.ts", to: "src/code/in/b.ts" });
+  const read = async (path: string) => (await fetch(`${base}/${path}?icicle-file`)).text();
+  expect(await read("src/code/in/a.ts")).toBe(text);
+  expect(await read("src/code/b.ts")).toBe(importing.replace("./a.ts", "./in/a.ts"));
+  expect(await read("src/code/in/b.ts")).toBe(importing);
 });
 
 test("asset.delete in an App the Host creates deletes a file on disk through the dev server", async () => {

@@ -308,6 +308,26 @@ test("a page lists the files under a directory of the Project root through the R
   }
 });
 
+test("a page reads code and pages as their files are, not as the dev server runs them", async () => {
+  const text = "export const n: number = 1; // kept\n";
+  await write("src/a.ts", text);
+  await write("index.html", "<p>as it is</p>");
+  expect(await (await fetch(`${base}/src/a.ts`)).text()).not.toBe(text);
+  const read = await fetch(`${base}/src/a.ts?icicle-file`);
+  expect(await read.text()).toBe(text);
+  expect(read.headers.get("content-type")).toBe("application/octet-stream");
+  expect(await (await fetch(`${base}/index.html?icicle-file`)).text()).toBe("<p>as it is</p>");
+  await write("src/50% \u00e9.ts", text);
+  expect(await (await fetch(`${base}/src/50%25%20%C3%A9.ts?icicle-file`)).text()).toBe(text);
+  expect((await fetch(`${base}/src/none.ts?icicle-file`)).status).toBe(404);
+  await writeFile(join(dir, "outside.ts"), "keep");
+  await symlink(dir, join(root, "link"));
+  for (const path of ["link/outside.ts", "..%2Foutside.ts", "%2E%2E/outside.ts"]) {
+    const { status } = await fetch(`${base}/${path}?icicle-file`);
+    expect([path, status]).toEqual([path, 404]);
+  }
+});
+
 test("a page gets the Asset Ids of the files in the Project's directories through the Relay, and whether it may only read", async () => {
   await write(
     "project.icicle",

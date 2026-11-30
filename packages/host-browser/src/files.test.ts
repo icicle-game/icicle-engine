@@ -55,6 +55,27 @@ test("a move or delete of a missing file rejects with NotFoundError; other failu
   expect(failed).toMatchObject({ name: "Error", message: "EACCES: permission denied" });
 });
 
+test("a read asks the dev server for the file itself, whatever its name", async () => {
+  const fetched: string[] = [];
+  const { fetch } = globalThis;
+  onTestFinished(() => void (globalThis.fetch = fetch));
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response("text");
+  };
+  const { read } = workerFiles(
+    "http://localhost/game/",
+    fakeScope((id) => ({ id })),
+  );
+  await read("src/game.ts");
+  await read("assets/50% off?.png");
+  await expect(read("src/../a.ts")).rejects.toThrow(RangeError);
+  expect(fetched).toEqual([
+    "http://localhost/game/src/game.ts?icicle-file",
+    "http://localhost/game/assets/50%25%20off%3F.png?icicle-file",
+  ]);
+});
+
 test("two workerFiles instances on separate scopes do not share request state or listeners", async () => {
   const seenA: FileRequest[] = [];
   const seenB: FileRequest[] = [];
