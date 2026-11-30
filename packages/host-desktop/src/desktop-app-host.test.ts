@@ -220,6 +220,36 @@ test("a press outside rect, or disposing the focused App, hands input back to th
   ).rejects.toMatchObject({ kind: "icicle.unknown_name", candidates: ["main", "editor"] });
 });
 
+test("a rebuilt App that has the Input Focus starts with no pointer lock, IME or key of the build before it", async () => {
+  const { addon, desktop, games, editor, drained } = await withEditor();
+  const native: string[] = [];
+  addon.setPointerLock = (_, locked) => native.push(locked ? "lock" : "unlock") > 0;
+  addon.setImeState = (_, state) => native.push(state ? "ime" : "ime off") > 0;
+  const client = createInspectionClient(desktop.appHost.connect("editor"));
+  await client.call("host.set_input_focus", { appId: "main", window: "main" });
+  const input = games[0]?.input;
+  addon.queue.push(key("down", "KeyW"));
+  desktop.frame(0);
+  input?.setPointerLock?.("main", true);
+  input?.setImeState?.("main", { rect: [0, 0, 1, 16], text: "" });
+  expect(native.splice(0)).toEqual(["lock", "ime"]);
+
+  await client.call("host.rebuild_app", { appId: "main" });
+  expect(native.splice(0).sort()).toEqual(["ime off", "unlock"]);
+  addon.queue.push(key("up", "KeyW"), key("down", "KeyS"));
+  desktop.frame(1);
+  expect(drained(games[1])).toEqual([
+    { kind: "focus", window: "main", focused: true },
+    key("down", "KeyS"),
+  ]);
+
+  // The other Apps keep what they asked for.
+  editor?.input?.setCursor?.("main", "text");
+  await client.call("host.rebuild_app", { appId: "main" });
+  await client.call("host.set_input_focus", { appId: "editor", window: "main" });
+  expect(addon.calls.at(-1)).toBe("cursor text");
+});
+
 test("host.window_control acts on the native window, which host.window then describes", async () => {
   const { addon, desktop } = await withEditor();
   const agent = createInspectionClient(desktop.appHost.connect("main"));

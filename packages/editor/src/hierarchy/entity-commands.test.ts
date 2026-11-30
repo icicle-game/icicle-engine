@@ -218,6 +218,27 @@ test("Shift+A in the Viewport opens the Create menu at the pointer, and what it 
   expect(await h.children()).toContain(id);
 });
 
+test("with no pointer in the window, the Create menu opens in the middle of the picture, or of the window when no picture shows", async () => {
+  const h = await entityEditor();
+  const { x, y, width, height } = (await h.find("image", "Viewport")).rect;
+  /** Where the Create menu opens once the pointer was cancelled. */
+  const opened = async () => {
+    await h.agent.call("editor.input", {
+      events: [{ kind: "pointer", phase: "cancel", x: 10, y: 10 }],
+    });
+    await h.frames(4);
+    await h.run("entity.add-menu");
+    await h.frames(4);
+    const rect = (await h.nodes()).find((n) => n.role === "menu")?.rect;
+    await h.key("Escape", "Escape", 0);
+    return rect && [rect.x, rect.y];
+  };
+  expect(await opened()).toEqual([x + width / 2, y + height / 2 + 2]);
+  await h.run("panel.focus.game");
+  await h.frames(4);
+  expect(await opened()).toEqual([800, 452]);
+});
+
 const Camera = defineComponent("icicle.Camera", { path: fixedString(64) });
 
 test("Create offers the kinds of Entity the Game's Components make, and entity.create makes one at a point", async () => {

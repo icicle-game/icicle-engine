@@ -1487,7 +1487,7 @@ describe("text editing", () => {
     expect(s.host.imeStates.get("main")?.rect).toEqual([30, 10, 2, 20]);
   });
 
-  const two = (a: UiNode | undefined, b = ""): UiNode => ({
+  const two = (a: Optional<UiNode>, b = ""): UiNode => ({
     key: "root",
     children: [
       ...(a ? [a] : []),

@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import { loadTextEngine, type TextEngine } from "@icicle-engine/text";
 import { describe, expect, test } from "vitest";
 import { icon, iconCodePoint } from "./icons/icon.ts";
@@ -55,7 +56,7 @@ describe("keyed ids", () => {
 
 describe("text", () => {
   test("a text node measures through the Text Engine in the tree's locale", () => {
-    const seen: (string | undefined)[] = [];
+    const seen: Optional<string>[] = [];
     const engine: Pick<TextEngine, "layout"> = {
       layout: (_content, style, options = {}) => {
         seen.push(style.lang);

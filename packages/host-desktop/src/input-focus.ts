@@ -29,8 +29,11 @@ export interface InputRouter {
   /** Hands each native event to the Input Focus. */
   route(events: readonly HostInputEvent[]): void;
   setFocus(focus: InputFocus): void;
-  /** Forgets the Apps not in `appIds`; input focused on one goes back to the presenter. */
-  retain(appIds: ReadonlySet<string>): void;
+  /**
+   * The Apps are now `apps`: forgets those gone, whose input goes back to the presenter, and what
+   * a replaced one held and asked for, as the App with its appId starts anew.
+   */
+  retain(apps: Iterable<{ readonly appId: string; readonly instance: string }>): void;
 }
 
 /** What an App asked its Host Input to show. */
@@ -67,6 +70,7 @@ export function createInputRouter(
   let focus = home;
   let windowFocused = true;
   let shown = noOutput;
+  let instances: ReadonlyMap<string, string> = new Map();
   const outputs = new Map<string, HostOutput>();
   const queues = new Map<string, HostInputEvent[]>();
   const held = new Map<string, ReturnType<typeof createHeldInputTracker>>();
@@ -165,11 +169,15 @@ export function createInputRouter(
       }
     },
     setFocus,
-    retain(appIds) {
+    retain(apps) {
+      const was = instances;
+      instances = new Map([...apps].map((a) => [a.appId, a.instance]));
+      const gone = (appId: string) =>
+        !instances.has(appId) || (was.has(appId) && was.get(appId) !== instances.get(appId));
       for (const map of [queues, held, outputs]) {
-        for (const appId of map.keys()) if (!appIds.has(appId)) map.delete(appId);
+        for (const appId of map.keys()) if (gone(appId)) map.delete(appId);
       }
-      if (!appIds.has(focus.appId)) enter(home);
+      if (gone(focus.appId)) enter(instances.has(focus.appId) ? focus : home);
     },
   };
 }

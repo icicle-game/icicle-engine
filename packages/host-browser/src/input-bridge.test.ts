@@ -221,6 +221,17 @@ describe("host-browser canvas input and IME bridge", () => {
     handle.dispose();
   });
 
+  test("the side mouse buttons are the App's, not the page's back and forward", () => {
+    const canvas = new FakeCanvas();
+    attachCanvasInput(new FakeBridgeWorker(), "main", canvas);
+    const prevented = [0, 1, 2, 3, 4].filter((button) => {
+      const preventDefault = vi.fn();
+      canvas.dispatch("mouseup", { button, preventDefault });
+      return preventDefault.mock.calls.length > 0;
+    });
+    expect(prevented).toEqual([3, 4]);
+  });
+
   test("files dropped on the canvas arrive as a drop event at the canvas-local drop point", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();

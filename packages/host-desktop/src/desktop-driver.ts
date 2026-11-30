@@ -121,7 +121,7 @@ export async function createDesktopAppHost(
       systemFiles: options.systemFiles ?? systemFiles(process.platform),
       fixedDt: options.fixedDt,
       onAppsChanged() {
-        if (appHost) input.retain(new Set(appHost.apps().map((a) => a.appId)));
+        if (appHost) input.retain(appHost.apps());
         options.onAppsChanged?.();
       },
       lend: (appId) => ({
@@ -155,6 +155,8 @@ export async function createDesktopAppHost(
     throw e;
   }
   const host = appHost;
+  // The Apps made before there was an AppHost to ask.
+  input.retain(host.apps());
 
   return {
     appHost: host,

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Optional } from "@icicle-engine/core";
 import { type AppHost, createAppHost } from "@icicle-engine/host-node";
 import { afterEach, expect, onTestFinished, test } from "vitest";
 import { projectSession, shippedTemplates, startTemplates } from "./project-session.ts";
@@ -28,7 +29,7 @@ async function templateRoot(): Promise<string> {
   return root;
 }
 
-let host: AppHost | undefined;
+let host: Optional<AppHost>;
 afterEach(async () => {
   await host?.close();
   host = undefined;

@@ -292,6 +292,10 @@ export function attachCanvasInput(
   });
   listen(canvas, "pointerup", (e) => pointerEvent("up", e));
   listen(canvas, "pointercancel", (e) => pointerEvent("cancel", e));
+  // The page goes back or forward as a side button comes up; a chorded one has no pointerup.
+  listen(canvas, "mouseup", (e) => {
+    if (Number(e.button ?? 0) >= 3) (e.preventDefault as Optional<() => void>)?.();
+  });
   listen(canvas, "wheel", (e) => {
     const [x, y] = pointOf(e);
     enqueue({

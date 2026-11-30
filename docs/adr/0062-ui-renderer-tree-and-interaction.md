@@ -147,7 +147,7 @@ interface UiPaintStyle {
 - **id 是键的路径**：挂树时由父 id 加 `/` 加键算出（`root/dock/hierarchy/row:7f3a`）。同级键重复立即抛错。列表行用 SceneId、资产路径等稳定数据做键；动效、焦点、滚动、文本编辑状态都靠 id 跨重建存活。节点 kind 字段删除，行为由 `role`、内容与处理器决定。
 - **状态变体在绘制时解析**：悬停、按下、焦点可见只改绘制属性，由绘制阶段按交互状态套 `variants`，所以悬停不触发重建与重排。`variants` 只能写 `UiPaintStyle`，布局属性在类型上就进不去。
 - **Build Boundary**：`ctx.memo(key, deps, build)`，`key` 全局唯一（如 `"panel:hierarchy"`），`deps` 与上次逐项 `Object.is` 相等就返回上次的子树对象。编辑器里每个 Panel 的内容是一个 Boundary，在 Dock 装配 Panel 处统一包上，Panel 自己不写 deps：`ctx.t`（Token 对象）、共享版本（Selection、Entity 索引、语言、Shortcut 等凡是多个 Panel 读的东西变了就加一）、Panel 自己的版本、Play 状态、Panel 是否有焦点、拖动的目标、所在岛的尺寸。`rebuild` 因此分三种：所有 Panel、某个 Panel、只有 Panel 之外的外壳与浮层。浮层不设 Boundary：关着时不花钱，开着时只有它在变，而它显示的命令可用性什么都读。Component 的值变了不动共享版本：Panel 自己读值，读到新值才重建自己。**漏掉依赖由检查兜底**：`UiTree.checkBoundaries`（环境变量 `ICICLE_CHECK_BOUNDARIES`，单元与 gpu-node 测试常开）在复用一个 Boundary 时另建一份逐项比对（处理器除外，虚拟列表比已建的行），不同就抛错。构建函数不得靠副作用推进状态，因为不变时它不跑。换主题时 Token 对象换掉，所有 Boundary 失效，整树重建（ADR-0060 的行为不变）。
-- **`UiStateStore`**（每个 Surface 一份）：按 id 存滚动位置、文本编辑状态、动效状态与 presence；连续 2 帧没出现在树里的 id 被回收，正在退出动画的除外。
+- **`UiStateStore`**（每个 Surface 一份）：按 id 存滚动位置、文本编辑状态、动效状态与 presence；连续 2 帧没出现在树里的 id 被回收。正在退出的节点由拥有者留在构建里（见“动效”的 `presence`），所以它的状态到退出完才可能被回收，Store 不另设例外。
 - **Portal**：
 
   ```ts

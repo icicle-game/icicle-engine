@@ -2,6 +2,7 @@ import {
   createHostInputQueue,
   type HostInput,
   type HostInputEvent,
+  type Nullable,
   type Optional,
   type PresentationTarget,
   type World,
@@ -277,7 +278,7 @@ describe("UI on a world panel", () => {
 
   test("a field of the HUD takes the IME from a panel's after ending its composition, and gives it back", () => {
     const host = createHostInputQueue();
-    const asked: (string | null)[] = [];
+    const asked: Nullable<string>[] = [];
     const input: HostInput = {
       ...host,
       setImeState: (_, state) => asked.push(state && `${state.rect[0]}`),

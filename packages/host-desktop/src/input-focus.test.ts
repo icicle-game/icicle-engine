@@ -56,7 +56,7 @@ test("an App that asked for nothing, or is gone, leaves the window as it comes",
   playApp.setImeState?.("main", ime("play"));
   playApp.setPointerLock?.("main", true);
   took();
-  router.retain(new Set(["editor"]));
+  router.retain([{ appId: "editor", instance: "1" }]);
   expect(took()).toEqual(["ime off", "unlock", "default"]);
   expect(editorApp.drain()).toEqual([focus(false), focus(true)]);
   // Another App of that name starts with nothing asked for.

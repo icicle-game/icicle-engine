@@ -1768,16 +1768,25 @@ export function createViewport(options: ViewportOptions) {
 
     /**
      * Where a menu of things to add opens, in window logical pixels, and the world point a drop
-     * there lands on: at the pointer over a picture, else in the middle of the focused one.
+     * there lands on: at the pointer over a picture, else in the middle of the focused one. With
+     * no picture shown it is the pointer, or the middle of the window while there is none.
      */
     async addPoint(): Promise<{ anchor: readonly [number, number]; at: Vec3 }> {
-      const { pointerX = 0, pointerY = 0 } = options.surface()?.state ?? {};
+      const s = options.surface();
+      const { pointerX = 0, pointerY = 0 } = s?.state ?? {};
+      const pointed = Number.isFinite(pointerX) && Number.isFinite(pointerY);
       const over = windows().findIndex((_, i) => pixelOf(i, pointerX, pointerY) !== undefined);
       const entry = pictureOf(focused)?.entry;
+      const middle = entry ?? {
+        x: 0,
+        y: 0,
+        width: s?.tree.width ?? 0,
+        height: s?.tree.height ?? 0,
+      };
       const anchor: [number, number] =
-        over >= 0 || !entry
+        over >= 0 || (!entry && pointed)
           ? [pointerX, pointerY]
-          : [entry.x + entry.width / 2, entry.y + entry.height / 2];
+          : [middle.x + middle.width / 2, middle.y + middle.height / 2];
       return { anchor, at: await dropPoint(over >= 0 ? over : focused, ...anchor) };
     },
 
