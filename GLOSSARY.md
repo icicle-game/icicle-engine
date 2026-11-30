@@ -654,6 +654,10 @@ _Avoid_: Surface atlas（那是 2D 卡片图集）, Radiance cache, G-Buffer vol
 围绕相机按多级联环形滚动的动态漫反射全局光照探针网格，每个探针以八面体图集记录经滞后滤波的辐照度与可见性距离矩。
 _Avoid_: Light probe, Irradiance volume, GI grid
 
+**GI Near Field**:
+像素周围一个半探针间距以内、由锥体在 Global SDF 中求得的遮挡与遮挡物反照率，补出 DDGI Probe Cascade 分辨不了的接触阴影与墙角色溢。
+_Avoid_: Ambient occlusion（它还含反照率）, SSAO, Contact shadow
+
 ### 二次元（NPR）
 
 **Hull Outline**:

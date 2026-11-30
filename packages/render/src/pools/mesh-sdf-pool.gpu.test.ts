@@ -11,49 +11,16 @@ import { AssetResidency } from "../extract/asset-residency.ts";
 import { ForwardPlusPlugin } from "../extract/forward-plus-plugin.ts";
 import { MeshExtract, MeshRenderer } from "../extract/mesh-renderer.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
-import { type BakedMesh, type BakedMeshSdf, encodeBakedMesh } from "./baked-mesh.ts";
+import { bakedCubeSdf } from "../test/baked-cube-sdf.ts";
+import { type BakedMesh, encodeBakedMesh } from "./baked-mesh.ts";
 import { instancePoolLibrary } from "./instance-pool.ts";
 import { MeshSdfPool, meshSdfLibrary } from "./mesh-sdf-pool.ts";
-
-function packVoxel(dist: number, maxDist: number, u: number, v: number): number {
-  const norm = Math.max(-1, Math.min(1, dist / maxDist));
-  const s16 = Math.round(norm * 32767) & 0xffff;
-  const u8 = Math.round(Math.max(0, Math.min(1, u)) * 255) & 0xff;
-  const v8 = Math.round(Math.max(0, Math.min(1, v)) * 255) & 0xff;
-  return (s16 | (u8 << 16) | (v8 << 24)) >>> 0;
-}
-
-/** Analytic unit-box BakedMeshSdf over [-0.75, 0.75]^3 at 8^3 resolution. */
-function bakedCubeSdf(): BakedMeshSdf {
-  const dims: [number, number, number] = [8, 8, 8];
-  const min: [number, number, number] = [-0.75, -0.75, -0.75];
-  const max: [number, number, number] = [0.75, 0.75, 0.75];
-  const maxDist = Math.hypot(1.5, 1.5, 1.5);
-  const voxels = new Uint32Array(8 * 8 * 8);
-  for (let z = 0; z < 8; z++) {
-    const pz = min[2] + ((z + 0.5) / 8) * 1.5;
-    for (let y = 0; y < 8; y++) {
-      const py = min[1] + ((y + 0.5) / 8) * 1.5;
-      for (let x = 0; x < 8; x++) {
-        const px = min[0] + ((x + 0.5) / 8) * 1.5;
-        const qx = Math.abs(px) - 0.5;
-        const qy = Math.abs(py) - 0.5;
-        const qz = Math.abs(pz) - 0.5;
-        const out = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
-        const inside = Math.min(Math.max(qx, Math.max(qy, qz)), 0);
-        const dist = out + inside;
-        voxels[(z * 8 + y) * 8 + x] = packVoxel(dist, maxDist, px + 0.5, py + 0.5);
-      }
-    }
-  }
-  return { min, max, dims, maxDist, flags: 0, voxels };
-}
 
 async function sampleOnGpu(
   session: GpuSession,
   pool: MeshSdfPool,
   queries: readonly (readonly [sdfId: number, x: number, y: number, z: number])[],
-): Promise<[number, number, number][]> {
+): Promise<[distance: number, u: number, v: number, slopeFromOrigin: number][]> {
   const libs = new ShaderLibraries();
   libs.register(meshSdfLibrary);
   libs.register({
@@ -71,7 +38,7 @@ import icicle_mesh_sdf::sample_mesh_sdf;
   let q = queries[id.x];
   let sdf_id = bitcast<u32>(q.w);
   let r = sample_mesh_sdf(&sdf_pool, sdf_id, q.xyz);
-  results[id.x] = vec4f(r, 0.0);
+  results[id.x] = vec4f(r.distance, r.uv, dot(r.gradient, normalize(q.xyz)));
 }
 `,
     },
@@ -141,6 +108,7 @@ import icicle_mesh_sdf::sample_mesh_sdf;
     floats[i * 4] as number,
     floats[i * 4 + 1] as number,
     floats[i * 4 + 2] as number,
+    floats[i * 4 + 3] as number,
   ]);
 }
 
@@ -176,13 +144,8 @@ test("MeshSdfPool evaluates baked voxel SDFs and analytic sdBox fallbacks, and r
       [idAnalytic, 1.5, 0, 0],
       [idReused, 0, 0, 0],
     ]);
-    const [r0, r1, r2, r3, r4] = results as [
-      [number, number, number],
-      [number, number, number],
-      [number, number, number],
-      [number, number, number],
-      [number, number, number],
-    ];
+    type Row = (typeof results)[number];
+    const [r0, r1, r2, r3, r4] = results as [Row, Row, Row, Row, Row];
     expect(r0[0]).toBeLessThan(-0.35);
     expect(r1[0]).toBeCloseTo(0.35, 1);
     expect(Math.abs(r1[1] - 0.5)).toBeLessThan(0.12);
@@ -190,6 +153,9 @@ test("MeshSdfPool evaluates baked voxel SDFs and analytic sdBox fallbacks, and r
     expect(r2[0]).toBeCloseTo(-1.0, 4);
     expect(r3[0]).toBeCloseTo(0.5, 4);
     expect(r4[0]).toBeCloseTo(r0[0], 4);
+    // Away from the cube, and past the voxel grid, distance grows as fast as one moves.
+    expect(r1[3]).toBeCloseTo(1, 2);
+    expect(r3[3]).toBeCloseTo(1, 4);
   } finally {
     session.device.destroy();
   }

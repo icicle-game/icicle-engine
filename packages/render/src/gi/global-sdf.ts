@@ -8,6 +8,7 @@ import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
 import { giMaterialLibrary } from "./gi-material-table.ts";
 import { globalSdfWesl } from "./global-sdf.wesl.ts";
+import { instanceSdfLibrary } from "./instance-sdf.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
@@ -46,6 +47,10 @@ export interface GlobalSdfGraphHandles {
   readonly sdf: GraphTexture;
   readonly surface: GraphTexture;
   readonly uniforms: GraphBuffer;
+  /** `r32uint`: 1 + the index in `instances` of the Mesh Instance nearest each voxel, or 0. */
+  readonly nearest: GraphTexture;
+  readonly instances: GraphBuffer;
+  readonly meshSdf: GraphBuffer;
 }
 
 export interface GlobalSdf {
@@ -74,7 +79,7 @@ const UNIFORM_BYTES = 96;
 
 const injectShader = /* wgsl */ `
 import icicle_instance_pool::Instance;
-import icicle_mesh_sdf::{mesh_sdf_header, sample_mesh_sdf};
+import icicle_instance_sdf::instance_sdf;
 import icicle_gi_material::GiMaterial;
 import icicle_texture::sample;
 import icicle_global_sdf_local::GlobalSdfUniforms;
@@ -85,6 +90,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
 @group(0) @binding(3) var<storage, read> gi_materials: array<GiMaterial>;
 @group(0) @binding(4) var global_sdf: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(5) var global_surface: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(6) var global_instances: texture_storage_3d<r32uint, write>;
 
 @compute @workgroup_size(4, 4, 4) fn inject(@builtin(global_invocation_id) id: vec3u) {
   let n = cfg.info.y;
@@ -107,41 +113,18 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     let inst = instances[i];
     if (inst.cluster_count == 0u || inst.sdf_id == 0u) { continue; }
 
-    let r0 = inst.world[0].xyz;
-    let r1 = inst.world[1].xyz;
-    let r2 = inst.world[2].xyz;
-    let sx = length(vec3f(r0.x, r1.x, r2.x));
-    let sy = length(vec3f(r0.y, r1.y, r2.y));
-    let sz = length(vec3f(r0.z, r1.z, r2.z));
-    let max_scale = max(sx, max(sy, sz));
-    let min_scale = min(sx, min(sy, sz));
-    if (min_scale < 1e-5) { continue; }
-
-    let world_r = inst.bounds.w * max_scale;
+    let sx = length(vec3f(inst.world[0].x, inst.world[1].x, inst.world[2].x));
+    let sy = length(vec3f(inst.world[0].y, inst.world[1].y, inst.world[2].y));
+    let sz = length(vec3f(inst.world[0].z, inst.world[1].z, inst.world[2].z));
+    let world_r = inst.bounds.w * max(sx, max(sy, sz));
     if (world_r < min_radius) { continue; }
 
     let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
     if (length(world_p - world_center) - world_r >= max(best_d, 0.0)) { continue; }
 
-    let c0 = cross(r1, r2);
-    let c1 = cross(r2, r0);
-    let c2 = cross(r0, r1);
-    let det = dot(r0, c0);
-    if (abs(det) < 1e-8) { continue; }
-
-    let q = world_p - vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w);
-    let local_p = (c0 * q.x + c1 * q.y + c2 * q.z) / det;
-    let h = mesh_sdf_header(&mesh_sdf, inst.sdf_id);
-    let local_clamped = clamp(local_p, h.aabb_min, h.aabb_max);
-    let world_clamped = vec4f(local_clamped, 1.0) * inst.world;
-    let d_vol = length(world_p - world_clamped);
-    let res = sample_mesh_sdf(&mesh_sdf, inst.sdf_id, local_clamped);
-    let d_in = res.x * min_scale;
-    var world_d = d_in;
-    if (d_vol > 0.0) {
-      let d_pos = max(d_in, 0.0);
-      world_d = max(d_vol, sqrt(d_pos * d_pos + d_vol * d_vol));
-    }
+    let hit = instance_sdf(inst, &mesh_sdf, world_p);
+    if (!hit.valid) { continue; }
+    let world_d = hit.distance;
 
     var take = false;
     if (best_d < 0.0 && world_d < 0.0) {
@@ -155,7 +138,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     if (take) {
       best_d = world_d;
       best_inst = i;
-      best_uv = res.yz;
+      best_uv = hit.uv;
     }
   }
 
@@ -163,7 +146,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
   var emissive = vec3f(0.0);
   var roughness = 1.0;
 
-  if (best_inst != 0xffffffffu && abs(best_d) <= 2.5 * voxel_size) {
+  if (best_inst != 0xffffffffu && abs(best_d) <= 4.0 * voxel_size) {
     let mat = gi_materials[instances[best_inst].material];
     let uv_scale = unpack2x16float(mat.textures_uv.z);
     let uv_offset = unpack2x16float(mat.textures_uv.w);
@@ -188,6 +171,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
   let coord = vec3u(id.x, id.y, id.z);
   textureStore(global_sdf, coord, vec4f(best_d, emissive));
   textureStore(global_surface, coord, vec4f(sqrt(albedo), roughness));
+  textureStore(global_instances, coord, vec4u(best_inst + 1u));
 }
 `;
 
@@ -206,6 +190,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   const libraries = new ShaderLibraries();
   libraries.register(instancePoolLibrary);
   libraries.register(meshSdfLibrary);
+  libraries.register(instanceSdfLibrary);
   libraries.register(giMaterialLibrary);
   libraries.register(pages.library);
   libraries.register({
@@ -233,6 +218,11 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
         binding: 5,
         visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba8unorm", viewDimension: "3d" },
+      },
+      {
+        binding: 6,
+        visibility: GPUShaderStage.COMPUTE,
+        storageTexture: { access: "write-only", format: "r32uint", viewDimension: "3d" },
       },
     ],
   });
@@ -281,6 +271,13 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
         size,
         usage,
       }),
+      instances: session.createTexture({
+        label: "icicle.globalInstances",
+        dimension: "3d",
+        format: "r32uint",
+        size,
+        usage,
+      }),
     };
   };
 
@@ -324,6 +321,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     const texTableBuf = graph.importBuffer("icicle.gi.texturePages", textures.upload(session));
     const sdfTex = graph.importTexture("icicle.globalSdf", volumes.sdf);
     const surfTex = graph.importTexture("icicle.globalSurface", volumes.surface);
+    const instTex = graph.importTexture("icicle.globalInstances", volumes.instances);
 
     const groupsX = Math.ceil((resolution * cascadeCount) / 4);
     const groupsYZ = Math.ceil(resolution / 4);
@@ -341,6 +339,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
         writes: [
           [sdfTex, "storage"],
           [surfTex, "storage"],
+          [instTex, "storage"],
         ],
       },
       (pass, r) => {
@@ -355,6 +354,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
             { binding: 3, resource: { buffer: r.buffer(giMatBuf) } },
             { binding: 4, resource: r.texture(sdfTex).createView() },
             { binding: 5, resource: r.texture(surfTex).createView() },
+            { binding: 6, resource: r.texture(instTex).createView() },
           ],
         });
         pass.setPipeline(injectPipe.pipeline);
@@ -376,6 +376,9 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
       sdf: sdfTex,
       surface: surfTex,
       uniforms,
+      nearest: instTex,
+      instances: instBuf,
+      meshSdf: sdfPoolBuf,
     };
   }
 
@@ -411,6 +414,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
       if (dimsChanged) {
         volumes.sdf.destroy();
         volumes.surface.destroy();
+        volumes.instances.destroy();
         volumes = createVolumes();
       }
     },
@@ -421,6 +425,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     destroy() {
       volumes.sdf.destroy();
       volumes.surface.destroy();
+      volumes.instances.destroy();
       uniformBuffer.destroy();
     },
   };

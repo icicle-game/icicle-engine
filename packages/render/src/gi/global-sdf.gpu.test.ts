@@ -11,6 +11,7 @@ import { materialPasses } from "../opaque-geometry/opaque-geometry.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { bakedCubeSdf } from "../test/baked-cube-sdf.ts";
 import { globalSdfFeature } from "../test/global-sdf-feature.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
@@ -473,6 +474,20 @@ test("Global SDF preserves accurate world-space external distance for non-unifor
       instanceData: 0,
       sdfId: unitBoxId,
     });
+    // A slab whose baked Mesh SDF reaches a quarter of its length past each end.
+    const plank = instances.allocate(3, 1);
+    instances.write(plank, {
+      world: trsMatrix(0, -4, 0, 6.4, 0.2, 2),
+      bounds: [0, 0, 0, Math.sqrt(0.75)],
+      firstCluster: 0,
+      clusterCount: 1,
+      material: neutralMat,
+      flags: 0,
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+      instanceData: 0,
+      sdfId: meshSdf.add(bakedCubeSdf(), [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
+    });
     const slabFront = instances.allocate(2, 1);
     instances.write(slabFront, {
       world: trsMatrix(0, 4.1, 2.0, 6.4, 0.2, 2.4),
@@ -517,7 +532,7 @@ import icicle::global_sdf::{
 @group(0) @binding(0) var<uniform> cfg: GlobalSdfUniforms;
 @group(0) @binding(1) var sdf_tex: texture_3d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var<storage, read_write> out: array<f32, 4>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32, 7>;
 
 @compute @workgroup_size(1) fn main() {
   // 0: distance at skylight center (0, 4.1, 0) -> should be ~0.8m from both slab edges at z = +-0.8.
@@ -531,6 +546,11 @@ import icicle::global_sdf::{
   // 3: ray starting very close to the slab underside pointing downward should NOT self-intersect at step 0.
   let away_hit = trace_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, 3.94, -2.0), vec3f(0.0, -1.0, 0.0), 0.02, 10.0, 48u);
   out[3] = select(0.0, 1.0, away_hit.hit);
+  // 4, 5: past the plank's end and beside it, 0.9 m from its surface.
+  out[4] = sample_global_sdf(sdf_tex, samp, cfg, vec3f(4.1, -4.0, 0.0));
+  out[5] = sample_global_sdf(sdf_tex, samp, cfg, vec3f(0.0, -4.0, 1.9));
+  // 6: above it, 0.9 m from its surface.
+  out[6] = sample_global_sdf(sdf_tex, samp, cfg, vec3f(0.5, -3.0, 0.3));
 }
 `,
       },
@@ -549,12 +569,12 @@ import icicle::global_sdf::{
     });
     const outBuf = session.createBuffer({
       label: "test.globalSdf.slabOut",
-      size: 16,
+      size: 28,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
     const readBuf = session.createBuffer({
       label: "test.globalSdf.slabRead",
-      size: 16,
+      size: 28,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     const sampler = session.device.createSampler({
@@ -584,7 +604,7 @@ import icicle::global_sdf::{
     );
     pass.dispatchWorkgroups(1);
     pass.end();
-    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16);
+    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 28);
     session.device.queue.submit([enc.finish()]);
     await readBuf.mapAsync(GPUMapMode.READ);
     const data = new Float32Array(readBuf.getMappedRange().slice(0));
@@ -598,6 +618,11 @@ import icicle::global_sdf::{
     expect(data[2]).toBe(1);
     // Ray departing from near the slab surface must not self-intersect at step 0.
     expect(data[3]).toBe(0);
+    // Past its end the 8 voxels across the plank round its corner, yet leave most of the gap.
+    expect(data[4]).toBeGreaterThan(0.55);
+    expect(data[4]).toBeLessThan(1);
+    expect(data[5]).toBeCloseTo(0.9, 1);
+    expect(data[6]).toBeCloseTo(0.9, 1);
 
     outBuf.destroy();
     readBuf.destroy();

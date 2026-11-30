@@ -15,11 +15,11 @@ format = "icicle.scene@1"
 [resources."icicle.GlobalIllumination"]
 enabled = true
 preset = "low"
-giIntensity = 1.2
-hysteresis = 0.95
-normalBias = 0.04
+giIntensity = 1.0
+hysteresis = 0.98
+normalBias = 0.2
 viewBias = 0.1
-bounceIntensity = 0.85
+bounceIntensity = 1.0
 relocationEnabled = true
 cascadeRadii = [8.0, 24.0, 0.0, 0.0]
 debugProbeRadius = 0.14

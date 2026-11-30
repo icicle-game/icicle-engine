@@ -171,7 +171,7 @@ fn trace_global_sdf(
     if (ci >= count) { break; }
     let voxel = cfg.cascades[ci].w;
     let d = sample_global_sdf_cascade(sdf_tex, sdf_sampler, cfg, ci, p);
-    let min_thick = 0.5 * voxel * saturate(t / voxel);
+    let min_thick = 0.25 * voxel * saturate(t / voxel);
     if (d < min_thick) {
       let hit_t = max(t + d - min_thick, t_min);
       return SdfHit(true, false, hit_t, origin + dir * hit_t, ci);
@@ -206,9 +206,71 @@ fn trace_global_sdf_shadow(
     let voxel = cfg.cascades[ci].w;
     let d = sample_global_sdf_cascade(sdf_tex, sdf_sampler, cfg, ci, p);
     if (d <= 0.1 * voxel) { return 0.0; }
-    vis = min(vis, saturate(6.0 * d / max(t, 1e-4)));
+    vis = min(vis, saturate(32.0 * d / max(t, 1e-4)));
     t += max(d, 0.5 * voxel);
   }
   return vis;
+}
+
+struct NearField {
+  /** Fraction of the cosine-weighted hemisphere that surfaces within reach block. */
+  blocked: f32,
+  /** Albedo of what blocks it, times the fraction it blocks. */
+  albedo: vec3f,
+}
+
+const near_cones = array<vec4f, 6>(
+  vec4f(0.0, 0.0, 1.0, 0.25),
+  vec4f(0.866025, 0.0, 0.5, 0.15),
+  vec4f(0.267617, 0.823639, 0.5, 0.15),
+  vec4f(-0.700629, 0.509037, 0.5, 0.15),
+  vec4f(-0.700629, -0.509037, 0.5, 0.15),
+  vec4f(0.267617, -0.823639, 0.5, 0.15),
+);
+
+/** Cone-traces the Global SDF for what lies closer than the probes can tell apart. */
+fn near_field(
+  sdf_tex: texture_3d<f32>,
+  surface_tex: texture_3d<f32>,
+  sdf_sampler: sampler,
+  cfg: GlobalSdfUniforms,
+  p: vec3f,
+  n: vec3f,
+  reach: f32,
+) -> NearField {
+  var out = NearField(0.0, vec3f(0.0));
+  let ci = global_sdf_select_cascade(cfg, p, 2.0);
+  if (ci >= cfg.info.x) { return out; }
+  let voxel = cfg.cascades[ci].w;
+  let s = select(-1.0, 1.0, n.z >= 0.0);
+  let a = -1.0 / (s + n.z);
+  let b = n.x * n.y * a;
+  let tx = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  let ty = vec3f(b, s + n.y * n.y * a, -n.y);
+  let origin = p + n * (0.5 * voxel);
+  let stride = pow(reach / (0.5 * voxel), 1.0 / 6.0);
+  for (var i = 0u; i < 6u; i++) {
+    let c = near_cones[i];
+    let dir = tx * c.x + ty * c.y + n * c.z;
+    var vis = 1.0;
+    var at = origin;
+    var t = 0.5 * voxel;
+    for (var k = 0u; k < 6u; k++) {
+      let q = origin + dir * t;
+      let d = sample_global_sdf_cascade(sdf_tex, sdf_sampler, cfg, ci, q);
+      let v = mix(0.1 + 0.9 * saturate(d / (0.45 * t)), 1.0, smoothstep(0.1, 1.0, t / reach));
+      if (v < vis) {
+        vis = v;
+        at = q;
+      }
+      t *= stride;
+    }
+    let blocked = (1.0 - vis) * c.w;
+    if (blocked <= 0.0) { continue; }
+    let surf = sample_global_surface(surface_tex, sdf_tex, sdf_sampler, cfg, at);
+    out.blocked += blocked;
+    out.albedo += min(surf.albedo, vec3f(0.9)) * blocked;
+  }
+  return out;
 }
 `;

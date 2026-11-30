@@ -61,7 +61,7 @@ import icicle_particles_common::{
 };
 import icicle_texture::sample;
 import icicle_view::{View, cascade_shadow};
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
+import icicle::gi::{set_hemisphere, set_volume_gi_context, irradiance};
 
 struct ParticleViewUniform {
   clip_from_world: mat4x4f,
@@ -198,7 +198,7 @@ fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
     let direct = view.sun_color.rgb * (wrap_ndl * shadow);
 
     set_hemisphere(view.sky.rgb, view.ground.rgb);
-    set_gi_context(in.world, n, view_dir);
+    set_volume_gi_context(in.world, n, view_dir);
     let indirect = irradiance(n);
     rgb = rgb * (direct + indirect);
   }

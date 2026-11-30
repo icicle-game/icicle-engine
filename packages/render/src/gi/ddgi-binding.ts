@@ -16,7 +16,10 @@ export function ddgiGraphBinding(
   const irrad = graph.tryPublished("icicle.ddgiIrradiance");
   const dist = graph.tryPublished("icicle.ddgiDistance");
   const probes = graph.tryPublished("icicle.ddgiProbes");
-  if (!(uniforms && irrad && dist && probes)) {
+  const sdfUniforms = graph.tryPublished("icicle.globalSdfUniforms");
+  const sdf = graph.tryPublished("icicle.globalSdf");
+  const surface = graph.tryPublished("icicle.globalSurface");
+  if (!(uniforms && irrad && dist && probes && sdfUniforms && sdf && surface)) {
     return { reads: [], bindGroup: () => giRes.dummyGroup };
   }
   const reads: Access[] = [
@@ -24,6 +27,9 @@ export function ddgiGraphBinding(
     [irrad, "sampled"],
     [dist, "sampled"],
     [probes, "storage"],
+    [sdfUniforms, "uniform"],
+    [sdf, "sampled"],
+    [surface, "sampled"],
   ];
   const bindGroup = (r: PassResources) =>
     device.createBindGroup({
@@ -35,6 +41,9 @@ export function ddgiGraphBinding(
         { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
         { binding: 3, resource: giRes.sampler },
         { binding: 4, resource: { buffer: r.buffer(probes) } },
+        { binding: 5, resource: { buffer: r.buffer(sdfUniforms) } },
+        { binding: 6, resource: r.texture(sdf).createView() },
+        { binding: 7, resource: r.texture(surface).createView() },
       ],
     });
   return { reads, bindGroup };
@@ -52,9 +61,9 @@ export function deterministicRayRotation(
   if (k === 0) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const fract = (v: number) => v - Math.floor(v);
   // 3D generalized golden-ratio (plastic constant) quasi-random sequence.
-  const u1 = fract(k * 0.7548776662466927);
-  const u2 = fract(k * 0.5698402909980532);
-  const u3 = fract(k * 0.4301597090019468);
+  const u1 = fract(k * 0.8191725133961645);
+  const u2 = fract(k * 0.6710436067037893);
+  const u3 = fract(k * 0.5497004779019703);
   const a = Math.sqrt(Math.max(0, 1 - u1));
   const b = Math.sqrt(Math.max(0, u1));
   const t2 = 2 * Math.PI * u2;
@@ -104,6 +113,9 @@ function createDdgiBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
       },
       { binding: 3, visibility, sampler: { type: "filtering" } },
       { binding: 4, visibility, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility, buffer: { type: "uniform" } },
+      { binding: 6, visibility, texture: { sampleType: "float", viewDimension: "3d" } },
+      { binding: 7, visibility, texture: { sampleType: "float", viewDimension: "3d" } },
     ],
   });
 }
@@ -154,6 +166,18 @@ export function ddgiBindResources(session: GpuSession): DdgiBindResources {
     size: [1, 1, 1],
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
+  const sdfUniformBuf = session.createBuffer({
+    label: "icicle.gi.dummySdfUniforms",
+    size: 96,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const dummyVolume = session.createTexture({
+    label: "icicle.gi.dummyVolume",
+    dimension: "3d",
+    format: "rgba16float",
+    size: [1, 1, 1],
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
   const dummyGroup = device.createBindGroup({
     label: "icicle.gi.dummyGroup",
     layout,
@@ -163,6 +187,9 @@ export function ddgiBindResources(session: GpuSession): DdgiBindResources {
       { binding: 2, resource: dummyDist.createView({ dimension: "2d-array" }) },
       { binding: 3, resource: sampler },
       { binding: 4, resource: { buffer: probeBuf } },
+      { binding: 5, resource: { buffer: sdfUniformBuf } },
+      { binding: 6, resource: dummyVolume.createView() },
+      { binding: 7, resource: dummyVolume.createView() },
     ],
   });
   const res: DdgiBindResources = { layout, sampler, dummyGroup };
@@ -183,7 +210,7 @@ struct DdgiUniforms {
   prev_origins: array<vec4f, 4>,
   /** x: hysteresis, y: normal_bias, z: view_bias, w: gi_intensity. */
   params: vec4f,
-  /** x: irradiance_gamma, y: depth_sharpness, z: bounce_intensity, w: max_ray_dist_mult. */
+  /** y: depth_sharpness, z: bounce_intensity, w: max_ray_dist_mult. */
   tuning: vec4f,
   /** Deterministic per-frame 3x3 ray rotation matrix rows. */
   ray_rot0: vec4f,
@@ -300,16 +327,120 @@ fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) ->
   let max_w = vec3f(origin_i - half_dims + dims - vec3i(1)) * spacing;
   let center = 0.5 * (min_w + max_w);
   let half_ext = max(0.5 * (max_w - min_w), vec3f(spacing));
-  let margin = min(0.5 * spacing, min(half_ext.x, min(half_ext.y, half_ext.z)) * 0.25);
+  let margin = min(1.5 * spacing, min(half_ext.x, min(half_ext.y, half_ext.z)) * 0.25);
   let inner_ext = max(half_ext - vec3f(margin), vec3f(0.0));
   let d = ddgi_sd_round_box(world_pos - center, inner_ext, 0.0);
   return saturate(d / max(margin, 1e-4));
 }
 
-/**
- * Direct single-cascade Chebyshev-weighted DDGI evaluation returning unscaled physical irradiance
- * (without \`giIntensity\`) so multi-bounce trace remains energy-conserving.
- */
+/** The 8 probes around a point, and how much each says about the surface there. */
+struct DdgiCage {
+  slots: array<vec2u, 8>,
+  weights: array<f32, 8>,
+  /** 0 where none of the 8 has gathered any light. */
+  weight_sum: f32,
+}
+
+fn ddgi_cage(
+  cfg: DdgiUniforms,
+  dist_tex: texture_2d_array<f32>,
+  samp: sampler,
+  probes: ptr<storage, array<vec4f>, read>,
+  cascade: u32,
+  world_pos: vec3f,
+  normal: vec3f,
+  view_dir: vec3f,
+  use_prev: bool,
+) -> DdgiCage {
+  let dims = vec3i(cfg.grid_dims.xyz);
+  let cols = u32(dims.x * dims.z);
+  let rows = u32(dims.y);
+  let spacing = cfg.cascade_origins[cascade].w;
+  let min_grid = ddgi_cascade_origin(cfg, cascade, use_prev) - dims / 2;
+
+  let p_bias = world_pos + (normal * cfg.params.y + view_dir * cfg.params.z) * spacing;
+  let max_local = vec3f(dims - vec3i(1)) - vec3f(1e-4);
+  let grid_f = clamp(p_bias / spacing - vec3f(min_grid), vec3f(0.0), max_local);
+  let base_local = vec3i(floor(grid_f));
+  let alpha = grid_f - vec3f(base_local);
+
+  var cage: DdgiCage;
+  for (var k = 0u; k < 8u; k++) {
+    let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
+    let g_coord = min_grid + base_local + off;
+    let slot = ddgi_toroidal_slot(g_coord, dims);
+    let col = u32(slot.x + slot.z * dims.x);
+    let row = u32(slot.y);
+    let p_state = (*probes)[cascade * cfg.grid_dims.w + row * cols + col];
+
+    var sample_col = col;
+    var sample_row = row;
+    var use_cheb = true;
+    var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
+    if (!ddgi_probe_is_active(p_state.w)) {
+      if (p_state.w >= 2.5) { continue; }
+      sample_col = u32(round(p_state.x));
+      sample_row = u32(round(p_state.y));
+      use_cheb = p_state.z <= 1.01;
+      let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
+      let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
+      let fb_state = (*probes)[cascade * cfg.grid_dims.w + sample_row * cols + sample_col];
+      probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
+    }
+    cage.slots[k] = vec2u(sample_col, sample_row);
+
+    let to_unbiased = probe_pos - world_pos;
+    let to_biased = probe_pos - p_bias;
+    let dist_biased = length(to_biased);
+    let dir_unbiased = to_unbiased / max(length(to_unbiased), 1e-5);
+    let dir_biased = to_biased / max(dist_biased, 1e-5);
+
+    let wrap = (dot(normal, dir_unbiased) + 1.0) * 0.5;
+    var w = wrap * wrap + 0.2;
+
+    if (use_cheb) {
+      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
+      let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
+      if (dist_biased > moments.x) {
+        let variance = abs(moments.y - moments.x * moments.x);
+        let diff = dist_biased - moments.x;
+        let v = variance / max(variance + diff * diff, 1e-5);
+        w *= max(v * v * v, 0.05);
+      }
+    }
+
+    if (w < 0.2) {
+      w *= (w * w) / 0.04;
+    }
+
+    let trilin = mix(vec3f(1.0) - alpha, alpha, vec3f(off));
+    let tri_w = trilin.x * trilin.y * trilin.z + 1e-4;
+    cage.weights[k] = w * tri_w;
+    cage.weight_sum += cage.weights[k];
+  }
+  return cage;
+}
+
+/** Irradiance (E / pi, without \`giIntensity\`) the cage's probes hold for \`dir\`; only where \`weight_sum\` is positive. */
+fn ddgi_cage_irradiance(
+  cfg: DdgiUniforms,
+  irrad_tex: texture_2d_array<f32>,
+  samp: sampler,
+  cage: DdgiCage,
+  cascade: u32,
+  dir: vec3f,
+) -> vec3f {
+  let cols = cfg.grid_dims.x * cfg.grid_dims.z;
+  var sum = vec3f(0.0);
+  for (var k = 0u; k < 8u; k++) {
+    if (cage.weights[k] <= 0.0) { continue; }
+    let uv = ddgi_atlas_uv(cage.slots[k].x, cage.slots[k].y, cols, cfg.grid_dims.y, ${DDGI_IRRADIANCE_TILE}u, dir);
+    sum += cage.weights[k] * max(textureSampleLevel(irrad_tex, samp, uv, cascade, 0.0).rgb, vec3f(0.0));
+  }
+  return sum / max(cage.weight_sum, 1e-9);
+}
+
+/** \`xyz\`: irradiance (E / pi) from one cascade, without \`giIntensity\`; \`w\`: 0 where it has no probes to ask. */
 fn ddgi_sample_cascade_ex(
   cfg: DdgiUniforms,
   irrad_tex: texture_2d_array<f32>,
@@ -323,104 +454,9 @@ fn ddgi_sample_cascade_ex(
   sample_dir: vec3f,
   use_prev: bool,
 ) -> vec4f {
-  let dims = vec3i(cfg.grid_dims.xyz);
-  let cols = u32(dims.x * dims.z);
-  let rows = u32(dims.y);
-  let half_dims = dims / 2;
-  let origin_i = ddgi_cascade_origin(cfg, cascade, use_prev);
-  let spacing = cfg.cascade_origins[cascade].w;
-  let min_grid = origin_i - half_dims;
-
-  let p_bias = world_pos + (normal * cfg.params.y + view_dir * cfg.params.z) * spacing;
-  let max_local = vec3f(dims - vec3i(1)) - vec3f(1e-4);
-  let grid_f = clamp(p_bias / spacing - vec3f(min_grid), vec3f(0.0), max_local);
-  let base_local = vec3i(floor(grid_f));
-  let alpha = grid_f - vec3f(base_local);
-
-  var sum_irrad = vec3f(0.0);
-  var sum_w = 0.0;
-  var non_dir_irrad = vec3f(0.0);
-  var non_dir_w_sum = 0.0;
-  var fallback_count = 0u;
-
-  for (var k = 0u; k < 8u; k++) {
-    let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
-    let g_coord = min_grid + base_local + off;
-    let slot = ddgi_toroidal_slot(g_coord, dims);
-    let col = u32(slot.x + slot.z * dims.x);
-    let row = u32(slot.y);
-    let p_idx = cascade * cfg.grid_dims.w + row * cols + col;
-    let p_state = (*probes)[p_idx];
-
-    var sample_col = col;
-    var sample_row = row;
-    var use_cheb = true;
-    var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
-    if (!ddgi_probe_is_active(p_state.w)) {
-      if (p_state.w >= 2.5) { continue; }
-      fallback_count += 1u;
-      sample_col = u32(round(p_state.x));
-      sample_row = u32(round(p_state.y));
-      use_cheb = p_state.z <= 1.01;
-      let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
-      let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
-      let fb_idx = cascade * cfg.grid_dims.w + sample_row * cols + sample_col;
-      let fb_state = (*probes)[fb_idx];
-      probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
-    }
-
-    let to_unbiased = probe_pos - world_pos;
-    let to_biased = probe_pos - p_bias;
-    let dist_biased = length(to_biased) * 0.95;
-    let dir_unbiased = to_unbiased / max(length(to_unbiased), 1e-5);
-    let dir_biased = to_biased / max(length(to_biased), 1e-5);
-
-    let wrap = (dot(normal, dir_unbiased) + 1.0) * 0.5;
-    let base_w = wrap * wrap + 0.2;
-    var w = base_w;
-
-    if (use_cheb) {
-      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
-      let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
-      let mean = moments.x;
-      let mean_sq = moments.y;
-      var cheb = 1.0;
-      if (dist_biased > mean) {
-        let variance = abs(mean_sq - mean * mean);
-        let diff = dist_biased - mean;
-        let v = variance / max(variance + diff * diff, 1e-5);
-        cheb = max(v * v, 0.0);
-      }
-      w *= cheb;
-    }
-
-    w = max(w, 0.001);
-    if (w < 0.2) {
-      w *= w / 0.2;
-    }
-    w = max(w, 1e-5);
-
-    let trilin = mix(vec3f(1.0) - alpha, alpha, vec3f(off));
-    let tri_w = saturate(trilin.x * trilin.y * trilin.z * 2.0);
-    w *= tri_w;
-    let nd_w = base_w * tri_w;
-
-    let irrad_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_IRRADIANCE_TILE}u, sample_dir);
-    let lin = max(textureSampleLevel(irrad_tex, samp, irrad_uv, cascade, 0.0).rgb, vec3f(0.0));
-    let perceptual = sqrt(lin);
-    sum_irrad += w * perceptual;
-    sum_w += w;
-    non_dir_irrad += nd_w * perceptual;
-    non_dir_w_sum += nd_w;
-  }
-
-  if (non_dir_w_sum <= 1e-5) { return vec4f(0.0); }
-  let dir_avg = sum_irrad / max(sum_w, 1e-6);
-  let non_dir_avg = non_dir_irrad / non_dir_w_sum;
-  let blend_dir = select(smoothstep(0.0002, 0.008, sum_w), 0.0, fallback_count >= 5u);
-  let avg = mix(non_dir_avg, dir_avg, blend_dir);
-  let decoded = avg * avg;
-  return vec4f(decoded, max(sum_w, non_dir_w_sum));
+  let cage = ddgi_cage(cfg, dist_tex, samp, probes, cascade, world_pos, normal, view_dir, use_prev);
+  if (cage.weight_sum <= 0.0) { return vec4f(0.0); }
+  return vec4f(ddgi_cage_irradiance(cfg, irrad_tex, samp, cage, cascade, sample_dir), 1.0);
 }
 
 fn ddgi_sample_cascade(
@@ -447,6 +483,11 @@ fn ddgi_sample_cascade(
  * with lazy per-pixel 2x2x2 Chebyshev probe-cage caching and smooth hemisphere fallback.
  */
 export const giModuleWesl: string = /* wgsl */ `
+import package::global_sdf::{
+  GlobalSdfUniforms,
+  NearField,
+  near_field,
+};
 ${ddgiCommonWesl}
 
 @group(3) @binding(0) var<uniform> ddgi: DdgiUniforms;
@@ -454,6 +495,9 @@ ${ddgiCommonWesl}
 @group(3) @binding(2) var ddgi_distance: texture_2d_array<f32>;
 @group(3) @binding(3) var ddgi_sampler: sampler;
 @group(3) @binding(4) var<storage, read> ddgi_probes: array<vec4f>;
+@group(3) @binding(5) var<uniform> gi_sdf_cfg: GlobalSdfUniforms;
+@group(3) @binding(6) var gi_sdf: texture_3d<f32>;
+@group(3) @binding(7) var gi_surface: texture_3d<f32>;
 
 var<private> gi_sky: vec3f;
 var<private> gi_ground: vec3f;
@@ -462,196 +506,80 @@ var<private> gi_normal: vec3f;
 var<private> gi_view: vec3f;
 var<private> gi_force_hemisphere: bool;
 
-// Per-pixel lazily cached 8-probe Chebyshev cage so multi-direction callers (e.g. Toon) evaluate visibility once.
-var<private> gi_cage_ready: bool;
-var<private> gi_cage_cascade: u32;
-var<private> gi_cage_cols: u32;
-var<private> gi_cage_rows: u32;
-var<private> gi_cage_slots: array<vec2u, 8>;
-var<private> gi_cage_valid: array<bool, 8>;
-var<private> gi_cage_weights: array<f32, 8>;
-var<private> gi_cage_nondir_weights: array<f32, 8>;
-var<private> gi_cage_weight_sum: f32;
-var<private> gi_cage_nondir_sum: f32;
-var<private> gi_cage_fallback_count: u32;
-var<private> gi_cage_blend: f32;
+// Per-pixel lazily cached probe cage and near field so multi-direction callers (e.g. Toon) evaluate them once.
+var<private> gi_ready: bool;
+var<private> gi_cascade: u32;
+var<private> gi_cage: DdgiCage;
+var<private> gi_cage_outer: DdgiCage;
+var<private> gi_blend: f32;
+var<private> gi_near_wanted: bool;
+var<private> gi_near: NearField;
 
 /** Sets hemisphere-only GI (used by unlit mode or passes without world position context). */
 fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_sky = sky_color;
   gi_ground = ground_color;
   gi_force_hemisphere = true;
-  gi_cage_ready = false;
+  gi_ready = false;
 }
 
 /** Sets world-space GI shading context for the current pixel; falls back to hemisphere when DDGI is disabled. */
 fn set_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
+  set_volume_gi_context(world_pos, normal, view_dir);
+  gi_near_wanted = !gi_force_hemisphere;
+}
+
+/** \`set_gi_context\` without what nearby surfaces block, for pixels of no surface (e.g. Particles). */
+fn set_volume_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
   gi_world_pos = world_pos;
   gi_normal = normal;
   gi_view = view_dir;
   gi_force_hemisphere = (ddgi.info.x == 0u);
-  gi_cage_ready = false;
+  gi_near_wanted = false;
+  gi_ready = false;
 }
 
-fn prepare_probe_cage() {
-  gi_cage_weight_sum = 0.0;
-  gi_cage_nondir_sum = 0.0;
-  gi_cage_fallback_count = 0u;
-  gi_cage_blend = 1.0;
-  let ci = ddgi_select_cascade(ddgi, gi_world_pos);
-  gi_cage_cascade = ci;
-  if (ci >= ddgi.info.x) { return; }
-
-  let dims = vec3i(ddgi.grid_dims.xyz);
-  let cols = u32(dims.x * dims.z);
-  let rows = u32(dims.y);
-  gi_cage_cols = cols;
-  gi_cage_rows = rows;
-
-  let half_dims = dims / 2;
-  let origin_i = vec3i(round(ddgi.cascade_origins[ci].xyz));
-  let spacing = ddgi.cascade_origins[ci].w;
-  let min_grid = origin_i - half_dims;
-
-  let p_bias = gi_world_pos + (gi_normal * ddgi.params.y + gi_view * ddgi.params.z) * spacing;
-  let max_local = vec3f(dims - vec3i(1)) - vec3f(1e-4);
-  let grid_f = clamp(p_bias / spacing - vec3f(min_grid), vec3f(0.0), max_local);
-  let base_local = vec3i(floor(grid_f));
-  let alpha = grid_f - vec3f(base_local);
-
-  var sum_w = 0.0;
-  var non_dir_sum = 0.0;
-  var fb_count = 0u;
-  for (var k = 0u; k < 8u; k++) {
-    let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
-    let g_coord = min_grid + base_local + off;
-    let slot = ddgi_toroidal_slot(g_coord, dims);
-    let col = u32(slot.x + slot.z * dims.x);
-    let row = u32(slot.y);
-    gi_cage_slots[k] = vec2u(col, row);
-    gi_cage_valid[k] = false;
-    gi_cage_weights[k] = 0.0;
-    gi_cage_nondir_weights[k] = 0.0;
-
-    let p_idx = ci * ddgi.grid_dims.w + row * cols + col;
-    let p_state = ddgi_probes[p_idx];
-
-    var sample_col = col;
-    var sample_row = row;
-    var use_cheb = true;
-    var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
-    if (!ddgi_probe_is_active(p_state.w)) {
-      if (p_state.w >= 2.5) { continue; }
-      fb_count += 1u;
-      sample_col = u32(round(p_state.x));
-      sample_row = u32(round(p_state.y));
-      use_cheb = p_state.z <= 1.01;
-      let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
-      let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
-      let fb_idx = ci * ddgi.grid_dims.w + sample_row * cols + sample_col;
-      let fb_state = ddgi_probes[fb_idx];
-      probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
-    }
-    gi_cage_slots[k] = vec2u(sample_col, sample_row);
-    gi_cage_valid[k] = true;
-
-    let to_unbiased = probe_pos - gi_world_pos;
-    let to_biased = probe_pos - p_bias;
-    let dist_biased = length(to_biased) * 0.95;
-    let dir_unbiased = to_unbiased / max(length(to_unbiased), 1e-5);
-    let dir_biased = to_biased / max(length(to_biased), 1e-5);
-
-    let wrap = (dot(gi_normal, dir_unbiased) + 1.0) * 0.5;
-    let base_w = wrap * wrap + 0.2;
-    var w = base_w;
-
-    if (use_cheb) {
-      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, ${DDGI_DISTANCE_TILE}u, -dir_biased);
-      let moments = textureSampleLevel(ddgi_distance, ddgi_sampler, dist_uv, ci, 0.0).rg;
-      let mean = moments.x;
-      let mean_sq = moments.y;
-      var cheb = 1.0;
-      if (dist_biased > mean) {
-        let variance = abs(mean_sq - mean * mean);
-        let diff = dist_biased - mean;
-        let v = variance / max(variance + diff * diff, 1e-5);
-        cheb = max(v * v, 0.0);
-      }
-      w *= cheb;
-    }
-
-    w = max(w, 0.001);
-    if (w < 0.2) {
-      w *= w / 0.2;
-    }
-    w = max(w, 1e-5);
-
-    let trilin = mix(vec3f(1.0) - alpha, alpha, vec3f(off));
-    let tri_w = saturate(trilin.x * trilin.y * trilin.z * 2.0);
-    w *= tri_w;
-    let nd_w = base_w * tri_w;
-
-    gi_cage_weights[k] = w;
-    gi_cage_nondir_weights[k] = nd_w;
-    sum_w += w;
-    non_dir_sum += nd_w;
+fn prepare_gi() {
+  gi_ready = true;
+  gi_cage_outer.weight_sum = 0.0;
+  gi_near = NearField(0.0, vec3f(0.0));
+  gi_cascade = ddgi_select_cascade(ddgi, gi_world_pos);
+  gi_cage.weight_sum = 0.0;
+  gi_blend = 1.0;
+  if (gi_cascade >= ddgi.info.x) { return; }
+  gi_cage = ddgi_cage(
+    ddgi, ddgi_distance, ddgi_sampler, &ddgi_probes, gi_cascade, gi_world_pos, gi_normal, gi_view, false,
+  );
+  gi_blend = ddgi_cascade_edge_blend(ddgi, gi_cascade, gi_world_pos);
+  if (gi_blend > 0.0 && gi_cascade + 1u < ddgi.info.x) {
+    gi_cage_outer = ddgi_cage(
+      ddgi, ddgi_distance, ddgi_sampler, &ddgi_probes, gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
+    );
   }
+  if (!gi_near_wanted) { return; }
+  gi_near = near_field(gi_sdf, gi_surface, ddgi_sampler, gi_sdf_cfg, gi_world_pos, gi_normal, 1.5 * ddgi.cascade_origins[gi_cascade].w);
+}
 
-  gi_cage_weight_sum = sum_w;
-  gi_cage_nondir_sum = non_dir_sum;
-  gi_cage_fallback_count = fb_count;
-  gi_cage_blend = ddgi_cascade_edge_blend(ddgi, ci, gi_world_pos);
+/** Light the probes hold for direction \`dir\` (in units of E / pi), hemisphere where none can tell. */
+fn probe_irradiance(dir: vec3f) -> vec3f {
+  let hemi = mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5));
+  if (gi_cage.weight_sum <= 0.0) { return hemi; }
+  let inner = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage, gi_cascade, dir) * ddgi.params.w;
+  if (gi_blend <= 0.0) { return inner; }
+  var outer = hemi;
+  if (gi_cage_outer.weight_sum > 0.0) {
+    outer = ddgi.params.w
+      * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
+  }
+  return mix(inner, outer, gi_blend);
 }
 
 /** Light arriving from direction \`dir\` (in units of E / pi): DDGI cascades when active, hemisphere otherwise. */
 fn irradiance(dir: vec3f) -> vec3f {
-  let hemi = mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5));
-  if (gi_force_hemisphere) { return hemi; }
-  if (!gi_cage_ready) {
-    prepare_probe_cage();
-    gi_cage_ready = true;
-  }
-  if (gi_cage_nondir_sum <= 1e-5) { return hemi; }
-
-  var sum_irrad = vec3f(0.0);
-  var non_dir_irrad = vec3f(0.0);
-  for (var k = 0u; k < 8u; k++) {
-    if (!gi_cage_valid[k]) { continue; }
-    let s = gi_cage_slots[k];
-    let uv = ddgi_atlas_uv(s.x, s.y, gi_cage_cols, gi_cage_rows, ${DDGI_IRRADIANCE_TILE}u, dir);
-    let lin = max(textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, gi_cage_cascade, 0.0).rgb, vec3f(0.0));
-    let perceptual = sqrt(lin);
-    sum_irrad += gi_cage_weights[k] * perceptual;
-    non_dir_irrad += gi_cage_nondir_weights[k] * perceptual;
-  }
-  let dir_avg = sum_irrad / max(gi_cage_weight_sum, 1e-6);
-  let non_dir_avg = non_dir_irrad / gi_cage_nondir_sum;
-  let blend_dir = select(smoothstep(0.0002, 0.008, gi_cage_weight_sum), 0.0, gi_cage_fallback_count >= 5u);
-  let avg = mix(non_dir_avg, dir_avg, blend_dir);
-  let ddgi_primary = (avg * avg) * ddgi.params.w;
-  let primary = mix(hemi, ddgi_primary, smoothstep(1e-5, 0.01, gi_cage_nondir_sum));
-
-  if (gi_cage_blend > 0.0) {
-    if (gi_cage_cascade + 1u < ddgi.info.x) {
-      let outer = ddgi_sample_cascade(
-        ddgi,
-        ddgi_irradiance,
-        ddgi_distance,
-        ddgi_sampler,
-        &ddgi_probes,
-        gi_cage_cascade + 1u,
-        gi_world_pos,
-        gi_normal,
-        gi_view,
-        dir,
-      );
-      let outer_scaled = outer.rgb * ddgi.params.w;
-      let fallback = mix(hemi, outer_scaled, smoothstep(1e-5, 0.01, outer.w));
-      return mix(primary, fallback, gi_cage_blend);
-    }
-    return mix(primary, hemi, gi_cage_blend);
-  }
-  return primary;
+  if (gi_force_hemisphere) { return mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5)); }
+  if (!gi_ready) { prepare_gi(); }
+  let far = probe_irradiance(dir);
+  return far * (1.0 - gi_near.blocked) / (1.0 - gi_near.albedo);
 }
 
 /** Rough-specular indirect light: exact hemisphere parity when DDGI is disabled, roughness-attenuated when active. */

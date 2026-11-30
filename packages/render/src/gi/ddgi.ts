@@ -7,6 +7,8 @@ import type {
   History,
 } from "@icicle-engine/gpu";
 import type { FrameInputs } from "../extract/scene-lighting.ts";
+import { instancePoolLibrary } from "../pools/instance-pool.ts";
+import { meshSdfLibrary } from "../pools/mesh-sdf-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import {
   DDGI_DISTANCE_TILE,
@@ -18,12 +20,13 @@ import {
 } from "./ddgi-binding.ts";
 import type { GlobalSdfGraphHandles } from "./global-sdf.ts";
 import { globalSdfWesl } from "./global-sdf.wesl.ts";
+import { instanceSdfLibrary } from "./instance-sdf.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
     /** `DdgiUniforms` buffer for the current frame. */
     "icicle.ddgiUniforms": GraphBuffer;
-    /** `rgba16float` 2D-array octahedral irradiance atlas (6x6 inner + 1px wrap border). */
+    /** `rgba16float` 2D-array octahedral irradiance atlas (6x6 inner + 1px wrap border); alpha counts frames gathered. */
     "icicle.ddgiIrradiance": GraphTexture;
     /** `rgba16float` 2D-array octahedral distance moments atlas (14x14 inner + 1px wrap border). */
     "icicle.ddgiDistance": GraphTexture;
@@ -190,11 +193,12 @@ import icicle_ddgi_common::{
 };
 import icicle_ddgi_sdf::{
   GlobalSdfUniforms,
-  trace_global_sdf,
+  global_sdf_select_cascade,
+  sample_global_sdf_cascade,
   trace_global_sdf_shadow,
-  sample_global_sdf_gradient,
-  sample_global_surface,
 };
+import icicle_instance_pool::Instance;
+import icicle_instance_sdf::instance_sdf;
 
 @group(0) @binding(0) var<uniform> ddgi: DdgiUniforms;
 @group(0) @binding(1) var<uniform> sdf_cfg: GlobalSdfUniforms;
@@ -206,6 +210,132 @@ import icicle_ddgi_sdf::{
 @group(0) @binding(7) var ddgi_sampler: sampler;
 @group(0) @binding(8) var<storage, read> probes: array<vec4f>;
 @group(0) @binding(9) var<storage, read_write> rays: array<vec4f>;
+@group(0) @binding(10) var global_nearest: texture_3d<u32>;
+@group(0) @binding(11) var<storage, read> instances: array<Instance>;
+@group(0) @binding(12) var<storage, read> mesh_sdf: array<u32>;
+
+const no_instance = 0u;
+
+/** The 8 voxels around a point, as \`textureLoad\` coordinates, with where the point lies between them. */
+struct Cell {
+  base: vec3i,
+  f: vec3f,
+  lo: vec3i,
+  hi: vec3i,
+}
+
+fn cell_at(cascade: u32, p: vec3f) -> Cell {
+  let c = sdf_cfg.cascades[cascade];
+  let n = f32(sdf_cfg.info.y);
+  let g = clamp((p - c.xyz) / c.w + 0.5 * n - 0.5, vec3f(0.0), vec3f(n - 1.0));
+  let base = vec3i(floor(g));
+  let x0 = i32(cascade * sdf_cfg.info.y);
+  return Cell(base + vec3i(x0, 0, 0), g - floor(g), vec3i(x0, 0, 0), vec3i(x0 + i32(n) - 1, vec2i(i32(n) - 1)));
+}
+
+fn cell_corner(cell: Cell, k: u32) -> vec3i {
+  let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
+  return clamp(cell.base + off, cell.lo, cell.hi);
+}
+
+struct Nearest {
+  distance: f32,
+  normal: vec3f,
+  /** 1 + the Mesh Instance's index, or \`no_instance\`. */
+  instance: u32,
+}
+
+/** The closest of the Mesh Instances named by the 8 voxels around \`p\`, by its own Mesh SDF. */
+fn nearest_instance(cascade: u32, p: vec3f) -> Nearest {
+  let cell = cell_at(cascade, p);
+  var last = no_instance;
+  var first = no_instance;
+  var best = Nearest(1e4, vec3f(0.0), no_instance);
+  for (var k = 0u; k < 8u; k++) {
+    let id = textureLoad(global_nearest, cell_corner(cell, k), 0).r;
+    if (id == no_instance || id == last || id == first) { continue; }
+    if (first == no_instance) { first = id; }
+    last = id;
+    let s = instance_sdf(instances[id - 1u], &mesh_sdf, p);
+    if (s.valid && s.distance < best.distance) { best = Nearest(s.distance, s.normal, id); }
+  }
+  return best;
+}
+
+struct RayHit {
+  hit: bool,
+  /** The ray starts inside geometry, or ran out of steps: what it would see is unknown. */
+  unknown: bool,
+  t: f32,
+  cascade: u32,
+  instance: u32,
+  normal: vec3f,
+}
+
+/** Sphere-traces the Global SDF, and within a voxel of a surface the Mesh SDFs it was made from. */
+fn trace_scene(origin: vec3f, dir: vec3f, t_max: f32) -> RayHit {
+  let count = sdf_cfg.info.x;
+  var t = 0.0;
+  let miss = RayHit(false, false, t_max, 0u, no_instance, vec3f(0.0));
+  for (var step = 0u; step < 96u; step++) {
+    if (t >= t_max) { return miss; }
+    let p = origin + dir * t;
+    let ci = global_sdf_select_cascade(sdf_cfg, p, 0.5);
+    if (ci >= count) { return miss; }
+    let voxel = sdf_cfg.cascades[ci].w;
+    let d = sample_global_sdf_cascade(global_sdf, sdf_sampler, sdf_cfg, ci, p);
+    if (d >= 0.75 * voxel) {
+      t += d;
+      continue;
+    }
+    let near = nearest_instance(ci, p);
+    if (near.instance == no_instance) {
+      t += max(d, 0.25 * voxel);
+      continue;
+    }
+    if (step == 0u && near.distance < 0.0) { return RayHit(true, true, 0.0, ci, near.instance, near.normal); }
+    if (near.distance < 0.02 * voxel) {
+      // A step may end past the surface; back out along the ray.
+      let back = min(near.distance, 0.0) / max(-dot(dir, near.normal), 0.2);
+      return RayHit(true, false, max(t + back, 0.0), ci, near.instance, near.normal);
+    }
+    t += clamp(near.distance, 0.05 * voxel, voxel);
+  }
+  return RayHit(false, true, t, 0u, no_instance, vec3f(0.0));
+}
+
+/** A cosine-weighted direction about \`n\`, its own per ray and frame. */
+fn hemisphere_dir(n: vec3f, ray: u32) -> vec3f {
+  let h = ddgi_hash_u32(ray ^ (ddgi.info.z * 0x9e3779b9u));
+  let z = 1.0 - 2.0 * (f32(h & 0xffffu) + 0.5) / 65536.0;
+  let phi = two_pi * f32(h >> 16u) / 65536.0;
+  let r = sqrt(1.0 - z * z);
+  let d = n + vec3f(r * cos(phi), r * sin(phi), z) * 0.999;
+  return d / length(d);
+}
+
+struct HitSurface {
+  albedo: vec3f,
+  emissive: vec3f,
+}
+
+/** Albedo and emissive at \`p\` from the voxels around it that \`instance\` is nearest to. */
+fn hit_surface(cascade: u32, p: vec3f, instance: u32) -> HitSurface {
+  let cell = cell_at(cascade, p);
+  var sum = vec4f(0.0);
+  var emissive = vec3f(0.0);
+  for (var k = 0u; k < 8u; k++) {
+    let at = cell_corner(cell, k);
+    if (textureLoad(global_nearest, at, 0).r != instance) { continue; }
+    let off = vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
+    let w3 = mix(1.0 - cell.f, cell.f, off);
+    let w = w3.x * w3.y * w3.z + 1e-4;
+    let s = textureLoad(global_surface, at, 0).rgb;
+    sum += vec4f(s * s, 1.0) * w;
+    emissive += textureLoad(global_sdf, at, 0).gba * w;
+  }
+  return HitSurface(sum.rgb / max(sum.w, 1e-6), max(emissive / max(sum.w, 1e-6), vec3f(0.0)));
+}
 
 const pi = 3.14159265359;
 ${ddgiRayDirWesl}
@@ -240,22 +370,22 @@ ${ddgiRayDirWesl}
   let ray_dir = probe_ray_dir(ray_idx, rays_per_probe, grid_coord);
   let max_dist = spacing * f32(max(dims.x, dims.z)) * ddgi.tuning.w;
 
-  let hit = trace_global_sdf(global_sdf, sdf_sampler, sdf_cfg, probe_pos, ray_dir, 0.02, max_dist, 48u);
+  let hit = trace_scene(probe_pos, ray_dir, max_dist);
+  if (hit.unknown) {
+    rays[idx] = vec4f(0.0, 0.0, 0.0, -max(hit.t, 0.02));
+    return;
+  }
   if (!hit.hit) {
     let sky = mix(ddgi.ground.rgb, ddgi.sky.rgb, saturate(ray_dir.y * 0.5 + 0.5));
     rays[idx] = vec4f(sky, max_dist);
     return;
   }
 
-  if (hit.backface) {
-    rays[idx] = vec4f(0.0, 0.0, 0.0, -max(hit.t, 0.02));
-    return;
-  }
-
-  let voxel = sdf_cfg.cascades[min(hit.cascade, max(sdf_cfg.info.x, 1u) - 1u)].w;
-  let n_hit = sample_global_sdf_gradient(global_sdf, sdf_sampler, sdf_cfg, hit.position, 0.5 * voxel);
-  let surf = sample_global_surface(global_surface, global_sdf, sdf_sampler, sdf_cfg, hit.position);
-  let albedo = min(surf.albedo, vec3f(0.9));
+  let voxel = sdf_cfg.cascades[hit.cascade].w;
+  let hit_pos = probe_pos + ray_dir * hit.t;
+  let n_hit = hit.normal;
+  let surf = hit_surface(hit.cascade, hit_pos, hit.instance);
+  let albedo = surf.albedo;
 
   // Direct sun contribution with Global SDF soft shadow visibility.
   let sun_dir = normalize(ddgi.sun_direction.xyz);
@@ -266,42 +396,49 @@ ${ddgiRayDirWesl}
       global_sdf,
       sdf_sampler,
       sdf_cfg,
-      hit.position + n_hit * (0.75 * voxel),
+      hit_pos + n_hit * (0.75 * voxel),
       sun_dir,
       max_dist,
-      16u,
+      32u,
     );
   }
   let direct = (ddgi.sun_color.rgb * ndl * sun_vis) / pi;
 
-  // Energy-conserving multi-bounce feedback from previous-frame DDGI irradiance (unscaled by giIntensity).
+  // Multi-bounce feedback from previous-frame DDGI irradiance (unscaled by giIntensity).
   var indirect = vec3f(0.0);
-  let bounce = min(ddgi.tuning.z, 0.9);
+  let bounce = ddgi.tuning.z;
   if (ddgi.info.z > 0u && (ddgi.info.w & 2u) == 0u && bounce > 0.0) {
-    let prev_c = ddgi_select_cascade_ex(ddgi, hit.position, true);
-    if (prev_c < ddgi.info.x) {
-      let prev = ddgi_sample_cascade_ex(
-        ddgi,
-        prev_irradiance,
-        prev_distance,
-        ddgi_sampler,
-        &probes,
-        prev_c,
-        hit.position,
-        n_hit,
-        -ray_dir,
-        n_hit,
-        true,
-      );
-      if (prev.w > 1e-5) {
-        indirect = prev.rgb * bounce;
+    // Past the last cascade, its nearest probes stand in.
+    let prev_c = min(ddgi_select_cascade_ex(ddgi, hit_pos, true), ddgi.info.x - 1u);
+    let prev = ddgi_sample_cascade_ex(
+      ddgi,
+      prev_irradiance,
+      prev_distance,
+      ddgi_sampler,
+      &probes,
+      prev_c,
+      hit_pos,
+      n_hit,
+      -ray_dir,
+      n_hit,
+      true,
+    );
+    if (prev.w > 1e-5) {
+      indirect = prev.rgb;
+      // What lies nearer than the probes can tell apart is asked for along one ray of the hemisphere.
+      let near_origin = hit_pos + n_hit * (0.1 * voxel);
+      let near_dir = hemisphere_dir(n_hit, idx);
+      let near = trace_scene(near_origin, near_dir, 1.5 * ddgi.cascade_origins[prev_c].w);
+      if (near.hit) {
+        let near_surf = hit_surface(near.cascade, near_origin + near_dir * near.t, near.instance);
+        indirect = prev.rgb * near_surf.albedo + near_surf.emissive;
       }
     }
   }
 
-  let radiance = (direct + indirect) * albedo + surf.emissive;
-  let ray_dist = max(hit.t + 0.5 * voxel, 0.0) + 0.05 * spacing;
-  rays[idx] = vec4f(max(radiance, vec3f(0.0)), ray_dist);
+  // Below 1, so light that bounces forever still dies out.
+  let radiance = direct * albedo + indirect * min(albedo * bounce, vec3f(0.95)) + surf.emissive;
+  rays[idx] = vec4f(max(radiance, vec3f(0.0)), hit.t + 0.05 * spacing);
 }
 `;
 
@@ -322,8 +459,12 @@ import icicle_ddgi_common::{
 @group(0) @binding(5) var curr_irradiance: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(6) var curr_distance: texture_storage_2d_array<${distanceFormat}, write>;
 
-var<workgroup> irrad_tile: array<vec3f, 64>;
+const max_rays = 256u;
+var<workgroup> irrad_tile: array<vec4f, 64>;
+var<workgroup> prev_tile: array<vec4f, 64>;
 var<workgroup> dist_tile: array<vec2f, 256>;
+var<workgroup> ray_dirs: array<vec3f, max_rays>;
+var<workgroup> ray_values: array<vec4f, max_rays>;
 ${ddgiRayDirWesl}
 fn probe_grid_coord(cascade: u32, col: u32, row: u32) -> vec3i {
   let dims = vec3i(ddgi.grid_dims.xyz);
@@ -346,6 +487,7 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
 @compute @workgroup_size(8, 8, 1) fn update_irradiance(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_id) lid: vec3u,
+  @builtin(local_invocation_index) li: u32,
 ) {
   let dims = vec3u(ddgi.grid_dims.xyz);
   let cols = dims.x * dims.z;
@@ -364,6 +506,12 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
   let force_reset = probe_is_new(cascade, grid_coord) || (p_state.w > 1.5 && p_state.w < 2.5);
   let is_inner = lid.x >= 1u && lid.x <= 6u && lid.y >= 1u && lid.y <= 6u;
 
+  for (var i = li; i < ray_count; i += 64u) {
+    ray_dirs[i] = probe_ray_dir(i, ray_count, grid_coord);
+    ray_values[i] = rays[ray_base + i];
+  }
+  workgroupBarrier();
+
   if (is_inner) {
     let oct = ((vec2f(f32(lid.x - 1u), f32(lid.y - 1u)) + 0.5) / 6.0) * 2.0 - 1.0;
     let dir = ddgi_oct_decode(oct);
@@ -371,9 +519,9 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
     var sum_rad = vec3f(0.0);
     var sum_w = 0.0;
     for (var i = 0u; i < ray_count; i++) {
-      let r = rays[ray_base + i];
+      let r = ray_values[i];
       if (r.w < 0.0) { continue; }
-      let ray_dir = probe_ray_dir(i, ray_count, grid_coord);
+      let ray_dir = ray_dirs[i];
       let w = max(dot(dir, ray_dir), 0.0);
       if (w > 1e-5) {
         sum_rad += r.rgb * w;
@@ -381,55 +529,43 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
       }
     }
 
+    var new_lin = vec3f(0.0);
+    if (sum_w > 1e-5) { new_lin = max(sum_rad / sum_w, vec3f(0.0)); }
     let coord = vec2u(col * ${DDGI_IRRADIANCE_TILE}u + lid.x, row * ${DDGI_IRRADIANCE_TILE}u + lid.y);
-    let prev_lin = max(textureLoad(prev_irradiance, coord, cascade, 0).rgb, vec3f(0.0));
-    var out_lin = prev_lin;
-
-    if (sum_w > 1e-5) {
-      let new_lin = max(sum_rad / sum_w, vec3f(0.0));
-      if (force_reset) {
-        out_lin = new_lin;
-      } else {
-        let h = ddgi.params.x;
-        if (h > 0.5) {
-          let prev_max = max(prev_lin.x, max(prev_lin.y, prev_lin.z));
-          var delta = new_lin - prev_lin;
-          let max_delta = max(abs(delta.x), max(abs(delta.y), abs(delta.z)));
-          let thresh = max(prev_max * 0.25, 0.1);
-          if (ddgi.info.z >= 12u && max_delta > thresh) {
-            // Softly damp single-frame Monte Carlo fireflies from thin emissive strips without stalling convergence.
-            delta *= (thresh + (max_delta - thresh) * 0.2) / max_delta;
-          }
-          // Progressive moving-average ramp over the first ~20 frames lets multi-bounce reach steady state quickly.
-          let ramp = f32(ddgi.info.z) / f32(ddgi.info.z + 1u);
-          let h_eff = min(max(h, 0.985), ramp);
-          out_lin = max(prev_lin + delta * (1.0 - h_eff), vec3f(0.0));
-        } else {
-          out_lin = mix(new_lin, prev_lin, h);
-        }
-      }
-    } else if (force_reset) {
-      out_lin = vec3f(0.0);
-    }
-    irrad_tile[lid.y * 8u + lid.x] = out_lin;
+    irrad_tile[lid.y * 8u + lid.x] = vec4f(new_lin, select(0.0, 1.0, sum_w > 1e-5));
+    prev_tile[lid.y * 8u + lid.x] = textureLoad(prev_irradiance, coord, cascade, 0);
   }
 
   workgroupBarrier();
 
-  var final_val: vec3f;
-  if (is_inner) {
-    final_val = irrad_tile[lid.y * 8u + lid.x];
-  } else {
-    let src = ddgi_oct_border_source(lid.xy, ${DDGI_IRRADIANCE_TILE}u);
-    final_val = irrad_tile[src.y * 8u + src.x];
+  // The probe's light as a whole, whose sudden change its history must not hide.
+  var new_mean = 0.0;
+  var prev_mean = 0.0;
+  for (var y = 1u; y <= 6u; y++) {
+    for (var x = 1u; x <= 6u; x++) {
+      new_mean += dot(irrad_tile[y * 8u + x].rgb, vec3f(1.0));
+      prev_mean += dot(prev_tile[y * 8u + x].rgb, vec3f(1.0));
+    }
   }
+  let change = abs(new_mean - prev_mean) / max(max(new_mean, prev_mean), 1e-4);
+
+  var at = lid.xy;
+  if (!is_inner) { at = ddgi_oct_border_source(lid.xy, ${DDGI_IRRADIANCE_TILE}u); }
+  let fresh = irrad_tile[at.y * 8u + at.x];
+  let prev = prev_tile[at.y * 8u + at.x];
+  var frames = select(prev.a, 0.0, force_reset);
+  if (change > 0.5) { frames = min(frames, 4.0); }
+  let h = min(frames / (frames + 1.0), ddgi.params.x);
+  var out = vec4f(mix(fresh.rgb, prev.rgb, h), min(frames + 1.0, 256.0));
+  if (fresh.a == 0.0) { out = select(prev, vec4f(0.0), force_reset); }
   let out_coord = vec2u(col * ${DDGI_IRRADIANCE_TILE}u + lid.x, row * ${DDGI_IRRADIANCE_TILE}u + lid.y);
-  textureStore(curr_irradiance, out_coord, cascade, vec4f(final_val, 1.0));
+  textureStore(curr_irradiance, out_coord, cascade, out);
 }
 
 @compute @workgroup_size(16, 16, 1) fn update_distance(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_id) lid: vec3u,
+  @builtin(local_invocation_index) li: u32,
 ) {
   let dims = vec3u(ddgi.grid_dims.xyz);
   let cols = dims.x * dims.z;
@@ -445,11 +581,18 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
   let ray_base = probe_global * ddgi.info.y;
   let ray_count = ddgi.info.y;
   let spacing = ddgi.cascade_origins[cascade].w;
-  let max_d = 1.5 * spacing;
+  // Past the probe cage's diagonal, so a corner's own distance is never cut short.
+  let max_d = 2.6 * spacing;
   let sharpness = ddgi.tuning.y;
   let grid_coord = probe_grid_coord(cascade, col, row);
   let force_reset = probe_is_new(cascade, grid_coord) || (p_state.w > 1.5 && p_state.w < 2.5);
   let is_inner = lid.x >= 1u && lid.x <= 14u && lid.y >= 1u && lid.y <= 14u;
+
+  for (var i = li; i < ray_count; i += 256u) {
+    ray_dirs[i] = probe_ray_dir(i, ray_count, grid_coord);
+    ray_values[i] = rays[ray_base + i];
+  }
+  workgroupBarrier();
 
   if (is_inner) {
     let oct = ((vec2f(f32(lid.x - 1u), f32(lid.y - 1u)) + 0.5) / 14.0) * 2.0 - 1.0;
@@ -459,8 +602,8 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
     var sum_d2 = 0.0;
     var sum_w = 0.0;
     for (var i = 0u; i < ray_count; i++) {
-      let r = rays[ray_base + i];
-      let ray_dir = probe_ray_dir(i, ray_count, grid_coord);
+      let r = ray_values[i];
+      let ray_dir = ray_dirs[i];
       let ndr = max(dot(dir, ray_dir), 0.0);
       let w = pow(ndr, sharpness);
       if (w > 1e-9) {
@@ -476,12 +619,10 @@ fn probe_is_new(cascade: u32, grid_coord: vec3i) -> bool {
     var out_m = prev_m;
     if (sum_w > 1e-9) {
       let new_m = vec2f(sum_d / sum_w, sum_d2 / sum_w);
-      var h = select(ddgi.params.x, 0.0, force_reset);
-      if (!force_reset && h > 0.5) {
-        let ramp = f32(ddgi.info.z) / f32(ddgi.info.z + 1u);
-        h = min(max(h, 0.985), ramp);
-      }
-      out_m = mix(new_m, prev_m, h);
+      // The irradiance atlas keeps how many frames the probe has gathered.
+      let own = vec2u(col * ${DDGI_IRRADIANCE_TILE}u + 1u, row * ${DDGI_IRRADIANCE_TILE}u + 1u);
+      let frames = select(textureLoad(prev_irradiance, own, cascade, 0).a, 0.0, force_reset);
+      out_m = mix(new_m, prev_m, min(frames / (frames + 1.0), ddgi.params.x));
     } else if (force_reset) {
       out_m = vec2f(max_d, max_d * max_d);
     }
@@ -811,13 +952,16 @@ export function createDdgi(options: DdgiOptions): Ddgi {
   let params: DdgiFrameParams = {
     cameraPos: [0, 0, 0],
     giIntensity: 1,
-    hysteresis: 0.95,
-    normalBias: 0.04,
+    hysteresis: 0.98,
+    normalBias: 0.2,
     viewBias: 0.1,
-    bounceIntensity: 0.85,
+    bounceIntensity: 1,
     relocationEnabled: true,
   };
   const libraries = new ShaderLibraries();
+  libraries.register(instancePoolLibrary);
+  libraries.register(meshSdfLibrary);
+  libraries.register(instanceSdfLibrary);
   libraries.register({
     name: "icicle_ddgi_common",
     edition: "2026_pre",
@@ -868,6 +1012,13 @@ export function createDdgi(options: DdgiOptions): Ddgi {
       { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
       { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      {
+        binding: 10,
+        visibility: GPUShaderStage.COMPUTE,
+        texture: { sampleType: "uint", viewDimension: "3d" },
+      },
+      { binding: 11, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 12, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
     ],
   });
 
@@ -1126,8 +1277,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     f32[42] = params.viewBias;
     f32[43] = params.giIntensity;
     // tuning (words 44..47)
-    f32[44] = 2.0; // spatial sqrt/square blending gamma
-    f32[45] = 10.0; // depth sharpness
+    f32[45] = 50.0; // depth sharpness
     f32[46] = params.bounceIntensity;
     f32[47] = 1.5; // max ray distance multiplier
     // deterministic per-frame ray rotation rows (words 48..59)
@@ -1273,6 +1423,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
           [globalSdf.uniforms, "uniform"],
           [globalSdf.sdf, "sampled"],
           [globalSdf.surface, "sampled"],
+          [globalSdf.nearest, "sampled"],
+          [globalSdf.instances, "storage"],
+          [globalSdf.meshSdf, "storage"],
           [prevIrrad, "sampled"],
           [prevDist, "sampled"],
           [probes, "storage"],
@@ -1295,6 +1448,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
             { binding: 7, resource: ddgiSampler },
             { binding: 8, resource: { buffer: r.buffer(probes) } },
             { binding: 9, resource: { buffer: r.buffer(rays) } },
+            { binding: 10, resource: r.texture(globalSdf.nearest).createView() },
+            { binding: 11, resource: { buffer: r.buffer(globalSdf.instances) } },
+            { binding: 12, resource: { buffer: r.buffer(globalSdf.meshSdf) } },
           ],
         });
         pass.setPipeline(pipelines.trace);

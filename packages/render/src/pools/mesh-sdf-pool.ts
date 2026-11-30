@@ -87,17 +87,30 @@ fn unpack_sdf_uv(voxel: u32) -> vec2f {
   return vec2f(f32((voxel >> 16u) & 0xffu) / 255.0, f32((voxel >> 24u) & 0xffu) / 255.0);
 }
 
+struct MeshSdfSample {
+  distance: f32,
+  /** Change of \`distance\` per local unit. */
+  gradient: vec3f,
+  uv: vec2f,
+}
+
 /**
- * Evaluates a Mesh SDF at \`local_p\`, returning \`vec3f(signed_dist_m, u, v)\`.
+ * Evaluates a Mesh SDF at \`local_p\`.
  * Falls back to an analytic box distance field with triplanar UV when \`max_dist <= 0.0\`.
  */
-fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: vec3f) -> vec3f {
+fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
   let h = mesh_sdf_header(pool, sdf_id);
   let extent = max(h.aabb_max - h.aabb_min, vec3f(1e-4));
   if (h.max_dist <= 0.0 || h.dims.x == 0u || h.dims.y == 0u || h.dims.z == 0u) {
     let center = 0.5 * (h.aabb_min + h.aabb_max);
     let half_ext = 0.5 * extent;
+    let q = abs(local_p - center) - half_ext;
     let d = sd_box(local_p - center, half_ext);
+    var g = max(q, vec3f(0.0));
+    if (d <= 0.0) {
+      g = select(vec3f(0.0, 0.0, 1.0), select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), q.x >= q.y), max(q.x, q.y) >= q.z);
+    }
+    g = normalize(g) * select(vec3f(-1.0), vec3f(1.0), local_p >= center);
     let rel = (local_p - h.aabb_min) / extent;
     let ap = abs((local_p - center) / max(half_ext, vec3f(1e-4)));
     var uv = rel.xy;
@@ -106,7 +119,7 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
     } else if (ap.y >= ap.x && ap.y >= ap.z) {
       uv = rel.xz;
     }
-    return vec3f(d, saturate(uv));
+    return MeshSdfSample(d, g, saturate(uv));
   }
 
   let dims_f = vec3f(h.dims);
@@ -132,16 +145,35 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
   let idx011 = voxel_base + (u32(i1.z) * dy + u32(i1.y)) * dx + u32(i0.x);
   let idx111 = voxel_base + (u32(i1.z) * dy + u32(i1.y)) * dx + u32(i1.x);
 
-  let c00 = mix(unpack_sdf_dist((*pool)[idx000], h.max_dist), unpack_sdf_dist((*pool)[idx100], h.max_dist), t.x);
-  let c10 = mix(unpack_sdf_dist((*pool)[idx010], h.max_dist), unpack_sdf_dist((*pool)[idx110], h.max_dist), t.x);
-  let c01 = mix(unpack_sdf_dist((*pool)[idx001], h.max_dist), unpack_sdf_dist((*pool)[idx101], h.max_dist), t.x);
-  let c11 = mix(unpack_sdf_dist((*pool)[idx011], h.max_dist), unpack_sdf_dist((*pool)[idx111], h.max_dist), t.x);
-  let dist = mix(mix(c00, c10, t.y), mix(c01, c11, t.y), t.z) + outer;
+  let v000 = unpack_sdf_dist((*pool)[idx000], h.max_dist);
+  let v100 = unpack_sdf_dist((*pool)[idx100], h.max_dist);
+  let v010 = unpack_sdf_dist((*pool)[idx010], h.max_dist);
+  let v110 = unpack_sdf_dist((*pool)[idx110], h.max_dist);
+  let v001 = unpack_sdf_dist((*pool)[idx001], h.max_dist);
+  let v101 = unpack_sdf_dist((*pool)[idx101], h.max_dist);
+  let v011 = unpack_sdf_dist((*pool)[idx011], h.max_dist);
+  let v111 = unpack_sdf_dist((*pool)[idx111], h.max_dist);
+  let c00 = mix(v000, v100, t.x);
+  let c10 = mix(v010, v110, t.x);
+  let c01 = mix(v001, v101, t.x);
+  let c11 = mix(v011, v111, t.x);
+  let c0 = mix(c00, c10, t.y);
+  let c1 = mix(c01, c11, t.y);
+  var dist = mix(c0, c1, t.z);
+  var grad = vec3f(
+    mix(mix(v100 - v000, v110 - v010, t.y), mix(v101 - v001, v111 - v011, t.y), t.z),
+    mix(c10 - c00, c11 - c01, t.z),
+    c1 - c0,
+  ) * (dims_f / extent);
+  if (outer > 0.0) {
+    dist += outer;
+    grad = select(vec3f(0.0), grad, local_p == clamped) + (local_p - clamped) / outer;
+  }
 
   let near_i = clamp(vec3i(round(f)), vec3i(0), max_i);
   let near_idx = voxel_base + (u32(near_i.z) * dy + u32(near_i.y)) * dx + u32(near_i.x);
   let uv = unpack_sdf_uv((*pool)[near_idx]);
-  return vec3f(dist, uv);
+  return MeshSdfSample(dist, grad, uv);
 }
 `,
   },

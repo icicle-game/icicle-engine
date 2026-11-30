@@ -745,7 +745,7 @@ test("sunlit non-emissive red wall bounces indirect red light onto an unlit whit
       sky: black,
       ground: black,
     });
-    const unlit = await renderFrames(app, 8);
+    const unlit = await renderFrames(app, 16);
     expect(Math.max(...meanRegionRgb(unlit, 48, 14, 14, 34, 34))).toBeLessThan(5);
   } finally {
     await app.dispose();
@@ -941,6 +941,133 @@ test("the giProbes View Mode draws without validation errors in a View that cove
     const probes = await renderFrames(app, 2);
     expect(await device.popErrorScope()).toBeNull();
     expect(probes).not.toEqual(lit);
+  } finally {
+    await app.dispose();
+  }
+});
+
+/** Linear light a pixel of a `pbrNeutral` sRGB target shows, below where that tonemap compresses. */
+function sceneLight(srgb: number): number {
+  const c = srgb / 255;
+  const v = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  return v < 0.04 ? Math.sqrt(v / 6.25) : v + 0.04;
+}
+
+test("inside a closed room that glows, walls gather what their own light and albedo add up to", async () => {
+  const app = await createGiTestApp({
+    "cube.mesh": unitCubeMesh("icicle.material:glow.imaterial"),
+    "glow.imaterial": pbrMat([0.5, 0.5, 0.5, 1], [0.25, 0.25, 0.25]),
+  });
+  try {
+    const mesh = app.assets.load("icicle.mesh:cube.mesh");
+    const material = app.assets.load("icicle.material:glow.imaterial");
+    await app.assets.settled();
+    app.world.insertResource(SceneLighting, {
+      sunDirection: [0, 1, 0],
+      sunColor: [4, 4, 4],
+      sky: [3, 3, 3],
+      ground: [3, 3, 3],
+    });
+    for (const [translation, scale] of [
+      [
+        [0, 0, -2.5],
+        [6, 4, 0.4],
+      ],
+      [
+        [0, 0, 2.5],
+        [6, 4, 0.4],
+      ],
+      [
+        [-2.8, 0, 0],
+        [0.4, 4, 5],
+      ],
+      [
+        [2.8, 0, 0],
+        [0.4, 4, 5],
+      ],
+      [
+        [0, -1.8, 0],
+        [6, 0.4, 5.4],
+      ],
+      [
+        [0, 1.8, 0],
+        [6, 0.4, 5.4],
+      ],
+    ] as [[number, number, number], [number, number, number]][]) {
+      app.world.spawn([Transform, { translation, scale }], [MeshRenderer, { mesh, material }]);
+    }
+    app.world.spawn(
+      ...camera3d(),
+      [Projection, { fovY: Math.PI / 3, near: 0.1, far: 100 }],
+      [Transform, { translation: [0, 0, 2] }],
+    );
+    app.world.insertResource(GlobalIllumination, {
+      ...app.world.resource(GlobalIllumination),
+      enabled: true,
+      preset: "test",
+    });
+    const client = createInspectionClient(serveInspection(app));
+    await client.call("render.set_view_mode", { mode: "giIrradiance" });
+    const pixels = await renderFrames(app, 40);
+    const center = meanRegionRgb(pixels, 64, 24, 24, 40, 40).map(sceneLight);
+    // Emissive 0.25 reflected forever at albedo 0.5; none of the bright sky or sun outside.
+    for (const light of center) {
+      expect(light).toBeGreaterThan(0.43);
+      expect(light).toBeLessThan(0.55);
+    }
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("history fades to what hysteresis says, except where a probe's light changes outright", async () => {
+  const app = await createGiTestApp({
+    "cube.mesh": unitCubeMesh("icicle.material:white.imaterial"),
+    "white.imaterial": pbrMat([0.5, 0.5, 0.5, 1]),
+  });
+  try {
+    const mesh = app.assets.load("icicle.mesh:cube.mesh");
+    const material = app.assets.load("icicle.material:white.imaterial");
+    await app.assets.settled();
+    const light = (sky: number) =>
+      app.world.insertResource(SceneLighting, {
+        sunDirection: [0, 1, 0],
+        sunColor: [0, 0, 0],
+        sky: [sky, sky, sky],
+        ground: [sky, sky, sky],
+      });
+    light(0.4);
+    app.world.spawn(
+      [Transform, { translation: [0, -1.5, 0], scale: [12, 0.5, 12] }],
+      [MeshRenderer, { mesh, material }],
+    );
+    app.world.spawn(
+      ...camera3d(),
+      [Projection, { fovY: Math.PI / 3, near: 0.1, far: 100 }],
+      [Transform, { translation: [0, 2, 0.1], rotation: lookAtQuat([0, 2, 0.1], [0, -1.5, 0]) }],
+    );
+    app.world.insertResource(GlobalIllumination, {
+      ...app.world.resource(GlobalIllumination),
+      enabled: true,
+      preset: "test",
+      hysteresis: 0.8,
+    });
+    const client = createInspectionClient(serveInspection(app));
+    await client.call("render.set_view_mode", { mode: "giIrradiance" });
+    const floor = async (frames: number) =>
+      sceneLight(meanRegionRgb(await renderFrames(app, frames), 64, 24, 24, 40, 40)[1]);
+    expect(await floor(20)).toBeCloseTo(0.4, 1);
+    // A quarter brighter: 0.8^10 of the old light is left after ten frames.
+    light(0.5);
+    expect(await floor(10)).toBeGreaterThan(0.48);
+    // Nearly out: a history of 50 frames does not hold on to it.
+    app.world.insertResource(GlobalIllumination, {
+      ...app.world.resource(GlobalIllumination),
+      hysteresis: 0.98,
+    });
+    await floor(60);
+    light(0.05);
+    expect(await floor(12)).toBeLessThan(0.14);
   } finally {
     await app.dispose();
   }
