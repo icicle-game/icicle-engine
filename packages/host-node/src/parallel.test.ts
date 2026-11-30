@@ -18,6 +18,7 @@ import {
   PostUpdate,
   query,
   read,
+  ScreenMessages,
   SpringChain,
   SpringCollider,
   SpringJoint,
@@ -1079,14 +1080,18 @@ async function chatterLog(options: Omit<AppOptions, "plugins">, spawn = voices) 
     } catch (e) {
       error = (e as Error).message;
     }
-    return { records: app.log.read().records, error };
+    const printed = app.world
+      .resource(ScreenMessages)
+      ?.read()
+      .map((m) => m.text);
+    return { records: app.log.read().records, printed, error };
   } finally {
     await app.dispose();
   }
 }
 
 // Three Task Pools, each Worker importing the chatter.
-test("records of non-conflicting Systems, sliced ones on Task Pool Workers included, read back in the Single-Thread Executor's order under a random legal order, with their System as source and their frame", {
+test("records and screen prints of non-conflicting Systems, sliced ones on Task Pool Workers included, read back in the Single-Thread Executor's order under a random legal order, with their System as source and their frame", {
   timeout: 30_000,
 }, async () => {
   const single = await chatterLog({ executor: "single" });
@@ -1105,6 +1110,7 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
   expect(single.records).toEqual(
     [0, 1, 2, 3].flatMap((f) => [...say(f, "chatter.a"), ...sliced(f), ...say(f, "chatter.b")]),
   );
+  expect(single.printed).toEqual([0, 1, 2, 3, 4, 5].map((k) => `${256 * k} of 256`));
   for (const [seed, workers] of [
     [1, 1],
     [2, 3],
@@ -1112,6 +1118,7 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
   ] as const) {
     const shuffledLog = await chatterLog({ host: nodeHost(), executor: shuffled(seed), workers });
     expect(shuffledLog.records).toEqual(single.records);
+    expect(shuffledLog.printed).toEqual(single.printed);
   }
 });
 

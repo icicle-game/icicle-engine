@@ -14,10 +14,10 @@ y=48   ├─┬────────────────┬─┬──�
        │ │ Hierarchy    ⋯ │ │ Viewport  Game          (tabs on app color)            │ │ Inspector  [lock] ⋯ │ │
        │ │ [Filter     ]  │ │ ╭────────────────────────────────────────────────────╮ │ │                     │ │
        │ │ ▾ World        │ │ │ [A tools][B space·snap][C camera]   ! [D display]  │ │ │ ▸ Transform         │ │
-       │ │   Camera       │ │ │                                                    │ │ │ ▸ Mesh Renderer     │ │
+       │ │   Camera       │ │ │ [E stats]                                          │ │ │ ▸ Mesh Renderer     │ │
        │ │   Sun          │ │ │             Viewport image 1004 x 572              │ │ │ ▸ Visibility        │ │
        │ │ ▸ Citadel      │ │ │                                                    │ │ │ [+ Add Component]   │ │
-       │ │                │ │ │ [E stats]                                   [F xyz]│ │ │                     │ │
+       │ │                │ │ │                                             [F xyz]│ │ │                     │ │
        │ │   260 x 824    │ │ ╰────────────────────────────────────────────────────╯ │ │     320 x 824       │ │
 y=652  │ │                │ ├────────────────────────────────────────────────────────┤ │                     │ │
 y=656  │ │                │ │ Assets  Console                                  ⋯     │ │                     │ │
@@ -174,14 +174,15 @@ Viewport image 1004 x 572 (Viewport group 1004 x 604 minus the 32 tab strip)
 ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ [Sel Q|Move W|Rot E|Scale R] [World|Snap 0.5m▾|15°▾] [Perspective▾]    ! [Lit▾][Show▾][Cells▾] │
 │  A tools                      B space + snap           C camera      warn D display + cells    │
-│                                                                                                │
-│                                                                                                │
+│ 60 fps · 16.6 ms                                                                               │
+│ CPU 4.1 ms                    E stats and other Screen Messages                                │
+│ GPU 9.8 ms                                                                                     │
 │                                   Fly: WASD · Shift faster                                     │
 │                                   (transient hint, bottom center, fades in 1.5 s)              │
-│ ┌─────────────────┐                                                                  ╭──────╮  │
-│ │ 60 fps  16.6 ms │  E stats (Show > Stats)                                F compass │  Y   │  │
-│ │ CPU 4.1 GPU 9.8 │                                                            64x64 │ Z──X │  │
-│ └─────────────────┘                                                                  ╰──────╯  │
+│                                                                                      ╭──────╮  │
+│                                                                            F compass │  Y   │  │
+│                                                                                64x64 │ Z──X │  │
+│                                                                                      ╰──────╯  │
 └────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -192,7 +193,7 @@ Viewport image 1004 x 572 (Viewport group 1004 x 604 minus the 32 tab strip)
 | C 相机 | B 右侧 | 投影与视角下拉：Perspective、Top、Bottom、Front、Back、Left、Right；菜单里还有相机速度、FOV、Frame Selection（F） |
 | 警告标记 | D 左侧 | 有降级时才出现的警告色图标：画面没在实时刷新、超分回退、软件适配器；Tooltip 说明原因与去处 |
 | D 显示与分格 | 右上 | View Mode 下拉（默认 Lit，列出全部 View Mode）；Show 下拉（Ground Grid、Gizmos、Selection Outline、Bounds、Stats）；Viewport 分格下拉（1 / 2 / 4 格） |
-| E 统计 | 左下 | Show › Stats 打开；`type.mono` 两到四行（帧、CPU、GPU、绘制数），`viewport.chrome` 加 `blur.viewportChrome`、`radius.sm`、内边距 6×8、无边框无阴影 |
+| E 统计与其他屏幕消息 | 左上，浮动组下方 8，止于罗盘上方 | 由显示的 App 自己画的 Screen Message（ADR-0070），与主题无关；Show › Stats 打印或清除帧、CPU、GPU 一条，只在焦点格 |
 | F 轴罗盘 | 右下 | 64×64，正轴实心带字母、负轴空心；点轴切到对应正交视角，拖动绕选中物体旋转 |
 | 临时提示 | 底部居中 | 飞行、相机速度变化等提示，1.5 s 后淡出 |
 

@@ -8,12 +8,13 @@ import {
   type Plugin,
   parallelQuery,
   read,
+  screen,
   Update,
   u32,
 } from "@icicle-engine/core";
 
 /**
- * Each Slice of `chatter.voices` logs its first `n` and its count; an Entity with `n` = `FAIL`
+ * Each Slice of `chatter.voices` logs its first `n` and its count, and prints them on the screen; an Entity with `n` = `FAIL`
  * makes it log that and throw, one with `n` = `SLOW` makes it sleep 300 ms first.
  */
 export const Voice: ComponentOf<{ n: number }> = defineComponent("chatter.Voice", { n: u32 });
@@ -35,8 +36,8 @@ const say = (id: string) =>
 const voices = defineSystem({
   id: "chatter.voices",
   on: Update,
-  params: { q: parallelQuery([read(Voice)]), log: logger() },
-  run({ q, log }) {
+  params: { q: parallelQuery([read(Voice)]), log: logger(), screen: screen() },
+  run({ q, log, screen }) {
     let first: Optional<number>;
     let count = 0;
     q.forEach((v) => {
@@ -49,10 +50,11 @@ const voices = defineSystem({
       count++;
     });
     log.debug("voices", { first: first ?? -1, count });
+    screen.print(`${first} of ${count}`, { key: `voice ${first}`, duration: null });
   },
 });
 
-/** Three Systems that only log and so conflict with nothing: two unsliced, one sliced over `Voice`. */
+/** Three Systems that only log and print and so conflict with nothing: two unsliced, one sliced over `Voice`. */
 export const ChatterPlugin: Plugin = definePlugin({
   name: "chatter",
   register: [Voice, say("chatter.a"), voices, say("chatter.b")],

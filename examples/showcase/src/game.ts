@@ -8,6 +8,7 @@ import {
   query,
   read,
   res,
+  screen,
   Time,
   Transform,
   Update,
@@ -37,6 +38,17 @@ const spin = defineSystem({
   },
 });
 
+/** Shows the simulated time over the picture, in the same line each Step. */
+const clock = defineSystem({
+  id: "showcase.clock",
+  on: Update,
+  params: { time: res(Time), screen: screen() },
+  run({ time, screen }) {
+    const text = `Simulated ${time.elapsed.toFixed(1)} s`;
+    screen.print(text, { key: "showcase.clock", duration: 0 });
+  },
+});
+
 /**
  * The showcase: PBR props, a toon mascot and a skinned toon dancer playing its Sway Clip, from
  * glTF files; Jolt boxes that fall and stack, a 2D badge over the 3D View, and a sun whose shadows
@@ -53,7 +65,7 @@ const game: Plugin = definePlugin({
     // Two Jolt worker threads even on a two-core machine, whose budget leaves none.
     [JoltPhysicsPlugin, { workerThreads: 2 }],
   ],
-  register: [Spin, spin],
+  register: [Spin, spin, clock],
   start({ world }) {
     world.insertResource(SceneLighting, {
       sunDirection: [0.8, 1, 0.45],

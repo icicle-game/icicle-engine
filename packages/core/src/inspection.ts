@@ -26,6 +26,7 @@ import { invalidParams, unknownMethod } from "./protocol-error.ts";
 import type { Kind, Verb } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { schema } from "./schema.ts";
+import { screenMethods } from "./screen.ts";
 import { pollSubscriptions, subscribe, unsubscribe } from "./subscription.ts";
 import { Time } from "./time.ts";
 import { sceneMethods, worldMethods } from "./world-methods.ts";
@@ -49,6 +50,7 @@ export const InspectionPlugin: Plugin = definePlugin({
     discover,
     appInfo,
     logRead,
+    screenMethods,
     perfRead,
     perfProfile,
     perfProfiles,

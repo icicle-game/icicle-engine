@@ -168,15 +168,22 @@ function lastTarget(state: RendererState, window: RenderWindow): GPUTexture {
  * which `read` reads from; once every pipeline that requests has settled, so it shows render-side
  * state set since the Step, such as a Highlight whose pipeline it requests first. Other Windows'
  * textures, a canvas's expired once presented, are never touched. `picking` draws a pick of those
- * Views after the frame's own.
+ * Views after the frame's own, `messages` the Window's screen messages.
  */
 async function captured<T>(
   state: RendererState,
   window: RenderWindow,
   read: (texture: GPUTexture) => Promise<T>,
-  picking?: { readonly into: GPUTexture; pick(): Pick },
+  {
+    picking,
+    messages,
+  }: {
+    readonly picking?: { readonly into: GPUTexture; pick(): Pick };
+    readonly messages?: Optional<boolean>;
+  } = {},
 ): Promise<T> {
   let texture: Optional<GPUTexture>;
+  if (messages) await state.screen.ready();
   try {
     await renderSettled(state.session, () => {
       texture?.destroy();
@@ -202,6 +209,8 @@ async function captured<T>(
       graph.render([...withImageCopies(again, state.images), ...(pick ? [pick] : [])], {
         advances: false,
       });
+      const rendered = again.some((v) => v.target === copy);
+      if (messages) state.screen.draw([{ window, target: copy, rendered }]);
     });
     return await read(texture as GPUTexture);
   } finally {
@@ -237,7 +246,7 @@ async function pickTexels(
   };
   try {
     const read = () => session.readTexture(into);
-    const { buffer } = await captured(state, window, read, { into, pick });
+    const { buffer } = await captured(state, window, read, { picking: { into, pick } });
     return { bytes: buffer, views };
   } finally {
     into.destroy();
@@ -289,7 +298,7 @@ const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: p
 export const screenshot: MethodOf<"render.screenshot"> = defineMethod({
   id: "render.screenshot",
   summary:
-    'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
+    'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. The messages of screen.print show only with messages true. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   writeParams: ["path"],
   params: schema.object({
@@ -306,6 +315,8 @@ export const screenshot: MethodOf<"render.screenshot"> = defineMethod({
     ...windowParam,
     /** `preview` also returns the image, scaled down, in the result. */
     inline: schema.optional(schema.literal("preview")),
+    /** Also draws the messages screen.print shows; false by default. */
+    messages: schema.optional(schema.boolean()),
   }),
   result: schema.object({
     name: schema.string(),
@@ -345,13 +356,18 @@ export const screenshot: MethodOf<"render.screenshot"> = defineMethod({
           ? `frame-${frame}`
           : `frame-${frame}-${window.id}`);
     const path = params.path ?? ownedPath(".icicle/out", name, "name");
-    const { width, height, data } = await captured(state, window, async (capture) => {
-      // A View onto an image renders into that image's texture, which the capture renders again too.
-      const texture = view && view.window === undefined ? view.target : capture;
-      const region = view?.viewport ?? ([0, 0, capture.width, capture.height] as const);
-      const [, , width, height] = region;
-      return { width, height, data: await state.session.readTexture(texture, region) };
-    });
+    const { width, height, data } = await captured(
+      state,
+      window,
+      async (capture) => {
+        // A View onto an image renders into that image's texture, which the capture renders again too.
+        const texture = view && view.window === undefined ? view.target : capture;
+        const region = view?.viewport ?? ([0, 0, capture.width, capture.height] as const);
+        const [, , width, height] = region;
+        return { width, height, data: await state.session.readTexture(texture, region) };
+      },
+      params,
+    );
     await host.writeImage(path, { width, height, data });
     const pixels = width * height;
     const meanColor = [0, 1, 2, 3].map((c) => {

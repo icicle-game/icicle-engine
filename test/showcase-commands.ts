@@ -31,12 +31,26 @@ const colors = (png: Uint8Array) => {
   return seen.size;
 };
 
+/** How many pixels near the top left of a PNG are as white as a screen message's text. */
+const whites = (png: Uint8Array) => {
+  const { data, channels, width } = decode(png);
+  let n = 0;
+  for (let y = 8; y < 28; y++) {
+    for (let x = 8; x < 150; x++) {
+      const at = (y * width + x) * channels;
+      if (data.slice(at, at + 3).every((v) => v > 230)) n++;
+    }
+  }
+  return n;
+};
+
 /**
  * Starts the showcase's dev server from its own Vite config, as `pnpm --filter
  * @icicle-engine/example-showcase dev` does, opens its page, and once its App runs calls
  * `app.info`, `app.pause`, `world.mutate_components` and, once the App redrew the edit,
- * `render.screenshot` through the Relay.
- * Returns each call's exit code and result, and the colors of the file the screenshot wrote.
+ * `render.screenshot` through the Relay, the second time with its screen messages.
+ * Returns each call's exit code and result, the colors of the file the screenshot wrote, and the
+ * white pixels the messages added to it.
  */
 export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
   const cacheDir = await mkdtemp(join(tmpdir(), "icicle-vite-"));
@@ -78,8 +92,12 @@ export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
     const shot = await rpc(url, "render.screenshot", { name: "browser" });
     const file = join(root, String(shot.out.path));
     const written = colors(await readFile(file));
+    const plain = whites(await readFile(file));
+    await rpc(url, "render.screenshot", { name: "browser", messages: true });
+    const printed = whites(await readFile(file)) - plain;
     await rm(file);
-    return { status: await page.textContent("#status"), info, pause, mutate, shot, written };
+    const status = await page.textContent("#status");
+    return { status, info, pause, mutate, shot, written, printed };
   } finally {
     await page.close();
     await server.close();
@@ -91,7 +109,8 @@ export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
  * Builds the showcase with `vite build` and `icicle bake`, as its build script does, serves the
  * output from a plain static server that sends
  * the cross-origin isolation headers, and returns the page's status line, once its App has its
- * Assets resident, and how many colors its canvas shows.
+ * Assets resident, how many colors its canvas shows, and how many white pixels where its screen
+ * message goes.
  */
 export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
   const cacheDir = await mkdtemp(join(tmpdir(), "icicle-vite-"));
@@ -133,12 +152,14 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
       )
       .catch(() => {});
     const status = await page.textContent("#status");
-    let canvas = 0;
-    for (let tries = 0; tries < 10 && canvas < 100; tries++) {
+    let [canvas, printed] = [0, 0];
+    for (let tries = 0; tries < 10 && (canvas < 100 || printed < 20); tries++) {
       await page.waitForTimeout(1000);
-      canvas = colors(await page.locator("#view").screenshot());
+      const shown = await page.locator("#view").screenshot();
+      canvas = colors(shown);
+      printed = whites(shown);
     }
-    return { status, canvas };
+    return { status, canvas, printed };
   } finally {
     await page.close();
     await server.close();

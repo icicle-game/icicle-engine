@@ -115,20 +115,34 @@ test("the Stats button at Game's top right shows the Play App's frame rate and G
   );
   await h.run("play.toggle");
   await h.frames(3);
-  const hud = () => h.tree.findKey("game-stats")?.node.children?.map((n) => n.text?.content);
+  const play = h.endpoint("play");
+  const hud = async () =>
+    (await play.call("screen.read", {})).messages.filter((m) => m.key === "editor.game.stats");
   const stats = await h.find("button", "Show Stats");
   expect(stats.states).not.toContain("checked");
-  expect(hud()).toBeUndefined();
+  expect(await hud()).toEqual([]);
 
   await h.click(stats);
   await h.frames(3);
   expect((await h.find("button", "Show Stats")).states).toContain("checked");
-  expect(hud()).toEqual(["50 fps · 20.0 ms", "GPU 9.8 ms"]);
+  expect(await hud()).toMatchObject([
+    { window: "main", text: "50 fps · 20.0 ms\nGPU 9.8 ms", remaining: null },
+  ]);
+  expect(
+    h.sent.find(
+      (m) =>
+        m.method === "render.set_screen_layout" && m.appId === "play" && m.params.window === "main",
+    )?.params,
+  ).toEqual({
+    window: "main",
+    scale: 1,
+    inset: { top: 8 + 32 + 8 },
+  });
   expect(h.sent.filter((m) => m.method === "render.frame_stats").at(-1)?.appId).toBe("play");
 
   await h.run("game.toggle-stats");
   await h.frames(2);
-  expect(hud()).toBeUndefined();
+  expect(await hud()).toEqual([]);
 });
 
 test("with play.focusGameView off Play leaves the Viewport in front, and play.toggle-focus-game-view writes the setting", async () => {

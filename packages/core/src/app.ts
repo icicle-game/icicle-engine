@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
 import type { JsonObject } from "./component.ts";
-import { FramePacing, RedrawRequest } from "./driver.ts";
+import { FramePacing, pausedOf, RedrawRequest } from "./driver.ts";
 import {
   builtInExecutor,
   createScheduleRuns,
@@ -64,6 +64,7 @@ import {
   Startup,
   Update,
 } from "./schedule.ts";
+import { createScreen, ScreenMessages } from "./screen.ts";
 import { resourceCursor, SystemKind } from "./system.ts";
 import { createTaskPool, type TaskPool, type TaskWorkerLifeline } from "./task-pool.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
@@ -165,6 +166,7 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
     FramePacing,
     StepNumber,
     RedrawRequest,
+    ScreenMessages,
     ChildOf,
     SceneId,
     AssetsResource,
@@ -279,6 +281,15 @@ export function createApp(options: AppOptions): App {
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
   const now = host.now?.bind(host);
+  const screen = createScreen({
+    now,
+    driven: () => pausedOf(app) !== undefined,
+    realTime: () => (edit ? pausedOf(app) !== undefined : pausedOf(app) === true),
+    changed: () => {
+      if (!stepping) world.resource(RedrawRequest)?.request();
+    },
+  });
+  world.insertResource(ScreenMessages, screen);
   const collectProfile = now !== undefined && options.profile !== false;
   let profile: StepProfile = { spans: [], schedules: [] };
   // shortcut: keeps the last 300 Steps; raise it if a panel needs more history.
@@ -287,6 +298,7 @@ export function createApp(options: AppOptions): App {
   const runs = createScheduleRuns(world, schedules, {
     edit,
     log,
+    screen,
     now,
     ms: () => systemMs,
     kind: () => executor.kind,
@@ -398,6 +410,7 @@ export function createApp(options: AppOptions): App {
       () => executor.dispose(),
       () => pool?.terminate(),
       () => assets.dispose(),
+      () => screen.dispose(),
     ];
     started.length = 0;
     const errors: unknown[] = [];
@@ -420,7 +433,7 @@ export function createApp(options: AppOptions): App {
     return disposing;
   }
 
-  return {
+  const app: App = {
     mode,
     // getRandomValues, unlike randomUUID, works outside a secure context too.
     instance: Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
@@ -488,6 +501,7 @@ export function createApp(options: AppOptions): App {
       const startMs = frame && now ? now() : 0;
       let entry: Optional<StepProfileEntry>;
       try {
+        screen.step(edit ? 0 : dt);
         // Time is World state, so Edit Mode never moves it.
         if (!edit) {
           time.dt = dt;
@@ -573,6 +587,7 @@ export function createApp(options: AppOptions): App {
     registryReport: () => registryReport,
     scheduleReport: () => report,
   };
+  return app;
 }
 
 /** Picks the Executor before the Plugins resolve; throws AppBuildError when the Parallel Executor is asked for and cannot run. */

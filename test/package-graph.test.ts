@@ -8,7 +8,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   types: [],
   core: ["types"],
   gpu: ["types"],
-  render: ["core", "gpu"],
+  render: ["core", "gpu", "text"],
   ui: ["core", "gpu", "render", "text"],
   editor: ["core", "ui"],
   text: ["core"],

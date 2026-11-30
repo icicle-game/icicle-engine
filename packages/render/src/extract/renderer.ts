@@ -20,6 +20,7 @@ import type {
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
 import type { CameraView } from "./camera.ts";
+import type { ScreenLayouts, ScreenOverlay } from "./screen-overlay.ts";
 import { knownWindow, viewsOf } from "./views.ts";
 
 export type WindowSize = { width: number; height: number };
@@ -81,6 +82,8 @@ export interface RendererState {
   /** Destroys the Render Graph, when a frame built it, and then the GPU Session. */
   dispose(): void;
   readonly features: readonly string[];
+  readonly screen: ScreenOverlay;
+  readonly screenLayouts: ScreenLayouts;
 }
 
 export const states: WeakMap<Renderer, RendererState> = new WeakMap();

@@ -107,6 +107,19 @@ export interface GridSettings {
   readonly subdivisions?: Optional<number>;
 }
 
+/** Where a Window's screen messages go. */
+export interface ScreenLayout {
+  /** Device pixels per logical pixel; those of the display the Window is on by default. */
+  readonly scale?: Optional<number>;
+  /** Logical pixels inside each edge, 8 by default. */
+  readonly inset?: Optional<{
+    readonly top?: Optional<number>;
+    readonly right?: Optional<number>;
+    readonly bottom?: Optional<number>;
+    readonly left?: Optional<number>;
+  }>;
+}
+
 /** What `render.screenshot` wrote, and statistics of its pixels. */
 export interface Screenshot {
   readonly name: string;
@@ -432,6 +445,7 @@ declare module "@icicle-engine/core/protocol-client" {
         view?: Optional<string>;
         window?: Optional<string>;
         inline?: Optional<"preview">;
+        messages?: Optional<boolean>;
       };
       result: Screenshot;
     };
@@ -469,6 +483,10 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.set_path": { params: RenderPathData; result: RenderPathData };
     "render.set_window_size": {
       params: { width: number; height: number; window?: Optional<string> };
+      result: Record<never, never>;
+    };
+    "render.set_screen_layout": {
+      params: ScreenLayout & { window?: Optional<string> };
       result: Record<never, never>;
     };
     "render.set_enabled": {

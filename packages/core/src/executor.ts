@@ -4,6 +4,7 @@ import type { StepProfile, StepProfileSpan } from "./protocol-client.ts";
 import { MAX_TICK_AGE, type Slice } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
 import type { FrozenSchedule } from "./schedule.ts";
+import type { ScreenPrinter } from "./screen.ts";
 import { type Access, type BoundParams, bindParams, conflicts, type System } from "./system.ts";
 import type { TaskPool, TaskSlice } from "./task-pool.ts";
 import type { World, WorldData } from "./world.ts";
@@ -134,6 +135,7 @@ export interface ScheduleRunOptions {
   /** Only Systems that run in Edit Mode run. */
   readonly edit: boolean;
   readonly log: Log;
+  readonly screen: ScreenPrinter;
   readonly now: Optional<() => number>;
   /** Where System Runs add their milliseconds. */
   readonly ms: () => Record<string, number>;
@@ -407,13 +409,18 @@ class Schedule implements ScheduleRun {
     this.flushLogs();
     for (const { params } of this.all) params.commands.length = 0;
   }
-  /** Writes the log records buffered so far by position, Slice, record, and forgets them. */
+  /** Writes the log records and screen prints buffered so far by position, Slice, record, and forgets them. */
   flushLogs(): void {
     for (const { id, params, results } of this.all) {
       // Results not handed back are what Workers delivered before the Step failed; flatMap skips
       // the Slices they did not.
       for (const records of [...params.logs, ...results.flatMap((r) => [r.logs])]) {
-        for (const [level, msg, data] of records) this.options.log.write(level, id, msg, data);
+        const { log, screen } = this.options;
+        for (const record of records) {
+          if (record[0] === "print") screen.print(record[1], record[2]);
+          else if (record[0] === "clear") screen.clear(record[1]);
+          else log.write(record[0], id, record[1], record[2]);
+        }
       }
       params.logs.length = 0;
     }

@@ -288,6 +288,10 @@ _Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 
+**Screen Message**:
+打在 App 的 Window 画面上的一行字，有寿命，可按 key 原位替换；System、Game 代码和协议客户端都能打，属于机器状态，不属于 World。
+_Avoid_: Toast（那是 Editor 界面的提示）, Log Record（那是日志）, HUD text, Print（那是动作）, Overlay
+
 **Ground Grid**:
 按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
 _Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw

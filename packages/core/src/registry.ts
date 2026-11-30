@@ -298,6 +298,7 @@ export const reservedNamespaces: readonly string[] = [
   "schedule",
   "scene",
   "log",
+  "screen",
   "perf",
   "render",
   "gi",

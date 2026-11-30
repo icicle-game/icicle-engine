@@ -33,6 +33,7 @@ const FakeRender = definePlugin({
         view: schema.optional(schema.string()),
         window: schema.optional(schema.string()),
         inline: schema.optional(schema.enum("preview")),
+        messages: schema.optional(schema.boolean()),
       }),
       result: schema.raw<InspectionMethods["render.screenshot"]["result"]>({}),
       async handle({ name = "", path = "" }, app) {

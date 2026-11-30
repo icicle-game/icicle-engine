@@ -50,6 +50,7 @@ import {
   type Vec3,
   viewOverride,
 } from "./camera.ts";
+import { COMPASS, createFrameStats, screenLayout } from "./frame-stats.ts";
 import {
   type Affine,
   applyChange,
@@ -250,87 +251,6 @@ interface Picked {
 }
 
 /**
- * A Game App's frame rate, the milliseconds a frame takes at it, the CPU time of its Steps and its
- * GPU time, each when known.
- */
-export interface FrameStats {
-  readonly fps: number;
-  readonly ms: number;
-  readonly cpu: Optional<number>;
-  readonly gpu: Optional<number>;
-}
-
-/**
- * Reads a Game App's frame stats with `render.frame_stats`, and the mean wall time of its Steps
- * since the last read with `perf.profiles`; nothing when the App does not answer.
- */
-export function frameStatsReader(call: Call): () => Promise<Optional<FrameStats>> {
-  let since: Optional<number>;
-  let cpu: Optional<number>;
-  return async () => {
-    const [read, steps] = await Promise.all([
-      call("render.frame_stats").catch(() => undefined),
-      call("perf.profiles", { ...(since !== undefined && { since }), limit: 120 }).catch(
-        () => undefined,
-      ),
-    ]);
-    if (steps) {
-      const { profiles } = steps;
-      if (profiles.length > 0) cpu = profiles.reduce((n, p) => n + p.wallMs, 0) / profiles.length;
-      // The cursor as given also follows a new App, whose Steps count from 0 again.
-      since = steps.cursor;
-    }
-    if (!read) return undefined;
-    return {
-      fps: read.completedFps,
-      ms: read.completedFps > 0 ? 1000 / read.completedFps : 0,
-      cpu,
-      gpu: read.gpuFrameMs,
-    };
-  };
-}
-
-/** The stats HUD at a picture's bottom left: the frame, and the CPU and GPU time unless it is `short`. */
-export function statsPanel(
-  { t, msg }: BuildContext,
-  key: string,
-  stats: FrameStats,
-  short: boolean,
-): UiNode {
-  const lines = [
-    stats.fps > 0
-      ? msg.viewport.statsFrame({ fps: stats.fps, ms: stats.ms })
-      : msg.viewport.statsIdle,
-  ];
-  if (stats.fps > 0 && stats.cpu !== undefined && !short)
-    lines.push(msg.viewport.statsCpu({ ms: stats.cpu }));
-  if (stats.fps > 0 && stats.gpu !== undefined && !short)
-    lines.push(msg.viewport.statsGpu({ ms: stats.gpu }));
-  return {
-    key,
-    pointerEvents: "none",
-    style: {
-      position: "absolute",
-      left: 8,
-      bottom: 8,
-      padding: [6, 8],
-      radius: t.radius.sm,
-      background: t.color.viewport.chrome,
-      backdropBlur: t.blur.viewportChrome,
-      color: t.color.text.primary,
-      flexDirection: "column",
-    },
-    children: lines.map((content, i) => ({
-      key: i,
-      text: {
-        content,
-        style: textStyle(t.type.mono),
-      },
-    })),
-  };
-}
-
-/**
  * The Viewport: a cell per Window of the edited App, the Editor's own camera for each, picking,
  * the highlight layers and ground grid, and the floating tool groups over the picture.
  */
@@ -398,11 +318,12 @@ export function createViewport(options: ViewportOptions) {
   /** The Scene Instance a double-click drilled into, whose Entities a click then selects as they are. */
   let drilled: Optional<number>;
   let picking = false;
-  let stats: Optional<FrameStats>;
-  let statsAt = -Infinity;
+  const mainStats = createFrameStats(main, "editor.viewport.stats");
+  const gameStats = createFrameStats(game, "editor.viewport.stats");
+  /** The language the Viewport was last built in. */
+  let msg: Optional<Messages>;
   /** Counts the Apps shown, so a read of one before is dropped. */
   let reads = 0;
-  let readStats = frameStatsReader(call);
   /** The size class of the focused cell last laid out. */
   let fold = { narrow: 0, short: false };
   /** The edited App's cells while playing, which Stop puts back. */
@@ -467,9 +388,6 @@ export function createViewport(options: ViewportOptions) {
     lastHover = "";
     click = undefined;
     drilled = undefined;
-    stats = undefined;
-    statsAt = -Infinity;
-    readStats = frameStatsReader(call);
   }
   for (const shown of [main, game]) {
     shown.onReplaced(() => {
@@ -906,13 +824,16 @@ export function createViewport(options: ViewportOptions) {
     options.requestFrame();
   }
 
-  async function pollStats(now: number) {
-    if (!show.stats || now - statsAt < STATS_MS) return;
-    statsAt = now;
-    const next = await readStats();
-    if (!next || JSON.stringify(next) === JSON.stringify(stats)) return;
-    stats = next;
-    options.rebuild();
+  /** Prints the frame stats in the focused cell of the App shown, and in no other App. */
+  function printStats(now: number) {
+    for (const [of, stats] of [
+      [main, mainStats],
+      [game, gameStats],
+    ] as const) {
+      const window = windowOf(focused);
+      if (of !== app || !show.stats || !msg || !has(of, window)) stats.hide();
+      else stats.frame(now, { window, short: fold.short, msg });
+    }
   }
 
   /** Moves the flying camera by the keys held, WASD across and along, Q and E down and up. */
@@ -996,6 +917,11 @@ export function createViewport(options: ViewportOptions) {
         });
       }
       app.sync(`mode:${window}`, "render.set_view_mode", { window, mode: cell.mode });
+      app.sync(
+        `screen:${window}`,
+        "render.set_screen_layout",
+        screenLayout(t, s.tree.scale, window, COMPASS),
+      );
       app.sync(`grid:${window}`, "render.set_grid", {
         window,
         grid: show.grid ? { plane: "xz" } : null,
@@ -1272,15 +1198,11 @@ export function createViewport(options: ViewportOptions) {
     ];
   }
 
-  function statsHud(ctx: BuildContext): UiNode[] {
-    return show.stats && stats ? [statsPanel(ctx, "stats", stats, fold.short)] : [];
-  }
-
   /** The axis compass: positive axes solid with their letter, negative hollow; a click looks along one. */
   function compass({ msg }: BuildContext, camera: Optional<EditorCamera>): UiNode[] {
     const t = tokens();
     if (!camera) return [];
-    const size = fold.short ? 48 : 64;
+    const size = fold.short ? 48 : COMPASS;
     const c = size / 2;
     const r = c - 10;
     const f = forwardOf(camera);
@@ -1413,7 +1335,7 @@ export function createViewport(options: ViewportOptions) {
               ]),
         ],
       });
-      overlays.push(...statsHud(ctx), ...compass(ctx, cell.camera));
+      overlays.push(...compass(ctx, cell.camera));
       if (gesture?.kind === "fly" && gesture.cell === i) {
         overlays.push({
           key: "fly-hint",
@@ -1707,7 +1629,6 @@ export function createViewport(options: ViewportOptions) {
         const on = table[flag] ?? true;
         if (changed(flag) && typeof on === "boolean") show[flag] = on;
       }
-      if (changed("stats")) statsAt = -Infinity;
       const mode = table.viewMode ?? "lit";
       if (changed("viewMode") && typeof mode === "string" && mode in VIEW_MODES) {
         defaultMode = mode as ViewMode;
@@ -1755,7 +1676,7 @@ export function createViewport(options: ViewportOptions) {
       if (!gesture && !grab) void pickHover();
       void readSelected();
       pump();
-      void pollStats(now);
+      printStats(now);
       if (!cells[0]?.camera) void readMain(now);
       syncRender();
     },
@@ -1793,6 +1714,7 @@ export function createViewport(options: ViewportOptions) {
     build(ctx: BuildContext): UiNode {
       follow();
       theme = ctx.t;
+      msg = ctx.msg;
       const shown = windows().map((_, i) => cellUi(ctx, i));
       const gap = ctx.t.size.island.gap;
       const row = (children: UiNode[], key: string): UiNode => ({
@@ -2065,7 +1987,6 @@ export function createViewport(options: ViewportOptions) {
           run(_ctx, { visible }: { visible?: Optional<boolean> }) {
             show[flag] = visible ?? !show[flag];
             remember(flag, show[flag]);
-            if (flag === "stats") statsAt = -Infinity;
             options.rebuild();
           },
         });

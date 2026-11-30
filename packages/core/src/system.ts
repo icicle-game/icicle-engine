@@ -23,6 +23,7 @@ import {
 } from "./registry.ts";
 import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
 import type { Schedule } from "./schedule.ts";
+import type { ScreenPrinter, ScreenPrintOptions } from "./screen.ts";
 import type { Column, World, WorldData } from "./world.ts";
 
 /** Reads, or with `write` writes, one Resource. */
@@ -71,6 +72,14 @@ export type Logger = {
   readonly [L in LogLevel]: (msg: string, data?: JsonValue) => void;
 };
 
+/**
+ * Prints over the picture of the App's Windows. Prints reach the screen as log records reach the
+ * log, whichever thread made them first.
+ */
+export interface ScreenParam {
+  readonly type: "screen";
+}
+
 /** Reads the Hierarchy, which changes only at Sync Points, so any thread may read it. */
 export interface HierarchyParam {
   readonly type: "hierarchy";
@@ -98,6 +107,7 @@ export type Param =
   | CommandsParam
   | MessagesParam
   | LogParam
+  | ScreenParam
   | HierarchyParam
   | AssetDataParam;
 export type Params = Readonly<Record<string, Param>>;
@@ -114,6 +124,7 @@ export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> =>
 });
 export const world = (): WorldParam => ({ type: "world" });
 export const logger = (): LogParam => ({ type: "log" });
+export const screen = (): ScreenParam => ({ type: "screen" });
 export const hierarchy = (): HierarchyParam => ({ type: "hierarchy" });
 export function assetData<T>(kind: AssetKind<T>): AssetDataParam<T> {
   if (!kind.encode) {
@@ -154,11 +165,13 @@ type ParamValue<P> =
               : MessageReader<M>
             : P extends LogParam
               ? Logger
-              : P extends HierarchyParam
-                ? Hierarchy
-                : P extends AssetDataParam<infer T>
-                  ? AssetData<T>
-                  : never;
+              : P extends ScreenParam
+                ? ScreenPrinter
+                : P extends HierarchyParam
+                  ? Hierarchy
+                  : P extends AssetDataParam<infer T>
+                    ? AssetData<T>
+                    : never;
 
 export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
 
@@ -344,12 +357,16 @@ export interface BoundParams {
   values(slice?: Slice): ParamValues<Params>;
   /** The run's Commands in replay order; the Sync Point empties them. */
   readonly commands: CommandBuffer[];
-  /** The run's log records, one list for each `values` call, in order. */
+  /** The run's log records and screen prints, one list for each `values` call, in order. */
   readonly logs: LogRecords[];
 }
 
-/** Log records of one Slice, or of an unsliced System Run, in the order written. */
-export type LogRecords = (readonly [LogLevel, string, JsonValue?])[];
+/** Log records and screen prints of one Slice, or of an unsliced System Run, in the order written. */
+export type LogRecords = (
+  | readonly [LogLevel, string, JsonValue?]
+  | readonly ["print", string, ScreenPrintOptions?]
+  | readonly ["clear", string?]
+)[];
 
 /** The sequence numbers [from, to) of the Messages a reader sees in a run. */
 export type Window = readonly [number, number];
@@ -367,6 +384,7 @@ export function bindParams(
   const commands: CommandBuffer[] = [];
   const logs: LogRecords[] = [];
   const logParams: string[] = [];
+  const screenParams: string[] = [];
   /** Each Message reader's cursor, the window its run reads, and whether it was iterated. */
   const readers = new Map<
     string,
@@ -394,6 +412,7 @@ export function bindParams(
         };
       }
     } else if (p.type === "log") logParams.push(name);
+    else if (p.type === "screen") screenParams.push(name);
     else if (p.type === "hierarchy")
       values[name] = {
         children: w.children,
@@ -450,7 +469,7 @@ export function bindParams(
         commands.push(buffer);
         values[name] = buffer;
       }
-      if (logParams.length > 0) {
+      if (logParams.length + screenParams.length > 0) {
         const records: LogRecords = [];
         logs.push(records);
         const write = (level: LogLevel) => (msg: string, data?: JsonValue) =>
@@ -462,6 +481,12 @@ export function bindParams(
           error: write("error"),
         };
         for (const name of logParams) values[name] = logger;
+        const screen: ScreenPrinter = {
+          print: (text, options) =>
+            void records.push(options === undefined ? ["print", text] : ["print", text, options]),
+          clear: (key) => void records.push(key === undefined ? ["clear"] : ["clear", key]),
+        };
+        for (const name of screenParams) values[name] = screen;
       }
       return values as ParamValues<Params>;
     },

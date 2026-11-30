@@ -196,7 +196,7 @@ TextEngine.layout(content: string | readonly TextSpan[], style: TextStyle, optio
 - 修订 ADR-0056：动态字形图集改为 Text Engine 加本文的 Glyph Atlas，"浏览器与桌面视觉一致"从此在文字上逐字节成立。修订 ADR-0057：原生插件不再链接 FreeType，`font_rasterizer.cpp`、`fnRasterizeGlyph`、`getFontStatus` 与 `isSafeTrustedFontFile` 删除；`icicle editor-shot` 不再需要原生插件就能出真字。
 - ADR-0065（图标体系）与本文一致：图标字体和界面字体一样由 Text Engine 加载，桌面不再走原生 FreeType，浏览器也不再走 `FontFace` + Canvas2D；`HostFontFamily` 已删除，`icon` 是 Text Engine 的字族 id；纯 Node 测试里图标也能画出真字形。图集键为（Instance，glyphId，字号 26.6，0）。
 - ADR-0060 的 `type.*` Token 直接是 `TextStyle` 值；`theme.ts` 里的字号偏移随 Token 化一起消失。
-- 新包 `packages/text`，包图允许边 `text: ["core"]`，`ui` 增加 `text`。`core` 的 Host 接口去掉光栅器，新增可选的 `fontFallback`。
+- 新包 `packages/text`，包图允许边 `text: ["core"]`，`ui` 增加 `text`（`render` 也有，只在第一条 Screen Message 时动态加载，ADR-0070）。`core` 的 Host 接口去掉光栅器，新增可选的 `fontFallback`。
 - 每个 JS realm 启动时要编译一次约 1.2 MB 的 wasm，并把约 5.1 MB 字体拷进 WASM 内存。桌面进程只做一次，各 App 共享；浏览器每个 Worker 各做一次。
 - 改成在非 sRGB 目标上混合以后，旧主题里按线性混合调的半透明值作废；ADR-0060 的 Token 本来就按编码空间混合推导，不受影响。
 - GB2312 以外的繁体字、日文汉字和生僻字：桌面靠系统回退；浏览器与无头宿主画 `.notdef`，并出现在 `ui.fonts.missing` 里。彩色 emoji 不支持，以后需要时再加一页 `rgba8unorm`。

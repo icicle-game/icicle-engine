@@ -138,6 +138,7 @@ async function viewportEditor(
   return { editor, agent, mainClient, tree, sent, of, frame, nodes, find, input };
 }
 
+type Viewport = Awaited<ReturnType<typeof viewportEditor>>;
 const box = ({ rect: { x, y, width, height } }: EditorUiNode) => [x, y, width, height];
 
 test("the Viewport and the status bar read render.view_info of main once between them", async () => {
@@ -682,8 +683,12 @@ test("the View Mode and the ground grid of main's Window follow the Display grou
   expect(label?.node.text?.content).toBe("Wireframe");
 });
 
-test("the stats HUD shows main's frame rate, CPU and GPU time in the mono face until Show Stats hides it", async () => {
-  const { agent, tree, frame } = await viewportEditor({
+/** The Editor's stats as main shows them: each message's lines, and its Window. */
+const statsOf = async ({ mainClient }: Pick<Viewport, "mainClient">) =>
+  (await mainClient.call("screen.read", {})).messages.map((m) => [m.window, ...m.text.split("\n")]);
+
+test("the stats are one screen message of main's Window with its frame rate, CPU and GPU time, until Show Stats clears it", async () => {
+  const editor = await viewportEditor({
     answers: {
       // The CPU time is the mean wall time of the Steps since the last read.
       "perf.profiles": ({ since = 0 }) => ({
@@ -695,13 +700,69 @@ test("the stats HUD shows main's frame rate, CPU and GPU time in the mono face u
       }),
     },
   });
+  const { agent, frame, mainClient } = editor;
   await frame();
-  const lines = () => tree.findKey("stats")?.node.children?.map((n) => n.text?.content) ?? [];
-  expect(lines()).toEqual(["60 fps · 16.7 ms", "CPU 2.0 ms", "GPU 9.8 ms"]);
-  expect(tree.findKey("stats")?.node.children?.[0]?.text?.style?.family).toBe("mono");
+  expect(await statsOf(editor)).toEqual([["main", "60 fps · 16.7 ms", "CPU 2.0 ms", "GPU 9.8 ms"]]);
+  expect((await mainClient.call("screen.read", {})).messages[0]).toMatchObject({
+    key: "editor.viewport.stats",
+    remaining: null,
+  });
   await agent.call("editor.run_command", { id: "viewport.toggle-stats" });
   await frame();
-  expect(tree.findKey("stats")).toBeUndefined();
+  expect(await statsOf(editor)).toEqual([]);
+  // Another client's messages stay.
+  await mainClient.call("screen.print", { text: "mine" });
+  await agent.call("editor.run_command", { id: "viewport.toggle-stats" });
+  await frame();
+  await frame();
+  expect(await statsOf(editor)).toEqual([
+    ["main", expect.any(String), expect.any(String), expect.any(String)],
+    [undefined, "mine"],
+  ]);
+});
+
+test("the stats show in the focused cell alone", async () => {
+  const editor = await viewportEditor();
+  const { agent, find, input, frame, editor: app } = editor;
+  await agent.call("editor.run_command", { id: "viewport.cells", args: { count: 2 } });
+  for (let i = 0; i < 3; i++) await frame();
+  expect((await statsOf(editor)).map(([window]) => window)).toEqual(["main"]);
+  const label = await find("button", "Top · Lit");
+  await input(...click([label.rect.x + 4, label.rect.y + 4]));
+  // The stats are read again a quarter second later.
+  app.step(0.3);
+  for (let i = 0; i < 3; i++) await frame();
+  expect((await statsOf(editor)).map(([window]) => window)).toEqual(["viewport-2"]);
+});
+
+test("the stats of a paused App that only they redraw read Idle and are not printed again", async () => {
+  let fps = 60;
+  const editor = await viewportEditor({
+    answers: {
+      "render.frame_stats": () => ({ completedFps: fps, tier: 2 }),
+      "app.info": () => ({ paused: true }),
+    },
+  });
+  const { of, frame, editor: app } = editor;
+  const read = async () => {
+    app.step(0.3);
+    for (let i = 0; i < 3; i++) await frame();
+    return (await statsOf(editor))[0]?.[1];
+  };
+  // Something else redraws it 60 times a second.
+  expect(await read()).toBe("60 fps · 16.7 ms");
+  fps = 4;
+  expect(await read()).toBe("Idle");
+  const printed = of("screen.print").length;
+  for (fps of [3, 2, 0]) expect(await read()).toBe("Idle");
+  expect(of("screen.print")).toHaveLength(printed);
+});
+
+test("screen messages go below the tool groups and above the compass of each cell", async () => {
+  const { of } = await viewportEditor();
+  expect(of("render.set_screen_layout")).toEqual([
+    { window: "main", scale: 1, inset: { top: 8 + 32 + 8, bottom: 8 + 64 + 8 } },
+  ]);
 });
 
 test("the Upscaler Unavailable marker follows what viewport.upscaling asks of main", async () => {
@@ -824,12 +885,12 @@ test("the Editor reads main's camera again until main has rendered a View of its
   expect((await agent.call("editor.state")).viewports[0]?.camera).not.toBeNull();
 });
 
-test("the stats HUD reads Idle while main renders no frames", async () => {
-  const { tree, frame } = await viewportEditor({
+test("the stats read Idle while main renders no frames", async () => {
+  const editor = await viewportEditor({
     answers: { "render.frame_stats": () => ({ completedFps: 0, tier: 2 }) },
   });
-  await frame();
-  expect(tree.findKey("stats")?.node.children?.map((n) => n.text?.content)).toEqual(["Idle"]);
+  await editor.frame();
+  expect(await statsOf(editor)).toEqual([["main", "Idle"]]);
 });
 
 /** An Editor with the Move tool on a cube at (0, 2, 0), straight ahead of main's camera 5 m away. */

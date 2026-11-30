@@ -16,8 +16,9 @@ declare module "vitest/browser" {
       mutate: Call;
       shot: Call;
       written: number;
+      printed: number;
     }>;
-    runShowcaseBuild(): Promise<{ status: string; canvas: number }>;
+    runShowcaseBuild(): Promise<{ status: string; canvas: number; printed: number }>;
   }
 }
 
@@ -27,7 +28,7 @@ const timeout = 180_000;
 test("7. on the showcase's dev server an agent pauses its browser App, edits it and has the Relay write its screenshot", {
   timeout,
 }, async () => {
-  const { status, info, pause, mutate, shot, written } = await commands.driveShowcaseDev();
+  const { status, info, pause, mutate, shot, written, printed } = await commands.driveShowcaseDev();
   expect(status).toMatch(/^Running: frame \d+, 8 instances, 1 sprites\.$/);
   expect(info).toEqual({
     code: 0,
@@ -53,12 +54,14 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
   expect(shot.out).not.toHaveProperty("stale");
   expect(shot.out).not.toHaveProperty("failedPipelines");
   expect(written).toBeGreaterThan(100);
+  expect(printed).toBeGreaterThan(20);
 });
 
-test("a production build of the showcase runs and draws on a static server with cross-origin isolation", {
+test("a production build of the showcase runs and draws, its screen message too, on a static server with cross-origin isolation", {
   timeout,
 }, async () => {
-  const { status, canvas } = await commands.runShowcaseBuild();
+  const { status, canvas, printed } = await commands.runShowcaseBuild();
   expect(status).toMatch(/^Running: frame \d+, 8 instances, 1 sprites\.$/);
   expect(canvas).toBeGreaterThan(100);
+  expect(printed).toBeGreaterThan(20);
 });

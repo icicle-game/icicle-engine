@@ -8,7 +8,7 @@
 |---|---|---|
 | `core` | App、Plugin、Step、World 与 ECS、Executor 与调度、Time/Rng、Scene、Host 与 Driver 的接口、检查协议的方法注册 | 无 |
 | `gpu` | GPU Session、Capability Tier、Render Graph、Graph Snapshot | 无 |
-| `render` | Extract、Geometry Pool / Instance Pool、Render Path 与 Render Feature（PBR、toon、描边、2D 精灵）、着色器 | `core`、`gpu` |
+| `render` | Extract、Geometry Pool / Instance Pool、Render Path 与 Render Feature（PBR、toon、描边、2D 精灵）、着色器 | `core`、`gpu`；动态加载 `text`（ADR-0070） |
 | `physics-jolt` | Jolt 物理 Plugin | `core` |
 | `host-browser` | Browser Host、实时 Driver、页面侧把 Game 挂到 canvas 的 bootstrap，以及浏览器下各 Worker 的入口文件 | `core` |
 | `host-node` | Node Host（dawn.node、`worker_threads`）、固定步长 Driver、Headless run、截图编码与黄金图像比对，以及 Node 下各 Worker 的入口文件 | `core` |

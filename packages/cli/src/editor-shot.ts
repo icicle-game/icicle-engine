@@ -542,7 +542,7 @@ export const editorShotFlags: Record<
   },
   "hide-stats": {
     type: "boolean",
-    help: "Hides the Viewport's stats HUD, whose frame times differ per shot",
+    help: "Hides the Viewport's frame stats, which differ per shot",
   },
 };
 
@@ -570,7 +570,7 @@ interface ShotOptions {
    * `<theme>-<state>@<scale>x.png`.
    */
   readonly scales?: Optional<readonly number[]>;
-  /** Hides the Viewport's stats HUD, whose live frame times differ from shot to shot. */
+  /** Hides the Viewport's frame stats, which differ from shot to shot. */
   readonly hideStats?: Optional<boolean>;
 }
 

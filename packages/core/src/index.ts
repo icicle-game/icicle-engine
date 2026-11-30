@@ -278,6 +278,8 @@ export {
   type RpcNotify,
   type SceneInstanceState,
   type ScheduleProfile,
+  type ScreenColor,
+  type ScreenMessage,
   type Send,
   type StepProfile,
   type StepProfileEntry,
@@ -384,6 +386,7 @@ export {
   Update,
 } from "./schedule.ts";
 export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.ts";
+export { ScreenMessages, type ScreenPrinter, type ScreenPrintOptions } from "./screen.ts";
 export { SpringChain, SpringCollider, SpringColliderWorld, SpringJoint } from "./spring-bone.ts";
 export {
   type Access,
@@ -412,11 +415,13 @@ export {
   readMessages,
   res,
   resMut,
+  type ScreenParam,
   type StandaloneSystemSpec,
   type System,
   SystemKind,
   type SystemSet,
   SystemSetKind,
+  screen,
   type WorldParam,
   world,
   writeMessages,

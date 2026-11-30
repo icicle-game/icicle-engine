@@ -151,6 +151,27 @@ export interface InspectionMethods {
     /** `cursor` is where the next read continues. */
     result: { records: LogRecord[]; cursor: number };
   };
+  "screen.print": {
+    params: {
+      text: string;
+      /** A message with the same key is replaced in place. */
+      key?: Optional<string>;
+      /** Seconds, 2 by default; 0 until the next Step, null until replaced or cleared. */
+      duration?: Optional<Nullable<number>>;
+      /** White by default. */
+      color?: Optional<ScreenColor>;
+      /** The Window it shows in; every Window by default. */
+      window?: Optional<string>;
+    };
+    result: Record<never, never>;
+  };
+  "screen.clear": {
+    /** The message to remove; every message by default. */
+    params: { key?: Optional<string> };
+    result: { cleared: number };
+  };
+  /** Top first. */
+  "screen.read": { params: Record<never, never>; result: { messages: ScreenMessage[] } };
   "perf.read": {
     /** Counters to read; all by default. */
     params: { names?: Optional<string[]> };
@@ -1012,6 +1033,20 @@ export interface ScheduleReport {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 /** One log record; it has no wall time, so the same inputs give the same log. */
+/** sRGB, each 0 to 1. */
+export type ScreenColor = readonly [r: number, g: number, b: number];
+
+/** A text shown over the picture of the App's Windows. */
+export interface ScreenMessage {
+  readonly key?: Optional<string>;
+  readonly text: string;
+  readonly color: ScreenColor;
+  /** The Window it shows in; every Window when absent. */
+  readonly window?: Optional<string>;
+  /** Seconds it still shows; null until it is replaced or cleared. */
+  readonly remaining: Nullable<number>;
+}
+
 export interface LogRecord {
   /** Steps run before it was written. */
   readonly frame: number;

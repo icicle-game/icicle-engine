@@ -1,12 +1,13 @@
 import { type Optional, schema } from "@icicle-engine/core";
 import { icon, type UiNode, type UiSurface } from "@icicle-engine/ui";
-import { type AppSession, STATS_MS } from "./app-session.ts";
+import type { AppSession } from "./app-session.ts";
 import type { BuildContext } from "./build-context.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
 import { chromeButton, chromeGroup, emptyState, textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import type { PlayState } from "./play.ts";
-import { type FrameStats, frameStatsReader, playEdge, statsPanel } from "./viewport/viewport.ts";
+import { createFrameStats, screenLayout } from "./viewport/frame-stats.ts";
+import { playEdge } from "./viewport/viewport.ts";
 
 /** The sizes the Game's Window takes: the box it shows in, an aspect fitted in it, or fixed pixels. */
 export const GAME_SIZES = ["free", "16:9", "16:10", "4:3", "1920x1080", "1280x720"] as const;
@@ -72,9 +73,9 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
   let box = { width: 0, height: 0 };
   let polled = Number.NEGATIVE_INFINITY;
   let showStats = false;
-  let stats: Optional<FrameStats>;
-  let statsAt = Number.NEGATIVE_INFINITY;
-  const readStats = frameStatsReader(game.call);
+  const stats = createFrameStats(game, "editor.game.stats");
+  /** What the Panel was last built with. */
+  let built: Optional<BuildContext>;
   let registry: Optional<CommandRegistry>;
   const run = (id: string) => void registry?.run(id, undefined, "button", true);
 
@@ -150,6 +151,7 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
       const state = play();
       if (state === "stopped") return empty(ctx);
       const { t, msg } = ctx;
+      built = ctx;
       const [width, height] = fit().picture;
       return {
         key: "game",
@@ -180,8 +182,6 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
               ...playEdge(t, state),
             },
             onPointerDown: () => handInput(),
-            children:
-              showStats && stats ? [statsPanel(ctx, "game-stats", stats, height < 400)] : [],
           },
           {
             key: "top-left",
@@ -261,16 +261,18 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
         box = { width: area.width, height: area.height };
         rebuild();
       }
-      const [width, height] = fit().window;
+      const {
+        window: [width, height],
+        picture,
+      } = fit();
       if (area && width > 0 && height > 0)
         game.sync("size:main", "render.set_window_size", { window: "main", width, height });
-      if (showStats && now - statsAt >= STATS_MS) {
-        statsAt = now;
-        void readStats().then((next) => {
-          if (!next || JSON.stringify(next) === JSON.stringify(stats)) return;
-          stats = next;
-          rebuild();
-        });
+      if (built) {
+        const ratio = (surface()?.tree.scale ?? 1) / scale;
+        game.sync("screen:main", "render.set_screen_layout", screenLayout(built.t, ratio, "main"));
+        const { msg } = built;
+        if (showStats) stats.frame(now, { window: "main", short: picture[1] < 400, msg });
+        else stats.hide();
       }
       if (!inputToGame || now - polled < FOCUS_MS) return;
       polled = now;
@@ -313,7 +315,6 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
         checked: () => showStats,
         run(_ctx, { visible }: { visible?: Optional<boolean> }) {
           showStats = visible ?? !showStats;
-          statsAt = Number.NEGATIVE_INFINITY;
           rebuild();
           return undefined;
         },

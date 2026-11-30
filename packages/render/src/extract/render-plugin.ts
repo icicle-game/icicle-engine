@@ -78,6 +78,12 @@ import {
   windowOf,
 } from "./renderer.ts";
 import { defaultLighting, SceneLighting } from "./scene-lighting.ts";
+import {
+  createScreenOverlay,
+  createScreenText,
+  type ScreenLayouts,
+  setScreenLayout,
+} from "./screen-overlay.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
 import { viewModeFeature } from "./view-mode-feature.ts";
 import {
@@ -212,6 +218,13 @@ const renderFrame = defineSystem({
       // A Redraw keeps the Step's number, so it would keep a duplicate GPU Frame Profile under it.
       step: advances ? world.resource(StepNumber)?.value : undefined,
     });
+    state.screen.draw(
+      [...state.windows.values()].flatMap((window) => {
+        const { target } = window;
+        const rendered = views.views.some((v) => v.target === target);
+        return target ? [{ window, target, rendered }] : [];
+      }),
+    );
     for (const w of state.windows.values()) {
       if (w.target) w.presented?.present?.();
     }
@@ -328,6 +341,7 @@ const removeWindow = defineMethod({
     window.presented?.unconfigure();
     window.own?.destroy();
     state.windows.delete(id);
+    state.screenLayouts.delete(id);
     viewsOf(app).removeWindow(id);
     return {};
   },
@@ -571,6 +585,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         create: ({ session }) => compositeFeature(session),
       }),
       setWindowSize,
+      setScreenLayout,
       setEnabled,
       addWindow,
       removeWindow,
@@ -622,6 +637,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const windows = new Map([["main", newWindow("main", size, presented)]]);
     // shortcut: keeps the last 300 frames; raise it if a panel needs more history.
     const gpuProfiles: GpuProfileLog = { passTiming: false, kept: createFeed(300) };
+    const screenLayouts: ScreenLayouts = new Map();
+    const screenText = createScreenText(world, host, (message) =>
+      notices.push(["warn", `Screen messages are not drawn: ${message}`]),
+    );
+    stopText.set(world, screenText.dispose);
     let current: RendererState;
 
     /** The Renderer and its internal state for a new GPU Session, its Render Graph built by its first frame. */
@@ -756,6 +776,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           session.dispose();
         },
         features: features.map((f) => f.id),
+        screen: createScreenOverlay(session, world, screenText, screenLayouts),
+        screenLayouts,
       };
       states.set(opened, state);
       // The whole render side is made again on a new device; the World never notices.
@@ -813,11 +835,14 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   },
   dispose({ world }) {
     disposed.add(world);
+    stopText.get(world)?.();
     const renderer = world.resource(Renderer);
     if (renderer) stateOf(renderer).dispose();
   },
 });
 
+/** What stops each World's screen messages from following the Text Engine. */
+const stopText = new WeakMap<World, () => void>();
 /** Worlds whose App was disposed, so their device's loss is no reason to rebuild. */
 const disposed = new WeakSet<World>();
 /** Devices that were lost. */
