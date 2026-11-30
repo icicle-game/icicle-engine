@@ -1,10 +1,10 @@
 import type { Optional } from "@icicle-engine/core";
-import type {
-  Access,
-  GpuSession,
-  GraphBuilder,
-  GraphTexture,
-  ShaderSource,
+import {
+  type Access,
+  type GpuSession,
+  type GraphBuilder,
+  type GraphTexture,
+  rawShader,
 } from "@icicle-engine/gpu";
 
 const easuCode = /* wgsl */ `
@@ -235,22 +235,17 @@ fn rcas(
 }
 `;
 
-function sourceOf(module: string, code: string): ShaderSource {
-  return {
-    code,
-    locate: (offset) => {
-      const before = code.slice(0, offset);
-      return {
-        module,
-        line: before.split("\n").length,
-        column: offset - before.lastIndexOf("\n"),
-      };
-    },
-  };
-}
+const easuShader = rawShader("icicle.upscale.easu", easuCode);
+const rcasShader = rawShader("icicle.upscale.rcas", rcasCode);
 
-const easuShader = sourceOf("icicle.upscale.easu", easuCode);
-const rcasShader = sourceOf("icicle.upscale.rcas", rcasCode);
+/** The EASU shader's uniforms. */
+function easuParams(
+  [rw, rh]: readonly [number, number],
+  [dw, dh]: readonly [number, number],
+): Float32Array<ArrayBuffer> {
+  const texel = (n: number) => 1 / Math.max(1, n);
+  return new Float32Array([rw, rh, dw, dh, texel(rw), texel(rh), texel(dw), texel(dh)]);
+}
 
 /** Pure WGSL RCAS sharpening pass reusable across spatial and temporal upscalers. */
 export interface WgslRcas {
@@ -288,10 +283,7 @@ export function createWgslRcas(session: GpuSession): WgslRcas {
       f32[2] = sharpness;
       f32[3] = 0;
 
-      const uniform = graph.createBuffer("rcasParams", { size: 16 });
-      graph.copyPass("rcasParams", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
-        r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
-      });
+      const uniform = graph.uploadBuffer("rcasParams", data);
 
       const reads: Access[] = [
         [uniform, "uniform"],
@@ -361,25 +353,15 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
             label: "icicle.upscale.fsr1.easu.fallback",
             layout: "auto",
             compute: {
-              module: device.createShaderModule({ code: easuCode }),
+              module: device.createShaderModule({ code: easuShader.code }),
               entryPoint: "easu",
             },
           });
         }
         pipe = fallbackPipe;
       }
-      const [rw, rh] = renderSize;
       const [dw, dh] = displaySize;
-      const params = new Float32Array([
-        rw,
-        rh,
-        dw,
-        dh,
-        1 / Math.max(1, rw),
-        1 / Math.max(1, rh),
-        1 / Math.max(1, dw),
-        1 / Math.max(1, dh),
-      ]);
+      const params = easuParams(renderSize, displaySize);
       if (!fallbackUniform) {
         fallbackUniform = session.createBuffer({
           label: "icicle.upscale.fsr1.easu.fallbackParams",
@@ -408,7 +390,6 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
     },
     encode(graph, input, renderSize, displaySize, sharpness) {
       const easuPipe = getEasuPipe();
-      const [rw, rh] = renderSize;
       const [dw, dh] = displaySize;
       const useRcas = sharpness > 1e-4;
       const easuOut = graph.createTexture(useRcas ? "icicle.upscaleEasu" : "icicle.upscaledColor", {
@@ -416,20 +397,7 @@ export function createWgslFsr1(session: GpuSession, rcas?: WgslRcas): WgslFsr1 {
         size: [dw, dh],
       });
 
-      const params = new Float32Array([
-        rw,
-        rh,
-        dw,
-        dh,
-        1 / Math.max(1, rw),
-        1 / Math.max(1, rh),
-        1 / Math.max(1, dw),
-        1 / Math.max(1, dh),
-      ]);
-      const uniform = graph.createBuffer("fsr1Params", { size: params.byteLength });
-      graph.copyPass("fsr1Params", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
-        r.device.queue.writeBuffer(r.buffer(uniform), 0, params);
-      });
+      const uniform = graph.uploadBuffer("fsr1Params", easuParams(renderSize, displaySize));
 
       const reads: Access[] = [
         [uniform, "uniform"],

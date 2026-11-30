@@ -1,14 +1,19 @@
 import type { Optional, WindowTextures } from "@icicle-engine/core";
-import type {
-  GpuSession,
-  GraphTexture,
-  PassResources,
-  RenderFeature,
-  RenderPath,
-  ShaderSource,
-  ViewContext,
+import {
+  type GpuSession,
+  type GraphTexture,
+  type PassResources,
+  type RenderFeature,
+  type RenderPath,
+  rawShader,
+  type ViewContext,
 } from "@icicle-engine/gpu";
-import type { CameraView } from "@icicle-engine/render";
+import {
+  type CameraView,
+  cameraView,
+  fullscreenPass,
+  fullscreenVertex,
+} from "@icicle-engine/render";
 import type { UiInteractionController } from "./interaction.ts";
 import { backdropCapture, UiInstanceList } from "./paint.ts";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
@@ -43,7 +48,6 @@ export interface UiSurface {
 
 export interface UiRendererOptions {
   readonly session: GpuSession;
-  readonly views: { readonly views: readonly CameraView[] };
   readonly atlas: GlyphAtlas;
   /** Resolves the `UiSurface` to draw for `view`; returning undefined draws nothing for that view. */
   readonly surfaceFor: (view: CameraView) => Optional<UiSurface>;
@@ -521,68 +525,37 @@ const uiBlurShaderCode = /* wgsl */ `
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(1) var blur_sampler: sampler;
 
-struct Out {
-  @builtin(position) position: vec4f,
-  @location(0) uv: vec2f,
-}
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return Out(vec4f(p, 0.0, 1.0), vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5));
-}
-
 fn tap(uv: vec2f) -> vec4f {
   return textureSampleLevel(src_tex, blur_sampler, uv, 0.0);
 }
 
-@fragment fn down(in: Out) -> @location(0) vec4f {
+@fragment fn down(in: Fullscreen) -> @location(0) vec4f {
   let h = 0.5 / vec2f(textureDimensions(src_tex));
   let sum = tap(in.uv) * 4.0 + tap(in.uv - h) + tap(in.uv + h) + tap(in.uv + vec2f(h.x, -h.y)) +
     tap(in.uv - vec2f(h.x, -h.y));
   return vec4f(sum.rgb / 8.0, 1.0);
 }
 
-@fragment fn up(in: Out) -> @location(0) vec4f {
+@fragment fn up(in: Fullscreen) -> @location(0) vec4f {
   let h = 0.5 / vec2f(textureDimensions(src_tex));
   var sum = tap(in.uv + vec2f(-h.x * 2.0, 0.0)) + tap(in.uv + vec2f(h.x * 2.0, 0.0));
   sum += tap(in.uv + vec2f(0.0, h.y * 2.0)) + tap(in.uv + vec2f(0.0, -h.y * 2.0));
   sum += (tap(in.uv + vec2f(-h.x, h.y)) + tap(in.uv + h) + tap(in.uv + vec2f(h.x, -h.y)) + tap(in.uv - h)) * 2.0;
   return vec4f(sum.rgb / 12.0, 1.0);
 }
-`;
+${fullscreenVertex}`;
 
 const compositeOverlayCode = /* wgsl */ `
-struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return Out(vec4f(p, 0.0, 1.0), vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5));
-}
-
 @group(0) @binding(0) var overlay_tex: texture_2d<f32>;
 
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+@fragment fn fs(in: Fullscreen) -> @location(0) vec4f {
   return textureLoad(overlay_tex, vec2u(in.uv * vec2f(textureDimensions(overlay_tex))), 0);
 }
-`;
+${fullscreenVertex}`;
 
-function shaderSource(code: string, module: string): ShaderSource {
-  return {
-    code,
-    locate: (offset) => {
-      const before = code.slice(0, offset);
-      return {
-        module,
-        line: before.split("\n").length,
-        column: offset - before.lastIndexOf("\n"),
-      };
-    },
-  };
-}
-
-const uiShader = shaderSource(uiShaderCode, "icicle.ui.render");
-const uiBlurShader = shaderSource(uiBlurShaderCode, "icicle.ui.backdropBlur");
-const compositeOverlayShader = shaderSource(compositeOverlayCode, "icicle.ui.composite");
+const uiShader = rawShader("icicle.ui.render", uiShaderCode);
+const uiBlurShader = rawShader("icicle.ui.backdropBlur", uiBlurShaderCode);
+const compositeOverlayShader = rawShader("icicle.ui.composite", compositeOverlayCode);
 
 // Windows Terminal's gamma-incorrect target ratios at gamma 1.8, normalized as its dwrite.cpp does.
 // Copyright (c) Microsoft Corporation. Licensed under the MIT license.
@@ -629,7 +602,6 @@ function sameFloats(a: Float32Array, b: Float32Array): boolean {
  */
 export function createUiRenderer({
   session,
-  views,
   atlas,
   surfaceFor,
   windowTextures,
@@ -760,21 +732,6 @@ export function createUiRenderer({
   const blurDown = blurPipeline("down");
   const blurUp = blurPipeline("up");
 
-  function compositePipelineFor(format: GPUTextureFormat) {
-    return session.pipelines.render(`icicle.ui.composite/${format}`, {
-      shader: () => compositeOverlayShader,
-      descriptor: {
-        label: `icicle.ui.composite/${format}`,
-        layout: "auto",
-        vertex: { entryPoint: "vs" },
-        fragment: {
-          entryPoint: "fs",
-          targets: [{ format, blend: { color: premulOver, alpha: premulOver } }],
-        },
-      },
-    });
-  }
-
   const perView = new Map<string, ViewBuffers>();
   const storage = (label: string, size: number) =>
     device.createBuffer({ label, size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -822,8 +779,7 @@ export function createUiRenderer({
     id: "icicle.ui.render",
     publishes: ["icicle.uiOverlay"],
     setup(graph, context: ViewContext) {
-      const view = views.views.find((v) => v.id === context.id);
-      if (!view) return;
+      const view = cameraView(context);
       const surface = surfaceFor(view);
       if (!surface) return;
 
@@ -997,25 +953,17 @@ export function createUiRenderer({
           );
           graph.output(dst);
         }
-        const compCached = compositePipelineFor(targetFormat);
-        graph.rasterPass(
-          "uiComposite",
-          { color: [context.target], reads: [[overlay, "sampled"]] },
-          (pass, resources) => {
-            const { pipeline } = compCached;
-            if (!pipeline) return;
-            pass.setViewport(vx, vy, vw, vh, 0, 1);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [{ binding: 0, resource: resources.texture(overlay).createView() }],
-              }),
-            );
-            pass.draw(3);
+        fullscreenPass(graph, session, {
+          name: "uiComposite",
+          key: `icicle.ui.composite/${targetFormat}`,
+          shader: () => compositeOverlayShader,
+          fragment: {
+            targets: [{ format: targetFormat, blend: { color: premulOver, alpha: premulOver } }],
           },
-        );
+          color: [context.target],
+          viewport: view.viewport,
+          bindings: { 0: [overlay, "sampled"] },
+        });
         return;
       }
 

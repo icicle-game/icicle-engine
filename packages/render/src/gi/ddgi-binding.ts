@@ -1,19 +1,9 @@
-import type {
-  Access,
-  GpuSession,
-  GraphBuffer,
-  GraphBuilder,
-  GraphTexture,
-  PassResources,
-} from "@icicle-engine/gpu";
+import type { Access, GpuSession, GraphBuilder, PassResources } from "@icicle-engine/gpu";
 
 /** Size in bytes of the WGSL `DdgiUniforms` struct (19 vec4 slots). */
 export const DDGI_UNIFORM_BYTES = 304;
 export const DDGI_IRRADIANCE_TILE = 8;
 export const DDGI_DISTANCE_TILE = 16;
-
-const fragmentStage = 2;
-const computeStage = 4;
 
 /** Resolves published DDGI graph handles into render-pass reads + bind group, falling back to the dummy group when GI is disabled. */
 export function ddgiGraphBinding(
@@ -22,33 +12,32 @@ export function ddgiGraphBinding(
   giRes: DdgiBindResources,
   label: string,
 ): { readonly reads: Access[]; readonly bindGroup: (r: PassResources) => GPUBindGroup } {
-  try {
-    const uniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
-    const irrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
-    const dist = graph.published("icicle.ddgiDistance") as GraphTexture;
-    const probes = graph.published("icicle.ddgiProbes") as GraphBuffer;
-    const reads: Access[] = [
-      [uniforms, "uniform"],
-      [irrad, "sampled"],
-      [dist, "sampled"],
-      [probes, "storage"],
-    ];
-    const bindGroup = (r: PassResources) =>
-      device.createBindGroup({
-        label,
-        layout: giRes.layout,
-        entries: [
-          { binding: 0, resource: { buffer: r.buffer(uniforms) } },
-          { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
-          { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
-          { binding: 3, resource: giRes.sampler },
-          { binding: 4, resource: { buffer: r.buffer(probes) } },
-        ],
-      });
-    return { reads, bindGroup };
-  } catch {
+  const uniforms = graph.tryPublished("icicle.ddgiUniforms");
+  const irrad = graph.tryPublished("icicle.ddgiIrradiance");
+  const dist = graph.tryPublished("icicle.ddgiDistance");
+  const probes = graph.tryPublished("icicle.ddgiProbes");
+  if (!(uniforms && irrad && dist && probes)) {
     return { reads: [], bindGroup: () => giRes.dummyGroup };
   }
+  const reads: Access[] = [
+    [uniforms, "uniform"],
+    [irrad, "sampled"],
+    [dist, "sampled"],
+    [probes, "storage"],
+  ];
+  const bindGroup = (r: PassResources) =>
+    device.createBindGroup({
+      label,
+      layout: giRes.layout,
+      entries: [
+        { binding: 0, resource: { buffer: r.buffer(uniforms) } },
+        { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
+        { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
+        { binding: 3, resource: giRes.sampler },
+        { binding: 4, resource: { buffer: r.buffer(probes) } },
+      ],
+    });
+  return { reads, bindGroup };
 }
 
 /**
@@ -98,7 +87,7 @@ export function deterministicRayRotation(
 
 /** Shared `@group(3)` bind group layout for reading DDGI in fragment and compute shading passes. */
 function createDdgiBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
-  const visibility = fragmentStage | computeStage;
+  const visibility = GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE;
   return device.createBindGroupLayout({
     label: "icicle.gi.ddgi",
     entries: [

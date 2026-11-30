@@ -41,6 +41,7 @@ export {
   type CameraView,
   camera2d,
   camera3d,
+  cameraView,
   clipFromWorld,
   extractViews,
   Projection,
@@ -146,6 +147,7 @@ export {
 } from "./extract/visibility-buffer-plugin.ts";
 export { VrmMaterialsPlugin } from "./extract/vrm-materials.ts";
 export { compositeFeature } from "./features/composite.ts";
+export { type FullscreenPass, fullscreenPass, fullscreenVertex } from "./features/fullscreen.ts";
 export {
   createPath2d,
   type Path2dOptions,

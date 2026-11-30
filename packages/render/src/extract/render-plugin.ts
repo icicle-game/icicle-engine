@@ -38,7 +38,6 @@ import {
   type FrameStatsCollector,
   type GpuFrameProfile,
   type GpuSession,
-  type GraphBuilder,
   type GraphSnapshot,
   type GraphTexture,
   type RenderFeature,
@@ -280,15 +279,6 @@ declare module "@icicle-engine/gpu" {
 
 const spriteBit = 0x80000000;
 
-/** A texture View `view` published as `name`, or undefined when it has none. */
-function publishedIn(graph: GraphBuilder, name: string, view: string): Optional<GraphTexture> {
-  try {
-    return graph.published(name, view) as GraphTexture;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The texel of `texture`, which a View renders over its whole size, under a pick's window pixel. */
 function texelOf(
   texture: { readonly width: number; readonly height: number },
@@ -352,7 +342,7 @@ const pickFeature: ViewFeature = {
     const { texels, regions = [] } = pick;
     const ids = texels.map((t) => graph.published("icicle.sceneId", t.view.id));
     const regionIds = regions.map((g) => graph.published("icicle.sceneId", g.view.id));
-    const depths = texels.map((t) => publishedIn(graph, "icicle.sceneDepth", t.view.id));
+    const depths = texels.map((t) => graph.tryPublished("icicle.sceneDepth", t.view.id));
     const sampled = depths.filter((t) => t !== undefined);
     const out = graph.importBuffer("pick", pick.buffer);
     // Texel i holds the depth under texel i of the pick; cleared to 0 where no draw loads one.
@@ -1455,8 +1445,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       }),
       defineRenderFeature({
         id: "icicle.tonemap",
-        create: ({ session, world }) =>
-          compositeFeature(session, world.resource(RenderViews) as RenderViews),
+        create: ({ session }) => compositeFeature(session),
       }),
       setWindowSize,
       setEnabled,

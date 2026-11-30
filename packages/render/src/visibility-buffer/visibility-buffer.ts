@@ -18,7 +18,7 @@ import {
   type ViewCullState,
   type VirtualGeometryOptions,
 } from "../cull/cluster-cull.ts";
-import type { CameraView } from "../extract/camera.ts";
+import { type CameraView, cameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
 import type { FrameInputs } from "../extract/scene-lighting.ts";
 import {
@@ -86,9 +86,6 @@ export interface VisibilityBufferInstance {
   ready(): Promise<void>;
 }
 
-const vertexStage = 1;
-const fragmentStage = 2;
-const computeStage = 4;
 const offsetAlignment = 256;
 const viewWords = 128;
 const MAX_SHADING_BINS = 64;
@@ -632,12 +629,6 @@ function visLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
   return { name: "icicle_vis", edition: "2026_pre", modules };
 }
 
-function cameraView(views: { readonly views: readonly CameraView[] }, id: string): CameraView {
-  const view = views.views.find((v) => v.id === id);
-  if (!view) throw new Error(`View "${id}" is not in the extracted View list`);
-  return view;
-}
-
 /** Hardware Visibility Buffer 3D Render Path: shared GPU cluster culling + two-pass HZB + 8×8 tile shading resolve. */
 export const visibilityBufferPath: RenderPath = {
   id: "icicle.visibilityBuffer",
@@ -703,13 +694,17 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   const drawLayout = device.createBindGroupLayout({
     label: "icicle.vis.draw",
     entries: [
-      { binding: 0, visibility: vertexStage | fragmentStage, buffer: { type: "uniform" } },
-      ...[1, 2, 3, 4].map((b) => roStorage(b, vertexStage | fragmentStage)),
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: "uniform" },
+      },
+      ...[1, 2, 3, 4].map((b) => roStorage(b, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT)),
       ...(tier === "T0"
         ? [
             {
               binding: 5,
-              visibility: vertexStage,
+              visibility: GPUShaderStage.VERTEX,
               buffer: { type: "uniform" as const, hasDynamicOffset: true },
             },
           ]
@@ -721,35 +716,39 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     entries: [
       {
         binding: 0,
-        visibility: fragmentStage | computeStage,
+        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
         texture: { sampleType: "depth", viewDimension: "2d-array" },
       },
-      { binding: 1, visibility: fragmentStage | computeStage, sampler: { type: "comparison" } },
+      {
+        binding: 1,
+        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        sampler: { type: "comparison" },
+      },
     ],
   });
   const classifyLayout = device.createBindGroupLayout({
     label: "icicle.vis.classify",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, texture: { sampleType: "uint" } },
-      roStorage(2, computeStage),
-      roStorage(3, computeStage),
-      roStorage(4, computeStage),
-      rwStorage(5, computeStage),
-      rwStorage(6, computeStage),
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "uint" } },
+      roStorage(2, GPUShaderStage.COMPUTE),
+      roStorage(3, GPUShaderStage.COMPUTE),
+      roStorage(4, GPUShaderStage.COMPUTE),
+      rwStorage(5, GPUShaderStage.COMPUTE),
+      rwStorage(6, GPUShaderStage.COMPUTE),
       {
         binding: 7,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float" },
       },
       {
         binding: 8,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float" },
       },
       {
         binding: 9,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "r32uint" },
       },
     ],
@@ -757,31 +756,31 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   const resolveLayout = device.createBindGroupLayout({
     label: "icicle.vis.resolve",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       {
         binding: 1,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         buffer: { type: "uniform", hasDynamicOffset: true },
       },
-      roStorage(2, computeStage),
-      roStorage(3, computeStage),
-      roStorage(4, computeStage),
-      roStorage(5, computeStage),
-      roStorage(6, computeStage),
-      { binding: 7, visibility: computeStage, texture: { sampleType: "uint" } },
+      roStorage(2, GPUShaderStage.COMPUTE),
+      roStorage(3, GPUShaderStage.COMPUTE),
+      roStorage(4, GPUShaderStage.COMPUTE),
+      roStorage(5, GPUShaderStage.COMPUTE),
+      roStorage(6, GPUShaderStage.COMPUTE),
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "uint" } },
       {
         binding: 8,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float" },
       },
       {
         binding: 9,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float" },
       },
       {
         binding: 10,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "r32uint" },
       },
     ],
@@ -1027,7 +1026,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     return [bases, total];
   }
 
-  function sampledImages(id: string, pass: MaterialPass): number[] {
+  function sampledImages(view: CameraView, pass: MaterialPass): number[] {
     if (materials.images.size === 0) return [];
     const index = materialPasses.indexOf(pass);
     const sampling = new Map(
@@ -1037,7 +1036,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       }),
     );
     if (sampling.size === 0) return [];
-    const { clipFromWorld, cascade } = viewMatrices(cameraView(views, id));
+    const { clipFromWorld, cascade } = viewMatrices(view);
     const planes = frustumPlanes(
       pass === shadowMaterialPass ? cascade.clipFromWorld : clipFromWorld,
     );
@@ -1045,7 +1044,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
   }
 
-  function drawing(graph: GraphBuilder, id: string, pass: MaterialPass, pass2 = false) {
+  function drawing(graph: GraphBuilder, view: CameraView, pass: MaterialPass, pass2 = false) {
     const buffers = [
       "icicle.view",
       "icicle.geometryPool",
@@ -1053,8 +1052,8 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       "icicle.materials",
       "icicle.visibleClusters",
     ].map((name) => graph.published(name) as GraphBuffer);
-    const draws = graph.published("icicle.drawBuckets") as GraphBuffer;
-    const table = graph.published("icicle.texturePages") as GraphBuffer;
+    const draws = graph.published("icicle.drawBuckets");
+    const table = graph.published("icicle.texturePages");
     const offsets =
       tier === "T0" && bases
         ? graph.importBuffer(`vis.${pass.id}${pass2 ? ".p2" : ""}.bases`, bases)
@@ -1065,7 +1064,9 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       [draws, "indirect"],
       [table, "storage"],
       ...(offsets ? [[offsets, "uniform"]] : []),
-      ...imageReads(graph, id, sampledImages(id, pass), views, (ref) => textures.handleOf(ref)),
+      ...imageReads(graph, view.id, sampledImages(view, pass), views, (ref) =>
+        textures.handleOf(ref),
+      ),
     ] as Access[];
     const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
       const group = device.createBindGroup({
@@ -1131,7 +1132,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       "icicle.visibleClusters",
     ],
     setup(graph, context) {
-      const view = cameraView(views, context.id);
+      const view = cameraView(context);
       const specs = materials.drawBucketSpecs;
       const buckets = specs.length;
       if (buckets !== cachedBucketCount) {
@@ -1199,7 +1200,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         size: [shadowMapSize, shadowMapSize],
         clear: 0,
       });
-      const { reads, encode } = drawing(graph, context.id, shadowMaterialPass);
+      const { reads, encode } = drawing(graph, cameraView(context), shadowMaterialPass);
       graph.rasterPass("visShadow", { depth: map, reads }, encode);
       graph.publish("icicle.shadowMap", map);
     },
@@ -1210,7 +1211,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     after: ["icicle.visShadow"],
     publishes: ["icicle.visBuffer", "icicle.sceneDepth", "icicle.hzb"],
     setup(graph, context) {
-      const view = cameraView(views, context.id);
+      const view = cameraView(context);
       const size = viewSizeOf(view);
       const depth = graph.createTexture("icicle.sceneDepth", {
         format: "depth32float",
@@ -1222,7 +1223,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         size,
         clear: [0, 0, 0, 0],
       });
-      const pass1 = drawing(graph, context.id, prepassMaterialPass, false);
+      const pass1 = drawing(graph, cameraView(context), prepassMaterialPass, false);
       graph.rasterPass(
         "visRaster",
         { color: [visBuffer], depth, reads: pass1.reads },
@@ -1232,7 +1233,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const entry = cullStates.get(context.id);
       if (entry) {
         culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
-        const pass2 = drawing(graph, context.id, prepassMaterialPass, true);
+        const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, true);
         graph.rasterPass(
           "visRaster_pass2",
           { color: [visBuffer], depth, reads: pass2.reads },
@@ -1253,7 +1254,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     before: ["icicle.visOutline", "icicle.tonemap"],
     publishes: ["icicle.sceneColor", "icicle.sceneNormal", "icicle.sceneId"],
     setup(graph, context) {
-      const view = cameraView(views, context.id);
+      const view = cameraView(context);
       const [width, height] = viewSizeOf(view);
       const size: [number, number] = [width, height];
       const tilesX = Math.ceil(width / 8);
@@ -1269,14 +1270,14 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       });
       const sceneId = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
 
-      const visBuffer = graph.published("icicle.visBuffer") as GraphTexture;
-      const shadowMap = graph.published("icicle.shadowMap") as GraphTexture;
-      const viewUniforms = graph.published("icicle.view") as GraphBuffer;
-      const geometryBuffer = graph.published("icicle.geometryPool") as GraphBuffer;
-      const instanceBuffer = graph.published("icicle.instancePool") as GraphBuffer;
-      const materialBuffer = graph.published("icicle.materials") as GraphBuffer;
-      const visibleBuffer = graph.published("icicle.visibleClusters") as GraphBuffer;
-      const tableBuffer = graph.published("icicle.texturePages") as GraphBuffer;
+      const visBuffer = graph.published("icicle.visBuffer");
+      const shadowMap = graph.published("icicle.shadowMap");
+      const viewUniforms = graph.published("icicle.view");
+      const geometryBuffer = graph.published("icicle.geometryPool");
+      const instanceBuffer = graph.published("icicle.instancePool");
+      const materialBuffer = graph.published("icicle.materials");
+      const visibleBuffer = graph.published("icicle.visibleClusters");
+      const tableBuffer = graph.published("icicle.texturePages");
 
       let classifyBuf = classifyBuffers.get(view.id);
       if (!classifyBuf) {
@@ -1331,7 +1332,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const resolveImageReads = imageReads(
         graph,
         context.id,
-        sampledImages(context.id, opaqueMaterialPass),
+        sampledImages(view, opaqueMaterialPass),
         views,
         (ref) => textures.handleOf(ref),
       );
@@ -1449,12 +1450,12 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     before: ["icicle.tonemap"],
     setup(graph, context) {
       if ((views.modes?.get(context.id) ?? "lit") === "wireframe") return;
-      const color = graph.published("icicle.sceneColor") as GraphTexture;
-      const id = graph.published("icicle.sceneId") as GraphTexture;
-      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const color = graph.published("icicle.sceneColor");
+      const id = graph.published("icicle.sceneId");
+      const depth = graph.published("icicle.sceneDepth");
+      const map = graph.published("icicle.shadowMap");
       const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, context.id, outlineMaterialPass);
+      const { reads, encode } = drawing(graph, cameraView(context), outlineMaterialPass);
       graph.rasterPass(
         "visOutline",
         { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },

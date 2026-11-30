@@ -70,6 +70,8 @@ export interface PassResources {
 
 export interface ViewContext {
   readonly id: string;
+  /** The View as the caller gave it to `render`, with whatever else it carries. */
+  readonly view: View;
   readonly width: number;
   readonly height: number;
   /** The View's target, a Graph Output. */
@@ -83,6 +85,11 @@ export interface GraphBuilder {
   createTexture(name: string, descriptor: TextureDescriptor): GraphTexture;
   /** A transient buffer: the graph creates it with the usage its passes declare, and pools it. */
   createBuffer(name: string, descriptor: { readonly size: number }): GraphBuffer;
+  /**
+   * A transient buffer the size of `data`, which fills it before any pass of this frame reads it,
+   * such as a pass's uniforms. `data` is read when the frame executes.
+   */
+  uploadBuffer(name: string, data: ArrayBuffer | ArrayBufferView<ArrayBuffer>): GraphBuffer;
   /** A texture the caller owns, such as a canvas texture or an image another system keeps. */
   importTexture(name: string, texture: GPUTexture): GraphTexture;
   /** A buffer the caller owns, such as an instance pool or a read-back buffer. */
@@ -101,6 +108,15 @@ export interface GraphBuilder {
   /** A resource another feature published in this View, or in an earlier `view`. */
   published<K extends keyof PublishedResources>(name: K, view?: string): PublishedResources[K];
   published(name: string, view?: string): GraphResource;
+  /**
+   * `published`, or undefined where no enabled feature publishes `name` this frame; throws, as
+   * `published` does, when one that publishes it has yet to run.
+   */
+  tryPublished<K extends keyof PublishedResources>(
+    name: K,
+    view?: string,
+  ): Optional<PublishedResources[K]>;
+  tryPublished(name: string, view?: string): Optional<GraphResource>;
   rasterPass(
     name: string,
     declaration: RasterPassDeclaration,
@@ -426,19 +442,28 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       output: false,
       object,
     });
-    // Published Resources and enabled feature ids by scope: "frame", then each View id.
+    // Published Resources, enabled features, and those of them yet to run, by scope: each View id, and "frame".
     const publishedIn = new Map<string, Map<string, GraphResource>>();
-    const enabledIn = new Map<string, Set<string>>();
-    /** Runs the setup of the `enabled` features in one scope; returns their ids. */
-    const scope = (
-      scopeId: string,
-      enabled: readonly RenderFeature[],
-      context: Optional<ViewContext>,
-    ): string[] => {
+    const enabledIn = new Map<string, readonly RenderFeature[]>(
+      views.map(({ id, path }) => [
+        id,
+        features.filter(
+          (f) => !disabled.has(f.id) && f.scope !== "frame" && path.features.includes(f.id),
+        ),
+      ]),
+    );
+    enabledIn.set(
+      "frame",
+      features.filter((f) => !disabled.has(f.id) && f.scope === "frame"),
+    );
+    const pendingIn = new Map([...enabledIn].map(([id, enabled]) => [id, new Set(enabled)]));
+    /** Runs the setup of one scope's enabled features; returns their ids. */
+    const scope = (scopeId: string, context: Optional<ViewContext>): string[] => {
       const publishedHere = new Map<string, GraphResource>();
       publishedIn.set(scopeId, publishedHere);
-      enabledIn.set(scopeId, new Set(enabled.map((f) => f.id)));
+      const enabled = enabledIn.get(scopeId) ?? [];
       for (const feature of enabled) {
+        pendingIn.get(scopeId)?.delete(feature);
         const pass = (
           name: string,
           kind: PassKind,
@@ -492,22 +517,40 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             output: false,
           };
         };
-        const published = (name: string, fromScope = scopeId): GraphResource => {
+        const publishing = (name: string) => (f: RenderFeature) =>
+          f.publishes?.includes(name) ?? false;
+        const tryPublished = (name: string, fromScope = scopeId): Optional<GraphResource> => {
           const resource =
             publishedIn.get(fromScope)?.get(name) ??
             (fromScope === scopeId ? publishedIn.get("frame")?.get(name) : undefined);
           if (resource) return resource;
+          const later = [...(pendingIn.get(fromScope) ?? [])].find(publishing(name));
+          if (!later) return undefined;
           const reads = `Render Feature "${feature.id}" reads "${name}"`;
-          const publisher = features.find((f) => f.publishes?.includes(name));
-          if (!publisher) throw new Error(`${reads}, which no Render Feature publishes`);
-          const where = publisher.scope === "frame" ? "frame" : fromScope;
-          if (!enabledIn.get(where)?.has(publisher.id)) {
+          throw new Error(
+            fromScope === scopeId
+              ? `${reads} before "${later.id}" publishes it; anchor it after "${later.id}"`
+              : `${reads} of View "${fromScope}" before "${later.id}" publishes it there; render View "${fromScope}" earlier`,
+          );
+        };
+        const published = (name: string, fromScope = scopeId): GraphResource => {
+          const resource = tryPublished(name, fromScope);
+          if (resource) return resource;
+          const reads = `Render Feature "${feature.id}" reads "${name}"`;
+          const publishers = features.filter(publishing(name));
+          const scopeOf = (f: RenderFeature) => (f.scope === "frame" ? "frame" : fromScope);
+          const ran = publishers.find(
+            (f) => f !== feature && enabledIn.get(scopeOf(f))?.includes(f),
+          );
+          if (ran) {
             throw new Error(
-              `${reads}, but "${publisher.id}", which publishes it, is disabled in View "${where}"`,
+              `${reads}, which "${ran.id}" did not publish in View "${scopeOf(ran)}" this frame`,
             );
           }
+          const [publisher] = publishers;
+          if (!publisher) throw new Error(`${reads}, which no Render Feature publishes`);
           throw new Error(
-            `${reads} before "${publisher.id}" publishes it; anchor it after "${publisher.id}"`,
+            `${reads}, but "${publisher.id}", which publishes it, is disabled in View "${scopeOf(publisher)}"`,
           );
         };
         const graph: GraphBuilder = {
@@ -535,6 +578,13 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
               usage: 0,
               output: false,
             }),
+          uploadBuffer(name, data) {
+            const uploaded = graph.createBuffer(name, { size: data.byteLength });
+            graph.copyPass(name, { writes: [[uploaded, "copy-dst"]] }, (_, r) =>
+              device.queue.writeBuffer(r.buffer(uploaded), 0, data),
+            );
+            return uploaded;
+          },
           importTexture: (name, object) => texture(imported(`${scopeId}/${name}`, object)),
           importBuffer: (name, object) =>
             buffer({
@@ -557,6 +607,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             publishedHere.set(name, resource);
           },
           published: published as GraphBuilder["published"],
+          tryPublished: tryPublished as GraphBuilder["tryPublished"],
           rasterPass: (name, d, execute) => pass(name, "raster", d, execute),
           computePass: (name, d, execute) => pass(name, "compute", d, execute),
           copyPass: (name, d, execute) => pass(name, "copy", d, execute),
@@ -568,11 +619,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       }
       return enabled.map((f) => f.id);
     };
-    frame.frameFeatures = scope(
-      "frame",
-      features.filter((f) => !disabled.has(f.id) && f.scope === "frame"),
-      undefined,
-    );
+    frame.frameFeatures = scope("frame", undefined);
     for (const view of views) {
       if (view.id === "frame") throw new Error('"frame" is reserved and cannot be a View id');
       const missing = view.path.features.find((id) => !features.some((f) => f.id === id));
@@ -588,18 +635,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       });
       const context: ViewContext = {
         id: view.id,
+        view,
         width: view.target.width,
         height: view.target.height,
         target,
         options: view.path.options ?? {},
       };
-      const enabled = features.filter(
-        (f) => !disabled.has(f.id) && f.scope !== "frame" && view.path.features.includes(f.id),
-      );
       frame.views.push({
         id: view.id,
         path: view.path.id,
-        features: scope(view.id, enabled, context),
+        features: scope(view.id, context),
         ...(view.ties && { ties: view.ties }),
       });
     }

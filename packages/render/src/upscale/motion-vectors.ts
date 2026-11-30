@@ -1,12 +1,7 @@
 import type { Optional } from "@icicle-engine/core";
-import type {
-  Access,
-  GpuSession,
-  GraphBuffer,
-  GraphTexture,
-  ViewFeature,
-} from "@icicle-engine/gpu";
-import type { CameraView } from "../extract/camera.ts";
+import type { GpuSession, GraphBuffer, GraphTexture, ViewFeature } from "@icicle-engine/gpu";
+import { cameraView } from "../extract/camera.ts";
+import { fullscreenPass, fullscreenVertex } from "../features/fullscreen.ts";
 import { fromAffine, invert, multiply } from "../forward-plus/view-math.ts";
 import { materialTableLibrary } from "../materials/material-table.ts";
 import { instancePoolLibrary } from "../pools/instance-pool.ts";
@@ -45,11 +40,6 @@ struct MotionParams {
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> prev_worlds: array<mat3x4f>;
 @group(0) @binding(5) var<storage, read> materials: array<vec4u>;
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return vec4f(p, 0.0, 1.0);
-}
 
 struct MotionOut {
   @location(0) motion: vec4f,
@@ -133,7 +123,7 @@ fn invert_affine_point(world_pos: vec3f, w: mat3x4f) -> vec3f {
 
   return MotionOut(vec4f(mv, 0.0, 0.0), vec4f(reactive, 0.0, 0.0, 1.0));
 }
-`;
+${fullscreenVertex}`;
 
 const motionLibraries = (() => {
   const libs = new ShaderLibraries();
@@ -149,9 +139,9 @@ const motionLibraries = (() => {
 
 const UNIFORM_BYTES = 160; // 2 * mat4x4f (128B) + 2 * vec4 (32B)
 
-/** View source required by `createMotionVectorsFeature`. */
+/** What `createMotionVectorsFeature` reads of the frame beside its Views. */
 export interface MotionVectorsViewSource {
-  readonly views: readonly CameraView[];
+  /** Each View's View Mode, by id; `lit` when it has none. */
   readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
 }
 
@@ -165,33 +155,19 @@ export function createMotionVectorsFeature(
   source: MotionVectorsViewSource,
 ): ViewFeature {
   const { device, tier } = session;
-  const getPipeline = () =>
-    session.pipelines.render(`icicle.motion_vectors/${tier}`, {
-      shader: () =>
-        motionLibraries.link({
-          root: "icicle_motion_vectors::motion",
-          tier,
-          features: device.features,
-        }),
-      descriptor: {
-        label: "icicle.motion_vectors",
-        layout: "auto",
-        vertex: { entryPoint: "vs" },
-        fragment: {
-          entryPoint: "fs",
-          targets: [{ format: "rg16float" }, { format: "r8unorm" }],
-        },
-      },
-    });
-
   return {
     id: "icicle.motion_vectors",
-    after: ["icicle.opaque", "icicle.outline", "icicle.visResolve", "icicle.visOutline"],
+    after: [
+      "icicle.opaque",
+      "icicle.outline",
+      "icicle.visResolve",
+      "icicle.visOutline",
+      "icicle.transparent2d",
+    ],
     before: ["icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
     publishes: ["icicle.motionVectors", "icicle.reactiveMask"],
     setup(graph, context) {
-      const view = source.views.find((v) => v.id === context.id);
-      if (!view) return;
+      const view = cameraView(context);
       const mode = source.modes?.get(view.id) ?? "lit";
       const needsMotion =
         Boolean(view.upscaling?.temporal) ||
@@ -201,20 +177,12 @@ export function createMotionVectorsFeature(
         context.options.motionVectors === true;
       if (!needsMotion) return;
 
-      let sceneDepth: GraphTexture;
-      let sceneId: GraphTexture;
-      let instances: GraphBuffer;
-      let prevWorlds: GraphBuffer;
-      let materials: GraphBuffer;
-      try {
-        sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
-        sceneId = graph.published("icicle.sceneId") as GraphTexture;
-        instances = graph.published("icicle.instancePool") as GraphBuffer;
-        prevWorlds = graph.published("icicle.prevWorlds") as GraphBuffer;
-        materials = graph.published("icicle.materials") as GraphBuffer;
-      } catch {
-        return;
-      }
+      const sceneDepth = graph.tryPublished("icicle.sceneDepth");
+      const sceneId = graph.tryPublished("icicle.sceneId");
+      const instances = graph.tryPublished("icicle.instancePool");
+      const prevWorlds = graph.tryPublished("icicle.prevWorlds");
+      const materials = graph.tryPublished("icicle.materials");
+      if (!(sceneDepth && sceneId && instances && prevWorlds && materials)) return;
 
       const [rw, rh] = view.renderSize ?? [view.viewport[2], view.viewport[3]];
       const size: [number, number] = [rw, rh];
@@ -260,44 +228,29 @@ export function createMotionVectorsFeature(
       uints[38] = 0;
       uints[39] = 0;
 
-      const paramsBuffer = graph.createBuffer("motionVectorsParams", { size: UNIFORM_BYTES });
-      graph.copyPass("motionVectorsParams", { writes: [[paramsBuffer, "copy-dst"]] }, (_, r) => {
-        r.device.queue.writeBuffer(r.buffer(paramsBuffer), 0, uniformData);
-      });
-
-      const reads: Access[] = [
-        [paramsBuffer, "uniform"],
-        [sceneDepth, "sampled"],
-        [sceneId, "sampled"],
-        [instances, "storage"],
-        [prevWorlds, "storage"],
-        [materials, "storage"],
-      ];
-      const cached = getPipeline();
-      graph.rasterPass(
-        "motionVectors",
-        { color: [motionVectors, reactiveMask], reads },
-        (pass, r) => {
-          const { pipeline } = cached;
-          if (!pipeline) return;
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(
-            0,
-            r.device.createBindGroup({
-              layout: pipeline.getBindGroupLayout(0),
-              entries: [
-                { binding: 0, resource: { buffer: r.buffer(paramsBuffer) } },
-                { binding: 1, resource: r.texture(sceneDepth).createView() },
-                { binding: 2, resource: r.texture(sceneId).createView() },
-                { binding: 3, resource: { buffer: r.buffer(instances) } },
-                { binding: 4, resource: { buffer: r.buffer(prevWorlds) } },
-                { binding: 5, resource: { buffer: r.buffer(materials) } },
-              ],
-            }),
-          );
-          pass.draw(3);
+      fullscreenPass(graph, session, {
+        name: "motionVectors",
+        key: `icicle.motion_vectors/${tier}`,
+        shader: () =>
+          motionLibraries.link({
+            root: "icicle_motion_vectors::motion",
+            tier,
+            features: device.features,
+          }),
+        fragment: {
+          entryPoint: "fs",
+          targets: [{ format: "rg16float" }, { format: "r8unorm" }],
         },
-      );
+        color: [motionVectors, reactiveMask],
+        bindings: {
+          0: [graph.uploadBuffer("motionVectorsParams", uniformData), "uniform"],
+          1: [sceneDepth, "sampled"],
+          2: [sceneId, "sampled"],
+          3: [instances, "storage"],
+          4: [prevWorlds, "storage"],
+          5: [materials, "storage"],
+        },
+      });
 
       graph.publish("icicle.motionVectors", motionVectors);
       graph.publish("icicle.reactiveMask", reactiveMask);

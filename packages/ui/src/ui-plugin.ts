@@ -561,10 +561,8 @@ export const UiPlugin: Plugin = definePlugin({
     });
     w.insertResource(UiRuntime, runtime);
     await w.resource(Renderer)?.onSession(({ session }) => {
-      const views = w.resource(RenderViews) as RenderViews;
       const renderer = createUiRenderer({
         session,
-        views,
         atlas: runtime.atlas,
         windowTextures: host.windowTextures,
         time: () => runtime.time,

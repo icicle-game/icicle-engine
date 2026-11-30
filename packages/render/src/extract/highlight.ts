@@ -10,9 +10,10 @@ import {
   schema,
   type World,
 } from "@icicle-engine/core";
-import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import { rawShader, type ViewFeature } from "@icicle-engine/gpu";
 import "../protocol.ts";
-import { type CameraView, clipFromWorld } from "./camera.ts";
+import { fullscreenPass, fullscreenVertex } from "../features/fullscreen.ts";
+import { type CameraView, cameraView, clipFromWorld } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import {
   type DefinedRenderFeature,
@@ -20,7 +21,7 @@ import {
   type RenderFeatureContext,
 } from "./render-feature.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
-import { knownWindow, RenderViews, viewsOf } from "./views.ts";
+import { knownWindow, viewsOf } from "./views.ts";
 
 const spriteBit = 0x80000000;
 const orange = [1, 0.5, 0, 1];
@@ -43,18 +44,15 @@ function optional<T>(world: World, resource: ObjectResource<T>): Optional<T> {
   }
 }
 
-const code = /* wgsl */ `
+const shader = rawShader(
+  "icicle.highlight",
+  /* wgsl */ `
 // A highlighted Pick ID, with the color and rank of the highest layer it is in.
 struct Entry { color: vec4f, id: u32, rank: u32 }
 struct Highlight { viewport: vec4f, entries: array<Entry> }
 
 @group(0) @binding(0) var<storage, read> highlight: Highlight;
 @group(0) @binding(1) var scene_id: texture_2d<u32>;
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return vec4f(p, 0.0, 1.0);
-}
 
 // The entry of a highlighted ID, or -1.
 fn entry(id: u32) -> i32 {
@@ -84,18 +82,8 @@ fn entry(id: u32) -> i32 {
   if (best < 0 || entry(textureLoad(scene_id, texel, 0).r) >= 0) { discard; }
   return highlight.entries[best].color;
 }
-`;
-const shader: ShaderSource = {
-  code,
-  locate: (offset) => {
-    const before = code.slice(0, offset);
-    return {
-      module: "icicle.highlight",
-      line: before.split("\n").length,
-      column: offset - before.lastIndexOf("\n"),
-    };
-  },
-};
+${fullscreenVertex}`,
+);
 
 /** The world-space corners of a Sprite's quad, as the 2D path places them. */
 function quad(m: readonly number[], sprite: Sprite, [w, h]: readonly number[]): number[][] {
@@ -189,8 +177,7 @@ export function highlight(): {
       setup(graph, context) {
         const meshes = optional(world, MeshExtract);
         const sprites = optional(world, SpritePool);
-        const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
-        if (!view) return;
+        const view = cameraView(context);
         // Lowest order first, so a later layer's rank wins; equal orders keep the order they were made in.
         const shown = [...layers.values()]
           .filter((l) => !l.windows || (view.window !== undefined && l.windows.has(view.window)))
@@ -232,32 +219,10 @@ export function highlight(): {
         if (ranks.size === 0) return;
         const scissor = reach(view, corners, screen);
         if (scissor[2] <= 0 || scissor[3] <= 0) return;
-        let sceneId: GraphTexture;
-        try {
-          sceneId = graph.published("icicle.sceneId");
-        } catch {
-          // A Render Path that writes no Pick IDs has nothing to outline.
-          return;
-        }
+        // A Render Path that writes no Pick IDs has nothing to outline.
+        const sceneId = graph.tryPublished("icicle.sceneId");
+        if (!sceneId) return;
         const { format } = view.target;
-        const cached = session.pipelines.render(`icicle.highlight/${format}`, {
-          shader: () => shader,
-          descriptor: {
-            layout: "auto",
-            vertex: {},
-            fragment: {
-              targets: [
-                {
-                  format,
-                  blend: {
-                    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-                    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
-                  },
-                },
-              ],
-            },
-          },
-        });
         // The viewport, then 32 bytes an Entry: its color, ID, rank and padding.
         const data = new ArrayBuffer(16 + 32 * ranks.size);
         const [floats, words] = [new Float32Array(data), new Uint32Array(data)];
@@ -266,38 +231,29 @@ export function highlight(): {
           floats.set((shown[rank] as Layer).color, 4 + 8 * i);
           words.set([id, rank], 8 + 8 * i);
         });
-        const buffer = graph.createBuffer("highlightIds", { size: data.byteLength });
-        graph.copyPass("highlightIds", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
-          r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
-        });
-        graph.rasterPass(
-          "highlight",
-          {
-            color: [context.target],
-            reads: [
-              [buffer, "storage"],
-              [sceneId, "sampled"],
+        fullscreenPass(graph, session, {
+          name: "highlight",
+          key: `icicle.highlight/${format}`,
+          shader: () => shader,
+          fragment: {
+            targets: [
+              {
+                format,
+                blend: {
+                  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+                  alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+                },
+              },
             ],
           },
-          (pass, r) => {
-            const { pipeline } = cached;
-            if (!pipeline) return;
-            pass.setViewport(...view.viewport, 0, 1);
-            pass.setScissorRect(...scissor);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              r.device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: r.buffer(buffer) } },
-                  { binding: 1, resource: r.texture(sceneId).createView() },
-                ],
-              }),
-            );
-            pass.draw(3);
+          color: [context.target],
+          viewport: view.viewport,
+          scissor,
+          bindings: {
+            0: [graph.uploadBuffer("highlightIds", data), "storage"],
+            1: [sceneId, "sampled"],
           },
-        );
+        });
       },
     }) satisfies ViewFeature;
 

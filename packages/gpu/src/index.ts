@@ -12,16 +12,17 @@ export {
   type GpuSessionOptions,
   type ResourceStats,
 } from "./gpu-session.ts";
-export type {
-  CachedPipeline,
-  ComputePipelineRequest,
-  ComputePipelineState,
-  PipelineCache,
-  PipelineStatus,
-  RenderPipelineRequest,
-  RenderPipelineState,
-  ShaderDiagnostic,
-  ShaderSource,
+export {
+  type CachedPipeline,
+  type ComputePipelineRequest,
+  type ComputePipelineState,
+  type PipelineCache,
+  type PipelineStatus,
+  type RenderPipelineRequest,
+  type RenderPipelineState,
+  rawShader,
+  type ShaderDiagnostic,
+  type ShaderSource,
 } from "./pipeline-cache.ts";
 export {
   type Access,

@@ -1,14 +1,16 @@
 import type { Optional } from "@icicle-engine/core";
-import type {
-  Access,
-  GpuSession,
-  GraphBuilder,
-  GraphTexture,
-  ShaderSource,
+import {
+  type Access,
+  type GpuSession,
+  type GraphBuilder,
+  type GraphTexture,
+  rawShader,
 } from "@icicle-engine/gpu";
 import { createWgslRcas, type WgslRcas } from "./wgsl-fsr1.ts";
 
-const temporalFsrCode = /* wgsl */ `
+const temporalFsrShader = rawShader(
+  "icicle.upscale.fsr",
+  /* wgsl */ `
 struct TemporalParams {
   render_size: vec2f,
   display_size: vec2f,
@@ -272,19 +274,8 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(dst_history, gid.xy, vec4f(out_rgb, out_a));
   textureStore(dst_depth_history, gid.xy, vec4f(center_depth, 0.0, 0.0, 0.0));
 }
-`;
-
-const temporalFsrShader: ShaderSource = {
-  code: temporalFsrCode,
-  locate: (offset) => {
-    const before = temporalFsrCode.slice(0, offset);
-    return {
-      module: "icicle.upscale.fsr",
-      line: before.split("\n").length,
-      column: offset - before.lastIndexOf("\n"),
-    };
-  },
-};
+`,
+);
 
 /** Per-frame dispatch arguments for the pure WGSL temporal upscaler. */
 export interface WgslFsrDispatch {
@@ -369,10 +360,7 @@ export function createWgslFsr(session: GpuSession, rcas?: WgslRcas): WgslFsr {
       uints[10] = 0;
       uints[11] = 0;
 
-      const uniform = graph.createBuffer("fsrTemporalParams", { size: 48 });
-      graph.copyPass("fsrTemporalParams", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
-        r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
-      });
+      const uniform = graph.uploadBuffer("fsrTemporalParams", data);
 
       const reads: Access[] = [
         [uniform, "uniform"],

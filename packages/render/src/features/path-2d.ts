@@ -6,9 +6,8 @@ import type {
   GraphBuffer,
   RenderFeature,
   RenderPath,
-  ViewContext,
 } from "@icicle-engine/gpu";
-import { type CameraView, clipFromWorld } from "../extract/camera.ts";
+import { type CameraView, cameraView, clipFromWorld } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
 import { type SpritePool, spriteRecord } from "../extract/sprites.ts";
 import { icicleLibrary, unlitShadingModel } from "../forward-plus/shading-models.ts";
@@ -310,7 +309,7 @@ export interface Path2dOptions {
   readonly session: GpuSession;
   /** Its hooks are pointed at the path: Draw Buckets at its Material Table, Texture sizes at `textures`. */
   readonly pool: SpritePool;
-  /** The frame's Views, each feature finding its View here by id, and the images they render to. */
+  /** The frame's Views and the images they render to. */
   readonly views: {
     readonly views: readonly CameraView[];
     readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
@@ -372,10 +371,6 @@ function spriteInView(f32: Float32Array, at: number, clip: Float32Array): boolea
 /** Byte offset of the segment bases in `icicle.spriteDraws`, after the indirect draws. */
 const basesAt = (segments: number): number => Math.ceil((16 * segments) / 256) * 256;
 
-const vertexStage = 1;
-const fragmentStage = 2;
-const computeStage = 4;
-
 /**
  * The default 2D Render Path's Material Table and Render Features: `icicle.spritePool` uploads the
  * Sprite Pool once a frame, `icicle.sprite.cull` packs each View's visible Sprites in draw order and
@@ -424,11 +419,11 @@ export function createPath2d({
   const cullLayout = device.createBindGroupLayout({
     label: "icicle.sprite.cull",
     entries: [
-      ...[0, 1, 2].map((b) => storage(b, computeStage)),
-      { binding: 3, visibility: computeStage, buffer: { type: "uniform" } },
+      ...[0, 1, 2].map((b) => storage(b, GPUShaderStage.COMPUTE)),
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       ...[4, 5, 6, 7].map((binding) => ({
         binding,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         buffer: { type: "storage" as const },
       })),
     ],
@@ -436,15 +431,15 @@ export function createPath2d({
   const spritesLayout = device.createBindGroupLayout({
     label: "icicle.transparent2d.sprites",
     entries: [
-      storage(0, vertexStage | fragmentStage),
-      storage(1, vertexStage),
-      { binding: 2, visibility: vertexStage, buffer: { type: "uniform" } },
-      storage(3, fragmentStage),
+      storage(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),
+      storage(1, GPUShaderStage.VERTEX),
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+      storage(3, GPUShaderStage.FRAGMENT),
     ],
   });
   const baseLayout = device.createBindGroupLayout({
     label: "icicle.transparent2d.segmentBase",
-    entries: [{ binding: 0, visibility: vertexStage, buffer: { type: "uniform" } }],
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
   });
   const emptyLayout = device.createBindGroupLayout({
     label: "icicle.transparent2d.empty",
@@ -504,11 +499,6 @@ export function createPath2d({
     return cached;
   }
 
-  const viewOf = (context: ViewContext): CameraView => {
-    const view = views.views.find((v) => v.id === context.id);
-    if (!view) throw new Error(`View "${context.id}" is not in the extracted View list`);
-    return view;
-  };
   const bind = (layout: GPUBindGroupLayout, buffers: readonly GPUBufferBinding[]) =>
     device.createBindGroup({
       layout,
@@ -555,11 +545,10 @@ export function createPath2d({
       id: "icicle.sprite.cull",
       publishes: ["icicle.visibleSprites", "icicle.spriteDraws", "icicle.spriteView"],
       setup(graph, context) {
-        const view = viewOf(context);
+        const view = cameraView(context);
         const count = pool.sorted.slots.length;
         const segments = pool.sorted.segments.length;
         const blockCount = Math.ceil(count / workgroup);
-        const uniform = graph.createBuffer("spriteView", { size: 80 });
         const visible = graph.createBuffer("visibleSprites", { size: 4 * Math.max(1, count) });
         const offsets = graph.createBuffer("spriteOffsets", { size: 4 * (count + 1) });
         const blocks = graph.createBuffer("spriteBlocks", { size: 4 * Math.max(1, blockCount) });
@@ -569,9 +558,7 @@ export function createPath2d({
         const data = new ArrayBuffer(80);
         new Float32Array(data).set(clipFromWorld(view));
         new Uint32Array(data).set([count, segments], 16);
-        graph.copyPass("spriteView", { writes: [[uniform, "copy-dst"]] }, (_, resources) => {
-          device.queue.writeBuffer(resources.buffer(uniform), 0, data);
-        });
+        const uniform = graph.uploadBuffer("spriteView", data);
         const records = graph.published("icicle.spritePool");
         const sorted = graph.published("icicle.sortedSprites");
         const segmentTable = graph.published("icicle.spriteSegments");
@@ -624,7 +611,7 @@ export function createPath2d({
       id: "icicle.transparent2d",
       publishes: ["icicle.sceneColor", "icicle.sceneId"],
       setup(graph, context) {
-        const view = viewOf(context);
+        const view = cameraView(context);
         const segments = pool.sorted.segments;
         // Pipelines are requested as soon as a segment needs them, not when first drawn.
         const drawn = segments.map((s) => pipelineOf(s.bucket));

@@ -276,9 +276,9 @@ describe.each(["forwardPlus", "visibilityBuffer"] as const)(
       const graph = createRenderGraph(session, {
         features: [
           ...renderer.features,
-          createMotionVectorsFeature(session, viewsObj),
+          createMotionVectorsFeature(session, {}),
           readbackFeature(mvReadback, reactiveReadback, width, height),
-          compositeFeature(session, viewsObj),
+          compositeFeature(session),
           { id: "icicle.upscale", setup() {} },
           { id: "icicle.view_mode", setup() {} },
           { id: "icicle.grid", setup() {} },
@@ -420,7 +420,7 @@ test("reactiveMask marks icicle.image:* materials and blends 3D particles via ma
     pages,
     textures,
     geometry,
-    views: viewsObj,
+    views: {},
     frame: { lighting: defaultLighting },
   });
 
@@ -537,10 +537,10 @@ test("reactiveMask marks icicle.image:* materials and blends 3D particles via ma
     features: [
       simulator.feature,
       ...fp.features,
-      createMotionVectorsFeature(session, viewsObj),
+      createMotionVectorsFeature(session, {}),
       particleRenderer.renderFeature,
       readbackFeature(mvReadback, reactiveReadback, width, height),
-      compositeFeature(session, viewsObj),
+      compositeFeature(session),
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },

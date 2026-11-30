@@ -156,10 +156,10 @@ async function createSortHarness() {
     pages,
     textures,
     geometry,
-    views,
+    views: {},
     frame: { lighting: defaultLighting },
   });
-  const comp = compositeFeature(session, views);
+  const comp = compositeFeature(session);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
   });

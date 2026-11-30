@@ -93,9 +93,6 @@ export interface TexturePageGroupStats {
 }
 
 const firstPageBinding = 1 + samplerKinds.length;
-const fragmentStage = 2;
-const computeStage = 4;
-const pageVisibility = fragmentStage | computeStage;
 
 /** One white or magenta pixel, packed into an atlas; with no source size, a zero-sized Sprite of it stays invisible. */
 const solid = (color: readonly number[]): BakedTexture => ({
@@ -190,18 +187,23 @@ export class TexturePages {
         addressModeV: addressMode,
       });
     });
+    const visibility = GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE;
     this.layout = session.device.createBindGroupLayout({
       label: "icicle.texturePages",
       entries: [
-        { binding: 0, visibility: pageVisibility, buffer: { type: "read-only-storage" } },
+        {
+          binding: 0,
+          visibility,
+          buffer: { type: "read-only-storage" },
+        },
         ...samplerKinds.map((_, i) => ({
           binding: 1 + i,
-          visibility: pageVisibility,
+          visibility,
           sampler: { type: "filtering" as const },
         })),
         ...Array.from({ length: groups.length + 1 }, (_, i) => ({
           binding: firstPageBinding + i,
-          visibility: pageVisibility,
+          visibility,
           texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
         })),
       ],

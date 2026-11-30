@@ -1,14 +1,10 @@
-import type {
-  Access,
-  GraphBuffer,
-  GraphTexture,
-  ShaderSource,
-  ViewFeature,
-} from "@icicle-engine/gpu";
+import { type Access, rawShader, type ViewFeature } from "@icicle-engine/gpu";
+import { fullscreenPass, fullscreenVertex } from "../features/fullscreen.ts";
 import { fromAffine, invert, multiply } from "../forward-plus/view-math.ts";
 import { DDGI_IRRADIANCE_TILE, ddgiCommonWesl } from "../gi/ddgi-binding.ts";
 import { globalSdfWesl } from "../gi/global-sdf.wesl.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { cameraView } from "./camera.ts";
 import { GiRuntime, GlobalIllumination } from "./gi-resources.ts";
 import {
   type DefinedRenderFeature,
@@ -17,7 +13,9 @@ import {
 } from "./render-feature.ts";
 import { RenderViews } from "./views.ts";
 
-const code = /* wgsl */ `
+const shader = rawShader(
+  "icicle.view_mode",
+  /* wgsl */ `
 override decode_srgb: bool;
 
 struct Params {
@@ -38,11 +36,6 @@ struct Params {
 @group(0) @binding(6) var<storage, read> geometry: array<u32>;
 @group(0) @binding(7) var motion_vectors: texture_2d<f32>;
 @group(0) @binding(8) var reactive_mask: texture_2d<f32>;
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return vec4f(p, 0.0, 1.0);
-}
 
 fn texel_for(position: vec4f, dims: vec2u) -> vec2i {
   let uv = (position.xy - params.viewport.xy) / max(params.viewport.zw, vec2f(1.0));
@@ -149,72 +142,42 @@ const cluster_lod_meta_word = 10u;
   let r = textureLoad(reactive_mask, texel_for(position, textureDimensions(reactive_mask)), 0).r;
   return display(vec3f(r));
 }
-`;
-const shader: ShaderSource = {
-  code,
-  locate: (offset) => {
-    const before = code.slice(0, offset);
-    return {
-      module: "icicle.view_mode",
-      line: before.split("\n").length,
-      column: offset - before.lastIndexOf("\n"),
-    };
-  },
-};
+${fullscreenVertex}`,
+);
 
-/** The published textures and buffers each debug mode reads, by binding, and its fragment entry point. */
+/** What each debug mode reads, by binding, and its fragment entry point. */
 const modes = {
   normals: {
     entryPoint: "normals",
-    textures: ["icicle.sceneDepth", "icicle.sceneNormal"] as const,
-    buffers: [] as const,
+    reads: { 1: ["icicle.sceneDepth", "sampled"], 2: ["icicle.sceneNormal", "sampled"] },
   },
-  depth: {
-    entryPoint: "depths",
-    textures: ["icicle.sceneDepth"] as const,
-    buffers: [] as const,
-  },
-  instances: {
-    entryPoint: "instances",
-    textures: ["icicle.sceneId"] as const,
-    buffers: [] as const,
-  },
+  depth: { entryPoint: "depths", reads: { 1: ["icicle.sceneDepth", "sampled"] } },
+  instances: { entryPoint: "instances", reads: { 3: ["icicle.sceneId", "sampled"] } },
   clusters: {
     entryPoint: "clusters",
-    textures: ["icicle.visBuffer"] as const,
-    buffers: ["icicle.visibleClusters"] as const,
+    reads: { 4: ["icicle.visBuffer", "sampled"], 5: ["icicle.visibleClusters", "storage"] },
   },
   lod: {
     entryPoint: "lods",
-    textures: ["icicle.visBuffer"] as const,
-    buffers: ["icicle.visibleClusters", "icicle.geometryPool"] as const,
+    reads: {
+      4: ["icicle.visBuffer", "sampled"],
+      5: ["icicle.visibleClusters", "storage"],
+      6: ["icicle.geometryPool", "storage"],
+    },
   },
   triangles: {
     entryPoint: "triangles",
-    textures: ["icicle.visBuffer"] as const,
-    buffers: ["icicle.visibleClusters"] as const,
+    reads: { 4: ["icicle.visBuffer", "sampled"], 5: ["icicle.visibleClusters", "storage"] },
   },
   motionVectors: {
     entryPoint: "motion_vectors_vis",
-    textures: ["icicle.motionVectors"] as const,
-    buffers: [] as const,
+    reads: { 7: ["icicle.motionVectors", "sampled"] },
   },
   reactiveMask: {
     entryPoint: "reactive_mask_vis",
-    textures: ["icicle.reactiveMask"] as const,
-    buffers: [] as const,
+    reads: { 8: ["icicle.reactiveMask", "sampled"] },
   },
 } as const;
-const bindings: Record<string, number> = {
-  "icicle.sceneDepth": 1,
-  "icicle.sceneNormal": 2,
-  "icicle.sceneId": 3,
-  "icicle.visBuffer": 4,
-  "icicle.visibleClusters": 5,
-  "icicle.geometryPool": 6,
-  "icicle.motionVectors": 7,
-  "icicle.reactiveMask": 8,
-};
 
 /** The distance ahead of the View to depth `d` on its axis; `viewFromClip` is column-major. */
 function distanceAt(viewFromClip: readonly number[], d: number): number {
@@ -274,11 +237,7 @@ struct RayParams {
 @group(0) @binding(3) var global_surf_tex: texture_3d<f32>;
 @group(0) @binding(4) var linear_sampler: sampler;
 
-@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return vec4f(p, 0.0, 1.0);
-}
-${displayFnWesl}
+${fullscreenVertex}${displayFnWesl}
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let ndc = (position.xy - params.viewport.xy) / params.viewport.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   let vp = params.view_from_clip * vec4f(ndc, 0.5, 1.0);
@@ -419,39 +378,16 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
       before: ["icicle.highlight"],
       setup(graph, context) {
         const views = world.resource(RenderViews);
-        const view = views?.views.find((v) => v.id === context.id);
-        const mode = view && views?.modeOf(view.id);
-        if (!view || !mode) return;
+        const view = cameraView(context);
+        const mode = views?.modeOf(view.id);
+        if (!mode) return;
 
         if (mode === "globalSdf") {
-          let sdfTex: GraphTexture;
-          let surfTex: GraphTexture;
-          let sdfUniforms: GraphBuffer;
-          try {
-            sdfTex = graph.published("icicle.globalSdf") as GraphTexture;
-            surfTex = graph.published("icicle.globalSurface") as GraphTexture;
-            sdfUniforms = graph.published("icicle.globalSdfUniforms") as GraphBuffer;
-          } catch {
-            return;
-          }
+          const sdf = graph.tryPublished("icicle.globalSdf");
+          const surface = graph.tryPublished("icicle.globalSurface");
+          const sdfUniforms = graph.tryPublished("icicle.globalSdfUniforms");
+          if (!(sdf && surface && sdfUniforms)) return;
           const { format } = view.target;
-          const cached = session.pipelines.render(`icicle.view_mode/globalSdf/${format}`, {
-            shader: () =>
-              giDebugLibs.link({
-                root: "icicle_gi_debug::global_sdf",
-                tier: session.tier,
-                features: session.device.features,
-              }),
-            descriptor: {
-              layout: "auto",
-              vertex: { entryPoint: "vs" },
-              fragment: {
-                entryPoint: "fs",
-                targets: [{ format }],
-                constants: { decode_srgb: Number(format.endsWith("-srgb")) },
-              },
-            },
-          });
           const viewFromClip = invert(view.projection);
           const t = view.transform;
           const data = new Float32Array([
@@ -463,52 +399,39 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
             t[11] as number,
             1,
           ]);
-          const buffer = graph.createBuffer("viewModeGlobalSdfParams", { size: data.byteLength });
-          graph.copyPass("viewModeGlobalSdfParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
-            r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
-          });
-          const reads: Access[] = [
-            [buffer, "uniform"],
-            [sdfUniforms, "uniform"],
-            [sdfTex, "sampled"],
-            [surfTex, "sampled"],
-          ];
-          graph.rasterPass("viewMode", { color: [context.target], reads }, (pass, r) => {
-            const { pipeline } = cached;
-            if (!pipeline) return;
-            pass.setViewport(...view.viewport, 0, 1);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              r.device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: r.buffer(buffer) } },
-                  { binding: 1, resource: { buffer: r.buffer(sdfUniforms) } },
-                  { binding: 2, resource: r.texture(sdfTex).createView() },
-                  { binding: 3, resource: r.texture(surfTex).createView() },
-                  { binding: 4, resource: linearSamplerFor(r.device) },
-                ],
+          fullscreenPass(graph, session, {
+            name: "viewMode",
+            key: `icicle.view_mode/globalSdf/${format}`,
+            shader: () =>
+              giDebugLibs.link({
+                root: "icicle_gi_debug::global_sdf",
+                tier: session.tier,
+                features: session.device.features,
               }),
-            );
-            pass.draw(3);
+            fragment: {
+              entryPoint: "fs",
+              targets: [{ format }],
+              constants: { decode_srgb: Number(format.endsWith("-srgb")) },
+            },
+            color: [context.target],
+            viewport: view.viewport,
+            bindings: {
+              0: [graph.uploadBuffer("viewModeGlobalSdfParams", data), "uniform"],
+              1: [sdfUniforms, "uniform"],
+              2: [sdf, "sampled"],
+              3: [surface, "sampled"],
+              4: linearSamplerFor(session.device),
+            },
           });
           return;
         }
 
         if (mode === "giProbes") {
-          let ddgiUniforms: GraphBuffer;
-          let ddgiIrrad: GraphTexture;
-          let ddgiProbes: GraphBuffer;
-          let depthTex: GraphTexture;
-          try {
-            ddgiUniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
-            ddgiIrrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
-            ddgiProbes = graph.published("icicle.ddgiProbes") as GraphBuffer;
-            depthTex = graph.published("icicle.sceneDepth") as GraphTexture;
-          } catch {
-            return;
-          }
+          const ddgiUniforms = graph.tryPublished("icicle.ddgiUniforms");
+          const ddgiIrrad = graph.tryPublished("icicle.ddgiIrradiance");
+          const ddgiProbes = graph.tryPublished("icicle.ddgiProbes");
+          const depthTex = graph.tryPublished("icicle.sceneDepth");
+          if (!(ddgiUniforms && ddgiIrrad && ddgiProbes && depthTex)) return;
           const runtime = world.resource(GiRuntime);
           const totalProbes = runtime?.ddgi?.stats().totalProbes ?? 0;
           if (totalProbes <= 0) return;
@@ -539,14 +462,11 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
           });
           const clipFromWorld = multiply(view.projection, invert(fromAffine(view.transform)));
           const data = new Float32Array([...clipFromWorld, ...view.viewport, radius, 0, 0, 0]);
-          const buffer = graph.createBuffer("viewModeGiProbesParams", { size: data.byteLength });
+          const buffer = graph.uploadBuffer("viewModeGiProbesParams", data);
           const probeDepth = graph.createTexture("viewModeGiProbesDepth", {
             format: "depth24plus",
             size: [view.target.width, view.target.height],
             clear: 0,
-          });
-          graph.copyPass("viewModeGiProbesParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
-            r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
           });
           const reads: Access[] = [
             [buffer, "uniform"],
@@ -588,28 +508,14 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
 
         if (!(mode in modes)) return;
         const spec = modes[mode as keyof typeof modes];
-        let textures: GraphTexture[];
-        let buffers: GraphBuffer[];
-        try {
-          textures = spec.textures.map((name) => graph.published(name) as GraphTexture);
-          buffers = spec.buffers.map((name) => graph.published(name) as GraphBuffer);
-        } catch {
+        const bindings: Record<number, Access> = {};
+        for (const [binding, [name, usage]] of Object.entries(spec.reads)) {
+          const resource = graph.tryPublished(name);
           // A Render Path that publishes nothing this mode reads leaves the View lit.
-          return;
+          if (!resource) return;
+          bindings[Number(binding)] = [resource, usage] as Access;
         }
         const { format } = view.target;
-        const cached = session.pipelines.render(`icicle.view_mode/${mode}/${format}`, {
-          shader: () => shader,
-          descriptor: {
-            layout: "auto",
-            vertex: {},
-            fragment: {
-              entryPoint: spec.entryPoint,
-              targets: [{ format }],
-              constants: { decode_srgb: Number(format.endsWith("-srgb")) },
-            },
-          },
-        });
         const viewFromClip = invert(view.projection);
         const near = Math.max(1e-3, distanceAt(viewFromClip, 1));
         const far = Math.max(near * 1.001, distanceAt(viewFromClip, 0));
@@ -623,38 +529,19 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
           0,
           0,
         ]);
-        const buffer = graph.createBuffer("viewModeParams", { size: data.byteLength });
-        graph.copyPass("viewModeParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
-          r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
-        });
-        const reads: Access[] = [
-          [buffer, "uniform"],
-          ...textures.map((tex) => [tex, "sampled"] as const),
-          ...buffers.map((buf) => [buf, "storage"] as const),
-        ];
-        graph.rasterPass("viewMode", { color: [context.target], reads }, (pass, r) => {
-          const { pipeline } = cached;
-          if (!pipeline) return;
-          pass.setViewport(...view.viewport, 0, 1);
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(
-            0,
-            r.device.createBindGroup({
-              layout: pipeline.getBindGroupLayout(0),
-              entries: [
-                { binding: 0, resource: { buffer: r.buffer(buffer) } },
-                ...textures.map((texture, i) => ({
-                  binding: bindings[spec.textures[i] as string] as number,
-                  resource: r.texture(texture).createView(),
-                })),
-                ...buffers.map((buf, i) => ({
-                  binding: bindings[spec.buffers[i] as string] as number,
-                  resource: { buffer: r.buffer(buf) },
-                })),
-              ],
-            }),
-          );
-          pass.draw(3);
+        bindings[0] = [graph.uploadBuffer("viewModeParams", data), "uniform"];
+        fullscreenPass(graph, session, {
+          name: "viewMode",
+          key: `icicle.view_mode/${mode}/${format}`,
+          shader: () => shader,
+          fragment: {
+            entryPoint: spec.entryPoint,
+            targets: [{ format }],
+            constants: { decode_srgb: Number(format.endsWith("-srgb")) },
+          },
+          color: [context.target],
+          viewport: view.viewport,
+          bindings,
         });
       },
     }) satisfies ViewFeature,

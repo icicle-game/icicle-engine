@@ -288,7 +288,7 @@ test.each(["T1", "T0"] as const)(
     place(3, 0, -0.85, 0.1, unlitMat);
 
     const stubs = [
-      compositeFeature(session, viewsObj),
+      compositeFeature(session),
       { id: "icicle.motion_vectors", setup() {} },
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
@@ -686,7 +686,7 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
   const graph = createRenderGraph(session, {
     features: [
       ...vb.features,
-      compositeFeature(session, viewsObj),
+      compositeFeature(session),
       { id: "icicle.motion_vectors", setup() {} },
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },

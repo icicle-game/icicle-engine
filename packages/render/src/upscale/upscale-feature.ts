@@ -1,6 +1,11 @@
 import type { Optional } from "@icicle-engine/core";
-import type { Access, GpuSession, GraphTexture, ViewFeature } from "@icicle-engine/gpu";
-import type { CameraView, NativeUpscaler, NativeUpscalerContext } from "../extract/camera.ts";
+import type { Access, GpuSession, ViewFeature } from "@icicle-engine/gpu";
+import {
+  type CameraView,
+  cameraView,
+  type NativeUpscaler,
+  type NativeUpscalerContext,
+} from "../extract/camera.ts";
 import { createWgslFsr } from "./wgsl-fsr.ts";
 import { createWgslFsr1, createWgslRcas } from "./wgsl-fsr1.ts";
 
@@ -77,27 +82,28 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
       "icicle.outline",
       "icicle.visResolve",
       "icicle.visOutline",
+      "icicle.transparent2d",
       "icicle.motion_vectors",
       "icicle.particles.render",
+      "icicle.particles.render2d",
     ],
     before: ["icicle.tonemap"],
     publishes: ["icicle.upscaledColor"],
     setup(graph, context) {
       pruneInactiveContexts();
-      const view = views.views.find((v) => v.id === context.id);
-      const cfg = view?.upscaling;
-      if (!view || !cfg || cfg.backend === "none") {
+      const view = cameraView(context);
+      const cfg = view.upscaling;
+      if (!cfg || cfg.backend === "none") {
         destroyNativeFor(context.id);
         failedNativeKeys.delete(context.id);
         return;
       }
 
-      let sceneColor: GraphTexture;
-      try {
-        sceneColor = graph.published("icicle.sceneColor") as GraphTexture;
-      } catch {
-        return;
-      }
+      const sceneColor = graph.tryPublished("icicle.sceneColor");
+      if (!sceneColor) return;
+      const sceneDepth = graph.tryPublished("icicle.sceneDepth");
+      const motionVectors = graph.tryPublished("icicle.motionVectors");
+      const reactiveMask = graph.tryPublished("icicle.reactiveMask");
 
       const displaySize: readonly [number, number] = [view.viewport[2], view.viewport[3]];
       const renderSize: readonly [number, number] = view.renderSize ?? displaySize;
@@ -112,20 +118,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           failedNativeKeys.get(view.id) !== nativeKey,
       );
       if (useNative && upscaler) {
-        let sceneDepth: GraphTexture;
-        let motionVectors: GraphTexture;
-        let reactiveMask: Optional<GraphTexture>;
-        try {
-          sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
-          motionVectors = graph.published("icicle.motionVectors") as GraphTexture;
-        } catch {
-          return;
-        }
-        try {
-          reactiveMask = graph.published("icicle.reactiveMask") as GraphTexture;
-        } catch {
-          reactiveMask = undefined;
-        }
+        if (!sceneDepth || !motionVectors) return;
 
         let entry = nativeContexts.get(view.id);
         let contextReset = false;
@@ -230,21 +223,8 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
         destroyNativeFor(view.id);
       }
 
-      if (cfg.backend === "wgsl-fsr1") {
-        const out = fsr1.encode(graph, sceneColor, renderSize, displaySize, cfg.sharpness);
-        graph.publish("icicle.upscaledColor", out);
-        return;
-      }
-
-      let sceneDepth: GraphTexture;
-      let motionVectors: GraphTexture;
-      let reactiveMask: GraphTexture;
-      try {
-        sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
-        motionVectors = graph.published("icicle.motionVectors") as GraphTexture;
-        reactiveMask = graph.published("icicle.reactiveMask") as GraphTexture;
-      } catch {
-        // Fallback to spatial FSR 1 if temporal inputs were not published by a custom path.
+      // Spatial FSR 1 also stands in when a custom path published no temporal inputs.
+      if (cfg.backend === "wgsl-fsr1" || !sceneDepth || !motionVectors || !reactiveMask) {
         const out = fsr1.encode(graph, sceneColor, renderSize, displaySize, cfg.sharpness);
         graph.publish("icicle.upscaledColor", out);
         return;

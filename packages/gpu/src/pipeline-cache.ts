@@ -11,6 +11,21 @@ export interface ShaderSource {
   };
 }
 
+/** WGSL written as it is, whose diagnostics name `module`, such as `icicle.grid`. */
+export function rawShader(module: string, code: string): ShaderSource {
+  return {
+    code,
+    locate(offset) {
+      const before = code.slice(0, offset);
+      return {
+        module,
+        line: before.split("\n").length,
+        column: offset - before.lastIndexOf("\n"),
+      };
+    },
+  };
+}
+
 /** A shader or pipeline error; the source position is there when the error points into the code. */
 export interface ShaderDiagnostic {
   readonly message: string;

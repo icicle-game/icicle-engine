@@ -51,7 +51,6 @@ const EVENTS_PER_EMITTER = 256;
 export const EMITTER_DISPATCH_STRIDE = 256;
 
 const WORKGROUP_SIZE = 64;
-const computeStage = 4;
 
 const FLAG_LOCAL_SPACE = 1 << 0;
 const FLAG_ALIGN_TO_VELOCITY = 1 << 1;
@@ -1539,50 +1538,58 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   const controlGroupLayout = device.createBindGroupLayout({
     label: "icicle.particles.control.g0",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform", hasDynamicOffset: true } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: "uniform", hasDynamicOffset: true },
+      },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
   const simGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.sim.g0",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 5, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 6, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
   const sdfGroup1Layout = device.createBindGroupLayout({
     label: "icicle.particles.sim.g1",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       {
         binding: 1,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "3d" },
       },
-      { binding: 2, visibility: computeStage, sampler: { type: "filtering" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
     ],
   });
   const dispatchGroup2Layout = device.createBindGroupLayout({
     label: "icicle.particles.sim.g2",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform", hasDynamicOffset: true } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: "uniform", hasDynamicOffset: true },
+      },
     ],
   });
   const depthGroup3Layout = device.createBindGroupLayout({
     label: "icicle.particles.sim.g3",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       {
         binding: 1,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "depth", viewDimension: "2d" },
       },
     ],
@@ -1983,15 +1990,8 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       prevDepthCamera = depthCam;
 
       // Optional Global SDF collision handles published by `icicle.gi`.
-      let sdfTexH: Optional<GraphTexture>;
-      let sdfUniformH: Optional<GraphBuffer>;
-      try {
-        sdfTexH = graph.published("icicle.globalSdf") as GraphTexture;
-        sdfUniformH = graph.published("icicle.globalSdfUniforms") as GraphBuffer;
-      } catch {
-        sdfTexH = undefined;
-        sdfUniformH = undefined;
-      }
+      const sdfTexH = graph.tryPublished("icicle.globalSdf");
+      const sdfUniformH = graph.tryPublished("icicle.globalSdfUniforms");
 
       const activeList = [...activeEmitters.values()].sort(
         (a, b) => a.handle.emitterSlot - b.handle.emitterSlot,

@@ -544,6 +544,10 @@ _Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空�
 材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema、一组签名固定的着色函数和可选的 Instance Schema 构成，以带命名空间的注册名加版本号标识。
 _Avoid_: Lighting model, Shader type, Material type
 
+**Scene Lighting**:
+App 的 Mesh、粒子和 GI 探针共用的光照：一个太阳方向光加天空与地面的半球环境光。是不属于状态的 Resource，存在于 GPU Session 之外：设备丢失后保留，不进 World Hash 和 Scene；游戏插入自己的一份来替换默认光照。
+_Avoid_: Light Component, Environment, Sky
+
 **Material**:
 一个 Shading Model 加上符合其 Material Schema 的参数、纹理引用和 Render State 构成的资产数据；可序列化，不包含着色器代码。
 _Avoid_: Shader, Material instance, Effect

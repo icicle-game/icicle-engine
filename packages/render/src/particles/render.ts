@@ -3,15 +3,13 @@ import type {
   Access,
   CachedPipeline,
   GpuSession,
-  GraphBuffer,
   GraphBuilder,
   GraphTexture,
   PassResources,
   ViewContext,
   ViewFeature,
 } from "@icicle-engine/gpu";
-import type { CameraView } from "../extract/camera.ts";
-import { clipFromWorld } from "../extract/camera.ts";
+import { type CameraView, cameraView, clipFromWorld } from "../extract/camera.ts";
 import type { FrameInputs, Lighting } from "../extract/scene-lighting.ts";
 import { icicleLibrary } from "../forward-plus/shading-models.ts";
 import { fitCascade, invert } from "../forward-plus/view-math.ts";
@@ -37,9 +35,6 @@ import {
   type SortCamera,
 } from "./sort.ts";
 import type { VfxBlendMode, VfxRenderMode, VfxSortMode } from "./vfx-asset.ts";
-
-const vertexStage = 1;
-const fragmentStage = 2;
 
 const VIEW_UNIFORM_BYTES = 272; // 17 * 16B
 const DRAW_UNIFORM_STRIDE = EMITTER_DISPATCH_STRIDE; // 256B dynamic alignment
@@ -538,7 +533,7 @@ export interface ParticleRendererOptions {
   readonly textures: TextureTable;
   readonly geometry?: Optional<GeometryPool>;
   readonly views: {
-    readonly views: readonly CameraView[];
+    /** Each View's View Mode, by id; `lit` when it has none. */
     readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
   /** The light to draw under, read anew each frame. */
@@ -706,28 +701,32 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   const renderGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.render.g0",
     entries: [
-      { binding: 0, visibility: vertexStage | fragmentStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: vertexStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: vertexStage, buffer: { type: "read-only-storage" } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: "uniform" },
+      },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
       {
         binding: 3,
-        visibility: vertexStage | fragmentStage,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
         buffer: { type: "read-only-storage" },
       },
-      { binding: 4, visibility: vertexStage, buffer: { type: "read-only-storage" } },
-      { binding: 5, visibility: vertexStage, buffer: { type: "read-only-storage" } },
+      { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
       {
         binding: 6,
-        visibility: fragmentStage,
+        visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "depth", viewDimension: "2d" },
       },
       {
         binding: 7,
-        visibility: fragmentStage,
+        visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "depth", viewDimension: "2d-array" },
       },
-      { binding: 8, visibility: fragmentStage, sampler: { type: "comparison" } },
-      { binding: 9, visibility: vertexStage, buffer: { type: "read-only-storage" } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
+      { binding: 9, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
     ],
   });
   const drawGroup2Layout = device.createBindGroupLayout({
@@ -735,7 +734,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     entries: [
       {
         binding: 0,
-        visibility: vertexStage | fragmentStage,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
         buffer: { type: "uniform", hasDynamicOffset: true },
       },
     ],
@@ -833,18 +832,13 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     return cached;
   }
 
-  const viewOf = (context: ViewContext): Optional<CameraView> =>
-    views.views.find((v) => v.id === context.id);
-
   function copyDepthHistoryIfActive(
     graph: GraphBuilder,
     context: ViewContext,
     sceneDepth: Optional<GraphTexture>,
   ): void {
     const target = simulator.depthHistoryTarget;
-    const view = viewOf(context);
-    const depthW = view?.renderSize ? view.renderSize[0] : context.width;
-    const depthH = view?.renderSize ? view.renderSize[1] : context.height;
+    const [depthW, depthH] = cameraView(context).renderSize ?? [context.width, context.height];
     if (
       !sceneDepth ||
       !target ||
@@ -854,12 +848,8 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     ) {
       return;
     }
-    let curDepthH: Optional<GraphTexture>;
-    try {
-      curDepthH = graph.published("icicle.particleDepthHistory") as GraphTexture;
-    } catch {
-      return;
-    }
+    const curDepthH = graph.tryPublished("icicle.particleDepthHistory");
+    if (!curDepthH) return;
     graph.copyPass(
       "particles.depthHistory",
       {
@@ -877,20 +867,12 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   }
 
   function setupPass(graph: GraphBuilder, context: ViewContext, is3d: boolean): void {
-    let sceneDepth: Optional<GraphTexture>;
-    if (is3d) {
-      try {
-        sceneDepth = graph.published("icicle.sceneDepth") as GraphTexture;
-      } catch {
-        sceneDepth = undefined;
-      }
-      // Always capture primary 3D View depth history when active, even if particles are hidden or in a debug ViewMode.
-      copyDepthHistoryIfActive(graph, context, sceneDepth);
-    }
+    const sceneDepth = is3d ? graph.tryPublished("icicle.sceneDepth") : undefined;
+    // Always capture primary 3D View depth history when active, even if particles are hidden or in a debug ViewMode.
+    if (is3d) copyDepthHistoryIfActive(graph, context, sceneDepth);
 
     if (drawList.length === 0 || simulator.activeEmitterCount === 0) return;
-    const view = viewOf(context);
-    if (!view) return;
+    const view = cameraView(context);
     const viewMode = views.modes?.get(context.id) ?? "lit";
     if (SKIP_VIEW_MODES.has(viewMode)) return;
 
@@ -898,48 +880,21 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     const activeDraws = is3d ? drawList : drawList.filter((d) => d.renderMode !== "mesh");
     if (activeDraws.length === 0) return;
 
-    const sceneColor = graph.published("icicle.sceneColor") as GraphTexture;
-    let reactiveMask: Optional<GraphTexture>;
-    if (is3d) {
-      try {
-        reactiveMask = graph.published("icicle.reactiveMask") as GraphTexture;
-      } catch {
-        reactiveMask = undefined;
-      }
-    }
+    const sceneColor = graph.published("icicle.sceneColor");
+    const reactiveMask = is3d ? graph.tryPublished("icicle.reactiveMask") : undefined;
     const withReactive = Boolean(reactiveMask);
-    let shadowMap: Optional<GraphTexture>;
-    if (is3d) {
-      try {
-        shadowMap = graph.published("icicle.shadowMap") as GraphTexture;
-      } catch {
-        shadowMap = undefined;
-      }
-    }
-
-    let poolH: GraphBuffer;
-    let listsH: GraphBuffer;
-    let countersH: GraphBuffer;
-    let indirectH: GraphBuffer;
-    let configsH: GraphBuffer;
-    try {
-      poolH = graph.published("icicle.particlePool") as GraphBuffer;
-      listsH = graph.published("icicle.particleLists") as GraphBuffer;
-      countersH = graph.published("icicle.particleCounters") as GraphBuffer;
-      indirectH = graph.published("icicle.particleIndirect") as GraphBuffer;
-      configsH = graph.published("icicle.particleConfigs") as GraphBuffer;
-    } catch {
-      return;
-    }
-
-    let geomH: Optional<GraphBuffer>;
-    if (is3d && geometry) {
-      try {
-        geomH = graph.published("icicle.geometryPool") as GraphBuffer;
-      } catch {
-        geomH = graph.importBuffer("particleGeometry", geometry.buffer);
-      }
-    }
+    const shadowMap = is3d ? graph.tryPublished("icicle.shadowMap") : undefined;
+    const poolH = graph.tryPublished("icicle.particlePool");
+    const listsH = graph.tryPublished("icicle.particleLists");
+    const countersH = graph.tryPublished("icicle.particleCounters");
+    const indirectH = graph.tryPublished("icicle.particleIndirect");
+    const configsH = graph.tryPublished("icicle.particleConfigs");
+    if (!(poolH && listsH && countersH && indirectH && configsH)) return;
+    const geomH =
+      is3d && geometry
+        ? (graph.tryPublished("icicle.geometryPool") ??
+          graph.importBuffer("particleGeometry", geometry.buffer))
+        : undefined;
 
     // Plan draw commands: interleave sorted alpha/premultiplied billboards into unified batches
     // (grouped by sortMode), sort other non-ribbon sorted emitters per emitter, and keep unsorted
@@ -1025,12 +980,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
           )
         : undefined;
 
-    const viewBuf = graph.createBuffer(is3d ? "particleView" : "particleView2d", {
-      size: VIEW_UNIFORM_BYTES,
-    });
-    const drawBuf = graph.createBuffer(is3d ? "particleDraws" : "particleDraws2d", {
-      size: plannedDraws.length * DRAW_UNIFORM_STRIDE,
-    });
     const viewData = new Float32Array(VIEW_UNIFORM_BYTES / 4);
     writeViewUniform(
       viewData,
@@ -1057,19 +1006,8 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       drawData[o + 6] = batch ? batch.sortOffset >>> 0 : 0xffffffff;
       drawData[o + 7] = 0;
     }
-    graph.copyPass(
-      is3d ? "particles.view" : "particles.view2d",
-      {
-        writes: [
-          [viewBuf, "copy-dst"],
-          [drawBuf, "copy-dst"],
-        ],
-      },
-      (_, resources) => {
-        device.queue.writeBuffer(resources.buffer(viewBuf), 0, viewData);
-        device.queue.writeBuffer(resources.buffer(drawBuf), 0, drawData);
-      },
-    );
+    const viewBuf = graph.uploadBuffer(is3d ? "particleView" : "particleView2d", viewData);
+    const drawBuf = graph.uploadBuffer(is3d ? "particleDraws" : "particleDraws2d", drawData);
 
     const giBinding = is3d
       ? ddgiGraphBinding(graph, device, giRes, "icicle.particles.gi")

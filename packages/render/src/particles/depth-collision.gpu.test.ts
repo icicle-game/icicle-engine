@@ -158,10 +158,10 @@ async function createDepthScene(options: { wallZ?: number; size?: number } = {})
     pages,
     textures,
     geometry,
-    views,
+    views: {},
     frame: { lighting: defaultLighting },
   });
-  const comp = compositeFeature(session, views);
+  const comp = compositeFeature(session);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
   });
@@ -689,10 +689,10 @@ test("depthBuffer collision bounces particles off a grazing-angle floor without 
     pages,
     textures,
     geometry,
-    views,
+    views: {},
     frame: { lighting: defaultLighting },
   });
-  const comp = compositeFeature(session, views);
+  const comp = compositeFeature(session);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
   });

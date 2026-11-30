@@ -126,8 +126,6 @@ export interface Ddgi {
   destroy(): void;
 }
 
-const computeStage = 4;
-
 const ddgiRayDirWesl = /* wgsl */ `
 const two_pi = 6.28318530718;
 const golden_ratio = 1.61803398875;
@@ -852,59 +850,59 @@ export function createDdgi(options: DdgiOptions): Ddgi {
   const traceLayout = device.createBindGroupLayout({
     label: "icicle.gi.ddgiTrace",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       {
         binding: 2,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "3d" },
       },
       {
         binding: 3,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "3d" },
       },
-      { binding: 4, visibility: computeStage, sampler: { type: "filtering" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
       {
         binding: 5,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "2d-array" },
       },
       {
         binding: 6,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "2d-array" },
       },
-      { binding: 7, visibility: computeStage, sampler: { type: "filtering" } },
-      { binding: 8, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 9, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
 
   const updateLayout = device.createBindGroupLayout({
     label: "icicle.gi.ddgiUpdate",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       {
         binding: 3,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "2d-array" },
       },
       {
         binding: 4,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "2d-array" },
       },
       {
         binding: 5,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "2d-array" },
       },
       {
         binding: 6,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: distanceFormat, viewDimension: "2d-array" },
       },
     ],
@@ -913,26 +911,26 @@ export function createDdgi(options: DdgiOptions): Ddgi {
   const relocateLayout = device.createBindGroupLayout({
     label: "icicle.gi.ddgiRelocate",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       {
         binding: 2,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         texture: { sampleType: "float", viewDimension: "3d" },
       },
-      { binding: 3, visibility: computeStage, sampler: { type: "filtering" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
 
   const fallbackLayout = device.createBindGroupLayout({
     label: "icicle.gi.ddgiFallback",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
   const fallbackPipelineLayout = device.createPipelineLayout({

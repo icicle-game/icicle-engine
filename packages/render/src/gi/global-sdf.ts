@@ -70,7 +70,6 @@ export interface GlobalSdf {
 
 const DEFAULT_RADII = [8, 24, 72, 216] as const;
 const UNIFORM_BYTES = 96;
-const computeStage = 4;
 
 const injectShader = /* wgsl */ `
 import icicle_instance_pool::Instance;
@@ -221,18 +220,18 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   const group0Layout = device.createBindGroupLayout({
     label: "icicle.gi.globalSdf.g0",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "read-only-storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
       {
         binding: 4,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "3d" },
       },
       {
         binding: 5,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "rgba8unorm", viewDimension: "3d" },
       },
     ],

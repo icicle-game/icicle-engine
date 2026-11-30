@@ -147,7 +147,7 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
     shadowDistance: 8,
   });
   const graph = createRenderGraph(session, {
-    features: [...forwardPlus.features, compositeFeature(session, view)],
+    features: [...forwardPlus.features, compositeFeature(session)],
   });
   const features = [...forwardPlus.features.map((f) => f.id), "icicle.tonemap"];
   studio = {
@@ -183,7 +183,7 @@ function flatStudioOf(app: App, renderer: Renderer, residency: AssetResidency): 
   pool.materialSlot = (material) => (material === 0 ? 0 : (slotOf(material) ?? 0xffffffff));
   studio = {
     graph: createRenderGraph(session, {
-      features: [...flat.features, compositeFeature(session, view)],
+      features: [...flat.features, compositeFeature(session)],
     }),
     view,
     pool,

@@ -27,7 +27,7 @@ import {
   vec4f,
   type World,
 } from "@icicle-engine/core";
-import type { RenderPath, View } from "@icicle-engine/gpu";
+import type { GraphBuilder, GraphTexture, RenderPath, View, ViewContext } from "@icicle-engine/gpu";
 
 export type { NativeUpscaler, NativeUpscalerContext };
 
@@ -242,6 +242,21 @@ export interface CameraView extends View {
   readonly resetHistory?: Optional<boolean>;
   /** Resolved upscaling settings for this View when upscaling is enabled. */
   readonly upscaling?: Optional<ResolvedUpscaling>;
+}
+
+/** The extracted View a Render Feature runs for; throws in a View no Camera has. */
+export function cameraView({ view }: ViewContext): CameraView {
+  if (!("projection" in view)) throw new Error(`View "${view.id}" is not a Camera's`);
+  return view as CameraView;
+}
+
+/** A View's `icicle.sceneDepth`, or where its Render Path has none, a depth that hides nothing: the far plane's. */
+export function depthOrFar(graph: GraphBuilder): GraphTexture {
+  return (
+    graph.tryPublished("icicle.sceneDepth") ??
+    // Zero, the far plane under reversed depth: no pass writes it, so it is as the GPU creates it.
+    graph.createTexture("noDepth", { format: "depth32float", size: [1, 1] })
+  );
 }
 
 export interface ViewTargets {

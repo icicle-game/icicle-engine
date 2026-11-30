@@ -205,10 +205,10 @@ async function renderSingleParticleMode(options: {
     pages,
     textures,
     geometry,
-    views,
+    views: {},
     frame,
   });
-  const comp = compositeFeature(session, views);
+  const comp = compositeFeature(session);
   const graph = createRenderGraph(session, {
     features: [sim.feature, ...fp.features, pr.renderFeature, comp],
   });

@@ -820,35 +820,38 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     },
   });
 
-  const computeStage = 4;
   const roBuf = (binding: number): GPUBindGroupLayoutEntry => ({
     binding,
-    visibility: computeStage,
+    visibility: GPUShaderStage.COMPUTE,
     buffer: { type: "read-only-storage" },
   });
   const rwBuf = (binding: number): GPUBindGroupLayoutEntry => ({
     binding,
-    visibility: computeStage,
+    visibility: GPUShaderStage.COMPUTE,
     buffer: { type: "storage" },
   });
 
   const stageALayout = device.createBindGroupLayout({
     label: "icicle.clusterCull.stageA",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       roBuf(1),
       roBuf(2),
       rwBuf(3),
       rwBuf(4),
       rwBuf(5),
       roBuf(6),
-      { binding: 7, visibility: computeStage, texture: { sampleType: "unfilterable-float" } },
+      {
+        binding: 7,
+        visibility: GPUShaderStage.COMPUTE,
+        texture: { sampleType: "unfilterable-float" },
+      },
     ],
   });
   const pass1Layout = device.createBindGroupLayout({
     label: "icicle.clusterCull.pass1",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       roBuf(1),
       roBuf(2),
       roBuf(3),
@@ -857,13 +860,17 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       rwBuf(6),
       rwBuf(7),
       rwBuf(8),
-      { binding: 9, visibility: computeStage, texture: { sampleType: "unfilterable-float" } },
+      {
+        binding: 9,
+        visibility: GPUShaderStage.COMPUTE,
+        texture: { sampleType: "unfilterable-float" },
+      },
     ],
   });
   const pass2Layout = device.createBindGroupLayout({
     label: "icicle.clusterCull.pass2",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       roBuf(1),
       roBuf(2),
       roBuf(3),
@@ -871,7 +878,11 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       rwBuf(5),
       rwBuf(6),
       rwBuf(7),
-      { binding: 8, visibility: computeStage, texture: { sampleType: "unfilterable-float" } },
+      {
+        binding: 8,
+        visibility: GPUShaderStage.COMPUTE,
+        texture: { sampleType: "unfilterable-float" },
+      },
     ],
   });
 

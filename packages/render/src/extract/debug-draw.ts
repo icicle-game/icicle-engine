@@ -6,15 +6,15 @@ import {
   type Schema,
   schema,
 } from "@icicle-engine/core";
-import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import { rawShader, type ViewFeature } from "@icicle-engine/gpu";
 import type { DebugShape } from "../protocol.ts";
-import { clipFromWorld } from "./camera.ts";
+import { cameraView, clipFromWorld, depthOrFar } from "./camera.ts";
 import {
   type DefinedRenderFeature,
   defineRenderFeature,
   type RenderFeatureContext,
 } from "./render-feature.ts";
-import { knownWindow, RenderViews, viewsOf } from "./views.ts";
+import { knownWindow, viewsOf } from "./views.ts";
 
 export type { DebugShape };
 
@@ -202,7 +202,9 @@ function checkMesh(shape: DebugShape, path: string): void {
   });
 }
 
-const code = /* wgsl */ `
+const shader = rawShader(
+  "icicle.debug_draw",
+  /* wgsl */ `
 struct View { clip_from_world: mat4x4f, viewport: vec4f, jitter: vec4f }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -250,18 +252,8 @@ struct Out {
   if (in.depth_test > 0.5 && in.position.z < textureLoad(scene_depth, texel, 0)) { discard; }
   return in.color;
 }
-`;
-const shader: ShaderSource = {
-  code,
-  locate: (offset) => {
-    const before = code.slice(0, offset);
-    return {
-      module: "icicle.debug_draw",
-      line: before.split("\n").length,
-      column: offset - before.lastIndexOf("\n"),
-    };
-  },
-};
+`,
+);
 
 /**
  * Debug Draw: `icicle.debug_draw`, a Render Feature that draws line and mesh shapes over each View's target
@@ -276,15 +268,12 @@ export function debugDraw(): {
   /** Counts the changes to `layers`. */
   let version = 0;
 
-  const create = ({ session, world }: RenderFeatureContext): ViewFeature => {
+  const create = ({ session }: RenderFeatureContext): ViewFeature => {
     let shapes: {
       readonly version: number;
       readonly buffer?: GPUBuffer;
       readonly ranges: readonly LayerRange[];
     } = { version: -1, ranges: [] };
-    // Stands in for `icicle.sceneDepth` in Views whose Render Path has none, such as `icicle.2d`:
-    // zero is the far plane, so it hides nothing.
-    let noDepth: Optional<GPUTexture>;
     return {
       id: "icicle.debug_draw",
       after: ["icicle.tonemap"],
@@ -304,22 +293,11 @@ export function debugDraw(): {
           shapes = { version, ...(buffer && { buffer }), ranges };
         }
         const { buffer } = shapes;
-        const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
-        const drawn = view ? rangesFor(shapes.ranges, view.window) : [];
-        if (!(buffer && view && drawn.length > 0)) return;
+        const view = cameraView(context);
+        const drawn = rangesFor(shapes.ranges, view.window);
+        if (!buffer || drawn.length === 0) return;
         const { format } = view.target;
-        let depth: GraphTexture;
-        try {
-          depth = graph.published("icicle.sceneDepth") as GraphTexture;
-        } catch {
-          noDepth ??= session.createTexture({
-            label: "debugDraw noDepth",
-            size: [1, 1],
-            format: "depth32float",
-            usage: GPUTextureUsage.TEXTURE_BINDING,
-          });
-          depth = graph.importTexture("debugDraw noDepth", noDepth);
-        }
+        const depth = depthOrFar(graph);
         // Debug shapes have no depth buffer of their own: they draw in order, over one another.
         const pipeline = (topology: "line-list" | "triangle-list") =>
           session.pipelines.render(`icicle.debug_draw/${format}/${topology}`, {
@@ -355,14 +333,11 @@ export function debugDraw(): {
             },
           });
         const [lineList, triangleList] = [pipeline("line-list"), pipeline("triangle-list")];
-        const uniform = graph.createBuffer("debugDrawView", { size: 96 });
         const data = new Float32Array(24);
         data.set(clipFromWorld(view));
         data.set(view.viewport, 16);
         data.set([view.jitterPx?.[0] ?? 0, view.jitterPx?.[1] ?? 0, 0, 0], 20);
-        graph.copyPass("debugDrawView", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
-          r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
-        });
+        const uniform = graph.uploadBuffer("debugDrawView", data);
         const vertices = graph.importBuffer("debugDraw", buffer);
         graph.rasterPass(
           "debugDraw",

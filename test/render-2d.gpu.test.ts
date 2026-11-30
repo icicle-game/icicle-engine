@@ -98,7 +98,7 @@ async function render2d(
   const graph = createRenderGraph(session, {
     features: [
       ...features,
-      compositeFeature(session, views),
+      compositeFeature(session),
       // The Render Path ends in View Mode, Ground Grid, Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },

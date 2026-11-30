@@ -76,14 +76,13 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
 /** Builds conservative Reversed-Z (`min()`) `r32float` HZB pyramids in one compute pass. */
 export function createHzbBuilder(session: GpuSession): HzbBuilder {
   const { device, tier } = session;
-  const computeStage = 4;
   const mip0Layout = device.createBindGroupLayout({
     label: "icicle.hzb.mip0",
     entries: [
-      { binding: 0, visibility: computeStage, texture: { sampleType: "depth" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "depth" } },
       {
         binding: 1,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "r32float" },
       },
     ],
@@ -91,10 +90,14 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
   const reduceLayout = device.createBindGroupLayout({
     label: "icicle.hzb.reduce",
     entries: [
-      { binding: 0, visibility: computeStage, texture: { sampleType: "unfilterable-float" } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        texture: { sampleType: "unfilterable-float" },
+      },
       {
         binding: 1,
-        visibility: computeStage,
+        visibility: GPUShaderStage.COMPUTE,
         storageTexture: { access: "write-only", format: "r32float" },
       },
     ],

@@ -61,7 +61,8 @@ test("upload sends the changed records, and the sorted slots and segments only w
   session.device.destroy();
 });
 
-test("render.pick on a Sprite of the 2D Render Path returns its Entity and no point, as the View has no depth", async () => {
+/** An App with every render Plugin and one 2D Camera. */
+async function start() {
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugins],
     host: {
@@ -76,8 +77,33 @@ test("render.pick on a Sprite of the 2D Render Path returns its Entity and no po
   });
   await app.start();
   app.world.spawn(...camera2d());
+  return { app, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("a 2D Render Path given motion vectors and upscaling runs them after its Sprites, and draws", async () => {
+  const { app, client } = await start();
+  const { features } = await client.call("render.get_path", { id: "icicle.2d" });
+  await client.call("render.set_path", {
+    id: "icicle.2d",
+    features: [...features, "icicle.motion_vectors", "icicle.upscale"],
+    options: { motionVectors: true },
+  });
+  app.step(1 / 60);
+  const { views } = await client.call("render.graph_snapshot");
+  const ran = views[0]?.features ?? [];
+  const drawing = [
+    "icicle.transparent2d",
+    "icicle.motion_vectors",
+    "icicle.upscale",
+    "icicle.tonemap",
+  ];
+  expect(ran.filter((f) => drawing.includes(f))).toEqual(drawing);
+  await app.dispose();
+});
+
+test("render.pick on a Sprite of the 2D Render Path returns its Entity and no point, as the View has no depth", async () => {
+  const { app, client } = await start();
   const hero = app.world.spawn([Sprite, { size: [1, 1] }], [Transform, {}], [SceneId, "hero"]);
-  const client = createInspectionClient(serveInspection(app));
   await app.assets.settled();
   app.step(1 / 60);
 

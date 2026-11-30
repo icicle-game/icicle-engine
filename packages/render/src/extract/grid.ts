@@ -1,7 +1,7 @@
-import type { Optional } from "@icicle-engine/core";
-import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import { rawShader, type ViewFeature } from "@icicle-engine/gpu";
+import { fullscreenPass, fullscreenVertex } from "../features/fullscreen.ts";
 import { invert } from "../forward-plus/view-math.ts";
-import { clipFromWorld } from "./camera.ts";
+import { cameraView, clipFromWorld, depthOrFar } from "./camera.ts";
 import {
   type DefinedRenderFeature,
   defineRenderFeature,
@@ -9,7 +9,9 @@ import {
 } from "./render-feature.ts";
 import { RenderViews } from "./views.ts";
 
-const code = /* wgsl */ `
+const shader = rawShader(
+  "icicle.grid",
+  /* wgsl */ `
 override decode_srgb: bool;
 
 struct Params {
@@ -28,11 +30,6 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
-
-@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return vec4f(p, 0.0, 1.0);
-}
 
 fn unproject(ndc: vec2f, depth: f32) -> vec3f {
   let p = params.world_from_clip * vec4f(ndc, depth, 1.0);
@@ -131,18 +128,8 @@ fn coverage(d: vec2f, width: f32) -> f32 {
   let linear = select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
   return vec4f(select(color, linear, decode_srgb), alpha * visibility);
 }
-`;
-const shader: ShaderSource = {
-  code,
-  locate: (offset) => {
-    const before = code.slice(0, offset);
-    return {
-      module: "icicle.grid",
-      line: before.split("\n").length,
-      column: offset - before.lastIndexOf("\n"),
-    };
-  },
-};
+${fullscreenVertex}`,
+);
 
 /** In-plane axes, then the normal axis, by plane. */
 const planeAxes = { xz: [0, 2, 1], xy: [0, 1, 2], yz: [1, 2, 0] } as const;
@@ -153,50 +140,17 @@ const planeAxes = { xz: [0, 2, 1], xy: [0, 1, 2], yz: [1, 2, 0] } as const;
  */
 export const gridFeature: DefinedRenderFeature = defineRenderFeature({
   id: "icicle.grid",
-  create: ({ session, world }: RenderFeatureContext) => {
-    // Stands in for `icicle.sceneDepth` in Views whose Render Path has none: it hides nothing.
-    let noDepth: Optional<GPUTexture>;
-    return {
+  create: ({ session, world }: RenderFeatureContext) =>
+    ({
       id: "icicle.grid",
       after: ["icicle.view_mode"],
       before: ["icicle.highlight"],
       setup(graph, context) {
         const views = world.resource(RenderViews);
-        const view = views?.views.find((v) => v.id === context.id);
-        const grid = view?.window === undefined ? undefined : views?.grids?.get(view.window);
-        if (!(view && grid)) return;
-        let depth: GraphTexture;
-        try {
-          depth = graph.published("icicle.sceneDepth") as GraphTexture;
-        } catch {
-          noDepth ??= session.createTexture({
-            label: "grid noDepth",
-            size: [1, 1],
-            format: "depth32float",
-            usage: GPUTextureUsage.TEXTURE_BINDING,
-          });
-          depth = graph.importTexture("grid noDepth", noDepth);
-        }
+        const view = cameraView(context);
+        const grid = view.window === undefined ? undefined : views?.grids?.get(view.window);
+        if (!grid) return;
         const { format } = view.target;
-        const cached = session.pipelines.render(`icicle.grid/${format}`, {
-          shader: () => shader,
-          descriptor: {
-            layout: "auto",
-            vertex: {},
-            fragment: {
-              targets: [
-                {
-                  format,
-                  blend: {
-                    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-                    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
-                  },
-                },
-              ],
-              constants: { decode_srgb: Number(format.endsWith("-srgb")) },
-            },
-          },
-        });
         const clip = clipFromWorld(view);
         const axes = planeAxes[grid.plane];
         const p = view.projection;
@@ -216,38 +170,29 @@ export const gridFeature: DefinedRenderFeature = defineRenderFeature({
         floats.set([cell, grid.subdivisions ?? 10], 40);
         new Uint32Array(data).set(axes, 44);
         floats.set([view.jitterPx?.[0] ?? 0, view.jitterPx?.[1] ?? 0, 0, 0], 48);
-        const buffer = graph.createBuffer("gridParams", { size: data.byteLength });
-        graph.copyPass("gridParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
-          r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
-        });
-        graph.rasterPass(
-          "grid",
-          {
-            color: [context.target],
-            reads: [
-              [buffer, "uniform"],
-              [depth, "sampled"],
+        fullscreenPass(graph, session, {
+          name: "grid",
+          key: `icicle.grid/${format}`,
+          shader: () => shader,
+          fragment: {
+            targets: [
+              {
+                format,
+                blend: {
+                  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+                  alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+                },
+              },
             ],
+            constants: { decode_srgb: Number(format.endsWith("-srgb")) },
           },
-          (pass, r) => {
-            const { pipeline } = cached;
-            if (!pipeline) return;
-            pass.setViewport(...view.viewport, 0, 1);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              r.device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: r.buffer(buffer) } },
-                  { binding: 1, resource: r.texture(depth).createView() },
-                ],
-              }),
-            );
-            pass.draw(3);
+          color: [context.target],
+          viewport: view.viewport,
+          bindings: {
+            0: [graph.uploadBuffer("gridParams", data), "uniform"],
+            1: [depthOrFar(graph), "sampled"],
           },
-        );
+        });
       },
-    } satisfies ViewFeature;
-  },
+    }) satisfies ViewFeature,
 });

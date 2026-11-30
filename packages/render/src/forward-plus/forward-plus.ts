@@ -20,7 +20,7 @@ import {
   type ViewCullState,
   type VirtualGeometryOptions,
 } from "../cull/cluster-cull.ts";
-import type { CameraView } from "../extract/camera.ts";
+import { type CameraView, cameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
 import type { FrameInputs } from "../extract/scene-lighting.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
@@ -37,6 +37,29 @@ import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
 import { icicleLibrary, positionOnlyShadingModel } from "./shading-models.ts";
 import { fitCascade, fromAffine, frustumPlanes, invert, multiply } from "./view-math.ts";
+
+declare module "@icicle-engine/gpu" {
+  interface PublishedResources {
+    /** A View's uniforms: matrices, Camera, lighting, frustum planes, View Mode and time. */
+    "icicle.view": GraphBuffer;
+    "icicle.geometryPool": GraphBuffer;
+    "icicle.instancePool": GraphBuffer;
+    /** The Material Table. */
+    "icicle.materials": GraphBuffer;
+    /** The Texture Table, where Texture Handles find their page. */
+    "icicle.texturePages": GraphBuffer;
+    /** Indirect draws, one for each Draw Bucket of each culling pass. */
+    "icicle.drawBuckets": GraphBuffer;
+    /** Instance slot and Cluster of each Cluster that survived culling, by Draw Bucket. */
+    "icicle.visibleClusters": GraphBuffer;
+    /** depth32float Reversed-Z depth of the sun's one shadow cascade. */
+    "icicle.shadowMap": GraphTexture;
+    /** depth32float Reversed-Z depth of a View's opaque Meshes. */
+    "icicle.sceneDepth": GraphTexture;
+    /** rgba16float view-space normals of a View's opaque Meshes. */
+    "icicle.sceneNormal": GraphTexture;
+  }
+}
 
 /** Writes depth, view-space normal and Instance Pool slot + 1 for every opaque Cluster in view. */
 export const prepassMaterialPass: MaterialPass = { id: "icicle.prepass", positionOnly: true };
@@ -70,7 +93,7 @@ export interface ForwardPlusOptions {
   readonly textures: TextureTable;
   /** Built with `bindGroup: 1`. */
   readonly pages: TexturePages;
-  /** The frame's Views, each feature finding its View here by id, the images they render to, and their View Modes. */
+  /** The frame's Views, the images they render to, and their View Modes. */
   readonly views: {
     readonly views: readonly CameraView[];
     readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
@@ -114,8 +137,6 @@ export interface ForwardPlus {
   ready(): Promise<void>;
 }
 
-const vertexStage = 1;
-const fragmentStage = 2;
 // The fixed part of a Draw Bucket's dynamic offset at T0.
 const offsetAlignment = 256;
 const viewWords = 128;
@@ -456,13 +477,6 @@ struct Outline {
 `,
 };
 
-/** The View a feature runs for, by `context.id`. */
-function cameraView(views: { readonly views: readonly CameraView[] }, id: string): CameraView {
-  const view = views.views.find((v) => v.id === id);
-  if (!view) throw new Error(`View "${id}" is not in the extracted View list`);
-  return view;
-}
-
 const passName = (pass: MaterialPass): string => pass.id.slice("icicle.".length);
 
 /** The forward+ Shader Library: shared draw and cull modules, and each Material Pass's entry module per Shading Model. */
@@ -537,13 +551,17 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const drawLayout = device.createBindGroupLayout({
     label: "icicle.forwardPlus.draw",
     entries: [
-      { binding: 0, visibility: vertexStage | fragmentStage, buffer: { type: "uniform" } },
-      ...[1, 2, 3, 4].map((b) => storage(b, vertexStage | fragmentStage)),
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: "uniform" },
+      },
+      ...[1, 2, 3, 4].map((b) => storage(b, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT)),
       ...(tier === "T0"
         ? [
             {
               binding: 5,
-              visibility: vertexStage,
+              visibility: GPUShaderStage.VERTEX,
               buffer: { type: "uniform" as const, hasDynamicOffset: true },
             },
           ]
@@ -555,10 +573,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     entries: [
       {
         binding: 0,
-        visibility: fragmentStage,
+        visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "depth", viewDimension: "2d-array" },
       },
-      { binding: 1, visibility: fragmentStage, sampler: { type: "comparison" } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
     ],
   });
   const giRes = ddgiBindResources(session);
@@ -779,7 +797,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       "icicle.visibleClusters",
     ],
     setup(graph, context) {
-      const view = cameraView(views, context.id);
+      const view = cameraView(context);
       const specs = materials.drawBucketSpecs;
       const buckets = specs.length;
       // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
@@ -797,7 +815,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
       const t = view.transform;
-      const [renderW, renderH] = viewSize(view.id);
+      const [renderW, renderH] = viewSize(view);
       const cullFrame: ViewCullFrame = {
         viewId: view.id,
         width: renderW,
@@ -837,7 +855,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
    * The images `pass` of View `id` samples: those of the Materials it draws with more than positions,
    * of the instances inside the cascade for the shadow pass and the camera frustum otherwise.
    */
-  function sampledImages(id: string, pass: MaterialPass): number[] {
+  function sampledImages(view: CameraView, pass: MaterialPass): number[] {
     if (materials.images.size === 0) return [];
     const index = materialPasses.indexOf(pass);
     const sampling = new Map(
@@ -847,7 +865,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       }),
     );
     if (sampling.size === 0) return [];
-    const { clipFromWorld, cascade } = viewMatrices(cameraView(views, id));
+    const { clipFromWorld, cascade } = viewMatrices(view);
     const planes = frustumPlanes(
       pass === shadowMaterialPass ? cascade.clipFromWorld : clipFromWorld,
     );
@@ -856,12 +874,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   /**
-   * The published buffers and images a Material Pass of View `id` reads, and the encoder that draws
+   * The published buffers and images a Material Pass of `view` reads, and the encoder that draws
    * its Draw Buckets, each with its own pipeline or all with `pipeline` when given.
    */
   function drawing(
     graph: GraphBuilder,
-    id: string,
+    view: CameraView,
     pass: MaterialPass,
     pipeline?: CachedPipeline<GPURenderPipeline>,
     pass2 = false,
@@ -873,8 +891,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       "icicle.materials",
       "icicle.visibleClusters",
     ].map((name) => graph.published(name) as GraphBuffer);
-    const draws = graph.published("icicle.drawBuckets") as GraphBuffer;
-    const table = graph.published("icicle.texturePages") as GraphBuffer;
+    const draws = graph.published("icicle.drawBuckets");
+    const table = graph.published("icicle.texturePages");
     // The Draw Bucket bases icicle.cull wrote this frame.
     const offsets =
       tier === "T0" && bases
@@ -886,7 +904,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       [draws, "indirect"],
       [table, "storage"],
       ...(offsets ? [[offsets, "uniform"]] : []),
-      ...imageReads(graph, id, sampledImages(id, pass), views, (ref) => textures.handleOf(ref)),
+      ...imageReads(graph, view.id, sampledImages(view, pass), views, (ref) =>
+        textures.handleOf(ref),
+      ),
     ] as Access[];
     const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
       const group = device.createBindGroup({
@@ -929,8 +949,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     return { reads, encode };
   }
 
-  const viewSize = (id: string): [number, number] => {
-    const view = cameraView(views, id);
+  const viewSize = (view: CameraView): [number, number] => {
     if (view.renderSize) return [view.renderSize[0], view.renderSize[1]];
     const [, , width, height] = view.viewport;
     return [width, height];
@@ -946,7 +965,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         size: [shadowMapSize, shadowMapSize],
         clear: 0,
       });
-      const { reads, encode } = drawing(graph, context.id, shadowMaterialPass);
+      const { reads, encode } = drawing(graph, cameraView(context), shadowMaterialPass);
       graph.rasterPass("shadow", { depth: map, reads }, encode);
       graph.publish("icicle.shadowMap", map);
     },
@@ -957,7 +976,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     after: ["icicle.shadow"],
     publishes: ["icicle.sceneDepth", "icicle.sceneNormal", "icicle.sceneId", "icicle.hzb"],
     setup(graph, context) {
-      const size = viewSize(context.id);
+      const view = cameraView(context);
+      const size = viewSize(view);
       const depth = graph.createTexture("icicle.sceneDepth", {
         format: "depth32float",
         size,
@@ -965,13 +985,13 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       const normal = graph.createTexture("icicle.sceneNormal", { format: "rgba16float", size });
       const id = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
-      const pass1 = drawing(graph, context.id, prepassMaterialPass, undefined, false);
+      const pass1 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, false);
       graph.rasterPass("prepass", { color: [normal, id], depth, reads: pass1.reads }, pass1.encode);
 
       const entry = cullStates.get(context.id);
       if (entry) {
         culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
-        const pass2 = drawing(graph, context.id, prepassMaterialPass, undefined, true);
+        const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, true);
         graph.rasterPass(
           "prepass_pass2",
           { color: [normal, id], depth, reads: pass2.reads },
@@ -1004,16 +1024,16 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     after: ["icicle.prepass"],
     publishes: ["icicle.sceneColor"],
     setup(graph, context) {
-      const view = cameraView(views, context.id);
+      const view = cameraView(context);
       const color = graph.createTexture("icicle.sceneColor", {
         format: "rgba16float",
-        size: viewSize(context.id),
+        size: viewSize(view),
         clear: view.clearColor ?? [0, 0, 0, 0],
       });
-      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const depth = graph.published("icicle.sceneDepth");
+      const map = graph.published("icicle.shadowMap");
       const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, context.id, opaqueMaterialPass);
+      const { reads, encode } = drawing(graph, cameraView(context), opaqueMaterialPass);
       graph.rasterPass(
         "opaque",
         { color: [color], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
@@ -1060,12 +1080,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     setup(graph, context) {
       const mode = views.modes?.get(context.id) ?? "lit";
       if (mode !== "wireframe" && mode !== "litWireframe") return;
-      const color = graph.published("icicle.sceneColor") as GraphTexture;
-      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
+      const color = graph.published("icicle.sceneColor");
+      const depth = graph.published("icicle.sceneDepth");
       // Draws every visible opaque triangle's edges (Pass 1 + Pass 2 combined in primary buckets).
       const { reads, encode } = drawing(
         graph,
-        context.id,
+        cameraView(context),
         prepassMaterialPass,
         wireframePipeline(),
       );
@@ -1079,12 +1099,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     before: ["icicle.tonemap"],
     setup(graph, context) {
       if ((views.modes?.get(context.id) ?? "lit") === "wireframe") return;
-      const color = graph.published("icicle.sceneColor") as GraphTexture;
-      const id = graph.published("icicle.sceneId") as GraphTexture;
-      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const color = graph.published("icicle.sceneColor");
+      const id = graph.published("icicle.sceneId");
+      const depth = graph.published("icicle.sceneDepth");
+      const map = graph.published("icicle.shadowMap");
       const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, context.id, outlineMaterialPass);
+      const { reads, encode } = drawing(graph, cameraView(context), outlineMaterialPass);
       graph.rasterPass(
         "outline",
         { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },

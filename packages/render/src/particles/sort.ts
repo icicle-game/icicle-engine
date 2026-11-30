@@ -18,7 +18,6 @@ const SORT_STEP_STRIDE = EMITTER_DISPATCH_STRIDE; // 256B dynamic uniform alignm
 const SORT_VIEW_BYTES = 48; // 3 * vec4f
 const BATCH_DESC_WORDS = 8; // 32B
 const INDIRECT_WORDS = 4; // 16B: vertexCount, instanceCount, firstVertex, firstInstance
-const computeStage = 4;
 
 const SORT_MODE_INDEX = {
   byDistance: 1,
@@ -413,33 +412,37 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
   const prepareGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.sort.prepare.g0",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
   const initGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.sort.init.g0",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
-      { binding: 1, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 4, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 5, visibility: computeStage, buffer: { type: "read-only-storage" } },
-      { binding: 6, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
     ],
   });
   const mergeGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.sort.merge.g0",
-    entries: [{ binding: 0, visibility: computeStage, buffer: { type: "storage" } }],
+    entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }],
   });
   const stepGroup1Layout = device.createBindGroupLayout({
     label: "icicle.particles.sort.step.g1",
     entries: [
-      { binding: 0, visibility: computeStage, buffer: { type: "uniform", hasDynamicOffset: true } },
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: "uniform", hasDynamicOffset: true },
+      },
     ],
   });
 
@@ -630,36 +633,16 @@ export function createParticleBitonicSorter(session: GpuSession): ParticleBitoni
         stepData[w + 7] = 0;
       }
 
-      const sortViewBuf = graph.createBuffer(`${passName}.view`, { size: SORT_VIEW_BYTES });
-      const batchDescsBuf = graph.createBuffer(`${passName}.descs`, { size: descData.byteLength });
-      const batchRuntimeBuf = graph.createBuffer(`${passName}.runtime`, {
-        size: runtimeInitData.byteLength,
-      });
-      const stepBuf = graph.createBuffer(`${passName}.steps`, { size: stepData.byteLength });
+      const sortViewBuf = graph.uploadBuffer(`${passName}.view`, viewData);
+      const batchDescsBuf = graph.uploadBuffer(`${passName}.descs`, descData);
+      const batchRuntimeBuf = graph.uploadBuffer(`${passName}.runtime`, runtimeInitData);
+      const stepBuf = graph.uploadBuffer(`${passName}.steps`, stepData);
       const sortEntriesBuf = graph.createBuffer(`${passName}.entries`, {
         size: totalPaddedN * SORT_ENTRY_BYTES,
       });
       const sortIndirectBuf = graph.createBuffer(`${passName}.indirect`, {
         size: batches.length * INDIRECT_WORDS * 4,
       });
-
-      graph.copyPass(
-        `${passName}.upload`,
-        {
-          writes: [
-            [sortViewBuf, "copy-dst"],
-            [batchDescsBuf, "copy-dst"],
-            [batchRuntimeBuf, "copy-dst"],
-            [stepBuf, "copy-dst"],
-          ],
-        },
-        (_, resources) => {
-          device.queue.writeBuffer(resources.buffer(sortViewBuf), 0, viewData);
-          device.queue.writeBuffer(resources.buffer(batchDescsBuf), 0, descData);
-          device.queue.writeBuffer(resources.buffer(batchRuntimeBuf), 0, runtimeInitData);
-          device.queue.writeBuffer(resources.buffer(stepBuf), 0, stepData);
-        },
-      );
 
       const reads: Access[] = [
         [sortViewBuf, "uniform"],

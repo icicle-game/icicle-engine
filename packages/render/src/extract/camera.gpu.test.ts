@@ -1,7 +1,7 @@
 import { createApp } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph, type RenderFeature } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
-import { CameraPlugin, type CameraView, camera2d, extractViews } from "./camera.ts";
+import { CameraPlugin, camera2d, cameraView, extractViews } from "./camera.ts";
 
 const shader = /* wgsl */ `
 struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
@@ -60,12 +60,11 @@ test("two Views composite over one target in order: a clearing View, then an ove
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   });
-  let views: CameraView[] = [];
   // Each View draws into its own color, then composites it over the target in its viewport.
   const view: RenderFeature = {
     id: "test.view",
     setup(graph, context) {
-      const v = views.find((x) => x.id === context.id) as CameraView;
+      const v = cameraView(context);
       const [x, y, width, height] = v.viewport;
       const color = graph.createTexture("color", {
         format: "rgba8unorm",
@@ -96,7 +95,7 @@ test("two Views composite over one target in order: a clearing View, then an ove
     },
   };
   const graph = createRenderGraph(session, { features: [view] });
-  views = extractViews(app.world, {
+  const views = extractViews(app.world, {
     windows: new Map([["main", target]]),
     paths: [{ id: "test.path", features: ["test.view"] }],
   });

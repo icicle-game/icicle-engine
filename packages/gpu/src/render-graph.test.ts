@@ -65,7 +65,11 @@ function fakeSession() {
   };
   const device = {
     createCommandEncoder: () => encoder,
-    queue: { submit: () => log.push("submit") },
+    queue: {
+      submit: () => log.push("submit"),
+      writeBuffer: (buffer: { label: string }, offset: number, data: ArrayBuffer) =>
+        log.push(`write ${data.byteLength} bytes at ${offset} of ${buffer.label}`),
+    },
   };
   const session = {
     device,
@@ -456,6 +460,13 @@ test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string
     'Render Feature "acme.outline" reads "icicle.sceneDepth" before "icicle.prepass" publishes it; anchor it after "icicle.prepass"',
   ],
   [
+    "reading what an enabled feature ran without publishing",
+    {},
+    [drawing("icicle.prepass", { publishes: ["icicle.sceneDepth"] }), reader],
+    ["icicle.prepass", "acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth", which "icicle.prepass" did not publish in View "main" this frame',
+  ],
+  [
     "reading what no feature publishes",
     {},
     [reader],
@@ -467,6 +478,134 @@ test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string
   expect(() => createRenderGraph(session, { features, ...options }).render([view(path)])).toThrow(
     message,
   );
+});
+
+/**
+ * What `graph.tryPublished("icicle.sceneDepth", from)` finds in a frame of `views`, called by a
+ * feature in the place of `readsHere`, or last. A View runs every feature but "acme.unlisted".
+ */
+function tried(
+  features: RenderFeature[],
+  { views, from, disable = [] }: { views?: View[]; from?: string; disable?: string[] } = {},
+): unknown {
+  const { session } = fakeSession();
+  let found: unknown = "never ran";
+  const trying = drawing(readsHere.id, {
+    setup(graph) {
+      found = graph.tryPublished("icicle.sceneDepth", from);
+    },
+  });
+  const all = features.includes(readsHere)
+    ? features.map((f) => (f === readsHere ? trying : f))
+    : [...features, trying];
+  const listed = all.filter((f) => f.scope !== "frame" && f.id !== "acme.unlisted");
+  createRenderGraph(session, { features: all, disable }).render(
+    views ?? [view(listed.map((f) => f.id))],
+  );
+  return found;
+}
+const readsHere = drawing("acme.reader");
+const otherPublisher = { ...publisher, id: "acme.prepass" };
+
+test("tryPublished finds what an earlier feature of the View, or of the frame, published", () => {
+  expect(tried([publisher])).toMatchObject({ type: "texture" });
+  const inFrame: RenderFeature = {
+    id: "icicle.shared",
+    scope: "frame",
+    publishes: ["icicle.sceneDepth"],
+    setup(graph) {
+      const size = [1, 1] as const;
+      graph.publish(
+        "icicle.sceneDepth",
+        graph.createTexture("depth", { format: "depth32float", size }),
+      );
+    },
+  };
+  expect(tried([inFrame])).toMatchObject({ type: "texture" });
+});
+
+test.each<[string, RenderFeature[], string[]?]>([
+  ["no feature publishes", []],
+  ["only a disabled feature publishes", [publisher], ["icicle.prepass"]],
+  ["only a later, disabled feature publishes", [readsHere, publisher], ["icicle.prepass"]],
+  [
+    "only a feature outside the View's Render Path publishes",
+    [readsHere, { ...publisher, id: "acme.unlisted" }],
+  ],
+  [
+    "an enabled feature ran without publishing",
+    [drawing("icicle.prepass", { publishes: ["icicle.sceneDepth"] })],
+  ],
+])("tryPublished finds nothing where %s", (_, features, disable) => {
+  expect(tried(features, disable ? { disable } : {})).toBeUndefined();
+});
+
+test("tryPublished before an enabled feature publishes is an error that names that feature", () => {
+  expect(() => tried([readsHere, publisher])).toThrow(
+    'Render Feature "acme.reader" reads "icicle.sceneDepth" before "icicle.prepass" publishes it; anchor it after "icicle.prepass"',
+  );
+  // Where several features publish a name, only an enabled one that has yet to run is misordered.
+  expect(() =>
+    tried([readsHere, publisher, otherPublisher], { disable: ["icicle.prepass"] }),
+  ).toThrow('anchor it after "acme.prepass"');
+});
+
+test("tryPublished in another View finds what an earlier one published, and nothing of one not rendered", () => {
+  const first: View = { ...view(["icicle.prepass"]), id: "first" };
+  const reading = view(["acme.reader"]);
+  const from = "first";
+  expect(tried([publisher], { views: [first, reading], from })).toMatchObject({ type: "texture" });
+  expect(tried([publisher], { views: [reading], from })).toBeUndefined();
+  expect(() => tried([publisher], { views: [reading, first], from })).toThrow(
+    'Render Feature "acme.reader" reads "icicle.sceneDepth" of View "first" before "icicle.prepass" publishes it there; render View "first" earlier',
+  );
+});
+
+test("a feature gets the View it runs for, as the caller gave it to the frame", () => {
+  const { session } = fakeSession();
+  const seen: View[] = [];
+  const looking = drawing("acme.looking", {
+    setup(_, context) {
+      seen.push(context.view);
+    },
+  });
+  const given = { ...view(["acme.looking"]), camera: 7 };
+  createRenderGraph(session, { features: [looking] }).render([given]);
+  expect(seen[0]).toBe(given);
+});
+
+test("uploadBuffer is a transient buffer that holds this frame's data before any pass that reads it", () => {
+  const { session, log, createdBuffers } = fakeSession();
+  const sized = (bytes: number, name: string) =>
+    drawing(`acme.${name}`, {
+      setup(graph, v) {
+        const params = graph.uploadBuffer(name, new Uint32Array(bytes / 4));
+        graph.rasterPass(
+          name,
+          { color: [v.target], reads: [[params, "uniform"]] },
+          (pass, resources) => {
+            log.push(`bind ${resources.buffer(params).label}`);
+            pass.draw(3);
+          },
+        );
+      },
+    });
+  const unread = drawing("acme.unread", {
+    setup(graph) {
+      graph.uploadBuffer("unread", new Uint32Array(4));
+    },
+  });
+  const graph = createRenderGraph(session, { features: [sized(48, "params"), unread] });
+  graph.render([view(["acme.params", "acme.unread"])]);
+  expect(createdBuffers).toMatchObject([{ label: "main/params", size: 48, usage: 0x48 }]);
+  expect(log).toEqual([
+    "write 48 bytes at 0 of main/params",
+    "render main/params [canvas load/store]",
+    "bind main/params",
+    "draw in main/params",
+    "end main/params",
+    "submit",
+  ]);
 });
 
 test("a frame-scoped feature runs once before all Views, which read what it publishes", () => {

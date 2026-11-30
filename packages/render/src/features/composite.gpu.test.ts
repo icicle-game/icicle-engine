@@ -41,7 +41,7 @@ test("each View tonemaps its scene color and composites it over the target insid
     id: "test.scene",
     publishes: ["icicle.sceneColor"],
     setup(graph, context) {
-      const v = views.find((x) => x.id === context.id) as (typeof views)[number];
+      const v = context.view as (typeof views)[number];
       const color = graph.createTexture("color", {
         format: "rgba16float",
         size: [v.viewport[2], v.viewport[3]],
@@ -52,7 +52,7 @@ test("each View tonemaps its scene color and composites it over the target insid
     },
   };
   const graph = createRenderGraph(session, {
-    features: [scene, compositeFeature(session, { views })],
+    features: [scene, compositeFeature(session)],
   });
   graph.render(views);
   await session.pipelines.ready();
@@ -108,7 +108,7 @@ test("a Render Path with the pbrNeutral tonemap option compresses highlights and
     id: "test.scene",
     publishes: ["icicle.sceneColor"],
     setup(graph, context) {
-      const v = views.find((x) => x.id === context.id) as (typeof views)[number];
+      const v = context.view as (typeof views)[number];
       const color = graph.createTexture("color", {
         format: "rgba16float",
         size: [1, 1],
@@ -119,7 +119,7 @@ test("a Render Path with the pbrNeutral tonemap option compresses highlights and
     },
   };
   const graph = createRenderGraph(session, {
-    features: [scene, compositeFeature(session, { views })],
+    features: [scene, compositeFeature(session)],
   });
   graph.render(views);
   await session.pipelines.ready();
