@@ -281,6 +281,9 @@ test("perf.profiles keeps the last 300 Steps and reads them a limited number at 
   const rest = await client.call("perf.profiles", { since: some.cursor });
   expect(rest.profiles[0]?.step).toBe(13);
   expect(rest.cursor).toBe(305);
+  // A cursor of an App that ran longer, such as before a rebuild.
+  expect((await client.call("perf.profiles", { since: 1000 })).profiles).toHaveLength(300);
+
   await expect(client.call("perf.profiles", { limit: 0 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "limit",

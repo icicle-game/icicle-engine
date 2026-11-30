@@ -720,6 +720,8 @@ test("render.gpu_profiles keeps the GPU times of each Step's window frame by the
     cursor: 2,
     profiles: [{ step: 1 }],
   });
+  // A cursor of an App that ran longer, such as before a rebuild.
+  expect(await client.call("render.gpu_profiles", { since: 1000 })).toEqual(kept);
 
   await client.call("render.screenshot", {});
   await client.call("render.pick", { x: 0, y: 0 });

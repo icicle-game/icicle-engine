@@ -7,6 +7,7 @@ import {
   type JsonValue,
   u32,
 } from "./component.ts";
+import { createFeed } from "./feed.ts";
 import { createHasher, hash64 } from "./hash.ts";
 import { importCached, readCachedChunk, reimportToCache } from "./import-cache.ts";
 import {
@@ -539,12 +540,12 @@ export interface AssetStore extends Assets {
   /** Applies releases and finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: AssetEventKind }[];
   /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
-  changes(since: number): { events: AssetChange[]; cursor: number };
+  changes(since?: number): { events: AssetChange[]; cursor: number };
   /**
    * The Asset Paths of the files added, changed or removed from the `since` cursor on, as the Asset
    * Sources told or the App wrote them, and the cursor after them.
    */
-  fileChanges(since: number): { paths: string[]; cursor: number };
+  fileChanges(since?: number): { paths: string[]; cursor: number };
   /** Stops listening to the Asset Sources' file changes. */
   dispose(): void;
 }
@@ -562,8 +563,8 @@ export interface AssetChange {
   readonly from?: string;
 }
 
-// shortcut: keeps only the newest 1k to 2k changes; a client further behind reads asset.info instead.
-const CHANGES_KEPT = 1000;
+// shortcut: keeps only the newest 2k changes; a client further behind reads asset.info instead.
+const CHANGES_KEPT = 2000;
 
 interface Entry {
   readonly handle: AssetHandle;
@@ -656,11 +657,8 @@ export function createAssets(
     done: number;
     failed: AssetJobs["failed"][number][];
   } = { importing: 0, baking: 0, done: 0, failed: [] };
-  const changes: AssetChange[] = [];
-  /** How many changes were dropped from the front; cursors count every change ever made. */
-  let dropped = 0;
-  const fileChanges: string[] = [];
-  let filesDropped = 0;
+  const changes = createFeed<AssetChange>(CHANGES_KEPT);
+  const fileChanges = createFeed<string>(CHANGES_KEPT);
 
   const parse = (ref: string) => {
     const { kind, path } = parseAssetRef(ref);
@@ -886,10 +884,7 @@ export function createAssets(
    * and gives the Handles it reloaded.
    */
   const touched = (paths: readonly string[], reloaded = new Set<Entry>()): AssetHandle[] => {
-    fileChanges.push(...paths);
-    if (fileChanges.length >= 2 * CHANGES_KEPT) {
-      filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
-    }
+    for (const path of paths) fileChanges.push(path);
     const changed = new Set(paths);
     const handles: AssetHandle[] = [];
     // Imports under way may have read the old bytes; later requests import afresh.
@@ -1218,20 +1213,15 @@ export function createAssets(
         changes.push({ ref, handle, generation, event, ...(error !== undefined && { error }) });
       }
       requests.length = kept;
-      // Dropping in halves keeps applying O(1) on average.
-      if (changes.length >= 2 * CHANGES_KEPT) dropped += changes.splice(0, CHANGES_KEPT).length;
       return events;
     },
     changes(since) {
-      const from = Math.max(since, dropped);
-      return { events: changes.slice(from - dropped), cursor: dropped + changes.length };
+      const { records, cursor } = changes.read(since);
+      return { events: records, cursor };
     },
     fileChanges(since) {
-      const from = Math.max(since, filesDropped);
-      return {
-        paths: fileChanges.slice(from - filesDropped),
-        cursor: filesDropped + fileChanges.length,
-      };
+      const { records, cursor } = fileChanges.read(since);
+      return { paths: records, cursor };
     },
     dispose() {
       for (const stop of unwatch.splice(0)) stop();

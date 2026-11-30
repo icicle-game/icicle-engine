@@ -1,4 +1,5 @@
 import type { JsonValue } from "./component.ts";
+import { createFeed } from "./feed.ts";
 import { defineMethod, type MethodOf } from "./inspection-method.ts";
 import type { InspectionMethods, LogLevel, LogRecord } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
@@ -15,37 +16,26 @@ export interface Log {
 }
 
 const levels: readonly LogLevel[] = ["debug", "info", "warn", "error"];
-// shortcut: keeps only the newest 10k to 20k records; add a Host sink if the whole log is needed.
-const CAPACITY = 10_000;
+// shortcut: keeps only the newest 20k records; add a Host sink if the whole log is needed.
+const CAPACITY = 20_000;
 
 export function createLog(frame: () => number): Log {
-  const records: LogRecord[] = [];
-  /** How many records were dropped from the front; cursors count every record ever written. */
-  let dropped = 0;
+  const feed = createFeed<LogRecord>(CAPACITY);
   return {
     write(level, source, msg, data) {
-      records.push(
+      feed.push(
         data === undefined
           ? { frame: frame(), level, source, msg }
           : { frame: frame(), level, source, msg, data },
       );
-      // Dropping in halves keeps writes O(1) on average.
-      if (records.length === 2 * CAPACITY) {
-        records.splice(0, CAPACITY);
-        dropped += CAPACITY;
-      }
     },
-    read({ since = 0, level = "debug", source, limit = Infinity } = {}) {
+    read({ since, level = "debug", source, limit } = {}) {
       const lowest = levels.indexOf(level);
-      const found: LogRecord[] = [];
-      let cursor = Math.max(since, dropped);
-      for (; cursor < dropped + records.length && found.length < limit; cursor++) {
-        const r = records[cursor - dropped] as LogRecord;
-        if (levels.indexOf(r.level) >= lowest && (source === undefined || r.source === source)) {
-          found.push(r);
-        }
-      }
-      return { records: found, cursor };
+      return feed.read(
+        since,
+        limit,
+        (r) => levels.indexOf(r.level) >= lowest && (source === undefined || r.source === source),
+      );
     },
   };
 }

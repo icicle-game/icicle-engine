@@ -160,7 +160,7 @@ export const assetMethods: readonly Registrable[] = [
       ),
       cursor: schema.integer(),
     }),
-    handle: ({ since = 0 }, app) => storeOf(app).changes(since),
+    handle: ({ since }, app) => storeOf(app).changes(since),
   }),
   defineMethod({
     id: "asset.file_changes",
@@ -169,7 +169,7 @@ export const assetMethods: readonly Registrable[] = [
     effect: "read",
     params: schema.object({ since: schema.optional(schema.integer()) }),
     result: schema.object({ paths: schema.array(schema.string()), cursor: schema.integer() }),
-    handle: ({ since = 0 }, app) => storeOf(app).fileChanges(since),
+    handle: ({ since }, app) => storeOf(app).fileChanges(since),
   }),
   defineMethod({
     id: "asset.file",

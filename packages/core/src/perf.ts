@@ -92,14 +92,11 @@ export const perfProfiles: MethodOf<"perf.profiles"> = defineMethod({
       }),
     ),
   }),
-  handle({ since = 0, limit = Infinity, spans = false }, app) {
-    const from = app.profiles.filter((p) => p.step >= since);
-    const given = from.slice(0, limit);
-    const rest = from[given.length];
+  handle({ since, limit, spans = false }, app) {
+    const { records, cursor } = app.profiles.read(since, limit);
     return {
-      // With nothing left to give, the cursor is the next Step's number, whether or not it is kept.
-      cursor: rest ? rest.step : (app.world.resource(StepNumber)?.value ?? -1) + 1,
-      profiles: given.map(({ spans: s, ...entry }) => (spans ? { ...entry, spans: s } : entry)),
+      cursor,
+      profiles: records.map(({ spans: s, ...entry }) => (spans ? { ...entry, spans: s } : entry)),
     };
   },
 });

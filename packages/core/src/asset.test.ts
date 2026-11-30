@@ -671,18 +671,19 @@ test("only a name after # makes an anonymous Asset, and loading one never create
   );
 });
 
-test("the Assets keep the newest 1000 to 2000 changes; a cursor before them reads from the oldest kept", async () => {
-  const files = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${i}.txt`, ""]));
+test("the Assets keep the newest 2000 changes; a cursor before them or past the end reads from the oldest kept", async () => {
+  const files = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`${i}.txt`, ""]));
   const { app } = await appWith(memoryAssetSource("game.files", files));
   const assets = app.world.resource(AssetsResource) as AssetStore;
-  for (let i = 0; i < 2000; i++) assets.load(`game.text:${i}.txt`);
+  for (let i = 0; i < 2001; i++) assets.load(`game.text:${i}.txt`);
   await assets.settled();
   app.step(0);
   const { events, cursor } = assets.changes(0);
-  expect(cursor).toBe(2000);
-  expect(events.length).toBe(1000);
-  expect(events[0]?.ref).toBe("game.text:1000.txt");
-  expect(assets.changes(1999).events.map((e) => e.ref)).toEqual(["game.text:1999.txt"]);
+  expect(cursor).toBe(2001);
+  expect(events.length).toBe(2000);
+  expect(events[0]?.ref).toBe("game.text:1.txt");
+  expect(assets.changes(2000).events.map((e) => e.ref)).toEqual(["game.text:2000.txt"]);
+  expect(assets.changes(5000)).toEqual({ events, cursor });
 });
 
 test("AssetStore entries and refOf map Handles to canonical references across allocation and moves", async () => {

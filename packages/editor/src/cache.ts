@@ -30,7 +30,7 @@ export interface ProtocolCache {
 /** How many changes of structure the cache remembers the Entities of. */
 const TOUCHED = 64;
 
-// shortcut: keeps the newest 10k to 20k records, as the App's own log does; page older ones in if a Panel needs the whole log.
+// shortcut: keeps the newest 10k to 20k records; page older ones in if a Panel needs the whole log.
 const LOG_CAPACITY = 10_000;
 
 /**

@@ -169,8 +169,24 @@ test("world.reparent_entity moving an Entity among the same siblings reads back 
   expect(await client.call("world.hash")).toEqual(before);
 });
 
-test("a cursor from elsewhere fails with icicle.invalid_params", async () => {
+test("a cursor from elsewhere, or past the end as of the App before a rebuild, fails with icicle.invalid_params", async () => {
   const { client } = await connect();
-  const error = await client.call("world.changes", { since: "nope" }).catch((e: unknown) => e);
-  expect(error).toMatchObject({ kind: "icicle.invalid_params", path: "since" });
+  for (const since of ["nope", "500.0"]) {
+    await expect(client.call("world.changes", { since })).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "since",
+      hint: "Call world.changes without since to get a cursor.",
+    });
+  }
+});
+
+test("a cursor older than the changes kept fails, so the reader reads the World again", async () => {
+  const { app, client } = await connect();
+  const { cursor } = await client.call("world.changes", {});
+  for (let i = 0; i < 20_001; i++) app.world.spawn();
+  await expect(client.call("world.changes", { since: cursor })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "since",
+    hint: "Read the World again, then follow it from a new cursor.",
+  });
 });

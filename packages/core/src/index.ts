@@ -156,6 +156,7 @@ export {
   type SystemRun,
   type TaskPoolRunner,
 } from "./executor.ts";
+export { createFeed, type Feed } from "./feed.ts";
 export { ChildOf, type Hierarchy } from "./hierarchy.ts";
 export {
   appsChanged,

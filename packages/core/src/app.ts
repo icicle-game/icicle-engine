@@ -10,6 +10,7 @@ import {
   type ScheduleRecording,
   type TaskPoolRunner,
 } from "./executor.ts";
+import { createFeed, type Feed } from "./feed.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
@@ -119,8 +120,8 @@ export interface App {
   /** Timings and concurrency ratios from the last completed Step; empty without a Host clock. */
   readonly timings: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly profile: StepProfile;
-  /** The Step Profiles of the last 300 completed Steps, oldest first; empty while `profile` is. */
-  readonly profiles: readonly StepProfileEntry[];
+  /** The Step Profiles of the last 300 Steps by Step number; a Step that threw or went unprofiled has none. */
+  readonly profiles: Feed<StepProfileEntry>;
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Starts Plugins in order. A failed start disposes the App before rejecting. */
@@ -280,7 +281,8 @@ export function createApp(options: AppOptions): App {
   const now = host.now?.bind(host);
   const collectProfile = now !== undefined && options.profile !== false;
   let profile: StepProfile = { spans: [], schedules: [] };
-  const profiles: StepProfileEntry[] = [];
+  // shortcut: keeps the last 300 Steps; raise it if a panel needs more history.
+  const profiles = createFeed<StepProfileEntry>(300);
   let systemMs: Record<string, number> = {};
   const runs = createScheduleRuns(world, schedules, {
     edit,
@@ -484,6 +486,7 @@ export function createApp(options: AppOptions): App {
         schedules: StepProfile["schedules"][number][];
       }> = collectProfile ? { spans: [], schedules: [] } : undefined;
       const startMs = frame && now ? now() : 0;
+      let entry: Optional<StepProfileEntry>;
       try {
         // Time is World state, so Edit Mode never moves it.
         if (!edit) {
@@ -534,15 +537,15 @@ export function createApp(options: AppOptions): App {
         if (frame && now) {
           profile = frame;
           const wallMs = now() - startMs;
-          profiles.push({ step, frame: timeFrame, startMs, wallMs, ...frame });
-          // shortcut: keeps the last 300 Steps; raise it if a panel needs more history.
-          if (profiles.length > 300) profiles.shift();
+          entry = { step, frame: timeFrame, startMs, wallMs, ...frame };
         }
       } catch (error) {
         scheduleMs = previousScheduleMs;
         systemMs = previousSystemMs;
         throw error;
       } finally {
+        // Every Step takes a cursor, so a cursor is a Step number.
+        profiles.push(entry);
         stepping = false;
       }
       for (const listener of stepListeners) listener();

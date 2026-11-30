@@ -171,6 +171,8 @@ test("asset.file_changes reads, from a cursor, the paths the Asset Sources told 
   await change({ "tex.txt": "blue", "new.txt": "hi" });
   const first = await client.call("asset.file_changes", {});
   expect(first).toEqual({ paths: ["lib/tex.txt", "lib/new.txt"], cursor: 2 });
+  // A cursor of an App that ran longer, such as before a rebuild.
+  expect(await client.call("asset.file_changes", { since: 500 })).toEqual(first);
 
   await client.call("asset.write", { path: "lib/./y.txt", base64: btoa("why") });
   await client.call("asset.configure", { path: "lib/x.pack", patch: { upper: true } });

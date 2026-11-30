@@ -1,12 +1,14 @@
 import {
   type App,
   changeFeed,
+  createFeed,
   defineMethod,
   defineObjectResource,
   definePlugin,
   defineSystem,
   type Entity,
   Extract,
+  type Feed,
   FramePacing,
   IcicleError,
   invalidParams,
@@ -113,10 +115,7 @@ export {
 /** The GPU Frame Profiles `render.gpu_profiles` reads, and whether `render.set_pass_timing` turned pass timing on. */
 interface GpuProfileLog {
   passTiming: boolean;
-  /** The last 300 kept, oldest first. */
-  readonly kept: GpuFrameProfile[];
-  /** How many were ever kept: one past the cursor of the newest. */
-  count: number;
+  readonly kept: Feed<GpuFrameProfile>;
 }
 
 /**
@@ -1271,15 +1270,12 @@ const readGpuProfiles = defineMethod({
     limit: schema.optional(schema.integer(1)),
   }),
   result: schema.raw<GpuProfiles>({ type: "object" }),
-  handle({ since = 0, limit = Infinity }, app) {
+  handle({ since, limit }, app) {
     const { session, gpuProfiles: log } = rendererStateOf(app);
-    const oldest = log.count - log.kept.length;
-    const from = Math.max(since, oldest);
-    const given = log.kept.slice(from - oldest).slice(0, limit);
+    const { records, cursor } = log.kept.read(since, limit);
     return {
-      // Past the newest, the cursor is where the next one kept will be.
-      cursor: Math.min(from + given.length, log.count),
-      profiles: given,
+      cursor,
+      profiles: records,
       passTiming: log.passTiming,
       ...(!session.device.features.has("timestamp-query") && {
         gpuUnavailable: "unsupported" as const,
@@ -1455,7 +1451,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       presented.canvas.height = size.height;
     }
     const windows = new Map([["main", newWindow("main", size, presented)]]);
-    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0 };
+    // shortcut: keeps the last 300 frames; raise it if a panel needs more history.
+    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: createFeed(300) };
     let current: RendererState;
 
     /** The Renderer and its internal state for a new GPU Session, its Render Graph built by its first frame. */
@@ -1523,12 +1520,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
         frameStats: createFrameStats(session, () => host.now?.() ?? performance.now(), {
           passTiming: () => gpuProfiles.passTiming,
-          keep(profile) {
-            gpuProfiles.kept.push(profile);
-            gpuProfiles.count++;
-            // shortcut: keeps the last 300 frames; raise it if a panel needs more history.
-            if (gpuProfiles.kept.length > 300) gpuProfiles.kept.shift();
-          },
+          keep: gpuProfiles.kept.push,
         }),
         gpuProfiles,
         notices,

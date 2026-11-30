@@ -65,3 +65,12 @@ test("a read keeps records at the level and above from the source, and a limit s
     path: "limit",
   });
 });
+
+test("a cursor past the end of the log, as of the App before a rebuild, reads every record", async () => {
+  const { app, client } = await connect();
+  app.step(1 / 60);
+  expect(await client.call("log.read", { since: 500 })).toMatchObject({
+    records: [{ msg: "hello" }, { msg: "details" }],
+    cursor: 2,
+  });
+});
