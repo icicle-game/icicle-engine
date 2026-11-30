@@ -99,7 +99,7 @@ const MAX_LEVELS = 12;
 
 const EMPTY_ATTRS = new Float32Array(0);
 const EMPTY_WEIGHTS: number[] = [];
-const SIMPLIFY_FLAGS: SimplifierFlags[] = ["Sparse", "ErrorAbsolute", "LockBorder", "Regularize"];
+const SIMPLIFY_FLAGS: SimplifierFlags[] = ["ErrorAbsolute", "LockBorder", "Regularize"];
 
 function expandBits10(v: number): number {
   let x = v & 0x3ff;
@@ -121,18 +121,20 @@ function sphereDist(a: readonly number[], b: readonly number[]): number {
   return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 }
 
-/** One Mesh's vertices while its Cluster DAG is built, with scratch that is all 0 between uses. */
+/** One Mesh's vertices while its Cluster DAG is built. */
 interface DagVertices {
   readonly positions: Float32Array;
   /** Per vertex: the vertex its position goes by. */
   readonly posRemap: Uint32Array;
   /** Per position: 1 where more than one Section has it. */
   readonly crossSectionPos: Uint8Array;
-  /** Per position, scratch: how many groups have it. */
+  /** Per position: how many of a level's groups have it; all 0 between levels. */
   readonly posGroupCount: Int32Array;
-  /** Per position, scratch: the last group counted, plus 1. */
+  /** Groups counted so far, over every level and Section. */
+  groupsCounted: number;
+  /** Per position: `groupsCounted` when a group last had it. */
   readonly posLastGroup: Int32Array;
-  /** Per vertex, scratch: its number in a compacted list, plus 1. */
+  /** Per vertex: its number in the list being compacted, plus 1; all 0 between lists. */
   readonly localOf: Uint32Array;
 }
 
@@ -477,13 +479,14 @@ function buildSectionDag(
 
     // Count how many groups reference each canonical position id so inter-group borders stay locked.
     const touchedPos: number[] = [];
-    for (const [gi, g] of groups.entries()) {
+    for (const g of groups) {
+      const stamp = ++mesh.groupsCounted;
       for (const fi of g) {
         const { vertices } = frontier[fi]!;
         for (let i = 0; i < vertices.length; i++) {
           const pid = posRemap[vertices[i]!]!;
-          if (posLastGroup[pid] === gi + 1) continue;
-          posLastGroup[pid] = gi + 1;
+          if (posLastGroup[pid] === stamp) continue;
+          posLastGroup[pid] = stamp;
           if (posGroupCount[pid] === 0) touchedPos.push(pid);
           posGroupCount[pid]!++;
         }
@@ -560,10 +563,7 @@ function buildSectionDag(
       }
     }
 
-    for (const pid of touchedPos) {
-      posGroupCount[pid] = 0;
-      posLastGroup[pid] = 0;
-    }
+    for (const pid of touchedPos) posGroupCount[pid] = 0;
     frontier = nextFrontier;
   }
 
@@ -932,6 +932,7 @@ export async function buildClusterDag(
     posRemap,
     crossSectionPos,
     posGroupCount: new Int32Array(vertexCount),
+    groupsCounted: 0,
     posLastGroup: new Int32Array(vertexCount),
     localOf: new Uint32Array(vertexCount),
   };

@@ -7,6 +7,7 @@ import {
   WebIO,
 } from "@gltf-transform/core";
 import { importAsset, memoryAssetSource } from "@icicle-engine/core";
+import { decodeBakedMesh } from "@icicle-engine/render";
 import { MeshoptClusterizer } from "meshoptimizer/clusterizer";
 import { MeshoptSimplifier } from "meshoptimizer/simplifier";
 import { afterEach, expect, test, vi } from "vitest";
@@ -130,17 +131,20 @@ class Source {
     p.setMaterial(material);
   }
 
-  async digest(settings = ""): Promise<string> {
+  async import(settings = "") {
     const files = {
       "m.glb": await new WebIO().writeBinary(this.doc),
       "m.glb.import": `sdfResolution = 0\n${settings}`,
     };
-    const { assets, chunks } = await importAsset(
-      gltfImporter,
-      "m.glb",
-      memoryAssetSource("t", files).read,
-      [gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper],
-    );
+    return importAsset(gltfImporter, "m.glb", memoryAssetSource("t", files).read, [
+      gltfPbrMapper,
+      gltfUnlitMapper,
+      vrmMToonMapper,
+    ]);
+  }
+
+  async digest(settings = ""): Promise<string> {
+    const { assets, chunks } = await this.import(settings);
     return sha256(
       Object.entries({ ...assets, ...chunks }).flatMap(([name, data]) => [
         `${name} ${data.length} `,
@@ -151,6 +155,11 @@ class Source {
 }
 
 const outlines = "outlineNormals = true\n";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.doUnmock("mikktspace");
+});
 
 test("a smooth surface bakes to the same streamed bytes", async () => {
   const { positions, normals, uvs, indices } = surface(64);
@@ -212,6 +221,28 @@ test("normal-mapped surfaces bake to the same generated tangents and corner spli
       "8fdd04f5184e026d",
     ]
   `);
+});
+
+test("corners whose tangents differ only in a zero's sign share a vertex with the first one's", async () => {
+  for (const first of [0, -0]) {
+    const tangents = [first, -first].flatMap((x) => [x, 0, 1, -1, x, 0, 1, -1, x, 0, 1, -1]);
+    vi.doMock("mikktspace", () => ({ generateTangents: () => new Float32Array(tangents) }));
+    const source = new Source();
+    source.normalMap(
+      source.primitive(
+        {
+          POSITION: [3, Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0)],
+          NORMAL: [3, Float32Array.of(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1)],
+          TEXCOORD_0: [2, new Float32Array(8)],
+        },
+        Uint32Array.of(0, 1, 2, 2, 1, 3),
+      ),
+    );
+    const { assets } = await source.import();
+    const { normals } = decodeBakedMesh(assets["mesh/M"]!);
+    expect(normals.length / 7).toBe(4);
+    expect([0, 1, 2, 3].map((v) => normals[v * 7 + 3])).toEqual([first, first, first, -first]);
+  }
 });
 
 /** Two sets of four influences per vertex, between one and eight of them nonzero. */
@@ -375,7 +406,7 @@ test("degenerate sources bake to the same bytes", async () => {
       }
     },
     "a line": ({ positions: p }) => {
-      for (let k = 0; k < p.length; k += 3) p.fill(0, k + 1, k + 3);
+      for (let k = 0; k < p.length; k += 3) p.fill(k % 2 ? -0 : 0, k + 1, k + 3);
     },
     "no uv extent": ({ uvs }) => void uvs.fill(0.5),
     "normals without length": ({ normals }) => void normals.fill(0),
@@ -402,29 +433,29 @@ test("degenerate sources bake to the same bytes", async () => {
       );
       // MikkTSpace traps on a Mesh with NaN or without any triangle area.
       if (!["one point", "a line", "not a number"].includes(name)) source.normalMap(p);
-      digests[withNormals ? name : `${name}, flat`] = await source.digest();
+      digests[withNormals ? name : `${name}, flat`] = await source.digest(outlines);
     }
   }
   expect(digests).toMatchInlineSnapshot(`
     {
-      "a line": "bd317acf8fb2c023",
-      "a line, flat": "30b2bd136998e3f6",
-      "huge and tiny": "b3253b9db24db1ff",
-      "huge and tiny, flat": "2dad68e07bfee15c",
-      "no uv extent": "c8eb791a4c8da13e",
-      "no uv extent, flat": "1456e02380c69492",
-      "normals without length": "075f255d628660cb",
-      "normals without length, flat": "91c8aac33a3537ce",
-      "not a number": "deaed48303e89c3c",
-      "not a number, flat": "0f3a97bd1e982f54",
-      "one point": "5129b6eddedf50b7",
-      "one point, flat": "219fa080fcade4c4",
-      "repeated corners": "efc88231728429ed",
-      "repeated corners, flat": "5cf9d431715727a5",
-      "signed zeros": "e70ef87d4f38d5c2",
-      "signed zeros, flat": "d833dbb4a0c0e915",
-      "triangles listed twice": "c0389487fcead07a",
-      "triangles listed twice, flat": "6e4e2b5152e86c34",
+      "a line": "f46ae2192583234d",
+      "a line, flat": "6a20dcb4a987a335",
+      "huge and tiny": "cd1d2988c6655dbb",
+      "huge and tiny, flat": "cebf643cb0e4fe69",
+      "no uv extent": "f7766e25a55457aa",
+      "no uv extent, flat": "0bf47614274cea7d",
+      "normals without length": "4fac53726906d450",
+      "normals without length, flat": "b5e41754d91d4b6b",
+      "not a number": "1de54127c17d26b2",
+      "not a number, flat": "a5ec128e1ee19fd6",
+      "one point": "f3490c0197899d05",
+      "one point, flat": "dc2edabe1b7a492d",
+      "repeated corners": "65ca1c2c7d5a5390",
+      "repeated corners, flat": "a84040f91189e4ab",
+      "signed zeros": "4d0c93239a9936f0",
+      "signed zeros, flat": "d6ea25f9f007d04f",
+      "triangles listed twice": "c0fc6031267d2909",
+      "triangles listed twice, flat": "b7a3619990de5abe",
     }
   `);
 });
@@ -465,11 +496,36 @@ test("shared, unused and loose vertices bake to the same Cluster DAG", async () 
   }
   const reversed = [{ material: "m", indices: indices.map((i) => last - i * 2) }];
   const loose = [section(0, total, 5), section(1, total, 3)];
+  const large = surface(120);
+  // Five sheets that meet in one line of positions, each with its own vertices there.
+  const sheet = surface(24);
+  const sheetSize = sheet.positions.length;
+  const fins = new Float32Array(sheetSize * 5);
+  for (let i = 0; i < fins.length; i += 3) {
+    const [x, y, z] = sheet.positions.subarray(i % sheetSize, (i % sheetSize) + 3);
+    const turn = Math.floor(i / sheetSize) - 2;
+    fins.set([x! + 4, y! * 0.1 + (x! + 4) * turn, z!], i);
+  }
+  for (let i = 0; i < fins.length; i += 3) if (fins[i] === 0) fins[i + 1] = 0;
+  const finIndices = Uint32Array.from(
+    { length: sheet.indices.length * 5 },
+    (_, i) =>
+      sheet.indices[i % sheet.indices.length]! +
+      (Math.floor(i / sheet.indices.length) * sheetSize) / 3,
+  );
   const none = [{ material: "m", indices: new Uint32Array(0) }];
   expect({
     split: await bakedDigest(split),
     paged: await bakedDigest(split, paged),
     half: await bakedDigest({ positions, sections: [section(0, total, 2)] }),
+    large: await bakedDigest({
+      positions: large.positions,
+      sections: [{ material: "m", indices: large.indices }],
+    }),
+    fins: await bakedDigest({
+      positions: fins,
+      sections: [{ material: "m", indices: finIndices }],
+    }),
     loose: await bakedDigest({ positions, sections: loose }, { outlineNormals: true }),
     reversed: await bakedDigest(
       { positions: sparse, sections: reversed },
@@ -479,7 +535,9 @@ test("shared, unused and loose vertices bake to the same Cluster DAG", async () 
     "no vertices": await bakedDigest({ positions: new Float32Array(0), sections: [] }),
   }).toMatchInlineSnapshot(`
     {
+      "fins": "9e1ba60cfe292590",
       "half": "e6f723a561cb8749",
+      "large": "0d08fc7648ac1b30",
       "loose": "a9ea3928ca9e84b0",
       "no triangles": "a0f64cc25950093e",
       "no vertices": "01f8b54e84d4c141",
@@ -489,8 +547,6 @@ test("shared, unused and loose vertices bake to the same Cluster DAG", async () 
     }
   `);
 });
-
-afterEach(() => void vi.restoreAllMocks());
 
 test("no simplification or Cluster build is handed vertices its triangles do not use", async () => {
   const given: [used: number, vertices: number][] = [];

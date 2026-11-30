@@ -155,11 +155,12 @@ export async function bakeMesh(
     }
   }
   const dag = await buildClusterDag(source, options);
-  const axes = [0, 1, 2].map((k) => source.positions.filter((_, i) => i % 3 === k));
-  const bounds = new Float32Array([
-    ...axes.map((a) => a.reduce((min, x) => Math.min(min, x), Infinity)),
-    ...axes.map((a) => a.reduce((max, x) => Math.max(max, x), -Infinity)),
-  ]);
+  const bounds = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (let i = 0; i < source.positions.length; i++) {
+    const k = i % 3;
+    bounds[k] = Math.min(bounds[k] as number, source.positions[i] as number);
+    bounds[k + 3] = Math.max(bounds[k + 3] as number, source.positions[i] as number);
+  }
   const sdfs =
     options.sdfResolution === 0
       ? undefined

@@ -39,6 +39,7 @@ import {
 import { type BakedMesh, encodeBakedMesh, type SamplerKind } from "@icicle-engine/render";
 import { bakeMesh, buildStreamedBakedMesh } from "./bake-mesh.ts";
 import { bakeWrappedTexture } from "./image-importer.ts";
+import { rowFloat, rowIds } from "./row-ids.ts";
 
 /** Import Settings of a glTF, GLB or VRM file. */
 export interface GltfSettings {
@@ -321,44 +322,85 @@ function sceneJson(
 }
 
 /** A triangle list from a primitive's indices, whatever its triangle mode. */
-function triangleList(mode: number, indices: ArrayLike<number>): number[] {
-  if (mode === triangles) return Array.from(indices);
-  const out: number[] = [];
+function triangleList(mode: number, indices: ArrayLike<number>): Uint32Array {
+  if (mode === triangles) return new Uint32Array(indices);
+  const out = new Uint32Array(Math.max(0, indices.length - 2) * 3);
   for (let i = 2; i < indices.length; i++) {
-    if (mode === triangleFan) out.push(indices[0]!, indices[i - 1]!, indices[i]!);
+    const at = (i - 2) * 3;
     // Odd strip triangles swap two corners to keep the winding.
-    else if (i % 2 === 0) out.push(indices[i - 2]!, indices[i - 1]!, indices[i]!);
-    else out.push(indices[i - 1]!, indices[i - 2]!, indices[i]!);
+    const swap = mode === triangleStrip ? i % 2 : 0;
+    out[at] = indices[mode === triangleFan ? 0 : i - 2 + swap]!;
+    out[at + 1] = indices[i - 1 - swap]!;
+    out[at + 2] = indices[i]!;
   }
   return out;
 }
 
-const element = (a: Nullable<Accessor>, i: number, size: number, fallback: number[]): number[] =>
-  a ? a.getElement(i, new Array(size)) : fallback;
+/** Writes the first `size` components of an accessor's element `i`, decoded, from `to[at]` on. */
+type ReadElement = (i: number, to: Float32Array | Float64Array, at: number) => void;
+
+function elements(accessor: Accessor, size: number): ReadElement {
+  const item: number[] = [];
+  if (accessor.getNormalized()) {
+    return (i, to, at) => {
+      accessor.getElement(i, item);
+      for (let c = 0; c < size; c++) to[at + c] = item[c]!;
+    };
+  }
+  const array = accessor.getArray()!;
+  const stride = accessor.getElementSize();
+  return (i, to, at) => {
+    for (let c = 0; c < size; c++) to[at + c] = array[i * stride + c]!;
+  };
+}
+
+const identityIndices = (count: number): Uint32Array => {
+  const out = new Uint32Array(count);
+  for (let i = 0; i < count; i++) out[i] = i;
+  return out;
+};
 const unorm8 = (c: number) => Math.round(Math.min(Math.max(c, 0), 1) * 255);
 
+/** Vertex streams of a primitive, or of a Mesh. */
 interface Streams {
+  readonly positions: Float32Array;
+  /** Normal xyz and tangent xyzw per vertex. */
+  readonly normals: Float32Array;
+  readonly uvs: Float32Array;
+  readonly uv1: Float32Array;
+  readonly colors: Uint32Array;
+  readonly joints: Uint16Array;
+  readonly weights: Uint16Array;
+}
+
+interface MorphDeltas {
+  offsets: number[];
+  targets: number[];
   positions: number[];
   normals: number[];
-  uvs: number[];
-  uv1: number[];
-  colors: number[];
-  joints: number[];
-  weights: number[];
-  morphDeltas: { offsets: number[]; targets: number[]; positions: number[]; normals: number[] };
 }
+
+const newStreams = (vertexCount: number): Streams => ({
+  positions: new Float32Array(vertexCount * 3),
+  normals: new Float32Array(vertexCount * 7),
+  uvs: new Float32Array(vertexCount * 2),
+  uv1: new Float32Array(vertexCount * 2),
+  colors: new Uint32Array(vertexCount).fill(0xffffffff),
+  joints: new Uint16Array(vertexCount * 4),
+  weights: new Uint16Array(vertexCount * 4),
+});
 
 type Influence = { joint: number; weight: number };
 
-function appendInfluences(
+function writeInfluences(
   sets: readonly { joints: Accessor; weights: Accessor }[],
-  into: Streams,
   vertex: number,
+  into: Streams,
+  at: number,
   warn: () => void,
 ): void {
   if (!sets.length) {
-    into.joints.push(0, 0, 0, 0);
-    into.weights.push(65535, 0, 0, 0);
+    into.weights[at * 4] = 65535;
     return;
   }
   const influences: Influence[] = [];
@@ -385,8 +427,8 @@ function appendInfluences(
     const influence = kept[i];
     total += influence?.weight ?? 0;
     const next = Math.round((total / sum) * 65535);
-    into.joints.push(influence?.joint ?? 0);
-    into.weights.push(next - quantized);
+    into.joints[at * 4 + i] = influence?.joint ?? 0;
+    into.weights[at * 4 + i] = next - quantized;
     quantized = next;
   }
 }
@@ -401,75 +443,101 @@ type GenerateTangents = (
 const needsTangents = (p: Primitive): boolean =>
   !!p.getMaterial()?.getNormalTexture() && !(p.getAttribute("NORMAL") && p.getAttribute("TANGENT"));
 
+/** Every corner's flat normal, its triangle's. */
+function flatNormals(list: Uint32Array, position: ReadElement): Float32Array {
+  const out = new Float32Array(list.length * 3);
+  // Doubles, as quantized positions decode to.
+  const [a, b, c] = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+  for (let k = 0; k < list.length; k += 3) {
+    position(list[k]!, a, 0);
+    position(list[k + 1]!, b, 0);
+    position(list[k + 2]!, c, 0);
+    const e1x = b[0]! - a[0]!;
+    const e1y = b[1]! - a[1]!;
+    const e1z = b[2]! - a[2]!;
+    const e2x = c[0]! - a[0]!;
+    const e2y = c[1]! - a[1]!;
+    const e2z = c[2]! - a[2]!;
+    const x = e1y * e2z - e1z * e2y;
+    const y = e1z * e2x - e1x * e2z;
+    const z = e1x * e2y - e1y * e2x;
+    const length = Math.hypot(x, y, z) || 1;
+    for (let at = k * 3; at < k * 3 + 9; at += 3) {
+      out[at] = x / length;
+      out[at + 1] = y / length;
+      out[at + 2] = z / length;
+    }
+  }
+  return out;
+}
+
+/** Numbers the corners by source vertex and tangent, and gives the corner each number first came from. */
+function splitByTangent(list: Uint32Array, tangents: Float32Array) {
+  const rows = new Int32Array(list.length * 5);
+  const floats = new Float32Array(rows.buffer);
+  for (let k = 0; k < list.length; k++) {
+    rows[k * 5] = list[k]!;
+    for (let c = 0; c < 4; c++) floats[k * 5 + 1 + c] = rowFloat(tangents[k * 4 + c]!);
+  }
+  return rowIds(rows, 5);
+}
+
 /**
- * Appends a primitive's vertices to the Mesh's streams and returns its triangles as Mesh vertices;
- * `generateTangents` computes MikkTSpace tangents where the primitive needs them.
+ * A primitive's vertices, with its Morph deltas appended to `deltas`, and its triangles as indices
+ * of them; `generateTangents` computes MikkTSpace tangents where the primitive needs them.
  */
-function appendPrimitive(
+function primitiveStreams(
   p: Primitive,
-  into: Streams,
+  deltas: MorphDeltas,
   targetCount: number,
   warnInfluences: () => void,
   generateTangents?: GenerateTangents,
-): number[] {
-  const position = p.getAttribute("POSITION")!;
-  const normal = p.getAttribute("NORMAL");
+): { readonly streams: Streams; readonly indices: Uint32Array } {
+  const read = (name: string, size: number): Optional<ReadElement> => {
+    const accessor = p.getAttribute(name);
+    return accessor ? elements(accessor, size) : undefined;
+  };
+  const position = read("POSITION", 3)!;
+  const normal = read("NORMAL", 3);
+  const vertexCount = p.getAttribute("POSITION")!.getCount();
   const list = triangleList(
     p.getMode(),
-    p.getIndices()?.getArray() ?? [...Array(position.getCount()).keys()],
+    p.getIndices()?.getArray() ?? identityIndices(vertexCount),
   );
-  const flatNormal = (k: number) => {
-    const corner = (c: number) => element(position, list[k - (k % 3) + c]!, 3, []);
-    const [a, b, c] = [corner(0), corner(1), corner(2)];
-    const e1 = [b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!];
-    const e2 = [c[0]! - a[0]!, c[1]! - a[1]!, c[2]! - a[2]!];
-    const n = [
-      e1[1]! * e2[2]! - e1[2]! * e2[1]!,
-      e1[2]! * e2[0]! - e1[0]! * e2[2]!,
-      e1[0]! * e2[1]! - e1[1]! * e2[0]!,
-    ];
-    const length = Math.hypot(n[0]!, n[1]!, n[2]!) || 1;
-    return [n[0]! / length, n[1]! / length, n[2]! / length];
+  const flat = normal ? undefined : flatNormals(list, position);
+  const perCorner = (element: ReadElement, size: number) => {
+    const out = new Float32Array(list.length * size);
+    for (let k = 0; k < list.length; k++) element(list[k]!, out, k * size);
+    return out;
   };
-  const normalOf = (v: number, k: number) => (normal ? element(normal, v, 3, []) : flatNormal(k));
   const texCoord = p.getMaterial()?.getNormalTextureInfo()?.getTexCoord() ?? 0;
-  const tangentUvs = p.getAttribute(`TEXCOORD_${texCoord}`);
+  const tangentUvs = read(`TEXCOORD_${texCoord}`, 2);
   let tangents: Optional<Float32Array>;
   if (generateTangents && tangentUvs && needsTangents(p)) {
-    const corners = (at: (v: number, k: number) => number[]) =>
-      Float32Array.from(list.flatMap((v, k) => at(v, k)));
     tangents = generateTangents(
-      corners((v) => element(position, v, 3, [])),
-      corners(normalOf),
-      corners((v) => element(tangentUvs, v, 2, [])),
+      perCorner(position, 3),
+      flat ?? perCorner(normal!, 3),
+      perCorner(tangentUvs, 2),
     );
     // MikkTSpace's v axis points up, glTF's down.
     for (let i = 3; i < tangents.length; i += 4) tangents[i] = -tangents[i]!;
   }
-  // Mesh vertices as source vertices, and the corner each first came from where corners split them.
-  let vertices = [...Array(position.getCount()).keys()];
-  const firstCorners: number[] = [];
-  let corners = list;
-  if (!normal || tangents) {
-    // Without normals each corner gets its own vertex, carrying its triangle's flat normal;
-    // otherwise corners share one where their tangents agree.
-    const byKey = new Map<string, number>();
-    vertices = [];
-    corners = list.map((v, k) => {
-      const key = normal ? `${v} ${tangents!.subarray(4 * k, 4 * k + 4).join()}` : `${k}`;
-      let vertex = byKey.get(key);
-      if (vertex === undefined) {
-        vertex = vertices.length;
-        byKey.set(key, vertex);
-        vertices.push(v);
-        firstCorners.push(k);
-      }
-      return vertex;
-    });
+  // Where corners split source vertices, the corner each Mesh vertex first came from: without
+  // normals each corner gets its own vertex, carrying its triangle's flat normal; otherwise corners
+  // share one where their tangents agree.
+  let firstCorners: Optional<Uint32Array>;
+  let indices = list;
+  if (flat) {
+    indices = identityIndices(list.length);
+    firstCorners = indices;
+  } else if (tangents) {
+    ({ ids: indices, first: firstCorners } = splitByTangent(list, tangents));
   }
-  const providedTangents = normal && p.getAttribute("TANGENT");
-  const base = into.positions.length / 3;
+  const tangent = normal && !tangents ? read("TANGENT", 4) : undefined;
+  const uv0 = read("TEXCOORD_0", 2);
+  const uv1 = read("TEXCOORD_1", 2);
   const color = p.getAttribute("COLOR_0");
+  const rgba: number[] = [];
   const morphs = p
     .listTargets()
     .slice(0, targetCount)
@@ -490,24 +558,22 @@ function appendPrimitive(
       if (!weights) throw new Error(`Joint attribute "${name}" has no matching weight attribute.`);
       return { joints, weights };
     });
-  for (const [i, v] of vertices.entries()) {
-    // Unset where Mesh vertices are the source's, which then read neither flat normals nor tangents.
-    const k = firstCorners[i]!;
-    into.positions.push(...element(position, v, 3, []));
-    into.normals.push(...normalOf(v, k));
-    into.normals.push(
-      ...(tangents
-        ? tangents.subarray(4 * k, 4 * k + 4)
-        : element(providedTangents, v, 4, [0, 0, 0, 0])),
-    );
-    into.uvs.push(...element(p.getAttribute("TEXCOORD_0"), v, 2, [0, 0]));
-    into.uv1.push(...element(p.getAttribute("TEXCOORD_1"), v, 2, [0, 0]));
-    const [r, g, b, a = 1] = element(color, v, color?.getElementSize() ?? 4, [1, 1, 1, 1]);
-    into.colors.push(
-      (unorm8(r!) | (unorm8(g!) << 8) | (unorm8(b!) << 16) | (unorm8(a) << 24)) >>> 0,
-    );
-    appendInfluences(skinSets, into, v, warnInfluences);
-    const deltas = into.morphDeltas;
+  const streams = newStreams(firstCorners?.length ?? vertexCount);
+  for (let i = 0; i < streams.colors.length; i++) {
+    const k = firstCorners ? firstCorners[i]! : 0;
+    const v = firstCorners ? list[k]! : i;
+    position(v, streams.positions, i * 3);
+    if (flat) for (let c = 0; c < 3; c++) streams.normals[i * 7 + c] = flat[k * 3 + c]!;
+    else normal!(v, streams.normals, i * 7);
+    if (tangents) for (let c = 0; c < 4; c++) streams.normals[i * 7 + 3 + c] = tangents[k * 4 + c]!;
+    else tangent?.(v, streams.normals, i * 7 + 3);
+    uv0?.(v, streams.uvs, i * 2);
+    uv1?.(v, streams.uv1, i * 2);
+    if (color) {
+      const [r, g, b, a = 1] = color.getElement(v, rgba);
+      streams.colors[i] = unorm8(r!) | (unorm8(g!) << 8) | (unorm8(b!) << 16) | (unorm8(a) << 24);
+    }
+    writeInfluences(skinSets, v, streams, i, warnInfluences);
     for (const [t, morph] of morphs.entries()) {
       const position = morph.position?.getElement(v, deltaPosition) ?? zero;
       const normal = morph.normal?.getElement(v, deltaNormal) ?? zero;
@@ -518,7 +584,21 @@ function appendPrimitive(
     }
     if (targetCount > 0) deltas.offsets.push(deltas.targets.length);
   }
-  return corners.map((i) => i + base);
+  return { streams, indices };
+}
+
+/** The streams one after another. */
+function concatStreams(parts: readonly Streams[]): Streams {
+  if (parts.length === 1) return parts[0]!;
+  const out = newStreams(parts.reduce((n, part) => n + part.colors.length, 0));
+  for (const name of Object.keys(out) as (keyof Streams)[]) {
+    let at = 0;
+    for (const part of parts) {
+      out[name].set(part[name], at);
+      at += part[name].length;
+    }
+  }
+  return out;
 }
 
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
@@ -684,29 +764,30 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
         warn(
           `${meshNames[i]}: ${sourceTargetCount} Morph Targets; kept the first ${maxMorphTargets}.`,
         );
-      const streams: Streams = {
-        positions: [],
-        normals: [],
-        uvs: [],
-        uv1: [],
-        colors: [],
-        joints: [],
-        weights: [],
-        morphDeltas: { offsets: [0], targets: [], positions: [], normals: [] },
-      };
-      const sections = primitives.map((p) => ({
-        material: materialOf(p),
-        indices: new Uint32Array(
-          appendPrimitive(p, streams, targetCount, warnInfluences, generateTangents),
-        ),
-      }));
-      if (sections.length === 0) continue;
-      const positions = new Float32Array(streams.positions);
-      const attributes = new Uint32Array(streams.colors.length * 3);
+      const morphDeltas: MorphDeltas = { offsets: [0], targets: [], positions: [], normals: [] };
+      let vertexCount = 0;
+      const parts = primitives.map((p) => {
+        const material = materialOf(p);
+        const { streams, indices } = primitiveStreams(
+          p,
+          morphDeltas,
+          targetCount,
+          warnInfluences,
+          generateTangents,
+        );
+        const base = vertexCount;
+        vertexCount += streams.colors.length;
+        return { streams, section: { material, indices: indices.map((i) => i + base) } };
+      });
+      if (parts.length === 0) continue;
+      const streams = concatStreams(parts.map((part) => part.streams));
+      const { positions } = streams;
+      const attributes = new Uint32Array(vertexCount * 3);
       const uvs = new Float32Array(attributes.buffer);
-      for (const [v, color] of streams.colors.entries()) {
-        uvs.set(streams.uvs.slice(v * 2, v * 2 + 2), v * 3);
-        attributes[v * 3 + 2] = color;
+      for (let v = 0; v < vertexCount; v++) {
+        uvs[v * 3] = streams.uvs[v * 2]!;
+        uvs[v * 3 + 1] = streams.uvs[v * 2 + 1]!;
+        attributes[v * 3 + 2] = streams.colors[v]!;
       }
       const skinned = primitives.some((p) => p.getAttribute("JOINTS_0"));
       const name = meshNames[i]!;
@@ -716,21 +797,21 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
       const primary = skins[0] ?? nodes.find((n) => n.getSkin())?.getSkin();
       const canStream = !skinned && targetCount === 0 && skins.length === 0 && !primary;
       const clustered = await bakeMesh(
-        { positions, uvs: new Float32Array(streams.uvs), sections },
+        { positions, uvs: streams.uvs, sections: parts.map((part) => part.section) },
         { outlineNormals, sdfResolution: ctx.settings.sdfResolution, streaming: canStream },
       );
       const { pages, ...clusteredData } = clustered;
       const baked: BakedMesh = {
         ...clusteredData,
         positions,
-        normals: new Float32Array(streams.normals),
+        normals: streams.normals,
         attributes,
         ...(primitives.some((p) => p.getAttribute("TEXCOORD_1")) && {
-          uv1: new Float32Array(streams.uv1),
+          uv1: streams.uv1,
         }),
         ...(skinned && {
-          joints: new Uint16Array(streams.joints),
-          weights: new Uint16Array(streams.weights),
+          joints: streams.joints,
+          weights: streams.weights,
         }),
         ...(targetCount > 0 && {
           morphTargets: Array.from({ length: targetCount }, (_, t) => ({
@@ -738,10 +819,10 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
             weight: mesh.getWeights()[t] ?? 0,
           })),
           morphDeltas: {
-            offsets: Uint32Array.from(streams.morphDeltas.offsets),
-            targets: Uint8Array.from(streams.morphDeltas.targets),
-            positions: Float32Array.from(streams.morphDeltas.positions),
-            normals: Float32Array.from(streams.morphDeltas.normals),
+            offsets: Uint32Array.from(morphDeltas.offsets),
+            targets: Uint8Array.from(morphDeltas.targets),
+            positions: Float32Array.from(morphDeltas.positions),
+            normals: Float32Array.from(morphDeltas.normals),
           },
         }),
       };
