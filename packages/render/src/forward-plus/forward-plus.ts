@@ -29,6 +29,7 @@ import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { GrowableBuffer } from "../pools/growable-buffer.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
@@ -38,11 +39,10 @@ import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
 import { icicleLibrary, positionOnlyShadingModel } from "./shading-models.ts";
-import { fitCascade, fromAffine, frustumPlanes, invert, multiply } from "./view-math.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
-    /** A View's uniforms: matrices, Camera, lighting, frustum planes, View Mode and time. */
+    /** A View's uniforms: matrices, Camera, lighting, View Mode and time. */
     "icicle.view": GraphBuffer;
     "icicle.geometryPool": GraphBuffer;
     "icicle.instancePool": GraphBuffer;
@@ -141,33 +141,13 @@ export interface ForwardPlus {
 
 // The fixed part of a Draw Bucket's dynamic offset at T0.
 const offsetAlignment = 256;
-const viewWords = 128;
 
 const draw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
+import icicle_view::View;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
-
-struct View {
-  clip_from_world: mat4x4f,
-  view_from_world: mat4x4f,
-  light_clip_from_world: mat4x4f,
-  camera: vec4f,
-  /** Toward the sun. */
-  sun_direction: vec4f,
-  sun_color: vec4f,
-  sky: vec4f,
-  ground: vec4f,
-  /** x: normal offset in meters, y: depth bias. */
-  shadow: vec4f,
-  camera_planes: array<vec4f, 6>,
-  shadow_planes: array<vec4f, 6>,
-  /** x: Instance Pool slots, y: Draw Buckets, z: View Mode. */
-  counts: vec4u,
-  /** x: icicle::frame::time, y: viewport width over height, z: texture gradient scale (renderScale). */
-  frame: vec4f,
-}
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> geometry: array<u32>;
@@ -349,7 +329,7 @@ struct Corner {
   let d = in.bary / fwidth(in.bary);
   let a = 1.0 - saturate(min(d.x, min(d.y, d.z)) - 1.5 * 0.5 + 0.5);
   // Premultiplied: light opaque edges over the Wireframe base, dark translucent ones over Lit Wireframe.
-  if (view.counts.z == mode_wireframe) { return vec4f(vec3f(0.8) * a, a); }
+  if (view.mode.x == mode_wireframe) { return vec4f(vec3f(0.8) * a, a); }
   return vec4f(0.0, 0.0, 0.0, 0.6 * a);
 }
 `;
@@ -407,7 +387,7 @@ ${shade}
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
   // One View Mode for the whole draw, so the branches are uniform.
-  let mode = view.counts.z;
+  let mode = view.mode.x;
   if (mode == mode_unlit) {
     set_hemisphere(vec3f(1.0), vec3f(1.0));
     return vec4f(model::resolve(s, model::indirect(s, v), v).rgb, 1.0);
@@ -465,7 +445,7 @@ struct Outline {
   alpha_test(input, in.material);
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
-  let mode = view.counts.z;
+  let mode = view.mode.x;
   var color: vec3f;
   if (mode == mode_unlit) {
     color = model::outline_color(s, vec3f(1.0), v).rgb;
@@ -536,6 +516,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   for (const library of [
     icicleLibrary,
     geometryLibrary,
+    viewLibrary,
     instancePoolLibrary,
     materialTableLibrary,
     pages.library,
@@ -681,42 +662,11 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   let cachedBasesTotal = 0;
   let basesDirty = true;
 
-  /** The View's matrices (jittered for main camera, unjittered for shadows and frustum culling). */
-  function viewMatrices(view: CameraView) {
-    const viewFromWorld = invert(fromAffine(view.transform));
-    const unjitteredClipFromWorld = multiply(view.projection, viewFromWorld);
-    const clipFromWorld = view.jitteredProjection
-      ? multiply(view.jitteredProjection, viewFromWorld)
-      : unjitteredClipFromWorld;
-    const cascade = fitCascade(unjitteredClipFromWorld, frame.lighting.sunDirection, {
+  const matricesOf = (view: CameraView) =>
+    viewMatrices(view, frame.lighting.sunDirection, {
       distance: shadowDistance,
-      casters: shadowDistance,
       size: shadowMapSize,
     });
-    return { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade };
-  }
-
-  /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
-  function writeView(graph: GraphBuilder, view: CameraView, buckets: number): GraphBuffer {
-    const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-    const { sunDirection, sunColor, sky, ground } = frame.lighting;
-    const words = new Float32Array(viewWords);
-    const t = view.transform;
-    words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
-    words.set([t[3], t[7], t[11], 1] as number[], 48);
-    words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
-    words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
-    words.set(
-      [...frustumPlanes(unjitteredClipFromWorld), ...frustumPlanes(cascade.clipFromWorld)],
-      72,
-    );
-    const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
-    new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
-    words[124] = frame.time;
-    words[125] = view.viewport[2] / view.viewport[3];
-    words[126] = view.upscaling ? view.upscaling.renderScale : 1;
-    return graph.uploadBuffer("icicle.view", words);
-  }
 
   /** Each Draw Bucket's capacity: the Clusters of the instances whose Material falls into it. */
   function capacities(): readonly number[] {
@@ -797,8 +747,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         basesDirty = true;
       }
       const [baseBuffer, total] = writeBases(capacities());
-      const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-      const uniforms = writeView(graph, view, buckets);
+      const matrices = matricesOf(view);
+      const mode = views.modes?.get(view.id) ?? "lit";
+      const uniforms = graph.uploadBuffer(
+        "icicle.view",
+        packView(view, matrices, frame.lighting, mode, frame.time),
+      );
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
@@ -808,12 +762,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         viewId: view.id,
         width: renderW,
         height: renderH,
-        viewFromWorld,
+        viewFromWorld: matrices.viewFromWorld,
         projection: view.projection,
         cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
-        shadowPlanes: frustumPlanes(cascade.clipFromWorld),
-        shadowTexel: cascade.texel,
+        cameraPlanes: matrices.cameraPlanes,
+        shadowPlanes: matrices.shadowPlanes,
+        shadowTexel: matrices.cascade.texel,
         sunDirection: frame.lighting.sunDirection,
         bucketCount: buckets,
         totalCapacity: total,
@@ -853,10 +807,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       }),
     );
     if (sampling.size === 0) return [];
-    const { clipFromWorld, cascade } = viewMatrices(view);
-    const planes = frustumPlanes(
-      pass === shadowMaterialPass ? cascade.clipFromWorld : clipFromWorld,
-    );
+    const { cameraPlanes, shadowPlanes } = matricesOf(view);
+    const planes = pass === shadowMaterialPass ? shadowPlanes : cameraPlanes;
     const slots = instances.materialsInside(planes, sampling);
     return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
   }

@@ -30,13 +30,6 @@ import {
   shadowMaterialPass,
 } from "../forward-plus/forward-plus.ts";
 import { icicleLibrary, positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
-import {
-  fitCascade,
-  fromAffine,
-  frustumPlanes,
-  invert,
-  multiply,
-} from "../forward-plus/view-math.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
@@ -46,6 +39,7 @@ import {
   type ShadingBinSpec,
 } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { GrowableBuffer } from "../pools/growable-buffer.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
@@ -89,30 +83,14 @@ export interface VisibilityBufferInstance {
 }
 
 const offsetAlignment = 256;
-const viewWords = 128;
 const MAX_SHADING_BINS = 64;
 
 const visDraw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
+import icicle_view::View;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
-
-struct View {
-  clip_from_world: mat4x4f,
-  view_from_world: mat4x4f,
-  light_clip_from_world: mat4x4f,
-  camera: vec4f,
-  sun_direction: vec4f,
-  sun_color: vec4f,
-  sky: vec4f,
-  ground: vec4f,
-  shadow: vec4f,
-  camera_planes: array<vec4f, 6>,
-  shadow_planes: array<vec4f, 6>,
-  counts: vec4u,
-  frame: vec4f,
-}
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> geometry: array<u32>;
@@ -327,7 +305,7 @@ struct Outline {
   alpha_test(input, in.material);
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
-  let mode = view.counts.z;
+  let mode = view.mode.x;
   var color: vec3f;
   if (mode == mode_unlit) {
     color = model::outline_color(s, vec3f(1.0), v).rgb;
@@ -417,28 +395,13 @@ import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 import icicle_barycentrics::calc_bary_deriv;
+import icicle_view::View;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
 import icicle::frame::set_time;
 import icicle_vis::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, wireframe_base, neutral_lit,
 };
-
-struct View {
-  clip_from_world: mat4x4f,
-  view_from_world: mat4x4f,
-  light_clip_from_world: mat4x4f,
-  camera: vec4f,
-  sun_direction: vec4f,
-  sun_color: vec4f,
-  sky: vec4f,
-  ground: vec4f,
-  shadow: vec4f,
-  camera_planes: array<vec4f, 6>,
-  shadow_planes: array<vec4f, 6>,
-  counts: vec4u,
-  frame: vec4f,
-}
 
 struct ResolveBin {
   /** x = bin, y = maxTiles, z = width, w = height. */
@@ -582,7 +545,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 
   let s = model::surface(params::load(&materials, mat_h.params), input);
   let v = normalize(view.camera.xyz - world_pos);
-  let mode = view.counts.z;
+  let mode = view.mode.x;
   var rgb: vec3f;
   if (mode == mode_unlit) {
     set_hemisphere(vec3f(1.0), vec3f(1.0));
@@ -672,6 +635,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   for (const library of [
     icicleLibrary,
     geometryLibrary,
+    viewLibrary,
     instancePoolLibrary,
     materialTableLibrary,
     barycentricsLibrary,
@@ -928,40 +892,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       ? [view.renderSize[0], view.renderSize[1]]
       : [view.viewport[2], view.viewport[3]];
 
-  function viewMatrices(view: CameraView) {
-    const viewFromWorld = invert(fromAffine(view.transform));
-    const unjitteredClipFromWorld = multiply(view.projection, viewFromWorld);
-    const clipFromWorld = view.jitteredProjection
-      ? multiply(view.jitteredProjection, viewFromWorld)
-      : unjitteredClipFromWorld;
-    const cascade = fitCascade(unjitteredClipFromWorld, frame.lighting.sunDirection, {
+  const matricesOf = (view: CameraView) =>
+    viewMatrices(view, frame.lighting.sunDirection, {
       distance: shadowDistance,
-      casters: shadowDistance,
       size: shadowMapSize,
     });
-    return { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade };
-  }
-
-  function writeView(graph: GraphBuilder, view: CameraView, buckets: number): GraphBuffer {
-    const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-    const { sunDirection, sunColor, sky, ground } = frame.lighting;
-    const words = new Float32Array(viewWords);
-    const t = view.transform;
-    words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
-    words.set([t[3], t[7], t[11], 1] as number[], 48);
-    words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
-    words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
-    words.set(
-      [...frustumPlanes(unjitteredClipFromWorld), ...frustumPlanes(cascade.clipFromWorld)],
-      72,
-    );
-    const mode = viewModes.indexOf(views.modes?.get(view.id) ?? "lit");
-    new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
-    words[124] = frame.time;
-    words[125] = view.viewport[2] / view.viewport[3];
-    words[126] = view.upscaling ? view.upscaling.renderScale : 1;
-    return graph.uploadBuffer("icicle.view", words);
-  }
 
   function capacities(): readonly number[] {
     const iv = instances.clustersVersion;
@@ -1021,10 +956,8 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       }),
     );
     if (sampling.size === 0) return [];
-    const { clipFromWorld, cascade } = viewMatrices(view);
-    const planes = frustumPlanes(
-      pass === shadowMaterialPass ? cascade.clipFromWorld : clipFromWorld,
-    );
+    const { cameraPlanes, shadowPlanes } = matricesOf(view);
+    const planes = pass === shadowMaterialPass ? shadowPlanes : cameraPlanes;
     const slots = instances.materialsInside(planes, sampling);
     return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
   }
@@ -1133,8 +1066,12 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       for (const bin of materials.shadingBins) resolvePipelineOf(bin);
 
       const [baseBuffer, total] = writeBases(capacities());
-      const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-      const uniforms = writeView(graph, view, buckets);
+      const matrices = matricesOf(view);
+      const mode = views.modes?.get(view.id) ?? "lit";
+      const uniforms = graph.uploadBuffer(
+        "icicle.view",
+        packView(view, matrices, frame.lighting, mode, frame.time),
+      );
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
@@ -1144,12 +1081,12 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         viewId: view.id,
         width: renderW,
         height: renderH,
-        viewFromWorld,
+        viewFromWorld: matrices.viewFromWorld,
         projection: view.projection,
         cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: frustumPlanes(unjitteredClipFromWorld),
-        shadowPlanes: frustumPlanes(cascade.clipFromWorld),
-        shadowTexel: cascade.texel,
+        cameraPlanes: matrices.cameraPlanes,
+        shadowPlanes: matrices.shadowPlanes,
+        shadowTexel: matrices.cascade.texel,
         sunDirection: frame.lighting.sunDirection,
         bucketCount: buckets,
         totalCapacity: total,
