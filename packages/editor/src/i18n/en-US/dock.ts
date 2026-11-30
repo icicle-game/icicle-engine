@@ -3,6 +3,8 @@ export const dock = {
   showsPlay: ({ panel }: { panel: string }): string => `${panel}, showing Play`,
   closeTab: "Close Tab",
   nextTab: "Next Tab",
+  focusNext: "Focus Next Panel",
+  focusPrevious: "Focus Previous Panel",
   previousTab: "Previous Tab",
   maximize: "Maximize Panel",
   restore: "Restore Panel",

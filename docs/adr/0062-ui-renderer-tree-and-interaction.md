@@ -214,7 +214,7 @@ dt 取帧时钟并钳到 ≤ 1/15 s；游戏 UI 用 App 的 Step dt，保持确�
   ```
 
   越过阈值后开始拖动，预览画在 `drag` 层（缺省是图标加 label 的胶囊，`elevation.low`）；悬停的接受方得到 `over` 状态（`accent.muted` 底加 1 px `accent.base` 边由控件画）；Esc 取消。负载是 JSON，因为落点的效果最终是协议调用（例如把资产拖进视口）。操作系统拖进来的文件变成 `{ kind: "files", data: { paths }, label }`，在落点上分发。
-- **焦点**：可聚焦节点按树序（不是绘制序）排 Tab 次序。`modal` Portal 把焦点困在里面；非模态浮层里 Tab 离开即关闭。复合控件（list、tree、grid、menu、tablist、toolbar、radio 组）只占一个 Tab 位，内部用方向键移动（roving），Home / End / PageUp / PageDown 生效，列表与树支持首字母键入跳转（500 ms 内的连续键入拼成前缀）。F6 / Shift+F6 在岛之间循环。Portal 关闭后焦点回到打开它的节点（还在的话）。
+- **焦点**：可聚焦节点按树序（不是绘制序）排 Tab 次序。`modal` Portal 把焦点困在里面；非模态浮层里 Tab 离开即关闭。复合控件（list、tree、grid、menu、tablist、toolbar、radio 组）只占一个 Tab 位，内部用方向键移动（roving），Home / End / PageUp / PageDown 生效，列表与树支持首字母键入跳转（500 ms 内的连续键入拼成前缀）。F6 / Shift+F6 在岛之间循环（`UiSurface.cyclePanels`，键由 Editor 的 Keymap 绑定，见 ADR-0066）。Portal 关闭后焦点回到打开它的节点（还在的话）。
 - **焦点可见**：记录输入方式。Tab、方向键、F6、首字母跳转和由快捷键触发的焦点移动记为键盘；任何指针按下记为指针。只有键盘方式下才画焦点环（`variants.focusVisible` 与 `outline`）；文本框聚焦时不论方式都画，与浏览器的 `:focus-visible` 一致。
 - **键盘路由**：焦点节点起冒泡 `onKeyDown` → 焦点所在 Panel 的快捷键作用域 → 全局 Editor Command 键位。文本框先消费可打印字符和编辑组合键（文本框里的 Ctrl+Z 是文本撤销，不是场景撤销）。键位表本身归 Editor Command。
 - **Tooltip**：悬停带 `tooltip` 的节点 `delay.tooltip` 后出现，"已热"时 `delay.tooltipWarm`（ADR-0060）；键盘焦点可见地停留同样时长也出现；指针按下、离开或滚动即消失；放在 `tooltip` 层，默认 `bottom`、翻转与平移规则同 Portal。

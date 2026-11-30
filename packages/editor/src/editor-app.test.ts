@@ -134,6 +134,7 @@ test("editor.commands lists each Editor Command with its en-US title, descriptio
     keys: ["Ctrl+N"],
     when: "sceneOpen",
     enabled: true,
+    params: expect.objectContaining({ type: "object" }),
   });
   expect(commands.find((c) => c.id === "view.theme")).toMatchObject({
     category: "view",

@@ -1,4 +1,4 @@
-import type { Nullable, WorldOp } from "@icicle-engine/core";
+import type { Nullable } from "@icicle-engine/core";
 
 /** A shown row of the Hierarchy, in Hierarchy order: what a drop over it needs to know. */
 export interface DropRow {
@@ -103,20 +103,4 @@ export function hierarchyDrop(
   const shallowest = next ? next.depth : 0;
   const depth = Math.min(target.depth, Math.max(shallowest, Math.round(at.x / at.indent)));
   return line(parentOf(ancestorAt(i, depth)), depth, i + 1);
-}
-
-/** The `world.apply` ops of a drop: each dragged Entity, in Hierarchy order, reparented there. */
-export function reparentOps(
-  dragged: readonly string[],
-  drop: HierarchyDrop,
-  keepWorldTransform: boolean,
-): WorldOp[] {
-  const before = drop.kind === "line" ? drop.before : null;
-  return dragged.map((entity) => ({
-    op: "reparent",
-    entity,
-    parent: drop.parent,
-    before,
-    keepWorldTransform,
-  }));
 }

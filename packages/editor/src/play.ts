@@ -180,5 +180,3 @@ export function createPlay({ main, game, save, changed, leaving, started, stoppe
     },
   };
 }
-
-export type Play = ReturnType<typeof createPlay>;

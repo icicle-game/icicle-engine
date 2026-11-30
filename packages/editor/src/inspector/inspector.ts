@@ -496,6 +496,7 @@ export function createInspector(options: InspectorOptions) {
         const drawn = ref && thumbnailRef(shape.assetKind, refPath(ref));
         return fields.asset(ctx, {
           ...base,
+          assetKind: shape.assetKind,
           onEdit: on<Nullable<string>>(),
           // An unset field reads as no value at all; it is at its default, None.
           value: value === MIXED ? MIXED : ref || null,
@@ -1474,5 +1475,3 @@ export function createInspector(options: InspectorOptions) {
     },
   };
 }
-
-export type Inspector = ReturnType<typeof createInspector>;

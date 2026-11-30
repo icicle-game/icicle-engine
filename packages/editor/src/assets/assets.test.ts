@@ -333,6 +333,31 @@ test("F2 renames an asset in its tile through asset.move; an agent renames by ar
   expect(await names()).toEqual(["brick.imaterial", "steel.imaterial"]);
 });
 
+test("a rename is undone and redone, and a renamed folder takes the folders made in it along", async () => {
+  const { names, files, run, state, agent } = await assetsEditor(await projectMain());
+  await run("assets.rename", { path: "notes.txt", name: "todo.txt" });
+  expect((await state()).undo.undoLabel).toBe("Rename");
+  await run("edit.undo");
+  expect(await files()).toContain("notes.txt");
+  expect(await files()).not.toContain("todo.txt");
+  await run("edit.redo");
+  expect(await files()).toContain("todo.txt");
+
+  await run("assets.open", { path: "materials" });
+  await run("assets.new-folder", { name: "stone" });
+  await run("assets.rename", { path: "materials", name: "surfaces" });
+  await run("assets.open", { path: "surfaces" });
+  expect(await names()).toEqual(["stone", "chrome.imaterial", "red_wall.imaterial"]);
+  await run("edit.undo");
+  await run("assets.open", { path: "materials" });
+  expect(await names()).toEqual(["stone", "chrome.imaterial", "red_wall.imaterial"]);
+
+  await run("assets.select", { paths: [] });
+  await expect(
+    agent.call("editor.run_command", { id: "assets.rename", interactive: true }),
+  ).rejects.toMatchObject({ kind: "editor.command_disabled" });
+});
+
 test("after a rename the focus is on the tile: Enter on the renamed one, Esc on the one kept; leaving the field commits", async () => {
   const { names, item, click, key, input, run, find, state } = await assetsEditor(
     await projectMain(),

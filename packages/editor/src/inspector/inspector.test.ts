@@ -165,7 +165,11 @@ async function inspecting(
       Record<string, JsonValue>
     >;
   const state = () => agent.call("editor.state");
+  /** The node a drag is over that takes it. */
+  const dragTarget = () => runtime.windowSurface("main")?.state.drag?.targetId;
   return {
+    at,
+    dragTarget,
     tree,
     editor,
     main,
@@ -502,6 +506,40 @@ test("an asset field shows its reference by file and name and picks from the Pro
     "game.mesh:models/ball.glb#mesh/Ball",
   );
   expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
+});
+
+test("an asset field takes an Asset of its kind dragged onto it, as one Undo Group, and no other", async () => {
+  const s = await inspecting();
+  await s.select("cube");
+  await s.run("assets.open", { path: "models" });
+  const mesh = async () => (await s.component("cube", "game.Spin"))?.mesh;
+  const drag = async (name: string, drop: boolean) => {
+    const from = s.at(await s.find("gridcell", name));
+    const to = s.at(await s.find("button", "Mesh"));
+    const move = (p: number[]) => ({
+      kind: "pointer",
+      phase: "move",
+      x: p[0],
+      y: p[1],
+      buttons: 1,
+    });
+    await s.input(
+      { kind: "pointer", phase: "down", x: from[0], y: from[1] },
+      move([1, 1]),
+      move(to),
+    );
+    const over = s.dragTarget();
+    await s.input({ kind: "pointer", phase: drop ? "up" : "cancel", x: to[0], y: to[1] });
+    return over;
+  };
+  expect(await drag("ball.glb", true)).toBe((await s.find("button", "Mesh")).id);
+  expect(await mesh()).toBe("game.mesh:models/ball.glb");
+  expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
+  await s.run("edit.undo");
+  expect(await mesh()).toBe(null);
+  await s.run("assets.open", { path: "" });
+  expect(await drag("readme.txt", true)).toBe(null);
+  expect(await mesh()).toBe(null);
 });
 
 test("an asset field left unset shows None at its default, with no Reset to Default", async () => {

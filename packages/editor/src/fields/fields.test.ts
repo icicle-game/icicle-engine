@@ -410,6 +410,7 @@ describe("asset field", () => {
         (f) =>
           f.asset(ctx, {
             key: "mesh",
+            assetKind: "icicle.mesh",
             label: "Mesh",
             value: "icicle.mesh:models/mascot.glb#mesh/Mascot",
             text: "mascot.glb › Mascot",

@@ -5,11 +5,12 @@ const commands = (...ids: readonly string[]): MenuEntry[] =>
   ids.map((id) => (id === "-" ? "-" : { command: id }));
 
 /**
- * The Main Menu: each item an Editor Command id, `-` a separator. Commands not registered yet are
- * left out, and so is a menu left with none. `languages` are View › Language's choices, `layouts`
- * Window › Layout's items, `recent` File › Recent Projects' entries.
+ * The Main Menu: each item an Editor Command id, `-` a separator. An Editor without Projects leaves
+ * the `project.*` commands out. `create` are Entity › Create's items, `languages` View › Language's
+ * choices, `layouts` Window › Layout's items, `recent` File › Recent Projects' entries.
  */
 export function mainMenu(
+  create: readonly MenuEntry[],
   languages: readonly MenuEntry[],
   layouts: readonly MenuEntry[],
   recent: readonly MenuEntry[] = [],
@@ -43,7 +44,7 @@ export function mainMenu(
         {
           submenu: "create",
           title: (m) => m.menus.create,
-          items: commands("entity.create-empty", "entity.create-child"),
+          items: create,
         },
         ...commands("entity.group", "entity.move-to", "entity.rename", "-"),
         ...commands("viewport.frame-selection"),
@@ -75,7 +76,7 @@ export function mainMenu(
     {
       submenu: "help",
       title: (m) => m.menus.help,
-      items: commands("palette.open", "keymap.open", "help.docs", "help.about"),
+      items: commands("palette.open", "keymap.open"),
     },
   ];
 }

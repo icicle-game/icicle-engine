@@ -143,6 +143,7 @@ test("on a Host with a native window the header has its controls, is a drag hand
         scaleFactor: 1,
         maximized,
         minimized: false,
+        fullscreen: false,
         focused: true,
       }),
       "host.window_control": (params) => {
@@ -196,6 +197,7 @@ test("off a maximized native window, its edges and corners show a resize cursor 
         scaleFactor: 1,
         maximized,
         minimized: false,
+        fullscreen: false,
         focused: true,
       }),
       "host.window_control": (params) => {
@@ -257,4 +259,52 @@ test("in a light Theme the Play control sits on the panel surface, which stands 
   });
   expect(tree.findKey("play")?.node.style?.background).toEqual(t.component.header.controlBg);
   expect(t.component.header.controlBg).not.toEqual(t.color.surface.app);
+});
+
+test("F11 shows the native window full screen and F11 again restores it; a full-screen window has no edges to resize it by", async () => {
+  const sent: JsonObject[] = [];
+  let fullscreen = false;
+  const { frames, agent, cursor, run } = await projectEditor(
+    {},
+    {
+      "host.window": () => ({ maximized: false, fullscreen }),
+      "host.window_control": (params) => {
+        sent.push(params);
+        fullscreen = params.action === "fullscreen";
+        return { done: true };
+      },
+    },
+  );
+  await frames();
+  const command = async () =>
+    (await agent.call("editor.commands")).find((c) => c.id === "window.toggle-fullscreen");
+  const press = async () => {
+    await agent.call("editor.input", { events: [{ kind: "key", key: "F11" }] });
+    await frames(4);
+  };
+  const atEdge = async () => {
+    await agent.call("editor.input", {
+      events: [{ kind: "pointer", phase: "move", x: 1, y: 450 }],
+    });
+    await frames();
+    return cursor();
+  };
+  expect(await atEdge()).toBe("ew-resize");
+  await press();
+  expect((await command())?.checked).toBe(true);
+  expect(await atEdge()).not.toBe("ew-resize");
+  await press();
+  expect((await command())?.checked).toBe(false);
+  // Another client may have changed it since; the command reads what it is.
+  fullscreen = true;
+  await run("window.toggle-fullscreen");
+  expect(sent).toEqual([{ action: "fullscreen" }, { action: "restore" }, { action: "restore" }]);
+});
+
+test("on a Host without a native window, Full Screen is disabled with its reason", async () => {
+  const { agent } = await projectEditor();
+  const commands = await agent.call("editor.commands");
+  expect(commands.find((c) => c.id === "window.toggle-fullscreen")?.disabledReason).toBe(
+    "Requires a native window",
+  );
 });

@@ -1,3 +1,7 @@
+import { formatters } from "../format.ts";
+
+const f = formatters("en-US");
+
 /** Editor Command titles and descriptions, and why a command is unavailable. */
 export const commands = {
   selectionSet: "Select",
@@ -11,12 +15,34 @@ export const commands = {
   entityRename: "Rename…",
   entityDuplicate: "Duplicate",
   entityDelete: "Delete",
+  entityCreate: "Create Entity…",
+  entityAddMenu: "Add Entity Here…",
+  entityCopy: "Copy",
+  entityPaste: "Paste",
+  entityPasteAsChild: "Paste as Child",
+  entityCopySceneId: "Copy Scene ID",
+  entityGroup: "Group",
+  entityUnparent: "Unparent",
+  entityMoveUp: "Move Up",
+  entityMoveDown: "Move Down",
+  searchEntityKinds: "Search kinds of entity",
+  copiedEntities: ({ n }: { n: number }): string =>
+    `Copied ${f.plural(n, { one: "# entity", other: "# entities" })}`,
   hierarchyFilter: "Filter Entities",
   hierarchyToggleHidden: "Hide in Viewport",
   requiresSelection: "Requires a selection",
+  requiresSceneId: "Requires an entity with a scene ID",
+  requiresCopiedEntity: "Requires a copied entity",
   viewTheme: "Change Theme…",
   viewDensity: "Compact Density",
   viewUiScale: "Set UI Scale",
+  viewZoomIn: "Zoom In",
+  viewZoomOut: "Zoom Out",
+  viewZoomReset: "Reset Zoom",
+  requiresSmallerUi: "Available below the largest UI scale",
+  requiresLargerUi: "Available above the smallest UI scale",
+  windowToggleFullscreen: "Full Screen",
+  requiresNativeWindow: "Requires a native window",
   viewReduceMotion: "Reduce Motion",
   viewLanguage: "Change Language…",
   viewEditTheme: "Edit Theme",
@@ -50,7 +76,6 @@ export const commands = {
   themeIdInvalid: "Use lowercase letters, digits and hyphens.",
   themeExists: ({ id }: { id: string }): string => `A theme named “${id}” already exists.`,
   themeUnusable: "Requires a fix to its theme file",
-  requiresOpenScene: "Requires an open scene",
   availableWhilePlaying: "Available while playing",
   searchThemes: "Search themes",
   searchLanguages: "Search languages",

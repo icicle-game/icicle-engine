@@ -717,7 +717,7 @@ describe("focus", () => {
     expect(surface.state.focusedId).toBe("root/list/Camera");
   });
 
-  test("Tab cycles inside the focused Panel; F6 moves to the next Panel and back to where its focus was", () => {
+  test("Tab cycles inside the focused Panel; cyclePanels moves to the next Panel and back to where its focus was, and no key does", () => {
     const panel = (id: string, x: number, children: UiNode[]): UiNode => ({
       key: id,
       panel: id,
@@ -732,17 +732,19 @@ describe("focus", () => {
       ],
     });
     send(key("F6"));
+    expect(surface.state.focusedId).toBe(null);
+    surface.cyclePanels(false);
     expect(surface.state.focusedId).toBe("root/hierarchy/h1");
     send(key("Tab"), key("Tab"));
     expect(surface.state.focusedId).toBe("root/hierarchy/h1");
     send(key("Tab"));
     expect(surface.focusedPanel()).toBe("hierarchy");
-    send(key("F6"));
+    surface.cyclePanels(false);
     expect([surface.state.focusedId, surface.focusedPanel()]).toEqual([
       "root/inspector/i1",
       "inspector",
     ]);
-    send(key("F6", "F6", InputModifier.Shift));
+    surface.cyclePanels(true);
     expect(surface.state.focusedId).toBe("root/hierarchy/h2");
   });
 

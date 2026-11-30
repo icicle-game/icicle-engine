@@ -1304,6 +1304,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
         return fields.asset(ctx, {
           key,
           label,
+          assetKind: param.assetKind ?? "",
           value: ref,
           text: ref ? assetText(ref) : ctx.msg.inspector.none,
           onEdit: pick,
@@ -1578,5 +1579,3 @@ export function createVfxGraph(options: VfxGraphOptions) {
     },
   };
 }
-
-export type VfxGraph = ReturnType<typeof createVfxGraph>;

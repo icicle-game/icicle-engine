@@ -417,6 +417,36 @@ export function createAppearance(options: AppearanceOptions): AppearanceModel {
           }),
         run: (_ctx, { scale }: { scale: number }) => set({ uiScale: scale }),
       });
+      /** Goes to the UI scale `to` gives, while there is one. */
+      const zoom = (
+        id: string,
+        title: (m: Messages) => string,
+        to: () => Optional<number>,
+        reason: (m: Messages) => string,
+      ) =>
+        commands.register({
+          id,
+          title,
+          enabled: () => (to() === undefined ? reason : undefined),
+          run: () => set({ uiScale: to() as number }),
+        });
+      zoom(
+        "view.zoom-in",
+        (m) => m.commands.viewZoomIn,
+        () => UI_SCALES.find((s) => s > current.uiScale),
+        (m) => m.commands.requiresSmallerUi,
+      );
+      zoom(
+        "view.zoom-out",
+        (m) => m.commands.viewZoomOut,
+        () => UI_SCALES.findLast((s) => s < current.uiScale),
+        (m) => m.commands.requiresLargerUi,
+      );
+      commands.register({
+        id: "view.zoom-reset",
+        title: (m) => m.commands.viewZoomReset,
+        run: () => set({ uiScale: 1 }),
+      });
       commands.register({
         id: "view.reduce-motion",
         title: (m) => m.commands.viewReduceMotion,

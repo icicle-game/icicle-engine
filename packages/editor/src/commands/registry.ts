@@ -136,6 +136,8 @@ export interface EditorCommand<A = undefined> {
   readonly repeat?: Optional<boolean>;
   /** False keeps it out of the Palette, such as a command only an agent or a gesture runs. */
   readonly palette?: Optional<boolean>;
+  /** Runs whose burst keys are the same join one Undo Group while each follows within `delay.keyBurst`. */
+  burst?(ctx: CommandContext): string;
   /** The args `editor.run_command` passes. */
   readonly params?: Optional<Schema<A>>;
   /**
@@ -217,13 +219,6 @@ export function commandCategory(id: string): Optional<string> {
   return categories[id.split(".", 1)[0] as string];
 }
 
-/** Runs `command` as one Undo Group named by its title. */
-const grouped = (command: EditorCommand<never>, ctx: CommandContext, args: never) =>
-  ctx.undo.group(
-    (msg) => command.title(msg).replace(/…$/, ""),
-    () => command.run(ctx, args),
-  );
-
 /** The outcome of a run; a failure also shows as an error Toast, whoever ran the command. */
 async function execute(
   command: EditorCommand<never>,
@@ -249,10 +244,14 @@ async function execute(
 }
 
 /**
- * Runs `command` with the args its `ask` gets from the user. It answers as soon as `ask` opens a
+ * Has `run` run `command` with the args its `ask` gets from the user. It answers as soon as `ask` opens a
  * Quick Pick or input box, so a caller never waits on the user; the run goes on after that.
  */
-function ask(command: EditorCommand<never>, ctx: CommandContext): Promise<CommandOutcome> {
+function ask(
+  command: EditorCommand<never>,
+  ctx: CommandContext,
+  run: (args: never) => Promise<Optional<JsonValue>>,
+): Promise<CommandOutcome> {
   let opened: (kind: "quick-pick" | "input") => void = () => {};
   const prompted = new Promise<CommandOutcome>((resolve) => {
     opened = (kind) => resolve({ ok: true, result: { prompted: kind } });
@@ -270,18 +269,20 @@ function ask(command: EditorCommand<never>, ctx: CommandContext): Promise<Comman
   };
   const answered = execute(command, ctx, async () => {
     const args = await command.ask?.(asking);
-    return args === undefined ? undefined : grouped(command, ctx, args);
+    return args === undefined ? undefined : run(args);
   });
   return Promise.race([prompted, answered]);
 }
 
 /**
- * Editor Commands by id; `services` gives each run what it reaches, and `beforeRun` runs before
- * every command whose When Clause does not read `textInputFocus`, such as to commit a field.
+ * Editor Commands by id; `services` gives each run what it reaches, `beforeRun` runs before every
+ * command whose When Clause does not read `textInputFocus`, such as to commit a field, and
+ * `joinOf` gives the Undo Group a command's burst key joins.
  */
 export function createCommandRegistry(
   services: () => EditorServices,
   beforeRun?: () => void,
+  joinOf?: (burst: string) => string,
 ): CommandRegistry {
   const commands = new Map<string, EditorCommand<never>>();
   const context = (source: CommandSource, interactive: boolean): CommandContext => ({
@@ -342,7 +343,14 @@ export function createCommandRegistry(
           : { ...base, quickPick: (spec) => base.quickPick({ anchor, ...spec }) };
       const disabled = command.enabled?.(ctx);
       if (disabled) return { ok: false, code: "editor.command_disabled", message: disabled(enUS) };
-      if (interactive && args === undefined && command.ask) return ask(command, ctx);
+      /** Runs it as one Undo Group named by its title. */
+      const grouped = (given: never) =>
+        ctx.undo.group(
+          (msg) => command.title(msg).replace(/…$/, ""),
+          () => command.run(ctx, given),
+          command.burst && joinOf?.(command.burst(ctx)),
+        );
+      if (interactive && args === undefined && command.ask) return ask(command, ctx, grouped);
       const mismatch = command.params?.check(args ?? {}, "args");
       if (mismatch) {
         return {
@@ -351,9 +359,7 @@ export function createCommandRegistry(
           message: `${mismatch.path} ${mismatch.message}`,
         };
       }
-      return execute(command, ctx, () =>
-        grouped(command, ctx, (command.params ? (args ?? {}) : args) as never),
-      );
+      return execute(command, ctx, () => grouped((command.params ? (args ?? {}) : args) as never));
     },
   };
 }

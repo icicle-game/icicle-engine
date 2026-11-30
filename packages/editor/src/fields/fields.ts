@@ -13,6 +13,8 @@ import {
   toOklch,
   type UiColor,
   type UiDragEvent,
+  type UiDragPayload,
+  type UiDrop,
   type UiGradient,
   type UiImageSource,
   type UiKeyEvent,
@@ -24,6 +26,7 @@ import {
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import { textStyle } from "../controls/controls.ts";
+import { assetsOf } from "../dnd/payloads.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { popover } from "../menus/overlays.ts";
 import {
@@ -93,8 +96,10 @@ export interface ColorFieldSpec extends FieldSpec<UiColor> {
   readonly format?: Optional<"hex" | "oklch">;
 }
 
-/** A reference to an Asset, `null` for none; a press opens the picker. */
+/** A reference to an Asset, `null` for none; a press opens the picker, and it takes a dragged Asset. */
 export interface AssetFieldSpec extends FieldSpec<Nullable<string>> {
+  /** The Asset Kind it refers to. */
+  readonly assetKind: string;
   /** How the reference reads, such as `mascot.glb › Mascot`; what stands for none otherwise. */
   readonly text: string;
   /** The Asset's Thumbnail, once drawn, shown before its text. */
@@ -1411,6 +1416,19 @@ export function createFields(options: {
     asset(ctx, spec) {
       const { t, msg } = ctx;
       const none = spec.value === null;
+      /** A reference to the first dragged Asset of the field's kind. */
+      const dragged = (payload: UiDragPayload) => {
+        const assets = assetsOf(payload);
+        const path = assets?.paths.find((_, i) => assets.kinds[i] === spec.assetKind);
+        return path === undefined ? undefined : `${spec.assetKind}:${path}`;
+      };
+      const drop: UiDrop = {
+        accept: (payload) => (dragged(payload) === undefined ? undefined : "link"),
+        onDrop(payload) {
+          const ref = dragged(payload);
+          if (ref !== undefined) spec.onEdit({ phase: "set", apply: () => ref });
+        },
+      };
       return row(ctx, {
         key: spec.key,
         label: spec.label,
@@ -1432,8 +1450,16 @@ export function createFields(options: {
               ? { title: spec.label, reason: spec.disabled }
               : { title: msg.inspector.pickAsset },
             style: { ...inputStyle(ctx), padding: [0, 4, 0, 8] },
-            variants: { hover: hoverBorder(ctx), focusVisible: ring(ctx) },
+            variants: {
+              hover: hoverBorder(ctx),
+              focusVisible: ring(ctx),
+              dropTarget: {
+                background: t.color.accent.muted,
+                border: { width: t.stroke.hairline, color: t.color.accent.base },
+              },
+            },
             onClick: (e) => !spec.disabled && spec.onPick(e.nodeId),
+            ...(!spec.disabled && { drop }),
             children: [
               ...(spec.thumbnail && spec.value !== MIXED
                 ? [

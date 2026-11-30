@@ -11,7 +11,7 @@ import {
 import { icon, type UiKeyEvent, type UiNode, type UiSurface, virtualList } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
-import type { CommandContext, CommandRegistry, SelectionStore } from "../commands/registry.ts";
+import type { CommandRegistry, SelectionStore } from "../commands/registry.ts";
 import { commandLink, emptyState, iconButton, rowHover, textStyle } from "../controls/controls.ts";
 import { createFilter } from "../controls/filter.ts";
 import { createList } from "../controls/list.ts";
@@ -19,13 +19,13 @@ import { hierarchyDnd, insertionLine } from "../dnd/hierarchy.ts";
 import type { DropPointer, DropRow, HierarchyDrop } from "../dnd/hierarchy-drop.ts";
 import { entitiesOf } from "../dnd/payloads.ts";
 import type { LayoutStore } from "../dock/dock.ts";
-import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import type { Panel } from "../panels.ts";
 import type { EntityIndex } from "../selection/entities.ts";
-import { entityNumber, selectionId } from "../selection/ids.ts";
-import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
+import { entityNumber } from "../selection/ids.ts";
+import { type Selection, selectionOf } from "../selection/selection.ts";
+import { createEntityCommands, type EntityCommandOptions } from "./entity-commands.ts";
 import { createRowSet } from "./row-set.ts";
 import { type HierarchyRow, hierarchyRows, shortName } from "./rows.ts";
 
@@ -49,6 +49,7 @@ export interface HierarchyOptions {
   readonly store?: Optional<LayoutStore>;
   readonly surface: () => Optional<UiSurface>;
   readonly menus: Menus;
+  readonly addPoint: EntityCommandOptions["addPoint"];
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
 }
@@ -60,6 +61,8 @@ export interface Hierarchy extends Panel {
    * Select All and Invert Selection take in place of every Entity.
    */
   shown(): Optional<readonly string[]>;
+  /** The Create ▸ items of a menu. */
+  createMenu(): readonly MenuEntry[];
 }
 
 const filterArgs = schema.object({ text: schema.optional(schema.string()) });
@@ -69,7 +72,7 @@ const renameArgs = schema.object({ entity: schema.string(), name: schema.string(
 /**
  * The Hierarchy Panel: the shown App's Entities as a tree of rows, folded and unfolded, filtered
  * by name and Component type, selecting with the shared Selection, renamed in place, and the
- * `entity.*` Editor Commands that change them.
+ * `entity.*` Editor Commands.
  */
 export function createHierarchy(options: HierarchyOptions): Hierarchy {
   const { selection, surface, rebuild, requestFrame, main, game, world } = options;
@@ -97,6 +100,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     return index;
   };
   let registry: Optional<CommandRegistry>;
+  const entityCommands = createEntityCommands(options);
   let hovered: Optional<string>;
   /** The derived Components, such as GlobalTransform, which the type filter leaves out; once read. */
   let derived: Optional<ReadonlySet<string>>;
@@ -265,9 +269,9 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     const create: MenuEntry = {
       submenu: "create",
       title: (m) => m.menus.create,
-      items: [{ command: "entity.create-empty" }, { command: "entity.create-child" }],
+      items: entityCommands.createMenu(),
     };
-    if (row === null) return [create];
+    if (row === null) return [create, { command: "entity.paste" }];
     return [
       create,
       "-",
@@ -275,8 +279,17 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       { command: "entity.duplicate" },
       { command: "entity.delete" },
       "-",
+      { command: "entity.copy" },
+      { command: "entity.paste" },
+      { command: "entity.paste-as-child" },
+      "-",
+      { command: "entity.move-to" },
+      { command: "entity.unparent" },
+      "-",
       { command: "hierarchy.toggle-hidden", args: { entities: [row] } },
       { command: "viewport.frame-selection" },
+      "-",
+      { command: "entity.copy-scene-id" },
     ];
   }
 
@@ -515,25 +528,13 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     world().sync("hidden", "render.set_hidden", { entities: hides });
   }
 
-  /** The top-most of the selected Entities, each with whatever is below it, in Hierarchy order. */
-  function topMost(ids: readonly string[]): string[] {
-    const index = entities();
-    if (!index) return [...ids];
-    const chosen = new Set(ids.flatMap((id) => index.entityOf(id) ?? []));
-    return index.order.flatMap((e) => {
-      if (!chosen.has(e)) return [];
-      for (let a = index.parentOf(e); a !== undefined; a = index.parentOf(a))
-        if (chosen.has(a)) return [];
-      return [index.idOf(e)];
-    });
-  }
-
   const hierarchy: Hierarchy = {
     async opened(): Promise<void> {
       open.clear();
       openVersion++;
       hidden.clear();
       filter.text = "";
+      entityCommands.opened();
       const stored = await options.store?.read().catch(() => undefined);
       if (stored === undefined) return;
       let expanded: unknown;
@@ -607,6 +608,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       ];
     },
 
+    createMenu: () => entityCommands.createMenu(),
+
     shown(): Optional<readonly string[]> {
       const s = surface();
       if (filter.text.trim() === "" || !s || s.focusedPanel() !== PANEL) return undefined;
@@ -634,6 +637,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         void read.then(
           ({ components }) => {
             if (read !== schemaRead) return;
+            entityCommands.registered = new Set(Object.keys(components));
             derived = new Set(
               Object.keys(components).filter(
                 (c) =>
@@ -652,10 +656,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
     register(commands: CommandRegistry): void {
       registry = commands;
-      const needsSelection = (ctx: CommandContext) =>
-        ctx.selection.current.ids.length === 0
-          ? (m: Messages) => m.commands.requiresSelection
-          : undefined;
+      entityCommands.register(commands);
       commands.register({
         id: "hierarchy.filter",
         title: (m) => m.commands.hierarchyFilter,
@@ -677,53 +678,6 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
           rebuild();
           requestFrame();
           return { hidden: [...hidden.keys] };
-        },
-      });
-      commands.register({
-        id: "entity.delete",
-        title: (m) => m.commands.entityDelete,
-        icon: "delete",
-        enabled: needsSelection,
-        async run(ctx) {
-          const ops = topMost(ctx.selection.current.ids).map((entity) => ({
-            op: "despawn" as const,
-            entity,
-          }));
-          await ctx.call(ctx.world, "world.apply", { ops });
-          ctx.selection.set(NO_SELECTION);
-        },
-      });
-      commands.register({
-        id: "entity.duplicate",
-        title: (m) => m.commands.entityDuplicate,
-        enabled: needsSelection,
-        async run(ctx) {
-          const copies: string[] = [];
-          for (const entity of topMost(ctx.selection.current.ids)) {
-            const copy = await ctx.call(ctx.world, "world.duplicate", { entity });
-            copies.push(selectionId(copy.entity, copy.sceneId));
-          }
-          ctx.selection.set(selectionOf(copies));
-          return { entities: copies };
-        },
-      });
-      commands.register({
-        id: "entity.create-child",
-        title: (m) => m.commands.entityCreateChild,
-        icon: "entity",
-        enabled: needsSelection,
-        async run(ctx) {
-          const parent = ctx.selection.current.active as string;
-          const sceneId = `entity-${crypto.randomUUID().slice(0, 8)}`;
-          const applied = await ctx.call(ctx.world, "world.apply", {
-            ops: [
-              { op: "spawn", sceneId, components: { "icicle.Transform": {} } },
-              { op: "reparent", entity: sceneId, parent },
-            ],
-          });
-          setOpen([parent], true);
-          ctx.selection.set(selectionOf([sceneId]));
-          return { entity: applied.results[0]?.entity ?? null, sceneId };
         },
       });
       commands.register({

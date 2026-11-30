@@ -17,7 +17,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "../editor-plugin.ts";
 import type { EditorUiNode } from "../protocol.ts";
-import { defaultLayout, groupOf, layoutText, movePanel, parseLayout } from "./model.ts";
+import { groupOf, layoutText, movePanel, parseLayout, presetLayout } from "./model.ts";
 
 const apps: App[] = [];
 afterEach(async () => {
@@ -337,7 +337,7 @@ test("layout.toml keeps the preset applied and whether the Layout changed since,
 });
 
 test("the Editor starts in the Project's layout.toml, and in Default with a status receipt when it cannot read it", async () => {
-  const stored = movePanel(defaultLayout(1600, 832), "inspector", {
+  const stored = movePanel(presetLayout("default", 1600, 832), "inspector", {
     kind: "tabs",
     group: "hierarchy",
     index: 1,

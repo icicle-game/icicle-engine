@@ -152,7 +152,7 @@ export function registerDndCommands(registry: CommandRegistry, options: DndComma
       keepWorldTransform: schema.optional(schema.boolean()),
     }),
     enabled: (ctx) =>
-      ctx.selection.current.ids.length > 0 ? undefined : (m) => m.dnd.requiresSelection,
+      ctx.selection.current.ids.length > 0 ? undefined : (m) => m.commands.requiresSelection,
     async ask(ctx) {
       const index = await entities();
       const selected = new Set(ctx.selection.current.ids);

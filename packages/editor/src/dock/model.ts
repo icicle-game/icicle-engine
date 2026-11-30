@@ -66,10 +66,6 @@ const BOTTOM: Readonly<Record<LayoutPreset, readonly [readonly string[], number,
     vfx: [["vfx-graph", "assets", "console"], 280, 0.45, 640],
   };
 
-/** The Default Layout: the `default` preset. */
-export const defaultLayout = (width: number, dockHeight: number): DockLayout =>
-  presetLayout("default", width, dockHeight);
-
 /**
  * The preset `id` for a window `width` wide over a Dock `dockHeight` tall: Hierarchy left and
  * Inspector right at full height, Viewport and Game over the preset's bottom group in the middle.

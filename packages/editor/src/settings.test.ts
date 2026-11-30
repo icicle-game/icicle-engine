@@ -246,6 +246,27 @@ test("Density, UI Scale and Reduce Motion apply at once and are written", async 
   ]);
 });
 
+test("Zoom In and Zoom Out step through the UI scales up to the ends, and Reset Zoom goes back to 100%", async () => {
+  const prefs = memoryStore();
+  const { agent, run, input } = await settingsEditor({ preferences: prefs.store });
+  const scale = async () => (await agent.call("editor.state")).theme.uiScale;
+  const press = (code: string) => input({ kind: "key", key: code, code, modifiers: CTRL });
+  await press("Equal");
+  expect(await scale()).toBe(1.25);
+  await press("Minus");
+  await press("Minus");
+  expect(await scale()).toBe(0.75);
+  await expect(run("view.zoom-out")).rejects.toMatchObject({
+    kind: "editor.command_disabled",
+    message: "Available above the smallest UI scale",
+  });
+  await press("Digit0");
+  expect(await scale()).toBe(1);
+  expect(prefs.writes.map((w) => w[2])).toEqual([1.25, 1, 0.75, 1]);
+  await run("view.ui-scale", { scale: 2 });
+  await expect(run("view.zoom-in")).rejects.toMatchObject({ kind: "editor.command_disabled" });
+});
+
 test("the Language dropdown lists the View menu's languages, and picking one changes the language at once", async () => {
   const { agent, run, click, nodes, find } = await settingsEditor({ systemLanguages: ["en-US"] });
   await run("settings.open");

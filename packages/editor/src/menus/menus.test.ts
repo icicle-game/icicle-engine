@@ -153,7 +153,7 @@ test("an item shows its Shortcut from the Keymap and a check when on, and runnin
   const reduce = async () =>
     (await nodes()).find((n) => n.role === "menuitem" && n.name === "Reduce Motion")?.states;
   expect(await reduce()).not.toContain("checked");
-  await input(key("r"), key("Enter"));
+  await input(key("r"), key("e"), key("d"), key("Enter"));
   expect(await menus()).toHaveLength(0);
   expect((await agent.call("editor.state")).theme.reduceMotion).toBe(true);
   await run("menu.open", { path: ["view"] });

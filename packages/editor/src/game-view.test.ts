@@ -81,6 +81,7 @@ test("a press on the playing Game hands the input to the Play App's main Window 
         scaleFactor: 1,
         maximized: false,
         minimized: false,
+        fullscreen: false,
         focused: true,
         inputFocus: focus,
       }),

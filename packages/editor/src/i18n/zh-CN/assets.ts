@@ -10,7 +10,7 @@ export const assets = {
   noMatches: "没有与筛选条件匹配的资产。",
   open: "打开",
   rename: "重命名…",
-  duplicate: "复制",
+  duplicate: "创建副本",
   delete: "删除…",
   copyPath: "复制路径",
   reveal: "在文件管理器中显示",

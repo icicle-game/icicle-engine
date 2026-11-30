@@ -573,6 +573,45 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         return done;
       };
       /**
+       * Moves each of `chosen` to where `to` puts it, undoably, with the folders made in the Panel
+       * that are in it; one holding no file moves only there. The Asset Selection follows.
+       */
+      const relocate = async (
+        ctx: CommandContext,
+        chosen: readonly string[],
+        to: (from: string) => string,
+      ) => {
+        const move = async (m: { from: string; to: string }) => {
+          const under = (p: string) => p === m.from || p.startsWith(`${m.from}/`);
+          if (assets.paths.some(under)) await ctx.call(EDITED_APP, "asset.move", m);
+          made = made.map((f) => (under(f) ? m.to + f.slice(m.from.length) : f));
+          // The next one's name is free beside this one.
+          await assets.relist();
+        };
+        const moves: { from: string; to: string }[] = [];
+        const run = async (pairs: readonly { from: string; to: string }[]) => {
+          for (const m of pairs) await move(m);
+        };
+        try {
+          for (const from of chosen) {
+            const m = { from, to: to(from) };
+            await move(m);
+            moves.push(m);
+          }
+        } finally {
+          // One that fails leaves those before it moved, which Undo takes back.
+          if (moves.length > 0) {
+            ctx.undo.record({
+              undo: () => run(moves.map((m) => ({ from: m.to, to: m.from })).reverse()),
+              redo: () => run(moves),
+            });
+          }
+        }
+        const swap = (id: string) => moves.find((m) => m.from === id)?.to ?? id;
+        select(selectionOf(selection.ids.map(swap), selection.active && swap(selection.active)));
+        return moves;
+      };
+      /**
        * Opens a file by its kind: a Scene in place of the World, an effect in the VFX Graph, a
        * Material in the Inspector, which shows the selected Asset.
        */
@@ -661,6 +700,8 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         title: (m) => m.assets.rename,
         icon: "rename",
         params: renameArgs,
+        // Asked from the Palette or a menu it renames the active one.
+        enabled: (ctx) => (ctx.interactive ? needsAsset() : undefined),
         // Asking renames the active file or folder in its tile, whose Enter runs the command with args.
         async ask(ctx) {
           const active = selection.active;
@@ -673,11 +714,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           if (name.includes("/")) throw new Error(`"${name}" is a file name, without folders.`);
           const to = join(folderOf(path), name);
           const held = list.focused === path;
-          if (made.includes(path)) made = made.map((m) => (m === path ? to : m));
-          else await ctx.call(EDITED_APP, "asset.move", { from: path, to });
-          const swap = (id: string) => (id === path ? to : id);
-          select(selectionOf(selection.ids.map(swap), selection.active && swap(selection.active)));
-          await assets.relist();
+          if (to !== path) await relocate(ctx, [path], () => to);
           if (held) list.focus(to);
           return { path: to };
         },
@@ -809,30 +846,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           });
         },
         async run(ctx, { paths: chosen, folder: to }: SchemaValue<typeof moveArgs>) {
-          /** Moves a file or folder; folders made in the Panel move with it, and one holding no file moves only there. */
-          const move = async (m: { from: string; to: string }) => {
-            const under = (p: string) => p === m.from || p.startsWith(`${m.from}/`);
-            const onDisk = assets.paths.some(under);
-            made = made.map((f) => (under(f) ? m.to + f.slice(m.from.length) : f));
-            if (onDisk) await ctx.call(EDITED_APP, "asset.move", m);
-            // The next one's name is free beside this one.
-            await assets.relist();
-          };
-          const moves: { from: string; to: string }[] = [];
-          for (const from of chosen) {
-            const at = free(join(to, baseName(from)));
-            await move({ from, to: at });
-            moves.push({ from, to: at });
-          }
-          const back = async (pairs: readonly { from: string; to: string }[]) => {
-            for (const m of pairs) await move(m);
-          };
-          ctx.undo.record({
-            undo: () => back(moves.map((m) => ({ from: m.to, to: m.from })).reverse()),
-            redo: () => back(moves),
-          });
-          const swap = (id: string) => moves.find((m) => m.from === id)?.to ?? id;
-          select(selectionOf(selection.ids.map(swap), selection.active && swap(selection.active)));
+          const moves = await relocate(ctx, chosen, (from) => free(join(to, baseName(from))));
           return { moved: moves };
         },
       });

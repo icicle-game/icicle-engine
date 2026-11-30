@@ -86,7 +86,7 @@ test("running an Editor Command answers with its result, or says why it did not 
     },
   });
   registry.register(
-    command("scene.save", { enabled: () => (msg) => msg.commands.requiresOpenScene }),
+    command("scene.save", { enabled: () => (msg) => msg.commands.requiresProject }),
   );
   registry.register(
     command("scene.open", {
@@ -113,7 +113,7 @@ test("running an Editor Command answers with its result, or says why it did not 
   expect(await registry.run("scene.save", undefined, "protocol", false)).toEqual({
     ok: false,
     code: "editor.command_disabled",
-    message: enUS.commands.requiresOpenScene,
+    message: enUS.commands.requiresProject,
   });
   expect(await registry.run("scene.open", undefined, "protocol", false)).toEqual({
     ok: false,

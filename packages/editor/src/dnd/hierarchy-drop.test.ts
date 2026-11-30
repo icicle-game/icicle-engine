@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { type DropRow, hierarchyDrop, reparentOps } from "./hierarchy-drop.ts";
+import { type DropRow, hierarchyDrop } from "./hierarchy-drop.ts";
 
 const row = (id: string, depth: number, more: Partial<DropRow> = {}): DropRow => ({
   id,
@@ -106,18 +106,5 @@ describe("hierarchyDrop", () => {
     expect(at(1, 0.5)).toBeNull();
     expect(at(2, 0.1)).toBeNull();
     expect(at(0, 0.1)).toMatchObject({ parent: null, before: "level" });
-  });
-});
-
-describe("reparentOps", () => {
-  test("reparents each dragged Entity in Hierarchy order, keeping its world placement unless asked not to", () => {
-    const drop = { kind: "line", parent: "crate", before: "lid", depth: 1, boundary: 2 } as const;
-    expect(reparentOps(["sun", "floor"], drop, true)).toEqual([
-      { op: "reparent", entity: "sun", parent: "crate", before: "lid", keepWorldTransform: true },
-      { op: "reparent", entity: "floor", parent: "crate", before: "lid", keepWorldTransform: true },
-    ]);
-    expect(reparentOps(["sun"], { kind: "into", parent: "floor", row: 4 }, false)).toEqual([
-      { op: "reparent", entity: "sun", parent: "floor", before: null, keepWorldTransform: false },
-    ]);
   });
 });

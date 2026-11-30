@@ -3,7 +3,6 @@ import {
   activate,
   closePanel,
   type DockNode,
-  defaultLayout,
   dragBoundary,
   dropZone,
   groupOf,
@@ -31,7 +30,7 @@ test.each([
 ])(
   "the default Layout of a %ix%i window: Hierarchy %i, bottom group %i, Inspector %i",
   (w, h, hierarchy, bottom, inspector) => {
-    const layout = defaultLayout(w, h - 40 - 24 - 4);
+    const layout = presetLayout("default", w, h - 40 - 24 - 4);
     expect(shape(layout.root)).toEqual({
       row: [
         `hierarchy[hierarchy]*hierarchy@${hierarchy}`,
@@ -82,7 +81,7 @@ test.each([
   },
 );
 
-const at1600 = () => defaultLayout(1600, 832);
+const at1600 = () => presetLayout("default", 1600, 832);
 
 test("closing a Panel drops its tab; a group left empty goes, and a split left with one child becomes it", () => {
   let layout = closePanel(at1600(), "assets");

@@ -152,7 +152,6 @@ export function createDock(options: DockOptions) {
     };
   }
   let focusedOnce = false;
-  /** The Layout and the split's length as a splitter drag began; the drag rebuilds the splitter. */
   /** The group under the pointer, which shows its maximize button. */
   let hovered: Nullable<string> = null;
   /** The splitter the pointer has rested on, which shows its line. */
@@ -167,6 +166,7 @@ export function createDock(options: DockOptions) {
   let builtLocale = "";
   /** Where each group's active tab sat in its strip at the last layout: x and width. */
   let marks: Readonly<Record<string, readonly [number, number]>> = {};
+  /** The Layout and the split's length as a splitter drag began; the drag rebuilds the splitter. */
   let resizing: Optional<{
     readonly layout: DockLayout;
     readonly split: Extract<DockNode, { kind: "split" }>;
@@ -1021,6 +1021,13 @@ export function createDock(options: DockOptions) {
         title: (m) => m.dock.previousTab,
         run: cycle(-1),
       });
+      for (const back of [false, true]) {
+        registry.register({
+          id: back ? "panel.focus-previous" : "panel.focus-next",
+          title: (m) => (back ? m.dock.focusPrevious : m.dock.focusNext),
+          run: () => options.surface()?.cyclePanels(back),
+        });
+      }
       for (const p of panels) {
         registry.register({
           id: `panel.focus.${p.id}`,

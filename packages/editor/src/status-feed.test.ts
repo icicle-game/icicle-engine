@@ -118,6 +118,26 @@ test("the status feed reads the background jobs, the frame rate, the GPU with it
   expect(feed.fps).toBe(59.6);
   expect(feed.gpu).toEqual({ name: "Intel Arc B580", tier: "T1", software: false });
   expect(feed.upscaler).toEqual({ backend: "fsr3", renderScale: 0.67 });
+  expect(feed.missingUpscaler).toBeUndefined();
+});
+
+test("the status feed tells of an upscaler asked for that the View renders without", async () => {
+  const main = await started();
+  const missing = async (enabled: boolean, backend?: string) => {
+    const info = {
+      views: [{ window: "main", ...(backend && { upscaler: { backend, renderScale: 1 } }) }],
+      windows: [{ id: "main", upscaling: { enabled, backend: "fsr3" } }],
+    };
+    const feed = createStatusFeed(
+      sessionOf(answering(serveInspection(main), { "render.view_info": info })),
+    );
+    await feed.pull();
+    return feed.missingUpscaler;
+  };
+  expect(await missing(true, "none")).toBe("fsr3");
+  expect(await missing(true)).toBe("fsr3");
+  expect(await missing(true, "fsr3")).toBeUndefined();
+  expect(await missing(false, "none")).toBeUndefined();
 });
 
 test("a GPU name keeps its vendor's spelling: NVIDIA GeForce RTX, AMD Radeon RX XT", async () => {

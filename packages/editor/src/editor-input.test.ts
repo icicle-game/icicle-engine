@@ -3,6 +3,7 @@ import {
   createApp,
   createInspectionClient,
   type IcicleError,
+  InputModifier,
   InspectionPlugin,
   serveInspection,
   TransformPlugin,
@@ -113,4 +114,29 @@ test("editor.input refuses an event that is not a Host Input Event", async () =>
     .call("editor.input", { events: [{ kind: "pointer", phase: "hover" } as never] })
     .catch((e: IcicleError) => e.kind);
   expect(kind).toBe("icicle.invalid_params");
+});
+
+test("the Panel cycle's Shortcuts are rebound like any other", async () => {
+  const { editor, agent } = await sizedEditor();
+  const panel = async () => (await agent.call("editor.state")).focus.panel;
+  const press = async (key: string, modifiers = 0) => {
+    await agent.call("editor.input", { events: [{ kind: "key", key, modifiers }] });
+    editor.step(1 / 60);
+  };
+  await agent.call("editor.run_command", {
+    id: "keymap.set",
+    args: { command: "panel.focus-next", keys: ["F9"] },
+  });
+  await agent.call("editor.ui_tree", {});
+  editor.step(1 / 60);
+  const before = await panel();
+  await press("F6");
+  expect(await panel()).toBe(before);
+  await press("F9");
+  const first = await panel();
+  expect(first).not.toBe(before);
+  await press("F9");
+  expect(await panel()).not.toBe(first);
+  await press("F6", InputModifier.Shift);
+  expect(await panel()).toBe(first);
 });

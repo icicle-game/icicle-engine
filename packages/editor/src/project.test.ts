@@ -366,6 +366,7 @@ test("the window's Close button quits at once without changes; with them it asks
       scaleFactor: 1,
       maximized: false,
       minimized: false,
+      fullscreen: false,
       focused: true,
     }),
     "host.window_control": (params: JsonObject) => {

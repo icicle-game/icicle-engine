@@ -617,8 +617,10 @@ test("a right-click on a row selects it and opens its menu; on the blank below t
     "Rename…",
     "Duplicate",
     "Delete",
-    "Hide in Viewport",
-    "Frame Selection",
+    ...["Copy", "Paste", "Paste as Child"],
+    ...["Move To…", "Unparent"],
+    ...["Hide in Viewport", "Frame Selection"],
+    "Copy Scene ID",
   ]);
 });
 

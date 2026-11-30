@@ -702,6 +702,41 @@ test("the stats HUD shows main's frame rate, CPU and GPU time in the mono face u
   expect(tree.findKey("stats")).toBeUndefined();
 });
 
+test("the Upscaler Unavailable marker follows what viewport.upscaling asks of main", async () => {
+  let enabled = false;
+  const { agent, frame, nodes } = await viewportEditor({
+    answers: {
+      "render.view_info": () => ({
+        views: [
+          {
+            id: "camera-1",
+            window: "main",
+            view: sceneView,
+            projection: sceneProjection,
+            upscaler: { backend: "none", renderScale: 1 },
+          },
+        ],
+        windows: [{ id: "main", upscaling: { enabled, backend: "fsr3" } }],
+      }),
+      "render.set_upscaling": (params) => {
+        enabled = params.enabled === true;
+        return {};
+      },
+    },
+  });
+  const marked = async () => {
+    await frame();
+    return (await nodes()).some((n) => n.name === "Upscaler Unavailable");
+  };
+  expect(await marked()).toBe(false);
+  const ask = (on: boolean) =>
+    agent.call("editor.run_command", { id: "viewport.upscaling", args: { enabled: on } });
+  await ask(true);
+  expect(await marked()).toBe(true);
+  await ask(false);
+  expect(await marked()).toBe(false);
+});
+
 test("a software adapter shows a warning marker before the Display group", async () => {
   const { find } = await viewportEditor({
     answers: {

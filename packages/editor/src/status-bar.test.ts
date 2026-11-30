@@ -54,6 +54,7 @@ const quiet: StatusBarView = {
     gpu: undefined,
     upscaler: undefined,
     upscaling: undefined,
+    missingUpscaler: undefined,
   },
   selected: 0,
   entities: 0,

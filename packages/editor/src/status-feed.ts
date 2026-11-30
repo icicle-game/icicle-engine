@@ -25,6 +25,8 @@ export interface StatusFeed {
   readonly upscaler: Optional<{ readonly backend: string; readonly renderScale: number }>;
   /** The upscaling `render.set_upscaling` last asked of the App's main Window. */
   readonly upscaling: Optional<WindowUpscaling>;
+  /** The upscaler asked of the App's main Window that its View renders without, as it is unavailable. */
+  readonly missingUpscaler: Optional<string>;
   /** Reads it all again; an App that does not answer a method leaves its item out. */
   pull(): Promise<void>;
 }
@@ -72,6 +74,7 @@ export function createStatusFeed(app: AppSession, onChange: () => void = () => {
     gpu: undefined,
     upscaler: undefined,
     upscaling: undefined,
+    missingUpscaler: undefined,
     pull() {
       pulling ??= read().finally(() => {
         pulling = undefined;
@@ -105,12 +108,18 @@ export function createStatusFeed(app: AppSession, onChange: () => void = () => {
       tier: frame?.tier ?? device.tier,
       software: device.adapter.fallback,
     };
-    const upscaler = views?.views.find((v) => v.window === "main")?.upscaler;
+    const view = views?.views.find((v) => v.window === "main");
+    const upscaler = view?.upscaler;
     shown.upscaler = upscaler && {
       backend: upscaler.backend,
       renderScale: upscaler.renderScale,
     };
     shown.upscaling = views?.windows.find((w) => w.id === "main")?.upscaling;
+    const { upscaling } = shown;
+    shown.missingUpscaler =
+      view && upscaling?.enabled && (upscaler?.backend ?? "none") === "none"
+        ? upscaling.backend
+        : undefined;
     if (JSON.stringify(shown) !== before) onChange();
   }
 

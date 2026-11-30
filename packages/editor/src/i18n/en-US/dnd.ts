@@ -11,7 +11,6 @@ export const dnd = {
     "Can't apply a material to part of a scene instance: its scene rebuilds it on reload.",
   moveTo: "Move To…",
   searchParents: "Search for a new parent",
-  requiresSelection: "Requires a selection",
   sceneRoot: "Scene Root",
   imported: ({ n }: { n: number }): string =>
     `Imported ${f.plural(n, { one: "# file", other: "# files" })}`,

@@ -122,6 +122,20 @@ interface Hold {
 
 const DEPTH = 256;
 
+/**
+ * Join keys for groups of steps: steps with the same key get the same one while each follows the
+ * last, with no other between, within `gap` milliseconds of the clock `now`.
+ */
+export function createKeyBursts(now: () => number, gap: () => number): (key: string) => string {
+  let burst = { key: "", at: Number.NEGATIVE_INFINITY, id: 0 };
+  return (key) => {
+    const at = now();
+    const joins = burst.key === key && at - burst.at < gap();
+    burst = { key, at, id: joins ? burst.id : burst.id + 1 };
+    return `${key}#${burst.id}`;
+  };
+}
+
 /** `ops` with every `~k` that names the Entity `ops[k]` spawned moved to `~(k + by)`. */
 function shifted(ops: readonly WorldOp[], by: number): WorldOp[] {
   if (by === 0) return [...ops];

@@ -1,5 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
-import type { UndoGesture, UndoLabel, UndoStack } from "../undo.ts";
+import { createKeyBursts, type UndoGesture, type UndoLabel, type UndoStack } from "../undo.ts";
 import type { FieldEdit } from "./fields.ts";
 
 /** What a field edits: `T` is its value, `S` what a gesture starts from, `N` what it writes. */
@@ -34,13 +34,7 @@ export function createFieldGestures(options: {
     readonly from: unknown;
     readonly group: UndoGesture;
   }>;
-  let burst = { key: "", at: Number.NEGATIVE_INFINITY, id: 0 };
-  const joinOf = (key: string) => {
-    const at = options.now();
-    const joins = burst.key === key && at - burst.at < options.keyBurst();
-    burst = { key, at, id: joins ? burst.id : burst.id + 1 };
-    return `${key}#${burst.id}`;
-  };
+  const joinOf = createKeyBursts(options.now, options.keyBurst);
   const begin = (target: FieldTarget<unknown, unknown, unknown>) => {
     void drag?.group.cancel();
     const from = target.start();

@@ -341,5 +341,3 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
     },
   };
 }
-
-export type GameView = ReturnType<typeof createGameView>;

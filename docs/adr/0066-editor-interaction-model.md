@@ -179,12 +179,12 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
 | `play.pause` | F7 | 暂停 / 继续 |
 | `play.step` | F8（重复） | |
 | `entity.create-empty` | Ctrl+N | `sceneOpen`（ADR-0061 的空状态写的就是它） |
-| `view.zoom-in` / `view.zoom-out` / `view.zoom-reset` | Ctrl+=、Ctrl+Shift+=、Ctrl+NumpadAdd / Ctrl+-、Ctrl+NumpadSubtract / Ctrl+0 | UI 缩放 ±0.25、回到 1，包装 `view.ui-scale` |
-| `window.toggle-fullscreen` | F11 | |
+| `view.zoom-in` / `view.zoom-out` / `view.zoom-reset` | Ctrl+=、Ctrl+Shift+=、Ctrl+NumpadAdd / Ctrl+-、Ctrl+NumpadSubtract / Ctrl+0 | UI 缩放 ±0.25、回到 1，与 `view.ui-scale` 同一组档位 |
+| `window.toggle-fullscreen` | F11 | 经 `host.window_control` 的 `fullscreen` / `restore`；`host.window` 给出 `fullscreen` |
 | `dock.toggle-maximize` | Shift+Space | `!textInputFocus` |
 | `dock.close-tab` | Ctrl+W | 焦点组的活动标签可关闭时 |
 | `dock.next-tab` / `dock.previous-tab` | Ctrl+PageDown、Ctrl+Tab / Ctrl+PageUp、Ctrl+Shift+Tab | 焦点组内切标签 |
-| `panel.focus-next` / `panel.focus-previous` | F6 / Shift+F6 | ADR-0062 的岛间循环，做成命令以便改键 |
+| `panel.focus-next` / `panel.focus-previous` | F6 / Shift+F6 | ADR-0062 的岛间循环，做成命令以便改键；`UiSurface` 自己不再认 F6 |
 | `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+9 | `hierarchy`、`viewport`、`game`、`inspector`、`assets`、`console`、`timeline`、`vfx-graph`、`profiler` |
 
 **Entity**（`focusedPanel == 'viewport' \|\| focusedPanel == 'hierarchy'`）：
@@ -193,12 +193,13 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
 |---|---|---|
 | `entity.delete` | Delete | 可撤销，不确认 |
 | `entity.duplicate` | Ctrl+D | `world.duplicate`，新副本成为 Selection |
-| `entity.copy` / `entity.paste` | Ctrl+C / Ctrl+V | 复制记下 SceneId 并把它们写进系统剪贴板（每行一个）；粘贴是把这些 Entity `world.duplicate` 到 Active Entity 的父项下 |
+| `entity.copy` / `entity.paste` | Ctrl+C / Ctrl+V | 复制记下 SceneId 并把它们写进系统剪贴板（每行一个）；粘贴是把这些 Entity `world.duplicate` 到 Active Entity 的父项下（`entity.paste-as-child` 是 Active Entity 之下），世界位置不变，没有 Active Entity 时是根；没有 SceneId 的 Entity 不能复制 |
 | `entity.rename` | F2 | Viewport 里触发时，Hierarchy 揭示该行并进入行内改名 |
 | `entity.create-child` | Ctrl+Shift+N | `selectionCount > 0` |
 | `entity.group` | Ctrl+G | 在选中物包围盒中心建一个父 Entity 并把它们挂上去 |
 | `entity.move-up` / `entity.move-down` | Alt+Up / Alt+Down（重复） | 在兄弟间移一位：拖动排序的键盘替代 |
 | `entity.move-to` | — | Quick Pick 选新父项：拖动换父的键盘替代 |
+| `entity.create` | — | 参数 `{component, at?}`：建一个带某个内置 Component 的 Entity；`entity.create-empty` / `-child` 也接受 `at` |
 | `selection.all` / `selection.invert` | Ctrl+A / Ctrl+I | Hierarchy 里只算过滤后可见的行 |
 | `selection.none` | Alt+A、Escape | Escape 排在 Esc 次序的最后 |
 
@@ -297,12 +298,12 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
   |---|---|
   | File | `scene.new`、`scene.open`、`scene.save`、`scene.save-as` — `project.new`、`project.open`、Recent Projects ▸、`project.close` — `app.quit` |
   | Edit | `edit.undo`、`edit.redo` — `entity.copy`、`entity.paste`、`entity.duplicate`、`entity.delete` — `selection.all`、`selection.none`、`selection.invert` — `play.toggle`、`play.pause`、`play.step` — `settings.open`、`keymap.open` |
-  | Entity | Create ▸（`entity.create-empty`、`entity.create-child`，以及按内置 Component 生成的 Camera、Light、Mesh 等）、`entity.group`、`entity.move-to`、`entity.rename` — `viewport.frame-selection` |
+  | Entity | Create ▸（`entity.create-empty`、`entity.create-child`，以及按内置 Component 生成的 Camera、Mesh、Particle System，只列游戏注册了的；灯光不是 Component，没有这一项）、`entity.group`、`entity.move-to`、`entity.rename` — `viewport.frame-selection` |
   | View | `view.theme`、Language ▸、`view.density`、`view.zoom-in`、`view.zoom-out`、`view.zoom-reset`、`view.reduce-motion` — `window.toggle-fullscreen` |
   | Window | 每个 Panel 的 `panel.focus.<id>`（打勾表示已打开）— Layout ▸（预设与 Named Layout、`layout.save-as`、`layout.reset`、`layout.delete`）、`dock.toggle-maximize` |
-  | Help | `palette.open`、`keymap.open`、`help.docs`、`help.about` |
+  | Help | `palette.open`、`keymap.open`（还没有可打开的文档，也没有可显示的版本号，所以没有 `help.docs` 与 `help.about`：菜单里不放哑按钮） |
 
-- **右键菜单内容**（都是命令；不可用的照样列出并给原因）：Hierarchy 行：Create ▸、`entity.rename`、`entity.duplicate`、`entity.delete` — `entity.copy`、`entity.paste`、`entity.paste-as-child` — `entity.move-to`、`entity.unparent` — `viewport.frame-selection` — `entity.copy-scene-id`；Hierarchy 空白处：Create ▸、`entity.paste`。Assets 项：`assets.open`、`assets.place`、`assets.reveal` — `assets.rename`、`assets.duplicate`、`assets.delete` — `assets.copy-path`；Assets 空白处：`assets.import`、`assets.new-folder`、New ▸、`assets.reveal`。Inspector 组件卡片头（右键与 `⋯` 相同）：`inspector.reset-component`、`inspector.copy-component`、`inspector.paste-component-values`、`inspector.move-component-up` / `-down`、`inspector.remove-component`。Inspector 字段：`inspector.reset-value`、`inspector.copy-value`、`inspector.paste-value`、`inspector.copy-field-path`。标签：`dock.close-tab`、`dock.close-other-tabs`、`dock.toggle-maximize`、`panel.move-to`。Console 行：`console.copy`、`console.copy-all`、`console.clear`。
+- **右键菜单内容**（都是命令；不可用的照样列出并给原因）：Hierarchy 行：Create ▸、`entity.rename`、`entity.duplicate`、`entity.delete` — `entity.copy`、`entity.paste`、`entity.paste-as-child` — `entity.move-to`、`entity.unparent` — `viewport.frame-selection` — `entity.copy-scene-id`；Hierarchy 空白处：Create ▸、`entity.paste`。Assets 项：`assets.open`、`assets.place`、`assets.reveal` — `assets.rename`、`assets.duplicate`、`assets.delete` — `assets.copy-path`；Assets 空白处：`assets.import`、`assets.new-folder`、New ▸、`assets.reveal`。Inspector 组件卡片头（右键与 `⋯` 相同）：`inspector.reset-component`、`inspector.copy-component`、`inspector.paste-component-values`、`inspector.remove-component`（Entity 的 Component 没有次序，所以没有上移、下移）。Inspector 字段：`inspector.reset-value`、`inspector.copy-value`、`inspector.paste-value`、`inspector.copy-field-path`。标签：`dock.close-tab`、`dock.close-other-tabs`、`dock.toggle-maximize`、`panel.move-to`。Console 行：`console.copy`、`console.copy-all`、`console.clear`。
 
 ## 拖放
 
@@ -340,7 +341,7 @@ ADR-0062 给了机制（4 px 阈值、JSON 负载、`accept` / `onDrop`、`drag`
 
   唯一名在重名时依次加 `-2`、`-3`。落下后 Viewport 获得焦点、新 Entity 成为 Selection。
 - **资产拖进 Hierarchy**：同一张表，位置为原点；落在行中间区 = 成为它的子项（局部变换为单位），落在行间 = 插在那个位置。
-- **资产拖进字段**：资产引用字段只接受与字段 kind（`asset("icicle.mesh")`）相同的资产，整个字段画拖放目标态；落下是一次 `world.apply` 的 `mutate`。拖到 Inspector 的非字段区域不接受。
+- **资产拖进字段**：资产引用字段只接受与字段 kind（`asset("icicle.mesh")`）相同的资产，整个字段画拖放目标态；落下是一次 `world.apply` 的 `mutate`。拖到 Inspector 的非字段区域不接受。VFX Graph 的资产字段同此。
 - **系统文件拖入**：GLFW 只在落下那一刻给出路径，没有悬停过程，所以没有落点反馈。落在 Assets 上 = 导入到它当前的文件夹；落在其他地方 = 导入到 Assets 当前文件夹，若落在视口上，导入完成后按 Drop Recipe 放到落点。导入经新的 Host Method `host.import_files`（见"新增协议能力"），进度在状态栏的后台任务项（ADR-0061），失败用 Toast。
 
 **重新停靠标签**：越过 4 px 后标签离开标签条，预览是标签本身的胶囊。悬停在任何岛上显示 5 个落区（ADR-0061）：上下左右四个边区各占岛该方向尺寸的 25%（限制在 40–120 px），中间是"并入标签"；悬停在标签条上显示标签间的竖插入线；Dock 外沿 24 px 内是根级拆分（整列或整行）。预览画"落下后这块会占的矩形"（`accent.muted` + 1 px `accent.base`），换落区时以 `motion.layout` 滑过去；放下后组的最小尺寸塞不下就不接受。Viewport 标签照样能拖，只是不能关闭（ADR-0061）。
@@ -389,7 +390,7 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 
 ## 选择
 
-Selection 是 Editor App 里按 SceneId 存的有序集合，最后选中的是 Active Entity（词表）；Assets 另有自己的 Asset Selection。Inspector 跟随两者中最后变化的那个（ADR-0061）。
+Selection 是 Editor App 里按 SceneId 存的有序集合，最后选中的是 Active Entity（词表）；Assets 另有自己的 Asset Selection。Inspector 跟随两者中最后变化的那个（ADR-0061）；按下一个资产时它等到松手才切换，变成拖动就不切换，所以资产能拖进正显示的字段。
 
 - **列表**（Hierarchy、Assets、Console）：
   - 单击：替换为该项，它成为锚点与 Active。

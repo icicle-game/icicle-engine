@@ -438,7 +438,7 @@ export interface UiNode {
   /** When true, non-primary (middle/right) pointer-down events pass through to nodes behind. */
   readonly primaryButtonOnly?: Optional<boolean>;
   readonly focusable?: Optional<boolean>;
-  /** Makes the node a Panel's focus scope: Tab cycles inside it and F6 moves between Panels. */
+  /** Makes the node a Panel's focus scope: Tab cycles inside it and `UiSurface.cyclePanels` moves between Panels. */
   readonly panel?: Optional<string>;
   /** The node its Panel focuses when the Panel is entered without a remembered focus. */
   readonly defaultFocus?: Optional<boolean>;

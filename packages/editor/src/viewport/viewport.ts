@@ -29,6 +29,7 @@ import type { UserPreferenceStore } from "../preferences.ts";
 import type { EditorState } from "../protocol.ts";
 import { selectionId } from "../selection/ids.ts";
 import { boxed, clicked, type Selection } from "../selection/selection.ts";
+import type { StatusFeed } from "../status-feed.ts";
 import type { UndoGesture, UndoLabel } from "../undo.ts";
 import {
   type Box,
@@ -183,6 +184,8 @@ export interface ViewportOptions {
    * Play edge around the picture.
    */
   readonly play: () => EditorState["play"];
+  /** What the warning markers tell of: main's GPU and its upscaler. */
+  readonly feed: Pick<StatusFeed, "gpu" | "missingUpscaler">;
   /** Where the `[viewport]` defaults are kept: View Mode, Camera Speed and what shows. */
   readonly preferences?: Optional<UserPreferenceStore>;
 }
@@ -395,8 +398,6 @@ export function createViewport(options: ViewportOptions) {
   /** The Scene Instance a double-click drilled into, whose Entities a click then selects as they are. */
   let drilled: Optional<number>;
   let picking = false;
-  /** Degraded rendering the warning markers tell of. */
-  const warnings: { software?: Optional<string>; upscaler?: Optional<string> } = {};
   let stats: Optional<FrameStats>;
   let statsAt = -Infinity;
   /** Counts the Apps shown, so a read of one before is dropped. */
@@ -470,22 +471,10 @@ export function createViewport(options: ViewportOptions) {
     statsAt = -Infinity;
     readStats = frameStatsReader(call);
   }
-  let deviceDue = true;
   for (const shown of [main, game]) {
     shown.onReplaced(() => {
-      if (shown === main) deviceDue = true;
       if (shown === app) forget();
     });
-  }
-  /** Reads main's GPU, for the warning markers. */
-  async function readDevice() {
-    deviceDue = false;
-    const device = await main.once("render.device_info").catch(() => undefined);
-    if (deviceDue) return;
-    warnings.software = device?.adapter.fallback
-      ? device.adapter.description || device.adapter.device || "WebGPU"
-      : undefined;
-    options.rebuild();
   }
 
   /** The cell's picture in the window, in logical pixels, and the window's scale. */
@@ -845,6 +834,21 @@ export function createViewport(options: ViewportOptions) {
     return at && pick(i, at);
   }
 
+  /**
+   * The world point a drop at window point `(x, y)` of cell `i` lands on: what a pick there hits,
+   * else where the view ray meets the ground, else 10 m ahead.
+   */
+  async function dropPoint(i: number, x: number, y: number): Promise<Vec3> {
+    const hit = await pickAt(i, x, y);
+    if (hit?.point) return hit.point;
+    const camera = cells[i]?.camera;
+    const entry = pictureOf(i)?.entry;
+    if (!camera || !entry || entry.width === 0 || entry.height === 0) return [0, 0, 0];
+    const u = ((x - entry.x) / entry.width) * 2 - 1;
+    const v = 1 - ((y - entry.y) / entry.height) * 2;
+    return groundPoint(camera, u, v, entry.width / entry.height);
+  }
+
   async function pickClick() {
     const pending = click;
     if (!pending || picking) return;
@@ -933,8 +937,8 @@ export function createViewport(options: ViewportOptions) {
   let viewAt = -Infinity;
   let reading = false;
   /**
-   * Reads the camera main's main Window shows, until main has rendered one, and whether its
-   * upscaler fell back; at most every quarter second.
+   * Reads the camera main's main Window shows, until main has rendered one; at most every quarter
+   * second.
    */
   async function readMain(now: number) {
     if (reading || now - viewAt < STATS_MS) return;
@@ -946,10 +950,6 @@ export function createViewport(options: ViewportOptions) {
     const view = info?.views.find((v) => v.window === "main");
     if (!view || cells[0]?.camera || at !== reads) return;
     adopt(0, { ...cameraFromView(view.view, view.projection), speed: defaultSpeed });
-    const upscaling = info?.windows.find((w) => w.id === "main")?.upscaling;
-    if (upscaling?.enabled && (view.upscaler?.backend ?? "none") === "none") {
-      warnings.upscaler = upscaling.backend.toUpperCase();
-    }
     options.rebuild();
   }
 
@@ -1233,24 +1233,26 @@ export function createViewport(options: ViewportOptions) {
     ]);
   }
 
+  /** Markers of degraded rendering of main. */
   function warningMarkers({ msg }: BuildContext): UiNode[] {
     const t = tokens();
+    const { gpu, missingUpscaler } = options.feed;
     const marks = [
-      ...(warnings.software
+      ...(gpu?.software
         ? [
             {
               key: "software",
               title: msg.viewport.softwareTitle,
-              hint: msg.viewport.softwareHint({ name: warnings.software }),
+              hint: msg.viewport.softwareHint({ name: gpu.name }),
             },
           ]
         : []),
-      ...(warnings.upscaler
+      ...(missingUpscaler !== undefined
         ? [
             {
               key: "upscaler",
               title: msg.viewport.upscalerTitle,
-              hint: msg.viewport.upscalerHint({ name: warnings.upscaler }),
+              hint: msg.viewport.upscalerHint({ name: missingUpscaler.toUpperCase() }),
             },
           ]
         : []),
@@ -1734,14 +1736,12 @@ export function createViewport(options: ViewportOptions) {
     /** Forgets main's cameras, for another Project's. */
     opened(): void {
       for (const cell of [...cells, ...(editing?.cells ?? [])]) cell.camera = undefined;
-      warnings.upscaler = undefined;
       viewAt = -Infinity;
     },
 
     /** Once a frame, after the UI is laid out: flies, picks, and sends what changed to main. */
     frame(dt: number, now: number): void {
       follow();
-      if (deviceDue) void readDevice();
       // A Selection with nothing inside the drilled instance, as after Escape or a click outside, leaves it.
       if (drilled !== undefined) {
         const index = app.lastIndex;
@@ -1766,19 +1766,22 @@ export function createViewport(options: ViewportOptions) {
     /** What a pick at window point `(x, y)` of cell `i` hits; nothing outside its picture. */
     pickAt: (i: number, x: number, y: number): Promise<Optional<Picked>> => pickAt(i, x, y),
 
+    /** The world point a drop at window point `(x, y)` of cell `i` lands on. */
+    dropPoint: (i: number, x: number, y: number): Promise<Vec3> => dropPoint(i, x, y),
+
     /**
-     * The world point a drop at window point `(x, y)` of cell `i` lands on: what a pick there hits,
-     * else where the view ray meets the ground, else 10 m ahead.
+     * Where a menu of things to add opens, in window logical pixels, and the world point a drop
+     * there lands on: at the pointer over a picture, else in the middle of the focused one.
      */
-    async dropPoint(i: number, x: number, y: number): Promise<Vec3> {
-      const hit = await pickAt(i, x, y);
-      if (hit?.point) return hit.point;
-      const camera = cells[i]?.camera;
-      const entry = pictureOf(i)?.entry;
-      if (!camera || !entry || entry.width === 0 || entry.height === 0) return [0, 0, 0];
-      const u = ((x - entry.x) / entry.width) * 2 - 1;
-      const v = 1 - ((y - entry.y) / entry.height) * 2;
-      return groundPoint(camera, u, v, entry.width / entry.height);
+    async addPoint(): Promise<{ anchor: readonly [number, number]; at: Vec3 }> {
+      const { pointerX = 0, pointerY = 0 } = options.surface()?.state ?? {};
+      const over = windows().findIndex((_, i) => pixelOf(i, pointerX, pointerY) !== undefined);
+      const entry = pictureOf(focused)?.entry;
+      const anchor: [number, number] =
+        over >= 0 || !entry
+          ? [pointerX, pointerY]
+          : [entry.x + entry.width / 2, entry.y + entry.height / 2];
+      return { anchor, at: await dropPoint(over >= 0 ? over : focused, ...anchor) };
     },
 
     build(ctx: BuildContext): UiNode {
@@ -2097,8 +2100,6 @@ export function createViewport(options: ViewportOptions) {
     },
   };
 }
-
-export type Viewport = ReturnType<typeof createViewport>;
 
 /** The 1 px edge a picture of a Game App has while Play runs or is paused, inside its rounded box. */
 export function playEdge(t: DesignTokens, play: EditorState["play"]): Pick<UiStyle, "outline"> {

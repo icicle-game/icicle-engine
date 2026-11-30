@@ -74,13 +74,7 @@ import { createSceneSession, type RecoveryStore } from "./scene.ts";
 import { idIn } from "./selection/entities.ts";
 import { entityNumber } from "./selection/ids.ts";
 import { createSelectionModel } from "./selection/model.ts";
-import {
-  NO_SELECTION,
-  type Selection,
-  selectionOf,
-  withRemoved,
-  withRenamed,
-} from "./selection/selection.ts";
+import { NO_SELECTION, type Selection, withRemoved, withRenamed } from "./selection/selection.ts";
 import {
   createSettings,
   SETTINGS_PAGES,
@@ -94,7 +88,7 @@ import { createThemeEditor } from "./theme-editor/theme-editor.ts";
 import { themeInfo } from "./themes.ts";
 import { createTimeline } from "./timeline/timeline.ts";
 import { commandTooltip, tooltipView } from "./tooltip.ts";
-import type { UndoStack } from "./undo.ts";
+import { createKeyBursts, type UndoStack } from "./undo.ts";
 import { createVfxGraph } from "./vfx/vfx-graph.ts";
 import { createViewport, WINDOWS } from "./viewport/viewport.ts";
 
@@ -563,7 +557,10 @@ export function editorPlugin({
         fade: (id) => void ui?.tree.motion.presence(id, false),
       }),
     ].filter((p) => p !== undefined);
-    const edges = nativeWindow && !nativeWindow.maximized ? windowEdges(windowControl) : [];
+    const edges =
+      nativeWindow && !nativeWindow.maximized && !nativeWindow.fullscreen
+        ? windowEdges(windowControl)
+        : [];
     tree.root = {
       ...base,
       drop: drops.files,
@@ -689,7 +686,8 @@ export function editorPlugin({
     rebuild();
   };
   /** The Main Menu as the header's button and `menu.open` open it. */
-  const mainMenuEntries = () => mainMenu(appearance.languages(), layouts.menu(), projects?.menu());
+  const mainMenuEntries = () =>
+    mainMenu(hierarchy.createMenu(), appearance.languages(), layouts.menu(), projects?.menu());
   const mainMenuButton = menus.button(mainMenuEntries);
   const projectMenuButton = menus.button(() => [
     {
@@ -711,12 +709,12 @@ export function editorPlugin({
       })
       .catch(() => {});
   /** The native window, while the Host has one; read again as the Editor's window changes. */
-  let nativeWindow: Optional<{ readonly maximized: boolean }>;
+  let nativeWindow: Optional<{ readonly maximized: boolean; readonly fullscreen: boolean }>;
   const readWindow = () =>
     main
       .call("host.window", {})
-      .then(({ maximized }) => {
-        nativeWindow = { maximized };
+      .then(({ maximized, fullscreen }) => {
+        nativeWindow = { maximized, fullscreen };
         rebuild();
       })
       .catch(() => {});
@@ -738,27 +736,33 @@ export function editorPlugin({
   /** The Asset Selection's Active Asset Path, and whether it changed after the Selection did. */
   let activeAsset: Optional<string>;
   let assetsLast = false;
-  const registry = createCommandRegistry(() => {
-    const target = world();
-    return {
-      selection: selection.store,
-      undo: target.undo,
-      world: target.id,
-      async call(appId, method, ...params) {
-        const app = apps.get(appId);
-        if (!app) throw new Error(`The Editor has no App "${appId}".`);
-        const result = await app.call(method, ...params);
-        // Writes to the shown World join its groups; the Play App's go with it on Stop.
-        if (app === target && Array.isArray((result as Partial<Applied>)?.inverse))
-          target.undo.record(result as Applied);
-        return result;
-      },
-      quickPick: (spec) => palette.quickPick(spec),
-      inputBox: (spec) => palette.inputBox(spec),
-      status,
-      toast,
-    };
-  }, commitField);
+  /** The Active Asset of a press still held: the Inspector keeps what it shows, for a drag onto its fields. */
+  let pressedAsset: Optional<{ readonly active: Optional<string> }>;
+  const registry = createCommandRegistry(
+    () => {
+      const target = world();
+      return {
+        selection: selection.store,
+        undo: target.undo,
+        world: target.id,
+        async call(appId, method, ...params) {
+          const app = apps.get(appId);
+          if (!app) throw new Error(`The Editor has no App "${appId}".`);
+          const result = await app.call(method, ...params);
+          // Writes to the shown World join its groups; the Play App's go with it on Stop.
+          if (app === target && Array.isArray((result as Partial<Applied>)?.inverse))
+            target.undo.record(result as Applied);
+          return result;
+        },
+        quickPick: (spec) => palette.quickPick(spec),
+        inputBox: (spec) => palette.inputBox(spec),
+        status,
+        toast,
+      };
+    },
+    commitField,
+    createKeyBursts(now, () => defaults.motion.delay.keyBurst),
+  );
   /** Warnings for the Editor's log that are not Toasts, such as Shortcut conflicts. */
   const toWarn: ((m: Messages) => string)[] = [];
   const shortcuts = createShortcuts({
@@ -870,6 +874,7 @@ export function editorPlugin({
     store: projectHierarchy,
     surface,
     menus,
+    addPoint: () => viewport.addPoint(),
     rebuild,
     requestFrame: () => redraw?.(),
   });
@@ -881,7 +886,12 @@ export function editorPlugin({
     rebuild,
     requestFrame: () => redraw?.(),
     changed(next) {
-      activeAsset = next.active ?? undefined;
+      const active = next.active ?? undefined;
+      if (ui && (ui.state.activeId !== null || ui.state.drag)) {
+        pressedAsset = { active };
+        return;
+      }
+      activeAsset = active;
       assetsLast = true;
     },
     can: (method) => hostCan.has(method),
@@ -906,6 +916,7 @@ export function editorPlugin({
     surface,
     rebuild,
     requestFrame: () => redraw?.(),
+    feed,
     drop: (i) =>
       drops.viewport(
         i,
@@ -1093,16 +1104,15 @@ export function editorPlugin({
     },
   });
   registry.register({
-    id: "entity.create-empty",
-    title: (m) => m.commands.entityCreateEmpty,
-    icon: "entity",
+    id: "window.toggle-fullscreen",
+    title: (m) => m.commands.windowToggleFullscreen,
+    enabled: () => (nativeWindow ? undefined : (m) => m.commands.requiresNativeWindow),
+    checked: () => nativeWindow?.fullscreen === true,
     async run(ctx) {
-      const sceneId = `entity-${crypto.randomUUID().slice(0, 8)}`;
-      const applied = await ctx.call(ctx.world, "world.apply", {
-        ops: [{ op: "spawn", sceneId, components: { "icicle.Transform": {} } }],
-      });
-      ctx.selection.set(selectionOf([sceneId]));
-      return { entity: applied.results[0]?.entity ?? null, sceneId };
+      const { fullscreen } = await ctx.call(edited, "host.window", {});
+      const action = fullscreen ? "restore" : "fullscreen";
+      await ctx.call(edited, "host.window_control", { action });
+      await readWindow();
     },
   });
   registerUndoCommands(registry, {
@@ -1456,6 +1466,15 @@ export function editorPlugin({
         play.frame(now());
         if (play.state !== "stopped") void game.cache.pull().catch(() => {});
         if (logPanel.source === "editor") void self.cache.pull().catch(() => {});
+        // Let go without a drag, the press turns the Inspector to its Asset.
+        if (pressedAsset && (ui?.state.drag || ui?.state.activeId === null)) {
+          if (!ui.state.drag) {
+            activeAsset = pressedAsset.active;
+            assetsLast = true;
+            rebuild();
+          }
+          pressedAsset = undefined;
+        }
         // Ctrl pressed or let go mid-drag shows or hides the preview's `+` without a move.
         if (ui?.state.drag && dragCopies() !== previewCopies) ui.refreshDragPreview();
         previewCopies = dragCopies();

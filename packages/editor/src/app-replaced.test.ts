@@ -181,7 +181,7 @@ test("the Viewport's Software Rendering marker tells of the GPU a rebuilt main r
   expect(await marked()).toBe(false);
   fallback = true;
   await h.rebuildMain();
-  await h.frames(6);
+  await h.frames(20);
   expect(await marked()).toBe(true);
 });
 

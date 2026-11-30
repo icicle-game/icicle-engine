@@ -3,6 +3,8 @@ export const dock = {
   showsPlay: ({ panel }: { panel: string }): string => `${panel}（运行中）`,
   closeTab: "关闭标签页",
   nextTab: "下一个标签页",
+  focusNext: "聚焦下一个面板",
+  focusPrevious: "聚焦上一个面板",
   previousTab: "上一个标签页",
   maximize: "最大化面板",
   restore: "还原面板",

@@ -22,6 +22,8 @@ export interface MenuCommand {
   readonly key?: Optional<string>;
   /** Shown over the command's title, such as a choice's own name. */
   readonly label?: Optional<(msg: Messages) => string>;
+  /** Shown over the command's icon. */
+  readonly icon?: Optional<IconName>;
   /** Whether it shows a check, over the command's own `checked`. */
   readonly checked?: Optional<() => boolean>;
   /** Why it cannot run with these args, over the command's own `enabled`. */
@@ -240,7 +242,7 @@ export function createMenus(host: MenuHost): Menus {
       } else {
         const c = line.command;
         label = line.entry.label?.(msg) ?? c.title(msg);
-        glyph = c.icon;
+        glyph = line.entry.icon ?? c.icon;
         disabled = (line.entry.disabledReason ?? c.enabled?.(commandCtx))?.(msg);
         checked = line.entry.checked?.() ?? c.checked?.(commandCtx) ?? false;
         shortcut = host.keysOf(c)[0];

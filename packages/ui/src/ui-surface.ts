@@ -1377,7 +1377,8 @@ export class UiSurface {
     return true;
   }
 
-  #cyclePanels(back: boolean): boolean {
+  /** Moves the focus to where it last was in the next Panel in tree order, or with `back` the one before. */
+  cyclePanels(back: boolean): boolean {
     const panels = this.tree.paintList.filter(
       (e) => e.layer === "base" && e.node.panel !== undefined,
     );
@@ -1565,7 +1566,6 @@ export class UiSurface {
 
   #navigate(focused: Optional<LaidOutUiNode>, e: KeyEvent, chord: string): boolean {
     if (chord === "Tab" || chord === "Shift+Tab") return this.#tab(chord !== "Tab");
-    if (chord === "F6" || chord === "Shift+F6") return this.#cyclePanels(chord !== "F6");
     if (!focused) return false;
     if (chord === "Shift+F10" || chord === "ContextMenu") {
       // The context menu of the nearest node that has one, below the focused node.

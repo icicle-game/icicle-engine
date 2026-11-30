@@ -56,7 +56,7 @@ const PANELS = [
   "theme-editor",
 ];
 
-/** The default Keymap, by Editor Command id; a command not registered yet leaves its row unused. */
+/** The default Keymap, by Editor Command id. */
 export const DEFAULT_KEYMAP: Readonly<Record<string, DefaultBinding>> = {
   // Global.
   "palette.open": { keys: ["Ctrl+K", "Ctrl+Shift+P"] },
@@ -131,6 +131,7 @@ export const DEFAULT_KEYMAP: Readonly<Record<string, DefaultBinding>> = {
   "console.filter": { keys: ["Ctrl+F"], when: panel("console") },
   "console.clear": { keys: ["Ctrl+L"], when: panel("console") },
   "console.copy": { keys: ["Ctrl+C"], when: panel("console") },
+  "console.select-all": { keys: ["Ctrl+A"], when: `${panel("console")} && !textInputFocus` },
   "timeline.toggle-playback": { keys: ["Space"], when: panel("timeline") },
   "timeline.previous-frame": { keys: ["Left"], when: panel("timeline"), repeat: true },
   "timeline.next-frame": { keys: ["Right"], when: panel("timeline"), repeat: true },

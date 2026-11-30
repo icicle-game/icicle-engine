@@ -545,8 +545,6 @@ export function createConsole({
       commands.register({
         id: "console.select-all",
         title: (m) => m.commands.consoleSelectAll,
-        keys: ["Ctrl+A"],
-        when: "focusedPanel == 'console' && !textInputFocus",
         run() {
           selection = selectionOf(current().ids);
           rebuild();
@@ -555,5 +553,3 @@ export function createConsole({
     },
   };
 }
-
-export type Console = ReturnType<typeof createConsole>;

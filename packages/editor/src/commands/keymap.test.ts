@@ -1,4 +1,7 @@
 import { expect, test } from "vitest";
+import { mainMenu } from "../menus/main-menu.ts";
+import type { MenuEntry } from "../menus/menu.ts";
+import { projectsEditor } from "../projects.fixture.ts";
 import { DEFAULT_KEYMAP, keymapConflicts, parseChord, readKeymap } from "./keymap.ts";
 
 test("a Shortcut parses in any case and modifier order to its canonical spelling", () => {
@@ -21,6 +24,20 @@ test("the default Keymap binds Play F5, Pause F7 and Step F8, every Shortcut can
   for (const [id, { keys }] of Object.entries(DEFAULT_KEYMAP)) {
     for (const chord of keys) expect(parseChord(chord), `${id} ${chord}`).toBe(chord);
   }
+});
+
+test("every command the default Keymap binds is registered", async () => {
+  const { agent } = await projectsEditor({ open: "/work/my-game" });
+  const ids = new Set((await agent.call("editor.commands")).map((c) => c.id));
+  expect(Object.keys(DEFAULT_KEYMAP).filter((id) => !ids.has(id))).toEqual([]);
+});
+
+test("every command of the Main Menu is registered", async () => {
+  const { agent } = await projectsEditor({ open: "/work/my-game" });
+  const ids = new Set((await agent.call("editor.commands")).map((c) => c.id));
+  const commands = (entries: readonly MenuEntry[]): string[] =>
+    entries.flatMap((e) => (e === "-" ? [] : "submenu" in e ? commands(e.items) : [e.command]));
+  expect(commands(mainMenu([], [], [])).filter((id) => !ids.has(id))).toEqual([]);
 });
 
 test("two commands on one Shortcut conflict when both are global or share a focused Panel", () => {

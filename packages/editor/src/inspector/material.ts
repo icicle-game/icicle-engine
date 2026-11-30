@@ -139,5 +139,3 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
     },
   };
 }
-
-export type MaterialFiles = ReturnType<typeof createMaterialFiles>;
