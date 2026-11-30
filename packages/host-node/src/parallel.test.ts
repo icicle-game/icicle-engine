@@ -1064,6 +1064,9 @@ const chatter = {
 
 const voices = Array.from({ length: 6 * 256 }, (_, i) => i);
 
+/** Among the data each `second` record of the chatter holds. */
+const said = ["#NaN", "##", -0, "#-0"];
+
 /** Steps an App of the chatter, its sliced System over a Chunk for each 256 `voices`, and reads back the log. */
 async function chatterLog(options: Omit<AppOptions, "plugins">, spawn = voices) {
   const app = createApp({ plugins: [await importPlugin(chatter)], ...options });
@@ -1097,7 +1100,7 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
     }));
   const say = (frame: number, id: string) => [
     { frame, level: "info", source: id, msg: `${id} first` },
-    { frame, level: "warn", source: id, msg: `${id} second`, data: { by: id } },
+    { frame, level: "warn", source: id, msg: `${id} second`, data: { "#": id, said } },
   ];
   expect(single.records).toEqual(
     [0, 1, 2, 3].flatMap((f) => [...say(f, "chatter.a"), ...sliced(f), ...say(f, "chatter.b")]),
@@ -1139,7 +1142,7 @@ test("when a sliced System throws on a Task Pool Worker, the records its Slices 
       level: "warn",
       source: "chatter.b",
       msg: "chatter.b second",
-      data: { by: "chatter.b" },
+      data: { "#": "chatter.b", said },
     },
   ]);
 });

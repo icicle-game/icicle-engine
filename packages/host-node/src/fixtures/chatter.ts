@@ -27,7 +27,8 @@ const say = (id: string) =>
     params: { log: logger() },
     run({ log }) {
       log.info(`${id} first`);
-      log.warn(`${id} second`, { by: id });
+      // Both look like the tags that carry NaN and -0 from a Task Pool Worker.
+      log.warn(`${id} second`, { "#": id, said: ["#NaN", "##", -0, "#-0"] });
     },
   });
 

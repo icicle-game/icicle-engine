@@ -76,7 +76,7 @@ export interface SliceResult {
 }
 
 /** What a task that failed returns: why, and the log records of the Slices it ran, by Slice. */
-export interface TaskFailure {
+interface TaskFailure {
   readonly error: string;
   readonly logs: readonly LogRecords[];
 }
@@ -88,17 +88,28 @@ export const RESULT_BYTES: number = 4 * 2 ** 20;
 export const OK = 1;
 export const FAILED = 2;
 /** Bytes of each Worker's death buffer, after its length word. */
-export const DEATH_BYTES = 1024;
+const DEATH_BYTES = 1024;
 
-/** JSON keeps every number bit-exact: -0, NaN and the infinities are tagged. */
-export const numberReplacer = (_key: string, v: unknown): unknown =>
-  typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))
-    ? { "#": Object.is(v, -0) ? "-0" : String(v) }
-    : v;
-const numberReviver = (_key: string, v: unknown): unknown =>
-  v !== null && typeof v === "object" && typeof (v as { "#"?: unknown })["#"] === "string"
-    ? Number((v as { "#": string })["#"])
-    : v;
+/**
+ * What a Worker hands back, as JSON that keeps every value: numbers JSON lacks are tagged strings,
+ * and a string that would look tagged is tagged itself.
+ */
+export const encodeResult = (result: readonly SliceResult[] | TaskFailure): string =>
+  JSON.stringify(result, (_key, v: unknown) =>
+    typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))
+      ? `#${Object.is(v, -0) ? "-0" : v}`
+      : typeof v === "string" && v.startsWith("#")
+        ? `#${v}`
+        : v,
+  );
+const decodeResult = (text: string): unknown =>
+  JSON.parse(text, (_key, v: unknown) =>
+    typeof v !== "string" || !v.startsWith("#")
+      ? v
+      : v.startsWith("##")
+        ? v.slice(1)
+        : Number(v.slice(1)),
+  );
 
 const encoder = new TextEncoder();
 
@@ -281,7 +292,7 @@ export function createTaskPool(
       const c = component(id);
       return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
     };
-    return (JSON.parse(text, numberReviver) as SliceResult[]).map((slice) => ({
+    return (decodeResult(text) as SliceResult[]).map((slice) => ({
       commands: slice.commands.map((records) => {
         const buffer = createCommandBuffer();
         // Recording again numbers temporary Entities as the Worker did.
@@ -328,7 +339,7 @@ export function createTaskPool(
       // TextDecoder does not take views of shared memory.
       const text = decoder.decode(new Uint8Array(lane.result, RESULT_HEADER_BYTES, length).slice());
       if (status !== OK) {
-        const { error, logs } = JSON.parse(text, numberReviver) as TaskFailure;
+        const { error, logs } = decodeResult(text) as TaskFailure;
         failure ??= new Error(
           `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${error}`,
         );

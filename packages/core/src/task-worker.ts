@@ -6,15 +6,14 @@ import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams, type LogRecords } from "./system.ts";
 import {
   encodeRecord,
+  encodeResult,
   FAILED,
   type InitMessage,
-  numberReplacer,
   OK,
   RESULT_BYTES,
   RESULT_HEADER_BYTES,
   type RunMessage,
   type SliceResult,
-  type TaskFailure,
   taskWorkerDied,
 } from "./task-pool.ts";
 import { createWorld, type WorldData } from "./world.ts";
@@ -116,9 +115,9 @@ const encoder = new TextEncoder();
 /** A failed task's result; log data JSON cannot encode drops the records rather than the result. */
 function failed(error: string, logs: readonly LogRecords[]): string {
   try {
-    return JSON.stringify({ error, logs } satisfies TaskFailure, numberReplacer);
+    return encodeResult({ error, logs });
   } catch {
-    return JSON.stringify({ error, logs: [] } satisfies TaskFailure);
+    return encodeResult({ error, logs: [] });
   }
 }
 
@@ -167,7 +166,7 @@ function run(s: Served, m: RunMessage): void {
     if (system.parallel === undefined) runOne();
     for (let i = m.from; i < m.to; i++) runOne(slices[i]);
     if (times && now) times[1] = now();
-    text = JSON.stringify(out, numberReplacer);
+    text = encodeResult(out);
   } catch (e) {
     status = FAILED;
     // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.
