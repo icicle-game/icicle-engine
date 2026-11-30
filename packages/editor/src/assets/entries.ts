@@ -17,10 +17,10 @@ export interface AssetEntry {
 /** What files go by first: their name, or their type's. */
 export type AssetOrder = "name" | "type";
 
-type Files = Pick<AssetCatalogue, "paths" | "kindOf" | "split" | "lookOf">;
+type Files = Pick<AssetCatalogue, "paths" | "kindOf" | "nameOf" | "lookOf" | "matches">;
 
 export interface EntriesOptions {
-  /** Finds the files anywhere under the folder whose name has each word, of a type each `t:` word is of. */
+  /** Finds the files anywhere under the folder that each word is in the name of or names, of a type each `t:` word is of. */
   readonly text?: Optional<string>;
   /** Finds the files anywhere under the folder whose kind is one of these, if any. */
   readonly types?: Optional<ReadonlySet<string>>;
@@ -45,15 +45,12 @@ export function entriesIn(
   { text = "", types, by = "name", made = [] }: EntriesOptions = {},
 ): AssetEntry[] {
   const files = within(assets.paths, folder).map((path) => {
-    const [stem] = assets.split(path);
     const kind = assets.kindOf(path);
-    return { path, stem, kind, same: `${kind}\n${stem}` };
+    return { path, kind };
   });
-  const count = new Map<string, number>();
-  for (const { same } of files) count.set(same, (count.get(same) ?? 0) + 1);
-  const file = ({ path, stem, kind, same }: (typeof files)[number]): AssetEntry => ({
+  const file = ({ path, kind }: (typeof files)[number]): AssetEntry => ({
     path,
-    name: baseName(count.get(same) === 1 ? stem : path),
+    name: assets.nameOf(path),
     folder: false,
     kind,
   });
@@ -74,7 +71,7 @@ export function entriesIn(
         const name = baseName(path).toLowerCase();
         return (
           (!types?.size || types.has(kind)) &&
-          named.every((w) => name.includes(w)) &&
+          named.every((w) => name.includes(w) || assets.matches(path, w)) &&
           typed.every((w) => looks.get(kind)?.matches(w, msg))
         );
       })

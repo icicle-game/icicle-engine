@@ -18,6 +18,18 @@
 - 提示里有完整路径（含后缀）；读屏与 UI 树里的名字是 `floor, Material`。
 - 改名只编辑主名，后缀不变；`assets.rename` 的 `name` 同样是主名，重复写出的后缀会去掉。
 
+## 其余界面
+
+- 一切指名资产的文字都只写主名：Scene 按钮、Inspector 头、引用字段、选择器、Command Palette、Timeline、VFX Graph、面包屑、拖拽标签、状态栏回执、确认框。源文件里的一个 Asset 写 `props › Box`。名字、类型、外观、id 都由 Editor 的资产目录（`AssetCatalogue`）给出，它是唯一来源；打开着的 Scene、Clip、Effect 按 id 认，文件改名或移动后界面与保存都跟着它。
+- **同名**：选择器与 Palette 里有同名项时补次级文字 `类型 · 父文件夹`；一览里混有多种类型时写类型。引用字段的类型已由图标与色条说明，同类型另有同名时只补父文件夹，放不下整个不显示。
+- **引用字段**：左缘 3 px 竖色条（字段 kind 的颜色，空值时也在）、类型图标、主名；Tooltip 给完整路径、类型与 id。指不到文件时是危险色的 `Missing` 加 id，引用原样保留。
+- **无障碍名**总带类型：`Material: floor, Material`、`main, Scene`、`floor, Material · materials`。
+- **Inspector 的资产头**：色条、图标、主名、`类型 · 父文件夹`、Asset Id 与复制按钮。
+- **复制**：`assets.copy-id`、`assets.copy-reference`、`assets.copy-path` 作用于 Asset Browser 的选择，或参数 `{ ref }`；Asset Browser 与引用字段的右键菜单和 Palette 里都有。界面不显示后缀，所以要写进代码、命令行、别人的聊天里的东西必须复制得到。
+- **凭 id、引用、路径找**：引用字段粘贴、选择器、Palette、Asset Browser 的过滤都认；列出的项里没有时，粘贴与选择器再问 `asset.resolve`。
+- **删除确认**列出要删的资产名与引用会断开的资产名，不列 id。
+- **仍会出现后缀的地方**：操作系统的文件对话框、代码与命令、Tooltip 里的完整路径、Console 里的日志与错误原文，以及用户配置文件本身的名字（`settings.toml`、`keymap.toml`、`layouts.toml`）。
+
 ## 颜色
 
 七色的色相不变，明度错开（ADR-0060）：等明度时 mesh/texture、animation/vfx 在绿色盲下的 OKLab 距离只有 0.004–0.008。测试按 Machado 2009（强度 1）对每个内置主题核对正常、红色盲、绿色盲三种视觉下两两距离 > 0.055，且对 `surface.panel` 与 `surface.raised` ≥ 3:1。图标仍不染色（ADR-0065）。

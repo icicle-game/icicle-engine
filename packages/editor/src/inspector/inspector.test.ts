@@ -73,6 +73,11 @@ const assetAnswers: Readonly<Record<string, (params: { path: string }) => JsonVa
       { path: "readme.txt" },
     ],
   }),
+  "asset.resolve": (params) => {
+    const { ref } = params as unknown as { ref: string };
+    const path = (ref.split(":").at(-1) ?? "").replace("cane1aaaaa", "models/cone.glb");
+    return { path, ...(ref.includes(":") && { kind: ref.split(":")[0] as string, ref }) };
+  },
   "asset.kinds": () => ({ kinds: [{ id: "game.mesh", extensions: [] }] }),
   "asset.importers": () => ({
     importers: [{ produces: ["game.mesh"], extensions: [".glb"] }],
@@ -154,6 +159,12 @@ async function inspecting(
     if (!found) throw new Error(`No ${role} "${name}" in the Editor's UI.`);
     return found;
   };
+  /** The button of the asset field `label`. */
+  const field = async (label: string) => {
+    const found = (await nodes()).find((n) => n.name?.startsWith(`${label}: `));
+    if (!found) throw new Error(`No asset field "${label}" in the Inspector.`);
+    return found;
+  };
   const inside = async (node: EditorUiNode) =>
     flat(node.children ?? []).flatMap((n) => (n.name === undefined ? [] : [n.name]));
   const input = async (...events: readonly object[]) => {
@@ -191,6 +202,7 @@ async function inspecting(
     settle,
     nodes,
     find,
+    field,
     inside,
     input,
     click,
@@ -217,7 +229,7 @@ test("the Inspector shows the selected Entity's Components as cards of fields na
       "Scale Y",
       "Speed",
       "Axis X",
-      "Mesh",
+      "Mesh: None, Mesh",
       "Mode",
       "Add Component",
     ]),
@@ -509,10 +521,10 @@ test("an asset field shows its reference by file and name and picks from the Pro
     ],
   });
   await s.select("cube");
-  expect(await s.inside(await s.find("button", "Mesh"))).toContain("cube.glb › Cube");
-  await s.click(await s.find("button", "Mesh"));
+  expect(await s.inside(await s.field("Mesh"))).toContain("cube › Cube");
+  await s.click(await s.field("Mesh"));
   expect((await s.state()).focus.popup).toBe("quick-pick");
-  const ball = (await s.nodes()).find((n) => n.name === "models/ball.glb#mesh/Ball");
+  const ball = (await s.nodes()).find((n) => n.name === "ball › Ball, Mesh");
   expect(ball).toBeDefined();
   await s.click(ball as EditorUiNode);
   expect((await s.component("cube", "game.Spin"))?.mesh).toBe(
@@ -521,19 +533,18 @@ test("an asset field shows its reference by file and name and picks from the Pro
   expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
 });
 
-test("an asset field shows a reference by Asset Id as its file's name, and one no file has as missing, never the id", async () => {
+test("an asset field shows a reference by Asset Id as its file's name, and one no file has as missing with the id", async () => {
   const s = await inspecting();
   const shown = async (mesh: string) => {
     await s.mainClient.call("world.apply", {
       ops: [{ op: "mutate", entity: "cube", components: { "game.Spin": { mesh } } }],
     });
     await s.select("cube");
-    return s.inside(await s.find("button", "Mesh"));
+    return s.inside(await s.field("Mesh"));
   };
-  expect(await shown("game.mesh:cane1aaaaa#mesh/Cone")).toContain("cone.glb › Cone");
-  const missing = await shown("game.mesh:gane1aaaaa#mesh/Cone");
-  expect(missing).toContain("Missing");
-  expect(missing.join()).not.toContain("gane1aaaaa");
+  expect(await shown("game.mesh:cane1aaaaa#mesh/Cone")).toContain("cone › Cone");
+  expect(await shown("game.mesh:gane1aaaaa#mesh/Cone")).toEqual(["Missing", "gane1aaaaa"]);
+  expect((await s.field("Mesh")).name).toBe("Mesh: Missing gane1aaaaa, Mesh");
 });
 
 test("an asset field takes an Asset of its kind dragged onto it, as one Undo Group, and no other", async () => {
@@ -543,7 +554,7 @@ test("an asset field takes an Asset of its kind dragged onto it, as one Undo Gro
   const mesh = async () => (await s.component("cube", "game.Spin"))?.mesh;
   const drag = async (name: string, drop: boolean) => {
     const from = s.at(await s.find("gridcell", name));
-    const to = s.at(await s.find("button", "Mesh"));
+    const to = s.at(await s.field("Mesh"));
     const move = (p: number[]) => ({
       kind: "pointer",
       phase: "move",
@@ -560,7 +571,7 @@ test("an asset field takes an Asset of its kind dragged onto it, as one Undo Gro
     await s.input({ kind: "pointer", phase: drop ? "up" : "cancel", x: to[0], y: to[1] });
     return over;
   };
-  expect(await drag("ball, Mesh", true)).toBe((await s.find("button", "Mesh")).id);
+  expect(await drag("ball, Mesh", true)).toBe((await s.field("Mesh")).id);
   expect(await mesh()).toBe("game.mesh:models/ball.glb");
   expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
   await s.run("edit.undo");
@@ -573,7 +584,7 @@ test("an asset field takes an Asset of its kind dragged onto it, as one Undo Gro
 test("an asset field left unset shows None at its default, with no Reset to Default", async () => {
   const s = await inspecting();
   await s.select("cube");
-  const mesh = await s.find("button", "Mesh");
+  const mesh = await s.field("Mesh");
   expect(await s.inside(mesh)).toContain("None");
   const resets = (await s.nodes()).filter(
     (n) => n.name === "Reset to Default" && Math.abs(n.rect.y - mesh.rect.y) < mesh.rect.height,
@@ -606,7 +617,7 @@ test("a collapsed card stays collapsed in the next session", async () => {
 test("with nothing selected the Inspector is titled with the open Scene's name", async () => {
   const h = await projectEditor();
   const heads = (await h.nodes()).filter((n) => n.id.includes("/inspector-head/"));
-  expect(heads.map((n) => n.name)).toContain("main.scene.toml");
+  expect(heads.map((n) => n.name)).toContain("main");
 });
 
 test("the header shows the icon the Hierarchy gives the Entity, and a card its Component's", async () => {
@@ -638,7 +649,7 @@ test("an asset field shows the Thumbnail of the Asset it refers to", async () =>
   });
   await s.select("cube");
   await s.settle();
-  const model = await s.find("button", "Model");
+  const model = await s.field("Model");
   expect(s.tree.findNode(`${model.id}/thumbnail`)?.image?.source).toMatchObject({
     cacheKey: "thumbnail:icicle.mesh:models/cube.glb#mesh/Cube:cafe",
   });
@@ -663,7 +674,7 @@ test("an asset field draws its Thumbnail again once asset.file_changes tells of 
   await s.select("cube");
   await s.settle();
   const shown = async () => {
-    const model = await s.find("button", "Model");
+    const model = await s.field("Model");
     return (s.tree.findNode(`${model.id}/thumbnail`)?.image?.source as { cacheKey: string })
       ?.cacheKey;
   };
@@ -763,8 +774,7 @@ test("the Quick Picks of Add Component and of an asset field open below the butt
   const s = await inspecting();
   await s.select("cube");
   const box = async () => (await s.nodes()).find((n) => n.id === "shell/palette/box");
-  for (const name of ["Add Component", "Mesh"]) {
-    const button = await s.find("button", name);
+  for (const button of [await s.find("button", "Add Component"), await s.field("Mesh")]) {
     await s.click(button);
     const width = Math.max(button.rect.width, 320);
     expect((await box())?.rect).toMatchObject({
@@ -797,4 +807,60 @@ test("a card's ⋯ opens its menu below it on press, and a right click at the po
     { kind: "pointer", phase: "up", ...point, button: 2 },
   );
   expect([menu()?.x, menu()?.y]).toEqual([point.x, point.y + 2]);
+});
+
+test("an asset field takes a pasted Asset Id, path or reference, and no other text", async () => {
+  const s = await inspecting();
+  await s.select("cube");
+  const field = "game.Spin/mesh";
+  const mesh = async () => (await s.component("cube", "game.Spin"))?.mesh;
+  for (const [text, ref] of [
+    ["cane1aaaaa", "game.mesh:models/cone.glb#mesh/Ball"],
+    ["models/cube.glb", "game.mesh:models/cube.glb#mesh/Cube"],
+    ["game.mesh:models/ball.glb#mesh/Ball", "game.mesh:models/ball.glb#mesh/Ball"],
+  ] as const) {
+    await s.run("inspector.paste-value", { field, text });
+    expect(await mesh(), text).toBe(ref);
+  }
+  for (const text of ["gane1aaaaa", "models/gone.glb", "icicle.texture:models/cube.glb"]) {
+    await expect(s.run("inspector.paste-value", { field, text }), text).rejects.toMatchObject({
+      kind: "editor.command_failed",
+    });
+  }
+});
+
+test("an asset field's menu copies the id, reference and path of its Asset, and without one its value", async () => {
+  const s = await inspecting();
+  const menu = async (mesh: string | null) => {
+    await s.mainClient.call("world.apply", {
+      ops: [{ op: "mutate", entity: "cube", components: { "game.Spin": { mesh } } }],
+    });
+    await s.select("cube");
+    await s.settle();
+    const [x, y] = s.at(await s.field("Mesh"));
+    const at = { x, y, button: 2 };
+    await s.input(
+      { kind: "pointer", phase: "down", ...at },
+      { kind: "pointer", phase: "up", ...at },
+    );
+    const items = (await s.nodes()).filter((n) => n.role === "menuitem");
+    const names = items.map((n) => (n.states.includes("disabled") ? `(${n.name})` : n.name));
+    await s.key("Escape");
+    return names;
+  };
+  expect(await menu("game.mesh:cane1aaaaa#mesh/Cone")).toEqual([
+    "Reset Value",
+    "Paste Value",
+    "Copy Asset ID",
+    "Copy Reference",
+    "Copy Path",
+    "Copy Field Path",
+  ]);
+  // One no file has still has its id.
+  expect((await menu("game.mesh:gane1aaaaa")).slice(2, 5)).toEqual([
+    "Copy Asset ID",
+    "Copy Reference",
+    "(Copy Path)",
+  ]);
+  expect(await menu(null)).toEqual(["Reset Value", "Copy Value", "Paste Value", "Copy Field Path"]);
 });

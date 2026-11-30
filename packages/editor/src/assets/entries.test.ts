@@ -1,8 +1,9 @@
 import { expect, test } from "vitest";
+import type { AppSession } from "../app-session.ts";
 import { enUS } from "../i18n/en-US/index.ts";
 import { zhCN } from "../i18n/zh-CN/index.ts";
+import { createAssetCatalogue } from "./catalogue.ts";
 import { entriesIn, typesIn } from "./entries.ts";
-import { kindLook } from "./looks.ts";
 
 const KINDS: Readonly<Record<string, string>> = {
   ".glb": "icicle.gltf",
@@ -11,21 +12,33 @@ const KINDS: Readonly<Record<string, string>> = {
   ".png": "icicle.texture",
   ".jpg": "icicle.texture",
 };
-const ending = (path: string) =>
-  Object.keys(KINDS).find((e) => path.endsWith(e)) ?? path.slice(path.lastIndexOf("."));
 
-/** The catalogue's side: the Project's own files and what claims them. */
-const catalogue = (paths: readonly string[]) => ({
-  paths,
-  kindOf: (path: string) => KINDS[ending(path)] ?? "",
-  split: (path: string): [string, string] => [
-    path.slice(0, path.length - ending(path).length),
-    ending(path),
-  ],
-  lookOf: (id: string) =>
-    kindLook(id, id === "icicle.material" ? { label: "Material" } : undefined),
-});
-const assets = catalogue([
+/** The catalogue of an App with these files, those with an Asset Id in `ids`. */
+async function catalogue(paths: readonly string[], ids: Readonly<Record<string, string>> = {}) {
+  const claims = (kinds: readonly string[], more: object) =>
+    Object.entries(KINDS)
+      .filter(([, id]) => kinds.includes(id))
+      .map(([extension, id]) => ({ id, extensions: [extension], ...more }));
+  const answers: Readonly<Record<string, unknown>> = {
+    "asset.kinds": { kinds: claims(["icicle.material", "icicle.scene"], {}) },
+    "asset.importers": {
+      importers: claims(["icicle.gltf", "icicle.texture"], { produces: [] }),
+    },
+    "asset.file_changes": { paths: [], cursor: 1 },
+    "asset.list": {
+      files: paths.map((path) => ({ path, ...(ids[path] !== undefined && { id: ids[path] }) })),
+    },
+  };
+  const call = async (method: string) => answers[method];
+  const made = createAssetCatalogue({
+    call,
+    once: call,
+    onReplaced() {},
+  } as unknown as AppSession);
+  await made.pull();
+  return made;
+}
+const assets = await catalogue([
   "README.md",
   "materials/Chrome.material.toml",
   "materials/red_wall.material.toml",
@@ -54,28 +67,28 @@ test("a folder shows its subfolders, then its files, each by name", () => {
   });
 });
 
-test("a file is named without its ending, unless another file of its folder has that name and type", () => {
-  const named = (paths: readonly string[], text = "") =>
-    entriesIn(catalogue(paths), enUS, "", { text }).map((e) => e.name);
-  expect(named(["floor.material.toml", "floor.png", "floor.scene.toml"])).toEqual([
+test("a file is named without its ending, unless another file of its folder has that name and type", async () => {
+  const named = async (paths: readonly string[], text = "") =>
+    entriesIn(await catalogue(paths), enUS, "", { text }).map((e) => e.name);
+  expect(await named(["floor.material.toml", "floor.png", "floor.scene.toml"])).toEqual([
     "floor",
     "floor",
     "floor",
   ]);
-  expect(named(["a.jpg", "a.material.toml", "a.png", "b.png"])).toEqual([
+  expect(await named(["a.jpg", "a.material.toml", "a.png", "b.png"])).toEqual([
     "a",
     "a.jpg",
     "a.png",
     "b",
   ]);
-  expect(named(["data.csv", "data.json"])).toEqual(["data.csv", "data.json"]);
+  expect(await named(["data.csv", "data.json"])).toEqual(["data.csv", "data.json"]);
   // Two folders' files are two, and one the filter hides still shares the name.
-  expect(named(["x/a.jpg", "y/a.png"], "a")).toEqual(["a", "a"]);
-  expect(named(["a.jpg", "a.png"], "jpg")).toEqual(["a.jpg"]);
+  expect(await named(["x/a.jpg", "y/a.png"], "a")).toEqual(["a", "a"]);
+  expect(await named(["a.jpg", "a.png"], "jpg")).toEqual(["a.jpg"]);
 });
 
-test("files go by name, then by type, or by type first", () => {
-  const files = catalogue([
+test("files go by name, then by type, or by type first", async () => {
+  const files = await catalogue([
     "b.material.toml",
     "a.scene.toml",
     "a.material.toml",
@@ -113,6 +126,25 @@ test("a filter finds the files under the folder whose name has its words, and t:
   expect(found("", "t:Material red", zhCN)).toEqual(["materials/red_wall.material.toml"]);
   expect(found("models", "t:model crate")).toEqual(["models/props/crate.glb"]);
   expect(found("scenes", "red")).toEqual([]);
+});
+
+test("a filter finds a file by its Asset Id, whole or from its start, by a reference to it and by its path", async () => {
+  const files = await catalogue(["a/floor.material.toml", "a/wall.material.toml", "floor.png"], {
+    "a/floor.material.toml": "fraar1aaaa",
+    "a/wall.material.toml": "fra22aaaaa",
+  });
+  const found = (text: string) => entriesIn(files, enUS, "", { text }).map((e) => e.path);
+  for (const text of [
+    "fraar1aaaa",
+    "FRAAR1",
+    "icicle.material:fraar1aaaa",
+    "icicle.material:a/floor.material.toml",
+    "a/floor",
+  ])
+    expect(found(text), text).toEqual(["a/floor.material.toml"]);
+  // Three characters are as likely a name.
+  expect(found("fra")).toEqual([]);
+  expect(found("fraar1aaab")).toEqual([]);
 });
 
 test("types narrow to the files of any of them under the folder, and typesIn lists those there are by label", () => {

@@ -10,9 +10,22 @@ import {
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
-import { UiRuntime, type UiTree } from "@icicle-engine/ui";
+import {
+  builtinTheme,
+  resolveDesignTokens,
+  type ThemeDefinition,
+  type UiNode,
+  UiRuntime,
+  type UiTextInput,
+  type UiTree,
+} from "@icicle-engine/ui";
 import { afterEach, expect, test } from "vitest";
+import type { BuildContext } from "./build-context.ts";
+import type { CommandRegistry } from "./commands/registry.ts";
 import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
+import { enUS } from "./i18n/en-US/index.ts";
+import { formatters } from "./i18n/format.ts";
+import { createPalette } from "./palette/palette.ts";
 import type { PreferenceFile, UserPreferenceStore } from "./preferences.ts";
 import { projectEditor } from "./project-editor.fixture.ts";
 import type { EditorInputEvent, EditorUiNode } from "./protocol.ts";
@@ -388,7 +401,10 @@ test("a command's row in the Palette has its description as its Tooltip", async 
 
 /** The Project's Editor with the Palette opened on `query`, and the names of its rows. */
 async function paletteOn(query: string) {
-  const p = await projectEditor({}, {}, 1600, { assets: { "notes.txt": "notes" } });
+  const text = 'id = "ather1aaaa"\nformat = "icicle.scene@1"\nentities = []\n';
+  const p = await projectEditor({}, {}, 1600, {
+    assets: { "notes.txt": "notes", "scenes/other.scene.toml": text },
+  });
   await p.frames(4);
   await p.run("palette.open", { query });
   await p.frames(4);
@@ -405,12 +421,10 @@ async function paletteOn(query: string) {
 
 test("in the Palette # lists the Project's Assets by path; Enter shows one in its folder, selected, and opens a Scene", async () => {
   const p = await paletteOn("#");
-  await expect
-    .poll(p.names)
-    .toEqual(["notes.txt", "scenes/main.scene.toml", "scenes/other.scene.toml"]);
+  await expect.poll(p.names).toEqual(["notes, File", "main, Scene", "other, Scene"]);
   await p.run("palette.open", { query: "#notes" });
   await p.frames(2);
-  expect((await p.names())[0]).toBe("notes.txt");
+  expect((await p.names())[0]).toBe("notes, File");
   await p.enter();
   await expect.poll(async () => (await p.state()).assetSelection).toEqual(["notes.txt"]);
   await p.run("palette.open", { query: "# other" });
@@ -469,4 +483,60 @@ test("an edit of keymap.toml checks the Shortcuts again and warns in the Console
   expect(await warnings()).toEqual([conflict]);
   await prefs.edit("keymap", { bindings: { "view.density": ["Ctrl+S"] } });
   expect(await warnings()).toEqual([conflict]);
+});
+
+test("an Asset Id, its start after #, or a reference finds its Asset in the Palette", async () => {
+  for (const query of ["ather1aaaa", "icicle.scene:ather1aaaa", "#ather1", "#scenes/oth"]) {
+    const p = await paletteOn(query);
+    await expect.poll(p.names).toEqual(["other, Scene"]);
+  }
+  const p = await paletteOn("ather1aaab");
+  expect(await p.names()).toEqual([]);
+});
+
+test("a Quick Pick takes what the text entered resolves to when nothing it lists matches", async () => {
+  const palette = createPalette({
+    registry: {} as CommandRegistry,
+    keysOf: () => [],
+    recent: () => [],
+    run() {},
+    rebuild() {},
+    reveal() {},
+    widthOf: () => undefined,
+    focus() {},
+    prefixed: () => [],
+  });
+  const ctx: BuildContext = {
+    t: resolveDesignTokens({
+      theme: builtinTheme("glacier") as ThemeDefinition,
+      density: "default",
+      reduceMotion: false,
+    }),
+    msg: enUS,
+    fmt: formatters("en-US"),
+    locale: "en-US",
+    commandTooltip: (id) => ({ title: id }),
+  };
+  const all = (n: UiNode): UiNode[] => [n, ...(n.children ?? []).flatMap(all)];
+  const box = () =>
+    all(palette.node(ctx) as UiNode).find((n) => n.textInput)?.textInput as UiTextInput;
+  const answer = palette.quickPick<number>({
+    placeholder: () => "Pick",
+    items: [{ id: "a", label: "alpha", value: 1 }],
+    resolve: async (text) =>
+      text.endsWith("/2") ? { id: "b", label: "beta", value: 2 } : undefined,
+  });
+  const enter = async (text: string) => {
+    box().onChange?.(text);
+    await Promise.resolve();
+    return all(palette.node(ctx) as UiNode).some((n) => n.text?.content === "No matching items");
+  };
+  expect(await enter("al")).toBe(false);
+  expect(await enter("zz")).toBe(true);
+  expect(await enter("z/2")).toBe(false);
+  // Text typed on no longer stands for it.
+  expect(await enter("z/23")).toBe(true);
+  await enter("z/2");
+  box().onSubmit?.("z/2");
+  expect(await answer).toBe(2);
 });

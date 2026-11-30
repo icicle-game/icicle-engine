@@ -98,7 +98,7 @@ const HERO =
 
 const MATERIAL_FILES = {
   "materials/hero.material.toml": HERO,
-  "materials/plain.material.toml": 'shadingModel = "icicle.unlit@2"\n',
+  "materials/plain.material.toml": 'id = "pane1aaaaa"\nshadingModel = "icicle.unlit@2"\n',
 };
 /** The Asset Kinds and Component a Render Plugin would add; `files` adds the Materials too. */
 const materialStandIn = (files = true) =>
@@ -224,7 +224,9 @@ async function editing() {
   const file = async (path = "materials/hero.material.toml") =>
     (await mainClient.call("asset.read", { path })).json as JsonObject;
   const state = () => agent.call("editor.state");
+  const paste = () => runtime.windowSurface("main")?.paste();
   return {
+    paste,
     get main() {
       return main;
     },
@@ -251,11 +253,18 @@ async function editing() {
 
 test("a Material selected in the Assets shows in the Inspector: its file, Shading Model and params by its schema", async () => {
   const s = await editing();
+  await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
+  expect(await s.names()).toContain("Material · materials");
+  // Its Asset Id, beside the button that copies it.
+  expect(await s.names()).toContain("pane1aaaaa");
+  await s.click(await s.find("button", "Copy Asset ID"));
+  expect((await s.state()).status).toBe("Copied asset ID");
+  expect(await s.paste()).toBe("pane1aaaaa");
   await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
   expect((await s.state()).assetSelection).toEqual(["materials/hero.material.toml"]);
   expect(await s.names()).toEqual(
     expect.arrayContaining([
-      "hero.material.toml",
+      "hero, Material",
       "Shading Model",
       "Base Color Factor",
       "Metallic Factor",
@@ -285,7 +294,7 @@ test("a typed param writes the Material file, its shortest 32-bit decimal, which
   expect((await s.file()).params).toEqual({ metallicFactor: 0, roughnessFactor: 0.5 });
   expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.5");
   // Undoing a file write leaves the Inspector on the Material.
-  expect(await s.names()).toContain("hero.material.toml");
+  expect(await s.names()).toContain("hero, Material");
   await s.run("edit.redo");
   expect((await s.file()).params).toEqual({ metallicFactor: 0, roughnessFactor: 0.53 });
 });
@@ -368,19 +377,14 @@ test("an Entity drawn with a Material file shows the Material as a card under it
   await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
   await s.run("selection.set", { entities: ["crate"] });
   expect(await s.names()).toEqual(
-    expect.arrayContaining([
-      "Transform",
-      "Mesh Renderer",
-      "hero.material.toml",
-      "Roughness Factor",
-    ]),
+    expect.arrayContaining(["Transform", "Mesh Renderer", "hero, Material", "Roughness Factor"]),
   );
   await s.type("Roughness Factor", "0.75");
   expect((await s.file()).params).toEqual({ metallicFactor: 0, roughnessFactor: 0.75 });
 
   // The Inspector follows the Assets again once they change after the Selection.
   await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
-  expect(await s.names()).toContain("plain.material.toml");
+  expect(await s.names()).toContain("plain, Material");
   expect(await s.names()).not.toContain("Transform");
 });
 
@@ -402,7 +406,7 @@ test("an Asset that is no Material shows its file and that there is nothing to e
   const s = await editing();
   await s.run("assets.select", { paths: ["models/crate.glb"] });
   expect(await s.names()).toEqual(
-    expect.arrayContaining(["crate.glb", "Nothing to edit in this kind of asset"]),
+    expect.arrayContaining(["crate, File", "Nothing to edit in this kind of asset"]),
   );
   // Opening a Material, as a double click in the Assets does, shows it in the Inspector.
   await s.run("assets.open", { path: "materials/hero.material.toml" });

@@ -1,4 +1,4 @@
-import type { Nullable, Optional } from "@icicle-engine/core";
+import { isAssetId, type Nullable, type Optional } from "@icicle-engine/core";
 import {
   type DesignTokens,
   elevationStyle,
@@ -22,6 +22,7 @@ import {
 import type { ContextKeys } from "../commands/when.ts";
 import { textStyle } from "../controls/controls.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
+import { fileOf, refPath } from "../paths.ts";
 import { rankCommands } from "./rank.ts";
 
 /** What the Palette reads and does outside itself. */
@@ -72,6 +73,8 @@ type Row =
       readonly kind: "item";
       readonly id: string;
       readonly label: string;
+      /** Its accessible name. */
+      readonly name: string;
       readonly positions: readonly number[];
       readonly icon?: Optional<IconName>;
       readonly keys?: Optional<string>;
@@ -148,6 +151,8 @@ export function createPalette(host: PaletteHost): Palette {
   let query = "";
   let highlight: Optional<string>;
   let error: Optional<(msg: Messages) => string>;
+  /** The item a Quick Pick resolved the query to. */
+  let resolved: Optional<QuickPickItem<unknown>>;
   /** The rows of the last build, which the keyboard moves through. */
   let shown: readonly Row[] = [];
 
@@ -164,6 +169,7 @@ export function createPalette(host: PaletteHost): Palette {
     query = typed;
     highlight = undefined;
     error = undefined;
+    resolved = undefined;
     // An input still shown from what was open keeps its node, so it takes no autoFocus again.
     host.focus(PALETTE_INPUT);
     host.rebuild();
@@ -234,15 +240,18 @@ export function createPalette(host: PaletteHost): Palette {
     const label = (l: string | ((m: Messages) => string)) => (typeof l === "string" ? l : l(msg));
     const matched = items.flatMap((item) => {
       const shownLabel = label(item.label);
-      const match = fuzzyMatch(typed, shownLabel);
+      const match =
+        fuzzyMatch(typed, shownLabel) ??
+        (item.matches?.(typed) ? { positions: [], score: Number.NEGATIVE_INFINITY } : undefined);
       if (!match) return [];
       const row: Item = {
         kind: "item",
         id: item.id,
         label: shownLabel,
+        name: item.name?.(msg) ?? shownLabel,
         positions: match.positions,
         icon: item.icon,
-        keys: item.keys,
+        keys: typeof item.keys === "function" ? item.keys(msg) : item.keys,
         disabled: item.disabledReason?.(msg),
         tooltip: item.tooltip?.(msg),
         value: item.value,
@@ -252,7 +261,9 @@ export function createPalette(host: PaletteHost): Palette {
       ];
     });
     if (typed.trim() !== "") {
-      return matched.sort((a, b) => b.score - a.score).map((m) => m.row);
+      if (matched.length === 0 && resolved) return pickRows([resolved], "", msg);
+      // Equal scores, such as of what was found by more than its label, keep their order.
+      return matched.sort((a, b) => b.score - a.score || 0).map((m) => m.row);
     }
     const out: Row[] = [];
     let group: Optional<string>;
@@ -275,12 +286,15 @@ export function createPalette(host: PaletteHost): Palette {
         kind: "item",
         id: prefix,
         label: `${prefix} ${title(msg)}`,
+        name: `${prefix} ${title(msg)}`,
         positions: [],
         value: { prefix },
       }));
     }
     const prefix = PREFIXES.find((p) => query.startsWith(p.prefix))?.prefix;
     if (prefix) return pickRows(host.prefixed(prefix), query.slice(1).trim(), msg);
+    // An Asset Id or a reference pasted where commands are searched.
+    if (isAssetId(fileOf(refPath(query.trim())))) return pickRows(host.prefixed("#"), query, msg);
     const ctx = host.registry.context("palette", true);
     const commands = host.registry
       .list()
@@ -302,6 +316,7 @@ export function createPalette(host: PaletteHost): Palette {
         kind: "item",
         id,
         label: entryOf(msg, command),
+        name: entryOf(msg, command),
         positions,
         icon: command.icon,
         keys: host.keysOf(command)[0],
@@ -359,7 +374,7 @@ export function createPalette(host: PaletteHost): Palette {
       return {
         key: r.id,
         role: "listitem",
-        name: r.label,
+        name: r.name,
         focusable: false,
         states: { selected: on, ...(disabled && { disabled }) },
         ...(r.tooltip !== undefined && {
@@ -406,7 +421,23 @@ export function createPalette(host: PaletteHost): Palette {
           },
           ...(right === undefined
             ? []
-            : [{ key: "keys", ...text(t.type.caption, right, t.color.text.tertiary) }]),
+            : [
+                {
+                  key: "keys",
+                  text: {
+                    content: right,
+                    style: textStyle(t.type.caption),
+                    maxLines: 1,
+                    overflow: "ellipsis-middle" as const,
+                  },
+                  style: {
+                    color: t.color.text.tertiary,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    maxWidth: "60%" as const,
+                  },
+                },
+              ]),
         ],
       };
     };
@@ -543,6 +574,16 @@ export function createPalette(host: PaletteHost): Palette {
                       query = value;
                       highlight = undefined;
                       if (open?.kind === "input") error = open.spec.validate?.(value);
+                      resolved = undefined;
+                      if (open?.kind === "quick-pick") {
+                        const { spec } = open;
+                        void spec.resolve?.(value).then((item) => {
+                          if (open?.kind !== "quick-pick" || open.spec !== spec || query !== value)
+                            return;
+                          resolved = item;
+                          host.rebuild();
+                        });
+                      }
                       host.reveal(0);
                       host.rebuild();
                     },

@@ -446,6 +446,8 @@ export function editorPlugin({
   const main = appSession(edited);
   const { undo } = main;
   const assets = createAssetCatalogue(main);
+  // Names and types of Assets show everywhere.
+  assets.onChanged(() => rebuild());
   /**
    * The Play App while playing. Only a cancel takes an edit of it back; asset files are main's, so
    * their writes go on main's Undo even then.
@@ -1001,7 +1003,7 @@ export function editorPlugin({
     rebuild: panelRebuild("inspector"),
     now,
     preferences,
-    sceneName: (msg) => sceneSession.view()?.scene(msg),
+    sceneName: (msg) => sceneSession.name(msg),
   });
   const timeline = createTimeline({
     main,
@@ -1034,6 +1036,7 @@ export function editorPlugin({
       surface,
       reverted: (field) => status((m) => m.inspector.reverted({ field })),
     }),
+    menus,
     surface,
     run: (id, source) => void registry.run(id, undefined, source, true),
     status,

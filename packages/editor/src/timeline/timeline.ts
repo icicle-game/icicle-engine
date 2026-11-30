@@ -118,9 +118,6 @@ type Gesture =
 
 const clipArgs = schema.object({ clip: schema.string() });
 
-/** A clip's short name: its `#` name's last part, or its file's name. */
-const clipName = (path: string) => baseName(path.slice(path.indexOf("#") + 1));
-
 /** The clip as a `.anim.toml` file holds it. */
 const fileJson = ({ duration, targetPaths, channels }: ClipData): JsonObject => ({
   duration,
@@ -158,6 +155,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       const read = await call("animation.clip_channels", { clip: ref });
       return { duration: read.duration, targetPaths: read.targetPaths, channels: read.channels };
     },
+    nameOf: options.assets.nameOf,
     encode: fileJson,
     toast: options.toast,
     rebuild,
@@ -174,7 +172,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
   });
   /** The Asset Path of a clip or Scene; empty when no file has it. */
   const pathOf = (ref: string) => options.assets.pathOf(ref) ?? "";
-  const nameOf = (ref: string) => clipName(pathOf(ref));
+  const nameOf = (ref: string) => options.assets.shown(ref).name;
+  const clipItems = (refs: readonly string[]) =>
+    options.assets.refItems(refs).map((item) => ({ ...item, value: { clip: item.value } }));
   /** The clip shown, as its document, and what it last showed, whose keys `selected` names. */
   let document: Optional<AssetDocument<ClipData>>;
   let seen: Optional<ClipData>;
@@ -632,8 +632,16 @@ export function createTimeline(options: TimelineOptions): Timeline {
         {
           key: "clip-picker",
           role: "button",
-          name: clip === undefined ? msg.timeline.clip : nameOf(clip),
-          tooltip: ctx.commandTooltip("timeline.pick-clip"),
+          name:
+            clip === undefined
+              ? msg.timeline.clip
+              : msg.assets.typed({ name: nameOf(clip), type: msg.timeline.clip }),
+          tooltip: {
+            ...ctx.commandTooltip("timeline.pick-clip"),
+            ...(clip !== undefined && {
+              data: [pathOf(clip), options.assets.shown(clip).id ?? ""].filter(Boolean),
+            }),
+          },
           style: {
             height: t.size.control,
             maxWidth: 220,
@@ -652,11 +660,17 @@ export function createTimeline(options: TimelineOptions): Timeline {
           },
           children: [
             {
+              ...icon(options.assets.lookOf(KIND).icon, t.size.iconSm),
+              key: "icon",
+              style: { flexShrink: 0, color: t.color.text.secondary },
+            },
+            {
               key: "name",
               style: { flexShrink: 1, minWidth: 0 },
               text: verbatim({
                 content: clip === undefined ? msg.timeline.clip : nameOf(clip),
                 style: textStyle(ctx.t.type.body),
+                overflow: "ellipsis-middle",
                 maxLines: 1,
               }),
             },
@@ -1040,12 +1054,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         ctx.quickPick({
           placeholder: (m) => m.commands.searchClips,
           ...(clip !== undefined && { activeId: clip }),
-          items: (target.kind === "player" ? target.clips : []).map((ref) => ({
-            id: ref,
-            label: nameOf(ref),
-            keys: pathOf(ref),
-            value: { clip: ref },
-          })),
+          items: clipItems(target.kind === "player" ? target.clips : []),
         }),
       run(_ctx, { clip: ref }: SchemaValue<typeof clipArgs>) {
         if (posed) void endPreview();
@@ -1068,7 +1077,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         const hash = path.indexOf("#");
         const file = hash < 0 ? path : path.slice(0, hash);
         const stem = options.assets.split(file)[0];
-        const base = hash < 0 ? stem : `${stem}-${nameOf(ref)}`;
+        const base = hash < 0 ? stem : `${stem}-${baseName(path.slice(hash + 1))}`;
         let written: Optional<string>;
         for (let n = 1; written === undefined && n < 100; n++) {
           const to = `${base}${n === 1 ? "" : `-${n}`}${animationClipSuffix}`;
@@ -1120,15 +1129,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
         needsStop() ??
         (target.kind === "player" ? undefined : (m: Messages) => m.timeline.noPlayerShown),
       async ask(ctx: CommandContext) {
-        const items = await options.assets.refsOf(KIND);
+        const refs = await options.assets.refsOf(KIND);
         return ctx.quickPick({
           placeholder: (m) => m.commands.searchClips,
-          items: items.map((ref) => ({
-            id: ref,
-            label: nameOf(ref),
-            keys: pathOf(ref),
-            value: { clip: ref },
-          })),
+          items: clipItems(refs),
         });
       },
       async run(ctx, { clip: ref }: SchemaValue<typeof clipArgs>) {

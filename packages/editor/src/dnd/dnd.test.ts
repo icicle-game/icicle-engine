@@ -180,7 +180,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
   });
   const state = await agent.call("editor.state");
   expect(state.toasts).toMatchObject([
-    { kind: "error", text: "Couldn't import “C# notes.txt”.", detail: "EACCES: permission denied" },
+    { kind: "error", text: "Couldn't import “C# notes”.", detail: "EACCES: permission denied" },
   ]);
   expect(state.focus.panel).toBe("viewport");
 });

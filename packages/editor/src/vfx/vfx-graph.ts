@@ -27,6 +27,7 @@ import {
 import type { AppSession } from "../app-session.ts";
 import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
 import type { AssetCatalogue } from "../assets/catalogue.ts";
+import { assetEntries } from "../assets/reference-menu.ts";
 import type { BuildContext } from "../build-context.ts";
 import type {
   CommandContext,
@@ -48,7 +49,7 @@ import { createFieldGestures } from "../fields/gesture.ts";
 import type { NumberSpec } from "../fields/number.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { assetText, baseName } from "../paths.ts";
+import type { Menus } from "../menus/menu.ts";
 import {
   boxed,
   clicked,
@@ -98,6 +99,7 @@ import {
 } from "./graph.ts";
 
 const PANEL = "vfx-graph";
+const KIND = "icicle.vfx";
 const CANVAS = "vfx-canvas";
 /** Screen pixels from a pin, or a wire, a press still takes it at. */
 const PIN_HIT = 8;
@@ -439,6 +441,7 @@ export interface VfxGraphOptions {
   readonly main: AppSession;
   readonly assets: AssetCatalogue;
   readonly fields: Fields;
+  readonly menus: Menus;
   readonly surface: () => Optional<UiSurface>;
   /** Runs an Editor Command, asking for its args when it has none. */
   readonly run: (id: string, source: CommandSource) => void;
@@ -462,18 +465,34 @@ export function createVfxGraph(options: VfxGraphOptions) {
   const { undo } = main;
   const documents = createAssetDocuments<JsonObject>({
     main,
-    kind: "icicle.vfx",
+    kind: KIND,
     extension: vfxSuffix,
     decode(info) {
       if (info.state !== "ready") throw new Error(info.error);
       return info.details as JsonObject;
     },
+    nameOf: options.assets.nameOf,
     encode: (doc) => doc,
     toast: options.toast,
     rebuild,
   });
-  options.assets.onChanged(documents.changed);
+  options.assets.onChanged((paths) => {
+    documents.changed(paths);
+    // An asset whose file moved is shown from where it is now, with its nodes where they were.
+    const path = openRef === undefined ? undefined : options.assets.pathOf(openRef);
+    if (!open || path === undefined) return;
+    if (path !== open.path && options.assets.paths.includes(path)) {
+      const view = views.get(open.path);
+      if (view) views.set(path, view);
+      places[path] = placesOf(open.path);
+      savePlaces();
+      open = documents.at(path);
+    }
+    openRef = options.assets.refOf(KIND, path);
+  });
   let open: Optional<AssetDocument<JsonObject>>;
+  /** The reference to the asset open. */
+  let openRef: Optional<string>;
   const views = new Map<string, View>();
   /** Where moved nodes stand, by asset path then node id. */
   let places: Record<string, Places> = {};
@@ -495,7 +514,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
   /** Forgets the open asset and reads where the Project's nodes were moved to. */
   async function opened() {
     void gestures.cancel();
-    open = undefined;
+    open = openRef = undefined;
     views.clear();
     selection = NO_SELECTION;
     selectedWire = undefined;
@@ -558,6 +577,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     if (open?.path === path) return;
     void gestures.cancel();
     open = documents.at(path);
+    openRef = options.assets.refOf(KIND, path);
     selection = NO_SELECTION;
     selectedWire = undefined;
     gesture = undefined;
@@ -898,6 +918,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     }
     const button = (spec: Parameters<typeof chromeButton>[1]) => chromeButton(t, spec);
     const path = open?.path ?? "";
+    const name = options.assets.nameOf(path);
     children.push({
       key: "tools",
       style: { position: "absolute", left: 8, top: 8, flexDirection: "row", gap: 4 },
@@ -905,12 +926,15 @@ export function createVfxGraph(options: VfxGraphOptions) {
         chromeGroup(t, "asset", msg.panels.vfxGraph, [
           button({
             key: "open",
-            name: baseName(path),
+            name: msg.assets.typed({ name, type: options.assets.lookOf(KIND).label(msg) }),
             icon: "vfx",
-            label: baseName(path),
+            label: name,
             verbatim: true,
             chevron: true,
-            tooltip: { ...ctx.commandTooltip("vfx.open"), description: path },
+            tooltip: {
+              ...ctx.commandTooltip("vfx.open"),
+              data: [path, options.assets.idOf(path)].filter((line) => line !== undefined),
+            },
             onClick: () => options.run("vfx.open", "button"),
           }),
           button({
@@ -1310,29 +1334,37 @@ export function createVfxGraph(options: VfxGraphOptions) {
       case "asset": {
         const { assets } = options;
         const ref = typeof value === "string" && value !== "" ? value : null;
-        const path = ref === null ? undefined : assets.pathOf(ref);
+        const kind = param.assetKind ?? "";
+        const asset = ref === null ? undefined : assets.shown(ref);
         const pick = onEdit<Nullable<string>>();
-        return fields.asset(ctx, {
+        const node = fields.asset(ctx, {
           key,
           label,
-          assetKind: param.assetKind ?? "",
+          assetKind: kind,
+          look: assets.lookOf(kind),
           value: ref,
-          text:
-            path !== undefined
-              ? assetText(path)
-              : ref
-                ? ctx.msg.inspector.missing
-                : ctx.msg.inspector.none,
+          asset,
           onEdit: pick,
+          async onPaste(text) {
+            const pasted = await assets.refFrom(kind, text);
+            if (pasted !== undefined) void pick({ phase: "set", apply: () => pasted });
+            else
+              options.status((m) =>
+                m.inspector.noSuchAsset({ type: assets.lookOf(kind).label(m) }),
+              );
+          },
           async onPick(anchor) {
             const from = registry?.context("button", true);
             if (!from) return;
-            const kind = param.assetKind ?? "";
             const picked = await assets.pick(from, kind, { current: ref, anchor });
             // The runtime reads an empty reference as none.
             if (picked !== undefined) void pick({ phase: "set", apply: () => picked ?? "" });
           },
         });
+        const entries = asset && ref !== null ? assetEntries(asset, ref) : [];
+        return entries.length > 0
+          ? { ...node, onRightClick: (e) => options.menus.context(entries, e) }
+          : node;
       }
     }
   }
@@ -1454,7 +1486,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
       tokens = ctx.t;
       const { msg } = ctx;
       if (!open) return empty(ctx, msg.vfx.noAsset, true);
-      const name = baseName(open.path);
+      const name = options.assets.nameOf(open.path);
       if (open.error !== undefined) {
         return empty(ctx, msg.vfx.cantOpen({ name }), true, open.error);
       }

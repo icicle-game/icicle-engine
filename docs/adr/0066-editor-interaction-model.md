@@ -303,7 +303,7 @@ ADR-0061 的 Play 三键在这里改动：F6 归 ADR-0062 的 Panel 间焦点循
   | Window | 每个 Panel 的 `panel.focus.<id>`（打勾表示已打开）— Layout ▸（预设与 Named Layout、`layout.save-as`、`layout.reset`、`layout.delete`）、`dock.toggle-maximize` |
   | Help | `palette.open`、`keymap.open`（还没有可打开的文档，也没有可显示的版本号，所以没有 `help.docs` 与 `help.about`：菜单里不放哑按钮） |
 
-- **右键菜单内容**（都是命令；不可用的照样列出并给原因）：Hierarchy 行：Create ▸、`entity.rename`、`entity.duplicate`、`entity.delete` — `entity.copy`、`entity.paste`、`entity.paste-as-child` — `entity.move-to`、`entity.unparent` — `viewport.frame-selection` — `entity.copy-scene-id`；Hierarchy 空白处：Create ▸、`entity.paste`。Assets 项：`assets.open`、`assets.place`、`assets.reveal` — `assets.rename`、`assets.duplicate`、`assets.delete` — `assets.copy-path`；Assets 空白处：`assets.import`、`assets.new-folder`、New ▸、`assets.reveal`。Inspector 组件卡片头（右键与 `⋯` 相同）：`inspector.reset-component`、`inspector.copy-component`、`inspector.paste-component-values`、`inspector.remove-component`（Entity 的 Component 没有次序，所以没有上移、下移）。Inspector 字段：`inspector.reset-value`、`inspector.copy-value`、`inspector.paste-value`、`inspector.copy-field-path`。标签：`dock.close-tab`、`dock.close-other-tabs`、`dock.toggle-maximize`、`panel.move-to`。Console 行：`console.copy`、`console.copy-all`、`console.clear`。
+- **右键菜单内容**（都是命令；不可用的照样列出并给原因）：Hierarchy 行：Create ▸、`entity.rename`、`entity.duplicate`、`entity.delete` — `entity.copy`、`entity.paste`、`entity.paste-as-child` — `entity.move-to`、`entity.unparent` — `viewport.frame-selection` — `entity.copy-scene-id`；Hierarchy 空白处：Create ▸、`entity.paste`。Assets 项：`assets.open`、`assets.place`、`assets.reveal` — `assets.rename`、`assets.duplicate`、`assets.delete` — `assets.copy-id`、`assets.copy-reference`、`assets.copy-path`；Assets 空白处：`assets.import`、`assets.new-folder`、New ▸、`assets.reveal`。Inspector 组件卡片头（右键与 `⋯` 相同）：`inspector.reset-component`、`inspector.copy-component`、`inspector.paste-component-values`、`inspector.remove-component`（Entity 的 Component 没有次序，所以没有上移、下移）。Inspector 字段：`inspector.reset-value`、`inspector.copy-value`、`inspector.paste-value`、`inspector.copy-field-path`；资产字段有值时以三个 `assets.copy-*` 代替 `inspector.copy-value`。标签：`dock.close-tab`、`dock.close-other-tabs`、`dock.toggle-maximize`、`panel.move-to`。Console 行：`console.copy`、`console.copy-all`、`console.clear`。
 
 ## 拖放
 
@@ -341,7 +341,7 @@ ADR-0062 给了机制（4 px 阈值、JSON 负载、`accept` / `onDrop`、`drag`
 
   唯一名在重名时依次加 `-2`、`-3`。落下后 Viewport 获得焦点、新 Entity 成为 Selection。
 - **资产拖进 Hierarchy**：同一张表，位置为原点；落在行中间区 = 成为它的子项（局部变换为单位），落在行间 = 插在那个位置。
-- **资产拖进字段**：资产引用字段只接受与字段 kind（`asset("icicle.mesh")`）相同的资产，整个字段画拖放目标态；落下是一次 `world.apply` 的 `mutate`。拖到 Inspector 的非字段区域不接受。VFX Graph 的资产字段同此。
+- **资产拖进字段**：资产引用字段只接受与字段 kind（`asset("icicle.mesh")`）相同的资产，整个字段画拖放目标态；落下是一次 `world.apply` 的 `mutate`。拖到 Inspector 的非字段区域不接受。VFX Graph 的资产字段同此。焦点在资产字段上按 Ctrl+V（或 `inspector.paste-value`）粘贴 Asset Id、Asset Reference 或 Asset Path 同样写入，写入的总是 id 引用；不是这种资产的文字不写入，状态栏说明。
 - **系统文件拖入**：GLFW 只在落下那一刻给出路径，没有悬停过程，所以没有落点反馈。落在 Assets 上 = 导入到它当前的文件夹；落在其他地方 = 导入到 Assets 当前文件夹，若落在视口上，导入完成后按 Drop Recipe 放到落点。导入经新的 Host Method `host.import_files`（见"新增协议能力"），进度在状态栏的后台任务项（ADR-0061），失败用 Toast。
 
 **重新停靠标签**：越过 4 px 后标签离开标签条，预览是标签本身的胶囊。悬停在任何岛上显示 5 个落区（ADR-0061）：上下左右四个边区各占岛该方向尺寸的 25%（限制在 40–120 px），中间是"并入标签"；悬停在标签条上显示标签间的竖插入线；Dock 外沿 24 px 内是根级拆分（整列或整行）。预览画"落下后这块会占的矩形"（`accent.muted` + 1 px `accent.base`），换落区时以 `motion.layout` 滑过去；放下后组的最小尺寸塞不下就不接受。Viewport 标签照样能拖，只是不能关闭（ADR-0061）。
@@ -433,7 +433,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 **先就地，再状态栏，最后才 Toast。** 成功的直接操作不发消息——值变了、轮廓出现了，那就是反馈。
 
 1. **就地**：默认。改值、选择、落下、切换都以界面自身的变化为准。
-2. **状态栏回执**（ADR-0061 第 2 项）：效果在屏幕上看不见的命令写一条过去时回执（ADR-0063：`Saved main.scene.toml`、`Copied 3 entities`、`Undid Move`、`Theme: Basalt`）。显示 4 s（`delay.statusReceipt`），新的替换旧的，之后回到显示最新一条警告或错误日志；只做 `motion.hover` 的淡入淡出。耗时超过 300 ms 的命令在后台任务项显示进度（`Importing 3 of 12`，ADR-0061），不弹模态框、不转圈。
+2. **状态栏回执**（ADR-0061 第 2 项）：效果在屏幕上看不见的命令写一条过去时回执（ADR-0063：`Saved main`、`Copied 3 entities`、`Undid Move`、`Theme: Basalt`）。显示 4 s（`delay.statusReceipt`），新的替换旧的，之后回到显示最新一条警告或错误日志；只做 `motion.hover` 的淡入淡出。耗时超过 300 ms 的命令在后台任务项显示进度（`Importing 3 of 12`，ADR-0061），不弹模态框、不转圈。
 3. **Toast**：只用于（a）用户发起的操作失败（保存、导入、撤销冲突）；（b）用户必须知道的后台结果（导入有失败）；（c）ADR-0060 / ADR-0063 规定的回退提示（主题文件坏了、语言偏好非法）；（d）需要用户选择的事（`Force Undo`）。游戏自己的日志从不弹 Toast，只进 Console 与状态栏计数。
    - **位置**：Dock 区右下角，距右边 12、距状态栏 12（`x = W − 4 − 12 − 360`，底边 `H − 24 − 12`），新的在下、旧的往上推，间隔 8。
    - **外观**：宽 360，`surface.overlay`、`radius.md`、`elevation.mid`、1 px `border.default`、内边距 12；左侧 16 的状态图标（`status.*` 色），`text`（ADR-0063，`type.body` `text.primary`），`detail`（原样数据，`text.secondary`，最多 3 行）；最多两个动作（文字按钮，就是 Editor Command）；右上角 16 的关闭按钮。

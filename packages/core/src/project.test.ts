@@ -132,8 +132,8 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
       ["levels/one.scene.toml", id],
     ]),
   });
-  expect(moved.startScene()).toBe("assets/levels/one.scene.toml");
-  expect(moved.info).toEqual({
+  expect(await moved.startScene()).toBe("assets/levels/one.scene.toml");
+  expect(await moved.info()).toEqual({
     ...moved.manifest,
     startScenePath: "assets/levels/one.scene.toml",
   });
@@ -144,8 +144,8 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
       "baked/manifest.json": assetManifest({ "x.scene.toml": "aa.bin" }, { "x.scene.toml": id }),
     }),
   );
-  expect(baked.startScene()).toBe("assets/x.scene.toml");
-  expect(baked.sceneFile(baked.startScene() as string)).toBe("baked/aa.bin");
+  expect(await baked.startScene()).toBe("assets/x.scene.toml");
+  expect(baked.sceneFile((await baked.startScene()) as string)).toBe("baked/aa.bin");
   for (const held of [
     [],
     [
@@ -154,8 +154,8 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
     ],
   ] as [string, string][][]) {
     const lost = await openProject("/p", filesOf(files), { ids: ids(held) });
-    expect(lost.info).not.toHaveProperty("startScenePath");
-    expect(() => lost.startScene()).toThrow(
+    expect(await lost.info()).not.toHaveProperty("startScenePath");
+    await expect(lost.startScene()).rejects.toThrow(
       expect.objectContaining({
         kind: "icicle.invalid_input",
         message: expect.stringContaining(`icicle.scene:${id}`),
@@ -164,9 +164,9 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
   }
   const { startScene: _, ...none } = manifest;
   const without = await openProject("/p", filesOf({ "icicle.toml": projectText(none) }));
-  expect(without.startScene()).toBeUndefined();
+  expect(await without.startScene()).toBeUndefined();
   const byPath = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
-  expect(byPath.startScene()).toBe("assets/scenes/main.scene.toml");
+  expect(await byPath.startScene()).toBe("assets/scenes/main.scene.toml");
 });
 
 test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {

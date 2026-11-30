@@ -133,7 +133,7 @@ theme = "glacier"
 **标点**：完整句子（空状态、Toast、对话框正文）以句号结尾；标签、标题、Tooltip、占位文字、状态栏不加句号。不用感叹号；不写 "please"、"successfully"、"Oops"、"Something went wrong"、"Error:"、"Failed to"。可用缩约形（couldn't、isn't），标题里不用。引用用户给的名字用弯引号 `“Default”`；并列信息用前后带空格的 `·`（`60 fps · 16.6 ms`）；补充说明用前后带空格的 em dash（`No selection — showing scene settings`）；尺寸用 `×` 且不加空格（`1920×1080`）。占位文字写"动词 + 搜索对象"（`Filter entities`、`Search commands`），不加省略号。空状态是 "No <things> <context>." 加最多两个 Command 链接，不写 "press" 或 "click"，快捷键放括号里（`… or create an entity (Ctrl+N)`）。确认框按钮写具体动词（`Delete Theme`、`Discard Changes`），不用 `OK` / `Yes` / `No`，取消一律 `Cancel`。操作回执用过去时、不加句号（`Saved main.scene.toml`），进度用 `Importing 3 of 12`。
 
 **错误消息 = 发生了什么 + 怎么办**：
-1. 标题句：用户的动作失败写 `Couldn't <动词> <对象>.`（"Couldn't save “main.scene.toml”."）；状态不对写 `<对象> <is/has> <问题>.`（"“fjord” has 2 errors."）。
+1. 标题句：用户的动作失败写 `Couldn't <动词> <对象>.`（"Couldn't save “main”."）；状态不对写 `<对象> <is/has> <问题>.`（"“fjord” has 2 errors."）。
 2. 第二句（只在用户确实能做点什么时）：祈使句说怎么办（"Check that the folder is writable."），或者给最多两个动作按钮，动作就是 Editor Command（`Retry`、`Open Themes Folder`）。
 3. `detail`：引擎或协议的原始 `message`，原样附在下面。
 不写堆栈，不只给错误码，不责怪用户（不写 "You entered an invalid …"，写 "Snap step must be greater than 0."）。
@@ -143,7 +143,7 @@ theme = "glacier"
 - 可编辑的数值字段（Inspector、Settings 输入框）是数据，与语言无关：不分组、小数点固定 `.`、按字段精度取最短表示，输入也只认 `.`。
 - 时间：Play 状态标签 `mm:ss.t`（`00:12.4`）；七天内的相对时间用 `Intl.RelativeTimeFormat(locale, { style: "narrow" })`（`2h ago`、`2小时前`），更早的用 `Intl.DateTimeFormat(locale, { dateStyle: "medium" })`。列表用 `Intl.ListFormat`。
 
-**zh-CN 文风**（写在 zh-CN `index.ts` 文件头）：句内用全角标点（，。：；“”），省略号用单个 `…`；汉字与拉丁字母、数字之间留一个半角空格，全角标点两侧不留；命令标题是动宾结构（"保存场景"），按钮 2–4 字；不用"请""您""点击"，必须称呼时用"你"；不用感叹号；复数只写 `other`；错误同样是"发生了什么 + 怎么办"（"无法保存“main.scene.toml”。检查该文件夹是否可写。"）；快捷键键名、单位符号、Component 类型名与字段名不译。
+**zh-CN 文风**（写在 zh-CN `index.ts` 文件头）：句内用全角标点（，。：；“”），省略号用单个 `…`；汉字与拉丁字母、数字之间留一个半角空格，全角标点两侧不留；命令标题是动宾结构（"保存场景"），按钮 2–4 字；不用"请""您""点击"，必须称呼时用"你"；不用感叹号；复数只写 `other`；错误同样是"发生了什么 + 怎么办"（"无法保存“main”。检查该文件夹是否可写。"）；快捷键键名、单位符号、Component 类型名与字段名不译。
 
 ## 术语
 

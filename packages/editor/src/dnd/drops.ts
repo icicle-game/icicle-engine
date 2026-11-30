@@ -63,6 +63,8 @@ export interface Hit {
 
 export function createDrops(options: DropOptions): Drops {
   const { call } = options;
+  /** A system file's name without its ending. */
+  const nameOf = (path: string) => options.assets.split(baseName(path))[0];
 
   /** Imports `paths` into `folder`, the Assets folder by default; the Asset Paths of the copies. */
   async function importFiles(paths: readonly string[], folder?: string): Promise<string[]> {
@@ -77,7 +79,7 @@ export function createDrops(options: DropOptions): Drops {
         options.toast({ kind: "error", text: (m) => m.dnd.importUnsupported });
         return [];
       }
-      const name = baseName(paths[0] ?? "");
+      const name = nameOf(paths[0] ?? "");
       options.toast({
         kind: "error",
         text: (m) => m.dnd.importFailed({ name }),
@@ -86,7 +88,7 @@ export function createDrops(options: DropOptions): Drops {
       return [];
     }
     for (const { source, error } of answer.failed) {
-      const name = baseName(source);
+      const name = nameOf(source);
       options.toast({ kind: "error", text: (m) => m.dnd.importFailed({ name }), detail: error });
     }
     const n = answer.imported.length;

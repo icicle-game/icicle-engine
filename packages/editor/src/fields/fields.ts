@@ -24,6 +24,8 @@ import {
   type UiSurface,
   type UiText,
 } from "@icicle-engine/ui";
+import type { ShownAsset } from "../assets/catalogue.ts";
+import type { KindLook } from "../assets/looks.ts";
 import type { BuildContext } from "../build-context.ts";
 import { textStyle } from "../controls/controls.ts";
 import { assetsOf } from "../dnd/payloads.ts";
@@ -98,14 +100,17 @@ export interface ColorFieldSpec extends FieldSpec<UiColor> {
 
 /** A reference to an Asset, `null` for none; a press opens the picker, and it takes a dragged Asset. */
 export interface AssetFieldSpec extends FieldSpec<Nullable<string>> {
-  /** The Asset Kind it refers to. */
+  /** The Asset Kind it refers to, and how that is shown. */
   readonly assetKind: string;
-  /** How the reference reads, such as `mascot.glb › Mascot`; what stands for none otherwise. */
-  readonly text: string;
+  readonly look: KindLook;
+  /** What the reference names; none when there is none. */
+  readonly asset: Optional<ShownAsset>;
   /** The Asset's Thumbnail, once drawn, shown before its text. */
   readonly thumbnail?: Optional<UiImageSource>;
   /** Asks for an Asset; `from` is the id of the button pressed, which its Quick Pick opens below. */
   readonly onPick: (from: string) => void;
+  /** Takes pasted text while the field has the focus; none where a Shortcut does. */
+  readonly onPaste?: Optional<(text: string) => void>;
 }
 
 export interface SliderFieldSpec extends FieldSpec<number> {
@@ -131,6 +136,10 @@ const DASH = "—";
 const AXES = ["X", "Y", "Z", "W"] as const;
 const LABEL_WIDTH = 100;
 const RESET_SLOT = 16;
+/** The width of a reference field's color of its type. */
+const STRIPE = 3;
+/** The least of a folder a reference field tells. */
+const FOLDER = 36;
 /** The narrowest a vector component gets before the row puts its label above. */
 const MIN_COMPONENT = 56;
 
@@ -1417,7 +1426,21 @@ export function createFields(options: {
 
     asset(ctx, spec) {
       const { t, msg } = ctx;
-      const none = spec.value === null;
+      const { look, onPaste } = spec;
+      const asset = spec.value === MIXED ? undefined : spec.asset;
+      const missing = asset?.missing === true;
+      const type = (asset?.look ?? look).label(msg);
+      const shown = asset?.name ?? (spec.value === MIXED ? DASH : msg.inspector.none);
+      const color = spec.disabled
+        ? t.color.text.disabled
+        : missing
+          ? t.color.status.danger
+          : asset === undefined
+            ? t.color.text.tertiary
+            : same(spec.value, spec.default)
+              ? t.color.text.secondary
+              : t.color.text.primary;
+      const folder = asset?.folder?.(msg);
       /** A reference to the first dragged Asset of the field's kind. */
       const dragged = (payload: UiDragPayload) => {
         const assets = assetsOf(payload);
@@ -1446,12 +1469,31 @@ export function createFields(options: {
           {
             key: "asset",
             role: "button",
-            name: spec.label,
+            name: msg.fields.reference({
+              label: spec.label,
+              asset: msg.assets.typed({
+                name: missing ? msg.inspector.missingAsset({ id: shown }) : shown,
+                type,
+              }),
+            }),
             states: { disabled: spec.disabled !== undefined },
-            tooltip: spec.disabled
-              ? { title: spec.label, reason: spec.disabled }
-              : { title: msg.inspector.pickAsset },
-            style: { ...inputStyle(ctx), padding: [0, 4, 0, 8] },
+            tooltip: {
+              title: missing ? msg.inspector.missing : (asset?.name ?? msg.inspector.pickAsset),
+              description: type,
+              ...(asset && {
+                data:
+                  asset.path === undefined && typeof spec.value === "string"
+                    ? [spec.value]
+                    : [asset.path, asset.id].filter((line) => line !== undefined),
+              }),
+              ...(spec.disabled !== undefined && { reason: spec.disabled }),
+            },
+            style: {
+              ...inputStyle(ctx),
+              position: "relative",
+              padding: [0, 4, 0, 8 + STRIPE],
+              overflow: "clip",
+            },
             variants: {
               hover: hoverBorder(ctx),
               focusVisible: ring(ctx),
@@ -1462,8 +1504,30 @@ export function createFields(options: {
             },
             onClick: (e) => !spec.disabled && spec.onPick(e.nodeId),
             ...(!spec.disabled && { drop }),
+            ...(!spec.disabled &&
+              onPaste && {
+                onKeyDown(e: UiKeyEvent) {
+                  if (e.chord !== "Ctrl+V") return;
+                  e.stop();
+                  void options
+                    .surface()
+                    ?.paste()
+                    .then((text) => onPaste(text));
+                },
+              }),
             children: [
-              ...(spec.thumbnail && spec.value !== MIXED
+              {
+                key: "stripe",
+                style: {
+                  position: "absolute",
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: STRIPE,
+                  background: t.color.assetType[look.hue],
+                },
+              },
+              ...(spec.thumbnail && asset
                 ? [
                     {
                       key: "thumbnail",
@@ -1473,19 +1537,67 @@ export function createFields(options: {
                   ]
                 : []),
               {
-                key: "text",
-                text: say(ctx, "body", spec.value === MIXED ? DASH : spec.text),
+                ...icon((asset?.look ?? look).icon, t.size.iconSm),
+                key: "icon",
+                style: {
+                  flexShrink: 0,
+                  color: missing ? t.color.status.danger : t.color.text.tertiary,
+                },
+              },
+              ...(missing
+                ? [
+                    {
+                      key: "missing",
+                      text: { content: msg.inspector.missing, style: textStyle(t.type.caption) },
+                      style: { flexShrink: 0, color },
+                    },
+                  ]
+                : []),
+              {
+                key: "names",
+                // One line tall: the folder wraps out of sight where less than a few letters of it fit.
                 style: {
                   flexGrow: 1,
+                  flexShrink: 1,
+                  flexBasis: 0,
                   minWidth: 0,
-                  color: spec.disabled
-                    ? t.color.text.disabled
-                    : none || spec.value === MIXED
-                      ? t.color.text.tertiary
-                      : same(spec.value, spec.default)
-                        ? t.color.text.secondary
-                        : t.color.text.primary,
+                  height: t.type.body.lineHeight,
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 6,
+                  overflow: "clip",
                 },
+                children: [
+                  {
+                    key: "text",
+                    text: {
+                      ...say(ctx, missing ? "caption" : "body", shown),
+                      overflow: "ellipsis-middle",
+                      maxLines: 1,
+                    },
+                    style: { maxWidth: "100%", flexShrink: 1, minWidth: 0, color },
+                  },
+                  ...(folder === undefined
+                    ? []
+                    : [
+                        {
+                          key: "folder",
+                          text: {
+                            ...say(ctx, "caption", folder),
+                            overflow: "ellipsis" as const,
+                            maxLines: 1,
+                          },
+                          style: {
+                            flexGrow: 1,
+                            flexBasis: FOLDER,
+                            minWidth: 0,
+                            height: t.type.body.lineHeight,
+                            color: t.color.text.tertiary,
+                          },
+                        },
+                      ]),
+                ],
               },
               {
                 ...icon("pick-entity", t.size.iconSm),

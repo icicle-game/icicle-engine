@@ -96,6 +96,7 @@ async function documents() {
       const { hidden: _, ...doc } = json as JsonObject;
       return doc;
     },
+    nameOf: (path) => path.replace(/^.*\/|\..*$/g, ""),
     encode: (doc) => doc,
     toast: (t) => void toasts.push(t),
     rebuild: () => {},
@@ -328,7 +329,7 @@ test("a write over a change not seen yet conflicts: it tells so, and shows what 
   expect(await file()).toEqual({ n: 9 });
   expect(hero).toMatchObject({ doc: { n: 9 }, state: "failed" });
   expect(toasts.map((t) => [t.text(enUS), t.detail])).toEqual([
-    ["Couldn't save “hero.game.thing.toml”.", '"hero.game.thing.toml" changed since this edit.'],
+    ["Couldn't save “hero”.", '"hero.game.thing.toml" changed since this edit.'],
   ]);
   expect(main.undo.depth).toBe(0);
   await commit(4);

@@ -146,7 +146,7 @@ test("the Timeline shows each channel of the selected entity's clip as a track n
   const editor = await timeline();
   const tracks = (await editor.nodes()).filter((n) => n.role === "listitem");
   expect(tracks.map((n) => n.name)).toEqual(["Hips · translation"]);
-  expect(await names(editor)).toContain("moves.anim.toml");
+  expect(await names(editor)).toContain("moves, Animation Clip");
 });
 
 test("pressing and dragging on the ruler previews the pose at the frame under the pointer, and never writes the World's Scene", async () => {
@@ -310,7 +310,7 @@ test("while playing a runtime Entity selected by its Entity Id shows its own cli
   const { entity } = await game.call("world.spawn_entity", { components: player });
   await editor.run("selection.set", { entities: [`#${entity}`] });
   await settle(editor, 4);
-  expect(await names(editor)).toContain("walk.clip");
+  expect(await names(editor)).toContain("walk, Animation Clip");
 
   // main's, which the Editor does not show.
   let bare = 0;
@@ -382,7 +382,7 @@ test("an imported clip is read-only until Make Editable copies it to a .anim.tom
   expect(await slots()).toBe(
     (await editor.main.call("asset.info", { ref: "icicle.animationClip:walk.anim.toml" })).ref,
   );
-  expect(await names(editor)).toContain("walk.anim.toml");
+  expect(await names(editor)).toContain("walk, Animation Clip");
   await editor.run("edit.undo");
   expect(await slots()).toBe(IMPORTED);
 });
@@ -392,7 +392,7 @@ test("Make Editable numbers a name that is taken, and tells at once why a file c
   await editor.main.call("asset.write", { path: "walk.anim.toml", json: { channels: [] } });
   await editor.run("timeline.make-editable");
   await settle(editor);
-  expect(await names(editor)).toContain("walk-2.anim.toml");
+  expect(await names(editor)).toContain("walk-2, Animation Clip");
 
   let writes = 0;
   const refused = await timeline(IMPORTED, true, {
@@ -449,9 +449,11 @@ test("Choose Animation Clip shows another clip, an imported one read-only with M
   const editor = await timeline();
   await editor.run("timeline.pick-clip", { clip: IMPORTED });
   await settle(editor);
-  expect(await names(editor)).toEqual(expect.arrayContaining(["walk.clip", "Make Clip Editable"]));
+  expect(await names(editor)).toEqual(
+    expect.arrayContaining(["walk, Animation Clip", "Make Clip Editable"]),
+  );
   const tracks = (await editor.nodes()).filter((n) => n.role === "listitem");
-  expect(tracks.map((n) => n.name)).toEqual(["#" + HIPS + " · translation"]);
+  expect(tracks.map((n) => n.name)).toEqual([`#${HIPS} · translation`]);
 });
 
 test("a Timeline focused while its clip loads has the keys once it shows", async () => {
@@ -491,7 +493,7 @@ test("a clip another client gives the Animation Player shows without the Selecti
     ],
   });
   await settle(editor);
-  expect(await names(editor)).toContain("walk.clip");
+  expect(await names(editor)).toContain("walk, Animation Clip");
 });
 
 /** Another client's edit of the clip's file: its middle key `at`. */
@@ -526,9 +528,7 @@ test("a key let go over what another client wrote meanwhile tells so, shows that
   await input(editor, pointer("up", end));
   await settle(editor);
   expect(await fileTimes(editor)).toEqual([0, 0.5, 2]);
-  expect((await editor.state()).toasts.map((t) => t.text)).toEqual([
-    "Couldn't save “moves.anim.toml”.",
-  ]);
+  expect((await editor.state()).toasts.map((t) => t.text)).toEqual(["Couldn't save “moves”."]);
   expect((await editor.state()).undo.depth).toBe(0);
   expect(await editor.main.call("asset.info", { ref: AUTHORED })).not.toHaveProperty("previewed");
   const key = await at(editor, 0.5);
@@ -593,5 +593,5 @@ test("Assign Clip lists every Animation Clip of the Project by its name", async 
   const listed = (await editor.nodes()).filter(
     (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
   );
-  expect(listed.map((n) => n.name)).toEqual(["moves.anim.toml"]);
+  expect(listed.map((n) => n.name)).toEqual(["moves, Animation Clip"]);
 });

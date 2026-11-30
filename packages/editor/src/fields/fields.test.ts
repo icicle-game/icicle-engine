@@ -15,10 +15,12 @@ import {
   UiTree,
 } from "@icicle-engine/ui";
 import { describe, expect, test } from "vitest";
+import type { ShownAsset } from "../assets/catalogue.ts";
+import { kindLook } from "../assets/looks.ts";
 import type { BuildContext } from "../build-context.ts";
 import { formatters } from "../i18n/format.ts";
 import { catalog } from "../i18n/locale.ts";
-import { createFields, type FieldEdit, type Fields, MIXED } from "./fields.ts";
+import { type AssetFieldSpec, createFields, type FieldEdit, type Fields, MIXED } from "./fields.ts";
 
 const t = resolveDesignTokens({
   theme: builtinTheme("glacier") as ThemeDefinition,
@@ -404,23 +406,87 @@ describe("vector field", () => {
 });
 
 describe("asset field", () => {
+  const look = kindLook("icicle.mesh", { icon: "mesh", hue: "mesh" });
+  const cube: ShownAsset = {
+    name: "mascot › Mascot",
+    kind: "icicle.mesh",
+    look,
+    path: "models/mascot.glb#mesh/Mascot",
+    id: "mascat1aaa",
+    missing: false,
+  };
+  const field = (asset: Optional<ShownAsset>, more: Partial<AssetFieldSpec> = {}, width = 320) =>
+    setup(
+      (f) =>
+        f.asset(ctx, {
+          key: "mesh",
+          assetKind: "icicle.mesh",
+          look,
+          label: "Mesh",
+          value: asset ? "icicle.mesh:mascat1aaa#mesh/Mascot" : null,
+          asset,
+          onEdit: () => {},
+          onPick: () => {},
+          ...more,
+        }),
+      width,
+    );
+  const button = (s: ReturnType<typeof field>) =>
+    s.all().find((e) => e.key === "asset") as LaidOutUiNode;
+  const texts = (s: ReturnType<typeof field>) =>
+    s.all().flatMap((e) => (e.id.includes("/asset/") && e.node.text ? [e.node.text.content] : []));
+
+  test("a reference reads as its name behind its type's icon and the color of the field's type, its path and Asset Id in the Tooltip", () => {
+    const s = field(cube);
+    expect(texts(s)).toEqual(["mascot › Mascot"]);
+    expect(s.all().find((e) => e.key === "icon")?.node.icon?.name).toBe("mesh");
+    expect(s.all().find((e) => e.key === "stripe")?.node.style?.background).toEqual(
+      t.color.assetType.mesh,
+    );
+    expect(button(s).node).toMatchObject({
+      name: "Mesh: mascot › Mascot, Mesh",
+      tooltip: {
+        title: "mascot › Mascot",
+        description: "Mesh",
+        data: ["models/mascot.glb#mesh/Mascot", "mascat1aaa"],
+      },
+    });
+    // None is of the field's type too.
+    expect(button(field(undefined)).node.name).toBe("Mesh: None, Mesh");
+  });
+
+  test("one another Asset of its kind is named like tells its folder too", () => {
+    const s = field({ ...cube, folder: () => "models" });
+    expect(texts(s)).toEqual(["mascot › Mascot", "models"]);
+  });
+
+  test("a reference no file has reads Missing and its Asset Id, as an error", () => {
+    const s = field({ ...cube, name: "mascat1aaa", path: undefined, missing: true });
+    expect(texts(s)).toEqual(["Missing", "mascat1aaa"]);
+    expect(button(s).node.name).toBe("Mesh: Missing mascat1aaa, Mesh");
+    for (const key of ["icon", "missing", "text"]) {
+      const shown = s.all().find((e) => e.key === key && e.id.includes("/asset/"));
+      expect(shown?.node.style?.color, key).toEqual(t.color.status.danger);
+    }
+  });
+
+  test("Ctrl+V pastes into the focused field where no Shortcut does", async () => {
+    const pasted: string[] = [];
+    const s = field(cube, { onPaste: (text) => void pasted.push(text) });
+    s.surface.copy("mascat1aaa");
+    s.surface.focus(button(s).id);
+    s.key("v", InputModifier.Control);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pasted).toEqual(["mascat1aaa"]);
+  });
+
   test("in a narrow Panel a long reference is cut short and its row keeps the field row height", () => {
     for (const width of [320, 292]) {
-      const s = setup(
-        (f) =>
-          f.asset(ctx, {
-            key: "mesh",
-            assetKind: "icicle.mesh",
-            label: "Mesh",
-            value: "icicle.mesh:models/mascot.glb#mesh/Mascot",
-            text: "mascot.glb › Mascot",
-            onEdit: () => {},
-            onPick: () => {},
-          }),
-        width,
-      );
-      const row = s.all().find((e) => e.key === "row") as LaidOutUiNode;
-      expect(row.height, `${width}`).toBe(t.size.fieldRow);
+      for (const asset of [cube, { ...cube, folder: () => "a/long/folder/of/models" }]) {
+        const s = field(asset, {}, width);
+        const row = s.all().find((e) => e.key === "row") as LaidOutUiNode;
+        expect(row.height, `${width}`).toBe(t.size.fieldRow);
+      }
     }
   });
 });

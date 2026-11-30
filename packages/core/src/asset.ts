@@ -512,6 +512,8 @@ export interface AssetStore extends Assets {
   refreshIds(): Promise<void>;
   /** A random Asset Id no file has. */
   newId(): string;
+  /** Takes where the Project's last editing session saw each id, so a copy made since is told from its original. */
+  recallIds(): Promise<void>;
   /** In an editing session, gives the files their ids as it opens, then as they change. */
   startIds(): Promise<void>;
   /** The Handle of a requested reference, including released Assets. Validates as `canonical` does. */
@@ -1501,6 +1503,7 @@ export function createAssets(
     },
     takesId,
     assignIds: assign,
+    recallIds,
     startIds: () => (host.assignIds ? tendIds() : Promise.resolve()),
     refreshIds,
     newId: () => newAssetId((id) => index().knows(id), host.random),

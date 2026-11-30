@@ -705,7 +705,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const methods = hostMethods({
     ...nativeWindow,
     apps,
-    project: () => opened().info,
+    project: () => opened().info(),
     async importFiles(params) {
       const { root: projectRoot, manifest } = opened();
       const main = table.get("main")?.app;

@@ -1,5 +1,7 @@
 import {
+  endsIn,
   InputModifier,
+  importSettingsSuffix,
   type JsonValue,
   materialSuffix,
   type Nullable,
@@ -34,7 +36,7 @@ import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { EDITED_APP, type Panel } from "../panels.ts";
 import { baseName, fileOf, folderOf } from "../paths.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
-import type { AssetCatalogue } from "./catalogue.ts";
+import type { AssetCatalogue, ShownAsset } from "./catalogue.ts";
 import { type AssetEntry, type AssetOrder, entriesIn, typesIn } from "./entries.ts";
 import { createThumbnails, thumbnailRef } from "./thumbnails.ts";
 
@@ -86,6 +88,7 @@ const filterArgs = schema.object({
   text: schema.optional(schema.string()),
   types: schema.optional(schema.array(schema.string())),
 });
+const refArgs = schema.object({ ref: schema.optional(schema.string()) });
 const nameArgs = schema.object({ name: schema.optional(schema.string()) });
 const moveArgs = schema.object({ paths: schema.array(schema.string()), folder: schema.string() });
 const importArgs = schema.object({ paths: schema.array(schema.string()) });
@@ -223,8 +226,28 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     const placed = chosen.map((e) =>
       e.folder ? e : (assets.assetOf(e.path) ?? { kind: e.kind, path: e.path }),
     );
-    return assetsPayload({ paths: placed.map((p) => p.path), kinds: placed.map((p) => p.kind) });
+    return assetsPayload(
+      { paths: placed.map((p) => p.path), kinds: placed.map((p) => p.kind) },
+      chosen[0]?.name ?? "",
+    );
   }
+
+  /** The text each copy command takes of the Asset at a path; none of one it cannot be copied of. */
+  const copyText: Readonly<Record<string, (path: string) => Optional<string>>> = {
+    "assets.copy-id": (path) => (isFolder(path) ? undefined : assets.idOf(path)),
+    "assets.copy-reference"(path) {
+      const asset = isFolder(path) ? undefined : assets.assetOf(path);
+      return asset && assets.refOf(asset.kind, asset.path);
+    },
+    "assets.copy-path": (path) => path,
+  };
+  const copyReason = (id: string): Optional<(m: Messages) => string> => {
+    if (selection.ids.length === 0) return (m) => m.assets.requiresAsset;
+    if (selection.ids.every((path) => copyText[id]?.(path) !== undefined)) return undefined;
+    return id === "assets.copy-id" ? (m) => m.assets.requiresId : (m) => m.assets.requiresType;
+  };
+  const copyEntries = (): MenuEntry[] =>
+    Object.keys(copyText).map((command) => ({ command, disabledReason: copyReason(command) }));
 
   function menu(path: Nullable<string>): MenuEntry[] {
     const make: MenuEntry[] = [
@@ -258,7 +281,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       { command: "assets.duplicate" },
       { command: "assets.delete" },
       "-",
-      { command: "assets.copy-path" },
+      ...copyEntries(),
       "-",
       ...make,
     ];
@@ -311,7 +334,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         tooltip: {
           title: e.name,
           description: assets.lookOf(e.kind).label(msg),
-          data: [e.path],
+          data: [e.path, assets.idOf(e.path)].filter((line) => line !== undefined),
         },
       }),
       style: {
@@ -1004,20 +1027,44 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         // Asking makes sure, as deleting cannot be undone.
         async ask(ctx) {
           const gone = selection.ids;
-          const first = gone[0] ?? "";
-          const named = (m: Messages) => {
-            const entry = entriesIn(assets, m, folderOf(first), { made }).find(
-              (e) => e.path === first,
-            );
-            return entry ? spoken(m, entry) : baseName(first);
+          const runs = await Promise.all(
+            gone
+              .filter((path) => !made.includes(path))
+              .map((path) =>
+                ctx.call(EDITED_APP, "asset.delete", { path, dryRun: true }).catch(() => undefined),
+              ),
+          );
+          const deleted = new Set(runs.flatMap((r) => r?.deleted ?? []));
+          const broken = new Set(runs.flatMap((r) => r?.broken.map((b) => b.file) ?? []));
+          const left = [...broken].filter((file) => !deleted.has(file));
+          const named = (m: Messages, path: string) => {
+            if (isFolder(path)) return baseName(path);
+            const file = endsIn(path, importSettingsSuffix)
+              ? path.slice(0, -importSettingsSuffix.length)
+              : path;
+            if (!assets.paths.includes(file)) return m.assets.manifest;
+            const type = assets.lookOf(assets.kindOf(file)).label(m);
+            return m.assets.named({ name: assets.nameOf(file), type });
+          };
+          /** The first `n` of `paths` by name, and how many more there are. */
+          const listed = (m: Messages, paths: readonly string[], n: number) => {
+            const names = paths
+              .slice(0, n)
+              .map((path) => named(m, path))
+              .reduce((first, next) => m.assets.listed({ first, next }));
+            const left = paths.length - n;
+            return { names, more: left > 0 ? m.assets.more({ n: left }) : "" };
           };
           const ok = await ctx.quickPick({
-            placeholder: (m) => m.assets.deleteTitle({ n: gone.length, name: named(m) }),
+            placeholder: (m) => m.assets.deleteTitle(listed(m, gone, 3)),
             items: [
               {
                 id: "delete",
                 label: (m: Messages) => m.common.delete,
                 tooltip: (m: Messages) => m.assets.deleteBody,
+                ...(left.length > 0 && {
+                  keys: (m: Messages) => m.assets.breaks(listed(m, left, 2)),
+                }),
                 value: true,
               },
               { id: "cancel", label: (m: Messages) => m.common.cancel, value: false },
@@ -1027,25 +1074,60 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         },
         async run(ctx) {
           const gone = [...selection.ids];
+          const broken: { file: string; ref: string }[] = [];
           for (const path of gone) {
             if (made.includes(path)) made = made.filter((m) => m !== path);
-            else await ctx.call(EDITED_APP, "asset.delete", { path });
+            else broken.push(...(await ctx.call(EDITED_APP, "asset.delete", { path })).broken);
           }
           select(NO_SELECTION);
           ctx.status((m) => m.assets.deleted({ n: gone.length }));
-          return after({ deleted: gone });
+          return after({ deleted: gone, broken });
         },
       });
-      commands.register({
-        id: "assets.copy-path",
-        title: (m) => m.assets.copyPath,
-        icon: "copy",
-        enabled: needsAsset,
-        run(ctx) {
-          surface()?.copy(selection.ids.join("\n"));
-          ctx.status((m) => m.assets.copiedPath);
-        },
-      });
+      const copy = (
+        id: string,
+        title: (m: Messages) => string,
+        receipt: (m: Messages) => string,
+        of: (asset: ShownAsset, ref: string) => Optional<string>,
+      ) =>
+        commands.register({
+          id,
+          title,
+          icon: "copy",
+          params: refArgs,
+          // With a reference it copies of that, whatever is selected.
+          enabled: (ctx) =>
+            ctx.source === "palette" || ctx.source === "key" ? copyReason(id) : undefined,
+          run(ctx, { ref }: SchemaValue<typeof refArgs>) {
+            const texts =
+              ref === undefined
+                ? selection.ids.map((path) => copyText[id]?.(path))
+                : [of(assets.shown(ref), ref)];
+            const text = texts.filter((t) => t !== undefined).join("\n");
+            if (text === "") throw new Error("There is nothing to copy.");
+            surface()?.copy(text);
+            ctx.status(receipt);
+            return { text };
+          },
+        });
+      copy(
+        "assets.copy-id",
+        (m) => m.assets.copyId,
+        (m) => m.assets.copiedId,
+        (asset) => asset.id,
+      );
+      copy(
+        "assets.copy-reference",
+        (m) => m.assets.copyReference,
+        (m) => m.assets.copiedReference,
+        ({ kind, path }, ref) => (path === undefined ? ref : assets.refOf(kind, path)),
+      );
+      copy(
+        "assets.copy-path",
+        (m) => m.assets.copyPath,
+        (m) => m.assets.copiedPath,
+        (asset) => asset.path,
+      );
       commands.register({
         id: "assets.reveal",
         title: (m) => m.assets.reveal,

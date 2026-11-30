@@ -110,8 +110,7 @@ export const commands = {
   requiresChanges: "Requires unsaved changes",
   searchScenes: "Search scenes",
   sceneFileName: "Name the scene file",
-  sceneFileInvalid: ({ ending }: { ending: string }) =>
-    `Use a path inside the project that ends in ${ending}.`,
+  sceneFileInvalid: "Use a path inside the project.",
   sceneUnsaved: ({ name }: { name: string }): string => `“${name}” has unsaved changes.`,
   save: "Save",
   dontSave: "Don't Save",

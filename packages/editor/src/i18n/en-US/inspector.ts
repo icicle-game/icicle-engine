@@ -14,8 +14,12 @@ export const inspector = {
   pickAsset: "Pick Asset",
   none: "None",
   missing: "Missing",
+  missingAsset: ({ id }: { id: string }): string => `Missing ${id}`,
+  id: "ID",
+  noSuchAsset: ({ type }: { type: string }): string =>
+    `That isn't ${/^[AEIOU]/.test(type) ? "an" : "a"} ${type} of this project`,
   searchComponents: "Search components",
-  searchAssets: "Search assets",
+  searchAssets: "Search assets by name, path or ID",
   notEditable: "Requires an editor for this kind of value",
   noCopiedValues: "Requires values copied from this component",
   change: ({ field }: { field: string }): string => `Change ${field}`,

@@ -872,6 +872,10 @@ _Avoid_: Asset type, Resource type, Loader
 Asset Kind 或 Importer 声明的类型外观：名字、Icon Name 与一个资产类型色；Editor 用它把资产的类型显示给人看，不显示文件后缀。
 _Avoid_: Asset color, Thumbnail（那是某个 Asset 自己的画面）, File icon
 
+**Asset Name**:
+Asset 给人看的名字：文件的主名（不含后缀），源文件导入出的某一个 Asset 再加上它自己的名字（`props › Box`）；它不唯一，总与类型一起出现，从不用来指向 Asset。
+_Avoid_: File name, Display name, 把名字当身份
+
 **Authored Asset**:
 引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，文件名结尾（如 `.material.toml`）由该 Asset Kind 认领。
 _Avoid_: Native asset, Engine file, Resource file, Prefab

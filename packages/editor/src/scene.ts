@@ -21,6 +21,7 @@ export interface RecoveryStore {
   remove(): Promise<void>;
 }
 
+const KIND = "icicle.scene";
 /** How often the recovery file catches up with a changed Scene. */
 const RECOVERY_MS = 2000;
 const EMPTY_SCENE = { format: "icicle.scene@1", components: {}, entities: [] };
@@ -45,8 +46,18 @@ export interface SceneSessionOptions {
 export interface SceneSession {
   /** What `editor.state` says of the Project and the Scene. */
   state(): Pick<EditorState, "project" | "scene">;
-  /** What the header shows: the Project's name and the Scene's; none without a Project. */
-  view(): Optional<{ project: string; scene: (msg: Messages) => string; dirty: boolean }>;
+  /**
+   * What the header shows: the Project's name, the Scene's with its folder when another has its name,
+   * and its path and Asset Id; none without a Project.
+   */
+  view(): Optional<{
+    project: string;
+    scene: (msg: Messages) => string;
+    data: readonly string[];
+    dirty: boolean;
+  }>;
+  /** The Scene's name; none without a Project. */
+  name(msg: Messages): Optional<string>;
   contextKeys(): { projectOpen: boolean; sceneOpen: boolean; sceneDirty: boolean };
   /**
    * Reads the Project of `main` as it is now, none without one, and offers to restore a recovery
@@ -82,7 +93,12 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   /** The asset root from the Project root, once `host.project` answers. */
   let assets: Optional<string>;
   /** The Scene's Asset Path, null while it is Untitled, and the Undo Stack's position at its save. */
-  let scene: Optional<{ readonly path: Nullable<string>; readonly saved: number }>;
+  let scene: Optional<{
+    readonly path: Nullable<string>;
+    /** The reference to its file, which follows the file where it moves. */
+    readonly ref?: Optional<string>;
+    readonly saved: number;
+  }>;
   /** The recovery file found at start, until it is restored or discarded. */
   let pending: Optional<string>;
   /** The Undo Stack's position the recovery file holds. */
@@ -91,15 +107,20 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   let writing = false;
 
   const dirty = () => scene !== undefined && undo.position !== scene.saved;
+  const at = (path: Nullable<string>, saved: number) => ({
+    path,
+    ...(path !== null && { ref: options.assets.refOf(KIND, path) }),
+    saved,
+  });
   const shownName = (msg: Messages) =>
-    scene?.path ? baseName(scene.path) : msg.shell.untitledScene;
+    scene?.path ? options.assets.nameOf(scene.path) : msg.shell.untitledScene;
   const forget = () => {
     recovered = undefined;
     void recovery?.remove().catch(() => {});
   };
   /** The World is now what the file at `path` holds, or a new Untitled Scene. */
   const loaded = (path: Nullable<string>) => {
-    scene = { path, saved: undo.position };
+    scene = at(path, undo.position);
     forget();
     rebuild();
   };
@@ -113,15 +134,18 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   const save = async (ctx: CommandContext, path: string): Promise<undefined> => {
     await call("scene.save", { path: `${assets}/${path}` });
     loaded(path);
-    ctx.status((m) => m.commands.savedScene({ name: baseName(path) }));
+    ctx.status((m) => m.commands.savedScene({ name: options.assets.nameOf(path) }));
   };
-  const askPath = (ctx: CommandContext) =>
-    ctx.inputBox({
+  /** The Asset Path asked for, whose ending the user neither sees nor types. */
+  const askPath = async (ctx: CommandContext): Promise<Optional<string>> => {
+    const ended = (text: string) => (endsIn(text, sceneSuffix) ? text : text + sceneSuffix);
+    const typed = await ctx.inputBox({
       placeholder: (m) => m.commands.sceneFileName,
-      value: scene?.path ?? `scenes/untitled${sceneSuffix}`,
-      validate: (text) =>
-        scenePath(text) ? undefined : (m) => m.commands.sceneFileInvalid({ ending: sceneSuffix }),
+      value: scene?.path ? options.assets.split(scene.path)[0] : "scenes/untitled",
+      validate: (text) => (scenePath(ended(text)) ? undefined : (m) => m.commands.sceneFileInvalid),
     });
+    return typed === undefined ? undefined : ended(typed);
+  };
   /**
    * Whether to go on with what drops the Scene's changes: at once when it has none; else the user
    * saves first or drops them, if `offerSave`, or cancels.
@@ -151,6 +175,13 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
     return true;
   }
 
+  options.assets.onChanged(() => {
+    if (!scene?.path) return;
+    const moved = scene.ref === undefined ? undefined : options.assets.pathOf(scene.ref);
+    scene = at(moved ?? scene.path, scene.saved);
+    rebuild();
+  });
+
   const needsProject = () =>
     assets === undefined ? (m: Messages) => m.commands.requiresProject : undefined;
   const needsChanges = () =>
@@ -173,8 +204,21 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
     /** What the header shows. */
     view: () =>
       options.project !== undefined && assets !== undefined
-        ? { project: baseName(options.project), scene: shownName, dirty: dirty() }
+        ? {
+            project: baseName(options.project),
+            scene(msg) {
+              const folder = scene?.ref && options.assets.shown(scene.ref).folder?.(msg);
+              const name = shownName(msg);
+              return folder ? msg.assets.inFolder({ name, folder }) : name;
+            },
+            data: scene?.path
+              ? [scene.path, options.assets.idOf(scene.path)].filter((line) => line !== undefined)
+              : [],
+            dirty: dirty(),
+          }
         : undefined,
+    name: (msg) =>
+      options.project !== undefined && assets !== undefined ? shownName(msg) : undefined,
     contextKeys: () => ({
       projectOpen: assets !== undefined,
       // main holds a Scene, even one that cannot be saved without a Project.
@@ -192,13 +236,13 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
       try {
         const manifest = await call("host.project");
         assets = manifest.assets;
-        scene = {
-          path:
-            assetPathOf(options.startedFrom?.(), `${options.project}/${manifest.assets}`) ??
+        await options.assets.pull().catch(() => {});
+        scene = at(
+          assetPathOf(options.startedFrom?.(), `${options.project}/${manifest.assets}`) ??
             assetPathOf(manifest.startScenePath, manifest.assets) ??
             null,
-          saved: undo.position,
-        };
+          undo.position,
+        );
       } catch {
         return;
       }
@@ -256,7 +300,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
           return ctx.quickPick({
             placeholder: (m) => m.commands.searchScenes,
             activeId: scene?.path ?? undefined,
-            items: options.assets.items("icicle.scene"),
+            items: options.assets.items(KIND),
           });
         },
         // Run by a person, as from the Assets Panel, it asks before changes are dropped.
@@ -300,9 +344,9 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         enabled: needsChanges,
         ask: async (ctx) => ((await goOn(ctx, false)) ? {} : undefined),
         async run() {
-          const at = scene?.path as string;
-          await replace({ path: `${assets}/${at}` });
-          loaded(at);
+          const from = scene?.path as string;
+          await replace({ path: `${assets}/${from}` });
+          loaded(from);
         },
       });
       registry.register({

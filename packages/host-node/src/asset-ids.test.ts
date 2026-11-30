@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { type AppHost, type AppHostOptions, createAppHost } from "./app-host.ts";
 import { bake } from "./bake.ts";
 import { runHeadless } from "./headless.ts";
+import { assignProjectIds, checkProjectIds, listAssetIds } from "./project-ids.ts";
 
 const pairGame = pathToFileURL(fileURLToPath(new URL("./test/game-pair.ts", import.meta.url))).href;
 const SCENE = "scene1aaaa";
@@ -135,6 +136,40 @@ test("a Project's start Scene is found by its Asset Id wherever its file is, wit
   });
   const { scene } = await client.call("scene.save");
   expect(scene?.entities.map((e) => e.id)).toEqual(["start"]);
+
+  await client.call("asset.move", {
+    from: "levels/first.scene.toml",
+    to: "first.scene.toml",
+  });
+  expect((await client.call("host.project")).startScenePath).toBe("assets/first.scene.toml");
+});
+
+test("of the copies of a file a Project had when it was closed, the one that had its Asset Id last keeps it", async () => {
+  const files = {
+    "assets/long/original.scene.toml": sceneText('id = "same1aaaaa"\n'),
+    "assets/copy.scene.toml": sceneText('id = "same1aaaaa"\n'),
+    ".icicle/cache/asset-ids.json": '{ "same1aaaaa": "long/original.scene.toml" }',
+  };
+  await project(files);
+  expect((await checkProjectIds(dir)).filter((p) => p.includes("copy.scene"))).toEqual([
+    "copy.scene.toml: is a copy of long/original.scene.toml with its Asset Id.",
+  ]);
+  expect((await listAssetIds(dir)).find(([id]) => id === "same1aaaaa")).toEqual([
+    "same1aaaaa",
+    "long/original.scene.toml",
+  ]);
+  const { changes, problems } = await assignProjectIds(dir, { fix: true });
+  expect(problems).toEqual([]);
+  expect(changes).toContainEqual(
+    expect.stringMatching(/^\w{10} copy\.scene\.toml \(a copy of long\/original\.scene\.toml\)$/),
+  );
+
+  // Nothing tells them apart without the cache.
+  await put(files);
+  await rm(join(dir, ".icicle"), { recursive: true });
+  expect((await assignProjectIds(dir)).problems).toEqual([
+    'copy.scene.toml: has the Asset Id "same1aaaaa" that "long/original.scene.toml" has too.',
+  ]);
 });
 
 test("a bake fails on a reference by path, on an Asset Id no file has and on one two files have", async () => {

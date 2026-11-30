@@ -37,8 +37,12 @@ export interface QuickPickItem<T> {
   /** A data name as it is, or a UI name from the Message Catalog. */
   readonly label: string | ((msg: Messages) => string);
   readonly icon?: Optional<IconName>;
-  /** Shown right-aligned, such as a Shortcut. */
-  readonly keys?: Optional<string>;
+  /** Shown right-aligned, such as a Shortcut, or what tells it from another of its label. */
+  readonly keys?: Optional<string | ((msg: Messages) => Optional<string>)>;
+  /** Its accessible name, such as with a type only its icon shows; its label by default. */
+  readonly name?: Optional<(msg: Messages) => string>;
+  /** Whether a search finds it although its label does not match, such as by an Asset Id. */
+  readonly matches?: Optional<(text: string) => boolean>;
   /** Why it cannot be picked; it shows greyed with the reason instead of its keys. */
   readonly disabledReason?: Optional<(msg: Messages) => string>;
   /** The Tooltip of its row, such as what is wrong with a broken Theme file. */
@@ -57,6 +61,8 @@ export interface QuickPickSpec<T> {
   readonly activeId?: Optional<string>;
   /** The node it opens below, such as the button that asked; centred under the header by default. */
   readonly anchor?: Optional<string>;
+  /** The item the text entered names, when none listed matches it. */
+  readonly resolve?: Optional<(text: string) => Promise<Optional<QuickPickItem<T>>>>;
   /** Called as the highlight moves, for a live preview such as of a Theme. */
   readonly onActive?: Optional<(value: T) => void>;
   /** Called when the user closes it without picking, to undo the preview. */

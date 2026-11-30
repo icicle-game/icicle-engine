@@ -15,7 +15,7 @@ test("the Scene main started from with icicle editor --scene is the one the head
     scene: "/work/my-game/assets/scenes/other.scene.toml",
   });
   expect((await state()).scene).toEqual({ path: "scenes/other.scene.toml", dirty: false });
-  await find("button", "other.scene.toml");
+  await find("button", "other, Scene");
   await run("entity.create-empty");
   await run("scene.save");
   expect(fileIds("assets/scenes/other.scene.toml")).toHaveLength(2);
@@ -34,7 +34,7 @@ test("a change made through the Editor marks the Scene changed until it is saved
   await run("scene.save");
   expect((await state()).scene?.dirty).toBe(false);
   expect(fileIds("assets/scenes/main.scene.toml")).toHaveLength(2);
-  expect((await agent.call("editor.state", {})).status).toBe("Saved main.scene.toml");
+  expect((await agent.call("editor.state", {})).status).toBe("Saved main");
   expect(files.held.has("assets/scenes/main.scene.toml")).toBe(true);
 
   await run("edit.undo");
@@ -233,5 +233,44 @@ test("Open Scene lists the Project's own Scenes, with the open one highlighted",
   const listed = (await h.nodes()).filter(
     (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
   );
-  expect(listed.map((n) => n.name)).toEqual(["scenes/main.scene.toml", "scenes/other.scene.toml"]);
+  expect(listed.map((n) => n.name)).toEqual(["main, Scene", "other, Scene"]);
+});
+
+test("the open Scene is followed where its file moves: the header names it, and Save writes it there", async () => {
+  const id = 'id = "mane1aaaaa"\nformat = "icicle.scene@1"\nentities = []\n';
+  const h = await projectEditor({}, {}, 1600, { assets: { "scenes/main.scene.toml": id } });
+  await h.frames(20);
+  expect((await h.state()).scene?.path).toBe("scenes/main.scene.toml");
+  await h.run("assets.move", { paths: ["scenes/main.scene.toml"], folder: "levels" });
+  await h.run("assets.rename", { path: "levels/main.scene.toml", name: "first" });
+  await h.frames(4);
+  expect((await h.state()).scene).toEqual({ path: "levels/first.scene.toml", dirty: false });
+  await h.find("button", "first, Scene");
+  await h.run("scene.save");
+  expect(h.fileIds("assets/levels/first.scene.toml")).toEqual(["cube"]);
+});
+
+test("Save Scene As asks for a path without an ending and writes a Scene file there", async () => {
+  const h = await projectEditor();
+  await h.agent.call("editor.run_command", { id: "scene.save-as", interactive: true });
+  await h.frames();
+  expect(h.tree.findNode("shell/palette/box/input/field")?.textInput?.value).toBe("scenes/main");
+  await h.agent.call("editor.input", {
+    events: [
+      { kind: "key", key: "a", code: "KeyA", modifiers: 2 },
+      { kind: "text", text: "levels/second" },
+      { kind: "key", key: "Enter" },
+    ],
+  });
+  await h.frames(6);
+  expect((await h.state()).scene?.path).toBe("levels/second.scene.toml");
+  expect(h.fileIds("assets/levels/second.scene.toml")).toEqual(["cube"]);
+});
+
+test("of two Scenes with one name the header tells the folder too, and its Tooltip the path", async () => {
+  const other = { "levels/main.scene.toml": "" };
+  const h = await projectEditor({}, {}, 1600, { assets: other });
+  await h.frames(20);
+  await h.find("button", "main · scenes, Scene");
+  expect(h.tree.findKey("scene")?.node.tooltip?.data).toContain("scenes/main.scene.toml");
 });

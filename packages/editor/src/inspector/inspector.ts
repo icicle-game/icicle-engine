@@ -9,6 +9,7 @@ import {
 import { type IconName, icon, type UiColor, type UiNode, type UiSurface } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import type { AssetCatalogue } from "../assets/catalogue.ts";
+import { assetEntries } from "../assets/reference-menu.ts";
 import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
@@ -19,7 +20,6 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { componentIcon, entityIcon } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
-import { assetText, baseName } from "../paths.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import { entityNumber } from "../selection/ids.ts";
 import { NO_SELECTION, type Selection, selectionOf, withRenamed } from "../selection/selection.ts";
@@ -203,6 +203,7 @@ export function createInspector(options: InspectorOptions) {
   const context = (): Optional<CommandContext> => registry?.context("button", true);
   const materials = createMaterialFiles({
     main,
+    nameOf: options.assets.nameOf,
     toast: (toast) => context()?.toast(toast),
     rebuild,
     now: options.now,
@@ -407,6 +408,10 @@ export function createInspector(options: InspectorOptions) {
     return done;
   }
 
+  /** The reference a field shows; none when the targets differ. */
+  const shownAt = (owner: Owner, path: string[]): unknown =>
+    merged(idsOf(owner).map((id) => valueAt({ owner, path, default: null }, id)));
+
   /** One field's row, with its context menu of the field commands; a group's has none. */
   function fieldNode(ctx: BuildContext, f: SchemaField, owner: Owner, path: string[]): UiNode {
     const node = fieldControl(ctx, f, owner, path);
@@ -417,19 +422,27 @@ export function createInspector(options: InspectorOptions) {
       shape: f.shape,
     });
     const args = { field: key };
-    return {
-      ...node,
-      onRightClick: (e) =>
-        options.menus.context(
-          [
-            { command: "inspector.reset-value", args },
-            { command: "inspector.copy-value", args },
-            { command: "inspector.paste-value", args },
-            { command: "inspector.copy-field-path", args },
-          ],
-          e,
-        ),
+    const entries = (): MenuEntry[] => {
+      const fieldEntries = {
+        reset: { command: "inspector.reset-value", args },
+        paste: { command: "inspector.paste-value", args },
+        path: { command: "inspector.copy-field-path", args },
+      };
+      const ref = f.shape.kind === "asset" ? shownAt(owner, path) : undefined;
+      if (typeof ref !== "string" || ref === "") {
+        const { reset, paste, path } = fieldEntries;
+        return [reset, { command: "inspector.copy-value", args }, paste, path];
+      }
+      return [
+        fieldEntries.reset,
+        fieldEntries.paste,
+        "-",
+        ...assetEntries(options.assets.shown(ref), ref),
+        "-",
+        fieldEntries.path,
+      ];
     };
+    return { ...node, onRightClick: (e) => options.menus.context(entries(), e) };
   }
 
   /** The control of one field: its value merged across the targets, edited through `edit`. */
@@ -508,21 +521,18 @@ export function createInspector(options: InspectorOptions) {
         });
       case "asset": {
         const ref = typeof value === "string" ? value : undefined;
-        const file = ref ? options.assets.pathOf(ref) : undefined;
-        const drawn = file !== undefined && thumbnailRef(shape.assetKind, file);
+        const asset = ref ? options.assets.shown(ref) : undefined;
+        const drawn =
+          asset?.path !== undefined && !asset.missing && thumbnailRef(shape.assetKind, asset.path);
         return fields.asset(ctx, {
           ...base,
           assetKind: shape.assetKind,
+          look: options.assets.lookOf(shape.assetKind),
+          asset,
           onEdit: on<Nullable<string>>(),
           // An unset field reads as no value at all; it is at its default, None.
           value: value === MIXED ? MIXED : ref || null,
           default: null,
-          text:
-            file !== undefined
-              ? assetText(file)
-              : ref
-                ? ctx.msg.inspector.missing
-                : ctx.msg.inspector.none,
           thumbnail: drawn ? thumbnails.get(drawn) : undefined,
           onPick: (from) => void pick(bound, shape.assetKind, value, from),
         });
@@ -644,6 +654,7 @@ export function createInspector(options: InspectorOptions) {
     glyph: IconName,
     body: () => readonly UiNode[],
     menu: Optional<readonly MenuEntry[]>,
+    asset?: Pick<UiNode, "name" | "tooltip">,
   ): UiNode {
     const { t, msg } = ctx;
     const open = !collapsed.has(id);
@@ -674,6 +685,7 @@ export function createInspector(options: InspectorOptions) {
               key: "toggle",
               role: "button",
               name: title,
+              ...asset,
               states: { expanded: open },
               style: {
                 flexGrow: 1,
@@ -925,10 +937,29 @@ export function createInspector(options: InspectorOptions) {
     children: [node],
   });
 
-  /** The Asset's file name, and its Asset Path with whether the file holds what shows. */
+  /** The accessible name of the Asset at `path` and the Tooltip that tells its type, path and Asset Id. */
+  function assetName({ msg }: BuildContext, path: string) {
+    const { assets } = options;
+    const name = assets.nameOf(path);
+    const type = assets.lookOf(assets.kindOf(path)).label(msg);
+    return {
+      name: msg.assets.typed({ name, type }),
+      tooltip: {
+        title: name,
+        description: type,
+        data: [path, assets.idOf(path)].filter((line) => line !== undefined),
+      },
+    };
+  }
+
+  /** The Asset's name and type, its folder with whether the file holds what shows, and its Asset Id. */
   function assetHeader(ctx: BuildContext, path: string): UiNode {
     const { t, msg } = ctx;
-    const material = isMaterialFile(path);
+    const { assets } = options;
+    const kind = assets.kindOf(path);
+    const look = assets.lookOf(kind);
+    const name = assets.nameOf(path);
+    const id = assets.idOf(path);
     const { state } = materials.at(path);
     const saved =
       state === "previewing"
@@ -942,32 +973,74 @@ export function createInspector(options: InspectorOptions) {
       children: [
         {
           key: "title",
+          ...assetName(ctx, path),
           style: { flexDirection: "row", alignItems: "center", gap: 8 },
           children: [
             {
-              ...icon(material ? "material" : "file", t.size.icon),
+              key: "stripe",
+              style: {
+                width: 3,
+                height: t.size.icon,
+                flexShrink: 0,
+                radius: t.radius.xs,
+                background: t.color.assetType[look.hue],
+              },
+            },
+            {
+              ...icon(look.icon, t.size.icon),
               key: "icon",
               style: { flexShrink: 0, color: t.color.text.secondary },
             },
             {
               key: "name",
-              name: baseName(path),
               style: { minWidth: 0, color: t.color.text.primary },
               text: verbatim({
-                content: baseName(path),
+                content: name,
                 style: textStyle(t.type.bodyStrong),
+                overflow: "ellipsis-middle",
+                maxLines: 1,
               }),
             },
           ],
         },
         {
-          key: "path",
+          key: "type",
           style: { flexDirection: "row", gap: 6 },
           children: [
-            caption(ctx, "path", path, true),
-            ...(material ? [caption(ctx, "saved", saved)] : []),
+            caption(ctx, "type", assets.whereOf(msg, kind, path)),
+            ...(isMaterialFile(path) ? [caption(ctx, "saved", saved)] : []),
           ],
         },
+        ...(id === undefined
+          ? []
+          : [
+              {
+                key: "id",
+                style: { flexDirection: "row", alignItems: "center", gap: 6 },
+                children: [
+                  caption(ctx, "label", msg.inspector.id),
+                  {
+                    ...caption(ctx, "id", id, true),
+                    style: { color: t.color.text.secondary, minWidth: 0 },
+                  },
+                  iconButton(t, {
+                    key: "copy-id",
+                    icon: "copy",
+                    tooltip: ctx.commandTooltip("assets.copy-id"),
+                    color: t.color.text.tertiary,
+                    size: t.size.controlSm,
+                    glyph: t.size.iconXs,
+                    onClick: () =>
+                      void registry?.run(
+                        "assets.copy-id",
+                        { ref: assets.refOf(kind, path) },
+                        "button",
+                        false,
+                      ),
+                  }),
+                ],
+              } satisfies UiNode,
+            ]),
       ],
     };
   }
@@ -1152,7 +1225,7 @@ export function createInspector(options: InspectorOptions) {
     return typeof value === "object" ? JSON.stringify(value) : String(one(value));
   };
   /** The value `text` stands for in a field of `shape`; throws when it stands for none. */
-  function parsed(shape: FieldShape, label: string, text: string): unknown {
+  async function parsed(shape: FieldShape, label: string, text: string): Promise<unknown> {
     const t = text.trim();
     const fail = (why: string): never => {
       throw new Error(`"${t}" can't go in ${label}: ${why}.`);
@@ -1181,9 +1254,10 @@ export function createInspector(options: InspectorOptions) {
         return text;
       case "asset":
         if (t === "") return null;
-        return t.startsWith(`${shape.assetKind}:`)
-          ? t
-          : fail(`it takes a reference to a ${shape.assetKind} Asset`);
+        return (
+          (await options.assets.refFrom(shape.assetKind, t)) ??
+          fail(`it takes the Asset Id or path of a ${shape.assetKind} Asset, or a reference to one`)
+        );
       default:
         return fail("the field is not editable");
     }
@@ -1235,9 +1309,19 @@ export function createInspector(options: InspectorOptions) {
         }
         const material = shownMaterial();
         if (material !== undefined) {
-          const name = baseName(material);
+          const name = options.assets.nameOf(material);
           const body = () => materialBody(ctx, material);
-          cards.push(card(ctx, `material:${material}`, name, "material", body, undefined));
+          cards.push(
+            card(
+              ctx,
+              `material:${material}`,
+              name,
+              options.assets.lookOf("icicle.material").icon,
+              body,
+              undefined,
+              assetName(ctx, material),
+            ),
+          );
         }
       }
       return {
@@ -1484,7 +1568,7 @@ export function createInspector(options: InspectorOptions) {
           const f = fieldOf(field);
           if (!f) return undefined;
           const pasted = text ?? (await options.surface()?.paste()) ?? "";
-          const value = parsed(f.shape, f.bound.label, pasted);
+          const value = await parsed(f.shape, f.bound.label, pasted);
           await edit(f.bound, f.shape, { phase: "set", apply: () => value }, ctx.group);
           return undefined;
         },

@@ -107,7 +107,7 @@ export const commands = {
   requiresChanges: "需要先有未保存的改动",
   searchScenes: "搜索场景",
   sceneFileName: "为场景文件命名",
-  sceneFileInvalid: ({ ending }: { ending: string }) => `使用项目内以 ${ending} 结尾的路径。`,
+  sceneFileInvalid: "使用项目内的路径。",
   sceneUnsaved: ({ name }: { name: string }): string => `“${name}”有未保存的改动。`,
   save: "保存",
   dontSave: "不保存",

@@ -19,6 +19,8 @@ const zh = entries(zhCN).map(({ at, message }) => ({ at, text: render(message) }
 /** Messages that read the same in both languages: only numbers, units and data. */
 const sameOnPurpose = new Set([
   "assetTypes.icicle.vrm",
+  "assets.where",
+  "assets.inFolder",
   "timeline.track",
   "timeline.clip",
   "shell.frame",

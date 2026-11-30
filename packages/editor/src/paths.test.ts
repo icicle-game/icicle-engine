@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { assetText, baseName, fileOf, folderOf, refPath } from "./paths.ts";
+import { baseName, fileOf, folderOf, refPath } from "./paths.ts";
 
 test("a path's base name is its last file or folder, of an Asset Path or a system path", () => {
   expect(baseName("models/hero.glb")).toBe("hero.glb");
@@ -16,10 +16,4 @@ test("an Asset Path has a folder and a file, and a reference an Asset Path", () 
   expect(fileOf("models/hero.glb#mesh/Body")).toBe("models/hero.glb");
   expect(fileOf("models/hero.glb")).toBe("models/hero.glb");
   expect(refPath("icicle.mesh:models/hero.glb#mesh/Body")).toBe("models/hero.glb#mesh/Body");
-});
-
-test("an Asset Path reads as its file's name, then its sub-Asset's", () => {
-  expect(assetText("models/cube.glb#mesh/Cube")).toBe("cube.glb › Cube");
-  expect(assetText("models/cube.glb#scene")).toBe("cube.glb › scene");
-  expect(assetText("ui/moss.png")).toBe("moss.png");
 });

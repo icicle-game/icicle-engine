@@ -33,7 +33,7 @@ const IMPORTERS = [
     produces: ["icicle.mesh", "icicle.scene", "icicle.animationClip"],
     look: { label: "Model", icon: "model", hue: "mesh" },
   },
-  { id: "icicle.image", extensions: [".png"], produces: ["icicle.texture"] },
+  { id: "icicle.image", extensions: [".png", ".jpg"], produces: ["icicle.texture"] },
 ];
 const PATHS = [
   "@game/fx/glow.vfx.toml",
@@ -68,12 +68,34 @@ function catalogue() {
     "asset.kinds": () => ({ kinds: KINDS }),
     "asset.importers": () => ({ importers: IMPORTERS }),
     "asset.file_changes": ({ since }) => ({ paths: since === cursor ? [] : told, cursor }),
+    /** As the App resolves it: a bare path or id of a file no Asset Kind claims names no kind. */
+    "asset.resolve": ({ ref }) => {
+      const [given, rest] = (ref as string).includes(":")
+        ? (ref as string).split(":")
+        : [undefined, ref as string];
+      const [target = "", name] = (rest as string).split("#");
+      const path = Object.keys(IDS).find((p) => IDS[p] === target) ?? target;
+      if (!path.includes(".")) return { id: target };
+      const id = IDS[path];
+      const kind = given ?? KINDS.find((k) => k.extensions.some((e) => path.endsWith(e)))?.id;
+      const sub = name === undefined ? "" : `#${name}`;
+      return {
+        path: path + sub,
+        ...(id && { id }),
+        ...(kind && { kind, ref: `${kind}:${id ?? path}${sub}` }),
+      };
+    },
     "asset.file": ({ path }) => {
       if (path === "models/broken.glb") throw new Error("broken");
       return {
         assets: [
-          { ref: "icicle.mesh:an-id#mesh/Body", kind: "icicle.mesh" },
           {
+            ref: `icicle.mesh:${IDS[path as string] ?? "an-id"}#mesh/Body`,
+            path: `${path}#mesh/Body`,
+            kind: "icicle.mesh",
+          },
+          {
+            path: `${path}#animation/Walk`,
             ref: `icicle.animationClip:${IDS[path as string] ?? path}#animation/Walk`,
             kind: "icicle.animationClip",
           },
@@ -239,10 +261,10 @@ test("a path is referred to by its file's Asset Id, or by itself while it has no
 
 test("the files an Assets pick can open are the Project's own, all or of one kind, each with its kind's icon", async () => {
   const assets = await pulled();
-  expect(assets.items("icicle.vfx")).toEqual([
+  expect(assets.items("icicle.vfx")).toMatchObject([
     {
       id: "fx/spark.vfx.toml",
-      label: "fx/spark.vfx.toml",
+      label: "spark",
       icon: "vfx",
       value: { path: "fx/spark.vfx.toml" },
     },
@@ -257,7 +279,7 @@ test("the files an Assets pick can open are the Project's own, all or of one kin
   ]);
 });
 
-test("a pick lists None and the kind's Assets by path, opens below the button that asked and tells none from closed", async () => {
+test("a pick lists None and the kind's Assets by name, opens below the button that asked and tells none from closed", async () => {
   const { assets } = catalogue();
   const asked: QuickPickSpec<unknown>[] = [];
   let answer: unknown;
@@ -278,11 +300,11 @@ test("a pick lists None and the kind's Assets by path, opens below the button th
     anchor: "field/button",
     items: [
       { id: "", value: null },
-      { label: "@game/fx/glow.vfx.toml", value: "icicle.vfx:@game/fx/glow.vfx.toml" },
-      { label: "fx/spark.vfx.toml", value: "icicle.vfx:spark1aaaa" },
+      { label: "glow", value: "icicle.vfx:@game/fx/glow.vfx.toml" },
+      { label: "spark", value: "icicle.vfx:spark1aaaa" },
     ],
   });
-  expect(asked[0]?.placeholder(enUS)).toBe("Search assets");
+  expect(asked[0]?.placeholder(enUS)).toBe("Search assets by name, path or ID");
   answer = null;
   expect(await pick()).toBeNull();
   answer = "icicle.vfx:spark1aaaa";
@@ -332,4 +354,100 @@ test("reset forgets another Project's files", async () => {
   expect(assets.paths).toEqual([]);
   await assets.pull();
   expect(assets.paths).toContain("README.md");
+});
+
+test("an Asset is named without its file's ending, unless another file of its folder and type has that name, with what it is of a source file", async () => {
+  const { nameOf } = await pulled();
+  expect(nameOf("fx/spark.vfx.toml")).toBe("spark");
+  expect(nameOf("models/hero.glb#mesh/Body")).toBe("hero › Body");
+  expect(nameOf("models/hero.glb#scene")).toBe("hero › scene");
+  const twins = catalogue();
+  twins.change(["a.jpg", "a.png", "a.vfx.toml", "b/a.png"], ["a.jpg"]);
+  await twins.assets.pull();
+  expect(["a.jpg", "a.png", "a.vfx.toml", "b/a.png"].map((p) => twins.assets.nameOf(p))).toEqual([
+    "a.jpg",
+    "a.png",
+    "a",
+    "a",
+  ]);
+});
+
+test("a reference is shown by its Asset's name, type, path and Asset Id, and as missing once the files are known not to have it", async () => {
+  const assets = await pulled();
+  expect(assets.shown("icicle.mesh:hera1aaaaa#mesh/Body")).toMatchObject({
+    name: "hero › Body",
+    kind: "icicle.mesh",
+    path: "models/hero.glb#mesh/Body",
+    id: "hera1aaaaa",
+    missing: false,
+  });
+  expect(assets.shown("icicle.vfx:gane1aaaaa")).toMatchObject({
+    name: "gane1aaaaa",
+    id: "gane1aaaaa",
+    missing: true,
+  });
+  expect(assets.shown("icicle.texture:textures/gone.png")).toMatchObject({
+    name: "gone",
+    path: "textures/gone.png",
+    missing: true,
+  });
+  // A package's Asset and one made in memory are there.
+  expect(assets.shown("icicle.vfx:@game/fx/glow.vfx.toml").missing).toBe(false);
+  expect(assets.shown("icicle.mesh:#box/Cube")).toMatchObject({ name: "Cube", missing: false });
+  expect(catalogue().assets.shown("icicle.vfx:gane1aaaaa").missing).toBe(false);
+});
+
+test("an Asset tells its type and folder where another of its kind has its name, in fields and in what a Quick Pick lists", async () => {
+  const made = catalogue();
+  made.change(
+    ["a/floor.vfx.toml", "b/floor.vfx.toml", "floor.png", "a/wall.png", "a/wall.jpg"],
+    ["floor.png"],
+  );
+  const { assets } = made;
+  await assets.pull();
+  expect(assets.shown("icicle.vfx:a/floor.vfx.toml").folder?.(enUS)).toBe("a");
+  expect(assets.shown("icicle.texture:floor.png").folder).toBeUndefined();
+  const listed = (kind?: string) =>
+    assets
+      .items(kind)
+      .map(({ label, keys, name }) => [
+        label,
+        typeof keys === "function" ? keys(enUS) : keys,
+        name?.(enUS),
+      ]);
+  expect(listed("icicle.vfx")).toEqual([
+    ["floor", "VFX Effect · a", "floor, VFX Effect · a"],
+    ["floor", "VFX Effect · b", "floor, VFX Effect · b"],
+  ]);
+  // Types of several kinds are told apart by name.
+  expect(listed()).toEqual([
+    ["floor", "VFX Effect · a", "floor, VFX Effect · a"],
+    ["floor", "VFX Effect · b", "floor, VFX Effect · b"],
+    ["floor", "Texture · Assets", "floor, Texture · Assets"],
+    ["wall.png", "Texture", "wall.png, Texture"],
+    ["wall.jpg", "Texture", "wall.jpg, Texture"],
+  ]);
+  expect(listed("icicle.texture")).toEqual([
+    ["floor", undefined, "floor, Texture"],
+    ["wall.png", undefined, "wall.png, Texture"],
+    ["wall.jpg", undefined, "wall.jpg, Texture"],
+  ]);
+});
+
+test("a pasted Asset Id, path or reference is taken as the Asset of the kind asked for, if it is one", async () => {
+  const { assets } = catalogue();
+  expect(await assets.refFrom("icicle.vfx", " spark1aaaa\n")).toBe("icicle.vfx:spark1aaaa");
+  expect(await assets.refFrom("icicle.vfx", "fx/spark.vfx.toml")).toBe("icicle.vfx:spark1aaaa");
+  expect(await assets.refFrom("icicle.vfx", "icicle.vfx:spark1aaaa")).toBe("icicle.vfx:spark1aaaa");
+  // A source file that makes one Asset of the kind.
+  expect(await assets.refFrom("icicle.mesh", "models/hero.glb")).toBe(
+    "icicle.mesh:hera1aaaaa#mesh/Body",
+  );
+  expect(await assets.refFrom("icicle.scene", "hera1aaaaa")).toBe("icicle.scene:hera1aaaaa#scene");
+  expect(await assets.refFrom("icicle.mesh", "models/hero.glb#mesh/Body")).toBe(
+    "icicle.mesh:hera1aaaaa#mesh/Body",
+  );
+  expect(await assets.refFrom("icicle.mesh", "models/hero.glb#mesh/Gone")).toBeUndefined();
+  for (const no of ["gane1aaaaa", "fx/gone.vfx.toml", "textures/smoke.png", "words, of text"])
+    expect(await assets.refFrom("icicle.vfx", no), no).toBeUndefined();
 });

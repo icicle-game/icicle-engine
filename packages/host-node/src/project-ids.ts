@@ -13,7 +13,9 @@ import { assetDirectory } from "./file-asset-source.ts";
 import { loadGame, openProject } from "./headless.ts";
 import { nodeHost } from "./node-host.ts";
 
-/** Builds the App of the Project at `dir`, without starting it, for `use`. */
+const storeOf = (app: App) => app.world.resource(AssetsResource) as AssetStore;
+
+/** Builds the App of the Project at `dir`, without starting it, for `use`; it knows where the last editing session saw each id. */
 async function withProjectApp<T>(dir: string, use: (app: App) => Promise<T>): Promise<T> {
   const project = await openProject(dir, { baked: false });
   if (!project)
@@ -27,6 +29,7 @@ async function withProjectApp<T>(dir: string, use: (app: App) => Promise<T>): Pr
     host: nodeHost({ root }),
   });
   try {
+    await storeOf(app).recallIds();
     return await use(app);
   } finally {
     await app.dispose();
@@ -36,7 +39,7 @@ async function withProjectApp<T>(dir: string, use: (app: App) => Promise<T>): Pr
 /** The Asset Id of each file of the Project at `dir` that has one, by its Asset Path, in order. */
 export function listAssetIds(dir: string): Promise<(readonly [id: string, path: string])[]> {
   return withProjectApp(dir, async (app) => {
-    const { ids, list } = app.world.resource(AssetsResource) as AssetStore;
+    const { ids, list } = storeOf(app);
     return (await list("")).flatMap((path) => {
       const id = ids.idOf(path);
       return id === undefined ? [] : [[id, path] as const];
@@ -87,7 +90,13 @@ export function checkProjectIds(dir: string): Promise<string[]> {
         // Told as broken references, with every file that has it.
         .filter((p) => !broken.some((b) => b.reason === "duplicate_id" && b.file === p.path))
         .map((p) => `${p.path}: ${p.problem}.`),
-      ...broken.map(brokenRefText),
+      ...broken
+        .filter(
+          (b) =>
+            b.reason !== "duplicate_id" ||
+            !assigned.some((a) => a.copyOf && b.candidates?.includes(a.path)),
+        )
+        .map(brokenRefText),
     ];
   });
 }

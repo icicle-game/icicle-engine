@@ -1,6 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
 import type { UiDragPayload } from "@icicle-engine/ui";
-import { baseName, fileOf } from "../paths.ts";
 
 /** Entities of the edited App by Scene Id, in Hierarchy order. */
 export interface EntitiesData {
@@ -29,10 +28,10 @@ export const entitiesPayload = (sceneIds: readonly string[], label: string): UiD
   label,
 });
 
-export const assetsPayload = (data: AssetsData): UiDragPayload => ({
+export const assetsPayload = (data: AssetsData, label: string): UiDragPayload => ({
   kind: "assets",
   data: { paths: [...data.paths], kinds: [...data.kinds] },
-  label: baseName(fileOf(data.paths[0] ?? "")),
+  label,
 });
 
 export const tabPayload = (panel: string, label: string): UiDragPayload => ({

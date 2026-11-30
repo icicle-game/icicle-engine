@@ -3,6 +3,7 @@ export const fields = {
   resetToDefault: "重置为默认值",
   defaultIs: ({ value }: { value: string }): string => `默认值：${value}`,
   lockProportions: "锁定比例",
+  reference: ({ label, asset }: { label: string; asset: string }): string => `${label}：${asset}`,
   lightness: "L",
   chroma: "C",
   hue: "H",

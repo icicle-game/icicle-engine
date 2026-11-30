@@ -70,6 +70,8 @@ export interface HeaderView {
   readonly scene: Optional<{
     readonly project: string;
     readonly scene: (msg: Messages) => string;
+    /** The Scene's path and Asset Id. */
+    readonly data?: Optional<readonly string[]>;
     readonly dirty: boolean;
   }>;
   readonly play: EditorState["play"];
@@ -243,8 +245,11 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
       },
       headerButton(
         "scene",
-        sceneName.content as string,
-        ctx.commandTooltip("scene.open"),
+        msg.assets.typed({
+          name: sceneName.content as string,
+          type: msg.assetTypes["icicle.scene"],
+        }),
+        { ...ctx.commandTooltip("scene.open"), ...(scene.data && { data: scene.data }) },
         [
           name(sceneName, fits.sceneMax),
           ...(scene.dirty

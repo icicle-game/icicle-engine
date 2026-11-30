@@ -280,7 +280,7 @@ test("a closed Project's files are gone from the Palette", async () => {
   );
   const listed = async () => {
     await run("palette.open", { query: "#" });
-    return (await nodes()).some((n) => n.role === "listitem" && n.name === "notes.txt");
+    return (await nodes()).some((n) => n.role === "listitem" && n.name === "notes, File");
   };
   await expect.poll(listed).toBe(true);
   await run("project.close");

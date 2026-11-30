@@ -50,12 +50,12 @@ test("a preview of several items follows the first one's name with +N", () => {
     "+2",
   ]);
   const assets = preview(
-    assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] }),
+    assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] }, "rock"),
   );
   expect(icons(assets)).toEqual(["scene"]);
-  expect(texts(assets)).toEqual(["rock.glb"]);
+  expect(texts(assets)).toEqual(["rock"]);
   const clip = preview(
-    assetsPayload({ paths: ["moves.anim.toml"], kinds: ["icicle.animationClip"] }),
+    assetsPayload({ paths: ["moves.anim.toml"], kinds: ["icicle.animationClip"] }, "moves"),
   );
   expect(icons(clip)).toEqual(["animation"]);
 });

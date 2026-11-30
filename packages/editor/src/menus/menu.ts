@@ -26,6 +26,8 @@ export interface MenuCommand {
   readonly icon?: Optional<IconName>;
   /** Whether it shows a check, over the command's own `checked`. */
   readonly checked?: Optional<() => boolean>;
+  /** Leaves out its Shortcut, which runs something else where the menu opens. */
+  readonly keyless?: Optional<boolean>;
   /** Why it cannot run with these args, over the command's own `enabled`. */
   readonly disabledReason?: Optional<(msg: Messages) => string>;
 }
@@ -245,7 +247,7 @@ export function createMenus(host: MenuHost): Menus {
         glyph = line.entry.icon ?? c.icon;
         disabled = (line.entry.disabledReason ?? c.enabled?.(commandCtx))?.(msg);
         checked = line.entry.checked?.() ?? c.checked?.(commandCtx) ?? false;
-        shortcut = host.keysOf(c)[0];
+        shortcut = line.entry.keyless ? undefined : host.keysOf(c)[0];
       }
       const color = disabled === undefined ? t.color.text.primary : t.color.text.disabled;
       const subOpen = next !== undefined;

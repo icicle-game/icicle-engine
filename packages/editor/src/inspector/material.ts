@@ -55,6 +55,8 @@ export function withShadingModel(doc: JsonObject, model: ShadingModelInfo): Json
 export interface MaterialFilesOptions {
   /** The edited App, whose Asset file it is. */
   readonly main: AppSession;
+  /** The name of the Asset at a path. */
+  readonly nameOf: (path: string) => string;
   readonly toast: (toast: Toast) => void;
   readonly rebuild: () => void;
   /** Milliseconds of the UI frame clock. */
@@ -76,6 +78,7 @@ export function createMaterialFiles(options: MaterialFilesOptions) {
       ({ models } = await main.once("render.shading_models"));
       return json as JsonObject;
     },
+    nameOf: options.nameOf,
     encode: (doc) => doc,
     toast: options.toast,
     rebuild,

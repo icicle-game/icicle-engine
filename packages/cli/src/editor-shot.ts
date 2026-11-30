@@ -179,7 +179,7 @@ const states: Readonly<
     await editor.call("editor.input", { events: [{ kind: "key", key: "ArrowUp" }] });
     return editor.call("app.step", { frames: 2 });
   },
-  /** The Palette after `#`: the Project's Assets by path. */
+  /** The Palette after `#`: the Project's Assets. */
   "palette-assets": (editor) =>
     editor.call("editor.run_command", { id: "palette.open", args: { query: "#" } }),
   /** The Palette after `?`: its prefixes. */

@@ -530,7 +530,7 @@ test("Open VFX Asset lists the Project's own effects", async () => {
   const listed = (await s.nodes()).filter(
     (n) => n.role === "listitem" && n.id.startsWith("shell/palette/"),
   );
-  expect(listed.map((n) => n.name)).toEqual(["vfx/fountain.vfx.toml", "vfx/other.vfx.toml"]);
+  expect(listed.map((n) => n.name)).toEqual(["fountain, VFX Effect", "other, VFX Effect"]);
 });
 
 test("an Output node's fields follow its mode: a ribbon's width, a mesh's reference, and a texture picked from the Project", async () => {
@@ -541,13 +541,13 @@ test("an Output node's fields follow its mode: a ribbon's width, a mesh's refere
   const field = async (role: string, name: string) =>
     (await s.named(role, name))[0] as EditorUiNode;
   expect(await s.named("slider", "Ribbon Width")).toHaveLength(0);
-  const texture = await field("button", "Texture");
+  const texture = await field("button", "Texture: None, Texture");
   await s.click(texture);
   expect((await s.state()).focus.popup).toBe("quick-pick");
   // It opens below the button that asked, where there is room.
   const box = await s.byId("shell/palette/box");
   expect(box.rect.x).toBe(Math.min(texture.rect.x, 1600 - 8 - box.rect.width));
-  await s.click(await field("listitem", "textures/spark.png"));
+  await s.click(await field("listitem", "spark, Texture"));
   expect((await s.file()).emitters[0]?.render).toMatchObject({
     texture: "icicle.texture:textures/spark.png",
   });
@@ -564,7 +564,7 @@ test("an Output node's fields follow its mode: a ribbon's width, a mesh's refere
   expect(render.mode).toBe("ribbon");
   expect(render.ribbon.width).toBeCloseTo(0.4, 6);
   await mode("mesh");
-  expect(await s.named("button", "Mesh")).toHaveLength(1);
+  expect(await s.named("button", "Mesh: None, Mesh")).toHaveLength(1);
   expect(await s.named("slider", "Ribbon Width")).toHaveLength(0);
 });
 
@@ -645,4 +645,42 @@ test("in the pseudo-locale every text of the VFX Graph comes from the catalog or
   const panel = s.tree.findKey("vfx-graph")?.node;
   expect(panel).toBeDefined();
   expect(untranslated(panel as never)).toEqual([]);
+});
+
+test("the open effect is followed where its file moves, its nodes staying where they were moved to", async () => {
+  const s = await fountain();
+  const rect = async () => (await s.cards("output"))[0]?.rect;
+  const card = (await s.cards("output"))[0] as EditorUiNode;
+  const [x, y] = [card.rect.x + 20, card.rect.y + 10];
+  await s.drag([x, y], [x + 40, y + 60]);
+  const moved = await rect();
+  expect(moved?.y).toBe(card.rect.y + 60);
+  await s.mainClient.call("asset.assign_ids", {});
+  await s.settle(6, 0.1);
+  await s.run("assets.rename", { path: "vfx/fountain.vfx.toml", name: "geyser" });
+  await s.settle();
+  expect(await s.named("button", "geyser, VFX Effect")).toHaveLength(1);
+  expect(await rect()).toEqual(moved);
+});
+
+test("a texture field takes a pasted path, and tells of text that names no texture", async () => {
+  const s = await fountain();
+  await s.run("dock.toggle-maximize", { panel: "vfx-graph" });
+  await s.click((await s.cards("output"))[0] as EditorUiNode);
+  const runtime = s.editor.world.resource(UiRuntime) as UiRuntime;
+  const surface = runtime.windowSurface("main");
+  const paste = async (text: string) => {
+    const field = (await s.nodes()).find((n) => n.name?.startsWith("Texture: ")) as EditorUiNode;
+    surface?.copy(text);
+    surface?.focus(field.id);
+    await s.key("v", 2);
+    await s.settle();
+    return (await s.state()).status;
+  };
+  expect(await paste("vfx/other.vfx.toml")).toBe("That isn't a Texture of this project");
+  await paste("textures/spark.png");
+  expect((await s.file()).emitters[0]?.render).toMatchObject({
+    texture: "icicle.texture:textures/spark.png",
+  });
+  expect(await s.named("button", "Texture: spark, Texture")).toHaveLength(1);
 });

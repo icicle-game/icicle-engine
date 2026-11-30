@@ -3,6 +3,7 @@ export const fields = {
   resetToDefault: "Reset to Default",
   defaultIs: ({ value }: { value: string }): string => `Default: ${value}`,
   lockProportions: "Lock Proportions",
+  reference: ({ label, asset }: { label: string; asset: string }): string => `${label}: ${asset}`,
   lightness: "L",
   chroma: "C",
   hue: "H",

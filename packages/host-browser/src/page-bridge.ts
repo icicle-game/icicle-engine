@@ -329,7 +329,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     const opened = await openProjectFiles(root.href, read, { ids });
     project = { opened, options, read };
     announce();
-    return opened.info;
+    return opened.info();
   }
 
   /**
@@ -862,7 +862,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     apps: listApps,
     project: () => {
       if (!project) throw noProject();
-      return project.opened.info;
+      return project.opened.info();
     },
     async createApp({ appId, mode, scene, sceneFrom, paused = false, executor }) {
       if (!project) throw noProject();

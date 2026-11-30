@@ -102,11 +102,11 @@ test("a drop of Entities while Ctrl is held duplicates them and moves the copies
 
 test("a drop of Assets places each one there, as one Undo Group", async () => {
   const { dnd, ran } = hierarchy();
-  const rock = assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] });
+  const rock = assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] }, "rock");
   expect(dnd.listDrop.accept(rock, [0, 36])).toMatchObject({ effect: "copy" });
   expect(
     dnd.listDrop.accept(
-      assetsPayload({ paths: ["ui/moss.png"], kinds: ["icicle.texture"] }),
+      assetsPayload({ paths: ["ui/moss.png"], kinds: ["icicle.texture"] }, "moss"),
       [0, 36],
     ),
   ).toBeUndefined();
@@ -123,7 +123,7 @@ test("a drop of Assets places each one there, as one Undo Group", async () => {
 
 test("while the rows take no Assets, as while playing, an Asset drop is refused and Entities still move", () => {
   const { dnd } = hierarchy([], () => false);
-  const rock = assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] });
+  const rock = assetsPayload({ paths: ["models/rock.glb#scene"], kinds: ["icicle.scene"] }, "rock");
   expect(dnd.listDrop.accept(rock, [0, 36])).toBeUndefined();
   expect(dnd.listDrop.accept(entitiesPayload(["sun"], "sun"), [0, 36 + ROW / 2])).toMatchObject({
     effect: "move",

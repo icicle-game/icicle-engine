@@ -279,7 +279,7 @@ export async function openInputs<T extends AppInputs>(
     return { inputs: { ...inputs, scene: resolve(inputs.root ?? ".", given) }, project };
   }
   const { root, manifest, baked } = project;
-  const scene = given ?? project.startScene();
+  const scene = given ?? (await project.startScene());
   const swapped = {
     ...inputs,
     game: join(root, manifest.game),

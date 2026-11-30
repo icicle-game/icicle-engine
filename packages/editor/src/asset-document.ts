@@ -7,7 +7,7 @@ import {
 } from "@icicle-engine/core";
 import type { AppSession } from "./app-session.ts";
 import type { Toast } from "./commands/registry.ts";
-import { baseName, fileOf } from "./paths.ts";
+import { fileOf } from "./paths.ts";
 import type { UndoRecorder } from "./undo.ts";
 
 /** What `asset.info` tells of an Asset. */
@@ -76,6 +76,8 @@ export interface AssetDocumentsOptions<T> {
    * holds, nothing for an Asset that is not `editable`. Throws when the Asset cannot be shown.
    */
   readonly decode: (info: AssetInfo, json: Optional<JsonObject>) => T | Promise<T>;
+  /** The name of the Asset at a path. */
+  readonly nameOf: (path: string) => string;
   /** What its file holds as JSON. */
   readonly encode: (doc: T) => JsonObject;
   readonly toast: (toast: Toast) => void;
@@ -264,7 +266,7 @@ export function createAssetDocuments<T>(options: AssetDocumentsOptions<T>): Asse
           if (rejects) throw e;
           toast({
             kind: "error",
-            text: (m) => m.assets.notSaved({ name: baseName(path) }),
+            text: (m) => m.assets.notSaved({ name: options.nameOf(path) }),
             detail: e instanceof Error ? e.message : String(e),
           });
         }

@@ -98,10 +98,10 @@ export interface OpenedProject {
   readonly assets: string;
   /** Whether `assets` holds what `icicle bake` wrote. */
   readonly baked: boolean;
-  /** The Project Manifest, and where the start Scene is, unless no file is it. */
-  readonly info: ProjectInfo;
-  /** The path of the start Scene's file from the Project root, none without one; throws when no file is it. */
-  startScene(): Optional<string>;
+  /** The Project Manifest, and where the start Scene is now, unless no file is it. */
+  info(): Promise<ProjectInfo>;
+  /** The path of the start Scene's file now from the Project root, none without one; rejects when no file is it. */
+  startScene(): Promise<Optional<string>>;
   /** The path of the file to read for the Scene at `path`, both from the Project root. */
   sceneFile(path: string): string;
 }
@@ -160,21 +160,27 @@ export async function openProject(
   }
   const files = packed?.assets;
   const target = manifest.startScene?.slice("icicle.scene:".length);
-  let scene = target;
-  if (target !== undefined && isAssetId(target)) {
-    const held = packed ? Object.entries(packed.ids) : ((await ids?.(manifest.assets)) ?? []);
-    const found = [...held].filter(([, id]) => id === target).map(([path]) => path);
-    scene = found.length === 1 ? found[0] : undefined;
-  }
-  const startScenePath = scene === undefined ? undefined : `${manifest.assets}/${scene}`;
+  const startScenePath = async (): Promise<Optional<string>> => {
+    let scene = target;
+    if (target !== undefined && isAssetId(target)) {
+      const held = packed ? Object.entries(packed.ids) : ((await ids?.(manifest.assets)) ?? []);
+      const found = [...held].filter(([, id]) => id === target).map(([path]) => path);
+      scene = found.length === 1 ? found[0] : undefined;
+    }
+    return scene === undefined ? undefined : `${manifest.assets}/${scene}`;
+  };
   return {
     root,
     manifest,
     assets: files ? "baked" : manifest.assets,
     baked: files !== undefined,
-    info: { ...manifest, ...(startScenePath !== undefined && { startScenePath }) },
-    startScene() {
-      if (target === undefined || startScenePath !== undefined) return startScenePath;
+    async info() {
+      const path = await startScenePath();
+      return { ...manifest, ...(path !== undefined && { startScenePath: path }) };
+    },
+    async startScene() {
+      const path = await startScenePath();
+      if (target === undefined || path !== undefined) return path;
       throw new IcicleError(
         "icicle.invalid_input",
         `The start Scene "${manifest.startScene}" names no file: no one file has that Asset Id.`,

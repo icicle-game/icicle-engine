@@ -676,7 +676,7 @@ test("Delete asks first, then deletes the selected files through asset.delete; a
   await click(await item("chrome, Material"));
   await key("Delete");
   expect((await state()).focus.popup).toBe("quick-pick");
-  expect((await nodes()).map((n) => n.name)).toContain("Delete “chrome, Material”?");
+  expect((await nodes()).map((n) => n.name)).toContain("Delete “chrome (Material)”?");
   await key("Escape");
   expect(await files()).toContain("materials/chrome.material.toml");
   await key("Delete");
@@ -725,7 +725,7 @@ test("a tile drags its Asset out: a model as its Scene, which the Viewport place
   expect(drag?.payload).toEqual({
     kind: "assets",
     data: { paths: ["models/hero.glb#scene"], kinds: ["icicle.scene"] },
-    label: "hero.glb",
+    label: "hero",
   });
   await input({ kind: "pointer", phase: "cancel", x, y });
   await settle();
@@ -996,18 +996,18 @@ test("a tile shows its type's icon until the edited App has drawn its Thumbnail,
   ).toHaveLength(1);
 });
 
-test("Go to Asset lists the Project's files by path and shows the one picked in its folder, selected", async () => {
+test("Go to Asset lists the Project's files by name and type and shows the one picked in its folder, selected", async () => {
   const { names, agent, input, settle, state, nodes } = await assetsEditor(await projectMain());
   await expect.poll(names).toContain("notes, File");
   await agent.call("editor.run_command", { id: "assets.quick-open", interactive: true });
   await settle();
   const options = (await nodes()).filter((n) => n.role === "listitem").map((n) => n.name);
   expect(options).toEqual([
-    "materials/chrome.material.toml",
-    "materials/red_wall.material.toml",
-    "models/hero.glb",
-    "notes.txt",
-    "scenes/main.scene.toml",
+    "chrome, Material",
+    "red_wall, Material",
+    "hero, Model",
+    "notes, File",
+    "main, Scene",
   ]);
   await input({ kind: "text", text: "red" }, { kind: "key", key: "Enter" });
   await expect
@@ -1271,4 +1271,89 @@ test("resting on a tile shows its whole name, its type and its path", async () =
   expect(shown).toEqual(
     expect.arrayContaining(["chrome", "Material", "materials/chrome.material.toml"]),
   );
+});
+
+/** Files that have Asset Ids, one of which refers to another. */
+const WITH_IDS: Readonly<Record<string, string>> = {
+  "materials/chrome.material.toml": 'id = "chrame1aaa"\n',
+  "models/hero.glb": "glb",
+  "models/hero.glb.import.toml": 'id = "hera1aaaaa"\n',
+  "scenes/lamp.scene.toml":
+    'id = "ramp1aaaaa"\nformat = "icicle.scene@1"\nentities = []\nuses = "icicle.material:chrame1aaa"\n',
+  "notes.txt": "hi",
+};
+
+test("Copy Asset ID, Copy Reference and Copy Path copy of the Asset Selection, or of the reference given", async () => {
+  const { run, state } = await assetsEditor(await projectMain(WITH_IDS));
+  const copied = async (id: string, args?: JsonValue) =>
+    ((await run(id, args)).result as { text: string }).text;
+  await run("assets.select", {
+    paths: ["materials/chrome.material.toml", "models/hero.glb"],
+  });
+  expect(await copied("assets.copy-id")).toBe("chrame1aaa\nhera1aaaaa");
+  expect((await state()).status).toBe("Copied asset ID");
+  // A model's reference is that of its Scene, as a drag of it carries.
+  expect(await copied("assets.copy-reference")).toBe(
+    "icicle.material:chrame1aaa\nicicle.scene:hera1aaaaa#scene",
+  );
+  expect(await copied("assets.copy-path")).toBe("materials/chrome.material.toml\nmodels/hero.glb");
+
+  const ref = "icicle.mesh:hera1aaaaa#mesh/Body";
+  expect(await copied("assets.copy-id", { ref })).toBe("hera1aaaaa");
+  expect(await copied("assets.copy-path", { ref })).toBe("models/hero.glb#mesh/Body");
+  expect(
+    await copied("assets.copy-reference", { ref: "icicle.mesh:models/hero.glb#mesh/Body" }),
+  ).toBe(ref);
+});
+
+test("an Asset's menu copies its id, reference and path; of a folder only its path, with why not the others", async () => {
+  const { run, item, input, nodes } = await assetsEditor(await projectMain(WITH_IDS));
+  const menu = async (name: string) => {
+    const { rect } = await item(name);
+    const at = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, button: 2 };
+    await input({ kind: "pointer", phase: "down", ...at }, { kind: "pointer", phase: "up", ...at });
+    const copies = (await nodes()).filter(
+      (n) => n.role === "menuitem" && n.name?.startsWith("Copy"),
+    );
+    await input({ kind: "key", key: "Escape" });
+    return copies.map((n) => [n.name, n.states.includes("disabled")]);
+  };
+  expect(await menu("materials")).toEqual([
+    ["Copy Asset ID", true],
+    ["Copy Reference", true],
+    ["Copy Path", false],
+  ]);
+  await run("assets.open", { path: "materials" });
+  expect(await menu("chrome, Material")).toEqual([
+    ["Copy Asset ID", false],
+    ["Copy Reference", false],
+    ["Copy Path", false],
+  ]);
+});
+
+test("a tile's Tooltip ends with its path and Asset Id, and Delete names the files whose references it breaks", async () => {
+  const { run, tree, agent, settle, nodes } = await assetsEditor(await projectMain(WITH_IDS));
+  await run("assets.open", { path: "materials" });
+  expect(tree.findKey("asset:materials/chrome.material.toml")?.node.tooltip?.data).toEqual([
+    "materials/chrome.material.toml",
+    "chrame1aaa",
+  ]);
+  await run("assets.select", { paths: ["materials/chrome.material.toml"] });
+  await agent.call("editor.run_command", { id: "assets.delete", interactive: true });
+  await settle();
+  const names = (await nodes()).map((n) => n.name);
+  expect(names).toContain("Delete “chrome (Material)”?");
+  expect(names).toContain("Breaks references in “lamp (Scene)”");
+  await agent.call("editor.run_command", {
+    id: "assets.select",
+    args: {
+      paths: ["materials/chrome.material.toml", "scenes/lamp.scene.toml", "models", "notes.txt"],
+    },
+  });
+  await agent.call("editor.run_command", { id: "assets.delete", interactive: true });
+  await settle();
+  const all = (await nodes()).map((n) => n.name);
+  expect(all).toContain("Delete “chrome (Material)”, “lamp (Scene)”, “models” and 1 more?");
+  // The Scene that refers to it goes too.
+  expect(all.filter((n) => n?.startsWith("Breaks"))).toEqual([]);
 });
