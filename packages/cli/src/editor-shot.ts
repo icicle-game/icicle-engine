@@ -384,16 +384,25 @@ const states: Readonly<
   /** The Assets Panel open on the Project's first folder, with time for main to draw its Thumbnails. */
   async assets(editor, main) {
     const paths = await filesOf(main);
-    const first = paths.find((p) => p.includes("/") && !p.startsWith("@"));
+    const first = paths.find((p) => p.split("/").length > 2 && !p.startsWith("@"));
     await editor.call("editor.run_command", {
       id: "assets.open",
-      args: { path: first?.split("/", 1)[0] ?? "" },
+      args: { path: first?.split("/", 2).join("/") ?? "" },
     });
     for (let i = 0; i < 80; i++) {
       await main.call("app.step", {});
       await editor.call("app.step", {});
       await delay(50);
     }
+  },
+  /** The Assets Panel open on the directory of the Project's code, the Game's file selected. */
+  async code(editor, main) {
+    const { code, gamePath } = await main.call("host.project");
+    await editor.call("editor.run_command", { id: "assets.open", args: { path: code } });
+    return editor.call("editor.run_command", {
+      id: "assets.select",
+      args: { paths: gamePath === undefined ? [] : [gamePath] },
+    });
   },
   /**
    * The prototype's default shot: the selected state, the Assets Panel on the first folder, and the
