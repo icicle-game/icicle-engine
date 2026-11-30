@@ -290,3 +290,222 @@ test("the Project's other files are no Assets, and its directories stay", async 
   expect(others.get("package.json")).toBe("{}");
   expect(others.get("icicle.toml")).toBe(manifest);
 });
+
+/** The Project's files after `from` moved to `to`, and what the move told. */
+async function moved(files: Record<string, string>, from: string, to: string) {
+  const project = await open({ ...game, ...files });
+  const told = await project.client.call("asset.move", { from, to });
+  return { ...project, told };
+}
+
+test("moving code rewrites the relative imports of it, each as it was written", async () => {
+  const { read, told } = await moved(
+    {
+      "src/lib/math.ts": "export const one = 1;\n",
+      "src/lib/math.ts.uid": uid("math1aaaaa"),
+      "src/above.ts": 'import { one } from "./lib/math.ts";\nimport * as m from "./lib/math";\n',
+      "src/lib/beside.ts":
+        "export { one as two } from './math.ts';\nexport * from \"./math.js\";\n",
+      "src/lib/deep/below.ts":
+        'import type {\n  One,\n} from "../math.ts"; // from "../math.ts"\nimport "../math.ts?raw";\n',
+      "src/lazy.ts":
+        'const a = import(/* vite: "./lib/math.ts" */ \'./lib/math.ts\');\nconst b = import(`./lib/math.ts`);\nconst u = new URL("lib/math.ts#x", import.meta.url);\nlet t: import("./lib/math.ts").T;\nconst r = require("./lib/math");\n',
+      "src/types.d.ts": 'export type { T } from "./lib/math.ts";\n',
+      "src/other.ts": 'import { x } from "./lib/maths.ts";\nimport y from "lib/math.ts";\n',
+    },
+    "src/lib/math.ts",
+    "src/core/num.ts",
+  );
+  expect(await read("src/above.ts")).toBe(
+    'import { one } from "./core/num.ts";\nimport * as m from "./core/num";\n',
+  );
+  expect(await read("src/lib/beside.ts")).toBe(
+    "export { one as two } from '../core/num.ts';\nexport * from \"../core/num.js\";\n",
+  );
+  expect(await read("src/lib/deep/below.ts")).toBe(
+    'import type {\n  One,\n} from "../../core/num.ts"; // from "../math.ts"\nimport "../../core/num.ts?raw";\n',
+  );
+  expect(await read("src/lazy.ts")).toBe(
+    'const a = import(/* vite: "./lib/math.ts" */ \'./core/num.ts\');\nconst b = import(`./core/num.ts`);\nconst u = new URL("core/num.ts#x", import.meta.url);\nlet t: import("./core/num.ts").T;\nconst r = require("./core/num");\n',
+  );
+  expect(await read("src/types.d.ts")).toBe('export type { T } from "./core/num.ts";\n');
+  expect(await read("src/other.ts")).toBe(
+    'import { x } from "./lib/maths.ts";\nimport y from "lib/math.ts";\n',
+  );
+  expect(told.rewritten).toEqual([
+    "src/above.ts",
+    "src/lazy.ts",
+    "src/lib/beside.ts",
+    "src/lib/deep/below.ts",
+    "src/types.d.ts",
+  ]);
+  expect(told.mentions).toEqual([]);
+  expect(await read("src/core/num.ts.uid")).toBe(uid("math1aaaaa"));
+});
+
+test("the Game's entry moves with its own imports, to files outside the Project's directories too", async () => {
+  const { read, told, store, others } = await moved(
+    {
+      "src/game.ts":
+        'import lib from "./lib";\nimport pkg from "../package.json";\nimport { x } from "../../shared/x.ts";\nimport icon from "../assets/icon.png?url";\nimport { core } from "@icicle-engine/core";\nconst here = new URL(".", import.meta.url);\n',
+      "src/lib/index.ts": 'import type game from "../game";\nexport default 1;\n',
+      "package.json": "{}",
+      "assets/icon.png": "png",
+    },
+    "src/game.ts",
+    "src/app/boot/main.ts",
+  );
+  expect(await read("src/app/boot/main.ts")).toBe(
+    'import lib from "../../lib";\nimport pkg from "../../../package.json";\nimport { x } from "../../../../shared/x.ts";\nimport icon from "../../../assets/icon.png?url";\nimport { core } from "@icicle-engine/core";\nconst here = new URL("../..", import.meta.url);\n',
+  );
+  expect(await read("src/lib/index.ts")).toBe(
+    'import type game from "../app/boot/main";\nexport default 1;\n',
+  );
+  expect(told).toMatchObject({
+    rewritten: ["src/app/boot/main.ts", "src/lib/index.ts"],
+    project: false,
+    mentions: [],
+  });
+  expect(store.ids.pathOf(GAME)).toBe("src/app/boot/main.ts");
+  expect(others.get("icicle.toml")).toBe(manifest);
+});
+
+test("a directory moves with the imports among its own files as they are, and its barrel is imported where it is now", async () => {
+  const { read, told } = await moved(
+    {
+      "src/ui/index.ts": 'export * from "./button.ts";\nexport * from "./parts/label";\n',
+      "src/ui/button.ts":
+        'import { label } from "./parts/label.ts";\nimport game from "../game";\n',
+      "src/ui/parts/label.ts": 'import type { B } from "../button.ts";\nimport "..";\n',
+      "src/game.ts":
+        'import * as ui from "./ui";\nimport * as same from "./ui/";\nimport { label } from "./ui/parts/label.ts";\nconst dir = new URL("./ui/", import.meta.url);\n',
+    },
+    "src/ui",
+    "src/view/widgets",
+  );
+  expect(await read("src/view/widgets/index.ts")).toBe(
+    'export * from "./button.ts";\nexport * from "./parts/label";\n',
+  );
+  expect(await read("src/view/widgets/button.ts")).toBe(
+    'import { label } from "./parts/label.ts";\nimport game from "../../game";\n',
+  );
+  expect(await read("src/view/widgets/parts/label.ts")).toBe(
+    'import type { B } from "../button.ts";\nimport "..";\n',
+  );
+  expect(await read("src/game.ts")).toBe(
+    'import * as ui from "./view/widgets";\nimport * as same from "./view/widgets/";\nimport { label } from "./view/widgets/parts/label.ts";\nconst dir = new URL("./view/widgets/", import.meta.url);\n',
+  );
+  expect(told.rewritten).toEqual(["src/game.ts", "src/view/widgets/button.ts"]);
+});
+
+test("an Asset's file that code imports is imported where it is moved to", async () => {
+  const { read, told } = await moved(
+    {
+      "assets/tex/a.png": "png",
+      "src/game.ts":
+        'import url from "../assets/tex/a.png";\nconst u = new URL("../assets/tex/a.png", import.meta.url);\n',
+    },
+    "assets/tex",
+    "assets/images",
+  );
+  expect(await read("src/game.ts")).toBe(
+    'import url from "../assets/images/a.png";\nconst u = new URL("../assets/images/a.png", import.meta.url);\n',
+  );
+  expect(told.rewritten).toEqual(["src/game.ts"]);
+});
+
+test("comments, strings, regular expressions and JSX text stay as they are, whatever they hold", async () => {
+  const text = [
+    '// import a from "./a.ts";',
+    '/* import("./a.ts") */',
+    "const s = 'import a from \\'./a.ts\\'';",
+    'const t = `import b from "./a.ts" ${`}${"`"}`} import("./a.ts")`;',
+    "const r = /[/\"]from '.\\/a.ts'/g, q = 1 / 2 / 3;",
+    "const l = <p>don't import \"./b.ts\" it's</p>;",
+    'const o = { from: "./b.ts", import: "./b.ts" };',
+    'call.import("./b.ts");',
+    "",
+  ].join("\n");
+  const { read, told } = await moved(
+    { "src/a.ts": "", "src/text.tsx": `${text}import a from "./a.ts";\n` },
+    "src/a.ts",
+    "src/z.ts",
+  );
+  expect(await read("src/text.tsx")).toBe(`${text}import a from "./z.ts";\n`);
+  expect(told.mentions).toEqual([]);
+});
+
+test("what names moved files but cannot be rewritten is told of: pages, paths put together, other strings and code outside", async () => {
+  const { told, others, read } = await moved(
+    {
+      "src/levels/one.ts": 'const t = "../shared.ts";\nconst n = "./" + name;\n',
+      "src/levels/two.ts": "",
+      "src/shared.ts": "",
+      "src/load.ts":
+        'const a = import("./levels/" + name);\nconst b = import(`./levels/${name}.ts`);\nconst c = "./levels/one.ts";\nconst d = import.meta.glob("./levels/*.ts");\nconst e = "./" + x;\nconst f = "./nothing/" + x;\nconst g = "./levels/three.ts";\n// src/levels/two.ts\n',
+      "index.html": '<p>\n<script src="/src/levels/two.ts"></script>\n<a href="./src/load.ts">',
+      "dist/index.html": '<script src="/src/levels/two.ts"></script>',
+      "vite.config.ts": 'import one from "./src/levels/one.ts";\n',
+      "node_modules/x/index.js": 'import "../../src/levels/one.ts";\n',
+    },
+    "src/levels/one.ts",
+    "src/stages/a/one.ts",
+  );
+  expect(told.mentions).toEqual([
+    ...[1, 2, 3, 4, 5].map((line) => ({ file: "src/load.ts", line })),
+    ...[1, 2].map((line) => ({ file: "src/stages/a/one.ts", line })),
+    { file: "vite.config.ts", line: 1 },
+  ]);
+  expect(told.rewritten).toEqual([]);
+  expect(others.get("vite.config.ts")).toBe('import one from "./src/levels/one.ts";\n');
+  expect(await read("src/stages/a/one.ts")).toBe(
+    'const t = "../shared.ts";\nconst n = "./" + name;\n',
+  );
+});
+
+test("a page that loads a moved Script, and a line of code that tells its Asset Path, are told of", async () => {
+  const { told } = await moved(
+    {
+      "src/main.ts": "",
+      "src/doc.ts": "\n// Started by src/main.ts\n",
+      "src/page/about.html": '<script src="../main.ts"></script>\n',
+      "index.html": '<body>\n<script type="module" src="/src/main.ts"></script>\n',
+    },
+    "src/main.ts",
+    "src/app/main.ts",
+  );
+  expect(told.mentions).toEqual([
+    { file: "index.html", line: 2 },
+    { file: "src/doc.ts", line: 2 },
+    { file: "src/page/about.html", line: 1 },
+  ]);
+});
+
+test("moving code there and back leaves every file as it was", async () => {
+  const files = {
+    "src/game.ts":
+      'import a from "./lib";\nimport b from "./lib/b.js";\nimport c from "./lib/c";\n',
+    "src/lib/index.ts": 'export { b } from "./b";\nexport { c } from "./c.ts";\n',
+    "src/lib/b.ts": 'import game from "../game.ts";\n',
+    "src/lib/c.ts": 'import { b } from ".";\n',
+  };
+  const { read, client } = await open({ ...game, ...files });
+  for (const [from, to] of [
+    ["src/lib", "src/x/y"],
+    ["src/game.ts", "src/x/game.ts"],
+    ["src/x/y/c.ts", "src/d.ts"],
+  ] as const) {
+    await client.call("asset.move", { from, to });
+  }
+  expect(await read("src/x/game.ts")).toBe(
+    'import a from "./y";\nimport b from "./y/b.js";\nimport c from "../d";\n',
+  );
+  for (const [from, to] of [
+    ["src/d.ts", "src/x/y/c.ts"],
+    ["src/x/game.ts", "src/game.ts"],
+    ["src/x/y", "src/lib"],
+  ] as const) {
+    await client.call("asset.move", { from, to });
+  }
+  for (const [path, text] of Object.entries(files)) expect(await read(path), path).toBe(text);
+});

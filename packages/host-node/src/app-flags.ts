@@ -128,7 +128,7 @@ export const startFlags: typeof appFlags &
   assets: {
     type: "string",
     value: "<dir>",
-    help: "The asset root, from the working directory; the Project's by default",
+    help: "The directory of the assets, from the working directory; the Project's by default",
   },
   seed: { type: "string", value: "<n>", help: "The random seed; 0 by default" },
   executor: {

@@ -703,13 +703,13 @@ export interface InspectionMethods {
     /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */
     params: { from: string; to: string };
     result: {
-      /** Every file moved, Import Settings files included. */
+      /** Every file moved, Import Settings and files of ids included. */
       moved: { from: string; to: string }[];
-      /** The Asset Paths of the files whose references were rewritten, at their new place if moved. */
+      /** The Asset Paths of the files whose references or imports were rewritten, at their new place if moved. */
       rewritten: string[];
       /** Whether the Project Manifest's references were rewritten. */
       project: boolean;
-      /** Lines of the Game's code that mention an old path; listed, never changed. */
+      /** Lines of code and HTML that name a moved file in a way that is not rewritten; listed, never changed. */
       mentions: { file: string; line: number }[];
     };
   };

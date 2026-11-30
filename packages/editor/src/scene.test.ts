@@ -21,7 +21,7 @@ test("the Scene main started from with icicle editor --scene is the one the head
   expect(fileIds("assets/scenes/other.scene.toml")).toHaveLength(2);
 });
 
-test("a --scene outside the asset root leaves the header on the Project's start Scene", async () => {
+test("a --scene outside the Project leaves the header on the Project's start Scene", async () => {
   const { state } = await projectEditor({ scene: "/elsewhere/loose.scene.toml" });
   expect((await state()).scene?.path).toBe("assets/scenes/main.scene.toml");
 });

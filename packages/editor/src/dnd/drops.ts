@@ -17,7 +17,7 @@ export interface DropOptions {
   readonly group: RunGroup;
   readonly status: (receipt: (msg: Messages) => string) => void;
   readonly toast: (toast: Toast) => void;
-  /** The Assets folder imports go to, relative to the asset root. */
+  /** The Assets folder imports go to, from the Project root. */
   readonly folder: () => string;
   readonly surface: () => Optional<UiSurface>;
   readonly tokens: () => Optional<DesignTokens>;

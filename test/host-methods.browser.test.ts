@@ -84,7 +84,7 @@ test("the Play flow: scene.save to a Project path, then host.create_app on that 
   await call(undefined, "host.dispose_app", { appId: "run" });
 });
 
-test("an App the Host creates reads and writes assets under the Project's asset root", async () => {
+test("an App the Host creates lists the files of the Project's directories and writes to them", async () => {
   expect(await call("edit", "asset.list")).toEqual({
     files: [
       { path: "assets/scenes/main.scene.toml", id: expect.any(String), kind: "icicle.scene" },

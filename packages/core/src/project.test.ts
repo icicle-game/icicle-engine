@@ -17,7 +17,7 @@ const manifest = {
   settings: { pixelsPerUnit: 100 },
 };
 
-test("a Project Manifest names the Game module, asset root, start Scene and settings", () => {
+test("a Project Manifest names the Game, the directories of assets and code, the start Scene and settings", () => {
   expect(parseProjectManifest(manifest)).toEqual(manifest);
   const { startScene: _, settings: __, ...bare } = manifest;
   expect(parseProjectManifest(bare)).toEqual(bare);

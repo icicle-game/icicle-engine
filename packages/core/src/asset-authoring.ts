@@ -23,6 +23,7 @@ import {
   rewriteStrings,
   withCanonicalRefs,
 } from "./asset-ref.ts";
+import { movedCode, movedPage, type PathMoves } from "./code-paths.ts";
 import { assetIdSuffix, ImporterKind, importSettings, importSettingsSuffix } from "./importer.ts";
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
@@ -37,6 +38,7 @@ const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
 
 const gameCode = /\.[cm]?[jt]sx?$/;
+const page = /\.html?$/;
 const skippedDir = (segment: string) =>
   segment.startsWith(".") || segment === "node_modules" || segment === "dist";
 
@@ -108,6 +110,47 @@ async function gamePathMentions(
   if (paths.length === 0) return [];
   const found = await gameCodeMentions(files, (line) => paths.some((p) => line.includes(p)));
   return found.map(({ file, line }) => ({ file, line }));
+}
+
+/**
+ * What moving files does to the code that names them by relative paths: its new texts, by Asset Path
+ * where it is, and where those paths are in code and pages in a way that cannot be rewritten.
+ */
+async function codePathMoves(
+  app: App,
+  moves: PathMoves,
+): Promise<{ rewrites: RefHolder[]; mentions: { file: string; line: number }[] }> {
+  const store = storeOf(app);
+  const sources = assetSources(app.registry);
+  const rewrites: RefHolder[] = [];
+  const mentions: { file: string; line: number }[] = [];
+  const tell = (file: string, lines: readonly number[]) =>
+    mentions.push(...lines.map((line) => ({ file: moves.to(file) ?? file, line })));
+  for (const file of moves.files) {
+    if (file.startsWith("@") || !(gameCode.test(file) || page.test(file))) continue;
+    const source = decoder.decode(await store.readRaw(file));
+    if (page.test(file)) {
+      tell(file, movedPage(file, source, moves));
+      continue;
+    }
+    const { text, lines, told } = movedCode(file, source, moves);
+    tell(file, lines);
+    if (text === undefined) continue;
+    if (!mountIn(sources, file)?.write) tell(file, told);
+    else rewrites.push({ file, text, refs: [] });
+  }
+  // What the Project has outside its directories is only told of.
+  const files = app.host.files;
+  const others = (await files?.list("").catch(() => [])) ?? [];
+  for (const file of others.sort()) {
+    const dirs = file.split("/").slice(0, -1);
+    if (moves.files.has(file) || dirs.some((d) => skippedDir(d) || d === "baked")) continue;
+    if (!page.test(file) && !gameCode.test(file)) continue;
+    const text = decoder.decode(await (files as HostFiles).read(file));
+    if (page.test(file)) tell(file, movedPage(file, text, moves));
+    else tell(file, movedCode(file, text, moves).told);
+  }
+  return { rewrites, mentions };
 }
 
 interface RefHolder {
@@ -549,7 +592,10 @@ export interface MoveAssetResult {
   readonly mentions: { file: string; line: number }[];
 }
 
-/** Moves a file (with its Import Settings) or a directory; references to them by path become ones by id, in place. */
+/**
+ * Moves a file (with what is beside it) or a directory. References to them by path become ones by id,
+ * in place, and relative paths of imports in code, theirs and others', become what they are after.
+ */
 export async function moveAsset(app: App, from: string, to: string): Promise<MoveAssetResult> {
   const store = storeOf(app);
   const src = assetFilePath(store, from, "from");
@@ -606,6 +652,8 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
       return to === undefined ? undefined : `${kind}:${idFor(path) ?? to}${name}`;
     }),
   );
+  const paths = { files: existing, to: (p: string) => (p === src && isDir ? dst : target(p)) };
+  const code = await codePathMoves(app, paths);
   const { problems } = await store.assignIds({ paths: [...ids.keys()] });
   for (const path of ids.keys()) {
     if (store.ids.idOf(path) === undefined) {
@@ -621,18 +669,28 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   moved.sort((a, b) => ahead(a) - ahead(b));
   // Every rewrite first, the files that move included, written where they are; then the moves.
   await inSteps("move", [
-    ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
+    ...[...rewrites, ...code.rewrites].map(
+      (r) => [{ write: r.file }, writeHolder(app, r)] as const,
+    ),
     ...moved.map((m) => [{ move: m.from, to: m.to }, () => store.move(m.from, m.to)] as const),
   ]);
   return {
     moved,
-    rewritten: rewrites
+    rewritten: [...rewrites, ...code.rewrites]
       .filter((r) => !r.project)
       .map((r) => target(r.file) ?? r.file)
       .sort(),
     project: rewrites.some((r) => r.project),
-    mentions: await gamePathMentions(hostFiles, files),
+    mentions: inOrder([...code.mentions, ...(await gamePathMentions(hostFiles, files))]),
   };
+}
+
+/** Each once, by file and line. */
+function inOrder(mentions: readonly { file: string; line: number }[]) {
+  const once = new Map(mentions.map((m) => [`${m.file}:${m.line}`, m]));
+  return [...once.values()].sort((a, b) =>
+    a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1,
+  );
 }
 
 /** Copies a file, with its Import Settings, to `to`; fails when either copy's path is taken. */

@@ -300,7 +300,7 @@ test("open of a directory that is no Project fails and leaves the Host as it was
   expect(host.apps().map((a) => a.appId)).toEqual(["main"]);
 });
 
-test("host.import_files copies files into a folder of the Project's asset root, numbering a repeated name, and lists what it could not copy", async () => {
+test("host.import_files copies files into a folder of the Project's directories, numbering a repeated name, and lists what it could not copy", async () => {
   const root = await directory();
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
@@ -468,7 +468,7 @@ const client = (appId: string) => createInspectionClient((host as AppHost).conne
 const sceneIds = async (appId: string) =>
   ((await client(appId).call("scene.save")).scene?.entities ?? []).map((e) => e.id);
 
-test("a baked Project's Apps load every Scene under its asset root from its baked file", async () => {
+test("a baked Project's Apps load every Scene of its directories from its baked file", async () => {
   const root = await projectDir();
   await mkdir(join(root, "baked"));
   await mkdir(join(root, "assets"));
