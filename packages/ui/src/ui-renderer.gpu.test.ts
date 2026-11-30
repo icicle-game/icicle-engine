@@ -20,7 +20,7 @@ import {
   Renderer,
   RenderPlugins,
 } from "@icicle-engine/render";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { UiImage } from "./ui-image.ts";
 import { UiPlugin, UiRuntime, uiHudCamera, uiWorldCamera } from "./ui-plugin.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
@@ -1262,4 +1262,59 @@ test("a hover transition paints in-between colors on Steps and asks for Redraws 
   app.step(1 / 60);
   expect(redraws).toBe(settled);
   await app.dispose();
+});
+
+test("a View that is gone releases its UI buffers, and the Views still drawn keep theirs", async () => {
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, UiPlugin],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+    },
+    configure: { "icicle.render": { width: 8, height: 8 } },
+  });
+  await app.start();
+  onTestFinished(() => app.dispose());
+  const { device } = (app.world.resource(Renderer) as Renderer).session;
+  const alive = new Set<GPUBuffer>();
+  const createBuffer = device.createBuffer.bind(device);
+  vi.spyOn(device, "createBuffer").mockImplementation((descriptor) => {
+    const buffer = createBuffer(descriptor);
+    if (descriptor.label?.startsWith("icicle.ui.")) {
+      alive.add(buffer);
+      const destroy = buffer.destroy.bind(buffer);
+      vi.spyOn(buffer, "destroy").mockImplementation(() => {
+        alive.delete(buffer);
+        return destroy();
+      });
+    }
+    return buffer;
+  });
+  const tree = () =>
+    new UiTree({ key: "root", style: { width: "100%", background: [1, 1, 1, 1] } }, 8, 8);
+  const runtime = app.world.resource(UiRuntime) as UiRuntime;
+  runtime.setWindowUi("main", tree());
+  runtime.setImageUi(0, tree());
+  app.world.spawn(...uiHudCamera(), [Transform, {}]);
+  app.step(0);
+  const hud = [...alive];
+  expect(hud).toHaveLength(4);
+  const panel = app.world.spawn(...uiWorldCamera(0, 8, 8), [Transform, {}]);
+  app.step(0);
+  app.step(0);
+  expect(alive.size).toBe(8);
+
+  app.world.despawn(panel);
+  app.step(0);
+  app.step(0);
+  expect([...alive]).toEqual(hud);
+
+  // The View is drawn on, with no UI in it.
+  runtime.removeWindowUi("main");
+  app.step(0);
+  app.step(0);
+  expect(alive.size).toBe(0);
 });

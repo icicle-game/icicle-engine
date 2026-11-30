@@ -225,6 +225,8 @@ export class UiRuntimeState {
   /** @internal */
   setRenderer(renderer: Optional<UiRenderer>): void {
     this.#renderer?.destroy();
+    // Its texture is on the GPU Session the last renderer drew with.
+    this.atlas.destroy();
     this.#renderer = renderer;
   }
 

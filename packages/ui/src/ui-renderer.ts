@@ -46,7 +46,6 @@ export interface UiRendererOptions {
 }
 
 export interface UiRenderer {
-  readonly atlas: GlyphAtlas;
   readonly feature: RenderFeature;
   destroy(): void;
 }
@@ -563,6 +562,8 @@ interface ViewBuffers {
   instances: GPUBuffer;
   clips: GPUBuffer;
   stops: GPUBuffer;
+  /** Whether the view has drawn UI this frame. */
+  drawn: boolean;
   /** Bumps whenever a buffer is replaced, invalidating bind groups. */
   generation: number;
   /** What the buffers last received, to skip uploading an unchanged stream. */
@@ -596,8 +597,8 @@ export function createUiRenderer({
 }: UiRendererOptions): UiRenderer {
   const { device } = session;
   const images = new UiImageCache(device, windowTextures);
-  /** Views drawn so far this frame: drawing one again means the next frame has begun. */
-  const drawnThisFrame = new Set<string>();
+  /** Views seen so far this frame: seeing one again means the next frame has begun. */
+  const seenThisFrame = new Set<string>();
 
   const clampSampler = (filter: GPUFilterMode, label: string) =>
     device.createSampler({
@@ -734,6 +735,7 @@ export function createUiRenderer({
         instances: storage("icicle.ui.instances", 4096),
         clips: storage("icicle.ui.clips", 512),
         stops: storage("icicle.ui.stops", 512),
+        drawn: false,
         generation: 0,
         uploaded: new Float32Array(0),
         uploadedClips: new Float32Array(0),
@@ -742,6 +744,24 @@ export function createUiRenderer({
       perView.set(id, buffers);
     }
     return buffers;
+  };
+  const release = (id: string): void => {
+    const buffers = perView.get(id);
+    buffers?.uniforms.destroy();
+    buffers?.instances.destroy();
+    buffers?.clips.destroy();
+    buffers?.stops.destroy();
+    perView.delete(id);
+  };
+  /** Ends a frame, releasing the buffers of the views it drew no UI in. */
+  const endFrame = (): void => {
+    images.endFrame();
+    atlas.nextFrame();
+    seenThisFrame.clear();
+    for (const [id, buffers] of perView) {
+      if (!buffers.drawn) release(id);
+      buffers.drawn = false;
+    }
   };
   /** Grows `buffer` to the next power of two holding `bytes`. */
   const fit = (
@@ -765,6 +785,8 @@ export function createUiRenderer({
     id: "icicle.ui.render",
     publishes: ["icicle.uiOverlay"],
     setup(graph, context: ViewContext) {
+      if (seenThisFrame.has(context.id)) endFrame();
+      seenThisFrame.add(context.id);
       const view = cameraView(context);
       const surface = surfaceFor(view);
       if (!surface) return;
@@ -773,13 +795,8 @@ export function createUiRenderer({
       if (vw <= 0 || vh <= 0) return;
       const s = Math.max(0.5, Math.min(2.5, surface.tree.scale || 1));
 
-      if (drawnThisFrame.has(context.id)) {
-        images.endFrame();
-        atlas.nextFrame();
-        drawnThisFrame.clear();
-      }
-      drawnThisFrame.add(context.id);
       const buffers = buffersFor(context.id);
+      buffers.drawn = true;
       const { list } = buffers;
       const { changed } = surface.tree.paint(list, {
         width: vw,
@@ -1027,19 +1044,11 @@ export function createUiRenderer({
   };
 
   return {
-    atlas,
     feature,
     destroy() {
-      for (const { uniforms, instances, clips, stops } of perView.values()) {
-        uniforms.destroy();
-        instances.destroy();
-        clips.destroy();
-        stops.destroy();
-      }
-      perView.clear();
+      for (const id of perView.keys()) release(id);
       whiteTex.destroy();
       images.destroy();
-      atlas.destroy();
     },
   };
 }
