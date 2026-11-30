@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./engine-hooks": "./src/engine-hooks.ts"
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",

@@ -883,6 +883,23 @@ test("new copies the Project Template into the new Project's directory, byte for
   expect(copied).toEqual(await tree(join(templates, "2d")));
 });
 
+test("a Project made by new runs in a plain CLI process outside the engine's workspace, on parallel Task Pool Workers too", {
+  timeout: 30_000,
+}, async () => {
+  const target = join(dir, "fresh");
+  expect((await icicle("new", target)).code).toBe(0);
+  const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+  const args = ["run", target, "--frames", "2", "--executor", "parallel", "--threads", "1"];
+  const child = spawn(process.execPath, [bin, ...args], { timeout: 25_000 });
+  let stdout = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  const [code] = await once(child, "exit");
+  expect(JSON.parse(stdout)).toMatchObject({ ok: true, exitCode: 0, frames: 2 });
+  expect(code).toBe(0);
+});
+
 test("new copies the 3D Project Template when none is named, into a directory that is there but empty", async () => {
   const { code, stdout } = await icicle("new", dir);
   expect(code).toBe(0);
