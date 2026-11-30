@@ -64,7 +64,7 @@ export interface MaterialFilesOptions {
 }
 
 /**
- * The `.material.toml` files the Inspector edits, each a document of the edited App's, and the one it
+ * The `.material` files the Inspector edits, each a document of the edited App's, and the one it
  * shows drawn on a sphere by `render.thumbnail`, again once edits pause.
  */
 export function createMaterialFiles(options: MaterialFilesOptions) {

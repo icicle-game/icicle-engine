@@ -1,3 +1,10 @@
-# Two branches that each give a file its id conflict instead of merging to two ids in one file.
-*.import.toml -merge
-*.uid -merge
+# The engine's files are TOML. Two branches that each give a file its id conflict instead of merging
+# to two ids in one file.
+project.icicle text eol=lf linguist-language=TOML
+*.scene text eol=lf linguist-language=TOML
+*.material text eol=lf linguist-language=TOML
+*.vfx text eol=lf linguist-language=TOML
+*.anim text eol=lf linguist-language=TOML
+*.run text eol=lf linguist-language=TOML
+*.import text eol=lf linguist-language=TOML -merge
+*.uid text eol=lf linguist-language=TOML -merge

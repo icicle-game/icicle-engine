@@ -28,6 +28,7 @@ import { type CommandContext, CommandError, type CommandRegistry } from "../comm
 import { commandLink, emptyState, iconButton, rowHover, textStyle } from "../controls/controls.ts";
 import { createFilter } from "../controls/filter.ts";
 import { createList } from "../controls/list.ts";
+import { placeable } from "../dnd/drop-recipes.ts";
 import { assetsOf, assetsPayload, filesOf } from "../dnd/payloads.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
@@ -298,7 +299,9 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     const placed = isFolder(path) ? undefined : assets.assetOf(path);
     return [
       { command: "assets.open", args: { path } },
-      ...(placed ? [{ command: "assets.place", args: { path: placed.path } }] : []),
+      ...(placed && placeable(placed.kind)
+        ? [{ command: "assets.place", args: { path: placed.path } }]
+        : []),
       { command: "assets.reveal", args: { path } },
       "-",
       { command: "assets.rename" },

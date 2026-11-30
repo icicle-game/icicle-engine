@@ -113,19 +113,19 @@ test("a failed load writes an error log record with the Asset Path, the Importer
 });
 
 test("an Importer claims its endings in any letter case, as cameras and Windows write them; the path keeps its own", async () => {
-  const files = { "IMG.TXT": "ab", "img.txt": "cd", "IMG.TXT.import.toml": 'suffix = "!"\n' };
+  const files = { "IMG.TXT": "ab", "img.txt": "cd", "IMG.TXT.import": 'suffix = "!"\n' };
   const app = await appWith(files, upper);
   expect(await loaded(app, "game.text:IMG.TXT")).toBe("AB!");
   expect(await loaded(app, "game.text:img.txt")).toBe("CD");
 });
 
-test("Import Settings come from the file's .import.toml, and a reload imports with changed ones", async () => {
-  const files = { "a.txt": "ab", "a.txt.import.toml": 'suffix = "!"\n' };
+test("Import Settings come from the file's .import, and a reload imports with changed ones", async () => {
+  const files = { "a.txt": "ab", "a.txt.import": 'suffix = "!"\n' };
   const app = await appWith(files, upper);
   expect(await loaded(app, "game.text:a.txt")).toBe("AB!");
 
   const store = app.world.resource(AssetsResource) as AssetStore;
-  await store.write("a.txt.import.toml", utf8('importer = "game.upper@1"\nsuffix = "?"\n'));
+  await store.write("a.txt.import", utf8('importer = "game.upper@1"\nsuffix = "?"\n'));
   const a = app.assets.reload("game.text:a.txt");
   await app.assets.settled();
   app.step(0);
@@ -147,11 +147,11 @@ function failingAt(files: Record<string, string>, path: string, error: Error) {
   return { source, written };
 }
 
-test("an .import.toml that exists but cannot be read fails the import, naming the file and why", async () => {
-  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.toml", new Error("disk on fire"));
+test("an .import that exists but cannot be read fails the import, naming the file and why", async () => {
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import", new Error("disk on fire"));
   const app = await appWith(source, upper);
   expect(await loaded(app, "game.text:a.txt")).toBe(
-    '"a.txt.import.toml" could not be read: disk on fire',
+    '"a.txt.import" could not be read: disk on fire',
   );
 });
 
@@ -160,9 +160,9 @@ test("a JSON .import.json beside the file is not read: the Importer's defaults a
   expect(await loaded(app, "game.text:a.txt")).toBe("AB");
 });
 
-test("a read rejected with any error named NotFoundError counts as no .import.toml", async () => {
+test("a read rejected with any error named NotFoundError counts as no .import", async () => {
   const absent = new DOMException("gone", "NotFoundError");
-  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.toml", absent);
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import", absent);
   expect(await loaded(await appWith(source, upper), "game.text:a.txt")).toBe("AB");
 });
 
@@ -187,9 +187,9 @@ test("the import key changes with the Importer version, the Import Settings and 
   await source.write?.("b.txt", utf8("y"));
   const depChanged = await run();
   expect(depChanged.key).not.toBe(first.key);
-  await source.write?.("a.txt.import.toml", utf8('suffix = ""\n'));
+  await source.write?.("a.txt.import", utf8('suffix = ""\n'));
   expect((await run()).key).toBe(depChanged.key);
-  await source.write?.("a.txt.import.toml", utf8('suffix = "!"\n'));
+  await source.write?.("a.txt.import", utf8('suffix = "!"\n'));
   expect((await run()).key).not.toBe(depChanged.key);
 });
 
@@ -222,7 +222,7 @@ test("two Plugins that do not require each other cannot claim one extension in t
 });
 
 test("an Asset Kind cannot claim an extension an Importer or another Asset Kind of an unrelated Plugin claims", () => {
-  const notes = (id: string) => ({ ...text, id, extensions: [".acme.note.toml"] });
+  const notes = (id: string) => ({ ...text, id, extensions: [".note"] });
   const acme = definePlugin({
     name: "acme",
     build: (app) => app.add(AssetKindKind, notes("acme.note")),
@@ -230,9 +230,7 @@ test("an Asset Kind cannot claim an extension an Importer or another Asset Kind 
   const game = definePlugin({
     name: "game",
     build: (app) =>
-      void app
-        .add(AssetKindKind, text)
-        .add(ImporterKind, { ...upper, extensions: [".acme.note.toml"] }),
+      void app.add(AssetKindKind, text).add(ImporterKind, { ...upper, extensions: [".note"] }),
   });
   const error = (() => {
     try {
@@ -245,7 +243,7 @@ test("an Asset Kind cannot claim an extension an Importer or another Asset Kind 
     issues: [{ code: "asset/extension-claimed", plugins: ["acme", "game"] }],
   });
   expect(String(error)).toContain(
-    'Asset Kind "acme.note" (Plugin "acme") and Importer "game.upper" (Plugin "game") both claim ".acme.note.toml".',
+    'Asset Kind "acme.note" (Plugin "acme") and Importer "game.upper" (Plugin "game") both claim ".note".',
   );
 
   const twice = definePlugin({
@@ -254,7 +252,7 @@ test("an Asset Kind cannot claim an extension an Importer or another Asset Kind 
       void app.add(AssetKindKind, notes("acme.note")).add(AssetKindKind, notes("acme.memo")),
   });
   expect(() => createApp({ plugins: [twice] })).toThrow(
-    'Asset Kinds "acme.note" (Plugin "acme") and "acme.memo" (Plugin "acme") both claim ".acme.note.toml".',
+    'Asset Kinds "acme.note" (Plugin "acme") and "acme.memo" (Plugin "acme") both claim ".note".',
   );
 });
 
@@ -280,9 +278,9 @@ test("an outer Plugin replaces an Importer, but only with one producing the same
 test.each([
   ["suffix = 1", 'Import Settings of "a.txt" are invalid: suffix must be a string.'],
   ['sufix = ""', 'Import Settings of "a.txt" are invalid: sufix is not a known property.'],
-  ['suffix = "!"\nsuffix = "?"', '"a.txt.import.toml" is not TOML: line 2, column 1: '],
+  ['suffix = "!"\nsuffix = "?"', '"a.txt.import" is not TOML: line 2, column 1: '],
 ])("Import Settings %s fail the load", async (toml, message) => {
-  const app = await appWith({ "a.txt": "ab", "a.txt.import.toml": toml }, upper);
+  const app = await appWith({ "a.txt": "ab", "a.txt.import": toml }, upper);
   expect(await loaded(app, "game.text:a.txt")).toContain(message);
 });
 
@@ -305,7 +303,7 @@ test("asset.importers lists the Importers with their Import Settings schema, def
   });
 });
 
-test("asset.info shows the import behind an Asset, and a rewritten .import.toml after asset.reload", async () => {
+test("asset.info shows the import behind an Asset, and a rewritten .import after asset.reload", async () => {
   const app = createApp({ plugins: [InspectionPlugin, game] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
@@ -337,7 +335,7 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.toml 
     pending: false,
   });
 
-  await client.call("asset.write", { path: "a.txt.import.toml", json: { suffix: "!" } });
+  await client.call("asset.write", { path: "a.txt.import", json: { suffix: "!" } });
   await client.call("asset.reload", { ref: "game.text:a.txt#lines/0" });
   await settle();
   expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toMatchObject({
@@ -451,7 +449,7 @@ async function serving(files: Record<string, string>) {
 test("asset.file reads a source file's Import Settings and lists every Asset it imports to, with its kind and state", async () => {
   const { app, client } = await serving({
     "a.split": "ab\ncd",
-    "a.split.import.toml": 'suffix = "!"\n',
+    "a.split.import": 'suffix = "!"\n',
   });
   app.assets.load("game.text:a.split#lines/1");
   await app.assets.settled();
@@ -476,7 +474,7 @@ test("asset.file reads a source file's Import Settings and lists every Asset it 
 });
 
 test("asset.file gives Import Settings the Importer rejects, and why the import failed", async () => {
-  const { client } = await serving({ "a.txt": "ab", "a.txt.import.toml": "suffix = 1\n" });
+  const { client } = await serving({ "a.txt": "ab", "a.txt.import": "suffix = 1\n" });
   expect(await client.call("asset.file", { path: "a.txt" })).toEqual({
     path: "a.txt",
     importer: "game.upper@1",
@@ -491,7 +489,7 @@ test("asset.file still lists the Assets requested of a file whose import now fai
   app.assets.load("game.text:a.txt#lines/0");
   await app.assets.settled();
   app.step(0);
-  await client.call("asset.write", { path: "a.txt.import.toml", json: { suffix: 1 } });
+  await client.call("asset.write", { path: "a.txt.import", json: { suffix: 1 } });
   expect((await client.call("asset.file", { path: "a.txt" })).assets).toEqual([
     { ref: "game.text:a.txt#lines/0", path: "a.txt#lines/0", kind: "game.text", state: "ready" },
   ]);
@@ -568,7 +566,7 @@ test("asset.configure writes the settings as canonical TOML: keys in the schema'
   const source = memoryAssetSource("game.files", { "m.scaled": "m" });
   const client = await configuring(source);
   await client.call("asset.configure", { path: "m.scaled", patch: { name: "n", scale: 2 } });
-  expect(utf8Text(await source.read("m.scaled.import.toml"))).toBe('scale = 2.0\nname = "n"\n');
+  expect(utf8Text(await source.read("m.scaled.import"))).toBe('scale = 2.0\nname = "n"\n');
 });
 
 test("asset.configure changes the Import Settings in effect by a JSON Merge Patch, an array item by item", async () => {
@@ -616,10 +614,10 @@ test("asset.configure fails for a file no Importer claims, and for an item the a
   });
 });
 
-test("asset.configure fails, and writes nothing, when the .import.toml exists but cannot be read", async () => {
+test("asset.configure fails, and writes nothing, when the .import exists but cannot be read", async () => {
   const { source, written } = failingAt(
     { "x.marked": "x" },
-    "x.marked.import.toml",
+    "x.marked.import",
     new Error("disk on fire"),
   );
   const client = await configuring(source);
@@ -628,8 +626,7 @@ test("asset.configure fails, and writes nothing, when the .import.toml exists bu
     .catch((e) => e);
   expect(failed).toMatchObject({
     kind: "icicle.method_failed",
-    message:
-      'Method "asset.configure" failed: "x.marked.import.toml" could not be read: disk on fire',
+    message: 'Method "asset.configure" failed: "x.marked.import" could not be read: disk on fire',
   });
   expect(written).toEqual([]);
 });

@@ -281,8 +281,8 @@ async function cubes(model?: ShadingModel) {
   const images = new Map<string, RgbaImage>();
   const files = {
     "cube.glb": await cubeGlb(),
-    "meters.material.toml": toon("worldCoordinates", 0.2),
-    "heights.material.toml": toon("screenCoordinates", 0.06),
+    "meters.material": toon("worldCoordinates", 0.2),
+    "heights.material": toon("screenCoordinates", 0.06),
   };
   const Scene = definePlugin({
     name: "acme",
@@ -310,7 +310,7 @@ async function cubes(model?: ShadingModel) {
         MeshRenderer,
         {
           mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
-          material: material ? assets.load(`icicle.material:${material}.material.toml`) : 0,
+          material: material ? assets.load(`icicle.material:${material}.material`) : 0,
         },
       ],
       [Transform, { translation, scale }],

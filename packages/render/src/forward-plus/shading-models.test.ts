@@ -73,7 +73,7 @@ test("a glTF unlit material validates against icicle.unlit, and left-out params 
 
 test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () => {
   const files = memoryAssetSource("acme.files", {
-    "red.material.toml": tomlText({
+    "red.material": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0, 0, 1], roughnessFactor: 0.5 },
       renderState,
@@ -86,7 +86,7 @@ test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () 
   });
   const app = createApp({ plugins: [acme] });
   await app.start();
-  const red = app.assets.load("icicle.material:red.material.toml");
+  const red = app.assets.load("icicle.material:red.material");
   await app.assets.settled();
   app.step(0);
 

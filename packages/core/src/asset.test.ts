@@ -363,19 +363,19 @@ test("a failed load reports why, at the start of a Step", async () => {
 });
 
 test("a file whose extension another Asset Kind claims fails to load, naming both kinds", async () => {
-  const scene: AssetKind<string> = { ...text, id: "game.scene", extensions: [".game.scene.toml"] };
+  const scene: AssetKind<string> = { ...text, id: "game.scene", extensions: [".level"] };
   const files = memoryAssetSource("game.files", {
-    "a.game.scene.toml": "s",
-    "dir/b.game.scene.toml": "t",
+    "a.level": "s",
+    "dir/b.level": "t",
   });
   const { app, assets } = await appWith(files, scene);
-  const wrong = assets.load("game.text:a.game.scene.toml");
-  const right = assets.load("game.scene:dir/b.game.scene.toml");
+  const wrong = assets.load("game.text:a.level");
+  const right = assets.load("game.scene:dir/b.level");
   await assets.settled();
   app.step(0);
   expect(assets.info(wrong)).toMatchObject({
     state: "failed",
-    error: '"a.game.scene.toml" is an Asset of kind "game.scene", not "game.text".',
+    error: '"a.level" is an Asset of kind "game.scene", not "game.text".',
   });
   expect(assets.get(right)).toBe("t");
 });
@@ -432,16 +432,19 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
 });
 
 test.each([
-  ["game.note", ".note", ".game.<word>.toml"],
-  ["game.note", ".note.toml", ".game.<word>.toml"],
-  ["game.note", ".acme.note.toml", ".game.<word>.toml"],
-  ["game.note", ".game.Note.toml", ".game.<word>.toml"],
-  ["game.note", ".game.side.note.toml", ".game.<word>.toml"],
-  ["game.note", ".game.import.toml", ".game.<word>.toml"],
-  ["icicle.note", ".icicle.note.toml", ".<word>.toml"],
-  ["icicle.note", ".toml", ".<word>.toml"],
-  ["icicle.note", ".import.toml", ".<word>.toml"],
-])("an Asset Kind %s cannot claim %s", (id, ending, form) => {
+  ["game.note", "note"],
+  ["game.note", ".Note"],
+  ["game.note", ".side-note"],
+  ["game.note", ".game.note"],
+  ["game.note", ".note.toml"],
+  ["game.note", ".2d"],
+  ["game.note", "."],
+  ["game.note", ".import"],
+  ["game.note", ".uid"],
+  ["game.note", ".icicle"],
+  ["icicle.note", ".a.note"],
+  ["icicle.note", ".import"],
+])("an Asset Kind %s cannot claim %s", (id, ending) => {
   const add = definePlugin({
     name: id.split(".")[0] as string,
     build: (app) => app.add(AssetKindKind, { ...text, id, extensions: [ending] }),
@@ -457,14 +460,14 @@ test.each([
     issues: [{ code: "asset/ending-form", kind: "icicle.assetKind", id }],
   });
   expect(String(error)).toContain(
-    `Asset Kind "${id}" (Plugin "${add.name}") claims "${ending}", but its authored files must end in "${form}"`,
+    `Asset Kind "${id}" (Plugin "${add.name}") claims "${ending}", but its authored files end in one lowercase word, like ".level", other than ".import", ".uid" and ".icicle".`,
   );
 });
 
 test.each([
-  ["game.note", ".game.note.toml"],
-  ["game.note", ".game.side-note.toml"],
-  ["icicle.note", ".note.toml"],
+  ["game.note", ".note"],
+  ["game.note", ".note2"],
+  ["icicle.note", ".note"],
 ])("an Asset Kind %s can claim %s", (id, ending) => {
   const add = definePlugin({
     name: id.split(".")[0] as string,
@@ -474,43 +477,43 @@ test.each([
 });
 
 test("a file is claimed by its longest ending after a name; a bare ending and Import Settings are nobody's", () => {
-  const material = { id: "material", extensions: [".material.toml"] };
-  const any = { id: "any", extensions: [".toml"] };
+  const material = { id: "material", extensions: [".material"] };
+  const any = { id: "any", extensions: [".json"] };
   const claim = (file: string) => longestClaim([any, material], file)?.id;
-  expect(claim("a/hero.v2.material.toml")).toBe("material");
-  expect(claim("a/HERO.MATERIAL.TOML")).toBe("material");
-  expect(claim("a/plain.toml")).toBe("any");
-  expect(longestClaim([material], "a/plain.toml")).toBeUndefined();
-  expect(longestClaim([material], "a/.material.toml")).toBeUndefined();
-  expect(longestClaim([material], ".material.toml")).toBeUndefined();
-  expect(longestClaim([material], "material.toml")).toBeUndefined();
-  expect(claim("a/hero.glb.import.toml")).toBeUndefined();
+  expect(claim("a/hero.v2.material")).toBe("material");
+  expect(claim("a/HERO.MATERIAL")).toBe("material");
+  expect(claim("a/plain.json")).toBe("any");
+  expect(longestClaim([material], "a/plain.json")).toBeUndefined();
+  expect(longestClaim([material], "a/.material")).toBeUndefined();
+  expect(longestClaim([material], ".material")).toBeUndefined();
+  expect(longestClaim([material], "material")).toBeUndefined();
+  expect(claim("a/hero.glb.import")).toBeUndefined();
 });
 
 test("splitEnding parts a path at its claimed ending, Import Settings at their source's, any other at its last dot", () => {
   const claimants = [
-    { extensions: [".material.toml"] },
-    { extensions: [".acme.note.toml"] },
+    { extensions: [".material"] },
+    { extensions: [".note"] },
     { extensions: [".glb"] },
   ];
   const split = (path: string) => splitEnding(claimants, path);
-  expect(split("a.b/hero.v2.material.toml")).toEqual(["a.b/hero.v2", ".material.toml"]);
-  expect(split("intro.acme.note.toml")).toEqual(["intro", ".acme.note.toml"]);
+  expect(split("a.b/hero.v2.material")).toEqual(["a.b/hero.v2", ".material"]);
+  expect(split("intro.note")).toEqual(["intro", ".note"]);
   expect(split("a/HERO.GLB")).toEqual(["a/HERO", ".GLB"]);
-  expect(split("a/hero.glb.import.toml")).toEqual(["a/hero", ".glb.import.toml"]);
+  expect(split("a/hero.glb.import")).toEqual(["a/hero", ".glb.import"]);
   expect(split("a/data.csv")).toEqual(["a/data", ".csv"]);
-  expect(split("a/data.v2.toml")).toEqual(["a/data.v2", ".toml"]);
+  expect(split("a/data.v2.json")).toEqual(["a/data.v2", ".json"]);
   expect(split("a.b/LICENSE")).toEqual(["a.b/LICENSE", ""]);
   expect(split("a/.hidden")).toEqual(["a/.hidden", ""]);
 });
 
 test("parseAsset reads a kind's authored file as TOML only and what an Importer makes as JSON", () => {
   const parse = (path: string, source: string) =>
-    parseAsset(".material.toml", path, new TextEncoder().encode(source));
-  expect(parse("a/hero.material.toml", "rough = 1")).toEqual({ rough: 1 });
-  expect(() => parse("a/hero.material.toml", '{ "rough": 1 }')).toThrow(/line 1/);
+    parseAsset(".material", path, new TextEncoder().encode(source));
+  expect(parse("a/hero.material", "rough = 1")).toEqual({ rough: 1 });
+  expect(() => parse("a/hero.material", '{ "rough": 1 }')).toThrow(/line 1/);
   expect(parse("hero.glb#material/Body", '{ "rough": 1 }')).toEqual({ rough: 1 });
-  expect(parse("hero.glb#x.material.toml", '{ "rough": 1 }')).toEqual({ rough: 1 });
+  expect(parse("hero.glb#x.material", '{ "rough": 1 }')).toEqual({ rough: 1 });
   expect(parse("hero.glb", '{ "rough": 1 }')).toEqual({ rough: 1 });
   expect(parse("#inline/1", '{ "rough": 1 }')).toEqual({ rough: 1 });
 });
@@ -823,7 +826,7 @@ test("AssetStore previewJson decodes authored JSON with one AssetContext and loa
   };
   const material: AssetKind<{ tex: number; note?: number; rough: number }> = {
     id: "game.surface",
-    extensions: [".game.surface.toml"],
+    extensions: [".surface"],
     author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
     decode: (bytes, ctx) => {
       const doc = parseToml(new TextDecoder().decode(bytes)) as unknown as {
@@ -838,18 +841,18 @@ test("AssetStore previewJson decodes authored JSON with one AssetContext and loa
     },
   };
   const { app } = await appWith(
-    memoryAssetSource("game.files", { "m.game.surface.toml": "rough = 0.5", "a.txt": "hi" }),
+    memoryAssetSource("game.files", { "m.surface": "rough = 0.5", "a.txt": "hi" }),
     inlineNote,
     material,
   );
   const store = app.world.resource(AssetsResource) as AssetStore;
-  const m = store.load("game.surface:m.game.surface.toml");
+  const m = store.load("game.surface:m.surface");
   await store.settled();
   app.step(0);
 
   const loadSpy = vi.spyOn(store, "load");
   const loadInlineSpy = vi.spyOn(store, "loadInline");
-  const handle = await store.previewJson("game.surface:./m.game.surface.toml", {
+  const handle = await store.previewJson("game.surface:./m.surface", {
     rough: 0.9,
     tex: "game.text:a.txt",
     note: { text: "inline" },
@@ -870,13 +873,11 @@ test("AssetStore previewJson decodes authored JSON with one AssetContext and loa
 
   // Invalid ref or failing decode leaves existing and unrequested entries untouched.
   const countBefore = store.entries().length;
-  await expect(store.previewJson("game.surface:m.game.surface.toml#part", {})).rejects.toThrow(
-    RangeError,
-  );
+  await expect(store.previewJson("game.surface:m.surface#part", {})).rejects.toThrow(RangeError);
   await expect(store.previewJson("game.text:a.txt", {})).rejects.toThrow(RangeError);
-  await expect(
-    store.previewJson("game.surface:new.game.surface.toml", { rough: "bad" }),
-  ).rejects.toThrow("rough must be a number");
+  await expect(store.previewJson("game.surface:new.surface", { rough: "bad" })).rejects.toThrow(
+    "rough must be a number",
+  );
   expect(store.entries().length).toBe(countBefore);
   expect(store.info(m).generation).toBe(2);
 });

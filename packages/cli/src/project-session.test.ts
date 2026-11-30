@@ -23,7 +23,7 @@ async function templateRoot(): Promise<string> {
   await mkdir(join(plain, "assets"), { recursive: true });
   await writeFile(join(plain, "game.js"), 'export default { name: "plain", build() {} };\n');
   await writeFile(
-    join(plain, "icicle.toml"),
+    join(plain, "project.icicle"),
     'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   return root;

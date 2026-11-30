@@ -264,7 +264,7 @@ test("curve bakers pad stops to fixed 8-stop arrays with identity defaults when 
 
 test("VfxAssetKind integrates with asset loading, dependencies, authoring, broken_refs and preview", async () => {
   const source = memoryAssetSource("acme.files", {
-    "vfx/fire.vfx.toml": sampleToml,
+    "vfx/fire.vfx": sampleToml,
     "vfx/spark.png": new Uint8Array([1, 2, 3]),
   });
   const acme = definePlugin({
@@ -275,22 +275,22 @@ test("VfxAssetKind integrates with asset loading, dependencies, authoring, broke
   const app = createApp({ plugins: [InspectionPlugin, acme] });
   await app.start();
 
-  const handle = app.assets.load("icicle.vfx:vfx/fire.vfx.toml");
+  const handle = app.assets.load("icicle.vfx:vfx/fire.vfx");
   await app.assets.settled();
   app.step(0);
 
   const loaded = app.assets.get(handle) as Optional<VfxEffect>;
   expect(loaded?.emitters).toHaveLength(2);
-  expect(VfxAssetKind.extensions).toEqual([".vfx.toml"]);
+  expect(VfxAssetKind.extensions).toEqual([".vfx"]);
 
   // Texture references declared in emitters are tracked as asset dependencies.
   const sparkTex = app.assets.load("icicle.texture:vfx/spark.png");
-  expect(assetReferrers(app.world, sparkTex)).toEqual([{ asset: "icicle.vfx:vfx/fire.vfx.toml" }]);
+  expect(assetReferrers(app.world, sparkTex)).toEqual([{ asset: "icicle.vfx:vfx/fire.vfx" }]);
 
   // asset.write writes canonical TOML through VfxAssetKind.author and asset.broken_refs scans it.
   const client = createInspectionClient(serveInspection(app));
   await client.call("asset.write", {
-    path: "vfx/burst.vfx.toml",
+    path: "vfx/burst.vfx",
     json: {
       format: "icicle.vfx@1",
       emitters: [
@@ -305,26 +305,26 @@ test("VfxAssetKind integrates with asset loading, dependencies, authoring, broke
       ],
     },
   });
-  const writtenText = new TextDecoder().decode(await source.read("vfx/burst.vfx.toml"));
+  const writtenText = new TextDecoder().decode(await source.read("vfx/burst.vfx"));
   expect(writtenText).toContain('format = "icicle.vfx@1"');
   expect(writtenText).toContain("[[emitters]]");
 
   const broken = await client.call("asset.broken_refs", {});
   expect(broken.broken.some((b) => b.ref === "icicle.mesh:missing.mesh")).toBe(true);
 
-  // asset.move rewrites references inside .vfx.toml documents.
+  // asset.move rewrites references inside .vfx documents.
   const moveRes = await client.call("asset.move", {
     from: "vfx/spark.png",
     to: "textures/spark.png",
   });
-  expect(moveRes.rewritten).toContain("vfx/fire.vfx.toml");
-  expect(new TextDecoder().decode(await source.read("vfx/fire.vfx.toml"))).toContain(
+  expect(moveRes.rewritten).toContain("vfx/fire.vfx");
+  expect(new TextDecoder().decode(await source.read("vfx/fire.vfx"))).toContain(
     "icicle.texture:textures/spark.png",
   );
 
   // AssetPreview updates an asset in memory without writing to disk.
   await client.call("asset.preview", {
-    ref: "icicle.vfx:vfx/fire.vfx.toml",
+    ref: "icicle.vfx:vfx/fire.vfx",
     json: {
       format: "icicle.vfx@1",
       emitters: [{ name: "preview_only", capacity: 32 }],
@@ -346,18 +346,18 @@ test("asset.info shows a ready VFX Effect's canonical JSON, defaults filled in",
         requires: [RenderAssetsPlugin],
         register: [
           memoryAssetSource("acme.files", {
-            "vfx/puff.vfx.toml": 'format = "icicle.vfx@1"\n[[emitters]]\nname = "puff"\n',
+            "vfx/puff.vfx": 'format = "icicle.vfx@1"\n[[emitters]]\nname = "puff"\n',
           }),
         ],
       }),
     ],
   });
   await app.start();
-  app.assets.load("icicle.vfx:vfx/puff.vfx.toml");
+  app.assets.load("icicle.vfx:vfx/puff.vfx");
   await app.assets.settled();
   app.step(0);
   const client = createInspectionClient(serveInspection(app));
-  const { details } = await client.call("asset.info", { ref: "icicle.vfx:vfx/puff.vfx.toml" });
+  const { details } = await client.call("asset.info", { ref: "icicle.vfx:vfx/puff.vfx" });
   expect(details).toMatchObject({
     format: "icicle.vfx@1",
     emitters: [{ name: "puff", capacity: 256, spawn: { rate: 10 }, shape: { kind: "point" } }],

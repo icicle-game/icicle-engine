@@ -17,7 +17,7 @@ import { schema } from "./schema.ts";
 import { parseToml, TomlSyntaxError, tomlText } from "./toml.ts";
 
 /** The Project Manifest's file name in the Project root. */
-export const projectManifestFile = "icicle.toml";
+export const projectManifestFile = "project.icicle";
 
 /** The hint for a directory without a Project Manifest. */
 export const noProjectManifestHint: string = `A Project directory holds ${projectManifestFile}.`;
@@ -62,7 +62,7 @@ const manifestSchema = schema.object({
   game: fileRef("icicle.script", scriptExtensions, "src/game.ts"),
   assets: mountedDir("the asset directory", "assets"),
   code: mountedDir("the directory of the Game's code", "src"),
-  startScene: schema.optional(fileRef("icicle.scene", [sceneSuffix], "assets/main.scene.toml")),
+  startScene: schema.optional(fileRef("icicle.scene", [sceneSuffix], "assets/main.scene")),
   settings: schema.optional(
     schema.raw<JsonObject>({ type: "object" }, (value, path) =>
       typeof value === "object" && value !== null && !Array.isArray(value)
@@ -134,9 +134,13 @@ export interface OpenedProject {
 export interface OpenOptions {
   /** Whether to run what `icicle bake` made of it, if it did; true by default. */
   readonly baked?: boolean;
-  /** The Asset Ids of the files in the Project's directories `dirs`, by path from its root. */
+  /**
+   * The Asset Ids of the code and the files ending in one of `authored` in the Project's directories
+   * `dirs`, by path from its root.
+   */
   readonly ids?: (
     dirs: readonly string[],
+    authored: readonly string[],
   ) =>
     | Iterable<readonly [path: string, id: string]>
     | Promise<Iterable<readonly [path: string, id: string]>>;
@@ -201,7 +205,9 @@ export async function openProject(
   const files = baked ? packed?.assets : undefined;
   const { startScene } = manifest;
   const held = async (ref: string) =>
-    isAssetId(targetOf(ref)) ? [...((await ids?.(projectDirs(manifest))) ?? [])] : [];
+    isAssetId(targetOf(ref))
+      ? [...((await ids?.(projectDirs(manifest), [sceneSuffix])) ?? [])]
+      : [];
   const gamePath = async (): Promise<Optional<string>> => {
     if (packed?.game !== undefined) return packed.game;
     const now = await held(manifest.game);

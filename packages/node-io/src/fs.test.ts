@@ -142,24 +142,26 @@ test("assetIdScanner finds each file's Asset Id at once, again after a change, a
   const dir = await tempDir();
   const write = (path: string, text: string) =>
     writeWhole(join(dir, path), new TextEncoder().encode(text));
-  expect(assetIdScanner(join(dir, "gone"))()).toEqual([]);
-  await write("a.scene.toml", 'id = "aaaa1aaaaa"\nformat = "icicle.scene@1"\n');
+  expect(assetIdScanner(join(dir, "gone"))([".scene"])).toEqual([]);
+  await write("a.scene", 'id = "aaaa1aaaaa"\nformat = "icicle.scene@1"\n');
   await write("m/hero.glb", "glTF");
-  await write("m/hero.glb.import.toml", 'id = "hera1aaaaa"\n');
-  await write("m/bare.glb.import.toml", "sdfResolution = 0\n");
-  await write("notes.txt", 'id = "nates1aaaa"\n');
-  await write(".icicle/b.scene.toml", 'id = "bbbb1aaaaa"\n');
-  await write("node_modules/p/c.scene.toml", 'id = "cccc1aaaaa"\n');
+  await write("m/hero.glb.import", 'id = "hera1aaaaa"\n');
+  await write("m/bare.glb.import", "sdfResolution = 0\n");
+  await write("a.note", 'id = "nate1aaaaa"\n');
+  await write("a.level", 'id = "gate1aaaaa"\n');
+  await write(".icicle/b.scene", 'id = "bbbb1aaaaa"\n');
+  await write("node_modules/p/c.scene", 'id = "cccc1aaaaa"\n');
   const scan = assetIdScanner(dir);
-  expect(scan()).toEqual([
-    ["a.scene.toml", "aaaa1aaaaa"],
+  expect(scan([".scene", ".level"])).toContainEqual(["a.level", "gate1aaaaa"]);
+  expect(scan([".scene"])).toEqual([
+    ["a.scene", "aaaa1aaaaa"],
     ["m/hero.glb", "hera1aaaaa"],
   ]);
-  await write("a.scene.toml", 'id = "aaaa2aaaaa"\nformat = "icicle.scene@1"\n');
-  await write("m/bare.glb.import.toml", 'id = "bare1aaaaa"\nsdfResolution = 0\n');
-  await rm(join(dir, "m/hero.glb.import.toml"));
-  expect(scan()).toEqual([
-    ["a.scene.toml", "aaaa2aaaaa"],
+  await write("a.scene", 'id = "aaaa2aaaaa"\nformat = "icicle.scene@1"\n');
+  await write("m/bare.glb.import", 'id = "bare1aaaaa"\nsdfResolution = 0\n');
+  await rm(join(dir, "m/hero.glb.import"));
+  expect(scan([".scene"])).toEqual([
+    ["a.scene", "aaaa2aaaaa"],
     ["m/bare.glb", "bare1aaaaa"],
   ]);
 });
@@ -167,9 +169,9 @@ test("assetIdScanner finds each file's Asset Id at once, again after a change, a
 test("assetIdScanner finds an Asset Id below comments of any length", async () => {
   const dir = await tempDir();
   const comments = `# ${"é".repeat(60)}\n`.repeat(50);
-  await writeFile(join(dir, "a.scene.toml"), `\uFEFF${comments}id = "aaaa1aaaaa"\n`);
-  await writeFile(join(dir, "b.scene.toml"), `${comments}title = "b"\nid = "bbbb1aaaaa"\n`);
-  expect(assetIdScanner(dir)()).toEqual([["a.scene.toml", "aaaa1aaaaa"]]);
+  await writeFile(join(dir, "a.scene"), `\uFEFF${comments}id = "aaaa1aaaaa"\n`);
+  await writeFile(join(dir, "b.scene"), `${comments}title = "b"\nid = "bbbb1aaaaa"\n`);
+  expect(assetIdScanner(dir)([".scene"])).toEqual([["a.scene", "aaaa1aaaaa"]]);
 });
 
 test("assetIdScanner looks at 10,000 files in well under a second, and reads none again that stays", async () => {
@@ -179,18 +181,15 @@ test("assetIdScanner looks at 10,000 files in well under a second, and reads non
     await mkdir(folder);
     await Promise.all(
       Array.from({ length: 100 }, (_, n) =>
-        writeFile(
-          join(folder, `${n}.png.import.toml`),
-          `id = "a${n.toString().padStart(9, "0")}"\n`,
-        ),
+        writeFile(join(folder, `${n}.png.import`), `id = "a${n.toString().padStart(9, "0")}"\n`),
       ),
     );
   }
   const scan = assetIdScanner(dir);
   const first = performance.now();
-  expect(scan()).toHaveLength(10_000);
+  expect(scan([])).toHaveLength(10_000);
   const again = performance.now();
-  expect(scan()).toHaveLength(10_000);
+  expect(scan([])).toHaveLength(10_000);
   // Ample for a slow disk; a warm one takes about a tenth.
   expect(again - first).toBeLessThan(3000);
   expect(performance.now() - again).toBeLessThan(1500);

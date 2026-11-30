@@ -118,18 +118,18 @@ test("assets.place spawns an Asset by its Drop Recipe under a unique name from i
   const { main, agent } = await dndEditor();
   const placed = await agent.call("editor.run_command", {
     id: "assets.place",
-    args: { path: "levels/crate.scene.toml", at: [1, 0, 2] },
+    args: { path: "levels/crate.scene", at: [1, 0, 2] },
   });
   expect(placed).toMatchObject({ result: { sceneId: "crate" } });
   await agent.call("editor.run_command", {
     id: "assets.place",
-    args: { path: "levels/crate.scene.toml" },
+    args: { path: "levels/crate.scene" },
   });
   const client = createInspectionClient(serveInspection(main));
   const { components } = await client.call("world.get_components", { entity: "crate" });
   expect(components).toMatchObject({
     "icicle.Transform": { translation: [1, 0, 2] },
-    "icicle.SceneInstance": { scene: "icicle.scene:levels/crate.scene.toml" },
+    "icicle.SceneInstance": { scene: "icicle.scene:levels/crate.scene" },
   });
   expect((await agent.call("editor.state")).selection.entities).toEqual(["crate-2"]);
   await agent.call("editor.run_command", { id: "edit.undo" });
@@ -143,14 +143,14 @@ test("system files dropped outside the Viewport import into the Assets folder th
     "host.import_files": (params) => {
       imports.push(params);
       return {
-        imported: [{ source: "/home/u/crate.scene.toml", path: "crate.scene.toml" }],
+        imported: [{ source: "/home/u/crate.scene", path: "crate.scene" }],
         failed: [],
       };
     },
   });
   const [x, y] = await center("tab", "Inspector");
-  await input({ kind: "drop", x, y: y + 100, paths: ["/home/u/crate.scene.toml"] });
-  await expect.poll(() => imports).toEqual([{ paths: ["/home/u/crate.scene.toml"], folder: "" }]);
+  await input({ kind: "drop", x, y: y + 100, paths: ["/home/u/crate.scene"] });
+  await expect.poll(() => imports).toEqual([{ paths: ["/home/u/crate.scene"], folder: "" }]);
   await expect.poll(async () => (await agent.call("editor.state")).status).toBe("Imported 1 file");
   expect(calls.some((c) => c.method === "world.apply")).toBe(false);
 });
@@ -158,7 +158,7 @@ test("system files dropped outside the Viewport import into the Assets folder th
 test("system files dropped on the Viewport import, then place at the drop point and select what they made", async () => {
   const { main, agent, nodes, input } = await dndEditor({
     "host.import_files": () => ({
-      imported: [{ source: "/home/u/crate.scene.toml", path: "props/crate.scene.toml" }],
+      imported: [{ source: "/home/u/crate.scene", path: "props/crate.scene" }],
       failed: [{ source: "/home/u/C# notes.txt", error: "EACCES: permission denied" }],
     }),
   });
@@ -168,7 +168,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
     kind: "drop",
     x: x + width / 2,
     y: y + height / 2,
-    paths: ["/home/u/crate.scene.toml", "/home/u/C# notes.txt"],
+    paths: ["/home/u/crate.scene", "/home/u/C# notes.txt"],
   });
   await expect
     .poll(async () => (await agent.call("editor.state")).selection.entities)
@@ -176,7 +176,7 @@ test("system files dropped on the Viewport import, then place at the drop point 
   const client = createInspectionClient(serveInspection(main));
   const { components } = await client.call("world.get_components", { entity: "crate" });
   expect(components).toMatchObject({
-    "icicle.SceneInstance": { scene: "icicle.scene:props/crate.scene.toml" },
+    "icicle.SceneInstance": { scene: "icicle.scene:props/crate.scene" },
   });
   const state = await agent.call("editor.state");
   expect(state.toasts).toMatchObject([

@@ -119,8 +119,8 @@ export interface ProjectEditor {
 }
 
 /**
- * The Project `/work/my-game` whose start Scene `assets/scenes/main.scene.toml` holds the Entity `cube`, with
- * `assets/scenes/other.scene.toml` empty; `main` edits it and an Editor App in a `width` x 900 window edits
+ * The Project `/work/my-game` whose start Scene `assets/scenes/main.scene` holds the Entity `cube`, with
+ * `assets/scenes/other.scene` empty; `main` edits it and an Editor App in a `width` x 900 window edits
  * `main`. The Host creates the App `play` from `main`'s World, driven by `playFrames`; `host`
  * answers Host Methods before it does, and the Editor App reaches itself as `editor`. `game` adds Plugins to `main` and files by Asset Path.
  */
@@ -135,8 +135,8 @@ export async function projectEditor(
 ): Promise<ProjectEditor> {
   const files = memoryFiles();
   const scenes = {
-    "assets/scenes/main.scene.toml": "",
-    "assets/scenes/other.scene.toml": "",
+    "assets/scenes/main.scene": "",
+    "assets/scenes/other.scene": "",
     ...game.assets,
   };
   /** The Game's own Plugins, which `main` and the Play App both run. */
@@ -159,19 +159,19 @@ export async function projectEditor(
   const mainClient = createInspectionClient((message, signal) =>
     serveInspection(main)(message, signal),
   );
-  await mainClient.call("scene.save", { path: "assets/scenes/other.scene.toml" });
+  await mainClient.call("scene.save", { path: "assets/scenes/other.scene" });
   await mainClient.call("world.apply", {
     ops: [{ op: "spawn", sceneId: "cube", components: { "icicle.Transform": {} } }],
   });
-  await mainClient.call("scene.save", { path: "assets/scenes/main.scene.toml" });
+  await mainClient.call("scene.save", { path: "assets/scenes/main.scene" });
   const manifest = {
     format: "icicle.project@2" as const,
     game: "icicle.script:src/game.ts",
     assets: "assets",
     code: "src",
-    startScene: "icicle.scene:assets/scenes/main.scene.toml",
+    startScene: "icicle.scene:assets/scenes/main.scene",
     gamePath: "src/game.ts",
-    startScenePath: "assets/scenes/main.scene.toml",
+    startScenePath: "assets/scenes/main.scene",
   };
   let play: Optional<App>;
   const due: ((now: number) => void)[] = [];

@@ -118,7 +118,7 @@ type Gesture =
 
 const clipArgs = schema.object({ clip: schema.string() });
 
-/** The clip as a `.anim.toml` file holds it. */
+/** The clip as a `.anim` file holds it. */
 const fileJson = ({ duration, targetPaths, channels }: ClipData): JsonObject => ({
   duration,
   ...(targetPaths && { targetPaths: { ...targetPaths } }),
@@ -136,7 +136,7 @@ const isKind = (e: unknown, kind: string) => e instanceof IcicleError && e.kind 
 /**
  * The Timeline Panel: the Animation Clip of the Active Entity's Animation Player as a track per
  * Channel, a playhead that poses its Scene Instance with `animation.preview`, playback, zoom and
- * pan, and key edits written to the clip's `.anim.toml` file as Undo Groups.
+ * pan, and key edits written to the clip's `.anim` file as Undo Groups.
  */
 export function createTimeline(options: TimelineOptions): Timeline {
   const { surface, rebuild, requestFrame, main } = options;

@@ -72,7 +72,7 @@ const VfxStandIn = definePlugin({
   build(app) {
     app.add(AssetKindKind, {
       id: "icicle.vfx",
-      extensions: [".vfx.toml"],
+      extensions: [".vfx"],
       decode: (bytes: Uint8Array) => parseToml(new TextDecoder().decode(bytes)),
       describe: (doc: unknown) => doc as JsonValue,
       author: (json: JsonValue) => new TextEncoder().encode(tomlText(json as JsonObject)),
@@ -110,14 +110,14 @@ const memoryStore = (): LayoutStore & { text: Optional<string> } => {
 
 /**
  * An Editor App in a 1600 x 900 window on the VFX Layout, editing a `main` whose assets hold
- * `vfx/fountain.vfx.toml`; each frame steps both, so main's reloads take effect.
+ * `vfx/fountain.vfx`; each frame steps both, so main's reloads take effect.
  */
 async function vfxEditor(locale?: Locale) {
   const source = memoryAssetSource("game.files", {
-    "vfx/fountain.vfx.toml": FOUNTAIN,
-    "vfx/other.vfx.toml": FOUNTAIN.replace('"jet"', '"other"'),
+    "vfx/fountain.vfx": FOUNTAIN,
+    "vfx/other.vfx": FOUNTAIN.replace('"jet"', '"other"'),
     "textures/spark.png": "png",
-    "@game/glow.vfx.toml": FOUNTAIN,
+    "@game/glow.vfx": FOUNTAIN,
   });
   const main = createApp({
     plugins: [
@@ -197,13 +197,13 @@ async function vfxEditor(locale?: Locale) {
   const key = (k: string, modifiers = 0) => input({ kind: "key", key: k, modifiers });
   const type = (text: string) => input({ kind: "text", text });
   /** The file as main's Asset Source holds it now. */
-  const file = async (path = "vfx/fountain.vfx.toml") =>
+  const file = async (path = "vfx/fountain.vfx") =>
     parseToml(new TextDecoder().decode(await source.read(path))) as {
       emitters: (JsonObject & { spawn?: JsonObject; update?: JsonObject })[];
     };
   /** The VFX Effect main runs: asset.info's details of it. */
   const running = async () =>
-    (await mainClient.call("asset.info", { ref: "icicle.vfx:vfx/fountain.vfx.toml" })).details as {
+    (await mainClient.call("asset.info", { ref: "icicle.vfx:vfx/fountain.vfx" })).details as {
       emitters: { spawn: { rate: number } }[];
     };
   await settle();
@@ -240,7 +240,7 @@ const near = (actual: number, expected: number) =>
 /** Opens the fountain and frames enough for main to load it and the view to fit it. */
 async function fountain(locale?: Locale) {
   const s = await vfxEditor(locale);
-  await s.run("vfx.open", { path: "vfx/fountain.vfx.toml" });
+  await s.run("vfx.open", { path: "vfx/fountain.vfx" });
   await s.settle(10);
   return s;
 }
@@ -250,7 +250,7 @@ test("the VFX Graph says no asset is open until vfx.open opens one, then shows a
   expect(await s.named("group", "No VFX asset open.")).toHaveLength(1);
   expect(await s.named("button", "Open from Assets…")).toHaveLength(1);
 
-  await s.run("vfx.open", { path: "vfx/fountain.vfx.toml" });
+  await s.run("vfx.open", { path: "vfx/fountain.vfx" });
   await s.settle(10);
   expect(await s.named("group", "No VFX asset open.")).toHaveLength(0);
   expect((await s.cards("spawn")).map((c) => c.name)).toEqual(["Spawn", "Spawn", "Spawn"]);
@@ -313,7 +313,7 @@ test("a dragged field previews the effect in main and writes the file once at it
   await s.settle();
   expect((await s.running()).emitters[0]?.spawn.rate).toBe(40);
   const { previewed } = await s.mainClient.call("asset.info", {
-    ref: "icicle.vfx:vfx/fountain.vfx.toml",
+    ref: "icicle.vfx:vfx/fountain.vfx",
   });
   expect(previewed).toBeUndefined();
   expect((await s.state()).undo.depth).toBe(0);
@@ -335,7 +335,7 @@ test("another asset opened during a drag of a field drops the drag, and nothing 
   await s.input({ kind: "pointer", phase: "down", x, y });
   await s.input({ kind: "pointer", phase: "move", x: x + 4, y, buttons: 1 });
   await s.input({ kind: "pointer", phase: "move", x: x + 4, y, dx: 10, dy: 0, buttons: 1 });
-  await s.run("vfx.open", { path: "vfx/other.vfx.toml" });
+  await s.run("vfx.open", { path: "vfx/other.vfx" });
   await s.settle(10);
   await s.input({ kind: "pointer", phase: "up", x: x + 4, y });
   await s.settle();
@@ -440,7 +440,7 @@ test("Ctrl+wheel zooms about the pointer, the wheel and a middle drag pan, and a
   near((await rect()).x - card.x, 30);
   near((await rect()).y - card.y, -25);
   // Moving a node changes the layout the Project keeps, not the asset, as one Undo Group.
-  expect(Object.keys(parseToml(s.store.text ?? "")["vfx/fountain.vfx.toml"] as object)).toEqual([
+  expect(Object.keys(parseToml(s.store.text ?? "")["vfx/fountain.vfx"] as object)).toEqual([
     "0:shape",
   ]);
   expect((await s.state()).undo).toMatchObject({ undoLabel: "Move Nodes", depth: 1 });
@@ -619,7 +619,7 @@ test("a Forces node edits the local force's center and axis, and its curves and 
 
 test("a change another client writes to the open asset shows in the graph, and an undo over it tells of the conflict", async () => {
   const s = await vfxEditor();
-  await s.run("assets.open", { path: "vfx/fountain.vfx.toml" });
+  await s.run("assets.open", { path: "vfx/fountain.vfx" });
   await s.settle(10);
   expect(await s.cards("spawn")).toHaveLength(3);
   await s.click((await s.cards("collision"))[0] as EditorUiNode);
@@ -627,7 +627,7 @@ test("a change another client writes to the open asset shows in the graph, and a
   const deleted = await s.file();
 
   await s.mainClient.call("asset.write", {
-    path: "vfx/fountain.vfx.toml",
+    path: "vfx/fountain.vfx",
     json: { ...deleted, emitters: [...deleted.emitters, { name: "smoke" }] },
   });
   await s.settle(4, 0.5);
@@ -657,7 +657,7 @@ test("the open effect is followed where its file moves, its nodes staying where 
   expect(moved?.y).toBe(card.rect.y + 60);
   await s.mainClient.call("asset.assign_ids", {});
   await s.settle(6, 0.1);
-  await s.run("assets.rename", { path: "vfx/fountain.vfx.toml", name: "geyser" });
+  await s.run("assets.rename", { path: "vfx/fountain.vfx", name: "geyser" });
   await s.settle();
   expect(await s.named("button", "geyser, VFX Effect")).toHaveLength(1);
   expect(await rect()).toEqual(moved);
@@ -677,7 +677,7 @@ test("a texture field takes a pasted path, and tells of text that names no textu
     await s.settle();
     return (await s.state()).status;
   };
-  expect(await paste("vfx/other.vfx.toml")).toBe("That isn't a Texture of this project");
+  expect(await paste("vfx/other.vfx")).toBe("That isn't a Texture of this project");
   await paste("textures/spark.png");
   expect((await s.file()).emitters[0]?.render).toMatchObject({
     texture: "icicle.texture:textures/spark.png",

@@ -53,7 +53,7 @@ await host.close();
 `;
 
 const files = {
-  "icicle.toml":
+  "project.icicle":
     'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
   "src/game.ts": `
 import { appendFileSync } from "node:fs";

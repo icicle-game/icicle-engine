@@ -36,23 +36,23 @@ const quad = (material: string): BakedMesh => ({
   sections: [{ material, firstCluster: 0, clusterCount: 1 }],
 });
 const files: Record<string, Uint8Array> = {
-  "orange.mesh": encodeBakedMesh(quad("icicle.material:orange.material.toml")),
-  "monitor.mesh": encodeBakedMesh(quad("icicle.material:monitor.material.toml")),
-  "orange.material.toml": toml({
+  "orange.mesh": encodeBakedMesh(quad("icicle.material:orange.material")),
+  "monitor.mesh": encodeBakedMesh(quad("icicle.material:monitor.material")),
+  "orange.material": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorFactor: [1, 0.4, 0, 1] },
   }),
-  "monitor.material.toml": toml({
+  "monitor.material": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.image:7" },
   }),
-  "ground.mesh": encodeBakedMesh(quad("icicle.material:ground.material.toml")),
-  "ground.material.toml": toml({
+  "ground.mesh": encodeBakedMesh(quad("icicle.material:ground.material")),
+  "ground.material": toml({
     shadingModel: "icicle.pbr@1",
     params: { metallicFactor: 0 },
   }),
-  "caster.mesh": encodeBakedMesh(quad("icicle.material:caster.material.toml")),
-  "caster.material.toml": toml({
+  "caster.mesh": encodeBakedMesh(quad("icicle.material:caster.material")),
+  "caster.material": toml({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.image:7" },
     renderState: { alphaMode: "mask" },
@@ -322,10 +322,7 @@ test("a Sprite, and a Sprite whose 2D Material does, sample the image another Vi
     [Transform, { translation: [-0.22, 0, 0] }],
   );
   world.spawn(
-    [
-      Sprite,
-      { material: assets.load("icicle.material:monitor.material.toml"), size: [0.36, 0.24] },
-    ],
+    [Sprite, { material: assets.load("icicle.material:monitor.material"), size: [0.36, 0.24] }],
     [Transform, { translation: [0.22, 0, 0] }],
   );
   await settle();

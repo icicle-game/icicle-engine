@@ -44,13 +44,13 @@ const TestAssetsPlugin = definePlugin({
   name: "acme.upscaleAssets",
   register: [
     memoryAssetSource("acme.upscaleFiles", {
-      "red.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:red.material.toml", 1.2)),
-      "blue.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:blue.material.toml", 1.2)),
-      "red.material.toml": tomlText({
+      "red.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:red.material", 1.2)),
+      "blue.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:blue.material", 1.2)),
+      "red.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.9, 0.25, 0.15, 1] },
       }),
-      "blue.material.toml": tomlText({
+      "blue.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.15, 0.45, 0.95, 1] },
       }),

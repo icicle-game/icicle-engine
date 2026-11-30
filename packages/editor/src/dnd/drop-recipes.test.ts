@@ -6,11 +6,11 @@ test("a Drop Recipe spawns a Scene Instance, a Mesh Renderer or a Particle Syste
     "icicle.Transform": { translation: [1, 2, 3] },
     "icicle.MeshRenderer": { mesh: "icicle.mesh:m.glb#mesh/A" },
   });
-  expect(dropRecipe("icicle.vfx", "fx/spark.vfx.toml", [0, 0, 0])).toMatchObject({
-    "icicle.ParticleSystem": { effect: "icicle.vfx:fx/spark.vfx.toml" },
+  expect(dropRecipe("icicle.vfx", "fx/spark.vfx", [0, 0, 0])).toMatchObject({
+    "icicle.ParticleSystem": { effect: "icicle.vfx:fx/spark.vfx" },
   });
   expect(dropRecipe("icicle.texture", "ui/moss.png", [0, 0, 0])).toBeUndefined();
-  expect(dropRecipe("icicle.material", "m.material.toml", [0, 0, 0])).toBeUndefined();
+  expect(dropRecipe("icicle.material", "m.material", [0, 0, 0])).toBeUndefined();
 });
 
 test("a placed Asset takes its file's name, with -2, -3 while the name is taken", async () => {

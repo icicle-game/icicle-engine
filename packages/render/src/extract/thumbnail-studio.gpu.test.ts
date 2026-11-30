@@ -18,7 +18,7 @@ test("the transparent pixels around a white Material's Thumbnail are white, so i
     requires: [ForwardPlusPlugin],
     register: [
       memoryAssetSource("acme.files", {
-        "white.material.toml": tomlText({
+        "white.material": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { baseColorFactor: [1, 1, 1, 1], emissiveFactor: [8, 8, 8] },
         }),
@@ -37,7 +37,7 @@ test("the transparent pixels around a white Material's Thumbnail are white, so i
     },
   });
   await app.start();
-  const ref = "icicle.material:white.material.toml";
+  const ref = "icicle.material:white.material";
   app.assets.load(ref);
   await app.assets.settled();
   app.step(1 / 60);

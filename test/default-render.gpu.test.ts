@@ -324,21 +324,21 @@ test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose
         },
       },
       { id: "plain", ...sprite(-0.22) },
-      { id: "tinted", ...sprite(0.22, "icicle.material:tint.material.toml") },
+      { id: "tinted", ...sprite(0.22, "icicle.material:tint.material") },
     ],
   };
   const { app, client, shot } = await start(
     {
       "checker.png": checker,
-      "tint.material.toml": toml({
+      "tint.material": toml({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 0.3, 0.1, 1] },
       }),
-      "sprites.scene.toml": toml(scene),
+      "sprites.scene": toml(scene),
     },
     [RenderPlugin, Path2dPlugin],
   );
-  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene.toml") }]);
+  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene") }]);
   await settle(app);
 
   const plugins = app.registryReport().plugins.map((p) => p.name);

@@ -36,14 +36,11 @@ async function put(files: Record<string, string>) {
 /** A Project whose start Scene has an Asset Id, and a source file and a Scene that have none. */
 const project = (extra: Record<string, string> = {}) =>
   put({
-    "icicle.toml": `format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\nstartScene = "icicle.scene:${SCENE}"\n`,
+    "project.icicle": `format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\nstartScene = "icicle.scene:${SCENE}"\n`,
     "src/game.ts.uid": 'id = "gaama1aaaa"\n',
     "src/game.ts": `export { default } from ${JSON.stringify(pairGame)};\n`,
-    "assets/scenes/main.scene.toml": sceneText(
-      `id = "${SCENE}"\n`,
-      '\n[[entities]]\nid = "start"\n',
-    ),
-    "assets/scenes/bare.scene.toml": sceneText(""),
+    "assets/scenes/main.scene": sceneText(`id = "${SCENE}"\n`, '\n[[entities]]\nid = "start"\n'),
+    "assets/scenes/bare.scene": sceneText(""),
     "assets/words.pair": "hello|world",
     ...extra,
   });
@@ -82,22 +79,20 @@ test("an App that edits a Project gives its files Asset Ids as it opens, and kee
   await project();
   const client = await open({ mode: "edit" });
   const ids = new Map((await client.call("asset.list")).files.map((f) => [f.path, f.id] as const));
-  expect(ids.get("assets/scenes/main.scene.toml")).toBe(SCENE);
-  const bare = ids.get("assets/scenes/bare.scene.toml");
+  expect(ids.get("assets/scenes/main.scene")).toBe(SCENE);
+  const bare = ids.get("assets/scenes/bare.scene");
   const words = ids.get("assets/words.pair");
-  expect(await readFile(join(dir, "assets/scenes/bare.scene.toml"), "utf8")).toBe(
+  expect(await readFile(join(dir, "assets/scenes/bare.scene"), "utf8")).toBe(
     sceneText(`id = "${bare}"\n`),
   );
-  expect(await readFile(join(dir, "assets/words.pair.import.toml"), "utf8")).toBe(
-    `id = "${words}"\n`,
-  );
+  expect(await readFile(join(dir, "assets/words.pair.import"), "utf8")).toBe(`id = "${words}"\n`);
   expect((await client.call("asset.broken_refs")).broken).toEqual([]);
 });
 
 test("a Scene saved over its file after its id line was lost gets its id back", async () => {
   await project();
   const client = await open({ mode: "edit" });
-  const path = "assets/scenes/main.scene.toml";
+  const path = "assets/scenes/main.scene";
   await writeFile(join(dir, path), sceneText(""));
   await client.call("scene.save", { path });
   await expect
@@ -116,31 +111,28 @@ test("a file imported into a Project has its Asset Id in its Import Settings at 
   });
   expect(imported.map((f) => f.path)).toEqual(["assets/more.pair"]);
   const { id } = await client.call("asset.resolve", { ref: "assets/more.pair" });
-  expect(await readFile(join(dir, "assets/more.pair.import.toml"), "utf8")).toBe(`id = "${id}"\n`);
+  expect(await readFile(join(dir, "assets/more.pair.import"), "utf8")).toBe(`id = "${id}"\n`);
 });
 
 test("a Project's start Scene is found by its Asset Id wherever its file is, with nothing cached", async () => {
   await project();
   await put({
-    "assets/levels/first.scene.toml": await readFile(
-      join(dir, "assets/scenes/main.scene.toml"),
-      "utf8",
-    ),
+    "assets/levels/first.scene": await readFile(join(dir, "assets/scenes/main.scene"), "utf8"),
   });
   await rm(join(dir, "assets/scenes"), { recursive: true });
   const client = await open({ mode: "play" });
   expect(await client.call("host.project")).toMatchObject({
     startScene: `icicle.scene:${SCENE}`,
-    startScenePath: "assets/levels/first.scene.toml",
+    startScenePath: "assets/levels/first.scene",
   });
   const { scene } = await client.call("scene.save");
   expect(scene?.entities.map((e) => e.id)).toEqual(["start"]);
 
   await client.call("asset.move", {
-    from: "assets/levels/first.scene.toml",
-    to: "assets/first.scene.toml",
+    from: "assets/levels/first.scene",
+    to: "assets/first.scene",
   });
-  expect((await client.call("host.project")).startScenePath).toBe("assets/first.scene.toml");
+  expect((await client.call("host.project")).startScenePath).toBe("assets/first.scene");
 });
 
 test("a Game moved while its App runs is what a rebuild and a new App run, and one that comes back by its id after a restart", async () => {
@@ -167,8 +159,8 @@ test("a Game moved while its App runs is what a rebuild and a new App run, and o
 
 test("a Game named by its path keeps working after it is moved, under its id", async () => {
   await project();
-  const text = await readFile(join(dir, "icicle.toml"), "utf8");
-  await put({ "icicle.toml": text.replace("gaama1aaaa", "src/game.ts") });
+  const text = await readFile(join(dir, "project.icicle"), "utf8");
+  await put({ "project.icicle": text.replace("gaama1aaaa", "src/game.ts") });
   const client = await open({ mode: "edit" });
   await client.call("asset.move", { from: "src/game.ts", to: "src/main.ts" });
   expect(await client.call("host.rebuild_app", { appId: "main" })).toMatchObject({
@@ -179,23 +171,23 @@ test("a Game named by its path keeps working after it is moved, under its id", a
 
 test("of the copies of a file a Project had when it was closed, the one that had its Asset Id last keeps it", async () => {
   const files = {
-    "assets/long/original.scene.toml": sceneText('id = "same1aaaaa"\n'),
-    "assets/copy.scene.toml": sceneText('id = "same1aaaaa"\n'),
-    ".icicle/cache/asset-ids.json": '{ "same1aaaaa": "assets/long/original.scene.toml" }',
+    "assets/long/original.scene": sceneText('id = "same1aaaaa"\n'),
+    "assets/copy.scene": sceneText('id = "same1aaaaa"\n'),
+    ".icicle/cache/asset-ids.json": '{ "same1aaaaa": "assets/long/original.scene" }',
   };
   await project(files);
   expect((await checkProjectIds(dir)).filter((p) => p.includes("copy.scene"))).toEqual([
-    "assets/copy.scene.toml: is a copy of assets/long/original.scene.toml with its Asset Id.",
+    "assets/copy.scene: is a copy of assets/long/original.scene with its Asset Id.",
   ]);
   expect((await listAssetIds(dir)).find(([id]) => id === "same1aaaaa")).toEqual([
     "same1aaaaa",
-    "assets/long/original.scene.toml",
+    "assets/long/original.scene",
   ]);
   const { changes, problems } = await assignProjectIds(dir, { fix: true });
   expect(problems).toEqual([]);
   expect(changes).toContainEqual(
     expect.stringMatching(
-      /^\w{10} assets\/copy\.scene\.toml \(a copy of assets\/long\/original\.scene\.toml\)$/,
+      /^\w{10} assets\/copy\.scene \(a copy of assets\/long\/original\.scene\)$/,
     ),
   );
 
@@ -203,28 +195,28 @@ test("of the copies of a file a Project had when it was closed, the one that had
   await put(files);
   await rm(join(dir, ".icicle"), { recursive: true });
   expect((await assignProjectIds(dir)).problems).toEqual([
-    'assets/copy.scene.toml: has the Asset Id "same1aaaaa" that "assets/long/original.scene.toml" has too.',
+    'assets/copy.scene: has the Asset Id "same1aaaaa" that "assets/long/original.scene" has too.',
   ]);
 });
 
 test("a bake fails on a reference by path, on an Asset Id no file has and on one two files have", async () => {
   await project({
-    "assets/words.pair.import.toml": 'id = "wards1aaaa"\n',
-    "assets/scenes/bare.scene.toml": sceneText(
+    "assets/words.pair.import": 'id = "wards1aaaa"\n',
+    "assets/scenes/bare.scene": sceneText(
       'id = "bare1aaaaa"\n',
       [
         '\n[[entities]]\nid = "a"\ncomponents."game.Label" = { text = "game.text:assets/words.pair#left" }',
         '\n[[entities]]\nid = "b"\ncomponents."game.Label" = { text = "game.text:gane1aaaaa" }\n',
       ].join("\n"),
     ),
-    "assets/one.scene.toml": sceneText('id = "same1aaaaa"\n'),
-    "assets/two.scene.toml": sceneText('id = "same1aaaaa"\n'),
+    "assets/one.scene": sceneText('id = "same1aaaaa"\n'),
+    "assets/two.scene": sceneText('id = "same1aaaaa"\n'),
   });
   const { problems } = await bake(dir);
   expect(problems).toEqual([
-    'assets/one.scene.toml: "same1aaaaa" is an Asset Id several files have: assets/one.scene.toml, assets/two.scene.toml.',
-    'assets/two.scene.toml: "same1aaaaa" is an Asset Id several files have: assets/one.scene.toml, assets/two.scene.toml.',
-    'assets/scenes/bare.scene.toml: "game.text:assets/words.pair#left" names a file by its path; write "game.text:wards1aaaa#left".',
-    'assets/scenes/bare.scene.toml: "game.text:gane1aaaaa" names an Asset Id no file has.',
+    'assets/one.scene: "same1aaaaa" is an Asset Id several files have: assets/one.scene, assets/two.scene.',
+    'assets/two.scene: "same1aaaaa" is an Asset Id several files have: assets/one.scene, assets/two.scene.',
+    'assets/scenes/bare.scene: "game.text:assets/words.pair#left" names a file by its path; write "game.text:wards1aaaa#left".',
+    'assets/scenes/bare.scene: "game.text:gane1aaaaa" names an Asset Id no file has.',
   ]);
 });

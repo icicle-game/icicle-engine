@@ -61,11 +61,11 @@ const scene = tomlText({ format: "icicle.scene@1", entities: [{ id: "Crate" }] }
 
 /** The files of `main`'s Project, by Asset Path. */
 const FILES: Readonly<Record<string, string>> = {
-  "materials/chrome.material.toml": "rough = 0.1\n",
-  "materials/red_wall.material.toml": "rough = 0.9\n",
+  "materials/chrome.material": "rough = 0.1\n",
+  "materials/red_wall.material": "rough = 0.9\n",
   "models/hero.glb": "glb",
-  "models/hero.glb.import.toml": "",
-  "scenes/main.scene.toml": scene,
+  "models/hero.glb.import": "",
+  "scenes/main.scene": scene,
   "notes.txt": "hi",
 };
 
@@ -83,7 +83,7 @@ async function projectMain(
           AssetKindKind,
           defineAssetKind({
             id: "icicle.material",
-            extensions: [".material.toml"],
+            extensions: [".material"],
             look: { label: "Material", icon: "material", hue: "material" },
             decode: (bytes) => new TextDecoder().decode(bytes),
             author: (json) => new TextEncoder().encode(tomlText(json as never)),
@@ -126,7 +126,7 @@ async function projectMain(
           AssetKindKind,
           defineAssetKind({
             id: "icicle.lootTable",
-            extensions: [".loot-table.toml"],
+            extensions: [".loot"],
             decode: (bytes) => bytes,
           }),
         )
@@ -274,8 +274,8 @@ test("the Assets Panel shows the Project's folders, then its files, as tiles of 
 test("a Plugin's type shows by its own name, an engine's in the Editor's language", async () => {
   const { names, item, tree, run } = await assetsEditor(
     await projectMain({
-      "chrome.material.toml": "",
-      "gold.loot-table.toml": "",
+      "chrome.material": "",
+      "gold.loot": "",
       "icon.jpg": "",
       "icon.png": "",
     }),
@@ -334,7 +334,7 @@ test("the Sort By commands order the files by name or by type, which the Project
     },
   };
   const { names, run, find, click, agent } = await assetsEditor(
-    await projectMain({ "a.scene.toml": scene, "b.material.toml": "", "c.txt": "" }),
+    await projectMain({ "a.scene": scene, "b.material": "", "c.txt": "" }),
     {},
     { assets: store },
   );
@@ -449,8 +449,8 @@ test("clicks select assets as in any list, arrow keys move in the grid, and edit
   expect(tree.findNode(tile.id)?.style?.background).toEqual(glacier.color.selection.focused);
   await key("ArrowRight");
   expect((await state()).assetSelection).toEqual(["models"]);
-  await run("assets.select", { paths: ["scenes/main.scene.toml"] });
-  expect((await state()).assetSelection).toEqual(["scenes/main.scene.toml"]);
+  await run("assets.select", { paths: ["scenes/main.scene"] });
+  expect((await state()).assetSelection).toEqual(["scenes/main.scene"]);
 });
 
 test("the view button shows the folder as rows of stripe, icon, name and type, and back as tiles", async () => {
@@ -483,19 +483,19 @@ test("F2 renames an asset without its ending in its tile through asset.move; an 
   await input({ kind: "key", key: "a", code: "KeyA", modifiers: CTRL });
   await input({ kind: "text", text: "steel" }, { kind: "key", key: "Enter" });
   await expect.poll(names).toEqual(["red_wall, Material", "steel, Material"]);
-  expect(await files()).toContain("materials/steel.material.toml");
-  expect((await state()).assetSelection).toEqual(["materials/steel.material.toml"]);
+  expect(await files()).toContain("materials/steel.material");
+  expect((await state()).assetSelection).toEqual(["materials/steel.material"]);
   await run("assets.rename", {
-    path: "materials/red_wall.material.toml",
+    path: "materials/red_wall.material",
     name: "brick",
   });
   expect(await names()).toEqual(["brick, Material", "steel, Material"]);
   // The ending repeated is no part of the name.
   await run("assets.rename", {
-    path: "materials/brick.material.toml",
-    name: "clay.material.toml",
+    path: "materials/brick.material",
+    name: "clay.material",
   });
-  expect(await files()).toContain("materials/clay.material.toml");
+  expect(await files()).toContain("materials/clay.material");
 });
 
 test("a rename is undone and redone, and a renamed folder takes the folders made in it along", async () => {
@@ -653,17 +653,17 @@ test("Ctrl+D duplicates the selected files beside them under a free name, and se
 
 test("a copy of a file with a two-part ending is numbered before its whole ending", async () => {
   const { run, files } = await assetsEditor(await projectMain());
-  await run("assets.select", { paths: ["materials/chrome.material.toml"] });
+  await run("assets.select", { paths: ["materials/chrome.material"] });
   await run("assets.duplicate");
   await run("assets.duplicate");
   await run("assets.new-scene");
   await run("assets.new-scene");
   expect(await files()).toEqual(
     expect.arrayContaining([
-      "materials/chrome-2.material.toml",
-      "materials/chrome-3.material.toml",
-      "new-scene.scene.toml",
-      "new-scene-2.scene.toml",
+      "materials/chrome-2.material",
+      "materials/chrome-3.material",
+      "new-scene.scene",
+      "new-scene-2.scene",
     ]),
   );
 });
@@ -678,20 +678,20 @@ test("Delete asks first, then deletes the selected files through asset.delete; a
   expect((await state()).focus.popup).toBe("quick-pick");
   expect((await nodes()).map((n) => n.name)).toContain("Delete “chrome (Material)”?");
   await key("Escape");
-  expect(await files()).toContain("materials/chrome.material.toml");
+  expect(await files()).toContain("materials/chrome.material");
   await key("Delete");
   await key("Enter");
   await expect.poll(names).toEqual(["red_wall, Material"]);
-  expect(await files()).not.toContain("materials/chrome.material.toml");
+  expect(await files()).not.toContain("materials/chrome.material");
   expect((await state()).status).toBe("Deleted 1 asset");
 
   await agent.call("editor.run_command", {
     id: "assets.select",
-    args: { paths: ["materials/red_wall.material.toml"] },
+    args: { paths: ["materials/red_wall.material"] },
   });
   await agent.call("editor.run_command", { id: "assets.delete" });
   await settle();
-  expect(await files()).not.toContain("materials/red_wall.material.toml");
+  expect(await files()).not.toContain("materials/red_wall.material");
 });
 
 test("New Folder makes a folder the Panel keeps until a file goes in, and New Material writes one into the folder shown", async () => {
@@ -702,12 +702,12 @@ test("New Folder makes a folder the Panel keeps until a file goes in, and New Ma
   await run("assets.open", { path: "materials/metals" });
   expect(await names()).toEqual([]);
   const made = await run("assets.new-material");
-  expect(made).toEqual({ result: { path: "materials/metals/new-material.material.toml" } });
+  expect(made).toEqual({ result: { path: "materials/metals/new-material.material" } });
   expect(await names()).toEqual(["new-material, Material"]);
-  expect(await files()).toContain("materials/metals/new-material.material.toml");
-  expect((await state()).assetSelection).toEqual(["materials/metals/new-material.material.toml"]);
+  expect(await files()).toContain("materials/metals/new-material.material");
+  expect((await state()).assetSelection).toEqual(["materials/metals/new-material.material"]);
   await run("assets.new-scene");
-  expect(await files()).toContain("materials/metals/new-scene.scene.toml");
+  expect(await files()).toContain("materials/metals/new-scene.scene");
 });
 
 test("a tile drags its Asset out: a model as its Scene, which the Viewport places", async () => {
@@ -783,11 +783,11 @@ test("a Material dragged onto an object in the Viewport outlines it, and the dro
     color: [...linearColor(glacier.color.viewport.hover)],
   });
   await input({ kind: "pointer", phase: "up", ...to, buttons: 0 });
-  await expect.poll(material).toBe("icicle.material:materials/chrome.material.toml");
+  await expect.poll(material).toBe("icicle.material:materials/chrome.material");
   expect((await state()).selection.entities).toEqual(["crate"]);
   expect(outline()?.entities).toEqual([]);
   await run("edit.undo");
-  expect(await material()).not.toBe("icicle.material:materials/chrome.material.toml");
+  expect(await material()).not.toBe("icicle.material:materials/chrome.material");
 
   // Over an object with no MeshRenderer, a Material drops nowhere.
   hit = { entity: empty, sceneId: "empty", point: [0, 0, 0] };
@@ -798,7 +798,7 @@ test("a Material dragged onto an object in the Viewport outlines it, and the dro
   );
   await input({ kind: "pointer", phase: "move", x: to.x + 1, y: to.y, buttons: 1 });
   await input({ kind: "pointer", phase: "up", x: to.x + 1, y: to.y, buttons: 0 });
-  expect(await material()).not.toBe("icicle.material:materials/chrome.material.toml");
+  expect(await material()).not.toBe("icicle.material:materials/chrome.material");
 });
 
 /** A robot whose Body its Scene draws with red_wall. */
@@ -810,14 +810,14 @@ const robot = tomlText({
       id: "Body",
       components: {
         "icicle.Transform": {},
-        "icicle.MeshRenderer": { material: "icicle.material:materials/red_wall.material.toml" },
+        "icicle.MeshRenderer": { material: "icicle.material:materials/red_wall.material" },
       },
     },
   ],
 });
 
 test("a Material dragged onto part of a Scene Instance is refused with the reason, so the part keeps its Scene's Material through a reload", async () => {
-  const main = await projectMain({ ...FILES, "scenes/robot.scene.toml": robot }, [MeshRenderer]);
+  const main = await projectMain({ ...FILES, "scenes/robot.scene": robot }, [MeshRenderer]);
   const mainClient = createInspectionClient(serveInspection(main));
   await mainClient.call("world.apply", {
     ops: [
@@ -826,7 +826,7 @@ test("a Material dragged onto part of a Scene Instance is refused with the reaso
         sceneId: "robot",
         components: {
           "icicle.Transform": {},
-          "icicle.SceneInstance": { scene: "icicle.scene:scenes/robot.scene.toml" },
+          "icicle.SceneInstance": { scene: "icicle.scene:scenes/robot.scene" },
         },
       },
     ],
@@ -845,7 +845,7 @@ test("a Material dragged onto part of a Scene Instance is refused with the reaso
   const { entity } = await body();
   const material = async () =>
     ((await body()).components["icicle.MeshRenderer"] as { material: unknown }).material;
-  const SCENE = "icicle.material:materials/red_wall.material.toml";
+  const SCENE = "icicle.material:materials/red_wall.material";
   expect(await material()).toBe(SCENE);
   const { item, run, input, nodes, state, editor, agent } = await assetsEditor(main, {
     "render.pick": () => ({ entity, sceneId: "robot/Body", point: [0, 0, 0] }),
@@ -872,7 +872,7 @@ test("a Material dragged onto part of a Scene Instance is refused with the reaso
   await expect(
     agent.call("editor.run_command", {
       id: "assets.apply-material",
-      args: { path: "materials/chrome.material.toml", entity: "robot/Body" },
+      args: { path: "materials/chrome.material", entity: "robot/Body" },
     }),
   ).rejects.toMatchObject({ message: expect.stringContaining("Scene Instance") });
 
@@ -897,16 +897,16 @@ test("assets.apply-material draws an object with a Material, as a drop on it doe
   const { agent } = await assetsEditor(main);
   await agent.call("editor.run_command", {
     id: "assets.apply-material",
-    args: { path: "materials/chrome.material.toml", entity: "crate" },
+    args: { path: "materials/chrome.material", entity: "crate" },
   });
   const { components } = await mainClient.call("world.get_components", { entity: "crate" });
   expect(components["icicle.MeshRenderer"]).toEqual({
-    material: "icicle.material:materials/chrome.material.toml",
+    material: "icicle.material:materials/chrome.material",
   });
   await expect(
     agent.call("editor.run_command", {
       id: "assets.apply-material",
-      args: { path: "materials/chrome.material.toml", entity: "empty" },
+      args: { path: "materials/chrome.material", entity: "empty" },
     }),
   ).rejects.toMatchObject({ message: expect.stringContaining("MeshRenderer") });
   await expect(
@@ -937,12 +937,12 @@ test("a double click on a Scene opens it, asking first when the open one has cha
   await run("assets.open", { path: "assets/scenes" });
   await frames(4);
   await click(await find("gridcell", "other, Scene"), 2);
-  await expect.poll(async () => (await state()).scene?.path).toBe("assets/scenes/other.scene.toml");
+  await expect.poll(async () => (await state()).scene?.path).toBe("assets/scenes/other.scene");
   await run("entity.create-empty");
   await frames(4);
   await click(await find("gridcell", "main, Scene"), 2);
   expect((await state()).focus.popup).toBe("quick-pick");
-  expect((await state()).scene?.path).toBe("assets/scenes/other.scene.toml");
+  expect((await state()).scene?.path).toBe("assets/scenes/other.scene");
 });
 
 test("a tile shows its type's icon until the edited App has drawn its Thumbnail, asked for once, then as a badge on it", async () => {
@@ -967,9 +967,9 @@ test("a tile shows its type's icon until the edited App has drawn its Thumbnail,
   expect(tree.findNode(`${chrome.id}/thumb/icon`)?.icon?.name).toBe("material");
   expect(tree.findNode(`${chrome.id}/thumb/badge`)).toBeUndefined();
   await expect.poll(() => of("render.thumbnail").length).toBe(1);
-  expect(of("asset.load")[0]).toEqual({ ref: "icicle.material:materials/chrome.material.toml" });
+  expect(of("asset.load")[0]).toEqual({ ref: "icicle.material:materials/chrome.material" });
   expect(of("render.thumbnail")[0]).toEqual({
-    ref: "icicle.material:materials/chrome.material.toml",
+    ref: "icicle.material:materials/chrome.material",
     size: 128,
     inline: "preview",
     file: false,
@@ -982,7 +982,7 @@ test("a tile shows its type's icon until the edited App has drawn its Thumbnail,
     })
     .toEqual({
       pixels: { width: 2, height: 2, data: pixels },
-      cacheKey: "thumbnail:icicle.material:materials/chrome.material.toml:beef",
+      cacheKey: "thumbnail:icicle.material:materials/chrome.material:beef",
     });
   const drawn = await item("chrome, Material");
   expect(tree.findNode(`${drawn.id}/thumb/badge/icon`)?.icon?.name).toBe("material");
@@ -990,9 +990,7 @@ test("a tile shows its type's icon until the edited App has drawn its Thumbnail,
   await run("assets.open", { path: "" });
   await run("assets.open", { path: "materials" });
   expect(
-    of("render.thumbnail").filter(
-      (p) => p.ref === "icicle.material:materials/chrome.material.toml",
-    ),
+    of("render.thumbnail").filter((p) => p.ref === "icicle.material:materials/chrome.material"),
   ).toHaveLength(1);
 });
 
@@ -1012,7 +1010,7 @@ test("Go to Asset lists the Project's files by name and type and shows the one p
   await input({ kind: "text", text: "red" }, { kind: "key", key: "Enter" });
   await expect
     .poll(async () => (await state()).assetSelection)
-    .toEqual(["materials/red_wall.material.toml"]);
+    .toEqual(["materials/red_wall.material"]);
   expect(await names()).toEqual(["chrome, Material", "red_wall, Material"]);
 });
 
@@ -1049,7 +1047,7 @@ test("Reveal in File Manager shows the selected asset, else the folder shown, th
     .poll(() => revealed)
     .toEqual([
       { path: "materials" },
-      { path: "materials/chrome.material.toml" },
+      { path: "materials/chrome.material" },
       { path: "notes.txt" },
       { path: "" },
       { path: "", root: "themes" },
@@ -1103,7 +1101,7 @@ test("Import… asks the system's file dialog for files and imports them into th
 
 /** A Project's files in its two directories, and what its Host answers of it. */
 const CODED: Readonly<Record<string, string>> = {
-  "assets/chrome.material.toml": "rough = 0.1\n",
+  "assets/chrome.material": "rough = 0.1\n",
   "src/game.ts": "export default 1;\n",
   "src/game.ts.uid": 'id = "gaama1aaaa"\n',
   "src/glow.wesl": "fn glow() {}\n",
@@ -1160,14 +1158,14 @@ test("files made or imported at the root go in the assets' directory, and the fo
   await run("assets.import", { paths: ["/u/a.png"] });
   expect(imports).toEqual([{ paths: ["/u/a.png"], folder: "assets" }]);
   await run("assets.new-material");
-  expect(await files()).toContain("assets/new-material.material.toml");
+  expect(await files()).toContain("assets/new-material.material");
   await item("new-material, Material");
   await run("assets.open", { path: "" });
   expect(await run("assets.new-folder", { name: "deep" })).toMatchObject({
     result: { path: "assets/deep" },
   });
 
-  await run("assets.select", { paths: ["assets/chrome.material.toml"] });
+  await run("assets.select", { paths: ["assets/chrome.material"] });
   await agent.call("editor.run_command", { id: "assets.move", interactive: true });
   await settle();
   expect((await state()).focus.popup).toBe("quick-pick");
@@ -1286,7 +1284,7 @@ test("assets dragged onto a folder tile move into it through asset.move, as one 
   expect(await files()).not.toContain("materials/notes.txt");
   await run("assets.move", { paths: ["models/hero.glb"], folder: "" });
   await expect.poll(files).toContain("hero.glb");
-  expect(await files()).toContain("hero.glb.import.toml");
+  expect(await files()).toContain("hero.glb.import");
 });
 
 test("a folder tile drags into another folder with what it holds, undoably, and never into itself", async () => {
@@ -1303,11 +1301,11 @@ test("a folder tile drags into another folder with what it holds, undoably, and 
   await input({ kind: "pointer", phase: "cancel", x: from.rect.x + 30, y: from.rect.y + 10 });
 
   await dragTile(input, await item("materials"), await item("models"));
-  await expect.poll(files).toContain("models/materials/chrome.material.toml");
-  expect(await files()).not.toContain("materials/chrome.material.toml");
+  await expect.poll(files).toContain("models/materials/chrome.material");
+  expect(await files()).not.toContain("materials/chrome.material");
   await run("edit.undo");
-  await expect.poll(files).toContain("materials/chrome.material.toml");
-  expect(await files()).not.toContain("models/materials/chrome.material.toml");
+  await expect.poll(files).toContain("materials/chrome.material");
+  expect(await files()).not.toContain("models/materials/chrome.material");
 });
 
 test("an empty folder made in the Panel moves into another folder, undoably, and a file then goes into it", async () => {
@@ -1337,13 +1335,13 @@ test("files of one name moved into a folder each get a free name there, and undo
 
 test("Move to Folder picks the folder for the Asset Selection from a Quick Pick and moves it through assets.move", async () => {
   const { agent, files, run, settle, input, state } = await assetsEditor(await projectMain());
-  await run("assets.select", { paths: ["notes.txt", "materials/chrome.material.toml"] });
+  await run("assets.select", { paths: ["notes.txt", "materials/chrome.material"] });
   await agent.call("editor.run_command", { id: "assets.move", interactive: true });
   await settle();
   expect((await state()).focus.popup).toBe("quick-pick");
   await input({ kind: "text", text: "models" }, { kind: "key", key: "Enter" });
   await expect.poll(files).toContain("models/notes.txt");
-  expect(await files()).toContain("models/chrome.material.toml");
+  expect(await files()).toContain("models/chrome.material");
   expect((await state()).undo.undoLabel).toBe("Move to Folder");
 });
 
@@ -1404,16 +1402,16 @@ test("resting on a tile shows its whole name, its type and its path", async () =
   editor.step(0.6);
   const shown = (await nodes()).filter((n) => n.layer === "tooltip").map((n) => n.name);
   expect(shown).toEqual(
-    expect.arrayContaining(["chrome", "Material", "materials/chrome.material.toml"]),
+    expect.arrayContaining(["chrome", "Material", "materials/chrome.material"]),
   );
 });
 
 /** Files that have Asset Ids, one of which refers to another. */
 const WITH_IDS: Readonly<Record<string, string>> = {
-  "materials/chrome.material.toml": 'id = "chrame1aaa"\n',
+  "materials/chrome.material": 'id = "chrame1aaa"\n',
   "models/hero.glb": "glb",
-  "models/hero.glb.import.toml": 'id = "hera1aaaaa"\n',
-  "scenes/lamp.scene.toml":
+  "models/hero.glb.import": 'id = "hera1aaaaa"\n',
+  "scenes/lamp.scene":
     'id = "ramp1aaaaa"\nformat = "icicle.scene@1"\nentities = []\nuses = "icicle.material:chrame1aaa"\n',
   "notes.txt": "hi",
 };
@@ -1423,7 +1421,7 @@ test("Copy Asset ID, Copy Reference and Copy Path copy of the Asset Selection, o
   const copied = async (id: string, args?: JsonValue) =>
     ((await run(id, args)).result as { text: string }).text;
   await run("assets.select", {
-    paths: ["materials/chrome.material.toml", "models/hero.glb"],
+    paths: ["materials/chrome.material", "models/hero.glb"],
   });
   expect(await copied("assets.copy-id")).toBe("chrame1aaa\nhera1aaaaa");
   expect((await state()).status).toBe("Copied asset ID");
@@ -1431,7 +1429,7 @@ test("Copy Asset ID, Copy Reference and Copy Path copy of the Asset Selection, o
   expect(await copied("assets.copy-reference")).toBe(
     "icicle.material:chrame1aaa\nicicle.scene:hera1aaaaa#scene",
   );
-  expect(await copied("assets.copy-path")).toBe("materials/chrome.material.toml\nmodels/hero.glb");
+  expect(await copied("assets.copy-path")).toBe("materials/chrome.material\nmodels/hero.glb");
 
   const ref = "icicle.mesh:hera1aaaaa#mesh/Body";
   expect(await copied("assets.copy-id", { ref })).toBe("hera1aaaaa");
@@ -1439,6 +1437,26 @@ test("Copy Asset ID, Copy Reference and Copy Path copy of the Asset Selection, o
   expect(
     await copied("assets.copy-reference", { ref: "icicle.mesh:models/hero.glb#mesh/Body" }),
   ).toBe(ref);
+});
+
+test("an Asset's menu offers to place it only when a Drop Recipe does", async () => {
+  const code = { "code/game.ts": "export {};\n", "code/a.wgsl": "fn a() {}\n" };
+  const { run, item, input, nodes } = await assetsEditor(await projectMain({ ...FILES, ...code }));
+  const places = async (folder: string, name: string) => {
+    await run("assets.open", { path: folder });
+    const { rect } = await item(name);
+    const at = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, button: 2 };
+    await input({ kind: "pointer", phase: "down", ...at }, { kind: "pointer", phase: "up", ...at });
+    const items = (await nodes()).filter((n) => n.role === "menuitem").map((n) => n.name);
+    await input({ kind: "key", key: "Escape" });
+    expect(items).toContain("Copy Path");
+    return items.includes("Place Asset");
+  };
+  expect(await places("scenes", "main, Scene")).toBe(true);
+  expect(await places("models", "hero, Model")).toBe(true);
+  expect(await places("materials", "chrome, Material")).toBe(false);
+  expect(await places("code", "game, Script")).toBe(false);
+  expect(await places("code", "a, Shader")).toBe(false);
 });
 
 test("an Asset's menu copies its id, reference and path; of a folder only its path, with why not the others", async () => {
@@ -1469,11 +1487,11 @@ test("an Asset's menu copies its id, reference and path; of a folder only its pa
 test("a tile's Tooltip ends with its path and Asset Id, and Delete names the files whose references it breaks", async () => {
   const { run, tree, agent, settle, nodes } = await assetsEditor(await projectMain(WITH_IDS));
   await run("assets.open", { path: "materials" });
-  expect(tree.findKey("asset:materials/chrome.material.toml")?.node.tooltip?.data).toEqual([
-    "materials/chrome.material.toml",
+  expect(tree.findKey("asset:materials/chrome.material")?.node.tooltip?.data).toEqual([
+    "materials/chrome.material",
     "chrame1aaa",
   ]);
-  await run("assets.select", { paths: ["materials/chrome.material.toml"] });
+  await run("assets.select", { paths: ["materials/chrome.material"] });
   await agent.call("editor.run_command", { id: "assets.delete", interactive: true });
   await settle();
   const names = (await nodes()).map((n) => n.name);
@@ -1482,7 +1500,7 @@ test("a tile's Tooltip ends with its path and Asset Id, and Delete names the fil
   await agent.call("editor.run_command", {
     id: "assets.select",
     args: {
-      paths: ["materials/chrome.material.toml", "scenes/lamp.scene.toml", "models", "notes.txt"],
+      paths: ["materials/chrome.material", "scenes/lamp.scene", "models", "notes.txt"],
     },
   });
   await agent.call("editor.run_command", { id: "assets.delete", interactive: true });

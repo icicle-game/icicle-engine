@@ -140,7 +140,7 @@ const states: Readonly<
     if (paths[0] === undefined) {
       throw new IcicleError(
         "icicle.invalid_input",
-        'The "vfx-graph" state needs a Project with a .vfx.toml asset.',
+        'The "vfx-graph" state needs a Project with a .vfx asset.',
       );
     }
     await editor.call("editor.run_command", {
@@ -305,10 +305,7 @@ const states: Readonly<
     const paths = await filesOf(main);
     const path = paths.find((p) => p.endsWith(materialSuffix));
     if (path === undefined) {
-      throw new IcicleError(
-        "icicle.invalid_input",
-        'The "material" state needs a .material.toml file.',
-      );
+      throw new IcicleError("icicle.invalid_input", 'The "material" state needs a .material file.');
     }
     await editor.call("editor.run_command", { id: "assets.select", args: { paths: [path] } });
     // Frames for the file to be read and its Thumbnail drawn, which waits for edits to pause.
@@ -425,7 +422,7 @@ const states: Readonly<
     await editor
       .call("editor.run_command", {
         id: "scene.open",
-        args: { path: "assets/scenes/missing.scene.toml" },
+        args: { path: "assets/scenes/missing.scene" },
       })
       .catch(() => {});
     await editor.call("editor.run_command", { id: "panel.focus.console" });

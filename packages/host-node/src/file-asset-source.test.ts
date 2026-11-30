@@ -123,10 +123,10 @@ test("refuses a symlink inside its root that leads outside", async () => {
 test("the Node Host's files are those under its root, which they cannot leave", async () => {
   const root = await tempRoot();
   const files = nodeHost({ root }).files;
-  await files?.write(".icicle/editor/play.scene.toml", new TextEncoder().encode("{}"));
-  expect(await readFile(join(root, ".icicle/editor/play.scene.toml"), "utf8")).toBe("{}");
-  expect(new TextDecoder().decode(await files?.read(".icicle/editor/play.scene.toml"))).toBe("{}");
-  expect(await files?.list(".icicle")).toEqual(["editor/play.scene.toml"]);
+  await files?.write(".icicle/editor/play.scene", new TextEncoder().encode("{}"));
+  expect(await readFile(join(root, ".icicle/editor/play.scene"), "utf8")).toBe("{}");
+  expect(new TextDecoder().decode(await files?.read(".icicle/editor/play.scene"))).toBe("{}");
+  expect(await files?.list(".icicle")).toEqual(["editor/play.scene"]);
   expect(await files?.list("missing")).toEqual([]);
   await expect(files?.read("../outside.txt")).rejects.toThrow("outside");
   await expect(files?.list("..")).rejects.toThrow("outside");

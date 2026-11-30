@@ -1544,18 +1544,9 @@ export function createFields(options: {
                   color: missing ? t.color.status.danger : t.color.text.tertiary,
                 },
               },
-              ...(missing
-                ? [
-                    {
-                      key: "missing",
-                      text: { content: msg.inspector.missing, style: textStyle(t.type.caption) },
-                      style: { flexShrink: 0, color },
-                    },
-                  ]
-                : []),
               {
                 key: "names",
-                // One line tall: the folder wraps out of sight where less than a few letters of it fit.
+                // One line tall: "Missing" wraps out of sight where it does not fit whole, the folder where less than a few letters of it fit.
                 style: {
                   flexGrow: 1,
                   flexShrink: 1,
@@ -1578,6 +1569,18 @@ export function createFields(options: {
                     },
                     style: { maxWidth: "100%", flexShrink: 1, minWidth: 0, color },
                   },
+                  ...(missing
+                    ? [
+                        {
+                          key: "missing",
+                          text: {
+                            content: msg.inspector.missing,
+                            style: textStyle(t.type.caption),
+                          },
+                          style: { flexShrink: 0, color },
+                        },
+                      ]
+                    : []),
                   ...(folder === undefined
                     ? []
                     : [

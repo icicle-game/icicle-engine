@@ -32,7 +32,7 @@ const records = async () =>
 
 test("a second icicle run of the showcase loads its imports from the Import Cache, leaving it as it was, to the same World Hash", async () => {
   const dir = await mkdtemp(join(tmpdir(), "icicle-cache-"));
-  const script = join(dir, "cached.run.toml");
+  const script = join(dir, "cached.run");
   const ref = "icicle.mesh:assets/models/props.glb#mesh/Box";
   await writeFile(
     script,

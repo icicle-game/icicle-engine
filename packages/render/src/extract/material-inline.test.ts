@@ -16,11 +16,11 @@ import type { Material } from "../materials/material.ts";
 import { MeshRendererPlugin } from "./mesh-renderer.ts";
 
 const Look = defineResource("acme.Look", { material: asset("icicle.material") });
-const skin = "icicle.material:skin.material.toml";
+const skin = "icicle.material:skin.material";
 
 async function started() {
   const files = {
-    "skin.material.toml": tomlText({
+    "skin.material": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1], baseColorTexture: "icicle.texture:skin.png" },
       renderState: { doubleSided: true },

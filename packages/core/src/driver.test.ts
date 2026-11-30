@@ -370,7 +370,7 @@ test("a Redraw that throws logs the error and leaves the Driver paused; the next
 test("asset.preview on a paused App takes effect at the Redraw it asks for, without a Step", async () => {
   const note: AssetKind<string> = {
     id: "game.note",
-    extensions: [".game.note.toml"],
+    extensions: [".note"],
     decode: (bytes) => new TextDecoder().decode(bytes),
     author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
   };
@@ -380,15 +380,15 @@ test("asset.preview on a paused App takes effect at the Redraw it asks for, with
       void b
         .add(ComponentKind, Mark)
         .add(AssetKindKind, note)
-        .add(AssetSourceKind, memoryAssetSource("game.files", { "n.game.note.toml": "v = 1\n" })),
+        .add(AssetSourceKind, memoryAssetSource("game.files", { "n.note": "v = 1\n" })),
   });
   const { app, client, frame, requested, time } = await pausedDriven(notes);
-  const n = app.assets.load("game.note:n.game.note.toml");
+  const n = app.assets.load("game.note:n.note");
   await app.assets.settled();
   await client.call("app.step");
 
   const { generation } = await client.call("asset.preview", {
-    ref: "game.note:n.game.note.toml",
+    ref: "game.note:n.note",
     json: { v: 2 },
   });
   await app.assets.settled();

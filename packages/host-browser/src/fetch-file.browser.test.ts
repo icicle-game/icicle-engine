@@ -21,19 +21,19 @@ test("a missing file, or an HTML page in its place, fails to read with a NotFoun
     new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
   );
   try {
-    const failed = await read("a.png.import.toml").catch((e) => e);
+    const failed = await read("a.png.import").catch((e) => e);
     expect(failed).toBeInstanceOf(NotFoundError);
     expect(failed.message).toBe(
-      '"a.png.import.toml" could not be fetched: the server sent an HTML page',
+      '"a.png.import" could not be fetched: the server sent an HTML page',
     );
   } finally {
     page.mockRestore();
   }
   const broken = answer(new Response("", { status: 500, statusText: "Internal Server Error" }));
   try {
-    const failed = await read("a.png.import.toml").catch((e) => e);
+    const failed = await read("a.png.import").catch((e) => e);
     expect(failed).toMatchObject({
-      message: '"a.png.import.toml" could not be fetched: 500 Internal Server Error',
+      message: '"a.png.import" could not be fetched: 500 Internal Server Error',
     });
     expect(failed).not.toBeInstanceOf(NotFoundError);
   } finally {

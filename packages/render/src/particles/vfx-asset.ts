@@ -844,7 +844,7 @@ const intArray = (len: number): JsonObject => ({
   maxItems: len,
 });
 
-/** Canonical JSON Schema for `.vfx.toml` TOML serialization and validation. */
+/** Canonical JSON Schema for `.vfx` TOML serialization and validation. */
 export const vfxJsonSchema: JsonObject = {
   type: "object",
   required: ["format", "emitters"],

@@ -278,7 +278,7 @@ const vfxKind = definePlugin({
   build: (app) =>
     void app.add(AssetKindKind, {
       id: "icicle.vfx",
-      extensions: [".vfx.toml"],
+      extensions: [".vfx"],
       decode: (bytes: Uint8Array) => parseToml(new TextDecoder().decode(bytes)),
       describe: (doc: unknown) => doc as JsonValue,
       author: (json: JsonValue) => new TextEncoder().encode(tomlText(json as JsonObject)),
@@ -288,10 +288,10 @@ const vfxKind = definePlugin({
 test("the VFX Graph's open asset is loaded in a rebuilt main, which did not load it yet", async () => {
   const h = await projectEditor({}, {}, 1600, {
     plugins: [vfxKind],
-    assets: { "vfx/fountain.vfx.toml": 'format = "icicle.vfx@1"\n[emitters.jet]\ncapacity = 8\n' },
+    assets: { "vfx/fountain.vfx": 'format = "icicle.vfx@1"\n[emitters.jet]\ncapacity = 8\n' },
   });
-  await h.run("vfx.open", { path: "vfx/fountain.vfx.toml" });
+  await h.run("vfx.open", { path: "vfx/fountain.vfx" });
   await h.frames(6);
   const again = await during(h, () => h.rebuildMain());
-  expect(again("main", "asset.load")).toEqual([{ ref: "icicle.vfx:vfx/fountain.vfx.toml" }]);
+  expect(again("main", "asset.load")).toEqual([{ ref: "icicle.vfx:vfx/fountain.vfx" }]);
 });

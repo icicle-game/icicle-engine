@@ -66,16 +66,16 @@ const WorldUiAssetsPlugin = definePlugin({
   register: [
     memoryAssetSource("acme.uiFiles", {
       "panel.mesh": encodeBakedMesh(
-        makeTexturedQuadMesh("icicle.material:panel.material.toml", 1.2, 0.9),
+        makeTexturedQuadMesh("icicle.material:panel.material", 1.2, 0.9),
       ),
       "occluder.mesh": encodeBakedMesh(
-        makeTexturedQuadMesh("icicle.material:occluder.material.toml", 0.55, 0.55),
+        makeTexturedQuadMesh("icicle.material:occluder.material", 0.55, 0.55),
       ),
-      "panel.material.toml": tomlText({
+      "panel.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 1, 1, 1], baseColorTexture: "icicle.image:0" },
       }),
-      "occluder.material.toml": tomlText({
+      "occluder.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.05, 0.9, 0.1, 1] },
       }),

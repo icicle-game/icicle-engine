@@ -5,7 +5,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { parseDesktop, parseEditor, parseRun, parseServe } from "./launch.ts";
 
 const appArgs = [
-  ...["--mode", "play", "--seed", "7", "--scene", "scenes/a.scene.toml", "--assets", "data"],
+  ...["--mode", "play", "--seed", "7", "--scene", "scenes/a.scene", "--assets", "data"],
   ...["--executor", "parallel", "--threads", "3", "--adapter", "hardware"],
   ...["--without", "game.audio", "--config", 'game={"speed":2}'],
 ];
@@ -13,7 +13,7 @@ const app = {
   game: "my-game",
   mode: "play",
   seed: 7,
-  scene: "scenes/a.scene.toml",
+  scene: "scenes/a.scene",
   assets: "data",
   executor: "parallel",
   workers: 3,

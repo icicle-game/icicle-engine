@@ -576,7 +576,7 @@ const meshFile = (mesh: MeshData) =>
     ...mesh,
     sections: (mesh.sections as MeshData["sections"]).map((s) => ({
       ...s,
-      material: "icicle.material:floor.material.toml",
+      material: "icicle.material:floor.material",
     })),
   });
 
@@ -592,25 +592,25 @@ async function destinationApp(gpu: GPU) {
     "ball.mesh": meshFile(sphere()),
     "floor.mesh": meshFile(floor()),
     "box.mesh": meshFile(cube()),
-    "floor.material.toml": materialFile("icicle.pbr@1", {
+    "floor.material": materialFile("icicle.pbr@1", {
       baseColorFactor: [0.6, 0.62, 0.6, 1],
       metallicFactor: 0,
       roughnessFactor: 0.9,
     }),
-    "red.material.toml": materialFile("icicle.pbr@1", {
+    "red.material": materialFile("icicle.pbr@1", {
       baseColorFactor: [0.8, 0.1, 0.08, 1],
       metallicFactor: 0,
       roughnessFactor: 0.35,
     }),
     // Shade hue far from the base hue, outlined 2 pixels wide.
-    "peach.material.toml": toonOutline(
+    "peach.material": toonOutline(
       [0.95, 0.55, 0.4, 1],
       [0.35, 0.2, 0.6],
       [0.12, 0.06, 0.1],
       "screenCoordinates",
       0.0125,
     ),
-    "sky.material.toml": toonOutline(
+    "sky.material": toonOutline(
       [0.35, 0.65, 0.95, 1],
       [0.15, 0.2, 0.5],
       [0.04, 0.06, 0.14],
@@ -650,7 +650,7 @@ async function destinationApp(gpu: GPU) {
         MeshRenderer,
         {
           mesh: assets.load(`icicle.mesh:${mesh}.mesh`),
-          material: assets.load(`icicle.material:${material}.material.toml`),
+          material: assets.load(`icicle.material:${material}.material`),
         },
       ],
       [

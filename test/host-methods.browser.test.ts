@@ -15,7 +15,7 @@ afterAll(async () => {
   await commands.relayWriteFile("relay-project", ".icicle", null);
   await commands.relayWriteFile("relay-project", "assets/notes", null);
   await commands.relayWriteFile("relay-project", "assets/watched.png", null);
-  await commands.relayWriteFile("relay-project", "assets/watched.png.import.toml", null);
+  await commands.relayWriteFile("relay-project", "assets/watched.png.import", null);
 });
 
 // Rebuilds and loads that take 4–8 s beside the other browser test files take over 10 s on a
@@ -59,7 +59,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
     await call(undefined, "host.create_app", {
       appId: "play",
       mode: "play",
-      scene: "assets/scenes/main.scene.toml",
+      scene: "assets/scenes/main.scene",
       paused: true,
     }),
   ).toMatchObject({ appId: "play", mode: "play", generation: 0, status: "paused" });
@@ -71,7 +71,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
 });
 
 test("the Play flow: scene.save to a Project path, then host.create_app on that file", async () => {
-  const path = ".icicle/editor/play.scene.toml";
+  const path = ".icicle/editor/play.scene";
   await call("edit", "world.spawn_entity", { sceneId: "added", components: {} });
   expect(await call("edit", "scene.save", { path })).toEqual({ path, uncovered: [] });
   await call(undefined, "host.create_app", {
@@ -87,7 +87,7 @@ test("the Play flow: scene.save to a Project path, then host.create_app on that 
 test("an App the Host creates lists the files of the Project's directories and writes to them", async () => {
   expect(await call("edit", "asset.list")).toEqual({
     files: [
-      { path: "assets/scenes/main.scene.toml", id: expect.any(String), kind: "icicle.scene" },
+      { path: "assets/scenes/main.scene", id: expect.any(String), kind: "icicle.scene" },
       { path: "src/game-project.ts", id: expect.any(String), kind: "icicle.script" },
       { path: "src/game-project.ts.uid" },
       { path: "src/version.ts", id: expect.any(String), kind: "icicle.script" },

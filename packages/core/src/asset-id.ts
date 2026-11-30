@@ -1,6 +1,5 @@
 import type { Optional } from "@icicle-engine/types";
 import { createHasher } from "./hash.ts";
-import { assetIdSuffix } from "./protocol-client.ts";
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const LETTERS = ALPHABET.slice(10);
@@ -66,10 +65,6 @@ const idLine =
 
 /** How many bytes of a file's start its Asset Id is looked for in. */
 export const ASSET_ID_HEAD = 4096;
-
-/** Whether the file at `path` may hold an Asset Id in its text: its own, or that of the file it belongs to. */
-export const mayHoldAssetId = (path: string): boolean =>
-  path.endsWith(assetIdSuffix) || path.toLowerCase().endsWith(".toml");
 
 /** Whether a directory of this name is passed over as Asset Ids are looked for and given. */
 export const isPassedOver = (name: string): boolean =>

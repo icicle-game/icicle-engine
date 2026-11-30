@@ -462,12 +462,24 @@ describe("asset field", () => {
 
   test("a reference no file has reads Missing and its Asset Id, as an error", () => {
     const s = field({ ...cube, name: "mascat1aaa", path: undefined, missing: true });
-    expect(texts(s)).toEqual(["Missing", "mascat1aaa"]);
+    expect(texts(s)).toEqual(["mascat1aaa", "Missing"]);
     expect(button(s).node.name).toBe("Mesh: Missing mascat1aaa, Mesh");
     for (const key of ["icon", "missing", "text"]) {
       const shown = s.all().find((e) => e.key === key && e.id.includes("/asset/"));
       expect(shown?.node.style?.color, key).toEqual(t.color.status.danger);
     }
+  });
+
+  test("a missing reference's Asset Id is whole in a narrow Panel, where the word beside it goes out of sight", () => {
+    const s = field({ ...cube, name: "mascat1aaa", path: undefined, missing: true }, {}, 292);
+    const shown = (key: string) =>
+      s.all().find((e) => e.key === key && e.id.includes("/asset/")) as LaidOutUiNode;
+    const [names, id, word] = [shown("names"), shown("text"), shown("missing")];
+    const wide = field({ ...cube, name: "mascat1aaa", path: undefined, missing: true }, {}, 600);
+    const whole = wide.all().find((e) => e.key === "text" && e.id.includes("/asset/"));
+    expect(id.width).toBe(whole?.width);
+    expect(id.x + id.width).toBeLessThanOrEqual(names.x + names.width);
+    expect(word.y).toBeGreaterThanOrEqual(names.y + names.height);
   });
 
   test("Ctrl+V pastes into the focused field where no Shortcut does", async () => {

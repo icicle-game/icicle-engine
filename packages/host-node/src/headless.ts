@@ -260,7 +260,8 @@ export async function openProject(
     readFile(join(root, path), "utf8").catch((e: NodeJS.ErrnoException) => {
       throw e.code === "ENOENT" ? new NotFoundError(e.message) : e;
     });
-  const ids = (dirs: readonly string[]) => assetIdScanner(root, dirs)();
+  const ids = (dirs: readonly string[], authored: readonly string[]) =>
+    assetIdScanner(root, dirs)(authored);
   return openProjectFiles(root, read, { ...options, ids });
 }
 

@@ -76,8 +76,8 @@ test("Entities in a Scene Instance's subtree refer to Assets too, as does the Sc
     components: { "game.Label": 1 },
     entities: [{ id: "Board", components: { "game.Label": { text: "game.text:a.txt" } } }],
   });
-  const app = await gameApp(memoryAssetSource("game.files", { "sign.scene.toml": sign }));
-  const scene = app.assets.load("icicle.scene:sign.scene.toml");
+  const app = await gameApp(memoryAssetSource("game.files", { "sign.scene": sign }));
+  const scene = app.assets.load("icicle.scene:sign.scene");
   const instance = app.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
@@ -88,7 +88,7 @@ test("Entities in a Scene Instance's subtree refer to Assets too, as does the Sc
   ]);
   expect(assetReferrers(app.world, app.assets.load("game.text:a.txt"))).toEqual([
     { entity: board, sceneId: "left/Board", component: "game.Label", field: "text" },
-    { asset: "icicle.scene:sign.scene.toml" },
+    { asset: "icicle.scene:sign.scene" },
   ]);
 });
 

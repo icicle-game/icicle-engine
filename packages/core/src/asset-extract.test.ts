@@ -19,11 +19,11 @@ import { parseToml, tomlText } from "./toml.ts";
 const utf8 = new TextEncoder();
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-/** An authored kind: `.game.mat.toml` files, written as TOML. */
+/** An authored kind: `.mat` files, written as TOML. */
 const mat: AssetKind<unknown> = {
   id: "game.mat",
-  extensions: [".game.mat.toml"],
-  decode: (bytes, ctx) => parseAsset(".game.mat.toml", ctx.path, bytes),
+  extensions: [".mat"],
+  decode: (bytes, ctx) => parseAsset(".mat", ctx.path, bytes),
   author: (json) => utf8.encode(tomlText(json as JsonObject)),
 };
 /** A kind with no authored file format. */
@@ -79,7 +79,7 @@ function memoryFiles(files: Record<string, string>): HostFiles & { text(path: st
 const heroFiles = {
   "models/hero.glb": "hero",
   "models/other.glb": "other",
-  "materials/look.game.mat.toml": `# Refers to the model's Materials
+  "materials/look.mat": `# Refers to the model's Materials
 base = "game.mat:models/hero.glb#material/Skin"   # kept comment
 other = "game.mat:models/other.glb#material/Skin"
 whole = "game.mesh:models/hero.glb#mesh/Body"
@@ -90,7 +90,7 @@ async function connect(
   assets: Record<string, string> = heroFiles,
   files: AssetSource = memoryAssetSource("game.files", assets),
 ) {
-  const host = memoryFiles({ "icicle.toml": project });
+  const host = memoryFiles({ "project.icicle": project });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -128,24 +128,24 @@ test("extracting an imported Material writes it as its authored file, remaps the
 
   const result = await client.call("asset.extract", {
     ref: "game.mat:models/hero.glb#material/Skin",
-    to: "materials/skin.game.mat.toml",
+    to: "materials/skin.mat",
   });
-  const written = await read("materials/skin.game.mat.toml");
+  const written = await read("materials/skin.mat");
   const id = written.slice(6, 16);
   expect(written).toBe(`id = "${id}"\ncolor = [1, 0.5, 0]\nname = "Skin"\n`);
   expect(result).toEqual({
-    path: "materials/skin.game.mat.toml",
-    rewritten: ["icicle.toml", "materials/look.game.mat.toml"],
+    path: "materials/skin.mat",
+    rewritten: ["materials/look.mat", "project.icicle"],
     settings: { materials: { Skin: `game.mat:${id}` } },
   });
   // Only the exact reference changes; the rest of the text stays as it was.
-  expect(await read("materials/look.game.mat.toml")).toBe(`# Refers to the model's Materials
+  expect(await read("materials/look.mat")).toBe(`# Refers to the model's Materials
 base = "game.mat:${id}"   # kept comment
 other = "game.mat:models/other.glb#material/Skin"
 whole = "game.mesh:models/hero.glb#mesh/Body"
 `);
-  expect(host.text("icicle.toml")).toContain(`skin = "game.mat:${id}"`);
-  expect(parseToml(await read("models/hero.glb.import.toml"))).toEqual({
+  expect(host.text("project.icicle")).toContain(`skin = "game.mat:${id}"`);
+  expect(parseToml(await read("models/hero.glb.import"))).toEqual({
     materials: { Skin: `game.mat:${id}` },
   });
 
@@ -167,39 +167,35 @@ whole = "game.mesh:models/hero.glb#mesh/Body"
 test("extracting a Material keeps the model's other remaps", async () => {
   const { client, read } = await connect({
     ...heroFiles,
-    "models/hero.glb.import.toml": '[materials]\nEye = "game.mat:eye.game.mat.toml"\n',
+    "models/hero.glb.import": '[materials]\nEye = "game.mat:eye.mat"\n',
   });
   const { settings } = await client.call("asset.extract", {
     ref: "game.mat:models/hero.glb#material/Skin",
-    to: "skin.game.mat.toml",
+    to: "skin.mat",
   });
-  const id = (await read("skin.game.mat.toml")).slice(6, 16);
+  const id = (await read("skin.mat")).slice(6, 16);
   const both = {
-    materials: { Eye: "game.mat:eye.game.mat.toml", Skin: `game.mat:${id}` },
+    materials: { Eye: "game.mat:eye.mat", Skin: `game.mat:${id}` },
   };
   expect(settings).toEqual(both);
-  expect(parseToml(await read("models/hero.glb.import.toml"))).toEqual(both);
+  expect(parseToml(await read("models/hero.glb.import"))).toEqual(both);
 });
 
 test("asset.extract rejects a ref that is no imported Asset with an authored format, or a `to` that exists or is not of its kind, changing no file", async () => {
-  const { fail, snapshot } = await connect({ ...heroFiles, "taken.game.mat.toml": "" });
+  const { fail, snapshot } = await connect({ ...heroFiles, "taken.mat": "" });
   const before = await snapshot();
   const cases: [JsonObject, string, kind?: string][] = [
+    [{ ref: "game.mat:models/hero.glb#material/Skin", to: "taken.mat" }, "to", "icicle.conflict"],
+    [{ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.json" }, "to"],
+    [{ ref: "game.mat:materials/look.mat", to: "copy.mat" }, "ref"],
+    [{ ref: "game.mesh:models/hero.glb#mesh/Body", to: "body.mat" }, "ref"],
     [
-      { ref: "game.mat:models/hero.glb#material/Skin", to: "taken.game.mat.toml" },
-      "to",
-      "icicle.conflict",
-    ],
-    [{ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.toml" }, "to"],
-    [{ ref: "game.mat:materials/look.game.mat.toml", to: "copy.game.mat.toml" }, "ref"],
-    [{ ref: "game.mesh:models/hero.glb#mesh/Body", to: "body.game.mat.toml" }, "ref"],
-    [
-      { ref: "game.mat:models/hero.glb#material/Nope", to: "nope.game.mat.toml" },
+      { ref: "game.mat:models/hero.glb#material/Nope", to: "nope.mat" },
       "ref",
       "icicle.unknown_name",
     ],
-    [{ ref: "game.mat:models/none.glb#material/Skin", to: "none.game.mat.toml" }, "ref"],
-    [{ ref: "game.nope:models/hero.glb#material/Skin", to: "nope.game.mat.toml" }, "ref"],
+    [{ ref: "game.mat:models/none.glb#material/Skin", to: "none.mat" }, "ref"],
+    [{ ref: "game.nope:models/hero.glb#material/Skin", to: "nope.mat" }, "ref"],
   ];
   for (const [params, path, kind = "icicle.invalid_params"] of cases) {
     expect(await fail(params), JSON.stringify(params)).toMatchObject({
@@ -216,16 +212,14 @@ test("asset.extract that fails part way lists the files it wrote", async () => {
   const { fail } = await connect(heroFiles, {
     ...files,
     write: (path, bytes) =>
-      path === "materials/look.game.mat.toml"
-        ? Promise.reject(new Error("disk full"))
-        : write(path, bytes),
+      path === "materials/look.mat" ? Promise.reject(new Error("disk full")) : write(path, bytes),
   });
   expect(
-    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.game.mat.toml" }),
+    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.mat" }),
   ).toMatchObject({
     kind: "icicle.bad_state",
     message: expect.stringMatching(/part way: disk full/),
-    details: { done: [{ write: "skin.game.mat.toml" }, { write: "icicle.toml" }] },
+    details: { done: [{ write: "skin.mat" }, { write: "project.icicle" }] },
   });
 });
 
@@ -234,12 +228,11 @@ test("asset.extract fails, writing nothing, when it cannot tell whether `to` exi
   const read = files.read.bind(files);
   const { fail, snapshot } = await connect(heroFiles, {
     ...files,
-    read: (path) =>
-      path === "skin.game.mat.toml" ? Promise.reject(new Error("EACCES")) : read(path),
+    read: (path) => (path === "skin.mat" ? Promise.reject(new Error("EACCES")) : read(path)),
   });
   const before = await snapshot();
   expect(
-    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.game.mat.toml" }),
+    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.mat" }),
   ).toMatchObject({ message: expect.stringMatching(/EACCES/) });
   expect(await snapshot()).toEqual(before);
 });

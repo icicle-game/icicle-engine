@@ -171,7 +171,7 @@ test("scene.save writes a World of every kind of field as the canonical Scene te
   w.insertResource(Rng, { state: 7 });
   const saved = await client.call("world.hash");
 
-  const path = "scenes/every.scene.toml";
+  const path = "scenes/every.scene";
   expect(await client.call("scene.save", { path })).toEqual({ path, uncovered: [] });
   expect(read(path)).toBe(everyField);
 
@@ -194,12 +194,12 @@ test("an f32 of -0, NaN or Infinity goes through a Scene file and back with the 
   app.world.spawn([SceneId, "nan"], [Body, { mass: Number.NaN }]);
   app.world.spawn([SceneId, "far"], [Body, { mass: Number.NEGATIVE_INFINITY }]);
   const saved = await client.call("world.hash");
-  await client.call("scene.save", { path: "odd.scene.toml" });
-  expect(read("odd.scene.toml")).toContain("mass = -0.0\n");
-  expect(read("odd.scene.toml")).toContain("mass = nan\n");
-  expect(read("odd.scene.toml")).toContain("mass = -inf\n");
+  await client.call("scene.save", { path: "odd.scene" });
+  expect(read("odd.scene")).toContain("mass = -0.0\n");
+  expect(read("odd.scene")).toContain("mass = nan\n");
+  expect(read("odd.scene")).toContain("mass = -inf\n");
 
-  await client.call("scene.load", { path: "odd.scene.toml", mode: "replace" });
+  await client.call("scene.load", { path: "odd.scene", mode: "replace" });
   expect(await client.call("world.hash")).toEqual(saved);
 });
 
@@ -207,18 +207,18 @@ test("an Entity field with no target is left out of the file and loads with no t
   const { app, client, read, put } = await sceneApp();
   const none: [number, number, number] = [NO_ENTITY, NO_ENTITY, NO_ENTITY];
   app.world.spawn([SceneId, "loner"], [Links, { target: NO_ENTITY, others: none }]);
-  await client.call("scene.save", { path: "loner.scene.toml" });
-  expect(read("loner.scene.toml")).not.toContain("target");
+  await client.call("scene.save", { path: "loner.scene" });
+  expect(read("loner.scene")).not.toContain("target");
 
   put(
-    "plain.scene.toml",
+    "plain.scene",
     tomlText({
       format: "icicle.scene@1",
       components: { "game.Links": 1 },
       entities: [{ id: "a" }, { id: "loner", components: { "game.Links": {} } }],
     }),
   );
-  for (const path of ["loner.scene.toml", "plain.scene.toml"]) {
+  for (const path of ["loner.scene", "plain.scene"]) {
     await client.call("scene.load", { path, mode: "replace" });
     const { components } = await client.call("world.get_components", { entity: "loner" });
     expect(components["game.Links"]).toEqual({ target: NO_ENTITY, others: none });
@@ -229,25 +229,25 @@ test("scene.save to a path fails with icicle.bad_state at an Object Component's 
   const { app, client } = await sceneApp();
   app.world.spawn([SceneId, "bag"], [Bag, { items: [1, null] }]);
   expect(
-    await client.call("scene.save", { path: "bag.scene.toml" }).catch((e: unknown) => e),
+    await client.call("scene.save", { path: "bag.scene" }).catch((e: unknown) => e),
   ).toMatchObject({ kind: "icicle.bad_state", path: "entities[0].components.game.Bag.items[1]" });
 });
 
 test("a Scene file that is not TOML fails scene.load at path, and fails its Asset, with the line and column", async () => {
   const broken = 'format = "icicle.scene@1"\nformat = 2\n';
-  const { app, client, put } = await sceneApp({ "broken.scene.toml": broken });
-  put("broken.scene.toml", broken);
+  const { app, client, put } = await sceneApp({ "broken.scene": broken });
+  put("broken.scene", broken);
   expect(
     await client
-      .call("scene.load", { path: "broken.scene.toml", mode: "replace" })
+      .call("scene.load", { path: "broken.scene", mode: "replace" })
       .catch((e: unknown) => e),
   ).toMatchObject({
     kind: "icicle.invalid_params",
     path: "path",
-    message: expect.stringMatching(/broken\.scene\.toml.*line 2, column 1/),
+    message: expect.stringMatching(/broken\.scene.*line 2, column 1/),
   });
 
-  const scene = app.assets.load("icicle.scene:broken.scene.toml");
+  const scene = app.assets.load("icicle.scene:broken.scene");
   await app.assets.settled();
   app.step(0);
   expect(app.assets.info(scene)).toMatchObject({
@@ -287,9 +287,9 @@ test("a Scene Asset reads a TOML file, and a JSON one fails", async () => {
     'text = "inside"',
     "",
   ].join("\n");
-  const { app } = await sceneApp({ "a.scene.toml": JSON.stringify(scene), "b.scene.toml": toml });
-  const a = app.assets.load("icicle.scene:a.scene.toml");
-  const b = app.assets.load("icicle.scene:b.scene.toml");
+  const { app } = await sceneApp({ "a.scene": JSON.stringify(scene), "b.scene": toml });
+  const a = app.assets.load("icicle.scene:a.scene");
+  const b = app.assets.load("icicle.scene:b.scene");
   await app.assets.settled();
   app.step(0);
   expect(app.assets.info(b).state).toBe("ready");
@@ -342,17 +342,17 @@ test("scene.schema accepts a Scene read from its TOML file, holes and all", asyn
   ]);
 });
 
-test("asset.write of a .scene.toml writes the canonical Scene text of the given JSON", async () => {
+test("asset.write of a .scene writes the canonical Scene text of the given JSON", async () => {
   const { client, asset } = await sceneApp();
   await client.call("asset.write", {
-    path: "scenes/new.scene.toml",
+    path: "scenes/new.scene",
     json: {
       entities: [{ id: "x", components: { "game.Body": { mass: 1 } } }],
       components: { "game.Body": 1 },
       format: "icicle.scene@1",
     },
   });
-  expect(await asset("scenes/new.scene.toml")).toBe(
+  expect(await asset("scenes/new.scene")).toBe(
     [
       'format = "icicle.scene@1"',
       "",

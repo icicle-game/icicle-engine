@@ -141,16 +141,16 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
 test("with the toon Plugin a toon Material loads, warning once about the params it sets that toon does not evaluate", async () => {
   const material = (params: JsonObject) => tomlText({ shadingModel: "icicle.toon@1", params });
   const app = await appWith({
-    "skin.material.toml": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
-    "hair.material.toml": material({
+    "skin.material": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
+    "hair.material": material({
       shadeColorFactor: [0.2, 0.2, 0.5],
       matcapFactor: [1, 1, 1],
       rimLightingMixFactor: 0.5,
       matcapTexture: "icicle.texture:hair-matcap.png",
     }),
   });
-  const skin = app.assets.load("icicle.material:skin.material.toml");
-  const hair = app.assets.load("icicle.material:hair.material.toml");
+  const skin = app.assets.load("icicle.material:skin.material");
+  const hair = app.assets.load("icicle.material:hair.material");
   await app.assets.settled();
   app.step(0);
 

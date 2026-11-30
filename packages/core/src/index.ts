@@ -40,6 +40,7 @@ export {
   asset,
   assetClaimants,
   assetIdsIn,
+  authoredEndings,
   authoredKindOf,
   bakedAssetSource,
   type DefinedAssetKind,
@@ -50,6 +51,7 @@ export {
   idHolderOf,
   isSidecar,
   longestClaim,
+  mayHoldAssetId,
   memoryAssetSource,
   NotFoundError,
   parseAsset,
@@ -86,7 +88,6 @@ export {
   assetIdOf,
   isAssetId,
   isPassedOver,
-  mayHoldAssetId,
   withAssetId,
   withoutAssetId,
 } from "./asset-id.ts";

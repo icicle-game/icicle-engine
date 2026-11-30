@@ -107,20 +107,25 @@ function dirsOf(root: string): readonly string[] {
   return manifest ? projectDirs(manifest) : [];
 }
 
-/** The id scanner of the directories `dirs` of each Project `root`. */
+/** The id scanner of each Project `root`'s directories `dirs` and authored endings. */
 const scanners = new Map<string, ReturnType<typeof assetIdScanner>>();
 
-/** The Asset Ids of the files in the directories `dirs` of `root`. */
-function idsIn(root: string, dirs: readonly string[]): (readonly [path: string, id: string])[] {
-  const key = [root, ...dirs].join("\n");
+/** The Asset Ids in the directories `dirs` of `root`: of its code and of files ending in one of `authored`. */
+function idsIn(
+  root: string,
+  dirs: readonly string[],
+  authored: readonly string[],
+): (readonly [path: string, id: string])[] {
+  // A scanner forgets what it read of the files it passes over.
+  const key = JSON.stringify([root, dirs, authored]);
   const scan = scanners.get(key) ?? assetIdScanner(root, dirs);
   scanners.set(key, scan);
-  return scan();
+  return scan(authored);
 }
 
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest or when no file is it. */
 function gameOf(root: string, manifest: Optional<ProjectManifest>): Optional<string> {
-  const path = manifest && projectFile(manifest.game, idsIn(root, projectDirs(manifest)));
+  const path = manifest && projectFile(manifest.game, idsIn(root, projectDirs(manifest), []));
   return path === undefined ? undefined : normalizePath(resolve(root, path));
 }
 
@@ -301,7 +306,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
             return;
           }
           if (request.op === "ids") {
-            const ids = idsIn(root, dirsOf(root));
+            const ids = idsIn(root, dirsOf(root), request.authored);
             page.send("icicle:file", { id: request.id, ids, ...(readOnly && { readOnly }) });
             return;
           }
@@ -499,7 +504,7 @@ type FileRequest = { readonly id: number } & (
   | { readonly op: "move"; readonly path: string; readonly to: string }
   | { readonly op: "remove"; readonly path: string }
   | { readonly op: "list"; readonly path: string }
-  | { readonly op: "ids" }
+  | { readonly op: "ids"; readonly authored: readonly string[] }
 );
 
 /** A failed file request's answer: its message, named NotFoundError when the file is missing. */

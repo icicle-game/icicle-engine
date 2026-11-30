@@ -24,7 +24,7 @@
  *   - Command titles are verb + object (保存场景); buttons are two to four characters.
  *   - Never 请, 您 or 点击; 你 when the user must be addressed. No exclamation marks.
  *   - Plurals write only `other`.
- *   - An error says what happened, then what to do: 无法保存“main.scene.toml”。检查该文件夹是否可写。
+ *   - An error says what happened, then what to do: 无法保存“main.scene”。检查该文件夹是否可写。
  *   - Key names, unit symbols, Component type and field names stay as they are.
  */
 import type { Messages } from "../en-US/index.ts";

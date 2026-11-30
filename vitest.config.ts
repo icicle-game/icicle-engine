@@ -68,7 +68,7 @@ const lastSeenIds: Plugin = {
         req.url ?? "",
       )?.[1];
       if (project === undefined) return next();
-      const ids = assetIdScanner(project, ["src"])().map(([path, id]) => [id, path]);
+      const ids = assetIdScanner(project, ["src"])([]).map(([path, id]) => [id, path]);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(Object.fromEntries(ids)));
     });

@@ -346,7 +346,7 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
     ...quadMesh(1.5, 0, 2),
     sections: [
       {
-        material: "icicle.material:mat.material.toml",
+        material: "icicle.material:mat.material",
         firstCluster: 0,
         clusterCount: 1,
         leafClusterCount: 1,
@@ -364,7 +364,7 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
     register: [
       memoryAssetSource("vis.files", {
         "quad.mesh": meshBytes,
-        "mat.material.toml": matBytes,
+        "mat.material": matBytes,
       }),
     ],
   });
@@ -461,7 +461,7 @@ test("triangles View Mode produces stable per-triangle colors across stationary 
     ...twoClusterMesh(),
     sections: [
       {
-        material: "icicle.material:mat.material.toml",
+        material: "icicle.material:mat.material",
         firstCluster: 0,
         clusterCount: 2,
         leafClusterCount: 2,
@@ -479,7 +479,7 @@ test("triangles View Mode produces stable per-triangle colors across stationary 
     register: [
       memoryAssetSource("vis.triangles.files", {
         "two-cluster.mesh": meshBytes,
-        "mat.material.toml": matBytes,
+        "mat.material": matBytes,
       }),
     ],
   });

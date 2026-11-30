@@ -42,9 +42,9 @@ test.each(["3d", "2d"])(
     expect(drawn).toMatchObject({ ok: true, errors: [], frames: 30 });
     expect(drawn.shots).toMatchObject([{ name: "end", likelyBlank: false }]);
 
-    const saved = join(dir, "saved.scene.toml");
+    const saved = join(dir, "saved.scene");
     expect(await run(project, "--frames", "0", "--save", saved)).toMatchObject({ ok: true });
-    const scene = join(project, "assets/scenes/main.scene.toml");
+    const scene = join(project, "assets/scenes/main.scene");
     // The saved copy is another file, so it lacks the Scene's Asset Id.
     expect(await readFile(saved, "utf8")).toBe(
       (await readFile(scene, "utf8")).replace(/^id = "\w+"\n/, ""),

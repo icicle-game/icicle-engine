@@ -37,7 +37,7 @@ async function selectionEditor() {
   const files = definePlugin({
     name: "test.files",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene.toml": crate }));
+      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene": crate }));
     },
   });
   const main = await started(
@@ -46,7 +46,7 @@ async function selectionEditor() {
   main.world.spawn([SceneId, "a"]);
   main.world.spawn([SceneId, "b"]);
   main.world.spawn();
-  const scene = main.assets.load("icicle.scene:crate.scene.toml");
+  const scene = main.assets.load("icicle.scene:crate.scene");
   main.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await main.assets.settled();
   main.step(0);

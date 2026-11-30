@@ -599,7 +599,7 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
   const client = serveOn(host, Health);
   await client.call("world.spawn_entity", { sceneId: "player", components: { "game.Health": {} } });
   const saved = await client.call("world.hash");
-  const path = ".icicle/editor/play.scene.toml";
+  const path = ".icicle/editor/play.scene";
   expect(await client.call("scene.save", { path })).toEqual({ path, uncovered: [] });
   const text = new TextDecoder().decode(files.get(path));
   expect(parseToml(text)).toMatchObject({ format: "icicle.scene@1" });
@@ -616,9 +616,9 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
     kind: "icicle.unknown_name",
     path: "path",
   });
-  files.set("broken.scene.toml", new TextEncoder().encode("= 1"));
+  files.set("broken.scene", new TextEncoder().encode("= 1"));
   await expect(
-    client.call("scene.load", { path: "broken.scene.toml", mode: "replace" }),
+    client.call("scene.load", { path: "broken.scene", mode: "replace" }),
   ).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "path",
@@ -643,7 +643,7 @@ test("a read-only connection saves the World as a Scene but writes no file", asy
   const app = createApp({ plugins: [InspectionPlugin, game], host });
   const client = createInspectionClient(serveInspection(app, { readOnly: true }));
   expect(await client.call("scene.save")).toMatchObject({ scene: { entities: [] } });
-  await expect(client.call("scene.save", { path: "icicle.toml" })).rejects.toMatchObject({
+  await expect(client.call("scene.save", { path: "project.icicle" })).rejects.toMatchObject({
     kind: "icicle.forbidden",
   });
   expect(written).toEqual([]);

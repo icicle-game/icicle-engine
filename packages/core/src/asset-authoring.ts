@@ -8,7 +8,9 @@ import {
   assetSources,
   authoredKindOf,
   enabledOf,
+  endsIn,
   idHolderOf,
+  isSidecar,
   longestClaim,
   mountIn,
   sidecarSuffixes,
@@ -318,8 +320,8 @@ const jsonBytes = (value: JsonValue): Uint8Array =>
 
 /**
  * The file's bytes for `value`: the canonical text of the Asset Kind authoring `path`, or of the
- * Import Settings of a file an Importer claims; else TOML for a `.toml` file and indented JSON for
- * any other. A value they cannot hold fails at `key`.
+ * Import Settings of a file an Importer claims; else TOML for a file that is TOML by its ending and
+ * indented JSON for any other. A value they cannot hold fails at `key`.
  */
 export function authorAssetBytes(
   registry: Registry,
@@ -333,7 +335,8 @@ export function authorAssetBytes(
     : undefined;
   const importer =
     source === undefined ? undefined : longestClaim(enabledOf(registry, ImporterKind), source);
-  if (!kind?.author && !importer && !path.toLowerCase().endsWith(".toml")) return jsonBytes(value);
+  const isToml = (kind && !kind.code) || isSidecar(path) || endsIn(path, ".toml");
+  if (!isToml) return jsonBytes(value);
   const what = kind?.author
     ? `a "${kind.id}" file`
     : source !== undefined
@@ -693,7 +696,10 @@ function inOrder(mentions: readonly { file: string; line: number }[]) {
   );
 }
 
-/** Copies a file, with its Import Settings, to `to`; fails when either copy's path is taken. */
+/**
+ * Copies a file, with its Import Settings, to `to`; the relative imports of copied code stay what they
+ * import. Fails when either copy's path is taken.
+ */
 export async function copyAsset(
   app: App,
   from: string,
@@ -710,7 +716,13 @@ export async function copyAsset(
     throw conflict("to", "names a file or directory that exists");
   // What is beside it first, so the copy imports with them; the copy gets an Asset Id of its own.
   for (const c of [...copied].reverse()) {
-    await writeAssetFile(app, c.to, await store.read(c.from), { create: true });
+    let bytes = await store.read(c.from);
+    if (gameCode.test(c.from)) {
+      const to = (p: string) => (p === src ? dst : undefined);
+      const { text } = movedCode(src, decoder.decode(bytes), { files: existing, to });
+      if (text !== undefined) bytes = utf8.encode(text);
+    }
+    await writeAssetFile(app, c.to, bytes, { create: true });
   }
   return { copied };
 }

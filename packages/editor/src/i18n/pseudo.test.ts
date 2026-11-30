@@ -32,7 +32,7 @@ test("untranslated lists the texts that neither came from the pseudo-localized c
       plain("Hard-coded"),
       { textInput: { value: "typed by the user", placeholder: "Filter entities" } },
       { children: [{ portal: { anchor: "x" } as never, children: [plain("Nested")] }] },
-      node(verbatim({ content: "main.scene.toml", style })),
+      node(verbatim({ content: "main.scene", style })),
       node({ content: "Camera", style }),
     ],
   };

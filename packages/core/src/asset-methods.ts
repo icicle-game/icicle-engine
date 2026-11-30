@@ -425,7 +425,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON, text or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
+      "Writes a source file, given as JSON, text or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind claims, such as a .scene or .material, or for a .import, .uid or .toml file is written as TOML, in the canonical text of a kind that has one and of the .import of a file an Importer claims, unchecked; any other as JSON. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -466,7 +466,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.preview",
     summary:
-      "Gives an authored Asset, such as a Material of a .material.toml file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
+      "Gives an authored Asset, such as a Material of a .material file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
     effect: "write",
     params: schema.object({ ref: schema.string(), json }),
     result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
@@ -497,7 +497,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.read",
     summary:
-      "Reads an authored Asset, such as a .scene.toml or .material.toml, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML.",
+      "Reads an authored Asset, such as a .scene or .material, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML.",
     effect: "read",
     params: schema.object({ path: schema.string() }),
     result: schema.object({ json }),
@@ -506,7 +506,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.configure",
     summary:
-      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.toml; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -534,7 +534,7 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.copy",
     summary:
-      "Copies a file, with its Import Settings, to a new Asset Path; the copy has an Asset Id of its own. Fails when the new path, or that of a file beside it, names a file or directory that exists.",
+      "Copies a file, with its Import Settings, to a new Asset Path; the copy has an Asset Id of its own, and the relative imports of copied code stay what they import. Fails when the new path, or that of a file beside it, names a file or directory that exists.",
     effect: "write",
     params: schema.object({ from: schema.string(), to: schema.string() }),
     result: schema.object({

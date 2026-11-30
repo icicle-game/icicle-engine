@@ -26,7 +26,7 @@ const toast = (text: string, extra: Partial<Toast> = {}): Toast => ({
 
 test("a status receipt shows for 4 s, and a new one takes its place and its time", () => {
   const { f, at } = feedback();
-  f.status(() => "Saved main.scene.toml");
+  f.status(() => "Saved main.scene");
   expect(at(3000)).toBe(false);
   f.status(() => "Undid Move");
   expect(at(6999)).toBe(false);

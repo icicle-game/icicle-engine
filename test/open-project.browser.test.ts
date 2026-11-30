@@ -6,6 +6,6 @@ test("opening a directory without a Project Manifest fails with icicle.invalid_i
   const error = await openProject({ root: "/test/no-such-project/" }).catch((e: IcicleError) => e);
   expect(error).toMatchObject({
     kind: "icicle.invalid_input",
-    hint: "A Project directory holds icicle.toml.",
+    hint: "A Project directory holds project.icicle.",
   });
 });

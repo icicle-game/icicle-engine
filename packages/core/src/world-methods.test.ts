@@ -1643,10 +1643,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
     name: "game",
     build(app) {
       app.add(ComponentKind, Health);
-      app.add(
-        AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.toml": tomlText(scene) }),
-      );
+      app.add(AssetSourceKind, memoryAssetSource("game.files", { "crate.scene": tomlText(scene) }));
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -1654,7 +1651,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" } },
   });
   await app.assets.settled();
   app.step(0);
@@ -1667,7 +1664,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
       restore: true,
       expect: {
         "icicle.SceneId": "box-1",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" },
       },
     },
   ]);
@@ -1687,10 +1684,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
     name: "game",
     build(app) {
       app.add(ComponentKind, Health);
-      app.add(
-        AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.toml": tomlText(scene) }),
-      );
+      app.add(AssetSourceKind, memoryAssetSource("game.files", { "crate.scene": tomlText(scene) }));
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -1698,7 +1692,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" } },
   });
   await app.assets.settled();
   app.step(0);
@@ -1713,7 +1707,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
       op: "spawn",
       components: {
         "icicle.SceneId": "box",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" },
       },
     },
   ]);
@@ -1760,10 +1754,7 @@ test("reparent of an Entity a Scene Instance made, or under a Scene Instance or 
     name: "game",
     build(app) {
       app.add(ComponentKind, Health);
-      app.add(
-        AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.toml": tomlText(scene) }),
-      );
+      app.add(AssetSourceKind, memoryAssetSource("game.files", { "crate.scene": tomlText(scene) }));
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -1774,7 +1765,7 @@ test("reparent of an Entity a Scene Instance made, or under a Scene Instance or 
       {
         op: "spawn",
         sceneId: "box",
-        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" } },
       },
       { op: "spawn", sceneId: "loose", components: {} },
     ],

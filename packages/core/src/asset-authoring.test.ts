@@ -37,7 +37,7 @@ const textKind: AssetKind<string> = {
 
 const matKind: AssetKind<string> = {
   id: "game.mat",
-  extensions: [".game.mat.toml"],
+  extensions: [".mat"],
   decode: (bytes) => textOf(bytes),
   author: (json) => utf8(tomlText(json as never)),
 };
@@ -89,7 +89,7 @@ function memoryFiles(files: Record<string, string>): HostFiles & { text(path: st
 async function plainApp(
   assets: Record<string, string>,
   projectFiles: Record<string, string> = {
-    "icicle.toml":
+    "project.icicle":
       'format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n',
     "src/game.ts": 'export const hero = "models/hero.vrm";\n',
     "src/node_modules/pkg/index.ts": 'export const ignored = "models/hero.vrm";\n',
@@ -106,6 +106,7 @@ async function plainApp(
         .add(ComponentKind, Label)
         .add(AssetKindKind, textKind)
         .add(AssetKindKind, matKind)
+        .add(AssetKindKind, { ...textKind, id: "game.level", extensions: [".level"] })
         .add(ImporterKind, modelImporter)
         .add(AssetSourceKind, source);
     },
@@ -123,39 +124,39 @@ test("brokenAssetRefs finds missing files, missing sub-assets and unknown kinds 
     "src/game.ts": "",
     "src/game.ts.uid": 'id = "gaama1aaaa"\n',
     "models/hero.vrm": "hero",
-    "scenes/a.game.mat.toml": [
+    "scenes/a.mat": [
       'ok = "game.text:models/hero.vrm#mesh/Body"',
       'missing = "game.text:models/gone.vrm"',
       'badPart = "game.text:models/hero.vrm#mesh/Nope"',
       'badKind = "game.nope:models/hero.vrm"',
       "",
     ].join("\n"),
-    "x/m.game.mat.toml": 'tex = "game.text:x/missing.txt"\n',
+    "x/m.mat": 'tex = "game.text:x/missing.txt"\n',
   });
   const broken = (b: BrokenAssetRef) => `${b.file} ${b.ref} ${b.reason}`;
   expect((await brokenAssetRefs(app)).map(broken)).toEqual([
-    "scenes/a.game.mat.toml game.text:models/hero.vrm#mesh/Body path_ref",
-    "scenes/a.game.mat.toml game.text:models/gone.vrm missing_file",
-    "scenes/a.game.mat.toml game.text:models/hero.vrm#mesh/Nope missing_asset",
-    "scenes/a.game.mat.toml game.nope:models/hero.vrm unknown_kind",
-    "x/m.game.mat.toml game.text:x/missing.txt missing_file",
+    "scenes/a.mat game.text:models/hero.vrm#mesh/Body path_ref",
+    "scenes/a.mat game.text:models/gone.vrm missing_file",
+    "scenes/a.mat game.text:models/hero.vrm#mesh/Nope missing_asset",
+    "scenes/a.mat game.nope:models/hero.vrm unknown_kind",
+    "x/m.mat game.text:x/missing.txt missing_file",
   ]);
   expect((await brokenAssetRefs(app, "x/")).map(broken)).toEqual([
-    "x/m.game.mat.toml game.text:x/missing.txt missing_file",
+    "x/m.mat game.text:x/missing.txt missing_file",
   ]);
   await app.dispose();
 });
 
-test("authorAssetBytes emits canonical Asset Kind bytes, schema-typed Import Settings TOML, plain TOML for another .toml file, and JSON otherwise", async () => {
+test("authorAssetBytes emits canonical Asset Kind bytes, schema-typed Import Settings TOML, plain TOML for another file that is TOML by its ending, and JSON otherwise", async () => {
   const { app } = await plainApp({});
-  expect(textOf(authorAssetBytes(app.registry, "m.game.mat.toml", { color: "blue" }))).toBe(
+  expect(textOf(authorAssetBytes(app.registry, "m.mat", { color: "blue" }))).toBe(
     'color = "blue"\n',
   );
   expect(
     textOf(authorAssetBytes(app.registry, `hero.vrm${importSettingsSuffix}`, { scale: 2 })),
   ).toBe("scale = 2.0\n");
   expect(textOf(authorAssetBytes(app.registry, "notes.txt", { a: 1 }))).toBe('{\n  "a": 1\n}\n');
-  for (const path of [`notes.txt${importSettingsSuffix}`, "notes.toml"]) {
+  for (const path of [`notes.txt${importSettingsSuffix}`, "game.ts.uid", "notes.toml", "a.level"]) {
     expect(textOf(authorAssetBytes(app.registry, path, { b: 1, a: [2] }))).toBe("b = 1\na = [2]\n");
   }
   await app.dispose();
@@ -164,11 +165,11 @@ test("authorAssetBytes emits canonical Asset Kind bytes, schema-typed Import Set
 test("readAssetDocument, configureAsset, moveAsset, deleteAsset and extractAsset work directly without InspectionPlugin", async () => {
   const { app, source } = await plainApp({
     "models/hero.vrm": "hero",
-    "materials/m.game.mat.toml": 'ref = "game.mat:models/hero.vrm#material/Skin"\n',
+    "materials/m.mat": 'ref = "game.mat:models/hero.vrm#material/Skin"\n',
     "notes.json": '{"ok":true}',
   });
 
-  expect(await readAssetDocument(app, "materials/m.game.mat.toml")).toEqual({
+  expect(await readAssetDocument(app, "materials/m.mat")).toEqual({
     ref: "game.mat:models/hero.vrm#material/Skin",
   });
   expect(await readAssetDocument(app, "notes.json")).toEqual({ ok: true });
@@ -176,22 +177,22 @@ test("readAssetDocument, configureAsset, moveAsset, deleteAsset and extractAsset
   // Concurrent configureAsset calls serialize so neither overwrites the other.
   const [c1, c2] = await Promise.all([
     configureAsset(app, "models/hero.vrm", { scale: 3 }),
-    configureAsset(app, "models/hero.vrm", { mat: "game.mat:materials/m.game.mat.toml" }),
+    configureAsset(app, "models/hero.vrm", { mat: "game.mat:materials/m.mat" }),
   ]);
   expect(c1.settings).toEqual({ scale: 3 });
-  expect(c2.settings).toEqual({ scale: 3, mat: "game.mat:materials/m.game.mat.toml" });
+  expect(c2.settings).toEqual({ scale: 3, mat: "game.mat:materials/m.mat" });
 
   const extracted = await extractAsset(
     app,
     "game.mat:models/hero.vrm#material/Skin",
-    "materials/skin.game.mat.toml",
+    "materials/skin.mat",
   );
-  const skin = textOf(await source.read("materials/skin.game.mat.toml"));
+  const skin = textOf(await source.read("materials/skin.mat"));
   expect(skin).toMatch(/^id = "\w{10}"\ncolor = "red"\n$/);
   const skinRef = `game.mat:${skin.slice(6, 16)}`;
   expect(extracted).toEqual({
-    path: "materials/skin.game.mat.toml",
-    rewritten: ["materials/m.game.mat.toml"],
+    path: "materials/skin.mat",
+    rewritten: ["materials/m.mat"],
     settings: { scale: 3, mat: skinRef },
   });
 
@@ -202,14 +203,14 @@ test("readAssetDocument, configureAsset, moveAsset, deleteAsset and extractAsset
   ]);
   expect(moved.mentions).toEqual([{ file: "src/game.ts", line: 1 }]);
 
-  const dry = await deleteAsset(app, "materials/skin.game.mat.toml", { dryRun: true });
-  expect(dry.deleted).toEqual(["materials/skin.game.mat.toml"]);
+  const dry = await deleteAsset(app, "materials/skin.mat", { dryRun: true });
+  expect(dry.deleted).toEqual(["materials/skin.mat"]);
   expect(dry.broken).toContainEqual({
-    file: "materials/m.game.mat.toml",
+    file: "materials/m.mat",
     ref: skinRef,
   });
-  await deleteAsset(app, "materials/skin.game.mat.toml");
-  await expect(source.read("materials/skin.game.mat.toml")).rejects.toMatchObject({
+  await deleteAsset(app, "materials/skin.mat");
+  await expect(source.read("materials/skin.mat")).rejects.toMatchObject({
     name: "NotFoundError",
   });
 

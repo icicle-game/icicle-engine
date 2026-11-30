@@ -20,8 +20,8 @@ import type { Toast } from "./commands/registry.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { NO_SELECTION } from "./selection/selection.ts";
 
-const HERO = "hero.game.thing.toml";
-const REF = "game.thing:hero.game.thing.toml";
+const HERO = "hero.thing";
+const REF = "game.thing:hero.thing";
 
 /** An Asset Kind whose files hold `{n, note?}` with `n` not negative. */
 const things = definePlugin({
@@ -29,7 +29,7 @@ const things = definePlugin({
   build(app) {
     app.add(AssetKindKind, {
       id: "game.thing",
-      extensions: [".game.thing.toml"],
+      extensions: [".thing"],
       decode(bytes: Uint8Array) {
         const doc = parseToml(new TextDecoder().decode(bytes)) as JsonObject;
         if ((doc.n as number) < 0) throw new Error("n is negative.");
@@ -45,7 +45,7 @@ const things = definePlugin({
 });
 
 /**
- * The documents of an Edit App holding `hero.game.thing.toml` and `other.game.thing.toml`, of `n` 1, whose `hidden` the
+ * The documents of an Edit App holding `hero.thing` and `other.thing`, of `n` 1, whose `hidden` the
  * Panel does not take.
  */
 async function documents() {
@@ -59,7 +59,7 @@ async function documents() {
           register: [
             memoryAssetSource("game.files", {
               [HERO]: `n = ${n}\n`,
-              "other.game.thing.toml": "n = 1\n",
+              "other.thing": "n = 1\n",
             }),
           ],
         }),
@@ -90,7 +90,7 @@ async function documents() {
   const all = createAssetDocuments<JsonObject>({
     main,
     kind: "game.thing",
-    extension: ".game.thing.toml",
+    extension: ".thing",
     decode(info, json) {
       if (info.state !== "ready") throw new Error(info.error);
       const { hidden: _, ...doc } = json as JsonObject;
@@ -156,11 +156,11 @@ test("a document shows what its file holds, and why a file cannot be read", asyn
   const { all, hero, frames, agent } = await documents();
   expect(hero.doc).toEqual({ n: 1 });
   expect(hero).toMatchObject({ state: "saved", error: undefined, editable: true });
-  const none = all.at("none.game.thing.toml");
+  const none = all.at("none.thing");
   await frames(4, none);
   expect(none.doc).toBeUndefined();
   expect(none.error).toBeDefined();
-  await agent({ n: 3 }, "none.game.thing.toml");
+  await agent({ n: 3 }, "none.thing");
   await frames(4, none);
   expect(none).toMatchObject({ doc: { n: 3 }, error: undefined });
   expect(all.at("model.glb#thing").editable).toBe(false);
@@ -329,7 +329,7 @@ test("a write over a change not seen yet conflicts: it tells so, and shows what 
   expect(await file()).toEqual({ n: 9 });
   expect(hero).toMatchObject({ doc: { n: 9 }, state: "failed" });
   expect(toasts.map((t) => [t.text(enUS), t.detail])).toEqual([
-    ["Couldn't save “hero”.", '"hero.game.thing.toml" changed since this edit.'],
+    ["Couldn't save “hero”.", '"hero.thing" changed since this edit.'],
   ]);
   expect(main.undo.depth).toBe(0);
   await commit(4);
@@ -386,14 +386,14 @@ test("a write that lands once another document shows is undone in its own file",
   const { all, hero, main, frames, hold, commit, file } = await documents();
   const go = hold("asset.write");
   const written = commit(2);
-  const other = all.at("other.game.thing.toml");
+  const other = all.at("other.thing");
   await frames(4, other);
   go();
   await written;
   await commit(7, other);
   await main.undo.undo();
   await main.undo.undo();
-  expect([await file(), await file("other.game.thing.toml")]).toEqual([{ n: 1 }, { n: 1 }]);
+  expect([await file(), await file("other.thing")]).toEqual([{ n: 1 }, { n: 1 }]);
   expect(hero.doc).toEqual({ n: 1 });
 });
 

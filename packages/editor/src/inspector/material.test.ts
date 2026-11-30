@@ -85,7 +85,7 @@ const shadingModels = {
 // Stand-ins for the render package's Material Asset Kind and MeshRenderer.
 const MaterialKind = {
   id: "icicle.material",
-  extensions: [".material.toml"],
+  extensions: [".material"],
   author: (json: JsonValue) => new TextEncoder().encode(tomlText(json as JsonObject)),
   decode: (bytes: Uint8Array) => parseToml(new TextDecoder().decode(bytes)),
 };
@@ -97,8 +97,8 @@ const HERO =
   'shadingModel = "icicle.pbr@1"\n\n[params]\nmetallicFactor = 0\nroughnessFactor = 0.5\n';
 
 const MATERIAL_FILES = {
-  "materials/hero.material.toml": HERO,
-  "materials/plain.material.toml": 'id = "pane1aaaaa"\nshadingModel = "icicle.unlit@2"\n',
+  "materials/hero.material": HERO,
+  "materials/plain.material": 'id = "pane1aaaaa"\nshadingModel = "icicle.unlit@2"\n',
 };
 /** The Asset Kinds and Component a Render Plugin would add; `files` adds the Materials too. */
 const materialStandIn = (files = true) =>
@@ -132,7 +132,7 @@ const flat = (list: readonly EditorUiNode[]): EditorUiNode[] =>
 
 /**
  * An Editor App in a 1600 x 900 window editing a `main` whose assets hold the Materials
- * `materials/hero.material.toml` and `materials/plain.material.toml`, with the Entity `crate` drawn with
+ * `materials/hero.material` and `materials/plain.material`, with the Entity `crate` drawn with
  * the hero; `render.*` answers stand in for a Render Plugin.
  */
 async function editing() {
@@ -155,7 +155,7 @@ async function editing() {
         sceneId: "crate",
         components: {
           "icicle.Transform": {},
-          "icicle.MeshRenderer": { material: "icicle.material:materials/hero.material.toml" },
+          "icicle.MeshRenderer": { material: "icicle.material:materials/hero.material" },
         },
       },
     ],
@@ -221,7 +221,7 @@ async function editing() {
     await settle();
     return r;
   };
-  const file = async (path = "materials/hero.material.toml") =>
+  const file = async (path = "materials/hero.material") =>
     (await mainClient.call("asset.read", { path })).json as JsonObject;
   const state = () => agent.call("editor.state");
   const paste = () => runtime.windowSurface("main")?.paste();
@@ -253,15 +253,15 @@ async function editing() {
 
 test("a Material selected in the Assets shows in the Inspector: its file, Shading Model and params by its schema", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/plain.material"] });
   expect(await s.names()).toContain("Material · materials");
   // Its Asset Id, beside the button that copies it.
   expect(await s.names()).toContain("pane1aaaaa");
   await s.click(await s.find("button", "Copy Asset ID"));
   expect((await s.state()).status).toBe("Copied asset ID");
   expect(await s.paste()).toBe("pane1aaaaa");
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
-  expect((await s.state()).assetSelection).toEqual(["materials/hero.material.toml"]);
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
+  expect((await s.state()).assetSelection).toEqual(["materials/hero.material"]);
   expect(await s.names()).toEqual(
     expect.arrayContaining([
       "hero, Material",
@@ -277,11 +277,11 @@ test("a Material selected in the Assets shows in the Inspector: its file, Shadin
   expect(await s.names()).not.toContain("Add Component");
 });
 
-const HERO_REF = "icicle.material:materials/hero.material.toml";
+const HERO_REF = "icicle.material:materials/hero.material";
 
 test("a typed param writes the Material file, its shortest 32-bit decimal, which the running App applies at once, as one Undo Group that undo writes back", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   const before = (await s.mainClient.call("asset.info", { ref: HERO_REF })).generation;
   await s.type("Roughness Factor", "0.53");
   expect((await s.file()).params).toEqual({ metallicFactor: 0, roughnessFactor: 0.53 });
@@ -301,10 +301,10 @@ test("a typed param writes the Material file, its shortest 32-bit decimal, which
 
 test("undoing a param another client changed since fails with a Toast that offers Force Undo, which writes it back", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   await s.type("Roughness Factor", "0.25");
   await s.mainClient.call("asset.write", {
-    path: "materials/hero.material.toml",
+    path: "materials/hero.material",
     json: { shadingModel: "icicle.pbr@1", params: { roughnessFactor: 0.9 } },
   });
   await expect(s.run("edit.undo")).rejects.toThrow("changed since this edit");
@@ -317,7 +317,7 @@ test("undoing a param another client changed since fails with a Toast that offer
 
 test("a drag previews the Material in the running App without writing its file, then writes it once as one Undo Group", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   const field = await s.find("slider", "Roughness Factor");
   const [x, y] = [field.rect.x + field.rect.width / 2, field.rect.y + field.rect.height / 2];
   await s.input({ kind: "pointer", phase: "down", x, y });
@@ -341,7 +341,7 @@ test("a drag previews the Material in the running App without writing its file, 
 
 test("another Shading Model rewrites the Material for it, keeping the params both have, as one Undo Group", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   await s.click(await s.find("button", "Shading Model"));
   await s.click(await s.find("menuitem", "icicle.unlit"));
   expect(await s.file()).toEqual({ shadingModel: "icicle.unlit@2" });
@@ -357,7 +357,7 @@ test("another Shading Model rewrites the Material for it, keeping the params bot
 
 test("the preview is the Material's Thumbnail, drawn again once edits pause", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   const drawn = () => s.sent.filter((m) => m.method === "render.thumbnail");
   expect(drawn().map((m) => m.params)).toEqual([
     { ref: HERO_REF, size: 256, inline: "preview", file: false },
@@ -374,7 +374,7 @@ test("the preview is the Material's Thumbnail, drawn again once edits pause", as
 
 test("an Entity drawn with a Material file shows the Material as a card under its Components", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/plain.material"] });
   await s.run("selection.set", { entities: ["crate"] });
   expect(await s.names()).toEqual(
     expect.arrayContaining(["Transform", "Mesh Renderer", "hero, Material", "Roughness Factor"]),
@@ -383,16 +383,16 @@ test("an Entity drawn with a Material file shows the Material as a card under it
   expect((await s.file()).params).toEqual({ metallicFactor: 0, roughnessFactor: 0.75 });
 
   // The Inspector follows the Assets again once they change after the Selection.
-  await s.run("assets.select", { paths: ["materials/plain.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/plain.material"] });
   expect(await s.names()).toContain("plain, Material");
   expect(await s.names()).not.toContain("Transform");
 });
 
 test("a change another client writes to the Material file shows in the Inspector", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   await s.mainClient.call("asset.write", {
-    path: "materials/hero.material.toml",
+    path: "materials/hero.material",
     json: { shadingModel: "icicle.pbr@1", params: { roughnessFactor: 0.125 } },
   });
   await s.settle(0.3, 2);
@@ -409,14 +409,14 @@ test("an Asset that is no Material shows its file and that there is nothing to e
     expect.arrayContaining(["crate, File", "Nothing to edit in this kind of asset"]),
   );
   // Opening a Material, as a double click in the Assets does, shows it in the Inspector.
-  await s.run("assets.open", { path: "materials/hero.material.toml" });
+  await s.run("assets.open", { path: "materials/hero.material" });
   expect(await s.names()).toContain("Roughness Factor");
   expect((await s.state()).focus.panel).toBe("inspector");
 });
 
 test("Esc during a drag drops the preview: the running App reads the unchanged file again and nothing goes on the stack", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   const field = await s.find("slider", "Roughness Factor");
   const [x, y] = [field.rect.x + field.rect.width / 2, field.rect.y + field.rect.height / 2];
   await s.input({ kind: "pointer", phase: "down", x, y });
@@ -443,10 +443,10 @@ test("while playing a Material edit writes main's file, never the Play App's, on
     }
   };
   const roughness = async (client: typeof h.main) =>
-    ((await client.call("asset.read", { path: "materials/hero.material.toml" })).json as JsonObject)
+    ((await client.call("asset.read", { path: "materials/hero.material" })).json as JsonObject)
       .params;
   await h.run("play.toggle");
-  await h.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await h.run("assets.select", { paths: ["materials/hero.material"] });
   await settle();
   await h.click(await h.find("slider", "Roughness Factor"));
   await h.agent.call("editor.input", {
@@ -482,7 +482,7 @@ test("Play started during a drag of a Material param drops the preview, and leav
     await h.agent.call("editor.input", { events: [event] as never });
     await settle();
   };
-  await h.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await h.run("assets.select", { paths: ["materials/hero.material"] });
   await settle();
   const { rect } = await h.find("slider", "Roughness Factor");
   const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
@@ -506,7 +506,7 @@ test("Play started during a drag of a Material param drops the preview, and leav
 
 test("an App that takes main's place gives its Shading Models anew, and a change of its file shows", async () => {
   const s = await editing();
-  await s.run("assets.select", { paths: ["materials/hero.material.toml"] });
+  await s.run("assets.select", { paths: ["materials/hero.material"] });
   // The Editor's own writes take the first App's count of generations ahead of the next one's.
   for (const roughness of ["0.1", "0.2", "0.3"]) await s.type("Roughness Factor", roughness);
   const models = () => s.sent.filter((m) => m.method === "render.shading_models").length;
@@ -516,7 +516,7 @@ test("an App that takes main's place gives its Shading Models anew, and a change
   expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.5");
   const json = await s.file();
   await s.mainClient.call("asset.write", {
-    path: "materials/hero.material.toml",
+    path: "materials/hero.material",
     json: { ...json, params: { ...(json.params as JsonObject), roughnessFactor: 0.75 } },
   });
   await s.settle(0.3, 4);

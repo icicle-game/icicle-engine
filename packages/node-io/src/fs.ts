@@ -91,14 +91,14 @@ async function pruneEmpty(stops: readonly string[], dir: string): Promise<void> 
 
 /**
  * Finds the Asset Ids of the files in the directories `dirs` of `root`, all of it by default, by
- * their path from `root`, as an Asset Source's `ids` gives them. Each call
- * looks at every file, but reads only the starts of those that changed since the last one; it passes
- * over dot directories and `node_modules`.
+ * their path from `root`, as an Asset Source's `ids` gives them. Each call looks at every file, but
+ * reads only the starts of those that may hold an id by their ending, `authored` or of a file beside
+ * another, and that changed since the last one; it passes over dot directories and `node_modules`.
  */
 export function assetIdScanner(
   root: string,
   dirs: readonly string[] = [""],
-): () => (readonly [path: string, id: string])[] {
+): (authored: readonly string[]) => (readonly [path: string, id: string])[] {
   /** The start of each file that may hold an id, as of its change time and size. */
   let heads = new Map<string, { readonly stamp: string; readonly text: string }>();
   const head = (path: string): string => {
@@ -114,7 +114,7 @@ export function assetIdScanner(
       closeSync(fd);
     }
   };
-  return () => {
+  return (authored) => {
     const found = new Map<string, { readonly stamp: string; readonly text: string }>();
     const walk = (dir: string): void => {
       let entries: ReturnType<typeof readdirNamed>;
@@ -129,7 +129,7 @@ export function assetIdScanner(
           if (!isPassedOver(entry.name)) walk(`${path}/`);
           continue;
         }
-        if (!entry.isFile() || !mayHoldAssetId(path)) continue;
+        if (!entry.isFile() || !mayHoldAssetId(path, authored)) continue;
         try {
           const { mtimeMs, ctimeMs, size } = statSync(join(root, path));
           const stamp = `${mtimeMs} ${ctimeMs} ${size}`;
@@ -142,7 +142,7 @@ export function assetIdScanner(
     };
     for (const dir of dirs) walk(dir === "" ? "" : `${dir}/`);
     heads = found;
-    return [...assetIdsIn(found, ({ text }) => text)];
+    return [...assetIdsIn(found, authored, ({ text }) => text)];
   };
 }
 

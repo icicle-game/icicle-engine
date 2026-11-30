@@ -65,10 +65,7 @@ async function connect() {
         .add(ResourceKind, Aim)
         .add(MessageKind, Hit)
         .addSystems(Update, [onHit])
-        .add(
-          AssetSourceKind,
-          memoryAssetSource("game.files", { "crate.scene.toml": tomlText(crate) }),
-        );
+        .add(AssetSourceKind, memoryAssetSource("game.files", { "crate.scene": tomlText(crate) }));
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -85,7 +82,7 @@ async function connect() {
       {
         op: "spawn",
         sceneId: "box",
-        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } },
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" } },
       },
     ],
   });
@@ -368,7 +365,7 @@ test("a batch checks each ChildOf against what its earlier ops made of the Hiera
     components: parent === undefined ? {} : childOf({ parent }),
   });
   const insert = (entity: string, components: object) => ({ op: "insert", entity, components });
-  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.toml" } };
+  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene" } };
   const tree = [spawn(), spawn("~0"), spawn("~1")];
   const last: [object[], string][] = [
     [[insert("~0", instance), spawn("~1")], "is a Scene Instance or was made by one"],

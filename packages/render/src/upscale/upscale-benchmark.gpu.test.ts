@@ -34,18 +34,18 @@ const BenchmarkAssets = definePlugin({
   name: "acme.upscaleBenchmarkAssets",
   register: [
     memoryAssetSource("acme.upscaleBenchFiles", {
-      "fg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:fg.material.toml", 0.7)),
-      "bg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:bg.material.toml", 2.2)),
-      "accent.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:accent.material.toml", 0.45)),
-      "fg.material.toml": tomlText({
+      "fg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:fg.material", 0.7)),
+      "bg.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:bg.material", 2.2)),
+      "accent.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:accent.material", 0.45)),
+      "fg.material": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.95, 0.12, 0.08] },
       }),
-      "bg.material.toml": tomlText({
+      "bg.material": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.08, 0.32, 0.9] },
       }),
-      "accent.material.toml": tomlText({
+      "accent.material": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.15, 0.85, 0.3] },
       }),

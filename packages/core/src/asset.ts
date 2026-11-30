@@ -9,7 +9,6 @@ import {
   assetIdOf,
   isAssetId,
   isPassedOver,
-  mayHoldAssetId,
   newAssetId,
   withAssetId,
   withoutAssetId,
@@ -90,9 +89,9 @@ export interface AssetKind<T = unknown> {
    */
   inline?(data: T, registry: Registry): JsonObject;
   /**
-   * Endings of this kind's authored TOML files, in any letter case; such a file is an Asset of this
-   * kind. `.<word>.toml` for a kind of the engine, `.<namespace>.<word>.toml` for any other, the
-   * namespace being its id's first part.
+   * Endings of this kind's authored files, which are TOML, in any letter case; such a file is an Asset
+   * of this kind. Each is one lowercase word, like `.level`, that nothing else claims; `.import`,
+   * `.uid` and `.icicle` are the engine's.
    */
   readonly extensions?: readonly string[];
   /**
@@ -123,11 +122,12 @@ export interface AssetSource {
   list?(): Promise<string[]>;
   /**
    * The Asset Id of each file that has one, by its path relative to the prefix: the one at the start
-   * of a `.toml` file's text, that of an Import Settings file being its source file's and that of a
-   * `.uid` file that of the code beside it. Without
-   * `watch`, each call tells of the files as they are then; with it, of those it has not told of since.
+   * of the text of a file that ends in one of `authored`, the endings of the Asset Kinds' authored
+   * files, that of an Import Settings file being its source file's and that of a `.uid` file that of
+   * the code beside it. Without `watch`, each call tells of the files as they are then; with it, of
+   * those it has not told of since.
    */
-  ids?(): Iterable<readonly [path: string, id: string]>;
+  ids?(authored: readonly string[]): Iterable<readonly [path: string, id: string]>;
   /** Calls back with the paths, relative to the prefix, of files added, changed or removed; returns an unsubscribe. */
   watch?(onChange: (paths: readonly string[]) => void): () => void;
   /**
@@ -163,17 +163,20 @@ export function defineAssetKind<T>(spec: AssetKind<T>): DefinedAssetKind<T> {
   return AssetKindKind.define(spec as AssetKind) as DefinedAssetKind<T>;
 }
 
-/** The form an Asset Kind's authored endings have, and what matches it. */
-function endingForm(id: string): [form: string, pattern: RegExp] {
-  const namespace = id.split(".", 1)[0] as string;
-  const prefix = namespace === "icicle" ? "." : `.${namespace}.`;
-  const word = "(?!import\\.)[a-z][a-z0-9]*(-[a-z0-9]+)*";
-  return [`${prefix}<word>.toml`, new RegExp(`^${prefix.replaceAll(".", "\\.")}${word}\\.toml$`)];
-}
+/** An authored file's ending: one word, but for those of Import Settings, Asset Ids and the Project Manifest. */
+const authoredEnding = /^\.(?!(?:import|uid|icicle)$)[a-z][a-z0-9]*$/;
+
+/** The endings of the authored files of `kinds`, whose text holds their Asset Id. */
+const authoredIn = (kinds: readonly AssetKind[]): readonly string[] =>
+  kinds.flatMap((k) => (k.code ? [] : (k.extensions ?? [])));
+
+/** The endings of the authored files of the enabled Asset Kinds, as an Asset Source's `ids` takes them. */
+export const authoredEndings = (registry: Registry): readonly string[] =>
+  authoredIn(enabledOf(registry, AssetKindKind));
 
 /**
  * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension,
- * or an Asset Kind claims one not of its form.
+ * or an Asset Kind claims one that is not one word.
  */
 function claimedExtensions(registry: Registry): {
   kinds: AssetKind[];
@@ -188,15 +191,14 @@ function claimedExtensions(registry: Registry): {
   const claims = new Map<string, (typeof claimants)[number]>();
   const issues: BuildIssue[] = [];
   for (const { id, plugin, value } of kinds) {
-    const [form, pattern] = endingForm(id);
     for (const ext of value.extensions ?? []) {
-      if (value.code || pattern.test(ext)) continue;
+      if (value.code || authoredEnding.test(ext)) continue;
       issues.push({
         code: "asset/ending-form",
         kind: AssetKindKind.id,
         id,
         plugins: [plugin],
-        message: `Asset Kind "${id}" (Plugin "${plugin}") claims "${ext}", but its authored files must end in "${form}", like "${form.replace("<word>", "level")}".`,
+        message: `Asset Kind "${id}" (Plugin "${plugin}") claims "${ext}", but its authored files end in one lowercase word, like ".level", other than ".import", ".uid" and ".icicle".`,
       });
     }
   }
@@ -312,10 +314,11 @@ export function asset(kind: string): Field<AssetHandle> {
 /** The Asset Ids in files' text, as an Asset Source's `ids` gives them; `textOf` reads a file's start. */
 export function* assetIdsIn<T>(
   files: Iterable<readonly [path: string, file: T]>,
+  authored: readonly string[],
   textOf: (file: T) => string,
 ): Generator<readonly [path: string, id: string]> {
   for (const [path, file] of files) {
-    const id = mayHoldAssetId(path) ? assetIdOf(textOf(file)) : undefined;
+    const id = mayHoldAssetId(path, authored) ? assetIdOf(textOf(file)) : undefined;
     if (id !== undefined) yield [idFileOf(path), id];
   }
 }
@@ -327,6 +330,13 @@ const sidecarSuffixOf = (path: string) => sidecarSuffixes.find((suffix) => path.
 
 /** Whether the file at `path` is no Asset but belongs to the one whose path its own starts with. */
 export const isSidecar = (path: string): boolean => sidecarSuffixOf(path) !== undefined;
+
+/**
+ * Whether the file at `path` may hold an Asset Id in its text: its own, as its ending is one of
+ * `authored`, or that of the file it belongs to.
+ */
+export const mayHoldAssetId = (path: string, authored: readonly string[]): boolean =>
+  isSidecar(path) || authored.some((ending) => endsIn(path, ending));
 
 /** The file whose Asset Id the text of the file `path` holds: one beside another holds that one's. */
 export const idFileOf = (path: string): string =>
@@ -354,7 +364,7 @@ export function memoryAssetSource(
     },
     write: async (path, bytes) => void held.set(path, bytes.slice()),
     list: async () => [...held.keys()],
-    ids: () => assetIdsIn(held, (bytes) => new TextDecoder().decode(bytes)),
+    ids: (authored) => assetIdsIn(held, authored, (bytes) => new TextDecoder().decode(bytes)),
     move: async (from, to) => {
       const file = held.get(from);
       if (file === undefined) throw new NotFoundError(`No file "${from}".`);
@@ -804,6 +814,8 @@ export function createAssets(
   const kinds = new Map(claimed.kinds.map((k) => [k.id, k]));
   const importers = claimed.importers;
   const sources = assetSources(registry);
+  const authored = authoredIn(claimed.kinds);
+  const holdsId = (path: string) => mayHoldAssetId(path, authored);
   const materialMappers = enabledOf(registry, MaterialMapperKind);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
@@ -829,7 +841,7 @@ export function createAssets(
   const readFile = async (path: string): Promise<Uint8Array> => {
     const clean = assetPath(path);
     const bytes = await read(clean);
-    if (!mayHoldAssetId(splitName(clean)[0])) return bytes;
+    if (!holdsId(splitName(clean)[0])) return bytes;
     const text = idText.decode(bytes);
     return assetIdOf(text) === undefined ? bytes : utf8.encode(withoutAssetId(text));
   };
@@ -837,7 +849,7 @@ export function createAssets(
   const scanned = createAssetIndex();
   let scanning = true;
   const idsOf = (source: AssetSource) =>
-    [...(source.ids?.() ?? [])].map(([path, id]) => [source.prefix + path, id] as const);
+    [...(source.ids?.(authored) ?? [])].map(([path, id]) => [source.prefix + path, id] as const);
   /** The Asset Index, made of every Asset Source's ids when first needed. */
   const index = (): AssetIndex => {
     if (scanning) {
@@ -1183,7 +1195,7 @@ export function createAssets(
   /** The Asset Id in the text of what holds the file's, as it is now. */
   const idNow = async (file: string): Promise<Optional<string>> => {
     for (const path of [...sidecarSuffixes.map((suffix) => file + suffix), file]) {
-      if (!mayHoldAssetId(path)) continue;
+      if (!holdsId(path)) continue;
       const bytes = await read(path).catch(() => undefined);
       const id = bytes && assetIdOf(idText.decode(bytes));
       if (id !== undefined) return id;
@@ -1192,7 +1204,7 @@ export function createAssets(
   };
   /** Reads the ids of files told of as changed, and of those that had one of them before. */
   const readIds = async (paths: readonly string[]): Promise<Set<Entry>> => {
-    const files = new Set(paths.filter((p) => mayHoldAssetId(p) && mount(p)?.ids).map(idFileOf));
+    const files = new Set(paths.filter((p) => holdsId(p) && mount(p)?.ids).map(idFileOf));
     if (files.size === 0) return new Set();
     const now = new Map<string, Optional<string>>();
     for (const file of files) now.set(file, await idNow(file));
@@ -1209,7 +1221,7 @@ export function createAssets(
   const told = (paths: readonly string[]): void => {
     tend();
     const mine = paths.filter((p) => own.has(p));
-    if (mine.length === 0 && !paths.some((p) => mayHoldAssetId(p) && mount(p)?.ids)) {
+    if (mine.length === 0 && !paths.some((p) => holdsId(p) && mount(p)?.ids)) {
       touched(paths);
       return;
     }
@@ -1263,7 +1275,7 @@ export function createAssets(
   const lookAgain = async (file: string): Promise<void> => {
     if ((await idNow(file)) === index().heldBy(file)) return;
     if (!mount(file)?.watch) await refreshIds();
-    else await readIds([mayHoldAssetId(file) ? file : idHolderOf(file, authoredKind(file))]);
+    else await readIds([holdsId(file) ? file : idHolderOf(file, authoredKind(file))]);
   };
   const takesId = (path: string): boolean =>
     mount(path)?.ids !== undefined &&
@@ -1626,7 +1638,7 @@ export function createAssets(
         id !== undefined && index().holdersOf(id).length === 0 ? id : undefined;
       /** The id the file had before its line was. */
       const lost = () => (create ? undefined : free(index().lostAt(owner)));
-      if (!mayHoldAssetId(path)) {
+      if (!holdsId(path)) {
         // Its id is in a file beside it, written first so a source file imports with its Import Settings.
         const written = [path];
         if (held === undefined && fresh && claimed !== undefined && claimed !== path) {
@@ -1675,7 +1687,7 @@ export function createAssets(
       const done: string[] = [];
       index();
       const gone = () => {
-        index().set(done.filter(mayHoldAssetId).map((p) => [idFileOf(p), undefined] as const));
+        index().set(done.filter(holdsId).map((p) => [idFileOf(p), undefined] as const));
         tend();
       };
       try {

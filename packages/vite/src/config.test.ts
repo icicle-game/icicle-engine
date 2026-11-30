@@ -28,12 +28,12 @@ test.each([
   ["a Project Manifest that does not parse", "format = "],
 ])("a build of %s fails, and the dev server warns of it", async (_, text) => {
   const project = await mkdtemp(join(tmpdir(), "icicle-bad-"));
-  await writeFile(join(project, "icicle.toml"), text);
+  await writeFile(join(project, "project.icicle"), text);
   const config = { root: project, configFile: false as const, plugins: [icicle()] };
   await expect(resolveConfig(config, "build")).rejects.toThrow(/Project Manifest/);
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   await resolveConfig(config, "serve");
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/icicle\.toml" is not valid/));
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/project\.icicle" is not valid/));
   warn.mockRestore();
   await rm(project, { recursive: true });
 });
@@ -41,7 +41,7 @@ test.each([
 test("a build finds the Game by its Asset Id and tells in its Asset Manifest which chunk it is", async () => {
   const project = await mkdtemp(join(tmpdir(), "icicle-build-"));
   const files = {
-    "icicle.toml": `format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n`,
+    "project.icicle": `format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n`,
     "index.html": '<script type="module" src="/page.js"></script>\n',
     "page.js": "console.log(1);\n",
     "src/app/main.ts": 'import { name } from "../lib.ts";\nexport default { name };\n',
@@ -67,7 +67,7 @@ test("a build finds the Game by its Asset Id and tells in its Asset Manifest whi
 
   await rm(join(project, "src/app/main.ts.uid"));
   await expect(build(config)).rejects.toThrow(
-    'The Game "icicle.script:gaama1aaaa" of icicle.toml names no file.',
+    'The Game "icicle.script:gaama1aaaa" of project.icicle names no file.',
   );
   await rm(project, { recursive: true });
 });

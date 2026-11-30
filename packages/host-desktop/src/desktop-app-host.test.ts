@@ -397,14 +397,14 @@ test("every field of the launch description reaches the Apps, the Executor and T
   onTestFinished(() => rm(root, { recursive: true }));
   await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
   await writeFile(
-    join(root, "a.scene.toml"),
+    join(root, "a.scene"),
     'format = "icicle.scene@1"\n\n[[entities]]\nid = "lamp"\n',
   );
   desktop = await createDesktopAppHost({
     app: {
       game: join(root, "game.ts"),
       root,
-      scene: "a.scene.toml",
+      scene: "a.scene",
       mode: "edit",
       seed: 9,
       executor: "parallel",

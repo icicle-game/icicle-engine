@@ -28,10 +28,10 @@ async function start(width = 8, height = 8) {
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
-            { material: "icicle.material:grey.material.toml", firstCluster: 0, clusterCount: 1 },
+            { material: "icicle.material:grey.material", firstCluster: 0, clusterCount: 1 },
           ],
         }),
-        "grey.material.toml": tomlText({
+        "grey.material": tomlText({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [0.2, 0.2, 0.2] },
         }),

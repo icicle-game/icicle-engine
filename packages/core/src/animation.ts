@@ -215,7 +215,7 @@ function resolvePath(
 
 const utf8 = { encode: new TextEncoder(), decode: new TextDecoder() };
 
-/** The clip a `.anim.toml` document holds, its arrays checked so a broken file fails with why. */
+/** The clip a `.anim` document holds, its arrays checked so a broken file fails with why. */
 function clipDocument(doc: unknown, path: string): AnimationClipData {
   const { channels } = (doc ?? {}) as { channels?: unknown };
   const arrays = (c: unknown) => {
@@ -229,7 +229,7 @@ function clipDocument(doc: unknown, path: string): AnimationClipData {
 }
 
 /**
- * The Asset Kind `icicle.animationClip`: the bytes `encodeAnimationClip` makes, or a `.anim.toml` file
+ * The Asset Kind `icicle.animationClip`: the bytes `encodeAnimationClip` makes, or a `.anim` file
  * holding an `AnimationClipData` as TOML.
  */
 export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKind<AnimationClip>({
@@ -917,7 +917,7 @@ const clipKeys = defineMethod({
 const clipChannels = defineMethod({
   id: "animation.clip_channels",
   summary:
-    "Reads a ready Animation Clip's Channels, by Target Id then Property Path: each one's interpolation, key times in seconds and values one key after another, as a .anim.toml file holds them; with at, also each one's value sampled at that second.",
+    "Reads a ready Animation Clip's Channels, by Target Id then Property Path: each one's interpolation, key times in seconds and values one key after another, as a .anim file holds them; with at, also each one's value sampled at that second.",
   effect: "read",
   params: schema.object({ clip: schema.string(), at: schema.optional(schema.number()) }),
   result: schema.object({

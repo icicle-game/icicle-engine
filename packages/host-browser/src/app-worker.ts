@@ -4,6 +4,7 @@ import {
   type AppOptions,
   addressedDriver,
   addressedInspectionPlugin,
+  authoredEndings,
   createApp,
   drive,
   importExecutor,
@@ -93,10 +94,10 @@ async function handleStart(data: StartMessage): Promise<void> {
       post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
-    const writable = dirs !== undefined && (await openAssets(root, data.baked === true, scope));
     const appTargets = new Map<string, PresentationTarget>();
     const context = data.canvas?.getContext("webgpu");
     if (context) appTargets.set("main", wrapTarget(context, "main"));
+    let writable = false;
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -106,7 +107,10 @@ async function handleStart(data: StartMessage): Promise<void> {
       ],
       host: {
         ...browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input),
-        assignIds: writable && data.assignIds === true,
+        // Known once the App says which files it authors.
+        get assignIds() {
+          return writable && data.assignIds === true;
+        },
       },
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
@@ -115,6 +119,10 @@ async function handleStart(data: StartMessage): Promise<void> {
     for (const warning of await blockedByPolicy()) {
       console.warn(warning);
       app.log.write("warn", "host", warning);
+    }
+    if (dirs !== undefined) {
+      const authored = authoredEndings(app.registry);
+      writable = await openAssets(root, authored, data.baked === true, scope);
     }
     await app.start();
     targets = appTargets;

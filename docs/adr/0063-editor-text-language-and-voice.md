@@ -130,7 +130,7 @@ theme = "glacier"
 3. 不可用原因行（仅不可用时）：以 `Available …` 或 `Requires …` 开头（"Available while playing"、"Requires a selection"），不加句号。
 不对应动作的项（状态栏的帧率、GPU）标题行是名词短语（`Frame Rate`），描述行说明它显示的是什么。
 
-**标点**：完整句子（空状态、Toast、对话框正文）以句号结尾；标签、标题、Tooltip、占位文字、状态栏不加句号。不用感叹号；不写 "please"、"successfully"、"Oops"、"Something went wrong"、"Error:"、"Failed to"。可用缩约形（couldn't、isn't），标题里不用。引用用户给的名字用弯引号 `“Default”`；并列信息用前后带空格的 `·`（`60 fps · 16.6 ms`）；补充说明用前后带空格的 em dash（`No selection — showing scene settings`）；尺寸用 `×` 且不加空格（`1920×1080`）。占位文字写"动词 + 搜索对象"（`Filter entities`、`Search commands`），不加省略号。空状态是 "No <things> <context>." 加最多两个 Command 链接，不写 "press" 或 "click"，快捷键放括号里（`… or create an entity (Ctrl+N)`）。确认框按钮写具体动词（`Delete Theme`、`Discard Changes`），不用 `OK` / `Yes` / `No`，取消一律 `Cancel`。操作回执用过去时、不加句号（`Saved main.scene.toml`），进度用 `Importing 3 of 12`。
+**标点**：完整句子（空状态、Toast、对话框正文）以句号结尾；标签、标题、Tooltip、占位文字、状态栏不加句号。不用感叹号；不写 "please"、"successfully"、"Oops"、"Something went wrong"、"Error:"、"Failed to"。可用缩约形（couldn't、isn't），标题里不用。引用用户给的名字用弯引号 `“Default”`；并列信息用前后带空格的 `·`（`60 fps · 16.6 ms`）；补充说明用前后带空格的 em dash（`No selection — showing scene settings`）；尺寸用 `×` 且不加空格（`1920×1080`）。占位文字写"动词 + 搜索对象"（`Filter entities`、`Search commands`），不加省略号。空状态是 "No <things> <context>." 加最多两个 Command 链接，不写 "press" 或 "click"，快捷键放括号里（`… or create an entity (Ctrl+N)`）。确认框按钮写具体动词（`Delete Theme`、`Discard Changes`），不用 `OK` / `Yes` / `No`，取消一律 `Cancel`。操作回执用过去时、不加句号（`Saved main.scene`），进度用 `Importing 3 of 12`。
 
 **错误消息 = 发生了什么 + 怎么办**：
 1. 标题句：用户的动作失败写 `Couldn't <动词> <对象>.`（"Couldn't save “main”."）；状态不对写 `<对象> <is/has> <问题>.`（"“fjord” has 2 errors."）。

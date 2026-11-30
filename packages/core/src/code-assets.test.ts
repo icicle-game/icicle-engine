@@ -41,7 +41,7 @@ async function open(
   const code = memoryAssetSource("game.code", under("src"), "src/");
   const sources = [assets, code];
   const others = new Map(
-    Object.entries({ "icicle.toml": manifest, ...files }).filter(
+    Object.entries({ "project.icicle": manifest, ...files }).filter(
       ([p]) => !/^(assets|src)\//.test(p),
     ),
   );
@@ -158,7 +158,7 @@ test("a field that refers to a Script holds its text", async () => {
 
 test("code gets its id in a file beside it, the code as it is, and the Project Manifest's reference by path becomes one by it", async () => {
   const { client, read, others } = await open({
-    "icicle.toml": manifest.replace(GAME, "src/game.ts"),
+    "project.icicle": manifest.replace(GAME, "src/game.ts"),
     "src/game.ts": "export default 1;\n",
     "src/x.wgsl": "fn a() {}\n",
     "src/types.d.ts": "",
@@ -169,8 +169,8 @@ test("code gets its id in a file beside it, the code as it is, and the Project M
   const [id] = assigned.map((a) => a.id);
   expect(await read("src/game.ts.uid")).toBe(uid(id as string));
   expect(await read("src/game.ts")).toBe("export default 1;\n");
-  expect(rewritten).toEqual(["icicle.toml"]);
-  expect(others.get("icicle.toml")).toBe(manifest.replace(GAME, id as string));
+  expect(rewritten).toEqual(["project.icicle"]);
+  expect(others.get("project.icicle")).toBe(manifest.replace(GAME, id as string));
   expect((await client.call("asset.broken_refs")).broken).toEqual([]);
 });
 
@@ -199,7 +199,7 @@ test("new code written with create gets an id, and deleting the Game tells that 
   expect(await read("src/a.ts")).toBe("export {};\n");
   expect(await read("src/a.ts.uid")).toBe(uid(store.ids.idOf("src/a.ts") as string));
   expect(await client.call("asset.delete", { path: "src/game.ts", dryRun: true })).toMatchObject({
-    broken: [{ file: "icicle.toml", ref: `icicle.script:${GAME}` }],
+    broken: [{ file: "project.icicle", ref: `icicle.script:${GAME}` }],
   });
 });
 
@@ -219,7 +219,7 @@ test("code with one id in two places is told of, and loads by it from neither", 
     "src/other.ts.uid": uid(GAME),
   });
   expect((await client.call("asset.broken_refs")).broken).toContainEqual({
-    file: "icicle.toml",
+    file: "project.icicle",
     ref: `icicle.script:${GAME}`,
     reason: "duplicate_id",
     candidates: ["src/game.ts", "src/other.ts"],
@@ -264,7 +264,7 @@ test("the Project's other files are no Assets, and its directories stay", async 
     "src/game.ts",
     "src/game.ts.uid",
   ]);
-  for (const path of ["package.json", "icicle.toml", "vite.config.ts", "other/a.ts"]) {
+  for (const path of ["package.json", "project.icicle", "vite.config.ts", "other/a.ts"]) {
     expect(await fail("asset.write", { path, text: "x" }), path).toMatchObject({
       kind: "icicle.forbidden",
     });
@@ -288,7 +288,24 @@ test("the Project's other files are no Assets, and its directories stay", async 
     expect(await fail("asset.move", { from: path, to: "assets/x" }), path).toBeDefined();
   }
   expect(others.get("package.json")).toBe("{}");
-  expect(others.get("icicle.toml")).toBe(manifest);
+  expect(others.get("project.icicle")).toBe(manifest);
+});
+
+test("a copy of code in another folder imports what its original does", async () => {
+  const { read, client } = await open({
+    ...game,
+    "src/lib/math.ts": 'import { two } from "./two";\nimport "../core/a.ts"; // "./two"\n',
+    "src/lib/two.ts": "export const two = 2;\n",
+    "src/core/a.ts": 'import "../lib/math.ts";\n',
+  });
+  await client.call("asset.copy", { from: "src/lib/math.ts", to: "src/core/num.ts" });
+  expect(await read("src/core/num.ts")).toBe(
+    'import { two } from "../lib/two";\nimport "../core/a.ts"; // "./two"\n',
+  );
+  expect(await read("src/lib/math.ts")).toBe(
+    'import { two } from "./two";\nimport "../core/a.ts"; // "./two"\n',
+  );
+  expect(await read("src/core/a.ts")).toBe('import "../lib/math.ts";\n');
 });
 
 /** The Project's files after `from` moved to `to`, and what the move told. */
@@ -367,7 +384,7 @@ test("the Game's entry moves with its own imports, to files outside the Project'
     mentions: [],
   });
   expect(store.ids.pathOf(GAME)).toBe("src/app/boot/main.ts");
-  expect(others.get("icicle.toml")).toBe(manifest);
+  expect(others.get("project.icicle")).toBe(manifest);
 });
 
 test("a directory moves with the imports among its own files as they are, and its barrel is imported where it is now", async () => {

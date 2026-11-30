@@ -80,9 +80,9 @@ test("a shot without its Golden Image fails the run with exit code 1", async () 
 });
 
 test("run loads the Scene and Run Script, saves the end Scene, and checks --expect-hash", async () => {
-  const scene = join(dir, "main.scene.toml");
-  const script = join(dir, "checks.run.toml");
-  const save = join(dir, "end.scene.toml");
+  const scene = join(dir, "main.scene");
+  const script = join(dir, "checks.run");
+  const save = join(dir, "end.scene");
   await writeFile(
     scene,
     tomlText({
@@ -123,7 +123,7 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
 });
 
 test("a Run Script that is not TOML exits 2 naming its line and column; one that is no Run Script names the path", async () => {
-  const script = join(dir, "checks.run.toml");
+  const script = join(dir, "checks.run");
   await writeFile(script, 'format = "icicle.run@1"\nsteps = [\n');
   const broken = await icicle("run", game, "--script", script);
   expect(broken.code).toBe(2);
@@ -142,7 +142,7 @@ test("a Run Script that is not TOML exits 2 naming its line and column; one that
 
 test("an end Scene saved after Entities were spawned and despawned loads back in a new process with the run's World Hash", async () => {
   const churn = fileURLToPath(new URL("./test/game-churn.ts", import.meta.url));
-  const save = join(dir, "end.scene.toml");
+  const save = join(dir, "end.scene");
   const first = await icicle("run", churn, "--frames", "10", "--save", save);
   expect(first.code).toBe(0);
   const { worldHash } = JSON.parse(first.stdout);
@@ -174,7 +174,7 @@ test("diff names the first frame two runs diverge at and the Entity, Component a
   const drift = fileURLToPath(new URL("./test/game-drift.ts", import.meta.url));
   const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
   // diff replays the runs' Run Script too.
-  const script = join(dir, "read.run.toml");
+  const script = join(dir, "read.run");
   await writeFile(script, 'format = "icicle.run@1"\n[[steps]]\nframe = 5\ncall = "perf.read"\n');
   const run = ["run", drift, "--frames", "60", "--hash-every", "10", "--script", script];
   expect((await icicle(...run, "--report", a)).code).toBe(0);
@@ -229,7 +229,7 @@ test("--assets serves a directory as an Asset Source", async () => {
   const assets = join(dir, "assets");
   await mkdir(join(assets, "ui"), { recursive: true });
   await writeFile(join(assets, "ui", "a.txt"), "hello");
-  const script = join(dir, "checks.run.toml");
+  const script = join(dir, "checks.run");
   await writeFile(
     script,
     tomlText({
@@ -284,7 +284,7 @@ const executors = relative(
 );
 
 test("--executor <module>#<export> runs a third-party Executor to the World Hash of --executor single, and the Run Result and app.info name its kind", async () => {
-  const script = join(dir, "checks.run.toml");
+  const script = join(dir, "checks.run");
   await writeFile(
     script,
     tomlText({
@@ -420,7 +420,7 @@ async function project() {
     entities: [{ id: "a", components: { "game.Counter": { n: 5 } } }],
   };
   await writeFile(
-    join(dir, "assets", "scenes", "main.scene.toml"),
+    join(dir, "assets", "scenes", "main.scene"),
     `id = "${SCENE}"\n${tomlText(scene)}`,
   );
   const manifest = {
@@ -430,20 +430,20 @@ async function project() {
     code: "src",
     startScene: `icicle.scene:${SCENE}`,
   } as const;
-  await writeFile(join(dir, "icicle.toml"), projectText(manifest));
+  await writeFile(join(dir, "project.icicle"), projectText(manifest));
   return manifest;
 }
 
 test("run of a Project directory runs its Game with its directories mounted and its start Scene", async () => {
   await project();
-  const script = join(dir, "checks.run.toml");
+  const script = join(dir, "checks.run");
   const listed = {
     frame: 0,
     call: "asset.list",
     expect: {
       files: [
         { path: "assets/a.txt" },
-        { path: "assets/scenes/main.scene.toml", id: SCENE, kind: "icicle.scene" },
+        { path: "assets/scenes/main.scene", id: SCENE, kind: "icicle.scene" },
         { path: "src/game.ts", id: GAME, kind: "icicle.script" },
         { path: "src/game.ts.uid" },
       ],
@@ -454,12 +454,7 @@ test("run of a Project directory runs its Game with its directories mounted and 
   expect(byProject.code).toBe(0);
   const explicit = await icicle(
     ...["run", join(dir, "src", "game.ts"), "--frames", "2"],
-    ...[
-      "--assets",
-      join(dir, "assets"),
-      "--scene",
-      join(dir, "assets", "scenes", "main.scene.toml"),
-    ],
+    ...["--assets", join(dir, "assets"), "--scene", join(dir, "assets", "scenes", "main.scene")],
   );
   expect(JSON.parse(byProject.stdout).worldHash).toBe(JSON.parse(explicit.stdout).worldHash);
   expect(JSON.parse(byProject.stdout)).toMatchObject({ expects: [{ ok: true }] });
@@ -472,9 +467,9 @@ test("serve of a Project directory answers host.project with its Project Manifes
   expect(JSON.parse(stdout)).toEqual({
     ...manifest,
     gamePath: "src/game.ts",
-    startScenePath: "assets/scenes/main.scene.toml",
+    startScenePath: "assets/scenes/main.scene",
   });
-  const path = ".icicle/editor/play.scene.toml";
+  const path = ".icicle/editor/play.scene";
   await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
   expect(parseToml(await readFile(join(dir, path), "utf8"))).toMatchObject({
     entities: [{ id: "a" }],
@@ -488,7 +483,7 @@ test("schema of a Project directory describes its Game", async () => {
 });
 
 test("a directory with an invalid Project Manifest exits 2", async () => {
-  await writeFile(join(dir, "icicle.toml"), 'format = "icicle.project@2"\n');
+  await writeFile(join(dir, "project.icicle"), 'format = "icicle.project@2"\n');
   const { code, stdout } = await icicle("run", dir);
   expect(code).toBe(2);
   expect(JSON.parse(stdout)).toMatchObject({
@@ -497,7 +492,7 @@ test("a directory with an invalid Project Manifest exits 2", async () => {
 });
 
 test("a Project Manifest that is not TOML exits 2 naming its line and column", async () => {
-  await writeFile(join(dir, "icicle.toml"), 'format = "icicle.project@2"\ngame = \n');
+  await writeFile(join(dir, "project.icicle"), 'format = "icicle.project@2"\ngame = \n');
   const { code, stdout } = await icicle("run", dir);
   expect(code).toBe(2);
   expect(JSON.parse(stdout)).toMatchObject({
@@ -509,7 +504,7 @@ test("a directory without a Project Manifest exits 2 and says what one holds", a
   const { code, stdout } = await icicle("run", dir);
   expect(code).toBe(2);
   expect(JSON.parse(stdout)).toMatchObject({
-    errors: [{ kind: "icicle.invalid_input", hint: "A Project directory holds icicle.toml." }],
+    errors: [{ kind: "icicle.invalid_input", hint: "A Project directory holds project.icicle." }],
   });
 });
 
@@ -548,7 +543,7 @@ test("new copies the Project Template into the new Project's directory, byte for
     next: "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.",
   });
   const copied = await tree(target);
-  expect(Object.keys(copied)).toContain("icicle.toml");
+  expect(Object.keys(copied)).toContain("project.icicle");
   expect(copied).toEqual(await template("2d"));
 });
 
@@ -646,30 +641,30 @@ test("new makes the new Project directory's missing parents", async () => {
   const target = join(dir, "deep", "er", "a");
   const { code } = await icicle("new", target);
   expect(code).toBe(0);
-  expect(Object.keys(await tree(target))).toContain("icicle.toml");
+  expect(Object.keys(await tree(target))).toContain("project.icicle");
 });
 
 test("new leaves behind what the Editor or a release build left in a template", async () => {
   const from = join(dir, "templates");
-  const left = [".icicle/tsconfig.json", "dist/icicle.toml", "node_modules/p/index.js"];
+  const left = [".icicle/tsconfig.json", "dist/project.icicle", "node_modules/p/index.js"];
   for (const file of left) {
     await mkdir(dirname(join(from, "t", file)), { recursive: true });
     await writeFile(join(from, "t", file), "left");
   }
-  await writeFile(join(from, "t", "icicle.toml"), "format");
+  await writeFile(join(from, "t", "project.icicle"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
   expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
-  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["icicle.toml"]);
+  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.icicle"]);
 });
 
 test("new copies a template even when the templates directory itself sits under node_modules", async () => {
   const from = join(dir, "node_modules", "icicle", "templates");
   await mkdir(join(from, "t", ".icicle"), { recursive: true });
   await writeFile(join(from, "t", ".icicle", "tsconfig.json"), "left");
-  await writeFile(join(from, "t", "icicle.toml"), "format");
+  await writeFile(join(from, "t", "project.icicle"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
   expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
-  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["icicle.toml"]);
+  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.icicle"]);
 });
 
 test("an unknown command's hint names every command, new included", async () => {
@@ -691,21 +686,19 @@ test("bake writes the Project's Baked Data and Asset Manifest under --out and sa
   expect(code).toBe(0);
   expect(stdout).toBe(`Baked 2 Assets into ${join(out, "baked")}.\n`);
   const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
-  expect(Object.keys(manifest.assets)).toEqual(["assets/a.txt", "assets/scenes/main.scene.toml"]);
+  expect(Object.keys(manifest.assets)).toEqual(["assets/a.txt", "assets/scenes/main.scene"]);
 });
 
 test("bake exits 1 listing each broken reference", async () => {
   await project();
   await writeFile(
-    join(dir, "assets", "b.scene.toml"),
-    'format = "icicle.scene@1"\nref = "icicle.scene:assets/gone.scene.toml"\n',
+    join(dir, "assets", "b.scene"),
+    'format = "icicle.scene@1"\nref = "icicle.scene:assets/gone.scene"\n',
   );
   const { code, stdout, stderr } = await icicle("bake", dir);
   expect(code).toBe(1);
   expect(stdout).toBe("");
-  expect(stderr).toBe(
-    'assets/b.scene.toml: "icicle.scene:assets/gone.scene.toml" names a missing file.\n',
-  );
+  expect(stderr).toBe('assets/b.scene: "icicle.scene:assets/gone.scene" names a missing file.\n');
   await expect(stat(join(dir, "dist", "baked", "manifest.json"))).rejects.toMatchObject({
     code: "ENOENT",
   });
@@ -713,16 +706,16 @@ test("bake exits 1 listing each broken reference", async () => {
 
 test("ids gives each file an Asset Id and each reference to one by path its id, keeping what has one; --list prints them", async () => {
   await project();
-  const bare = join(dir, "assets", "bare.scene.toml");
+  const bare = join(dir, "assets", "bare.scene");
   const text = 'format = "icicle.scene@1"\n';
   await writeFile(bare, text);
-  const user = join(dir, "assets", "user.scene.toml");
-  await writeFile(user, `${text}ref = "icicle.scene:assets/bare.scene.toml"\n`);
+  const user = join(dir, "assets", "user.scene");
+  await writeFile(user, `${text}ref = "icicle.scene:assets/bare.scene"\n`);
   await writeFile(
-    join(dir, "icicle.toml"),
-    (await readFile(join(dir, "icicle.toml"), "utf8")).replace(
+    join(dir, "project.icicle"),
+    (await readFile(join(dir, "project.icicle"), "utf8")).replace(
       SCENE,
-      "assets/scenes/main.scene.toml",
+      "assets/scenes/main.scene",
     ),
   );
 
@@ -730,38 +723,36 @@ test("ids gives each file an Asset Id and each reference to one by path its id, 
     code: 1,
     stdout: "",
     stderr: expect.stringContaining(
-      'assets/bare.scene.toml: has no Asset Id.\nassets/user.scene.toml: has no Asset Id.\nicicle.toml: "icicle.scene:assets/scenes/main.scene.toml" names a file by its path',
+      'assets/bare.scene: has no Asset Id.\nassets/user.scene: has no Asset Id.\nproject.icicle: "icicle.scene:assets/scenes/main.scene" names a file by its path',
     ),
   });
   expect(await readFile(bare, "utf8")).toBe(text);
 
   const given = await icicle("ids", dir);
   expect(given.code).toBe(0);
-  const id = /^(\S+) assets\/bare\.scene\.toml$/m.exec(given.stdout)?.[1];
+  const id = /^(\S+) assets\/bare\.scene$/m.exec(given.stdout)?.[1];
   expect(await readFile(bare, "utf8")).toBe(`id = "${id}"\n${text}`);
   expect(await readFile(user, "utf8")).toContain(`ref = "icicle.scene:${id}"`);
-  expect(await readFile(join(dir, "icicle.toml"), "utf8")).toContain(`"icicle.scene:${SCENE}"`);
+  expect(await readFile(join(dir, "project.icicle"), "utf8")).toContain(`"icicle.scene:${SCENE}"`);
 
   expect(await icicle("ids", dir, "--check")).toEqual({ code: 0, stdout: "", stderr: "" });
   expect((await icicle("ids", dir)).stdout).toBe("");
   const list = (await icicle("ids", dir, "--list")).stdout;
-  expect(list).toContain(`${id} assets/bare.scene.toml\n${SCENE} assets/scenes/main.scene.toml\n`);
+  expect(list).toContain(`${id} assets/bare.scene\n${SCENE} assets/scenes/main.scene\n`);
   expect(list).toContain(`\n${GAME} src/game.ts\n`);
 });
 
 test("ids leaves an Asset Id two files came with to --fix, which lets the shortest path keep it", async () => {
   await project();
-  const main = join(dir, "assets", "scenes", "main.scene.toml");
-  await writeFile(join(dir, "assets", "m.scene.toml"), await readFile(main, "utf8"));
+  const main = join(dir, "assets", "scenes", "main.scene");
+  await writeFile(join(dir, "assets", "m.scene"), await readFile(main, "utf8"));
   const unsettled = await icicle("ids", dir);
   expect(unsettled.code).toBe(1);
   expect(unsettled.stderr).toContain(`has the Asset Id "${SCENE}" that`);
   expect((await icicle("ids", dir, "--check")).stderr).toContain("several files have");
   const { code, stdout } = await icicle("ids", dir, "--fix");
   expect(code).toBe(0);
-  expect(stdout).toMatch(
-    /^\S+ assets\/scenes\/main\.scene\.toml \(a copy of assets\/m\.scene\.toml\)\n$/,
-  );
+  expect(stdout).toMatch(/^\S+ assets\/scenes\/main\.scene \(a copy of assets\/m\.scene\)\n$/);
   expect((await icicle("ids", dir, "--check")).code).toBe(0);
 });
 
@@ -1151,7 +1142,7 @@ describe("a Task Pool Worker whose thread ends", () => {
   test("run exits 3 with a Run Result naming the System, the Worker and the unhandled rejection that ended it", {
     timeout: 20_000,
   }, async () => {
-    const script = join(dir, "faults.run.toml");
+    const script = join(dir, "faults.run");
     // FaultKind.reject, then FaultKind.nothing every frame: Node ends the Worker a task or two
     // later, and the next Step needs it.
     const steps = [spawnFault(0, 1), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((f) => spawnFault(f, 5))];
@@ -1172,7 +1163,7 @@ describe("a Task Pool Worker whose thread ends", () => {
   test("run exits 3 naming the System and the Worker when the Worker's thread exits during the System", {
     timeout: 20_000,
   }, async () => {
-    const script = join(dir, "faults.run.toml");
+    const script = join(dir, "faults.run");
     // FaultKind.exit.
     await writeFile(script, tomlText({ format: "icicle.run@1", steps: [spawnFault(0, 4)] }));
     const args = ["--script", script, "--frames", "1", "--executor", "parallel", "--threads", "1"];
@@ -1337,7 +1328,7 @@ test("desktop runs its Game on the Executor the flags pick", async () => {
 test("run, like serve and the Editor, reads --scene from the Project root", async () => {
   await project();
   const { code, stdout } = await icicle(
-    ...["run", dir, "--frames", "0", "--scene", "assets/scenes/main.scene.toml"],
+    ...["run", dir, "--frames", "0", "--scene", "assets/scenes/main.scene"],
   );
   expect(code, stdout).toBe(0);
 });

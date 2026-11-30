@@ -200,21 +200,19 @@ const AssetsPlugin = definePlugin({
   register: [
     memoryAssetSource("uiupscale.files", {
       "world-panel.mesh": encodeBakedMesh(
-        makeTexturedQuad("icicle.material:world-panel.material.toml", 1.35, 0.85),
+        makeTexturedQuad("icicle.material:world-panel.material", 1.35, 0.85),
       ),
-      "world-panel.material.toml": tomlText({
+      "world-panel.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 1, 1, 1], baseColorTexture: "icicle.image:0" },
       }),
-      "occluder.mesh": encodeBakedMesh(makeBoxMesh("icicle.material:occluder.material.toml", 0.32)),
-      "occluder.material.toml": tomlText({
+      "occluder.mesh": encodeBakedMesh(makeBoxMesh("icicle.material:occluder.material", 0.32)),
+      "occluder.material": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.92, 0.36, 0.16] },
       }),
-      "floor.mesh": encodeBakedMesh(
-        makeTexturedQuad("icicle.material:floor.material.toml", 5.5, 5.5),
-      ),
-      "floor.material.toml": tomlText({
+      "floor.mesh": encodeBakedMesh(makeTexturedQuad("icicle.material:floor.material", 5.5, 5.5)),
+      "floor.material": tomlText({
         shadingModel: "icicle.pbr@1",
         params: { emissiveFactor: [0.06, 0.08, 0.12] },
       }),

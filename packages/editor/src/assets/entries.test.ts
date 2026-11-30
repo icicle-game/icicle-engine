@@ -7,8 +7,8 @@ import { entriesIn, typesIn } from "./entries.ts";
 
 const KINDS: Readonly<Record<string, string>> = {
   ".glb": "icicle.gltf",
-  ".material.toml": "icicle.material",
-  ".scene.toml": "icicle.scene",
+  ".material": "icicle.material",
+  ".scene": "icicle.scene",
   ".png": "icicle.texture",
   ".jpg": "icicle.texture",
 };
@@ -40,11 +40,11 @@ async function catalogue(paths: readonly string[], ids: Readonly<Record<string, 
 }
 const assets = await catalogue([
   "README.md",
-  "materials/Chrome.material.toml",
-  "materials/red_wall.material.toml",
+  "materials/Chrome.material",
+  "materials/red_wall.material",
   "models/hero.glb",
   "models/props/crate.glb",
-  "scenes/main.scene.toml",
+  "scenes/main.scene",
   "textures/smoke.png",
 ]);
 
@@ -70,12 +70,12 @@ test("a folder shows its subfolders, then its files, each by name", () => {
 test("a file is named without its ending, unless another file of its folder has that name and type", async () => {
   const named = async (paths: readonly string[], text = "") =>
     entriesIn(await catalogue(paths), enUS, "", { text }).map((e) => e.name);
-  expect(await named(["floor.material.toml", "floor.png", "floor.scene.toml"])).toEqual([
+  expect(await named(["floor.material", "floor.png", "floor.scene"])).toEqual([
     "floor",
     "floor",
     "floor",
   ]);
-  expect(await named(["a.jpg", "a.material.toml", "a.png", "b.png"])).toEqual([
+  expect(await named(["a.jpg", "a.material", "a.png", "b.png"])).toEqual([
     "a",
     "a.jpg",
     "a.png",
@@ -88,60 +88,42 @@ test("a file is named without its ending, unless another file of its folder has 
 });
 
 test("files go by name, then by type, or by type first", async () => {
-  const files = await catalogue([
-    "b.material.toml",
-    "a.scene.toml",
-    "a.material.toml",
-    "c.glb",
-    "z/x.png",
-  ]);
+  const files = await catalogue(["b.material", "a.scene", "a.material", "c.glb", "z/x.png"]);
   const shown = (by: "name" | "type") => entriesIn(files, enUS, "", { by }).map((e) => e.path);
-  expect(shown("name")).toEqual([
-    "z",
-    "a.material.toml",
-    "a.scene.toml",
-    "b.material.toml",
-    "c.glb",
-  ]);
-  expect(shown("type")).toEqual([
-    "z",
-    "a.material.toml",
-    "b.material.toml",
-    "c.glb",
-    "a.scene.toml",
-  ]);
+  expect(shown("name")).toEqual(["z", "a.material", "a.scene", "b.material", "c.glb"]);
+  expect(shown("type")).toEqual(["z", "a.material", "b.material", "c.glb", "a.scene"]);
 });
 
 test("a filter finds the files under the folder whose name has its words, and t: those of a type by its label or id", () => {
   const found = (folder: string, text: string, msg = enUS) =>
     entriesIn(assets, msg, folder, { text }).map((e) => e.path);
-  expect(found("", "RED")).toEqual(["materials/red_wall.material.toml"]);
+  expect(found("", "RED")).toEqual(["materials/red_wall.material"]);
   expect(found("", "t:material")).toEqual([
-    "materials/Chrome.material.toml",
-    "materials/red_wall.material.toml",
+    "materials/Chrome.material",
+    "materials/red_wall.material",
   ]);
   expect(found("", "t:model")).toEqual(["models/props/crate.glb", "models/hero.glb"]);
   expect(found("", "t:icicle.gltf")).toEqual(["models/props/crate.glb", "models/hero.glb"]);
   expect(found("", "t:纹理", zhCN)).toEqual(["textures/smoke.png"]);
-  expect(found("", "t:Material red", zhCN)).toEqual(["materials/red_wall.material.toml"]);
+  expect(found("", "t:Material red", zhCN)).toEqual(["materials/red_wall.material"]);
   expect(found("models", "t:model crate")).toEqual(["models/props/crate.glb"]);
   expect(found("scenes", "red")).toEqual([]);
 });
 
 test("a filter finds a file by its Asset Id, whole or from its start, by a reference to it and by its path", async () => {
-  const files = await catalogue(["a/floor.material.toml", "a/wall.material.toml", "floor.png"], {
-    "a/floor.material.toml": "fraar1aaaa",
-    "a/wall.material.toml": "fra22aaaaa",
+  const files = await catalogue(["a/floor.material", "a/wall.material", "floor.png"], {
+    "a/floor.material": "fraar1aaaa",
+    "a/wall.material": "fra22aaaaa",
   });
   const found = (text: string) => entriesIn(files, enUS, "", { text }).map((e) => e.path);
   for (const text of [
     "fraar1aaaa",
     "FRAAR1",
     "icicle.material:fraar1aaaa",
-    "icicle.material:a/floor.material.toml",
+    "icicle.material:a/floor.material",
     "a/floor",
   ])
-    expect(found(text), text).toEqual(["a/floor.material.toml"]);
+    expect(found(text), text).toEqual(["a/floor.material"]);
   // Three characters are as likely a name.
   expect(found("fra")).toEqual([]);
   expect(found("fraar1aaab")).toEqual([]);

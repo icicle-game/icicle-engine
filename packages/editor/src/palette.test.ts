@@ -404,7 +404,7 @@ test("a command's row in the Palette has its description as its Tooltip", async 
 async function paletteOn(query: string) {
   const text = 'id = "ather1aaaa"\nformat = "icicle.scene@1"\nentities = []\n';
   const p = await projectEditor({}, {}, 1600, {
-    assets: { "assets/notes.txt": "notes", "assets/scenes/other.scene.toml": text },
+    assets: { "assets/notes.txt": "notes", "assets/scenes/other.scene": text },
   });
   await p.frames(4);
   await p.run("palette.open", { query });
@@ -431,9 +431,7 @@ test("in the Palette # lists the Project's Assets by path; Enter shows one in it
   await p.run("palette.open", { query: "# other" });
   await p.frames(2);
   await p.enter();
-  await expect
-    .poll(async () => (await p.state()).scene?.path)
-    .toBe("assets/scenes/other.scene.toml");
+  await expect.poll(async () => (await p.state()).scene?.path).toBe("assets/scenes/other.scene");
 });
 
 test("in the Palette @ lists the Scene's Entities by name, and Enter selects one", async () => {

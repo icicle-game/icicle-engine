@@ -1,7 +1,7 @@
 import type { InspectionMethods, Optional } from "@icicle-engine/core/protocol-client";
 import { snap } from "./time.ts";
 
-/** An Animation Clip as `animation.clip_channels` reads it and a `.anim.toml` file holds it. */
+/** An Animation Clip as `animation.clip_channels` reads it and a `.anim` file holds it. */
 export interface ClipData {
   readonly duration: number;
   readonly targetPaths?: Optional<Readonly<Record<string, string>>>;

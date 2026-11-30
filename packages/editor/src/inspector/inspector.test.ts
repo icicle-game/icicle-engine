@@ -472,7 +472,7 @@ test("a rename in the Play App holds while playing, and after Stop the lock and 
 test("an Asset the Inspector shows stays when another client renames the selected Entity", async () => {
   const h = await projectEditor();
   await h.run("selection.set", { entities: ["cube"] });
-  await h.run("assets.select", { paths: ["scenes/main.scene.toml"] });
+  await h.run("assets.select", { paths: ["scenes/main.scene"] });
   await h.frames(4);
   const named = async () =>
     (await h.nodes()).some((n) => n.role === "textbox" && n.name === "Name");
@@ -543,7 +543,7 @@ test("an asset field shows a reference by Asset Id as its file's name, and one n
     return s.inside(await s.field("Mesh"));
   };
   expect(await shown("game.mesh:cane1aaaaa#mesh/Cone")).toContain("cone › Cone");
-  expect(await shown("game.mesh:gane1aaaaa#mesh/Cone")).toEqual(["Missing", "gane1aaaaa"]);
+  expect(await shown("game.mesh:gane1aaaaa#mesh/Cone")).toEqual(["gane1aaaaa", "Missing"]);
   expect((await s.field("Mesh")).name).toBe("Mesh: Missing gane1aaaaa, Mesh");
 });
 

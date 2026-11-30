@@ -32,7 +32,7 @@ async function start(name: string, sunColor: Rgb) {
   });
   const result = await runHeadless({
     game,
-    scene: join(project, "assets/scenes/main.scene.toml"),
+    scene: join(project, "assets/scenes/main.scene"),
     assets: join(project, "assets"),
     seed: 7,
     executor: "single",

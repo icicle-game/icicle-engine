@@ -157,11 +157,11 @@ test("a Tooltip's data are lines of their own below the description, as they are
   const view = tooltipView(t, {
     title: "floor",
     description: "Material",
-    data: ["materials/floor.material.toml", "k7m2qx9rtv"],
+    data: ["materials/floor.material", "k7m2qx9rtv"],
   });
   expect(view.children?.map((c) => c.key)).toEqual(["title", "description", "data-0", "data-1"]);
   expect(view.children?.[2]?.text).toMatchObject({
-    content: "materials/floor.material.toml",
+    content: "materials/floor.material",
     verbatim: true,
     wrap: "anywhere",
   });

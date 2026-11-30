@@ -13,7 +13,7 @@ const manifest = {
   game: "icicle.script:src/game.ts",
   assets: "assets",
   code: "src",
-  startScene: "icicle.scene:assets/scenes/main.scene.toml",
+  startScene: "icicle.scene:assets/scenes/main.scene",
   settings: { pixelsPerUnit: 100 },
 };
 
@@ -41,17 +41,17 @@ test.each([
   [{ ...manifest, game: "src/game.ts" }, "game"],
   [{ ...manifest, game: "icicle.script:/abs/game.ts" }, "game"],
   [{ ...manifest, game: "icicle.script:../game.ts" }, "game"],
-  [{ ...manifest, game: "icicle.script:src/game.toml" }, "game"],
+  [{ ...manifest, game: "icicle.script:src/game.scene" }, "game"],
   [{ ...manifest, game: "icicle.scene:gaama1aaaa" }, "game"],
-  [{ ...manifest, startScene: "assets/scenes/main.scene.toml" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.material:scenes/main.scene.toml" }, "startScene"],
+  [{ ...manifest, startScene: "assets/scenes/main.scene" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.material:scenes/main.scene" }, "startScene"],
   [{ ...manifest, startScene: "icicle.scene:models/hero.glb#scene" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:scenes/main.scene.toml#a" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/main.scene#a" }, "startScene"],
   [{ ...manifest, startScene: "icicle.scene:scenes/main.scene.json" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:../outside.scene.toml" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:/abs.scene.toml" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:scenes/.scene.toml" }, "startScene"],
-  [{ ...manifest, startScene: "icicle.scene:scenes/main.toml" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:../outside.scene" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:/abs.scene" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/.scene" }, "startScene"],
+  [{ ...manifest, startScene: "icicle.scene:scenes/main.material" }, "startScene"],
   [{ ...manifest, extra: true }, "extra"],
 ])("an invalid Project Manifest fails with icicle.invalid_input at the bad field", (json, path) => {
   expect(() => parseProjectManifest(json)).toThrow(
@@ -67,7 +67,7 @@ test("a Project Manifest is written as canonical TOML and read back from it", ()
       'game = "icicle.script:src/game.ts"',
       'assets = "assets"',
       'code = "src"',
-      'startScene = "icicle.scene:assets/scenes/main.scene.toml"',
+      'startScene = "icicle.scene:assets/scenes/main.scene"',
       "",
       "[settings]",
       "pixelsPerUnit = 100",
@@ -102,76 +102,74 @@ const assetManifest = (assets: Record<string, string>, ids: Record<string, strin
   JSON.stringify({ format: "icicle.assetManifest@1", assets, ids });
 
 test("an opened Project that is not baked keeps its Scene files", async () => {
-  const opened = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
+  const opened = await openProject("/p", filesOf({ "project.icicle": projectText(manifest) }));
   expect(opened).toMatchObject({ root: "/p", manifest, baked: false });
-  expect(opened.sceneFile("assets/scenes/main.scene.toml")).toBe("assets/scenes/main.scene.toml");
+  expect(opened.sceneFile("assets/scenes/main.scene")).toBe("assets/scenes/main.scene");
 });
 
 test("every Scene of a baked Project is the baked file", async () => {
   const files = {
-    "icicle.toml": projectText({ ...manifest, assets: "game/assets" }),
+    "project.icicle": projectText({ ...manifest, assets: "game/assets" }),
     "baked/manifest.json": assetManifest({
-      "game/assets/scenes/main.scene.toml": "aa.bin",
-      "game/assets/scenes/other.scene.toml": "bb.bin",
+      "game/assets/scenes/main.scene": "aa.bin",
+      "game/assets/scenes/other.scene": "bb.bin",
     }),
   };
   const opened = await openProject("/p", filesOf(files));
   expect(opened).toMatchObject({ baked: true });
-  expect(opened.sceneFile("game/assets/scenes/main.scene.toml")).toBe("baked/aa.bin");
-  expect(opened.sceneFile("./game/x/../assets//scenes/other.scene.toml")).toBe("baked/bb.bin");
+  expect(opened.sceneFile("game/assets/scenes/main.scene")).toBe("baked/aa.bin");
+  expect(opened.sceneFile("./game/x/../assets//scenes/other.scene")).toBe("baked/bb.bin");
   for (const kept of [
-    "game/assets/scenes/new.scene.toml",
-    "scenes/main.scene.toml",
+    "game/assets/scenes/new.scene",
+    "scenes/main.scene",
     "toString",
-    "../game/assets/scenes/main.scene.toml",
-    "/game/assets/scenes/main.scene.toml",
+    "../game/assets/scenes/main.scene",
+    "/game/assets/scenes/main.scene",
   ]) {
     expect(opened.sceneFile(kept)).toBe(kept);
   }
   // Its own directories given instead, such as to bake it again.
   const source = await openProject("/p", filesOf(files), { baked: false });
   expect(source).toMatchObject({ baked: false });
-  expect(source.sceneFile("game/assets/scenes/main.scene.toml")).toBe(
-    "game/assets/scenes/main.scene.toml",
-  );
+  expect(source.sceneFile("game/assets/scenes/main.scene")).toBe("game/assets/scenes/main.scene");
 });
 
 test("the start Scene is found by its Asset Id where its file is, and one no one file has is told of when it is needed", async () => {
   const id = "k7m2qx9rtv";
   const files = {
-    "icicle.toml": projectText({ ...manifest, startScene: `icicle.scene:${id}` }),
+    "project.icicle": projectText({ ...manifest, startScene: `icicle.scene:${id}` }),
   };
   const ids = (held: [string, string][]) => (dirs: readonly string[]) =>
     dirs.join() === "assets,src" ? held : Promise.reject(new Error(dirs.join()));
   const moved = await openProject("/p", filesOf(files), {
     ids: ids([
-      ["assets/a.scene.toml", "a111111111"],
-      ["assets/levels/one.scene.toml", id],
+      ["assets/a.scene", "a111111111"],
+      ["assets/levels/one.scene", id],
     ]),
   });
-  expect(await moved.startScene()).toBe("assets/levels/one.scene.toml");
+  expect(await moved.startScene()).toBe("assets/levels/one.scene");
   expect(await moved.info()).toEqual({
     ...moved.manifest,
     gamePath: "src/game.ts",
-    startScenePath: "assets/levels/one.scene.toml",
+    startScenePath: "assets/levels/one.scene",
   });
   const baked = await openProject(
     "/p",
     filesOf({
       ...files,
       "baked/manifest.json": assetManifest(
-        { "assets/x.scene.toml": "aa.bin" },
-        { "assets/x.scene.toml": id },
+        { "assets/x.scene": "aa.bin" },
+        { "assets/x.scene": id },
       ),
     }),
   );
-  expect(await baked.startScene()).toBe("assets/x.scene.toml");
+  expect(await baked.startScene()).toBe("assets/x.scene");
   expect(baked.sceneFile((await baked.startScene()) as string)).toBe("baked/aa.bin");
   for (const held of [
     [],
     [
-      ["assets/a.scene.toml", id],
-      ["assets/b.scene.toml", id],
+      ["assets/a.scene", id],
+      ["assets/b.scene", id],
     ],
   ] as [string, string][][]) {
     const lost = await openProject("/p", filesOf(files), { ids: ids(held) });
@@ -184,15 +182,15 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
     );
   }
   const { startScene: _, ...none } = manifest;
-  const without = await openProject("/p", filesOf({ "icicle.toml": projectText(none) }));
+  const without = await openProject("/p", filesOf({ "project.icicle": projectText(none) }));
   expect(await without.startScene()).toBeUndefined();
-  const byPath = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
-  expect(await byPath.startScene()).toBe("assets/scenes/main.scene.toml");
+  const byPath = await openProject("/p", filesOf({ "project.icicle": projectText(manifest) }));
+  expect(await byPath.startScene()).toBe("assets/scenes/main.scene");
 });
 
 test("the Game is found by its Asset Id where its file is, in a build where its chunk is, and after its id is lost where it last was", async () => {
   const id = "gaama1aaaa";
-  const files = { "icicle.toml": projectText({ ...manifest, game: `icicle.script:${id}` }) };
+  const files = { "project.icicle": projectText({ ...manifest, game: `icicle.script:${id}` }) };
   let held: [string, string][] = [["src/game.ts", id]];
   const opened = await openProject("/p", filesOf(files), { ids: () => held });
   expect(await opened.game()).toBe("src/game.ts");
@@ -233,10 +231,10 @@ test("the Game is found by its Asset Id where its file is, in a build where its 
 test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {
   await expect(openProject("/p", filesOf({}))).rejects.toMatchObject({
     kind: "icicle.invalid_input",
-    message: expect.stringContaining("/p/icicle.toml"),
-    hint: "A Project directory holds icicle.toml.",
+    message: expect.stringContaining("/p/project.icicle"),
+    hint: "A Project directory holds project.icicle.",
   });
-  const bad = { "icicle.toml": projectText(manifest), "baked/manifest.json": "{" };
+  const bad = { "project.icicle": projectText(manifest), "baked/manifest.json": "{" };
   await expect(openProject("http://h/p/", filesOf(bad))).rejects.toMatchObject({
     kind: "icicle.invalid_input",
     message: expect.stringContaining('"http://h/p/baked/manifest.json"'),
@@ -244,7 +242,7 @@ test("a Project without a readable Project Manifest or Asset Manifest fails with
   });
   // A baked/ that cannot be read is no Project without one.
   const down = (path: string) =>
-    path === "icicle.toml" ? filesOf(bad)(path) : Promise.reject(new Error("EACCES"));
+    path === "project.icicle" ? filesOf(bad)(path) : Promise.reject(new Error("EACCES"));
   await expect(openProject("/p", down)).rejects.toMatchObject({
     kind: "icicle.invalid_input",
     message: expect.stringContaining("EACCES"),
@@ -252,17 +250,17 @@ test("a Project without a readable Project Manifest or Asset Manifest fails with
 });
 
 test("a Scene file that is not there fails with icicle.unknown_name at scene, and one that cannot be read or parsed with icicle.invalid_params", async () => {
-  expect(await readScene("a.scene.toml", async () => 'format = "icicle.scene@1"\n')).toEqual({
+  expect(await readScene("a.scene", async () => 'format = "icicle.scene@1"\n')).toEqual({
     format: "icicle.scene@1",
   });
   await expect(
-    readScene("a.scene.toml", () => Promise.reject(new NotFoundError("gone"))),
+    readScene("a.scene", () => Promise.reject(new NotFoundError("gone"))),
   ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "scene" });
   for (const read of [async () => "format = \n", () => Promise.reject(new Error("gone"))]) {
-    await expect(readScene("a.scene.toml", read)).rejects.toMatchObject({
+    await expect(readScene("a.scene", read)).rejects.toMatchObject({
       kind: "icicle.invalid_params",
       path: "scene",
-      message: expect.stringContaining('"a.scene.toml"'),
+      message: expect.stringContaining('"a.scene"'),
     });
   }
 });

@@ -275,7 +275,9 @@ export function createApp(options: AppOptions): App {
   world.insertResource(Rng, { state: appConfig.seed });
   const assets = createAssets(registry, {
     ...(host.files && { files: host.files }),
-    assignIds: host.assignIds,
+    get assignIds() {
+      return host.assignIds;
+    },
     warn: (message) => log.write("warn", "icicle.assets", message),
   });
   world.insertResource(AssetsResource, assets);

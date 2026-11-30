@@ -329,7 +329,8 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     const root = new URL(options.root ?? "/", env.baseUrl);
     const read = async (path: string) =>
       new TextDecoder().decode(await fetchFile(new URL(path, root), path, undefined, env.fetch));
-    const ids = async () => (await askServer({ op: "ids" })).ids ?? [];
+    const ids = async (_dirs: readonly string[], authored: readonly string[]) =>
+      (await askServer({ op: "ids", authored })).ids ?? [];
     const open = () => openProjectFiles(root.href, read, { ids });
     project = { opened: await open(), options, read, open };
     announce();

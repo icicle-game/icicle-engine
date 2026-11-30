@@ -74,7 +74,7 @@ async function projectDir(): Promise<string> {
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
-    join(root, "icicle.toml"),
+    join(root, "project.icicle"),
     'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   return root;

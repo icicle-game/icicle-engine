@@ -51,7 +51,7 @@ test("a cold dev server pre-bundles what the Project Manifest's Game imports whe
     await mkdir(join(root, "src"));
     await writeFile(join(root, "src/game.ts"), `export { default } from "${game}";\n`);
     await writeFile(
-      join(root, "icicle.toml"),
+      join(root, "project.icicle"),
       'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
     );
     expect(await prebundled(root)).toContain("wesl");

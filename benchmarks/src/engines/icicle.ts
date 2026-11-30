@@ -185,7 +185,7 @@ export function createIcicleRunner(): EngineRunner {
       if (!isHetero) {
         const geo = createSharedSphere();
         for (const m of MATERIAL_PRESETS) {
-          files[`${m.name}.material.toml`] = enc.encode(
+          files[`${m.name}.material`] = enc.encode(
             tomlText({
               shadingModel: "icicle.pbr@2",
               params: {
@@ -196,7 +196,7 @@ export function createIcicleRunner(): EngineRunner {
             }),
           );
         }
-        files["sphere.mesh"] = buildBakedMesh(geo, "icicle.material:m0.material.toml");
+        files["sphere.mesh"] = buildBakedMesh(geo, "icicle.material:m0.material");
       }
 
       const FilesPlugin = definePlugin({
@@ -283,7 +283,7 @@ export function createIcicleRunner(): EngineRunner {
       const sharedMesh = isHetero ? 0 : app.assets.load("icicle.mesh:sphere.mesh");
       const sharedMats = isHetero
         ? []
-        : MATERIAL_PRESETS.map((m) => app.assets.load(`icicle.material:${m.name}.material.toml`));
+        : MATERIAL_PRESETS.map((m) => app.assets.load(`icicle.material:${m.name}.material`));
       const models = [pbrShadingModel, unlitShadingModel];
 
       const items = placement.items;

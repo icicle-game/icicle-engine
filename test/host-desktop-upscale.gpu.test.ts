@@ -46,8 +46,8 @@ const DesktopSceneAssets = definePlugin({
   name: "game.desktop_upscale_assets",
   register: [
     memoryAssetSource("game.desktopFiles", {
-      "quad.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:quad.material.toml")),
-      "quad.material.toml": tomlText({
+      "quad.mesh": encodeBakedMesh(makeQuadMesh("icicle.material:quad.material")),
+      "quad.material": tomlText({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [0.2, 0.75, 0.95, 1] },
       }),

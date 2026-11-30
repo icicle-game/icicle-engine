@@ -102,15 +102,15 @@ test("an App takes the Project's Asset Ids from one answer of the dev server, wh
     };
   });
   const root = "http://localhost/ids/";
-  expect(await openAssets(root, false, scope)).toBe(true);
-  expect(asked).toEqual([{ op: "ids" }]);
+  expect(await openAssets(root, [".scene", ".note"], false, scope)).toBe(true);
+  expect(asked).toEqual([{ op: "ids", authored: [".scene", ".note"] }]);
   const store = await storeWith(projectAssets(root, ["assets", "src"]));
   expect(store.ids.pathOf("hera1aaaaa")).toBe("assets/m/hero.glb");
   expect(store.ids.pathOf("gaama1aaaa")).toBe("src/game.ts");
   expect(asked).toHaveLength(1);
 
   const readOnly = fakeScope((id) => ({ id, ids: [], readOnly: true }));
-  expect(await openAssets("http://localhost/read/", false, readOnly)).toBe(false);
+  expect(await openAssets("http://localhost/read/", [], false, readOnly)).toBe(false);
 });
 
 test("an App of Baked Data takes the Asset Ids of its Asset Manifest and may give none", async () => {
@@ -126,6 +126,7 @@ test("an App of Baked Data takes the Asset Ids of its Asset Manifest and may giv
   expect(
     await openAssets(
       root,
+      [],
       true,
       fakeScope(() => {
         throw new Error("A page of Baked Data asks no dev server.");

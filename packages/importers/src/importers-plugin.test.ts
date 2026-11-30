@@ -28,7 +28,7 @@ const utf8 = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 test("loading an image imports the same bytes as importing it offline", async () => {
   const files = {
     "a.png": encodePng({ width: 6, height: 3, data: new Uint8Array(6 * 3 * 4).fill(90) }),
-    "a.png.import.toml": 'slices = [{ name = "a", rect = [1, 1, 2, 2] }]\n',
+    "a.png.import": 'slices = [{ name = "a", rect = [1, 1, 2, 2] }]\n',
   };
   const textures = definePlugin({
     name: "icicle.testTextures",
@@ -227,23 +227,23 @@ test("extracting a glTF's Material writes canonical TOML that loads to the impor
   const { app, client, text } = await extractApp({ "tri.glb": await redTriangle() });
   const result = await client.call("asset.extract", {
     ref: "icicle.material:tri.glb#material/Red",
-    to: "materials/red.material.toml",
+    to: "materials/red.material",
   });
   const red = (
-    await client.call("asset.resolve", { ref: "icicle.material:materials/red.material.toml" })
+    await client.call("asset.resolve", { ref: "icicle.material:materials/red.material" })
   ).ref as string;
   expect(result).toEqual({
-    path: "materials/red.material.toml",
+    path: "materials/red.material",
     rewritten: [],
     settings: { materials: { Red: red } },
   });
-  expect(await text("materials/red.material.toml")).toMatch(
+  expect(await text("materials/red.material")).toMatch(
     /^id = "[0-9a-z]{10}"\nshadingModel = "icicle\.pbr@1"\n/,
   );
-  expect(parseToml(await text("tri.glb.import.toml"))).toMatchObject({ materials: { Red: red } });
+  expect(parseToml(await text("tri.glb.import"))).toMatchObject({ materials: { Red: red } });
 
   const imported = app.assets.load("icicle.material:tri.glb#material/Red");
-  const extracted = app.assets.load("icicle.material:materials/red.material.toml");
+  const extracted = app.assets.load("icicle.material:materials/red.material");
   const mesh = app.assets.load("icicle.mesh:tri.glb#mesh/Tri");
   await app.assets.settled();
   app.step(0);
@@ -253,14 +253,14 @@ test("extracting a glTF's Material writes canonical TOML that loads to the impor
   expect(app.assets.dependsOn(mesh)).toEqual([extracted]);
 });
 
-test("a glTF's #scene extracted to a .scene.toml loads to the World the imported Scene makes", async () => {
+test("a glTF's #scene extracted to a .scene loads to the World the imported Scene makes", async () => {
   const model = await redTriangle();
   const { client, text } = await extractApp({ "tri.glb": model });
   expect(
-    await client.call("asset.extract", { ref: "icicle.scene:tri.glb#scene", to: "tri.scene.toml" }),
-  ).toEqual({ path: "tri.scene.toml", rewritten: [] });
-  expect((await text("tri.scene.toml")).startsWith("{")).toBe(false);
-  const loaded = await client.call("scene.load", { path: "tri.scene.toml", mode: "replace" });
+    await client.call("asset.extract", { ref: "icicle.scene:tri.glb#scene", to: "tri.scene" }),
+  ).toEqual({ path: "tri.scene", rewritten: [] });
+  expect((await text("tri.scene")).startsWith("{")).toBe(false);
+  const loaded = await client.call("scene.load", { path: "tri.scene", mode: "replace" });
   expect(loaded.entities).toHaveLength(1);
   const fromFile = await client.call("world.hash", {});
 

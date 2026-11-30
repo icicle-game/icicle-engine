@@ -329,7 +329,7 @@ export function createMcpServer(
           script: {
             type: ["object", "string"],
             description:
-              'The Run Script, {"format":"icicle.run@1","steps":[{"frame","call","params"?,"expect"?}]}, or its .run.toml file relative to the Project.',
+              'The Run Script, {"format":"icicle.run@1","steps":[{"frame","call","params"?,"expect"?}]}, or its .run file relative to the Project.',
           },
           frames: {
             type: "integer",

@@ -181,7 +181,7 @@ test("a Mesh SDF past what the device allows a storage buffer is refused, its de
 test("AssetResidency populates MeshSdfPool and wires sdfId into InstancePool records", async () => {
   const baked: BakedMesh = {
     bounds: new Float32Array([-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
-    sections: [{ material: "icicle.material:mat.material.toml", firstCluster: 0, clusterCount: 1 }],
+    sections: [{ material: "icicle.material:mat.material", firstCluster: 0, clusterCount: 1 }],
     sdfs: [bakedCubeSdf()],
     clusters: new Uint32Array([0, 0, 3, 1]),
     clusterBounds: new Float32Array([0, 0, 0, 1, 0, 0, 1, -1]),
@@ -193,7 +193,7 @@ test("AssetResidency populates MeshSdfPool and wires sdfId into InstancePool rec
   };
   const files: Record<string, Uint8Array | string> = {
     "cube.mesh": encodeBakedMesh(baked),
-    "mat.material.toml": tomlText({ shadingModel: "icicle.pbr@2" }),
+    "mat.material": tomlText({ shadingModel: "icicle.pbr@2" }),
   };
   const filesPlugin = definePlugin({
     name: "test.files",

@@ -22,8 +22,8 @@ export type FileRequest =
   | { readonly op: "move"; readonly path: string; readonly to: string }
   | { readonly op: "remove"; readonly path: string }
   | { readonly op: "list"; readonly path: string }
-  /** The Asset Ids of the files in the Project's directories. */
-  | { readonly op: "ids" };
+  /** The Asset Ids of the files in the Project's directories, those of authored files by their endings. */
+  | { readonly op: "ids"; readonly authored: readonly string[] };
 
 /** The page's or dev server's answer to one FileRequest. */
 export interface FileReply {

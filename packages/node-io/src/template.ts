@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { projectManifestFile } from "@icicle-engine/core";
 
 /** One or more root directories holding Project Template subdirectories (earlier roots win). */
@@ -27,11 +27,26 @@ const standaloneTsconfig = `${JSON.stringify(
   2,
 )}\n`;
 
+/** The engine's files, which are TOML. */
+const tomlFiles = ["project.icicle", "*.scene", "*.material", "*.vfx", "*.anim", "*.run"];
+/** Those that hold another file's Asset Id. */
+const sidecars = ["*.import", "*.uid"];
+
+const gitattributes = `# The engine's files are TOML. Two branches that each give a file its id conflict instead of merging
+# to two ids in one file.
+${tomlFiles.map((f) => `${f} text eol=lf linguist-language=TOML\n`).join("")}${sidecars
+  .map((f) => `${f} text eol=lf linguist-language=TOML -merge\n`)
+  .join("")}`;
+
+const vscodeSettings = {
+  "files.associations": Object.fromEntries([...tomlFiles, ...sidecars].map((f) => [f, "toml"])),
+};
+
 /** Files a Project Template has that a monorepo example leaves to its repository. */
 const standaloneFiles: Readonly<Record<string, string>> = {
-  ".gitattributes":
-    "# Two branches that each give a file its id conflict instead of merging to two ids in one file.\n*.import.toml -merge\n*.uid -merge\n",
+  ".gitattributes": gitattributes,
   ".gitignore": ".icicle/\ndist/\nnode_modules/\n",
+  ".vscode/settings.json": `${JSON.stringify(vscodeSettings, null, 2)}\n`,
   "tsconfig.json": standaloneTsconfig,
 };
 
@@ -86,8 +101,8 @@ export type CopyProjectTemplateResult =
  * directories. Returns `bad-template` with sorted available names when `template` is not found
  * under `roots`, or `not-empty` when `targetDir` already holds files. When copying a monorepo
  * example (one with a `package.json`), strips monorepo scaffolding and writes the files
- * of a standalone Project: `.gitattributes`, `.gitignore` and a `tsconfig.json` extending
- * `./.icicle/tsconfig.json`.
+ * of a standalone Project: `.gitattributes`, `.gitignore`, `.vscode/settings.json` and a
+ * `tsconfig.json` extending `./.icicle/tsconfig.json`.
  */
 export async function copyProjectTemplate(
   roots: TemplateRoots,
@@ -112,6 +127,7 @@ export async function copyProjectTemplate(
   });
   if (stripMonorepo) {
     for (const [file, text] of Object.entries(standaloneFiles)) {
+      await mkdir(dirname(join(dest, file)), { recursive: true });
       await writeFile(join(dest, file), text);
     }
   }

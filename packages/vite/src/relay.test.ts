@@ -144,7 +144,7 @@ test("with no App open, a request without appId goes to the page that hosts the 
 });
 
 test("the dev server of a Project keeps its Endpoint File: the Relay's url and the Apps open to it, latest last, until it closes", async () => {
-  await writeFile(join(root, "icicle.toml"), manifest);
+  await writeFile(join(root, "project.icicle"), manifest);
   await serve();
   const file = join(root, ".icicle", "endpoint.json");
   const endpoint = async () => JSON.parse(await readFile(file, "utf8").catch(() => "null"));
@@ -161,7 +161,7 @@ test("the dev server of a Project keeps its Endpoint File: the Relay's url and t
 });
 
 test("a dev server that closes leaves the Endpoint File another server of the Project has written since", async () => {
-  await writeFile(join(root, "icicle.toml"), manifest);
+  await writeFile(join(root, "project.icicle"), manifest);
   const file = join(root, ".icicle", "endpoint.json");
   const url = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}")).url;
   await serve();
@@ -179,7 +179,7 @@ test("a change to code the Project's Game module imports reaches pages as icicle
   await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
   await writeFile(join(root, "src", "n.ts"), "export const n = 1;\n");
   await writeFile(join(root, "src", "other.ts"), "export const m = 1;\n");
-  await writeFile(join(root, "icicle.toml"), manifest);
+  await writeFile(join(root, "project.icicle"), manifest);
   const p = await page();
   // Loading the Game, as an App Worker does, puts it and its imports in the module graph.
   expect((await fetch(`${base}/src/game.ts`)).ok).toBe(true);
@@ -195,7 +195,7 @@ test("a change to code the Project's Game module imports reaches pages as icicle
 test("the Game is followed by its Asset Id to where it was moved", async () => {
   await mkdir(join(root, "src", "main"), { recursive: true });
   await writeFile(
-    join(root, "icicle.toml"),
+    join(root, "project.icicle"),
     manifest.replace("icicle.script:src/game.ts", "icicle.script:gaama1aaaa"),
   );
   await writeFile(join(root, "src/game.ts"), "export default 1;\n");
@@ -260,8 +260,8 @@ async function write(path: string, text: string) {
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
-  expect(await write("assets/scenes/main.scene.toml", "{}")).toEqual({ id: 1 });
-  expect(await readFile(join(root, "assets/scenes/main.scene.toml"), "utf8")).toBe("{}");
+  expect(await write("assets/scenes/main.scene", "{}")).toEqual({ id: 1 });
+  expect(await readFile(join(root, "assets/scenes/main.scene"), "utf8")).toBe("{}");
 });
 
 test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
@@ -295,9 +295,9 @@ async function list(dir: string) {
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
-  await write("assets/scenes/main.scene.toml", "{}");
+  await write("assets/scenes/main.scene", "{}");
   await write("assets/a.png", "");
-  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.toml"] });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene"] });
   expect(await list("missing")).toEqual({ id: 2, paths: [] });
   await symlink(dir, join(root, "link"));
   for (const path of ["..", dir, "link"]) {
@@ -310,26 +310,32 @@ test("a page lists the files under a directory of the Project root through the R
 
 test("a page gets the Asset Ids of the files in the Project's directories through the Relay, and whether it may only read", async () => {
   await write(
-    "icicle.toml",
+    "project.icicle",
     'format = "icicle.project@2"\ngame = "icicle.script:gaaa1aaaaa"\nassets = "assets"\ncode = "src"\n',
   );
-  await write("assets/a.scene.toml", 'id = "aaaa1aaaaa"\n');
-  await write("assets/m/hero.glb.import.toml", 'id = "hera1aaaaa"\n');
+  await write("assets/a.scene", 'id = "aaaa1aaaaa"\n');
+  await write("assets/m/hero.glb.import", 'id = "hera1aaaaa"\n');
   await write("src/g.ts.uid", 'id = "gaaa1aaaaa"\n');
-  await write("other.scene.toml", 'id = "bbbb1aaaaa"\n');
-  const ask = async () => {
+  await write("assets/b.note", 'id = "nate1aaaaa"\n');
+  await write("other.scene", 'id = "bbbb1aaaaa"\n');
+  const ask = async (...authored: string[]) => {
     const p = await page();
-    p.send("icicle:file", { id: 5, op: "ids" });
+    p.send("icicle:file", { id: 5, op: "ids", authored });
     return p.next("icicle:file");
   };
   const ids = [
-    ["assets/a.scene.toml", "aaaa1aaaaa"],
+    ["assets/a.scene", "aaaa1aaaaa"],
     ["assets/m/hero.glb", "hera1aaaaa"],
     ["src/g.ts", "gaaa1aaaaa"],
   ];
-  expect(await ask()).toEqual({ id: 5, ids });
+  expect(await ask(".scene")).toEqual({ id: 5, ids });
+  const [scene, ...others] = ids;
+  expect(await ask(".note", ".scene")).toEqual({
+    id: 5,
+    ids: [scene, ["assets/b.note", "nate1aaaaa"], ...others],
+  });
   await serve({ readOnly: true });
-  expect(await ask()).toEqual({ id: 5, ids, readOnly: true });
+  expect(await ask(".scene")).toEqual({ id: 5, ids, readOnly: true });
 });
 
 async function move(from: string, to: string) {
@@ -398,7 +404,7 @@ test("a page deletes a file under the Project root through the Relay, which remo
 
 test("deleting or moving away the last file in one of the Project's directories keeps the directory", async () => {
   await writeFile(
-    join(root, "icicle.toml"),
+    join(root, "project.icicle"),
     'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "content/assets"\ncode = "src"\n',
   );
   await write("content/assets/models/a.png", "a");
@@ -455,7 +461,7 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
 
 test("files changing in the Project's directories reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
   await writeFile(
-    join(root, "icicle.toml"),
+    join(root, "project.icicle"),
     'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
   );
   await mkdir(join(root, "assets", "tex"), { recursive: true });

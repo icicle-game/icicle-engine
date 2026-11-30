@@ -24,7 +24,7 @@ test("copyProjectTemplate copies a template creating missing parents and skippin
   const base = await tempDir();
   const templates = join(base, "node_modules", "pkg", "templates");
   const files = [
-    "icicle.toml",
+    "project.icicle",
     "src/game.ts",
     ".icicle/tsconfig.json",
     "dist/bundle.js",
@@ -38,7 +38,7 @@ test("copyProjectTemplate copies a template creating missing parents and skippin
   const dest = join(base, "out", "nested", "my-game");
   const result = await copyProjectTemplate(templates, "tiny", dest);
   expect(result).toEqual({ ok: true, dir: dest });
-  expect((await readdir(dest)).sort()).toEqual(["icicle.toml", "src"]);
+  expect((await readdir(dest)).sort()).toEqual(["project.icicle", "src"]);
   expect(await readFile(join(dest, "src", "game.ts"), "utf8")).toBe("src/game.ts");
 });
 
@@ -47,7 +47,7 @@ test("copyProjectTemplate rejects unknown or escaping template names without cre
   const templates = join(base, "templates");
   await mkdir(join(templates, "3d"), { recursive: true });
   await mkdir(join(templates, "2d"), { recursive: true });
-  await writeFile(join(templates, "3d", "icicle.toml"), "ok");
+  await writeFile(join(templates, "3d", "project.icicle"), "ok");
 
   const target = join(base, "new-proj");
   for (const name of ["", ".", "..", "3D", "../templates/3d", "3d/../2d", join(templates, "3d")]) {
@@ -64,7 +64,7 @@ test("copyProjectTemplate rejects non-empty targets and allows existing empty di
   const base = await tempDir();
   const templates = join(base, "templates");
   await mkdir(join(templates, "3d"), { recursive: true });
-  await writeFile(join(templates, "3d", "icicle.toml"), "template");
+  await writeFile(join(templates, "3d", "project.icicle"), "template");
 
   const nonEmpty = join(base, "occupied");
   await mkdir(nonEmpty);
@@ -79,7 +79,7 @@ test("copyProjectTemplate rejects non-empty targets and allows existing empty di
   const empty = join(base, "empty");
   await mkdir(empty);
   expect(await copyProjectTemplate(templates, "3d", empty)).toEqual({ ok: true, dir: empty });
-  expect(await readFile(join(empty, "icicle.toml"), "utf8")).toBe("template");
+  expect(await readFile(join(empty, "project.icicle"), "utf8")).toBe("template");
 });
 
 test("multi-root template discovery skips non-project packages and turns monorepo examples into standalone Projects", async () => {
@@ -87,16 +87,16 @@ test("multi-root template discovery skips non-project packages and turns monorep
   const templates = join(base, "templates");
   const examples = join(base, "examples");
   await mkdir(join(templates, "3d"), { recursive: true });
-  await writeFile(join(templates, "3d", "icicle.toml"), "t3d");
-  // Non-project example (has package.json, no icicle.toml) is skipped.
+  await writeFile(join(templates, "3d", "project.icicle"), "t3d");
+  // Non-project example (has package.json, no project.icicle) is skipped.
   await mkdir(join(examples, "hello"), { recursive: true });
   await writeFile(join(examples, "hello", "package.json"), "{}");
-  // Project example (has both package.json and icicle.toml) is included and sanitized on copy.
+  // Project example (has both package.json and project.icicle) is included and sanitized on copy.
   const exFiles = [
-    "icicle.toml",
+    "project.icicle",
     "index.html",
     "src/game.ts",
-    "assets/scenes/main.scene.toml",
+    "assets/scenes/main.scene",
     "package.json",
     "vite.config.ts",
     "tsconfig.json",
@@ -120,9 +120,10 @@ test("multi-root template discovery skips non-project packages and turns monorep
   expect((await readdir(dest)).sort()).toEqual([
     ".gitattributes",
     ".gitignore",
+    ".vscode",
     "assets",
-    "icicle.toml",
     "index.html",
+    "project.icicle",
     "src",
     "tsconfig.json",
   ]);
@@ -132,7 +133,7 @@ test("multi-root template discovery skips non-project packages and turns monorep
   });
   // As a Project Template has them.
   const template = new URL("../../../templates/3d/", import.meta.url);
-  for (const file of [".gitattributes", ".gitignore"]) {
+  for (const file of [".gitattributes", ".gitignore", ".vscode/settings.json"]) {
     expect(await readFile(join(dest, file), "utf8")).toBe(
       await readFile(new URL(file, template), "utf8"),
     );

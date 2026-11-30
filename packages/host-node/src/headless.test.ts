@@ -84,8 +84,8 @@ test("a Game module runs on a Task Pool of the given size to the World Hash it r
 }, 30_000);
 
 test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {
-  await writeFile(join(dir, "main.scene.toml"), tomlText(scene as unknown as JsonObject));
-  const result = await run({ scene: join(dir, "main.scene.toml"), frames: 3, seed: 7 });
+  await writeFile(join(dir, "main.scene"), tomlText(scene as unknown as JsonObject));
+  const result = await run({ scene: join(dir, "main.scene"), frames: 3, seed: 7 });
   expect(result).toMatchObject({
     ok: true,
     exitCode: 0,
@@ -111,7 +111,7 @@ test("runs N frames from a Scene and reports the Run Result, with the log as JSO
 });
 
 test("the saved end Scene loads back to the same World Hash", async () => {
-  const save = join(dir, "end.scene.toml");
+  const save = join(dir, "end.scene");
   const first = await run({ scene, frames: 4, save });
   const saved = parseToml(await readFile(save, "utf8")) as unknown as Scene;
   expect(saved.entities[0]).toEqual({ id: "a", components: { "game.Counter": { n: 9 } } });
@@ -119,7 +119,7 @@ test("the saved end Scene loads back to the same World Hash", async () => {
 });
 
 test("runs saving their end Scenes to one file at once leave one of them whole, never a mix", async () => {
-  const save = join(dir, "end.scene.toml");
+  const save = join(dir, "end.scene");
   const many: Scene = {
     ...scene,
     entities: Array.from({ length: 2000 }, (_, i) => ({
@@ -460,7 +460,7 @@ test("diffRuns validates each run's Run Script before replaying", async () => {
     frames: 2,
     hashEvery: 1,
   });
-  const badScript = join(dir, "bad.run.toml");
+  const badScript = join(dir, "bad.run");
   await writeFile(badScript, 'format = "icicle.run@2"\nsteps = []\n');
   expect(a.inputs).toBeDefined();
   const tampered = { ...a, inputs: { ...(a.inputs ?? { game }), script: badScript } };
@@ -474,20 +474,20 @@ test("a Scene path is relative to the Project root, whatever the working directo
   const root = join(dir, "project");
   await mkdir(join(root, "scenes"), { recursive: true });
   await writeFile(
-    join(root, "icicle.toml"),
+    join(root, "project.icicle"),
     'format = "icicle.project@2"\ngame = "icicle.script:game.ts"\nassets = "scenes"\ncode = "src"\n',
   );
   await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
   await writeFile(
-    join(root, "scenes", "a.scene.toml"),
+    join(root, "scenes", "a.scene"),
     'format = "icicle.scene@1"\n\n[[entities]]\nid = "lamp"\n',
   );
   const script: RunScript = {
     format: "icicle.run@1",
     steps: [{ frame: 0, call: "world.get_components", params: { entity: "lamp" } }],
   };
-  const result = await run({ game: root, scene: "scenes/a.scene.toml", script, hashEvery: 1 });
+  const result = await run({ game: root, scene: "scenes/a.scene", script, hashEvery: 1 });
   expect(result.errors).toEqual([]);
   // What diffRuns replays loads the same Scene.
-  expect(result.inputs?.scene).toBe(join(root, "scenes", "a.scene.toml"));
+  expect(result.inputs?.scene).toBe(join(root, "scenes", "a.scene"));
 });

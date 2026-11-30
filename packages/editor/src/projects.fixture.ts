@@ -149,7 +149,7 @@ export async function projectsEditor(
     home: "/home/me",
     async open(dir) {
       calls.push(dir);
-      if (!disk.has(dir)) throw new Error(`"${dir}" has no icicle.toml.`);
+      if (!disk.has(dir)) throw new Error(`"${dir}" has no project.icicle.`);
       await main?.app.dispose();
       await start(dir);
       await options.started?.();
@@ -180,9 +180,9 @@ export async function projectsEditor(
     game: "icicle.script:src/game.ts",
     assets: "assets",
     code: "src",
-    startScene: "icicle.scene:assets/scenes/main.scene.toml",
+    startScene: "icicle.scene:assets/scenes/main.scene",
     gamePath: "src/game.ts",
-    startScenePath: "assets/scenes/main.scene.toml",
+    startScenePath: "assets/scenes/main.scene",
   };
   const answers: Record<string, (params: JsonObject) => unknown> = {
     "host.project": () => manifest,

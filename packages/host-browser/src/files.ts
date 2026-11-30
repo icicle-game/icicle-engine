@@ -116,17 +116,18 @@ const openedIds = new Map<string, AssetIds>();
 const openedManifests = new Map<string, AssetManifest>();
 
 /**
- * Reads which file has which Asset Id of the Project at `root`, or with `baked` its Asset Manifest,
- * for the Asset Sources of an App built after: they tell of it at once, on this thread alone.
- * Resolves to whether the App may give files ids.
+ * Reads which file has which Asset Id of the Project at `root`, authored files being those with the
+ * endings `authored`, or with `baked` its Asset Manifest, for the Asset Sources of an App not started
+ * yet: they tell of it at once, on this thread alone. Resolves to whether the App may give files ids.
  */
 export async function openAssets(
   root: string,
+  authored: readonly string[],
   baked: boolean,
-  scope: WorkerMessageScope = globalThis as unknown as WorkerMessageScope,
+  scope: WorkerMessageScope,
 ): Promise<boolean> {
   if (!baked) {
-    const { ids = [], readOnly = false } = await askPage(scope, { op: "ids" });
+    const { ids = [], readOnly = false } = await askPage(scope, { op: "ids", authored });
     openedIds.set(root, ids);
     return !readOnly;
   }

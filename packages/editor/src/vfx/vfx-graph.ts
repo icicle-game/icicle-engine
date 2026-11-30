@@ -455,7 +455,7 @@ export interface VfxGraphOptions {
 }
 
 /**
- * The VFX Graph Panel: the open `.vfx.toml` asset of main as stage nodes and wires on a canvas that
+ * The VFX Graph Panel: the open `.vfx` asset of main as stage nodes and wires on a canvas that
  * pans and zooms, with the selected node's fields beside it. Every edit writes the asset through
  * `asset.write`, so main runs it at once; a drag previews it with `asset.preview` and writes once
  * at the end. Each edit is one Undo Group of the file's contents.

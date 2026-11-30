@@ -1,6 +1,6 @@
 # Editor 里不显示文件后缀：资产的类型由类型名、图标与色条一起表达，外观由 Asset Kind 与 Importer 声明
 
-作者文件一律叫 `<名字>.<类型>.toml`（ADR-0067），后缀长而雷同，列在图块上只会挤掉名字。Editor 因此不显示后缀；同名不同类型的文件（`floor` 材质、`floor` 场景）允许并存，类型必须一眼可辨。
+作者文件的后缀是类型词（ADR-0067），源文件的后缀却是文件格式，列在图块上还会挤掉名字。Editor 因此不显示后缀；同名不同类型的文件（`floor` 材质、`floor` 场景）允许并存，类型必须一眼可辨。
 
 ## 外观的单一来源
 
@@ -22,7 +22,7 @@
 
 - 一切指名资产的文字都只写主名：Scene 按钮、Inspector 头、引用字段、选择器、Command Palette、Timeline、VFX Graph、面包屑、拖拽标签、状态栏回执、确认框。源文件里的一个 Asset 写 `props › Box`。名字、类型、外观、id 都由 Editor 的资产目录（`AssetCatalogue`）给出，它是唯一来源；打开着的 Scene、Clip、Effect 按 id 认，文件改名或移动后界面与保存都跟着它。
 - **同名**：选择器与 Palette 里有同名项时补次级文字 `类型 · 父文件夹`；一览里混有多种类型时写类型。引用字段的类型已由图标与色条说明，同类型另有同名时只补父文件夹，放不下整个不显示。
-- **引用字段**：左缘 3 px 竖色条（字段 kind 的颜色，空值时也在）、类型图标、主名；Tooltip 给完整路径、类型与 id。指不到文件时是危险色的 `Missing` 加 id，引用原样保留。
+- **引用字段**：左缘 3 px 竖色条（字段 kind 的颜色，空值时也在）、类型图标、主名；Tooltip 给完整路径、类型与 id。指不到文件时是危险色的 id，放得下时后面写 `Missing`，引用原样保留。
 - **无障碍名**总带类型：`Material: floor, Material`、`main, Scene`、`floor, Material · materials`。
 - **Inspector 的资产头**：色条、图标、主名、`类型 · 父文件夹`、Asset Id 与复制按钮。
 - **复制**：`assets.copy-id`、`assets.copy-reference`、`assets.copy-path` 作用于 Asset Browser 的选择，或参数 `{ ref }`；Asset Browser 与引用字段的右键菜单和 Palette 里都有。界面不显示后缀，所以要写进代码、命令行、别人的聊天里的东西必须复制得到。

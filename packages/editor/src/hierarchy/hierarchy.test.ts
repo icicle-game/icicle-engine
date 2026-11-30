@@ -58,7 +58,7 @@ async function sceneMain(more?: (main: App) => void): Promise<App> {
   const files = definePlugin({
     name: "test.files",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene.toml": crate }));
+      app.add(AssetSourceKind, memoryAssetSource("test.files", { "crate.scene": crate }));
     },
   });
   const main = await started(
@@ -82,7 +82,7 @@ async function sceneMain(more?: (main: App) => void): Promise<App> {
       spawn("lamp", "wall"),
     ],
   });
-  const scene = main.assets.load("icicle.scene:crate.scene.toml");
+  const scene = main.assets.load("icicle.scene:crate.scene");
   main.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   more?.(main);
   await main.assets.settled();

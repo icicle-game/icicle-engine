@@ -16,7 +16,7 @@ import { expect, test } from "vitest";
 import type { Material } from "../materials/material.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
 
-const skin = "icicle.material:skin.material.toml";
+const skin = "icicle.material:skin.material";
 const happy = {
   materialColorBinds: [
     { material: 0, type: "color", targetValue: [0, 0, 0, 1] },
@@ -30,7 +30,7 @@ const angry = {
   isBinary: true,
   materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 1, 1, 1] }],
 };
-const eyes = "icicle.material:eyes.material.toml";
+const eyes = "icicle.material:eyes.material";
 const surprised = {
   textureTransformBinds: [
     { material: 0, scale: [2, 1], offset: [0.5, 0] },
@@ -49,11 +49,11 @@ async function started(mode: AppMode = "play", more: Record<string, string> = {}
       nodes: [],
       materials: [skin, eyes],
     }),
-    "skin.material.toml": tomlText({
+    "skin.material": tomlText({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1] },
     }),
-    "eyes.material.toml": tomlText({
+    "eyes.material": tomlText({
       shadingModel: "icicle.pbr@2",
       params: { uvScale: [4, 4], uvOffset: [0.5, 0.5] },
     }),
@@ -77,7 +77,7 @@ const rounded = (v: unknown) => (v as number[]).map((x) => Math.round(x * 1e6) /
 
 test("a VRM root's clone of a Material moves each bound color from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = `icicle.material:#vrm/${root}/skin.material.toml`;
+  const clone = `icicle.material:#vrm/${root}/skin.material`;
   // No Expression moves the skin yet, so nothing is cloned.
   expect(assets.lookup(clone)).toBeUndefined();
 
@@ -104,7 +104,7 @@ test("a VRM root's clone of a Material moves each bound color from the Material'
 
 test("a VRM root's clone of a Material moves its UV scale and offset from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.material.toml`;
+  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.material`;
   const params = (of: string) => (assets.get(assets.load(clone(of))) as Material).params;
   const uv = (of: string) => [rounded(params(of).uvScale), rounded(params(of).uvOffset)];
 
@@ -176,16 +176,16 @@ test("blending leaves a released Material released, and requests none nothing el
   const model = JSON.stringify({
     VRMC_vrm: { specVersion: "1.0", expressions: { preset: { happy } } },
     nodes: [],
-    materials: ["icicle.material:other.material.toml"],
+    materials: ["icicle.material:other.material"],
   });
-  const other = await started("play", { "other.vrm": model, "other.material.toml": "" });
+  const other = await started("play", { "other.vrm": model, "other.material": "" });
   other.app.world.insert(other.root, VrmModel, {
     vrm: other.app.assets.load("icicle.vrm:other.vrm"),
   });
   await other.assets.settled();
   other.app.step(0);
   other.app.step(0);
-  expect(other.assets.lookup("icicle.material:other.material.toml")).toBeUndefined();
+  expect(other.assets.lookup("icicle.material:other.material")).toBeUndefined();
 });
 
 /** A Scene whose one Entity, Body, draws with the skin. */
@@ -204,7 +204,7 @@ const bodyScene = {
 };
 
 test("in Edit Mode, an Expression preview has the VRM root's MeshRenderers draw with clones blended by the effective weights, which go back to the Material's params once it ends, and the World Hash never changes", async () => {
-  const { app, assets } = await started("edit", { "body.scene.toml": tomlText(bodyScene) });
+  const { app, assets } = await started("edit", { "body.scene": tomlText(bodyScene) });
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.apply", {
     ops: [
@@ -212,7 +212,7 @@ test("in Edit Mode, an Expression preview has the VRM root's MeshRenderers draw 
         op: "spawn",
         sceneId: "a",
         components: {
-          "icicle.SceneInstance": { scene: "icicle.scene:body.scene.toml" },
+          "icicle.SceneInstance": { scene: "icicle.scene:body.scene" },
           "icicle.vrm.Model": { vrm: "icicle.vrm:face.vrm" },
           // The root is authored, so the preview leaves its own MeshRenderer alone.
           "icicle.MeshRenderer": { mesh: null, material: skin },
@@ -228,7 +228,7 @@ test("in Edit Mode, an Expression preview has the VRM root's MeshRenderers draw 
   });
   const before = await unchanged();
   const { entity: root } = await client.call("world.get_components", { entity: "a" });
-  const clone = `icicle.material:#vrm/${root}/skin.material.toml`;
+  const clone = `icicle.material:#vrm/${root}/skin.material`;
   const params = (ref: string) => (assets.get(assets.load(ref)) as Material).params;
 
   await client.call("vrm.preview_expressions", {
