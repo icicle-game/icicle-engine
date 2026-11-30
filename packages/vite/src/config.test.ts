@@ -81,6 +81,30 @@ test("a build finds the Game by its Asset Id and tells in its Asset Manifest whi
   await rm(project, { recursive: true });
 });
 
+test("a build ships no Wasm of the Importers, which run only on sources it does not ship", async () => {
+  const project = await mkdtemp(join(tmpdir(), "icicle-build-"));
+  const importers = fileURLToPath(new URL("../../importers/src/index.ts", import.meta.url));
+  const files = {
+    "index.html": '<script type="module" src="/page.js"></script>\n',
+    "page.js":
+      'import("./game.js"); new Worker(new URL("./worker.js", import.meta.url), { type: "module" });\n',
+    "game.js": `import { ImportersPlugin } from ${JSON.stringify(importers)}; console.log(ImportersPlugin, new URL("./own.wasm", import.meta.url));\n`,
+    "worker.js": 'import "./game.js";\n',
+    // Not the Importers': the Game's own stays, and is too large to be inlined.
+    "own.wasm": "x".repeat(8192),
+  };
+  for (const [path, text] of Object.entries(files)) await writeFile(join(project, path), text);
+  await build({ root: project, configFile: false, logLevel: "silent", plugins: [icicle()] });
+  const built = await readdir(join(project, "dist"), { recursive: true });
+  const code = await Promise.all(
+    built.filter((f) => f.endsWith(".js")).map((f) => readFile(join(project, "dist", f), "utf8")),
+  );
+  expect(code.join("")).toContain("icicle.importers");
+  const wasm = built.filter((f) => /(icicle-import|own)-[^/]*\.wasm$/.test(f));
+  expect(wasm).toEqual([expect.stringMatching(/own-/)]);
+  await rm(project, { recursive: true });
+});
+
 test("a cacheDir the config gives stays as it is", async () => {
   const cacheDir = join(tmpdir(), "icicle-cache");
   const config = await resolveConfig(

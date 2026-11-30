@@ -11,8 +11,7 @@ import {
   samplerKinds,
   type TextureUsage,
 } from "@icicle-engine/render";
-import { convertIndexedToRgb, decode as decodePng, hasPngSignature } from "fast-png";
-import jpeg from "jpeg-js";
+import { copyIn, withImportWasm } from "./import-wasm.ts";
 
 interface Image {
   readonly width: number;
@@ -72,32 +71,6 @@ const imageSettings: Schema<ImageSettings> = schema.object({
   ),
 });
 
-/** RGBA8 rows from the top, whatever the PNG's color type and bit depth. */
-function decodePngImage(bytes: Uint8Array): Image {
-  const png = decodePng(bytes);
-  const { width, height } = png;
-  let data = png.data;
-  let channels = png.channels;
-  if (png.palette) {
-    data = convertIndexedToRgb(png);
-    channels = png.palette[0]?.length ?? 3;
-  } else if (png.depth === 16) {
-    data = Uint8Array.from(data, (v) => v >> 8);
-  } else if (png.depth < 8) {
-    throw new Error(`PNGs of ${png.depth}-bit gray are not supported.`);
-  }
-  const out = new Uint8Array(width * height * 4);
-  for (let p = 0; p < width * height; p++) {
-    const at = p * channels;
-    const gray = channels < 3;
-    out[p * 4] = data[at] as number;
-    out[p * 4 + 1] = data[gray ? at : at + 1] as number;
-    out[p * 4 + 2] = data[gray ? at : at + 2] as number;
-    out[p * 4 + 3] = channels % 2 === 0 ? (data[at + channels - 1] as number) : 255;
-  }
-  return { width, height, data: out };
-}
-
 const srgbToLinear = Float32Array.from({ length: 256 }, (_, i) => {
   const c = i / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -109,100 +82,43 @@ const linearToSrgb = Uint8Array.from({ length: linearSteps + 1 }, (_, i) => {
   return Math.round((v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) * 255);
 });
 
-/** Float RGBA with color in linear light, so filtering averages light, not encoded values. */
-function toLinear(data: Uint8Array, srgb: boolean): Float32Array {
-  const out = new Float32Array(data.length);
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i] as number;
-    out[i] = srgb && (i & 3) !== 3 ? (srgbToLinear[v] as number) : v / 255;
-  }
-  return out;
-}
-
-function fromLinear(pixels: Float32Array, srgb: boolean): Uint8Array {
-  const out = new Uint8Array(pixels.length);
-  for (let i = 0; i < pixels.length; i++) {
-    const v = Math.min(Math.max(pixels[i] as number, 0), 1);
-    out[i] =
-      srgb && (i & 3) !== 3
-        ? (linearToSrgb[Math.round(v * linearSteps)] as number)
-        : Math.round(v * 255);
-  }
-  return out;
-}
-
-/** The image resampled to size × size, sampling texel centers. */
-function resample(image: Image, size: number, nearest: boolean, srgb: boolean): Uint8Array {
-  const { width, height, data } = image;
-  const out = new Uint8Array(size * size * 4);
-  if (nearest) {
-    for (let y = 0; y < size; y++) {
-      const row = Math.floor(((y + 0.5) * height) / size) * width;
-      for (let x = 0; x < size; x++) {
-        const from = (row + Math.floor(((x + 0.5) * width) / size)) * 4;
-        out.set(data.subarray(from, from + 4), (y * size + x) * 4);
-      }
-    }
-    return out;
-  }
-  // shortcut: bilinear, which aliases when shrinking by more than 2×; filter wider if big sources look noisy.
-  const src = toLinear(data, srgb);
-  const dst = new Float32Array(out.length);
-  const clamp = (v: number, n: number) => Math.min(Math.max(v, 0), n - 1);
-  for (let y = 0; y < size; y++) {
-    const fy = ((y + 0.5) * height) / size - 0.5;
-    const ty = fy - Math.floor(fy);
-    const r0 = clamp(Math.floor(fy), height) * width;
-    const r1 = clamp(Math.floor(fy) + 1, height) * width;
-    for (let x = 0; x < size; x++) {
-      const fx = ((x + 0.5) * width) / size - 0.5;
-      const tx = fx - Math.floor(fx);
-      const c0 = clamp(Math.floor(fx), width);
-      const c1 = clamp(Math.floor(fx) + 1, width);
-      const [a, b, c, d] = [(r0 + c0) * 4, (r0 + c1) * 4, (r1 + c0) * 4, (r1 + c1) * 4];
-      for (let k = 0; k < 4; k++) {
-        const top = (src[a + k] as number) * (1 - tx) + (src[b + k] as number) * tx;
-        const bottom = (src[c + k] as number) * (1 - tx) + (src[d + k] as number) * tx;
-        dst[(y * size + x) * 4 + k] = top * (1 - ty) + bottom * ty;
-      }
-    }
-  }
-  return fromLinear(dst, srgb);
+/** The pixels of a PNG or JPEG. */
+async function decodeImage(name: string, bytes: Uint8Array): Promise<Image> {
+  return withImportWasm(`"${name}" cannot be decoded`, (wasm) => {
+    const at = copyIn(wasm, bytes);
+    const pixels = wasm.image_decode(at, bytes.length) >>> 0;
+    wasm.release(at);
+    const [width, height] = [wasm.image_width(), wasm.image_height()];
+    const data = new Uint8Array(wasm.memory.buffer, pixels, width * height * 4).slice();
+    wasm.release(pixels);
+    return { width, height, data };
+  });
 }
 
 /** Level 0 at its Size Tier, then each next level averaging 2×2 texels in linear light, down to 1×1. */
-function wrapLevels(image: Image, nearest: boolean, srgb: boolean): Uint8Array[] {
-  const longest = Math.max(image.width, image.height);
+async function wrapLevels(image: Image, nearest: boolean, srgb: boolean): Promise<Uint8Array[]> {
+  const { width, height, data } = image;
+  const longest = Math.max(width, height);
   const tier = Math.min(Math.max(2 ** Math.round(Math.log2(longest)), 256), 2048);
-  const same = image.width === tier && image.height === tier;
-  const levels = [same ? image.data : resample(image, tier, nearest, srgb)];
-  let prev = toLinear(levels[0] as Uint8Array, srgb);
-  for (let size = tier / 2; size >= 1; size /= 2) {
-    const next = new Float32Array(size * size * 4);
-    const stride = size * 8;
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const at = y * 2 * stride + x * 8;
-        for (let k = 0; k < 4; k++) {
-          const sum =
-            (prev[at + k] as number) +
-            (prev[at + 4 + k] as number) +
-            (prev[at + stride + k] as number) +
-            (prev[at + stride + 4 + k] as number);
-          next[(y * size + x) * 4 + k] = sum / 4;
-        }
-      }
-    }
-    levels.push(fromLinear(next, srgb));
-    prev = next;
-  }
-  return levels;
-}
-
-function decodeImage(bytes: Uint8Array): Image {
-  if (hasPngSignature(bytes)) return decodePngImage(bytes);
-  const { width, height, data } = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true });
-  return { width, height, data };
+  const sizes: number[] = [];
+  for (let size = tier; size >= 1; size /= 2) sizes.push(size);
+  return withImportWasm("A mip chain cannot be made", (wasm) => {
+    const { buffer } = wasm.memory;
+    new Float32Array(buffer, wasm.linear_of_srgb(), srgbToLinear.length).set(srgbToLinear);
+    new Uint8Array(buffer, wasm.srgb_of_linear(), linearToSrgb.length).set(linearToSrgb);
+    const at = copyIn(wasm, data);
+    // shortcut: bilinear, which aliases when shrinking by more than 2×; filter wider if big sources look noisy.
+    const chain = wasm.mip_chain(at, width, height, tier, Number(nearest), Number(srgb)) >>> 0;
+    wasm.release(at);
+    let from = chain;
+    const levels = sizes.map((size) => {
+      const level = new Uint8Array(wasm.memory.buffer, from, size * size * 4).slice();
+      from += level.length;
+      return level;
+    });
+    wasm.release(chain);
+    return levels;
+  });
 }
 
 interface BakeTextureOptions {
@@ -214,7 +130,7 @@ interface BakeTextureOptions {
   readonly nineSlice?: Optional<readonly [number, number, number, number]>;
 }
 
-function bakeTexture(image: Image, options: BakeTextureOptions): Uint8Array {
+async function bakeTexture(image: Image, options: BakeTextureOptions): Promise<Uint8Array> {
   const {
     colorSpace,
     usage,
@@ -225,7 +141,7 @@ function bakeTexture(image: Image, options: BakeTextureOptions): Uint8Array {
   } = options;
   const levels =
     usage === "wrap"
-      ? wrapLevels(image, sampler.startsWith("nearest"), colorSpace === "srgb")
+      ? await wrapLevels(image, sampler.startsWith("nearest"), colorSpace === "srgb")
       : [image.data];
   const size = usage === "wrap" ? Math.sqrt((levels[0] as Uint8Array).length / 4) : 0;
   return encodeBakedTexture({
@@ -243,18 +159,19 @@ function bakeTexture(image: Image, options: BakeTextureOptions): Uint8Array {
 }
 
 /** A PNG or JPEG as a Texture placed as a whole Texture Page, with mips, as 3D Materials sample it. */
-export function bakeWrappedTexture(
+export async function bakeWrappedTexture(
+  name: string,
   bytes: Uint8Array,
   colorSpace: "srgb" | "linear",
   sampler: SamplerKind,
-): Uint8Array {
-  return bakeTexture(decodeImage(bytes), { colorSpace, usage: "wrap", sampler });
+): Promise<Uint8Array> {
+  return bakeTexture(await decodeImage(name, bytes), { colorSpace, usage: "wrap", sampler });
 }
 
-/** PNG and JPEG images, decoded in pure JS so every Host imports the same pixels. */
+/** PNG and JPEG images, decoded by the engine's own code so every Host imports the same pixels. */
 export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
   id: "icicle.image",
-  version: 1,
+  version: 2,
   extensions: [".png", ".jpg", ".jpeg"],
   produces: ["icicle.texture"],
   settings: imageSettings,
@@ -264,14 +181,14 @@ export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
     const invalid = (why: string) =>
       new Error(`Import Settings of "${ctx.path}" are invalid: ${why}.`);
     if (s.pixelsPerUnit <= 0) throw invalid("pixelsPerUnit must be positive");
-    const image = decodeImage(await ctx.read(ctx.path));
+    const image = await decodeImage(ctx.path, await ctx.read(ctx.path));
     const { width, height } = image;
 
     const square = width === height && (width & (width - 1)) === 0;
     const usage = s.usage ?? (square ? "wrap" : "atlas");
     const sampler = s.sampler ?? (usage === "wrap" ? "linear-repeat" : "linear-clamp");
     const assets: Record<string, Uint8Array> = {
-      "": bakeTexture(image, {
+      "": await bakeTexture(image, {
         colorSpace: s.colorSpace,
         usage,
         sampler,
@@ -298,7 +215,7 @@ export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
         data.set(image.data.subarray(from, from + w * 4), row * w * 4);
       }
       const frame = { width: w, height: h, data };
-      assets[name] = bakeTexture(frame, {
+      assets[name] = await bakeTexture(frame, {
         colorSpace: s.colorSpace,
         usage: "atlas",
         sampler: s.sampler ?? "linear-clamp",

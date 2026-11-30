@@ -222,9 +222,9 @@ function uvSphere(
 }
 
 describe("bakeMeshSdf", () => {
-  test("computes accurate signed distance and closest-point UV for a closed split-vertex cube", () => {
+  test("computes accurate signed distance and closest-point UV for a closed split-vertex cube", async () => {
     const { positions, indices, uvs } = splitVertexUnitCube();
-    const sdf = bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
+    const sdf = await bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
     expect(sdf).not.toBeNull();
     if (!sdf) return;
     expect(sdf.flags & 1).toBe(0);
@@ -243,9 +243,9 @@ describe("bakeMeshSdf", () => {
     expect(cornerUv.v).toBeGreaterThan(0.7);
   });
 
-  test("computes accurate signed distance for a closed sphere", () => {
+  test("computes accurate signed distance for a closed sphere", async () => {
     const { positions, indices, uvs } = uvSphere(1.0);
-    const sdf = bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
+    const sdf = await bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
     expect(sdf).not.toBeNull();
     if (!sdf) return;
     expect(sdf.flags & 1).toBe(0);
@@ -255,11 +255,11 @@ describe("bakeMeshSdf", () => {
     expect(sampleBakedSdfCpu(sdf, 1.35, 0, 0).dist).toBeCloseTo(0.35, 1);
   });
 
-  test("thickens an open single-sided plane into a stable shell with negative core and positive exterior", () => {
+  test("thickens an open single-sided plane into a stable shell with negative core and positive exterior", async () => {
     const positions = new Float32Array([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1]);
     const indices = new Uint32Array([0, 2, 1, 0, 3, 2]);
     const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
-    const sdf = bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
+    const sdf = await bakeMeshSdf(positions, indices, uvs, { resolution: 16 });
     expect(sdf).not.toBeNull();
     if (!sdf) return;
     expect(sdf.flags & 1).toBe(1);
@@ -279,11 +279,11 @@ describe("bakeMeshSdf", () => {
     [20, 0.15, 20],
   ])(
     "keeps a closed %s x %s x %s m slab solid with its faces where the Mesh has them",
-    (w, h, d) => {
+    async (w, h, d) => {
       const cube = splitVertexUnitCube();
       const size = [w, h, d];
       const positions = cube.positions.map((v, i) => v * (size[i % 3] as number));
-      const sdf = bakeMeshSdf(positions, cube.indices, cube.uvs);
+      const sdf = await bakeMeshSdf(positions, cube.indices, cube.uvs);
       if (!sdf) throw new Error("no Mesh SDF");
       expect(sdf.flags & 1).toBe(0);
       const thin = size.indexOf(Math.min(...size));
@@ -299,30 +299,29 @@ describe("bakeMeshSdf", () => {
     },
   );
 
-  test("thickens a large open plane by no more than a few centimeters", () => {
+  test("thickens a large open plane by no more than a few centimeters", async () => {
     const positions = new Float32Array([-10, 0, -10, 10, 0, -10, 10, 0, 10, -10, 0, 10]);
-    const sdf = bakeMeshSdf(positions, new Uint32Array([0, 2, 1, 0, 3, 2]));
+    const sdf = await bakeMeshSdf(positions, new Uint32Array([0, 2, 1, 0, 3, 2]));
     if (!sdf) throw new Error("no Mesh SDF");
     expect(sampleBakedSdfCpu(sdf, 0.3, 0, 0.3).dist).toBeLessThan(0);
     expect(sampleBakedSdfCpu(sdf, 0.3, 0.25, 0.3).dist).toBeGreaterThan(0.18);
   });
 
-  test("resolves a large Mesh more finely than a small one", () => {
+  test("resolves a large Mesh more finely than a small one", async () => {
     const { positions, indices } = splitVertexUnitCube();
-    const size = (scale: number) =>
-      bakeMeshSdf(
-        positions.map((v) => v * scale),
-        indices,
-      )?.dims[0];
-    expect(size(1)).toBe(16);
-    expect(size(3)).toBe(30);
-    expect(size(100)).toBe(48);
+    const size = async (scale: number) => {
+      const scaled = positions.map((v) => v * scale);
+      return (await bakeMeshSdf(scaled, indices))?.dims[0];
+    };
+    expect(await size(1)).toBe(16);
+    expect(await size(3)).toBe(30);
+    expect(await size(100)).toBe(48);
   });
 
   test("produces byte-identical output across repeated bakes and round-trips through encodeBakedMesh", async () => {
     const { positions, indices, uvs } = splitVertexUnitCube();
-    const first = bakeMeshSdf(positions, indices, uvs, { resolution: 12 });
-    const second = bakeMeshSdf(positions, indices, uvs, { resolution: 12 });
+    const first = await bakeMeshSdf(positions, indices, uvs, { resolution: 12 });
+    const second = await bakeMeshSdf(positions, indices, uvs, { resolution: 12 });
     expect(first).toEqual(second);
     if (!first) return;
 

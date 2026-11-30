@@ -161,14 +161,14 @@ export async function bakeMesh(
     bounds[k] = Math.min(bounds[k] as number, source.positions[i] as number);
     bounds[k + 3] = Math.max(bounds[k + 3] as number, source.positions[i] as number);
   }
-  const sdfs =
-    options.sdfResolution === 0
-      ? undefined
-      : source.sections.map((s) =>
-          bakeMeshSdf(source.positions, s.indices, source.uvs, {
-            resolution: options.sdfResolution,
-          }),
-        );
+  let sdfs: Optional<Nullable<BakedMeshSdf>[]>;
+  if (options.sdfResolution !== 0) {
+    sdfs = [];
+    const { positions, uvs, sections } = source;
+    const resolution = { resolution: options.sdfResolution };
+    // One at a time, all on the one instance.
+    for (const s of sections) sdfs.push(await bakeMeshSdf(positions, s.indices, uvs, resolution));
+  }
   const mesh: ClusteredMesh = { bounds, ...dag, ...(sdfs && { sdfs }) };
   if (!options.outlineNormals) return mesh;
   const triangleLists = source.sections.map((s) => s.indices);

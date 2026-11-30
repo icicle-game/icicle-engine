@@ -3,6 +3,7 @@ import { type BakedTexture, decodeBakedTexture } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import jpeg from "jpeg-js";
 import { expect, test } from "vitest";
+import { png as rawPng } from "./corpus.fixture.ts";
 import { imageImporter } from "./image-importer.ts";
 
 const png = (width: number, height: number, data: Uint8Array, channels = 4) =>
@@ -47,6 +48,49 @@ test("a JPEG and a gray-and-alpha PNG import as RGBA8", async () => {
   const gray = png(2, 1, new Uint8Array([7, 9, 7, 9]), 2);
   const { "": fromGray } = await importImage({ "a.png": gray });
   expect(fromGray?.levels[0]).toEqual(new Uint8Array([7, 7, 7, 9, 7, 7, 7, 9]));
+});
+
+test.each([
+  [1, [0b10110000], [255, 0, 255, 255, 0]],
+  [2, [0b00011011, 0b01000000], [0, 85, 170, 255, 85]],
+  [4, [0x01, 0x8f, 0x70], [0, 17, 136, 255, 119]],
+])("a PNG of %i-bit gray imports its full range of grays", async (depth, row, grays) => {
+  const rows = Uint8Array.from([0, ...row]);
+  const bytes = await rawPng({ width: 5, height: 1, type: 0, depth, rows });
+  const { "": t } = await importImage({ "a.png": bytes });
+  expect([...(t?.levels[0] ?? [])]).toEqual(grays.flatMap((g) => [g, g, g, 255]));
+});
+
+test("an interlaced PNG of packed palette colors imports each pixel's color", async () => {
+  // Adam7 of 3x2 pixels: pass 1 has (0,0), pass 4 (2,0), pass 6 (1,0) and pass 7 the second row.
+  const rows = Uint8Array.of(0, 0b00_000000, 0, 0b01_000000, 0, 0b10_000000, 0, 0b11_10_01_00);
+  const palette = [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4];
+  const png = { width: 3, height: 2, type: 3, depth: 2, interlace: 1, palette, rows };
+  const { "": t } = await importImage({ "a.png": await rawPng(png) });
+  const reds = [...(t?.levels[0] ?? [])].filter((_, i) => i % 4 === 0);
+  expect(reds).toEqual([1, 3, 2, 4, 3, 2]);
+});
+
+test("an RGB PNG that suggests a palette keeps its own colors", async () => {
+  const palette = Array.from({ length: 768 }, () => 9);
+  const rows = Uint8Array.of(0, 10, 20, 30, 40, 50, 60);
+  const bytes = await rawPng({ width: 2, height: 1, type: 2, palette, rows });
+  const { "": t } = await importImage({ "a.png": bytes });
+  expect([...(t?.levels[0] ?? [])]).toEqual([10, 20, 30, 255, 40, 50, 60, 255]);
+});
+
+test("a PNG with more pixel data than its size, or in many chunks, imports its first pixels", async () => {
+  const rows = new Uint8Array(100_000).fill(7);
+  rows[0] = 0;
+  const bytes = await rawPng({ width: 2, height: 1, rows, chunks: 9 });
+  const { "": t } = await importImage({ "a.png": bytes });
+  expect([...(t?.levels[0] ?? [])]).toEqual([7, 7, 7, 7, 7, 7, 7, 7]);
+});
+
+test("images imported at once each get their own pixels", async () => {
+  const images = [1, 2, 3, 4, 5].map((v) => png(8, 8, new Uint8Array(8 * 8 * 4).fill(v)));
+  const imported = await Promise.all(images.map((bytes) => importImage({ "a.png": bytes })));
+  expect(imported.map((t) => t[""]?.levels[0]?.[77])).toEqual([1, 2, 3, 4, 5]);
 });
 
 test.each([

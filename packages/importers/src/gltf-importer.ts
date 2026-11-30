@@ -604,7 +604,7 @@ function concatStreams(parts: readonly Streams[]): Streams {
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 11,
+  version: 12,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -724,7 +724,12 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
       const s: Raw = json.samplers?.[t.sampler] ?? {};
       const clamp = s.wrapS === clampToEdge && s.wrapT === clampToEdge;
       const sampler = `${s.magFilter === nearest ? "nearest" : "linear"}-${clamp ? "clamp" : "repeat"}`;
-      assets[name] = bakeWrappedTexture(image.getImage()!, colorSpace, sampler as SamplerKind);
+      assets[name] = await bakeWrappedTexture(
+        name,
+        image.getImage()!,
+        colorSpace,
+        sampler as SamplerKind,
+      );
     }
 
     const ids = sceneIds(doc);

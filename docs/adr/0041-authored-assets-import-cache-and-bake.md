@@ -35,6 +35,6 @@ Asset Path 是从 Project 根目录算起的路径（ADR-0071），正斜杠，�
 
 - `AssetKind` 多了 `extensions`、`bakedVersion`、`author`；`AssetSource` 多了可选的 `watch`、`move`、`baked`。`.scene` 由 `icicle.scene` 认领，`.material` 由 `icicle.material` 认领。Importer 的输出（包括算法）变化时必须提升 `version`；`render` 改 Baked Mesh 或 Baked Texture 的布局时必须提升 `bakedVersion`。
 - 导入出的 Scene 和 Material 的 Baked Data 仍是 JSON 文本，它们的 Asset Kind 按路径是不是自己认领的文件区分 TOML 与 JSON（ADR-0067）。
-- `vite build` 不再复制资产目录，发行需要在其后运行 `icicle bake`。Baked Texture 未压缩，纹理多的游戏发行体积大，要靠传输压缩，以后用 KTX2。Game 自己注册 Importer，所以发行 bundle 里仍有导入代码，只是发行期不运行。
+- `vite build` 不再复制资产目录，发行需要在其后运行 `icicle bake`。Baked Texture 未压缩，纹理多的游戏发行体积大，要靠传输压缩，以后用 KTX2。Game 自己注册 Importer，所以发行 bundle 里仍有导入代码，只是发行期不运行；它们的 WASM 不随发行（ADR-0072）。
 - Import Key 改用 SHA-256（WebCrypto）；没有 `crypto.subtle` 的 Host 不缓存。缓存键不进 World Hash。
 - Asset Source 的 `read` 仍要区分"不存在"（`NotFoundError`）与"读取失败"，`.import` 同样遵守。

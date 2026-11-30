@@ -11,12 +11,13 @@
     "@gltf-transform/extensions": "catalog:",
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/render": "workspace:^",
-    "fast-png": "catalog:",
-    "jpeg-js": "catalog:",
     "meshoptimizer": "catalog:",
     "mikktspace": "catalog:"
   },
   "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-png": "catalog:",
+    "jpeg-js": "catalog:",
     "vitest": "catalog:"
   }
 }

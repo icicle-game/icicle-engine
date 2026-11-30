@@ -1,0 +1,7 @@
+@icicle-engine/importers
+
+wasm/icicle-import.wasm contains libdeflate 1.25, copyright (c) 2016 Eric Biggers and copyright (c)
+2024 Google LLC, used under the MIT License, LICENSES/libdeflate-MIT.txt.
+
+Its JPEG decoder (native/jpeg.cpp) takes its arithmetic from jpeg-js's decoder, copyright 2011
+notmasteryet, used under the Apache License 2.0, LICENSES/Apache-2.0.txt, and rewritten in C++.
