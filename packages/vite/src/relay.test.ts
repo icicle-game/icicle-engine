@@ -213,6 +213,53 @@ test("the Game is followed by its Asset Id to where it was moved", async () => {
     .toBe(true);
 });
 
+test("a page with the Game loaded is told of code that is moved or deleted, the Game too, and not reloaded", async () => {
+  const uid = 'id = "gaama1aaaa"\n';
+  const files = {
+    "project.icicle": manifest.replace("icicle.script:src/game.ts", "icicle.script:gaama1aaaa"),
+    "index.html": '<script type="module" src="/page.js"></script>',
+    "page.js": "",
+    "src/game.ts":
+      'import { n } from "./n.ts";\nimport { m } from "./m.ts";\nexport default n + m;\n',
+    "src/game.ts.uid": uid,
+    "src/n.ts": "export const n = 1;\n",
+    "src/m.ts": "export const m = 1;\n",
+  };
+  await mkdir(join(root, "src", "main"), { recursive: true });
+  for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+  await serve();
+  const p = await page();
+  const load = (path: string) => fetch(`${base}/${path}`);
+  for (const path of ["index.html", "page.js", "src/game.ts", "src/n.ts", "src/m.ts"])
+    expect((await load(path)).ok).toBe(true);
+  // The watcher may start late: write until it tells.
+  await expect
+    .poll(async () => {
+      await writeFile(join(root, "src/n.ts"), `export const n = ${Math.random()};\n`);
+      return p.inbox.some((m) => m.event === "icicle:game-changed");
+    })
+    .toBe(true);
+  const told = async (change: () => Promise<unknown>) => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    p.inbox.length = 0;
+    await change();
+    await expect
+      .poll(() => p.inbox.map((m) => m.event ?? m.type), { timeout: 3000 })
+      .toContain("icicle:game-changed");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(p.inbox.map((m) => m.type)).not.toContain("full-reload");
+  };
+  await told(() => rm(join(root, "src/m.ts")));
+  await told(async () => {
+    const text = 'import { n } from "../n.ts";\nexport default n;\n';
+    await writeFile(join(root, "src/game.ts"), text);
+    await rename(join(root, "src/game.ts.uid"), join(root, "src/main/game.ts.uid"));
+    await rename(join(root, "src/game.ts"), join(root, "src/main/game.ts"));
+  });
+  expect((await load("src/main/game.ts")).ok).toBe(true);
+  await told(() => writeFile(join(root, "src/n.ts"), "export const n = 5;\n"));
+});
+
 test("an appId no page has announced gets -32001 with the known appIds", async () => {
   await pageWithApps(["main"]);
   const response = await rpc("/__icicle/rpc/mian");

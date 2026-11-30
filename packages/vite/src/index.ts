@@ -141,12 +141,12 @@ function gameOf(root: string, manifest: Optional<ProjectManifest>): Optional<str
   return path === undefined ? undefined : normalizePath(resolve(root, path));
 }
 
-/** Whether `game` is among the modules or what imports them, directly or not. */
-function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolean {
+/** Whether one of `games` is among the modules or what imports them, directly or not. */
+function imports(games: ReadonlySet<string>, modules: Iterable<EnvironmentModuleNode>): boolean {
   const seen = new Set<EnvironmentModuleNode>();
   const stack = [...modules];
   for (let m = stack.pop(); m; m = stack.pop()) {
-    if (m.file === game) return true;
+    if (m.file !== null && games.has(m.file)) return true;
     if (seen.has(m)) continue;
     seen.add(m);
     stack.push(...m.importers);
@@ -171,6 +171,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
   let project: Optional<{ manifest: ProjectManifest; game: string }>;
   /** The Endpoint File of the Project the dev server serves. */
   let endpoint: Optional<ReturnType<typeof endpointRecord>>;
+  /** Where the Project's Game is, and was: a page that loaded it there is no less of it after it moved. */
+  const games = new Set<string>();
   return {
     name: "icicle",
     closeServer: () => endpoint?.close(),
@@ -180,6 +182,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       building = command === "build";
       const at = resolve(root);
       const game = gameOf(at, building ? manifestOf(at) : servedManifestOf(at));
+      if (game !== undefined) games.add(game);
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
         // dependencies this one serves. Not node_modules: a Project without dependencies has none.
@@ -250,7 +253,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
       const game = gameOf(server.config.root, servedManifestOf(server.config.root));
-      if (game === undefined || !imports(game, modules)) return;
+      if (game !== undefined) games.add(game);
+      if (!imports(games, modules)) return;
       // App Workers load the Game anew on a rebuild, so they must get the changed code.
       const invalidated = new Set<EnvironmentModuleNode>();
       for (const m of modules) {
