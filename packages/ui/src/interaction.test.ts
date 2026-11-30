@@ -1,7 +1,16 @@
-import { createHostInputQueue, type HostInputEvent } from "@icicle-engine/core";
+import { createHostInputQueue, type HostInput, type HostInputEvent } from "@icicle-engine/core";
 import { describe, expect, test, vi } from "vitest";
 import { UiInteractionController } from "./interaction.ts";
 import { type LaidOutUiNode, type UiNode, UiTree } from "./ui-tree.ts";
+
+function dispatch(
+  ctrl: UiInteractionController,
+  tree: UiTree,
+  events: readonly HostInputEvent[],
+  host?: HostInput,
+): void {
+  for (const e of events) ctrl.dispatchEvent(tree, e, host);
+}
 
 describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
   test("hit testing respects reverse paint order and overflow clip bounds", () => {
@@ -60,7 +69,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       modifiers: 0,
     };
     const up: HostInputEvent = { ...down, phase: "up", buttons: 0 };
-    ctrl.processEvents(tree, [down, up]);
+    dispatch(ctrl, tree, [down, up]);
     expect(clicks).toEqual(["highZ"]);
   });
 
@@ -108,12 +117,13 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    ctrl.processEvents(tree, hostInput.drain(), hostInput);
+    dispatch(ctrl, tree, hostInput.drain(), hostInput);
     expect(ctrl.state.hoveredId).toBe("panel/okBtn");
     expect(hostInput.cursors.get("main")).toBe("pointer");
 
     // Wheel over panel triggers onWheel.
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [{ kind: "wheel", window: "main", x: 250, y: 150, dx: 0, dy: 24, modifiers: 0 }],
       hostInput,
@@ -121,7 +131,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(onWheel).toHaveBeenCalledTimes(1);
 
     // Click input -> cursor becomes "text", focusedId = "nameInput", IME state activated with box rect.
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         {
@@ -169,7 +180,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     });
 
     // Backspace deletes 'i', then text inserts '!' -> "h!".
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         {
@@ -189,7 +201,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(ctrl.state.caret).toBe(2);
 
     // Chinese IME start -> update -> commit inserts "你好" at caret.
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         { kind: "ime", window: "main", phase: "start", text: "" },
@@ -200,7 +213,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(ctrl.state.imeComposing).toBe(true);
     expect(shown()).toBe("h!ni'hao");
 
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [{ kind: "ime", window: "main", phase: "commit", text: "你好" }],
       hostInput,
@@ -211,7 +225,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(onChange).toHaveBeenLastCalledWith("h!你好");
 
     // IME cancel clears preedit without mutating text.
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         { kind: "ime", window: "main", phase: "start", text: "" },
@@ -224,7 +239,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(shown()).toBe("h!你好");
 
     // Enter submits, clicking outside blurs and dismisses IME.
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         {
@@ -241,7 +257,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     );
     expect(onSubmit).toHaveBeenCalledWith("h!你好");
 
-    ctrl.processEvents(
+    dispatch(
+      ctrl,
       tree,
       [
         {

@@ -269,8 +269,9 @@ export function attachCanvasInput(
       enqueue({ kind: "ime", window: windowId, phase: "update", text, cursor: text.length });
     });
     listen(el, "compositionend", (e) => {
+      // One the App ended has `composing` false already: what it composed is of a field left.
+      const text = composing ? String(e.data ?? "") : "";
       composing = false;
-      const text = String(e.data ?? "");
       enqueue({
         kind: "ime",
         window: windowId,
@@ -298,8 +299,8 @@ export function attachCanvasInput(
     if (state === null) {
       composing = false;
       if (textarea) {
-        textarea.value = "";
         textarea.blur();
+        textarea.value = "";
         textarea.style.left = "-9999px";
         textarea.style.top = "-9999px";
       }
@@ -312,7 +313,8 @@ export function attachCanvasInput(
     el.style.top = `${Math.round(oy + state.rect[1])}px`;
     el.style.width = `${Math.max(1, Math.round(state.rect[2]))}px`;
     el.style.height = `${Math.max(1, Math.round(state.rect[3]))}px`;
-    el.value = "";
+    // Clearing the value would end a composition under way.
+    if (!composing) el.value = "";
     el.focus();
   };
 

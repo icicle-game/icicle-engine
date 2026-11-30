@@ -170,7 +170,6 @@ export class UiRuntimeState {
   readonly atlas: GlyphAtlas;
   readonly #windowSurfaces: Map<string, UiSurface> = new Map();
   readonly #imageSurfaces: Map<number, UiSurface> = new Map();
-  readonly #cameraSurfaces: Map<Entity, UiSurface> = new Map();
   readonly #worldSurfaces: Map<string, WorldUiSurfaceOptions> = new Map();
   readonly #hostInput: Optional<HostInput>;
   readonly #queued: HostInputEvent[] = [];
@@ -270,11 +269,6 @@ export class UiRuntimeState {
     return surface;
   }
 
-  /** Binds a UI surface directly to a specific Camera Entity. */
-  setCameraSurface(camera: Entity, surface: UiSurface): void {
-    this.#cameraSurfaces.set(camera, surface);
-  }
-
   /** Returns the UI surface bound to Window `windowId`, if any. */
   windowSurface(windowId: string): Optional<UiSurface> {
     return this.#windowSurfaces.get(windowId);
@@ -293,10 +287,6 @@ export class UiRuntimeState {
     this.#imageSurfaces.delete(image);
   }
 
-  removeCameraSurface(camera: Entity): void {
-    this.#cameraSurfaces.delete(camera);
-  }
-
   /**
    * Registers an interactive 3D world-space UI quad panel so unconsumed `Host.input` pointer and
    * wheel events are automatically raycasted and forwarded to it.
@@ -310,13 +300,11 @@ export class UiRuntimeState {
     return this.#worldSurfaces.delete(id);
   }
 
-  /** Resolves the bound UI surface for `view` (camera > window > image). */
+  /** Resolves the bound UI surface for `view` (window, else image). */
   surfaceFor(
     view: CameraView,
     resolveImage: (camera: Entity) => Optional<number>,
   ): Optional<UiSurface> {
-    const byCamera = this.#cameraSurfaces.get(view.camera);
-    if (byCamera) return byCamera;
     if (view.window !== undefined) {
       return this.#windowSurfaces.get(view.window);
     }

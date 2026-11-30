@@ -173,21 +173,6 @@ describe("UiStateStore", () => {
     tree.layout();
     expect(tree.state.get("root/list", "scroll")).toBeUndefined();
   });
-
-  test("a retained id keeps its state while out of the tree", () => {
-    const tree = new UiTree({ children: [box("menu")] }, 100, 100);
-    tree.layout();
-    tree.state.set("root/menu", "opacity", 0.5);
-    tree.state.retain("root/menu");
-    tree.root = {};
-    tree.layout();
-    tree.layout();
-    expect(tree.state.get("root/menu", "opacity")).toBe(0.5);
-    tree.state.release("root/menu");
-    tree.layout();
-    tree.layout();
-    expect(tree.state.get("root/menu", "opacity")).toBeUndefined();
-  });
 });
 
 const overlay = (key: string, children: UiNode[] = [], style: UiNode["style"] = {}): UiNode => ({

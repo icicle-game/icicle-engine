@@ -250,6 +250,27 @@ describe("host-browser canvas input and IME bridge", () => {
     expect(ta.removed).toBe(true);
   });
 
+  test("a moved IME rect leaves a composition running, and ending it cancels what it composed", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    const place = (x: number) =>
+      worker.emit({ kind: "ime-state", window: "main", state: { rect: [x, 0, 1, 16] } });
+    place(10);
+    const ta = canvas.textareas[0] as FakeTextarea;
+    // A blurred field ends its composition with the text composed so far.
+    ta.blur = () => ta.dispatch("compositionend", { data: ta.value });
+    ta.dispatch("compositionstart", { data: "" });
+    ta.value = "ni";
+    ta.dispatch("compositionupdate", { data: "ni" });
+    place(30);
+    expect([ta.style.left, ta.value]).toEqual(["130px", "ni"]);
+    worker.emit({ kind: "ime-state", window: "main", state: null });
+    expect(sentEvents(worker).slice(2)).toMatchObject([{ kind: "ime", phase: "cancel" }]);
+    expect(ta.value).toBe("");
+    handle.dispose();
+  });
+
   test("the page window losing focus lifts held keys and cancels the held pointer", () => {
     const worker = new FakeBridgeWorker();
     const canvas = new FakeCanvas();

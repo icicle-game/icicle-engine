@@ -489,14 +489,6 @@ export interface LaidOutUiNode {
   readonly treeOrder: number;
 }
 
-export type TextMeasurer = (
-  text: string,
-  fontSize: number,
-  family?: UiFontFamily,
-  weight?: UiFontWeight,
-  lineHeight?: number,
-) => readonly [number, number];
-
 /** Whether a UI node receives pointer events by default or explicitly. */
 export function isUiInteractive(node: UiNode): boolean {
   if (node.visible === false || node.states?.disabled === true) return false;
@@ -591,12 +583,11 @@ function inRoundedBox(entry: LaidOutUiNode, px: number, py: number, slop: number
 
 /**
  * Per-Surface state kept by node id across rebuilds: scroll positions, text being edited,
- * animation state. An id missing from two mounted trees in a row loses its state, unless retained.
+ * animation state. An id missing from two mounted trees in a row loses its state.
  */
 export class UiStateStore {
   readonly #values = new Map<string, Map<string, unknown>>();
   readonly #missing = new Map<string, number>();
-  readonly #retained = new Set<string>();
 
   get<T>(id: string, slot: string): Optional<T> {
     return this.#values.get(id)?.get(slot) as Optional<T>;
@@ -615,15 +606,6 @@ export class UiStateStore {
     this.#values.get(id)?.delete(slot);
   }
 
-  /** Keeps `id`'s state while it is out of the tree, such as during an exit animation. */
-  retain(id: string): void {
-    this.#retained.add(id);
-  }
-
-  release(id: string): void {
-    this.#retained.delete(id);
-  }
-
   /** @internal Called with the ids of each newly mounted tree. */
   sweep(present: ReadonlySet<string>): void {
     for (const id of this.#values.keys()) {
@@ -632,7 +614,7 @@ export class UiStateStore {
         continue;
       }
       const missing = (this.#missing.get(id) ?? 0) + 1;
-      if (missing >= 2 && !this.#retained.has(id)) {
+      if (missing >= 2) {
         this.#values.delete(id);
         this.#missing.delete(id);
       } else {

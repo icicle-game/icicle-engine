@@ -1,12 +1,13 @@
 import { loadTextEngine } from "@icicle-engine/text";
 import { expect, test } from "vitest";
 import { UiInstanceList, UiPrimitive } from "../paint.ts";
+import { layoutUiText } from "../ui-text.ts";
 import { type UiNode, UiTree } from "../ui-tree.ts";
 import { GlyphAtlas } from "./glyph-atlas.ts";
-import { textMeasurer } from "./text-run.ts";
 
 const engine = await loadTextEngine();
-const measure = textMeasurer(engine);
+const TEXT = { family: "ui", size: 12, lineHeight: 16 };
+const width = (content: string) => layoutUiText(engine, { content, style: TEXT }, undefined).width;
 
 /** The glyph quads `UiTree.paint` writes for one line of 12/16 text whose line box starts at y 10. */
 function glyphQuads(text: string, s: number): (readonly [number, number, number, number])[] {
@@ -16,7 +17,7 @@ function glyphQuads(text: string, s: number): (readonly [number, number, number,
     children: [
       {
         key: "label",
-        text: { content: text, style: { family: "ui", size: 12, lineHeight: 16 } },
+        text: { content: text, style: TEXT },
         style: { position: "absolute", left: 3.3, top: 10, height: 16 },
       },
     ],
@@ -44,11 +45,8 @@ function glyphQuads(text: string, s: number): (readonly [number, number, number,
 }
 
 test("text measures by shaped advances: kerning narrows AV and a hanzi is one em", () => {
-  const [av] = measure("AV", 12);
-  const [a] = measure("A", 12);
-  const [v] = measure("V", 12);
-  expect(av).toBeLessThan(a + v);
-  expect(measure("中文", 12)[0]).toBe(24);
+  expect(width("AV")).toBeLessThan(width("A") + width("V"));
+  expect(width("中文")).toBe(24);
 });
 
 test("the line's baseline is centred on the Inter ascender and descender and rounded per scale", () => {

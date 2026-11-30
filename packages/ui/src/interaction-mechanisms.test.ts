@@ -1390,4 +1390,149 @@ describe("text editing", () => {
     s.send(key("ArrowLeft"));
     expect(s.host.imeStates.get("main")?.rect).toEqual([30, 10, 2, 20]);
   });
+
+  const two = (a: UiNode | undefined, b = ""): UiNode => ({
+    key: "root",
+    children: [
+      ...(a ? [a] : []),
+      { key: "b", textInput: { value: b, style: TEXT }, style: abs(0, 40, 100, 20) },
+    ],
+  });
+  const a: UiNode = { key: "a", textInput: { value: "", style: TEXT }, style: abs(0, 0, 100, 20) };
+  const ime = (phase: "start" | "update" | "commit" | "cancel", t: string): HostInputEvent => ({
+    kind: "ime",
+    window: "main",
+    phase,
+    text: t,
+  });
+  const shownIn = (s: ReturnType<typeof setup>, id: string) =>
+    s.ctrl.displayTextFor(s.tree, s.tree.findLayout(id) as never);
+
+  test("a field unmounted while composing takes its composition with it, and the next field types", () => {
+    const s = setup(two(a));
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(ime("start", ""), ime("update", "ni"));
+    s.tree.root = two(undefined);
+    s.frame();
+    expect([s.ctrl.state.imeComposing, s.ctrl.state.focusedId]).toEqual([false, null]);
+    expect(s.host.imeStates.get("main")).toBeNull();
+    s.ctrl.focus(s.tree, "root/b");
+    s.send(text("x"));
+    expect(shownIn(s, "root/b")).toBe("x");
+  });
+
+  test("a focused field that stops being a text field in place takes its composition with it", () => {
+    const s = setup(two(a));
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(ime("update", "ni"));
+    s.tree.root = two({ key: "a", focusable: true, style: abs(0, 0, 100, 20) });
+    s.frame();
+    expect([s.ctrl.state.imeComposing, s.ctrl.state.focusedId]).toEqual([false, "root/a"]);
+    expect(s.host.imeStates.get("main")).toBeNull();
+    s.tree.root = two(a);
+    s.frame();
+    s.send(text("y"));
+    expect([shownIn(s, "root/a"), s.host.imeStates.get("main")?.text]).toEqual(["y", "y"]);
+  });
+
+  test("moving between fields ends the Host's composition before the next field's begins", () => {
+    const s = setup(two(a, "bb"));
+    const sent: unknown[] = [];
+    s.host.setImeState = (_, state) => void sent.push(state?.text ?? null);
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(ime("update", "ni"), key("Shift", "ShiftLeft"));
+    sent.length = 0;
+    s.ctrl.focus(s.tree, "root/b");
+    expect([sent, shownIn(s, "root/a")]).toEqual([[null, "bb"], ""]);
+  });
+
+  test("a field whose onChange moves the focus on shows its start again", () => {
+    const s = setup(
+      two({
+        key: "a",
+        textInput: { value: "abcdefgh", style: TEXT, onChange: () => s.ctrl.focus(s.tree, null) },
+        style: abs(0, 0, 20, 20),
+      }),
+    );
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(text("a longer text"));
+    expect(s.tree.state.get("root/a", "scrollX")).toBeUndefined();
+    expect(s.host.imeStates.get("main")).toBeNull();
+  });
+
+  test("the IME candidate box follows scrolling and layout, and is not sent again where it was", () => {
+    const list = (top: number): UiNode => ({
+      key: "root",
+      children: [
+        {
+          key: "list",
+          style: { ...abs(0, top, 100, 50), flexDirection: "column", overflow: "scroll" },
+          children: [
+            {
+              key: "f",
+              textInput: { value: "ab", style: TEXT },
+              style: { height: 20, flexShrink: 0 },
+            },
+            { key: "rest", style: { height: 200, flexShrink: 0 } },
+          ],
+        },
+      ],
+    });
+    const s = setup(list(0));
+    s.frame();
+    s.send(pointer("down", 50, 10), pointer("up", 50, 10));
+    const y = () => s.host.imeStates.get("main")?.rect[1];
+    expect(y()).toBe(5);
+    s.tree.scrollTo("root/list", 0, 15);
+    s.frame();
+    expect(y()).toBe(-10);
+    s.tree.root = list(30);
+    s.frame();
+    expect(y()).toBe(20);
+    let sent = 0;
+    s.host.setImeState = () => void sent++;
+    s.frame();
+    expect(sent).toBe(0);
+  });
+
+  test("a paste that arrives after its field was left is dropped, even once the focus is back", async () => {
+    const s = setup(two(a));
+    let arrive = (_: string) => {};
+    Object.assign(s.host, {
+      readClipboard: () =>
+        new Promise<string>((resolve) => {
+          arrive = resolve;
+        }),
+    });
+    s.ctrl.focus(s.tree, "root/a");
+    s.send(key("v", "KeyV", InputModifier.Control));
+    s.ctrl.focus(s.tree, "root/b");
+    s.ctrl.focus(s.tree, "root/a");
+    arrive("late");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(shownIn(s, "root/a")).toBe("");
+  });
+
+  test("a node is told it lost the focus once, whatever its onBlur moves the focus to", () => {
+    const log: string[] = [];
+    const s = setup({
+      key: "root",
+      children: [
+        {
+          ...a,
+          onBlur: () => {
+            log.push("a");
+            s.ctrl.focus(s.tree, "root/c");
+          },
+        },
+        { key: "b", focusable: true, style: abs(0, 40, 100, 20) },
+        { ...a, key: "c", onBlur: () => log.push("c") },
+      ],
+    });
+    s.ctrl.focus(s.tree, "root/a");
+    s.ctrl.focus(s.tree, "root/b");
+    expect([log, s.ctrl.state.focusedId]).toEqual([["a", "c"], "root/b"]);
+    expect(s.host.imeStates.get("main") ?? null).toBeNull();
+  });
 });

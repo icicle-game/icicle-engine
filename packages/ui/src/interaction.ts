@@ -1,25 +1,22 @@
-import type { HostInput, HostInputEvent, JsonValue, Nullable, Optional } from "@icicle-engine/core";
 import {
-  deleteBackward,
-  deleteForward,
-  nextGrapheme,
-  nextWord,
-  prevGrapheme,
-  prevWord,
-  replaceSelection,
-  selectionOf,
-  TextUndoStack,
-  type UiTextEdit,
-  wordAt,
-} from "./text-edit.ts";
+  type HostInput,
+  type HostInputEvent,
+  InputModifier,
+  type JsonValue,
+  type Nullable,
+  type Optional,
+} from "@icicle-engine/core";
 import {
-  CARET_ROOM,
+  fieldText,
+  UiTextSession,
+  type UiTextSessionHost,
+  type UiTextSessionState,
+} from "./text-session.ts";
+import {
   isUiFocusable,
   isUiInteractive,
   type LaidOutUiNode,
   showsTooltip,
-  textFieldLayout,
-  textScroll,
   type UiDragPayload,
   type UiDropEffect,
   type UiKeyEvent,
@@ -45,7 +42,7 @@ export interface UiDragState {
   readonly feedback: Optional<JsonValue>;
 }
 
-export interface UiInputState {
+export interface UiInputState extends UiTextSessionState {
   /** The pressable node under the pointer: the nearest interactive one on the hover path. */
   readonly hoveredId: Nullable<string>;
   /** The hover path: the node under the pointer and all its ancestors. */
@@ -63,15 +60,6 @@ export interface UiInputState {
   /** Whether the focus ring shows: the focus moved by keyboard, or a text field has it. */
   readonly focusVisible: boolean;
   readonly modality: UiInputModality;
-  /** The caret in the focused text field. */
-  readonly caret: number;
-  /** Whether the blinking caret is lit this frame. */
-  readonly caretVisible: boolean;
-  /** The selected range of the focused text field, start first. */
-  readonly selection: readonly [number, number];
-  readonly imeComposing: boolean;
-  readonly imePreedit: string;
-  readonly imeCursor: number;
   readonly pressedKeys: ReadonlySet<string>;
   readonly drag: Nullable<UiDragState>;
 }
@@ -84,15 +72,10 @@ export interface UiKeyRouting {
   readonly global?: Optional<(chord: string, event: UiKeyEvent) => boolean>;
 }
 
-export type UiShortcutHandler = () => void;
-
 type PointerEvent = Extract<HostInputEvent, { readonly kind: "pointer" }>;
 type KeyEvent = Extract<HostInputEvent, { readonly kind: "key" }>;
 
-const CTRL = 2;
-const SHIFT = 1;
-const ALT = 4;
-const META = 8;
+const { Shift: SHIFT, Control: CTRL, Alt: ALT, Meta: META } = InputModifier;
 
 const NAMED_CODES: Readonly<Record<string, string>> = {
   Equal: "=",
@@ -130,17 +113,6 @@ export function formatChord(key: string, code: string, modifiers: number): strin
     modifiers & META ? "Meta+" : "",
   ];
   return mods.join("") + name;
-}
-
-/** The chord as `registerShortcut` took it before: Ctrl, Shift, Alt, Meta and the `key`. */
-function legacyCombo(key: string, modifiers: number): string {
-  const parts: string[] = [];
-  if (modifiers & CTRL) parts.push("Ctrl");
-  if (modifiers & SHIFT) parts.push("Shift");
-  if (modifiers & ALT) parts.push("Alt");
-  if (modifiers & META) parts.push("Meta");
-  parts.push(key.length === 1 ? key.toUpperCase() : key);
-  return parts.join("+");
 }
 
 /** Composite widgets: one Tab stop, arrow keys move inside, along their axis. */
@@ -228,12 +200,15 @@ export function defaultDragPreview(payload: UiDragPayload): UiNode {
   };
 }
 
-/** Text typed into a text box, kept in the tree's state store until the owner catches up. */
-interface UiTextDraft {
-  /** The node's value when the draft was last in step with it. */
-  readonly seen: string;
-  readonly text: string;
-}
+/** What the text state is without a focused text field. */
+const NO_TEXT: UiTextSessionState = {
+  caret: 0,
+  caretVisible: false,
+  selection: [0, 0],
+  imeComposing: false,
+  imePreedit: "",
+  imeCursor: 0,
+};
 
 interface Press {
   readonly id: string;
@@ -321,22 +296,14 @@ export class UiInteractionController {
   #drag: Nullable<Drag> = null;
   #scrollbarDrag: Optional<(x: number, y: number) => void>;
   #focusedId: Nullable<string> = null;
-  /** The focused text field's id, when a text field has the focus. */
-  #editingId: Nullable<string> = null;
+  /** The focus's text session, while a text field has it. */
+  #text: Nullable<UiTextSession> = null;
   #modality: UiInputModality = "pointer";
-  #anchor = 0;
-  #caret = 0;
-  /** The focused field's text when it took the focus, which Esc goes back to. */
-  #editStart = "";
-  #imeComposing = false;
-  #imePreedit = "";
-  #imeCursor = 0;
   #clipboard = "";
   #lastCursor = "";
   readonly #pressedKeys = new Set<string>();
   /** Whether Alt is down with nothing pressed since, so letting it go is the Shortcut `Alt`. */
   #altAlone = false;
-  readonly #shortcuts = new Map<string, UiShortcutHandler>();
   /** Per Panel, the node that last had the focus in it. */
   readonly #panelFocus = new Map<string, string>();
   /** Per Portal root, the node that had the focus before the focus went into it. */
@@ -360,24 +327,24 @@ export class UiInteractionController {
   #tooltipDrawn: Nullable<string> = null;
   #lastList: readonly LaidOutUiNode[] = [];
   #updatedAt = 0;
-  /** When the caret last moved or the text changed, which its blink counts from. */
-  #caretAt = 0;
-  #caretOn = true;
   #signature = "";
   #revision = 0;
+
+  readonly #textHost: UiTextSessionHost = {
+    now: () => this.now(),
+    copy: (text) => this.copy(text),
+    paste: (insert) => {
+      const read = this.#host?.readClipboard?.();
+      if (read !== undefined) void read.then(insert).catch(() => {});
+      else insert(this.#clipboard);
+    },
+    setIme: (state) => this.#host?.setImeState?.(this.windowId, state),
+  };
 
   constructor(windowId = "main", options: { readonly now?: Optional<() => number> } = {}) {
     this.windowId = windowId;
     // Without a clock no time passes: timers wait, and presses in one spot count as repeats.
     this.now = options.now ?? (() => 0);
-  }
-
-  /** Registers a global keyboard shortcut (e.g. `"Ctrl+S"`, `"F5"`, `"Delete"`). */
-  registerShortcut(combo: string, handler: UiShortcutHandler): () => void {
-    this.#shortcuts.set(combo, handler);
-    return () => {
-      if (this.#shortcuts.get(combo) === handler) this.#shortcuts.delete(combo);
-    };
   }
 
   get state(): UiInputState {
@@ -393,12 +360,7 @@ export class UiInteractionController {
       focusedId: this.#focusedId,
       focusVisible: this.#focusVisible,
       modality: this.#modality,
-      caret: this.#caret,
-      caretVisible: this.#caretOn,
-      selection: [Math.min(this.#anchor, this.#caret), Math.max(this.#anchor, this.#caret)],
-      imeComposing: this.#imeComposing,
-      imePreedit: this.#imePreedit,
-      imeCursor: this.#imeCursor,
+      ...(this.#text?.state ?? NO_TEXT),
       pressedKeys: this.#pressedKeys,
       drag: this.#drag && {
         payload: this.#drag.payload,
@@ -420,12 +382,7 @@ export class UiInteractionController {
       this.#activeId,
       this.#focusedId,
       this.#focusVisible,
-      this.#anchor,
-      this.#caret,
-      this.#caretOn,
-      this.#imeComposing,
-      this.#imePreedit,
-      this.#imeCursor,
+      ...Object.values(this.#text?.state ?? NO_TEXT),
       d?.targetId,
       d?.effect,
       this.#tooltipShown,
@@ -438,7 +395,7 @@ export class UiInteractionController {
   }
 
   get #focusVisible(): boolean {
-    return this.#focusedId !== null && (this.#modality === "keyboard" || this.#editingId !== null);
+    return this.#focusedId !== null && (this.#modality === "keyboard" || this.#text !== null);
   }
 
   /**
@@ -446,65 +403,13 @@ export class UiInteractionController {
    * a Portal, such as a Palette's or a dialog's, whose Enter is its own.
    */
   submitText(tree: UiTree): void {
-    const entry = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    const input = entry?.node.textInput;
-    if (!entry || !input?.onSubmit || input.multiline) return;
-    for (let at: Nullable<LaidOutUiNode> = entry; at !== null; at = at.parent) {
-      if (at.node.portal) return;
-    }
-    input.onSubmit(this.#edit(tree, entry).text);
+    const entry = this.#text ? tree.findLayout(this.#text.id) : undefined;
+    if (!chain(entry).some((e) => e.node.portal)) this.#text?.submit();
   }
 
   /** Returns the visual text for a text box, including inline IME preedit when composing. */
   displayTextFor(tree: UiTree, entry: LaidOutUiNode): string {
-    const base = this.#textOf(tree, entry.id, entry.node);
-    if (this.#focusedId === entry.id && this.#imeComposing && this.#imePreedit.length > 0) {
-      const pos = Math.min(Math.max(0, this.#caret), base.length);
-      return base.slice(0, pos) + this.#imePreedit + base.slice(pos);
-    }
-    return base;
-  }
-
-  /** The text box's current text: what was typed, until the owner rebuilds it with a new value. */
-  #textOf(tree: UiTree, id: string, node: UiNode): string {
-    const value = node.textInput?.value ?? "";
-    const draft = tree.state.get<UiTextDraft>(id, "text");
-    if (!draft || draft.seen === value) return draft?.text ?? value;
-    tree.state.delete(id, "text");
-    return value;
-  }
-
-  /** Synchronizes the Host IME candidate rectangle with the caret of the focused text field. */
-  syncIme(tree: UiTree, hostInput?: HostInput): void {
-    const host = hostInput ?? this.#host;
-    if (!host?.setImeState) return;
-    const laid = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    if (!laid?.node.textInput) {
-      host.setImeState(this.windowId, null);
-      return;
-    }
-    const text = this.#textOf(tree, laid.id, laid.node);
-    const s = tree.scale || 1;
-    const field =
-      tree.textEngine &&
-      textFieldLayout(tree.textEngine, laid, text, tree.locale, textScroll(tree, laid.id));
-    const r = field?.layout.caretRect(this.#caret);
-    const rect: readonly [number, number, number, number] =
-      field && r
-        ? [(field.x + r.x) * s, (field.y + r.y) * s, Math.max(1, r.width) * s, r.height * s]
-        : [laid.x * s, laid.y * s, laid.width * s, laid.height * s];
-    host.setImeState(this.windowId, {
-      rect,
-      text,
-      selection: [...selectionOf(this.#edit(tree, laid))],
-    });
-  }
-
-  processEvents(tree: UiTree, events: readonly HostInputEvent[], hostInput?: HostInput): void {
-    for (const event of events) {
-      if (event.window !== this.windowId) continue;
-      this.dispatchEvent(tree, event, hostInput);
-    }
+    return this.#text?.id === entry.id ? this.#text.shown : fieldText(tree, entry);
   }
 
   /** Dispatches one Host event; returns whether the UI used it. */
@@ -519,9 +424,9 @@ export class UiInteractionController {
       case "key":
         return this.#handleKey(tree, event);
       case "text":
-        return this.#handleText(tree, event.text);
+        return this.#text?.type(event.text) ?? false;
       case "ime":
-        return this.#handleIme(tree, event);
+        return this.#text?.ime(event) ?? false;
       case "drop":
         return this.#dropFiles(tree, event.x, event.y, event.paths);
       case "focus":
@@ -571,12 +476,7 @@ export class UiInteractionController {
       // A warm tooltip changes content without entering again.
       tree.showTooltip(this.#tooltipShown, this.#tooltipWarm);
     }
-    if (this.#editingId !== null) {
-      // The caret blinks from the last edit or move, and rests lit once idle.
-      const since = now - this.#caretAt;
-      this.#caretOn = since >= delay.caretIdle || Math.floor(since / delay.caretBlink) % 2 === 0;
-      if (since < delay.caretIdle) waiting = true;
-    }
+    if (this.#text?.blink(now, delay)) waiting = true;
     const dt = Math.min(0.1, Math.max(0, (now - this.#updatedAt) / 1000));
     this.#updatedAt = now;
     if (this.#drag && this.#autoScroll(tree, dt)) waiting = true;
@@ -898,7 +798,7 @@ export class UiInteractionController {
       const selectAll =
         focusable.id !== this.#focusedId && focusable.node.textInput?.selectOnFocus === true;
       this.#setFocus(tree, focusable, "pointer");
-      if (focusable.node.textInput && !selectAll) this.#placeCaret(tree, focusable, e, clickCount);
+      if (!selectAll) this.#text?.press(e.x, e.y, (e.modifiers & SHIFT) !== 0, clickCount);
     } else {
       const panel = path.find((n) => n.node.panel !== undefined);
       this.#setFocus(tree, panel ? (this.#panelTarget(tree, panel) ?? null) : null, "pointer");
@@ -943,9 +843,8 @@ export class UiInteractionController {
       }
       if (captured) {
         this.#setCursor(this.#cursorFor(chain(captured)));
-        if (captured.node.textInput && press?.id === capId) {
-          this.#caret = this.#indexAt(tree, captured, e.x, e.y);
-          this.#reveal(tree, captured);
+        if (press?.id === capId && this.#text?.id === capId) {
+          this.#text.press(e.x, e.y, true, 1);
         }
         // A move reports the button that started the gesture.
         const held = { ...e, button: press?.button ?? 0 };
@@ -1120,9 +1019,7 @@ export class UiInteractionController {
     this.#tooltipCandidate = null;
     this.#safe = null;
     this.#intents.clear();
-    this.#imeComposing = false;
-    this.#imePreedit = "";
-    this.#imeCursor = 0;
+    this.#text?.cancelIme();
   }
 
   /** The open overlay-layer Portals that can be dismissed, oldest first. */
@@ -1172,19 +1069,13 @@ export class UiInteractionController {
     this.#modality = modality;
     const nextId = next?.id ?? null;
     if (nextId === this.#focusedId) return;
-    const prev = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    if (this.#focusedId !== null) {
-      this.#imeComposing = false;
-      this.#imePreedit = "";
-      this.#imeCursor = 0;
-      // A field shows its start again once it is left.
-      tree.state.delete(this.#focusedId, "scrollX");
-      prev?.node.onBlur?.();
-    }
+    const from = this.#focusedId;
+    const prev = from === null ? undefined : tree.findLayout(from);
+    this.#leave(tree);
     if (next) {
       const root = rootOf(next);
-      if (root.layer !== "base" && this.#focusedId !== null && (!prev || rootOf(prev) !== root)) {
-        if (!this.#openers.has(root.id)) this.#openers.set(root.id, this.#focusedId);
+      if (root.layer !== "base" && from !== null && (!prev || rootOf(prev) !== root)) {
+        if (!this.#openers.has(root.id)) this.#openers.set(root.id, from);
       }
       const panel = this.#panelOf(tree, next);
       if (panel !== null && root.layer === "base") this.#panelFocus.set(panel, next.id);
@@ -1192,27 +1083,36 @@ export class UiInteractionController {
       if (composite) this.#roving.set(composite.id, next.id);
     }
     this.#focusedId = nextId;
-    this.#editingId = next?.node.textInput ? nextId : null;
-    this.#caretAt = this.now();
-    this.#caretOn = true;
-    if (next?.node.textInput) {
-      const text = this.#textOf(tree, next.id, next.node);
-      this.#editStart = text;
-      // Tabbing in selects it all; a press places the caret where it lands.
-      const all = next.node.textInput.selectOnFocus ?? modality === "keyboard";
-      this.#anchor = all ? 0 : text.length;
-      this.#caret = text.length;
-    } else {
-      this.#anchor = 0;
-      this.#caret = 0;
-    }
-    if (next) this.#reveal(tree, next);
+    if (next) this.#enterText(tree, next);
     next?.node.onFocus?.();
     if (next && modality === "keyboard") {
       const tip = chain(next).find((e) => e.node.tooltip !== undefined);
       this.#setTooltipCandidate(tip && showsTooltip(tip.node) ? tip.id : null);
     }
-    this.syncIme(tree);
+    this.#text?.placeIme();
+  }
+
+  /** Starts the text session of `focused`, when it is a text field; Tabbing in selects it all. */
+  #enterText(tree: UiTree, focused: LaidOutUiNode): void {
+    if (!focused.node.textInput) return;
+    this.#text = new UiTextSession(tree, focused, this.#textHost, this.#modality === "keyboard");
+  }
+
+  /** Ends the focus's text session, when it has one. */
+  #leaveText(): void {
+    this.#text?.end();
+    this.#text = null;
+  }
+
+  /** The one way out of the focused node, still in the tree or not. */
+  #leave(tree: UiTree): void {
+    const id = this.#focusedId;
+    if (id === null) return;
+    this.#leaveText();
+    this.#focusedId = null;
+    tree.findNode(id)?.onBlur?.();
+    // Where an `onBlur` moves the focus, the move it was called for leaves too.
+    this.#leave(tree);
   }
 
   /** After a new layout: a Portal that closed hands the focus back; `autoFocus` nodes take it. */
@@ -1237,10 +1137,11 @@ export class UiInteractionController {
         this.#setFocus(tree, back, this.#modality);
       }
     }
-    if (this.#focusedId !== null && !tree.findLayout(this.#focusedId)) {
-      this.#focusedId = null;
-      this.#editingId = null;
-    }
+    const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
+    if (!focused) this.#leave(tree);
+    else if (!focused.node.textInput) this.#leaveText();
+    else if (this.#text) this.#text.placeIme(true);
+    else this.#enterText(tree, focused);
     const seen = new Set<string>();
     for (const e of tree.paintList) {
       if (!e.node.autoFocus) continue;
@@ -1486,14 +1387,16 @@ export class UiInteractionController {
 
     if (e.key === "Escape" && this.cancelGesture(tree)) return true;
     const overlays = this.#overlays(tree);
-    if (e.key === "Escape" && overlays.length > 0 && !this.#imeComposing) {
+    if (e.key === "Escape" && overlays.length > 0 && !this.#text?.state.imeComposing) {
       overlays[overlays.length - 1]?.node.portal?.onDismiss?.("escape");
       return true;
     }
-    if (this.#imeComposing) return false;
+    if (this.#text?.state.imeComposing) return false;
 
     const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    if (focused?.node.textInput && this.#editKey(tree, focused, e)) return true;
+    const typed = this.#text?.key(e);
+    if (typed === "leave") this.#setFocus(tree, null, this.#modality);
+    if (typed) return true;
 
     let stopped = false;
     const event = (nodeId: string): UiKeyEvent => ({
@@ -1519,12 +1422,6 @@ export class UiInteractionController {
     const panel = focused ? this.#panelOf(tree, focused) : null;
     if (panel !== null && this.keyRouting.panel?.(chord, panel, event(at))) return true;
     if (this.keyRouting.global?.(chord, event(at))) return true;
-    const shortcut =
-      this.#shortcuts.get(chord) ?? this.#shortcuts.get(legacyCombo(e.key, e.modifiers));
-    if (shortcut) {
-      shortcut();
-      return true;
-    }
     return false;
   }
 
@@ -1582,244 +1479,5 @@ export class UiInteractionController {
     if (plainKey && e.key.length === 1 && e.key !== " ")
       return this.#typeAhead(tree, focused, e.key);
     return false;
-  }
-
-  // ---- Text editing ----
-
-  /** The focused field's text and selection. */
-  #edit(tree: UiTree, entry: LaidOutUiNode): UiTextEdit {
-    const text = this.#textOf(tree, entry.id, entry.node);
-    const clamp = (i: number) => Math.min(Math.max(0, i), text.length);
-    return { text, anchor: clamp(this.#anchor), focus: clamp(this.#caret) };
-  }
-
-  #undoOf(tree: UiTree, id: string): TextUndoStack {
-    let stack = tree.state.get<TextUndoStack>(id, "undo");
-    if (!stack) {
-      stack = new TextUndoStack();
-      tree.state.set(id, "undo", stack);
-    }
-    return stack;
-  }
-
-  /** Makes `next` the field's text and selection, noting an undo step unless `kind` is none. */
-  #apply(
-    tree: UiTree,
-    entry: LaidOutUiNode,
-    next: UiTextEdit,
-    kind: Optional<"type" | "delete" | "other">,
-  ): void {
-    const before = this.#edit(tree, entry);
-    this.#caretAt = this.now();
-    this.#caretOn = true;
-    if (kind && next.text !== before.text)
-      this.#undoOf(tree, entry.id).record(before, kind, this.now());
-    this.#anchor = next.anchor;
-    this.#caret = next.focus;
-    if (next.text !== before.text) {
-      tree.state.set<UiTextDraft>(entry.id, "text", {
-        seen: entry.node.textInput?.value ?? "",
-        text: next.text,
-      });
-      entry.node.textInput?.onChange?.(next.text);
-    }
-    this.#reveal(tree, entry);
-    this.syncIme(tree);
-  }
-
-  #indexAt(tree: UiTree, entry: LaidOutUiNode, x: number, y: number): number {
-    const text = this.#textOf(tree, entry.id, entry.node);
-    const field =
-      tree.textEngine &&
-      textFieldLayout(tree.textEngine, entry, text, tree.locale, textScroll(tree, entry.id));
-    return field ? field.layout.hitTest(x - field.x, y - field.y) : text.length;
-  }
-
-  /** Scrolls a single-line field sideways just enough that its caret shows. */
-  #reveal(tree: UiTree, entry: LaidOutUiNode): void {
-    const input = entry.node.textInput;
-    if (!input || input.multiline || !tree.textEngine) return;
-    const text = this.#textOf(tree, entry.id, entry.node);
-    const field = textFieldLayout(tree.textEngine, entry, text, tree.locale);
-    if (!field) return;
-    const x = field.layout.caretRect(this.#caret).x;
-    const room = Math.max(0, entry.contentWidth - CARET_ROOM);
-    let scroll = textScroll(tree, entry.id);
-    if (x - scroll > room) scroll = x - room;
-    if (x < scroll) scroll = x;
-    scroll = Math.min(scroll, Math.max(0, field.layout.width - room));
-    if (scroll > 0) tree.state.set(entry.id, "scrollX", scroll);
-    else tree.state.delete(entry.id, "scrollX");
-  }
-
-  #placeCaret(tree: UiTree, entry: LaidOutUiNode, e: PointerEvent, clickCount: number): void {
-    const edit = this.#edit(tree, entry);
-    const at = this.#indexAt(tree, entry, e.x, e.y);
-    if (clickCount >= 3)
-      this.#apply(tree, entry, { ...edit, anchor: 0, focus: edit.text.length }, undefined);
-    else if (clickCount === 2) {
-      const [start, end] = wordAt(edit.text, at);
-      this.#apply(tree, entry, { ...edit, anchor: start, focus: end }, undefined);
-    } else {
-      const anchor = e.modifiers & SHIFT ? edit.anchor : at;
-      this.#apply(tree, entry, { ...edit, anchor, focus: at }, undefined);
-    }
-  }
-
-  /** The caret one line up or down in a multi-line field, or at the ends past the first or last line. */
-  #lineMove(tree: UiTree, entry: LaidOutUiNode, edit: UiTextEdit, down: boolean): number {
-    const field =
-      tree.textEngine && textFieldLayout(tree.textEngine, entry, edit.text, tree.locale);
-    if (!field) return down ? edit.text.length : 0;
-    const r = field.layout.caretRect(edit.focus);
-    const line = field.layout.lines.findIndex((l) => edit.focus >= l.start && edit.focus <= l.end);
-    if (down ? line >= field.layout.lineCount - 1 : line <= 0) return down ? edit.text.length : 0;
-    return field.layout.hitTest(r.x, down ? r.y + r.height + 1 : r.y - 1);
-  }
-
-  #lineEdge(tree: UiTree, entry: LaidOutUiNode, edit: UiTextEdit, end: boolean): number {
-    const field =
-      tree.textEngine && textFieldLayout(tree.textEngine, entry, edit.text, tree.locale);
-    const line = field?.layout.lines.find((l) => edit.focus >= l.start && edit.focus <= l.end);
-    if (!line) return end ? edit.text.length : 0;
-    if (!end) return line.start;
-    return edit.text[line.end - 1] === "\n" ? line.end - 1 : line.end;
-  }
-
-  /** Editing keys of the focused text field; printable keys are taken here and typed by `text`. */
-  #editKey(tree: UiTree, entry: LaidOutUiNode, e: KeyEvent): boolean {
-    const input = entry.node.textInput;
-    if (!input) return false;
-    const ctrl = (e.modifiers & CTRL) !== 0;
-    const shift = (e.modifiers & SHIFT) !== 0;
-    const byWord = ctrl || (e.modifiers & ALT) !== 0;
-    const edit = this.#edit(tree, entry);
-    const [start, end] = selectionOf(edit);
-    const move = (to: number) =>
-      this.#apply(tree, entry, { ...edit, anchor: shift ? edit.anchor : to, focus: to }, undefined);
-    const multiline = input.multiline === true;
-    switch (e.key) {
-      case "ArrowLeft":
-        if (start !== end && !shift) move(start);
-        else move(byWord ? prevWord(edit.text, edit.focus) : prevGrapheme(edit.text, edit.focus));
-        return true;
-      case "ArrowRight":
-        if (start !== end && !shift) move(end);
-        else move(byWord ? nextWord(edit.text, edit.focus) : nextGrapheme(edit.text, edit.focus));
-        return true;
-      case "ArrowUp":
-      case "ArrowDown":
-        if (!multiline) return false;
-        move(this.#lineMove(tree, entry, edit, e.key === "ArrowDown"));
-        return true;
-      case "Home":
-      case "End": {
-        // Ctrl+Home / Ctrl+End of one line go on to the list it filters, as Up and Down do.
-        if (ctrl && !multiline) return false;
-        const end = e.key === "End";
-        move(
-          multiline && !ctrl ? this.#lineEdge(tree, entry, edit, end) : end ? edit.text.length : 0,
-        );
-        return true;
-      }
-      case "Backspace":
-        this.#apply(tree, entry, deleteBackward(edit, ctrl), "delete");
-        return true;
-      case "Delete":
-        this.#apply(tree, entry, deleteForward(edit, ctrl), "delete");
-        return true;
-      case "Enter":
-        if (multiline && !ctrl) this.#apply(tree, entry, replaceSelection(edit, "\n"), "other");
-        else input.onSubmit?.(edit.text);
-        return true;
-      case "Escape":
-        if (input.onEscape) {
-          input.onEscape();
-          return true;
-        }
-        if (edit.text !== this.#editStart) {
-          this.#apply(tree, entry, { text: this.#editStart, anchor: 0, focus: 0 }, "other");
-        }
-        this.#setFocus(tree, null, this.#modality);
-        return true;
-    }
-    if (ctrl && !(e.modifiers & (ALT | META))) {
-      const letter = e.key.toLowerCase();
-      if (letter === "a") {
-        this.#apply(tree, entry, { ...edit, anchor: 0, focus: edit.text.length }, undefined);
-        return true;
-      }
-      if (letter === "c" || letter === "x") {
-        const picked = edit.text.slice(start, end);
-        if (picked.length > 0) {
-          this.#clipboard = picked;
-          void this.#host?.writeClipboard?.(picked);
-          if (letter === "x") this.#apply(tree, entry, replaceSelection(edit, ""), "delete");
-        }
-        return true;
-      }
-      if (letter === "v") {
-        const read = this.#host?.readClipboard;
-        if (!read) this.#insertText(tree, this.#clipboard, "other");
-        else {
-          const id = entry.id;
-          void read
-            .call(this.#host)
-            .then((text) => {
-              if (this.#focusedId === id)
-                this.#insertText(tree, text.replace(/\r\n?/g, "\n"), "other");
-            })
-            .catch(() => {});
-        }
-        return true;
-      }
-      if (letter === "z" || letter === "y") {
-        const stack = this.#undoOf(tree, entry.id);
-        const step = letter === "y" || shift ? stack.redo(edit) : stack.undo(edit);
-        if (step) this.#apply(tree, entry, step, undefined);
-        return true;
-      }
-    }
-    // A printable key types through the text event; no Shortcut sees it.
-    return e.key.length === 1 && (e.modifiers & (CTRL | ALT | META)) === 0;
-  }
-
-  #insertText(tree: UiTree, inserted: string, kind: "type" | "other" = "type"): boolean {
-    const id = this.#focusedId;
-    if (id === null || inserted.length === 0) return false;
-    const entry = tree.findLayout(id);
-    if (!entry?.node.textInput) return false;
-    const text = entry.node.textInput.multiline ? inserted : inserted.replace(/[\r\n]+/g, " ");
-    this.#apply(tree, entry, replaceSelection(this.#edit(tree, entry), text), kind);
-    return true;
-  }
-
-  #handleText(tree: UiTree, text: string): boolean {
-    if (this.#imeComposing) return false;
-    return this.#insertText(tree, text);
-  }
-
-  #handleIme(tree: UiTree, event: Extract<HostInputEvent, { readonly kind: "ime" }>): boolean {
-    if (this.#focusedId === null) return false;
-    const node = tree.findNode(this.#focusedId);
-    if (!node?.textInput) return false;
-    switch (event.phase) {
-      case "start":
-      case "update":
-        this.#imeComposing = true;
-        this.#imePreedit = event.text;
-        this.#imeCursor = event.cursor ?? event.text.length;
-        return true;
-      case "commit":
-        this.#imeComposing = false;
-        this.#imePreedit = "";
-        this.#imeCursor = 0;
-        return this.#insertText(tree, event.text);
-      case "cancel":
-        this.#imeComposing = false;
-        this.#imePreedit = "";
-        this.#imeCursor = 0;
-        return true;
-    }
   }
 }
