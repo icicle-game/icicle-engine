@@ -575,6 +575,29 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   };
 }
 
+/** Copies a file, with its Import Settings, to `to`; fails when either copy's path is taken. */
+export async function copyAsset(
+  app: App,
+  from: string,
+  to: string,
+): Promise<{ copied: { from: string; to: string }[] }> {
+  const store = storeOf(app);
+  const src = assetFilePath(from, "from");
+  const dst = assetFilePath(to, "to");
+  const existing = new Set(await store.list(""));
+  if (!existing.has(src)) throw invalid("from", "names no file");
+  const sidecar = `${src}${importSettingsSuffix}`;
+  const copied = [
+    { from: src, to: dst },
+    ...(existing.has(sidecar) ? [{ from: sidecar, to: `${dst}${importSettingsSuffix}` }] : []),
+  ];
+  const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
+  if (copied.some((c) => taken(c.to))) throw invalid("to", "names a file or directory that exists");
+  // The Import Settings first, so the copy imports with them.
+  for (const c of [...copied].reverse()) await writeAssetFile(app, c.to, await store.read(c.from));
+  return { copied };
+}
+
 export interface DeleteAssetOptions {
   readonly dryRun?: Optional<boolean>;
 }

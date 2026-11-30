@@ -336,3 +336,31 @@ test("VfxAssetKind integrates with asset loading, dependencies, authoring, broke
 
   await app.dispose();
 });
+
+test("asset.info shows a ready VFX Effect's canonical JSON, defaults filled in", async () => {
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "acme",
+        requires: [RenderAssetsPlugin],
+        register: [
+          memoryAssetSource("acme.files", {
+            "vfx/puff.ivfx": 'format = "icicle.vfx@1"\n[[emitters]]\nname = "puff"\n',
+          }),
+        ],
+      }),
+    ],
+  });
+  await app.start();
+  app.assets.load("icicle.vfx:vfx/puff.ivfx");
+  await app.assets.settled();
+  app.step(0);
+  const client = createInspectionClient(serveInspection(app));
+  const { details } = await client.call("asset.info", { ref: "icicle.vfx:vfx/puff.ivfx" });
+  expect(details).toMatchObject({
+    format: "icicle.vfx@1",
+    emitters: [{ name: "puff", capacity: 256, spawn: { rate: 10 }, shape: { kind: "point" } }],
+  });
+  await app.dispose();
+});

@@ -147,6 +147,44 @@ test("color params carry a linear, straight-alpha color hint beside their range,
   }
 });
 
+test("every param carries a short title, which an Inspector 320 px wide shows whole", () => {
+  const titles = (model: typeof pbrShadingModel) =>
+    Object.fromEntries(
+      Object.entries(paramsOf(model)).map(([k, v]) => [k, (v as { title?: string }).title]),
+    );
+  expect(titles(pbrShadingModel)).toEqual({
+    baseColorFactor: "Base Color",
+    baseColorTexture: "Base Color Map",
+    baseColorTextureTexCoord: "Base Color UV",
+    metallicFactor: "Metallic",
+    roughnessFactor: "Roughness",
+    metallicRoughnessTexture: "Metal Rough",
+    metallicRoughnessTextureTexCoord: "Metal Rough UV",
+    normalTexture: "Normal Map",
+    normalTextureTexCoord: "Normal UV",
+    normalTextureScale: "Normal Scale",
+    occlusionTexture: "Occlusion Map",
+    occlusionTextureTexCoord: "Occlusion UV",
+    occlusionStrength: "Occlusion",
+    emissiveFactor: "Emissive",
+    emissiveTexture: "Emissive Map",
+    emissiveTextureTexCoord: "Emissive UV",
+    uvScale: "UV Scale",
+    uvOffset: "UV Offset",
+  });
+  for (const model of [unlitShadingModel, toonShadingModel]) {
+    for (const [key, title] of Object.entries(titles(model))) {
+      expect(title, `${model.id} ${key}`).toMatch(/^[A-Z][\w ]{2,15}$/);
+    }
+  }
+  expect(titles(toonShadingModel)).toMatchObject({
+    shadeColorFactor: "Shade Color",
+    receiveShadowFactor: "Shadow Mix",
+    parametricRimFresnelPowerFactor: "Rim Power",
+    outlineLightingMixFactor: "Outline Lighting",
+  });
+});
+
 /** The render.shading_models of a GPU-less App of these Plugins. */
 async function shadingModelsOf(...plugins: AnyPlugin[]) {
   const app = createApp({ plugins: [InspectionPlugin, RenderAssetsPlugin, ...plugins] });

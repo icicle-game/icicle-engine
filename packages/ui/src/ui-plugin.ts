@@ -1,4 +1,5 @@
 import {
+  defineMethod,
   defineObjectResource,
   definePlugin,
   defineSystem,
@@ -7,10 +8,14 @@ import {
   GlobalTransform,
   type HostInput,
   type HostInputEvent,
+  IcicleError,
   type Init,
   type ObjectResource,
   type Optional,
   type Plugin,
+  RedrawRequest,
+  schema,
+  Time,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -24,7 +29,7 @@ import {
   RenderPlugin,
   RenderViews,
 } from "@icicle-engine/render";
-import { GlyphAtlas } from "./glyph-atlas.ts";
+import { loadTextEngine, type TextEngineReport } from "@icicle-engine/text";
 import { UiInteractionController } from "./interaction.ts";
 import {
   forwardRayPointerToUi,
@@ -32,6 +37,7 @@ import {
   raycastUiQuad,
   type UiRayHit,
 } from "./raycast-ui.ts";
+import { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { createUiRenderer, type UiRenderer, type UiSurface, uiRenderPath } from "./ui-renderer.ts";
 import type { UiTree } from "./ui-tree.ts";
 
@@ -167,20 +173,55 @@ export class UiRuntimeState {
   readonly #cameraSurfaces: Map<Entity, UiSurface> = new Map();
   readonly #worldSurfaces: Map<string, WorldUiSurfaceOptions> = new Map();
   readonly #hostInput: Optional<HostInput>;
+  readonly #queued: HostInputEvent[] = [];
   readonly #world: Optional<World>;
+  readonly #stopFaces: () => void;
   #renderer: Optional<UiRenderer>;
+  readonly #now: Optional<() => number>;
+  /**
+   * The frame clock UI transitions advance by, in seconds; undefined, so they land at once, after
+   * a frame with neither Step time nor a Host clock to move it.
+   */
+  time: Optional<number> = 0;
+  #elapsed: Optional<number>;
+  #wall: Optional<number>;
 
-  constructor(
-    options: {
-      readonly atlas?: Optional<GlyphAtlas>;
-      readonly hostInput?: Optional<HostInput>;
-      readonly world?: Optional<World>;
-    } = {},
-  ) {
-    this.atlas = options.atlas ?? new GlyphAtlas();
+  constructor(options: {
+    readonly atlas: GlyphAtlas;
+    readonly hostInput?: Optional<HostInput>;
+    readonly world?: Optional<World>;
+    /** The Host clock in milliseconds. */
+    readonly now?: Optional<() => number>;
+  }) {
+    this.atlas = options.atlas;
     this.#hostInput = options.hostInput;
     this.#world = options.world;
+    this.#now = options.now;
+    // A paused App draws the text again with the fallback font once it has loaded.
+    this.#stopFaces = options.atlas.engine.onFacesChanged(() =>
+      this.#world?.resource(RedrawRequest)?.request(),
+    );
   }
+
+  /**
+   * @internal Advances `time` once a Step or Redraw: by the Step's time while Steps move it, so
+   * Play is deterministic, and by the Host clock in Edit Mode and the Redraws of a paused App.
+   */
+  tick(elapsed: number): void {
+    const wall = this.#now?.();
+    const last = this.#elapsed;
+    const lastWall = this.#wall;
+    const clock = this.time ?? 0;
+    if (last !== undefined && elapsed !== last) this.time = clock + (elapsed - last);
+    else if (wall !== undefined && lastWall !== undefined)
+      this.time = clock + (wall - lastWall) / 1000;
+    else if (last !== undefined) this.time = undefined;
+    this.#elapsed = elapsed;
+    this.#wall = wall;
+  }
+
+  /** Milliseconds of the UI frame clock, which input timers run on. */
+  readonly clock = (): number => (this.time ?? 0) * 1000;
 
   get renderer(): Optional<UiRenderer> {
     return this.#renderer;
@@ -204,7 +245,7 @@ export class UiRuntimeState {
   ): UiSurface {
     const surface: UiSurface = {
       tree,
-      controller: options?.controller ?? new UiInteractionController(windowId),
+      controller: options?.controller ?? new UiInteractionController(windowId, { now: this.clock }),
       ...(options?.separateOutput ? { separateOutput: options.separateOutput } : {}),
       ...(options?.publishOverlay !== undefined ? { publishOverlay: options.publishOverlay } : {}),
     };
@@ -222,7 +263,8 @@ export class UiRuntimeState {
   ): UiSurface {
     const surface: UiSurface = {
       tree,
-      controller: options?.controller ?? new UiInteractionController(`image:${image}`),
+      controller:
+        options?.controller ?? new UiInteractionController(`image:${image}`, { now: this.clock }),
     };
     this.#imageSurfaces.set(image, surface);
     return surface;
@@ -286,14 +328,12 @@ export class UiRuntimeState {
   /** Drains pending Host input events and dispatches them to bound 2D HUD and 3D world UI controllers. */
   drainHostInput(overrideInput?: HostInput): void {
     const input = overrideInput ?? this.#hostInput;
-    if (!input) return;
-    const events = input.drain();
-    if (events.length === 0) return;
+    const events = [...(input?.drain() ?? []), ...this.#queued.splice(0)];
     for (const event of events) {
       const windowSurface = this.#windowSurfaces.get(event.window);
       const scale = windowSurface?.tree.scale ?? 1;
       const hudEvent: HostInputEvent =
-        scale !== 1 && (event.kind === "pointer" || event.kind === "wheel")
+        scale !== 1 && (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop")
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
       const consumedByHud =
@@ -313,6 +353,21 @@ export class UiRuntimeState {
         }
       }
     }
+    let waiting = false;
+    for (const surface of [...this.#windowSurfaces.values(), ...this.#imageSurfaces.values()]) {
+      if (surface.controller?.update(surface.tree, input)) waiting = true;
+    }
+    // A hover intent or tooltip waits on the clock, which only frames move.
+    if (waiting) this.#world?.resource(RedrawRequest)?.request();
+  }
+
+  /**
+   * Queues events for the next frame's dispatch, after the Host's own, along the same path;
+   * returns how many are waiting.
+   */
+  queueInput(events: readonly HostInputEvent[]): number {
+    this.#queued.push(...events);
+    return this.#queued.length;
   }
 
   #resolveWorldSurface(reg: WorldUiSurfaceOptions): Optional<UiSurface> {
@@ -323,7 +378,7 @@ export class UiRuntimeState {
 
   #dispatchWorldPointerOrWheel(
     event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
-    input: HostInput,
+    input: Optional<HostInput>,
   ): void {
     const views = this.#world?.resource(RenderViews)?.views;
     if (!views || views.length === 0) return;
@@ -373,9 +428,7 @@ export class UiRuntimeState {
 
     if (!best) return;
     if (best.surface.tree.paintList.length === 0) {
-      best.surface.tree.layout((text, fontSize, family, weight) =>
-        this.atlas.measureText(text, fontSize, family, weight),
-      );
+      best.surface.tree.layout(this.atlas.engine);
     }
     const rayInput: RayUiPointerInput =
       event.kind === "pointer"
@@ -397,6 +450,7 @@ export class UiRuntimeState {
   }
 
   destroy(): void {
+    this.#stopFaces();
     this.#renderer?.destroy();
     this.#renderer = undefined;
     this.atlas.destroy();
@@ -410,12 +464,76 @@ export const UiRuntime: ObjectResource<UiRuntime> = defineObjectResource<UiRunti
   { state: false },
 );
 
+declare module "@icicle-engine/core/protocol-client" {
+  interface InspectionMethods {
+    "ui.fonts": {
+      params: Record<never, never>;
+      result: TextEngineReport & {
+        readonly atlas: {
+          readonly pages: number;
+          readonly glyphs: number;
+          readonly evictions: number;
+        };
+      };
+    };
+  }
+}
+
+const axis = schema.object({
+  min: schema.number(),
+  default: schema.number(),
+  max: schema.number(),
+});
+
+const fontsMethod = defineMethod({
+  id: "ui.fonts",
+  summary:
+    "Which fonts UI text is drawn with: the Text Engine's FreeType and HarfBuzz versions and wasm sha256; each loaded Face's family, file name, source (bundled, system or project), path for a system font, sha256 and variation axes; how many Face Instances there are; the Glyph Atlas's pages, glyphs and page evictions; and the code points no Face covered lately, at most 64.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.object({
+    engine: schema.object({
+      freetype: schema.string(),
+      harfbuzz: schema.string(),
+      wasmSha256: schema.string(),
+    }),
+    faces: schema.array(
+      schema.object({
+        family: schema.string(),
+        name: schema.string(),
+        source: schema.enum("bundled", "system", "project"),
+        path: schema.optional(schema.string()),
+        sha256: schema.string(),
+        axes: schema.record(axis),
+      }),
+    ),
+    instances: schema.integer(),
+    atlas: schema.object({
+      pages: schema.integer(),
+      glyphs: schema.integer(),
+      evictions: schema.integer(),
+    }),
+    missing: schema.array(schema.integer()),
+  }),
+  handle: async (_, app) => {
+    const runtime = app.world.resource(UiRuntime);
+    if (!runtime) throw new IcicleError("icicle.bad_state", "UiPlugin has not started.");
+    const { atlas } = runtime;
+    return {
+      ...(await atlas.engine.report()),
+      atlas: { pages: atlas.pages, glyphs: atlas.glyphs, evictions: atlas.evictions },
+    };
+  },
+});
+
 const drainUiInputSystem = defineSystem({
   id: "icicle.ui.input",
   on: First,
   params: { world: world() },
   run({ world: w }) {
-    w.resource(UiRuntime)?.drainHostInput();
+    const runtime = w.resource(UiRuntime);
+    runtime?.tick(w.resource(Time)?.elapsed ?? 0);
+    runtime?.drainHostInput();
   },
 });
 
@@ -441,10 +559,18 @@ export const UiPlugin: Plugin = definePlugin({
       },
     }),
     drainUiInputSystem,
+    fontsMethod,
   ],
   async start({ world: w, host }) {
-    const atlas = new GlyphAtlas(host.rasterizeGlyph ? { rasterizer: host.rasterizeGlyph } : {});
-    const runtime = new UiRuntimeState({ atlas, hostInput: host.input, world: w });
+    const engine = await loadTextEngine();
+    if (host.fontFallback) engine.useFallback(host.fontFallback);
+    const atlas = new GlyphAtlas(engine);
+    const runtime = new UiRuntimeState({
+      atlas,
+      hostInput: host.input,
+      world: w,
+      ...(host.now && { now: () => host.now?.() ?? 0 }),
+    });
     w.insertResource(UiRuntime, runtime);
     await w.resource(Renderer)?.onSession(({ session }) => {
       const views = w.resource(RenderViews) as RenderViews;
@@ -452,6 +578,9 @@ export const UiPlugin: Plugin = definePlugin({
         session,
         views,
         atlas: runtime.atlas,
+        windowTextures: host.windowTextures,
+        time: () => runtime.time,
+        onAnimating: () => w.resource(RedrawRequest)?.request(),
         surfaceFor: (view) =>
           runtime.surfaceFor(view, (camera) => {
             const cam = w.get(camera, Camera);

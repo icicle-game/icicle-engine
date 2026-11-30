@@ -9,6 +9,8 @@ import {
   type Host,
   type InspectionClient,
   InspectionPlugin,
+  type Optional,
+  type PresentationTarget,
   res,
   SceneId,
   StepNumber,
@@ -117,7 +119,7 @@ interface Image {
   readonly data: Uint8Array;
 }
 
-async function start(clock?: Host["now"], gpu: GPU = navigator.gpu) {
+async function start(clock?: Host["now"], gpu: GPU = navigator.gpu, more: Partial<Host> = {}) {
   ids.clear();
   const written = new Map<string, Image>();
   const host: Host = {
@@ -130,6 +132,7 @@ async function start(clock?: Host["now"], gpu: GPU = navigator.gpu) {
       written.set(path, image);
     },
     ...(clock && { now: clock }),
+    ...more,
   };
   const app = createApp({
     plugins: [InspectionPlugin, Game],
@@ -359,6 +362,53 @@ test("render.pick with a View picks only in that View, at a pixel of its target"
   await app.dispose();
 });
 
+test("render.pick_rect lists the Entities with a pixel in a rectangle of a Window, as the topmost View there shows them, most pixels first", async () => {
+  const { app, client } = await start();
+  const { world } = app;
+  const below = world.spawn(...camera3d({ path: "acme.path", order: -1 }));
+  const left = world.spawn(...camera3d({ path: "acme.path", viewport: [0, 0, 0.5, 1] }));
+  const right = world.spawn(
+    ...camera3d({ path: "acme.path", viewport: [0.5, 0, 0.5, 1], order: 1 }),
+  );
+  const crate = world.spawn([SceneId, "crate"]);
+  const lamp = world.spawn();
+  const hero = world.spawn([SceneId, "hero"]);
+  const instances = new InstancePool();
+  instances.allocate(crate, 1);
+  instances.allocate(lamp, 1);
+  world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  world.insertResource(SpritePool, {
+    entityOf: (slot) => (slot === 0 ? hero : undefined),
+  } as SpritePool);
+  ids.set(`camera-${below}`, 2);
+  ids.set(`camera-${left}`, 1);
+  ids.set(`camera-${right}`, 0x80000001);
+  app.step(1 / 60);
+
+  const rect = { window: "main", x: 1, y: 0, width: 3, height: 2 };
+  expect(await client.call("render.pick_rect", rect)).toEqual({
+    entities: [
+      { entity: hero, sceneId: "hero" },
+      { entity: crate, sceneId: "crate" },
+    ],
+  });
+  ids.set(`camera-${right}`, 0);
+  expect(await client.call("render.pick_rect", rect)).toEqual({
+    entities: [{ entity: lamp }, { entity: crate, sceneId: "crate" }],
+  });
+  expect(await client.call("render.pick_rect", { ...rect, x: 0, width: 1 })).toEqual({
+    entities: [{ entity: crate, sceneId: "crate" }],
+  });
+  for (const bad of [{ width: 0 }, { x: 2 }, { y: -1 }]) {
+    await expect(client.call("render.pick_rect", { ...rect, ...bad })).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+    });
+  }
+  world.spawn();
+  expect(await client.call("render.pick_rect", rect)).toMatchObject({ stale: true });
+  await app.dispose();
+});
+
 test("after the World changes between Steps, screenshots and picks say the frame is behind it until the next Step", async () => {
   const { app, client } = await start();
   app.world.spawn(...camera3d({ path: "acme.path" }));
@@ -534,6 +584,27 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   expect(await client.call("render.frame_stats")).toEqual(stats);
   expect(worldHash(app.world).hash).toBe(hash);
   await app.dispose();
+});
+
+test("render.device_info gives the GPU Session's adapter, the graphics API the Host names, and the Capability Tier", async () => {
+  const adapter = (await navigator.gpu.requestAdapter())?.info as GPUAdapterInfo;
+  const { app, client } = await start(undefined, navigator.gpu, { gpuBackend: "vulkan" });
+  expect(await client.call("render.device_info")).toEqual({
+    adapter: {
+      vendor: adapter.vendor,
+      architecture: adapter.architecture,
+      device: adapter.device,
+      description: adapter.description,
+      fallback: (adapter as GPUAdapterInfo & { isFallbackAdapter: boolean }).isFallbackAdapter,
+    },
+    backend: "vulkan",
+    tier: app.world.resource(Renderer)?.session.tier,
+  });
+  await app.dispose();
+
+  const unnamed = await start();
+  expect(await unnamed.client.call("render.device_info")).toMatchObject({ backend: "unknown" });
+  await unnamed.app.dispose();
 });
 
 test("FramePacing holds the real-time Driver back while two frames are in flight, counting each ask, and never while rendering is disabled", async () => {
@@ -764,5 +835,39 @@ test("Renderer exposes only its public read-only contract and renderingRenderer 
   await client.call("render.set_enabled", { enabled: true });
   expect(renderer.enabled).toBe(true);
   expect(renderingRenderer(app)).toBe(renderer);
+  await app.dispose();
+});
+
+test("a Host target of no size yet takes its Window's size: main's configured one, an added Window main's", async () => {
+  /** A target that renders into a texture of its canvas's size, as a Window Texture does. */
+  const unsized = (): PresentationTarget => {
+    const canvas = { width: 0, height: 0 } as OffscreenCanvas;
+    let device: Optional<GPUDevice>;
+    return {
+      canvas,
+      configure: (configuration) => {
+        device = configuration.device;
+      },
+      unconfigure() {},
+      getCurrentTexture: () =>
+        (device as GPUDevice).createTexture({
+          size: [canvas.width, canvas.height],
+          format: "rgba8unorm",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        }),
+    };
+  };
+  const presentationTargets = new Map([
+    ["main", unsized()],
+    ["b", unsized()],
+  ]);
+  const { app, client, written } = await start(undefined, navigator.gpu, { presentationTargets });
+  expect(presentationTargets.get("main")?.canvas).toMatchObject({ width: 4, height: 2 });
+  await client.call("render.add_window", { window: "b" });
+  expect(presentationTargets.get("b")?.canvas).toMatchObject({ width: 4, height: 2 });
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  const { path } = await client.call("render.screenshot", {});
+  expect(written.get(path)).toMatchObject({ width: 4, height: 2 });
   await app.dispose();
 });

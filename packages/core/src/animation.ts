@@ -41,7 +41,7 @@ import {
   restore,
   restoreInvalidPreview,
 } from "./pose-preview-state.ts";
-import { IcicleError, type PosePreviewState } from "./protocol-client.ts";
+import { IcicleError, type JsonObject, type PosePreviewState } from "./protocol-client.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { instanceState, readyInstance, spawnSceneInstances } from "./scene-instance.ts";
@@ -57,6 +57,7 @@ import {
   writeMessages,
 } from "./system.ts";
 import { Time } from "./time.ts";
+import { parseDocument, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { NO_ENTITY } from "./value-codec.ts";
 import type { World } from "./world.ts";
@@ -204,9 +205,33 @@ function resolvePath(
   };
 }
 
+const utf8 = { encode: new TextEncoder(), decode: new TextDecoder() };
+
+/** The clip a `.ianim` document holds, its arrays checked so a broken file fails with why. */
+function clipDocument(doc: unknown, path: string): AnimationClipData {
+  const { channels } = (doc ?? {}) as { channels?: unknown };
+  const arrays = (c: unknown) => {
+    const { times, values } = (c ?? {}) as { times?: unknown; values?: unknown };
+    return Array.isArray(times) && Array.isArray(values);
+  };
+  if (!Array.isArray(channels) || !channels.every(arrays)) {
+    throw new Error(`"${path}" must hold channels, each with times and values arrays.`);
+  }
+  return doc as AnimationClipData;
+}
+
+/**
+ * The Asset Kind `icicle.animationClip`: the bytes `encodeAnimationClip` makes, or a `.ianim` file
+ * holding an `AnimationClipData` as TOML or JSON text.
+ */
 export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKind<AnimationClip>({
   id: "icicle.animationClip",
-  decode(bytes: Uint8Array, ctx: AssetContext): AnimationClip {
+  extensions: [".ianim"],
+  author: (json) => utf8.encode.encode(tomlText(json as JsonObject)),
+  decode(source: Uint8Array, ctx: AssetContext): AnimationClip {
+    const bytes = ctx.path.split("#", 1)[0]?.endsWith(".ianim")
+      ? encodeAnimationClip(clipDocument(parseDocument(utf8.decode.decode(source)), ctx.path))
+      : source;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const length = view.getUint32(0, true);
     const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length))) as Header;
@@ -904,6 +929,50 @@ const clipKeys = defineMethod({
   },
 });
 
+const clipChannels = defineMethod({
+  id: "animation.clip_channels",
+  summary:
+    "Reads a ready Animation Clip's Channels, by Target Id then Property Path: each one's interpolation, key times in seconds and values one key after another, as a .ianim file holds them; with at, also each one's value sampled at that second.",
+  effect: "read",
+  params: schema.object({ clip: schema.string(), at: schema.optional(schema.number()) }),
+  result: schema.object({
+    clip: schema.string(),
+    duration: schema.number(),
+    targetPaths: schema.optional(schema.record(schema.string())),
+    channels: schema.array(
+      schema.object({
+        target: schema.integer(),
+        path: schema.string(),
+        interpolation: schema.enum("step", "linear", "cubicSpline"),
+        times: schema.array(schema.number()),
+        values: schema.array(schema.number()),
+        value: schema.optional(schema.array(schema.number())),
+      }),
+    ),
+  }),
+  handle({ clip: given, at }, app) {
+    const [ref, clip] = readyClip(app.world, given);
+    const channels = clip.channels.map((ch) => {
+      const value: number[] = [];
+      if (at !== undefined) sample(ch, at, value);
+      return {
+        target: ch.target,
+        path: ch.path,
+        interpolation: ch.interpolation,
+        times: Array.from(ch.times),
+        values: Array.from(ch.values),
+        ...(at !== undefined && { value }),
+      };
+    });
+    return {
+      clip: ref,
+      duration: clip.duration,
+      ...(clip.targetPaths && { targetPaths: { ...clip.targetPaths } }),
+      channels,
+    };
+  },
+});
+
 /** Animation Clips, the Components they drive, and the `icicle.animation` System Set in postUpdate. */
 export const AnimationPlugin: Plugin = definePlugin({
   name: "icicle.animation",
@@ -922,6 +991,7 @@ export const AnimationPlugin: Plugin = definePlugin({
     clearPreviewFor,
     previewState,
     clipKeys,
+    clipChannels,
     AnimationSet,
     endInvalidPreview,
     bind,

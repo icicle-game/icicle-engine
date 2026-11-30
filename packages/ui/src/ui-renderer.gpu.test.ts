@@ -8,6 +8,7 @@ import {
   memoryAssetSource,
   type Optional,
   type PresentationTarget,
+  RedrawRequest,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -20,6 +21,7 @@ import {
   RenderPlugins,
 } from "@icicle-engine/render";
 import { describe, expect, test } from "vitest";
+import type { UiImage } from "./ui-image.ts";
 import { UiPlugin, UiRuntime, uiHudCamera, uiWorldCamera } from "./ui-plugin.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
 
@@ -135,28 +137,24 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     // 2. A clipped container (x=48..76, y=4..28) whose yellow child overflows right to x=110
     // 3. White ASCII text "HI" at (8, 52)
     const hudRoot: UiNode = {
-      id: "hud",
-      kind: "box",
+      key: "hud",
       style: { width: "100%", height: "100%" },
       children: [
         {
-          id: "badge",
-          kind: "box",
+          key: "badge",
           style: {
             position: "absolute",
             left: 4,
             top: 4,
             width: 32,
             height: 24,
-            backgroundColor: [0.95, 0.1, 0.1, 1],
-            borderColor: [1, 1, 1, 1],
-            borderWidth: 2,
-            borderRadius: 4,
+            background: [0.95, 0.1, 0.1, 1],
+            border: { width: 2, color: [1, 1, 1, 1] },
+            radius: 4,
           },
         },
         {
-          id: "clipWrap",
-          kind: "box",
+          key: "clipWrap",
           style: {
             position: "absolute",
             left: 48,
@@ -167,28 +165,25 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
           },
           children: [
             {
-              id: "overflowChild",
-              kind: "box",
+              key: "overflowChild",
               style: {
                 position: "absolute",
                 left: 0,
                 top: 0,
                 width: 64,
                 height: 24,
-                backgroundColor: [0.95, 0.85, 0.05, 1],
+                background: [0.95, 0.85, 0.05, 1],
               },
             },
           ],
         },
         {
-          id: "title",
-          kind: "text",
-          text: "HI",
+          key: "title",
+          text: { content: "HI", style: { family: "ui", size: 16, lineHeight: 22 } },
           style: {
             position: "absolute",
             left: 8,
             top: 52,
-            fontSize: 16,
             color: [1, 1, 1, 1],
           },
         },
@@ -329,24 +324,22 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
 
     // World-space UI panel: solid vivid magenta background + cyan stripe on the left.
     const worldUiRoot: UiNode = {
-      id: "worldRoot",
-      kind: "box",
+      key: "worldRoot",
       style: {
         width: "100%",
         height: "100%",
-        backgroundColor: [0.9, 0.1, 0.85, 1],
+        background: [0.9, 0.1, 0.85, 1],
       },
       children: [
         {
-          id: "leftBar",
-          kind: "box",
+          key: "leftBar",
           style: {
             position: "absolute",
             left: 8,
             top: 8,
             width: 48,
             height: 80,
-            backgroundColor: [0.05, 0.85, 0.95, 1],
+            background: [0.05, 0.85, 0.95, 1],
           },
         },
       ],
@@ -446,46 +439,41 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     );
 
     let clicked = false;
-    const btn: UiNode = {
-      id: "toggleBtn",
-      kind: "button",
+    const btn = (): UiNode => ({
+      key: "toggleBtn",
+      role: "button",
       style: {
         position: "absolute",
         left: 8,
         top: 8,
         width: 48,
         height: 16,
-        backgroundColor: [0.8, 0.2, 0.2, 1],
+        background: clicked ? [0.1, 0.85, 0.2, 1] : [0.8, 0.2, 0.2, 1],
       },
       onClick: () => {
         clicked = true;
-        btn.style = { ...btn.style, backgroundColor: [0.1, 0.85, 0.2, 1] };
+        tree.invalidate();
       },
-    };
-    const root: UiNode = {
-      id: "root",
-      kind: "box",
+    });
+    const root = (): UiNode => ({
+      key: "root",
       style: { width: "100%", height: "100%" },
       children: [
-        btn,
+        btn(),
         {
-          id: "panel9",
-          kind: "image",
-          texture: nineTex,
-          style: {
-            position: "absolute",
-            left: 8,
-            top: 32,
-            width: 48,
-            height: 24,
+          key: "panel9",
+          image: {
+            source: { texture: nineTex },
             nineSlice: { left: 4, top: 4, right: 4, bottom: 4, texWidth: 12, texHeight: 12 },
           },
+          style: { position: "absolute", left: 8, top: 32, width: 48, height: 24 },
         },
       ],
-    };
+    });
 
+    const tree = new UiTree(root, width, height);
     const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
-    uiRuntime.setWindowUi("main", new UiTree(root, width, height));
+    uiRuntime.setWindowUi("main", tree);
 
     const client = createInspectionClient(serveInspection(app));
     app.step(1 / 60);
@@ -518,6 +506,8 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     );
     app.step(1 / 60);
     expect(clicked).toBe(true);
+    // The button's new color comes in as a transition.
+    for (let i = 0; i < 30; i++) app.step(1 / 60);
 
     const shot = await client.call("render.screenshot", { path: "nine-slice.png" });
     expect(shot.likelyBlank).toBe(false);
@@ -598,20 +588,18 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
       "main",
       new UiTree(
         {
-          id: "root",
-          kind: "box",
+          key: "root",
           style: { width: "100%", height: "100%" },
           children: [
             {
-              id: "redBox",
-              kind: "box",
+              key: "redBox",
               style: {
                 position: "absolute",
                 left: 8,
                 top: 8,
                 width: 48,
                 height: 48,
-                backgroundColor: [0.95, 0.1, 0.15, 1],
+                background: [0.95, 0.1, 0.15, 1],
               },
             },
           ],
@@ -689,13 +677,12 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     let wheelDy = 0;
     const worldTree = new UiTree(
       {
-        id: "worldRoot",
-        kind: "box",
-        style: { width: "100%", height: "100%", backgroundColor: [0.2, 0.2, 0.3, 1] },
+        key: "worldRoot",
+        style: { width: "100%", height: "100%", background: [0.2, 0.2, 0.3, 1] },
         children: [
           {
-            id: "worldBtn",
-            kind: "button",
+            key: "worldBtn",
+            role: "button",
             style: { position: "absolute", left: 24, top: 18, width: 80, height: 60 },
             onClick: () => {
               clicks++;
@@ -795,7 +782,7 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     await app.dispose();
   });
 
-  test("renders frosted-glass backdropBlur over 3D scene, analytical 3D materialSphere, and SDF vectorPaths", async () => {
+  test("renders frosted-glass backdropBlur over 3D scene and SDF vectorPaths", async () => {
     const width = 128;
     const height = 96;
     const images = new Map<
@@ -838,42 +825,25 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
       "main",
       new UiTree(
         {
-          id: "root",
-          kind: "box",
+          key: "root",
           style: { width: "100%", height: "100%" },
           children: [
             {
-              id: "frosted",
-              kind: "box",
+              key: "frosted",
               style: {
                 position: "absolute",
                 left: 8,
                 top: 16,
                 width: 52,
                 height: 64,
-                borderRadius: 10,
-                backgroundColor: [0.08, 0.1, 0.14, 0.55],
-                borderColor: [1, 1, 1, 0.2],
-                borderWidth: 1,
-                backdropBlur: 1,
+                radius: 10,
+                background: [0.08, 0.1, 0.14, 0.55],
+                border: { width: 1, color: [1, 1, 1, 0.2] },
+                backdropBlur: 12,
               },
             },
             {
-              id: "sphere",
-              kind: "box",
-              style: {
-                position: "absolute",
-                left: 72,
-                top: 16,
-                width: 48,
-                height: 48,
-                backgroundColor: [0.25, 0.65, 0.98, 1],
-                materialSphere: { metallic: 0.3, roughness: 0.25, shadingModel: 0 },
-              },
-            },
-            {
-              id: "vec",
-              kind: "box",
+              key: "vec",
               style: { position: "absolute", left: 72, top: 70, width: 48, height: 16 },
               vectorPaths: [
                 {
@@ -883,21 +853,6 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
                   ],
                   width: 3,
                   color: [1, 0.35, 0.2, 1],
-                },
-              ],
-            },
-            {
-              id: "tri",
-              kind: "box",
-              style: { position: "absolute", left: 8, top: 82, width: 48, height: 12 },
-              vectorTriangles: [
-                {
-                  points: [
-                    [24, 1],
-                    [42, 11],
-                    [6, 11],
-                  ],
-                  color: [1, 0.85, 0.15, 1],
                 },
               ],
             },
@@ -923,29 +878,10 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     expect(glassPx[1]).toBeGreaterThan(glassPx[0] + 15);
     expect(glassPx[1]).toBeGreaterThan(55);
 
-    // 2. Analytical 3D sphere: upper-left key highlight is significantly brighter than lower-right shadow,
-    // and corner outside the circular silhouette stays dark background.
-    const litPx = pixelAt(data, width, 88, 32);
-    const shadowPx = pixelAt(data, width, 108, 52);
-    const cornerPx = pixelAt(data, width, 73, 17);
-    expect(litPx[2]).toBeGreaterThan(180);
-    expect(litPx[0] + litPx[1] + litPx[2]).toBeGreaterThan(
-      shadowPx[0] + shadowPx[1] + shadowPx[2] + 90,
-    );
-    expect(cornerPx[2]).toBeLessThan(110);
-
     // 3. Vector line stroke at y=78 is crisp orange-red.
     const linePx = pixelAt(data, width, 96, 78);
     expect(linePx[0]).toBeGreaterThan(200);
     expect(linePx[2]).toBeLessThan(90);
-
-    // 4. SDF filled vector triangle: interior (32, 90) is bright gold; bounding-box corner (10, 83) stays dark!
-    const triIn = pixelAt(data, width, 32, 90);
-    const triOut = pixelAt(data, width, 10, 83);
-    expect(triIn[0]).toBeGreaterThan(200);
-    expect(triIn[1]).toBeGreaterThan(170);
-    expect(triIn[2]).toBeLessThan(80);
-    expect(triOut[0]).toBeLessThan(80);
 
     await app.dispose();
   });
@@ -993,23 +929,21 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     let clicked = false;
     const tree = new UiTree(
       {
-        id: "root",
-        kind: "box",
+        key: "root",
         style: { width: "100%", height: "100%" },
         children: [
           {
-            id: "scaledBtn",
-            kind: "button",
-            text: "A",
+            key: "scaledBtn",
+            role: "button",
+            text: { content: "A", style: { family: "ui", size: 10, lineHeight: 14 } },
             style: {
               position: "absolute",
               left: 10,
               top: 10,
               width: 20,
               height: 12,
-              backgroundColor: [0.95, 0.2, 0.25, 1],
+              background: [0.95, 0.2, 0.25, 1],
               color: [1, 1, 1, 1],
-              fontSize: 10,
             },
             onClick: () => {
               clicked = true;
@@ -1110,28 +1044,25 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
     app.world.spawn(...uiHudCamera(), [Transform, {}]);
 
     const root: UiNode = {
-      id: "root",
-      kind: "box",
+      key: "root",
       style: {
         position: "relative",
         width,
         height,
-        backgroundColor: [1, 0, 0, 1],
+        background: [1, 0, 0, 1],
       },
       children: [
         {
-          id: "opaque-modal",
-          kind: "box",
+          key: "opaque-modal",
           style: {
             position: "absolute",
             left: 20,
             top: 20,
             width: 80,
             height: 50,
-            borderRadius: 0,
-            backgroundColor: [0.1, 0.12, 0.16, 1],
-            borderColor: [1, 1, 1, 0.085],
-            borderWidth: 3,
+            radius: 0,
+            background: [0.1, 0.12, 0.16, 1],
+            border: { width: 3, color: [1, 1, 1, 0.085] },
           },
         },
       ],
@@ -1158,4 +1089,177 @@ describe("GPU UI renderer (2D native HUD, Scissor clipping, glyphs, and 3D world
 
     await app.dispose();
   });
+});
+
+/**
+ * Draws `image` in a node of `width` x `height` at the top left of an 8x8 white HUD, at scale 1,
+ * and returns the HUD's pixels. `shown` is the Window Texture the Host lends as game/main.
+ */
+async function drawImage(
+  image: (device: GPUDevice) => UiImage,
+  width: number,
+  height: number,
+  shown?: (device: GPUDevice) => GPUTexture,
+): Promise<Uint8Array> {
+  let windowTexture: Optional<GPUTexture>;
+  const images = new Map<string, Uint8Array>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    windowTextures: {
+      get: (app, window) => (app === "game" && window === "main" ? windowTexture : undefined),
+    },
+    async writeImage(path, image) {
+      images.set(path, new Uint8Array(image.data));
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, UiPlugin],
+    host,
+    configure: { "icicle.render": { width: 8, height: 8 } },
+  });
+  await app.start();
+  const { device } = (app.world.resource(Renderer) as Renderer).session;
+  windowTexture = shown?.(device);
+  app.world.spawn(...uiHudCamera(), [Transform, {}]);
+  const root: UiNode = {
+    key: "root",
+    style: { width: "100%", height: "100%", background: [1, 1, 1, 1] },
+    children: [{ key: "image", image: image(device), style: { width, height } }],
+  };
+  (app.world.resource(UiRuntime) as UiRuntime).setWindowUi("main", new UiTree(root, 8, 8));
+  const client = createInspectionClient(serveInspection(app));
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+  const { path } = await client.call("render.screenshot", {});
+  await app.dispose();
+  return images.get(path) as Uint8Array;
+}
+
+test("an image node shows a Window Texture opaque, whatever alpha it holds", async () => {
+  const shot = await drawImage(
+    () => ({ source: { windowTexture: { app: "game", window: "main" } } }),
+    8,
+    8,
+    (device) => {
+      const texture = device.createTexture({
+        size: [1, 1],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture({ texture }, new Uint8Array([128, 0, 0, 128]), {}, [1, 1]);
+      return texture;
+    },
+  );
+  // Blended over white at half alpha it would be 191 or 255 in red, not the texel's 128.
+  expect(pixelAt(shot, 8, 4, 4)).toEqual([128, 0, 0, 255]);
+});
+
+describe("image sampling on the GPU", () => {
+  // Uploaded pixels: one black texel, one white.
+  const halves = { width: 2, height: 1, data: new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255]) };
+  const row = (shot: Uint8Array, n: number) =>
+    Array.from({ length: n }, (_, x) => pixelAt(shot, 8, x, 0)[0]);
+
+  test("uploaded pixels stretched under auto blend neighbouring texels, under nearest repeat them", async () => {
+    const linear = await drawImage(
+      () => ({ source: { pixels: halves, cacheKey: "halves" } }),
+      4,
+      1,
+    );
+    const [a, b, c, d] = row(linear, 4) as [number, number, number, number];
+    expect([a, d]).toEqual([0, 255]);
+    expect(Math.abs(b - 64)).toBeLessThanOrEqual(1);
+    expect(Math.abs(c - 191)).toBeLessThanOrEqual(1);
+    const nearest = await drawImage(
+      () => ({ source: { pixels: halves, cacheKey: "halves" }, sampling: "nearest" }),
+      4,
+      1,
+    );
+    expect(row(nearest, 4)).toEqual([0, 0, 255, 255]);
+  });
+});
+
+test("a hover transition paints in-between colors on Steps and asks for Redraws only until it settles", async () => {
+  const size = 32;
+  const images = new Map<string, Uint8Array>();
+  const hostInput = createHostInputQueue();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    input: hostInput,
+    async writeImage(path, image) {
+      images.set(path, new Uint8Array(image.data));
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, UiPlugin],
+    host,
+    configure: { "icicle.render": { width: size, height: size } },
+  });
+  await app.start();
+  let redraws = 0;
+  app.world.insertResource(RedrawRequest, { request: () => redraws++ });
+  app.world.spawn(...uiHudCamera({ clear: "color", clearColor: [0, 0, 0, 1] }), [Transform, {}]);
+  const tree = new UiTree(
+    {
+      style: { width: "100%", height: "100%" },
+      children: [
+        {
+          key: "btn",
+          role: "button",
+          style: { width: "100%", height: "100%", background: [1, 0, 0, 1] },
+          variants: { hover: { background: [0, 0, 1, 1] } },
+        },
+      ],
+    },
+    size,
+    size,
+  );
+  (app.world.resource(UiRuntime) as UiRuntime).setWindowUi("main", tree);
+  const client = createInspectionClient(serveInspection(app));
+  const shot = async () => {
+    const { path } = await client.call("render.screenshot", {});
+    return pixelAt(images.get(path) as Uint8Array, size, 16, 16);
+  };
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+  expect(await shot()).toEqual([255, 0, 0, 255]);
+  const idle = redraws;
+
+  hostInput.push({
+    kind: "pointer",
+    window: "main",
+    phase: "move",
+    pointerId: 1,
+    x: 16,
+    y: 16,
+    button: 0,
+    buttons: 0,
+    modifiers: 0,
+  });
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const [r = 0, , b = 0] = await shot();
+  expect(r).toBeGreaterThan(20);
+  expect(r).toBeLessThan(235);
+  expect(b).toBeGreaterThan(20);
+  expect(b).toBeLessThan(235);
+  expect(redraws).toBeGreaterThan(idle + 1);
+
+  for (let i = 0; i < 30; i++) app.step(1 / 60);
+  expect(await shot()).toEqual([0, 0, 255, 255]);
+  const settled = redraws;
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(redraws).toBe(settled);
+  await app.dispose();
 });

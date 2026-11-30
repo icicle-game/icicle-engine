@@ -1,0 +1,158 @@
+# The single source of the Editor's icons: each Icon Name and the SVG it is built from.
+# After editing, run `SOURCE_DATE_EPOCH=0 uv run packages/ui/scripts/build-icon-font.py`
+# (with `--sync` first when a Lucide icon is added or the Lucide version changes).
+
+[lucide]
+version = "1.73.0"
+integrity = "sha512-/FfzdRThAPnDVMk643pzENqYUnxudEON/fyOdh31ZiPiw/seE9VoYeIJPRDTCLDNtnF+5pK6CNwf6IkQMfrJ5w=="
+
+[icons]
+# Header, window and Play
+brand = { custom = "icicle" }
+search = { lucide = "search" }
+command = { lucide = "command" }
+undo = { lucide = "undo-2" }
+redo = { lucide = "redo-2" }
+save = { lucide = "save" }
+settings = { lucide = "settings" }
+notifications = { lucide = "bell" }
+layout = { lucide = "panels-top-left" }
+theme = { lucide = "contrast" }
+play = { lucide = "play", fill = true }
+pause = { lucide = "pause", fill = true }
+stop = { lucide = "square", fill = true }
+step = { lucide = "step-forward" }
+agent = { lucide = "bot" }
+window-minimize = { custom = "window-minimize" }
+window-maximize = { custom = "window-maximize" }
+window-restore = { custom = "window-restore" }
+close = { lucide = "x" }
+
+# Panels
+viewport = { lucide = "view" }
+game = { lucide = "gamepad-2" }
+hierarchy = { lucide = "list-tree" }
+inspector = { lucide = "sliders-horizontal" }
+console = { lucide = "terminal" }
+profiler = { lucide = "activity" }
+theme-editor = { lucide = "palette" }
+
+# Entities and components
+entity = { lucide = "axis-3d" }
+transform = { lucide = "move-3d" }
+camera = { lucide = "video" }
+light-directional = { lucide = "sun" }
+light-point = { lucide = "lightbulb" }
+light-spot = { custom = "light-spot" }
+mesh = { lucide = "box" }
+skeleton = { lucide = "bone" }
+avatar = { lucide = "person-standing" }
+vfx = { lucide = "sparkles" }
+sprite = { lucide = "sticker" }
+scene = { lucide = "clapperboard" }
+audio = { lucide = "audio-lines" }
+rigid-body = { lucide = "weight" }
+collider = { lucide = "square-dashed" }
+joint = { lucide = "link-2" }
+force-field = { lucide = "wind" }
+look-at = { lucide = "locate-fixed" }
+animation = { lucide = "film" }
+component = { lucide = "component" }
+tag = { lucide = "tag" }
+resource = { lucide = "database" }
+
+# Assets
+folder = { lucide = "folder" }
+folder-open = { lucide = "folder-open" }
+model = { lucide = "boxes" }
+texture = { lucide = "image" }
+script = { lucide = "file-code" }
+file = { lucide = "file" }
+missing = { lucide = "file-x" }
+material = { custom = "material" }
+
+# Common actions and fields
+add = { lucide = "plus" }
+remove = { lucide = "minus" }
+delete = { lucide = "trash-2" }
+reset = { lucide = "rotate-ccw" }
+more = { lucide = "ellipsis" }
+more-vertical = { lucide = "ellipsis-vertical" }
+link = { lucide = "link" }
+unlink = { lucide = "unlink" }
+pick-color = { lucide = "pipette" }
+pick-entity = { lucide = "crosshair" }
+open-external = { lucide = "external-link" }
+reveal = { lucide = "locate" }
+drag-handle = { lucide = "grip-vertical" }
+chevron-right = { lucide = "chevron-right" }
+chevron-down = { lucide = "chevron-down" }
+chevron-up = { lucide = "chevron-up" }
+chevron-left = { lucide = "chevron-left" }
+select-arrows = { lucide = "chevrons-up-down" }
+check = { lucide = "check" }
+copy = { lucide = "copy" }
+paste = { lucide = "clipboard-paste" }
+cut = { lucide = "scissors" }
+pin = { lucide = "pin" }
+unpin = { lucide = "pin-off" }
+filter = { lucide = "list-filter" }
+sort = { lucide = "arrow-up-down" }
+view-grid = { lucide = "layout-grid" }
+view-list = { lucide = "list" }
+lock = { lucide = "lock" }
+unlock = { lucide = "lock-open" }
+visible = { lucide = "eye" }
+hidden = { lucide = "eye-off" }
+refresh = { lucide = "refresh-cw" }
+keyboard = { lucide = "keyboard" }
+help = { lucide = "circle-help" }
+maximize-panel = { lucide = "maximize-2" }
+restore-panel = { lucide = "minimize-2" }
+back = { lucide = "arrow-left" }
+forward = { lucide = "arrow-right" }
+up = { lucide = "arrow-up" }
+home = { lucide = "house" }
+favorite = { lucide = "star" }
+rename = { lucide = "pencil" }
+duplicate = { lucide = "copy-plus" }
+
+# Viewport tools
+select = { lucide = "mouse-pointer-2" }
+translate = { lucide = "move" }
+rotate = { lucide = "rotate-3d" }
+scale = { lucide = "scale-3d" }
+space-world = { lucide = "globe" }
+space-local = { custom = "space-local" }
+show-flags = { lucide = "layers" }
+viewport-cells = { lucide = "grid-2x2" }
+snap = { lucide = "magnet" }
+snap-angle = { lucide = "angle" }
+grid = { lucide = "grid-3x3" }
+frame-selection = { lucide = "scan" }
+camera-speed = { lucide = "gauge" }
+pan = { lucide = "hand" }
+orbit = { lucide = "orbit" }
+
+# Timeline and VFX nodes
+keyframe = { lucide = "diamond", fill = true }
+add-keyframe = { lucide = "diamond-plus" }
+record = { lucide = "circle", fill = true }
+skip-back = { lucide = "skip-back" }
+skip-forward = { lucide = "skip-forward" }
+loop = { lucide = "repeat" }
+vfx-spawn = { custom = "vfx-spawn" }
+vfx-shape = { custom = "vfx-shape" }
+vfx-collision = { custom = "vfx-collision" }
+vfx-output = { lucide = "aperture" }
+
+# Status
+success = { lucide = "circle-check" }
+warning = { lucide = "triangle-alert" }
+error = { lucide = "circle-x" }
+info = { lucide = "info" }
+debug = { lucide = "bug" }
+busy = { lucide = "hourglass" }
+connected = { lucide = "plug" }
+disconnected = { lucide = "unplug" }
+unsaved = { lucide = "dot", fill = true }

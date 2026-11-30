@@ -16,6 +16,7 @@ const methods = hostMethods({
     const app = {
       appId,
       mode,
+      role: "game",
       game: "game.ts",
       executor: "single",
       generation: 0,
@@ -44,6 +45,8 @@ test("a client's endpoint answers Host Methods itself and passes every other met
     seed: 0,
     executor: "single",
     threads: 1,
+    frame: expect.any(Number),
+    time: expect.any(Number),
   });
 });
 
@@ -112,7 +115,13 @@ test("host.create_app and host.rebuild_app take an executor: auto, single, paral
         },
         rebuildApp: ({ appId, executor }) => {
           rebuilt.push(executor);
-          const app = { appId, mode: "edit", game: "game.ts", executor: "single" } as const;
+          const app = {
+            appId,
+            mode: "edit",
+            role: "game",
+            game: "game.ts",
+            executor: "single",
+          } as const;
           return { ...app, generation: 1, instance: "rebuilt", status: "running" };
         },
       }).filter((m) => m.id === "host.rebuild_app"),
@@ -176,4 +185,112 @@ test("host.add_window and host.remove_window are control methods taking an appId
     });
   }
   expect(asked).toHaveLength(2);
+});
+
+test("host.create_app takes scene or sceneFrom, not both", async () => {
+  const client = createInspectionClient(serveHost(methods));
+  const before = created.length;
+  const both = { appId: "both", mode: "play", scene: "a.iscene", sceneFrom: "main" } as const;
+  await expect(client.call("host.create_app", both)).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "sceneFrom",
+  });
+  expect(created).toHaveLength(before);
+});
+
+test("host.window reads the native window, host.window_control and host.set_input_focus change it", async () => {
+  const asked: unknown[] = [];
+  const window = {
+    width: 800,
+    height: 600,
+    scaleFactor: 1,
+    maximized: false,
+    minimized: false,
+    focused: true,
+    inputFocus: { appId: "editor", window: "main" },
+  };
+  const native = hostMethods({
+    apps: () => [],
+    project: () => {
+      throw new IcicleError("icicle.bad_state", "No Project.");
+    },
+    window: () => window,
+    windowControl: (params) => {
+      asked.push(params);
+      return { done: true };
+    },
+    setInputFocus: (params) => {
+      asked.push(params);
+      return null;
+    },
+  });
+  const client = createInspectionClient(serveHost(native));
+  const described = (await client.call("rpc.discover")).methods.filter((m) =>
+    /^host\.(window|window_control|set_input_focus)$/.test(m.name),
+  );
+  expect(described.map((m) => [m.name, m["x-icicle-effect"]])).toEqual([
+    ["host.set_input_focus", "control"],
+    ["host.window", "read"],
+    ["host.window_control", "control"],
+  ]);
+  expect(await client.call("host.window")).toEqual(window);
+  const resize = { action: "resize", width: 640, height: 480 } as const;
+  expect(await client.call("host.window_control", resize)).toEqual({ done: true });
+  const rect = { x: 10, y: 20, width: 320, height: 240 };
+  const focus = { appId: "play", window: "main", rect };
+  expect(await client.call("host.set_input_focus", focus)).toBe(null);
+  expect(asked).toEqual([resize, focus]);
+  await expect(
+    client.call("host.window_control", { action: "fly" as never }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "action" });
+  await expect(
+    client.call("host.window_control", { action: "start_resize", edge: "up" as never }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "edge" });
+  const readOnly = createInspectionClient(serveHost(native, undefined, { readOnly: true }));
+  expect(await readOnly.call("host.window")).toEqual(window);
+  await expect(readOnly.call("host.window_control", { action: "close" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+});
+
+test("host.reveal shows a Project path in the system's file manager and host.pick_files asks the user for files; a read-only endpoint refuses both", async () => {
+  const asked: unknown[] = [];
+  const files = hostMethods({
+    apps: () => [],
+    project: () => {
+      throw new IcicleError("icicle.bad_state", "No Project.");
+    },
+    reveal: (params) => {
+      asked.push(params);
+      return null;
+    },
+    pickFiles: (params) => {
+      asked.push(params);
+      return { paths: ["/home/ada/crate.png"] };
+    },
+  });
+  const client = createInspectionClient(serveHost(files));
+  const described = (await client.call("rpc.discover")).methods.filter((m) =>
+    /^host\.(reveal|pick_files)$/.test(m.name),
+  );
+  expect(described.map((m) => [m.name, m["x-icicle-effect"]])).toEqual([
+    ["host.pick_files", "control"],
+    ["host.reveal", "control"],
+  ]);
+  expect(await client.call("host.reveal", { path: "assets/crate.png" })).toBe(null);
+  expect(await client.call("host.pick_files", { multiple: true })).toEqual({
+    paths: ["/home/ada/crate.png"],
+  });
+  expect(asked).toEqual([{ path: "assets/crate.png" }, { multiple: true }]);
+  await expect(client.call("host.pick_files", { folder: "yes" as never })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "folder",
+  });
+  const readOnly = createInspectionClient(serveHost(files, undefined, { readOnly: true }));
+  await expect(readOnly.call("host.reveal", { path: "" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+  // A Host without them leaves them out.
+  const none = await createInspectionClient(serveHost(methods)).call("rpc.discover");
+  expect(none.methods.map((m) => m.name)).not.toContain("host.reveal");
 });

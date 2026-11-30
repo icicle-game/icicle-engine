@@ -15,29 +15,6 @@ export interface HostImeState {
   readonly selection?: Optional<readonly [number, number]>;
 }
 
-export type HostFontFamily = "sans" | "mono";
-export type HostFontWeight = "normal" | "semibold" | "bold";
-
-/** Single-channel anti-aliased glyph bitmap and baseline metrics provided by a native Host. */
-export interface HostRasterizedGlyph {
-  readonly width: number;
-  readonly height: number;
-  readonly advance: number;
-  readonly bearingX: number;
-  readonly bearingY: number;
-  readonly ascent?: Optional<number>;
-  readonly descent?: Optional<number>;
-  readonly alpha: Uint8Array;
-}
-
-/** Optional Host-provided TrueType/OpenType glyph rasterizer (e.g. native FreeType on desktop). */
-export type HostGlyphRasterizer = (
-  codePoint: number,
-  fontSize: number,
-  family?: HostFontFamily,
-  weight?: HostFontWeight,
-) => Optional<HostRasterizedGlyph>;
-
 /** Normalized input event delivered from a Host (browser page bridge, SDL3 desktop or test). */
 export type HostInputEvent =
   | {
@@ -50,8 +27,15 @@ export type HostInputEvent =
       readonly button: number;
       readonly buttons: number;
       readonly modifiers: number;
+      /** Relative motion while the pointer is locked; `x, y` then stay at the lock point. */
+      readonly dx?: Optional<number>;
+      readonly dy?: Optional<number>;
     }
   | {
+      /**
+       * In wheel notches (lines), whatever the Host: positive `dy` turns the wheel away from the
+       * user, scrolling content toward its top; a trackpad gives fractions.
+       */
       readonly kind: "wheel";
       readonly window: string;
       readonly x: number;
@@ -82,6 +66,14 @@ export type HostInputEvent =
       readonly cursor?: Optional<number>;
     }
   | {
+      /** Files dropped from the system onto the window, at the point they landed. */
+      readonly kind: "drop";
+      readonly window: string;
+      readonly x: number;
+      readonly y: number;
+      readonly paths: readonly string[];
+    }
+  | {
       readonly kind: "focus";
       readonly window: string;
       readonly focused: boolean;
@@ -98,10 +90,85 @@ export interface HostInput {
   setImeState?(window: string, state: Nullable<HostImeState>): void;
   /** Requests a cursor shape (`default`, `pointer`, `text`, etc.) for `window`. */
   setCursor?(window: string, cursor: string): void;
+  /**
+   * Hides the cursor and reports relative pointer motion (`dx, dy`) for `window` while locked;
+   * unlocking shows the cursor again at the point where the lock began.
+   */
+  setPointerLock?(window: string, locked: boolean): void;
   /** Reads plain text from the Host clipboard when supported. */
   readClipboard?(): Promise<string>;
   /** Writes plain text to the Host clipboard when supported. */
   writeClipboard?(text: string): Promise<void>;
+}
+
+/**
+ * Tracks held keys and pointers per window so a Host can lift them when the window loses system
+ * focus (the OS stops sending their releases to an unfocused window).
+ */
+export function createHeldInputTracker(): {
+  /** Records `event`; false for a key or pointer `up` of something not held (drop it). */
+  track(event: HostInputEvent): boolean;
+  /** Returns a key `up` for every held key and a pointer `cancel` for every held pointer. */
+  release(window: string): HostInputEvent[];
+} {
+  const keys = new Map<string, Extract<HostInputEvent, { kind: "key" }>>();
+  const pointers = new Map<string, Extract<HostInputEvent, { kind: "pointer" }>>();
+  return {
+    track(event) {
+      if (event.kind === "key") {
+        const id = `${event.window}\0${event.code}`;
+        if (event.phase === "down") {
+          keys.set(id, event);
+          return true;
+        }
+        return keys.delete(id);
+      }
+      if (event.kind === "pointer") {
+        const id = `${event.window}\0${event.pointerId}`;
+        if (event.phase === "move") {
+          if (pointers.has(id)) pointers.set(id, event);
+          return true;
+        }
+        if (event.phase === "down") {
+          pointers.set(id, event);
+          return true;
+        }
+        if (event.phase === "cancel") {
+          pointers.delete(id);
+          return true;
+        }
+        if (!pointers.has(id)) return false;
+        if (event.buttons !== 0) pointers.set(id, event);
+        else pointers.delete(id);
+        return true;
+      }
+      return true;
+    },
+    release(window) {
+      const out: HostInputEvent[] = [];
+      for (const [id, e] of keys) {
+        if (e.window !== window) continue;
+        keys.delete(id);
+        out.push({ ...e, phase: "up", repeat: false, modifiers: 0 });
+      }
+      for (const [id, e] of pointers) {
+        if (e.window !== window) continue;
+        pointers.delete(id);
+        out.push({
+          kind: "pointer",
+          window,
+          phase: "cancel",
+          pointerId: e.pointerId,
+          x: e.x,
+          y: e.y,
+          button: e.button,
+          buttons: 0,
+          modifiers: 0,
+        });
+      }
+      return out;
+    },
+  };
 }
 
 /**
@@ -111,10 +178,12 @@ export function createHostInputQueue(): HostInput & {
   push(...events: readonly HostInputEvent[]): void;
   readonly imeStates: ReadonlyMap<string, Nullable<HostImeState>>;
   readonly cursors: ReadonlyMap<string, string>;
+  readonly pointerLocks: ReadonlyMap<string, boolean>;
 } {
   const queue: HostInputEvent[] = [];
   const imeStates = new Map<string, Nullable<HostImeState>>();
   const cursors = new Map<string, string>();
+  const pointerLocks = new Map<string, boolean>();
   return {
     push(...events) {
       queue.push(...events);
@@ -129,7 +198,11 @@ export function createHostInputQueue(): HostInput & {
     setCursor(window, cursor) {
       cursors.set(window, cursor);
     },
+    setPointerLock(window, locked) {
+      pointerLocks.set(window, locked);
+    },
     imeStates,
     cursors,
+    pointerLocks,
   };
 }

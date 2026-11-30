@@ -28,7 +28,7 @@ import { sortKey } from "../sprites/sort-key.ts";
 import { AssetResidency, meshMaterialSlot } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
 import type { MeshExtractTarget } from "./mesh-renderer.ts";
-import type { Rgba } from "./preview.ts";
+import { type Rgba, straightAlpha } from "./preview.ts";
 import { type Renderer, readPixels, renderingRenderer, renderSettled } from "./render-plugin.ts";
 import {
   Pool,
@@ -248,7 +248,8 @@ function queued<T>(studio: { queue: Promise<unknown> }, render: () => Promise<T>
 }
 
 /**
- * Renders `views` into a `size`-pixel square on a transparent background as View `view` sees it.
+ * Renders `views` into a `size`-pixel square on a transparent background as View `view` sees it,
+ * in straight alpha.
  * A frame requests its pipelines as it renders; once they settle, the next one draws with them.
  */
 async function shoot(
@@ -280,11 +281,11 @@ async function shoot(
   ];
   try {
     await renderSettled(session, () => studio.graph.render(studio.view.views));
-    return {
+    return straightAlpha({
       width: size,
       height: size,
       data: await readPixels(session, target, [0, 0, size, size]),
-    };
+    });
   } finally {
     target.destroy();
   }

@@ -538,7 +538,8 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   function hostApp(appId: string, app: Mounted): HostApp {
     const { mode, game, kind: executor, generation, instance, paused, lastError } = app;
     const status = paused ? "paused" : "running";
-    const listed = { appId, mode, game, executor, generation, instance, status } as const;
+    const role = "game";
+    const listed = { appId, mode, role, game, executor, generation, instance, status } as const;
     return { ...listed, ...(lastError !== undefined && { lastError }) };
   }
 
@@ -877,10 +878,16 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       if (!project) throw noProject();
       return project.manifest;
     },
-    async createApp({ appId, mode, scene, paused = false, executor }) {
+    async createApp({ appId, mode, scene, sceneFrom, paused = false, executor }) {
       if (!project) throw noProject();
       const { root, manifest, options } = project;
-      const loaded = scene === undefined ? undefined : await readScene(scene, root);
+      const source = sceneFrom === undefined ? undefined : apps.get(sceneFrom);
+      if (sceneFrom !== undefined && !source) throw unknownApp(sceneFrom);
+      const loaded = source
+        ? (await clientOf(source.worker).call("scene.save")).scene
+        : scene === undefined
+          ? undefined
+          : await readScene(scene, root);
       const url = String(new URL(manifest.game, root));
       await mountAs(
         url,

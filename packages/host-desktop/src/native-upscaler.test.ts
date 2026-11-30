@@ -23,6 +23,7 @@ function makeMockAddon(
       napiVersion: 9,
       platform: "win32",
       arch: "x64",
+      textLocale: "C.UTF-8",
       glfwLoaded: true,
       glfwVersion: "3.4.0",
       glfwPlatform: "win32",

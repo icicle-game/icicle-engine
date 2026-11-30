@@ -1,15 +1,17 @@
-import type {
-  Host,
-  HostImeState,
-  HostInput,
-  HostInputEvent,
-  HostWindowControls,
-  Nullable,
-  Optional,
-  PresentationTarget,
-  UpscalerKind,
+import {
+  createHeldInputTracker,
+  type Host,
+  type HostImeState,
+  type HostInput,
+  type HostInputEvent,
+  type HostWindowControls,
+  type Nullable,
+  type Optional,
+  type PresentationTarget,
+  type UpscalerKind,
 } from "@icicle-engine/core";
 import { type NodeHostOptions, nodeHost } from "@icicle-engine/host-node";
+import { systemFontFallback } from "./font-fallback.ts";
 import {
   type DesktopNativeAddon,
   loadDesktopNativeAddon,
@@ -18,7 +20,7 @@ import {
 } from "./native-addon.ts";
 import { createDesktopNativeUpscaler } from "./native-upscaler.ts";
 
-export interface DesktopHostOptions extends Omit<NodeHostOptions, "adapter"> {
+export interface DesktopHostOptions extends Omit<NodeHostOptions, "adapter" | "upscaler"> {
   /** Native GLFW window registry id; defaults to `"main"`. */
   readonly id?: Optional<string>;
   readonly title?: Optional<string>;
@@ -36,6 +38,11 @@ export interface DesktopHostOptions extends Omit<NodeHostOptions, "adapter"> {
   readonly upscaler?: Optional<"auto" | UpscalerKind>;
   /** Optional preloaded native addon instance. */
   readonly addon?: Optional<DesktopNativeAddon>;
+  /**
+   * Hears the OS ask to close the window, such as Alt+F4; the window then stays open until
+   * `windowControls.close`. Without it the request closes the window.
+   */
+  readonly onCloseRequest?: Optional<() => void>;
 }
 
 export interface DesktopWindowHandle {
@@ -148,6 +155,8 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
   let disposed = false;
   let backing: Optional<BackingTextureState>;
   const pendingEvents: HostInputEvent[] = [];
+  const held = createHeldInputTracker();
+  const lastPointer = new Map<string, readonly [number, number]>();
 
   const destroyBacking = (state: Optional<BackingTextureState>): void => {
     if (!state) return;
@@ -321,8 +330,10 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
       return { events: [], resized: [], closeRequested: [], quit: true };
     }
     const polled = addon.pollEvents();
-    if (polled.quit || polled.closeRequested.includes(nativeWindowId)) {
-      closeRequested = true;
+    if (polled.quit) closeRequested = true;
+    else if (!closeRequested && polled.closeRequested.includes(nativeWindowId)) {
+      if (options.onCloseRequest) options.onCloseRequest();
+      else closeRequested = true;
     }
     for (const r of polled.resized) {
       if (r.window === nativeWindowId) {
@@ -331,8 +342,17 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
         if (r.scaleFactor > 0) scaleFactor = r.scaleFactor;
       }
     }
-    for (const ev of polled.events) {
-      pendingEvents.push(ev.window === nativeWindowId ? { ...ev, window: "main" } : ev);
+    const app = (window: string) => (window === nativeWindowId ? "main" : window);
+    for (const native of polled.events) {
+      const ev = { ...native, window: app(native.window) };
+      if (ev.kind === "focus" && !ev.focused) pendingEvents.push(...held.release(ev.window));
+      if (ev.kind === "pointer") lastPointer.set(ev.window, [ev.x, ev.y]);
+      if (held.track(ev)) pendingEvents.push(ev);
+    }
+    // GLFW gives a drop no position; the pointer was last seen where the files landed.
+    for (const { window, paths } of polled.droppedFiles ?? []) {
+      const [x, y] = lastPointer.get(app(window)) ?? [0, 0];
+      pendingEvents.push({ kind: "drop", window: app(window), x, y, paths });
     }
     return polled;
   };
@@ -350,6 +370,10 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     setCursor(_window: string, cursor: string): void {
       if (disposed) return;
       addon.setCursor(nativeWindowId, cursor);
+    },
+    setPointerLock(_window: string, locked: boolean): void {
+      if (disposed) return;
+      addon.setPointerLock?.(nativeWindowId, locked);
     },
   };
 
@@ -395,18 +419,14 @@ export function createDesktopHost(options: DesktopHostOptions = {}): DesktopHost
     ...(base.files ? { files: base.files } : {}),
     ...(base.writeImage ? { writeImage: base.writeImage } : {}),
     ...(base.spawnTaskWorker ? { spawnTaskWorker: base.spawnTaskWorker } : {}),
+    ...(base.gpuBackend ? { gpuBackend: base.gpuBackend } : {}),
     get gpu(): GPU {
       return base.gpu as GPU;
     },
     presentationTargets,
     input,
     windowControls,
-    ...(addon.rasterizeGlyph
-      ? {
-          rasterizeGlyph: (codePoint, fontSize, family, weight) =>
-            addon.rasterizeGlyph?.(codePoint, fontSize, family, weight),
-        }
-      : {}),
+    fontFallback: systemFontFallback(),
     ...(upscaler ? { upscaler } : {}),
   };
 

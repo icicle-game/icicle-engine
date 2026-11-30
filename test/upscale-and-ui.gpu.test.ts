@@ -136,31 +136,27 @@ describe("end-to-end upscaling + 2D native HUD + 3D world-space UI", () => {
 
     // 2D native HUD: top-left crisp red badge + "OK" text, leaving screen center open for 3D UI raycast.
     const hudRoot: UiNode = {
-      id: "hudRoot",
-      kind: "box",
+      key: "hudRoot",
       style: { width: "100%", height: "100%" },
       children: [
         {
-          id: "hudBadge",
-          kind: "box",
+          key: "hudBadge",
           style: {
             position: "absolute",
             left: 4,
             top: 4,
             width: 28,
             height: 18,
-            backgroundColor: [0.95, 0.1, 0.1, 1],
+            background: [0.95, 0.1, 0.1, 1],
           },
         },
         {
-          id: "hudLabel",
-          kind: "text",
-          text: "OK",
+          key: "hudLabel",
+          text: { content: "OK", style: { family: "ui", size: 16, lineHeight: 22 } },
           style: {
             position: "absolute",
             left: 4,
             top: 72,
-            fontSize: 16,
             color: [1, 1, 1, 1],
           },
         },
@@ -170,35 +166,40 @@ describe("end-to-end upscaling + 2D native HUD + 3D world-space UI", () => {
     // 3D world-space UI: magenta button covering the panel center, switching to bright cyan on click.
     let worldClicks = 0;
     let worldWheel = 0;
-    const worldBtn: UiNode = {
-      id: "worldAction",
-      kind: "button",
+    const worldBtn = (): UiNode => ({
+      key: "worldAction",
+      role: "button",
+      // Without a transition the new color shows the next frame, so a lag is temporal ghosting.
+      transition: "none",
       style: {
         position: "absolute",
         left: 16,
         top: 12,
         width: 96,
         height: 72,
-        backgroundColor: [0.92, 0.1, 0.85, 1],
+        background: worldClicks > 0 ? [0.05, 0.9, 0.95, 1] : [0.92, 0.1, 0.85, 1],
       },
       onClick: () => {
         worldClicks++;
-        worldBtn.style = { ...worldBtn.style, backgroundColor: [0.05, 0.9, 0.95, 1] };
+        worldTree.invalidate();
       },
       onWheel: (ev) => {
         worldWheel += ev.dy;
       },
-    };
-    const worldRoot: UiNode = {
-      id: "worldRoot",
-      kind: "box",
-      style: { width: "100%", height: "100%", backgroundColor: [0.15, 0.15, 0.25, 1] },
-      children: [worldBtn],
-    };
+    });
+    const worldTree = new UiTree(
+      () => ({
+        key: "worldRoot",
+        style: { width: "100%", height: "100%", background: [0.15, 0.15, 0.25, 1] },
+        children: [worldBtn()],
+      }),
+      128,
+      96,
+    );
 
     const uiRuntime = app.world.resource(UiRuntime) as UiRuntime;
     uiRuntime.setWindowUi("main", new UiTree(hudRoot, width, height));
-    uiRuntime.setImageUi(0, new UiTree(worldRoot, 128, 96));
+    uiRuntime.setImageUi(0, worldTree);
     uiRuntime.registerWorldSurface("world-panel", {
       image: 0,
       entity: panelEntity,

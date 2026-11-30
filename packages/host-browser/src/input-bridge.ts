@@ -1,4 +1,5 @@
 import {
+  createHeldInputTracker,
   type HostImeState,
   type HostInputEvent,
   InputModifier,
@@ -19,15 +20,24 @@ export interface InputBridgeTextarea {
   remove(): void;
 }
 
+interface InputBridgeListenable {
+  addEventListener?(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+}
+
 /** Minimal DOM surface required from a presented canvas to capture pointer/wheel/key events. */
 export interface InputBridgeCanvas {
   readonly style?: Optional<Record<string, string>>;
   addEventListener?(type: string, listener: (event: unknown) => void): void;
   removeEventListener?(type: string, listener: (event: unknown) => void): void;
   getBoundingClientRect?(): { readonly left: number; readonly top: number };
+  requestPointerLock?(): unknown;
   readonly ownerDocument?: Optional<{
     createElement(tag: string): unknown;
     readonly body?: Optional<{ appendChild(node: InputBridgeTextarea): void }>;
+    readonly defaultView?: Optional<Nullable<InputBridgeListenable>>;
+    readonly pointerLockElement?: Optional<unknown>;
+    exitPointerLock?(): void;
   }>;
 }
 
@@ -57,6 +67,19 @@ function modifiersOf(event: DomModifierEvent): number {
   );
 }
 
+/** Pixels a browser scrolls for one wheel notch, and lines (Firefox's `deltaMode` 1). */
+const PIXELS_PER_NOTCH = 100;
+const LINES_PER_NOTCH = 3;
+
+/**
+ * A DOM wheel delta in the Host's notches: the DOM counts pixels, lines or pages toward the
+ * bottom, a notch is one wheel step toward the top.
+ */
+export function wheelNotches(delta: number, deltaMode: number): number {
+  const per = deltaMode === 1 ? LINES_PER_NOTCH : deltaMode === 2 ? 1 : PIXELS_PER_NOTCH;
+  return delta === 0 ? 0 : -delta / per;
+}
+
 /**
  * Attaches DOM pointer, wheel, keyboard, focus, cursor, and hidden-`<textarea>` IME bridging
  * between a Window's canvas on the page main thread and its App Worker.
@@ -72,6 +95,9 @@ export function attachCanvasInput(
   let disposed = false;
   let composing = false;
   let textarea: Nullable<InputBridgeTextarea> = null;
+  let lastPointer: readonly [number, number] = [0, 0];
+  let lockPoint: Nullable<readonly [number, number]> = null;
+  const held = createHeldInputTracker();
   const cleanups: (() => void)[] = [];
 
   const scheduleFlush =
@@ -91,13 +117,16 @@ export function attachCanvasInput(
     worker.postMessage({ kind: "input-events", events: batch });
   };
 
-  const enqueue = (event: HostInputEvent): void => {
+  const send = (event: HostInputEvent): void => {
     if (disposed) return;
     pending.push(event);
     if (!flushScheduled) {
       flushScheduled = true;
       scheduleFlush(flush);
     }
+  };
+  const enqueue = (event: HostInputEvent): void => {
+    if (held.track(event)) send(event);
   };
 
   const scaleFactor =
@@ -113,10 +142,7 @@ export function attachCanvasInput(
   };
 
   const listen = (
-    target: {
-      addEventListener?(type: string, listener: (e: unknown) => void): void;
-      removeEventListener?(type: string, listener: (e: unknown) => void): void;
-    },
+    target: InputBridgeListenable,
     type: string,
     handler: (event: Record<string, unknown>) => void,
   ): void => {
@@ -131,20 +157,38 @@ export function attachCanvasInput(
     e: Record<string, unknown>,
   ): void => {
     const [ox, oy] = canvasOrigin();
+    const locked = lockPoint !== null && canvas.ownerDocument?.pointerLockElement === canvas;
+    if (!locked) lastPointer = [Number(e.clientX ?? 0) - ox, Number(e.clientY ?? 0) - oy];
+    const [x, y] = locked && lockPoint ? lockPoint : lastPointer;
     enqueue({
       kind: "pointer",
       window: windowId,
       phase,
       pointerId: Number(e.pointerId ?? 1),
-      x: Number(e.clientX ?? 0) - ox,
-      y: Number(e.clientY ?? 0) - oy,
+      x,
+      y,
       button: Number(e.button ?? 0),
       buttons: Number(e.buttons ?? 0),
       modifiers: modifiersOf(e as DomModifierEvent),
+      ...(locked ? { dx: Number(e.movementX ?? 0), dy: Number(e.movementY ?? 0) } : {}),
     });
   };
 
+  const setPointerLock = (locked: boolean): void => {
+    const doc = canvas.ownerDocument;
+    if (locked) {
+      lockPoint = lastPointer;
+      // Refused locks (no user activation, unsupported) leave events without `dx, dy`.
+      Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
+      return;
+    }
+    lockPoint = null;
+    if (doc?.pointerLockElement === canvas) doc.exitPointerLock?.();
+  };
+
   const keyEvent = (phase: "down" | "up", e: Record<string, unknown>): void => {
+    // The input method consumed this key for its composition (keyCode 229 is "Process").
+    if (e.isComposing || e.keyCode === 229) return;
     enqueue({
       kind: "key",
       window: windowId,
@@ -167,15 +211,38 @@ export function attachCanvasInput(
       window: windowId,
       x: Number(e.clientX ?? 0) - ox,
       y: Number(e.clientY ?? 0) - oy,
-      dx: Number(e.deltaX ?? 0),
-      dy: Number(e.deltaY ?? 0),
+      dx: wheelNotches(Number(e.deltaX ?? 0), Number(e.deltaMode ?? 0)),
+      dy: wheelNotches(Number(e.deltaY ?? 0), Number(e.deltaMode ?? 0)),
       modifiers: modifiersOf(e as DomModifierEvent),
+    });
+  });
+  // A page takes a drop only when its dragover is cancelled.
+  listen(canvas, "dragover", (e) => (e.preventDefault as Optional<() => void>)?.());
+  listen(canvas, "drop", (e) => {
+    (e.preventDefault as Optional<() => void>)?.();
+    const files = (e.dataTransfer as Optional<{ files?: ArrayLike<{ name: string }> }>)?.files;
+    if (!files || files.length === 0) return;
+    const [ox, oy] = canvasOrigin();
+    send({
+      kind: "drop",
+      window: windowId,
+      x: Number(e.clientX ?? 0) - ox,
+      y: Number(e.clientY ?? 0) - oy,
+      // A page sees no file system paths, only the dropped files' names.
+      paths: Array.from(files, (f) => f.name),
     });
   });
   listen(canvas, "keydown", (e) => keyEvent("down", e));
   listen(canvas, "keyup", (e) => keyEvent("up", e));
   listen(canvas, "focus", () => enqueue({ kind: "focus", window: windowId, focused: true }));
   listen(canvas, "blur", () => enqueue({ kind: "focus", window: windowId, focused: false }));
+  const view = canvas.ownerDocument?.defaultView;
+  if (view) {
+    // The OS stops sending releases once the page window loses focus.
+    listen(view, "blur", () => {
+      for (const e of held.release(windowId)) send(e);
+    });
+  }
 
   const ensureTextarea = (): Nullable<InputBridgeTextarea> => {
     if (textarea !== null) return textarea;
@@ -255,6 +322,8 @@ export function attachCanvasInput(
       if (canvas.style) canvas.style.cursor = data.cursor;
     } else if (data.kind === "ime-state" && data.window === windowId) {
       applyImeState(data.state);
+    } else if (data.kind === "pointer-lock" && data.window === windowId) {
+      setPointerLock(data.locked);
     }
   };
   worker.addEventListener("message", onWorkerMessage);
@@ -264,6 +333,7 @@ export function attachCanvasInput(
     flush,
     dispose() {
       if (disposed) return;
+      setPointerLock(false);
       disposed = true;
       pending.length = 0;
       for (const cleanup of cleanups.splice(0)) cleanup();

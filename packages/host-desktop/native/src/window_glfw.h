@@ -54,6 +54,7 @@ struct HostInputEventData {
   double y = 0.0;
   double dx = 0.0;
   double dy = 0.0;
+  bool hasDelta = false;  // pointer events carry dx/dy while the pointer is locked
   int button = 0;
   int buttons = 0;
   int modifiers = 0;
@@ -126,6 +127,13 @@ bool focusDesktopWindow(const std::string& windowId);
 bool minimizeDesktopWindow(const std::string& windowId);
 bool toggleMaximizeDesktopWindow(const std::string& windowId);
 bool isDesktopWindowMaximized(const std::string& windowId);
+bool restoreDesktopWindow(const std::string& windowId);
+struct WindowState {
+  bool maximized = false;
+  bool minimized = false;
+  bool focused = false;
+};
+bool getDesktopWindowState(const std::string& windowId, WindowState& out);
 bool closeDesktopWindow(const std::string& windowId);
 bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode);
 std::string getDesktopClipboardText(const std::string& windowId);
@@ -133,6 +141,7 @@ bool setDesktopClipboardText(const std::string& windowId, const std::string& tex
 PollEventsResult pollDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
+bool setDesktopPointerLock(const std::string& windowId, bool locked);
 PresentResult presentDesktopFrame(const std::string& windowId, const PresentFrameInput& frame);
 
 }  // namespace icicle::desktop

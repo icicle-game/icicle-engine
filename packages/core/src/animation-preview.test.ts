@@ -633,6 +633,82 @@ test("animation.clip_keys gives each Animation Target's sorted Property Paths an
   });
 });
 
+test("animation.clip_channels gives each Channel's interpolation, key times and values in Target Id then Property Path order, and with at each one's value sampled there", async () => {
+  const { app, client } = await puppets("edit", { "keyed.clip": encodeAnimationClip(keyed) });
+  await client.call("asset.load", { ref: "icicle.animationClip:keyed.clip" });
+  await app.assets.settled();
+  app.step(0);
+  const read = await client.call("animation.clip_channels", {
+    clip: "icicle.animationClip:keyed.clip",
+    at: 0.5,
+  });
+  expect(read.clip).toBe("icicle.animationClip:keyed.clip");
+  expect(read.duration).toBe(3);
+  expect(read.targetPaths).toEqual({ [HIPS]: "Hips", [FACE]: "Hips/Face" });
+  const hips = read.channels.filter((c) => c.target === HIPS);
+  expect(hips).toEqual([
+    {
+      target: HIPS,
+      path: "rotation",
+      interpolation: "linear",
+      times: [0, 0.5, 2],
+      values: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      value: [0, 0, 0, 1],
+    },
+    {
+      target: HIPS,
+      path: "translation",
+      interpolation: "linear",
+      times: [0, 1, 2],
+      values: [0, 1, 0, 1, 1, 0, 2, 1, 0],
+      value: [0.5, 1, 0],
+    },
+  ]);
+  expect(read.channels.map((c) => c.target)).toEqual([HIPS, HIPS, FACE].sort((a, b) => a - b));
+  const face = read.channels.find((c) => c.target === FACE);
+  expect(face?.value?.[0]).toBe(0);
+  expect(face?.value?.[1]).toBeCloseTo(0.4 / 0.9, 6);
+  const unsampled = await client.call("animation.clip_channels", { clip: CLIP });
+  expect(unsampled.channels.every((c) => c.value === undefined)).toBe(true);
+});
+
+test("a .ianim file is an authored Animation Clip: asset.write keeps it as TOML, it plays and previews, and asset.preview swaps its keys in without writing", async () => {
+  const { app, client, source } = await puppets();
+  const ref = "icicle.animationClip:moves.ianim";
+  const json = {
+    duration: 2,
+    targetPaths: { [HIPS]: "Hips" },
+    channels: [{ target: HIPS, path: "translation", times: [0, 2], values: [0, 0, 0, 4, 0, 0] }],
+  };
+  await client.call("asset.write", { path: "moves.ianim", json });
+  const text = new TextDecoder().decode(await source.read("moves.ianim"));
+  expect(text).toMatch(/^duration = 2$/m);
+  expect(await client.call("asset.read", { path: "moves.ianim" })).toEqual({ json });
+  await client.call("asset.load", { ref });
+  await app.assets.settled();
+  app.step(0);
+  expect((await client.call("animation.clip_channels", { clip: ref })).channels).toEqual([
+    {
+      target: HIPS,
+      path: "translation",
+      interpolation: "linear",
+      times: [0, 2],
+      values: [0, 0, 0, 4, 0, 0],
+    },
+  ]);
+  await client.call("animation.preview", { entity: "a", clip: ref, time: 1 });
+  expect((await pose(client, "a")).translation).toEqual([2, 0, 0]);
+
+  const moved = { ...json, channels: [{ ...json.channels[0], times: [0, 1] }] };
+  await client.call("asset.preview", { ref, json: moved });
+  await app.assets.settled();
+  app.step(0);
+  expect((await client.call("animation.clip_channels", { clip: ref })).channels[0]?.times).toEqual([
+    0, 1,
+  ]);
+  expect(await client.call("asset.read", { path: "moves.ianim" })).toEqual({ json });
+});
+
 test("animation.clip_keys reads in Play Mode and on a read-only connection, and leaves out Target paths a clip does not record", async () => {
   const { app } = await puppets("play");
   const readOnly = createInspectionClient(serveInspection(app, { readOnly: true }));
@@ -674,6 +750,7 @@ test("rpc.discover lists the pose preview methods of icicle.animation, its state
   ).toEqual([
     ["animation.clear_preview", "write", "icicle.animation"],
     ["animation.clear_preview_for", "write", "icicle.animation"],
+    ["animation.clip_channels", "read", "icicle.animation"],
     ["animation.clip_keys", "read", "icicle.animation"],
     ["animation.preview", "write", "icicle.animation"],
     ["animation.preview_state", "read", "icicle.animation"],

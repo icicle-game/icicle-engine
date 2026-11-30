@@ -2,8 +2,23 @@
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "root": true,
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "includes": ["**", "!**/*.md", "!**/__snapshots__"] },
+  "files": {
+    "includes": ["**", "!**/*.md", "!**/__snapshots__", "!packages/ui/assets/icons"]
+  },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "plugins": [
+    {
+      "path": "./biome/editor-ui-text.grit",
+      "includes": [
+        "packages/*/src/**",
+        "!**/*.test.ts",
+        "!**/*.fixture.ts",
+        "!packages/editor/src/i18n/zh-CN/**",
+        "!packages/text/**",
+        "!packages/ui/src/editor-*.ts"
+      ]
+    }
+  ],
   "linter": {
     "rules": {
       "preset": "recommended",
@@ -13,7 +28,13 @@
         "noUndeclaredDependencies": {
           "level": "error",
           "options": {
-            "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**", "**/scripts/**"]
+            "devDependencies": [
+              "**/*.test.ts",
+              "**/*.fixture.ts",
+              "**/*.config.ts",
+              "**/test/**",
+              "**/scripts/**"
+            ]
           }
         }
       },
@@ -77,6 +98,38 @@
                 "paths": {
                   "@icicle-engine/core": "The MCP server reaches the App only through the Inspection Protocol: import @icicle-engine/core/protocol-client."
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/editor/src/**", "!**/*.test.ts", "!**/*.fixture.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@icicle-engine/core": {
+                    "message": "The Editor reaches other Apps only through the endpoint connect(appId) gives it; it never builds, loads, saves or serves an App itself.",
+                    "importNames": [
+                      "createApp",
+                      "loadScene",
+                      "saveScene",
+                      "serveInspection",
+                      "serveHost"
+                    ]
+                  }
+                },
+                "patterns": [
+                  {
+                    "group": ["@icicle-engine/host-*"],
+                    "message": "The Editor runs on any Host; only the App Host that starts it knows which."
+                  }
+                ]
               }
             }
           }

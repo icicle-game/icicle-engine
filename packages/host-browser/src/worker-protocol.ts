@@ -71,4 +71,5 @@ export type WorkerToPage =
     }
   | { readonly kind: "file-request"; readonly id: number; readonly request: FileRequest }
   | { readonly kind: "ime-state"; readonly window: string; readonly state: Nullable<HostImeState> }
-  | { readonly kind: "cursor"; readonly window: string; readonly cursor: string };
+  | { readonly kind: "cursor"; readonly window: string; readonly cursor: string }
+  | { readonly kind: "pointer-lock"; readonly window: string; readonly locked: boolean };

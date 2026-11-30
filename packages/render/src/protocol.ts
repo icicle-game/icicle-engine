@@ -71,12 +71,14 @@ interface ShapeStyle {
   readonly depthTest?: Optional<boolean>;
 }
 
-/** A line shape of Debug Draw, in world space. */
+/** A shape of Debug Draw, in world space: lines, or filled triangles. */
 export type DebugShape =
   | (ShapeStyle & {
       readonly kind: "polyline";
       readonly points: number[][];
       readonly closed?: Optional<boolean>;
+      /** Device pixels; 1 by default. */
+      readonly width?: Optional<number>;
     })
   | (ShapeStyle & {
       readonly kind: "arc";
@@ -85,6 +87,14 @@ export type DebugShape =
       readonly y: number[];
       readonly start?: Optional<number>;
       readonly end?: Optional<number>;
+      /** Device pixels; 1 by default. */
+      readonly width?: Optional<number>;
+    })
+  | (ShapeStyle & {
+      readonly kind: "mesh";
+      readonly positions: number[][];
+      /** Three per triangle into `positions`; without, every three positions make one. */
+      readonly indices?: Optional<number[]>;
     });
 
 /** A Window's Ground Grid. */
@@ -158,6 +168,21 @@ export interface ShadingModels {
 
 /** Frame Stats together with the active GPU Session's Capability Tier. */
 export type RenderFrameStats = FrameStats & { readonly tier: CapabilityTier };
+
+/** The GPU the App renders on, as `render.device_info` gives it. */
+export interface DeviceInfo {
+  /** The adapter's WebGPU `GPUAdapterInfo`; `fallback` is true for a software adapter. */
+  readonly adapter: {
+    readonly vendor: string;
+    readonly architecture: string;
+    readonly device: string;
+    readonly description: string;
+    readonly fallback: boolean;
+  };
+  /** The native graphics API, such as `vulkan`, `metal` or `d3d12`; `unknown` when the Host does not say. */
+  readonly backend: string;
+  readonly tier: CapabilityTier;
+}
 
 /** Result of `render.gpu_profiles`. */
 export interface GpuProfiles {
@@ -295,6 +320,18 @@ export interface WindowInfo {
   readonly presented: boolean;
   /** As `render.set_grid` last left it, its defaults filled in. */
   readonly grid: Nullable<GridSettings>;
+  /** As `render.set_upscaling` last left it for the Window, its defaults filled in. */
+  readonly upscaling: WindowUpscaling;
+}
+
+/** The upscaling `render.set_upscaling` requested for a Window; a View's `upscaler` is what resolved. */
+export interface WindowUpscaling {
+  readonly enabled: boolean;
+  readonly backend: "auto" | UpscalerKind;
+  readonly quality: UpscaleQuality;
+  /** Overrides `quality` when set. */
+  readonly renderScale?: Optional<number>;
+  readonly sharpness: number;
 }
 
 /** A world-space axis-aligned box. */
@@ -402,10 +439,27 @@ declare module "@icicle-engine/core/protocol-client" {
       params: { x: number; y: number; window?: Optional<string>; view?: Optional<string> };
       result: Nullable<Picked | StalePick>;
     };
+    "render.pick_rect": {
+      /** A rectangle of the Window, `main` by default, in its pixels. */
+      params: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        window?: Optional<string>;
+      };
+      /** Most pixels first; `stale` and `hint` when the World changed since the frame. */
+      result: {
+        entities: { entity: number; sceneId?: Optional<string> }[];
+        stale?: Optional<true>;
+        hint?: Optional<string>;
+      };
+    };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.shading_models": { params: Record<never, never>; result: ShadingModels };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.frame_stats": { params: Record<never, never>; result: RenderFrameStats };
+    "render.device_info": { params: Record<never, never>; result: DeviceInfo };
     "render.gpu_profiles": {
       params: { since?: Optional<number>; limit?: Optional<number> };
       result: GpuProfiles;
@@ -436,7 +490,14 @@ declare module "@icicle-engine/core/protocol-client" {
       result: Record<never, never>;
     };
     "render.set_highlight": {
-      params: { entities: number[]; color?: Optional<number[]>; windows?: Optional<string[]> };
+      /** `layer` is `selection` and `order` 0 by default. */
+      params: {
+        entities: EntityRef[];
+        layer?: Optional<string>;
+        order?: Optional<number>;
+        color?: Optional<number[]>;
+        windows?: Optional<string[]>;
+      };
       result: Record<never, never>;
     };
     "render.thumbnail": {

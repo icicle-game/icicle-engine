@@ -1,0 +1,359 @@
+import type { JsonObject } from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import { projectsEditor } from "./projects.fixture.ts";
+import type { EditorUiNode } from "./protocol.ts";
+import { middleEllipsis } from "./start-screen.ts";
+
+const names = (nodes: readonly EditorUiNode[], role: string) =>
+  nodes.filter((n) => n.role === role).map((n) => n.name);
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+const storedPaths = (held: Map<string, JsonObject>) =>
+  ((held.get("recent")?.projects ?? []) as { path: string }[]).map((p) => p.path);
+/** The rows of Recent Projects, by name, in order. */
+const rows = (nodes: readonly EditorUiNode[]) =>
+  nodes.filter((n) => n.role === "button" && /\/recent\/row-\d+$/.test(n.id)).map((n) => n.name);
+
+test("without a Project the window is the Start Screen: the header keeps the Main Menu, icicle, the Palette entry, Theme and Settings; New Project, Recent Projects and Open… show, with no recent projects yet", async () => {
+  const { nodes, state, tree } = await projectsEditor();
+  const all = await nodes();
+  const buttons = names(all, "button");
+  expect(buttons).toEqual(
+    expect.arrayContaining(["Main Menu", "Search commands", "Change Theme…", "Settings"]),
+  );
+  for (const gone of ["Play", "Pause", "Step", "Default"]) expect(buttons).not.toContain(gone);
+  expect(names(all, "group")).toEqual(
+    expect.arrayContaining(["icicle", "New Project", "Recent Projects", "No recent projects."]),
+  );
+  expect(buttons).toEqual(expect.arrayContaining(["3D", "2D", "Browse…", "Create", "Open…"]));
+  expect(tree.findKey("dock")).toBeUndefined();
+  expect(tree.findKey("status")).toBeUndefined();
+  expect(await state()).toMatchObject({ project: null, scene: null, recentProjects: [] });
+});
+
+test("the Start Screen has no Scene open, so Ctrl+N creates no Entity there; a Project's Scene takes it", async () => {
+  const { key, state, run, frames } = await projectsEditor();
+  await key("n", 2);
+  expect((await state()).toasts).toEqual([]);
+  expect((await state()).undo.canUndo).toBe(false);
+  await run("project.open", { path: "/work/my-game" });
+  await frames();
+  await key("n", 2);
+  expect((await state()).undo).toMatchObject({ canUndo: true, undoLabel: "Create Empty Entity" });
+});
+
+test("the Start Screen's columns are 880 wide in all, centered, 96 below the header", async () => {
+  const { find } = await projectsEditor();
+  const card = (await find("button", "3D")).rect;
+  expect(card).toMatchObject({ x: 360, width: 152, height: 112 });
+  expect((await find("button", "Open…")).rect.x + (await find("button", "Open…")).rect.width).toBe(
+    1244,
+  );
+  expect((await find("textbox", "Name")).rect).toMatchObject({ height: 24 });
+});
+
+test("project.open opens a Project in main, shows the Dock with its name in the header, and puts it first in recent.toml and editor.state", async () => {
+  const { run, state, find, calls, preferences, main, tree } = await projectsEditor();
+  await run("project.open", { path: "/work/other" });
+  await run("project.open", { path: "/work/my-game" });
+  expect(calls).toEqual(["/work/other", "/work/my-game"]);
+  expect(await main()?.call("world.hierarchy")).toBeDefined();
+  expect(tree.findKey("dock")).toBeDefined();
+  expect((await find("button", "my-game")).rect).toMatchObject({ x: 44, y: 6 });
+  const s = await state();
+  expect(s.project).toEqual({ path: "/work/my-game", name: "my-game" });
+  expect(s.scene).toEqual({ path: "scenes/main.iscene", dirty: false });
+  expect(s.recentProjects.map((p) => [p.path, p.name, p.exists])).toEqual([
+    ["/work/my-game", "my-game", true],
+    ["/work/other", "other", true],
+  ]);
+  expect(storedPaths(preferences.held)).toEqual(["/work/my-game", "/work/other"]);
+  const [first] = (preferences.held.get("recent")?.projects ?? []) as { opened: string }[];
+  const opened = first?.opened;
+  expect(Date.now() - Date.parse(opened as string)).toBeLessThan(60_000);
+});
+
+test("Recent Projects lists each with its path and when it was opened, newest first; one whose folder is gone shows Not found and Remove, which drops it from recent.toml", async () => {
+  const recent = {
+    projects: [
+      { path: "/work/my-game", opened: hoursAgo(2) },
+      { path: "/work/gone", opened: hoursAgo(30) },
+      { path: "/work/other", opened: "2026-11-12T12:00:00.000Z" },
+    ],
+  };
+  const { nodes, find, click, hover, state, preferences } = await projectsEditor(
+    {},
+    {},
+    { recent },
+  );
+  expect(rows(await nodes())).toEqual(["my-game", "gone", "other"]);
+  const all = await nodes();
+  for (const text of ["/work/my-game", "2h ago", "Nov 12, 2026", "Not found", "/work/gone"]) {
+    expect(
+      all.filter((n) => n.name === text),
+      text,
+    ).toHaveLength(1);
+  }
+  expect((await state()).recentProjects.map((p) => p.exists)).toEqual([true, false, true]);
+
+  // A row under the pointer shows Remove in place of when it was opened.
+  const removes = async (name: string) =>
+    (await find("button", name)).children?.filter((n) => n.name === "Remove").length;
+  expect(await removes("other")).toBe(0);
+  await hover(await find("button", "other"));
+  expect(await removes("other")).toBe(1);
+
+  const remove = (await find("button", "gone")).children?.find((n) => n.name === "Remove");
+  await click(remove as EditorUiNode);
+  expect((await state()).recentProjects.map((p) => p.path)).toEqual([
+    "/work/my-game",
+    "/work/other",
+  ]);
+  expect(storedPaths(preferences.held)).toEqual(["/work/my-game", "/work/other"]);
+});
+
+test("a path in the home folder shows from ~, and one too long for its row is cut in its middle", async () => {
+  const deep = `/home/me/${"nested/".repeat(12)}game`;
+  const recent = { projects: [{ path: deep, opened: hoursAgo(1) }] };
+  const { nodes } = await projectsEditor({}, {}, { recent });
+  const shown = (await nodes()).find((n) => n.id.endsWith("row-0/path"))?.name ?? "";
+  expect(shown).toMatch(/^~\/nested\/.*….*nested\/game$/);
+  expect(shown.length).toBeLessThan(deep.length);
+  expect(middleEllipsis("abcdefghij", 6, (s) => s.length)).toBe("ab…hij");
+  expect(middleEllipsis("abc", 6, (s) => s.length)).toBe("abc");
+});
+
+test("a click on a recent Project's row opens it", async () => {
+  const recent = { projects: [{ path: "/work/other", opened: hoursAgo(1) }] };
+  const { find, click, state } = await projectsEditor({}, {}, { recent });
+  await click(await find("button", "other"));
+  expect((await state()).project).toEqual({ path: "/work/other", name: "other" });
+});
+
+test("Create copies the picked template into Location / Name and opens it; a folder already there shows its error under the form", async () => {
+  const { find, click, type, state, disk, nodes } = await projectsEditor();
+  await click(await find("button", "2D"));
+  expect((await find("button", "2D")).states).toContain("selected");
+  // Location starts at home, as no Project was opened yet.
+  expect(disk.has("/home/me/my-game")).toBe(false);
+  await click(await find("textbox", "Name"));
+  await type("-2");
+  await click(await find("button", "Create"));
+  expect(disk.get("/home/me/my-game-2")?.template).toBe("2d");
+  expect((await state()).project).toEqual({ path: "/home/me/my-game-2", name: "my-game-2" });
+
+  const second = await projectsEditor();
+  await second
+    .run("project.new", { template: "3d", name: "notes", location: "/work" })
+    .catch(() => {});
+  expect((await second.state()).project).toBe(null);
+  expect(
+    (await second.nodes()).some((n) => n.name === "“notes” already exists in this folder."),
+  ).toBe(true);
+  expect(nodes).toBeDefined();
+});
+
+test("project.new from the Palette asks for the template, the name and the folder, and puts the new Project beside the last one opened", async () => {
+  const recent = { projects: [{ path: "/work/other", opened: hoursAgo(1) }] };
+  const { agent, state, frames, key, type, disk } = await projectsEditor({}, {}, { recent });
+  await agent.call("editor.run_command", { id: "project.new", interactive: true });
+  await frames();
+  expect((await state()).focus.popup).toBe("quick-pick");
+  await key("Enter");
+  await key("End");
+  await type("-3");
+  await key("Enter");
+  // The folder Quick Pick starts beside the last Project, its first item using that folder.
+  await key("Enter");
+  expect(disk.get("/work/my-game-3")?.template).toBe("3d");
+  expect((await state()).project?.path).toBe("/work/my-game-3");
+});
+
+test("project.open without args walks folders in a Quick Pick: a folder goes into it, Up One Folder back out, and the first item opens the folder shown", async () => {
+  const recent = { projects: [{ path: "/work/other", opened: hoursAgo(1) }] };
+  const { agent, frames, key, type, state, nodes } = await projectsEditor({}, {}, { recent });
+  await agent.call("editor.run_command", { id: "project.open", interactive: true });
+  await frames();
+  // Beside the last Project: Open “/work”, Up One Folder, then its folders.
+  const listed = (await nodes()).filter((n) => n.role === "listitem").map((n) => n.name);
+  expect(listed).toEqual(["Open “/work”", "Up One Folder", "my-game", "notes", "other"]);
+  await type("notes");
+  await key("Enter");
+  await key("ArrowDown");
+  await key("Enter");
+  await type("my-game");
+  await key("Enter");
+  await key("Enter");
+  expect((await state()).project?.path).toBe("/work/my-game");
+});
+
+test("on a Host with a file dialog, project.open without args asks for the folder in it instead", async () => {
+  const asked: unknown[] = [];
+  const { agent, frames, state } = await projectsEditor(
+    {},
+    {
+      "rpc.discover": () => ({
+        openrpc: "1.3.2",
+        info: { title: "icicle", version: "0.0.0" },
+        methods: [{ name: "host.pick_files", params: [], result: { name: "r", schema: {} } }],
+      }),
+      "host.pick_files": (params) => {
+        asked.push(params);
+        return { paths: ["/work/other"] };
+      },
+    },
+  );
+  await frames();
+  await agent.call("editor.run_command", { id: "project.open", interactive: true });
+  await frames();
+  expect(asked).toEqual([{ folder: true }]);
+  await expect.poll(async () => (await state()).project?.path).toBe("/work/other");
+});
+
+test("a folder that is no Project stays on the Start Screen and says so, as does one the Editor was started with", async () => {
+  const { run, state, nodes } = await projectsEditor();
+  await expect(run("project.open", { path: "/work/notes" })).rejects.toMatchObject({
+    kind: "editor.command_failed",
+  });
+  expect((await state()).project).toBe(null);
+  expect((await nodes()).some((n) => n.name === "“/work/notes” isn't a project.")).toBe(true);
+
+  const given = await projectsEditor({ notAProject: "/work/notes" });
+  expect((await given.nodes()).some((n) => n.name === "“/work/notes” isn't a project.")).toBe(true);
+});
+
+test("project.close drops main and goes back to the Start Screen; with unsaved changes it first asks Save, Don't Save or Cancel", async () => {
+  const { run, agent, state, frames, key, calls, main, nodes } = await projectsEditor({
+    open: "/work/my-game",
+  });
+  await run("entity.create-empty");
+  expect(
+    await agent.call("editor.run_command", { id: "project.close", interactive: true }),
+  ).toEqual({ result: { prompted: "quick-pick" } });
+  await frames();
+  expect(
+    (await nodes())
+      .filter((n) => n.role === "option" || n.id.includes("palette"))
+      .map((n) => n.name),
+  ).toEqual(expect.arrayContaining(["Save", "Don't Save", "Cancel"]));
+  await key("End");
+  await key("Enter");
+  expect((await state()).project).toEqual({ path: "/work/my-game", name: "my-game" });
+
+  await agent.call("editor.run_command", { id: "project.close", interactive: true });
+  await frames();
+  await key("ArrowDown");
+  await key("Enter");
+  expect(calls).toEqual(["close"]);
+  expect(main()).toBeUndefined();
+  expect(await state()).toMatchObject({ project: null, scene: null });
+  expect((await state()).recentProjects.map((p) => p.path)).toEqual(["/work/my-game"]);
+});
+
+test("closing the Project while playing stops Play, its Play App gone with the Project", async () => {
+  let playing = false;
+  const { run, state, frames } = await projectsEditor(
+    { open: "/work/my-game" },
+    {
+      "host.create_app": () => {
+        playing = true;
+        return {};
+      },
+      "app.info": () => {
+        if (!playing) throw new Error(`No App "play".`);
+        return { time: 0, frame: 0 };
+      },
+    },
+  );
+  await run("play.toggle");
+  expect((await state()).play).toBe("running");
+  playing = false;
+  await run("project.close");
+  await frames(12);
+  expect((await state()).play).toBe("stopped");
+});
+
+test("opening another Project brings its own Layout, open Hierarchy rows and recovery offer, and clears the Selection and Undo", async () => {
+  const { run, state, disk } = await projectsEditor({ open: "/work/my-game" });
+  const other = disk.get("/work/other");
+  if (!other) throw new Error("No /work/other on the fake disk.");
+  other.hierarchy.text = 'expanded = ["cube"]\n';
+  other.recovery.text = JSON.stringify({ format: "icicle.scene@1", components: {}, entities: [] });
+  await run("entity.create-empty");
+  await run("assets.select", { paths: ["scenes/main.iscene"] });
+  expect((await state()).undo.canUndo).toBe(true);
+  await run("project.open", { path: "/work/other" });
+  const s = await state();
+  expect(s.undo.canUndo).toBe(false);
+  expect(s.selection.entities).toEqual([]);
+  expect(s.assetSelection).toEqual([]);
+  expect(s.toasts.map((t) => t.actions)).toContainEqual([
+    "scene.restore-recovery",
+    "scene.discard-recovery",
+  ]);
+});
+
+test("the header's Project button lists Recent Projects, Open Project…, New Project…, Reveal in File Manager and Close Project; File › Recent Projects lists the others there too", async () => {
+  const recent = {
+    projects: [
+      { path: "/work/other", opened: hoursAgo(1) },
+      { path: "/work/gone", opened: hoursAgo(2) },
+    ],
+  };
+  const { find, click, nodes, run, frames } = await projectsEditor(
+    { open: "/work/my-game" },
+    {},
+    { recent },
+  );
+  const project = await find("button", "my-game");
+  expect(project.tooltip?.reason).toBeUndefined();
+  await click(project);
+  expect(names(await nodes(), "menuitem")).toEqual([
+    "Recent Projects",
+    "Open Project…",
+    "New Project…",
+    "Reveal in File Manager",
+    "Close Project",
+  ]);
+  await run("menu.open", { path: ["file", "recent-projects"] });
+  await frames(8);
+  expect(names(await nodes(), "menuitem")).toContain("other");
+  expect(names(await nodes(), "menuitem")).not.toContain("gone");
+});
+
+test("the window's Close button quits at once without changes; with them it asks first, and Cancel keeps the window", async () => {
+  const sent: JsonObject[] = [];
+  const host = {
+    "host.window": () => ({
+      width: 1600,
+      height: 900,
+      scaleFactor: 1,
+      maximized: false,
+      minimized: false,
+      focused: true,
+    }),
+    "host.window_control": (params: JsonObject) => {
+      sent.push(params);
+      return { done: true };
+    },
+  };
+  const { find, click, run, key, frames, state } = await projectsEditor(
+    { open: "/work/my-game" },
+    host,
+  );
+  await frames();
+  await run("entity.create-empty");
+  await click(await find("button", "Close"));
+  expect((await state()).focus.popup).toBe("quick-pick");
+  await key("Escape");
+  expect(sent).toEqual([]);
+  await click(await find("button", "Close"));
+  await key("ArrowDown");
+  await key("Enter");
+  expect(sent).toEqual([{ action: "close" }]);
+
+  sent.length = 0;
+  const clean = await projectsEditor({}, host);
+  await clean.frames();
+  await clean.click(await clean.find("button", "Close"));
+  expect(sent).toEqual([{ action: "close" }]);
+});

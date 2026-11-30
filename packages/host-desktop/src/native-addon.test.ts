@@ -19,7 +19,20 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     expect(version.glfwPlatform.length).toBeGreaterThan(0);
   });
 
-  test("manages a headless GLFW window lifecycle, title, resize, clipboard, IME, cursor, polling and presentation", () => {
+  test.runIf(process.platform === "linux")(
+    "under a C locale GLFW still starts with a UTF-8 character type, so input methods connect",
+    () => {
+      const script = `
+        const { loadDesktopNativeAddon } = await import(${JSON.stringify(new URL("./native-addon.ts", import.meta.url).href)});
+        process.stdout.write(loadDesktopNativeAddon().getVersion().textLocale);
+      `;
+      const env = { ...process.env, LC_ALL: "C", LANG: "C", LC_CTYPE: "C" };
+      const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env });
+      expect(String(out)).toMatch(/utf-?8/i);
+    },
+  );
+
+  test("manages a headless GLFW window lifecycle, title, resize, clipboard, IME, cursor, pointer lock, polling and presentation", () => {
     const addon = loadDesktopNativeAddon();
     const win = addon.createWindow({
       id: "test-main",
@@ -46,6 +59,15 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(metrics.width).toBe(800);
       expect(metrics.height).toBe(450);
 
+      expect(addon.getWindowState?.("test-main")).toEqual({
+        maximized: false,
+        minimized: false,
+        focused: expect.any(Boolean),
+      });
+      expect(addon.getWindowState?.("missing-window")).toBeUndefined();
+      expect(addon.restoreWindow?.("test-main")).toBe(true);
+      expect(addon.restoreWindow?.("missing-window")).toBe(false);
+
       expect(addon.setClipboardText?.("test-main", "icicle-glfw-clipboard")).toBe(true);
       expect(typeof addon.getClipboardText?.("test-main")).toBe("string");
 
@@ -62,6 +84,10 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(addon.setCursor("test-main", "text")).toBe(true);
       expect(addon.setCursor("test-main", "ew-resize")).toBe(true);
       expect(addon.setCursor("test-main", "default")).toBe(true);
+
+      expect(addon.setPointerLock?.("test-main", true)).toBe(true);
+      expect(addon.setPointerLock?.("test-main", false)).toBe(true);
+      expect(addon.setPointerLock?.("missing-window", true)).toBe(false);
 
       const poll = addon.pollEvents();
       expect(Array.isArray(poll.events)).toBe(true);
@@ -178,34 +204,6 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       else process.env.ICICLE_FSR3_SHA256 = prevSha;
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  test("rasterizes Latin, Monospace, and Simplified Chinese glyphs with FreeType grayscale anti-aliasing", () => {
-    const addon = loadDesktopNativeAddon();
-    const status = addon.getFontStatus?.();
-    expect(status?.available).toBe(true);
-    expect(status?.freetypeVersion).toMatch(/^\d+\.\d+\.\d+$/);
-
-    const latinA = addon.rasterizeGlyph?.("A".codePointAt(0) ?? 65, 16, "sans", "normal");
-    expect(latinA).toBeDefined();
-    expect(latinA?.width).toBeGreaterThan(5);
-    expect(latinA?.height).toBeGreaterThan(8);
-    expect(latinA?.ascent).toBeGreaterThan(8);
-    // Genuine anti-aliased FreeType output contains intermediate grayscale coverage values (0 < a < 255).
-    const hasLatinAA = Array.from(latinA?.alpha ?? []).some((v) => v > 0 && v < 255);
-    expect(hasLatinAA).toBe(true);
-
-    const mono0 = addon.rasterizeGlyph?.("0".codePointAt(0) ?? 48, 14, "mono", "normal");
-    expect(mono0).toBeDefined();
-    expect(mono0?.width).toBeGreaterThan(4);
-
-    // Simplified Chinese glyph from Noto Sans CJK SC / OS CJK fallback.
-    const cjk = addon.rasterizeGlyph?.("层".codePointAt(0) ?? 0x5c42, 16, "sans", "normal");
-    expect(cjk).toBeDefined();
-    expect(cjk?.width).toBeGreaterThan(8);
-    expect(cjk?.height).toBeGreaterThan(8);
-    const hasCjkAA = Array.from(cjk?.alpha ?? []).some((v) => v > 0 && v < 255);
-    expect(hasCjkAA).toBe(true);
   });
 
   test("probes Vulkan physical devices and hardware capabilities", () => {

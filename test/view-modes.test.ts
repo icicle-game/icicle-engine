@@ -1,7 +1,7 @@
 import { viewModes } from "@icicle-engine/render";
-import { editorViewModes } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
+import { VIEW_MODES } from "../packages/editor/src/viewport/viewport.ts";
 
 test("the Editor offers the View Modes render.set_view_mode takes, in the same order", () => {
-  expect(editorViewModes).toEqual(viewModes);
+  expect(Object.keys(VIEW_MODES)).toEqual(viewModes);
 });

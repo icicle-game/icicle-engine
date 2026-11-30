@@ -94,7 +94,7 @@ test("examples/ui-upscale renders native 2D HUD + 3D world UI over wgsl-fsr, rej
   expect(main3d?.renderSize?.[0]).toBeLessThan(width);
 
   const entryOf = (tree: NonNullable<typeof hudTree>, id: string) =>
-    tree.paintList.find((e) => e.node.id === id);
+    tree.paintList.find((e) => e.key === id);
 
   // Click the in-engine 2D HUD "XeSS" button: must NOT fall back, and must show the HUD error banner.
   if (!hudTree || !worldTree) return;
@@ -113,7 +113,7 @@ test("examples/ui-upscale renders native 2D HUD + 3D world UI over wgsl-fsr, rej
   const errEntry = entryOf(hudTree, "hud-error");
   expect(errEntry).toBeDefined();
   expect(errEntry?.node.visible).toBe(true);
-  expect(errEntry?.node.text).toContain("xess");
+  expect(errEntry?.node.text?.content).toContain("xess");
 
   // Click the 2D HUD "FSR1" button: switches cleanly and clears the error banner.
   const fsr1Entry = entryOf(hudTree, "btn-backend-wgsl-fsr1");
@@ -131,7 +131,7 @@ test("examples/ui-upscale renders native 2D HUD + 3D world UI over wgsl-fsr, rej
   clickAt(width / 2, height * 0.62);
   app.step(1 / 60);
   worldTree.layout();
-  expect(entryOf(worldTree, "world-counter")?.node.text).toBe("3D PANEL CLICKS: 1");
+  expect(entryOf(worldTree, "world-counter")?.node.text?.content).toBe("3D PANEL CLICKS: 1");
 
   const shot = await client.call("render.screenshot", { path: "ui-upscale.png" });
   expect(shot.likelyBlank).toBe(false);

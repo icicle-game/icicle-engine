@@ -26,6 +26,7 @@ export {
   AssetEvent,
   type AssetHandle,
   type AssetInfo,
+  type AssetJobs,
   type AssetKind,
   AssetKindKind,
   type AssetManifest,
@@ -178,14 +179,11 @@ export {
   MaterialMapperKind,
 } from "./importer.ts";
 export {
+  createHeldInputTracker,
   createHostInputQueue,
-  type HostFontFamily,
-  type HostFontWeight,
-  type HostGlyphRasterizer,
   type HostImeState,
   type HostInput,
   type HostInputEvent,
-  type HostRasterizedGlyph,
   InputModifier,
 } from "./input.ts";
 export {
@@ -223,6 +221,7 @@ export {
   definePluginGroup,
   type Host,
   type HostFiles,
+  type HostFontFile,
   type HostWindowControls,
   type HostWindowResizeEdge,
   importPlugin,
@@ -236,6 +235,7 @@ export {
   type SystemPlacement,
   type TaskPort,
   type TaskWorker,
+  type WindowTextures,
 } from "./plugin.ts";
 export {
   noProjectManifestHint,
@@ -260,6 +260,7 @@ export {
   type HostApp,
   type HostAppsChanged,
   type HostExecutor,
+  type HostWindowState,
   IcicleError,
   type IcicleErrorDetails,
   type InspectionClient,

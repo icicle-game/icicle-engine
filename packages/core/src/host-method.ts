@@ -5,6 +5,7 @@ import {
   createInspectionClient,
   type HostApp,
   type HostExecutor,
+  type HostWindowState,
   IcicleError,
   type InspectionMethods,
   type OpenRpcDocument,
@@ -47,6 +48,12 @@ export interface HostHandlers {
   readonly rebuildApp?: Call<"host.rebuild_app">;
   readonly addWindow?: Call<"host.add_window">;
   readonly removeWindow?: Call<"host.remove_window">;
+  readonly window?: Call<"host.window">;
+  readonly windowControl?: Call<"host.window_control">;
+  readonly setInputFocus?: Call<"host.set_input_focus">;
+  readonly importFiles?: Call<"host.import_files">;
+  readonly reveal?: Call<"host.reveal">;
+  readonly pickFiles?: Call<"host.pick_files">;
 }
 
 const hostApp = schema.raw<HostApp>({
@@ -54,6 +61,7 @@ const hostApp = schema.raw<HostApp>({
   properties: {
     appId: { type: "string" },
     mode: { enum: ["edit", "play"] },
+    role: { enum: ["game", "editor"] },
     game: { type: "string" },
     executor: { type: "string" },
     generation: { type: "integer" },
@@ -61,7 +69,7 @@ const hostApp = schema.raw<HostApp>({
     status: { enum: ["running", "paused"] },
     lastError: { type: "string" },
   },
-  required: ["appId", "mode", "game", "executor", "generation", "instance", "status"],
+  required: ["appId", "mode", "role", "game", "executor", "generation", "instance", "status"],
 });
 const appId = schema.object({ appId: schema.string() });
 const appWindow = schema.object({ appId: schema.string(), window: schema.string() });
@@ -76,11 +84,12 @@ const executor = schema.optional(
 /** The standard Host Methods, with the Host's `handlers`. */
 export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
   const { apps, project, createApp, disposeApp, rebuildApp, addWindow, removeWindow } = handlers;
+  const { window, windowControl, setInputFocus, importFiles, reveal, pickFiles } = handlers;
   const methods: AnyHostMethod[] = [
     hostMethod({
       id: "host.apps",
       summary:
-        "Lists the Host's Apps: mode, Game module, generation, the Instance Id of the current build (as its app.info gives it) and status.",
+        "Lists the Host's Apps: mode, role (game, or editor for the Editor App), Game module, generation, the Instance Id of the current build (as its app.info gives it) and status.",
       effect: "read",
       params: schema.object({}),
       result: schema.raw<readonly HostApp[]>({ type: "array", items: hostApp.json }),
@@ -100,17 +109,25 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.create_app",
         summary:
-          "Builds and starts an App from the Project's Game module, then loads `scene`, a Project path. `executor` is auto, single, parallel, or {module, export}, a third-party ExecutorFactory whose module is a Project path.",
+          "Builds and starts an App from the Project's Game module, then loads `scene`, a Project path, or the World of the App `sceneFrom`, saved in memory and never written to a file; not both. `executor` is auto, single, parallel, or {module, export}, a third-party ExecutorFactory whose module is a Project path.",
         effect: "control",
         params: schema.object({
           appId: schema.string(),
           mode: schema.enum("edit", "play"),
           scene: schema.optional(schema.string()),
+          sceneFrom: schema.optional(schema.string()),
           paused: schema.optional(schema.boolean()),
           executor,
         }),
         result: hostApp,
-        handle: createApp,
+        handle(params) {
+          if (params.scene !== undefined && params.sceneFrom !== undefined) {
+            throw new IcicleError("icicle.invalid_params", "Give scene or sceneFrom, not both.", {
+              path: "sceneFrom",
+            });
+          }
+          return createApp(params);
+        },
       }),
     );
   }
@@ -162,6 +179,117 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
         params: appWindow,
         result: none,
         handle: removeWindow,
+      }),
+    );
+  }
+  if (window) {
+    methods.push(
+      hostMethod({
+        id: "host.window",
+        summary:
+          "Gives the native window's size in logical pixels, scale factor, whether it is maximized, minimized and focused, and inputFocus, the App Window its keyboard and pointer go to.",
+        effect: "read",
+        params: schema.object({}),
+        result: schema.raw<HostWindowState>({ type: "object" }),
+        handle: window,
+      }),
+    );
+  }
+  if (windowControl) {
+    methods.push(
+      hostMethod({
+        id: "host.window_control",
+        summary:
+          "Minimizes, maximizes, restores or closes the native window, or resizes it to width and height in logical pixels. start_move and start_resize (with edge) begin an OS move or resize and are done only while a pointer button is held; otherwise done is false.",
+        effect: "control",
+        params: schema.object({
+          action: schema.enum(
+            "minimize",
+            "maximize",
+            "restore",
+            "close",
+            "resize",
+            "start_move",
+            "start_resize",
+          ),
+          width: schema.optional(schema.integer()),
+          height: schema.optional(schema.integer()),
+          edge: schema.optional(schema.enum("n", "s", "e", "w", "ne", "nw", "se", "sw")),
+        }),
+        result: schema.object({ done: schema.boolean() }),
+        handle: windowControl,
+      }),
+    );
+  }
+  if (setInputFocus) {
+    methods.push(
+      hostMethod({
+        id: "host.set_input_focus",
+        summary:
+          "Hands the native window's keyboard and pointer to Window `window` of App `appId`, with pointer coordinates mapped from `rect`, where the Window shows in the native window in logical pixels. A pointer press outside `rect`, the Host's reserved Shift+F1, or disposing the App hands them back to the App that presents the native window.",
+        effect: "control",
+        params: schema.object({
+          appId: schema.string(),
+          window: schema.string(),
+          rect: schema.optional(
+            schema.object({
+              x: schema.number(),
+              y: schema.number(),
+              width: schema.number(),
+              height: schema.number(),
+            }),
+          ),
+        }),
+        result: none,
+        handle: setInputFocus,
+      }),
+    );
+  }
+  if (importFiles) {
+    methods.push(
+      hostMethod({
+        id: "host.import_files",
+        summary:
+          "Copies the files at absolute paths into folder, a path relative to the Project's asset root ('' for the root itself), naming a copy whose name is taken name-2, name-3 and so on; the asset watcher then imports them. imported gives each copy's Asset Path, failed each file it could not copy and why.",
+        effect: "control",
+        params: schema.object({ paths: schema.array(schema.string()), folder: schema.string() }),
+        result: schema.object({
+          imported: schema.array(schema.object({ source: schema.string(), path: schema.string() })),
+          failed: schema.array(schema.object({ source: schema.string(), error: schema.string() })),
+        }),
+        handle: importFiles,
+      }),
+    );
+  }
+  if (reveal) {
+    methods.push(
+      hostMethod({
+        id: "host.reveal",
+        summary:
+          "Shows the file or directory at path, relative to root ('' for the root itself), in the system's file manager on the Host's screen, selected in its folder where the file manager can. root is the Project root by default, or themes, the folder of the user's Editor Theme files, made if missing; no other folder can be shown.",
+        effect: "control",
+        params: schema.object({
+          path: schema.string(),
+          root: schema.optional(schema.enum("project", "themes")),
+        }),
+        result: none,
+        handle: reveal,
+      }),
+    );
+  }
+  if (pickFiles) {
+    methods.push(
+      hostMethod({
+        id: "host.pick_files",
+        summary:
+          "Opens the system's file dialog on the Host's screen and waits for the user: paths are the absolute paths of the files they picked (several with multiple), or of one folder with folder true, and none when they cancel.",
+        effect: "control",
+        params: schema.object({
+          folder: schema.optional(schema.boolean()),
+          multiple: schema.optional(schema.boolean()),
+        }),
+        result: schema.object({ paths: schema.array(schema.string()) }),
+        handle: pickFiles,
       }),
     );
   }

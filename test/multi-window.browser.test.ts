@@ -87,7 +87,14 @@ test("host.add_window gives the App a canvas per Window: four Views on four canv
     await edit.call("render.set_view_override", { window, override: from(i * 0.4) });
   }
   expect((await edit.call("render.view_info", {})).windows).toEqual(
-    all.map((id) => ({ id, size: [32, 24], enabled: true, presented: true, grid: null })),
+    all.map((id) => ({
+      id,
+      size: [32, 24],
+      enabled: true,
+      presented: true,
+      grid: null,
+      upscaling: { enabled: false, backend: "auto", quality: "quality", sharpness: 0 },
+    })),
   );
   await expect
     .poll(

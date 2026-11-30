@@ -2,7 +2,7 @@
 
 本 ADR 部分取代 ADR-0036：它的“持久化”“一个窗口”两条，以及 Considered Options 里“现在就支持弹出窗口”一条，以本文为准。
 
-主题、键位、命名布局跟人走，不跟 Project 走，存在 OS 用户配置目录的 `icicle/editor/` 下：`settings.toml`（`theme = "system" | "dark" | "light"`，默认 dark；以及语言等其他设置）、`keymap.toml`（`[bindings]` 里按 Editor Command id 整条替换默认组合键，空数组即解绑）、`layouts.toml`（`[[layouts]]`，每项是一个带 `name` 的 Layout 文件内容）。目录是 `ICICLE_CONFIG_DIR`，否则 Linux 取 `${XDG_CONFIG_HOME:-~/.config}/icicle`，Windows 取 `%APPDATA%\icicle`，macOS 取 `~/Library/Application Support/icicle`。当前 Layout 仍按 Project 存在本机，文件改为 `.icicle/editor/layout.toml`，`LAYOUT_VERSION = 2`，保留 `popoutGroups`。
+主题、键位、命名布局跟人走，不跟 Project 走，存在 OS 用户配置目录的 `icicle/editor/` 下：`settings.toml`（`theme = "system" | "dark" | "light"`，默认 dark；以及语言等其他设置；视口默认值在 `[viewport]` 表，见 ADR-0060）、`keymap.toml`（`[bindings]` 里按 Editor Command id 整条替换默认组合键，空数组即解绑）、`layouts.toml`（`[[layouts]]`，每项是一个带 `name` 的 Layout 文件内容）。目录是 `ICICLE_CONFIG_DIR`，否则 Linux 取 `${XDG_CONFIG_HOME:-~/.config}/icicle`，Windows 取 `%APPDATA%\icicle`，macOS 取 `~/Library/Application Support/icicle`。当前 Layout 仍按 Project 存在本机，文件改为 `.icicle/editor/layout.toml`，`LAYOUT_VERSION = 2`，保留 `popoutGroups`。
 
 - **读写**：Editor 的 dev server 插件 `editorPage()` 提供 `GET/PUT /__icicle/editor/user/<name>`，只认上面三个文件名，拒绝别的 origin，写入用临时文件加 rename。页面启动代码把它注入成 `UserFileStore`。Editor 每次写都先重读，只改一项再写回；文件解析失败时只读不写。Electron 主进程仍然不读写文件，只按主题设 `nativeTheme.themeSource`。这些是 Editor 自己的界面偏好，不经 Inspection Protocol；agent 直接编辑这些文件，重启 Editor 后生效。
 - **格式**：TOML，用 smol-toml 的 `parse` / `stringify`。这些文件不进版本库，不需要引擎的规范发射器（ADR-0046）；写回不保留注释。

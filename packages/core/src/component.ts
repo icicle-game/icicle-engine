@@ -61,6 +61,10 @@ export interface Field<V> extends FieldSpec<V> {
   slider(range: SliderRange): Field<V>;
   /** Field Hint: marks a 3- or 4-element `f32` vector as linear or sRGB RGB/RGBA color. */
   color(this: Field<Tuple<number, 3>> | Field<Tuple<number, 4>>, options?: ColorOptions): Field<V>;
+  /** Field Hint: the unit an editor shows the value in, such as `m`; a vector's items share it. */
+  unit(symbol: string): Field<V>;
+  /** Field Hint: the name an editor shows instead of the field's key, as the JSON Schema `title`. */
+  label(text: string): Field<V>;
 }
 
 export type Fields = Readonly<Record<string, Field<unknown>>>;
@@ -244,12 +248,22 @@ function fieldColor<V>(this: Field<V>, options: ColorOptions = {}): Field<V> {
   return createField({ ...this, json: withMeta(this.json, { color: { space, premultiplied } }) });
 }
 
+function fieldUnit<V>(this: Field<V>, unit: string): Field<V> {
+  return createField({ ...this, json: withMeta(this.json, { unit }) });
+}
+
+function fieldLabel<V>(this: Field<V>, text: string): Field<V> {
+  return createField({ ...this, json: { ...this.json, title: text } });
+}
+
 const fieldMethods = {
+  label: fieldLabel,
   default: fieldDefault,
   animatable: fieldAnimatable,
   bounds: fieldBounds,
   slider: fieldSlider,
   color: fieldColor,
+  unit: fieldUnit,
 };
 
 /** Wraps a raw `FieldSpec` with shared immutable modifier methods (zero per-field closure cost). */

@@ -9,15 +9,17 @@ const allowedEdges: Record<string, readonly string[]> = {
   core: ["types"],
   gpu: ["types"],
   render: ["core", "gpu"],
-  ui: ["core", "gpu", "render"],
+  ui: ["core", "gpu", "render", "text"],
+  editor: ["core", "ui"],
+  text: ["core"],
   physics: ["core"],
   "physics-jolt": ["core", "physics"],
   importers: ["core", "render"],
   "host-browser": ["core"],
   "host-node": ["core", "node-io"],
-  "host-desktop": ["core", "host-node", "node-io"],
+  "host-desktop": ["core", "host-node", "node-io", "text"],
   "node-io": ["core"],
-  cli: ["core", "host-node", "host-desktop", "node-io", "ui"],
+  cli: ["core", "editor", "host-node", "host-desktop", "node-io", "ui"],
   mcp: ["core", "host-node"],
   vite: ["core", "node-io"],
 };
@@ -150,4 +152,24 @@ test("no workspace package depends on legacy Electron, SolidJS, or DOM docking l
       .map((dep) => `${w.kind}/${w.dir} depends on retired package ${dep}`),
   );
   expect(problems).toEqual([]);
+});
+
+test("the Editor lives only in packages/editor: packages/ui has no Editor module or Editor widget set and never imports it", () => {
+  const uiSrc = resolve(root, "packages/ui/src");
+  const files = readdirSync(uiSrc, { recursive: true, encoding: "utf8" });
+  const problems = [
+    ...files
+      .filter((f) => /(^|\/)(editor-|dock\.|pie-session\.|widgets\.)/.test(f))
+      .map((f) => `packages/ui/src/${f} is an Editor module; the Editor lives in packages/editor`),
+    ...files
+      .filter((f) => f.endsWith(".ts"))
+      .filter((f) => readFileSync(resolve(uiSrc, f), "utf8").includes(`${scope}editor`))
+      .map((f) => `packages/ui/src/${f} imports ${scope}editor`),
+  ];
+  expect(problems).toEqual([]);
+});
+
+test("@icicle-engine/ui exports no Editor", async () => {
+  const exported = Object.keys(await import("@icicle-engine/ui"));
+  expect(exported.filter((name) => /editor|dock|gizmo|pie/i.test(name))).toEqual([]);
 });

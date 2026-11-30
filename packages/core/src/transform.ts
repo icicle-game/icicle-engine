@@ -44,7 +44,7 @@ export interface Transform {
 export const Transform: ComponentOf<Transform> = defineComponent(
   "icicle.Transform",
   {
-    translation: vec3f.animatable(),
+    translation: vec3f.animatable().unit("m").label("Position"),
     rotation: vec4f.default(identityRotation).animatable("rotation"),
     scale: vec3f.default(unitScale).animatable(),
   },

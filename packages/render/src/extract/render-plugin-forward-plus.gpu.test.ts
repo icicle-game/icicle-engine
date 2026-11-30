@@ -123,6 +123,25 @@ test("render.pick on a forward+ frame returns the Entity whose Instance Pool slo
   await app.dispose();
 });
 
+test("render.pick_rect on a forward+ frame lists the Entities the prepass wrote in the rectangle", async () => {
+  const { app, crate, barrel, render, client } = await start();
+  // A small square in front of the crate's middle.
+  app.world.insert(barrel, Transform, { translation: [0, 0, 1], scale: [0.2, 0.2, 0.2] });
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  const rect = (x: number, width: number) =>
+    client.call("render.pick_rect", { window: "main", x, y: 0, width, height: 8 });
+  expect(await rect(0, 8)).toEqual({
+    entities: [
+      { entity: crate, sceneId: "crate" },
+      { entity: barrel, sceneId: "barrel" },
+    ],
+  });
+  expect(await rect(0, 1)).toEqual({ entities: [] });
+  await app.dispose();
+});
+
 /** Each square laid flat at y = 0 facing up, 1 m across, seen from 2 m up and 5 m back on +Z. */
 async function flat() {
   const scene = await start(9);

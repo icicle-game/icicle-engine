@@ -359,8 +359,9 @@ async function start({
   return { app, client, written };
 }
 
-// Hardware GPUs may round a channel one level the other way (25.5 → 25); software renders exactly.
-const exact = { threshold: process.env.ICICLE_GPU === "hardware" ? 1 / 255 : 0, ratio: 0 };
+// Hardware GPUs may round a channel one level the other way (25.5 → 25), which dividing by a low
+// edge alpha (17 of 255) makes up to three levels; software renders exactly.
+const exact = { threshold: process.env.ICICLE_GPU === "hardware" ? 3 / 255 : 0, ratio: 0 };
 const golden = (name: string) => fileURLToPath(new URL(`golden/${name}.png`, import.meta.url));
 const pixel = ({ width, data }: RgbaImage, x: number, y: number) => [
   ...data.subarray(4 * (y * width + x), 4 * (y * width + x + 1)),
@@ -380,7 +381,7 @@ test("a Path2d-only App frames a Scene's textured and shaded Sprites in its Thum
     const image = written.get(path) as RgbaImage;
     expect(pixel(image, 10, 32)).toEqual(blue);
     expect(pixel(image, 30, 32)).toEqual([188, 0, 0, 255]);
-    expect(pixel(image, 55, 32)).toEqual([212, 155, 0, 168]);
+    expect(pixel(image, 55, 32)).toEqual([255, 187, 0, 168]);
     expect(pixel(image, 32, 10)).toEqual([0, 0, 0, 0]);
     expect((await expectGolden(image, golden("thumbnail-scene-2d"), exact)).status).toBe("match");
 

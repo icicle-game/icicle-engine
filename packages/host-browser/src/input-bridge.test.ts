@@ -4,6 +4,7 @@ import {
   attachCanvasInput,
   type InputBridgeCanvas,
   type InputBridgeTextarea,
+  wheelNotches,
 } from "./input-bridge.ts";
 import type { BridgeWorker } from "./page-bridge.ts";
 import type { PageToWorker, WorkerToPage } from "./worker-protocol.ts";
@@ -51,7 +52,13 @@ class FakeTextarea extends FakeTarget implements InputBridgeTextarea {
 class FakeCanvas extends FakeTarget implements InputBridgeCanvas {
   readonly style: Record<string, string> = {};
   readonly textareas: FakeTextarea[] = [];
+  readonly view = new FakeTarget();
   readonly ownerDocument = {
+    defaultView: this.view,
+    pointerLockElement: null as unknown,
+    exitPointerLock: () => {
+      this.ownerDocument.pointerLockElement = null;
+    },
     createElement: (tag: string) => {
       if (tag !== "textarea") throw new Error(`unexpected tag ${tag}`);
       const ta = new FakeTextarea();
@@ -66,7 +73,16 @@ class FakeCanvas extends FakeTarget implements InputBridgeCanvas {
   getBoundingClientRect(): { readonly left: number; readonly top: number } {
     return { left: 100, top: 50 };
   }
+
+  requestPointerLock(): void {
+    this.ownerDocument.pointerLockElement = this;
+  }
 }
+
+const sentEvents = (worker: FakeBridgeWorker) =>
+  worker.sent
+    .filter((m): m is Extract<PageToWorker, { kind: "input-events" }> => m.kind === "input-events")
+    .flatMap((m) => m.events);
 
 class FakeBridgeWorker implements BridgeWorker {
   readonly sent: PageToWorker[] = [];
@@ -167,7 +183,7 @@ describe("host-browser canvas input and IME bridge", () => {
           x: 40,
           y: 30,
           dx: 0,
-          dy: 120,
+          dy: -1.2,
           modifiers: InputModifier.Control,
         },
         {
@@ -232,5 +248,113 @@ describe("host-browser canvas input and IME bridge", () => {
 
     handle.dispose();
     expect(ta.removed).toBe(true);
+  });
+
+  test("the page window losing focus lifts held keys and cancels the held pointer", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+
+    canvas.dispatch("keydown", { code: "KeyW", key: "w" });
+    canvas.dispatch("pointerdown", { clientX: 110, clientY: 60, pointerId: 1, buttons: 1 });
+    canvas.view.dispatch("blur", {});
+
+    expect(sentEvents(worker).slice(2)).toEqual([
+      {
+        kind: "key",
+        window: "main",
+        phase: "up",
+        code: "KeyW",
+        key: "w",
+        repeat: false,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "cancel",
+        pointerId: 1,
+        x: 10,
+        y: 10,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+    ]);
+    handle.dispose();
+  });
+
+  test("pointer lock reports relative motion at the lock point and exits on unlock", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+
+    canvas.dispatch("pointerdown", { clientX: 130, clientY: 75, pointerId: 1, buttons: 1 });
+    worker.emit({ kind: "pointer-lock", window: "main", locked: true });
+    expect(canvas.ownerDocument.pointerLockElement).toBe(canvas);
+    canvas.dispatch("pointermove", {
+      clientX: 400,
+      clientY: 300,
+      movementX: 7,
+      movementY: -2,
+      pointerId: 1,
+      buttons: 1,
+    });
+    worker.emit({ kind: "pointer-lock", window: "main", locked: false });
+    expect(canvas.ownerDocument.pointerLockElement).toBe(null);
+    canvas.dispatch("pointermove", { clientX: 131, clientY: 75, movementX: 1, pointerId: 1 });
+
+    const [, locked, unlocked] = sentEvents(worker);
+    expect(locked).toMatchObject({ phase: "move", x: 30, y: 25, dx: 7, dy: -2 });
+    expect(unlocked).toMatchObject({ phase: "move", x: 31, y: 25 });
+    expect(unlocked).not.toHaveProperty("dx");
+    handle.dispose();
+  });
+
+  test("files dropped on the canvas arrive as a drop event at the canvas-local drop point", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    let allowed = false;
+    canvas.dispatch("dragover", { preventDefault: () => (allowed = true) });
+    expect(allowed).toBe(true);
+
+    let handled = false;
+    canvas.dispatch("drop", {
+      clientX: 220,
+      clientY: 98,
+      preventDefault: () => (handled = true),
+      dataTransfer: { files: [{ name: "rock.glb" }, { name: "moss.png" }] },
+    });
+    expect(handled).toBe(true);
+    expect(sentEvents(worker)).toEqual([
+      { kind: "drop", window: "main", x: 120, y: 48, paths: ["rock.glb", "moss.png"] },
+    ]);
+    handle.dispose();
+  });
+
+  test("key events the input method consumes while composing are not delivered", () => {
+    const worker = new FakeBridgeWorker();
+    const canvas = new FakeCanvas();
+    const handle = attachCanvasInput(worker, "main", canvas, { scheduleFlush: (fn) => fn() });
+    worker.emit({ kind: "ime-state", window: "main", state: { rect: [0, 0, 10, 10] } });
+    const ta = canvas.textareas[0] as FakeTextarea;
+
+    ta.dispatch("keydown", { code: "Enter", key: "Enter", isComposing: true });
+    ta.dispatch("keydown", { code: "KeyN", key: "Process", keyCode: 229 });
+    ta.dispatch("keydown", { code: "Enter", key: "Enter" });
+
+    expect(sentEvents(worker).map((e) => e.kind === "key" && e.key)).toEqual(["Enter"]);
+    handle.dispose();
+  });
+
+  test("wheel deltas arrive in notches toward the top, as the Desktop Host gives them, whatever the DOM's unit", () => {
+    // One notch down: 100 pixels in Chromium, 3 lines in Firefox.
+    expect(wheelNotches(100, 0)).toBe(-1);
+    expect(wheelNotches(3, 1)).toBe(-1);
+    expect(wheelNotches(-1, 2)).toBe(1);
+    // A trackpad's small pixel steps stay fractions.
+    expect(wheelNotches(-12, 0)).toBe(0.12);
+    expect(wheelNotches(0, 0)).toBe(0);
   });
 });

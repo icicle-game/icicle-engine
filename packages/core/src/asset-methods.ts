@@ -12,6 +12,7 @@ import {
   authorAssetBytes,
   brokenAssetRefs,
   configureAsset,
+  copyAsset,
   deleteAsset,
   extractAsset,
   invalid,
@@ -59,6 +60,20 @@ export const assetMethods: readonly DefinedMethod[] = [
     params: schema.object({ prefix: schema.optional(schema.string()) }),
     result: schema.object({ paths: schema.array(schema.string()) }),
     handle: async ({ prefix = "" }, app) => ({ paths: await storeOf(app).list(prefix) }),
+  }),
+  defineMethod({
+    id: "asset.jobs",
+    summary:
+      "Counts the Asset loads and reloads under way: those reading their bytes, from Baked Data, a plain file or an import of the source file (importing), and those decoding them (baking); how many of the running batch finished (done, 0 once none runs); and the Asset Paths and errors of those that failed in the running batch, or else the last one.",
+    effect: "read",
+    params: schema.empty(),
+    result: schema.object({
+      importing: schema.integer(),
+      baking: schema.integer(),
+      done: schema.integer(),
+      failed: schema.array(schema.object({ path: schema.string(), error: schema.string() })),
+    }),
+    handle: (_, app) => storeOf(app).jobs(),
   }),
   defineMethod({
     id: "asset.info",
@@ -429,6 +444,17 @@ export const assetMethods: readonly DefinedMethod[] = [
       mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
     }),
     handle: ({ from, to }, app) => moveAsset(app, from, to),
+  }),
+  defineMethod({
+    id: "asset.copy",
+    summary:
+      "Copies a file, with its Import Settings, to a new Asset Path; the copy imports as a file of its own. Fails when the new path, or that of its Import Settings, names a file or directory that exists.",
+    effect: "write",
+    params: schema.object({ from: schema.string(), to: schema.string() }),
+    result: schema.object({
+      copied: schema.array(schema.object({ from: schema.string(), to: schema.string() })),
+    }),
+    handle: ({ from, to }, app) => copyAsset(app, from, to),
   }),
   defineMethod({
     id: "asset.extract",

@@ -1,6 +1,13 @@
-import { definePlugin, defineSystem, type Optional } from "@icicle-engine/core";
+import {
+  createInspectionClient,
+  definePlugin,
+  defineSystem,
+  type Host,
+  type Optional,
+  type PresentationTarget,
+} from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
-import { runDesktopApp } from "./desktop-driver.ts";
+import { createDesktopAppHost, runDesktopApp } from "./desktop-driver.ts";
 import { createDesktopHost } from "./desktop-host.ts";
 import { loadDesktopNativeAddon } from "./native-addon.ts";
 
@@ -159,6 +166,86 @@ describe("desktop host GPU and multi-frame driver", () => {
     expect(stepped).toBe(4);
     expect(result.presentedFrames).toBeGreaterThanOrEqual(4);
     expect(result.host).toBe("desktop");
+  });
+
+  test("the Editor App presents main's Window Texture to the native window on the Shared Device, and pointer input focused on main is scaled to its Window", async () => {
+    let editorHost: Optional<Host>;
+    let gameHost: Optional<Host>;
+    const game = definePlugin({
+      name: "game",
+      async start({ host, onStep }) {
+        gameHost = host;
+        const device = await (host.gpuDevice as () => Promise<GPUDevice>)();
+        const target = host.presentationTargets?.get("main") as PresentationTarget;
+        Object.assign(target.canvas, { width: 64, height: 32 });
+        target.configure({ device, format: "rgba8unorm" });
+        onStep(() => {
+          const encoder = device.createCommandEncoder();
+          const view = target.getCurrentTexture().createView();
+          const clearValue = { r: 1, g: 0, b: 0, a: 1 };
+          encoder
+            .beginRenderPass({
+              colorAttachments: [{ view, loadOp: "clear", storeOp: "store", clearValue }],
+            })
+            .end();
+          device.queue.submit([encoder.finish()]);
+        });
+      },
+    });
+    const editor = definePlugin({
+      name: "studio",
+      async start({ host, onStep }) {
+        editorHost = host;
+        const device = await (host.gpuDevice as () => Promise<GPUDevice>)();
+        const target = host.presentationTargets?.get("main") as PresentationTarget;
+        target.configure({
+          device,
+          format: "rgba8unorm",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+        });
+        onStep(() => {
+          const shown = host.windowTextures?.get("main", "main");
+          if (!shown) return;
+          const encoder = device.createCommandEncoder();
+          encoder.copyTextureToTexture(
+            { texture: shown },
+            { texture: target.getCurrentTexture() },
+            [shown.width, shown.height],
+          );
+          device.queue.submit([encoder.finish()]);
+          target.present?.();
+        });
+      },
+    });
+    const desktop = await createDesktopAppHost({
+      game,
+      editor: () => editor,
+      id: "gpu-desktop-app-host",
+      width: 320,
+      height: 180,
+      headless: true,
+      adapter: activeAdapter,
+      upscaler: "none",
+    });
+    try {
+      desktop.frame(0);
+      desktop.frame(16);
+      expect(desktop.desktop.window.presentedFrames).toBeGreaterThanOrEqual(1);
+      expect(editorHost?.windowTextures?.get("main", "main")?.width).toBe(64);
+      const agent = createInspectionClient(desktop.appHost.connect("editor"));
+      const rect = { x: 10, y: 10, width: 32, height: 16 };
+      await agent.call("host.set_input_focus", { appId: "main", window: "main", rect });
+      desktop.input.route([
+        { kind: "wheel", window: "main", x: 18, y: 14, dx: 0, dy: 1, modifiers: 0 },
+      ]);
+      // 32 x 16 logical pixels show the 64 x 32 Window.
+      expect(gameHost?.input?.drain()).toEqual([
+        { kind: "focus", window: "main", focused: true },
+        { kind: "wheel", window: "main", x: 16, y: 8, dx: 0, dy: 1, modifiers: 0 },
+      ]);
+    } finally {
+      await desktop.close();
+    }
   });
 
   test("reports Intel Arc hardware capabilities via native Vulkan probe when running on hardware GPU", () => {

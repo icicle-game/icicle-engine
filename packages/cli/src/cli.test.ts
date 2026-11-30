@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseToml, projectText } from "@icicle-engine/core";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { main, newProject } from "./cli.ts";
 
 const game = fileURLToPath(new URL("./test/game-counter.ts", import.meta.url));
@@ -958,7 +958,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop, editor, editor-shot or theme.',
     },
   ]);
 });
@@ -990,9 +990,20 @@ test("bake exits 1 listing each broken reference", async () => {
 
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */
 async function served(...flags: string[]) {
-  const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
   const target = flags[0]?.startsWith(dir) ? (flags.shift() as string) : game;
-  const child = spawn(process.execPath, [bin, "serve", target, "--http", "127.0.0.1:0", ...flags]);
+  return serving("serve", target, "--http", "127.0.0.1:0", ...flags);
+}
+
+/** Runs `icicle <args>` in a plain Node process and resolves to the endpoint it serves at. */
+const serving = (...args: string[]) => servingIn({}, ...args);
+
+/** `serving` with `env` over the test's own environment. */
+async function servingIn(env: Record<string, string>, ...args: string[]) {
+  const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+  // The test's own user config directory, so the user's Editor preferences are never read or written.
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: { ...process.env, ICICLE_CONFIG_DIR: dir, ...env },
+  });
   children.push(child);
   let stderr = "";
   for await (const chunk of child.stderr) {
@@ -1000,11 +1011,165 @@ async function served(...flags: string[]) {
     const url = /"url":"([^"]+)"/.exec(stderr)?.[1];
     if (url) return url;
   }
-  throw new Error(`icicle serve exited without serving: ${stderr}`);
+  throw new Error(`icicle ${args[0]} exited without serving: ${stderr}`);
 }
 const children: ChildProcess[] = [];
 afterEach(() => {
   for (const child of children.splice(0)) child.kill();
+});
+
+test("editor --serve serves main in Edit Mode and the Editor App, whose Editor Commands write to main", async () => {
+  const transforms = fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url));
+  const url = await serving("editor", transforms, "--serve", "--http", "127.0.0.1:0");
+  const rpc = async (endpoint: string, method: string, params = "{}") => {
+    const { code, stdout } = await icicle("rpc", "--url", endpoint, method, params);
+    expect(code, stdout).toBe(0);
+    return JSON.parse(stdout);
+  };
+  expect(await rpc(url, "host.apps")).toMatchObject([
+    { appId: "main", role: "game", mode: "edit" },
+    { appId: "editor", role: "editor", mode: "play", game: "icicle.editor" },
+  ]);
+  // The Editor is only the Editor App: main carries no Editor Plugin of its own.
+  const { plugins } = await rpc(url, "registry.report");
+  expect(
+    plugins.map((p: { name: string }) => p.name).filter((n: string) => /editor/i.test(n)),
+  ).toEqual([]);
+  const before = (await rpc(url, "world.hierarchy")).order.length;
+  const { result } = await rpc(
+    `${url}/editor`,
+    "editor.run_command",
+    '{"id":"entity.create-empty"}',
+  );
+  expect((await rpc(`${url}/editor`, "editor.state")).selection.entities).toEqual([result.sceneId]);
+  expect((await rpc(url, "world.hierarchy")).order).toHaveLength(before + 1);
+});
+
+test("editor --serve without a Project serves the Editor App alone on the Start Screen, and project.open starts main in the Project and remembers it in recent.toml", async () => {
+  await project();
+  const url = await serving("editor", "--serve", "--http", "127.0.0.1:0");
+  const rpc = async (endpoint: string, method: string, params = "{}") => {
+    const { code, stdout } = await icicle("rpc", "--url", endpoint, method, params);
+    expect(code, stdout).toBe(0);
+    return JSON.parse(stdout);
+  };
+  expect(await rpc(url, "host.apps")).toMatchObject([{ appId: "editor", role: "editor" }]);
+  expect(await rpc(`${url}/editor`, "editor.state")).toMatchObject({
+    project: null,
+    recentProjects: [],
+  });
+  await rpc(
+    `${url}/editor`,
+    "editor.run_command",
+    JSON.stringify({ id: "project.open", args: { path: dir } }),
+  );
+  expect(await rpc(url, "host.apps")).toMatchObject([
+    { appId: "editor", role: "editor" },
+    { appId: "main", role: "game", mode: "edit" },
+  ]);
+  expect((await rpc(`${url}/editor`, "editor.state")).project).toMatchObject({ path: dir });
+  expect(parseToml(await readFile(join(dir, "editor", "recent.toml"), "utf8"))).toMatchObject({
+    projects: [{ path: dir }],
+  });
+});
+
+test("editor --serve of a folder that is no Project starts on the Start Screen, which says so", async () => {
+  const url = await serving("editor", dir, "--serve", "--http", "127.0.0.1:0");
+  const { stdout } = await icicle(
+    "rpc",
+    "--url",
+    `${url}/editor`,
+    "editor.ui_tree",
+    '{"root":"shell/start"}',
+  );
+  expect(stdout).toContain(`isn't a project.`);
+});
+
+/** Writes `text` as the Editor's settings.toml in the test's user config directory. */
+async function writeSettings(text: string) {
+  await mkdir(join(dir, "editor"), { recursive: true });
+  await writeFile(join(dir, "editor", "settings.toml"), text);
+}
+const readSettings = async () =>
+  parseToml(await readFile(join(dir, "editor", "settings.toml"), "utf8"));
+
+test("editor --serve starts the Editor App in the stored appearance and writes view.theme back to settings.toml", async () => {
+  await writeSettings('[appearance]\ntheme = "basalt"\ndensity = "compact"\n');
+  const transforms = fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url));
+  const url = await serving("editor", transforms, "--serve", "--http", "127.0.0.1:0");
+  const rpc = async (method: string, params = "{}") => {
+    const { code, stdout } = await icicle("rpc", "--url", `${url}/editor`, method, params);
+    expect(code, stdout).toBe(0);
+    return JSON.parse(stdout);
+  };
+  expect((await rpc("editor.state")).theme).toMatchObject({ active: "basalt", density: "compact" });
+  await rpc("editor.run_command", '{"id":"view.theme","args":{"theme":"glacier-light"}}');
+  expect((await rpc("editor.state")).theme.active).toBe("glacier-light");
+  expect(await readSettings()).toEqual({
+    appearance: { theme: "glacier-light", density: "compact" },
+  });
+});
+
+test("editor --serve shows the Editor in the system's language, and view.language writes the one picked to settings.toml", async () => {
+  const transforms = fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url));
+  const url = await servingIn(
+    { LANGUAGE: "", LC_ALL: "", LC_MESSAGES: "", LANG: "zh_CN.UTF-8" },
+    "editor",
+    transforms,
+    "--serve",
+    "--http",
+    "127.0.0.1:0",
+  );
+  const rpc = async (method: string, params = "{}") => {
+    const { code, stdout } = await icicle("rpc", "--url", `${url}/editor`, method, params);
+    expect(code, stdout).toBe(0);
+    return JSON.parse(stdout);
+  };
+  expect((await rpc("editor.state")).locale).toEqual({
+    active: "zh-CN",
+    preference: "system",
+    available: ["en-US", "zh-CN"],
+  });
+  await rpc("editor.run_command", '{"id":"view.language","args":{"language":"en-US"}}');
+  expect((await rpc("editor.state")).locale.active).toBe("en-US");
+  expect(await readSettings()).toEqual({ appearance: { language: "en-US" } });
+});
+
+test("editor runs main in Edit Mode and the Editor App, in the Theme --theme names, a user Theme too, on the desktop Host", async () => {
+  await writeSettings('[appearance]\ntheme = "glacier-light"\nuiScale = 1.5\n');
+  await mkdir(join(dir, "editor", "themes"), { recursive: true });
+  await writeFile(join(dir, "editor", "themes", "fjord.toml"), 'extends = "basalt"\n');
+  const transforms = fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url));
+  const url = await serving(
+    "editor",
+    transforms,
+    "--headless",
+    "--adapter",
+    "software",
+    "--theme",
+    "fjord",
+    "--density",
+    "compact",
+    "--locale",
+    "en-XA",
+    "--http",
+    "127.0.0.1:0",
+  );
+  const rpc = async (endpoint: string, method: string) => {
+    const { code, stdout } = await icicle("rpc", "--url", endpoint, method);
+    expect(code, stdout).toBe(0);
+    return JSON.parse(stdout);
+  };
+  expect(await rpc(url, "host.apps")).toMatchObject([
+    { appId: "main", role: "game", mode: "edit" },
+    { appId: "editor", role: "editor", game: "icicle.editor" },
+  ]);
+  // The flags win over settings.toml for this session only.
+  const state = await rpc(`${url}/editor`, "editor.state");
+  expect(state.theme).toMatchObject({ active: "fjord", density: "compact", uiScale: 1.5 });
+  expect(state.locale).toMatchObject({ active: "en-XA", preference: "system" });
+  expect(await readSettings()).toEqual({ appearance: { theme: "glacier-light", uiScale: 1.5 } });
+  expect((await rpc(url, "host.window")).inputFocus).toEqual({ appId: "editor", window: "main" });
 });
 
 test("rpc sends one call to a served App and prints its result", async () => {
@@ -1337,8 +1502,20 @@ describe("desktop command", () => {
   });
 
   test("editor command validates --theme and enforces strict upscaler rejection without silent fallback", async () => {
+    vi.stubEnv("ICICLE_CONFIG_DIR", dir);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    await mkdir(join(dir, "editor", "themes"), { recursive: true });
+    await writeFile(join(dir, "editor", "themes", "fjord.toml"), 'extends = "basalt"\n');
     const badTheme = await icicle("editor", game, "--theme", "neon");
     expect(badTheme.code).toBe(2);
+    expect(JSON.parse(badTheme.stdout).errors[0].message).toBe(
+      '--theme must be one of glacier, glacier-light, basalt, glacier-contrast, fjord, not "neon".',
+    );
+    const badLocale = await icicle("editor", game, "--locale", "zh");
+    expect(badLocale.code).toBe(2);
+    expect(JSON.parse(badLocale.stdout).errors[0].message).toBe(
+      '--locale must be one of en-US, zh-CN, en-XA, not "zh".',
+    );
 
     const unavailable = await icicle(
       "editor",
@@ -1360,5 +1537,156 @@ describe("desktop command", () => {
     expect(err.errors[0]?.kind).toBe("icicle.bad_state");
     expect(err.errors[0]?.path).toBe("upscaler");
     expect(err.errors[0]?.message).toContain("metalfx");
+  });
+});
+
+test("editor-shot --help prints its usage, naming every state it can shoot and no --legacy", async () => {
+  const { code, stdout } = await icicle("editor-shot", "--help");
+  expect(code).toBe(0);
+  expect(stdout).toContain("Usage: icicle editor-shot <projectDir> | --demo --out <dir>");
+  expect(stdout).toContain(
+    "one of default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, prototype, console-editor, play-viewport",
+  );
+  expect(stdout).not.toContain("--legacy");
+});
+
+test("editor-shot refuses an unknown state before it renders anything, naming the ones it knows", async () => {
+  const { code, stdout } = await icicle(
+    "editor-shot",
+    "--demo",
+    "--out",
+    dir,
+    "--state",
+    "default,dragging",
+  );
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(
+    /^Unknown editor state "dragging"; use default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, prototype, console-editor, play-viewport\./,
+  );
+  expect(await readdir(dir)).toEqual([]);
+});
+
+test("editor-shot shoots only the Editor App: --legacy is no option", async () => {
+  const { code, stdout } = await icicle("editor-shot", "--demo", "--out", dir, "--legacy");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(/Unknown option '--legacy'/);
+  expect(await readdir(dir)).toEqual([]);
+});
+
+test("editor-shot refuses a locale the Editor does not have before it renders anything", async () => {
+  const unknown = await icicle("editor-shot", "--demo", "--out", dir, "--locale", "zh-CN,zh-TW");
+  expect(unknown.code).toBe(2);
+  expect(JSON.parse(unknown.stdout).errors[0].message).toMatch(
+    /^--locale takes all or Editor locales \(en-US, zh-CN, en-XA\), not "zh-TW"\./,
+  );
+  expect(await readdir(dir)).toEqual([]);
+});
+
+test("editor-shot refuses an unknown theme before it renders anything, naming the built-in and user ones", async () => {
+  vi.stubEnv("ICICLE_CONFIG_DIR", dir);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  await mkdir(join(dir, "editor", "themes"), { recursive: true });
+  await writeFile(join(dir, "editor", "themes", "fjord.toml"), 'extends = "basalt"\n');
+  const out = join(dir, "out");
+  await mkdir(out);
+  const { code, stdout } = await icicle(
+    "editor-shot",
+    "--demo",
+    "--out",
+    out,
+    "--theme",
+    "fjord,dark",
+  );
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toMatch(
+    /^--theme takes all or theme ids \(glacier, glacier-light, basalt, glacier-contrast, fjord\), not "dark"\./,
+  );
+  expect(await readdir(out)).toEqual([]);
+});
+
+test("editor-shot without a Project or without --out exits 2 with its usage", async () => {
+  for (const args of [["--out", dir], ["--demo"]]) {
+    const { code, stdout } = await icicle("editor-shot", ...args);
+    expect(code).toBe(2);
+    expect(JSON.parse(stdout).errors[0].message).toContain("Usage: icicle editor-shot");
+  }
+});
+
+describe("theme", () => {
+  /** Writes `themes/<id>.toml` in the test's user config directory, which the CLI reads. */
+  async function writeTheme(id: string, text: string) {
+    await mkdir(join(dir, "editor", "themes"), { recursive: true });
+    const path = join(dir, "editor", "themes", `${id}.toml`);
+    await writeFile(path, text);
+    return path;
+  }
+  beforeEach(() => {
+    vi.stubEnv("ICICLE_CONFIG_DIR", dir);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("theme list prints the built-in Themes and the user's with their status, and --json their diagnostics", async () => {
+    await writeTheme("fjord", 'extends = "glacier"\nname = "Fjord"\n');
+    await writeTheme("bad", "mode =");
+    const text = await icicle("theme", "list");
+    expect(text.code).toBe(0);
+    expect(text.stdout.trimEnd().split("\n")).toEqual([
+      "glacier           ok      builtin  Glacier",
+      "glacier-light     ok      builtin  Glacier Light",
+      "basalt            ok      builtin  Basalt",
+      "glacier-contrast  ok      builtin  Glacier High Contrast",
+      "bad               broken  user     bad",
+      "fjord             ok      user     Fjord",
+    ]);
+
+    const { code, stdout } = await icicle("theme", "list", "--json");
+    expect(code).toBe(0);
+    const { themes } = JSON.parse(stdout);
+    expect(themes.find((t: { id: string }) => t.id === "bad")).toMatchObject({
+      source: "user",
+      path: join(dir, "editor", "themes", "bad.toml"),
+      status: "broken",
+      diagnostics: [{ severity: "error", code: "syntax", path: "" }],
+    });
+  });
+
+  test("theme check prints a Theme's diagnostics and its contrast report, failures first, and exits 1 when it is broken", async () => {
+    const murky = await writeTheme(
+      "murky",
+      'extends = "glacier"\nsparkle = 1\n[colors]\n"text.primary" = "#303438"\n',
+    );
+    const { code, stdout } = await icicle("theme", "check", "murky");
+    expect(code).toBe(0);
+    const lines = stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe(`murky: warnings · ${murky}`);
+    expect(lines[1]).toBe("warning sparkle: Unknown key “sparkle”, ignored.");
+    expect(lines).toContain("FAIL  1.36:1 < 7:1    text.primary on surface.panel");
+    expect(lines).toContain("pass  6.55:1 ≥ 3:1    accent.base on surface.panel");
+    const report = lines.filter((l) => /^(pass|FAIL) /.test(l));
+    expect(report.findIndex((l) => l.startsWith("pass"))).toBeGreaterThan(
+      report.findLastIndex((l) => l.startsWith("FAIL")),
+    );
+
+    const json = await icicle("theme", "check", "glacier", "--json");
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      id: "glacier",
+      status: "ok",
+      tokens: { "surface.panel": "#181c20ff" },
+    });
+
+    const elsewhere = join(dir, "dusk.toml");
+    await writeFile(elsewhere, 'extends = "nowhere"\n');
+    const broken = await icicle("theme", "check", elsewhere);
+    expect(broken.code).toBe(1);
+    expect(broken.stdout.trimEnd().split("\n")).toEqual([
+      `dusk: broken · ${elsewhere}`,
+      "error extends: There's no theme “nowhere” to extend.",
+    ]);
+
+    const unknown = await icicle("theme", "check", "neon");
+    expect(unknown.code).toBe(2);
+    expect(JSON.parse(unknown.stdout).errors[0].message).toMatch(/^No Theme "neon"/);
   });
 });

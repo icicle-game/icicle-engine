@@ -45,6 +45,8 @@ export interface GpuSession {
   createTexture(descriptor: GPUTextureDescriptor & { label: string }): GPUTexture;
   /** The live buffers and textures this session created. */
   stats(): ResourceStats;
+  /** Destroys the device, or on a borrowed one only the buffers and textures this session created. */
+  dispose(): void;
   /** Issues `drawCount` consecutive non-indexed indirect draws, each 16 bytes, starting at `offset`. */
   multiDrawIndirect(
     pass: GPURenderPassEncoder,
@@ -54,28 +56,40 @@ export interface GpuSession {
   ): void;
 }
 
-/** Creates a device from the Host's GPU entry, fixing its Capability Tier for the session's lifetime. */
+/**
+ * Creates a device from the Host's GPU entry, fixing its Capability Tier for the session's lifetime,
+ * or borrows the device the Host lends, whose features fix the tier and which the session never destroys.
+ */
 export async function createGpuSession(
-  gpu: GPU,
+  gpu: GPU | GPUDevice,
   options: GpuSessionOptions = {},
 ): Promise<GpuSession> {
-  const adapter = await gpu.requestAdapter();
-  if (!adapter) throw new Error("No WebGPU adapter is available");
-  const has = (name: string): boolean => adapter.features.has(name);
+  const borrowed = !("requestAdapter" in gpu);
+  const adapter = borrowed ? undefined : await gpu.requestAdapter();
+  if (!borrowed && !adapter) throw new Error("No WebGPU adapter is available");
+  const features = (adapter ?? (gpu as GPUDevice)).features;
+  const has = (name: string): boolean => features.has(name);
   const supported: CapabilityTier = !has("indirect-first-instance")
     ? "T0"
     : multiDrawNames.some(has) && has(resourceTable)
       ? "T2"
       : "T1";
   const tier = options.tier ?? supported;
+  if (borrowed && tier !== supported) {
+    throw new Error(
+      `A borrowed device's tier is the Host's to choose, so ${tier} cannot be forced`,
+    );
+  }
   if (tiers.indexOf(tier) > tiers.indexOf(supported)) {
     throw new Error(`The adapter supports at most ${supported}, so ${tier} cannot be forced`);
   }
   // A forced tier leaves the higher tiers' features off the device, so it behaves like real lower-tier hardware.
   const above = new Set(tiers.slice(tiers.indexOf(tier) + 1).flatMap((t) => tierFeatures[t]));
-  const device = await adapter.requestDevice({
-    requiredFeatures: [...adapter.features].filter((f) => !above.has(f)) as GPUFeatureName[],
-  });
+  const device = adapter
+    ? await adapter.requestDevice({
+        requiredFeatures: [...features].filter((f) => !above.has(f)) as GPUFeatureName[],
+      })
+    : (gpu as GPUDevice);
   const buffers = new Set<GPUBuffer>();
   const textures = new Set<GPUTexture>();
   function track<T extends GPUBuffer | GPUTexture>(resource: T, live: Set<T>): T {
@@ -99,6 +113,10 @@ export async function createGpuSession(
       bufferBytes: [...buffers].reduce((sum, b) => sum + b.size, 0),
       textures: textures.size,
     }),
+    dispose() {
+      if (!borrowed) return device.destroy();
+      for (const resource of [...buffers, ...textures]) resource.destroy();
+    },
     multiDrawIndirect(pass, indirectBuffer, offset, drawCount) {
       if (tier === "T2") {
         (pass as MultiDrawPass).multiDrawIndirect(indirectBuffer, offset, drawCount);

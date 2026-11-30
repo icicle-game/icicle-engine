@@ -9,9 +9,11 @@
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/gpu": "workspace:^",
-    "@icicle-engine/render": "workspace:^"
+    "@icicle-engine/render": "workspace:^",
+    "@icicle-engine/text": "workspace:^"
   },
   "devDependencies": {
+    "@types/node": "catalog:",
     "vitest": "catalog:"
   }
 }

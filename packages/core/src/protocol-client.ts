@@ -33,16 +33,24 @@ export interface InspectionMethods {
       executor: string;
       threads: number;
       paused?: boolean;
+      /** The Steps the App has run. */
+      frame: number;
+      /** The simulated seconds those Steps covered. */
+      time: number;
     };
   };
   // The Host answers host.* itself, on the same endpoint as its Apps.
   "host.apps": { params: Record<never, never>; result: readonly HostApp[] };
   "host.create_app": {
-    /** `scene` is a Project path loaded after start; `paused` starts the App's Driver paused. */
+    /**
+     * `scene` is a Project path loaded after start; `sceneFrom` is the appId of an App whose World
+     * is saved in memory and loaded instead, never both. `paused` starts the App's Driver paused.
+     */
     params: {
       appId: string;
       mode: "edit" | "play";
       scene?: Optional<string>;
+      sceneFrom?: Optional<string>;
       paused?: Optional<boolean>;
       executor?: Optional<HostExecutor>;
     };
@@ -58,10 +66,68 @@ export interface InspectionMethods {
     result: HostApp;
   };
   "host.project": { params: Record<never, never>; result: ProjectManifest };
+  /**
+   * Copies files at absolute `paths` into `folder` of the Project's asset root, where the asset
+   * watcher imports them; `path` is each copy's Asset Path.
+   */
+  "host.import_files": {
+    params: { paths: string[]; folder: string };
+    result: {
+      imported: { source: string; path: string }[];
+      failed: { source: string; error: string }[];
+    };
+  };
+  /**
+   * Shows the file or directory at `path`, from the Project root or the user's Theme folder, in the
+   * system's file manager.
+   */
+  "host.reveal": {
+    params: { path: string; root?: Optional<"project" | "themes"> };
+    result: null;
+  };
+  /** The absolute paths the user picks in the system's file dialog: files, or one folder; none on cancel. */
+  "host.pick_files": {
+    params: { folder?: Optional<boolean>; multiple?: Optional<boolean> };
+    result: { paths: string[] };
+  };
   /** Hands the App a canvas on the page as Window `window`, then adds it as render.add_window does. */
   "host.add_window": { params: { appId: string; window: string }; result: null };
   /** Removes Window `window` as render.remove_window does, then frees its canvas. */
   "host.remove_window": { params: { appId: string; window: string }; result: null };
+  /** The Host's native window, in logical pixels, and the App Window its input goes to. */
+  "host.window": { params: Record<never, never>; result: HostWindowState };
+  /**
+   * Acts on the native window; `resize` takes `width` and `height` in logical pixels, and
+   * `start_move` / `start_resize` (with `edge`) are done only while a pointer button is held.
+   */
+  "host.window_control": {
+    params: {
+      action:
+        | "minimize"
+        | "maximize"
+        | "restore"
+        | "close"
+        | "resize"
+        | "start_move"
+        | "start_resize";
+      width?: Optional<number>;
+      height?: Optional<number>;
+      edge?: Optional<"n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw">;
+    };
+    result: { done: boolean };
+  };
+  /**
+   * Hands the native window's keyboard and pointer to Window `window` of App `appId`; `rect` is
+   * where that Window shows in the native window, in logical pixels.
+   */
+  "host.set_input_focus": {
+    params: {
+      appId: string;
+      window: string;
+      rect?: Optional<{ x: number; y: number; width: number; height: number }>;
+    };
+    result: null;
+  };
   // A real-time Driver adds the next three.
   "app.pause": { params: Record<never, never>; result: { frame: number } };
   "app.resume": { params: Record<never, never>; result: { frame: number } };
@@ -215,6 +281,30 @@ export interface InspectionMethods {
       }[];
     };
   };
+  "animation.clip_channels": {
+    /** A ready Animation Clip, and a second to sample each Channel at. */
+    params: { clip: string; at?: Optional<number> };
+    result: {
+      /** The clip's canonical reference. */
+      clip: string;
+      /** Seconds. */
+      duration: number;
+      /** The name path of each Target Id the clip records. */
+      targetPaths?: Optional<Readonly<Record<string, string>>>;
+      /** By Target Id, then Property Path. */
+      channels: readonly {
+        target: number;
+        path: string;
+        interpolation: "step" | "linear" | "cubicSpline";
+        /** Seconds, strictly increasing. */
+        times: readonly number[];
+        /** Each key's numbers one after another; a cubicSpline key is in-tangent, value, out-tangent. */
+        values: readonly number[];
+        /** The Channel's value at `at`, when given. */
+        value?: Optional<readonly number[]>;
+      }[];
+    };
+  };
   "vrm.preview_expressions": {
     /**
      * In Edit Mode, a VRM root that is a ready Scene Instance, and the whole Expression layer of
@@ -295,6 +385,20 @@ export interface InspectionMethods {
     /** Lists every file by default. */
     params: { prefix?: Optional<string> };
     result: { paths: string[] };
+  };
+  /** A batch starts with the first request while none runs and ends when the last one finishes. */
+  "asset.jobs": {
+    params: Record<never, never>;
+    result: {
+      /** Requests reading their bytes: from Baked Data, a plain file, or an import of the source file. */
+      importing: number;
+      /** Requests decoding their bytes into the Asset's data. */
+      baking: number;
+      /** Requests of the running batch that finished; 0 between batches. */
+      done: number;
+      /** The requests of the running, or else the last, batch that failed. */
+      failed: { path: string; error: string }[];
+    };
   };
   "asset.info": {
     /** A reference string, `"<Asset Kind>:<Asset Path>"`. */
@@ -525,6 +629,12 @@ export interface InspectionMethods {
       /** Lines of the Game's code that mention an old path; listed, never changed. */
       mentions: { file: string; line: number }[];
     };
+  };
+  "asset.copy": {
+    /** A file's Asset Path and the new one of its copy. */
+    params: { from: string; to: string };
+    /** Every file copied, Import Settings files included. */
+    result: { copied: { from: string; to: string }[] };
   };
   "asset.extract": {
     /** An imported Asset whose kind has an authored file format, like "icicle.material:models/hero.vrm#material/Skin"; `to` is the new file. */
@@ -959,6 +1069,8 @@ export type HostExecutor =
 export interface HostApp {
   readonly appId: string;
   readonly mode: "edit" | "play";
+  /** `editor` for the Editor App, which runs the Editor's Plugin instead of the Game. */
+  readonly role: "game" | "editor";
   /** The Game module the App was built from. */
   readonly game: string;
   /** The kind of the Executor the App runs, as `app.info` gives it. */
@@ -971,6 +1083,20 @@ export interface HostApp {
   readonly status: "running" | "paused";
   /** Why the last rebuild failed; the App kept running its earlier build. */
   readonly lastError?: string;
+}
+
+/** The Host's native window, as `host.window` gives it. */
+export interface HostWindowState {
+  /** Logical pixels. */
+  readonly width: number;
+  readonly height: number;
+  readonly scaleFactor: number;
+  readonly maximized: boolean;
+  readonly minimized: boolean;
+  /** Whether the OS gives the native window keyboard focus. */
+  readonly focused: boolean;
+  /** The App Window the native window's keyboard and pointer go to. */
+  readonly inputFocus: { readonly appId: string; readonly window: string };
 }
 
 /** The notification a Host sends each client that can take one when its Apps change. */

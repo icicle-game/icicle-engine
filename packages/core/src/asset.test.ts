@@ -253,12 +253,17 @@ test("a reference of another Asset Kind fails the Scene at its field", async () 
   );
 });
 
-test("the JSON Schema of an asset field is a reference string of its kind", () => {
+test("the JSON Schema of an asset field is a reference string of its kind, the kind under x-icicle", () => {
+  const ref = {
+    type: ["string", "null"],
+    pattern: "^(game\\.text:|$)",
+    "x-icicle": { asset: "game.text" },
+  };
   expect(jsonSchema(Label).properties).toEqual({
-    text: { type: ["string", "null"], pattern: "^(game\\.text:|$)", default: null },
+    text: { ...ref, default: null },
     more: {
       type: "array",
-      items: { type: ["string", "null"], pattern: "^(game\\.text:|$)" },
+      items: ref,
       minItems: 2,
       maxItems: 2,
       default: [null, null],

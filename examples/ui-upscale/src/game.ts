@@ -177,17 +177,12 @@ interface DemoState {
   backend: BackendChoice;
   quality: UpscaleQuality;
   errorText: Optional<string>;
+  statusText: string;
   worldClicks: number;
   hudWidth: number;
   hudHeight: number;
   hudTree: Optional<UiTree>;
   worldTree: Optional<UiTree>;
-  statusNode: Optional<UiNode>;
-  errorNode: Optional<UiNode>;
-  worldCounterNode: Optional<UiNode>;
-  worldButtonNode: Optional<UiNode>;
-  backendButtons: Map<BackendChoice, UiNode>;
-  qualityButtons: Map<UpscaleQuality, UiNode>;
 }
 
 const DemoStateResource = defineObjectResource<DemoState>("uiupscale.demoState");
@@ -229,49 +224,20 @@ function createDemoState(hudWidth: number, hudHeight: number): DemoState {
     backend: "wgsl-fsr",
     quality: "quality",
     errorText: undefined,
+    statusText: "HUD: Native | Upscale: wgsl-fsr (quality)",
     worldClicks: 0,
     hudWidth,
     hudHeight,
     hudTree: undefined,
     worldTree: undefined,
-    statusNode: undefined,
-    errorNode: undefined,
-    worldCounterNode: undefined,
-    worldButtonNode: undefined,
-    backendButtons: new Map(),
-    qualityButtons: new Map(),
   };
-}
-
-function syncButtonStyles(demo: DemoState): void {
-  for (const [choice, btn] of demo.backendButtons) {
-    btn.style = {
-      ...btn.style,
-      backgroundColor: choice === demo.backend ? activeBg : idleBg,
-    };
-  }
-  for (const [q, btn] of demo.qualityButtons) {
-    btn.style = {
-      ...btn.style,
-      backgroundColor: q === demo.quality ? activeBg : idleBg,
-    };
-  }
-  if (demo.errorNode) {
-    demo.errorNode.visible = demo.errorText !== undefined;
-    demo.errorNode.text = demo.errorText ?? "";
-  }
 }
 
 function buildHudTree(
   demo: DemoState,
-  width: number,
-  height: number,
   onSelectBackend: (b: BackendChoice) => void,
   onSelectQuality: (q: UpscaleQuality) => void,
 ): UiTree {
-  demo.backendButtons.clear();
-  demo.qualityButtons.clear();
-
   const backendChoices: readonly { id: BackendChoice; label: string }[] = [
     { id: "none", label: "OFF" },
     { id: "auto", label: "AUTO" },
@@ -287,175 +253,127 @@ function buildHudTree(
     { id: "performance", label: "P 2.0x" },
   ];
 
-  const backendButtonNodes: UiNode[] = backendChoices.map((item) => {
-    const node: UiNode = {
-      id: `btn-backend-${item.id}`,
-      kind: "button",
-      text: item.label,
-      style: {
-        width: 58,
-        height: 28,
-        borderRadius: 6,
-        backgroundColor: item.id === demo.backend ? activeBg : idleBg,
-        color: [0.96, 0.98, 1, 1],
-        fontSize: 13,
-      },
-      onClick: () => onSelectBackend(item.id),
-    };
-    demo.backendButtons.set(item.id, node);
-    return node;
-  });
-
-  const qualityButtonNodes: UiNode[] = qualityChoices.map((item) => {
-    const node: UiNode = {
-      id: `btn-quality-${item.id}`,
-      kind: "button",
-      text: item.label,
-      style: {
-        width: 64,
-        height: 28,
-        borderRadius: 6,
-        backgroundColor: item.id === demo.quality ? activeBg : idleBg,
-        color: [0.96, 0.98, 1, 1],
-        fontSize: 13,
-      },
-      onClick: () => onSelectQuality(item.id),
-    };
-    demo.qualityButtons.set(item.id, node);
-    return node;
-  });
-
-  const statusNode: UiNode = {
-    id: "hud-status",
-    kind: "text",
-    text: "HUD: Native | Upscale: wgsl-fsr (quality)",
-    style: {
-      fontSize: 13,
-      color: [0.76, 0.86, 0.98, 1],
-    },
-  };
-  demo.statusNode = statusNode;
-
-  const errorNode: UiNode = {
-    id: "hud-error",
-    kind: "button",
-    visible: false,
-    text: "",
-    style: {
-      position: "absolute",
-      left: 12,
-      top: 86,
-      width: Math.max(240, width - 24),
-      height: 30,
-      borderRadius: 6,
-      backgroundColor: errorBg,
-      color: [1, 0.95, 0.95, 1],
-      fontSize: 13,
-    },
-    onClick: () => {
-      demo.errorText = undefined;
-      syncButtonStyles(demo);
-    },
-  };
-  demo.errorNode = errorNode;
-
-  const root: UiNode = {
-    id: "hud-root",
-    kind: "box",
-    style: { width: "100%", height: "100%" },
-    children: [
-      {
-        id: "hud-topbar",
-        kind: "box",
+  const build = (): UiNode => {
+    const width = demo.hudWidth;
+    const backendButtonNodes = backendChoices.map(
+      (item): UiNode => ({
+        key: `btn-backend-${item.id}`,
+        role: "button",
+        text: { content: item.label, style: { family: "ui", size: 13, lineHeight: 18 } },
         style: {
-          position: "absolute",
-          left: 12,
-          top: 10,
-          width: Math.max(240, width - 24),
-          height: 68,
-          borderRadius: 8,
-          backgroundColor: [0.06, 0.08, 0.13, 0.86],
-          borderColor: [0.22, 0.3, 0.44, 0.9],
-          borderWidth: 1,
-          padding: 8,
-          gap: 6,
-          flexDirection: "column",
+          width: 58,
+          height: 28,
+          radius: 6,
+          background: item.id === demo.backend ? activeBg : idleBg,
+          color: [0.96, 0.98, 1, 1],
         },
-        children: [
-          {
-            id: "hud-title-row",
-            kind: "box",
-            style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-            children: [
-              {
-                id: "hud-title",
-                kind: "text",
-                text: "ICICLE GPU UI 超分演示",
-                style: { fontSize: 15, color: [1, 1, 1, 1] },
-              },
-              statusNode,
-            ],
-          },
-          {
-            id: "hud-controls-row",
-            kind: "box",
-            style: { flexDirection: "row", gap: 6, alignItems: "center" },
-            children: [...backendButtonNodes, ...qualityButtonNodes],
-          },
-        ],
+        onClick: () => onSelectBackend(item.id),
+      }),
+    );
+    const qualityButtonNodes = qualityChoices.map(
+      (item): UiNode => ({
+        key: `btn-quality-${item.id}`,
+        role: "button",
+        text: { content: item.label, style: { family: "ui", size: 13, lineHeight: 18 } },
+        style: {
+          width: 64,
+          height: 28,
+          radius: 6,
+          background: item.id === demo.quality ? activeBg : idleBg,
+          color: [0.96, 0.98, 1, 1],
+        },
+        onClick: () => onSelectQuality(item.id),
+      }),
+    );
+    const errorNode: UiNode = {
+      key: "hud-error",
+      role: "button",
+      visible: demo.errorText !== undefined,
+      text: { content: demo.errorText ?? "", style: { family: "ui", size: 13, lineHeight: 18 } },
+      style: {
+        position: "absolute",
+        left: 12,
+        top: 86,
+        width: Math.max(240, width - 24),
+        height: 30,
+        radius: 6,
+        background: errorBg,
+        color: [1, 0.95, 0.95, 1],
       },
-      errorNode,
-    ],
+      onClick: () => {
+        demo.errorText = undefined;
+        demo.hudTree?.invalidate();
+      },
+    };
+    return {
+      key: "hud-root",
+      style: { width: "100%", height: "100%" },
+      children: [
+        {
+          key: "hud-topbar",
+          style: {
+            position: "absolute",
+            left: 12,
+            top: 10,
+            width: Math.max(240, width - 24),
+            height: 68,
+            radius: 8,
+            background: [0.06, 0.08, 0.13, 0.86],
+            border: { width: 1, color: [0.22, 0.3, 0.44, 0.9] },
+            padding: 8,
+            gap: 6,
+            flexDirection: "column",
+          },
+          children: [
+            {
+              key: "hud-title-row",
+              style: {
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              },
+              children: [
+                {
+                  key: "hud-title",
+                  text: {
+                    content: "ICICLE GPU UI 超分演示",
+                    style: { family: "ui", size: 15, lineHeight: 21 },
+                  },
+                  style: { color: [1, 1, 1, 1] },
+                },
+                {
+                  key: "hud-status",
+                  text: {
+                    content: demo.statusText,
+                    style: { family: "ui", size: 13, lineHeight: 18 },
+                  },
+                  style: { color: [0.76, 0.86, 0.98, 1] },
+                },
+              ],
+            },
+            {
+              key: "hud-controls-row",
+              style: { flexDirection: "row", gap: 6, alignItems: "center" },
+              children: [...backendButtonNodes, ...qualityButtonNodes],
+            },
+          ],
+        },
+        errorNode,
+      ],
+    };
   };
-
-  return new UiTree(root, width, height);
+  return new UiTree(build, demo.hudWidth, demo.hudHeight);
 }
 
 function buildWorldUiTree(demo: DemoState): UiTree {
-  const counterNode: UiNode = {
-    id: "world-counter",
-    kind: "text",
-    text: "3D PANEL CLICKS: 0",
-    style: { fontSize: 22, color: [0.95, 0.98, 1, 1] },
-  };
-  demo.worldCounterNode = counterNode;
-
-  const actionBtn: UiNode = {
-    id: "world-pulse-btn",
-    kind: "button",
-    text: "点击 3D 按钮 +1",
-    style: {
-      width: 280,
-      height: 76,
-      borderRadius: 12,
-      backgroundColor: worldIdleBg,
-      hoverBackgroundColor: worldHoverBg,
-      color: [1, 1, 1, 1],
-      fontSize: 20,
-    },
-    onClick: () => {
-      demo.worldClicks += 1;
-      if (demo.worldCounterNode) {
-        demo.worldCounterNode.text = `3D PANEL CLICKS: ${demo.worldClicks}`;
-      }
-      actionBtn.style = {
-        ...actionBtn.style,
-        backgroundColor: demo.worldClicks % 2 === 1 ? worldActiveBg : worldIdleBg,
-      };
-    },
-  };
-  demo.worldButtonNode = actionBtn;
-
-  const root: UiNode = {
-    id: "world-root",
-    kind: "box",
+  const build = (): UiNode => ({
+    key: "world-root",
     style: {
       width: "100%",
       height: "100%",
-      backgroundColor: [0.08, 0.11, 0.18, 0.96],
-      borderColor: [0.25, 0.6, 0.95, 1],
-      borderWidth: 4,
-      borderRadius: 16,
+      background: [0.08, 0.11, 0.18, 0.96],
+      border: { width: 4, color: [0.25, 0.6, 0.95, 1] },
+      radius: 16,
       padding: 28,
       gap: 20,
       flexDirection: "column",
@@ -464,16 +382,38 @@ function buildWorldUiTree(demo: DemoState): UiTree {
     },
     children: [
       {
-        id: "world-heading",
-        kind: "text",
-        text: "世界空间 3D UI 面板",
-        style: { fontSize: 24, color: [0.55, 0.85, 1, 1] },
+        key: "world-heading",
+        text: { content: "世界空间 3D UI 面板", style: { family: "ui", size: 24, lineHeight: 33 } },
+        style: { color: [0.55, 0.85, 1, 1] },
       },
-      counterNode,
-      actionBtn,
+      {
+        key: "world-counter",
+        text: {
+          content: `3D PANEL CLICKS: ${demo.worldClicks}`,
+          style: { family: "ui", size: 22, lineHeight: 30 },
+        },
+        style: { color: [0.95, 0.98, 1, 1] },
+      },
+      {
+        key: "world-pulse-btn",
+        role: "button",
+        text: { content: "点击 3D 按钮 +1", style: { family: "ui", size: 20, lineHeight: 27 } },
+        style: {
+          width: 280,
+          height: 76,
+          radius: 12,
+          background: demo.worldClicks % 2 === 1 ? worldActiveBg : worldIdleBg,
+          color: [1, 1, 1, 1],
+        },
+        variants: { hover: { background: worldHoverBg } },
+        onClick: () => {
+          demo.worldClicks += 1;
+          demo.worldTree?.invalidate();
+        },
+      },
     ],
-  };
-  return new UiTree(root, 512, 320);
+  });
+  return new UiTree(build, 512, 320);
 }
 
 const orbitAndSync = defineSystem({
@@ -505,19 +445,17 @@ const orbitAndSync = defineSystem({
       if (dw > 0 && dh > 0 && (dw !== demo.hudWidth || dh !== demo.hudHeight)) {
         demo.hudWidth = dw;
         demo.hudHeight = dh;
-        if (demo.hudTree) {
-          demo.hudTree.setViewport(dw, dh);
-          if (demo.errorNode) {
-            demo.errorNode.style = { ...demo.errorNode.style, width: Math.max(240, dw - 24) };
-          }
-        }
+        demo.hudTree?.setViewport(dw, dh);
+        demo.hudTree?.invalidate();
       }
-      if (demo.statusNode) {
-        const up = main3d.upscaling;
-        const rs = main3d.renderSize;
-        demo.statusNode.text = up
-          ? `Upscale: ${up.backend} (${up.quality} ${rs?.[0]}x${rs?.[1]} -> ${dw}x${dh})`
-          : `Upscale: OFF (Native ${dw}x${dh})`;
+      const up = main3d.upscaling;
+      const rs = main3d.renderSize;
+      const status = up
+        ? `Upscale: ${up.backend} (${up.quality} ${rs?.[0]}x${rs?.[1]} -> ${dw}x${dh})`
+        : `Upscale: OFF (Native ${dw}x${dh})`;
+      if (status !== demo.statusText) {
+        demo.statusText = status;
+        demo.hudTree?.invalidate();
       }
     }
   },
@@ -581,15 +519,13 @@ const game: Plugin = definePlugin({
         // Never fall back silently: keep previous active backend and show an in-engine error banner.
         demo.errorText = e instanceof Error ? e.message : String(e);
       }
-      syncButtonStyles(demo);
+      demo.hudTree?.invalidate();
     };
 
     const ui = w.resource(UiRuntime);
     if (ui) {
       demo.hudTree = buildHudTree(
         demo,
-        demo.hudWidth,
-        demo.hudHeight,
         (b) => applyUpscaling(b, demo.quality),
         (q) => applyUpscaling(demo.backend, q),
       );

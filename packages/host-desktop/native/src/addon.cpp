@@ -1,10 +1,10 @@
 #include <node_api.h>
 
-#include "font_rasterizer.h"
 #include "upscaler_common.h"
 #include "vulkan_probe.h"
 #include "window_glfw.h"
 
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -197,6 +197,8 @@ napi_value fnGetVersion(napi_env env, napi_callback_info /*info*/) {
   setProp(env, obj, "glfwLoaded", makeBool(env, glfwOk));
   setProp(env, obj, "glfwVersion", makeString(env, glfwOk ? glfwVer : ""));
   setProp(env, obj, "glfwPlatform", makeString(env, glfwOk ? glfwPlat : ""));
+  const char* ctype = std::setlocale(LC_CTYPE, nullptr);
+  setProp(env, obj, "textLocale", makeString(env, ctype ? ctype : ""));
   return obj;
 }
 
@@ -399,6 +401,10 @@ napi_value fnPollEvents(napi_env env, napi_callback_info /*info*/) {
       setProp(env, item, "button", makeInt32(env, e.button));
       setProp(env, item, "buttons", makeInt32(env, e.buttons));
       setProp(env, item, "modifiers", makeInt32(env, e.modifiers));
+      if (e.hasDelta) {
+        setProp(env, item, "dx", makeDouble(env, e.dx));
+        setProp(env, item, "dy", makeDouble(env, e.dy));
+      }
     } else if (e.kind == "wheel") {
       setProp(env, item, "x", makeDouble(env, e.x));
       setProp(env, item, "y", makeDouble(env, e.y));
@@ -516,6 +522,16 @@ napi_value fnSetCursor(napi_env env, napi_callback_info info) {
   return makeBool(env, setDesktopCursor(winId, cursor));
 }
 
+napi_value fnSetPointerLock(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  bool locked = false;
+  if (argc >= 2) napi_get_value_bool(env, args[1], &locked);
+  return makeBool(env, setDesktopPointerLock(winId, locked));
+}
+
 napi_value fnSetWindowTitle(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2] = {nullptr, nullptr};
@@ -567,6 +583,32 @@ napi_value fnIsWindowMaximized(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
   return makeBool(env, isDesktopWindowMaximized(winId));
+}
+
+napi_value fnRestoreWindow(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  return makeBool(env, restoreDesktopWindow(winId));
+}
+
+napi_value fnGetWindowState(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  WindowState state;
+  napi_value out = nullptr;
+  if (!getDesktopWindowState(winId, state)) {
+    napi_get_undefined(env, &out);
+    return out;
+  }
+  napi_create_object(env, &out);
+  setProp(env, out, "maximized", makeBool(env, state.maximized));
+  setProp(env, out, "minimized", makeBool(env, state.minimized));
+  setProp(env, out, "focused", makeBool(env, state.focused));
+  return out;
 }
 
 napi_value fnCloseWindow(napi_env env, napi_callback_info info) {
@@ -742,65 +784,6 @@ napi_value fnDestroyUpscalerContext(napi_env env, napi_callback_info info) {
   return makeBool(env, destroyNativeUpscalerContext(id));
 }
 
-napi_value fnGetFontStatus(napi_env env, napi_callback_info /*info*/) {
-  FontSystemStatus st = getNativeFontStatus();
-  napi_value obj = nullptr;
-  napi_create_object(env, &obj);
-  setProp(env, obj, "available", makeBool(env, st.available));
-  setProp(env, obj, "freetypeVersion", makeString(env, st.freetypeVersion));
-  setProp(env, obj, "sansRegular", makeString(env, st.sansRegular));
-  setProp(env, obj, "sansBold", makeString(env, st.sansBold));
-  setProp(env, obj, "mono", makeString(env, st.mono));
-  setProp(env, obj, "cjkRegular", makeString(env, st.cjkRegular));
-  setProp(env, obj, "cjkBold", makeString(env, st.cjkBold));
-  return obj;
-}
-
-napi_value fnRasterizeGlyph(napi_env env, napi_callback_info info) {
-  size_t argc = 4;
-  napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc < 2) {
-    napi_value undef = nullptr;
-    napi_get_undefined(env, &undef);
-    return undef;
-  }
-  uint32_t codePoint = 0;
-  int32_t fontSize = 14;
-  napi_get_value_uint32(env, args[0], &codePoint);
-  napi_get_value_int32(env, args[1], &fontSize);
-  std::string family = argc >= 3 ? readString(env, args[2], "sans") : "sans";
-  std::string weight = argc >= 4 ? readString(env, args[3], "normal") : "normal";
-
-  RasterizedGlyphResult res = rasterizeNativeGlyph(codePoint, fontSize, family, weight);
-  if (!res.ok) {
-    napi_value undef = nullptr;
-    napi_get_undefined(env, &undef);
-    return undef;
-  }
-
-  void* bufData = nullptr;
-  napi_value arrBuf = nullptr;
-  napi_create_arraybuffer(env, res.alpha.size(), &bufData, &arrBuf);
-  if (bufData != nullptr && !res.alpha.empty()) {
-    std::memcpy(bufData, res.alpha.data(), res.alpha.size());
-  }
-  napi_value alphaArr = nullptr;
-  napi_create_typedarray(env, napi_uint8_array, res.alpha.size(), arrBuf, 0, &alphaArr);
-
-  napi_value obj = nullptr;
-  napi_create_object(env, &obj);
-  setProp(env, obj, "width", makeInt32(env, res.width));
-  setProp(env, obj, "height", makeInt32(env, res.height));
-  setProp(env, obj, "advance", makeInt32(env, res.advance));
-  setProp(env, obj, "bearingX", makeInt32(env, res.bearingX));
-  setProp(env, obj, "bearingY", makeInt32(env, res.bearingY));
-  setProp(env, obj, "ascent", makeInt32(env, res.ascent));
-  setProp(env, obj, "descent", makeInt32(env, res.descent));
-  setProp(env, obj, "alpha", alphaArr);
-  return obj;
-}
-
 void exportFn(napi_env env, napi_value exports, const char* name, napi_callback cb) {
   napi_value fn = nullptr;
   napi_create_function(env, name, NAPI_AUTO_LENGTH, cb, nullptr, &fn);
@@ -820,6 +803,8 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "minimizeWindow", fnMinimizeWindow);
   exportFn(env, exports, "toggleMaximizeWindow", fnToggleMaximizeWindow);
   exportFn(env, exports, "isWindowMaximized", fnIsWindowMaximized);
+  exportFn(env, exports, "restoreWindow", fnRestoreWindow);
+  exportFn(env, exports, "getWindowState", fnGetWindowState);
   exportFn(env, exports, "closeWindow", fnCloseWindow);
   exportFn(env, exports, "startWindowDrag", fnStartWindowDrag);
   exportFn(env, exports, "getClipboardText", fnGetClipboardText);
@@ -827,12 +812,11 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "pollEvents", fnPollEvents);
   exportFn(env, exports, "setImeState", fnSetImeState);
   exportFn(env, exports, "setCursor", fnSetCursor);
+  exportFn(env, exports, "setPointerLock", fnSetPointerLock);
   exportFn(env, exports, "presentFrame", fnPresentFrame);
   exportFn(env, exports, "createUpscalerContext", fnCreateUpscalerContext);
   exportFn(env, exports, "evaluateUpscaler", fnEvaluateUpscaler);
   exportFn(env, exports, "destroyUpscalerContext", fnDestroyUpscalerContext);
-  exportFn(env, exports, "getFontStatus", fnGetFontStatus);
-  exportFn(env, exports, "rasterizeGlyph", fnRasterizeGlyph);
   return exports;
 }
 

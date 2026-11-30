@@ -997,6 +997,22 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
     expect(workers).toHaveLength(4);
   });
 
+  test("host.create_app with sceneFrom loads the World another App saves in memory", async () => {
+    const { bridge, workers } = setupBridge({ files: { "/project.iproject": projectManifest } });
+    await bridge.openProject();
+    const host = createInspectionClient(bridge.connect());
+    await host.call("host.create_app", { appId: "main", mode: "edit" });
+    await host.call("host.create_app", { appId: "play", mode: "play", sceneFrom: "main" });
+    expect(workers[0]?.rpcCalls.find((c) => c.method === "scene.save")?.params).toEqual({});
+    expect(workers[1]?.rpcCalls.find((c) => c.method === "scene.load")?.params).toEqual({
+      scene: { format: "icicle.scene@2", entities: [] },
+      mode: "replace",
+    });
+    await expect(
+      host.call("host.create_app", { appId: "other", mode: "play", sceneFrom: "gone" }),
+    ).rejects.toMatchObject({ kind: "icicle.unknown_name" });
+  });
+
   test("writeProjectFile and worker file-request share unified icicle:file with isolated server ids and preserve NotFoundError", async () => {
     const { bridge, workers, hot } = setupBridge();
     await bridge.mount("/game.ts", { appId: "a", inspect: true });

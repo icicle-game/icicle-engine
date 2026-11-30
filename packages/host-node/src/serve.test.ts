@@ -13,7 +13,8 @@ import {
   type Send,
   schema,
 } from "@icicle-engine/core";
-import { afterEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import type { AppHost } from "./app-host.ts";
 import { type Serving, serve, serveInProcess } from "./serve.ts";
 
 let pokes = 0;
@@ -202,6 +203,7 @@ test("serve answers the Host Methods host.apps and host.project for its one App"
     {
       appId: "main",
       mode: "play",
+      role: "game",
       game: "game",
       executor: "single",
       generation: 0,
@@ -271,6 +273,78 @@ test("HTTP lists its one App, with its Instance Id, at GET /__icicle/apps and se
     id: null,
     error: { code: -32001, data: { kind: "icicle.unknown_name", candidates: ["main"] } },
   });
+});
+
+test("an agent over HTTP creates an App, reaches each App at its appId, and the Endpoint File lists them", async () => {
+  const root = await project();
+  serving = await serve({ game: root, http: { port: 0 } });
+  const url = serving.url as string;
+  const main = createInspectionClient(async (m) => (await post(url, m)).body);
+  const play = createInspectionClient(async (m) => (await post(`${url}/play`, m)).body);
+  const created = await main.call("host.create_app", { appId: "play", mode: "play" });
+  expect(created).toMatchObject({ appId: "play", role: "game", status: "running" });
+  expect((await play.call("app.info")).instance).toBe(created.instance);
+  expect((await main.call("app.info")).instance).not.toBe(created.instance);
+  const listed = await (await fetch(url.replace("/rpc", "/apps"))).json();
+  expect(listed.map((a: { appId: string }) => a.appId)).toEqual(["main", "play"]);
+  await vi.waitFor(async () => expect((await endpointOf(root)).apps).toEqual(["main", "play"]));
+
+  await play.call("host.dispose_app", { appId: "play" });
+  expect((await post(`${url}/play`, info)).status).toBe(404);
+  await vi.waitFor(async () => expect((await endpointOf(root)).apps).toEqual(["main"]));
+});
+
+test("serving with an Editor adds the Editor App, which reaches main only through the endpoint it is given, and the Endpoint File lists it", async () => {
+  const root = await project();
+  serving = await serve({
+    game: root,
+    http: { port: 0 },
+    editor: (connect) =>
+      definePlugin({
+        name: "studio",
+        register: [
+          defineMethod({
+            id: "studio.main_instance",
+            summary: "Reads the Instance Id of main through the Editor's endpoint.",
+            effect: "read",
+            params: schema.empty(),
+            result: schema.string(),
+            handle: async () =>
+              (await createInspectionClient(connect("main")).call("app.info")).instance,
+          }),
+        ],
+      }),
+  });
+  const url = serving.url as string;
+  const editor = createInspectionClient(async (m) => (await post(`${url}/editor`, m)).body);
+  expect(await editor.call("host.apps")).toMatchObject([
+    { appId: "main", role: "game" },
+    { appId: "editor", role: "editor", mode: "play", game: "studio" },
+  ]);
+  const { instance } = JSON.parse((await post(url, info)).body).result;
+  expect(await editor.call("studio.main_instance" as never)).toBe(instance);
+  expect((await endpointOf(root)).apps).toEqual(["main", "editor"]);
+});
+
+test("when the Editor opens another Project the Endpoint File moves to it, and goes when it closes the Project", async () => {
+  const first = await project();
+  const second = await project();
+  let host: Optional<AppHost>;
+  serving = await serve({
+    game: first,
+    http: { port: 0 },
+    editor: (_connect, appHost) => {
+      host = appHost;
+      return definePlugin({ name: "studio", build() {} });
+    },
+  });
+  await host?.open(second);
+  await vi.waitFor(async () =>
+    expect(await endpointOf(second)).toMatchObject({ url: serving?.url, apps: ["editor", "main"] }),
+  );
+  await expect(endpointOf(first)).rejects.toMatchObject({ code: "ENOENT" });
+  await host?.open(undefined);
+  await vi.waitFor(() => expect(endpointOf(second)).rejects.toMatchObject({ code: "ENOENT" }));
 });
 
 test("HTTP decodes multi-byte UTF-8 JSON-RPC bodies split across chunks", async () => {

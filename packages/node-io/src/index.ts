@@ -6,6 +6,7 @@ export {
 } from "./endpoint.ts";
 export {
   isWriteTemp,
+  projectEditorFile,
   type RootFs,
   type RootFsOptions,
   rootFs,
@@ -25,3 +26,12 @@ export {
   listProjectTemplates,
   type TemplateRoots,
 } from "./template.ts";
+export {
+  createUserPreferenceStore,
+  type PreferenceFile,
+  systemLanguages,
+  type UserPreferenceStore,
+  type UserThemeFileText,
+  userConfigDir,
+  userThemesDir,
+} from "./user-config.ts";

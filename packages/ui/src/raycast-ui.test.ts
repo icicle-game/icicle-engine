@@ -37,20 +37,19 @@ describe("3D world-space UI quad raycasting", () => {
   test("forwards 3D ray pointer click and focus into offscreen UI button and text input", () => {
     const onClick = vi.fn();
     const root: UiNode = {
-      id: "worldPanel",
-      kind: "box",
+      key: "worldPanel",
       style: { width: 400, height: 200 },
       children: [
         {
-          id: "worldBtn",
-          kind: "button",
+          key: "worldBtn",
+          role: "button",
           style: { position: "absolute", left: 260, top: 20, width: 100, height: 60 },
           onClick,
         },
         {
-          id: "worldInput",
-          kind: "input",
-          text: "",
+          key: "worldInput",
+          role: "textbox",
+          textInput: { value: "" },
           style: { position: "absolute", left: 40, top: 120, width: 160, height: 40 },
         },
       ],
@@ -92,7 +91,7 @@ describe("3D world-space UI quad raycasting", () => {
       { kind: "pointer", phase: "down", button: 0, buttons: 1 },
       hostInput,
     );
-    expect(ctrl.state.focusedId).toBe("worldInput");
+    expect(ctrl.state.focusedId).toBe("worldPanel/worldInput");
     expect(hostInput.imeStates.get("world:0")).toMatchObject({ rect: [40, 120, 160, 40] });
   });
 });

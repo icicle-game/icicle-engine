@@ -10,16 +10,31 @@ import { encodePng } from "./png.ts";
 /**
  * The GPU adapter, capabilities to report other than Node's own, to run the App as a more
  * limited Host would, and `root`, the directory of Host IO: the Project's; the working directory
- * by default.
+ * by default. An App Host also lends its Shared Device and Window Textures.
  */
 export type NodeHostOptions = Partial<NodeGpuOptions> &
-  Partial<Pick<Host, "sharedMemory" | "threads" | "canBlock" | "coreBudget">> & {
+  Partial<Pick<Host, "sharedMemory" | "threads" | "canBlock" | "coreBudget">> &
+  SharedHostFields & {
     readonly root?: string;
     /** Hears each error a Task Pool Worker does not catch, prefixed with its name, `Task Pool Worker <n>`. */
     readonly onUncaught?: (message: string) => void;
     /** Bounds each Task Pool Worker's JS engine; one that reaches them dies, failing the Step that waits for it. */
     readonly taskWorkerLimits?: ResourceLimits;
   };
+
+/** The Host fields an App Host gives each App in its App table. */
+export type SharedHostFields = Partial<
+  Pick<
+    Host,
+    | "name"
+    | "gpuDevice"
+    | "windowTextures"
+    | "presentationTargets"
+    | "input"
+    | "upscaler"
+    | "fontFallback"
+  >
+>;
 
 /** What the App Thread asks of the Task Pool Workers' parent, `task-parent.js`. */
 type ParentRequest =
@@ -65,11 +80,19 @@ try {
  */
 export function nodeHost(options: NodeHostOptions = {}): Host {
   const { adapter = "software", unsafeApis = false } = options;
+  const { name = "node", gpuDevice, windowTextures, presentationTargets } = options;
+  const { input, upscaler, fontFallback } = options;
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
   let spawned = 0;
   return {
-    name: "node",
+    name,
+    ...(gpuDevice && { gpuDevice }),
+    ...(windowTextures && { windowTextures }),
+    ...(presentationTargets && { presentationTargets }),
+    ...(input && { input }),
+    ...(upscaler && { upscaler }),
+    ...(fontFallback && { fontFallback }),
     sharedMemory: options.sharedMemory ?? true,
     threads,
     canBlock: options.canBlock ?? true,
@@ -87,6 +110,10 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     get gpu() {
       return createNodeGpu({ adapter, unsafeApis });
     },
+    // The API Dawn picks first on each platform, the software adapter's too.
+    gpuBackend: ({ linux: "vulkan", darwin: "metal", win32: "d3d12" } as Record<string, string>)[
+      process.platform
+    ],
     ...(threads && {
       spawnTaskWorker(lifeline) {
         const n = ++spawned;

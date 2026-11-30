@@ -53,6 +53,9 @@ const workerInput: HostInput = {
   setCursor(window, cursor) {
     post({ kind: "cursor", window, cursor });
   },
+  setPointerLock(window, locked) {
+    post({ kind: "pointer-lock", window, locked });
+  },
 };
 let inspect = false;
 let startRequested = false;

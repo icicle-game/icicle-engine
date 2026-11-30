@@ -1,36 +1,31 @@
-import { once } from "node:events";
-import { readFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
 import {
   type AnyPlugin,
-  type App,
   type AppMode,
-  addressedInspectionPlugin,
-  bakedAssetSource,
-  createApp,
   createInspectionClient,
-  definePlugin,
-  type Host,
-  hostMethods,
   IcicleError,
+  type InspectionMethods,
   type JsonObject,
-  loadScene,
-  noProjectManifestHint,
   type Optional,
-  type PluginRef,
-  parseDocument,
-  projectManifestFile,
   type Scene,
-  serveHost,
-  serveInspection,
+  type Send,
   type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
-import { fileAssetSource, loadGame, openProject, projectInputs } from "@icicle-engine/host-node";
-import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
-import { createDesktopHost, type DesktopHostOptions } from "./desktop-host.ts";
+import {
+  type AppHost,
+  createAppHost,
+  type HttpServing,
+  type SystemFiles,
+  serveHttp,
+  systemFiles,
+} from "@icicle-engine/host-node";
+import {
+  createDesktopHost,
+  type DesktopHostHandle,
+  type DesktopHostOptions,
+} from "./desktop-host.ts";
+import { createInputRouter, type InputRouter } from "./input-focus.ts";
+import { loadDesktopNativeAddon } from "./native-addon.ts";
 import {
   type DesktopUpscalerDiagnostic,
   type DesktopUpscalerProbeSummary,
@@ -38,30 +33,9 @@ import {
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
 
-/** Multi-App session controller hosted inside `runDesktopApp` (e.g. dual-App PIE Editor). */
-export interface DesktopAppSession {
-  /** Currently active App (`editApp` in Edit Mode, `playApp` during Play Mode). */
-  readonly app: App;
-  start(): Promise<void>;
-  /** Advances one frame and applies any queued mode transitions cleanly between Steps. */
-  tick(dt: number): Promise<void>;
-  dispose(): Promise<void>;
-}
-
-export interface DesktopAppSessionFactoryArgs {
-  readonly plugins: readonly PluginRef[];
-  readonly host: Host;
-  readonly scene?: Optional<Scene>;
-  readonly configure: Readonly<Record<string, JsonObject>>;
-  readonly without?: Optional<readonly string[]>;
-  /** Flushes any in-flight GPU presentation readbacks before switching or disposing a GPUDevice. */
-  readonly beforeSwitchTarget: () => Promise<void>;
-}
-
-export type DesktopAppSessionFactory = (args: DesktopAppSessionFactoryArgs) => DesktopAppSession;
-
-export interface RunDesktopAppOptions extends DesktopHostOptions {
-  readonly game: AnyPlugin | string;
+export interface DesktopAppHostOptions extends DesktopHostOptions {
+  /** The Game or Project `main` runs; only an Editor may start without one. */
+  readonly game?: Optional<AnyPlugin | string>;
   readonly scene?: Optional<Scene | string>;
   readonly seed?: Optional<number>;
   readonly mode?: Optional<AppMode>;
@@ -69,6 +43,223 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly configure?: Optional<Readonly<Record<string, JsonObject>>>;
   readonly assets?: Optional<string>;
   readonly baked?: Optional<boolean>;
+  /**
+   * Makes the Editor App's Plugin, given an endpoint of each App in the Host and the App Host,
+   * which opens another Project. With it the Host also runs the App `editor`, which presents to
+   * the native window and has its input; `main` then renders to Window Textures.
+   */
+  readonly editor?: Optional<(connect: (appId: string) => Send, appHost: AppHost) => AnyPlugin>;
+  /** Hears each App the App table gains or loses. */
+  readonly onAppsChanged?: Optional<() => void>;
+  /** The file manager and file dialog host.reveal and host.pick_files use; the system's by default. */
+  readonly systemFiles?: Optional<SystemFiles>;
+}
+
+/** An App Host whose Apps share one native window: one App presents it, one has its input. */
+export interface DesktopAppHost {
+  readonly appHost: AppHost;
+  readonly desktop: DesktopHostHandle;
+  readonly input: InputRouter;
+  /** Polls the native window, hands its input to the Input Focus and runs one frame of the Apps. */
+  frame(now: number): void;
+  /** Uploads the last frame, disposes every App, then the native window. */
+  close(): Promise<void>;
+}
+
+type WindowControl = InspectionMethods["host.window_control"]["params"];
+
+/** The longest Step a frame makes, in milliseconds, however long the frame took. */
+const maxStepMs = 100;
+
+/**
+ * Opens the Game or Project of `options` on an App Host with a native window. The window belongs
+ * to the App that presents: `editor` when there is an Editor App, else `main`. Its input goes to
+ * that App until host.set_input_focus hands it to another App's Window.
+ */
+export async function createDesktopAppHost(
+  options: DesktopAppHostOptions,
+): Promise<DesktopAppHost> {
+  const addon = options.addon ?? loadDesktopNativeAddon();
+  let appHost: Optional<AppHost>;
+  /**
+   * The OS asking to close the window runs the Editor's Quit, which asks about unsaved changes
+   * and then closes the window with host.window_control; an Editor that cannot answer lets it go.
+   */
+  const quit = async () => {
+    const asked = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "editor.run_command",
+      params: { id: "app.quit", interactive: true },
+    });
+    const answer = await appHost?.connect("editor")(asked);
+    if (answer === undefined || "error" in JSON.parse(answer)) throw new Error(answer);
+  };
+  const desktop = createDesktopHost({
+    ...options,
+    addon,
+    ...(options.editor !== undefined && {
+      onCloseRequest: () => void quit().catch(() => controls?.close("main")),
+    }),
+  });
+  const presenter = options.editor === undefined ? "main" : "editor";
+  const nativeId = desktop.window.id;
+  const controls = desktop.host.windowControls;
+  const nativeInput = desktop.host.input;
+  const input = createInputRouter(presenter, nativeInput ?? { drain: () => [] }, (appId, window) =>
+    appHost?.windowTextures.get(appId, window),
+  );
+  let frame: Optional<(now: number) => void>;
+
+  const control = ({ action, width, height, edge }: WindowControl) => {
+    switch (action) {
+      case "minimize":
+        controls?.minimize("main");
+        return true;
+      case "maximize":
+        if (!controls?.isMaximized("main")) controls?.toggleMaximize("main");
+        return true;
+      case "restore":
+        return addon.restoreWindow?.(nativeId) ?? false;
+      case "close":
+        controls?.close("main");
+        return true;
+      case "resize":
+        for (const [path, value] of [
+          ["width", width],
+          ["height", height],
+        ] as const) {
+          if (value === undefined || value <= 0) {
+            throw new IcicleError("icicle.invalid_params", `resize takes a positive ${path}.`, {
+              path,
+            });
+          }
+        }
+        return desktop.window.setSize(width as number, height as number);
+      case "start_move":
+        if (!input.pointerHeld) return false;
+        controls?.startMove("main");
+        return true;
+      case "start_resize":
+        if (edge === undefined) {
+          throw new IcicleError("icicle.invalid_params", "start_resize takes an edge.", {
+            path: "edge",
+          });
+        }
+        if (!input.pointerHeld) return false;
+        controls?.startResize("main", edge);
+        return true;
+    }
+  };
+
+  try {
+    appHost = await createAppHost({
+      ...(options.game !== undefined && { game: options.game }),
+      ...(options.scene !== undefined && { scene: options.scene }),
+      ...(options.seed !== undefined && { seed: options.seed }),
+      ...(options.mode !== undefined && { mode: options.mode }),
+      ...(options.without !== undefined && { without: options.without }),
+      ...(options.configure !== undefined && { configure: options.configure }),
+      ...(options.assets !== undefined && { assets: options.assets }),
+      ...(options.baked !== undefined && { baked: options.baked }),
+      ...(options.root !== undefined && { root: options.root }),
+      gpu: options.adapter ?? "hardware",
+      requestFrame(callback) {
+        frame = callback;
+      },
+      systemFiles: options.systemFiles ?? systemFiles(process.platform),
+      onAppsChanged() {
+        if (appHost) input.retain(new Set(appHost.apps().map((a) => a.appId)));
+        options.onAppsChanged?.();
+      },
+      lend: (appId) => ({
+        name: "desktop",
+        input: input.input(appId),
+        ...(desktop.host.fontFallback && { fontFallback: desktop.host.fontFallback }),
+        ...(desktop.host.upscaler && { upscaler: desktop.host.upscaler }),
+        ...(appId === presenter && { presentationTargets: desktop.host.presentationTargets }),
+      }),
+      nativeWindow: {
+        window() {
+          const { width, height, scaleFactor } = addon.getWindowMetrics(nativeId);
+          const state = addon.getWindowState?.(nativeId);
+          const { appId, window } = input.focus;
+          return {
+            width,
+            height,
+            scaleFactor,
+            maximized: state?.maximized ?? controls?.isMaximized("main") ?? false,
+            minimized: state?.minimized ?? false,
+            focused: state?.focused ?? false,
+            inputFocus: { appId, window },
+          };
+        },
+        windowControl: (params) => ({ done: control(params) }),
+        setInputFocus({ appId, window, rect }) {
+          const appIds = (appHost?.apps() ?? []).map((a) => a.appId);
+          if (!appIds.includes(appId)) {
+            throw new IcicleError(
+              "icicle.unknown_name",
+              `No App with appId "${appId}" is in the Host.`,
+              {
+                path: "appId",
+                candidates: appIds,
+              },
+            );
+          }
+          if (rect && !(rect.width > 0 && rect.height > 0)) {
+            throw new IcicleError(
+              "icicle.invalid_params",
+              "rect takes a positive width and height.",
+              {
+                path: "rect",
+              },
+            );
+          }
+          input.setFocus({ appId, window, ...(rect && { rect }) });
+          return null;
+        },
+      },
+    });
+    if (options.editor !== undefined) {
+      const host = appHost;
+      const game = options.editor((appId) => host.connect(appId), host);
+      await appHost.create({ appId: "editor", role: "editor", game, mode: "play" });
+    }
+  } catch (e) {
+    await appHost?.close();
+    desktop.dispose();
+    throw e;
+  }
+  const host = appHost;
+  let clock = 0;
+  let last: Optional<number>;
+
+  return {
+    appHost: host,
+    desktop,
+    input,
+    frame(now) {
+      // The Apps see a clock that advances at most maxStepMs a frame, so a stall Steps by little.
+      clock += last === undefined ? 0 : Math.min(maxStepMs, Math.max(0, now - last));
+      last = now;
+      input.route(nativeInput?.drain() ?? []);
+      const next = frame;
+      frame = undefined;
+      next?.(clock);
+    },
+    async close() {
+      await desktop.flushPresent();
+      try {
+        await host.close();
+      } finally {
+        desktop.dispose();
+      }
+    },
+  };
+}
+
+export interface RunDesktopAppOptions extends DesktopAppHostOptions {
   /** Stops automatically after stepping `maxFrames` frames; omit to run until window close. */
   readonly maxFrames?: Optional<number>;
   /** Uses a deterministic fixed timestep (seconds) per frame when provided. */
@@ -79,15 +270,13 @@ export interface RunDesktopAppOptions extends DesktopHostOptions {
   readonly upscaleQuality?: Optional<UpscaleQuality>;
   /** Optional upscaling sharpening strength in `[0, 1]` applied when upscaling is configured. */
   readonly upscaleSharpness?: Optional<number>;
-  /** Optional local HTTP Inspection Protocol server (writes `.icicle/endpoint.json` for Projects). */
+  /**
+   * Optional local HTTP Inspection Protocol server at `/__icicle/rpc[/<appId>]` for every App
+   * (writes `.icicle/endpoint.json` for Projects).
+   */
   readonly http?: Optional<{ readonly port?: Optional<number> }>;
   /** Restricts the Inspection Protocol endpoint to read-only methods. */
   readonly readOnly?: Optional<boolean>;
-  /**
-   * Optional custom session factory (e.g. Unreal PIE dual-App GPU Editor session). When omitted,
-   * `runDesktopApp` creates and steps a single App directly.
-   */
-  readonly sessionFactory?: Optional<DesktopAppSessionFactory>;
   /** Optional abort signal to stop the real-time loop cleanly. */
   readonly signal?: Optional<AbortSignal>;
   /** Optional callback invoked once the HTTP inspection server is listening. */
@@ -109,27 +298,11 @@ export interface RunDesktopAppResult {
 }
 
 /**
- * Boots an App on the native desktop Host, runs its real-time GLFW event + step + present loop,
- * and optionally exposes the Inspection Protocol over local HTTP (writing `.icicle/endpoint.json`)
- * so the Editor and MCP clients can attach to the running native desktop process.
+ * Boots the Game's Apps on the native desktop Host, runs the real-time GLFW event + step + present
+ * loop until the window closes, and optionally serves every App's Inspection Protocol over local
+ * HTTP (writing `.icicle/endpoint.json`) so agents and MCP clients can attach to it.
  */
 export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunDesktopAppResult> {
-  const resolved = await projectInputs({
-    game: options.game,
-    ...(options.scene !== undefined ? { scene: options.scene } : {}),
-    ...(options.assets !== undefined ? { assets: options.assets } : {}),
-    ...(options.baked !== undefined ? { baked: options.baked } : {}),
-    ...(options.root !== undefined ? { root: options.root } : {}),
-  });
-  const project = typeof options.game === "string" ? await openProject(options.game) : undefined;
-  const plugin = await loadGame(resolved.game);
-  const loadedScene =
-    resolved.scene === undefined
-      ? undefined
-      : typeof resolved.scene === "string"
-        ? parseDocument(await readFile(resolved.scene, "utf8"))
-        : resolved.scene;
-
   const adapter = options.adapter ?? "hardware";
   const upscalerPreference = options.upscaler ?? "auto";
   const probe = probeDesktopUpscalers(options.addon ?? undefined);
@@ -145,191 +318,81 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       },
     );
   }
-  const desktop = createDesktopHost({
+
+  let server: Optional<HttpServing>;
+  let host: Optional<AppHost>;
+  /** The Instance Id of the `main` last given the upscaling flags. */
+  let upscaled: Optional<string>;
+  /** Gives the upscaling flags to `main` once each time the Host starts one, such as for a Project opened. */
+  const upscale = async () => {
+    const flagged =
+      options.upscaler !== undefined ||
+      options.upscaleQuality !== undefined ||
+      options.upscaleSharpness !== undefined;
+    const main = host?.apps().find((a) => a.appId === "main");
+    if (!flagged || !host || !main || main.instance === upscaled) return;
+    upscaled = main.instance;
+    const client = createInspectionClient(host.connect("main"));
+    try {
+      if (upscalerPreference === "none") {
+        await client.call("render.set_upscaling", { window: "main", enabled: false });
+      } else {
+        await client.call("render.set_upscaling", {
+          window: "main",
+          enabled: true,
+          backend: upscalerPreference,
+          ...(options.upscaleQuality !== undefined ? { quality: options.upscaleQuality } : {}),
+          ...(options.upscaleSharpness !== undefined
+            ? { sharpness: options.upscaleSharpness }
+            : {}),
+        });
+      }
+    } catch (e) {
+      // Games without RenderPlugins do not expose render.set_upscaling; ignore method-not-found only.
+      if (!(e instanceof IcicleError && e.kind === "icicle.method_not_found")) throw e;
+    }
+  };
+  const running = await createDesktopAppHost({
     ...options,
     adapter,
     upscaler: upscalerPreference,
-    ...(resolved.root !== undefined ? { root: resolved.root } : {}),
+    onAppsChanged() {
+      server?.appsChanged();
+      void upscale().catch(() => {});
+      options.onAppsChanged?.();
+    },
   });
-
-  const assetPlugin = resolved.assets
-    ? definePlugin({
-        name: resolved.baked ? "icicle.baked" : "icicle.files",
-        register: [
-          resolved.baked
-            ? bakedAssetSource(
-                "icicle.baked",
-                fileAssetSource("icicle.baked", resolve(resolved.assets)).read,
-              )
-            : fileAssetSource("icicle.files", resolve(resolved.assets)),
-        ],
-      })
-    : undefined;
-
-  const plugins = [addressedInspectionPlugin, ...(assetPlugin ? [assetPlugin] : []), plugin];
-  const configure: Readonly<Record<string, JsonObject>> = {
-    ...options.configure,
-    "icicle.app": { ...options.configure?.["icicle.app"], seed: options.seed ?? 0 },
-  };
-  const session: DesktopAppSession = options.sessionFactory
-    ? options.sessionFactory({
-        plugins,
-        host: desktop.host,
-        ...(loadedScene !== undefined ? { scene: loadedScene as Scene } : {}),
-        configure,
-        ...(options.without !== undefined ? { without: options.without } : {}),
-        beforeSwitchTarget: () => desktop.flushPresent(),
-      })
-    : (() => {
-        const singleApp = createApp({
-          plugins,
-          host: desktop.host,
-          configure,
-          ...(options.mode !== undefined ? { mode: options.mode } : {}),
-          ...(options.without !== undefined ? { without: options.without } : {}),
-        });
-        return {
-          get app() {
-            return singleApp;
-          },
-          async start() {
-            await singleApp.start();
-            if (loadedScene) loadScene(singleApp.world, loadedScene as never);
-          },
-          async tick(dt: number) {
-            singleApp.step(dt);
-          },
-          async dispose() {
-            await singleApp.dispose();
-          },
-        };
-      })();
-
-  let server: Optional<Server>;
-  let endpoint: Optional<ReturnType<typeof createEndpointFile>>;
-  let url: Optional<string>;
+  const { appHost, desktop } = running;
+  host = appHost;
 
   try {
-    await session.start();
-
-    if (
-      options.upscaler !== undefined ||
-      options.upscaleQuality !== undefined ||
-      options.upscaleSharpness !== undefined
-    ) {
-      const client = createInspectionClient(serveInspection(session.app));
-      try {
-        if (upscalerPreference === "none") {
-          await client.call("render.set_upscaling", { window: "main", enabled: false });
-        } else {
-          await client.call("render.set_upscaling", {
-            window: "main",
-            enabled: true,
-            backend: upscalerPreference,
-            ...(options.upscaleQuality !== undefined ? { quality: options.upscaleQuality } : {}),
-            ...(options.upscaleSharpness !== undefined
-              ? { sharpness: options.upscaleSharpness }
-              : {}),
-          });
-        }
-      } catch (e) {
-        // Games without RenderPlugins do not expose render.set_upscaling; ignore method-not-found only.
-        if (!(e instanceof IcicleError && e.kind === "icicle.method_not_found")) throw e;
-      }
-    }
+    await upscale();
 
     if (options.http) {
-      const readOnly = options.readOnly ?? false;
-      const gameName = typeof options.game === "string" ? options.game : options.game.name;
-      const hostApi = hostMethods({
-        apps: () => {
-          const active = session.app;
-          return [
-            {
-              appId: "main",
-              mode: active.mode,
-              game: project ? project.manifest.game : gameName,
-              executor: active.registryReport().executor.kind,
-              generation: 0,
-              instance: active.instance,
-              status: "running",
-            },
-          ];
-        },
-        project: () => {
-          if (project) return project.manifest;
-          throw new IcicleError(
-            "icicle.bad_state",
-            "The App was launched from a Game, not a Project.",
-            {
-              hint: `Run a Project directory containing ${projectManifestFile}. ${noProjectManifestHint}`,
-            },
-          );
-        },
+      // The App Host closes with the desktop loop, not with the server.
+      server = await serveHttp(appHost, {
+        ...(options.http.port !== undefined && { port: options.http.port }),
+        readOnly: options.readOnly ?? false,
+        dispose: async () => {},
       });
-      const handlers = new WeakMap<App, ReturnType<typeof serveHost>>();
-      const handlerFor = (active: App) => {
-        let send = handlers.get(active);
-        if (!send) {
-          send = serveHost(hostApi, serveInspection(active, { readOnly }), { readOnly });
-          handlers.set(active, send);
-        }
-        return send;
-      };
-      const middleware = localInspectionMiddleware({
-        apps: () => [{ appId: "main", instance: session.app.instance }],
-        async rpc(appId, body) {
-          if (appId !== undefined && appId !== "main") {
-            return {
-              kind: "error",
-              status: 404,
-              code: -32001,
-              errorKind: "icicle.unknown_name",
-              message: `No App "${appId}".`,
-              candidates: ["main"],
-            };
-          }
-          return { kind: "response", response: await handlerFor(session.app)(body) };
-        },
-      });
-      server = createServer((req, res) => {
-        void middleware(req, res);
-      });
-      server.listen(options.http.port ?? 15710, "127.0.0.1");
-      await once(server, "listening");
-      url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/__icicle/rpc`;
-      if (project) {
-        endpoint = createEndpointFile(project.root);
-        await endpoint.write(url, ["main"]);
-      }
-      options.onListening?.(url);
+      options.onListening?.(server.url);
     }
 
-    const maxFrames = options.maxFrames;
-    const fixedDt = options.fixedDt;
+    const { maxFrames, fixedDt } = options;
     const target = desktop.host.presentationTargets?.get("main");
     let frames = 0;
-    let lastTime = performance.now();
+    const start = performance.now();
 
-    while (!options.signal?.aborted) {
+    while (!options.signal?.aborted && !desktop.window.closeRequested) {
       if (maxFrames !== undefined && frames >= maxFrames) break;
-      const polled = desktop.pollEvents();
-      if (polled.quit || desktop.window.closeRequested) break;
-
-      const now = performance.now();
-      const dt = fixedDt ?? Math.min(0.1, Math.max(1 / 1000, (now - lastTime) / 1000));
-      lastTime = now;
-
       const beforePresented = desktop.window.presentedFrames;
-      await session.tick(dt);
+      running.frame(fixedDt === undefined ? performance.now() : start + frames * fixedDt * 1000);
       frames++;
       if (options.presentEachFrame && desktop.window.presentedFrames === beforePresented) {
         target?.present?.();
       }
-
-      if (maxFrames === undefined) {
-        await new Promise<void>((r) => setTimeout(r, 1));
-      }
+      // Lets protocol answers and HTTP requests in between frames.
+      await new Promise<void>((r) => setTimeout(r, 1));
     }
     await desktop.flushPresent();
 
@@ -344,16 +407,10 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
       upscalerPreference,
       upscalerDiagnostic,
       probe,
-      ...(url !== undefined ? { url } : {}),
+      ...(server !== undefined ? { url: server.url } : {}),
     };
   } finally {
-    if (server) {
-      server.close();
-      server.closeAllConnections();
-    }
-    await endpoint?.close();
-    await desktop.flushPresent();
-    await session.dispose();
-    desktop.dispose();
+    await server?.close();
+    await running.close();
   }
 }

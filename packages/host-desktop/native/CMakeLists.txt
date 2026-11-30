@@ -30,20 +30,28 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(glfw)
 
-set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
-set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
-set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
-set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
-set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
-set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
-
-FetchContent_Declare(
-  freetype
-  GIT_REPOSITORY https://github.com/freetype/freetype.git
-  GIT_TAG VER-2-13-3
-  GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(freetype)
+# GLFW 3.4 on X11 reports a key press even when the input method consumed it (XFilterEvent
+# returned True), so Enter or Backspace pressed while composing would also reach the App. Report
+# only unfiltered presses; an input method that does not consume a key forwards it back unfiltered.
+set(_glfw_x11_window "${glfw_SOURCE_DIR}/src/x11_window.c")
+file(READ "${_glfw_x11_window}" _glfw_x11_src)
+if(NOT _glfw_x11_src MATCHES "icicle: drop XIM-filtered key presses")
+  set(_glfw_x11_patched "${_glfw_x11_src}")
+  string(REPLACE
+    "if (diff == event->xkey.time || (diff > 0 && diff < ((Time)1 << 31)))"
+    "if (!filtered && (diff == event->xkey.time || (diff > 0 && diff < ((Time)1 << 31))))"
+    _glfw_x11_patched "${_glfw_x11_patched}")
+  string(REPLACE
+    "XLookupString(&event->xkey, NULL, 0, &keysym, NULL);"
+    "XLookupString(&event->xkey, NULL, 0, &keysym, NULL);\n                if (filtered) // icicle: drop XIM-filtered key presses\n                    return;"
+    _glfw_x11_patched "${_glfw_x11_patched}")
+  string(FIND "${_glfw_x11_patched}" "!filtered && (diff" _glfw_patch_a)
+  string(FIND "${_glfw_x11_patched}" "icicle: drop XIM-filtered key presses" _glfw_patch_b)
+  if(_glfw_patch_a EQUAL -1 OR _glfw_patch_b EQUAL -1)
+    message(FATAL_ERROR "GLFW x11_window.c no longer matches the XIM key filter patch.")
+  endif()
+  file(WRITE "${_glfw_x11_window}" "${_glfw_x11_patched}")
+endif()
 
 if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
   execute_process(
@@ -59,7 +67,6 @@ endif()
 
 set(ICICLE_DESKTOP_SOURCES
   src/addon.cpp
-  src/font_rasterizer.cpp
   src/window_glfw.cpp
   src/vulkan_probe.cpp
   src/vulkan_compute_upscaler.cpp
@@ -100,7 +107,7 @@ else()
   target_compile_options(icicle_desktop PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-target_link_libraries(icicle_desktop PRIVATE glfw freetype)
+target_link_libraries(icicle_desktop PRIVATE glfw)
 
 if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)

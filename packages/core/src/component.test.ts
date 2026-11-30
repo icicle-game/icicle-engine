@@ -25,6 +25,7 @@ import {
   vec4f,
 } from "./component.ts";
 import { AppBuildError, createRegistryBuilder } from "./registry.ts";
+import { Transform } from "./transform.ts";
 
 test("a vec3 field starts on a 16-byte boundary and rounds the element up to 16 bytes", () => {
   const Light = defineComponent("game.Light", { intensity: f32, color: vec3f });
@@ -277,6 +278,22 @@ test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector
   expect(
     extents.read({ f32: new Float32Array(4), u32: new Uint32Array(4), i32: new Int32Array(4) }, 0),
   ).toEqual([0.5, 0.5, 0.5]);
+});
+
+test("unit marks a field's JSON Schema with its unit symbol, kept beside its other Field Hints", () => {
+  expect(f32.unit("s").json).toEqual({ type: "number", "x-icicle": { unit: "s" } });
+  expect(vec3f.animatable().unit("m").json["x-icicle"]).toEqual({ animatable: true, unit: "m" });
+});
+
+test("the Transform's translation is in meters", () => {
+  expect(jsonSchema(Transform).properties).toMatchObject({
+    translation: { "x-icicle": { unit: "m" } },
+  });
+});
+
+test("label gives a field the display name an editor shows as the JSON Schema title", () => {
+  expect(f32.label("Speed").json).toEqual({ type: "number", title: "Speed" });
+  expect(jsonSchema(Transform).properties).toMatchObject({ translation: { title: "Position" } });
 });
 
 test("Field Hints nest with default and animatable in any order without losing x-icicle keys", () => {

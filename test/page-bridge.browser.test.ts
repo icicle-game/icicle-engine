@@ -38,6 +38,8 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     executor: "parallel",
     threads: Math.max(1, navigator.hardwareConcurrency - 2),
     paused: false,
+    frame: 0,
+    time: 0,
   });
   await mount(gameA, { appId: "play", inspect: true });
   expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({
@@ -48,6 +50,8 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     executor: "parallel",
     threads: Math.max(1, navigator.hardwareConcurrency - 2),
     paused: false,
+    frame: expect.any(Number),
+    time: expect.any(Number),
   });
 });
 
@@ -175,6 +179,7 @@ test("a client connected with no appId reaches the Host: host.apps lists the pag
   expect(await host.call("host.apps")).toContainEqual({
     appId: "listed",
     mode: "play",
+    role: "game",
     game: String(gameA),
     executor: "parallel",
     generation: 0,

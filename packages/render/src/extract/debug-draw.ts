@@ -1,5 +1,6 @@
 import {
   defineMethod,
+  IcicleError,
   type MethodOf,
   type Optional,
   type Schema,
@@ -33,6 +34,15 @@ const style = {
   depthTest: schema.optional(schema.boolean()),
 };
 
+/** Device pixels; 1 by default. */
+const width = schema.optional(
+  schema.raw<number>({ type: "number", exclusiveMinimum: 0 }, (v, path) =>
+    typeof v === "number" && Number.isFinite(v) && v > 0
+      ? undefined
+      : { path, message: "must be a number above 0" },
+  ),
+);
+
 const shapeSchema: Schema<DebugShape> = schema.union(
   schema.object({
     kind: schema.literal("polyline"),
@@ -40,6 +50,7 @@ const shapeSchema: Schema<DebugShape> = schema.union(
     points: schema.array(vec(3)),
     /** Also joins the last point to the first. */
     closed: schema.optional(schema.boolean()),
+    width,
     ...style,
   }),
   schema.object({
@@ -51,6 +62,15 @@ const shapeSchema: Schema<DebugShape> = schema.union(
     /** Radians; 0 and 2π, a full ellipse, by default. */
     start: schema.optional(schema.number()),
     end: schema.optional(schema.number()),
+    width,
+    ...style,
+  }),
+  schema.object({
+    kind: schema.literal("mesh"),
+    /** World-space triangle corners, filled in `color` on both sides. */
+    positions: schema.array(vec(3)),
+    /** Three per triangle into `positions`; without, every three positions make one. */
+    indices: schema.optional(schema.array(schema.integer())),
     ...style,
   }),
 );
@@ -61,18 +81,25 @@ interface Layer {
   readonly windows: Optional<ReadonlySet<string>>;
 }
 
-/** A layer's vertices in the line list: the Windows whose Views draw them, first vertex and count. */
-interface LayerRange {
-  readonly windows: Optional<ReadonlySet<string>>;
+/** A first vertex and a vertex count. */
+interface Range {
   readonly first: number;
   readonly count: number;
 }
 
-const segmentsPerTurn = 64;
-// Position, color and depth test per vertex.
-const floatsPerVertex = 8;
+/** A layer's vertices: the Windows whose Views draw them, its hairlines and its triangles. */
+interface LayerRange {
+  readonly windows: Optional<ReadonlySet<string>>;
+  readonly lines: Range;
+  readonly triangles: Range;
+}
 
-function points(shape: DebugShape): number[][] {
+const segmentsPerTurn = 64;
+// Position, the other end of its line, color, depth test, and the signed half width in pixels the
+// vertex moves sideways by: 0 for a hairline or mesh vertex, which stays where it is.
+const floatsPerVertex = 12;
+
+function points(shape: DebugShape & { readonly kind: "polyline" | "arc" }): number[][] {
   if (shape.kind === "polyline") {
     const first = shape.points[0];
     return shape.closed && first ? [...shape.points, first] : shape.points;
@@ -87,32 +114,92 @@ function points(shape: DebugShape): number[][] {
   });
 }
 
-/** Every layer's shapes as one line list, and each layer's range of it. */
-export function lineList(layers: ReadonlyMap<string, Layer>): {
+/**
+ * Every layer's shapes as one vertex list, a line list of the hairlines followed by a triangle list
+ * of the wider lines, each line a quad, and the meshes; and each layer's ranges of it.
+ */
+export function debugGeometry(layers: ReadonlyMap<string, Layer>): {
   readonly data: Float32Array;
   readonly ranges: readonly LayerRange[];
 } {
-  const out: number[] = [];
-  const ranges: LayerRange[] = [];
+  const lines: number[] = [];
+  const triangles: number[] = [];
+  const spans: { windows: Optional<ReadonlySet<string>>; lines: Range; triangles: Range }[] = [];
+  const at = (list: number[]) => list.length / floatsPerVertex;
   for (const { shapes, windows } of layers.values()) {
-    const first = out.length / floatsPerVertex;
+    const [line0, triangle0] = [at(lines), at(triangles)];
     for (const shape of shapes) {
       const tail = [...shape.color, shape.depthTest === false ? 0 : 1];
+      const vertex = (p: number[], q: number[], offset: number) => [...p, ...q, ...tail, offset];
+      if (shape.kind === "mesh") {
+        for (const i of shape.indices ?? shape.positions.keys()) {
+          const p = shape.positions[i] as number[];
+          triangles.push(...vertex(p, p, 0));
+        }
+        continue;
+      }
       const p = points(shape);
+      const h = (shape.width ?? 1) / 2;
       for (let i = 1; i < p.length; i++) {
-        out.push(...(p[i - 1] ?? []), ...tail, ...(p[i] ?? []), ...tail);
+        const [a, b] = [p[i - 1] as number[], p[i] as number[]];
+        if (h <= 0.5) {
+          lines.push(...vertex(a, a, 0), ...vertex(b, b, 0));
+          continue;
+        }
+        // Corners a+, a-, b+, b-: the offset's sign flips with the direction from b back to a.
+        const [ap, am, bp, bm] = [
+          vertex(a, b, h),
+          vertex(a, b, -h),
+          vertex(b, a, -h),
+          vertex(b, a, h),
+        ];
+        triangles.push(...ap, ...am, ...bp, ...bp, ...am, ...bm);
       }
     }
-    ranges.push({ windows, first, count: out.length / floatsPerVertex - first });
+    spans.push({
+      windows,
+      lines: { first: line0, count: at(lines) - line0 },
+      triangles: { first: triangle0, count: at(triangles) - triangle0 },
+    });
   }
-  return { data: new Float32Array(out), ranges };
+  const base = at(lines);
+  return {
+    data: new Float32Array([...lines, ...triangles]),
+    ranges: spans.map((s) => ({
+      ...s,
+      triangles: { first: base + s.triangles.first, count: s.triangles.count },
+    })),
+  };
 }
 
 /** The ranges a View onto Window `window`, or onto an image when undefined, draws. */
 export function rangesFor(ranges: readonly LayerRange[], window: Optional<string>): LayerRange[] {
   return ranges.filter(
-    (r) => r.count > 0 && (!r.windows || (window !== undefined && r.windows.has(window))),
+    (r) =>
+      r.lines.count + r.triangles.count > 0 &&
+      (!r.windows || (window !== undefined && r.windows.has(window))),
   );
+}
+
+/** Fails at the mesh's path unless its indices, or without them its positions, make whole triangles. */
+function checkMesh(shape: DebugShape, path: string): void {
+  if (shape.kind !== "mesh") return;
+  const { positions, indices } = shape;
+  const fail = (at: string, message: string) => {
+    throw new IcicleError("icicle.invalid_params", `Invalid params: "${at}" ${message}.`, {
+      path: at,
+    });
+  };
+  if (indices === undefined) {
+    if (positions.length % 3 !== 0) fail(`${path}.positions`, "must hold three per triangle");
+    return;
+  }
+  if (indices.length % 3 !== 0) fail(`${path}.indices`, "must hold three per triangle");
+  indices.forEach((i, k) => {
+    if (i < 0 || i >= positions.length) {
+      fail(`${path}.indices[${k}]`, `must index one of the ${positions.length} positions`);
+    }
+  });
 }
 
 const code = /* wgsl */ `
@@ -127,8 +214,32 @@ struct Out {
   @location(1) @interpolate(flat) depth_test: f32,
 }
 
-@vertex fn vs(@location(0) p: vec3f, @location(1) color: vec4f, @location(2) depth_test: f32) -> Out {
-  return Out(view.clip_from_world * vec4f(p, 1.0), color, depth_test);
+// A vertex with an offset is a corner of a wide line's quad: it moves |offset| pixels sideways of
+// the line to q, and as far out past its own end so that the quads of a polyline overlap at joins.
+@vertex fn vs(
+  @location(0) p: vec3f,
+  @location(1) q: vec3f,
+  @location(2) color: vec4f,
+  @location(3) depth_test: f32,
+  @location(4) offset: f32,
+) -> Out {
+  var clip = view.clip_from_world * vec4f(p, 1.0);
+  if (offset != 0.0) {
+    var other = view.clip_from_world * vec4f(q, 1.0);
+    let near = 1e-5;
+    if (clip.w < near && other.w < near) {
+      return Out(vec4f(0.0, 0.0, -1.0, 1.0), color, depth_test);
+    }
+    // An end behind the camera moves along the line to just in front of it, keeping the direction.
+    if (clip.w < near) { clip = mix(clip, other, (near - clip.w) / (other.w - clip.w)); }
+    if (other.w < near) { other = mix(other, clip, (near - other.w) / (clip.w - other.w)); }
+    let half_size = view.viewport.zw * 0.5;
+    let d = other.xy / other.w * half_size - clip.xy / clip.w * half_size;
+    let dir = select(vec2f(1.0, 0.0), normalize(d), dot(d, d) > 1e-12);
+    let shift = vec2f(-dir.y, dir.x) * offset - dir * abs(offset);
+    clip = vec4f(clip.xy + shift / half_size * clip.w, clip.zw);
+  }
+  return Out(clip, color, depth_test);
 }
 
 // Depth is reversed, so a fragment behind the scene has the smaller depth.
@@ -153,7 +264,7 @@ const shader: ShaderSource = {
 };
 
 /**
- * Debug Draw: `icicle.debug_draw`, a Render Feature that draws line shapes over each View's target
+ * Debug Draw: `icicle.debug_draw`, a Render Feature that draws line and mesh shapes over each View's target
  * after `icicle.tonemap`, and `render.debug_draw`, which sets one layer's shapes. The shapes are
  * render-side state: they stay until their layer is set again and never touch the World.
  */
@@ -166,7 +277,7 @@ export function debugDraw(): {
   let version = 0;
 
   const create = ({ session, world }: RenderFeatureContext): ViewFeature => {
-    let lines: {
+    let shapes: {
       readonly version: number;
       readonly buffer?: GPUBuffer;
       readonly ranges: readonly LayerRange[];
@@ -178,9 +289,9 @@ export function debugDraw(): {
       id: "icicle.debug_draw",
       after: ["icicle.tonemap"],
       setup(graph, context) {
-        if (lines.version !== version) {
-          lines.buffer?.destroy();
-          const { data, ranges } = lineList(layers);
+        if (shapes.version !== version) {
+          shapes.buffer?.destroy();
+          const { data, ranges } = debugGeometry(layers);
           const buffer =
             data.length > 0
               ? session.createBuffer({
@@ -190,11 +301,11 @@ export function debugDraw(): {
                 })
               : undefined;
           if (buffer) session.device.queue.writeBuffer(buffer, 0, data);
-          lines = { version, ...(buffer && { buffer }), ranges };
+          shapes = { version, ...(buffer && { buffer }), ranges };
         }
-        const { buffer } = lines;
+        const { buffer } = shapes;
         const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
-        const drawn = view ? rangesFor(lines.ranges, view.window) : [];
+        const drawn = view ? rangesFor(shapes.ranges, view.window) : [];
         if (!(buffer && view && drawn.length > 0)) return;
         const { format } = view.target;
         let depth: GraphTexture;
@@ -209,36 +320,41 @@ export function debugDraw(): {
           });
           depth = graph.importTexture("debugDraw noDepth", noDepth);
         }
-        const cached = session.pipelines.render(`icicle.debug_draw/${format}`, {
-          shader: () => shader,
-          descriptor: {
-            layout: "auto",
-            primitive: { topology: "line-list" },
-            vertex: {
-              buffers: [
-                {
-                  arrayStride: 4 * floatsPerVertex,
-                  attributes: [
-                    { shaderLocation: 0, offset: 0, format: "float32x3" },
-                    { shaderLocation: 1, offset: 12, format: "float32x4" },
-                    { shaderLocation: 2, offset: 28, format: "float32" },
-                  ],
-                },
-              ],
-            },
-            fragment: {
-              targets: [
-                {
-                  format,
-                  blend: {
-                    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-                    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+        // Debug shapes have no depth buffer of their own: they draw in order, over one another.
+        const pipeline = (topology: "line-list" | "triangle-list") =>
+          session.pipelines.render(`icicle.debug_draw/${format}/${topology}`, {
+            shader: () => shader,
+            descriptor: {
+              layout: "auto",
+              primitive: { topology },
+              vertex: {
+                buffers: [
+                  {
+                    arrayStride: 4 * floatsPerVertex,
+                    attributes: [
+                      { shaderLocation: 0, offset: 0, format: "float32x3" },
+                      { shaderLocation: 1, offset: 12, format: "float32x3" },
+                      { shaderLocation: 2, offset: 24, format: "float32x4" },
+                      { shaderLocation: 3, offset: 40, format: "float32" },
+                      { shaderLocation: 4, offset: 44, format: "float32" },
+                    ],
                   },
-                },
-              ],
+                ],
+              },
+              fragment: {
+                targets: [
+                  {
+                    format,
+                    blend: {
+                      color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+                      alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+                    },
+                  },
+                ],
+              },
             },
-          },
-        });
+          });
+        const [lineList, triangleList] = [pipeline("line-list"), pipeline("triangle-list")];
         const uniform = graph.createBuffer("debugDrawView", { size: 96 });
         const data = new Float32Array(24);
         data.set(clipFromWorld(view));
@@ -259,22 +375,29 @@ export function debugDraw(): {
             ],
           },
           (pass, r) => {
-            const { pipeline } = cached;
-            if (!pipeline) return;
             pass.setViewport(...view.viewport, 0, 1);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              r.device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: r.buffer(uniform) } },
-                  { binding: 1, resource: r.texture(depth).createView() },
-                ],
-              }),
-            );
             pass.setVertexBuffer(0, r.buffer(vertices));
-            for (const { first, count } of drawn) pass.draw(count, 1, first);
+            for (const [cached, part] of [
+              [lineList, "lines"],
+              [triangleList, "triangles"],
+            ] as const) {
+              const { pipeline } = cached;
+              if (!pipeline) continue;
+              pass.setPipeline(pipeline);
+              pass.setBindGroup(
+                0,
+                r.device.createBindGroup({
+                  layout: pipeline.getBindGroupLayout(0),
+                  entries: [
+                    { binding: 0, resource: { buffer: r.buffer(uniform) } },
+                    { binding: 1, resource: r.texture(depth).createView() },
+                  ],
+                }),
+              );
+              for (const { first, count } of drawn.map((d) => d[part])) {
+                if (count > 0) pass.draw(count, 1, first);
+              }
+            }
           },
         );
       },
@@ -284,7 +407,7 @@ export function debugDraw(): {
   const method = defineMethod({
     id: "render.debug_draw",
     summary:
-      "Sets the line shapes of one Debug Draw layer, or clears it with null. Every View whose Render Path runs icicle.debug_draw draws the layer over its frame from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do. The World is unchanged.",
+      "Sets the shapes of one Debug Draw layer, or clears it with null: polylines and arcs `width` device pixels wide, and filled meshes. Every View whose Render Path runs icicle.debug_draw draws the layer over its frame from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do. The World is unchanged.",
     effect: "control",
     params: schema.object({
       layer: schema.string(),
@@ -296,6 +419,7 @@ export function debugDraw(): {
     handle({ layer, shapes, windows }, app) {
       const views = viewsOf(app);
       windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
+      shapes?.forEach((s, i) => void checkMesh(s, `shapes[${i}]`));
       if (shapes) layers.set(layer, { shapes, windows: windows && new Set(windows) });
       else layers.delete(layer);
       version++;

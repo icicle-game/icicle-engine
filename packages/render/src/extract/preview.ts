@@ -8,6 +8,46 @@ export interface Rgba {
 /** The longest side of a `render.screenshot` preview, in pixels. */
 export const previewSize = 256;
 
+const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const encoded = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+
+/**
+ * A render on a transparent background as `icicle.tonemap` writes it, its linear colors
+ * premultiplied before sRGB encoding, as straight-alpha sRGB pixels: each color divided by its
+ * alpha in linear light, and each transparent pixel given the alpha-weighted color of the visible
+ * pixels around it, so filtering its edge mixes in that color rather than black.
+ */
+export function straightAlpha({ width, height, data }: Rgba): Rgba {
+  const out = new Uint8Array(data);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = (data[i + 3] as number) / 255;
+    if (a === 1) continue;
+    for (let c = 0; c < 3; c++) {
+      const straight = a === 0 ? 0 : Math.min(1, linear((data[i + c] as number) / 255) / a);
+      out[i + c] = Math.round(255 * encoded(straight));
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = 4 * (y * width + x);
+      if (data[i + 3] !== 0) continue;
+      const sum = [0, 0, 0, 0];
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+          const n = 4 * (ny * width + nx);
+          const a = out[n + 3] as number;
+          for (let c = 0; c < 3; c++) sum[c] = (sum[c] as number) + (out[n + c] as number) * a;
+          sum[3] = (sum[3] as number) + a;
+        }
+      }
+      const total = sum[3] as number;
+      if (total > 0)
+        for (let c = 0; c < 3; c++) out[i + c] = Math.round((sum[c] as number) / total);
+    }
+  }
+  return { width, height, data: out };
+}
+
 /** The image box-filtered down so its longer side fits `previewSize`; a smaller one as it is. */
 export function shrink(image: Rgba): Rgba {
   const scale = previewSize / Math.max(image.width, image.height);

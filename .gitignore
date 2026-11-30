@@ -10,3 +10,5 @@ test/golden/*.actual.png
 test/golden/*.diff.png
 benchmarks/output/
 packages/host-desktop/native/build/
+__pycache__/
+*.pyc

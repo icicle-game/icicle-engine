@@ -2,34 +2,31 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
-import {
-  addressedDriver,
-  drive,
-  hostMethods,
-  IcicleError,
-  noProjectManifestHint,
-  type Optional,
-  projectManifestFile,
-  type Send,
-  serveHost,
-  serveInspection,
-  stopDriver,
-} from "@icicle-engine/core";
+import { type AnyPlugin, IcicleError, type Optional, type Send } from "@icicle-engine/core";
 import { createEndpointFile, localInspectionMiddleware } from "@icicle-engine/node-io";
-import { type AppInputs, openProject, startApp } from "./headless.ts";
+import { type AppHost, createAppHost } from "./app-host.ts";
+import type { AppInputs } from "./headless.ts";
 
 export interface ServeInProcessOptions extends AppInputs {
   /** Answers write and control methods with `icicle.forbidden`. */
   readonly readOnly?: Optional<boolean>;
 }
 
-export interface ServeOptions extends ServeInProcessOptions {
+export interface ServeOptions extends Omit<ServeInProcessOptions, "game"> {
+  /** The Game or Project `main` runs; only an Editor over HTTP may start without one. */
+  readonly game?: Optional<AppInputs["game"]>;
   /**
-   * Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio, which cannot push
-   * notifications; port 15710 by default, 0 picks a free one. A Project's server writes the
-   * Project's Endpoint File while it serves.
+   * Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc[/<appId>]` instead of stdio, which
+   * cannot push notifications and reaches only `main`; port 15710 by default, 0 picks a free one.
+   * A Project's server writes the Project's Endpoint File, with every appId, while it serves.
    */
   readonly http?: { readonly port?: number };
+  /**
+   * Over HTTP, also starts the Editor App `editor` with the Plugin this makes, in play mode; its
+   * only way to the other Apps is `connect`, which gives an endpoint of the App `appId`. The App
+   * Host is for what the Editor does outside any App, such as opening another Project.
+   */
+  readonly editor?: Optional<(connect: (appId: string) => Send, appHost: AppHost) => AnyPlugin>;
   /** stdio's input, one JSON-RPC message per line; stdin by default. */
   readonly input?: NodeJS.ReadableStream;
   /** stdio's output, one response or notification per line; stdout by default. */
@@ -39,79 +36,25 @@ export interface ServeOptions extends ServeInProcessOptions {
 export interface Serving {
   /** The HTTP endpoint; absent on stdio and in-process. */
   readonly url?: string;
-  /** Resolves once the transport has ended and the App is disposed. */
+  /** Resolves once the transport has ended and the Apps are disposed. */
   readonly closed: Promise<void>;
-  /** Ends the transport and disposes the App. */
+  /** Ends the transport and disposes the Apps. */
   close(): Promise<void>;
 }
 
 export interface InProcessServing extends Serving {
-  /** Direct in-process JSON-RPC dispatch, without stdio or HTTP framing. */
+  /** Direct in-process JSON-RPC dispatch to `main`, without stdio or HTTP framing. */
   readonly send: Send;
 }
 
-/** Shared App, paused Driver, Host Methods, and Inspection Protocol setup for all `serve` transports. */
-async function startServedHost(
-  options: ServeInProcessOptions,
-  notify?: (notification: string) => void,
-) {
-  let lastError: Optional<string>;
-  const app = await startApp(options, [addressedDriver], (message) => {
-    lastError = message;
-  });
-  let paused = true;
-  const onPausedChange = (now: boolean, reason?: string) => {
-    paused = now;
-    lastError = reason ?? lastError;
-  };
-  drive(app, (frame) => setTimeout(() => frame(performance.now()), 1000 / 60), {
-    paused,
-    onPausedChange,
-  });
-  const readOnly = options.readOnly ?? false;
-  let disposed: Optional<Promise<void>>;
-  const dispose = (): Promise<void> => {
-    disposed ??= (async () => {
-      stopDriver(app);
-      await app.dispose();
-    })();
-    return disposed;
-  };
-  const project = typeof options.game === "string" ? await openProject(options.game) : undefined;
-  const game = typeof options.game === "string" ? options.game : options.game.name;
-  const host = hostMethods({
-    apps: () => [
-      {
-        appId: "main",
-        mode: app.mode,
-        game: project ? project.manifest.game : game,
-        executor: app.registryReport().executor.kind,
-        generation: 0,
-        instance: app.instance,
-        status: paused ? "paused" : "running",
-        ...(lastError && { lastError }),
-      },
-    ],
-    project: () => {
-      if (project) return project.manifest;
-      throw new IcicleError("icicle.bad_state", "The App was served from a Game, not a Project.", {
-        hint: `Serve a Project directory, one with ${projectManifestFile}, to have a Project. ${noProjectManifestHint}`,
-      });
-    },
-  });
-  const send = serveHost(host, serveInspection(app, { readOnly, ...(notify && { notify }) }), {
-    readOnly,
-  });
-  return { app, project, send, dispose };
-}
-
 /**
- * Starts the Game's App and exposes its Inspection Protocol and Host Methods directly in-process,
- * without stdio or HTTP streams. Its Driver starts paused; `close()` stops the Driver and disposes
- * the App.
+ * Starts the Game's App Host and exposes `main`'s Inspection Protocol and the Host Methods directly
+ * in-process, without stdio or HTTP streams. Its Driver starts paused; `close()` stops the Drivers
+ * and disposes the Apps.
  */
 export async function serveInProcess(options: ServeInProcessOptions): Promise<InProcessServing> {
-  const { send: dispatch, dispose } = await startServedHost(options);
+  const appHost = await createAppHost({ ...options, paused: true });
+  const dispatch = appHost.connect("main", { readOnly: options.readOnly });
   let closePromise: Optional<Promise<void>>;
   let markClosed!: () => void;
   const closed = new Promise<void>((resolve) => {
@@ -127,31 +70,53 @@ export async function serveInProcess(options: ServeInProcessOptions): Promise<In
     send,
     closed,
     close() {
-      closePromise ??= dispose().finally(markClosed);
+      closePromise ??= appHost.close().finally(markClosed);
       return closePromise;
     },
   };
 }
 
 /**
- * Starts the Game's App and serves its Inspection Protocol over stdio or local HTTP, with the Host
- * Methods `host.apps` and `host.project` (its one App is `main`). Its Driver starts paused: the App
- * steps by `app.step`, or in real time after `app.resume`.
+ * Starts the Game's App Host and serves its Inspection Protocol over stdio or local HTTP, with the
+ * Host Methods `host.apps`, `host.project`, `host.create_app` and `host.dispose_app`. The App it
+ * starts with is `main`, whose Driver starts paused: it steps by `app.step`, or in real time after
+ * `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  if (options.http) {
-    const { app, project, send, dispose } = await startServedHost(options);
-    const endpoint = project ? createEndpointFile(project.root) : undefined;
-    const serving = await serveHttp(send, options.http.port ?? 15710, app.instance, async () => {
-      await endpoint?.close();
-      await dispose();
+  const { editor, ...rest } = options;
+  if (rest.http) {
+    let serving: Optional<HttpServing>;
+    const appHost = await createAppHost({
+      ...rest,
+      paused: true,
+      onAppsChanged: () => serving?.appsChanged(),
     });
-    if (endpoint) await endpoint.write(serving.url as string, ["main"]);
+    if (editor) {
+      const plugin = editor((appId) => appHost.connect(appId), appHost);
+      await appHost
+        .create({ appId: "editor", role: "editor", mode: "play", game: plugin })
+        .catch(async (e: unknown) => {
+          await appHost.close();
+          throw e;
+        });
+    }
+    serving = await serveHttp(appHost, {
+      ...(rest.http.port !== undefined && { port: rest.http.port }),
+      readOnly: rest.readOnly ?? false,
+      dispose: () => appHost.close(),
+    });
     return serving;
   }
 
-  const { input = process.stdin, output = process.stdout } = options;
-  const { send, dispose } = await startServedHost(options, (n) => output.write(`${n}\n`));
+  const { input = process.stdin, output = process.stdout, game } = rest;
+  if (game === undefined) {
+    throw new IcicleError("icicle.invalid_input", "Name the Game module or Project to serve.");
+  }
+  const appHost = await createAppHost({ ...rest, game, paused: true });
+  const send = appHost.connect("main", {
+    readOnly: rest.readOnly,
+    notify: (n) => output.write(`${n}\n`),
+  });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const closed = (async () => {
     // One message at a time, so responses come back in request order.
@@ -160,7 +125,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
       const response = await send(line);
       if (response !== undefined) output.write(`${response}\n`);
     }
-    await dispose();
+    await appHost.close();
   })();
   return {
     closed,
@@ -171,24 +136,49 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   };
 }
 
-async function serveHttp(
-  send: Send,
-  port: number,
-  instance: string,
-  dispose: () => Promise<void>,
-): Promise<Serving> {
+export interface HttpServeOptions {
+  /** 15710 by default; 0 picks a free one. */
+  readonly port?: Optional<number>;
+  readonly readOnly?: Optional<boolean>;
+  /** Runs once the server has closed, after the Endpoint File is removed. */
+  readonly dispose: () => Promise<void>;
+}
+
+export interface HttpServing extends Serving {
+  readonly url: string;
+  /** Rewrites the Endpoint File with the App Host's appIds; call it from onAppsChanged. */
+  appsChanged(): void;
+}
+
+/**
+ * Serves every App of appHost over local HTTP at /__icicle/rpc[/<appId>]; a Project's server
+ * writes the Project's Endpoint File, with every appId, while it serves.
+ */
+export async function serveHttp(
+  appHost: AppHost,
+  { port = 15710, readOnly = false, dispose }: HttpServeOptions,
+): Promise<HttpServing> {
+  const sends = new Map<string, Send>();
   const middleware = localInspectionMiddleware({
-    apps: () => [{ appId: "main", instance }],
+    apps: () => appHost.apps().map(({ appId, instance }) => ({ appId, instance })),
     async rpc(appId, body) {
-      if (appId !== undefined && appId !== "main") {
+      const appIds = appHost.apps().map((a) => a.appId);
+      // Without an appId it is main's endpoint, whose Host Methods answer even while main is gone.
+      if (appId !== undefined && !appIds.includes(appId)) {
         return {
           kind: "error",
           status: 404,
           code: -32001,
           errorKind: "icicle.unknown_name",
           message: `No App "${appId}".`,
-          candidates: ["main"],
+          candidates: appIds,
         };
+      }
+      const id = appId ?? "main";
+      let send = sends.get(id);
+      if (!send) {
+        send = appHost.connect(id, { readOnly });
+        sends.set(id, send);
       }
       return { kind: "response", response: await send(body) };
     },
@@ -198,10 +188,29 @@ async function serveHttp(
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  const closed = once(server, "close").then(dispose);
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/__icicle/rpc`;
+  const fileOf = (root: Optional<string>) =>
+    root === undefined ? undefined : { root, file: createEndpointFile(root) };
+  let endpoint = fileOf(appHost.project?.root);
+  const appIds = () => appHost.apps().map((a) => a.appId);
+  const closed = once(server, "close").then(async () => {
+    await endpoint?.file.close();
+    await dispose();
+  });
+  await endpoint?.file.write(url, appIds());
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/__icicle/rpc`,
+    url,
     closed,
+    appsChanged() {
+      // The Editor opened another Project, or none: the old one's file goes.
+      const root = appHost.project?.root;
+      if (endpoint?.root !== root) {
+        void endpoint?.file.close().catch(() => {});
+        endpoint = fileOf(root);
+      }
+      // A failed rewrite leaves the earlier list, which the next change of Apps writes over.
+      void endpoint?.file.write(url, appIds()).catch(() => {});
+    },
     async close() {
       server.close();
       server.closeAllConnections();

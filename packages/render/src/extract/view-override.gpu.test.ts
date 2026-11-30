@@ -66,7 +66,16 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         mode: "lit",
       },
     ],
-    windows: [{ id: "main", size: [4, 2], enabled: true, presented: false, grid: null }],
+    windows: [
+      {
+        id: "main",
+        size: [4, 2],
+        enabled: true,
+        presented: false,
+        grid: null,
+        upscaling: { enabled: false, backend: "auto", quality: "quality", sharpness: 0 },
+      },
+    ],
   });
   await app.dispose();
 });

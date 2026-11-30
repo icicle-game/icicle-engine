@@ -33,6 +33,8 @@ export interface ParamOptions<V> {
   readonly min?: number;
   readonly max?: number;
   readonly doc?: string;
+  /** What an Inspector labels it with, short enough for its label column; the key humanized otherwise. */
+  readonly title?: string;
   /** False for a param the Shading Model stores and validates but does not evaluate yet. */
   readonly evaluated?: false;
 }
@@ -58,7 +60,7 @@ export const baseOf = (field: Field<unknown>): Field<unknown> => {
 
 /** A Material Schema field with a default, a range or a description for authors and agents. */
 export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Field<V> {
-  const { default: value, min, max, doc, evaluated } = options;
+  const { default: value, min, max, doc, title, evaluated } = options;
   const description = evaluated === false ? [doc, notEvaluated].filter(Boolean).join(" ") : doc;
   const range = {
     ...(min !== undefined && { minimum: min }),
@@ -69,6 +71,7 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
     ...field.json,
     ...(items ? { items: { ...(items as JsonObject), ...range } } : range),
     ...(value !== undefined && { default: value as JsonObject[string] }),
+    ...(title !== undefined && { title }),
     ...(description !== undefined && { description }),
     ...(evaluated === false && {
       "x-icicle": { ...(field.json["x-icicle"] as JsonObject), evaluated },

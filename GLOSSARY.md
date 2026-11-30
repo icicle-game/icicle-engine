@@ -253,7 +253,7 @@ Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服
 _Avoid_: Port file, Lock file, Discovery file
 
 **Host Method**:
-由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App；与 Inspection Method 共用同一个端点。
+由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App，以及操作 Host 的原生窗口与 Input Focus；与 Inspection Method 共用同一个端点。
 _Avoid_: Admin API, Shell command, App manager
 
 **Instance Id**:
@@ -297,6 +297,10 @@ _Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
 **Editor**:
 只通过 Inspection Protocol 和 Host Method 操作 App 的图形化编辑客户端；它能做的每件事，agent 用同样的调用也能做。
 _Avoid_: Studio, IDE, Inspector
+
+**Editor App**:
+Editor 的界面自己所在的 App，appId 为 `editor`；它的 World 只有界面状态，不装 Game、不载入 Scene，对别的 App 只发协议消息。
+_Avoid_: Editor World, Shell App, Editor Plugin, in-App Editor（装进 Game App 里的 Editor 已删除）
 
 **Project**:
 Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资产根目录和 Project Manifest。
@@ -350,6 +354,30 @@ _Avoid_: Handle, Manipulator, Widget
 Editor 中可停靠的一块界面，有固定的 Panel Id，同时只有一个。
 _Avoid_: Window, Tool window, Pane
 
+**Island**:
+Editor 里一个停靠的 Panel 组画成的圆角面：与相邻的岛之间留缝隙露出窗口底色，岛内不画外框，层级靠底色深浅区分。
+_Avoid_: Card, Frame, Box
+
+**Design Token**:
+Editor 界面里一个有名字的外观取值（颜色、尺寸、字体、圆角、阴影、动效）；控件只引用 Token，不写字面量。
+_Avoid_: Style variable, Theme color, Skin value
+
+**Icon**:
+Editor 界面里一个有语义名字的单色图形，取自随引擎附带的图标字体，按名字和尺寸档引用；颜色只由所在控件的状态或它表达的状态决定，不按类型上色。
+_Avoid_: Glyph（专指文字字形）, Symbol, Sprite（Sprite 是游戏里的 2D 图像）
+
+**Theme**:
+一套有 id 的 Theme Seeds 加可选的逐 Token 颜色覆盖，Editor 由它推导出全部颜色 Token；有内置的，也有用户写在配置目录里的。
+_Avoid_: Skin, Color scheme, Palette
+
+**Theme Seeds**:
+一个 Theme 的五个输入：明暗模式、中性色的色相与彩度、强调色、视口高亮色、对比度。
+_Avoid_: Base colors, Theme parameters
+
+**Density**:
+决定控件高度与内边距的 User Preference，分 Default 与 Compact 两档；与 Theme 无关。
+_Avoid_: Compact mode, Size preset, Zoom
+
 **Layout**:
 Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
@@ -367,7 +395,7 @@ Editor Command 到组合键的绑定：命令自带默认值，用户可以按�
 _Avoid_: Keybindings, Shortcuts config, Hotkeys
 
 **User Preferences**:
-跟着用户、不属于任何 Project 的 Editor 设置：主题、语言、Keymap、Named Layout。
+跟着用户、不属于任何 Project 的 Editor 设置：Theme、Density、语言、Keymap、Named Layout 与用户自己的 Theme 文件。
 _Avoid_: Editor settings（容易和 Project 的设置混淆）, Config
 
 **Viewport**:
@@ -375,12 +403,20 @@ Editor 视口 Panel 里的一格，用编辑器相机显示一个 App 的一个 
 _Avoid_: View, Window, Split, Pane
 
 **Timeline**:
-Editor 中预览和查看 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、显示关键帧；Edit Mode 下驱动 Pose Preview，Play Mode 下只读跟随 Animation Player。
+Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；Edit Mode 下驱动 Pose Preview，并移动、删除、添加 `.ianim` 文件里的关键帧（每次手势一个 Undo Group），Play Mode 下只读跟随 Animation Player。
 _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
 
 **Game View**:
 Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
 _Avoid_: Game window, Game panel, Play view
+
+**Asset Browser**:
+Editor 中按目录浏览 Project 资产根目录下 Asset 文件的 Panel；在其中选中的 Asset 由 Inspector 检视。
+_Avoid_: Content Browser, Project panel, Asset panel
+
+**Start Screen**:
+没有打开 Project 时 Editor 窗口显示的整窗界面：从 Project Template 新建、打开目录、列出最近的 Project。
+_Avoid_: Welcome page, Launcher, Project Manager, Hub
 
 **Profiler**:
 Editor 中查看一个 App 录下的帧的 Panel：每帧 CPU 与 GPU 时间的历史；所选帧的 Threads 标签页按线程画出 Step Profile 的 System Run 和 GPU Frame Profile 的 Pass，另两个标签页按 System 和 GPU Pass 汇总耗时，范围可以是所选帧或全部录下的帧。取决于机器，不进 World Hash。
@@ -390,9 +426,37 @@ _Avoid_: Timeline（那是动画 Panel）, Trace（Trace 指空间查询）, Per
 Editor 命令注册表里的一项操作，有固定的 id；菜单、按钮、右键菜单、快捷键和 Command Palette 都由它生成，并经同一个入口运行。它不是 ECS 的 Commands。
 _Avoid_: Action, Command（Commands 是 ECS 概念）, Menu item, Shortcut
 
+**Message Catalog**:
+Editor 界面文案的类型化来源：每种界面语言一份，en-US 是源，其他语言必须逐条对应；Editor 显示给人看的每段自写文字都取自它。
+_Avoid_: String table, Resource bundle, Translation file, Localization strings
+
 **Command Palette**:
 按标题、所在菜单或 id 搜索并运行可见 Editor Command 的弹出列表。
 _Avoid_: Quick open, Command bar, Omnibox, Launcher
+
+**Quick Pick**:
+Editor Command 向用户要一个选项时弹出的可搜索列表，与 Command Palette 是同一个浮层，列的是选项而不是命令（主题、Layout、Scene、父项）。
+_Avoid_: Picker, Chooser, Selector dialog
+
+**When Clause**:
+写在 Editor Command 上的条件表达式，按 Editor 当前的界面状态（焦点所在的 Panel、是否在编辑文本、Play 状态、选择数量）决定它的 Shortcut 是否生效、是否出现在 Command Palette；它不决定命令能否运行。
+_Avoid_: Context condition, Keybinding scope, Precondition
+
+**Scrub**:
+在数值字段的标签或本体上按住横向拖动来连续改值的手势。
+_Avoid_: Drag number, Slide, Ladder
+
+**Drop Recipe**:
+把某一类 Asset 拖进视口或 Hierarchy 时，Editor 据以生成 Entity 或改写被落下的 Entity 的规则。
+_Avoid_: Spawn template, Prefab, Drop handler
+
+**Status Receipt**:
+命令完成后写在状态栏里、几秒后消失的一句过去时回执，用于效果在屏幕上看不见的操作。
+_Avoid_: Toast, Notification, Status message
+
+**Toast**:
+Editor 右下角浮出的短消息卡片，只用于失败、必须知道的后台结果和需要用户选择的事；成功的操作不弹 Toast。
+_Avoid_: Notification, Snackbar, Popup, Alert
 
 **Field Hint**:
 Component Schema 字段上给编辑客户端的显示提示，如颜色空间、滑条区间；不改变存储，也不参与校验。
@@ -403,6 +467,10 @@ _Avoid_: Attribute, Decorator, Annotation
 **GPU Session**:
 一个 `GPUDevice` 从创建到丢失的整段生命周期，连同创建时确定的 Capability Tier 与 Optional Feature；由 Host 提供的 GPU 入口创建，设备丢失后换一个新的 GPU Session。一个 App 的 GPU Session 按先后编号，这个序号叫 generation。
 _Avoid_: RHI, GPU Context, Renderer backend, Device wrapper
+
+**Shared Device**:
+Host 自己创建并借给它所有 App 的 GPU Session 的那一个 `GPUDevice`；App 不销毁它，丢失后由 Host 换一个新的再借出。
+_Avoid_: Global device, Editor device, Common GPU
 
 **Session Setup**:
 Plugin 登记的、从 GPU Session 造出渲染侧状态的一步；每个新 GPU Session 都按登记顺序把全部 Session Setup 重跑一遍，设备丢失后的整套重建就是这样完成的。
@@ -451,8 +519,12 @@ _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering
 _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的那次渲染）
 
 **Window**:
-App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas，也可以只是渲染侧自己的纹理。
+App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas、原生窗口或 Window Texture，也可以只是渲染侧自己的纹理。
 _Avoid_: Viewport, Surface, Canvas, Render target
+
+**Window Texture**:
+Host 在 Shared Device 上为一个 App 的一个 Window 分配的呈现纹理，Editor App 把它当图像直接画进自己的界面，不回读、不传帧。
+_Avoid_: Render texture, Viewport texture, Shared texture, Frame stream
 
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
@@ -663,7 +735,7 @@ GPU 上每帧由 Extract 写入的全部 Joint 世界变换，一个 Skeleton �
 _Avoid_: Bone buffer, Skeleton buffer, Palette
 
 **Animation Clip**:
-随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。
+随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。从模型导入的 Clip 只读；`.ianim` 文件（TOML，与 `animation.clip_channels` 读出的形状相同）是可写的 Clip。
 _Avoid_: Animation, Motion, Action, Track
 
 **Channel**:
@@ -918,6 +990,10 @@ _Avoid_: Velocity buffer（除非专指粒子物理速度）, Flow map
 逐像素标示“当前帧内容应抑制历史帧复用程度”的单通道掩码，用于半透明粒子、动态离屏纹理与世界空间 3D UI 防止时域拖影。
 _Avoid_: Alpha mask, Transparency mask
 
+**Input Focus**:
+Host 当前把原生窗口的键盘与指针交给哪个 App 的哪个 Window；默认是 Editor App，Play 时可以交给 Game View 里的 Play App。
+_Avoid_: Mouse capture, Keyboard focus（那是界面控件的焦点）, Input target
+
 **Host Input**:
 由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标与输入法候选框回传通道。
 _Avoid_: DOM events, Window events, Raw input
@@ -925,3 +1001,23 @@ _Avoid_: DOM events, Window events, Raw input
 **GPU UI**:
 完全经由 WebGPU 渲染管线绘制的引擎原生界面系统，同一套布局与控件树既可按显示分辨率叠加为屏幕空间 2D HUD，也可渲染至离屏图像贴附于三维网格成为世界空间 3D UI。
 _Avoid_: Web UI, DOM overlay, Canvas UI
+
+**Text Engine**:
+每个 JS realm 里唯一的一份文字排版与光栅化实例（同一个 WASM 模块），桌面、无头与浏览器宿主用的是同一份，所以同一段文字在哪里都得到相同的字形与度量。
+_Avoid_: Font rasterizer, Glyph rasterizer, Font system
+
+**Bundled Font**:
+随引擎源码入库、每个宿主都无条件加载的字体文件（Inter、JetBrains Mono、Noto Sans SC 子集）；系统字体只作为 Desktop Host 上的缺字回退。
+_Avoid_: System font, Embedded font, Default font
+
+**UI Layer**:
+GPU UI 绘制次序的固定分层：基础树、浮层、Toast、Tooltip、拖拽预览，后者永远画在前者之上；浮层一层内按打开先后叠放。
+_Avoid_: z-index, Z order, Stacking context
+
+**Portal**:
+逻辑上属于某个节点、却作为单独的根在更高 UI Layer 里布局与绘制的一棵 UI 子树，按锚点定位，不受祖先裁剪；菜单、弹出层、模态框、Tooltip 都是 Portal。
+_Avoid_: Popup root, Overlay node, Floating element
+
+**Build Boundary**:
+UI 树里一棵按依赖复用的子树：依赖没变时重建整棵树也直接沿用上次构建的结果。
+_Avoid_: Memo, Component, Dirty region

@@ -49,7 +49,7 @@ import { writeWhole } from "@icicle-engine/node-io";
 import { assetDirectory, bakedDirectory } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
-import { nodeHost } from "./node-host.ts";
+import { nodeHost, type SharedHostFields } from "./node-host.ts";
 import { decodePng } from "./png.ts";
 
 export interface RunOptions {
@@ -312,12 +312,13 @@ export type AppInputs = Pick<
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
  * it and loads the Scene. Each error a Task Pool Worker does not catch goes to the App's log, then
- * to `onUncaught`.
+ * to `onUncaught`. `shared` is what an App Host lends the App besides.
  */
 export async function startApp(
   inputs: AppInputs,
   extra: readonly AddressedPlugin[] = [],
   onUncaught?: (message: string) => void,
+  shared: SharedHostFields = {},
 ): Promise<App> {
   const {
     game,
@@ -351,6 +352,7 @@ export async function startApp(
       gameRef,
     ],
     host: nodeHost({
+      ...shared,
       ...(gpu && { adapter: gpu }),
       ...(root && { root }),
       onUncaught(message) {

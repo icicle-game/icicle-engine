@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { JsonObject } from "./component.ts";
-import type { HostGlyphRasterizer, HostInput } from "./input.ts";
+import type { HostInput } from "./input.ts";
 import {
   type Anchors,
   AppBuildError,
@@ -33,6 +33,11 @@ export type PresentationTarget = Pick<
   /** Presents the acquired frame on native desktop surfaces; omitted by browser canvases. */
   present?(): void;
 };
+
+/** The Window Textures other Apps on the Shared Device render to, as an App's Host lends them. */
+export interface WindowTextures {
+  get(appId: string, window: string): Optional<GPUTexture>;
+}
 
 /** Resize edge or corner for interactive frameless window resizing. */
 export type HostWindowResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -67,11 +72,24 @@ export interface Host {
   readonly timeOrigin?: number;
   /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
   readonly gpu?: GPU;
+  /** The native graphics API under `gpu`, such as `vulkan`, `metal` or `d3d12`; absent when unknown. */
+  readonly gpuBackend?: Optional<string>;
+  /**
+   * The Shared Device the Host lends every App's GPU Session instead of `gpu`; the App never
+   * destroys it. After it is lost the Host lends a new one, which each App borrows as it rebuilds.
+   */
+  readonly gpuDevice?: () => Promise<GPUDevice>;
+  /**
+   * Window Textures of the Apps on the same Shared Device, by appId and Window id: the texture the
+   * Window last rendered to, premultiplied and display-encoded `rgba8unorm`, or undefined when it
+   * has none. A UI image node samples one with `windowTexture`.
+   */
+  readonly windowTextures?: WindowTextures;
   /**
    * Where the App presents each Window's frames, by Window id, `main` the one the App started
    * with. The Host may add and delete entries while the App runs; render.add_window reads the
    * entry of the Window it adds. Absent, or without an entry, a Window renders to a texture of its
-   * own.
+   * own. A target whose canvas is 0 wide takes the Window's size.
    */
   readonly presentationTargets?: ReadonlyMap<string, PresentationTarget>;
   /**
@@ -95,10 +113,22 @@ export interface Host {
   readonly upscaler?: Optional<NativeUpscaler>;
   /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */
   readonly input?: Optional<HostInput>;
-  /** Optional native TrueType/OpenType glyph rasterizer for crisp high-DPI GPU UI typography. */
-  readonly rasterizeGlyph?: Optional<HostGlyphRasterizer>;
   /** Optional native desktop window controls for frameless integrated titlebars; omitted on Web. */
   readonly windowControls?: Optional<HostWindowControls>;
+  /**
+   * A system font that has a glyph for the code point, for text no Bundled Font covers; undefined
+   * when there is none. Absent on Hosts whose output must not depend on the machine's fonts.
+   */
+  readonly fontFallback?: Optional<(codePoint: number) => Promise<Optional<HostFontFile>>>;
+}
+
+/** A font file the Host read for the Text Engine; `index` picks the font of a collection. */
+export interface HostFontFile {
+  readonly bytes: Uint8Array;
+  readonly index: number;
+  /** The font's family name, such as `Noto Sans CJK JP`. */
+  readonly name: string;
+  readonly path: string;
 }
 
 /** One end of a message channel between the App Thread and a Task Pool Worker. */

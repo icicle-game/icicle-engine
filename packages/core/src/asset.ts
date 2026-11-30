@@ -236,7 +236,11 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function asset(kind: string): Field<AssetHandle> {
   return createField({
     ...u32,
-    json: { type: ["string", "null"], pattern: `^(${escapeRegExp(kind)}:|$)` },
+    json: {
+      type: ["string", "null"],
+      pattern: `^(${escapeRegExp(kind)}:|$)`,
+      "x-icicle": { asset: kind },
+    },
     asset: kind,
   });
 }
@@ -439,8 +443,25 @@ export interface AssetEntry {
   readonly ref: string;
 }
 
+/**
+ * The loads and reloads under way, as `asset.jobs` gives them. A batch starts with the first
+ * request while none runs and ends when the last one finishes.
+ */
+export interface AssetJobs {
+  /** Requests reading their bytes: from Baked Data, a plain file, or an import of the source file. */
+  readonly importing: number;
+  /** Requests decoding their bytes into the Asset's data. */
+  readonly baking: number;
+  /** Requests of the running batch that finished; 0 between batches. */
+  readonly done: number;
+  /** The requests of the running, or else the last, batch that failed. */
+  readonly failed: readonly { readonly path: string; readonly error: string }[];
+}
+
 /** The Assets as the engine sees them. */
 export interface AssetStore extends Assets {
+  /** The loads and reloads under way. */
+  jobs(): AssetJobs;
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
   canonical(ref: string): string;
   /** The Handle of a requested reference, including released Assets. Validates as `canonical` does. */
@@ -625,6 +646,12 @@ export function createAssets(
   const byRef = new Map<string, Entry>();
   const requests: Request[] = [];
   const inflight = new Set<Promise<void>>();
+  const jobs: {
+    importing: number;
+    baking: number;
+    done: number;
+    failed: AssetJobs["failed"][number][];
+  } = { importing: 0, baking: 0, done: 0, failed: [] };
   const changes: AssetChange[] = [];
   /** How many changes were dropped from the front; cursors count every change ever made. */
   let dropped = 0;
@@ -793,18 +820,29 @@ export function createAssets(
           (handle) => void r.loads.add(handle),
           (message) => void warnings.push(message),
         );
+    if (jobs.importing + jobs.baking === 0) jobs.failed = [];
+    jobs.importing++;
+    let phase: "importing" | "baking" = "importing";
     const done: Promise<void> = (async () => {
       try {
         const [bytes, imported] = held ? [undefined, {}] : await baked(entry);
+        jobs.importing--;
+        jobs.baking++;
+        phase = "baking";
         const data = bytes ? await entry.kind.decode(bytes, ctx as AssetContext) : held?.data;
         warnings.unshift(...(imported.warnings ?? []));
         r.outcome = { data, imported: { ...imported, ...(warnings.length > 0 && { warnings }) } };
       } catch (e) {
         const importer = importerOf(entry.kind.id, entry.path.split("#", 1)[0] as string);
+        const error = e instanceof Error ? e.message : String(e);
         r.outcome = {
-          error: e instanceof Error ? e.message : String(e),
+          error,
           imported: importer ? { importer: `${importer.id}@${importer.version}` } : {},
         };
+        jobs.failed.push({ path: entry.path, error });
+      } finally {
+        jobs[phase]--;
+        jobs.done = jobs.importing + jobs.baking === 0 ? 0 : jobs.done + 1;
       }
     })().then(() => {
       inflight.delete(done);
@@ -991,6 +1029,7 @@ export function createAssets(
     async settled() {
       while (inflight.size > 0) await Promise.all(inflight);
     },
+    jobs: () => ({ ...jobs, failed: [...jobs.failed] }),
     info(handle) {
       const { ref, state, generation, pending, error, imported, previewed } = entryOf(handle);
       return {

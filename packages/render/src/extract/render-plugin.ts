@@ -52,6 +52,7 @@ import { fromAffine, invert, multiply, project } from "../forward-plus/view-math
 import { materialJsonSchema } from "../materials/material.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import type {
+  DeviceInfo,
   GpuProfiles,
   Picked,
   RenderFrameStats,
@@ -242,9 +243,24 @@ interface PickTexel {
   readonly y: number;
 }
 
+/** A rectangle of window pixels inside one View's viewport, read from its `icicle.sceneId`. */
+interface PickRegion {
+  readonly view: CameraView;
+  readonly rect: readonly [number, number, number, number];
+  /** Where the copy of the region's texels went, set as the capture renders. */
+  read?: Optional<{
+    readonly buffer: GPUBuffer;
+    readonly bytesPerRow: number;
+    /** The first texel copied, and the size of the whole texture. */
+    readonly origin: readonly [number, number];
+    readonly size: readonly [number, number];
+  }>;
+}
+
 interface PickRequest {
   readonly buffer: GPUBuffer;
   readonly texels: readonly PickTexel[];
+  readonly regions?: Optional<readonly PickRegion[]>;
 }
 
 declare module "@icicle-engine/gpu" {
@@ -273,7 +289,10 @@ function publishedIn(graph: GraphBuilder, name: string, view: string): Optional<
 }
 
 /** The texel of `texture`, which a View renders over its whole size, under a pick's window pixel. */
-function texelOf(texture: GPUTexture, { view, x, y }: PickTexel): [number, number] {
+function texelOf(
+  texture: { readonly width: number; readonly height: number },
+  { view, x, y }: PickTexel,
+): [number, number] {
   const [vx, vy, vw, vh] = view.viewport;
   return [
     Math.floor(((x - vx + 0.5) / vw) * texture.width),
@@ -321,15 +340,17 @@ function depthTexelPipeline(device: GPUDevice): GPURenderPipeline {
 
 /**
  * Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`, then out of its
- * `icicle.sceneDepth` where it has one, 0 where it has none.
+ * `icicle.sceneDepth` where it has one, 0 where it has none; and those of each region of a
+ * `render.pick_rect`, into a buffer of its own.
  */
 const pickFeature: ViewFeature = {
   id: "icicle.pick",
   setup(graph, view) {
     const pick = view.options.pick as Optional<PickRequest>;
     if (!pick) return;
-    const { texels } = pick;
+    const { texels, regions = [] } = pick;
     const ids = texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const regionIds = regions.map((g) => graph.published("icicle.sceneId", g.view.id));
     const depths = texels.map((t) => publishedIn(graph, "icicle.sceneDepth", t.view.id));
     const sampled = depths.filter((t) => t !== undefined);
     const out = graph.importBuffer("pick", pick.buffer);
@@ -356,13 +377,45 @@ const pickFeature: ViewFeature = {
         });
       });
     }
-    const reads = [...ids, ...(row ? [row] : [])].map((t) => [t, "copy-src"] as const);
+    const reads = [...ids, ...regionIds, ...(row ? [row] : [])].map(
+      (t) => [t, "copy-src"] as const,
+    );
     graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
       const buffer = r.buffer(out);
       texels.forEach((texel, i) => {
         const texture = r.texture(ids[i] as GraphTexture);
         const origin = texelOf(texture, texel);
         encoder.copyTextureToBuffer({ texture, origin }, { buffer, offset: 4 * i }, [1, 1]);
+      });
+      regions.forEach((region, i) => {
+        const texture = r.texture(regionIds[i] as GraphTexture);
+        const [x, y, width, height] = region.rect;
+        const [x0, y0] = texelOf(texture, { view: region.view, x, y });
+        const [x1, y1] = texelOf(texture, {
+          view: region.view,
+          x: x + width - 1,
+          y: y + height - 1,
+        });
+        const size = [x1 - x0 + 1, y1 - y0 + 1] as const;
+        const bytesPerRow = Math.ceil((size[0] * 4) / 256) * 256;
+        // The capture may render more than once; only its last copy is read.
+        region.read?.buffer.destroy();
+        const read = r.device.createBuffer({
+          label: "pick rect readback",
+          size: bytesPerRow * size[1],
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        region.read = {
+          buffer: read,
+          bytesPerRow,
+          origin: [x0, y0],
+          size: [texture.width, texture.height],
+        };
+        encoder.copyTextureToBuffer(
+          { texture, origin: [x0, y0] },
+          { buffer: read, bytesPerRow },
+          size,
+        );
       });
       if (row) {
         const destination = { buffer, offset: 4 * texels.length };
@@ -922,6 +975,111 @@ async function pickAt(app: App, state: RendererState, { x, y, view, ...params }:
   return picked && texel && depth > 0 ? { ...picked, point: unproject(texel, depth) } : picked;
 }
 
+type PickRectParams = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  window?: Optional<string>;
+};
+
+const pickRect = defineMethod({
+  id: "render.pick_rect",
+  summary:
+    "The Entities with at least one pixel in the rectangle from (x, y), width by height pixels, of a Window, the `main` Window by default, in the last frame, of a Step or a Redraw, as the topmost View that writes icicle.sceneId shows each pixel; most pixels first. When the World changed since that frame, with stale and a hint.",
+  effect: "read",
+  params: schema.object({
+    ...windowParam,
+    x: schema.integer(),
+    y: schema.integer(),
+    width: schema.integer(),
+    height: schema.integer(),
+  }),
+  result: schema.object({
+    entities: schema.array(
+      schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
+    ),
+    stale: schema.optional(schema.literal(true)),
+    hint: schema.optional(schema.string()),
+  }),
+  async handle(params, app) {
+    const state = rendererStateOf(app);
+    const entities = await pickRectIn(app, state, params);
+    return { entities, ...lag(app, state) };
+  },
+});
+
+async function pickRectIn(app: App, state: RendererState, params: PickRectParams) {
+  const { x, y, width, height } = params;
+  const window = windowOf(app, state, params.window);
+  const target = lastTarget(state, window);
+  for (const [key, value, min, max] of [
+    ["x", x, 0, target.width - 1],
+    ["y", y, 0, target.height - 1],
+    ["width", width, 1, target.width - x],
+    ["height", height, 1, target.height - y],
+  ] as const) {
+    if (value < min || value > max) {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        `Invalid params: "${key}" must be in [${min}, ${max}].`,
+        { path: key },
+      );
+    }
+  }
+  // Topmost first: each pixel counts for the first of these that drew something there.
+  const regions: PickRegion[] = state.views
+    .filter((v) => v.target === target && v.path.features.some((f) => state.sceneIdFeatures.has(f)))
+    .reverse()
+    .flatMap((view) => {
+      const [vx, vy, vw, vh] = view.viewport;
+      const [x0, y0] = [Math.max(x, vx), Math.max(y, vy)];
+      const [x1, y1] = [Math.min(x + width, vx + vw), Math.min(y + height, vy + vh)];
+      return x1 > x0 && y1 > y0 ? [{ view, rect: [x0, y0, x1 - x0, y1 - y0] as const }] : [];
+    });
+  if (regions.length === 0) return [];
+  const buffer = state.session.device.createBuffer({
+    label: "pick rect",
+    size: 4,
+    usage: GPUBufferUsage.COPY_DST,
+  });
+  try {
+    (await capture(state, window, { buffer, texels: [], regions })).destroy();
+    const reads = regions.map((g) => g.read);
+    await Promise.all(reads.map((read) => read && mapped(read.buffer)));
+    const words = reads.map((read) => read && new Uint32Array(read.buffer.getMappedRange()));
+    /** Pixels by Pick ID, in the order first met. */
+    const counts = new Map<number, number>();
+    for (let py = y; py < y + height; py++) {
+      for (let px = x; px < x + width; px++) {
+        for (const [i, { view, rect }] of regions.entries()) {
+          const [rx, ry, rw, rh] = rect;
+          const read = reads[i];
+          if (!read || px < rx || px >= rx + rw || py < ry || py >= ry + rh) continue;
+          const [size, origin] = [{ width: read.size[0], height: read.size[1] }, read.origin];
+          const [tx, ty] = texelOf(size, { view, x: px, y: py });
+          const id = words[i]?.[((ty - origin[1]) * read.bytesPerRow) / 4 + tx - origin[0]] ?? 0;
+          if (id === 0) continue;
+          counts.set(id, (counts.get(id) ?? 0) + 1);
+          break;
+        }
+      }
+    }
+    /** Pixels by Entity: one may draw under more than one Pick ID. */
+    const entities = new Map<number, { picked: Picked; pixels: number }>();
+    for (const [id, pixels] of counts) {
+      const picked = pickedEntity(app.world, id);
+      if (!picked) continue;
+      const known = entities.get(picked.entity);
+      entities.set(picked.entity, { picked, pixels: pixels + (known?.pixels ?? 0) });
+    }
+    return [...entities.values()].sort((a, b) => b.pixels - a.pixels).map((e) => e.picked);
+  } finally {
+    buffer.destroy();
+    for (const region of regions) region.read?.buffer.destroy();
+  }
+}
+
 /** The world-space point at a pick's window pixel, `depth` deep in its View's clip space. */
 function unproject({ view, x, y }: PickTexel, depth: number): [number, number, number] {
   const [vx, vy, vw, vh] = view.viewport;
@@ -1008,7 +1166,8 @@ const addWindow = defineMethod({
     }
     const presented = host.presentationTargets?.get(id);
     const main = windows.get("main") as RenderWindow;
-    const fallback = presented?.canvas ?? main.resize ?? main.size;
+    // A target of no size yet, such as a Window Texture, follows the Window's size.
+    const fallback = presented?.canvas.width ? presented.canvas : (main.resize ?? main.size);
     const size = checkSize(state, {
       width: width ?? fallback.width,
       height: height ?? fallback.height,
@@ -1110,6 +1269,32 @@ const frameStats = defineMethod({
   handle(_, app) {
     const state = stateOf(liveRenderer(app));
     return { ...state.frameStats.read(), tier: state.session.tier };
+  },
+});
+
+const deviceInfo = defineMethod({
+  id: "render.device_info",
+  summary:
+    "The GPU the App renders on: its adapter's vendor, architecture, device and description and whether it is a software fallback, the native graphics API the Host names (`unknown` when it does not), and the GPU Session's Capability Tier.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.raw<DeviceInfo>({ type: "object" }),
+  handle(_, app) {
+    const { session } = stateOf(liveRenderer(app));
+    const info = (session.device as GPUDevice & { readonly adapterInfo?: GPUAdapterInfo })
+      .adapterInfo;
+    return {
+      adapter: {
+        vendor: info?.vendor ?? "",
+        architecture: info?.architecture ?? "",
+        device: info?.device ?? "",
+        description: info?.description ?? "",
+        fallback:
+          (info as Optional<{ readonly isFallbackAdapter?: boolean }>)?.isFallbackAdapter ?? false,
+      },
+      backend: app.host.gpuBackend ?? "unknown",
+      tier: session.tier,
+    };
   },
 });
 
@@ -1251,9 +1436,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       boundsMethod,
       screenshot,
       pick,
+      pickRect,
       ready,
       graphSnapshot,
       frameStats,
+      deviceInfo,
       readGpuProfiles,
       setPassTiming,
       thumbnailMethod,
@@ -1289,8 +1476,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     ];
   },
   async start({ registry, world, host, onStep }, { width, height }) {
-    const { gpu } = host;
-    if (!gpu) return;
+    const { gpu, gpuDevice } = host;
+    if (!gpu && !gpuDevice) return;
+    /** A GPU Session on the Host's Shared Device when it lends one, else on a device of its own. */
+    const newSession = async (generation = 1) =>
+      createGpuSession(gpuDevice ? await gpuDevice() : (gpu as GPU), { generation });
     // Writes between frames move the Change Feed cursor; a Step's or Redraw's own writes are in its frame.
     const feed = changeFeed(world);
     let stepped = feed.cursor();
@@ -1303,9 +1493,14 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const presented = host.presentationTargets?.get("main");
     const setups: Parameters<Renderer["onSession"]>[0][] = [];
     const notices: RendererState["notices"] = [];
-    const size = presented
+    const size = presented?.canvas.width
       ? { width: presented.canvas.width, height: presented.canvas.height }
       : { width, height };
+    // A target of no size yet, such as a Window Texture, takes the configured size.
+    if (presented && !presented.canvas.width) {
+      presented.canvas.width = size.width;
+      presented.canvas.height = size.height;
+    }
     const windows = new Map([["main", newWindow("main", size, presented)]]);
     const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0, rendered: -1 };
     let current: RendererState;
@@ -1460,8 +1655,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         ]);
         rebuilt = rebuilt.then(async () => {
           try {
-            const next = await createGpuSession(gpu, { generation: session.generation + 1 });
-            if (disposed.has(world)) return next.device.destroy();
+            const next = await newSession(session.generation + 1);
+            if (disposed.has(world)) return next.dispose();
             const { enabled, frames } = current;
             current = open(next);
             current.enabled = enabled;
@@ -1484,7 +1679,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       return state;
     };
     let rebuilt = Promise.resolve();
-    current = open(await createGpuSession(gpu));
+    current = open(await newSession());
     world.insertResource(
       RenderViews,
       createRenderViews({ windows: new Map(), paths: [] }, windows, {
@@ -1502,7 +1697,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   },
   dispose({ world }) {
     disposed.add(world);
-    world.resource(Renderer)?.session.device.destroy();
+    world.resource(Renderer)?.session.dispose();
   },
 });
 

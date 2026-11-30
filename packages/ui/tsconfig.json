@@ -1,6 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": ".tsbuild" },
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "types": ["node", "@webgpu/types"]
+  },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../gpu" }, { "path": "../render" }]
+  "references": [
+    { "path": "../core" },
+    { "path": "../gpu" },
+    { "path": "../render" },
+    { "path": "../text" }
+  ]
 }

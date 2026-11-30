@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
 import { expect, onTestFinished, test } from "vitest";
-import { isWriteTemp, rootFs, writeWhole } from "./index.ts";
+import { isWriteTemp, projectEditorFile, rootFs, writeWhole } from "./index.ts";
 
 async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-fs-"));
@@ -24,6 +24,20 @@ test("writeWhole creates missing parent directories and writes atomically under 
   expect(await readdir(join(dir, "deep", "nested"))).toEqual(["data.bin"]);
   expect(isWriteTemp("data.bin.01234567-89ab-cdef-0123-456789abcdef.tmp")).toBe(true);
   expect(isWriteTemp("data.bin")).toBe(false);
+});
+
+test("projectEditorFile reads nothing before the first write, then the Project's .icicle/editor file, until it is removed", async () => {
+  const project = await tempDir();
+  const file = projectEditorFile(project, "layout.toml");
+  expect(await file.read()).toBeUndefined();
+  await file.write("version = 3\n");
+  expect(await readFile(join(project, ".icicle", "editor", "layout.toml"), "utf8")).toBe(
+    "version = 3\n",
+  );
+  expect(await file.read()).toBe("version = 3\n");
+  await file.remove();
+  await file.remove();
+  expect(await file.read()).toBeUndefined();
 });
 
 test("rootFs reads, writes, lists sorted forward-slash paths, moves, and removes with empty-dir pruning", async () => {

@@ -1,10 +1,12 @@
 import {
   defineMethod,
   type Entity,
+  entityRef,
   GlobalTransform,
   type MethodOf,
   type ObjectResource,
   type Optional,
+  resolveEntity,
   schema,
   type World,
 } from "@icicle-engine/core";
@@ -23,6 +25,15 @@ import { knownWindow, RenderViews, viewsOf } from "./views.ts";
 const spriteBit = 0x80000000;
 const orange = [1, 0.5, 0, 1];
 
+/** One layer of the Highlight, as `render.set_highlight` last set it. */
+interface Layer {
+  readonly entities: readonly Entity[];
+  readonly color: readonly number[];
+  /** The Windows whose Views outline; every View's, an image's too, when undefined. */
+  readonly windows: Optional<ReadonlySet<string>>;
+  readonly order: number;
+}
+
 /** A Resource of a Plugin the App may not have, such as SpritePool in a 3D-only App. */
 function optional<T>(world: World, resource: ObjectResource<T>): Optional<T> {
   try {
@@ -33,7 +44,9 @@ function optional<T>(world: World, resource: ObjectResource<T>): Optional<T> {
 }
 
 const code = /* wgsl */ `
-struct Highlight { color: vec4f, viewport: vec4f, ids: array<u32> }
+// A highlighted Pick ID, with the color and rank of the highest layer it is in.
+struct Entry { color: vec4f, id: u32, rank: u32 }
+struct Highlight { viewport: vec4f, entries: array<Entry> }
 
 @group(0) @binding(0) var<storage, read> highlight: Highlight;
 @group(0) @binding(1) var scene_id: texture_2d<u32>;
@@ -43,29 +56,33 @@ struct Highlight { color: vec4f, viewport: vec4f, ids: array<u32> }
   return vec4f(p, 0.0, 1.0);
 }
 
-fn highlighted(id: u32) -> bool {
-  if (id == 0u) { return false; }
+// The entry of a highlighted ID, or -1.
+fn entry(id: u32) -> i32 {
+  if (id == 0u) { return -1; }
   // shortcut: a linear search per texel, fine for a selection of a few Entities; use a bitset over slots for thousands.
-  for (var i = 0u; i < arrayLength(&highlight.ids); i++) {
-    if (highlight.ids[i] == id) { return true; }
+  for (var i = 0u; i < arrayLength(&highlight.entries); i++) {
+    if (highlight.entries[i].id == id) { return i32(i); }
   }
-  return false;
+  return -1;
 }
 
-// Colors the pixels within 2 texels outside a highlighted ID's edge.
+// Colors the pixels within 2 texels outside a highlighted ID's edge, as the highest-ranked ID near it.
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let size = vec2i(textureDimensions(scene_id));
   let uv = (position.xy - highlight.viewport.xy) / highlight.viewport.zw;
   let texel = vec2i(uv * vec2f(size));
-  var edge = false;
+  var best = -1;
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
       let near = clamp(texel + vec2i(x, y), vec2i(0), size - 1);
-      edge = edge || highlighted(textureLoad(scene_id, near, 0).r);
+      let k = entry(textureLoad(scene_id, near, 0).r);
+      if (k >= 0 && (best < 0 || highlight.entries[k].rank > highlight.entries[best].rank)) {
+        best = k;
+      }
     }
   }
-  if (!edge || highlighted(textureLoad(scene_id, texel, 0).r)) { discard; }
-  return highlight.color;
+  if (best < 0 || entry(textureLoad(scene_id, texel, 0).r) >= 0) { discard; }
+  return highlight.entries[best].color;
 }
 `;
 const shader: ShaderSource = {
@@ -161,10 +178,8 @@ export function highlight(): {
   readonly feature: DefinedRenderFeature;
   readonly method: MethodOf<"render.set_highlight">;
 } {
-  let entities: readonly Entity[] = [];
-  let color = orange;
-  /** The Windows whose Views outline; every View's, an image's too, when undefined. */
-  let windows: Optional<ReadonlySet<string>>;
+  /** The Highlight's layers by name, each set and cleared on its own; an empty layer is dropped. */
+  const layers = new Map<string, Layer>();
 
   const create = ({ session, world }: RenderFeatureContext) =>
     ({
@@ -176,8 +191,12 @@ export function highlight(): {
         const sprites = optional(world, SpritePool);
         const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
         if (!view) return;
-        if (windows && !(view.window !== undefined && windows.has(view.window))) return;
-        const ids: number[] = [];
+        // Lowest order first, so a later layer's rank wins; equal orders keep the order they were made in.
+        const shown = [...layers.values()]
+          .filter((l) => !l.windows || (view.window !== undefined && l.windows.has(view.window)))
+          .sort((a, b) => a.order - b.order);
+        /** Each highlighted Pick ID's rank: the index in `shown` of the highest layer it is in. */
+        const ranks = new Map<number, number>();
         /**
          * World-space corners of what the highlighted Entities draw, Hull Outlines in meters included;
          * undefined once one may draw anywhere.
@@ -185,30 +204,32 @@ export function highlight(): {
         let corners: Optional<number[][]> = [];
         /** The farthest a highlighted Hull Outline reaches in screen heights. */
         let screen = 0;
-        for (const e of entities) {
-          const slots = meshes?.instances.slotsOf(e);
-          if (slots) for (let s = 1; s <= slots.count; s++) ids.push(slots.first + s);
-          if (meshes && slots && slots.count > 0) {
-            const m = world.get(e, GlobalTransform)?.matrix;
-            const renderer = world.get(e, MeshRenderer);
-            const resolved = renderer && meshes.resolve(renderer.mesh, renderer.material);
-            const reaches = resolved?.materials.map((s) => meshes.outlineReach?.(s));
-            if (!(m && resolved && reaches) || reaches.some((r) => !r)) corners = undefined;
-            else {
-              const grow = Math.max(0, ...reaches.map((r) => r?.world ?? 0));
-              screen = Math.max(screen, ...reaches.map((r) => r?.screen ?? 0));
-              corners?.push(...box(m, resolved.mesh.aabb, grow));
+        for (const [rank, { entities }] of shown.entries()) {
+          for (const e of entities) {
+            const slots = meshes?.instances.slotsOf(e);
+            if (slots) for (let s = 1; s <= slots.count; s++) ranks.set(slots.first + s, rank);
+            if (meshes && slots && slots.count > 0) {
+              const m = world.get(e, GlobalTransform)?.matrix;
+              const renderer = world.get(e, MeshRenderer);
+              const resolved = renderer && meshes.resolve(renderer.mesh, renderer.material);
+              const reaches = resolved?.materials.map((s) => meshes.outlineReach?.(s));
+              if (!(m && resolved && reaches) || reaches.some((r) => !r)) corners = undefined;
+              else {
+                const grow = Math.max(0, ...reaches.map((r) => r?.world ?? 0));
+                screen = Math.max(screen, ...reaches.map((r) => r?.screen ?? 0));
+                corners?.push(...box(m, resolved.mesh.aabb, grow));
+              }
             }
+            const sprite = sprites?.slotOf(e);
+            if (sprite === undefined) continue;
+            ranks.set((spriteBit | (sprite + 1)) >>> 0, rank);
+            const m = world.get(e, GlobalTransform)?.matrix;
+            const drawn = world.get(e, Sprite);
+            if (!(m && drawn && sprites)) corners = undefined;
+            else corners?.push(...quad(m, drawn, spriteSize(drawn, sprites.textureSize)));
           }
-          const sprite = sprites?.slotOf(e);
-          if (sprite === undefined) continue;
-          ids.push((spriteBit | (sprite + 1)) >>> 0);
-          const m = world.get(e, GlobalTransform)?.matrix;
-          const drawn = world.get(e, Sprite);
-          if (!(m && drawn && sprites)) corners = undefined;
-          else corners?.push(...quad(m, drawn, spriteSize(drawn, sprites.textureSize)));
         }
-        if (ids.length === 0) return;
+        if (ranks.size === 0) return;
         const scissor = reach(view, corners, screen);
         if (scissor[2] <= 0 || scissor[3] <= 0) return;
         let sceneId: GraphTexture;
@@ -237,10 +258,14 @@ export function highlight(): {
             },
           },
         });
-        // The struct's size rounds up to 16 bytes; the padding IDs are 0, which is never highlighted.
-        const data = new ArrayBuffer(32 + 16 * Math.ceil(ids.length / 4));
-        new Float32Array(data, 0, 8).set([...color, ...view.viewport]);
-        new Uint32Array(data, 32).set(ids);
+        // The viewport, then 32 bytes an Entry: its color, ID, rank and padding.
+        const data = new ArrayBuffer(16 + 32 * ranks.size);
+        const [floats, words] = [new Float32Array(data), new Uint32Array(data)];
+        floats.set(view.viewport);
+        [...ranks].forEach(([id, rank], i) => {
+          floats.set((shown[rank] as Layer).color, 4 + 8 * i);
+          words.set([id, rank], 8 + 8 * i);
+        });
         const buffer = graph.createBuffer("highlightIds", { size: data.byteLength });
         graph.copyPass("highlightIds", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
           r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
@@ -279,10 +304,14 @@ export function highlight(): {
   const method = defineMethod({
     id: "render.set_highlight",
     summary:
-      "Sets the Highlight: the Entities every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears it. Each call replaces the entities, color and windows. The World is unchanged.",
+      "Sets a layer of the Highlight, `selection` by default: the Entities, by number or Scene Id, every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears the layer. Each call replaces the layer's entities, color, windows and order and leaves the other layers as they are; an Entity in more than one layer is outlined in the color of the one of highest order. The World is unchanged.",
     effect: "control",
     params: schema.object({
-      entities: schema.array(schema.integer()),
+      entities: schema.array(entityRef),
+      /** Any name, such as `hover`, `selection` or `active`; `selection` by default. */
+      layer: schema.optional(schema.string()),
+      /** 0 by default; of two layers with one Entity, the higher order's color shows. */
+      order: schema.optional(schema.number()),
       /** Straight RGBA, each 0 to 1, written to the target as it is; orange by default. */
       color: schema.optional(
         schema.raw<number[]>(
@@ -300,9 +329,19 @@ export function highlight(): {
     handle(params, app) {
       const views = viewsOf(app);
       params.windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
-      entities = params.entities;
-      color = params.color ?? orange;
-      windows = params.windows && new Set(params.windows);
+      const entities = params.entities.map((ref, i) =>
+        resolveEntity(app.world, ref, `entities[${i}]`),
+      );
+      const layer = params.layer ?? "selection";
+      if (entities.length === 0) layers.delete(layer);
+      else {
+        layers.set(layer, {
+          entities,
+          color: params.color ?? orange,
+          windows: params.windows && new Set(params.windows),
+          order: params.order ?? 0,
+        });
+      }
       return {};
     },
   });

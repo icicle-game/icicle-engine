@@ -1,5 +1,13 @@
-import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  statSync,
+  writeSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -10,12 +18,16 @@ import {
   IcicleError,
   InspectionPlugin,
   type Optional,
+  projectManifestFile,
+  type Send,
   serveInspection,
   type UpscaleQuality,
   type UpscalerKind,
 } from "@icicle-engine/core";
+import { type EditorPluginOptions, editorPlugin, LOCALES } from "@icicle-engine/editor";
 import { type RunDesktopAppOptions, runDesktopApp } from "@icicle-engine/host-desktop";
 import {
+  type AppHost,
   appFlags,
   bake,
   connectHttp,
@@ -34,8 +46,22 @@ import {
   type Tolerance,
   toRunError,
 } from "@icicle-engine/host-node";
-import { copyProjectTemplate, writeWhole } from "@icicle-engine/node-io";
-import { createPieEditorSession } from "@icicle-engine/ui";
+import {
+  copyProjectTemplate,
+  createUserPreferenceStore,
+  systemLanguages,
+  userConfigDir,
+  writeWhole,
+} from "@icicle-engine/node-io";
+import { editorShot } from "./editor-shot.ts";
+import {
+  projectFiles,
+  projectSession,
+  shippedTemplates,
+  startTemplates,
+  writeProjectTsconfig,
+} from "./project-session.ts";
+import { themeCommand, themeIds } from "./theme.ts";
 
 export interface Io {
   readonly stdout: { write(text: string): unknown };
@@ -57,9 +83,18 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "bake") return await bakeCommand(rest, io);
     if (command === "new") return await newProject(rest, io);
     if (command === "desktop") return await desktopCommand(rest, io, false);
+    if (command === "editor" && rest.includes("--serve")) {
+      return await serveCommand(
+        rest.filter((a) => a !== "--serve"),
+        io,
+        true,
+      );
+    }
     if (command === "editor") return await desktopCommand(rest, io, true);
+    if (command === "editor-shot") return await editorShot(rest, io);
+    if (command === "theme") return await themeCommand(rest, io);
     throw usage(
-      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop or editor.`,
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake, new, desktop, editor, editor-shot or theme.`,
     );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
@@ -74,6 +109,13 @@ function integer(flag: string, text: Optional<string>): Optional<number> {
   if (text === undefined) return undefined;
   if (!/^\d+$/.test(text)) throw usage(`--${flag} must be a whole number, not "${text}".`);
   return Number(text);
+}
+
+/** The Project directory `icicle editor` opens, if one is given. */
+function editorDir(positionals: string[]): Optional<string> {
+  const [dir, ...extra] = positionals;
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  return dir;
 }
 
 function gameOf(positionals: string[]): string {
@@ -245,7 +287,66 @@ function withHttpDefault(args: string[]): string[] {
   );
 }
 
-async function serveCommand(args: string[], io: Io): Promise<number> {
+/** The Editor's preferences in the user config directory. */
+const userPreferences = () => createUserPreferenceStore(userConfigDir());
+
+/**
+ * What `icicle editor [dir]` opens: the Project at `dir`, with its Layout, Hierarchy and recovery
+ * files and the Start Screen's Project Session; the Start Screen alone without `dir` or when it is
+ * no Project; a Game module as it is, with neither.
+ */
+async function editorTarget(given: Optional<string>) {
+  const isDir = given !== undefined && statSync(given, { throwIfNoEntry: false })?.isDirectory();
+  if (given !== undefined && !isDir) return { game: given, options: {}, session: false };
+  if (given === undefined || !existsSync(join(given, projectManifestFile))) {
+    return {
+      game: undefined,
+      options: given === undefined ? {} : { notAProject: resolve(given) },
+      session: true,
+    };
+  }
+  const root = realpathSync(given);
+  await writeProjectTsconfig(root);
+  const { path, ...files } = projectFiles(root);
+  return { game: root, options: { project: path, ...files }, session: true };
+}
+
+/** The Scene file `--scene` names, resolved against the Host root as `main` resolves it. */
+function startedScene(
+  target: Awaited<ReturnType<typeof editorTarget>>,
+  inputs: { readonly scene?: Optional<unknown>; readonly root?: Optional<string> },
+): Optional<string> {
+  const project = "project" in target.options ? target.options.project : undefined;
+  if (typeof inputs.scene !== "string" || project === undefined) return undefined;
+  return resolve(inputs.root ?? project, inputs.scene);
+}
+
+/** The Editor App's Plugin for `target` on `appHost`, with the user's preferences. */
+async function editorOf(
+  target: Awaited<ReturnType<typeof editorTarget>>,
+  options: Omit<EditorPluginOptions, "connect">,
+) {
+  const templates = target.session ? await startTemplates(shippedTemplates) : [];
+  return (connect: (appId: string) => Send, appHost: AppHost) =>
+    editorPlugin(
+      defined({
+        connect,
+        preferences: userPreferences(),
+        systemLanguages: systemLanguages(),
+        ...options,
+        ...target.options,
+        projects: target.session
+          ? projectSession(appHost, defaultTemplateRoots, templates)
+          : undefined,
+      }),
+    );
+}
+
+/**
+ * `icicle serve`, or with `withEditor` `icicle editor --serve`: `main`, in Edit Mode unless
+ * `--mode` says otherwise, and the Editor App, over HTTP only.
+ */
+async function serveCommand(args: string[], io: Io, withEditor = false): Promise<number> {
   const { values, positionals } = parseArgs({
     args: withHttpDefault(args),
     allowPositionals: true,
@@ -257,12 +358,23 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
     },
   });
   if (values.stdio && values.http !== undefined) throw usage("Pick one of --stdio and --http.");
-  const port = values.http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(values.http)?.[1];
-  if (values.http !== undefined && port === undefined)
-    throw usage(`--http takes [host:]port, not "${values.http}".`);
+  if (values.stdio && withEditor) throw usage("The Editor is served over HTTP, not --stdio.");
+  const http = values.http ?? (withEditor ? "15710" : undefined);
+  const port = http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(http)?.[1];
+  if (http !== undefined && port === undefined)
+    throw usage(`--http takes [host:]port, not "${http}".`);
+  const target = withEditor ? await editorTarget(editorDir(positionals)) : undefined;
   const serving = await serve(
     defined<ServeOptions>({
-      ...parseAppInputs(values, gameOf(positionals)),
+      ...(withEditor && { mode: "edit" }),
+      ...parseAppInputs(values, target ? "" : gameOf(positionals)),
+      ...(target && { game: target.game }),
+      editor: target
+        ? await editorOf(
+            target,
+            defined({ scene: startedScene(target, parseAppInputs(values, "")) }),
+          )
+        : undefined,
       http: port === undefined ? undefined : { port: Number(port) },
       readOnly: values["read-only"],
       input: undefined,
@@ -405,13 +517,21 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
       height: { type: "string" },
       title: { type: "string" },
       theme: { type: "string" },
+      density: { type: "string" },
+      locale: { type: "string" },
       "ui-scale": { type: "string" },
       http: { type: "string" },
       "read-only": { type: "boolean" },
     },
   });
   const adapter = oneOf("adapter", values.adapter, ["hardware", "software"]);
-  const theme = oneOf("theme", values.theme, ["dark", "light"]);
+  const theme = oneOf(
+    "theme",
+    values.theme,
+    values.theme === undefined ? [] : await themeIds(values.theme),
+  );
+  const density = oneOf("density", values.density, ["default", "compact"] as const);
+  const locale = oneOf("locale", values.locale, LOCALES);
   const upscaler = oneOf("upscaler", values.upscaler, desktopUpscalerChoices) as Optional<
     "auto" | UpscalerKind
   >;
@@ -440,7 +560,11 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
   if (values.http !== undefined && port === undefined) {
     throw usage(`--http takes [host:]port, not "${values.http}".`);
   }
-  const appInputs = parseAppInputs(values, gameOf(positionals));
+  const target = withEditor ? await editorTarget(editorDir(positionals)) : undefined;
+  const appInputs = {
+    ...parseAppInputs(values, target ? "" : gameOf(positionals)),
+    ...(target && { game: target.game }),
+  };
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop).once("SIGTERM", stop);
@@ -450,7 +574,7 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
         game: appInputs.game,
         scene: appInputs.scene,
         seed: appInputs.seed,
-        mode: appInputs.mode,
+        mode: appInputs.mode ?? (withEditor ? "edit" : undefined),
         without: appInputs.without,
         configure: appInputs.configure,
         assets: appInputs.assets,
@@ -467,17 +591,17 @@ async function desktopCommand(args: string[], io: Io, withEditor: boolean): Prom
         height: integer("height", values.height),
         decorated: !withEditor,
         title: values.title ?? (withEditor ? "Icicle GPU Editor" : undefined),
-        sessionFactory: withEditor
-          ? ({ plugins, host, scene, configure, without, beforeSwitchTarget }) =>
-              createPieEditorSession({
-                plugins,
-                host,
-                ...(scene !== undefined ? { scene } : {}),
-                configure,
-                ...(without !== undefined ? { without } : {}),
-                editor: defined({ theme, uiScale }),
-                beforeSwitchTarget,
-              })
+        editor: target
+          ? await editorOf(
+              target,
+              defined({
+                theme,
+                density,
+                uiScale,
+                locale,
+                scene: startedScene(target, appInputs),
+              }),
+            )
           : undefined,
         http: port === undefined ? undefined : { port: Number(port) },
         readOnly: values["read-only"],

@@ -1,0 +1,20 @@
+/** The Start Screen. */
+export const start = {
+  brand: "icicle",
+  newProject: "New Project",
+  template3d: "3D",
+  template2d: "2D",
+  templateHint3d: "Lit scene, camera, cube",
+  templateHint2d: "Sprites and a 2D camera",
+  recentProjects: "Recent Projects",
+  open: "Open…",
+  name: "Name",
+  location: "Location",
+  browse: "Browse…",
+  create: "Create",
+  notFound: "Not found",
+  remove: "Remove",
+  noRecentProjects: "No recent projects.",
+  notAProject: ({ path }: { path: string }): string => `“${path}” isn't a project.`,
+  alreadyExists: ({ name }: { name: string }): string => `“${name}” already exists in this folder.`,
+};

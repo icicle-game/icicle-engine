@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { NotFoundError } from "@icicle-engine/core";
+import { NotFoundError, type Optional } from "@icicle-engine/core";
 
 /** Matches temporary files created by `writeWhole` before they are renamed into place. */
 const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
@@ -19,6 +19,32 @@ const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** Whether `path` names a temporary file created by `writeWhole`. */
 export function isWriteTemp(path: string): boolean {
   return writeTemp.test(path);
+}
+
+/**
+ * A file the Editor keeps of the Project at `dir` in `.icicle/editor/`, such as its Layout,
+ * `layout.toml`, or the recovery save of an unsaved Scene, `recovery.iscene`.
+ */
+export function projectEditorFile(
+  dir: string,
+  name: string,
+): {
+  /** The file's text; nothing when there is no file yet. */
+  read(): Promise<Optional<string>>;
+  write(text: string): Promise<void>;
+  /** Deletes the file, if there is one. */
+  remove(): Promise<void>;
+} {
+  const file = join(dir, ".icicle", "editor", name);
+  return {
+    read: () =>
+      readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOENT") return undefined;
+        throw e;
+      }),
+    write: (text) => writeWhole(file, new TextEncoder().encode(text)),
+    remove: () => rm(file, { force: true }),
+  };
 }
 
 /**

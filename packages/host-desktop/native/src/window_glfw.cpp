@@ -185,6 +185,9 @@ struct GlfwWindowRecord {
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   int buttonMask = 0;
+  bool pointerLocked = false;
+  double lockPrevX = 0.0;  // GLFW virtual cursor position (screen coordinates) while locked
+  double lockPrevY = 0.0;
   ImeStateInput imeState{};
 #if defined(__linux__)
   XIM xim = nullptr;
@@ -257,6 +260,19 @@ int translateModifiers(int mods) {
   if (mods & GLFW_MOD_CONTROL) out |= 2;
   if (mods & GLFW_MOD_ALT) out |= 4;
   if (mods & GLFW_MOD_SUPER) out |= 8;
+  return out;
+}
+
+// GLFW passes no modifier state to the scroll and cursor callbacks, so read it from the keys.
+int currentModifiers(GLFWwindow* win) {
+  auto down = [win](int a, int b) {
+    return glfwGetKey(win, a) == GLFW_PRESS || glfwGetKey(win, b) == GLFW_PRESS;
+  };
+  int out = 0;
+  if (down(GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT)) out |= 1;
+  if (down(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL)) out |= 2;
+  if (down(GLFW_KEY_LEFT_ALT, GLFW_KEY_RIGHT_ALT)) out |= 4;
+  if (down(GLFW_KEY_LEFT_SUPER, GLFW_KEY_RIGHT_SUPER)) out |= 8;
   return out;
 }
 
@@ -510,10 +526,19 @@ void cbCursorPos(GLFWwindow* win, double xpos, double ypos) {
     WindowMetrics m = queryMetricsFor(win);
     const double sx = (m.width > 0) ? (static_cast<double>(m.pixelWidth) / m.width) : 1.0;
     const double sy = (m.height > 0) ? (static_cast<double>(m.pixelHeight) / m.height) : 1.0;
-    rec->lastCursorX = xpos * sx;
-    rec->lastCursorY = ypos * sy;
-
     HostInputEventData e{};
+    if (rec->pointerLocked) {
+      // Locked: report the raw motion and keep the position at the lock point.
+      e.hasDelta = true;
+      e.dx = (xpos - rec->lockPrevX) * sx;
+      e.dy = (ypos - rec->lockPrevY) * sy;
+      rec->lockPrevX = xpos;
+      rec->lockPrevY = ypos;
+    } else {
+      rec->lastCursorX = xpos * sx;
+      rec->lastCursorY = ypos * sy;
+    }
+
     e.kind = "pointer";
     e.window = rec->id;
     e.phase = "move";
@@ -522,7 +547,7 @@ void cbCursorPos(GLFWwindow* win, double xpos, double ypos) {
     e.y = rec->lastCursorY;
     e.button = -1;
     e.buttons = rec->buttonMask;
-    e.modifiers = 0;
+    e.modifiers = currentModifiers(win);
     g_pendingPoll.events.push_back(std::move(e));
   }
 }
@@ -558,7 +583,7 @@ void cbScroll(GLFWwindow* win, double xoffset, double yoffset) {
     e.y = rec->lastCursorY;
     e.dx = xoffset;
     e.dy = yoffset;
-    e.modifiers = 0;
+    e.modifiers = currentModifiers(win);
     g_pendingPoll.events.push_back(std::move(e));
   }
 }
@@ -603,8 +628,8 @@ int mapGlfwCursorShape(const std::string& cursorName) {
   if (cursorName == "text") return GLFW_IBEAM_CURSOR;
   if (cursorName == "crosshair") return GLFW_CROSSHAIR_CURSOR;
   if (cursorName == "pointer") return GLFW_POINTING_HAND_CURSOR;
-  if (cursorName == "ew-resize") return GLFW_RESIZE_EW_CURSOR;
-  if (cursorName == "ns-resize") return GLFW_RESIZE_NS_CURSOR;
+  if (cursorName == "ew-resize" || cursorName == "col-resize") return GLFW_RESIZE_EW_CURSOR;
+  if (cursorName == "ns-resize" || cursorName == "row-resize") return GLFW_RESIZE_NS_CURSOR;
   if (cursorName == "nwse-resize") return GLFW_RESIZE_NWSE_CURSOR;
   if (cursorName == "nesw-resize") return GLFW_RESIZE_NESW_CURSOR;
   if (cursorName == "move" || cursorName == "grab" || cursorName == "grabbing") {
@@ -647,6 +672,17 @@ bool ensureGlfwReady(
   }
 
   if (!g_glfwInitialized) {
+#if defined(__linux__)
+    // XIM input methods need a UTF-8 character type; under a "C" environment GLFW keeps "C" and
+    // the IME's committed text never arrives, so fall back to C.UTF-8.
+    const char* ctype = std::setlocale(LC_CTYPE, nullptr);
+    if (!ctype || std::strcmp(ctype, "C") == 0 || std::strcmp(ctype, "POSIX") == 0) {
+      const char* env = std::setlocale(LC_CTYPE, "");
+      if (!env || std::strcmp(env, "C") == 0 || std::strcmp(env, "POSIX") == 0) {
+        std::setlocale(LC_CTYPE, "C.UTF-8");
+      }
+    }
+#endif
     g_lastGlfwError.clear();
     glfwSetErrorCallback(glfwErrorCallback);
     glfwInitHint(GLFW_PLATFORM, desired);
@@ -930,6 +966,23 @@ bool isDesktopWindowMaximized(const std::string& windowId) {
   return glfwGetWindowAttrib(it->second.handle, GLFW_MAXIMIZED) == GLFW_TRUE;
 }
 
+bool restoreDesktopWindow(const std::string& windowId) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  glfwRestoreWindow(it->second.handle);
+  return true;
+}
+
+bool getDesktopWindowState(const std::string& windowId, WindowState& out) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  GLFWwindow* win = it->second.handle;
+  out.maximized = glfwGetWindowAttrib(win, GLFW_MAXIMIZED) == GLFW_TRUE;
+  out.minimized = glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE;
+  out.focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) == GLFW_TRUE;
+  return true;
+}
+
 bool closeDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle) return false;
@@ -1124,6 +1177,21 @@ bool setDesktopCursor(const std::string& windowId, const std::string& cursorName
     if (cursor) g_cursors[shape] = cursor;
   }
   glfwSetCursor(it->second.handle, cursor);
+  return true;
+}
+
+bool setDesktopPointerLock(const std::string& windowId, bool locked) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  auto& rec = it->second;
+  if (rec.pointerLocked == locked) return true;
+  // Leaving GLFW_CURSOR_DISABLED warps the cursor back to where the lock began.
+  glfwSetInputMode(rec.handle, GLFW_CURSOR, locked ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+  if (glfwRawMouseMotionSupported()) {
+    glfwSetInputMode(rec.handle, GLFW_RAW_MOUSE_MOTION, locked ? GLFW_TRUE : GLFW_FALSE);
+  }
+  if (locked) glfwGetCursorPos(rec.handle, &rec.lockPrevX, &rec.lockPrevY);
+  rec.pointerLocked = locked;
   return true;
 }
 

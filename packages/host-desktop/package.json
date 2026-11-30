@@ -13,7 +13,8 @@
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
-    "@icicle-engine/node-io": "workspace:^"
+    "@icicle-engine/node-io": "workspace:^",
+    "@icicle-engine/text": "workspace:^"
   },
   "devDependencies": {
     "@types/node": "catalog:",

@@ -1,5 +1,12 @@
+import type { Optional } from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
-import { computeLayout, type LayoutNode } from "./layout.ts";
+import {
+  type ComputedLayout,
+  computeLayout,
+  type LayoutNode,
+  type LayoutStyle,
+  type MeasureMode,
+} from "./layout.ts";
 
 describe("flexbox layout engine", () => {
   test("row layout distributes flexGrow, gap, padding, and margin deterministically", () => {
@@ -161,5 +168,222 @@ describe("flexbox layout engine", () => {
     };
     const out = computeLayout(tree, 200, 100);
     expect(out.children[0]).toMatchObject({ x: 0, y: 0, width: 72, height: 18 });
+  });
+
+  test("measure gets the inner width: exact for a fixed width, at-most for an auto one", () => {
+    const calls: unknown[] = [];
+    const measure = (width: Optional<number>, mode: MeasureMode) => {
+      calls.push([width, mode]);
+      return [10, 10] as const;
+    };
+    computeLayout(
+      {
+        style: { width: 200, height: 100, flexDirection: "row", alignItems: "start" },
+        children: [
+          { measure, style: { padding: 5 } },
+          { measure, style: { width: 50, height: "auto", padding: 5 } },
+        ],
+      },
+      200,
+      100,
+    );
+    expect(calls).toContainEqual([190, "at-most"]);
+    expect(calls).toContainEqual([40, "exact"]);
+    expect(calls.every((c) => (c as [unknown, MeasureMode])[1] !== undefined)).toBe(true);
+  });
+});
+
+/**
+ * Monospace words, 10 px per character and 10 px per line, wrapping at spaces: min-content is the
+ * longest word, max-content the whole line.
+ */
+function words(text: string): NonNullable<LayoutNode["measure"]> {
+  const list = text.split(" ");
+  const lines = (width: number): number[] => {
+    const out: number[] = [];
+    for (const word of list) {
+      const last = out.length - 1;
+      const joined = last >= 0 ? (out[last] as number) + 10 + word.length * 10 : Number.NaN;
+      if (joined <= width) out[last] = joined;
+      else out.push(word.length * 10);
+    }
+    return out;
+  };
+  return (width, mode) => {
+    const at =
+      mode === "min-content"
+        ? Math.max(...list.map((w) => w.length * 10))
+        : mode === "max-content" || width === undefined
+          ? Number.POSITIVE_INFINITY
+          : width;
+    const laid = lines(at);
+    const widest = Math.max(...laid);
+    return [mode === "exact" && width !== undefined ? width : widest, laid.length * 10];
+  };
+}
+
+describe("intrinsic sizes", () => {
+  const sized = (width: LayoutStyle["width"], available: number) =>
+    computeLayout(
+      {
+        style: { width: available, height: 100, flexDirection: "column", alignItems: "start" },
+        children: [{ style: { width }, measure: words("aa bbbb c") }],
+      },
+      200,
+      100,
+    ).children[0];
+
+  test("min-content and max-content widths are the node's narrowest and widest layouts", () => {
+    expect(sized("min-content", 200)).toMatchObject({ width: 40, height: 30 });
+    expect(sized("max-content", 30)).toMatchObject({ width: 90, height: 10 });
+  });
+
+  test("fit-content takes the space it has, between min-content and max-content", () => {
+    expect(sized("fit-content", 200)).toMatchObject({ width: 90, height: 10 });
+    expect(sized("fit-content", 60)).toMatchObject({ width: 60, height: 20 });
+    expect(sized("fit-content", 20)).toMatchObject({ width: 40, height: 30 });
+  });
+
+  test("a row's min-content width is its children's added up, gaps and padding included", () => {
+    const out = computeLayout(
+      {
+        style: { width: 300, height: 50, flexDirection: "row", alignItems: "start" },
+        children: [
+          {
+            style: { width: "min-content", flexDirection: "row", gap: 5, padding: [0, 2] },
+            children: [{ measure: words("aa bbb") }, { measure: words("cccc d") }],
+          },
+        ],
+      },
+      300,
+      50,
+    );
+    expect(out.children[0]?.width).toBe(30 + 5 + 40 + 4);
+  });
+
+  test("minWidth min-content keeps a shrinking label from going narrower than its longest word", () => {
+    const out = computeLayout(
+      {
+        style: { width: 50, height: 50, flexDirection: "row", alignItems: "start" },
+        children: [
+          { style: { width: 40 } },
+          { style: { minWidth: "min-content" }, measure: words("aa bbbb") },
+          { measure: words("cc") },
+        ],
+      },
+      50,
+      50,
+    );
+    expect(out.children[1]?.width).toBe(40);
+    expect(out.children[1]?.height).toBe(20);
+  });
+});
+
+describe("flex wrap", () => {
+  const chips = (style: LayoutStyle): LayoutNode => ({
+    style: { width: 100, flexDirection: "row", flexWrap: "wrap", gap: [5, 10], ...style },
+    children: [0, 1, 2].map(() => ({ style: { width: 40, height: 20 } })),
+  });
+  const at = (out: ComputedLayout) => out.children.map((c) => [c.x, c.y] as const);
+
+  test("items that do not fit on the line move to a new one, gaps between lines", () => {
+    const out = computeLayout(
+      { style: { flexDirection: "column", alignItems: "start" }, children: [chips({})] },
+      200,
+      200,
+    );
+    const wrap = out.children[0] as ComputedLayout;
+    expect(at(wrap)).toEqual([
+      [0, 0],
+      [50, 0],
+      [0, 25],
+    ]);
+    expect(wrap.height).toBe(45);
+  });
+
+  test("alignContent spreads the lines over the container's cross size", () => {
+    const lines = (alignContent: LayoutStyle["alignContent"]) =>
+      at(computeLayout(chips({ height: 100, alignContent }), 100, 100)).map(([, y]) => y);
+    expect(lines("start")).toEqual([0, 0, 25]);
+    expect(lines("center")).toEqual([27.5, 27.5, 52.5]);
+    expect(lines("end")).toEqual([55, 55, 80]);
+    expect(lines("space-between")).toEqual([0, 0, 80]);
+    expect(lines("stretch")).toEqual([0, 0, 52.5]);
+  });
+
+  test("without wrap every item stays on one line and shrinks", () => {
+    const out = computeLayout(chips({ height: 100, flexWrap: "nowrap" }), 100, 100);
+    expect(out.children.map((c) => c.y)).toEqual([0, 0, 0]);
+    expect(out.children[2]?.x).toBeCloseTo(200 / 3 + 20 / 3, 5);
+  });
+});
+
+describe("layout cache", () => {
+  test("a node laid out again under the same constraints is not measured again", () => {
+    let calls = 0;
+    const label: LayoutNode = {
+      measure: (w, mode) => {
+        calls++;
+        return words("aa bbbb c")(w, mode);
+      },
+    };
+    const panel: LayoutNode = { style: { flexDirection: "column" }, children: [label] };
+    const first = computeLayout({ style: { flexDirection: "row" }, children: [panel] }, 200, 100);
+    const measured = calls;
+    expect(measured).toBeGreaterThan(0);
+    // A new root around the same panel: the panel's subtree comes from the cache.
+    const second = computeLayout(
+      { style: { flexDirection: "row" }, children: [panel, { style: { width: 0 } }] },
+      200,
+      100,
+    );
+    expect(calls).toBe(measured);
+    expect(second.children[0]).toBe(first.children[0]);
+    // Other constraints lay it out afresh.
+    const narrow = computeLayout({ style: { flexDirection: "row" }, children: [panel] }, 50, 100);
+    expect(calls).toBeGreaterThan(measured);
+    expect(narrow.children[0]?.children[0]?.height).toBe(30);
+  });
+});
+
+describe("scroll containers", () => {
+  const list = (style: LayoutStyle, children: LayoutNode[]): ComputedLayout =>
+    computeLayout(
+      {
+        style: { width: 100, height: 50, padding: 5, flexDirection: "column", gap: 10, ...style },
+        children,
+      },
+      100,
+      50,
+    );
+
+  test("scrollWidth and scrollHeight reach the content's far edges plus the padding", () => {
+    const out = list({}, [
+      { style: { height: 40 } },
+      { style: { height: 40, width: 130 } },
+      { style: { position: "absolute", top: 120, left: 0, width: 10, height: 10 } },
+    ]);
+    expect(out.scrollHeight).toBe(135);
+    expect(out.scrollWidth).toBe(140);
+  });
+
+  test("content smaller than the box scrolls nowhere: the scroll size is the box", () => {
+    const out = list({}, [{ style: { height: 10 } }]);
+    expect([out.scrollWidth, out.scrollHeight]).toEqual([100, 50]);
+  });
+
+  test("children of a scroll container keep their size along the scrolling axis and are clipped", () => {
+    const out = list({ overflow: "scroll" }, [
+      { style: { height: 40 } },
+      { style: { height: 40 } },
+    ]);
+    expect(out.children.map((c) => c.height)).toEqual([40, 40]);
+    expect(out.scrollHeight).toBe(100);
+    expect(out.clipRect).toEqual({ x: 0, y: 0, width: 100, height: 50 });
+    const across = list({ overflow: "scroll", scrollAxis: "x" }, [
+      { style: { height: 40 } },
+      { style: { height: 40 } },
+    ]);
+    expect(across.children.map((c) => c.height)).toEqual([15, 15]);
   });
 });

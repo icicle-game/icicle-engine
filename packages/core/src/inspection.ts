@@ -25,6 +25,7 @@ import { closest, type Kind, type Verb } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { schema } from "./schema.ts";
 import { pollSubscriptions, subscribe, unsubscribe } from "./subscription.ts";
+import { Time } from "./time.ts";
 import { sceneMethods, worldMethods } from "./world-methods.ts";
 
 export {
@@ -113,7 +114,7 @@ export function describeMethod(
 const appInfo = defineMethod({
   id: "app.info",
   summary:
-    "Describes the App: its Instance Id, new for every App built, so a rebuilt App under the same appId has another; its mode, edit or play, the seed it was built with, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, the threads that Executor runs Systems on, and whether its Driver has paused it (absent when nothing drives it).",
+    "Describes the App: its Instance Id, new for every App built, so a rebuilt App under the same appId has another; its mode, edit or play, the seed it was built with, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, the threads that Executor runs Systems on, whether its Driver has paused it (absent when nothing drives it), the Steps it has run and the simulated seconds they covered.",
   effect: "read",
   params: schema.empty(),
   result: schema.object({
@@ -124,9 +125,12 @@ const appInfo = defineMethod({
     executor: schema.string(),
     threads: schema.integer(),
     paused: schema.optional(schema.boolean()),
+    frame: schema.integer(),
+    time: schema.number(),
   }),
   handle: (_, app) => {
     const paused = pausedOf(app);
+    const time = app.world.resource(Time);
     const { plugins, executor } = app.registryReport();
     return {
       instance: app.instance,
@@ -136,6 +140,8 @@ const appInfo = defineMethod({
       executor: executor.kind,
       threads: app.threads,
       ...(paused !== undefined && { paused }),
+      frame: time.frame,
+      time: time.elapsed,
     };
   },
 });
@@ -167,11 +173,11 @@ const registrySchema = defineMethod({
         const s = jsonSchema(c);
         return { ...s, "x-icicle": { ...(s["x-icicle"] as JsonObject), plugin } };
       }),
-      resources: byId(ResourceKind, (r) => ({
+      resources: byId(ResourceKind, (r, plugin) => ({
         ...(r.object
           ? { $schema: "https://json-schema.org/draft/2020-12/schema", title: r.id }
           : fieldsSchema(r.id, r.fields)),
-        "x-icicle": { version: r.version, object: r.object, state: r.state },
+        "x-icicle": { version: r.version, object: r.object, state: r.state, plugin },
       })),
       messages: byId(MessageKind, (m) => fieldsSchema(m.id, m.fields)),
     };

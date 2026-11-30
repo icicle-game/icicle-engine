@@ -1,5 +1,7 @@
 # Editor 界面文案经类型化的 TS 消息目录
 
+> 已被 ADR-0063 取代：Solid Editor 已退役，自绘 GPU Editor 的文案机制、语言、语气与术语以 ADR-0063 为准。分节目录、`typeof enUS` 类型、具名参数函数、`matchLocale` 与 en-XA 伪本地化的思路由它沿用。
+
 Editor 自己写的所有面向用户的文本（标签、标题、按钮、ARIA 名称、提示、空状态、状态文字、确认框、Editor 产生的错误消息）都从消息目录读取，不写死在组件里。不引入 i18n 库：消息目录是普通 TS 对象，加 `Intl.*` 和一个 Solid signal，没有编译步骤，裸 Node、Vite、Vitest 都能原样加载（ADR-0009）。
 
 - **结构**：`packages/editor/src/i18n/`。`en-US/` 是源目录，每个分节一个文件（`shell` 是外壳；`dock` 是 Dock 自己的文案和给辅助技术的播报；`commands` 是 Editor Command 的标题，键是命令 id 的 camelCase；`keys` 是快捷键里显示的键名；其余每个 Dock 面板一个，名字与面板 id 一致），`type Messages = typeof enUS`。其他语言各一个文件 `export const xxYY: Messages = {…}`，再在 `i18n.ts` 的 `catalogs` 表里加一行。目录文件只能 import `../format.ts`，因此 Node 里的 E2E 和根目录测试能直接 import（`@icicle-engine/editor/messages`）。

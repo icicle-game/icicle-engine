@@ -10,6 +10,7 @@ import {
   type Optional,
   type PluginRef,
   replace,
+  SceneId,
   SceneInstance,
   serveInspection,
   Transform,
@@ -108,7 +109,7 @@ function nearShape(image: RgbaImage, i: number, background: number[], r: number)
   return false;
 }
 
-test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves every other pixel and the World unchanged, and clears with []", async () => {
+test("render.set_highlight outlines a Mesh picked by its Scene Id in the Highlight color, leaves every other pixel and the World unchanged, and clears with []", async () => {
   const { app, client, shot, features } = await start();
   const plain = await shot();
   expect((await features()).has("icicle.highlight")).toBe(false);
@@ -116,9 +117,10 @@ test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves
 
   const picked = await client.call("render.pick", { x: 48, y: 32 });
   expect(picked).not.toBeNull();
+  app.world.insert(picked?.entity as number, SceneId, "cube");
   const hash = worldHash(app.world).hash;
   await client.call("render.set_highlight", {
-    entities: [picked?.entity as number],
+    entities: ["cube"],
     color: [1, 0, 1, 1],
   });
   expect(worldHash(app.world).hash).toBe(hash);

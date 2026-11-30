@@ -3,11 +3,8 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  type HostFontFamily,
-  type HostFontWeight,
   type HostImeState,
   type HostInputEvent,
-  type HostRasterizedGlyph,
   type HostWindowResizeEdge,
   IcicleError,
   type Nullable,
@@ -24,6 +21,8 @@ export interface NativeAddonVersion {
   readonly glfwLoaded: boolean;
   readonly glfwVersion: string;
   readonly glfwPlatform: string;
+  /** The C library's character-type locale once GLFW started, which input methods read. */
+  readonly textLocale: string;
 }
 
 export interface VulkanCooperativeMatrixConfig {
@@ -132,6 +131,12 @@ export interface NativeWindowMetrics {
   readonly scaleFactor: number;
 }
 
+export interface NativeWindowState {
+  readonly maximized: boolean;
+  readonly minimized: boolean;
+  readonly focused: boolean;
+}
+
 export interface NativeWindowResize {
   readonly window: string;
   readonly width: number;
@@ -214,16 +219,6 @@ export interface NativeUpscalerEvaluateResult {
   readonly reason: string;
 }
 
-export interface NativeFontStatus {
-  readonly available: boolean;
-  readonly freetypeVersion: string;
-  readonly sansRegular: string;
-  readonly sansBold: string;
-  readonly mono: string;
-  readonly cjkRegular: string;
-  readonly cjkBold: string;
-}
-
 export interface DesktopNativeAddon {
   getVersion(): NativeAddonVersion;
   probeVulkan(): VulkanProbeResult;
@@ -237,6 +232,10 @@ export interface DesktopNativeAddon {
   minimizeWindow?(windowId: string): boolean;
   toggleMaximizeWindow?(windowId: string): boolean;
   isWindowMaximized?(windowId: string): boolean;
+  /** Restores a minimized or maximized window to its normal size. */
+  restoreWindow?(windowId: string): boolean;
+  /** Undefined for an unknown window id. */
+  getWindowState?(windowId: string): Optional<NativeWindowState>;
   closeWindow?(windowId: string): boolean;
   startWindowDrag?(windowId: string, mode: "move" | HostWindowResizeEdge): boolean;
   getClipboardText?(windowId: string): string;
@@ -244,6 +243,7 @@ export interface DesktopNativeAddon {
   pollEvents(): NativePollResult;
   setImeState(windowId: string, state: Nullable<HostImeState>): boolean;
   setCursor(windowId: string, cursor: string): boolean;
+  setPointerLock?(windowId: string, locked: boolean): boolean;
   presentFrame(windowId: string, info: NativePresentInfo): NativePresentResult;
   createUpscalerContext(config: NativeUpscalerContextConfig): number;
   evaluateUpscaler(
@@ -251,13 +251,6 @@ export interface DesktopNativeAddon {
     params: NativeUpscalerEvaluateParams,
   ): NativeUpscalerEvaluateResult;
   destroyUpscalerContext(contextId: number): boolean;
-  getFontStatus?(): NativeFontStatus;
-  rasterizeGlyph?(
-    codePoint: number,
-    fontSize: number,
-    family?: HostFontFamily,
-    weight?: HostFontWeight,
-  ): Optional<HostRasterizedGlyph>;
 }
 
 const require = createRequire(import.meta.url);

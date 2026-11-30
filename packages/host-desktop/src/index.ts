@@ -1,7 +1,7 @@
 export {
-  type DesktopAppSession,
-  type DesktopAppSessionFactory,
-  type DesktopAppSessionFactoryArgs,
+  createDesktopAppHost,
+  type DesktopAppHost,
+  type DesktopAppHostOptions,
   type RunDesktopAppOptions,
   type RunDesktopAppResult,
   runDesktopApp,
@@ -13,6 +13,7 @@ export {
   type DesktopWindowHandle,
   desktopHost,
 } from "./desktop-host.ts";
+export type { InputFocus, InputFocusRect, InputRouter } from "./input-focus.ts";
 export {
   type DesktopNativeAddon,
   defaultNativeAddonPath,
@@ -30,6 +31,7 @@ export {
   type NativeWindowMetrics,
   type NativeWindowOptions,
   type NativeWindowResize,
+  type NativeWindowState,
   resolveDesktopNativeAddonPath,
   tryLoadDesktopNativeAddon,
   type UpscalerProbeReport,

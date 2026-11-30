@@ -381,8 +381,13 @@ test("a Backend can replace entries of the Plugin that requires its contract and
 });
 
 test("Plugin names follow the id rules and keep out of reserved Namespaces", () => {
-  expect(issuesOf({ plugins: [plain("Game"), plain("world.tools"), plain("acme.ok")] })).toEqual([
+  expect(
+    issuesOf({
+      plugins: [plain("Game"), plain("world.tools"), plain("editor.tools"), plain("acme.ok")],
+    }),
+  ).toEqual([
     ["plugin/invalid-name", "Game"],
     ["plugin/reserved-namespace", "world.tools"],
+    ["plugin/reserved-namespace", "editor.tools"],
   ]);
 });

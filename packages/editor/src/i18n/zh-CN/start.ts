@@ -1,0 +1,20 @@
+/** The Start Screen. */
+export const start = {
+  brand: "icicle",
+  newProject: "新建项目",
+  template3d: "3D",
+  template2d: "2D",
+  templateHint3d: "带光照的场景、相机和立方体",
+  templateHint2d: "精灵与 2D 相机",
+  recentProjects: "最近的项目",
+  open: "打开…",
+  name: "名称",
+  location: "位置",
+  browse: "浏览…",
+  create: "创建",
+  notFound: "未找到",
+  remove: "移除",
+  noRecentProjects: "没有最近的项目。",
+  notAProject: ({ path }: { path: string }): string => `“${path}”不是项目。`,
+  alreadyExists: ({ name }: { name: string }): string => `此文件夹中已有“${name}”。`,
+};

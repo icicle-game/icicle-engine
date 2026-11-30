@@ -1,0 +1,899 @@
+import {
+  type AnyComponent,
+  type App,
+  AssetKindKind,
+  AssetSourceKind,
+  asset,
+  createApp,
+  createInspectionClient,
+  defineAssetKind,
+  defineComponent,
+  defineImporter,
+  definePlugin,
+  ImporterKind,
+  InputModifier,
+  InspectionPlugin,
+  type JsonValue,
+  memoryAssetSource,
+  type Optional,
+  schema,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import {
+  builtinTheme,
+  linearColor,
+  resolveDesignTokens,
+  type ThemeDefinition,
+  UiRuntime,
+  type UiTree,
+} from "@icicle-engine/ui";
+import { encode } from "fast-png";
+import { afterEach, expect, test } from "vitest";
+import { type EditorPluginOptions, editorPlugin } from "../editor-plugin.ts";
+import { projectEditor } from "../project-editor.fixture.ts";
+import type { EditorUiNode } from "../protocol.ts";
+
+const apps: App[] = [];
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.dispose()));
+});
+
+async function started(app: App): Promise<App> {
+  apps.push(app);
+  await app.start();
+  return app;
+}
+
+const flat = (nodes: readonly EditorUiNode[]): EditorUiNode[] =>
+  nodes.flatMap((n) => [n, ...flat(n.children ?? [])]);
+
+const { Shift: SHIFT, Control: CTRL } = InputModifier;
+
+const glacier = resolveDesignTokens({
+  theme: builtinTheme("glacier") as ThemeDefinition,
+  density: "default",
+  reduceMotion: false,
+});
+
+const scene = JSON.stringify({ format: "icicle.scene@1", entities: [{ id: "Crate" }] });
+
+/** The files of `main`'s Project, by Asset Path. */
+const FILES: Readonly<Record<string, string>> = {
+  "materials/chrome.imaterial": '{"rough":0.1}',
+  "materials/red_wall.imaterial": '{"rough":0.9}',
+  "models/hero.glb": "glb",
+  "models/hero.glb.iimport": "",
+  "scenes/main.iscene": scene,
+  "notes.txt": "hi",
+};
+
+/** `main` with a Material kind and a model Importer, editing `files`. */
+async function projectMain(
+  files: Readonly<Record<string, string>> = FILES,
+  register: readonly AnyComponent[] = [],
+): Promise<App> {
+  const game = definePlugin({
+    name: "icicle.testproject",
+    register,
+    build(app) {
+      app
+        .add(
+          AssetKindKind,
+          defineAssetKind({
+            id: "icicle.material",
+            extensions: [".imaterial"],
+            decode: (bytes) => new TextDecoder().decode(bytes),
+            author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+          }),
+        )
+        .add(
+          ImporterKind,
+          defineImporter({
+            id: "icicle.gltf",
+            version: 1,
+            extensions: [".glb"],
+            produces: ["icicle.mesh", "icicle.scene"],
+            settings: schema.object({}),
+            defaults: {},
+            import: async () => ({}),
+          }),
+        )
+        .add(AssetSourceKind, memoryAssetSource("icicle.testfiles", files));
+    },
+  });
+  return started(createApp({ plugins: [InspectionPlugin, TransformPlugin, game], mode: "edit" }));
+}
+
+/**
+ * An Editor App in a 1600 x 900 window editing `main`, with every method it called; `answers`
+ * stands in for the Host and the renderer, and other `render.*` calls answer nothing.
+ */
+async function assetsEditor(
+  main: App,
+  answers: Record<string, (params: never) => unknown> = {},
+  options: Omit<EditorPluginOptions, "connect"> = {},
+) {
+  const toMain = serveInspection(main);
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const editor = await started(
+    createApp({
+      plugins: [
+        InspectionPlugin,
+        editorPlugin({
+          connect: () => async (message, signal) => {
+            const { id, method, params = {} } = JSON.parse(message);
+            calls.push({ method, params });
+            const answer = answers[method];
+            if (answer) {
+              return JSON.stringify({ jsonrpc: "2.0", id, result: await answer(params as never) });
+            }
+            if (!method.startsWith("render.")) return toMain(message, signal);
+            return JSON.stringify({ jsonrpc: "2.0", id, result: null });
+          },
+          ...options,
+        }),
+      ],
+    }),
+  );
+  const runtime = editor.world.resource(UiRuntime) as UiRuntime;
+  const tree = runtime.windowSurface("main")?.tree as UiTree;
+  tree.setViewport(1600, 900);
+  const agent = createInspectionClient(serveInspection(editor));
+  /** Frames until the answers to the Editor's protocol calls are in and laid out. */
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      editor.step(1 / 60);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      tree.layout(runtime.atlas.engine);
+    }
+  };
+  const run = async (id: string, args?: JsonValue) => {
+    const outcome = await agent.call("editor.run_command", {
+      id,
+      ...(args !== undefined && { args }),
+    });
+    await settle();
+    return outcome;
+  };
+  await settle();
+  const nodes = async () => flat((await agent.call("editor.ui_tree", {})).nodes);
+  /** The tiles or rows the Assets Panel shows. */
+  const items = async () =>
+    (await nodes()).filter((n) => n.role === "gridcell" || n.role === "listitem");
+  const names = async () => (await items()).map((n) => n.name);
+  const item = async (name: string) => {
+    const found = (await items()).find((n) => n.name === name);
+    if (!found) throw new Error(`No asset "${name}" in the Assets Panel.`);
+    return found;
+  };
+  const find = async (role: string, name: string) => {
+    const found = (await nodes()).find((n) => n.role === role && n.name === name);
+    if (!found) throw new Error(`No ${role} "${name}" in the Editor's UI.`);
+    return found;
+  };
+  const input = async (...events: readonly object[]) => {
+    await agent.call("editor.input", { events: events as never });
+    await settle();
+  };
+  const at = ({ rect }: EditorUiNode) => ({
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  });
+  const click = (node: EditorUiNode, modifiers = 0, clicks = 1) => {
+    const p = { ...at(node), modifiers };
+    const one = [
+      { kind: "pointer", phase: "down", ...p },
+      { kind: "pointer", phase: "up", ...p, buttons: 0 },
+    ];
+    return input(...Array.from({ length: clicks }, () => one).flat());
+  };
+  const key = (key: string, modifiers = 0) =>
+    input({ kind: "key", key, code: key.length > 1 ? key : `Key${key.toUpperCase()}`, modifiers });
+  const state = () => agent.call("editor.state");
+  const of = (method: string) => calls.filter((m) => m.method === method).map((m) => m.params);
+  const files = async () =>
+    (await createInspectionClient(serveInspection(main)).call("asset.list", {})).paths;
+  return {
+    editor,
+    agent,
+    tree,
+    settle,
+    run,
+    nodes,
+    items,
+    names,
+    item,
+    find,
+    input,
+    click,
+    key,
+    state,
+    of,
+    files,
+  };
+}
+
+test("the Assets Panel shows the Project's folders, then its files, as tiles named by file, with the kind's icon and type stripe", async () => {
+  const { names, item, tree } = await assetsEditor(await projectMain());
+  await expect.poll(names).toEqual(["materials", "models", "scenes", "notes.txt"]);
+  const folder = await item("models");
+  expect(tree.findNode(`${folder.id}/thumb/icon`)?.icon?.name).toBe("folder");
+  const notes = await item("notes.txt");
+  expect(tree.findNode(`${notes.id}/thumb/icon`)?.icon?.name).toBe("file");
+  expect(tree.findNode(`${notes.id}/thumb/stripe`)?.style?.background).toEqual(
+    glacier.color.assetType.other,
+  );
+  expect(notes.rect.width).toBe(88);
+  expect(tree.findNode(`${folder.id}/thumb/stripe`)).toBeUndefined();
+});
+
+test("a double click opens a folder, the breadcrumb goes back up, and Backspace, Back and Forward move between folders", async () => {
+  const { names, item, click, find, key, run } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("materials");
+  await click(await item("materials"), 0, 2);
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+  expect((await find("button", "materials")).rect.y).toBeLessThan(
+    (await item("chrome.imaterial")).rect.y,
+  );
+  await click(await find("button", "Assets"));
+  expect(await names()).toEqual(["materials", "models", "scenes", "notes.txt"]);
+  await run("assets.back");
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+  await run("assets.forward");
+  expect(await names()).toContain("notes.txt");
+  await run("assets.open", { path: "models" });
+  expect(await names()).toEqual(["hero.glb"]);
+  await click(await item("hero.glb"));
+  await key("Backspace");
+  expect(await names()).toContain("notes.txt");
+  await expect(run("assets.parent-folder")).rejects.toThrow("Available inside a folder");
+});
+
+test("the filter finds files by name anywhere below the folder, and t: by kind", async () => {
+  const { names, find, click, input, run, nodes } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("materials");
+  await click(await find("textbox", "Filter assets"));
+  await input({ kind: "text", text: "WALL" });
+  expect(await names()).toEqual(["red_wall.imaterial"]);
+  await run("assets.filter", { text: "t:model" });
+  expect(await names()).toEqual(["hero.glb"]);
+  await run("assets.filter", { text: "t:scene" });
+  expect(await names()).toEqual(["main.iscene"]);
+  await run("assets.filter", { text: "nothing-like-it" });
+  expect(await names()).toEqual([]);
+  expect((await nodes()).some((n) => n.name === "No assets match the filter.")).toBe(true);
+});
+
+test("clicks select assets as in any list, arrow keys move in the grid, and editor.state tells the Asset Selection", async () => {
+  const { names, item, click, key, state, tree, run } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("materials");
+  await click(await item("models"));
+  expect((await state()).assetSelection).toEqual(["models"]);
+  await click(await item("notes.txt"), CTRL);
+  expect((await state()).assetSelection).toEqual(["models", "notes.txt"]);
+  await click(await item("materials"), SHIFT);
+  expect((await state()).assetSelection).toEqual(["notes.txt", "scenes", "models", "materials"]);
+  const tile = await item("materials");
+  expect(tile.states).toContain("selected");
+  expect(tree.findNode(tile.id)?.style?.background).toEqual(glacier.color.selection.focused);
+  await key("ArrowRight");
+  expect((await state()).assetSelection).toEqual(["models"]);
+  await run("assets.select", { paths: ["scenes/main.iscene"] });
+  expect((await state()).assetSelection).toEqual(["scenes/main.iscene"]);
+});
+
+test("the view button shows the folder as rows of icon, name and kind, and back as tiles", async () => {
+  const { names, items, find, click, run, tree } = await assetsEditor(await projectMain());
+  await run("assets.open", { path: "models" });
+  await click(await find("button", "Grid View"));
+  const [row] = await items();
+  expect(row).toMatchObject({ role: "listitem", name: "hero.glb", rect: { height: 24 } });
+  expect(tree.findNode(`${row?.id}/icon`)?.icon?.name).toBe("model");
+  expect(tree.findNode(`${row?.id}/kind`)?.text?.content).toBe("icicle.gltf");
+  await click(await find("button", "List View"));
+  expect((await items()).map((n) => n.role)).toEqual(["gridcell"]);
+  expect(await names()).toEqual(["hero.glb"]);
+});
+
+test("F2 renames an asset in its tile through asset.move; an agent renames by args", async () => {
+  const { names, item, click, key, input, files, run, state } = await assetsEditor(
+    await projectMain(),
+  );
+  await run("assets.open", { path: "materials" });
+  await click(await item("chrome.imaterial"));
+  await key("F2");
+  await input({ kind: "key", key: "a", code: "KeyA", modifiers: CTRL });
+  await input({ kind: "text", text: "steel.imaterial" }, { kind: "key", key: "Enter" });
+  await expect.poll(names).toEqual(["red_wall.imaterial", "steel.imaterial"]);
+  expect(await files()).toContain("materials/steel.imaterial");
+  expect((await state()).assetSelection).toEqual(["materials/steel.imaterial"]);
+  await run("assets.rename", { path: "materials/red_wall.imaterial", name: "brick.imaterial" });
+  expect(await names()).toEqual(["brick.imaterial", "steel.imaterial"]);
+});
+
+test("Ctrl+D duplicates the selected files beside them under a free name, and selects the copies", async () => {
+  const { names, item, click, key, files, state } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("notes.txt");
+  await click(await item("notes.txt"));
+  await key("d", CTRL);
+  await expect.poll(names).toContain("notes-2.txt");
+  await key("d", CTRL);
+  await expect.poll(names).toContain("notes-3.txt");
+  expect((await state()).assetSelection).toEqual(["notes-3.txt"]);
+  expect(await files()).toEqual(
+    expect.arrayContaining(["notes.txt", "notes-2.txt", "notes-3.txt"]),
+  );
+});
+
+test("Delete asks first, then deletes the selected files through asset.delete; an agent's run does not ask", async () => {
+  const { names, item, click, key, files, state, agent, settle, run } = await assetsEditor(
+    await projectMain(),
+  );
+  await run("assets.open", { path: "materials" });
+  await click(await item("chrome.imaterial"));
+  await key("Delete");
+  expect((await state()).focus.popup).toBe("quick-pick");
+  await key("Escape");
+  expect(await files()).toContain("materials/chrome.imaterial");
+  await key("Delete");
+  await key("Enter");
+  await expect.poll(names).toEqual(["red_wall.imaterial"]);
+  expect(await files()).not.toContain("materials/chrome.imaterial");
+  expect((await state()).status).toBe("Deleted 1 asset");
+
+  await agent.call("editor.run_command", {
+    id: "assets.select",
+    args: { paths: ["materials/red_wall.imaterial"] },
+  });
+  await agent.call("editor.run_command", { id: "assets.delete" });
+  await settle();
+  expect(await files()).not.toContain("materials/red_wall.imaterial");
+});
+
+test("New Folder makes a folder the Panel keeps until a file goes in, and New Material writes one into the folder shown", async () => {
+  const { names, run, files, state } = await assetsEditor(await projectMain());
+  await run("assets.open", { path: "materials" });
+  await run("assets.new-folder", { name: "metals" });
+  expect(await names()).toEqual(["metals", "chrome.imaterial", "red_wall.imaterial"]);
+  await run("assets.open", { path: "materials/metals" });
+  expect(await names()).toEqual([]);
+  const made = await run("assets.new-material");
+  expect(made).toEqual({ result: { path: "materials/metals/new-material.imaterial" } });
+  expect(await names()).toEqual(["new-material.imaterial"]);
+  expect(await files()).toContain("materials/metals/new-material.imaterial");
+  expect((await state()).assetSelection).toEqual(["materials/metals/new-material.imaterial"]);
+  await run("assets.new-scene");
+  expect(await files()).toContain("materials/metals/new-scene.iscene");
+});
+
+test("a tile drags its Asset out: a model as its Scene, which the Viewport places", async () => {
+  const { item, run, input, editor, settle } = await assetsEditor(await projectMain());
+  await run("assets.open", { path: "models" });
+  const from = await item("hero.glb");
+  const x = from.rect.x + from.rect.width / 2;
+  const y = from.rect.y + from.rect.height / 2;
+  await input(
+    { kind: "pointer", phase: "down", x, y },
+    { kind: "pointer", phase: "move", x: x + 10, y: y + 10, buttons: 1 },
+  );
+  const runtime = editor.world.resource(UiRuntime) as UiRuntime;
+  const drag = runtime.windowSurface("main")?.controller?.state.drag;
+  expect(drag?.payload).toEqual({
+    kind: "assets",
+    data: { paths: ["models/hero.glb#scene"], kinds: ["icicle.scene"] },
+    label: "hero.glb",
+  });
+  await input({ kind: "pointer", phase: "cancel", x, y });
+  await settle();
+});
+
+// A stand-in for the render package's MeshRenderer.
+const MeshRenderer = defineComponent("icicle.MeshRenderer", {
+  material: asset("icicle.material"),
+});
+
+test("a Material dragged onto an object in the Viewport outlines it, and the drop draws it with the Material in one undoable step", async () => {
+  const main = await projectMain(FILES, [MeshRenderer]);
+  const mainClient = createInspectionClient(serveInspection(main));
+  const { results } = await mainClient.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "crate",
+        components: { "icicle.Transform": {}, "icicle.MeshRenderer": {} },
+      },
+      { op: "spawn", sceneId: "empty", components: { "icicle.Transform": {} } },
+    ],
+  });
+  const [crate, empty] = results.map((r) => r?.entity);
+  let hit: unknown = { entity: crate, sceneId: "crate", point: [0, 0, 0] };
+  const { item, run, input, nodes, of, state, editor } = await assetsEditor(main, {
+    "render.pick": () => hit,
+  });
+  const material = async () =>
+    (
+      (await mainClient.call("world.get_components", { entity: "crate" })).components[
+        "icicle.MeshRenderer"
+      ] as { material: unknown }
+    ).material;
+  await run("assets.open", { path: "materials" });
+  const from = await item("chrome.imaterial");
+  const viewport = (await nodes()).find((n) => n.role === "image" && n.name === "Viewport");
+  const { x, y, width, height } = viewport?.rect ?? { x: 0, y: 0, width: 0, height: 0 };
+  const to = { x: x + width / 2, y: y + height / 2 };
+  const start = { x: from.rect.x + from.rect.width / 2, y: from.rect.y + from.rect.height / 2 };
+  await input(
+    { kind: "pointer", phase: "down", ...start },
+    { kind: "pointer", phase: "move", x: start.x + 10, y: start.y - 10, buttons: 1 },
+    { kind: "pointer", phase: "move", ...to, buttons: 1 },
+  );
+  // The pick under a pointer at rest decides the drop, with no further move.
+  const runtime = editor.world.resource(UiRuntime) as UiRuntime;
+  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).not.toBeNull();
+  const outline = () =>
+    of("render.set_highlight")
+      .filter((p) => p.layer === "drop")
+      .at(-1);
+  expect(outline()).toMatchObject({
+    entities: [crate],
+    color: [...linearColor(glacier.color.viewport.hover)],
+  });
+  await input({ kind: "pointer", phase: "up", ...to, buttons: 0 });
+  await expect.poll(material).toBe("icicle.material:materials/chrome.imaterial");
+  expect((await state()).selection.entities).toEqual(["crate"]);
+  expect(outline()?.entities).toEqual([]);
+  await run("edit.undo");
+  expect(await material()).not.toBe("icicle.material:materials/chrome.imaterial");
+
+  // Over an object with no MeshRenderer, a Material drops nowhere.
+  hit = { entity: empty, sceneId: "empty", point: [0, 0, 0] };
+  await input(
+    { kind: "pointer", phase: "down", ...start },
+    { kind: "pointer", phase: "move", x: start.x + 10, y: start.y - 10, buttons: 1 },
+    { kind: "pointer", phase: "move", ...to, buttons: 1 },
+  );
+  await input({ kind: "pointer", phase: "move", x: to.x + 1, y: to.y, buttons: 1 });
+  await input({ kind: "pointer", phase: "up", x: to.x + 1, y: to.y, buttons: 0 });
+  expect(await material()).not.toBe("icicle.material:materials/chrome.imaterial");
+});
+
+/** A robot whose Body its Scene draws with red_wall. */
+const robot = JSON.stringify({
+  format: "icicle.scene@1",
+  components: { "icicle.Transform": 1, "icicle.MeshRenderer": 1 },
+  entities: [
+    {
+      id: "Body",
+      components: {
+        "icicle.Transform": {},
+        "icicle.MeshRenderer": { material: "icicle.material:materials/red_wall.imaterial" },
+      },
+    },
+  ],
+});
+
+test("a Material dragged onto part of a Scene Instance is refused with the reason, so the part keeps its Scene's Material through a reload", async () => {
+  const main = await projectMain({ ...FILES, "scenes/robot.iscene": robot }, [MeshRenderer]);
+  const mainClient = createInspectionClient(serveInspection(main));
+  await mainClient.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "robot",
+        components: {
+          "icicle.Transform": {},
+          "icicle.SceneInstance": { scene: "icicle.scene:scenes/robot.iscene" },
+        },
+      },
+    ],
+  });
+  const body = async () => {
+    for (let i = 0; i < 20; i++) {
+      await main.assets.settled();
+      main.step(0);
+      const found = await mainClient
+        .call("world.get_components", { entity: "robot/Body" })
+        .catch(() => undefined);
+      if (found) return found;
+    }
+    throw new Error("The robot's Body never spawned.");
+  };
+  const { entity } = await body();
+  const material = async () =>
+    ((await body()).components["icicle.MeshRenderer"] as { material: unknown }).material;
+  const SCENE = "icicle.material:materials/red_wall.imaterial";
+  expect(await material()).toBe(SCENE);
+  const { item, run, input, nodes, state, editor, agent } = await assetsEditor(main, {
+    "render.pick": () => ({ entity, sceneId: "robot/Body", point: [0, 0, 0] }),
+  });
+  await run("assets.open", { path: "materials" });
+  const from = await item("chrome.imaterial");
+  const viewport = (await nodes()).find((n) => n.role === "image" && n.name === "Viewport");
+  const { x, y, width, height } = viewport?.rect ?? { x: 0, y: 0, width: 0, height: 0 };
+  const to = { x: x + width / 2, y: y + height / 2 };
+  const start = { x: from.rect.x + from.rect.width / 2, y: from.rect.y + from.rect.height / 2 };
+  await input(
+    { kind: "pointer", phase: "down", ...start },
+    { kind: "pointer", phase: "move", x: start.x + 10, y: start.y - 10, buttons: 1 },
+    { kind: "pointer", phase: "move", ...to, buttons: 1 },
+  );
+  await input({ kind: "pointer", phase: "move", x: to.x + 1, y: to.y, buttons: 1 });
+  const runtime = editor.world.resource(UiRuntime) as UiRuntime;
+  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).toBeNull();
+  expect((await state()).status).toBe(
+    "Can't apply a material to part of a scene instance: its scene rebuilds it on reload.",
+  );
+  await input({ kind: "pointer", phase: "up", x: to.x + 1, y: to.y, buttons: 0 });
+  expect(await material()).toBe(SCENE);
+  await expect(
+    agent.call("editor.run_command", {
+      id: "assets.apply-material",
+      args: { path: "materials/chrome.imaterial", entity: "robot/Body" },
+    }),
+  ).rejects.toMatchObject({ message: expect.stringContaining("Scene Instance") });
+
+  const { scene } = await mainClient.call("scene.save", {});
+  await mainClient.call("scene.load", { scene: scene as never, mode: "replace" });
+  expect(await material()).toBe(SCENE);
+});
+
+test("assets.apply-material draws an object with a Material, as a drop on it does, and turns down one without a MeshRenderer", async () => {
+  const main = await projectMain(FILES, [MeshRenderer]);
+  const mainClient = createInspectionClient(serveInspection(main));
+  await mainClient.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "crate",
+        components: { "icicle.Transform": {}, "icicle.MeshRenderer": {} },
+      },
+      { op: "spawn", sceneId: "empty", components: { "icicle.Transform": {} } },
+    ],
+  });
+  const { agent } = await assetsEditor(main);
+  await agent.call("editor.run_command", {
+    id: "assets.apply-material",
+    args: { path: "materials/chrome.imaterial", entity: "crate" },
+  });
+  const { components } = await mainClient.call("world.get_components", { entity: "crate" });
+  expect(components["icicle.MeshRenderer"]).toEqual({
+    material: "icicle.material:materials/chrome.imaterial",
+  });
+  await expect(
+    agent.call("editor.run_command", {
+      id: "assets.apply-material",
+      args: { path: "materials/chrome.imaterial", entity: "empty" },
+    }),
+  ).rejects.toMatchObject({ message: expect.stringContaining("MeshRenderer") });
+  await expect(
+    agent.call("editor.run_command", {
+      id: "assets.apply-material",
+      args: { path: "notes.txt", entity: "crate" },
+    }),
+  ).rejects.toMatchObject({ message: expect.stringContaining("Material") });
+});
+
+test("system files dropped on the Assets Panel import into the folder it shows", async () => {
+  const imports: unknown[] = [];
+  const { names, item, run, input } = await assetsEditor(await projectMain(), {
+    "host.import_files": (params) => {
+      imports.push(params);
+      return { imported: [], failed: [] };
+    },
+  });
+  await run("assets.open", { path: "materials" });
+  const tile = await item("chrome.imaterial");
+  await input({ kind: "drop", x: tile.rect.x + 200, y: tile.rect.y + 20, paths: ["/u/a.png"] });
+  await expect.poll(() => imports).toEqual([{ paths: ["/u/a.png"], folder: "materials" }]);
+  expect(await names()).toContain("chrome.imaterial");
+});
+
+test("a double click on a Scene opens it, asking first when the open one has changes", async () => {
+  const { run, find, click, state, frames } = await projectEditor();
+  await run("assets.open", { path: "scenes" });
+  await frames(4);
+  await click(await find("gridcell", "other.iscene"), 2);
+  await expect.poll(async () => (await state()).scene?.path).toBe("scenes/other.iscene");
+  await run("entity.create-empty");
+  await frames(4);
+  await click(await find("gridcell", "main.iscene"), 2);
+  expect((await state()).focus.popup).toBe("quick-pick");
+  expect((await state()).scene?.path).toBe("scenes/other.iscene");
+});
+
+test("a tile shows its kind's icon until the edited App has drawn its Thumbnail, asked for once", async () => {
+  const pixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 255]);
+  const base64 = btoa(String.fromCharCode(...encode({ width: 2, height: 2, data: pixels })));
+  let answer: (value: unknown) => void = () => {};
+  const { item, run, tree, settle, of } = await assetsEditor(await projectMain(), {
+    "render.thumbnail": (params: { ref: string }) =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }).then(() => ({
+        ref: params.ref,
+        generation: 1,
+        width: 2,
+        height: 2,
+        pixelHash: "beef",
+        preview: { width: 2, height: 2, base64 },
+      })),
+  });
+  await run("assets.open", { path: "materials" });
+  const chrome = await item("chrome.imaterial");
+  expect(tree.findNode(`${chrome.id}/thumb/icon`)?.icon?.name).toBe("material");
+  await expect.poll(() => of("render.thumbnail").length).toBe(1);
+  expect(of("asset.load")[0]).toEqual({ ref: "icicle.material:materials/chrome.imaterial" });
+  expect(of("render.thumbnail")[0]).toEqual({
+    ref: "icicle.material:materials/chrome.imaterial",
+    size: 128,
+    inline: "preview",
+    file: false,
+  });
+  answer(undefined);
+  await expect
+    .poll(async () => {
+      await settle();
+      return tree.findNode(`${(await item("chrome.imaterial")).id}/thumb/image`)?.image?.source;
+    })
+    .toEqual({
+      pixels: { width: 2, height: 2, data: pixels },
+      cacheKey: "thumbnail:icicle.material:materials/chrome.imaterial:beef",
+    });
+  // Drawn once: a rebuild asks no more.
+  await run("assets.open", { path: "" });
+  await run("assets.open", { path: "materials" });
+  expect(
+    of("render.thumbnail").filter((p) => p.ref === "icicle.material:materials/chrome.imaterial"),
+  ).toHaveLength(1);
+});
+
+test("Go to Asset lists the Project's files by path and shows the one picked in its folder, selected", async () => {
+  const { names, agent, input, settle, state, nodes } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("notes.txt");
+  await agent.call("editor.run_command", { id: "assets.quick-open", interactive: true });
+  await settle();
+  const options = (await nodes()).filter((n) => n.role === "listitem").map((n) => n.name);
+  expect(options).toEqual([
+    "materials/chrome.imaterial",
+    "materials/red_wall.imaterial",
+    "models/hero.glb",
+    "notes.txt",
+    "scenes/main.iscene",
+  ]);
+  await input({ kind: "text", text: "red" }, { kind: "key", key: "Enter" });
+  await expect
+    .poll(async () => (await state()).assetSelection)
+    .toEqual(["materials/red_wall.imaterial"]);
+  expect(await names()).toEqual(["chrome.imaterial", "red_wall.imaterial"]);
+});
+
+/** What rpc.discover answers for a Host that has the Host Methods `names`. */
+const discover = (...names: string[]) => ({
+  "rpc.discover": () => ({
+    openrpc: "1.3.2",
+    info: { title: "icicle", version: "0.0.0" },
+    methods: names.map((name) => ({ name, params: [], result: { name: "result", schema: {} } })),
+  }),
+});
+
+test("Reveal in File Manager shows the selected asset, else the folder shown, through host.reveal from the Project root; so does the Project's, and Open Themes Folder the user's Themes", async () => {
+  const revealed: unknown[] = [];
+  const { run, item, click, agent } = await assetsEditor(
+    await projectMain(),
+    {
+      ...discover("host.reveal"),
+      "host.project": () => ({ format: "icicle.project@2", game: "game.ts", assets: "assets" }),
+      "host.reveal": (params) => {
+        revealed.push(params);
+        return null;
+      },
+    },
+    { project: "/home/ada/game" },
+  );
+  await run("assets.open", { path: "materials" });
+  await run("assets.reveal");
+  await click(await item("chrome.imaterial"));
+  await run("assets.reveal");
+  await run("assets.reveal", { path: "notes.txt" });
+  await agent.call("editor.run_command", { id: "project.reveal" });
+  await agent.call("editor.run_command", { id: "view.open-themes-folder" });
+  await expect
+    .poll(() => revealed)
+    .toEqual([
+      { path: "assets/materials" },
+      { path: "assets/materials/chrome.imaterial" },
+      { path: "assets/notes.txt" },
+      { path: "" },
+      { path: "", root: "themes" },
+    ]);
+});
+
+test("on a Host without a file manager or file dialog, Reveal and Import show disabled with the reason", async () => {
+  const { agent, names } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("notes.txt");
+  const commands = await agent.call("editor.commands", {});
+  const of = (id: string) => commands.find((c) => c.id === id);
+  expect(of("assets.reveal")).toMatchObject({
+    enabled: false,
+    disabledReason: "Requires a host that can show files in a file manager",
+  });
+  expect(of("project.reveal")).toMatchObject({ enabled: false });
+  expect(of("view.open-themes-folder")).toMatchObject({ enabled: false });
+  expect(of("assets.import")).toMatchObject({
+    enabled: false,
+    disabledReason: "Requires a host with a file dialog",
+  });
+  await expect(agent.call("editor.run_command", { id: "assets.reveal" })).rejects.toMatchObject({
+    kind: "editor.command_disabled",
+  });
+});
+
+test("Import… asks the system's file dialog for files and imports them into the folder shown; an agent passes the paths", async () => {
+  const picks: unknown[] = [];
+  const imports: unknown[] = [];
+  const { run, agent, settle } = await assetsEditor(await projectMain(), {
+    ...discover("host.import_files", "host.pick_files"),
+    "host.pick_files": (params) => {
+      picks.push(params);
+      return { paths: ["/u/a.png", "/u/b.png"] };
+    },
+    "host.import_files": (params) => {
+      imports.push(params);
+      return { imported: [], failed: [] };
+    },
+  });
+  await run("assets.open", { path: "materials" });
+  await agent.call("editor.run_command", { id: "assets.import", interactive: true });
+  await settle();
+  await run("assets.import", { paths: ["/u/c.png"] });
+  expect(picks).toEqual([{ multiple: true }]);
+  expect(imports).toEqual([
+    { paths: ["/u/a.png", "/u/b.png"], folder: "materials" },
+    { paths: ["/u/c.png"], folder: "materials" },
+  ]);
+});
+
+test("Shift+F10 in the Assets Panel opens its menu with the first item highlighted", async () => {
+  const { item, click, key, nodes } = await assetsEditor(await projectMain());
+  await click(await item("notes.txt"));
+  await key("F10", SHIFT);
+  const items = (await nodes()).filter((n) => n.role === "menuitem");
+  expect(items[0]?.name).toBe("Open");
+  expect(items[0]?.states).toContain("focused");
+});
+
+test("the empty folder offers Import… and Reveal in File Manager", async () => {
+  const { run, find } = await assetsEditor(await projectMain(), {
+    ...discover("host.import_files", "host.pick_files", "host.reveal"),
+  });
+  await run("assets.new-folder", { name: "empty" });
+  await run("assets.open", { path: "empty" });
+  await find("button", "Import…");
+  await find("button", "Reveal in File Manager");
+});
+
+/** Drags the tile `from` and drops it on the tile `to`. */
+async function dragTile(
+  input: (...events: readonly object[]) => Promise<void>,
+  from: EditorUiNode,
+  to: EditorUiNode,
+) {
+  const x = from.rect.x + from.rect.width / 2;
+  const y = from.rect.y + from.rect.height / 2;
+  const tx = to.rect.x + to.rect.width / 2;
+  const ty = to.rect.y + to.rect.height / 2;
+  await input(
+    { kind: "pointer", phase: "down", x, y },
+    { kind: "pointer", phase: "move", x: x + 10, y, buttons: 1 },
+    { kind: "pointer", phase: "move", x: tx, y: ty, buttons: 1 },
+  );
+  await input({ kind: "pointer", phase: "up", x: tx, y: ty, buttons: 0 });
+}
+
+test("assets dragged onto a folder tile move into it through asset.move, as one undoable step", async () => {
+  const { names, item, input, files, run, state } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("notes.txt");
+  await dragTile(input, await item("notes.txt"), await item("materials"));
+  await expect.poll(files).toContain("materials/notes.txt");
+  expect(await names()).not.toContain("notes.txt");
+  expect((await state()).undo.undoLabel).toBe("Move to Folder");
+  await run("edit.undo");
+  await expect.poll(files).toContain("notes.txt");
+  expect(await files()).not.toContain("materials/notes.txt");
+  await run("assets.move", { paths: ["models/hero.glb"], folder: "" });
+  await expect.poll(files).toContain("hero.glb");
+  expect(await files()).toContain("hero.glb.iimport");
+});
+
+test("a folder tile drags into another folder with what it holds, undoably, and never into itself", async () => {
+  const { names, item, input, files, run, editor } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("materials");
+  const from = await item("materials");
+  await input(
+    { kind: "pointer", phase: "down", x: from.rect.x + 10, y: from.rect.y + 10 },
+    { kind: "pointer", phase: "move", x: from.rect.x + 20, y: from.rect.y + 10, buttons: 1 },
+    { kind: "pointer", phase: "move", x: from.rect.x + 30, y: from.rect.y + 10, buttons: 1 },
+  );
+  const runtime = editor.world.resource(UiRuntime) as UiRuntime;
+  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).toBeNull();
+  await input({ kind: "pointer", phase: "cancel", x: from.rect.x + 30, y: from.rect.y + 10 });
+
+  await dragTile(input, await item("materials"), await item("models"));
+  await expect.poll(files).toContain("models/materials/chrome.imaterial");
+  expect(await files()).not.toContain("materials/chrome.imaterial");
+  await run("edit.undo");
+  await expect.poll(files).toContain("materials/chrome.imaterial");
+  expect(await files()).not.toContain("models/materials/chrome.imaterial");
+});
+
+test("an empty folder made in the Panel moves into another folder, undoably, and a file then goes into it", async () => {
+  const { names, files, run } = await assetsEditor(await projectMain());
+  await run("assets.new-folder", { name: "empty" });
+  await run("assets.move", { paths: ["empty"], folder: "materials" });
+  expect(await names()).not.toContain("empty");
+  await run("assets.open", { path: "materials" });
+  expect(await names()).toContain("empty");
+  await run("edit.undo");
+  await run("assets.open", { path: "" });
+  await expect.poll(names).toContain("empty");
+  await run("edit.redo");
+  await run("assets.move", { paths: ["notes.txt"], folder: "materials/empty" });
+  await expect.poll(files).toContain("materials/empty/notes.txt");
+});
+
+test("Move to Folder picks the folder for the Asset Selection from a Quick Pick and moves it through assets.move", async () => {
+  const { agent, files, run, settle, input, state } = await assetsEditor(await projectMain());
+  await run("assets.select", { paths: ["notes.txt", "materials/chrome.imaterial"] });
+  await agent.call("editor.run_command", { id: "assets.move", interactive: true });
+  await settle();
+  expect((await state()).focus.popup).toBe("quick-pick");
+  await input({ kind: "text", text: "models" }, { kind: "key", key: "Enter" });
+  await expect.poll(files).toContain("models/notes.txt");
+  expect(await files()).toContain("models/chrome.imaterial");
+  expect((await state()).undo.undoLabel).toBe("Move to Folder");
+});
+
+test("system files dropped on a folder tile import into that folder", async () => {
+  const imports: unknown[] = [];
+  const { item, input, names } = await assetsEditor(await projectMain(), {
+    "host.import_files": (params) => {
+      imports.push(params);
+      return { imported: [], failed: [] };
+    },
+  });
+  await expect.poll(names).toContain("models");
+  const { rect } = await item("models");
+  await input({ kind: "drop", x: rect.x + 20, y: rect.y + 20, paths: ["/u/a.glb"] });
+  await expect.poll(() => imports).toEqual([{ paths: ["/u/a.glb"], folder: "models" }]);
+});
+
+test("the folder shown, the view and the Thumbnail size are kept for the Project in its assets store", async () => {
+  let stored: Optional<string>;
+  const store = {
+    read: async () => stored,
+    write: async (text: string) => {
+      stored = text;
+    },
+  };
+  const first = await assetsEditor(await projectMain(), {}, { assets: store });
+  await first.run("assets.open", { path: "materials" });
+  await first.run("assets.toggle-view");
+  await expect.poll(() => stored).toContain('folder = "materials"');
+  expect(stored).toContain('view = "list"');
+
+  stored = 'folder = "models"\nview = "grid"\nthumbnail = 96\n';
+  const second = await assetsEditor(await projectMain(), {}, { assets: store });
+  await expect.poll(second.names).toEqual(["hero.glb"]);
+  expect((await second.item("hero.glb")).rect.width).toBe(96 + 24);
+});
+
+test("a system file dropped on a Host that cannot import files tells so", async () => {
+  const { item, input, names, state } = await assetsEditor(await projectMain());
+  await expect.poll(names).toContain("notes.txt");
+  const { rect } = await item("notes.txt");
+  await input({ kind: "drop", x: rect.x + 300, y: rect.y, paths: ["/u/a.png"] });
+  await expect
+    .poll(async () => (await state()).toasts.map((t) => t.text))
+    .toContain("This host can't import files.");
+});

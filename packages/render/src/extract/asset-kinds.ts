@@ -132,11 +132,15 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
   },
 });
 
-/** Authored `.ivfx` TOML/JSON Asset Kind (`icicle.vfx`), loading referenced textures and meshes. */
+/**
+ * Authored `.ivfx` TOML/JSON Asset Kind (`icicle.vfx`), loading referenced textures and meshes;
+ * asset.info shows its canonical JSON, every default filled in.
+ */
 export const VfxAssetKind: DefinedAssetKind<VfxEffect> = defineAssetKind<VfxEffect>({
   id: "icicle.vfx",
   extensions: [".ivfx"],
   inline: (effect) => writeVfxEffect(effect),
+  describe: (effect) => writeVfxEffect(effect),
   author: (json: JsonValue) =>
     utf8Encode.encode(tomlText(writeVfxEffect(readVfxEffect(json)), vfxJsonSchema)),
   decode(bytes, ctx) {

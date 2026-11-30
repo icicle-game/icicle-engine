@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createApp } from "./app.ts";
 import {
   type AssetKind,
@@ -265,6 +265,60 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.copy",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "from",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "to",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "copied": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                    },
+                    "to": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "copied",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Copies a file, with its Import Settings, to a new Asset Path; the copy imports as a file of its own. Fails when the new path, or that of its Import Settings, names a file or directory that exists.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -672,6 +726,57 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.jobs",
+        "paramStructure": "by-name",
+        "params": [],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "baking": {
+                "type": "integer",
+              },
+              "done": {
+                "type": "integer",
+              },
+              "failed": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                    },
+                    "path": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "path",
+                    "error",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "importing": {
+                "type": "integer",
+              },
+            },
+            "required": [
+              "importing",
+              "baking",
+              "done",
+              "failed",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Counts the Asset loads and reloads under way: those reading their bytes, from Baked Data, a plain file or an import of the source file (importing), and those decoding them (baking); how many of the running batch finished (done, 0 once none runs); and the Asset Paths and errors of those that failed in the running batch, or else the last one.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1730,4 +1835,110 @@ test("asset.preview leaves the World Hash as it is without the preview", async (
   const [previewed, previewedHash] = await hashed({ rough: 0.9 });
   expect([plain, previewed]).toEqual(['{"rough":0.5}', '{"rough":0.9}']);
   expect(previewedHash).toBe(hash);
+});
+
+test("asset.jobs counts the loads reading their bytes, those decoding them and those the batch finished, with its failures, and starts the count over once none runs", async () => {
+  /** Releases each file's read, and each decode, only when the test opens its gate. */
+  const gates = new Map<string, () => void>();
+  const gate = (name: string) => new Promise<void>((open) => gates.set(name, open));
+  const open = async (name: string) => {
+    await vi.waitFor(() => expect(gates.has(name)).toBe(true));
+    gates.get(name)?.();
+    gates.delete(name);
+  };
+  const files = memoryAssetSource("game.files", { "a.txt": "a", "b.txt": "b", "bad.txt": "x" });
+  const slow: AssetKind<string> = {
+    id: "game.slow",
+    async decode(bytes) {
+      const s = new TextDecoder().decode(bytes);
+      await gate(`decode ${s}`);
+      return s;
+    },
+  };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetKindKind, slow).add(AssetSourceKind, {
+        ...files,
+        read: async (path: string) => {
+          await gate(path);
+          return files.read(path);
+        },
+      });
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const jobs = () => client.call("asset.jobs");
+
+  expect(await jobs()).toEqual({ importing: 0, baking: 0, done: 0, failed: [] });
+  app.assets.load("game.slow:a.txt");
+  app.assets.load("game.slow:b.txt");
+  app.assets.load("game.slow:missing.txt");
+  expect(await jobs()).toEqual({ importing: 3, baking: 0, done: 0, failed: [] });
+  await open("a.txt");
+  await vi.waitFor(async () => expect(await jobs()).toMatchObject({ importing: 2, baking: 1 }));
+  await open("missing.txt");
+  await vi.waitFor(async () =>
+    expect(await jobs()).toEqual({
+      importing: 1,
+      baking: 1,
+      done: 1,
+      failed: [{ path: "missing.txt", error: 'No file "missing.txt".' }],
+    }),
+  );
+  await open("decode a");
+  await vi.waitFor(async () => expect(await jobs()).toMatchObject({ baking: 0, done: 2 }));
+  await open("b.txt");
+  await open("decode b");
+  await app.assets.settled();
+  // The batch is over: its count starts over, its failures stay until the next one starts.
+  expect(await jobs()).toEqual({
+    importing: 0,
+    baking: 0,
+    done: 0,
+    failed: [{ path: "missing.txt", error: 'No file "missing.txt".' }],
+  });
+  app.assets.load("game.slow:bad.txt");
+  expect(await jobs()).toEqual({ importing: 1, baking: 0, done: 0, failed: [] });
+  await open("bad.txt");
+  await open("decode x");
+  await app.assets.settled();
+  await app.dispose();
+});
+
+test("asset.copy copies a file with its Import Settings to a new path, and fails, writing nothing, onto one that exists", async () => {
+  const settings = `models/hero.vrm${importSettingsSuffix}`;
+  const { client, fail } = await connect({
+    "a.imaterial": '{"rough":1}',
+    "models/hero.vrm": "bytes",
+    [settings]: "scale = 2\n",
+  });
+  expect(
+    await client.call("asset.copy", { from: "models/hero.vrm", to: "models/hero-2.vrm" }),
+  ).toEqual({
+    copied: [
+      { from: "models/hero.vrm", to: "models/hero-2.vrm" },
+      { from: settings, to: `models/hero-2.vrm${importSettingsSuffix}` },
+    ],
+  });
+  expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([
+    "models/hero-2.vrm",
+    `models/hero-2.vrm${importSettingsSuffix}`,
+    "models/hero.vrm",
+    settings,
+  ]);
+  expect(
+    await client.call("asset.read", { path: `models/hero-2.vrm${importSettingsSuffix}` }),
+  ).toEqual({ json: { scale: 2 } });
+  expect(await fail("asset.copy", { from: "models/hero.vrm", to: "a.imaterial" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "to",
+  });
+  expect(await client.call("asset.read", { path: "a.imaterial" })).toEqual({ json: { rough: 1 } });
+  expect(await fail("asset.copy", { from: "none.imaterial", to: "b.imaterial" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "from",
+  });
 });

@@ -39,6 +39,8 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
       executor: "parallel",
       threads: expect.any(Number),
       paused: false,
+      frame: expect.any(Number),
+      time: expect.any(Number),
     },
   });
   expect(pause.code).toBe(0);

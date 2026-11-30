@@ -67,3 +67,54 @@ test("forcing a tier above what the adapter supports fails", async () => {
     createGpuSession(fakeGpu(["indirect-first-instance"]), { tier: "T2" }),
   ).rejects.toThrow("The adapter supports at most T1, so T2 cannot be forced");
 });
+
+/** A device the Host lends, recording what gets destroyed. */
+function fakeDevice(features: string[]) {
+  const destroyed: string[] = [];
+  const device = {
+    features: new Set(features),
+    createTexture: ({ label }: GPUTextureDescriptor) => ({
+      label,
+      destroy: () => destroyed.push(label as string),
+    }),
+    destroy: () => destroyed.push("device"),
+  } as unknown as GPUDevice;
+  return { device, destroyed };
+}
+
+test("a session on a borrowed device takes its tier from the device's features", async () => {
+  const { device } = fakeDevice(["indirect-first-instance", "subgroups"]);
+  const session = await createGpuSession(device);
+  expect(session.device).toBe(device);
+  expect(session.tier).toBe("T1");
+});
+
+test("disposing a session on a borrowed device destroys what the session created but not the device", async () => {
+  const { device, destroyed } = fakeDevice([]);
+  const session = await createGpuSession(device);
+  const texture: GPUTextureDescriptor = { size: [1, 1], format: "rgba8unorm", usage: 0 };
+  session.createTexture({ label: "a", ...texture });
+  session.createTexture({ label: "b", ...texture }).destroy();
+  session.dispose();
+  expect(destroyed).toEqual(["b", "a"]);
+  expect(session.stats().textures).toBe(0);
+});
+
+test("disposing a session on its own device destroys the device", async () => {
+  const session = await createGpuSession(fakeGpu(t2));
+  let destroyed = false;
+  Object.assign(session.device, {
+    destroy: () => {
+      destroyed = true;
+    },
+  });
+  session.dispose();
+  expect(destroyed).toBe(true);
+});
+
+test("a borrowed device's tier cannot be forced", async () => {
+  const { device } = fakeDevice(t2);
+  await expect(createGpuSession(device, { tier: "T1" })).rejects.toThrow(
+    "A borrowed device's tier is the Host's to choose, so T1 cannot be forced",
+  );
+});

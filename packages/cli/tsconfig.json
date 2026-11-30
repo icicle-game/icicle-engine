@@ -8,6 +8,7 @@
   "include": ["src"],
   "references": [
     { "path": "../core" },
+    { "path": "../editor" },
     { "path": "../host-desktop" },
     { "path": "../host-node" },
     { "path": "../node-io" },
