@@ -9,7 +9,7 @@ const wasm = read("../wasm/icicle-import.wasm");
 
 test("the checked-in wasm is the one scripts/build-wasm.sh builds, imports nothing and stays under 96 KB", () => {
   expect(createHash("sha256").update(wasm).digest("hex")).toBe(
-    "e37f381a853d6fabac07b85bfd22985fd4dcbe6475b83b6d8072eb3f2e883c94",
+    "e9f1b919b190f969472274f223e818e0fb6cb5db4d47d43424bff70c1f8a65f9",
   );
   expect(WebAssembly.Module.imports(new WebAssembly.Module(wasm))).toEqual([]);
   expect(wasm.length).toBeLessThan(96 * 1024);

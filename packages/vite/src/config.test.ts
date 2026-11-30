@@ -81,7 +81,10 @@ test("a build finds the Game by its Asset Id and tells in its Asset Manifest whi
   await rm(project, { recursive: true });
 });
 
-test("a build ships no Wasm of the Importers, which run only on sources it does not ship", async () => {
+test.each([
+  ["a Project ships no Wasm of the Importers, which run only on sources it does not ship", true],
+  ["a page of no Project, which has no Baked Data, ships the Wasm of the Importers", false],
+])("a build of %s", async (_, isProject) => {
   const project = await mkdtemp(join(tmpdir(), "icicle-build-"));
   const importers = fileURLToPath(new URL("../../importers/src/index.ts", import.meta.url));
   const files = {
@@ -92,6 +95,10 @@ test("a build ships no Wasm of the Importers, which run only on sources it does 
     "worker.js": 'import "./game.js";\n',
     // Not the Importers': the Game's own stays, and is too large to be inlined.
     "own.wasm": "x".repeat(8192),
+    ...(isProject && {
+      "project.icicle":
+        'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
+    }),
   };
   for (const [path, text] of Object.entries(files)) await writeFile(join(project, path), text);
   await build({ root: project, configFile: false, logLevel: "silent", plugins: [icicle()] });
@@ -100,8 +107,8 @@ test("a build ships no Wasm of the Importers, which run only on sources it does 
     built.filter((f) => f.endsWith(".js")).map((f) => readFile(join(project, "dist", f), "utf8")),
   );
   expect(code.join("")).toContain("icicle.importers");
-  const wasm = built.filter((f) => /(icicle-import|own)-[^/]*\.wasm$/.test(f));
-  expect(wasm).toEqual([expect.stringMatching(/own-/)]);
+  const wasm = built.flatMap((f) => /(icicle-import|own)-[^/]*\.wasm$/.exec(f)?.[1] ?? []).sort();
+  expect(wasm).toEqual(isProject ? ["own"] : ["icicle-import", "own"]);
   await rm(project, { recursive: true });
 });
 

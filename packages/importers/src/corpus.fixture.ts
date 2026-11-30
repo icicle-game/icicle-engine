@@ -339,6 +339,21 @@ export function soup(count: number, size: number, seed: number = count): CorpusM
   };
 }
 
+/** Triangles so thin that rounding decides where their normals point. */
+function spokes(count: number, seed: number): CorpusMesh {
+  const next = random(seed);
+  const unit = () => next() / 2 ** 32 - 0.5;
+  const positions = Array.from({ length: count }, () => {
+    const end = [unit(), unit(), unit()].map((v) => Math.fround(v * 1000));
+    return [...end.map(() => unit() * 1e-13), ...end, ...end.map((v) => v / 2)];
+  });
+  return {
+    positions: Float32Array.from(positions.flat()),
+    indices: Uint32Array.from({ length: count * 3 }, (_, i) => i),
+    resolution: 16,
+  };
+}
+
 /** Meshes of every kind a Mesh SDF is baked from. */
 export function meshCorpus(): Record<string, CorpusMesh> {
   const ball = sphere(10, 16);
@@ -412,6 +427,7 @@ export function meshCorpus(): Record<string, CorpusMesh> {
     },
     soup: some,
     "dense-soup": { ...soup(3000, 0.3), resolution: 32 },
+    spokes: spokes(8, 50),
     "repeated-triangle": {
       ...some,
       indices: Uint32Array.from({ length: 900 }, (_, i) => i % 3),

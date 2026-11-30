@@ -233,13 +233,13 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       if (building) return oneModuleGraph(this, code, id);
     },
     generateBundle(_, bundle) {
-      // A build ships Baked Data, which needs no importing; only the Importers' own code loads it.
+      if (!project) return;
+      // A Project ships Baked Data, which needs no importing; only the Importers' own code loads it.
       for (const [name, file] of Object.entries(bundle)) {
         if (file.type !== "asset") continue;
         if (file.originalFileNames.some((f) => /importers\/wasm\/icicle-import\.wasm$/.test(f)))
           delete bundle[name];
       }
-      if (!project) return;
       const { manifest, game } = project;
       const source = projectText(manifest);
       this.emitFile({ type: "asset", fileName: projectManifestFile, source });

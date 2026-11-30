@@ -90,5 +90,6 @@ export const sdfGoldens: Record<string, string> = {
   slab: "9a006543170fdd68",
   "small-box": "8ca8b8e7524c9675",
   soup: "16dc182182e18f9d",
+  spokes: "6aa50e784928cd40",
   triangle: "75e66b268ad9a5aa",
 };

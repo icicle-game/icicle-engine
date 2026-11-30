@@ -212,9 +212,10 @@ constexpr i32 noChild = INT32_MIN;
 /** A leaf is up to four triangles that follow each other in `order`. */
 inline i32 leafOf(u32 start, u32 count) { return ~(i32)(start << 2 | (count - 1)); }
 
-/** The triangles, in boxes of boxes, scaled so that no f32 overflows. */
+/** The triangles, in boxes of boxes, moved to the origin and scaled so that f32 tells them apart. */
 struct Tree {
   const Array<f32> &vertices;
+  const f64 *center;
   f64 scale;
   Array<u32> order;
   Array<f32> centroids;
@@ -241,7 +242,9 @@ struct Tree {
     u32 start, count;
   };
 
-  Tree(const Array<f32> &vertices, f64 scale) : vertices(vertices), scale(scale) {
+  f32 scaled(f64 v, u32 k) const { return (f32)((v - center[k]) * scale); }
+
+  Tree(const Array<f32> &vertices, const f64 center[3], f64 scale) : vertices(vertices), center(center), scale(scale) {
     u32 count = (u32)(vertices.size / 9);
     order.allocate(count);
     centroids.allocate((u64)count * 3);
@@ -262,13 +265,18 @@ struct Tree {
       for (u32 c = 0; c < 3; c++) box.add(v + c * 3);
       f64 n[3];
       faceNormal(v, v + 3, v + 6, n);
-      f64 distance = 0;
+      f64 distance = 0, atB = 0, atC = 0;
       for (u32 k = 0; k < 3; k++) {
-        min[k][i] = (f32)(box.min[k] * scale);
-        max[k][i] = (f32)(box.max[k] * scale);
-        normal[k][i] = (f32)n[k];
-        distance += (f64)(f32)n[k] * v[k];
+        min[k][i] = scaled(box.min[k], k);
+        max[k][i] = scaled(box.max[k], k);
+        distance += (f64)(f32)n[k] * (v[k] - center[k]);
+        atB += (f64)(f32)n[k] * (v[3 + k] - center[k]);
+        atC += (f64)(f32)n[k] * (v[6 + k] - center[k]);
       }
+      // Rounding leaves a thin triangle no normal to speak of: it has no plane then, only a box.
+      const bool planar = larger(fabs(atB - distance), fabs(atC - distance)) * scale < 1e-6;
+      for (u32 k = 0; k < 3; k++) normal[k][i] = planar ? (f32)n[k] : 0;
+      if (!planar) distance = 0;
       offset[i] = (f32)(distance * scale);
     }
   }
@@ -343,8 +351,8 @@ struct Tree {
         child[i] = part.count <= 4 ? leafOf(part.start, part.count) : build(part, depth + 2);
       }
       for (u32 k = 0; k < 3; k++) {
-        low[k][i] = (f32)(box.min[k] * scale);
-        high[k][i] = (f32)(box.max[k] * scale);
+        low[k][i] = scaled(box.min[k], k);
+        high[k][i] = scaled(box.max[k], k);
       }
     }
     Node &node = nodes[me];
@@ -372,7 +380,7 @@ struct Tree {
     Hit hit;
     closest(p, &vertices[(size_t)near * 9], near, hit);
     f32x4 q[3];
-    for (u32 k = 0; k < 3; k++) q[k] = (f32x4){} + (f32)(p[k] * scale);
+    for (u32 k = 0; k < 3; k++) q[k] = (f32x4){} + scaled(p[k], k);
     auto limit = [&] {
       f64 reach = sqrt(hit.squared) * scale + slack;
       return (f32)(reach * reach * 1.00001);
@@ -550,7 +558,7 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
   }
 
   const f64 fewest = smaller(8, target), shell = smaller(0.5 * (longest / target), maxShell);
-  f64 reach = 0, span[3];
+  f64 reach = 0, span[3], center[3];
   for (u32 k = 0; k < 3; k++) {
     result.size[k] = (u32)clamp(jsRound(e[k] / longest * target), fewest, target);
     // Two voxels beyond each face, per axis, so a thin axis keeps voxels inside the Mesh.
@@ -558,12 +566,13 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
     result.min[k] = low[k] - margin;
     result.max[k] = high[k] + margin;
     span[k] = result.max[k] - result.min[k];
-    reach = larger(reach, larger(fabs(result.min[k]), fabs(result.max[k])));
+    center[k] = result.min[k] + 0.5 * span[k];
+    reach = larger(reach, span[k]);
   }
   result.maxDistance = jsHypot(span[0], span[1], span[2]);
   result.flags = single;
 
-  const Tree tree(vertices, ldexp(1, -ilogb(reach)));
+  const Tree tree(vertices, center, ldexp(1, -ilogb(reach)));
   const u32 nx = result.size[0], ny = result.size[1], nz = result.size[2];
   Array<u32> voxels((u64)nx * ny * nz);
   u32 near = 0;

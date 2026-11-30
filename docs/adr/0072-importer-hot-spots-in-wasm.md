@@ -8,7 +8,7 @@
 
 **没有第二份 TypeScript 实现。** PNG 各色彩类型与位深（含此前报错的 1、2、4 位灰度与低位深隔行）、JPEG 基线、扩展与渐进、任意 1–4 的采样比、Adobe CMYK 与 YCCK 都由 WASM 解。`jpeg-js` 与 `fast-png` 退为测试依赖。
 
-**输出逐字节不变**，用旧实现在 55 种小图、15 张大图的层级与 32 种网格上的摘要固定，Node 与 Chromium 相同。JPEG 的整数 IDCT、最近邻色度与取整照 jpeg-js 移植，不换成更准的算法。SDF 用 `double` 走同一套算术，f32 SIMD 只作保守的排除；缠绕数用复数连乘，落在 0.5 ± 1e-6 内才退回逐个 `atan2` 求和。两张 sRGB 表仍由 JavaScript 的 `Math.pow` 算好传入。例外有两处，所以 `icicle.image` 升到 2、`icicle.gltf` 升到 12：
+**输出逐字节不变**，用旧实现在 55 种小图、15 张大图的层级与 33 种网格上的摘要固定，Node 与 Chromium 相同。JPEG 的整数 IDCT、最近邻色度与取整照 jpeg-js 移植，不换成更准的算法。SDF 用 `double` 走同一套算术，f32 SIMD 只作保守的排除：坐标先移到网格中心再缩放，所以离原点多远都一样准；法线不可信的细长三角形只用包围盒，不用平面；缠绕数用复数连乘，落在 0.5 ± 1e-6 内才退回逐个 `atan2` 求和。两张 sRGB 表仍由 JavaScript 的 `Math.pow` 算好传入。例外有两处，所以 `icicle.image` 升到 2、`icicle.gltf` 升到 12：
 
 - 带建议调色板（`PLTE`）的真彩 PNG：旧实现把颜色字节当成调色板下标，得到报错或乱图；现在忽略调色板。
 - 数据损坏的文件：旧实现接受的一些（未使用完的行、超出 15 位的系数、错误的采样比等）现在报错；损坏的渐进 JPEG 仍能解出图，但坏处的像素可能不同。
@@ -17,7 +17,7 @@
 
 **输入不可信。** 长度、尺寸、采样比、表、索引在读取处校验；`width × height` 之类的乘积用 64 位算；分配集中在 `Array`，上限 2 GB，失败就报错。声明的尺寸与数据量对不上的文件（deflate 最多 1032 倍、JPEG 每块至少 1 位）在分配像素之前拒绝；JPEG 不超过 1 亿像素、100 次扫描；BVH 的深度有界。失败的调用写下原因并 trap，JavaScript 读出原因、丢弃实例、抛出普通的 `Error`，没有半截结果；下一次调用用新实例。长到 64 MB 以上的实例用完也丢弃，因为 WASM 内存不收缩。引用到的顶点不是有限数、索引越界的网格，导入报错。`build-wasm.sh sanitize` 用系统的 clang 加 ASan 与 UBSan 编同一份源码，跑随机变异。
 
-**发行包不带它**：Game 自己注册 Importer，发行 bundle 里仍有导入代码（ADR-0041），但 Baked Data 不需要导入，所以 Icicle 的 Vite 插件在 `vite build` 时不输出这个文件。
+**发行包不带它**：Game 自己注册 Importer，发行 bundle 里仍有导入代码（ADR-0041），但 Baked Data 不需要导入，所以 Icicle 的 Vite 插件在 `vite build` 一个 Project 时不输出这个文件。Project 的 Game 若在发行版里自己挂 Asset Source 导入源文件，会因取不到它而失败。没有 Project Manifest 的页面没有 Baked Data，只能导入源文件，它的构建照样带上。
 
 ## Considered Options
 
