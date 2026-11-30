@@ -8,6 +8,7 @@ import type {
   GraphTexture,
   PassResources,
   RenderPath,
+  ViewContext,
   ViewFeature,
 } from "@icicle-engine/gpu";
 import {
@@ -46,6 +47,7 @@ import {
 } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
+import { GrowableBuffer } from "../pools/growable-buffer.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
 import { type ViewMode, viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -841,8 +843,8 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     virtualGeometry: options.virtualGeometry,
     feedbackSink: options.feedbackSink,
   });
-  const cullStates = new Map<
-    string,
+  const cullStates = new WeakMap<
+    ViewContext,
     { readonly frame: ViewCullFrame; readonly state: ViewCullState }
   >();
 
@@ -908,11 +910,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     return cached;
   }
 
-  const viewBuffers = new Map<string, GPUBuffer>();
-  const classifyBuffers = new Map<string, GPUBuffer>();
-  const binUniformBuffers = new Map<string, { buffer: GPUBuffer; key: string }>();
-
-  let bases: Optional<GPUBuffer>;
+  const bases = new GrowableBuffer(
+    session,
+    "icicle.vis.bases",
+    GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  );
   let drawOrder: number[] = [];
   let cachedBucketCount = -1;
   let cachedCapacities: number[] = [];
@@ -940,16 +942,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     return { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade };
   }
 
-  function writeView(view: CameraView, buckets: number): GPUBuffer {
-    let buffer = viewBuffers.get(view.id);
-    if (!buffer) {
-      buffer = session.createBuffer({
-        label: `icicle.vis.view.${view.id}`,
-        size: 4 * viewWords,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      viewBuffers.set(view.id, buffer);
-    }
+  function writeView(graph: GraphBuilder, view: CameraView, buckets: number): GraphBuffer {
     const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
     const { sunDirection, sunColor, sky, ground } = frame.lighting;
     const words = new Float32Array(viewWords);
@@ -967,8 +960,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     words[124] = frame.time;
     words[125] = view.viewport[2] / view.viewport[3];
     words[126] = view.upscaling ? view.upscaling.renderScale : 1;
-    device.queue.writeBuffer(buffer, 0, words);
-    return buffer;
+    return graph.uploadBuffer("icicle.view", words);
   }
 
   function capacities(): readonly number[] {
@@ -994,17 +986,10 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   }
 
   function writeBases(room: readonly number[]): [GPUBuffer, number] {
-    if (bases && !basesDirty) return [bases, cachedBasesTotal];
+    if (!basesDirty) return [bases.buffer, cachedBasesTotal];
     const bucketCount = room.length;
     const size = offsetAlignment * Math.max(2, bucketCount * 2);
-    if (!bases || bases.size < size) {
-      bases?.destroy();
-      bases = session.createBuffer({
-        label: "icicle.vis.bases",
-        size,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-    }
+    if (bases.size < size) bases.grow(size);
     const words = new Uint32Array(size / 4);
     let total = 0;
     const specs = materials.drawBucketSpecs;
@@ -1020,10 +1005,10 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       words[(offsetAlignment / 4) * b + 1] = slot;
       words[(offsetAlignment / 4) * (bucketCount + b) + 1] = bucketCount + slot;
     });
-    device.queue.writeBuffer(bases, 0, words);
+    device.queue.writeBuffer(bases.buffer, 0, words);
     cachedBasesTotal = total;
     basesDirty = false;
-    return [bases, total];
+    return [bases.buffer, total];
   }
 
   function sampledImages(view: CameraView, pass: MaterialPass): number[] {
@@ -1055,8 +1040,8 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     const draws = graph.published("icicle.drawBuckets");
     const table = graph.published("icicle.texturePages");
     const offsets =
-      tier === "T0" && bases
-        ? graph.importBuffer(`vis.${pass.id}${pass2 ? ".p2" : ""}.bases`, bases)
+      tier === "T0"
+        ? graph.importBuffer(`vis.${pass.id}${pass2 ? ".p2" : ""}.bases`, bases.buffer)
         : undefined;
     const reads = [
       [buffers[0], "uniform"],
@@ -1149,7 +1134,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
 
       const [baseBuffer, total] = writeBases(capacities());
       const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-      const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
+      const uniforms = writeView(graph, view, buckets);
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
@@ -1174,7 +1159,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         geometryBuffer,
       };
       const cullState = culler.setupPass1(graph, cullFrame);
-      cullStates.set(view.id, { frame: cullFrame, state: cullState });
+      cullStates.set(context, { frame: cullFrame, state: cullState });
 
       graph.publish("icicle.view", uniforms);
       graph.publish("icicle.geometryPool", geometryBuffer);
@@ -1230,7 +1215,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         pass1.encode,
       );
 
-      const entry = cullStates.get(context.id);
+      const entry = cullStates.get(context);
       if (entry) {
         culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
         const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, true);
@@ -1279,49 +1264,17 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const visibleBuffer = graph.published("icicle.visibleClusters");
       const tableBuffer = graph.published("icicle.texturePages");
 
-      let classifyBuf = classifyBuffers.get(view.id);
-      if (!classifyBuf) {
-        classifyBuf = session.createBuffer({
-          label: `icicle.vis.classify.${view.id}`,
-          size: 32,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        classifyBuffers.set(view.id, classifyBuf);
-      }
       const classifyWords = new ArrayBuffer(32);
       new Uint32Array(classifyWords, 0, 4).set([width, height, binCount, maxTiles]);
       const cc = view.clearColor ?? [0, 0, 0, 0];
       new Float32Array(classifyWords, 16, 4).set(cc);
-      device.queue.writeBuffer(classifyBuf, 0, classifyWords);
+      const classifyUniforms = graph.uploadBuffer("icicle.visClassifyUniforms", classifyWords);
 
-      const nextBinKey = `${binCount}:${maxTiles}:${width}:${height}`;
-      const binBufSize = offsetAlignment * Math.max(1, binCount);
-      let binEntry = binUniformBuffers.get(view.id);
-      if (!binEntry || binEntry.buffer.size < binBufSize || binEntry.key !== nextBinKey) {
-        let buffer = binEntry?.buffer;
-        if (!buffer || buffer.size < binBufSize) {
-          buffer?.destroy();
-          buffer = session.createBuffer({
-            label: `icicle.vis.resolveBins.${view.id}`,
-            size: binBufSize,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-          });
-        }
-        const binData = new Uint32Array(binBufSize / 4);
-        for (let b = 0; b < Math.max(1, binCount); b++) {
-          const o = (offsetAlignment / 4) * b;
-          binData[o] = b;
-          binData[o + 1] = maxTiles;
-          binData[o + 2] = width;
-          binData[o + 3] = height;
-        }
-        device.queue.writeBuffer(buffer, 0, binData);
-        binEntry = { buffer, key: nextBinKey };
-        binUniformBuffers.set(view.id, binEntry);
+      const binWords = new Uint32Array((offsetAlignment / 4) * Math.max(1, binCount));
+      for (let b = 0; b < Math.max(1, binCount); b++) {
+        binWords.set([b, maxTiles, width, height], (offsetAlignment / 4) * b);
       }
-
-      const classifyUniforms = graph.importBuffer("icicle.visClassifyUniforms", classifyBuf);
-      const binUniforms = graph.importBuffer("icicle.visResolveBins", binEntry.buffer);
+      const binUniforms = graph.uploadBuffer("icicle.visResolveBins", binWords);
       const tileLists = graph.createBuffer("icicle.visTileLists", {
         size: Math.max(16, 4 * maxTiles * Math.max(1, binCount)),
       });

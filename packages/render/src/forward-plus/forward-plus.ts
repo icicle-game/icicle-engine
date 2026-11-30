@@ -10,6 +10,7 @@ import type {
   PipelineStatus,
   RenderPath,
   ShaderDiagnostic,
+  ViewContext,
   ViewFeature,
 } from "@icicle-engine/gpu";
 import {
@@ -29,6 +30,7 @@ import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
+import { GrowableBuffer } from "../pools/growable-buffer.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
 import { type ViewMode, viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -618,8 +620,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     virtualGeometry: options.virtualGeometry,
     feedbackSink: options.feedbackSink,
   });
-  const cullStates = new Map<
-    string,
+  const cullStates = new WeakMap<
+    ViewContext,
     { readonly frame: ViewCullFrame; readonly state: ViewCullState }
   >();
 
@@ -665,8 +667,11 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     return cached;
   }
 
-  const viewBuffers = new Map<string, GPUBuffer>();
-  let bases: Optional<GPUBuffer>;
+  const bases = new GrowableBuffer(
+    session,
+    "icicle.forwardPlus.bases",
+    GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  );
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
   let cachedBucketCount = -1;
@@ -692,16 +697,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
-  function writeView(view: CameraView, buckets: number): GPUBuffer {
-    let buffer = viewBuffers.get(view.id);
-    if (!buffer) {
-      buffer = session.createBuffer({
-        label: `icicle.view.${view.id}`,
-        size: 4 * viewWords,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      viewBuffers.set(view.id, buffer);
-    }
+  function writeView(graph: GraphBuilder, view: CameraView, buckets: number): GraphBuffer {
     const { viewFromWorld, clipFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
     const { sunDirection, sunColor, sky, ground } = frame.lighting;
     const words = new Float32Array(viewWords);
@@ -719,8 +715,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words[124] = frame.time;
     words[125] = view.viewport[2] / view.viewport[3];
     words[126] = view.upscaling ? view.upscaling.renderScale : 1;
-    device.queue.writeBuffer(buffer, 0, words);
-    return buffer;
+    return graph.uploadBuffer("icicle.view", words);
   }
 
   /** Each Draw Bucket's capacity: the Clusters of the instances whose Material falls into it. */
@@ -751,17 +746,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
    * (`B..2B-1`), packed by capacity at its T0 dynamic offset, followed by its indirect draw slot.
    */
   function writeBases(room: readonly number[]): [GPUBuffer, number] {
-    if (bases && !basesDirty) return [bases, cachedBasesTotal];
+    if (!basesDirty) return [bases.buffer, cachedBasesTotal];
     const bucketCount = room.length;
     const size = offsetAlignment * Math.max(2, bucketCount * 2);
-    if (!bases || bases.size < size) {
-      bases?.destroy();
-      bases = session.createBuffer({
-        label: "icicle.forwardPlus.bases",
-        size,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-    }
+    if (bases.size < size) bases.grow(size);
     const words = new Uint32Array(size / 4);
     let total = 0;
     const specs = materials.drawBucketSpecs;
@@ -778,10 +766,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       words[(offsetAlignment / 4) * b + 1] = slot;
       words[(offsetAlignment / 4) * (bucketCount + b) + 1] = bucketCount + slot;
     });
-    device.queue.writeBuffer(bases, 0, words);
+    device.queue.writeBuffer(bases.buffer, 0, words);
     cachedBasesTotal = total;
     basesDirty = false;
-    return [bases, total];
+    return [bases.buffer, total];
   }
 
   const cullFeature: ViewFeature = {
@@ -810,7 +798,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       }
       const [baseBuffer, total] = writeBases(capacities());
       const { viewFromWorld, unjitteredClipFromWorld, cascade } = viewMatrices(view);
-      const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
+      const uniforms = writeView(graph, view, buckets);
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
@@ -835,7 +823,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         geometryBuffer,
       };
       const cullState = culler.setupPass1(graph, cullFrame);
-      cullStates.set(view.id, { frame: cullFrame, state: cullState });
+      cullStates.set(context, { frame: cullFrame, state: cullState });
 
       graph.publish("icicle.view", uniforms);
       graph.publish("icicle.geometryPool", geometryBuffer);
@@ -895,8 +883,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     const table = graph.published("icicle.texturePages");
     // The Draw Bucket bases icicle.cull wrote this frame.
     const offsets =
-      tier === "T0" && bases
-        ? graph.importBuffer(`${pass.id}${pass2 ? ".p2" : ""}.bases`, bases)
+      tier === "T0"
+        ? graph.importBuffer(`${pass.id}${pass2 ? ".p2" : ""}.bases`, bases.buffer)
         : undefined;
     const reads = [
       [buffers[0], "uniform"],
@@ -988,7 +976,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const pass1 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, false);
       graph.rasterPass("prepass", { color: [normal, id], depth, reads: pass1.reads }, pass1.encode);
 
-      const entry = cullStates.get(context.id);
+      const entry = cullStates.get(context);
       if (entry) {
         culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
         const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, true);

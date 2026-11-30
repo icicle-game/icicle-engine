@@ -3,6 +3,7 @@ import type { GpuSession, GraphBuffer, GraphBuilder, GraphTexture } from "@icicl
 import type { MaterialTable } from "../materials/material-table.ts";
 import { materialTableLibrary } from "../materials/material-table.ts";
 import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
+import { GrowableBuffer, grownCapacity } from "../pools/growable-buffer.ts";
 import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import { createHzbBuilder, hzbDimensions } from "./hzb.ts";
@@ -97,6 +98,17 @@ export interface ViewCullState {
   readonly hzbWidth: number;
   readonly hzbHeight: number;
   readonly hzbMipCount: number;
+}
+
+type WorkCapacity = Readonly<Record<"chunks" | "occluded" | "feedback", number>>;
+
+/** A View's scratch space for culling, which holds the counters and page feedback of its last frame. */
+interface WorkBuffer {
+  readonly buffer: GrowableBuffer;
+  capacity: WorkCapacity;
+  lastFeedbackBase: number;
+  lastFeedbackCount: number;
+  destroy(): void;
 }
 
 export interface ClusterCuller {
@@ -915,71 +927,36 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     },
   });
 
-  const uniformBuffers = new Map<string, GPUBuffer>();
-  const workBuffers = new Map<
-    string,
-    {
-      buffer: GPUBuffer;
-      maxChunks: number;
-      maxOccluded: number;
-      maxFeedbackPages: number;
-      lastFeedbackBase: number;
-      lastFeedbackCount: number;
-    }
-  >();
+  /** The latest work buffer of each View, for reading back. */
+  const workBuffers = new Map<string, WorkBuffer>();
 
-  function getUniformBuffer(viewId: string): GPUBuffer {
-    let buf = uniformBuffers.get(viewId);
-    if (!buf) {
-      buf = session.createBuffer({
-        label: `icicle.cullUniforms.${viewId}`,
-        size: 4 * CULL_UNIFORM_WORDS,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      uniformBuffers.set(viewId, buf);
-    }
-    return buf;
-  }
-
-  function getWorkBuffer(
-    viewId: string,
-    totalClusters: number,
-    instanceCount: number,
-    feedbackPages: number,
-  ) {
-    const neededChunks = Math.max(64, instanceCount + Math.ceil(totalClusters / CHUNK_SIZE));
-    const neededOccluded = Math.max(64, totalClusters);
-    let entry = workBuffers.get(viewId);
-    if (
-      !entry ||
-      entry.maxChunks < neededChunks ||
-      entry.maxOccluded < neededOccluded ||
-      entry.maxFeedbackPages < feedbackPages
-    ) {
-      entry?.buffer.destroy();
-      const maxChunks = Math.max(neededChunks, (entry?.maxChunks ?? 0) * 2);
-      const maxOccluded = Math.max(neededOccluded, (entry?.maxOccluded ?? 0) * 2);
-      const maxFeedbackPages =
-        feedbackPages === 0
-          ? (entry?.maxFeedbackPages ?? 0)
-          : Math.max(feedbackPages, (entry?.maxFeedbackPages ?? 0) * 2, 64);
-      const totalWords = WORK_HEADER_WORDS + maxChunks * 4 + maxOccluded * 2 + maxFeedbackPages;
-      const buffer = session.createBuffer({
-        label: `icicle.cullWork.${viewId}`,
-        size: 4 * totalWords,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-      });
-      entry = {
+  function workBuffer(graph: GraphBuilder, viewId: string, need: WorkCapacity): WorkBuffer {
+    const work = graph.perView("icicle.cullWork", () => {
+      const buffer = new GrowableBuffer(
+        session,
+        `icicle.cullWork.${viewId}`,
+        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      );
+      const made: WorkBuffer = {
         buffer,
-        maxChunks,
-        maxOccluded,
-        maxFeedbackPages,
+        capacity: { chunks: 0, occluded: 0, feedback: 0 },
         lastFeedbackBase: 0,
         lastFeedbackCount: 0,
+        destroy() {
+          buffer.destroy();
+          workBuffers.delete(viewId);
+        },
       };
-      workBuffers.set(viewId, entry);
+      workBuffers.set(viewId, made);
+      return made;
+    });
+    const grown = grownCapacity(work.capacity, need, () => undefined);
+    if (grown) {
+      const { chunks, occluded, feedback } = grown;
+      work.buffer.grow(4 * (WORK_HEADER_WORDS + chunks * 4 + occluded * 2 + feedback));
+      work.capacity = grown;
     }
-    return entry;
+    return work;
   }
 
   return {
@@ -1009,19 +986,19 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
 
       // Compute total clusters across all instances to bound chunk/occluded/feedback scratch space.
       const feedbackPageCount = geometry.usedPages;
-      const workEntry = getWorkBuffer(
-        frame.viewId,
-        Math.max(64, totalCapacity),
-        instances.length,
-        feedbackPageCount,
-      );
+      const maxClusters = Math.max(64, totalCapacity);
+      const work = workBuffer(graph, frame.viewId, {
+        chunks: Math.max(64, instances.length + Math.ceil(maxClusters / CHUNK_SIZE)),
+        occluded: maxClusters,
+        feedback: feedbackPageCount === 0 ? 0 : Math.max(64, feedbackPageCount),
+      });
+      const { chunks: maxChunks, occluded: maxOccluded } = work.capacity;
       const chunkBaseWord = WORK_HEADER_WORDS;
-      const occludedBaseWord = WORK_HEADER_WORDS + workEntry.maxChunks * 4;
-      const feedbackBaseWord = occludedBaseWord + workEntry.maxOccluded * 2;
-      workEntry.lastFeedbackBase = feedbackBaseWord;
-      workEntry.lastFeedbackCount = feedbackPageCount;
+      const occludedBaseWord = WORK_HEADER_WORDS + maxChunks * 4;
+      const feedbackBaseWord = occludedBaseWord + maxOccluded * 2;
+      work.lastFeedbackBase = feedbackBaseWord;
+      work.lastFeedbackCount = feedbackPageCount;
 
-      const uBuf = getUniformBuffer(frame.viewId);
       const words = new Float32Array(CULL_UNIFORM_WORDS);
       const u32 = new Uint32Array(words.buffer);
       words.set(frame.viewFromWorld, 0);
@@ -1063,8 +1040,8 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       u32[130] = hzbDims.width;
       u32[131] = hzbDims.height;
       u32[132] = hzbDims.mipLevelCount;
-      u32[133] = workEntry.maxChunks;
-      u32[134] = workEntry.maxOccluded;
+      u32[133] = maxChunks;
+      u32[134] = maxOccluded;
       u32[135] = passes.passCount;
       u32[136] = passes.primaryPass;
       u32[137] = passes.shadowPass < 0 ? 0xffffffff : passes.shadowPass;
@@ -1074,10 +1051,9 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       u32[141] = occludedBaseWord;
       u32[142] = feedbackBaseWord;
       u32[143] = feedbackPageCount;
-      device.queue.writeBuffer(uBuf, 0, words);
 
-      const cullUniforms = graph.importBuffer("icicle.cullUniforms", uBuf);
-      const cullWork = graph.importBuffer("icicle.cullWork", workEntry.buffer);
+      const cullUniforms = graph.uploadBuffer("icicle.cullUniforms", words);
+      const cullWork = graph.importBuffer("icicle.cullWork", work.buffer.buffer);
       const cullDispatch = graph.createBuffer("icicle.cullDispatch", { size: 32 });
       const prevWorlds = graph.importBuffer(
         "icicle.prevWorlds",
@@ -1342,7 +1318,9 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
           lodDistribution: [0, 0, 0, 0, 0, 0, 0, 0],
         };
       }
-      const data = new Uint32Array(await session.readBuffer(entry.buffer, 0, STATS_WORDS * 4));
+      const data = new Uint32Array(
+        await session.readBuffer(entry.buffer.buffer, 0, STATS_WORDS * 4),
+      );
       return {
         candidateClusters: data[0] ?? 0,
         visiblePass1: data[1] ?? 0,
@@ -1359,7 +1337,7 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       if (!entry || entry.lastFeedbackCount === 0) return new Uint32Array(0);
       const { buffer, lastFeedbackBase, lastFeedbackCount } = entry;
       return new Uint32Array(
-        await session.readBuffer(buffer, lastFeedbackBase * 4, lastFeedbackCount * 4),
+        await session.readBuffer(buffer.buffer, lastFeedbackBase * 4, lastFeedbackCount * 4),
       );
     },
 

@@ -126,6 +126,12 @@ export interface GraphBuilder {
     descriptor: { readonly size: number },
     state?: S,
   ): History<GraphBuffer, S>;
+  /**
+   * What this feature keeps for this View under `name` from frame to frame, such as a buffer that
+   * grows: made when it keeps none, and destroyed after the first advancing frame in which it does
+   * not ask for it.
+   */
+  perView<T extends { destroy(): void }>(name: string, create: () => T): T;
   /** Marks a resource as a Graph Output, so the passes it depends on are not culled. */
   output(resource: GraphResource): void;
   publish(name: string, resource: GraphResource): void;
@@ -362,6 +368,8 @@ interface Frame {
   readonly passes: PassNode[];
   /** Each history's `state`, by name. */
   readonly states: Map<string, unknown>;
+  /** The keys of what its features keep for its Views. */
+  readonly kept: Set<string>;
 }
 
 /** The two resources of a history, which swap roles as each advancing frame that used them ends. */
@@ -473,6 +481,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
   const histories = new Map<string, HistoryPair>();
+  const kept = new Map<string, { destroy(): void }>();
   const historyKey = (r: Pick<ResourceNode, "type" | "format" | "size" | "mipLevelCount">) =>
     JSON.stringify([r.type, r.format, r.size, r.mipLevelCount ?? 1]);
   let cached: Optional<{ key: string; compiled: Compiled }>;
@@ -485,6 +494,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       resources: [],
       passes: [],
       states: new Map(),
+      kept: new Set(),
     };
     const texture = (node: Omit<ResourceNode, "type">): GraphTexture => ({
       type: "texture",
@@ -675,6 +685,13 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
               output: false,
               object,
             }),
+          perView<T extends { destroy(): void }>(name: string, create: () => T): T {
+            const key = `${scopeId}/${feature.id}/${name}`;
+            const object = (kept.get(key) as Optional<T>) ?? create();
+            kept.set(key, object);
+            frame.kept.add(key);
+            return object;
+          },
           output(resource) {
             (frame.resources[resource.index] as ResourceNode).output = true;
           },
@@ -897,8 +914,14 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     };
     const createPair = (r: ResourceNode, name: string, usage: number) =>
       [0, 1].map((k) => createHistory(r, `${name}#${k}`, usage));
-    const scratch: (GPUTexture | GPUBuffer)[] = [];
-    /** A history's resource this frame; a redraw's, where `histories` has none for it, is dropped with it. */
+    const pooled = (key: string, slot: number, make: () => GPUTexture | GPUBuffer) => {
+      const list = pool.get(key) ?? [];
+      pool.set(key, list);
+      used.set(key, Math.max(used.get(key) ?? 0, slot + 1));
+      list[slot] ??= make();
+      return list[slot];
+    };
+    /** A history's resource this frame; a redraw's, where `histories` has none for it, is a transient. */
     const historyObject = (
       r: ResourceNode,
       { name, previous }: { readonly name: string; readonly previous: boolean },
@@ -913,9 +936,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         histories.set(name, pair);
       }
       if (pair?.key !== key || !(previous || advances)) {
-        const object = createHistory(r, `${name} (redraw)`, usage);
-        scratch.push(object);
-        return object;
+        const redraw = `redraw ${usage} ${key}`;
+        return pooled(redraw, used.get(redraw) ?? 0, () => createHistory(r, r.name, usage));
       }
       if (usage & ~pair.usage) {
         pair.usage |= usage;
@@ -937,12 +959,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       if (r.history) return historyObject(r, r.history, usage);
       const key = compiled.poolKey[i];
       if (key === undefined) return r.object;
-      const slot = compiled.poolSlot[i] as number;
-      const list = pool.get(key) ?? [];
-      pool.set(key, list);
-      used.set(key, Math.max(used.get(key) ?? 0, slot + 1));
-      list[slot] ??= create(r, r.name, usage);
-      return list[slot];
+      return pooled(key, compiled.poolSlot[i] as number, () => create(r, r.name, usage));
     });
     const resourcesFor = (p: PassNode, count: PassCount): PassResources => {
       const declared = new Set(p.accesses.map((a) => a.resource));
@@ -1014,7 +1031,6 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
       if (list.length === 0) pool.delete(key);
     }
-    for (const object of scratch) object.destroy();
     if (!advances) return counts;
     frame.passes.forEach((p, i) => {
       if (!counts[i]?.recorded) return;
@@ -1028,6 +1044,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       if (pair.next) continue;
       for (const t of pair.objects) t.destroy();
       histories.delete(name);
+    }
+    for (const [name, object] of kept) {
+      if (frame.kept.has(name)) continue;
+      object.destroy();
+      kept.delete(name);
     }
     return counts;
   }
@@ -1045,7 +1066,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       }
       const frame = build(views, advances);
       const key = JSON.stringify(frame, (k, v) =>
-        k === "object" || k === "execute" || k === "states" ? undefined : v,
+        ["object", "execute", "states", "kept"].includes(k) ? undefined : v,
       );
       if (cached?.key !== key) cached = { key, compiled: compile(frame, key) };
       last = {

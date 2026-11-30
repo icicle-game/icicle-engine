@@ -217,7 +217,6 @@ const extractMeshRenderers = defineSystem({
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    if (!world.resource(RenderViews)?.redraws(world)) target.instances.advancePrevWorlds();
     const hidden = world.resource(RenderHidden);
     // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
     // touch any Entity, so every Entity is placed again.
@@ -314,6 +313,8 @@ const extractMeshRenderers = defineSystem({
         entities.length === 1 ? "1 MeshRenderer is" : `${entities.length} MeshRenderers are`;
       log.warn(`${who} not drawn: ${reason}`, { entities: entities.slice(0, 16), reason });
     }
+    const views = world.resource(RenderViews);
+    if (!views || (views.enabled && !views.redraws(world))) target.instances.advancePrevWorlds();
     target.instances.upload(target.session);
   },
 });

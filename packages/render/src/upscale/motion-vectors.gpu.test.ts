@@ -321,6 +321,7 @@ describe.each(["forwardPlus", "visibilityBuffer"] as const)(
       };
 
       // Warm up pipelines.
+      instances.advancePrevWorlds();
       viewsObj.views = [makeView(0, 0, 0, 0, 0)];
       graph.render(viewsObj.views);
       await renderer.ready();
@@ -348,13 +349,13 @@ describe.each(["forwardPlus", "visibilityBuffer"] as const)(
       expect(Math.abs(camMv[1] - (prevPx[1] - currPx[1]))).toBeLessThan(0.25);
 
       // 3. Camera stays still at origin, dynamic rigid body moves by (+0.3, +0.2).
-      instances.advancePrevWorlds();
       writeObjPos(0, 0);
+      instances.advancePrevWorlds();
       viewsObj.views = [makeView(0, 0, 0, 0, 6)];
       graph.render(viewsObj.views);
 
-      instances.advancePrevWorlds();
       writeObjPos(0.3, 0.2);
+      instances.advancePrevWorlds();
       viewsObj.views = [makeView(0, 0, 0, 0, 7)];
       graph.render(viewsObj.views);
       const objMv = await readRg16fCenter(session, mvReadback, width, 32, 32);

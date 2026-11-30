@@ -421,7 +421,6 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
   // 3. Test Two-Pass Reversed-Z HZB occlusion culling + Pass 2 disocclusion rescue.
   const wallMesh = geometry.add(singleQuadMesh(4, 1.0));
   const hiddenMesh = geometry.add(singleQuadMesh(0.4, 1.0));
-  instances.advancePrevWorlds();
   const sWall = instances.allocate(3, 1);
   const sHidden = instances.allocate(4, 1);
   instances.write(sWall, {
@@ -450,6 +449,7 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
   });
 
   // Frame A: populate HZB with the wall at z=2.
+  instances.advancePrevWorlds();
   viewList[0] = makeCamera(target, 6, width, height);
   graph.render([viewList[0]]);
   // Frame B (stationary): hidden blue quad at z=-4 is occluded by wall's HZB!
@@ -462,8 +462,8 @@ test("GPU Cluster DAG cut switches LOD with camera distance, culls back-facing c
 
   // Frame C: wall moves far away (x = 100); Pass 1 thinks blue quad is occluded by Frame B's HZB,
   // then mid-frame HZB has no wall, so Pass 2 rescues the blue quad immediately on Frame C!
-  instances.advancePrevWorlds();
   instances.writeWorld(sWall, 1, [1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 2]);
+  instances.advancePrevWorlds();
   graph.render([viewList[0]]);
   const rescueStats = await fp.readClusterStats("main");
   expect(rescueStats.visiblePass2).toBe(1);

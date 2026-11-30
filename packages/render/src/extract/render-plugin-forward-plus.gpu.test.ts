@@ -9,6 +9,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
+  type Plugin,
   SceneId,
   serveInspection,
   stopDriver,
@@ -18,10 +19,11 @@ import {
 import { expect, test } from "vitest";
 import { defineShadingModel } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
+import { decode } from "../test/decode.ts";
 import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlusPlugin } from "./forward-plus-plugin.ts";
-import { MeshRenderer } from "./mesh-renderer.ts";
+import { MeshExtract, type MeshExtractTarget, MeshRenderer } from "./mesh-renderer.ts";
 import { Renderer } from "./renderer.ts";
 import { ToonPlugin } from "./toon-plugin.ts";
 import { VisibilityBufferPlugin } from "./visibility-buffer-plugin.ts";
@@ -68,10 +70,10 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); 
  * A `size`-pixel square App of forward+ with MeshRenderers of the square: `crate` at the origin and
  * `barrel` 10 m along +X. It also reads a Material of the broken Shading Model.
  */
-async function start(size = 8) {
+async function start(size = 8, requires: readonly Plugin[] = [ForwardPlusPlugin]) {
   const Scene = definePlugin({
     name: "acme",
-    requires: [ForwardPlusPlugin],
+    requires,
     register: [
       memoryAssetSource("acme.files", {
         "square.mesh": encodeBakedMesh(square),
@@ -375,6 +377,74 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.
     const center = [...(image?.data ?? [])].slice(4 * (4 * 8 + 4), 4 * (4 * 8 + 4) + 3);
     for (const channel of center) expect(Math.abs(channel - 181)).toBeLessThanOrEqual(2);
     expect(center).toHaveLength(3);
+    await app.dispose();
+  });
+}
+
+test("an object's previous transform is the last rendered Step's, whatever Redraws and Steps rendered nothing moved it to since", async () => {
+  const { app, crate, render, client } = await start(8);
+  const { world } = app;
+  world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  const { instances, session } = world.resource(MeshExtract) as MeshExtractTarget;
+  /** Where the crate was along X, in the frame before and in the last one. */
+  const moved = async (): Promise<number[]> => {
+    const slot = instances.slotsOf(crate)?.first as number;
+    const code = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> before: array<f32>;
+@group(0) @binding(1) var<storage, read> now: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main() {
+  out[0] = before[${12 * slot + 3}];
+  out[1] = now[${28 * slot + 3}];
+}
+`;
+    const buffers = [instances.uploadPrevWorlds(session), instances.upload(session)];
+    return decode(session, [], code, buffers, 1, 2);
+  };
+  const to = (x: number) => world.insert(crate, Transform, { translation: [x, 0, 0] });
+  await render();
+  to(1);
+  app.step(1 / 60);
+  expect(await moved()).toEqual([0, 1]);
+
+  to(2);
+  app.redraw();
+  expect(await moved()).toEqual([0, 2]);
+  to(3);
+  app.step(1 / 60);
+  expect(await moved()).toEqual([1, 3]);
+
+  await client.call("render.set_enabled", { enabled: false });
+  for (const x of [4, 5]) {
+    to(x);
+    app.step(1 / 60);
+  }
+  await client.call("render.set_enabled", { enabled: true });
+  to(6);
+  app.step(1 / 60);
+  expect(await moved()).toEqual([3, 6]);
+  app.step(1 / 60);
+  expect(await moved()).toEqual([6, 6]);
+  await app.dispose();
+});
+
+for (const path of ["icicle.forwardPlus", "icicle.visibilityBuffer"]) {
+  test(`${path} frees a View's GPU buffers with its Camera`, async () => {
+    const { app, render, client } = await start(8, [VisibilityBufferPlugin]);
+    const camera = () =>
+      app.world.spawn(...camera3d({ path }), [Transform, { translation: [0, 0, 3] }]);
+    const stats = () => app.world.resource(Renderer)?.session.stats();
+    let last = camera();
+    await render();
+    await client.call("render.ready");
+    app.step(1 / 60);
+    const one = stats();
+    for (let i = 0; i < 4; i++) {
+      app.world.despawn(last);
+      last = camera();
+      app.step(1 / 60);
+    }
+    expect(stats()).toEqual(one);
     await app.dispose();
   });
 }

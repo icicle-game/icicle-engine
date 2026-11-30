@@ -146,6 +146,9 @@ test("what an emitter spawns while the pipelines compile spawns at the first fra
   step(2);
   expect(await sequence()).toEqual([]);
   await sim.ready();
+  // A redraw, as of a capture, does not simulate in place of the frame that could not.
+  graph.render([], { advances: false });
+  expect(await sequence()).toEqual([]);
   step(3);
   expect(await sequence()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   step(1);

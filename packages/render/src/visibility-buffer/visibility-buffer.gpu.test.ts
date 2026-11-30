@@ -715,7 +715,6 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
   expect(pxWall[mid + 1]).toBeGreaterThan((pxWall[mid] as number) + 80);
 
   // Frame 3: move wall out of view; behindSlot is occluded in prevHzb, rescued by Pass 2 visRaster!
-  instances.advancePrevWorlds();
   instances.write(wallSlot, {
     world: [1, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 1.0],
     bounds: wallMesh.bounds,
@@ -728,6 +727,7 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
     staticVertexBase: wallMesh.staticVertexBase,
     instanceData: 0,
   });
+  instances.advancePrevWorlds();
   graph.render([view]);
   const rescuedStats = await vb.readClusterStats(view.id);
   expect(rescuedStats.visiblePass2).toBeGreaterThanOrEqual(1);

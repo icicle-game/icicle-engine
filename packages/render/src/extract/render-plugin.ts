@@ -541,7 +541,6 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         create: ({ session, world, host }) =>
           createUpscaleFeature({
             session,
-            views: world.resource(RenderViews) as RenderViews,
             upscaler: host?.upscaler,
             deltaTimeMs: () => {
               const dt = world.resource(Time)?.dt;

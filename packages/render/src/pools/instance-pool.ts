@@ -196,10 +196,14 @@ export class InstancePool {
   #capacity = 0;
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
   #prevWorlds = new Float32Array(0);
+  /** The world matrices of the last advancing frame, of the slots in `#drawnSlots`. */
+  #drawnWorlds = new Float32Array(0);
   readonly #dirty = createDirtyBitset();
   readonly #prevDirty = createDirtyBitset();
   readonly #freshSlots = new Set<number>();
-  readonly #stalePrevSlots = new Set<number>();
+  /** Slots written since the last advancing frame, and those written before it. */
+  #writtenSlots = new Set<number>();
+  #drawnSlots = new Set<number>();
   readonly #clustersByMaterial = new Map<number, number>();
   #clustersVersion = 0;
   #records: Optional<GrowableBuffer>;
@@ -225,6 +229,9 @@ export class InstancePool {
     const prev = new Float32Array(grown.slots * prevWorldWords);
     prev.set(this.#prevWorlds);
     this.#prevWorlds = prev;
+    const drawn = new Float32Array(grown.slots * prevWorldWords);
+    drawn.set(this.#drawnWorlds);
+    this.#drawnWorlds = drawn;
   }
 
   #adjustClusters(material: number, delta: number): void {
@@ -298,7 +305,6 @@ export class InstancePool {
     for (let s = first; s < first + count; s++) {
       this.#entities[s] = entity;
       this.#freshSlots.add(s);
-      this.#stalePrevSlots.delete(s);
     }
     this.#slots.set(entity, { first, count });
     return first;
@@ -321,7 +327,8 @@ export class InstancePool {
       const prevAt = s * prevWorldWords;
       this.#prevWorlds.fill(0, prevAt, prevAt + prevWorldWords);
       this.#freshSlots.delete(s);
-      this.#stalePrevSlots.delete(s);
+      this.#writtenSlots.delete(s);
+      this.#drawnSlots.delete(s);
       markDirtyBit(this.#dirty, s);
       markDirtyBit(this.#prevDirty, s);
     }
@@ -337,19 +344,25 @@ export class InstancePool {
   }
 
   /**
-   * Advances `prevWorlds` to the start of a new frame: slots moved in the prior frame catch up to
-   * their latest world matrix, and slots born in the prior frame stop overwriting `prevWorlds`.
+   * Makes the records as they now are those of a new advancing frame: `prevWorlds` becomes the world
+   * matrices of the one before, and what is written from here until the next is a redraw's.
    */
   advancePrevWorlds(): void {
-    this.#freshSlots.clear();
-    if (this.#stalePrevSlots.size === 0) return;
-    const { f32 } = this.#words;
-    for (const slot of this.#stalePrevSlots) {
-      const at = slot * recordWords;
-      this.#prevWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
+    for (const slot of this.#drawnSlots) {
+      const at = slot * prevWorldWords;
+      const world = this.#drawnWorlds.subarray(at, at + prevWorldWords);
+      if (world.every((v, i) => v === this.#prevWorlds[at + i])) continue;
+      this.#prevWorlds.set(world, at);
       markDirtyBit(this.#prevDirty, slot);
     }
-    this.#stalePrevSlots.clear();
+    this.#drawnSlots.clear();
+    [this.#drawnSlots, this.#writtenSlots] = [this.#writtenSlots, this.#drawnSlots];
+    const { f32 } = this.#words;
+    for (const slot of this.#drawnSlots) {
+      this.#freshSlots.delete(slot);
+      const at = slot * recordWords;
+      this.#drawnWorlds.set(f32.subarray(at, at + prevWorldWords), slot * prevWorldWords);
+    }
   }
 
   /** Sets a slot's record; the next `upload` sends it. */
@@ -379,9 +392,8 @@ export class InstancePool {
     if (this.#freshSlots.has(slot)) {
       this.#prevWorlds.set(record.world, slot * prevWorldWords);
       markDirtyBit(this.#prevDirty, slot);
-    } else {
-      this.#stalePrevSlots.add(slot);
     }
+    this.#writtenSlots.add(slot);
     markDirtyBit(this.#dirty, slot);
   }
 
@@ -430,9 +442,8 @@ export class InstancePool {
         this.#prevWorlds[p + 10] = m10;
         this.#prevWorlds[p + 11] = m11;
         markDirtyBit(this.#prevDirty, slot);
-      } else {
-        this.#stalePrevSlots.add(slot);
       }
+      this.#writtenSlots.add(slot);
       markDirtyBit(this.#dirty, slot);
     }
   }

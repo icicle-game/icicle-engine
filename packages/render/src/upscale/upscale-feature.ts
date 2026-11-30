@@ -1,18 +1,12 @@
 import type { Optional } from "@icicle-engine/core";
 import type { Access, GpuSession, ViewFeature } from "@icicle-engine/gpu";
-import {
-  type CameraView,
-  cameraView,
-  type NativeUpscaler,
-  type NativeUpscalerContext,
-} from "../extract/camera.ts";
+import { cameraView, type NativeUpscaler, type NativeUpscalerContext } from "../extract/camera.ts";
 import { createWgslFsr } from "./wgsl-fsr.ts";
 import { createWgslFsr1, createWgslRcas } from "./wgsl-fsr1.ts";
 
 /** Options for constructing the `icicle.upscale` Render Feature directly. */
 export interface UpscaleFeatureOptions {
   readonly session: GpuSession;
-  readonly views: { readonly views: readonly CameraView[] };
   readonly upscaler?: Optional<NativeUpscaler>;
   readonly deltaTimeMs?: Optional<() => number>;
 }
@@ -32,6 +26,22 @@ function cameraParamsFromProjection(projection: readonly number[]): {
   return { near, far, fovY };
 }
 
+/** A View's native upscaler context: none when making one for `key` failed, or using it did. */
+interface NativeUpscaling {
+  key: string;
+  context: Optional<NativeUpscalerContext>;
+  destroy(): void;
+}
+
+const nativeUpscaling = (): NativeUpscaling => ({
+  key: "",
+  context: undefined,
+  destroy() {
+    this.context?.destroy();
+    this.context = undefined;
+  },
+});
+
 /**
  * Creates the `icicle.upscale` Render Feature, anchored after 3D shading, motion vectors and
  * particles, and before `icicle.tonemap`.
@@ -42,39 +52,12 @@ function cameraParamsFromProjection(projection: readonly number[]): {
  * - Falls back seamlessly to `wgsl-fsr` (or runs `wgsl-fsr1` when requested) on pure WebGPU Hosts.
  */
 export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeature {
-  const { session, views, upscaler } = options;
+  const { session, upscaler } = options;
   const { device } = session;
   const adapterInfo = (device as GPUDevice & { readonly adapterInfo?: GPUAdapterInfo }).adapterInfo;
   const rcas = createWgslRcas(session);
   const fsr1 = createWgslFsr1(session, rcas);
   const fsr = createWgslFsr(session, rcas);
-  const nativeContexts = new Map<
-    string,
-    { readonly key: string; readonly context: NativeUpscalerContext }
-  >();
-  const failedNativeKeys = new Map<string, string>();
-
-  const destroyNativeFor = (viewId: string): void => {
-    const entry = nativeContexts.get(viewId);
-    if (entry) {
-      entry.context.destroy();
-      nativeContexts.delete(viewId);
-    }
-  };
-
-  const pruneInactiveContexts = (): void => {
-    if (nativeContexts.size === 0 && failedNativeKeys.size === 0) return;
-    const activeIds = new Set(views.views.map((v) => v.id));
-    for (const [id, entry] of nativeContexts) {
-      if (!activeIds.has(id)) {
-        entry.context.destroy();
-        nativeContexts.delete(id);
-      }
-    }
-    for (const id of failedNativeKeys.keys()) {
-      if (!activeIds.has(id)) failedNativeKeys.delete(id);
-    }
-  };
 
   return {
     id: "icicle.upscale",
@@ -91,14 +74,9 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
     before: ["icicle.tonemap"],
     publishes: ["icicle.upscaledColor"],
     setup(graph, context) {
-      if (graph.advances) pruneInactiveContexts();
       const view = cameraView(context);
       const cfg = view.upscaling;
-      if (!cfg || cfg.backend === "none") {
-        destroyNativeFor(context.id);
-        failedNativeKeys.delete(context.id);
-        return;
-      }
+      if (!cfg || cfg.backend === "none") return;
 
       const sceneColor = graph.tryPublished("icicle.sceneColor");
       if (!sceneColor) return;
@@ -109,49 +87,34 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
       const displaySize: readonly [number, number] = [view.viewport[2], view.viewport[3]];
       const renderSize: readonly [number, number] = view.renderSize ?? displaySize;
 
-      const nativeKey = upscaler
-        ? `${session.generation}:${upscaler.kind}:${renderSize[0]}x${renderSize[1]}:${displaySize[0]}x${displaySize[1]}:${cfg.quality}`
-        : "";
-      const useNative = Boolean(
-        graph.advances &&
-          upscaler &&
-          upscaler.kind === cfg.backend &&
-          upscaler.isSupported(adapterInfo) &&
-          failedNativeKeys.get(view.id) !== nativeKey,
-      );
-      if (useNative && upscaler) {
-        if (!sceneDepth || !motionVectors) return;
-
-        let entry = nativeContexts.get(view.id);
-        let contextReset = false;
-        let createdOk = true;
-        if (entry?.key !== nativeKey) {
-          entry?.context.destroy();
-          nativeContexts.delete(view.id);
+      const useNative =
+        graph.advances && upscaler?.kind === cfg.backend && upscaler.isSupported(adapterInfo);
+      if (useNative && sceneDepth && motionVectors) {
+        const nativeKey = `${renderSize[0]}x${renderSize[1]}:${displaySize[0]}x${displaySize[1]}:${cfg.quality}`;
+        const native = graph.perView("icicle.upscale.native", nativeUpscaling);
+        const contextReset = native.key !== nativeKey;
+        if (contextReset) {
+          native.destroy();
+          native.key = nativeKey;
           try {
-            entry = {
-              key: nativeKey,
-              context: upscaler.createContext(device, {
-                renderSize,
-                displaySize,
-                colorFormat: "rgba16float",
-                depthFormat: "depth32float",
-                motionFormat: "rg16float",
-                quality: cfg.quality,
-                hdr: true,
-                depthInverted: true,
-              }),
-            };
-            nativeContexts.set(view.id, entry);
-            contextReset = true;
-            fsr.warmUp();
+            native.context = upscaler.createContext(device, {
+              renderSize,
+              displaySize,
+              colorFormat: "rgba16float",
+              depthFormat: "depth32float",
+              motionFormat: "rg16float",
+              quality: cfg.quality,
+              hdr: true,
+              depthInverted: true,
+            });
           } catch {
-            failedNativeKeys.set(view.id, nativeKey);
-            createdOk = false;
+            // Without a context for its key, the View falls back below until the key changes.
           }
+          fsr.warmUp();
         }
 
-        if (createdOk && entry) {
+        const activeCtx = native.context;
+        if (activeCtx) {
           const output = graph.createTexture("icicle.upscaledColor", {
             format: "rgba16float",
             size: [displaySize[0], displaySize[1]],
@@ -164,10 +127,8 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
             ...(reactiveMask ? ([[reactiveMask, "sampled"]] as Access[]) : []),
           ];
           const { near, far, fovY } = cameraParamsFromProjection(view.projection);
-          const activeCtx = entry.context;
           const deltaTimeMs = options.deltaTimeMs?.() ?? 1000 / 60;
           const resetHistory = Boolean(view.resetHistory) || contextReset;
-          const viewId = view.id;
 
           graph.externalPass(
             "upscale.native",
@@ -205,10 +166,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
                 executed = false;
               }
               if (!executed) {
-                failedNativeKeys.set(viewId, nativeKey);
-                if (nativeContexts.get(viewId)?.context === activeCtx) {
-                  destroyNativeFor(viewId);
-                }
+                native.destroy();
                 fsr.warmUp();
                 fsr1.dispatchFallback(
                   r.texture(sceneColor),
@@ -222,8 +180,6 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           graph.publish("icicle.upscaledColor", output);
           return;
         }
-      } else if (graph.advances) {
-        destroyNativeFor(view.id);
       }
 
       // Spatial FSR 1 also stands in when a custom path published no temporal inputs.

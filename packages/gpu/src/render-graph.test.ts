@@ -379,8 +379,9 @@ test("a redraw reads the history its frame read and commits nothing", () => {
     expect(redraw?.current).not.toBe(frame?.current);
   }
   render({ advances: false, feature: "test.other" });
-  expect(render({ advances: false, size: [16, 8] })?.state).toBeUndefined();
-  expect(created.filter((t) => !t.destroyed)).toEqual(kept);
+  const resized = render({ advances: false, size: [16, 8] });
+  expect(resized?.state).toBeUndefined();
+  expect(resized?.current).not.toBe(resized?.previous);
 
   expect(render({ frame: 3, size: [8, 4] })).toEqual({
     previous: frame?.current,
@@ -388,6 +389,56 @@ test("a redraw reads the history its frame read and commits nothing", () => {
     state: 2,
     advances: true,
   });
+  expect(created.filter((t) => !t.destroyed)).toEqual(kept);
+});
+
+test("redraws in a row share the textures they write, which the next advancing frame frees", () => {
+  const { render, created } = accumulation();
+  render();
+  render({ advances: false });
+  const made = created.length;
+  render({ advances: false });
+  expect(created.length).toBe(made);
+  render();
+  expect(created.filter((t) => !t.destroyed).map((t) => t.label)).toEqual([
+    "main/accum#0",
+    "main/accum#1",
+  ]);
+});
+
+test("what a feature keeps for a View lasts until an advancing frame in which it does not ask for it", () => {
+  const { session } = fakeSession();
+  const log: string[] = [];
+  const keeping = (feature: string, mark = ""): RenderFeature => ({
+    id: feature,
+    setup(graph, view) {
+      const id = `${view.id}${mark}`;
+      const kept = graph.perView("work", () => {
+        log.push(`make ${id}`);
+        return { id, destroy: () => log.push(`destroy ${id}`) };
+      });
+      log.push(`use ${kept.id}`);
+    },
+  });
+  const graph = createRenderGraph(session, {
+    features: [keeping("test.keeping"), keeping("test.other", "'")],
+  });
+  const named = (id: string, feature = "test.keeping") => ({ ...view([feature]), id });
+  const render = (views: View[], advances = true) => {
+    graph.render(views, { advances });
+    return log.splice(0);
+  };
+  expect(render([named("a"), named("b")])).toEqual(["make a", "use a", "make b", "use b"]);
+  expect(render([named("a")], false)).toEqual(["use a"]);
+  expect(render([named("a"), named("b")])).toEqual(["use a", "use b"]);
+  expect(render([named("a"), named("b", "test.other")])).toEqual([
+    "use a",
+    "make b'",
+    "use b'",
+    "destroy b",
+  ]);
+  expect(render([named("a"), named("c")], false)).toEqual(["use a", "make c", "use c"]);
+  expect(render([])).toEqual(["destroy a", "destroy b'", "destroy c"]);
 });
 
 const feedback: RenderFeature = {

@@ -1828,8 +1828,9 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       graph.publish("icicle.particleIndirect", indirectH);
       graph.publish("icicle.particleConfigs", configsH);
 
-      // A capture redraws what the last Extract's simulation left.
+      // A capture redraws what the last Extract's simulation left, even when that was not compiled yet.
       if (!pendingSim) return;
+      pendingSim = false;
 
       depthColCpu.fill(0);
       if (prevDepthCamera) {
@@ -2060,7 +2061,6 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
           pass.setBindGroup(0, controlGroup, [0]);
           pass.dispatchWorkgroups(ctrlWg);
           for (const slot of activeList) slot.unspawned = 0;
-          pendingSim = false;
         },
       );
 

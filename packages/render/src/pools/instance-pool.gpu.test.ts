@@ -96,7 +96,6 @@ test("upload coalesces dirty runs across 32-slot bitset word boundaries without 
 test("uploadPrevWorlds provides a GPU mat3x4f array matching each slot's previous-frame transform", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new InstancePool();
-  pool.advancePrevWorlds();
   const a = pool.allocate(1, 1);
   const b = pool.allocate(2, 1);
   const wA0 = [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3];
@@ -104,11 +103,12 @@ test("uploadPrevWorlds provides a GPU mat3x4f array matching each slot's previou
   const wA1 = [1, 0, 0, 9, 0, 1, 0, 8, 0, 0, 1, 7];
   pool.write(a, { ...record(0), world: wA0 });
   pool.write(b, { ...record(1), world: wB0 });
+  pool.advancePrevWorlds();
   pool.uploadPrevWorlds(session);
 
-  // Move slot `a` on frame 1; GPU prevWorlds still holds wA0 until next frame.
-  pool.advancePrevWorlds();
+  // Frame 1 moves slot `a`; GPU prevWorlds holds wA0 until the next frame.
   pool.writeWorld(a, 1, wA1);
+  pool.advancePrevWorlds();
   const writes = vi.spyOn(session.device.queue, "writeBuffer");
   const prevBuf1 = pool.uploadPrevWorlds(session);
   expect(writes).not.toHaveBeenCalled();
@@ -143,17 +143,31 @@ test("uploadPrevWorlds provides a GPU mat3x4f array matching each slot's previou
 
   // Moving in two frames running, the previous transform is each time the one of the frame before.
   pool.writeWorld(a, 1, wB0);
-  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
   pool.advancePrevWorlds();
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
   pool.writeWorld(a, 1, wA0);
+  pool.advancePrevWorlds();
   expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wB0, ...wB0]);
+
+  // A redraw moves no previous transform: the next advancing frame's is the last advancing frame's own.
+  pool.writeWorld(a, 1, wA1);
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wB0, ...wB0]);
+  pool.advancePrevWorlds();
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA0, ...wB0]);
+  pool.advancePrevWorlds();
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
 
   // A freed slot is zeroed, and reused it starts at its new transform.
   pool.free(1);
   expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...Array(12).fill(0), ...wB0]);
-  pool.advancePrevWorlds();
   expect(pool.allocate(3, 1)).toBe(a);
   pool.write(a, { ...record(2), world: wA1 });
+  pool.advancePrevWorlds();
+  expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
+
+  // Also when a redraw moves it in the frame it appeared in.
+  pool.writeWorld(a, 1, wA0);
+  pool.advancePrevWorlds();
   expect(await readPrev(pool.uploadPrevWorlds(session))).toEqual([...wA1, ...wB0]);
   session.device.destroy();
 });
