@@ -4,6 +4,9 @@
 #include <GLFW/glfw3.h>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #elif defined(__APPLE__)
@@ -20,6 +23,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 
@@ -557,6 +561,19 @@ void cbCursorPos(GLFWwindow* win, double xpos, double ypos) {
   }
 }
 
+enum class WindowDragMode { Move, NW, N, NE, E, SE, S, SW, W };
+
+#if defined(_WIN32)
+/** An edge resize under way: the window and cursor where it began, in physical pixels. */
+struct WindowResizeDrag {
+  std::string windowId;
+  WindowDragMode mode;
+  RECT start{};
+  POINT cursor{};
+};
+std::optional<WindowResizeDrag> g_resizeDrag;
+#endif
+
 void cbMouseButton(GLFWwindow* win, int button, int action, int mods) {
   if (auto* rec = recordFrom(win)) {
     const int bit = mouseButtonBit(button);
@@ -565,6 +582,10 @@ void cbMouseButton(GLFWwindow* win, int button, int action, int mods) {
     } else {
       rec->buttonMask &= ~bit;
     }
+#if defined(_WIN32)
+    // The press that began the resize was cancelled, so its release says nothing either.
+    if (action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT && g_resizeDrag) return;
+#endif
     HostInputEventData e{};
     e.kind = "pointer";
     e.window = rec->id;
@@ -843,8 +864,6 @@ void scrubPendingPollForWindow(const std::string& windowId) {
   cr.erase(std::remove(cr.begin(), cr.end(), windowId), cr.end());
 }
 
-enum class WindowDragMode { Move, NW, N, NE, E, SE, S, SW, W };
-
 bool parseWindowDragMode(const std::string& mode, WindowDragMode& out) {
   if (mode == "move") {
     out = WindowDragMode::Move;
@@ -1007,6 +1026,42 @@ bool getDesktopWindowState(const std::string& windowId, WindowState& out) {
   return true;
 }
 
+#if defined(_WIN32)
+/** Follows the cursor with the dragged edges, and ends once the button is released. */
+void updateResizeDrag() {
+  if (!g_resizeDrag) return;
+  const auto& d = *g_resizeDrag;
+  auto it = g_windowsById.find(d.windowId);
+  GLFWwindow* win = it != g_windowsById.end() ? it->second.handle : nullptr;
+  POINT at{};
+  if (!win || !GetCursorPos(&at)) {
+    g_resizeDrag.reset();
+    return;
+  }
+  float scale = 1.0f;
+  glfwGetWindowContentScale(win, &scale, nullptr);
+  const LONG minW = static_cast<LONG>(320 * scale);
+  const LONG minH = static_cast<LONG>(240 * scale);
+  const LONG dx = at.x - d.cursor.x;
+  const LONG dy = at.y - d.cursor.y;
+  using M = WindowDragMode;
+  const M m = d.mode;
+  RECT r = d.start;
+  if (m == M::W || m == M::NW || m == M::SW) r.left = std::min(r.left + dx, r.right - minW);
+  if (m == M::E || m == M::NE || m == M::SE) r.right = std::max(r.right + dx, r.left + minW);
+  if (m == M::N || m == M::NW || m == M::NE) r.top = std::min(r.top + dy, r.bottom - minH);
+  if (m == M::S || m == M::SW || m == M::SE) r.bottom = std::max(r.bottom + dy, r.top + minH);
+  HWND hwnd = glfwGetWin32Window(win);
+  RECT now{};
+  GetWindowRect(hwnd, &now);
+  if (!EqualRect(&now, &r)) {
+    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+  if (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) g_resizeDrag.reset();
+}
+#endif
+
 bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode) {
   WindowDragMode parsed = WindowDragMode::Move;
   if (!parseWindowDragMode(mode, parsed)) return false;
@@ -1085,23 +1140,24 @@ bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode
 #elif defined(_WIN32)
   HWND hwnd = glfwGetWin32Window(it->second.handle);
   if (!hwnd) return false;
-  WPARAM hit = HTCAPTION;
-  switch (parsed) {
-    case WindowDragMode::NW: hit = HTTOPLEFT; break;
-    case WindowDragMode::N: hit = HTTOP; break;
-    case WindowDragMode::NE: hit = HTTOPRIGHT; break;
-    case WindowDragMode::E: hit = HTRIGHT; break;
-    case WindowDragMode::SE: hit = HTBOTTOMRIGHT; break;
-    case WindowDragMode::S: hit = HTBOTTOM; break;
-    case WindowDragMode::SW: hit = HTBOTTOMLEFT; break;
-    case WindowDragMode::W: hit = HTLEFT; break;
-    case WindowDragMode::Move: hit = HTCAPTION; break;
+  if (parsed != WindowDragMode::Move) {
+    // Windows refuses SC_SIZE for a window without WS_THICKFRAME, and its modal loop would stop
+    // rendering, so the poll resizes the window itself while the button is held.
+    if (IsZoomed(hwnd) || glfwGetMouseButton(it->second.handle, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+      return false;
+    }
+    WindowResizeDrag drag{windowId, parsed};
+    GetWindowRect(hwnd, &drag.start);
+    GetCursorPos(&drag.cursor);
+    emitPointerCancel();
+    g_resizeDrag = drag;
+    return true;
   }
   POINT pt{};
   GetCursorPos(&pt);
   emitPointerCancel();
   ReleaseCapture();
-  SendMessage(hwnd, WM_NCLBUTTONDOWN, hit, MAKELPARAM(pt.x, pt.y));
+  SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
   return true;
 #else
   (void)parsed;
@@ -1127,6 +1183,9 @@ bool setDesktopClipboardText(const std::string& windowId, const std::string& tex
 PollEventsResult pollDesktopEvents() {
   if (g_glfwInitialized) {
     glfwPollEvents();
+#if defined(_WIN32)
+    updateResizeDrag();
+#endif
   }
   PollEventsResult out = std::move(g_pendingPoll);
   g_pendingPoll = PollEventsResult{};
