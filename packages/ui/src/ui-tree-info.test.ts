@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { UiInteractionController } from "./interaction.ts";
+import { UiSurface } from "./ui-surface.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
 import { describeUiTree } from "./ui-tree-info.ts";
 
@@ -48,7 +48,7 @@ const shell: UiNode = {
 test("the description lists the nodes with a role, a name, content or input, folding layout boxes into their parent, Portals after", () => {
   const tree = new UiTree(shell, 200, 100);
   tree.layout();
-  const nodes = describeUiTree(tree, undefined) ?? [];
+  const nodes = describeUiTree(new UiSurface(tree)) ?? [];
   expect(nodes.map((n) => [n.id, n.role, n.layer])).toEqual([
     ["shell/layout/save", "button", "base"],
     ["shell/layout/tree", "tree", "base"],
@@ -74,24 +74,25 @@ test("a node with a tooltip lists what it says", () => {
     100,
   );
   tree.layout();
-  expect(describeUiTree(tree, undefined)?.[0]).toMatchObject({ name: "Close Tab", tooltip });
+  expect(describeUiTree(new UiSurface(tree))?.[0]).toMatchObject({ name: "Close Tab", tooltip });
 });
 
 test("root and depth narrow the description; an unknown root is null", () => {
   const tree = new UiTree(shell, 200, 100);
   tree.layout();
-  const [treeNode] = describeUiTree(tree, undefined, { root: "shell/layout/tree", depth: 1 }) ?? [];
+  const [treeNode] =
+    describeUiTree(new UiSurface(tree), { root: "shell/layout/tree", depth: 1 }) ?? [];
   expect(treeNode?.children?.map((c) => [c.id, c.children])).toEqual([
     ["shell/layout/tree/cube", undefined],
   ]);
-  expect(describeUiTree(tree, undefined, { root: "shell/nope" })).toBeNull();
+  expect(describeUiTree(new UiSurface(tree), { root: "shell/nope" })).toBeNull();
 });
 
 test("states carry the interaction: hovered along the path, pressed, focused and focusVisible", () => {
   const tree = new UiTree(shell, 200, 100);
   tree.layout();
-  const ctrl = new UiInteractionController();
-  ctrl.dispatchEvent(tree, {
+  const surface = new UiSurface(tree);
+  surface.dispatch({
     kind: "pointer",
     window: "main",
     phase: "down",
@@ -102,9 +103,9 @@ test("states carry the interaction: hovered along the path, pressed, focused and
     buttons: 1,
     modifiers: 0,
   });
-  const cube = describeUiTree(tree, ctrl, { root: "shell/layout/tree/cube", depth: 0 })?.[0];
+  const cube = describeUiTree(surface, { root: "shell/layout/tree/cube", depth: 0 })?.[0];
   expect(cube?.states).toEqual(["hovered", "pressed", "focused", "selected", "expanded"]);
-  ctrl.dispatchEvent(tree, {
+  surface.dispatch({
     kind: "key",
     window: "main",
     phase: "down",
@@ -113,6 +114,6 @@ test("states carry the interaction: hovered along the path, pressed, focused and
     repeat: false,
     modifiers: 0,
   });
-  const again = describeUiTree(tree, ctrl, { root: "shell/layout/tree/cube", depth: 0 })?.[0];
+  const again = describeUiTree(surface, { root: "shell/layout/tree/cube", depth: 0 })?.[0];
   expect(again?.states).toContain("focusVisible");
 });

@@ -13,9 +13,12 @@ import {
   type UiTextSessionState,
 } from "./text-session.ts";
 import {
+  catchesPointer,
+  inRoundedBox,
   isUiFocusable,
   isUiInteractive,
   type LaidOutUiNode,
+  pointInRect,
   showsTooltip,
   type UiDragPayload,
   type UiDropEffect,
@@ -51,6 +54,7 @@ export interface UiInputState extends UiTextSessionState {
   readonly tooltipId: Nullable<string>;
   /** The node whose tooltip shows, once its delay has passed. */
   readonly shownTooltipId: Nullable<string>;
+  /** Where the pointer last was; `NaN` once it was cancelled. */
   readonly pointerX: number;
   readonly pointerY: number;
   /** The pressed node. */
@@ -265,22 +269,38 @@ function plain(node: UiNode): Optional<string> {
   return typeof c === "string" ? c : c.map((s) => s.text).join("");
 }
 
+export interface UiSurfaceOptions {
+  /** The Window whose cursor, IME and pointer lock the Surface asks the Host for; `"main"` by default. */
+  readonly windowId?: Optional<string>;
+  /** Milliseconds, which input timers run on. */
+  readonly now?: Optional<() => number>;
+  readonly separateOutput?: Optional<GPUTexture>;
+  readonly publishOverlay?: Optional<boolean>;
+}
+
 /**
- * A Surface's input: hover path, presses and clicks, pointer capture, drag and drop, focus scopes
- * and keyboard navigation, keyboard routing, hover intent and tooltips, text editing with IME,
- * and overlay dismissal. Events go through `dispatchEvent`; `update` runs its timers each frame.
+ * A tree with the input state that is about it: hover path, presses and clicks, pointer capture,
+ * drag and drop, focus scopes and keyboard navigation, keyboard routing, hover intent and
+ * tooltips, text editing with IME, and overlay dismissal. Host events go through `dispatch`, in
+ * the tree's logical pixels; `update` runs the timers each frame.
  */
-export class UiInteractionController {
+export class UiSurface {
+  readonly tree: UiTree;
   readonly windowId: string;
-  /** Milliseconds; the frame clock in tests. */
-  now: () => number;
+  /**
+   * Optional separate offscreen UI texture (`rgba8unorm`, `COPY_DST | TEXTURE_BINDING`) that
+   * receives a clean copy of the rendered UI without the underlying 3D scene.
+   */
+  readonly separateOutput: Optional<GPUTexture>;
+  /** Publishes `icicle.uiOverlay` in the RenderGraph when true. */
+  readonly publishOverlay: boolean;
+  readonly #now: () => number;
   /** The Panel and global stages of key dispatch. */
   keyRouting: UiKeyRouting = {};
   /** What a drag shows when its source has no preview. */
   dragPreview: (payload: UiDragPayload) => UiNode = defaultDragPreview;
 
   #host: Optional<HostInput>;
-  #target: Nullable<string> = null;
   #hovered = new Set<string>();
   #hoveredId: Nullable<string> = null;
   #pointerX = 0;
@@ -289,6 +309,8 @@ export class UiInteractionController {
   #press: Nullable<Press> = null;
   #activeId: Nullable<string> = null;
   #capturedId: Nullable<string> = null;
+  /** The captured node as last built, which hears the gesture end once it left the tree. */
+  #captured: Optional<UiNode>;
   #locked = false;
   #lastX = 0;
   #lastY = 0;
@@ -331,7 +353,7 @@ export class UiInteractionController {
   #revision = 0;
 
   readonly #textHost: UiTextSessionHost = {
-    now: () => this.now(),
+    now: () => this.#now(),
     copy: (text) => this.copy(text),
     paste: (insert) => {
       if (this.#host?.readClipboard)
@@ -343,10 +365,13 @@ export class UiInteractionController {
     setIme: (state) => this.#host?.setImeState?.(this.windowId, state),
   };
 
-  constructor(windowId = "main", options: { readonly now?: Optional<() => number> } = {}) {
-    this.windowId = windowId;
+  constructor(tree: UiTree, options: UiSurfaceOptions = {}) {
+    this.tree = tree;
+    this.windowId = options.windowId ?? "main";
+    this.separateOutput = options.separateOutput;
+    this.publishOverlay = options.publishOverlay ?? false;
     // Without a clock no time passes: timers wait, and presses in one spot count as repeats.
-    this.now = options.now ?? (() => 0);
+    this.#now = options.now ?? (() => 0);
   }
 
   get state(): UiInputState {
@@ -404,35 +429,36 @@ export class UiInteractionController {
    * Submits the focused one-line text box as Enter does, with what was typed; nothing for one in
    * a Portal, such as a Palette's or a dialog's, whose Enter is its own.
    */
-  submitText(tree: UiTree): void {
-    const entry = this.#text ? tree.findLayout(this.#text.id) : undefined;
+  submitText(): void {
+    const entry = this.#text ? this.tree.findLayout(this.#text.id) : undefined;
     if (!chain(entry).some((e) => e.node.portal)) this.#text?.submit();
   }
 
   /** Returns the visual text for a text box, including inline IME preedit when composing. */
-  displayTextFor(tree: UiTree, entry: LaidOutUiNode): string {
-    return this.#text?.id === entry.id ? this.#text.shown : fieldText(tree, entry);
+  displayTextFor(entry: LaidOutUiNode): string {
+    return this.#text?.id === entry.id ? this.#text.shown : fieldText(this.tree, entry);
   }
 
-  /** Dispatches one Host event; returns whether the UI used it. */
-  dispatchEvent(tree: UiTree, event: HostInputEvent, hostInput?: HostInput): boolean {
+  /** Handles one Host event; returns whether the UI used it. */
+  dispatch(event: HostInputEvent, hostInput?: HostInput): boolean {
     this.#bind(hostInput);
+    this.#followCapture();
     switch (event.kind) {
       case "pointer":
-        return this.#handlePointer(tree, event);
+        return this.#handlePointer(event);
       case "wheel":
         this.#hideTooltip("dismiss");
-        return tree.wheel(event.x, event.y, event.dx, event.dy, event.modifiers);
+        return this.tree.wheel(this.pick(event.x, event.y), event);
       case "key":
-        return this.#handleKey(tree, event);
+        return this.#handleKey(event);
       case "text":
         return this.#text?.type(event.text) ?? false;
       case "ime":
         return this.#text?.ime(event) ?? false;
       case "drop":
-        return this.#dropFiles(tree, event.x, event.y, event.paths);
+        return this.#dropFiles(event.x, event.y, event.paths);
       case "focus":
-        if (!event.focused) this.#blurWindow(tree);
+        if (!event.focused) this.#blurWindow();
         return false;
     }
   }
@@ -442,15 +468,16 @@ export class UiInteractionController {
    * grace, tooltips, focus going back to a closed Portal's opener and `autoFocus`. Returns whether
    * a timer is still waiting, so the caller keeps drawing frames.
    */
-  update(tree: UiTree, hostInput?: HostInput): boolean {
+  update(hostInput?: HostInput): boolean {
     this.#bind(hostInput);
-    const now = this.now();
-    const list = tree.paintList;
+    this.#followCapture();
+    const now = this.#now();
+    const list = this.tree.paintList;
     if (list !== this.#lastList) {
       this.#lastList = list;
-      this.#afterLayout(tree);
+      this.#afterLayout();
     }
-    const { delay } = tree.motion.tokens;
+    const { delay } = this.tree.motion.tokens;
     let waiting = false;
     if (this.#safe) {
       if (now - this.#lastMoveAt >= delay.submenuGrace) this.#releaseSafe(now);
@@ -458,7 +485,7 @@ export class UiInteractionController {
     }
     for (const [id, intent] of this.#intents) {
       if (intent.fired) continue;
-      const hi = tree.findNode(id)?.hoverIntent;
+      const hi = this.tree.findNode(id)?.hoverIntent;
       if (!hi || !this.#runsNow(hi.duringDrag)) continue;
       if (now - intent.since >= hi.delay) {
         intent.fired = true;
@@ -476,12 +503,12 @@ export class UiInteractionController {
     if (this.#tooltipShown !== this.#tooltipDrawn) {
       this.#tooltipDrawn = this.#tooltipShown;
       // A warm tooltip changes content without entering again.
-      tree.showTooltip(this.#tooltipShown, this.#tooltipWarm);
+      this.tree.showTooltip(this.#tooltipShown, this.#tooltipWarm);
     }
     if (this.#text?.blink(now, delay)) waiting = true;
     const dt = Math.min(0.1, Math.max(0, (now - this.#updatedAt) / 1000));
     this.#updatedAt = now;
-    if (this.#drag && this.#autoScroll(tree, dt)) waiting = true;
+    if (this.#drag && this.#autoScroll(dt)) waiting = true;
     return waiting;
   }
 
@@ -489,21 +516,21 @@ export class UiInteractionController {
    * Scrolls the nearest scroll container under a drag whose edge the pointer is within
    * `drag.autoScrollEdge` of, at `20 + 980 (1 - d / edge)^2` px/s; whether it is scrolling.
    */
-  #autoScroll(tree: UiTree, dt: number): boolean {
-    const edge = tree.motion.tokens.drag.autoScrollEdge;
+  #autoScroll(dt: number): boolean {
+    const edge = this.tree.motion.tokens.drag.autoScrollEdge;
     const speed = (d: number) =>
       d < edge ? (20 + 980 * (1 - Math.max(0, d) / edge) ** 2) * dt : 0;
     const x = this.#pointerX;
     const y = this.#pointerY;
     for (const id of this.#hovered) {
-      const box = tree.findLayout(id);
+      const box = this.tree.findLayout(id);
       if (box?.node.style?.overflow !== "scroll") continue;
       const dy = speed(y - box.y) > 0 ? -speed(y - box.y) : speed(box.y + box.height - y);
       const dx = speed(x - box.x) > 0 ? -speed(x - box.x) : speed(box.x + box.width - x);
       if (dx === 0 && dy === 0) continue;
-      const before = tree.scrollPosition(id);
-      tree.scrollBy(id, dx, dy);
-      const after = tree.scrollPosition(id);
+      const before = this.tree.scrollPosition(id);
+      this.tree.scrollBy(id, dx, dy);
+      const after = this.tree.scrollPosition(id);
       if (after[0] !== before[0] || after[1] !== before[1]) return true;
     }
     return false;
@@ -533,26 +560,26 @@ export class UiInteractionController {
   }
 
   /** Moves the focus to `id`, or clears it; a move a Shortcut makes counts as from the keyboard. */
-  focus(tree: UiTree, id: Nullable<string>, modality: UiInputModality = "keyboard"): void {
-    this.#setFocus(tree, id === null ? null : (tree.findLayout(id) ?? null), modality);
+  focus(id: Nullable<string>, modality: UiInputModality = "keyboard"): void {
+    this.#setFocus(id === null ? null : (this.tree.findLayout(id) ?? null), modality);
   }
 
   /** The Panel the focus is in; while an overlay has it, the Panel of the node that opened it. */
-  focusedPanel(tree: UiTree): Nullable<string> {
-    const entry = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    return entry ? this.#panelOf(tree, entry) : null;
+  focusedPanel(): Nullable<string> {
+    const entry = this.#focusedId === null ? undefined : this.tree.findLayout(this.#focusedId);
+    return entry ? this.#panelOf(entry) : null;
   }
 
   /** Focuses row `index` of the virtual list `list`, scrolling it in and building it first if need be. */
-  focusIndex(tree: UiTree, list: string, index: number): void {
-    const count = tree.findNode(list)?.virtual?.count ?? 0;
+  focusIndex(list: string, index: number): void {
+    const count = this.tree.findNode(list)?.virtual?.count ?? 0;
     const at = Math.max(0, Math.min(count - 1, index));
-    const built = this.#items(tree, tree.findLayout(list) as LaidOutUiNode).find(
-      (e) => tree.virtualIndexOf(e.id) === at,
+    const built = this.#items(this.tree.findLayout(list) as LaidOutUiNode).find(
+      (e) => this.tree.virtualIndexOf(e.id) === at,
     );
-    tree.scrollToIndex(list, at);
+    this.tree.scrollToIndex(list, at);
     if (built) {
-      this.#setFocus(tree, built, "keyboard");
+      this.#setFocus(built, "keyboard");
       this.#pendingIndex = null;
     } else this.#pendingIndex = { list, index: at };
   }
@@ -579,19 +606,56 @@ export class UiInteractionController {
 
   // ---- Hover ----
 
+  /**
+   * The node the pointer at `(x, y)` is over: the top-most one in reverse paint order that
+   * catches the pointer, with the point in its rounded box grown by `hitSlop` and inside every
+   * clipping ancestor's rounded box, skipping layers below an open modal Portal,
+   * `pointerEvents: "none"` subtrees and Portals fading out. Nodes moving under a layout
+   * transition hit where the layout put them, where the motion ends.
+   */
+  pick(x: number, y: number): Optional<LaidOutUiNode> {
+    return this.#pick(x, y, catchesPointer);
+  }
+
+  #pick(x: number, y: number, catches: (node: UiNode) => boolean): Optional<LaidOutUiNode> {
+    const { paintList, modalFloor } = this.tree;
+    for (let i = paintList.length - 1; i >= modalFloor; i--) {
+      const entry = paintList[i] as LaidOutUiNode;
+      if (catches(entry.node) && this.#reaches(entry, x, y)) return entry;
+    }
+    return undefined;
+  }
+
+  #reaches(entry: LaidOutUiNode, x: number, y: number): boolean {
+    if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) return false;
+    if (!inRoundedBox(entry, x, y, entry.node.hitSlop ?? 0)) return false;
+    for (let at: Nullable<LaidOutUiNode> = entry; at !== null; at = at.parent) {
+      if (at.node.pointerEvents === "none" || this.tree.motion.leaving(at.id)) return false;
+      const overflow = at.node.style?.overflow;
+      if (at !== entry && overflow !== undefined && overflow !== "visible") {
+        if (!inRoundedBox(at, x, y, 0)) return false;
+      }
+    }
+    return true;
+  }
+
   /** Moves the hover path to what is under `(x, y)`, with enter and leave callbacks and intents. */
-  #hover(tree: UiTree, x: number, y: number): LaidOutUiNode[] {
-    const target = tree.pick(x, y);
-    const path = chain(target);
+  #hover(x: number, y: number): LaidOutUiNode[] {
+    const path = chain(this.pick(x, y));
+    this.#setHover(path);
+    return path;
+  }
+
+  #setHover(path: readonly LaidOutUiNode[]): void {
     const next = new Set(path.map((e) => e.id));
-    const now = this.now();
+    const now = this.#now();
     for (const id of this.#hovered) {
       if (next.has(id)) continue;
-      const node = tree.findNode(id);
+      const node = this.tree.findNode(id);
       node?.onPointerLeave?.();
       this.#intents.delete(id);
       const submenu = node?.hoverIntent?.safeTriangle;
-      const rect = submenu ? tree.findLayout(submenu) : undefined;
+      const rect = submenu ? this.tree.findLayout(submenu) : undefined;
       if (submenu && rect && !next.has(submenu)) {
         this.#safe = { apex: [this.#lastX, this.#lastY], submenu };
       }
@@ -602,17 +666,15 @@ export class UiInteractionController {
       if (e.node.hoverIntent && !this.#safe) this.#intents.set(e.id, { since: now, fired: false });
     }
     this.#hovered = next;
-    this.#target = target?.id ?? null;
-    this.#hoveredId = this.#pressable(path)?.id ?? this.#target;
-    return path;
+    this.#hoveredId = this.#pressable(path)?.id ?? path[0]?.id ?? null;
   }
 
   /** The submenu safe triangle: while the pointer heads for the submenu, crossed nodes wait. */
-  #checkSafe(tree: UiTree, x: number, y: number): void {
+  #checkSafe(x: number, y: number): void {
     const safe = this.#safe;
     if (!safe) return;
-    const rect = tree.findLayout(safe.submenu);
-    if (!rect || !inSafeTriangle([x, y], safe.apex, rect)) this.#releaseSafe(this.now());
+    const rect = this.tree.findLayout(safe.submenu);
+    if (!rect || !inSafeTriangle([x, y], safe.apex, rect)) this.#releaseSafe(this.#now());
     else this.#safe = { ...safe, apex: [x, y] };
   }
 
@@ -638,11 +700,22 @@ export class UiInteractionController {
    * moves; `suppress` keeps it away from that node until the pointer leaves it.
    */
   #hideTooltip(how: "close" | "dismiss" | "suppress"): void {
-    if (this.#tooltipShown !== null) this.#tooltipClosedAt = this.now();
+    if (this.#tooltipShown !== null) this.#tooltipClosedAt = this.#now();
     this.#tooltipShown = null;
     if (how === "close" || this.#tooltipCandidate === null) return;
     if (how === "suppress") this.#tooltipSuppressed = this.#tooltipCandidate;
     this.#tooltipCandidate = null;
+  }
+
+  /**
+   * The node whose tooltip the hover path shows: the nearest with one, or else the node under the
+   * pointer when its box cuts its text short.
+   */
+  #tooltipOn(path: readonly LaidOutUiNode[]): Nullable<string> {
+    const own = path.find((e) => e.node.tooltip !== undefined);
+    if (own) return showsTooltip(own.node) ? own.id : null;
+    const [target] = path;
+    return target && this.tree.cutText(target) ? target.id : null;
   }
 
   #setTooltipCandidate(hit: Nullable<string>): void {
@@ -651,7 +724,7 @@ export class UiInteractionController {
     if (id === this.#tooltipCandidate) return;
     this.#hideTooltip("close");
     this.#tooltipCandidate = id;
-    this.#tooltipSince = this.now();
+    this.#tooltipSince = this.#now();
   }
 
   // ---- Pointer ----
@@ -699,28 +772,43 @@ export class UiInteractionController {
 
   #capture(id: string, pointerLock: boolean): void {
     this.#capturedId = id;
+    this.#captured = this.tree.findNode(id);
     if (pointerLock && !this.#locked) {
       this.#locked = true;
       this.#host?.setPointerLock?.(this.windowId, true);
     }
   }
 
+  /** Whether a press, drag or capture holds the pointer, wherever it goes. */
+  get holdsPointer(): boolean {
+    return this.#capturedId !== null || this.#drag !== null || this.#scrollbarDrag !== undefined;
+  }
+
   /**
    * Cancels the drag or the captured gesture under way, as Esc does: a captured node's
    * `onPointerCancel` puts things back. Answers whether there was one.
    */
-  cancelGesture(tree: UiTree): boolean {
-    if (this.#drag) this.#endDrag(tree);
+  cancelGesture(): boolean {
+    if (this.#drag) this.#endDrag();
     else if (this.#capturedId !== null) {
-      const captured = tree.findNode(this.#capturedId);
+      const captured = this.#captured;
       this.#release();
       captured?.onPointerCancel?.();
     } else return false;
     return true;
   }
 
+  /** Follows the captured node through rebuilds; when it left the tree its gesture is cancelled. */
+  #followCapture(): void {
+    if (this.#capturedId === null) return;
+    const node = this.tree.findNode(this.#capturedId);
+    if (node) this.#captured = node;
+    else this.cancelGesture();
+  }
+
   #release(): void {
     this.#capturedId = null;
+    this.#captured = undefined;
     this.#activeId = null;
     this.#press = null;
     if (this.#locked) {
@@ -729,22 +817,23 @@ export class UiInteractionController {
     }
   }
 
-  #handlePointer(tree: UiTree, e: PointerEvent): boolean {
+  #handlePointer(e: PointerEvent): boolean {
     // Alt held through a press, such as for an orbit, is no Shortcut of its own.
     if (e.phase === "down") this.#altAlone = false;
-    if (e.x !== this.#pointerX || e.y !== this.#pointerY) this.#lastMoveAt = this.now();
+    if (e.x !== this.#pointerX || e.y !== this.#pointerY) this.#lastMoveAt = this.#now();
     this.#lastX = this.#pointerX;
     this.#lastY = this.#pointerY;
     this.#pointerX = e.x;
     this.#pointerY = e.y;
 
+    if (e.phase === "cancel") return this.#cancelPointer();
     const scrollbar = this.#scrollbarDrag;
     if (scrollbar) {
       if (e.phase === "move" && e.buttons !== 0) scrollbar(e.x, e.y);
       else this.#scrollbarDrag = undefined;
       return true;
     }
-    if (this.#drag) return this.#dragPointer(tree, e);
+    if (this.#drag) return this.#dragPointer(e);
     if (this.#capturedId !== null) {
       const held = this.#press ? (BUTTON_BITS[this.#press.button] ?? 0) : 0;
       // A press of the held button again, or one without it, means its release never came.
@@ -752,38 +841,49 @@ export class UiInteractionController {
         e.phase === "down" && (e.button === this.#press?.button || (e.buttons & held) === 0);
       if ((e.phase === "move" && e.buttons === 0) || again) {
         // Released outside the window, such as after a window manager drag took over.
-        this.#letGo(tree);
-      } else return this.#capturedPointer(tree, e);
+        this.#letGo();
+      } else return this.#capturedPointer(e);
     }
 
-    if (e.phase === "down") return this.#down(tree, e);
-    this.#checkSafe(tree, e.x, e.y);
-    const path = this.#hover(tree, e.x, e.y);
+    if (e.phase === "down") return this.#down(e);
+    this.#checkSafe(e.x, e.y);
+    const path = this.#hover(e.x, e.y);
     this.#setCursor(this.#cursorFor(path));
     if (e.phase === "move") {
-      this.#setTooltipCandidate(
-        e.buttons === 0 ? (tree.hitTestTooltip(e.x, e.y)?.id ?? null) : null,
-      );
+      this.#setTooltipCandidate(e.buttons === 0 ? this.#tooltipOn(path) : null);
       this.#bubble(path, (n) => n.onPointerMove, e, 0);
-    } else if (e.phase === "cancel") {
-      this.#hovered = new Set();
-      this.#hoveredId = null;
-      this.#setTooltipCandidate(null);
-      this.#setCursor("default");
     }
     return path.length > 0;
   }
 
-  #down(tree: UiTree, e: PointerEvent): boolean {
+  /**
+   * The pointer is gone, such as off a world panel: a gesture ends as its release would, without a
+   * click or a drop, and the pointer leaves the hover path.
+   */
+  #cancelPointer(): boolean {
+    const used = this.holdsPointer || this.#hovered.size > 0;
+    this.#scrollbarDrag = undefined;
+    if (this.#drag) this.#endDrag();
+    this.#endCapture();
+    this.#setHover([]);
+    this.#safe = null;
+    this.#intents.clear();
+    this.#setTooltipCandidate(null);
+    this.#setCursor("default");
+    this.#pointerX = this.#pointerY = Number.NaN;
+    return used;
+  }
+
+  #down(e: PointerEvent): boolean {
     this.#modality = "pointer";
-    this.#setTooltipCandidate(tree.hitTestTooltip(e.x, e.y)?.id ?? null);
+    let path = this.#hover(e.x, e.y);
+    this.#setTooltipCandidate(this.#tooltipOn(path));
     this.#hideTooltip("suppress");
     if (e.button === 0) {
-      this.#scrollbarDrag = tree.pressScrollbar(e.x, e.y);
+      this.#scrollbarDrag = this.tree.pressScrollbar(e.x, e.y);
       if (this.#scrollbarDrag) return true;
     }
-    let path = this.#hover(tree, e.x, e.y);
-    const overlays = this.#overlays(tree);
+    const overlays = this.#overlays();
     const target = path[0];
     if (overlays.length > 0 && !(target && rootOf(target).layer !== "base")) {
       for (const o of [...overlays].reverse()) o.node.portal?.onDismiss?.("outside");
@@ -792,10 +892,10 @@ export class UiInteractionController {
     }
     let pressed = this.#pressable(path);
     if (e.button !== 0 && pressed?.node.primaryButtonOnly) {
-      pressed = tree.hitTest(e.x, e.y, (n) => !n.primaryButtonOnly && isUiInteractive(n));
+      pressed = this.#pick(e.x, e.y, (n) => !n.primaryButtonOnly && isUiInteractive(n));
       path = chain(pressed);
     }
-    const now = this.now();
+    const now = this.#now();
     const last = this.#lastClick;
     const clickCount =
       last &&
@@ -810,11 +910,11 @@ export class UiInteractionController {
     if (focusable) {
       const selectAll =
         focusable.id !== this.#focusedId && focusable.node.textInput?.selectOnFocus === true;
-      this.#setFocus(tree, focusable, "pointer");
+      this.#setFocus(focusable, "pointer");
       if (!selectAll) this.#text?.press(e.x, e.y, (e.modifiers & SHIFT) !== 0, clickCount);
     } else {
       const panel = path.find((n) => n.node.panel !== undefined);
-      this.#setFocus(tree, panel ? (this.#panelTarget(tree, panel) ?? null) : null, "pointer");
+      this.#setFocus(panel ? (this.#panelTarget(panel) ?? null) : null, "pointer");
     }
 
     if (pressed) {
@@ -829,28 +929,28 @@ export class UiInteractionController {
         moved: false,
       };
       this.#activeId = pressed.id;
-      this.#capturedId = pressed.id;
+      this.#capture(pressed.id, false);
     } else this.#press = null;
     this.#bubble(path, (n) => n.onPointerDown, e, clickCount);
     return path.length > 0;
   }
 
-  #capturedPointer(tree: UiTree, e: PointerEvent): boolean {
+  #capturedPointer(e: PointerEvent): boolean {
     const press = this.#press;
     const capId = this.#capturedId as string;
-    const captured = tree.findLayout(capId);
+    const captured = this.tree.findLayout(capId);
     if (e.phase === "move") {
       this.#setTooltipCandidate(null);
       // A Host that refused the lock sends no dx; the pointer position still moves.
       const dx = this.#locked && e.dx !== undefined ? e.dx : e.x - this.#lastX;
       const dy = this.#locked && e.dy !== undefined ? e.dy : e.y - this.#lastY;
       if (press && !press.moved) {
-        const threshold = tree.motion.tokens.drag.threshold;
+        const threshold = this.tree.motion.tokens.drag.threshold;
         if (Math.hypot(e.x - press.startX, e.y - press.startY) > threshold) {
           press.moved = true;
           this.#hideTooltip("suppress");
           if (press.dragSource && press.button === 0 && !this.#locked) {
-            return this.#startDrag(tree, press.dragSource, e);
+            return this.#startDrag(press.dragSource, e);
           }
         }
       }
@@ -880,11 +980,11 @@ export class UiInteractionController {
     }
     this.#release();
     if (captured) captured.node.onPointerUp?.(this.#pointerEvent(captured, capId, e, 0, () => {}));
-    const path = this.#hover(tree, e.x, e.y);
+    const path = this.#hover(e.x, e.y);
     this.#setCursor(this.#cursorFor(path));
-    if (e.phase === "up" && press && !press.moved && path.some((n) => n.id === press.id)) {
-      const node = tree.findNode(press.id);
-      const entry = tree.findLayout(press.id) as LaidOutUiNode;
+    if (press && !press.moved && path.some((n) => n.id === press.id)) {
+      const node = this.tree.findNode(press.id);
+      const entry = this.tree.findLayout(press.id) as LaidOutUiNode;
       const ev = this.#pointerEvent(entry, press.targetId, e, press.clickCount, () => {});
       if (e.button === 2) {
         // A right click opens the context menu of the nearest node that has one.
@@ -899,22 +999,22 @@ export class UiInteractionController {
   // ---- Drag and drop ----
 
   /** Builds the shown drag preview again, such as once the Theme changed during the drag. */
-  refreshDragPreview(tree: UiTree): void {
+  refreshDragPreview(): void {
     const drag = this.#drag;
     if (drag && !drag.hidePreview)
-      tree.setDragPreview(drag.preview(), [this.#pointerX, this.#pointerY]);
+      this.tree.setDragPreview(drag.preview(), [this.#pointerX, this.#pointerY]);
   }
 
   /**
    * Asks the drop targets under a resting drag again, such as once one learned what is under the
    * pointer after it stopped.
    */
-  retarget(tree: UiTree): void {
-    if (this.#drag) this.#dragOver(tree, this.#pointerX, this.#pointerY);
+  retarget(): void {
+    if (this.#drag) this.#dragOver(this.#pointerX, this.#pointerY);
   }
 
-  #startDrag(tree: UiTree, sourceId: string, e: PointerEvent): boolean {
-    const source = tree.findNode(sourceId);
+  #startDrag(sourceId: string, e: PointerEvent): boolean {
+    const source = this.tree.findNode(sourceId);
     const spec = source?.drag;
     if (!spec) return true;
     const payload = spec.payload();
@@ -929,14 +1029,14 @@ export class UiInteractionController {
       hidePreview: false,
     };
     this.#hideTooltip("suppress");
-    this.#dragOver(tree, e.x, e.y);
+    this.#dragOver(e.x, e.y);
     return true;
   }
 
   /** Finds the nearest accepting node under `(x, y)` and updates the target and preview. */
-  #dragOver(tree: UiTree, x: number, y: number): void {
+  #dragOver(x: number, y: number): void {
     const drag = this.#drag as Drag;
-    const path = this.#hover(tree, x, y);
+    const path = this.#hover(x, y);
     let target: Nullable<string> = null;
     let effect: Optional<UiDropEffect>;
     let feedback: Optional<JsonValue>;
@@ -955,41 +1055,41 @@ export class UiInteractionController {
       JSON.stringify(feedback) !== JSON.stringify(drag.feedback);
     Object.assign(drag, { targetId: target, effect, feedback, hidePreview });
     // A target draws its feedback in its build.
-    if (changed) tree.invalidate();
-    tree.setDragPreview(hidePreview ? null : drag.preview(), [x, y]);
+    if (changed) this.tree.invalidate();
+    this.tree.setDragPreview(hidePreview ? null : drag.preview(), [x, y]);
     this.#setCursor(target === null ? "not-allowed" : "default");
   }
 
-  #dragPointer(tree: UiTree, e: PointerEvent): boolean {
+  #dragPointer(e: PointerEvent): boolean {
     const drag = this.#drag as Drag;
     if (e.phase === "move" && e.buttons !== 0) {
-      this.#dragOver(tree, e.x, e.y);
+      this.#dragOver(e.x, e.y);
       return true;
     }
     if (e.phase === "up" || (e.phase === "move" && e.buttons === 0)) {
-      const node = drag.targetId === null ? undefined : tree.findNode(drag.targetId);
-      this.#endDrag(tree);
+      const node = drag.targetId === null ? undefined : this.tree.findNode(drag.targetId);
+      this.#endDrag();
       if (node?.drop && drag.effect) node.drop.onDrop(drag.payload, [e.x, e.y], drag.effect);
-    } else if (e.phase === "cancel") this.#endDrag(tree);
+    }
     return true;
   }
 
-  #endDrag(tree: UiTree): void {
+  #endDrag(): void {
     this.#drag = null;
-    tree.setDragPreview(null);
-    tree.invalidate();
-    const path = this.#hover(tree, this.#pointerX, this.#pointerY);
+    this.tree.setDragPreview(null);
+    this.tree.invalidate();
+    const path = this.#hover(this.#pointerX, this.#pointerY);
     this.#setCursor(this.#cursorFor(path));
   }
 
-  #dropFiles(tree: UiTree, x: number, y: number, paths: readonly string[]): boolean {
+  #dropFiles(x: number, y: number, paths: readonly string[]): boolean {
     const name = paths[0]?.split(/[\\/]/).pop() ?? "";
     const payload: UiDragPayload = {
       kind: "files",
       data: { paths: [...paths] },
       label: paths.length > 1 ? `${name} +${paths.length - 1}` : name,
     };
-    for (const e of chain(tree.pick(x, y))) {
+    for (const e of chain(this.pick(x, y))) {
       const answer = e.node.drop?.accept(payload, [x, y]);
       if (answer === undefined) continue;
       e.node.drop?.onDrop(payload, [x, y], typeof answer === "string" ? answer : answer.effect);
@@ -1001,16 +1101,16 @@ export class UiInteractionController {
   // ---- Window focus ----
 
   /** The window lost the system focus: overlays close, a drag ends, a capture lets go. */
-  #blurWindow(tree: UiTree): void {
-    for (const o of [...this.#overlays(tree)].reverse()) o.node.portal?.onDismiss?.("blur");
-    if (this.#drag) this.#endDrag(tree);
+  #blurWindow(): void {
+    for (const o of [...this.#overlays()].reverse()) o.node.portal?.onDismiss?.("blur");
+    if (this.#drag) this.#endDrag();
     this.#scrollbarDrag = undefined;
-    this.#letGo(tree);
+    this.#letGo();
   }
 
   /** Ends a captured gesture where the pointer last was, as its release would, without a click. */
-  #letGo(tree: UiTree): void {
-    const captured = this.#capturedId === null ? undefined : tree.findLayout(this.#capturedId);
+  #endCapture(): void {
+    const captured = this.#capturedId === null ? undefined : this.tree.findLayout(this.#capturedId);
     const press = this.#press;
     this.#release();
     if (captured) {
@@ -1027,6 +1127,11 @@ export class UiInteractionController {
         capture: () => {},
       });
     }
+  }
+
+  /** Ends a captured gesture and forgets the held keys, tooltip and hover intents. */
+  #letGo(): void {
+    this.#endCapture();
     this.#pressedKeys.clear();
     this.#hideTooltip("dismiss");
     this.#tooltipCandidate = null;
@@ -1036,67 +1141,66 @@ export class UiInteractionController {
   }
 
   /** The open overlay-layer Portals that can be dismissed, oldest first. */
-  #overlays(tree: UiTree): LaidOutUiNode[] {
-    return tree.paintList.filter(
+  #overlays(): LaidOutUiNode[] {
+    return this.tree.paintList.filter(
       (e) =>
         e.parent === null &&
         e.layer === "overlay" &&
         e.node.portal?.onDismiss !== undefined &&
-        !tree.motion.leaving(e.id),
+        !this.tree.motion.leaving(e.id),
     );
   }
 
   // ---- Focus ----
 
   /** The Panel `entry` is in: a Portal's is that of the node that opened it, or of its owner. */
-  #panelOf(tree: UiTree, entry: LaidOutUiNode): Nullable<string> {
+  #panelOf(entry: LaidOutUiNode): Nullable<string> {
     for (const e of chain(entry)) if (e.node.panel !== undefined) return e.node.panel;
     const root = rootOf(entry);
     if (root.layer === "base") return null;
     const opener = this.#openers.get(root.id);
-    const from = opener === undefined ? undefined : tree.findLayout(opener);
-    if (from) return this.#panelOf(tree, from);
+    const from = opener === undefined ? undefined : this.tree.findLayout(opener);
+    if (from) return this.#panelOf(from);
     // A Portal's id starts with the id of the node it was built under.
     for (let id = root.id; id.includes("/"); ) {
       id = id.slice(0, id.lastIndexOf("/"));
-      const owner = tree.findLayout(id);
-      if (owner) return this.#panelOf(tree, owner);
+      const owner = this.tree.findLayout(id);
+      if (owner) return this.#panelOf(owner);
     }
     return null;
   }
 
   /** What a Panel focuses when entered: its last focus, its default, or its first Tab stop. */
-  #panelTarget(tree: UiTree, panel: LaidOutUiNode): Optional<LaidOutUiNode> {
+  #panelTarget(panel: LaidOutUiNode): Optional<LaidOutUiNode> {
     const id = panel.node.panel as string;
     const remembered = this.#panelFocus.get(id);
-    const last = remembered === undefined ? undefined : tree.findLayout(remembered);
+    const last = remembered === undefined ? undefined : this.tree.findLayout(remembered);
     if (last && isUiFocusable(last.node)) return last;
-    const inside = tree.paintList.filter((e) => chain(e).includes(panel));
+    const inside = this.tree.paintList.filter((e) => chain(e).includes(panel));
     return (
-      inside.find((e) => e.node.defaultFocus && isUiFocusable(e.node)) ??
-      this.#tabStops(tree, panel)[0]
+      inside.find((e) => e.node.defaultFocus && isUiFocusable(e.node)) ?? this.#tabStops(panel)[0]
     );
   }
 
-  #setFocus(tree: UiTree, next: Nullable<LaidOutUiNode>, modality: UiInputModality): void {
+  #setFocus(next: Nullable<LaidOutUiNode>, modality: UiInputModality): void {
     this.#modality = modality;
     const nextId = next?.id ?? null;
     if (nextId === this.#focusedId) return;
     const from = this.#focusedId;
-    const prev = from === null ? undefined : tree.findLayout(from);
-    this.#leave(tree);
+    const prev = from === null ? undefined : this.tree.findLayout(from);
+    this.#leave();
     if (next) {
       const root = rootOf(next);
       if (root.layer !== "base" && from !== null && (!prev || rootOf(prev) !== root)) {
         if (!this.#openers.has(root.id)) this.#openers.set(root.id, from);
       }
-      const panel = this.#panelOf(tree, next);
+      const panel = this.#panelOf(next);
       if (panel !== null && root.layer === "base") this.#panelFocus.set(panel, next.id);
       const composite = this.#compositeOf(next);
       if (composite) this.#roving.set(composite.id, next.id);
     }
     this.#focusedId = nextId;
-    if (next) this.#enterText(tree, next);
+    if (next) this.#enterText(next);
     next?.node.onFocus?.();
     if (next && modality === "keyboard") {
       const tip = chain(next).find((e) => e.node.tooltip !== undefined);
@@ -1106,9 +1210,14 @@ export class UiInteractionController {
   }
 
   /** Starts the text session of `focused`, when it is a text field; Tabbing in selects it all. */
-  #enterText(tree: UiTree, focused: LaidOutUiNode): void {
+  #enterText(focused: LaidOutUiNode): void {
     if (!focused.node.textInput) return;
-    this.#text = new UiTextSession(tree, focused, this.#textHost, this.#modality === "keyboard");
+    this.#text = new UiTextSession(
+      this.tree,
+      focused,
+      this.#textHost,
+      this.#modality === "keyboard",
+    );
   }
 
   /** Ends the focus's text session, when it has one. */
@@ -1118,62 +1227,63 @@ export class UiInteractionController {
   }
 
   /** The one way out of the focused node, still in the tree or not. */
-  #leave(tree: UiTree): void {
+  #leave(): void {
     const id = this.#focusedId;
     if (id === null) return;
     this.#leaveText();
     this.#focusedId = null;
-    tree.findNode(id)?.onBlur?.();
+    this.tree.findNode(id)?.onBlur?.();
     // Where an `onBlur` moves the focus, the move it was called for leaves too.
-    this.#leave(tree);
+    this.#leave();
   }
 
   /** After a new layout: a Portal that closed hands the focus back; `autoFocus` nodes take it. */
-  #afterLayout(tree: UiTree): void {
-    const closing = (portal: string) => !tree.findLayout(portal) || tree.motion.leaving(portal);
+  #afterLayout(): void {
+    const closing = (portal: string) =>
+      !this.tree.findLayout(portal) || this.tree.motion.leaving(portal);
     // Innermost first, over a copy: handing the focus back records openers again.
     for (const [portal, opener] of [...this.#openers].reverse()) {
       if (!closing(portal)) continue;
       this.#openers.delete(portal);
-      const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-      let back = tree.findLayout(opener) ?? standIn(tree, opener);
+      const focused = this.#focusedId === null ? undefined : this.tree.findLayout(this.#focusedId);
+      let back = this.tree.findLayout(opener) ?? standIn(this.tree, opener);
       // An opener in a Portal closing too hands the focus on to that Portal's opener.
       const passed = new Set<string>();
       for (let root = back && rootOf(back); root && root.layer !== "base" && closing(root.id); ) {
         if (passed.has(root.id)) break;
         passed.add(root.id);
         const next = this.#openers.get(root.id);
-        back = next === undefined ? undefined : tree.findLayout(next);
+        back = next === undefined ? undefined : this.tree.findLayout(next);
         root = back && rootOf(back);
       }
       if (back && (!focused || rootOf(focused).id === portal)) {
-        this.#setFocus(tree, back, this.#modality);
+        this.#setFocus(back, this.#modality);
       }
     }
-    const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    if (!focused) this.#leave(tree);
+    const focused = this.#focusedId === null ? undefined : this.tree.findLayout(this.#focusedId);
+    if (!focused) this.#leave();
     else if (!focused.node.textInput) this.#leaveText();
     else if (this.#text) this.#text.placeIme(true);
-    else this.#enterText(tree, focused);
+    else this.#enterText(focused);
     const seen = new Set<string>();
-    for (const e of tree.paintList) {
+    for (const e of this.tree.paintList) {
       if (!e.node.autoFocus) continue;
       seen.add(e.id);
-      if (!this.#autoFocusSeen.has(e.id)) this.#setFocus(tree, e, this.#modality);
+      if (!this.#autoFocusSeen.has(e.id)) this.#setFocus(e, this.#modality);
     }
     this.#autoFocusSeen = seen;
     const pending = this.#pendingIndex;
     if (pending) {
-      const list = tree.findLayout(pending.list);
+      const list = this.tree.findLayout(pending.list);
       const row =
-        list && this.#items(tree, list).find((e) => tree.virtualIndexOf(e.id) === pending.index);
+        list && this.#items(list).find((e) => this.tree.virtualIndexOf(e.id) === pending.index);
       if (row) {
         this.#pendingIndex = null;
-        this.#setFocus(tree, row, "keyboard");
+        this.#setFocus(row, "keyboard");
       }
     }
     if (this.#capturedId === null && this.#drag === null && this.#hovered.size > 0) {
-      this.#hover(tree, this.#pointerX, this.#pointerY);
+      this.#hover(this.#pointerX, this.#pointerY);
     }
   }
 
@@ -1186,8 +1296,8 @@ export class UiInteractionController {
   }
 
   /** The items arrow keys move between in `composite`, in tree order. */
-  #items(tree: UiTree, composite: LaidOutUiNode): LaidOutUiNode[] {
-    return tree.paintList.filter(
+  #items(composite: LaidOutUiNode): LaidOutUiNode[] {
+    return this.tree.paintList.filter(
       (e) =>
         e !== composite &&
         this.#compositeOf(e) === composite &&
@@ -1196,16 +1306,16 @@ export class UiInteractionController {
     );
   }
 
-  /** Where Tab and the Panel's default stop: a Panel, an overlay or the whole base tree. */
+  /** Where Tab and the Panel's default stop: a Panel, an overlay or the whole base this.tree. */
   #scopeOf(entry: LaidOutUiNode): LaidOutUiNode {
     for (const e of chain(entry)) if (e.node.panel !== undefined || e.parent === null) return e;
     return entry;
   }
 
-  #tabStops(tree: UiTree, scope: LaidOutUiNode): LaidOutUiNode[] {
+  #tabStops(scope: LaidOutUiNode): LaidOutUiNode[] {
     const stops: LaidOutUiNode[] = [];
     const taken = new Set<LaidOutUiNode>();
-    for (const e of tree.paintList) {
+    for (const e of this.tree.paintList) {
       if (!isUiFocusable(e.node) || this.#scopeOf(e) !== scope) continue;
       const composite = this.#compositeOf(e);
       if (!composite) {
@@ -1214,7 +1324,7 @@ export class UiInteractionController {
       }
       if (taken.has(composite)) continue;
       taken.add(composite);
-      const items = this.#items(tree, composite).filter((i) => isUiFocusable(i.node));
+      const items = this.#items(composite).filter((i) => isUiFocusable(i.node));
       const remembered = this.#roving.get(composite.id);
       const stop =
         items.find((i) => i.id === remembered) ??
@@ -1225,14 +1335,14 @@ export class UiInteractionController {
     return stops;
   }
 
-  #tab(tree: UiTree, back: boolean): boolean {
-    const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
-    const modal = [...tree.paintList]
+  #tab(back: boolean): boolean {
+    const focused = this.#focusedId === null ? undefined : this.tree.findLayout(this.#focusedId);
+    const modal = [...this.tree.paintList]
       .reverse()
       .find((e) => e.parent === null && e.node.portal?.modal);
-    const scope = focused ? this.#scopeOf(focused) : (modal ?? tree.paintList[0]);
+    const scope = focused ? this.#scopeOf(focused) : (modal ?? this.tree.paintList[0]);
     if (!scope) return false;
-    const stops = this.#tabStops(tree, scope);
+    const stops = this.#tabStops(scope);
     if (stops.length === 0) return false;
     let at = focused ? stops.findIndex((s) => s.id === focused.id) : -1;
     if (at === -1 && focused) {
@@ -1253,23 +1363,24 @@ export class UiInteractionController {
       }
       next = (next + stops.length) % stops.length;
     }
-    this.#setFocus(tree, stops[next] as LaidOutUiNode, "keyboard");
+    this.#setFocus(stops[next] as LaidOutUiNode, "keyboard");
     return true;
   }
 
-  #cyclePanels(tree: UiTree, back: boolean): boolean {
-    const panels = tree.paintList.filter((e) => e.layer === "base" && e.node.panel !== undefined);
+  #cyclePanels(back: boolean): boolean {
+    const panels = this.tree.paintList.filter(
+      (e) => e.layer === "base" && e.node.panel !== undefined,
+    );
     if (panels.length === 0) return false;
-    const current = this.focusedPanel(tree);
+    const current = this.focusedPanel();
     const at = panels.findIndex((p) => p.node.panel === current);
     const step = back ? -1 : 1;
     for (let i = 1; i <= panels.length; i++) {
       const start = at === -1 ? (back ? 0 : -1) : at;
       const panel = panels[(start + step * i + panels.length * 2) % panels.length] as LaidOutUiNode;
-      const target =
-        this.#panelTarget(tree, panel) ?? (isUiFocusable(panel.node) ? panel : undefined);
+      const target = this.#panelTarget(panel) ?? (isUiFocusable(panel.node) ? panel : undefined);
       if (target) {
-        this.#setFocus(tree, target, "keyboard");
+        this.#setFocus(target, "keyboard");
         return true;
       }
     }
@@ -1277,12 +1388,12 @@ export class UiInteractionController {
   }
 
   /** Arrow keys, Home, End and the page keys inside the composite around the focus. */
-  #rove(tree: UiTree, focused: LaidOutUiNode, key: string): boolean {
+  #rove(focused: LaidOutUiNode, key: string): boolean {
     const own = focused.node.role && COMPOSITES[focused.node.role] ? focused : undefined;
     const composite = own ?? this.#compositeOf(focused);
     if (!composite) return false;
     const axis = COMPOSITES[composite.node.role as UiRole];
-    const items = this.#items(tree, composite);
+    const items = this.#items(composite);
     if (items.length === 0) return false;
     const virtual = composite.node.virtual;
     const at = items.indexOf(focused);
@@ -1297,7 +1408,9 @@ export class UiInteractionController {
       // Rows by index, built or not.
       const pending = this.#pendingIndex;
       const index =
-        pending?.list === composite.id ? pending.index : (tree.virtualIndexOf(focused.id) ?? 0);
+        pending?.list === composite.id
+          ? pending.index
+          : (this.tree.virtualIndexOf(focused.id) ?? 0);
       const columns = Math.max(1, items.filter((i) => i.y === focused.y).length);
       const step = axis === "grid" && (key === "ArrowDown" || key === "ArrowUp") ? columns : 1;
       const to =
@@ -1315,7 +1428,7 @@ export class UiInteractionController {
                     ? index - step
                     : undefined;
       if (to === undefined) return false;
-      this.focusIndex(tree, composite.id, to);
+      this.focusIndex(composite.id, to);
       return true;
     }
     let next: Optional<number>;
@@ -1343,20 +1456,20 @@ export class UiInteractionController {
     }
     if (next === undefined) return false;
     const item = items[next] as LaidOutUiNode;
-    this.#setFocus(tree, item, "keyboard");
-    tree.scrollIntoView(item.id, "nearest");
+    this.#setFocus(item, "keyboard");
+    this.tree.scrollIntoView(item.id, "nearest");
     return true;
   }
 
   /** Type-ahead: letters typed within `delay.keyBurst` find the next item they start. */
-  #typeAhead(tree: UiTree, focused: LaidOutUiNode, key: string): boolean {
+  #typeAhead(focused: LaidOutUiNode, key: string): boolean {
     const composite = this.#compositeOf(focused);
     if (!composite || !TYPE_AHEAD.has(composite.node.role)) return false;
-    const now = this.now();
-    if (now - this.#typedAt > tree.motion.tokens.delay.keyBurst) this.#typed = "";
+    const now = this.#now();
+    if (now - this.#typedAt > this.tree.motion.tokens.delay.keyBurst) this.#typed = "";
     this.#typedAt = now;
     this.#typed += key.toLowerCase();
-    const items = this.#items(tree, composite);
+    const items = this.#items(composite);
     const repeat = [...this.#typed].every((c) => c === this.#typed[0]);
     const prefix = repeat ? (this.#typed[0] as string) : this.#typed;
     const at = items.indexOf(focused);
@@ -1364,25 +1477,27 @@ export class UiInteractionController {
     const from = repeat ? at + 1 : at;
     for (let i = 0; i < items.length; i++) {
       const item = items[(from + i + items.length) % items.length] as LaidOutUiNode;
-      if (this.#nameOf(tree, item).toLowerCase().startsWith(prefix)) {
-        if (item !== focused) this.#setFocus(tree, item, "keyboard");
-        tree.scrollIntoView(item.id, "nearest");
+      if (this.#nameOf(item).toLowerCase().startsWith(prefix)) {
+        if (item !== focused) this.#setFocus(item, "keyboard");
+        this.tree.scrollIntoView(item.id, "nearest");
         return true;
       }
     }
     return true;
   }
 
-  #nameOf(tree: UiTree, entry: LaidOutUiNode): string {
+  #nameOf(entry: LaidOutUiNode): string {
     const own = entry.node.name ?? plain(entry.node);
     if (own !== undefined) return own;
-    const inside = tree.paintList.find((e) => e.id.startsWith(`${entry.id}/`) && plain(e.node));
+    const inside = this.tree.paintList.find(
+      (e) => e.id.startsWith(`${entry.id}/`) && plain(e.node),
+    );
     return inside ? (plain(inside.node) as string) : "";
   }
 
   // ---- Keys ----
 
-  #handleKey(tree: UiTree, pressed: KeyEvent): boolean {
+  #handleKey(pressed: KeyEvent): boolean {
     let e = pressed;
     const alt = e.code === "AltLeft" || e.code === "AltRight";
     if (e.phase === "up") {
@@ -1398,17 +1513,17 @@ export class UiInteractionController {
     this.#hideTooltip("dismiss");
     const chord = formatChord(e.key, e.code, e.modifiers);
 
-    if (e.key === "Escape" && this.cancelGesture(tree)) return true;
-    const overlays = this.#overlays(tree);
+    if (e.key === "Escape" && this.cancelGesture()) return true;
+    const overlays = this.#overlays();
     if (e.key === "Escape" && overlays.length > 0 && !this.#text?.state.imeComposing) {
       overlays[overlays.length - 1]?.node.portal?.onDismiss?.("escape");
       return true;
     }
     if (this.#text?.state.imeComposing) return false;
 
-    const focused = this.#focusedId === null ? undefined : tree.findLayout(this.#focusedId);
+    const focused = this.#focusedId === null ? undefined : this.tree.findLayout(this.#focusedId);
     const typed = this.#text?.key(e);
-    if (typed === "leave") this.#setFocus(tree, null, this.#modality);
+    if (typed === "leave") this.#setFocus(null, this.#modality);
     if (typed) return true;
 
     let stopped = false;
@@ -1428,19 +1543,19 @@ export class UiInteractionController {
       if (stopped) return true;
     }
 
-    if (this.#navigate(tree, focused, e, chord)) return true;
+    if (this.#navigate(focused, e, chord)) return true;
     // An open overlay keeps the keys from the Panels and global Shortcuts.
     if (overlays.length > 0) return true;
     const at = focused?.id ?? "";
-    const panel = focused ? this.#panelOf(tree, focused) : null;
+    const panel = focused ? this.#panelOf(focused) : null;
     if (panel !== null && this.keyRouting.panel?.(chord, panel, event(at))) return true;
     if (this.keyRouting.global?.(chord, event(at))) return true;
     return false;
   }
 
-  #navigate(tree: UiTree, focused: Optional<LaidOutUiNode>, e: KeyEvent, chord: string): boolean {
-    if (chord === "Tab" || chord === "Shift+Tab") return this.#tab(tree, chord !== "Tab");
-    if (chord === "F6" || chord === "Shift+F6") return this.#cyclePanels(tree, chord !== "F6");
+  #navigate(focused: Optional<LaidOutUiNode>, e: KeyEvent, chord: string): boolean {
+    if (chord === "Tab" || chord === "Shift+Tab") return this.#tab(chord !== "Tab");
+    if (chord === "F6" || chord === "Shift+F6") return this.#cyclePanels(chord !== "F6");
     if (!focused) return false;
     if (chord === "Shift+F10" || chord === "ContextMenu") {
       // The context menu of the nearest node that has one, below the focused node.
@@ -1465,7 +1580,7 @@ export class UiInteractionController {
     if (
       plainKey &&
       (e.key.startsWith("Arrow") || ["Home", "End", "PageUp", "PageDown"].includes(e.key)) &&
-      this.#rove(tree, focused, e.key)
+      this.#rove(focused, e.key)
     ) {
       return true;
     }
@@ -1489,8 +1604,7 @@ export class UiInteractionController {
       });
       return true;
     }
-    if (plainKey && e.key.length === 1 && e.key !== " ")
-      return this.#typeAhead(tree, focused, e.key);
+    if (plainKey && e.key.length === 1 && e.key !== " ") return this.#typeAhead(focused, e.key);
     return false;
   }
 }

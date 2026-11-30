@@ -17,11 +17,10 @@ import {
   type UiColor,
   type UiDragEvent,
   type UiDrop,
-  type UiInteractionController,
   type UiNode,
   type UiPointerEvent,
   type UiStyle,
-  type UiTree,
+  type UiSurface,
 } from "@icicle-engine/ui";
 import { type AppSession, STATS_MS } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
@@ -186,10 +185,7 @@ export interface ViewportOptions {
   /** The Selection, by Scene Id. */
   readonly selection: () => Selection;
   /** The Editor's UI, once started. */
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
   /** What a drag over cell `i` can drop there. */
@@ -1078,7 +1074,7 @@ export function createViewport(options: ViewportOptions) {
     const s = options.surface();
     const camera = gesture?.kind === "fly" ? cells[gesture.cell]?.camera : undefined;
     if (!s || !camera || !gesture) return;
-    const keys = s.controller.state.pressedKeys;
+    const keys = s.state.pressedKeys;
     const held = (...codes: string[]) => (codes.some((c) => keys.has(c)) ? 1 : 0);
     const axis = (minus: string, plus: string) => held(plus) - held(minus);
     const move: Vec3 = [axis("KeyA", "KeyD"), axis("KeyQ", "KeyE"), axis("KeyS", "KeyW")];

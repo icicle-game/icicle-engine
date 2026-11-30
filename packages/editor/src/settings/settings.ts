@@ -8,8 +8,8 @@ import {
   type ThemeEntry,
   type UiColor,
   type UiNode,
+  type UiSurface,
   type UiText,
-  type UiTree,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import { keymapConflicts, parseChord } from "../commands/keymap.ts";
@@ -46,7 +46,7 @@ export interface SettingsHost {
   /** The Language dropdown's choices, as the View menu lists them. */
   languages(): readonly MenuCommand[];
   /** The laid-out tree, which the fields measure their labels in. */
-  surface(): Optional<{ readonly tree: UiTree }>;
+  surface(): Optional<UiSurface>;
   /** A command's Shortcuts in effect, the user's or its defaults. */
   keysOf(command: EditorCommand<never>): readonly string[];
   /** Whether the user's Keymap replaces the command's Shortcuts. */

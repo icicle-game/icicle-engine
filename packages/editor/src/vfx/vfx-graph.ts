@@ -18,10 +18,9 @@ import {
   type IconSize,
   icon,
   type UiColor,
-  type UiInteractionController,
   type UiNode,
   type UiPointerEvent,
-  type UiTree,
+  type UiSurface,
   type UiVectorStroke,
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
@@ -431,10 +430,7 @@ type Gesture =
 export interface VfxGraphOptions {
   readonly main: AppSession;
   readonly fields: Fields;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   /** Runs an Editor Command, asking for its args when it has none. */
   readonly run: (id: string, source: CommandSource) => void;
   readonly status: (text: (m: Messages) => string) => void;
@@ -1028,10 +1024,10 @@ export function createVfxGraph(options: VfxGraphOptions) {
     if (e.pressedId !== e.nodeId) return;
     const s = options.surface();
     // A press shows no focus ring, whatever focused the graph before.
-    s?.controller.focus(s.tree, e.nodeId, "pointer");
+    s?.focus(e.nodeId, "pointer");
     const p = local(e);
     pointer = p;
-    const space = options.surface()?.controller.state.pressedKeys.has("Space") === true;
+    const space = options.surface()?.state.pressedKeys.has("Space") === true;
     if (
       e.button === 1 ||
       (e.button === 0 && (space || (e.modifiers & ALT && e.modifiers & SHIFT)))

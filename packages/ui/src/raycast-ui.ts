@@ -1,6 +1,4 @@
-import type { HostInput, HostInputEvent, Optional } from "@icicle-engine/core";
-import type { UiInteractionController } from "./interaction.ts";
-import type { UiTree } from "./ui-tree.ts";
+import type { Optional } from "@icicle-engine/core";
 
 /** Intersection of a world-space 3D ray with a world-space UI quad panel. */
 export interface UiRayHit {
@@ -97,58 +95,4 @@ export function raycastUiQuad(
     uv: [u, v],
     pixel: [u * textureWidth, v * textureHeight],
   };
-}
-
-export type RayUiPointerInput =
-  | {
-      readonly kind: "pointer";
-      readonly phase: "down" | "move" | "up" | "cancel";
-      readonly pointerId?: Optional<number>;
-      readonly button?: Optional<number>;
-      readonly buttons?: Optional<number>;
-      readonly modifiers?: Optional<number>;
-    }
-  | {
-      readonly kind: "wheel";
-      readonly dx: number;
-      readonly dy: number;
-      readonly modifiers?: Optional<number>;
-    };
-
-/**
- * Projects a 3D `UiRayHit` into the pixel coordinates of `tree` and dispatches the corresponding
- * pointer or wheel event into `controller`.
- */
-export function forwardRayPointerToUi(
-  hit: UiRayHit,
-  tree: UiTree,
-  controller: UiInteractionController,
-  input: RayUiPointerInput,
-  hostInput?: HostInput,
-): boolean {
-  const x = hit.uv[0] * tree.width;
-  const y = hit.uv[1] * tree.height;
-  const event: HostInputEvent =
-    input.kind === "pointer"
-      ? {
-          kind: "pointer",
-          window: controller.windowId,
-          phase: input.phase,
-          pointerId: input.pointerId ?? 1,
-          x,
-          y,
-          button: input.button ?? 0,
-          buttons: input.buttons ?? 0,
-          modifiers: input.modifiers ?? 0,
-        }
-      : {
-          kind: "wheel",
-          window: controller.windowId,
-          x,
-          y,
-          dx: input.dx,
-          dy: input.dy,
-          modifiers: input.modifiers ?? 0,
-        };
-  return controller.dispatchEvent(tree, event, hostInput);
 }

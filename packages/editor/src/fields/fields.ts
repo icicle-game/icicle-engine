@@ -19,8 +19,8 @@ import {
   type UiNode,
   type UiPointerEvent,
   type UiStyle,
+  type UiSurface,
   type UiText,
-  type UiTree,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import { verbatim } from "../i18n/pseudo.ts";
@@ -151,7 +151,7 @@ const same = <T>(a: T | Mixed, b: Optional<T>): boolean =>
 export function createFields(options: {
   readonly rebuild: () => void;
   /** The laid-out tree, for where a press lands on a track. */
-  readonly surface: () => Optional<{ readonly tree: UiTree }>;
+  readonly surface: () => Optional<UiSurface>;
   /** Hears the name of a field whose text could not be read when the focus left it, so it was dropped. */
   readonly reverted?: Optional<(name: string) => void>;
   /** The width of the label column, 100 by default. */

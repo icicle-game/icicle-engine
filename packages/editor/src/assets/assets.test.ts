@@ -378,7 +378,7 @@ test("a tile drags its Asset out: a model as its Scene, which the Viewport place
     { kind: "pointer", phase: "move", x: x + 10, y: y + 10, buttons: 1 },
   );
   const runtime = editor.world.resource(UiRuntime) as UiRuntime;
-  const drag = runtime.windowSurface("main")?.controller?.state.drag;
+  const drag = runtime.windowSurface("main")?.state.drag;
   expect(drag?.payload).toEqual({
     kind: "assets",
     data: { paths: ["models/hero.glb#scene"], kinds: ["icicle.scene"] },
@@ -430,7 +430,7 @@ test("a Material dragged onto an object in the Viewport outlines it, and the dro
   );
   // The pick under a pointer at rest decides the drop, with no further move.
   const runtime = editor.world.resource(UiRuntime) as UiRuntime;
-  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).not.toBeNull();
+  expect(runtime.windowSurface("main")?.state.drag?.targetId).not.toBeNull();
   const outline = () =>
     of("render.set_highlight")
       .filter((p) => p.layer === "drop")
@@ -520,7 +520,7 @@ test("a Material dragged onto part of a Scene Instance is refused with the reaso
   );
   await input({ kind: "pointer", phase: "move", x: to.x + 1, y: to.y, buttons: 1 });
   const runtime = editor.world.resource(UiRuntime) as UiRuntime;
-  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).toBeNull();
+  expect(runtime.windowSurface("main")?.state.drag?.targetId).toBeNull();
   expect((await state()).status).toBe(
     "Can't apply a material to part of a scene instance: its scene rebuilds it on reload.",
   );
@@ -816,7 +816,7 @@ test("a folder tile drags into another folder with what it holds, undoably, and 
     { kind: "pointer", phase: "move", x: from.rect.x + 30, y: from.rect.y + 10, buttons: 1 },
   );
   const runtime = editor.world.resource(UiRuntime) as UiRuntime;
-  expect(runtime.windowSurface("main")?.controller?.state.drag?.targetId).toBeNull();
+  expect(runtime.windowSurface("main")?.state.drag?.targetId).toBeNull();
   await input({ kind: "pointer", phase: "cancel", x: from.rect.x + 30, y: from.rect.y + 10 });
 
   await dragTile(input, await item("materials"), await item("models"));

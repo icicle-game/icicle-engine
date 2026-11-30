@@ -3,8 +3,8 @@ import {
   builtinTheme,
   resolveDesignTokens,
   type ThemeDefinition,
-  UiInteractionController,
   type UiNode,
+  UiSurface,
   UiTree,
 } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
@@ -27,9 +27,9 @@ function setup(overlay: UiNode) {
   const tree = new UiTree({ key: "root", children: [box("opener", 10, 10), overlay] }, 400, 300);
   const engine = {} as never;
   tree.layout(engine);
-  const ctrl = new UiInteractionController("main", { now: () => 0 });
+  const surface = new UiSurface(tree, { now: () => 0 });
   const send = (e: Partial<HostInputEvent> & Pick<HostInputEvent, "kind">) => {
-    ctrl.dispatchEvent(tree, { window: "main", ...e } as HostInputEvent, undefined as never);
+    surface.dispatch({ window: "main", ...e } as HostInputEvent, undefined as never);
     tree.layout(engine);
   };
   const press = (x: number, y: number) => {
@@ -39,12 +39,12 @@ function setup(overlay: UiNode) {
   };
   const key = (k: string) =>
     send({ kind: "key", phase: "down", key: k, code: k, repeat: false, modifiers: 0 } as never);
-  return { tree, ctrl, press, key };
+  return { tree, surface, press, key };
 }
 
 test("a popover sits below its anchor; Esc closes it reverting, a press outside keeps its edits", () => {
   const closed: boolean[] = [];
-  const { tree, press, key, ctrl } = setup(
+  const { tree, press, key, surface } = setup(
     popover(
       { t },
       {
@@ -56,7 +56,7 @@ test("a popover sits below its anchor; Esc closes it reverting, a press outside 
     ),
   );
   expect(tree.findKey("pop")).toMatchObject({ x: 10, y: 34 });
-  ctrl.focus(tree, "root/pop/field");
+  surface.focus("root/pop/field");
   key("Escape");
   press(300, 250);
   expect(closed).toEqual([true, false]);
@@ -76,11 +76,11 @@ test("a modal centers over a scrim; Esc cancels, Enter confirms, and the scrim c
         children: [box("ok", 0, 0, { style: { width: 120, height: 60 } })],
       },
     );
-  const { tree, press, key, ctrl } = setup(spec(false));
+  const { tree, press, key, surface } = setup(spec(false));
   expect(tree.findKey("dialog")).toMatchObject({ x: 140, y: 120, width: 120, height: 60 });
   press(20, 20);
   press(150, 130);
-  ctrl.focus(tree, "root/modal/dialog/ok");
+  surface.focus("root/modal/dialog/ok");
   key("Enter");
   key("Escape");
   expect(log).toEqual(["confirm", "cancel"]);

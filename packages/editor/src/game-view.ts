@@ -1,5 +1,5 @@
 import { type Optional, schema } from "@icicle-engine/core";
-import { icon, type UiInteractionController, type UiNode, type UiTree } from "@icicle-engine/ui";
+import { icon, type UiNode, type UiSurface } from "@icicle-engine/ui";
 import { type AppSession, STATS_MS } from "./app-session.ts";
 import type { BuildContext } from "./build-context.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
@@ -63,10 +63,7 @@ export interface GameViewOptions {
   readonly play: () => PlayState;
   readonly main: AppSession;
   readonly game: AppSession;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly rebuild: () => void;
 }
 

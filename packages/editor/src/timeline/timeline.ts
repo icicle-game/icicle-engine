@@ -12,10 +12,9 @@ import {
   type IconName,
   icon,
   type UiDragEvent,
-  type UiInteractionController,
   type UiNode,
   type UiPointerEvent,
-  type UiTree,
+  type UiSurface,
   type UiWheelEvent,
   virtualList,
 } from "@icicle-engine/ui";
@@ -63,10 +62,7 @@ export interface TimelineOptions {
   readonly selection: () => Selection;
   /** Whether the edited App's Game is playing, when there is no pose preview. */
   readonly playing: () => boolean;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly toast: (toast: Toast) => void;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
@@ -887,7 +883,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   function tracks(ctx: BuildContext): UiNode {
     const { t, msg } = ctx;
     const s = surface();
-    const focused = s !== undefined && s.controller.focusedPanel(s.tree) === "timeline";
+    const focused = s !== undefined && s.focusedPanel() === "timeline";
     const lane = laneOrigin();
     const width = lane?.width ?? 0;
     const count = document?.doc?.channels.length ?? 0;

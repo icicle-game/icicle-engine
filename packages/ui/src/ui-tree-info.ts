@@ -1,5 +1,5 @@
 import type { Nullable, Optional } from "@icicle-engine/core";
-import type { UiInteractionController } from "./interaction.ts";
+import type { UiSurface } from "./ui-surface.ts";
 import {
   isUiFocusable,
   isUiInteractive,
@@ -7,7 +7,6 @@ import {
   type UiLayer,
   type UiRole,
   type UiTooltip,
-  type UiTree,
 } from "./ui-tree.ts";
 
 export type UiNodeState =
@@ -71,11 +70,9 @@ function nameOf(entry: LaidOutUiNode): Optional<string> {
  * when given and `depth` levels deep when given.
  */
 export function describeUiTree(
-  tree: UiTree,
-  controller: Optional<UiInteractionController>,
+  { tree, state: input }: UiSurface,
   options: { readonly root?: Optional<string>; readonly depth?: Optional<number> } = {},
 ): Nullable<readonly UiNodeInfo[]> {
-  const input = controller?.state;
   const children = new Map<Nullable<LaidOutUiNode>, LaidOutUiNode[]>();
   for (const e of tree.paintList) {
     const list = children.get(e.parent) ?? [];

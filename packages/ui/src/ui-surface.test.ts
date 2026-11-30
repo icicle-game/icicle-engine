@@ -1,15 +1,10 @@
 import { createHostInputQueue, type HostInput, type HostInputEvent } from "@icicle-engine/core";
 import { describe, expect, test, vi } from "vitest";
-import { UiInteractionController } from "./interaction.ts";
+import { UiSurface } from "./ui-surface.ts";
 import { type LaidOutUiNode, type UiNode, UiTree } from "./ui-tree.ts";
 
-function dispatch(
-  ctrl: UiInteractionController,
-  tree: UiTree,
-  events: readonly HostInputEvent[],
-  host?: HostInput,
-): void {
-  for (const e of events) ctrl.dispatchEvent(tree, e, host);
+function dispatch(surface: UiSurface, events: readonly HostInputEvent[], host?: HostInput): void {
+  for (const e of events) surface.dispatch(e, host);
 }
 
 describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
@@ -48,15 +43,15 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
 
     const tree = new UiTree(root, 200, 200);
     tree.layout();
+    const surface = new UiSurface(tree);
 
     // Inside clipBox (x=70, y=30) hits clippedBtn; outside clipBox (x=95, y=30) misses!
-    expect(tree.hitTest(70, 30)?.key).toBe("clippedBtn");
-    expect(tree.hitTest(95, 30)).toBeUndefined();
+    expect(surface.pick(70, 30)?.key).toBe("clippedBtn");
+    expect(surface.pick(95, 30)).toBeUndefined();
     // Overlap of lowZ (10..70) and highZ (30..90) at x=45 hits highZ.
-    expect(tree.hitTest(45, 115)?.key).toBe("highZ");
-    expect(tree.hitTest(15, 115)?.key).toBe("lowZ");
+    expect(surface.pick(45, 115)?.key).toBe("highZ");
+    expect(surface.pick(15, 115)?.key).toBe("lowZ");
 
-    const ctrl = new UiInteractionController("main");
     const down: HostInputEvent = {
       kind: "pointer",
       window: "main",
@@ -69,7 +64,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       modifiers: 0,
     };
     const up: HostInputEvent = { ...down, phase: "up", buttons: 0 };
-    dispatch(ctrl, tree, [down, up]);
+    dispatch(surface, [down, up]);
     expect(clicks).toEqual(["highZ"]);
   });
 
@@ -100,10 +95,9 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
 
     const tree = new UiTree(scrollPanel, 300, 200);
     tree.layout();
-    const shown = () =>
-      ctrl.displayTextFor(tree, tree.findLayout("panel/nameInput") as LaidOutUiNode);
+    const shown = () => surface.displayTextFor(tree.findLayout("panel/nameInput") as LaidOutUiNode);
     const hostInput = createHostInputQueue();
-    const ctrl = new UiInteractionController("main");
+    const surface = new UiSurface(tree);
 
     // Hover button -> cursor becomes "pointer".
     hostInput.push({
@@ -117,14 +111,13 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    dispatch(ctrl, tree, hostInput.drain(), hostInput);
-    expect(ctrl.state.hoveredId).toBe("panel/okBtn");
+    dispatch(surface, hostInput.drain(), hostInput);
+    expect(surface.state.hoveredId).toBe("panel/okBtn");
     expect(hostInput.cursors.get("main")).toBe("pointer");
 
     // Wheel over panel triggers onWheel.
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [{ kind: "wheel", window: "main", x: 250, y: 150, dx: 0, dy: 24, modifiers: 0 }],
       hostInput,
     );
@@ -132,8 +125,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
 
     // Click input -> cursor becomes "text", focusedId = "nameInput", IME state activated with box rect.
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         {
           kind: "pointer",
@@ -172,7 +164,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       hostInput,
     );
     expect(hostInput.cursors.get("main")).toBe("text");
-    expect(ctrl.state.focusedId).toBe("panel/nameInput");
+    expect(surface.state.focusedId).toBe("panel/nameInput");
     expect(hostInput.imeStates.get("main")).toMatchObject({
       rect: [20, 30, 160, 32],
       text: "hi",
@@ -181,8 +173,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
 
     // Backspace deletes 'i', then text inserts '!' -> "h!".
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         {
           kind: "key",
@@ -198,36 +189,29 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       hostInput,
     );
     expect(shown()).toBe("h!");
-    expect(ctrl.state.caret).toBe(2);
+    expect(surface.state.caret).toBe(2);
 
     // Chinese IME start -> update -> commit inserts "你好" at caret.
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         { kind: "ime", window: "main", phase: "start", text: "" },
         { kind: "ime", window: "main", phase: "update", text: "ni'hao", cursor: 6 },
       ],
       hostInput,
     );
-    expect(ctrl.state.imeComposing).toBe(true);
+    expect(surface.state.imeComposing).toBe(true);
     expect(shown()).toBe("h!ni'hao");
 
-    dispatch(
-      ctrl,
-      tree,
-      [{ kind: "ime", window: "main", phase: "commit", text: "你好" }],
-      hostInput,
-    );
-    expect(ctrl.state.imeComposing).toBe(false);
+    dispatch(surface, [{ kind: "ime", window: "main", phase: "commit", text: "你好" }], hostInput);
+    expect(surface.state.imeComposing).toBe(false);
     expect(shown()).toBe("h!你好");
-    expect(ctrl.state.caret).toBe(4);
+    expect(surface.state.caret).toBe(4);
     expect(onChange).toHaveBeenLastCalledWith("h!你好");
 
     // IME cancel clears preedit without mutating text.
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         { kind: "ime", window: "main", phase: "start", text: "" },
         { kind: "ime", window: "main", phase: "update", text: "ce" },
@@ -235,13 +219,12 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       ],
       hostInput,
     );
-    expect(ctrl.state.imeComposing).toBe(false);
+    expect(surface.state.imeComposing).toBe(false);
     expect(shown()).toBe("h!你好");
 
     // Enter submits, clicking outside blurs and dismisses IME.
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         {
           kind: "key",
@@ -258,8 +241,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(onSubmit).toHaveBeenCalledWith("h!你好");
 
     dispatch(
-      ctrl,
-      tree,
+      surface,
       [
         {
           kind: "pointer",
@@ -275,11 +257,11 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       ],
       hostInput,
     );
-    expect(ctrl.state.focusedId).toBeNull();
+    expect(surface.state.focusedId).toBeNull();
     expect(hostInput.imeStates.get("main")).toBeNull();
   });
 
-  test("hitTestTooltip resolves ancestor tooltips, disabled buttons, and non-interactive labels while blocking fall-through behind opaque overlays", () => {
+  test("the tooltip under the pointer is the nearest on the hover path, a disabled button's reason included, and what is painted over a node hides its tooltip", () => {
     const root: UiNode = {
       key: "root",
       style: { width: 320, height: 220 },
@@ -339,44 +321,35 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
             },
           ],
         },
-        {
-          key: "floating-tooltip",
-          interactive: false,
-          style: {
-            position: "absolute",
-            left: 10,
-            top: 10,
-            width: 100,
-            height: 24,
-            background: [0.15, 0.15, 0.15, 1],
-          },
-          children: [
-            {
-              key: "floating-tooltip-text",
-              text: { content: "Tooltip", style: { family: "ui", size: 14, lineHeight: 19 } },
-              style: { width: 80, height: 16 },
-            },
-          ],
-        },
       ],
     };
 
     const tree = new UiTree(root, 320, 220);
     tree.layout();
 
-    // Non-interactive label & inner opaque dot resolve up to ancestor `row` tooltip,
-    // even when an `interactive: false` floating tooltip overlay sits above it (zero self-occlusion flicker!).
-    expect(tree.hitTestTooltip(25, 20)?.key).toBe("row");
-    expect(tree.hitTestTooltip(74, 15)?.key).toBe("row");
-    // A disabled button that says why still exposes its tooltip on hover.
-    expect(tree.hitTestTooltip(30, 60)?.key).toBe("disabled-undo");
-    // Opaque popover blocks tooltip fall-through to `covered-btn` behind it.
-    expect(tree.hitTestTooltip(180, 20)).toBeUndefined();
-    // Interactive option inside popover resolves its own tooltip.
-    expect(tree.hitTestTooltip(180, 60)?.key).toBe("popover-opt");
+    const surface = new UiSurface(tree);
+    const tooltipAt = (x: number, y: number) => {
+      surface.dispatch({
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x,
+        y,
+        button: -1,
+        buttons: 0,
+        modifiers: 0,
+      });
+      return surface.state.tooltipId;
+    };
+    // The row's label and the dot beside it are on the row.
+    expect(tooltipAt(25, 20)).toBe("root/row");
+    expect(tooltipAt(74, 15)).toBe("root/row");
+    expect(tooltipAt(30, 60)).toBe("root/disabled-undo");
+    expect(tooltipAt(180, 20)).toBeNull();
+    expect(tooltipAt(180, 60)).toBe("root/opaque-popover/popover-opt");
 
-    const ctrl = new UiInteractionController("main");
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -387,12 +360,12 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBe("root/row");
-    expect(ctrl.state.pointerX).toBe(25);
-    expect(ctrl.state.pointerY).toBe(20);
+    expect(surface.state.tooltipId).toBe("root/row");
+    expect(surface.state.pointerX).toBe(25);
+    expect(surface.state.pointerY).toBe(20);
 
     // Drag move (`buttons !== 0`) clears tooltip immediately.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -403,10 +376,10 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 1,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBeNull();
+    expect(surface.state.tooltipId).toBeNull();
 
     // Re-hover then keydown (e.g. shortcut) clears tooltip immediately.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -417,8 +390,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBe("root/row");
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.tooltipId).toBe("root/row");
+    surface.dispatch({
       kind: "key",
       window: "main",
       phase: "down",
@@ -427,10 +400,10 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       repeat: false,
       modifiers: 2,
     });
-    expect(ctrl.state.tooltipId).toBeNull();
+    expect(surface.state.tooltipId).toBeNull();
 
     // Re-hover then window blur clears tooltip immediately.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -441,12 +414,12 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBe("root/row");
-    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
-    expect(ctrl.state.tooltipId).toBeNull();
+    expect(surface.state.tooltipId).toBe("root/row");
+    surface.dispatch({ kind: "focus", window: "main", focused: false });
+    expect(surface.state.tooltipId).toBeNull();
 
     // Re-hover then pressing pointer clears tooltip immediately.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -457,8 +430,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBe("root/row");
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.tooltipId).toBe("root/row");
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "down",
@@ -469,7 +442,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 1,
       modifiers: 0,
     });
-    expect(ctrl.state.tooltipId).toBeNull();
+    expect(surface.state.tooltipId).toBeNull();
   });
 
   test("a press the OS took over, such as a window move, lets go at the next move with no button held", () => {
@@ -505,10 +478,10 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     };
     const tree = new UiTree(root, 320, 120);
     tree.layout();
-    const ctrl = new UiInteractionController("main");
+    const surface = new UiSurface(tree);
 
     // 1. Pressing blank titlebar starts OS WM move without ever receiving pointer-up.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "down",
@@ -520,11 +493,11 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       modifiers: 0,
     });
     expect(events).toEqual(["startMove"]);
-    expect(ctrl.state.capturedId).toBe("root/titlebar");
-    expect(ctrl.state.activeId).toBe("root/titlebar");
+    expect(surface.state.capturedId).toBe("root/titlebar");
+    expect(surface.state.activeId).toBe("root/titlebar");
 
     // Hovering and clicking Close immediately works (tooltip + click not swallowed).
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -535,9 +508,9 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.hoveredId).toBe("root/titlebar/close-btn");
-    expect(ctrl.state.tooltipId).toBe("root/titlebar/close-btn");
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.hoveredId).toBe("root/titlebar/close-btn");
+    expect(surface.state.tooltipId).toBe("root/titlebar/close-btn");
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "down",
@@ -548,7 +521,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 1,
       modifiers: 0,
     });
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "up",
@@ -562,7 +535,7 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
     expect(events).toEqual(["startMove", "close"]);
 
     // 2. If a drag node loses mouse-up outside the window, an unpressed move or blur clears capture.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "down",
@@ -573,8 +546,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 1,
       modifiers: 0,
     });
-    expect(ctrl.state.capturedId).toBe("root/scrubber");
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.capturedId).toBe("root/scrubber");
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
@@ -585,11 +558,11 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 0,
       modifiers: 0,
     });
-    expect(ctrl.state.capturedId).toBeNull();
-    expect(ctrl.state.activeId).toBeNull();
-    expect(ctrl.state.tooltipId).toBe("root/titlebar/close-btn");
+    expect(surface.state.capturedId).toBeNull();
+    expect(surface.state.activeId).toBeNull();
+    expect(surface.state.tooltipId).toBe("root/titlebar/close-btn");
 
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "down",
@@ -600,13 +573,13 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       buttons: 1,
       modifiers: 0,
     });
-    expect(ctrl.state.capturedId).toBe("root/scrubber");
-    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
-    expect(ctrl.state.capturedId).toBeNull();
-    expect(ctrl.state.activeId).toBeNull();
+    expect(surface.state.capturedId).toBe("root/scrubber");
+    surface.dispatch({ kind: "focus", window: "main", focused: false });
+    expect(surface.state.capturedId).toBeNull();
+    expect(surface.state.activeId).toBeNull();
 
     // 3. pressedKeys tracks held key codes across down/up and clears cleanly on blur.
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "key",
       window: "main",
       phase: "down",
@@ -615,8 +588,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       repeat: false,
       modifiers: 0,
     });
-    expect(ctrl.state.pressedKeys.has("KeyW")).toBe(true);
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.pressedKeys.has("KeyW")).toBe(true);
+    surface.dispatch({
       kind: "key",
       window: "main",
       phase: "up",
@@ -625,8 +598,8 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       repeat: false,
       modifiers: 0,
     });
-    expect(ctrl.state.pressedKeys.has("KeyW")).toBe(false);
-    ctrl.dispatchEvent(tree, {
+    expect(surface.state.pressedKeys.has("KeyW")).toBe(false);
+    surface.dispatch({
       kind: "key",
       window: "main",
       phase: "down",
@@ -635,7 +608,104 @@ describe("UI tree hit testing, focus, cursor, and IME interaction", () => {
       repeat: false,
       modifiers: 0,
     });
-    ctrl.dispatchEvent(tree, { kind: "focus", window: "main", focused: false });
-    expect(ctrl.state.pressedKeys.size).toBe(0);
+    surface.dispatch({ kind: "focus", window: "main", focused: false });
+    expect(surface.state.pressedKeys.size).toBe(0);
+  });
+});
+
+describe("hit testing", () => {
+  const button = (
+    key: string,
+    style: UiNode["style"] = {},
+    extra: Partial<UiNode> = {},
+  ): UiNode => ({
+    key,
+    role: "button",
+    style: { position: "absolute", left: 0, top: 0, width: 40, height: 40, ...style },
+    ...extra,
+  });
+
+  test("a point outside a rounded corner misses, one inside the curve hits", () => {
+    const tree = new UiTree({ children: [button("b", { radius: 20 })] }, 100, 100);
+    tree.layout();
+    expect(new UiSurface(tree).pick(2, 2)).toBeUndefined();
+    expect(new UiSurface(tree).pick(20, 2)?.id).toBe("root/b");
+    expect(new UiSurface(tree).pick(7, 7)?.id).toBe("root/b");
+  });
+
+  test("hitSlop grows the hit area past the box on every side", () => {
+    const splitter = button("split", { left: 40, width: 4, height: 100 }, { hitSlop: 2 });
+    const tree = new UiTree({ children: [splitter] }, 100, 100);
+    tree.layout();
+    expect(new UiSurface(tree).pick(38.5, 50)?.id).toBe("root/split");
+    expect(new UiSurface(tree).pick(45.5, 50)?.id).toBe("root/split");
+    expect(new UiSurface(tree).pick(37, 50)).toBeUndefined();
+  });
+
+  test("pointerEvents none lets the pointer through the node and its subtree", () => {
+    const over: UiNode = {
+      key: "over",
+      pointerEvents: "none",
+      style: { position: "absolute", left: 0, top: 0, width: 40, height: 40 },
+      children: [button("inner")],
+    };
+    const tree = new UiTree({ children: [button("under"), over] }, 100, 100);
+    tree.layout();
+    expect(new UiSurface(tree).pick(10, 10)?.id).toBe("root/under");
+  });
+
+  test("a child outside its clipping ancestor's rounded corner is not hit", () => {
+    const island: UiNode = {
+      key: "island",
+      style: { width: 40, height: 40, overflow: "clip", radius: 20 },
+      children: [button("fill")],
+    };
+    const tree = new UiTree({ children: [island] }, 100, 100);
+    tree.layout();
+    expect(new UiSurface(tree).pick(2, 2)).toBeUndefined();
+    expect(new UiSurface(tree).pick(20, 20)?.id).toBe("root/island/fill");
+  });
+
+  test("a Portal fading out, and everything in it, is not hit", () => {
+    let open = true;
+    const tree = new UiTree((ctx) => ({
+      children: [
+        button("under"),
+        ...(ctx.presence("root/menu", open).mounted
+          ? [
+              {
+                key: "menu",
+                portal: { layer: "overlay" as const },
+                presence: "fade" as const,
+                style: { left: 0, top: 0, width: 40, height: 40 },
+                children: [button("item")],
+              },
+            ]
+          : []),
+      ],
+    }));
+    tree.layout();
+    expect(new UiSurface(tree).pick(10, 10)?.id).toBe("root/menu/item");
+    open = false;
+    tree.invalidate();
+    tree.layout();
+    expect(tree.findNode("root/menu/item")).toBeDefined();
+    expect(new UiSurface(tree).pick(10, 10)?.id).toBe("root/under");
+  });
+
+  test("pick finds the top-most node that paints or handles input; empty layout boxes let it through", () => {
+    const label: UiNode = {
+      key: "label",
+      text: { content: "Hi", style: { family: "ui", size: 10, lineHeight: 12 } },
+      style: { position: "absolute", left: 0, top: 0, width: 40, height: 40 },
+    };
+    const frame: UiNode = {
+      key: "frame",
+      style: { position: "absolute", width: 100, height: 100 },
+    };
+    const tree = new UiTree({ children: [button("b"), label, frame] }, 100, 100);
+    tree.layout();
+    expect(new UiSurface(tree).pick(10, 10)?.id).toBe("root/label");
+    expect(new UiSurface(tree).pick(80, 80)).toBeUndefined();
   });
 });

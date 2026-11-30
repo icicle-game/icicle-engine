@@ -6,14 +6,7 @@ import {
   schema,
   type WorldOp,
 } from "@icicle-engine/core";
-import {
-  type IconName,
-  icon,
-  type UiColor,
-  type UiInteractionController,
-  type UiNode,
-  type UiTree,
-} from "@icicle-engine/ui";
+import { type IconName, icon, type UiColor, type UiNode, type UiSurface } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import { assetRefs } from "../assets/refs.ts";
 import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
@@ -170,10 +163,7 @@ export interface InspectorOptions {
   readonly asset: () => Optional<string>;
   readonly fields: Fields;
   readonly menus: Menus;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly rebuild: () => void;
   /** Milliseconds of the UI frame clock. */
   readonly now: () => number;
@@ -1192,7 +1182,7 @@ export function createInspector(options: InspectorOptions) {
   const fieldArgs = schema.object({ field: schema.optional(schema.string()) });
   /** The field shown under the key `field`, else the one with the focus, if any. */
   function fieldOf(field: Optional<string>) {
-    const focused = options.surface()?.controller.state.focusedId ?? "";
+    const focused = options.surface()?.state.focusedId ?? "";
     const key =
       field ??
       [...shownFields.keys()]
@@ -1471,7 +1461,7 @@ export function createInspector(options: InspectorOptions) {
             components: [component],
           })) as { text: string };
           copied = { component, text };
-          options.surface()?.controller.copy(text);
+          options.surface()?.copy(text);
           ctx.status((m) => m.inspector.copied({ name: componentTitle(component) }));
           return { text };
         },
@@ -1512,7 +1502,7 @@ export function createInspector(options: InspectorOptions) {
       });
       /** Puts `text` on the clipboard with a receipt, and answers it. */
       const copy = (ctx: CommandContext, label: string, text: string) => {
-        options.surface()?.controller.copy(text);
+        options.surface()?.copy(text);
         ctx.status((m) => m.inspector.copied({ name: label }));
         return { text };
       };
@@ -1551,7 +1541,7 @@ export function createInspector(options: InspectorOptions) {
         async run(_ctx, { field, text }: { field?: Optional<string>; text?: Optional<string> }) {
           const f = fieldOf(field);
           if (!f) return undefined;
-          const pasted = text ?? (await options.surface()?.controller.paste()) ?? "";
+          const pasted = text ?? (await options.surface()?.paste()) ?? "";
           const value = parsed(f.shape, f.bound.label, pasted);
           await edit(f.bound, f.shape, { phase: "set", apply: () => value });
           return undefined;

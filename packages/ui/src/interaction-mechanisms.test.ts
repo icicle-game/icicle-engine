@@ -6,7 +6,7 @@ import {
 } from "@icicle-engine/core";
 import { layoutText, type ShapedGlyph, type Shaper, type TextEngine } from "@icicle-engine/text";
 import { describe, expect, test } from "vitest";
-import { formatChord, inSafeTriangle, UiInteractionController } from "./interaction.ts";
+import { formatChord, inSafeTriangle, UiSurface } from "./ui-surface.ts";
 import { type UiDragPayload, type UiKeyEvent, type UiNode, UiTree } from "./ui-tree.ts";
 
 /** Monospace: every character advances 5 px at size 10. */
@@ -77,22 +77,22 @@ const abs = (left: number, top: number, width: number, height: number) => ({
   height,
 });
 
-/** A tree laid out at 200 x 200, a controller on a clock the test moves, and a send helper. */
+/** A tree laid out at 200 x 200, its Surface on a clock the test moves, and a send helper. */
 function setup(root: UiNode | ((ctx: never) => UiNode)) {
   const tree = new UiTree(root as UiNode, 200, 200);
   tree.layout(engine);
   let time = 0;
-  const ctrl = new UiInteractionController("main", { now: () => time });
+  const surface = new UiSurface(tree, { now: () => time });
   const host = createHostInputQueue();
   const send = (...events: HostInputEvent[]) => {
-    for (const e of events) ctrl.dispatchEvent(tree, e, host);
+    for (const e of events) surface.dispatch(e, host);
   };
   const frame = (ms = 0) => {
     time += ms;
     tree.layout(engine);
-    return ctrl.update(tree, host);
+    return surface.update(host);
   };
-  return { tree, ctrl, host, send, frame, at: () => time };
+  return { tree, surface, host, send, frame, at: () => time };
 }
 
 describe("pointer events", () => {
@@ -137,14 +137,14 @@ describe("pointer events", () => {
         },
       ],
     };
-    const { send, ctrl } = setup(root);
+    const { send, surface } = setup(root);
     send(pointer("move", 70, 10));
-    expect([...ctrl.state.hovered]).toEqual(["root/row/btn", "root/row", "root"]);
-    expect(ctrl.state.hoveredId).toBe("root/row/btn");
+    expect([...surface.state.hovered]).toEqual(["root/row/btn", "root/row", "root"]);
+    expect(surface.state.hoveredId).toBe("root/row/btn");
     send(pointer("move", 10, 10));
-    expect([...ctrl.state.hovered]).toEqual(["root/row", "root"]);
+    expect([...surface.state.hovered]).toEqual(["root/row", "root"]);
     send(pointer("move", 150, 150));
-    expect(ctrl.state.hovered.size).toBe(0);
+    expect(surface.state.hovered.size).toBe(0);
     expect(log).toEqual(["enter row", "leave row"]);
   });
 
@@ -191,7 +191,7 @@ describe("pointer events", () => {
   test("a press captures the pointer: moves and the release go to the pressed node wherever the pointer is", () => {
     const moves: number[] = [];
     let ups = 0;
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -205,10 +205,10 @@ describe("pointer events", () => {
       ],
     });
     send(pointer("down", 5, 5), drag(120, 120), drag(130, 120));
-    expect(ctrl.state.capturedId).toBe("root/slider");
+    expect(surface.state.capturedId).toBe("root/slider");
     expect(moves).toEqual([115, 10]);
     send(pointer("up", 130, 120));
-    expect([ctrl.state.capturedId, ups]).toEqual([null, 1]);
+    expect([surface.state.capturedId, ups]).toEqual([null, 1]);
   });
 
   test("capture with pointerLock locks the Host pointer and reads relative motion until the release", () => {
@@ -253,7 +253,7 @@ describe("pointer events", () => {
 
   test("Esc cancels a captured gesture and tells the node to put things back; no click follows", () => {
     const log: string[] = [];
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -267,12 +267,12 @@ describe("pointer events", () => {
     });
     send(pointer("down", 5, 5), key("Escape"), pointer("up", 5, 5));
     expect(log).toEqual(["cancel"]);
-    expect(ctrl.state.capturedId).toBeNull();
+    expect(surface.state.capturedId).toBeNull();
   });
 
   test("cancelGesture cancels what Esc would: a captured gesture, but nothing without one", () => {
     const log: string[] = [];
-    const { tree, send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -285,12 +285,94 @@ describe("pointer events", () => {
         },
       ],
     });
-    expect(ctrl.cancelGesture(tree)).toBe(false);
+    expect(surface.cancelGesture()).toBe(false);
     send(pointer("down", 5, 5));
-    expect(ctrl.cancelGesture(tree)).toBe(true);
+    expect(surface.cancelGesture()).toBe(true);
     send(pointer("move", 9, 5, { buttons: 1 }), pointer("up", 9, 5));
     expect(log).toEqual(["cancel"]);
-    expect(ctrl.state.capturedId).toBeNull();
+    expect(surface.state.capturedId).toBeNull();
+  });
+
+  test.each([
+    ["the next frame", () => []],
+    ["its release", () => [pointer("up", 9, 5)]],
+  ])(
+    "a node that leaves the tree while it holds the pointer is told to put things back, by %s",
+    (_, events) => {
+      const log: string[] = [];
+      const field = (value: number): UiNode => ({
+        key: "field",
+        role: "slider",
+        style: abs(0, 0, 50, 10),
+        onDrag: () => log.push("drag"),
+        onPointerUp: () => log.push("up"),
+        onPointerCancel: () => log.push(`cancel ${value}`),
+        onClick: () => log.push("click"),
+      });
+      const { tree, send, frame, surface, host } = setup({ key: "root", children: [field(1)] });
+      send(pointer("down", 5, 5));
+      tree.root = { key: "root", children: [field(2)] };
+      frame();
+      send(drag(9, 5));
+      tree.root = { key: "root", children: [] };
+      tree.layout(engine);
+      for (const e of events()) surface.dispatch(e, host);
+      frame();
+      expect(log).toEqual(["drag", "cancel 2"]);
+      expect([surface.state.capturedId, surface.cancelGesture()]).toEqual([null, false]);
+    },
+  );
+
+  test("a pointer that is cancelled leaves every node it was on", () => {
+    const log: string[] = [];
+    const { send, surface, host } = setup({
+      key: "root",
+      onPointerLeave: () => log.push("leave root"),
+      children: [
+        {
+          key: "a",
+          role: "button",
+          style: abs(0, 0, 50, 50),
+          onPointerLeave: () => log.push("leave a"),
+          onPointerUp: () => log.push("up"),
+          onClick: () => log.push("click"),
+        },
+      ],
+    });
+    send(pointer("move", 5, 5), pointer("cancel", 5, 5));
+    expect(log).toEqual(["leave a", "leave root"]);
+    expect([surface.state.hoveredId, surface.state.hovered.size]).toEqual([null, 0]);
+    // A pressed node hears its release first, without a click.
+    send(pointer("down", 5, 5), pointer("cancel", 5, 5));
+    expect(log.slice(2)).toEqual(["up", "leave a", "leave root"]);
+    expect([surface.state.hovered.size, host.cursors.get("main")]).toEqual([0, "default"]);
+  });
+
+  test("a tooltip shows where the pointer reaches its node: not through pointerEvents none, under an icon, or outside a rounded corner", () => {
+    const tip = (key: string, left: number, extra: Partial<UiNode> = {}): UiNode => ({
+      key,
+      tooltip: { title: key },
+      style: { ...abs(left, 0, 40, 40), background: [1, 1, 1, 1] },
+      ...extra,
+    });
+    const { send, surface } = setup({
+      key: "root",
+      children: [
+        tip("through", 0, { pointerEvents: "none" }),
+        tip("under", 50),
+        { key: "icon", icon: { name: "search", size: 16 }, style: abs(50, 0, 20, 20) },
+        tip("round", 100, { style: { ...abs(100, 0, 40, 40), radius: 20 } }),
+        tip("slop", 150, { hitSlop: 4 }),
+      ],
+    });
+    const at = (x: number, y: number) => {
+      send(pointer("move", x, y));
+      return surface.state.tooltipId;
+    };
+    expect(at(10, 10)).toBeNull();
+    expect([at(55, 10), at(80, 30)]).toEqual([null, "root/under"]);
+    expect([at(101, 1), at(120, 20)]).toEqual([null, "root/round"]);
+    expect(at(147, 10)).toBe("root/slop");
   });
 
   test("a release the window never saw ends the captured gesture at the next event, as its release would", () => {
@@ -316,7 +398,7 @@ describe("pointer events", () => {
 
   test("another button pressed during a captured gesture reaches the capturing node, which keeps the capture", () => {
     const log: string[] = [];
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -330,7 +412,7 @@ describe("pointer events", () => {
     });
     send(pointer("down", 5, 5), pointer("down", 6, 5, { button: 2, buttons: 3 }));
     expect(log).toEqual(["down", "press 2"]);
-    expect(ctrl.state.capturedId).not.toBeNull();
+    expect(surface.state.capturedId).not.toBeNull();
   });
 
   test("the cursor is the nearest one on the hover path; a disabled node keeps the default", () => {
@@ -399,13 +481,13 @@ describe("drag and drop", () => {
 
   test("past 4 px a drag starts with the source's payload; the accepting node under the pointer is its target and gets the drop", () => {
     const log: string[] = [];
-    const { send, ctrl, tree } = setup(scene(log));
+    const { send, surface, tree } = setup(scene(log));
     send(pointer("down", 10, 10), drag(12, 10));
-    expect(ctrl.state.drag).toBeNull();
+    expect(surface.state.drag).toBeNull();
     send(drag(20, 10));
-    expect(ctrl.state.drag).toMatchObject({ payload, sourceId: "root/asset", targetId: null });
+    expect(surface.state.drag).toMatchObject({ payload, sourceId: "root/asset", targetId: null });
     send(drag(120, 10));
-    expect(ctrl.state.drag).toMatchObject({
+    expect(surface.state.drag).toMatchObject({
       targetId: "root/field",
       effect: "link",
       feedback: { x: 120 },
@@ -414,7 +496,7 @@ describe("drag and drop", () => {
     expect(tree.findLayout("~drag")).toMatchObject({ layer: "drag", x: 132, y: 22 });
     send(pointer("up", 120, 10));
     expect(log).toEqual(["drop a.mesh at 120 link"]);
-    expect(ctrl.state.drag).toBeNull();
+    expect(surface.state.drag).toBeNull();
     tree.layout(engine);
     expect(tree.findLayout("~drag")).toBeUndefined();
   });
@@ -449,12 +531,12 @@ describe("drag and drop", () => {
         },
       ],
     };
-    const { send, ctrl, tree, host } = setup(root);
+    const { send, surface, host } = setup(root);
     send(pointer("down", 10, 10), drag(20, 10), drag(120, 10));
     expect(host.cursors.get("main")).toBe("not-allowed");
     takes = true;
-    ctrl.retarget(tree);
-    expect(ctrl.state.drag).toMatchObject({ targetId: "root/view", effect: "copy" });
+    surface.retarget();
+    expect(surface.state.drag).toMatchObject({ targetId: "root/view", effect: "copy" });
     expect(host.cursors.get("main")).toBe("default");
     send(pointer("up", 120, 10));
     expect(log).toEqual(["drop copy"]);
@@ -492,11 +574,11 @@ describe("drag and drop", () => {
 
   test("Esc and the window's blur cancel a drag without dropping", () => {
     const log: string[] = [];
-    const { send, ctrl } = setup(scene(log));
+    const { send, surface } = setup(scene(log));
     send(pointer("down", 10, 10), drag(120, 10), key("Escape"), pointer("up", 120, 10));
     send(pointer("down", 10, 10), drag(120, 10));
     send({ kind: "focus", window: "main", focused: false });
-    expect(ctrl.state.drag).toBeNull();
+    expect(surface.state.drag).toBeNull();
     expect(log).toEqual([]);
   });
 
@@ -532,22 +614,22 @@ describe("focus", () => {
   });
 
   test("Tab goes through focusable nodes in tree order, not paint order, and wraps", () => {
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [button("a", 100), button("b", 0), button("c", 50)],
     });
     const order: Optional<string>[] = [];
     for (let i = 0; i < 4; i++) {
       send(key("Tab"));
-      order.push(ctrl.state.focusedId ?? undefined);
+      order.push(surface.state.focusedId ?? undefined);
     }
     expect(order).toEqual(["root/a", "root/b", "root/c", "root/a"]);
     send(key("Tab", "Tab", InputModifier.Shift));
-    expect(ctrl.state.focusedId).toBe("root/c");
+    expect(surface.state.focusedId).toBe("root/c");
   });
 
   test("the focus ring shows after a keyboard move, not after a press; a text field shows it either way", () => {
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         button("a", 0),
@@ -555,13 +637,13 @@ describe("focus", () => {
       ],
     });
     send(pointer("down", 5, 5), pointer("up", 5, 5));
-    expect([ctrl.state.focusedId, ctrl.state.focusVisible]).toEqual(["root/a", false]);
+    expect([surface.state.focusedId, surface.state.focusVisible]).toEqual(["root/a", false]);
     send(key("Tab"));
-    expect([ctrl.state.focusedId, ctrl.state.focusVisible]).toEqual(["root/name", true]);
+    expect([surface.state.focusedId, surface.state.focusVisible]).toEqual(["root/name", true]);
     send(key("Tab"));
-    expect(ctrl.state.focusVisible).toBe(true);
+    expect(surface.state.focusVisible).toBe(true);
     send(pointer("down", 5, 55), pointer("up", 5, 55));
-    expect([ctrl.state.focusedId, ctrl.state.focusVisible]).toEqual(["root/name", true]);
+    expect([surface.state.focusedId, surface.state.focusVisible]).toEqual(["root/name", true]);
   });
 
   test("a composite is one Tab stop; arrow keys rove inside it, Home and End go to its ends, a menu wraps", () => {
@@ -572,7 +654,7 @@ describe("focus", () => {
       style: abs(0, y, 80, 20),
       ...extra,
     });
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         button("before", 150),
@@ -590,19 +672,19 @@ describe("focus", () => {
       ],
     });
     send(key("Tab"), key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/menu/one");
+    expect(surface.state.focusedId).toBe("root/menu/one");
     send(key("ArrowDown"));
     // A disabled item is stepped on, so its reason can be read.
-    expect(ctrl.state.focusedId).toBe("root/menu/two");
+    expect(surface.state.focusedId).toBe("root/menu/two");
     send(key("ArrowDown"), key("ArrowDown"));
-    expect(ctrl.state.focusedId).toBe("root/menu/one");
+    expect(surface.state.focusedId).toBe("root/menu/one");
     send(key("End"));
-    expect(ctrl.state.focusedId).toBe("root/menu/three");
+    expect(surface.state.focusedId).toBe("root/menu/three");
     send(key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/after");
+    expect(surface.state.focusedId).toBe("root/after");
     send(key("Tab", "Tab", InputModifier.Shift));
     // The composite's Tab stop is the item it last had.
-    expect(ctrl.state.focusedId).toBe("root/menu/three");
+    expect(surface.state.focusedId).toBe("root/menu/three");
   });
 
   test("letters typed within 500 ms find the next list item starting with them; the same letter cycles", () => {
@@ -612,7 +694,7 @@ describe("focus", () => {
       style: abs(0, y, 80, 10),
       children: [{ key: "label", text: { content: name, style: TEXT } }],
     });
-    const { send, ctrl, frame } = setup({
+    const { send, surface, frame } = setup({
       key: "root",
       children: [
         {
@@ -624,15 +706,15 @@ describe("focus", () => {
       ],
     });
     send(key("Tab"), key("c"));
-    expect(ctrl.state.focusedId).toBe("root/list/Cube");
+    expect(surface.state.focusedId).toBe("root/list/Cube");
     send(key("c"));
-    expect(ctrl.state.focusedId).toBe("root/list/Cone");
+    expect(surface.state.focusedId).toBe("root/list/Cone");
     frame(600);
     send(key("l"));
-    expect(ctrl.state.focusedId).toBe("root/list/Light");
+    expect(surface.state.focusedId).toBe("root/list/Light");
     frame(600);
     send(key("c"), key("a"));
-    expect(ctrl.state.focusedId).toBe("root/list/Camera");
+    expect(surface.state.focusedId).toBe("root/list/Camera");
   });
 
   test("Tab cycles inside the focused Panel; F6 moves to the next Panel and back to where its focus was", () => {
@@ -642,7 +724,7 @@ describe("focus", () => {
       style: abs(x, 0, 90, 100),
       children,
     });
-    const { send, ctrl, tree } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         panel("hierarchy", 0, [button("h1", 0), button("h2", 30)]),
@@ -650,22 +732,22 @@ describe("focus", () => {
       ],
     });
     send(key("F6"));
-    expect(ctrl.state.focusedId).toBe("root/hierarchy/h1");
+    expect(surface.state.focusedId).toBe("root/hierarchy/h1");
     send(key("Tab"), key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/hierarchy/h1");
+    expect(surface.state.focusedId).toBe("root/hierarchy/h1");
     send(key("Tab"));
-    expect(ctrl.focusedPanel(tree)).toBe("hierarchy");
+    expect(surface.focusedPanel()).toBe("hierarchy");
     send(key("F6"));
-    expect([ctrl.state.focusedId, ctrl.focusedPanel(tree)]).toEqual([
+    expect([surface.state.focusedId, surface.focusedPanel()]).toEqual([
       "root/inspector/i1",
       "inspector",
     ]);
     send(key("F6", "F6", InputModifier.Shift));
-    expect(ctrl.state.focusedId).toBe("root/hierarchy/h2");
+    expect(surface.state.focusedId).toBe("root/hierarchy/h2");
   });
 
   test("a press anywhere in a Panel focuses it: the control pressed, or the Panel's default target", () => {
-    const { send, ctrl, tree } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -677,15 +759,18 @@ describe("focus", () => {
       ],
     });
     send(pointer("down", 50, 80), pointer("up", 50, 80));
-    expect([ctrl.state.focusedId, ctrl.focusedPanel(tree)]).toEqual(["root/assets/grid", "assets"]);
+    expect([surface.state.focusedId, surface.focusedPanel()]).toEqual([
+      "root/assets/grid",
+      "assets",
+    ]);
     send(pointer("down", 5, 5), pointer("up", 5, 5));
-    expect(ctrl.state.focusedId).toBe("root/assets/filter");
+    expect(surface.state.focusedId).toBe("root/assets/filter");
   });
 
   test("a modal Portal keeps Tab inside it; a non-modal overlay closes when Tab leaves it and the focus goes back to its opener", () => {
     let open: false | "modal" | "popover" = "modal";
     const dismissed: string[] = [];
-    const { send, ctrl, tree, frame } = setup(() => ({
+    const { send, surface, tree, frame } = setup(() => ({
       key: "root",
       children: [
         button("opener", 0),
@@ -712,19 +797,19 @@ describe("focus", () => {
     tree.invalidate();
     frame();
     send(key("Tab"), key("Tab"), key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/pop/x");
+    expect(surface.state.focusedId).toBe("root/pop/x");
 
     open = "popover";
     tree.invalidate();
     frame();
-    ctrl.focus(tree, "root/opener");
+    surface.focus("root/opener");
     send(key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/opener");
-    ctrl.focus(tree, "root/pop/x");
+    expect(surface.state.focusedId).toBe("root/opener");
+    surface.focus("root/pop/x");
     send(key("Tab"), key("Tab"));
     expect(dismissed).toEqual(["tab"]);
     frame();
-    expect(ctrl.state.focusedId).toBe("root/opener");
+    expect(surface.state.focusedId).toBe("root/opener");
   });
 
   test("a submenu and its menu fading out together hand the focus back to the menu's opener", () => {
@@ -736,7 +821,7 @@ describe("focus", () => {
       style: abs(x, 0, 40, 40),
       children: [button(item, 0)],
     });
-    const { ctrl, tree, frame } = setup(
+    const { surface, tree, frame } = setup(
       (ctx: { presence: (id: string, open: boolean) => { mounted: boolean } }) => ({
         key: "root",
         children: [
@@ -748,17 +833,17 @@ describe("focus", () => {
     );
     tree.invalidate();
     frame();
-    for (const id of ["root/opener", "root/menu/item", "root/sub/subitem"]) ctrl.focus(tree, id);
+    for (const id of ["root/opener", "root/menu/item", "root/sub/subitem"]) surface.focus(id);
     open = false;
     tree.invalidate();
     frame();
-    expect(ctrl.state.focusedId).toBe("root/opener");
+    expect(surface.state.focusedId).toBe("root/opener");
   });
 
   test("a closed Portal whose opener went, such as a text box that became its value again, hands the focus to the first focusable node beside where it was", () => {
     let editing = true;
     let open = true;
-    const { ctrl, tree, frame } = setup(() => ({
+    const { surface, tree, frame } = setup(() => ({
       key: "root",
       children: [
         {
@@ -773,20 +858,20 @@ describe("focus", () => {
     }));
     tree.invalidate();
     frame();
-    ctrl.focus(tree, "root/field/edit");
-    ctrl.focus(tree, "root/menu/item");
+    surface.focus("root/field/edit");
+    surface.focus("root/menu/item");
     editing = false;
     tree.invalidate();
     frame();
     open = false;
     tree.invalidate();
     frame();
-    expect(ctrl.state.focusedId).toBe("root/field/box");
+    expect(surface.state.focusedId).toBe("root/field/box");
   });
 
   test("autoFocus takes the focus when the node appears", () => {
     let shown = false;
-    const { ctrl, tree, frame } = setup(() => ({
+    const { surface, tree, frame } = setup(() => ({
       key: "root",
       children: shown ? [button("first", 0, { autoFocus: true })] : [],
     }));
@@ -794,7 +879,7 @@ describe("focus", () => {
     shown = true;
     tree.invalidate();
     frame();
-    expect(ctrl.state.focusedId).toBe("root/first");
+    expect(surface.state.focusedId).toBe("root/first");
   });
 
   test("arrow keys in a virtual list move by row index and scroll an unbuilt row in before focusing it", () => {
@@ -810,7 +895,7 @@ describe("focus", () => {
         },
       }),
     );
-    const { send, ctrl, tree, frame } = setup({
+    const { send, surface, tree, frame } = setup({
       key: "root",
       children: [
         {
@@ -823,17 +908,17 @@ describe("focus", () => {
     });
     frame();
     send(key("Tab"));
-    expect(ctrl.state.focusedId).toBe("root/list/0");
+    expect(surface.state.focusedId).toBe("root/list/0");
     send(key("End"));
     frame();
-    expect([ctrl.state.focusedId, focused]).toEqual(["root/list/999", 999]);
+    expect([surface.state.focusedId, focused]).toEqual(["root/list/999", 999]);
     expect(tree.scrollPosition("root/list")[1]).toBe(999 * 20 + 20 - 100);
     send(key("Home"), key("ArrowDown"));
     frame();
-    expect(ctrl.state.focusedId).toBe("root/list/1");
+    expect(surface.state.focusedId).toBe("root/list/1");
     send(key("PageDown"));
     frame();
-    expect(ctrl.state.focusedId).toBe("root/list/5");
+    expect(surface.state.focusedId).toBe("root/list/5");
   });
 });
 
@@ -852,7 +937,7 @@ describe("keyboard routing", () => {
 
   test("a key goes to the focused node and its ancestors, then the focused Panel's Shortcuts, then global ones", () => {
     const log: string[] = [];
-    const { send, ctrl, tree } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -867,7 +952,7 @@ describe("keyboard routing", () => {
         },
       ],
     });
-    ctrl.keyRouting = {
+    surface.keyRouting = {
       panel: (chord, panel) => {
         log.push(`${panel} ${chord}`);
         return chord === "Delete";
@@ -877,7 +962,7 @@ describe("keyboard routing", () => {
         return true;
       },
     };
-    ctrl.focus(tree, "root/hierarchy/tree");
+    surface.focus("root/hierarchy/tree");
     send(key("F2"), key("Delete"), key("s", "KeyS", InputModifier.Control));
     expect(log).toEqual([
       "panel node F2",
@@ -891,15 +976,15 @@ describe("keyboard routing", () => {
 
   test("a text field takes printable keys and editing chords before any Shortcut", () => {
     const shortcuts: string[] = [];
-    const { send, ctrl, tree } = setup({
+    const { send, surface, tree } = setup({
       key: "root",
       children: [{ key: "f", textInput: { value: "" }, style: abs(0, 0, 100, 20) }],
     });
-    ctrl.keyRouting = { global: (c) => shortcuts.push(c) > 0 };
-    ctrl.focus(tree, "root/f", "pointer");
+    surface.keyRouting = { global: (c) => shortcuts.push(c) > 0 };
+    surface.focus("root/f", "pointer");
     send(key("w"), text("w"), key("z", "KeyZ", InputModifier.Control), key("F5"));
     expect(shortcuts).toEqual(["F5"]);
-    expect(ctrl.displayTextFor(tree, tree.findLayout("root/f") as never)).toBe("");
+    expect(surface.displayTextFor(tree.findLayout("root/f") as never)).toBe("");
   });
 
   test("an open overlay keeps keys from Shortcuts; Esc closes only the top one", () => {
@@ -910,8 +995,8 @@ describe("keyboard routing", () => {
       portal: { layer: "overlay", onDismiss: (r) => closed.push(`${k} ${r}`) },
       style: abs(0, 0, 50, 50),
     });
-    const { send, ctrl } = setup({ key: "root", children: [menu("menu"), menu("submenu")] });
-    ctrl.keyRouting = { global: (c) => shortcuts.push(c) > 0 };
+    const { send, surface } = setup({ key: "root", children: [menu("menu"), menu("submenu")] });
+    surface.keyRouting = { global: (c) => shortcuts.push(c) > 0 };
     send(key("s", "KeyS", InputModifier.Control), key("Escape"));
     expect(shortcuts).toEqual([]);
     expect(closed).toEqual(["submenu escape"]);
@@ -968,7 +1053,7 @@ describe("keyboard routing", () => {
 
   test("Shift+F10 and the ContextMenu key open the context menu of the focused node, below it, as from the keyboard", () => {
     const opened: (readonly [number, number, Optional<boolean>])[] = [];
-    const { ctrl, tree, send } = setup({
+    const { surface, send } = setup({
       key: "root",
       children: [
         {
@@ -979,7 +1064,7 @@ describe("keyboard routing", () => {
         },
       ],
     });
-    ctrl.focus(tree, "root/row/box");
+    surface.focus("root/row/box");
     send(key("F10", "F10", 1), key("ContextMenu", "ContextMenu"));
     expect(opened).toEqual([
       [10, 30, true],
@@ -989,7 +1074,7 @@ describe("keyboard routing", () => {
 
   test("the window losing focus closes overlays and lifts held keys", () => {
     const closed: string[] = [];
-    const { send, ctrl } = setup({
+    const { send, surface } = setup({
       key: "root",
       children: [
         {
@@ -1001,7 +1086,7 @@ describe("keyboard routing", () => {
     });
     send(key("w"));
     send({ kind: "focus", window: "main", focused: false });
-    expect([closed, ctrl.state.pressedKeys.size]).toEqual([["blur"], 0]);
+    expect([closed, surface.state.pressedKeys.size]).toEqual([["blur"], 0]);
   });
 });
 
@@ -1076,7 +1161,7 @@ describe("hover intent and tooltips", () => {
   });
 
   test("a tooltip shows after 500 ms, after 150 ms within a second of the last closing; a press hides it until the pointer leaves", () => {
-    const { send, frame, ctrl } = setup({
+    const { send, frame, surface } = setup({
       key: "root",
       children: [
         { key: "a", role: "button", tooltip: { title: "A" }, style: abs(0, 0, 20, 20) },
@@ -1085,27 +1170,27 @@ describe("hover intent and tooltips", () => {
     });
     send(pointer("move", 5, 5));
     frame(499);
-    expect(ctrl.state.shownTooltipId).toBeNull();
+    expect(surface.state.shownTooltipId).toBeNull();
     frame(1);
-    expect(ctrl.state.shownTooltipId).toBe("root/a");
+    expect(surface.state.shownTooltipId).toBe("root/a");
     send(pointer("move", 55, 5));
     frame(150);
-    expect(ctrl.state.shownTooltipId).toBe("root/b");
+    expect(surface.state.shownTooltipId).toBe("root/b");
     send(pointer("down", 55, 5), pointer("up", 55, 5));
-    expect(ctrl.state.shownTooltipId).toBeNull();
+    expect(surface.state.shownTooltipId).toBeNull();
     send(pointer("move", 56, 5));
     frame(2000);
-    expect(ctrl.state.shownTooltipId).toBeNull();
+    expect(surface.state.shownTooltipId).toBeNull();
   });
 
   test("keyboard focus resting on a control shows its tooltip", () => {
-    const { send, frame, ctrl } = setup({
+    const { send, frame, surface } = setup({
       key: "root",
       children: [{ key: "a", role: "button", tooltip: { title: "A" }, style: abs(0, 0, 20, 20) }],
     });
     send(key("Tab"));
     frame(500);
-    expect(ctrl.state.shownTooltipId).toBe("root/a");
+    expect(surface.state.shownTooltipId).toBe("root/a");
   });
 
   test("a shown tooltip is the tree's tooltipView on the tooltip layer, centred 8 below its node, above it when there is no room below", () => {
@@ -1140,7 +1225,7 @@ describe("hover intent and tooltips", () => {
   });
 
   test("a disabled control shows its tooltip only when the tooltip gives a reason", () => {
-    const { send, frame, ctrl } = setup({
+    const { send, frame, surface } = setup({
       key: "root",
       children: [
         {
@@ -1161,10 +1246,10 @@ describe("hover intent and tooltips", () => {
     });
     send(pointer("move", 5, 5));
     frame(1000);
-    expect(ctrl.state.shownTooltipId).toBeNull();
+    expect(surface.state.shownTooltipId).toBeNull();
     send(pointer("move", 55, 5));
     frame(500);
-    expect(ctrl.state.shownTooltipId).toBe("root/b");
+    expect(surface.state.shownTooltipId).toBe("root/b");
   });
 });
 
@@ -1176,46 +1261,46 @@ describe("text editing", () => {
     ],
   });
   const textOf = (s: ReturnType<typeof setup>) =>
-    s.ctrl.displayTextFor(s.tree, s.tree.findLayout("root/f") as never);
+    s.surface.displayTextFor(s.tree.findLayout("root/f") as never);
 
   test("a press puts the caret at the nearest grapheme boundary; a double press selects the word, a triple one everything", () => {
     const s = setup(field("foo bar"));
     // 5 px a character: x = 27 is nearest to index 5.
     s.send(pointer("down", 27, 10), pointer("up", 27, 10));
-    expect([s.ctrl.state.caret, s.ctrl.state.selection]).toEqual([5, [5, 5]]);
+    expect([s.surface.state.caret, s.surface.state.selection]).toEqual([5, [5, 5]]);
     s.send(pointer("down", 27, 10), pointer("up", 27, 10));
-    expect(s.ctrl.state.selection).toEqual([4, 7]);
+    expect(s.surface.state.selection).toEqual([4, 7]);
     s.send(pointer("down", 27, 10), pointer("up", 27, 10));
-    expect(s.ctrl.state.selection).toEqual([0, 7]);
+    expect(s.surface.state.selection).toEqual([0, 7]);
   });
 
   test("dragging across the text selects; typing replaces the selection; Tab in selects everything", () => {
     const s = setup(field("hello"));
     s.send(pointer("down", 1, 10), drag(16, 10), pointer("up", 16, 10));
-    expect(s.ctrl.state.selection).toEqual([0, 3]);
+    expect(s.surface.state.selection).toEqual([0, 3]);
     s.send(text("J"));
     expect(textOf(s)).toBe("Jlo");
-    s.ctrl.focus(s.tree, null);
+    s.surface.focus(null);
     s.send(key("Tab"));
-    expect(s.ctrl.state.selection).toEqual([0, 3]);
+    expect(s.surface.state.selection).toEqual([0, 3]);
   });
 
   test("Shift+arrows extend the selection by grapheme, Ctrl+arrows move by word, Ctrl+Backspace deletes a word, Ctrl+A selects all", () => {
     const s = setup(field("one two"));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(key("ArrowLeft", "ArrowLeft", InputModifier.Control));
-    expect(s.ctrl.state.caret).toBe(4);
+    expect(s.surface.state.caret).toBe(4);
     s.send(key("ArrowLeft", "ArrowLeft", InputModifier.Shift));
-    expect(s.ctrl.state.selection).toEqual([3, 4]);
+    expect(s.surface.state.selection).toEqual([3, 4]);
     s.send(key("End"), key("Backspace", "Backspace", InputModifier.Control));
     expect(textOf(s)).toBe("one ");
     s.send(key("a", "KeyA", InputModifier.Control));
-    expect(s.ctrl.state.selection).toEqual([0, 4]);
+    expect(s.surface.state.selection).toEqual([0, 4]);
   });
 
   test("Ctrl+Z undoes the field's own edits, joining typing within a second", () => {
     const s = setup(field(""));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(text("a"), text("b"));
     s.frame(2000);
     s.send(text("c"));
@@ -1236,10 +1321,10 @@ describe("text editing", () => {
       },
       readClipboard: async () => "XY",
     });
-    s.ctrl.focus(s.tree, "root/f");
-    s.ctrl.dispatchEvent(s.tree, key("c", "KeyC", InputModifier.Control), host);
+    s.surface.focus("root/f");
+    s.surface.dispatch(key("c", "KeyC", InputModifier.Control), host);
     expect(board).toBe("abc");
-    s.ctrl.dispatchEvent(s.tree, key("v", "KeyV", InputModifier.Control), host);
+    s.surface.dispatch(key("v", "KeyV", InputModifier.Control), host);
     await Promise.resolve();
     await Promise.resolve();
     expect(textOf(s)).toBe("XY");
@@ -1248,11 +1333,11 @@ describe("text editing", () => {
   test("paste answers the Host clipboard's text, or without one what copy put on it last", async () => {
     const s = setup(field(""));
     const host = Object.assign(s.host, { readClipboard: async () => "from host" });
-    s.ctrl.update(s.tree, host);
-    expect(await s.ctrl.paste()).toBe("from host");
+    s.surface.update(host);
+    expect(await s.surface.paste()).toBe("from host");
     const bare = setup(field(""));
-    bare.ctrl.copy("copied");
-    expect(await bare.ctrl.paste()).toBe("copied");
+    bare.surface.copy("copied");
+    expect(await bare.surface.paste()).toBe("copied");
   });
 
   test("copy puts a text on the Host clipboard, and without one a field's paste still gets it", () => {
@@ -1263,13 +1348,13 @@ describe("text editing", () => {
         board = t;
       },
     });
-    s.ctrl.dispatchEvent(s.tree, key("Shift", "ShiftLeft"), host);
-    s.ctrl.copy("row one\nrow two");
+    s.surface.dispatch(key("Shift", "ShiftLeft"), host);
+    s.surface.copy("row one\nrow two");
     expect(board).toBe("row one\nrow two");
 
     const bare = setup(field(""));
-    bare.ctrl.copy("row");
-    bare.ctrl.focus(bare.tree, "root/f");
+    bare.surface.copy("row");
+    bare.surface.focus("root/f");
     bare.send(key("v", "KeyV", InputModifier.Control));
     expect(textOf(bare)).toBe("row");
   });
@@ -1277,9 +1362,9 @@ describe("text editing", () => {
   test("Esc puts back the text the field had when it took the focus and leaves the field", () => {
     const changes: string[] = [];
     const s = setup(field("keep", { onChange: (v: string) => changes.push(v) }));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(text("!"), key("Escape"));
-    expect([changes, s.ctrl.state.focusedId]).toEqual([["keep!", "keep"], null]);
+    expect([changes, s.surface.state.focusedId]).toEqual([["keep!", "keep"], null]);
   });
 
   test("Esc in a field with onEscape calls it in place of putting the text back, and keeps the focus", () => {
@@ -1293,19 +1378,19 @@ describe("text editing", () => {
         },
       }),
     );
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(text("!"), key("Escape"));
-    expect([changes, escaped, s.ctrl.state.focusedId]).toEqual([["keep!"], 1, "root/f"]);
+    expect([changes, escaped, s.surface.state.focusedId]).toEqual([["keep!"], 1, "root/f"]);
   });
 
   test("a multi-line field takes Enter as a line break and moves between lines with Up and Down", () => {
     const s = setup(field("ab\ncd", { multiline: true }));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
-    expect(s.ctrl.state.caret).toBe(5);
+    s.surface.focus("root/f", "pointer");
+    expect(s.surface.state.caret).toBe(5);
     s.send(key("ArrowUp"));
-    expect(s.ctrl.state.caret).toBe(2);
+    expect(s.surface.state.caret).toBe(2);
     s.send(key("Home"));
-    expect(s.ctrl.state.caret).toBe(0);
+    expect(s.surface.state.caret).toBe(0);
     s.send(key("End"), key("Enter"));
     expect(textOf(s)).toBe("ab\n\ncd");
   });
@@ -1316,7 +1401,7 @@ describe("text editing", () => {
       ...field("abc"),
       onKeyDown: (e: UiKeyEvent) => void chords.push(e.chord),
     });
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(
       key("ArrowDown"),
       key("Home", "Home", InputModifier.Control),
@@ -1324,39 +1409,39 @@ describe("text editing", () => {
       key("Home"),
     );
     expect(chords).toEqual(["Down", "Ctrl+Home", "Ctrl+End"]);
-    expect(s.ctrl.state.caret).toBe(0);
+    expect(s.surface.state.caret).toBe(0);
   });
 
   test("a single-line field submits on Enter and turns pasted line breaks into spaces", () => {
     const submitted: string[] = [];
     const s = setup(field("", { onSubmit: (v: string) => submitted.push(v) }));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(text("a\nb"), key("Enter"));
     expect(submitted).toEqual(["a b"]);
   });
 
   test("the caret blinks 530 ms on and off from each edit, and rests lit after 5 s idle", () => {
     const s = setup(field("abc"));
-    s.ctrl.focus(s.tree, "root/f", "pointer");
-    expect(s.ctrl.state.caretVisible).toBe(true);
+    s.surface.focus("root/f", "pointer");
+    expect(s.surface.state.caretVisible).toBe(true);
     s.frame(600);
-    expect(s.ctrl.state.caretVisible).toBe(false);
+    expect(s.surface.state.caretVisible).toBe(false);
     s.send(text("d"));
-    expect(s.ctrl.state.caretVisible).toBe(true);
+    expect(s.surface.state.caretVisible).toBe(true);
     s.frame(1100);
-    expect(s.ctrl.state.caretVisible).toBe(true);
+    expect(s.surface.state.caretVisible).toBe(true);
     expect(s.frame(3000)).toBe(true);
     expect(s.frame(1000)).toBe(false);
-    expect(s.ctrl.state.caretVisible).toBe(true);
+    expect(s.surface.state.caretVisible).toBe(true);
   });
 
   test("a field with selectOnFocus takes the focus with all its text selected, even from a press; the next press places the caret", () => {
     const s = setup(field("12.5", { selectOnFocus: true }));
     s.send(pointer("down", 6, 10), pointer("up", 6, 10));
-    expect(s.ctrl.state.selection).toEqual([0, 4]);
+    expect(s.surface.state.selection).toEqual([0, 4]);
     s.frame(1000);
     s.send(pointer("down", 6, 10), pointer("up", 6, 10));
-    expect(s.ctrl.state.selection).toEqual([1, 1]);
+    expect(s.surface.state.selection).toEqual([1, 1]);
   });
 
   test("a single-line field scrolls its text sideways to keep the caret in view", () => {
@@ -1367,7 +1452,7 @@ describe("text editing", () => {
         { key: "f", textInput: { value: "abcdefgh", style: TEXT }, style: abs(0, 0, 20, 20) },
       ],
     });
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     const caretX = () => s.host.imeStates.get("main")?.rect[0];
     // The caret at the end sits at the right edge, 2 px in for its width.
     s.send(key("End"));
@@ -1376,7 +1461,7 @@ describe("text editing", () => {
     expect(caretX()).toBe(8);
     // Scrolled by 22, x = 0 is 22 px into the text, nearest the boundary before 'e'.
     s.send(pointer("down", 0, 10), pointer("up", 0, 10));
-    expect(s.ctrl.state.caret).toBe(4);
+    expect(s.surface.state.caret).toBe(4);
     s.send(key("Home"));
     expect(caretX()).toBe(0);
     s.send(key("End"));
@@ -1386,7 +1471,7 @@ describe("text editing", () => {
   test("the IME candidate box follows the caret in device pixels", () => {
     const s = setup(field("abcd"));
     s.tree.setScale(2);
-    s.ctrl.focus(s.tree, "root/f", "pointer");
+    s.surface.focus("root/f", "pointer");
     s.send(key("ArrowLeft"));
     expect(s.host.imeStates.get("main")?.rect).toEqual([30, 10, 2, 20]);
   });
@@ -1406,28 +1491,28 @@ describe("text editing", () => {
     text: t,
   });
   const shownIn = (s: ReturnType<typeof setup>, id: string) =>
-    s.ctrl.displayTextFor(s.tree, s.tree.findLayout(id) as never);
+    s.surface.displayTextFor(s.tree.findLayout(id) as never);
 
   test("a field unmounted while composing takes its composition with it, and the next field types", () => {
     const s = setup(two(a));
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/a");
     s.send(ime("start", ""), ime("update", "ni"));
     s.tree.root = two(undefined);
     s.frame();
-    expect([s.ctrl.state.imeComposing, s.ctrl.state.focusedId]).toEqual([false, null]);
+    expect([s.surface.state.imeComposing, s.surface.state.focusedId]).toEqual([false, null]);
     expect(s.host.imeStates.get("main")).toBeNull();
-    s.ctrl.focus(s.tree, "root/b");
+    s.surface.focus("root/b");
     s.send(text("x"));
     expect(shownIn(s, "root/b")).toBe("x");
   });
 
   test("a focused field that stops being a text field in place takes its composition with it", () => {
     const s = setup(two(a));
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/a");
     s.send(ime("update", "ni"));
     s.tree.root = two({ key: "a", focusable: true, style: abs(0, 0, 100, 20) });
     s.frame();
-    expect([s.ctrl.state.imeComposing, s.ctrl.state.focusedId]).toEqual([false, "root/a"]);
+    expect([s.surface.state.imeComposing, s.surface.state.focusedId]).toEqual([false, "root/a"]);
     expect(s.host.imeStates.get("main")).toBeNull();
     s.tree.root = two(a);
     s.frame();
@@ -1439,10 +1524,10 @@ describe("text editing", () => {
     const s = setup(two(a, "bb"));
     const sent: unknown[] = [];
     s.host.setImeState = (_, state) => void sent.push(state?.text ?? null);
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/a");
     s.send(ime("update", "ni"), key("Shift", "ShiftLeft"));
     sent.length = 0;
-    s.ctrl.focus(s.tree, "root/b");
+    s.surface.focus("root/b");
     expect([sent, shownIn(s, "root/a")]).toEqual([[null, "bb"], ""]);
   });
 
@@ -1450,11 +1535,11 @@ describe("text editing", () => {
     const s = setup(
       two({
         key: "a",
-        textInput: { value: "abcdefgh", style: TEXT, onChange: () => s.ctrl.focus(s.tree, null) },
+        textInput: { value: "abcdefgh", style: TEXT, onChange: () => s.surface.focus(null) },
         style: abs(0, 0, 20, 20),
       }),
     );
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/a");
     s.send(text("a longer text"));
     expect(s.tree.state.get("root/a", "scrollX")).toBeUndefined();
     expect(s.host.imeStates.get("main")).toBeNull();
@@ -1495,12 +1580,12 @@ describe("text editing", () => {
     expect(sent).toBe(0);
   });
 
-  test("what was asked for before the controller has a Host reaches the Host it gets, once", () => {
+  test("what was asked for before the Surface has a Host reaches the Host it gets, once", () => {
     const tree = new UiTree(two(a), 200, 200);
     tree.layout(engine);
-    const ctrl = new UiInteractionController("main");
-    ctrl.focus(tree, "root/a");
-    ctrl.dispatchEvent(tree, pointer("move", 10, 10));
+    const surface = new UiSurface(tree);
+    surface.focus("root/a");
+    surface.dispatch(pointer("move", 10, 10));
     const host = createHostInputQueue();
     const sent: string[] = [];
     const setImeState = host.setImeState?.bind(host);
@@ -1508,21 +1593,21 @@ describe("text editing", () => {
       sent.push("ime");
       setImeState?.(window, state);
     };
-    ctrl.update(tree, host);
-    ctrl.update(tree, host);
+    surface.update(host);
+    surface.update(host);
     expect(host.imeStates.get("main")?.text).toBe("");
     expect(host.cursors.get("main")).toBe("text");
     expect(sent).toEqual(["ime"]);
   });
 
-  test("a Host that refuses the clipboard leaves copy and paste to the controller's own", async () => {
+  test("a Host that refuses the clipboard leaves copy and paste to the Surface's own", async () => {
     const s = setup(two(a));
     const refuse = () => Promise.reject(new Error("The clipboard is not allowed."));
     Object.assign(s.host, { readClipboard: refuse, writeClipboard: refuse });
     s.frame();
-    s.ctrl.copy("kept");
-    expect(await s.ctrl.paste()).toBe("kept");
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.copy("kept");
+    expect(await s.surface.paste()).toBe("kept");
+    s.surface.focus("root/a");
     s.send(key("v", "KeyV", InputModifier.Control));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(shownIn(s, "root/a")).toBe("kept");
@@ -1537,10 +1622,10 @@ describe("text editing", () => {
           arrive = resolve;
         }),
     });
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/a");
     s.send(key("v", "KeyV", InputModifier.Control));
-    s.ctrl.focus(s.tree, "root/b");
-    s.ctrl.focus(s.tree, "root/a");
+    s.surface.focus("root/b");
+    s.surface.focus("root/a");
     arrive("late");
     await Promise.resolve();
     await Promise.resolve();
@@ -1556,16 +1641,16 @@ describe("text editing", () => {
           ...a,
           onBlur: () => {
             log.push("a");
-            s.ctrl.focus(s.tree, "root/c");
+            s.surface.focus("root/c");
           },
         },
         { key: "b", focusable: true, style: abs(0, 40, 100, 20) },
         { ...a, key: "c", onBlur: () => log.push("c") },
       ],
     });
-    s.ctrl.focus(s.tree, "root/a");
-    s.ctrl.focus(s.tree, "root/b");
-    expect([log, s.ctrl.state.focusedId]).toEqual([["a", "c"], "root/b"]);
+    s.surface.focus("root/a");
+    s.surface.focus("root/b");
+    expect([log, s.surface.state.focusedId]).toEqual([["a", "c"], "root/b"]);
     expect(s.host.imeStates.get("main") ?? null).toBeNull();
   });
 });

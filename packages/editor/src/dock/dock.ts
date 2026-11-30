@@ -6,9 +6,9 @@ import {
   type UiColor,
   type UiDragPayload,
   type UiInputModality,
-  type UiInteractionController,
   type UiKeyEvent,
   type UiNode,
+  type UiSurface,
   type UiTooltip,
   type UiTree,
 } from "@icicle-engine/ui";
@@ -60,10 +60,7 @@ export interface DockOptions {
   readonly panels: readonly PanelSpec[];
   readonly store?: Optional<LayoutStore>;
   /** The Editor's UI, once started. */
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   /** Builds the UI again from the current state. */
   readonly rebuild: () => void;
   /** Shows a receipt in the status bar. */
@@ -199,11 +196,11 @@ export function createDock(options: DockOptions) {
 
   const focusedPanel = (): Nullable<string> => {
     const s = options.surface();
-    return s ? s.controller.focusedPanel(s.tree) : null;
+    return s ? s.focusedPanel() : null;
   };
   const dragOver = () => {
     const s = options.surface();
-    const drag = s?.controller.state.drag;
+    const drag = s?.state.drag;
     if (!s || !drag || drag.targetId === null) return undefined;
     return s.tree.findLayout(drag.targetId)?.node.key === "dock"
       ? (drag.feedback as Optional<DockDrop["preview"]>)
@@ -819,7 +816,7 @@ export function createDock(options: DockOptions) {
         if (first) pendingFocus ??= { panel: first.active, modality: "pointer", start: true };
       }
       // The start's focus gives way to one the user already gave.
-      if (pendingFocus?.start && s.controller.state.focusedId !== null) {
+      if (pendingFocus?.start && s.state.focusedId !== null) {
         pendingFocus = undefined;
       }
       if (pendingFocus !== undefined && !focusIn(s, pendingFocus.panel, pendingFocus.modality)) {
@@ -1094,11 +1091,7 @@ export function createDock(options: DockOptions) {
   }
 
   /** Puts the keyboard focus in `panel` once its island is laid out. */
-  function focusIn(
-    s: { readonly tree: UiTree; readonly controller: UiInteractionController },
-    panel: string,
-    modality: UiInputModality,
-  ): boolean {
+  function focusIn(s: UiSurface, panel: string, modality: UiInputModality): boolean {
     const g = layout && groupOf(layout, panel);
     const island = g && s.tree.findKey(`island-${g.id}`);
     if (!island || island.node.panel !== panel) return false;
@@ -1107,7 +1100,7 @@ export function createDock(options: DockOptions) {
     );
     const target = inside ?? s.tree.findKey(`tab-${panel}`);
     if (!target) return false;
-    s.controller.focus(s.tree, target.id, modality);
+    s.focus(target.id, modality);
     pendingFocus = undefined;
     return true;
   }

@@ -10,8 +10,8 @@ import {
   oklch,
   resolveDesignTokens,
   type ThemeDefinition,
-  UiInteractionController,
   type UiNode,
+  UiSurface,
   UiTree,
 } from "@icicle-engine/ui";
 import { describe, expect, test } from "vitest";
@@ -33,33 +33,31 @@ const ctx: BuildContext = {
   commandTooltip: (id) => ({ title: id }),
 };
 
-/** Fields in a 320 px wide Panel, driven by Host events through an interaction controller. */
+/** Fields in a 320 px wide Panel, driven by Host events through its Surface. */
 function setup(build: (fields: Fields) => UiNode, width = 320) {
-  let tree: Optional<UiTree>;
   /** The names of the fields whose unreadable text was dropped. */
   const reverted: string[] = [];
   const fields = createFields({
-    rebuild: () => tree?.invalidate(),
-    surface: () => tree && { tree },
+    rebuild: () => tree.invalidate(),
+    surface: () => surface,
     reverted: (name) => reverted.push(name),
   });
-  tree = new UiTree(() => build(fields), width, 300);
-  const ui = tree;
-  const ctrl = new UiInteractionController("main");
+  const tree: UiTree = new UiTree(() => build(fields), width, 300);
+  const surface: UiSurface = new UiSurface(tree);
   const host = createHostInputQueue();
   const frame = () => {
-    ui.layout();
-    ctrl.update(ui, host);
-    ui.layout();
+    tree.layout();
+    surface.update(host);
+    tree.layout();
   };
   frame();
   const send = (...events: Partial<HostInputEvent>[]) => {
     for (const e of events) {
-      ctrl.dispatchEvent(ui, { window: "main", ...e } as HostInputEvent, host);
+      surface.dispatch({ window: "main", ...e } as HostInputEvent, host);
       frame();
     }
   };
-  const all = () => ui.paintList;
+  const all = () => tree.paintList;
   const find = (role: string, name?: string): LaidOutUiNode => {
     const found = all().find(
       (e) => e.node.role === role && (name === undefined || e.node.name === name),
@@ -95,8 +93,8 @@ function setup(build: (fields: Fields) => UiNode, width = 320) {
     });
   const type = (text: string) => send({ kind: "text", text });
   return {
-    tree: ui,
-    ctrl,
+    tree,
+    surface,
     host,
     send,
     find,
@@ -193,7 +191,7 @@ describe("number field", () => {
     s.click(s.find("slider", "Speed"));
     const input = s.find("textbox", "Speed");
     expect(input.node.textInput?.value).toBe("0.1");
-    expect(s.ctrl.state.selection).toEqual([0, 3]);
+    expect(s.surface.state.selection).toEqual([0, 3]);
     s.type("50cm + 2*0.25");
     s.key("Enter");
     expect([v.phases, v.value]).toEqual([["set"], 1]);
@@ -222,7 +220,7 @@ describe("number field", () => {
     expect(v.phases).toEqual([]);
     s.click(s.find("slider", "Speed"));
     s.type("1 +");
-    s.ctrl.focus(s.tree, null);
+    s.surface.focus(null);
     s.tree.layout();
     expect([v.phases, s.all().some((e) => e.node.textInput)]).toEqual([[], false]);
     expect(s.reverted).toEqual(["Speed"]);
@@ -231,14 +229,14 @@ describe("number field", () => {
   test("Up and Down step the focused value; Enter, F2 or a typed digit start editing", () => {
     const v = held(1);
     const s = speed(v);
-    s.ctrl.focus(s.tree, s.find("slider", "Speed").id);
+    s.surface.focus(s.find("slider", "Speed").id);
     s.key("ArrowUp");
     s.key("ArrowDown", InputModifier.Shift);
     expect([v.phases, v.value]).toEqual([["step", "step"], 0.9]);
     s.key("7");
     const input = s.find("textbox", "Speed");
     expect(input.node.textInput?.value).toBe("7");
-    expect(s.ctrl.state.selection).toEqual([1, 1]);
+    expect(s.surface.state.selection).toEqual([1, 1]);
   });
 
   test("a default value reads secondary, a changed one primary with a reset button that restores the default", () => {
@@ -435,7 +433,7 @@ describe("text field", () => {
     s.click(s.find("textbox", "Name"));
     s.type("-2");
     s.key("Enter");
-    s.ctrl.focus(s.tree, null);
+    s.surface.focus(null);
     expect([v.phases, v.value]).toEqual([["set"], "mascot-2"]);
     s.click(s.find("textbox", "Name"));
     s.type("x");
@@ -451,7 +449,7 @@ describe("text field", () => {
     const box = s.find("textbox", "Name");
     s.click(box);
     s.send({ kind: "ime", phase: "update", text: "ni" });
-    expect(s.ctrl.displayTextFor(s.tree, s.find("textbox", "Name"))).toBe("ni");
+    expect(s.surface.displayTextFor(s.find("textbox", "Name"))).toBe("ni");
     s.key("Enter");
     expect(v.phases).toEqual([]);
     s.send({ kind: "ime", phase: "commit", text: "你" });
@@ -512,7 +510,7 @@ describe("choice fields", () => {
       }),
     );
     s.click(s.find("button", "Blend Mode"));
-    expect(s.ctrl.state.focusedId).toBe(s.find("menuitem", "Opaque").id);
+    expect(s.surface.state.focusedId).toBe(s.find("menuitem", "Opaque").id);
     s.click(s.find("menuitem", "Additive"));
     expect(v.value).toBe("additive");
     expect(s.all().some((e) => e.node.role === "menuitem")).toBe(false);

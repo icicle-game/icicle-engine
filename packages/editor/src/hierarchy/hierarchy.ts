@@ -12,8 +12,8 @@ import {
 import {
   composite,
   icon,
-  type UiInteractionController,
   type UiNode,
+  type UiSurface,
   type UiTree,
   virtualList,
 } from "@icicle-engine/ui";
@@ -50,10 +50,7 @@ export interface HierarchyOptions {
   readonly world: () => AppSession;
   /** Where the Project keeps which rows are open; none keeps it in memory. */
   readonly store?: Optional<LayoutStore>;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly menus: Menus;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
@@ -211,7 +208,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     const row = Math.min(count, Math.max(0, Math.floor(top / rowHeight)));
     return { row, fy: top / rowHeight - row, x: x - (tree.x + INSET), indent };
   }
-  const held = (code: string) => surface()?.controller.state.pressedKeys.has(code) === true;
+  const held = (code: string) => surface()?.state.pressedKeys.has(code) === true;
   const dnd = hierarchyDnd({
     rows: () => rows().map(dropRow),
     ref: (id) => (id.startsWith("#") ? Number(id.slice(1)) : id),
@@ -235,7 +232,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     readonly dragged: ReadonlySet<string>;
   } {
     const s = surface();
-    const drag = s?.controller.state.drag;
+    const drag = s?.state.drag;
     if (!s || !drag) return { drop: undefined, dragged: new Set() };
     const over = drag.targetId !== null && drag.targetId === s.tree.findKey(TREE)?.id;
     return {
@@ -521,7 +518,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   /** Arrow keys, Home, End, the page keys, Space and Enter on the row the focus is on. */
   function key(e: { readonly key: string; readonly modifiers: number; stop(): void }): void {
     const s = surface();
-    const focused = s?.controller.state.focusedId;
+    const focused = s?.state.focusedId;
     const at = focused == null ? undefined : s?.tree.virtualIndexOf(focused);
     const shown = rows();
     const r = at === undefined ? undefined : shown[at];
@@ -531,7 +528,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       if (id === undefined) return;
       list.press(id, 0);
       list.release(id, false);
-      s.controller.focusIndex(s.tree, treeId(s.tree), to);
+      s.focusIndex(treeId(s.tree), to);
     };
     const deep = (e.modifiers & SHIFT) !== 0;
     if (e.key === "ArrowRight" && !(e.modifiers & CTRL)) {
@@ -550,7 +547,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       const page = Math.max(1, Math.floor((s.tree.findKey(TREE)?.height ?? 0) / rowHeight) - 1);
       const to = list.key(e, at, page);
       if (to === undefined) return;
-      s.controller.focusIndex(s.tree, treeId(s.tree), to);
+      s.focusIndex(treeId(s.tree), to);
     }
     e.stop();
   }
@@ -776,7 +773,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       const shown = rows();
       const { drop, dragged } = dropOver();
       const s = surface();
-      const focused = s !== undefined && s.controller.focusedPanel(s.tree) === PANEL;
+      const focused = s !== undefined && s.focusedPanel() === PANEL;
       const filtered = text.trim() !== "";
       const body: UiNode =
         entities() === undefined
@@ -853,7 +850,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
     shown(): Optional<readonly string[]> {
       const s = surface();
-      if (text.trim() === "" || !s || s.controller.focusedPanel(s.tree) !== PANEL) return undefined;
+      if (text.trim() === "" || !s || s.focusedPanel() !== PANEL) return undefined;
       return rows().flatMap((r) => (r.sceneId === undefined ? [] : [r.sceneId]));
     },
 
@@ -891,7 +888,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         }
       }
       if (focusTree && tree) {
-        s.controller.focus(s.tree, tree.id);
+        s.focus(tree.id);
         focusTree = false;
       }
       const read = world().once("registry.schema");
@@ -916,21 +913,21 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       if (focusFilter) {
         const box = s.tree.findKey(FILTER);
         if (box) {
-          s.controller.focus(s.tree, box.id);
+          s.focus(box.id);
           focusFilter = false;
         }
       }
       if (focusRename) {
         const field = s.tree.findKey(RENAME);
         if (field) {
-          s.controller.focus(s.tree, field.id);
+          s.focus(field.id);
           focusRename = false;
         } else requestFrame();
       }
       if (focusRow !== undefined && tree) {
         const at = shown.findIndex((r) => r.entity === focusRow);
         focusRow = undefined;
-        if (at >= 0) s.controller.focusIndex(s.tree, tree.id, at);
+        if (at >= 0) s.focusIndex(tree.id, at);
       }
       syncHidden(index);
     },

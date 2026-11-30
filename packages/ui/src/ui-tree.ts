@@ -2,7 +2,6 @@ import type { JsonValue, Nullable, Optional } from "@icicle-engine/core";
 import type { TextEngine, TextLayout, TextStyle } from "@icicle-engine/text";
 import { UiAnimationStore } from "./animation.ts";
 import { iconCodePoint, type UiIcon } from "./icons/icon.ts";
-import type { UiInputState, UiInteractionController } from "./interaction.ts";
 import {
   type ComputedLayout,
   computeLayout,
@@ -41,6 +40,7 @@ import {
   scrollThumb,
   type UiScrollState,
 } from "./ui-scroll.ts";
+import type { UiInputState, UiSurface } from "./ui-surface.ts";
 import { layoutUiText, type UiText, uiTextMeasure } from "./ui-text.ts";
 
 /** `sans` is the Text Engine's `ui` family. */
@@ -560,7 +560,7 @@ export function showsTooltip(node: UiNode): boolean {
 }
 
 /** Whether `(x, y)` is in the node's box grown by `slop`, outside its rounded corners. */
-function inRoundedBox(entry: LaidOutUiNode, px: number, py: number, slop: number): boolean {
+export function inRoundedBox(entry: LaidOutUiNode, px: number, py: number, slop: number): boolean {
   const x = entry.x - slop;
   const y = entry.y - slop;
   const w = entry.width + slop * 2;
@@ -646,7 +646,8 @@ export interface UiPaintTarget {
   readonly height: number;
   readonly scale: number;
   readonly atlas: GlyphAtlas;
-  readonly controller?: Optional<UiInteractionController>;
+  /** The Surface whose input state it paints. */
+  readonly surface?: Optional<UiSurface>;
   /** Finds the texture each image node shows. */
   readonly images?: Optional<UiImageResolver>;
   /** Fills the view first. */
@@ -821,7 +822,7 @@ function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
 }
 
-function pointInRect(x: number, y: number, rect: LayoutRect): boolean {
+export function pointInRect(x: number, y: number, rect: LayoutRect): boolean {
   return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
@@ -1043,6 +1044,11 @@ export class UiTree {
 
   get paintList(): readonly LaidOutUiNode[] {
     return this.#paintList;
+  }
+
+  /** Where in the paint order an open modal Portal starts, below which nothing takes the pointer. */
+  get modalFloor(): number {
+    return this.#modalFloor;
   }
 
   /**
@@ -1462,12 +1468,14 @@ export class UiTree {
   }
 
   /**
-   * Routes a wheel turn from the node under `(x, y)` toward the root: to the first `onWheel`, or
-   * to the first scroll container that can still move that way. Shift turns it sideways; Ctrl
-   * leaves it to `onWheel` alone. Whole ticks scroll `wheelStep` each, damped; fractions (a
-   * trackpad) scroll at once. Positive `dy` scrolls toward the top. Returns whether it was used.
+   * Routes a wheel turn from `target`, the node under the pointer, toward the root: to the first
+   * `onWheel`, or to the first scroll container that can still move that way. Shift turns it
+   * sideways; Ctrl leaves it to `onWheel` alone. Whole ticks scroll `wheelStep` each, damped;
+   * fractions (a trackpad) scroll at once. Positive `dy` scrolls toward the top. Returns whether
+   * it was used.
    */
-  wheel(x: number, y: number, dx: number, dy: number, modifiers: number): boolean {
+  wheel(target: Optional<LaidOutUiNode>, turn: Omit<UiWheelEvent, "nodeId" | "stop">): boolean {
+    const { x, y, dx, dy, modifiers } = turn;
     const ctrl = (modifiers & 2) !== 0;
     const [wx, wy] = (modifiers & 1) !== 0 && dx === 0 ? [dy, 0] : [dx, dy];
     const smooth = Number.isInteger(wx) && Number.isInteger(wy) && this.#smoothScrollT95() > 0;
@@ -1478,7 +1486,7 @@ export class UiTree {
     const stop = () => {
       stopped = true;
     };
-    for (let e = this.pick(x, y) ?? null; e !== null; e = e.parent) {
+    for (let e = target ?? null; e !== null; e = e.parent) {
       if (e.node.onWheel) {
         e.node.onWheel({ nodeId: e.id, x, y, dx, dy, modifiers, stop });
         handled = true;
@@ -1522,14 +1530,14 @@ export class UiTree {
     }
     if (was?.anchor === anchor && !was.closing) return;
     const entry = this.findLayout(anchor);
-    const cut = entry && !entry.node.tooltip ? this.#cutText(entry) : undefined;
+    const cut = entry && !entry.node.tooltip ? this.cutText(entry) : undefined;
     this.#tooltip = { anchor, closing: false, ...(cut && { cut }) };
     if (instant) this.motion.show(TOOLTIP);
     else this.motion.presence(TOOLTIP, true);
   }
 
   /** A tooltip of a label's full text when its box cuts it short; nothing when it all shows. */
-  #cutText(entry: LaidOutUiNode): Optional<UiTooltip> {
+  cutText(entry: LaidOutUiNode): Optional<UiTooltip> {
     const { text, textInput } = entry.node;
     if (!text || textInput || !this.#engine) return undefined;
     const laid = layoutUiText(this.#engine, text, entry.contentWidth, this.locale);
@@ -1603,94 +1611,11 @@ export class UiTree {
   }
 
   /**
-   * Returns the top-most interactive UI node at `(x, y)` in reverse paint order, or the top-most
-   * one `predicate` accepts. See `pick` for what the pointer reaches.
-   */
-  hitTest(x: number, y: number, predicate?: (node: UiNode) => boolean): Optional<LaidOutUiNode> {
-    for (let i = this.#paintList.length - 1; i >= this.#modalFloor; i--) {
-      const entry = this.#paintList[i] as LaidOutUiNode;
-      if (entry.node.states?.disabled === true) continue;
-      if (predicate ? !predicate(entry.node) : !isUiInteractive(entry.node)) continue;
-      if (this.#reaches(entry, x, y)) return entry;
-    }
-    return undefined;
-  }
-
-  /**
-   * The node the pointer at `(x, y)` is over: the top-most one in reverse paint order that catches
-   * the pointer, with the point in its rounded box grown by `hitSlop` and inside every clipping
-   * ancestor's rounded box, skipping layers below an open modal Portal, `pointerEvents: "none"`
-   * subtrees and Portals fading out. Nodes moving under a layout transition hit where the layout
-   * put them, where the motion ends.
-   */
-  pick(x: number, y: number): Optional<LaidOutUiNode> {
-    for (let i = this.#paintList.length - 1; i >= this.#modalFloor; i--) {
-      const entry = this.#paintList[i] as LaidOutUiNode;
-      if (catchesPointer(entry.node) && this.#reaches(entry, x, y)) return entry;
-    }
-    return undefined;
-  }
-
-  #reaches(entry: LaidOutUiNode, x: number, y: number): boolean {
-    if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) return false;
-    if (!inRoundedBox(entry, x, y, entry.node.hitSlop ?? 0)) return false;
-    for (let at: Nullable<LaidOutUiNode> = entry; at !== null; at = at.parent) {
-      if (at.node.pointerEvents === "none" || this.motion.leaving(at.id)) return false;
-      const overflow = at.node.style?.overflow;
-      if (at !== entry && overflow !== undefined && overflow !== "visible") {
-        if (!inRoundedBox(at, x, y, 0)) return false;
-      }
-    }
-    return true;
-  }
-
-  /**
-   * Resolves the tooltip-bearing node under `(x, y)` by finding the top-most visible visual or
-   * interactive element (respecting clip bounds and opaque blockers above it) and walking up its
-   * ancestor chain for the nearest `tooltip`. Includes disabled buttons and non-interactive labels.
-   */
-  hitTestTooltip(x: number, y: number): Optional<LaidOutUiNode> {
-    const hasNonInteractiveAncestor = (entry: LaidOutUiNode): boolean => {
-      let cur: Nullable<LaidOutUiNode> = entry;
-      while (cur !== null) {
-        if (cur.node.interactive === false) return true;
-        cur = cur.parent;
-      }
-      return false;
-    };
-    for (let i = this.#paintList.length - 1; i >= this.#modalFloor; i--) {
-      const entry = this.#paintList[i] as LaidOutUiNode;
-      const node = entry.node;
-      if (node.visible === false || entry.effectiveOpacity <= 0) continue;
-      if (entry.clipRect !== null && !pointInRect(x, y, entry.clipRect)) continue;
-      if (!pointInRect(x, y, entry)) continue;
-      if (hasNonInteractiveAncestor(entry)) continue;
-      const fill = node.style?.background;
-      const bgAlpha = fill === undefined ? 0 : "kind" in fill ? 1 : fill[3];
-      const blocks =
-        node.tooltip !== undefined ||
-        node.text !== undefined ||
-        node.role === "button" ||
-        node.textInput !== undefined ||
-        node.interactive === true ||
-        bgAlpha >= 0.05;
-      if (!blocks) continue;
-      let cur: Nullable<LaidOutUiNode> = entry;
-      while (cur !== null) {
-        if (cur.node.tooltip !== undefined) return showsTooltip(cur.node) ? cur : undefined;
-        cur = cur.parent;
-      }
-      return this.#cutText(entry) ? entry : undefined;
-    }
-    return undefined;
-  }
-
-  /**
    * Runs the frame's build, layout and paint, each only when what it reads changed, writing the
    * instances into `list` in device pixels.
    */
   paint(list: UiInstanceList, target: UiPaintTarget): UiPaintResult {
-    const { width: dw, height: dh, scale: s, atlas, controller, images } = target;
+    const { width: dw, height: dh, scale: s, atlas, surface, images } = target;
     const animating = this.motion.active;
     this.motion.beginFrame(target.time);
     this.#clocked = target.time !== undefined;
@@ -1713,7 +1638,7 @@ export class UiTree {
     if (this.#scrollAnimating || !sameList(this.#layoutKey, layoutKey)) {
       this.layout(engine);
     }
-    const input = controller?.state;
+    const input = surface?.state;
     const focused = input?.focusedId != null ? this.#byId.get(input.focusedId) : undefined;
     // Resolved every frame, even when nothing repaints: it keeps uploads alive and notices a
     // Window Texture that was replaced.
@@ -1728,8 +1653,8 @@ export class UiTree {
       dh,
       s,
       ...(target.clear ?? CLEAR),
-      controller?.revision,
-      focused && controller ? controller.displayTextFor(this, focused) : undefined,
+      surface?.revision,
+      focused && surface ? surface.displayTextFor(focused) : undefined,
       ...shownTextures,
     ];
     const bars = this.#scrollbars(input);
@@ -1741,7 +1666,7 @@ export class UiTree {
     list.reset();
     const clear = target.clear;
     if (clear !== undefined && clear[3] > 0) list.rect([0, 0, dw, dh], [0, 0, 0, 0], clear);
-    this.#paintInto(list, s, atlas, controller, images, bars);
+    this.#paintInto(list, s, atlas, surface, images, bars);
     this.#painted = { list, key };
     return { changed: true };
   }
@@ -1782,12 +1707,12 @@ export class UiTree {
     list: UiInstanceList,
     s: number,
     atlas: GlyphAtlas,
-    controller: Optional<UiInteractionController>,
+    surface: Optional<UiSurface>,
     images: Optional<UiImageResolver>,
     bars: readonly Scrollbar[],
   ): void {
     const tree = this;
-    const input = controller?.state;
+    const input = surface?.state;
     const outlines: (() => void)[] = [];
     const opacities = new Map<LaidOutUiNode, number>();
     /** Text and icon color, inherited from the nearest ancestor that sets one. */
@@ -2115,8 +2040,8 @@ export class UiTree {
       const { node } = item;
       const edit = node.textInput;
       const raw = edit
-        ? controller
-          ? controller.displayTextFor(tree, item)
+        ? surface
+          ? surface.displayTextFor(item)
           : edit.value
         : node.text
           ? plainText(node.text)

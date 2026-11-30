@@ -11,9 +11,8 @@ import {
   type IconTone,
   icon,
   iconToneColor,
-  type UiInteractionController,
   type UiNode,
-  type UiTree,
+  type UiSurface,
   virtualList,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
@@ -78,10 +77,7 @@ export interface ConsoleOptions {
   readonly cache: (source: LogSource) => ProtocolCache;
   /** Whether the Play App runs, whose log shows from Play to Stop unless the Editor's was picked. */
   readonly playing: () => boolean;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
 }
@@ -207,7 +203,7 @@ export function createConsole({
 
   function copy(ctx: CommandContext, rows: readonly Group[]) {
     const copied = lines(rows);
-    surface()?.controller.copy(copied);
+    surface()?.copy(copied);
     ctx.status((m) => m.console.copied({ count: rows.length }));
     return { text: copied, count: rows.length };
   }
@@ -307,7 +303,7 @@ export function createConsole({
         select(g.seq, e.modifiers & CTRL ? "toggle" : e.modifiers & SHIFT ? "extend" : "replace"),
       onFocus() {
         // Arrow keys move the Selection with the focus; a press selects on its click.
-        if (surface()?.controller.state.modality === "keyboard") {
+        if (surface()?.state.modality === "keyboard") {
           select(g.seq, extending ? "extend" : "replace");
         }
       },
@@ -437,7 +433,7 @@ export function createConsole({
       const { t, msg } = ctx;
       const { rows, counts } = current();
       const s = surface();
-      const listFocused = s !== undefined && s.controller.focusedPanel(s.tree) === "console";
+      const listFocused = s !== undefined && s.focusedPanel() === "console";
       const body: UiNode =
         rows.length === 0
           ? {
@@ -573,7 +569,7 @@ export function createConsole({
       if (focusFilter) {
         const box = s.tree.findKey(FILTER);
         if (box) {
-          s.controller.focus(s.tree, box.id);
+          s.focus(box.id);
           focusFilter = false;
         }
       }

@@ -14,11 +14,10 @@ import {
   fullscreenPass,
   fullscreenVertex,
 } from "@icicle-engine/render";
-import type { UiInteractionController } from "./interaction.ts";
 import { backdropCapture, UiInstanceList } from "./paint.ts";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { UiImageCache } from "./ui-image.ts";
-import type { UiTree } from "./ui-tree.ts";
+import type { UiSurface } from "./ui-surface.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
@@ -32,19 +31,6 @@ export const uiRenderPath: RenderPath = {
   id: "icicle.ui",
   features: ["icicle.ui.render"],
 };
-
-/** One UI surface bound to a window or offscreen image camera. */
-export interface UiSurface {
-  readonly tree: UiTree;
-  readonly controller?: Optional<UiInteractionController>;
-  /**
-   * Optional separate offscreen UI texture (`rgba8unorm`, `COPY_DST | TEXTURE_BINDING`) that
-   * receives a clean copy of the rendered UI without the underlying 3D scene.
-   */
-  readonly separateOutput?: Optional<GPUTexture>;
-  /** Publishes `icicle.uiOverlay` in the RenderGraph when true. */
-  readonly publishOverlay?: Optional<boolean>;
-}
 
 export interface UiRendererOptions {
   readonly session: GpuSession;
@@ -800,7 +786,7 @@ export function createUiRenderer({
         height: vh,
         scale: s,
         atlas,
-        controller: surface.controller,
+        surface,
         images,
         clear: view.clearColor,
         time: time?.(),

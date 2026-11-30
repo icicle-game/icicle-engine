@@ -1,11 +1,5 @@
 import { IcicleError, type JsonValue, type Optional } from "@icicle-engine/core";
-import {
-  type DesignTokens,
-  linearColor,
-  type UiDrop,
-  type UiInteractionController,
-  type UiTree,
-} from "@icicle-engine/ui";
+import { type DesignTokens, linearColor, type UiDrop, type UiSurface } from "@icicle-engine/ui";
 import type { CommandOutcome, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import type { UndoStack } from "../undo.ts";
@@ -23,10 +17,7 @@ export interface DropOptions {
   readonly toast: (toast: Toast) => void;
   /** The Assets folder imports go to, relative to the asset root. */
   readonly folder: () => string;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly tokens: () => Optional<DesignTokens>;
 }
 
@@ -255,7 +246,7 @@ export function createDrops(options: DropOptions): Drops {
       hit: (cell: number, x: number, y: number) => Promise<Optional<Hit>>,
     ) {
       const s = options.surface();
-      const drag = s?.controller.state.drag;
+      const drag = s?.state.drag;
       if (over?.material !== undefined) {
         // Over no object to draw the Material takes nothing, so the cell is not the drop target.
         const cell = s?.tree.findKey(`viewport-cell-${over.cell}`);
@@ -275,7 +266,7 @@ export function createDrops(options: DropOptions): Drops {
       if (picked && s) {
         // A pointer at rest gets no move to ask the drop target again with this pick.
         picked = false;
-        s.controller.retarget(s.tree);
+        s.retarget();
       }
       const layer = over && over.material === undefined && `editor.drop:${window(over.cell)}`;
       if (marked && marked !== layer) {

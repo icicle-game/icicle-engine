@@ -36,10 +36,10 @@ import {
   type ThemeCatalog,
   type ThemeDefinition,
   themeFileText,
-  UiInteractionController,
   type UiNode,
   UiPlugin,
   UiRuntime,
+  type UiSurface,
   type UiText,
   UiTree,
   uiHudCamera,
@@ -391,14 +391,14 @@ export function editorPlugin({
   let toldNotSaved = false;
   // Built-in Themes come first, so a user file with a built-in id never stands for it.
   const findTheme = (id: string) => themes.find((e) => e.id === id);
-  let tree: Optional<UiTree>;
+  /** The Editor's UI, once started. */
+  let ui: Optional<UiSurface>;
+  const surface = () => ui;
   let redraw: Optional<() => void>;
   let runtime: Optional<UiRuntime>;
-  /** What the keyboard routes through to the Editor Commands' Shortcuts. */
-  const controller = () => runtime?.windowSurface("main")?.controller;
   /** Whether a drag of Entities drops copies: Ctrl is held, which its preview shows with a `+`. */
   const dragCopies = () => {
-    const keys = controller()?.state.pressedKeys;
+    const keys = ui?.state.pressedKeys;
     return keys?.has("ControlLeft") === true || keys?.has("ControlRight") === true;
   };
   let previewCopies = false;
@@ -487,7 +487,8 @@ export function editorPlugin({
   /** The tokens of the last build, which a shown Tooltip is drawn with. */
   let tokens: Optional<DesignTokens>;
   function rebuild() {
-    if (!tree) return;
+    if (!ui) return;
+    const { tree } = ui;
     const t = resolveDesignTokens({
       theme: themeEditor.shown(),
       density: appearance.density,
@@ -513,12 +514,9 @@ export function editorPlugin({
         return commandTooltip(command, msg, keysOf(command), registry.context("button", false));
       },
     };
-    const ui = controller();
-    if (ui) {
-      ui.dragPreview = (payload) =>
-        dragPreview(ctx, payload, payload.kind === "entities" && dragCopies());
-      ui.refreshDragPreview(tree);
-    }
+    ui.dragPreview = (payload) =>
+      dragPreview(ctx, payload, payload.kind === "entities" && dragCopies());
+    ui.refreshDragPreview();
     const phase = receiptPhase();
     built = { phase, width: tree.width };
     const shown = feedback.receipt;
@@ -572,7 +570,7 @@ export function editorPlugin({
         title: (id) => registry.get(id)?.title,
         run: (id) => void registry.run(id, undefined, "button", true),
         rebuild,
-        fade: (id) => void tree?.motion.presence(id, false),
+        fade: (id) => void ui?.tree.motion.presence(id, false),
       }),
     ].filter((p) => p !== undefined);
     const edges = nativeWindow && !nativeWindow.maximized ? windowEdges(windowControl) : [];
@@ -611,7 +609,7 @@ export function editorPlugin({
     appearance = { ...appearance, ...change };
     pickTheme();
     // A Theme, Density, UI scale or Reduce Motion change lands at once, without transitions.
-    tree?.motion.snapAll();
+    ui?.tree.motion.snapAll();
     rebuild();
     if (!persist || !preferences) return;
     for (const [key, value] of Object.entries(change)) {
@@ -723,11 +721,10 @@ export function editorPlugin({
   let committing = false;
   /** Commits the field being edited, as Enter does, before a command runs. */
   function commitField() {
-    const ui = controller();
-    if (committing || !tree || !ui) return;
+    if (committing || !ui) return;
     committing = true;
     try {
-      ui.submitText(tree);
+      ui.submitText();
     } finally {
       committing = false;
     }
@@ -747,10 +744,10 @@ export function editorPlugin({
       void registry.run(id, undefined, "palette", true);
     },
     rebuild: () => rebuild(),
-    reveal: (index) => tree?.scrollToIndex(PALETTE_LIST, index),
-    widthOf: (id) => tree?.findLayout(id)?.width,
+    reveal: (index) => ui?.tree.scrollToIndex(PALETTE_LIST, index),
+    widthOf: (id) => ui?.tree.findLayout(id)?.width,
     focus(id) {
-      if (tree?.findLayout(id)) controller()?.focus(tree, id, controller()?.state.modality);
+      if (ui?.tree.findLayout(id)) ui.focus(id, ui.state.modality);
     },
     prefixed(prefix) {
       const run = (id: string, args?: JsonObject) => registry.run(id, args, "palette", true);
@@ -786,12 +783,11 @@ export function editorPlugin({
     keysOf,
     rebuild: () => rebuild(),
     focus(id) {
-      const ui = controller();
-      if (tree && ui) ui.focus(tree, id, "pointer");
+      ui?.focus(id, "pointer");
     },
-    pick: (x, y) => tree?.pick(x, y)?.id,
+    pick: (x, y) => ui?.pick(x, y)?.id,
     now: () => runtime?.clock() ?? 0,
-    fade: (id, open) => void tree?.motion.presence(id, open),
+    fade: (id, open) => void ui?.tree.motion.presence(id, open),
   });
   const systemName = (): string => LANGUAGE_NAMES[systemLocale as PublishedLocale] ?? systemLocale;
   /** The View menu's Language choices, which the Settings dropdown lists too. */
@@ -814,7 +810,7 @@ export function editorPlugin({
     appearance: () => appearance,
     themes: () => themes,
     languages: languageEntries,
-    surface: () => surface(),
+    surface,
     keysOf,
     rebound: (id) => id in userKeys,
     viewport: () => viewport.state(),
@@ -942,7 +938,7 @@ export function editorPlugin({
    * replaced or no longer shown; resolves once its values are written back.
    */
   const cancelGestures = async (): Promise<void> => {
-    if (tree) controller()?.cancelGesture(tree);
+    ui?.cancelGesture();
     await Promise.all([undo.cancel(), game.undo.cancel()]);
   };
   /** Whether Play brought Game to the front of the Viewport's group, which Stop then undoes. */
@@ -982,13 +978,9 @@ export function editorPlugin({
     play: () => play.state,
     main,
     game,
-    surface: () => surface(),
+    surface,
     rebuild: () => rebuild(),
   });
-  const surface = () => {
-    const ui = controller();
-    return tree && ui ? { tree, controller: ui } : undefined;
-  };
   const logPanel = createConsole({
     cache: (source) => ({ game: main, play: game, editor: self })[source].cache,
     playing: () => play.state !== "stopped",
@@ -1047,9 +1039,8 @@ export function editorPlugin({
         i,
         (x, y) => viewport.dropPoint(i, x, y),
         () => {
-          const cell = tree?.findKey(`viewport-cell-${i}`);
-          const ui = controller();
-          if (tree && ui && cell) ui.focus(tree, cell.id, "pointer");
+          const cell = ui?.tree.findKey(`viewport-cell-${i}`);
+          if (cell) ui?.focus(cell.id, "pointer");
         },
       ),
     play: () => play.state,
@@ -1671,7 +1662,7 @@ export function editorPlugin({
       available: themes.map(availableTheme),
     },
     focus: {
-      panel: openedOver() ?? (tree && controller()?.focusedPanel(tree)) ?? null,
+      panel: openedOver() ?? ui?.focusedPanel() ?? null,
       popup: palette.popup ?? menus.popup ?? (settings.isOpen ? "modal" : null),
     },
     assetSelection: assetBrowser.selected(),
@@ -1717,12 +1708,12 @@ export function editorPlugin({
 
   /** The Context Keys When Clauses read, as the Editor is now. */
   const contextKeys = (): ContextKeys => {
-    const input = controller()?.state;
-    const focused = input?.focusedId == null ? undefined : tree?.findNode(input.focusedId);
+    const input = ui?.state;
+    const focused = input?.focusedId == null ? undefined : ui?.tree.findNode(input.focusedId);
     const role = focused?.role;
     const shown = world().undo;
     return {
-      focusedPanel: openedOver() ?? (tree && controller()?.focusedPanel(tree)) ?? "none",
+      focusedPanel: openedOver() ?? ui?.focusedPanel() ?? "none",
       textInputFocus: focused?.textInput !== undefined,
       listFocus: ["list", "listitem", "tree", "treeitem", "grid", "gridcell"].includes(role ?? ""),
       popupOpen: palette.popup !== null || menus.popup !== null,
@@ -1858,10 +1849,10 @@ export function editorPlugin({
         }),
         result: schema.raw<EditorUiTree>({ type: "object" }),
         handle({ root, depth }) {
-          if (!tree || !runtime)
+          if (!ui || !runtime)
             throw new IcicleError("icicle.bad_state", "The Editor has not started.");
-          tree.layout(runtime.atlas.engine);
-          const nodes = describeUiTree(tree, controller(), {
+          ui.tree.layout(runtime.atlas.engine);
+          const nodes = describeUiTree(ui, {
             ...(root !== undefined && { root }),
             ...(depth !== undefined && { depth }),
           });
@@ -1871,7 +1862,7 @@ export function editorPlugin({
               `No UI node "${root}"; editor.ui_tree lists them.`,
             );
           }
-          return { scale: tree.scale, nodes };
+          return { scale: ui.tree.scale, nodes };
         },
       }),
       defineMethod({
@@ -1930,15 +1921,14 @@ export function editorPlugin({
       redraw = () => world.resource(RedrawRequest)?.request();
       await Promise.all([dock.load(), hierarchy.load(), layouts.load(), assetBrowser.load()]);
       world.spawn(...uiHudCamera({ clear: "color", clearColor: [0, 0, 0, 1] }), [Transform, {}]);
-      tree = new UiTree({ key: "shell" }, 0, 0, appearance.uiScale);
+      const tree = new UiTree({ key: "shell" }, 0, 0, appearance.uiScale);
       tree.tooltipView = (tip) => tooltipView(tokens as DesignTokens, tip);
       runtime = world.resource(UiRuntime) as UiRuntime;
-      const ui = new UiInteractionController("main", { now: runtime.clock });
+      ui = runtime.setWindowUi("main", tree);
       ui.keyRouting = {
         panel: (chord, _panel, e) => runShortcut(chord, true, e.repeat),
         global: (chord, e) => runShortcut(chord, false, e.repeat),
       };
-      runtime.setWindowUi("main", tree, { controller: ui });
       if (notAProject !== undefined) projects?.failed(notAProject);
       rebuild();
       void projects?.load();
@@ -1965,12 +1955,11 @@ export function editorPlugin({
         if (logPanel.source === "editor") void self.cache.pull().catch(() => {});
         gameView.frame(now());
         // Ctrl pressed or let go mid-drag shows or hides the preview's `+` without a move.
-        const ui = controller();
-        if (ui?.state.drag && tree && dragCopies() !== previewCopies) ui.refreshDragPreview(tree);
+        if (ui?.state.drag && dragCopies() !== previewCopies) ui.refreshDragPreview();
         previewCopies = dragCopies();
         // A resize may be a maximize or restore the OS made.
-        if (nativeWindow && tree?.width !== built.width) void readWindow();
-        if (receiptPhase() !== built.phase || tree?.width !== built.width) rebuild();
+        if (nativeWindow && tree.width !== built.width) void readWindow();
+        if (receiptPhase() !== built.phase || tree.width !== built.width) rebuild();
       });
     },
     dispose() {

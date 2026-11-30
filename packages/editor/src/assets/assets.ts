@@ -11,9 +11,8 @@ import {
   composite,
   icon,
   type UiDrop,
-  type UiInteractionController,
   type UiNode,
-  type UiTree,
+  type UiSurface,
   virtualGrid,
   virtualList,
 } from "@icicle-engine/ui";
@@ -51,10 +50,7 @@ const GAP = 8;
 export interface AssetsOptions {
   /** The edited App, whose Project's files it shows. */
   readonly main: AppSession;
-  readonly surface: () => Optional<{
-    readonly tree: UiTree;
-    readonly controller: UiInteractionController;
-  }>;
+  readonly surface: () => Optional<UiSurface>;
   readonly menus: Menus;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
@@ -326,7 +322,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   /** Whether a drag over the Panel targets the item `path`. */
   function dropOn(path: string): boolean {
     const s = surface();
-    const target = s?.controller.state.drag?.targetId;
+    const target = s?.state.drag?.targetId;
     return target != null && s?.tree.findLayout(target)?.node.key === `asset:${path}`;
   }
 
@@ -498,7 +494,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   /** Arrow keys move in the grid or the list; Home, End, the page keys and Space as in any list. */
   function key(e: { readonly key: string; readonly modifiers: number; stop(): void }): void {
     const s = surface();
-    const focused = s?.controller.state.focusedId;
+    const focused = s?.state.focusedId;
     const at = focused == null ? undefined : s?.tree.virtualIndexOf(focused);
     if (!s || at === undefined || e.modifiers & ALT) return;
     const grid = view === "grid";
@@ -519,7 +515,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     const page = grid ? (down ? columns() : rows * columns()) : rows;
     const to = list.key({ key: moved, modifiers: e.modifiers }, at, page);
     if (to === undefined) return;
-    s.controller.focusIndex(s.tree, box?.id ?? "", to);
+    s.focusIndex(box?.id ?? "", to);
     e.stop();
   }
 
@@ -696,7 +692,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       const { t, msg } = ctx;
       const shown = entries();
       const s = surface();
-      const focused = s !== undefined && s.controller.focusedPanel(s.tree) === PANEL;
+      const focused = s !== undefined && s.focusedPanel() === PANEL;
       const grid = view === "grid";
       const items: UiNode =
         shown.length === 0
@@ -840,14 +836,14 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       if (focusFilter) {
         const box = s.tree.findKey(FILTER);
         if (box) {
-          s.controller.focus(s.tree, box.id);
+          s.focus(box.id);
           focusFilter = false;
         }
       }
       if (focusRename) {
         const field = s.tree.findKey(RENAME);
         if (field) {
-          s.controller.focus(s.tree, field.id);
+          s.focus(field.id);
           focusRename = false;
         } else requestFrame();
       }
@@ -1038,7 +1034,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         icon: "copy",
         enabled: needsAsset,
         run(ctx) {
-          surface()?.controller.copy(selection.ids.join("\n"));
+          surface()?.copy(selection.ids.join("\n"));
           ctx.status((m) => m.assets.copiedPath);
         },
       });

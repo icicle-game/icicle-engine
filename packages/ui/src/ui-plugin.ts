@@ -30,22 +30,16 @@ import {
   RenderViews,
 } from "@icicle-engine/render";
 import { loadTextEngine, type TextEngineReport } from "@icicle-engine/text";
-import { UiInteractionController } from "./interaction.ts";
-import {
-  forwardRayPointerToUi,
-  type RayUiPointerInput,
-  raycastUiQuad,
-  type UiRayHit,
-} from "./raycast-ui.ts";
+import { raycastUiQuad, type UiRayHit } from "./raycast-ui.ts";
 import { GlyphAtlas } from "./text/glyph-atlas.ts";
-import { createUiRenderer, type UiRenderer, type UiSurface, uiRenderPath } from "./ui-renderer.ts";
+import { createUiRenderer, type UiRenderer, uiRenderPath } from "./ui-renderer.ts";
+import { UiSurface, type UiSurfaceOptions } from "./ui-surface.ts";
 import type { UiTree } from "./ui-tree.ts";
 
 /** Registration descriptor for an interactive 3D world-space UI quad panel. */
 export interface WorldUiSurfaceOptions {
-  /** Offscreen `icicle.image:<image>` channel bound via `setImageUi`, or a direct `UiSurface`. */
-  readonly image?: Optional<number>;
-  readonly surface?: Optional<UiSurface>;
+  /** Offscreen `icicle.image:<image>` channel whose UI, bound via `setImageUi`, it shows. */
+  readonly image: number;
   /** Entity carrying `GlobalTransform` for the 3D panel (or supply `transform`). */
   readonly entity?: Optional<Entity>;
   /** Explicit row-major 3x4 affine world transform used when `entity` is omitted. */
@@ -163,14 +157,16 @@ export function uiWorldCamera(
 }
 
 /**
- * Runtime registry connecting UI trees and interaction controllers to window HUD Cameras, offscreen
- * image Cameras, and Host input events.
+ * Runtime registry connecting UI Surfaces to window HUD Cameras, offscreen image Cameras, and Host
+ * input events.
  */
 export class UiRuntimeState {
   readonly atlas: GlyphAtlas;
   readonly #windowSurfaces: Map<string, UiSurface> = new Map();
   readonly #imageSurfaces: Map<number, UiSurface> = new Map();
   readonly #worldSurfaces: Map<string, WorldUiSurfaceOptions> = new Map();
+  /** Per Window, the world panel's UI the pointer is on, or whose gesture it holds. */
+  readonly #worldPointers: Map<string, UiSurface> = new Map();
   readonly #hostInput: Optional<HostInput>;
   readonly #queued: HostInputEvent[] = [];
   readonly #world: Optional<World>;
@@ -232,39 +228,20 @@ export class UiRuntimeState {
     this.#renderer = renderer;
   }
 
-  /** Binds a UI tree (with automatic controller if omitted) to Window `windowId` (default `"main"`). */
+  /** Binds a UI tree to Window `windowId`. */
   setWindowUi(
     windowId: string,
     tree: UiTree,
-    options?: {
-      readonly controller?: Optional<UiInteractionController>;
-      readonly separateOutput?: Optional<GPUTexture>;
-      readonly publishOverlay?: Optional<boolean>;
-    },
+    options?: Pick<UiSurfaceOptions, "separateOutput" | "publishOverlay">,
   ): UiSurface {
-    const surface: UiSurface = {
-      tree,
-      controller: options?.controller ?? new UiInteractionController(windowId, { now: this.clock }),
-      ...(options?.separateOutput ? { separateOutput: options.separateOutput } : {}),
-      ...(options?.publishOverlay !== undefined ? { publishOverlay: options.publishOverlay } : {}),
-    };
+    const surface = new UiSurface(tree, { ...options, windowId, now: this.clock });
     this.#windowSurfaces.set(windowId, surface);
     return surface;
   }
 
   /** Binds a UI tree to offscreen image channel `icicle.image:<image>` for 3D world-space UI. */
-  setImageUi(
-    image: number,
-    tree: UiTree,
-    options?: {
-      readonly controller?: Optional<UiInteractionController>;
-    },
-  ): UiSurface {
-    const surface: UiSurface = {
-      tree,
-      controller:
-        options?.controller ?? new UiInteractionController(`image:${image}`, { now: this.clock }),
-    };
+  setImageUi(image: number, tree: UiTree): UiSurface {
+    const surface = new UiSurface(tree, { windowId: `image:${image}`, now: this.clock });
     this.#imageSurfaces.set(image, surface);
     return surface;
   }
@@ -313,7 +290,7 @@ export class UiRuntimeState {
     return undefined;
   }
 
-  /** Drains pending Host input events and dispatches them to bound 2D HUD and 3D world UI controllers. */
+  /** Drains pending Host input events and dispatches them to the bound 2D HUD and 3D world UI Surfaces. */
   drainHostInput(overrideInput?: HostInput): void {
     const input = overrideInput ?? this.#hostInput;
     const events = [...(input?.drain() ?? []), ...this.#queued.splice(0)];
@@ -324,26 +301,23 @@ export class UiRuntimeState {
         scale !== 1 && (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop")
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
-      const consumedByHud =
-        windowSurface?.controller?.dispatchEvent(windowSurface.tree, hudEvent, input) ?? false;
-      if (this.#worldSurfaces.size === 0) continue;
+      const used = windowSurface?.dispatch(hudEvent, input) ?? false;
       if (event.kind === "pointer" || event.kind === "wheel") {
-        if (!consumedByHud) {
-          this.#dispatchWorldPointerOrWheel(event, input);
-        }
-      } else if (!consumedByHud) {
-        for (const reg of this.#worldSurfaces.values()) {
-          if ((reg.window ?? "main") !== event.window) continue;
-          const surface = this.#resolveWorldSurface(reg);
-          if (surface?.controller && surface.controller.state.focusedId !== null) {
-            surface.controller.dispatchEvent(surface.tree, event, input);
-          }
+        this.#dispatchWorld(event, used ? undefined : this.#worldHit(event), input);
+      } else if (!used) {
+        const surfaces = [...this.#worldSurfaces.values()].flatMap((reg) =>
+          (reg.window ?? "main") === event.window ? (this.#imageSurfaces.get(reg.image) ?? []) : [],
+        );
+        // An image may be on several panels.
+        for (const surface of new Set(surfaces)) {
+          if (event.kind === "focus" || surface.state.focusedId !== null)
+            surface.dispatch(event, input);
         }
       }
     }
     let waiting = false;
     for (const surface of [...this.#windowSurfaces.values(), ...this.#imageSurfaces.values()]) {
-      if (surface.controller?.update(surface.tree, input)) waiting = true;
+      if (surface.update(input)) waiting = true;
     }
     // A hover intent or tooltip waits on the clock, which only frames move.
     if (waiting) this.#world?.resource(RedrawRequest)?.request();
@@ -358,31 +332,17 @@ export class UiRuntimeState {
     return this.#queued.length;
   }
 
-  #resolveWorldSurface(reg: WorldUiSurfaceOptions): Optional<UiSurface> {
-    if (reg.surface) return reg.surface;
-    if (reg.image !== undefined) return this.#imageSurfaces.get(reg.image);
-    return undefined;
-  }
-
-  #dispatchWorldPointerOrWheel(
+  /** The nearest world panel under the pointer of `event`. */
+  #worldHit(
     event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
-    input: Optional<HostInput>,
-  ): void {
-    const views = this.#world?.resource(RenderViews)?.views;
-    if (!views || views.length === 0) return;
-
-    let best: Optional<{
-      readonly hit: UiRayHit;
-      readonly surface: UiSurface;
-      readonly controller: UiInteractionController;
-    }>;
-
+  ): Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }> {
+    const views = this.#world?.resource(RenderViews)?.views ?? [];
+    let best: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>;
     for (const reg of this.#worldSurfaces.values()) {
       const targetWindow = reg.window ?? "main";
       if (targetWindow !== event.window) continue;
-      const surface = this.#resolveWorldSurface(reg);
-      const controller = surface?.controller;
-      if (!surface || !controller) continue;
+      const surface = this.#imageSurfaces.get(reg.image);
+      if (!surface) continue;
 
       const panelTransform =
         reg.entity !== undefined
@@ -409,32 +369,32 @@ export class UiRuntimeState {
         surface.tree.height,
         reg.doubleSided ?? false,
       );
-      if (hit && (!best || hit.distance < best.hit.distance)) {
-        best = { hit, surface, controller };
-      }
+      if (hit && (!best || hit.distance < best.hit.distance)) best = { hit, surface };
     }
+    return best;
+  }
 
-    if (!best) return;
-    if (best.surface.tree.paintList.length === 0) {
-      best.surface.tree.layout(this.atlas.engine);
+  #dispatchWorld(
+    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
+    over: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>,
+    input: Optional<HostInput>,
+  ): void {
+    if (event.kind === "pointer") {
+      const on = this.#worldPointers.get(event.window);
+      if (on && on !== over?.surface) {
+        // A gesture waits off its panel until the buttons are let go.
+        if (on.holdsPointer && event.buttons !== 0 && event.phase !== "cancel") return;
+        this.#worldPointers.delete(event.window);
+        const { pointerX: x, pointerY: y } = on.state;
+        on.dispatch({ ...event, window: on.windowId, phase: "cancel", x, y }, input);
+      }
+      if (over) this.#worldPointers.set(event.window, over.surface);
     }
-    const rayInput: RayUiPointerInput =
-      event.kind === "pointer"
-        ? {
-            kind: "pointer",
-            phase: event.phase,
-            pointerId: event.pointerId,
-            button: event.button,
-            buttons: event.buttons,
-            modifiers: event.modifiers,
-          }
-        : {
-            kind: "wheel",
-            dx: event.dx,
-            dy: event.dy,
-            modifiers: event.modifiers,
-          };
-    forwardRayPointerToUi(best.hit, best.surface.tree, best.controller, rayInput, input);
+    if (!over) return;
+    const { hit, surface } = over;
+    if (surface.tree.paintList.length === 0) surface.tree.layout(this.atlas.engine);
+    const [x, y] = hit.pixel;
+    surface.dispatch({ ...event, window: surface.windowId, x, y }, input);
   }
 
   destroy(): void {

@@ -1,8 +1,8 @@
 import { loadTextEngine, type TextEngine } from "@icicle-engine/text";
 import { describe, expect, test } from "vitest";
-import { UiInteractionController } from "./interaction.ts";
 import { UiInstanceList } from "./paint.ts";
 import { GlyphAtlas } from "./text/glyph-atlas.ts";
+import { UiSurface } from "./ui-surface.ts";
 import { type UiColor, type UiNode, UiTree } from "./ui-tree.ts";
 
 const rows = (count: number, height = 20): UiNode[] =>
@@ -157,7 +157,7 @@ describe("scroll containers", () => {
     tree.wheelStep = 60;
     tree.time = 1000;
     tree.layout();
-    new UiInteractionController().dispatchEvent(tree, wheel(10, 10, -1));
+    new UiSurface(tree).dispatch(wheel(10, 10, -1));
     expect(tree.scrollPosition("root/list")[1]).toBe(0);
     tree.time = 1120;
     expect(tree.scrollPosition("root/list")[1]).toBeCloseTo(57, 0);
@@ -170,7 +170,7 @@ describe("scroll containers", () => {
       const tree = listTree({ children: rows(50) });
       tree.time = 0;
       tree.layout();
-      new UiInteractionController().dispatchEvent(tree, wheel(10, 10, -1));
+      new UiSurface(tree).dispatch(wheel(10, 10, -1));
       for (let t = 0; t <= 100; t += 1000 / fps) {
         tree.time = t;
         tree.layout();
@@ -186,11 +186,11 @@ describe("scroll containers", () => {
     tree.wheelStep = 60;
     tree.time = 0;
     tree.layout();
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, wheel(10, 10, -0.5));
+    const surface = new UiSurface(tree);
+    surface.dispatch(wheel(10, 10, -0.5));
     expect(tree.scrollPosition("root/list")[1]).toBe(30);
     tree.scrollT95 = 0;
-    ctrl.dispatchEvent(tree, wheel(10, 10, -1));
+    surface.dispatch(wheel(10, 10, -1));
     expect(tree.scrollPosition("root/list")[1]).toBe(90);
   });
 
@@ -219,12 +219,12 @@ describe("scroll containers", () => {
     tree.scrollT95 = 0;
     tree.wheelStep = 6;
     tree.layout();
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, wheel(10, 10, -1));
+    const surface = new UiSurface(tree);
+    surface.dispatch(wheel(10, 10, -1));
     expect(tree.scrollPosition("root/outer/inner")).toEqual([0, 6]);
     tree.scrollTo("root/outer/inner", 0, 10);
     tree.layout();
-    ctrl.dispatchEvent(tree, wheel(10, 10, -1));
+    surface.dispatch(wheel(10, 10, -1));
     expect(tree.scrollPosition("root/outer/inner")).toEqual([0, 10]);
     expect(tree.scrollPosition("root/outer")).toEqual([0, 6]);
   });
@@ -249,10 +249,10 @@ describe("scroll containers", () => {
     tree.scrollT95 = 0;
     tree.wheelStep = 6;
     tree.layout();
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, wheel(10, 10, -1, 1));
+    const surface = new UiSurface(tree);
+    surface.dispatch(wheel(10, 10, -1, 1));
     expect(tree.scrollPosition("root/strip")).toEqual([6, 0]);
-    ctrl.dispatchEvent(tree, wheel(10, 10, -1, 2));
+    surface.dispatch(wheel(10, 10, -1, 2));
     expect(tree.scrollPosition("root/strip")).toEqual([6, 0]);
     expect(zooms).toEqual([-1]);
   });
@@ -291,7 +291,7 @@ describe("scrollbars", () => {
     return tree;
   };
   /** The thumb's device rect and color painted at `time` ms, or undefined when none is. */
-  const thumb = (tree: UiTree, time: number, controller?: UiInteractionController) => {
+  const thumb = (tree: UiTree, time: number, surface?: UiSurface) => {
     const list = new UiInstanceList();
     tree.paint(list, {
       width: 200,
@@ -299,7 +299,7 @@ describe("scrollbars", () => {
       scale: 1,
       atlas,
       time: time / 1000,
-      ...(controller ? { controller } : {}),
+      ...(surface ? { surface } : {}),
     });
     for (let i = 0; i < list.count; i++) {
       const f = list.instances.subarray(i * 32, i * 32 + 12);
@@ -309,7 +309,7 @@ describe("scrollbars", () => {
     }
     return undefined;
   };
-  const pointer = (phase: "move" | "down" | "up", x: number, y: number, buttons = 0) =>
+  const pointer = (phase: "move" | "down" | "up" | "cancel", x: number, y: number, buttons = 0) =>
     ({
       kind: "pointer",
       window: "main",
@@ -337,9 +337,11 @@ describe("scrollbars", () => {
     expect(thumb(tree, 1000)?.alpha).toBe(0.5);
     expect(thumb(tree, 1050)?.alpha).toBeCloseTo(0.25, 5);
     expect(thumb(tree, 1100)).toBeUndefined();
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, pointer("move", 20, 20));
-    expect(thumb(tree, 5000, ctrl)?.alpha).toBe(0.5);
+    const surface = new UiSurface(tree);
+    surface.dispatch(pointer("move", 20, 20));
+    expect(thumb(tree, 5000, surface)?.alpha).toBe(0.5);
+    surface.dispatch(pointer("cancel", 20, 20));
+    expect(thumb(tree, 7000, surface)).toBeUndefined();
   });
 
   test("a list that does not overflow has no scrollbar", () => {
@@ -347,18 +349,18 @@ describe("scrollbars", () => {
       children: rows(2),
       style: { width: 100, height: 50, overflow: "scroll", scrollbarColor: THUMB },
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     tree.layout();
-    ctrl.dispatchEvent(tree, pointer("move", 20, 20));
-    expect(thumb(tree, 5000, ctrl)).toBeUndefined();
+    surface.dispatch(pointer("move", 20, 20));
+    expect(thumb(tree, 5000, surface)).toBeUndefined();
   });
 
   test("hovering the bar widens the thumb to 6 px", () => {
     const tree = scrolled();
     thumb(tree, 0);
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, pointer("move", 97, 20));
-    expect(thumb(tree, 5000, ctrl)?.rect).toEqual([93, 2, 6, 20]);
+    const surface = new UiSurface(tree);
+    surface.dispatch(pointer("move", 97, 20));
+    expect(thumb(tree, 5000, surface)?.rect).toEqual([93, 2, 6, 20]);
   });
 
   test("dragging the thumb scrolls by the content-to-track ratio; pressing the track pages", () => {
@@ -367,15 +369,15 @@ describe("scrollbars", () => {
     thumb(tree, 0);
     tree.scrollTo("root/list", 0, 75);
     thumb(tree, 0);
-    const ctrl = new UiInteractionController();
-    ctrl.dispatchEvent(tree, pointer("down", 96, 25));
-    ctrl.dispatchEvent(tree, pointer("move", 96, 38, 1));
+    const surface = new UiSurface(tree);
+    surface.dispatch(pointer("down", 96, 25));
+    surface.dispatch(pointer("move", 96, 38, 1));
     // 13 px of 26 px of thumb travel is half of the 150 px range.
     expect(tree.scrollPosition("root/list")).toEqual([0, 150]);
-    ctrl.dispatchEvent(tree, pointer("up", 96, 38));
+    surface.dispatch(pointer("up", 96, 38));
     tree.layout();
-    ctrl.dispatchEvent(tree, pointer("down", 96, 5));
-    ctrl.dispatchEvent(tree, pointer("up", 96, 5));
+    surface.dispatch(pointer("down", 96, 5));
+    surface.dispatch(pointer("up", 96, 5));
     expect(tree.scrollPosition("root/list")).toEqual([0, 100]);
   });
 });

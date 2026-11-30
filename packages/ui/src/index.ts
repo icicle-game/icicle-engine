@@ -7,13 +7,6 @@ export {
   type IconSize,
 } from "./icons/icon-names.generated.ts";
 export {
-  type UiDragState,
-  type UiInputModality,
-  type UiInputState,
-  UiInteractionController,
-  type UiKeyRouting,
-} from "./interaction.ts";
-export {
   evaluateNumberExpression,
   type NumberExpressionError,
   type NumberExpressionResult,
@@ -68,7 +61,14 @@ export {
   uiWorldCamera,
   type WorldUiSurfaceOptions,
 } from "./ui-plugin.ts";
-export type { UiSurface } from "./ui-renderer.ts";
+export {
+  type UiDragState,
+  type UiInputModality,
+  type UiInputState,
+  type UiKeyRouting,
+  UiSurface,
+  type UiSurfaceOptions,
+} from "./ui-surface.ts";
 export { layoutUiText, type UiText } from "./ui-text.ts";
 export {
   type LaidOutUiNode,

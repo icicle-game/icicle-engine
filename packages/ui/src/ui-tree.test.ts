@@ -1,9 +1,9 @@
 import { loadTextEngine, type TextEngine } from "@icicle-engine/text";
 import { describe, expect, test } from "vitest";
 import { icon, iconCodePoint } from "./icons/icon.ts";
-import { UiInteractionController } from "./interaction.ts";
 import { UiInstanceList } from "./paint.ts";
 import { GlyphAtlas } from "./text/glyph-atlas.ts";
+import { UiSurface } from "./ui-surface.ts";
 import {
   placePortal,
   type UiBuildContext,
@@ -355,110 +355,12 @@ describe("Portals and UI Layers", () => {
       style: { left: 60, top: 60, width: 10, height: 10 },
     };
     const tree = new UiTree({ children: [button, modal] }, 100, 100);
+    const surface = new UiSurface(tree);
     tree.layout();
-    expect(tree.hitTest(10, 10)).toBeUndefined();
+    expect(surface.pick(10, 10)).toBeUndefined();
     tree.root = { children: [button] };
     tree.layout();
-    expect(tree.hitTest(10, 10)?.id).toBe("root/under");
-  });
-});
-
-describe("hit testing", () => {
-  const button = (
-    key: string,
-    style: UiNode["style"] = {},
-    extra: Partial<UiNode> = {},
-  ): UiNode => ({
-    key,
-    role: "button",
-    style: { position: "absolute", left: 0, top: 0, width: 40, height: 40, ...style },
-    ...extra,
-  });
-
-  test("a point outside a rounded corner misses, one inside the curve hits", () => {
-    const tree = new UiTree({ children: [button("b", { radius: 20 })] }, 100, 100);
-    tree.layout();
-    expect(tree.hitTest(2, 2)).toBeUndefined();
-    expect(tree.hitTest(20, 2)?.id).toBe("root/b");
-    expect(tree.hitTest(7, 7)?.id).toBe("root/b");
-  });
-
-  test("hitSlop grows the hit area past the box on every side", () => {
-    const splitter = button("split", { left: 40, width: 4, height: 100 }, { hitSlop: 2 });
-    const tree = new UiTree({ children: [splitter] }, 100, 100);
-    tree.layout();
-    expect(tree.hitTest(38.5, 50)?.id).toBe("root/split");
-    expect(tree.hitTest(45.5, 50)?.id).toBe("root/split");
-    expect(tree.hitTest(37, 50)).toBeUndefined();
-  });
-
-  test("pointerEvents none lets the pointer through the node and its subtree", () => {
-    const over: UiNode = {
-      key: "over",
-      pointerEvents: "none",
-      style: { position: "absolute", left: 0, top: 0, width: 40, height: 40 },
-      children: [button("inner")],
-    };
-    const tree = new UiTree({ children: [button("under"), over] }, 100, 100);
-    tree.layout();
-    expect(tree.hitTest(10, 10)?.id).toBe("root/under");
-    expect(tree.pick(10, 10)?.id).toBe("root/under");
-  });
-
-  test("a child outside its clipping ancestor's rounded corner is not hit", () => {
-    const island: UiNode = {
-      key: "island",
-      style: { width: 40, height: 40, overflow: "clip", radius: 20 },
-      children: [button("fill")],
-    };
-    const tree = new UiTree({ children: [island] }, 100, 100);
-    tree.layout();
-    expect(tree.hitTest(2, 2)).toBeUndefined();
-    expect(tree.hitTest(20, 20)?.id).toBe("root/island/fill");
-  });
-
-  test("a Portal fading out, and everything in it, is not hit", () => {
-    let open = true;
-    const tree = new UiTree((ctx) => ({
-      children: [
-        button("under"),
-        ...(ctx.presence("root/menu", open).mounted
-          ? [
-              {
-                key: "menu",
-                portal: { layer: "overlay" as const },
-                presence: "fade" as const,
-                style: { left: 0, top: 0, width: 40, height: 40 },
-                children: [button("item")],
-              },
-            ]
-          : []),
-      ],
-    }));
-    tree.layout();
-    expect(tree.hitTest(10, 10)?.id).toBe("root/menu/item");
-    open = false;
-    tree.invalidate();
-    tree.layout();
-    expect(tree.findNode("root/menu/item")).toBeDefined();
-    expect(tree.hitTest(10, 10)?.id).toBe("root/under");
-  });
-
-  test("pick finds the top-most node that paints or handles input; empty layout boxes let it through", () => {
-    const label: UiNode = {
-      key: "label",
-      text: { content: "Hi", style: { family: "ui", size: 10, lineHeight: 12 } },
-      style: { position: "absolute", left: 0, top: 0, width: 40, height: 40 },
-    };
-    const frame: UiNode = {
-      key: "frame",
-      style: { position: "absolute", width: 100, height: 100 },
-    };
-    const tree = new UiTree({ children: [button("b"), label, frame] }, 100, 100);
-    tree.layout();
-    expect(tree.pick(10, 10)?.id).toBe("root/label");
-    expect(tree.hitTest(10, 10)?.id).toBe("root/b");
-    expect(tree.pick(80, 80)).toBeUndefined();
+    expect(surface.pick(10, 10)?.id).toBe("root/under");
   });
 });
 
@@ -481,12 +383,12 @@ const GREEN: UiColor = [0, 1, 0, 1];
 
 describe("paint", () => {
   const atlas = new GlyphAtlas(engine);
-  const target = (controller?: UiInteractionController) => ({
+  const target = (surface?: UiSurface) => ({
     width: 100,
     height: 100,
     scale: 1,
     atlas,
-    ...(controller ? { controller } : {}),
+    ...(surface ? { surface } : {}),
   });
   const pointer = (phase: "move" | "down", x: number, y: number) =>
     ({
@@ -517,15 +419,15 @@ describe("paint", () => {
         ],
       };
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
-    tree.paint(list, target(ctrl));
+    tree.paint(list, target(surface));
     expect(fills(list)).toEqual([RED]);
-    ctrl.dispatchEvent(tree, pointer("move", 10, 10));
-    expect(tree.paint(list, target(ctrl)).changed).toBe(true);
+    surface.dispatch(pointer("move", 10, 10));
+    expect(tree.paint(list, target(surface)).changed).toBe(true);
     expect(fills(list)).toEqual([BLUE]);
-    ctrl.dispatchEvent(tree, pointer("down", 10, 10));
-    tree.paint(list, target(ctrl));
+    surface.dispatch(pointer("down", 10, 10));
+    tree.paint(list, target(surface));
     expect(fills(list)).toEqual([GREEN]);
     expect(builds).toBe(1);
   });
@@ -543,11 +445,11 @@ describe("paint", () => {
         },
       ],
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
-    tree.paint(list, target(ctrl));
-    ctrl.dispatchEvent(tree, pointer("move", 5, 5));
-    tree.paint(list, target(ctrl));
+    tree.paint(list, target(surface));
+    surface.dispatch(pointer("move", 5, 5));
+    tree.paint(list, target(surface));
     expect(fills(list)).toEqual([BLUE, GREEN]);
   });
 
@@ -562,14 +464,14 @@ describe("paint", () => {
         },
       ],
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
-    tree.paint(list, target(ctrl));
-    ctrl.dispatchEvent(tree, pointer("down", 10, 10));
-    tree.paint(list, target(ctrl));
+    tree.paint(list, target(surface));
+    surface.dispatch(pointer("down", 10, 10));
+    tree.paint(list, target(surface));
     expect(fills(list)).toEqual([RED]);
-    ctrl.focus(tree, null);
-    ctrl.dispatchEvent(tree, {
+    surface.focus(null);
+    surface.dispatch({
       kind: "key",
       window: "main",
       phase: "down",
@@ -578,7 +480,7 @@ describe("paint", () => {
       repeat: false,
       modifiers: 0,
     });
-    tree.paint(list, target(ctrl));
+    tree.paint(list, target(surface));
     expect(fills(list)).toEqual([BLUE]);
   });
 
@@ -599,12 +501,12 @@ describe("paint", () => {
         },
       ],
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
-    tree.paint(list, target(ctrl));
-    ctrl.dispatchEvent(tree, pointer("down", 5, 5));
-    ctrl.dispatchEvent(tree, { ...pointer("move", 30, 10), buttons: 1 });
-    tree.paint(list, target(ctrl));
+    tree.paint(list, target(surface));
+    surface.dispatch(pointer("down", 5, 5));
+    surface.dispatch({ ...pointer("move", 30, 10), buttons: 1 });
+    tree.paint(list, target(surface));
     expect(fills(list)).toContainEqual(BLUE);
   });
 
@@ -660,15 +562,15 @@ describe("paint", () => {
         },
       ],
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
     let time = 0;
     const frame = () => {
       time += 1 / 60;
-      return tree.paint(list, { ...target(ctrl), time });
+      return tree.paint(list, { ...target(surface), time });
     };
     frame();
-    ctrl.dispatchEvent(tree, pointer("move", 10, 10));
+    surface.dispatch(pointer("move", 10, 10));
     frame();
     expect(fills(list)).toEqual([RED]);
     expect(tree.motion.active).toBe(true);
@@ -697,16 +599,16 @@ describe("paint", () => {
         },
       ],
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
     let time = 0;
     const frame = () => {
       time += 1 / 60;
-      tree.paint(list, { ...target(ctrl), time });
+      tree.paint(list, { ...target(surface), time });
       return fills(list).at(-1) ?? [];
     };
     expect(frame()).toEqual(RED);
-    ctrl.dispatchEvent(tree, pointer("move", 2, 2));
+    surface.dispatch(pointer("move", 2, 2));
     frame();
     const [r = 0, , b = 0, a = 0] = frame();
     expect(a).toBe(1);
@@ -899,8 +801,23 @@ describe("paint", () => {
       return { key: "tip", style: { width: 10, height: 10 } };
     };
     tree.paint(new UiInstanceList(), target());
-    expect(tree.hitTestTooltip(10, 30)).toBeUndefined();
-    expect(tree.hitTestTooltip(10, 10)?.id).toBe("root/cut");
+    const surface = new UiSurface(tree);
+    const tooltipAt = (x: number, y: number) => {
+      surface.dispatch({
+        kind: "pointer",
+        window: "main",
+        phase: "move",
+        pointerId: 1,
+        x,
+        y,
+        button: -1,
+        buttons: 0,
+        modifiers: 0,
+      });
+      return surface.state.tooltipId;
+    };
+    expect(tooltipAt(10, 30)).toBeNull();
+    expect(tooltipAt(10, 10)).toBe("root/cut");
     tree.showTooltip("root/cut", true);
     tree.paint(new UiInstanceList(), target());
     expect(shown).toEqual(["Hello wonderful world"]);
@@ -1050,12 +967,12 @@ describe("icons", () => {
         ],
       };
     });
-    const ctrl = new UiInteractionController();
+    const surface = new UiSurface(tree);
     const list = new UiInstanceList();
-    const at = { width: 100, height: 100, scale: 1, atlas, controller: ctrl };
+    const at = { width: 100, height: 100, scale: 1, atlas, surface };
     tree.paint(list, at);
     expect(fills(list)).toEqual([RED, GREEN]);
-    ctrl.dispatchEvent(tree, {
+    surface.dispatch({
       kind: "pointer",
       window: "main",
       phase: "move",
