@@ -367,9 +367,8 @@ export class UiRuntimeState {
       // A Surface taken away shows nothing more.
       if (this.#inputs.get(surface) !== input) return;
       const output = { ...(this.#outputs.get(surface) ?? noOutput), ...change };
-      // Asked again, the IME is sent again: the page may have moved the keyboard off it.
-      if (change.ime !== undefined) this.#outputs.delete(surface);
       this.#outputs.set(surface, output);
+      // Asked again, the IME is sent again: the page may have moved the keyboard off it.
       this.#show(change.ime ? surface : undefined);
     };
     input = {
@@ -382,6 +381,24 @@ export class UiRuntimeState {
     };
     this.#inputs.set(surface, input);
     return input;
+  }
+
+  /** The Surfaces on Window `window`'s panels, once each: an image may be on several. */
+  #panelsIn(window: string): Set<UiSurface> {
+    return new Set(
+      [...this.#worldSurfaces.values()].flatMap((reg) =>
+        (reg.window ?? "main") === window ? (this.#imageSurfaces.get(reg.image) ?? []) : [],
+      ),
+    );
+  }
+
+  /** The Surface that the keyboard and IME of `window` are on when its HUD leaves them. */
+  #focusedPanel(window: string): Optional<UiSurface> {
+    let last: Optional<UiSurface>;
+    for (const surface of this.#panelsIn(window)) {
+      if (surface.focusedAt > (last?.focusedAt ?? 0)) last = surface;
+    }
+    return last;
   }
 
   /** The first panel that shows `surface`. */
@@ -421,13 +438,15 @@ export class UiRuntimeState {
 
       let imeOf: Optional<UiSurface>;
       let state: Nullable<HostImeState> = null;
-      for (const [surface, { ime }] of this.#outputs) {
-        if (!ime) continue;
+      for (const surface of [hud, this.#focusedPanel(window)]) {
+        const asked = of(surface)?.ime;
+        if (!surface || !asked) continue;
         const reg = surface === hud ? undefined : this.#panelOf(surface);
-        if (surface !== hud && (reg?.window ?? (reg && "main")) !== window) continue;
+        if (reg && (reg.window ?? "main") !== window) continue;
         imeOf = surface;
         const at = reg && this.#shownPanel(reg);
-        state = at ? { ...ime, rect: panelRectInWindow(at, surface.tree, ime.rect) } : ime;
+        state = at ? { ...asked, rect: panelRectInWindow(at, surface.tree, asked.rect) } : asked;
+        break;
       }
       const ime = JSON.stringify(state);
       // Ends a composition into the field that loses the IME.
@@ -480,17 +499,14 @@ export class UiRuntimeState {
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
       const used = windowSurface?.dispatch(hudEvent, this.#inputOf(windowSurface)) ?? false;
-      if (event.kind === "pointer" || event.kind === "wheel") {
+      if (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop") {
         this.#dispatchWorld(event, used ? undefined : this.#worldHit(event));
       } else if (!used) {
-        const surfaces = [...this.#worldSurfaces.values()].flatMap((reg) =>
-          (reg.window ?? "main") === event.window ? (this.#imageSurfaces.get(reg.image) ?? []) : [],
-        );
-        // An image may be on several panels.
-        for (const surface of new Set(surfaces)) {
-          if (event.kind === "focus" || surface.state.focusedId !== null)
-            surface.dispatch(event, this.#inputOf(surface));
-        }
+        const panel = this.#focusedPanel(event.window);
+        // A key is let go on the panel it was pressed on, wherever the focus went since.
+        const all = event.kind === "focus" || (event.kind === "key" && event.phase === "up");
+        for (const surface of all ? this.#panelsIn(event.window) : panel ? [panel] : [])
+          surface.dispatch(event, this.#inputOf(surface));
       }
     }
     let waiting = false;
@@ -513,7 +529,7 @@ export class UiRuntimeState {
 
   /** The nearest world panel under the pointer of `event`. */
   #worldHit(
-    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
+    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" | "drop" }>,
   ): Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }> {
     let best: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>;
     for (const reg of this.#worldSurfaces.values()) {
@@ -558,7 +574,7 @@ export class UiRuntimeState {
   }
 
   #dispatchWorld(
-    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" }>,
+    event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" | "drop" }>,
     over: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>,
   ): void {
     if (event.kind === "pointer") {

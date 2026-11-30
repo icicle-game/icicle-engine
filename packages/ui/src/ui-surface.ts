@@ -278,6 +278,9 @@ export interface UiSurfaceOptions {
   readonly publishOverlay?: Optional<boolean>;
 }
 
+/** How often any Surface was given a focus. */
+let focusMoves = 0;
+
 /**
  * A tree with the input state that is about it: hover path, presses and clicks, pointer capture,
  * drag and drop, focus scopes and keyboard navigation, keyboard routing, hover intent and
@@ -318,6 +321,7 @@ export class UiSurface {
   #drag: Nullable<Drag> = null;
   #scrollbarDrag: Optional<(x: number, y: number) => void>;
   #focusedId: Nullable<string> = null;
+  #focusedAt = 0;
   /** The focus's text session, while a text field has it. */
   #text: Nullable<UiTextSession> = null;
   #modality: UiInputModality = "pointer";
@@ -419,6 +423,11 @@ export class UiSurface {
       this.#revision++;
     }
     return this.#revision;
+  }
+
+  /** @internal Orders the focused Surfaces by when each was last given its focus; 0 without one. */
+  get focusedAt(): number {
+    return this.#focusedId === null ? 0 : this.#focusedAt;
   }
 
   get #focusVisible(): boolean {
@@ -1184,6 +1193,7 @@ export class UiSurface {
 
   #setFocus(next: Nullable<LaidOutUiNode>, modality: UiInputModality): void {
     this.#modality = modality;
+    this.#focusedAt = ++focusMoves;
     const nextId = next?.id ?? null;
     if (nextId === this.#focusedId) return;
     const from = this.#focusedId;

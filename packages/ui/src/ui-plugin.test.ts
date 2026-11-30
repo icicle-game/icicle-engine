@@ -307,6 +307,85 @@ describe("UI on a world panel", () => {
     expect(asked).toBeGreaterThan(before);
   });
 
+  const key = (key: string, phase: "down" | "up" = "down"): HostInputEvent => ({
+    kind: "key",
+    window: "main",
+    phase,
+    key,
+    code: key,
+    modifiers: 0,
+    repeat: false,
+  });
+  const type = (text: string): HostInputEvent[] => [
+    key(text),
+    { kind: "text", window: "main", text },
+    key(text, "up"),
+  ];
+  const press = (x: number) => [pointer("down", x, 1), pointer("up", x)];
+
+  test("what is typed and composed goes to the panel that took the focus last, and no other", () => {
+    const { send, runtime } = setup([-0.5, 0.5], undefined, undefined, {
+      textInput: { value: "" },
+    });
+    const shown = () =>
+      [0, 1].map((i) => {
+        const surface = runtime.imageSurface(i);
+        const field = surface?.tree.findLayout("root");
+        return field && surface?.displayTextFor(field);
+      });
+    send(...press(80), ...press(120), ...type("a"));
+    expect(shown()).toEqual(["", "a"]);
+    send(...press(80), ...type("b"), key("Backspace"), key("Backspace", "up"), ...type("c"));
+    expect(shown()).toEqual(["c", "a"]);
+    send({ kind: "ime", window: "main", phase: "commit", text: "\u4f60" });
+    expect(shown()).toEqual(["c\u4f60", "a"]);
+    // A key held across the change of focus is let go where it was pressed.
+    send(key("Shift"), ...press(120), key("Shift", "up"));
+    expect([0, 1].map((i) => runtime.imageSurface(i)?.state.pressedKeys.size)).toEqual([0, 0]);
+  });
+
+  test("a button that takes the focus on one panel takes the keyboard and IME from another's field", () => {
+    const host = createHostInputQueue();
+    const { send, runtime } = setup([-0.5, 0.5], undefined, host, { textInput: { value: "" } });
+    const tree = new UiTree(
+      { key: "button", role: "button", interactive: true, style: { width: 100, height: 100 } },
+      100,
+      100,
+    );
+    tree.layout();
+    runtime.setImageUi(1, tree);
+    send(...press(80));
+    expect(host.imeStates.get("main")).not.toBeNull();
+    send(...press(120), ...type("a"));
+    expect(host.imeStates.get("main")).toBeNull();
+    const surface = runtime.imageSurface(0);
+    const field = surface?.tree.findLayout("root");
+    expect(field && surface?.displayTextFor(field)).toBe("");
+  });
+
+  test("files dropped on a panel reach what is under them, not the panel with the focus", () => {
+    const dropped: string[] = [];
+    const { send, runtime } = setup([-0.5, 0.5], undefined, undefined, {
+      textInput: { value: "" },
+    });
+    const tree = new UiTree(
+      {
+        key: "target",
+        style: { width: 100, height: 100 },
+        drop: {
+          accept: () => "copy",
+          onDrop: (payload) => dropped.push(payload.label ?? ""),
+        },
+      },
+      100,
+      100,
+    );
+    tree.layout();
+    runtime.setImageUi(1, tree);
+    send(...press(80), { kind: "drop", window: "main", x: 120, y: 100, paths: ["a.png"] });
+    expect(dropped).toEqual(["a.png"]);
+  });
+
   test("the window losing focus ends a panel's gesture", () => {
     const { send, runtime } = setup([0]);
     send(pointer("down", 100, 1));
