@@ -6,6 +6,7 @@ import {
   type App,
   type AppMode,
   addressedDriver,
+  appsChanged,
   createInspectionClient,
   drive,
   type HostApp,
@@ -13,10 +14,11 @@ import {
   type HostHandlers,
   hostMethods,
   IcicleError,
+  loadScene,
   noProjectManifestHint,
+  type OpenedProject,
   type Optional,
   type PresentationTarget,
-  type ProjectManifest,
   projectManifestFile,
   type Scene,
   type Send,
@@ -26,11 +28,12 @@ import {
   type WindowTextures,
 } from "@icicle-engine/core";
 import { userConfigDir, userThemesDir } from "@icicle-engine/node-io";
+import { nextRevision } from "./game-revision.ts";
 import {
   type AppInputs,
   type LaunchInputs,
-  openProject,
-  projectInputs,
+  openInputs,
+  sceneFileOf,
   startApp,
 } from "./headless.ts";
 import { importFiles } from "./import-files.ts";
@@ -82,8 +85,10 @@ function windowTextureTarget(): WindowTextureTarget {
       return texture;
     },
     configure(configuration) {
-      drop();
       const configured = configuration.device;
+      // An App rebuilt on the same device shows its earlier build's last frame until its own first.
+      if (device === configured) return;
+      drop();
       device = configured;
       // A lost device's texture can't be sampled on the next one.
       void configured.lost.then(() => {
@@ -134,8 +139,8 @@ class OnDemandTargets extends Map<string, WindowTextureTarget> {
 
 export interface HostWindowTextures extends WindowTextures {
   /**
-   * The `Host.presentationTargets` of the App `appId`: each Window renders into a Window Texture
-   * of the Window's size.
+   * The `Host.presentationTargets` of the App `appId`, the same ones until released: each Window
+   * renders into a Window Texture of the Window's size.
    */
   presentationTargets(appId: string): ReadonlyMap<string, PresentationTarget>;
   /** Destroys the App's Window Textures and forgets its presentation targets. */
@@ -148,7 +153,7 @@ export function createWindowTextures(): HostWindowTextures {
   return {
     get: (appId, window) => apps.get(appId)?.texture(window),
     presentationTargets(appId) {
-      const targets = new OnDemandTargets();
+      const targets = apps.get(appId) ?? new OnDemandTargets();
       apps.set(appId, targets);
       return targets;
     },
@@ -172,7 +177,7 @@ export interface AppHostOptions extends LaunchInputs {
   readonly editor?: Optional<(appHost: AppHost) => AnyPlugin>;
   /** Starts the Driver of `main`, the App the Host starts with, paused. */
   readonly paused?: Optional<boolean>;
-  /** Hears each App the App table gains or loses. */
+  /** Hears each App the App table gains, loses or has rebuilt. */
   readonly onAppsChanged?: Optional<() => void>;
   /**
    * Calls back once, at the next frame, with a timestamp in milliseconds; a 60 Hz timer by
@@ -180,7 +185,7 @@ export interface AppHostOptions extends LaunchInputs {
    */
   readonly requestFrame?: Optional<(callback: (now: number) => void) => unknown>;
   /**
-   * The Host fields of the App `appId`, asked once as it is made, such as its share of the
+   * The Host fields of the App `appId`, asked as it is made or rebuilt, such as its share of the
    * native window's input. Presentation targets given here replace its Window Textures.
    */
   readonly lend?: Optional<(appId: string) => LentHostFields>;
@@ -209,7 +214,10 @@ export interface CreateAppOptions {
 export interface AppConnectOptions {
   /** Refuses methods that are not `read` with `icicle.forbidden`. */
   readonly readOnly?: Optional<boolean>;
-  /** Receives the connection's notifications, such as rpc.subscribe's. */
+  /**
+   * Receives the connection's notifications, such as rpc.subscribe's, and the Host's
+   * host.apps_changed.
+   */
   readonly notify?: Optional<(notification: string) => void>;
   /** Ends the connection: its subscriptions are read no more, and later calls fail with `icicle.disconnected`. */
   readonly signal?: Optional<AbortSignal>;
@@ -217,7 +225,7 @@ export interface AppConnectOptions {
 
 /** The Apps of one Node process, sharing one GPUDevice, each reached by its appId. */
 export interface AppHost {
-  readonly project: Optional<{ readonly root: string; readonly manifest: ProjectManifest }>;
+  readonly project: Optional<OpenedProject>;
   /** The Shared Device every App's GPU Session borrows. */
   readonly gpuDevice: () => Promise<GPUDevice>;
   /** The Window Textures of the Game Apps, by appId and Window id. */
@@ -227,6 +235,11 @@ export interface AppHost {
   create(options: CreateAppOptions): Promise<HostApp>;
   /** Stops and drops an App and releases its Window Textures, as host.dispose_app does. */
   dispose(appId: string): Promise<void>;
+  /**
+   * Builds a Game App anew from its Game's module, read again from its files, with the same World
+   * and Windows, as host.rebuild_app does. Apps made later run what it read.
+   */
+  rebuild(appId: string, executor?: Optional<AppInputs["executor"]>): Promise<HostApp>;
   /**
    * Drops every Game App, then points the Host at the Project at `dir` and starts its `main`; none
    * leaves the Host without a Project. Fails, changing nothing, when `dir` is not a Project.
@@ -238,16 +251,38 @@ export interface AppHost {
    * only the Host Methods answer.
    */
   connect(appId: string, options?: AppConnectOptions): Send;
-  /** Disposes every App, then the Shared Device. */
+  /** Disposes every App, those still starting included, then the Shared Device. */
   close(): Promise<void>;
 }
 
+/** What an App is built from besides its Game and the Host's flags. */
+interface BuildOptions {
+  readonly appId: string;
+  readonly mode: Optional<AppMode>;
+  readonly paused: boolean;
+  readonly executor: Optional<AppInputs["executor"]>;
+  /** The Editor App's Plugin, in place of the Host's Game. */
+  readonly studio: Optional<AnyPlugin>;
+}
+
+/** One build of an App in the App table. */
 interface Entry {
   readonly app: App;
-  readonly role: HostApp["role"];
+  readonly asked: BuildOptions;
   readonly game: string;
+  readonly generation: number;
   paused: boolean;
   lastError: Optional<string>;
+}
+
+/** The Windows of `app` besides main, as render.add_window takes them; none without a Renderer. */
+async function windowsOf(app: App) {
+  type Info = { windows: { id: string; size: [number, number] }[] };
+  const client = createInspectionClient(serveInspection(app));
+  const info = await client.call("render.view_info").catch(() => undefined);
+  return ((info as Optional<Info>)?.windows ?? [])
+    .filter(({ id }) => id !== "main")
+    .map(({ id: window, size: [width, height] }) => ({ window, width, height }));
 }
 
 const nextFrame = (callback: (now: number) => void) =>
@@ -283,14 +318,29 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   /** What the Host runs its Game Apps from. */
   async function target(given: LaunchInputs) {
     const { game } = given;
+    /** The load of the Game's module that Apps run, set by the last rebuild. */
+    const revision: { current: Optional<number> } = { current: undefined };
     if (game === undefined) {
-      return { project: undefined, startScene: undefined, base: given, gameName: undefined };
+      return {
+        project: undefined,
+        startScene: undefined,
+        base: given,
+        gameName: undefined,
+        revision,
+      };
     }
-    const project = typeof game === "string" ? await openProject(game) : undefined;
-    const { scene: startScene, ...base } = await projectInputs({ ...given, game });
-    return { project, startScene, base, gameName: project ? project.manifest.game : nameOf(game) };
+    const { inputs: opened, project } = await openInputs({ ...given, game });
+    const { scene: startScene, ...base } = opened;
+    return {
+      project,
+      startScene,
+      base,
+      gameName: project?.manifest.game ?? nameOf(game),
+      revision,
+    };
   }
   let current = await target(inputs);
+  let closed = false;
   const noProject = () =>
     new IcicleError("icicle.bad_state", "No Project is open in the Host.", {
       hint: "Open a Project in the Editor first.",
@@ -304,6 +354,8 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     return lent;
   };
   const windowTextures = createWindowTextures();
+  const closedHost = () => new IcicleError("icicle.bad_state", "The Host is closed.");
+  const roleOf = ({ asked }: Entry) => (asked.studio ? "editor" : "game");
 
   const table = new Map<string, Entry>();
   const starting = new Set<string>();
@@ -321,7 +373,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     due.clear();
     // The Editor App steps last, so it shows the Window Textures of this very frame.
     const order = [...table.values()].sort(
-      (a, b) => Number(a.role === "editor") - Number(b.role === "editor"),
+      (a, b) => Number(roleOf(a) === "editor") - Number(roleOf(b) === "editor"),
     );
     for (const { app } of order) for (const callback of frame.get(app) ?? []) callback(now);
   };
@@ -333,106 +385,237 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     }
   };
 
-  const listed = (appId: string, entry: Entry): HostApp => {
-    const { app, role, game, lastError } = entry;
+  const listed = (entry: Entry): HostApp => {
+    const { app, asked, game, generation, lastError } = entry;
     return {
-      appId,
+      appId: asked.appId,
       mode: app.mode,
-      role,
+      role: roleOf(entry),
       game,
       executor: app.registryReport().executor.kind,
-      generation: 0,
+      generation,
       instance: app.instance,
       status: entry.paused ? "paused" : "running",
       ...(lastError !== undefined && { lastError }),
     };
   };
-  const apps = () => [...table].map(([appId, entry]) => listed(appId, entry));
+  const apps = () => [...table.values()].map(listed);
 
-  async function savedWorld(appId: string): Promise<Scene> {
-    const source = table.get(appId);
-    if (!source) throw unknownApp(appId, "sceneFrom");
-    const { scene } = await createInspectionClient(serveInspection(source.app)).call("scene.save");
+  /** The connections that take notifications. */
+  const listeners = new Set<(notification: string) => void>();
+  const notifyApps = () => {
+    const notification = appsChanged(apps());
+    for (const notify of listeners) notify(notification);
+  };
+  const tableChanged = () => {
+    onAppsChanged?.();
+    notifyApps();
+  };
+  const entryOf = (appId: string, path?: string): Entry => {
+    const entry = table.get(appId);
+    if (!entry) throw unknownApp(appId, path);
+    return entry;
+  };
+
+  async function savedWorld(app: App): Promise<Scene> {
+    const { scene } = await createInspectionClient(serveInspection(app)).call("scene.save");
     return scene as Scene;
   }
 
-  /** Adds an App of the Host's Game, or the Editor App of the Plugin `studio`. */
-  async function create(o: CreateAppOptions, studio?: AnyPlugin): Promise<HostApp> {
-    const { base, gameName } = current;
-    const { appId, sceneFrom } = o;
+  /** The builds of Game Apps under way. */
+  const building = new Set<Promise<unknown>>();
+  function tracked<T>(work: Promise<T>): Promise<T> {
+    building.add(work);
+    const done = () => void building.delete(work);
+    work.then(done, done);
+    return work;
+  }
+
+  /**
+   * Starts an App of `launch`, or the Editor App, then puts it in the App table, in place of `old`
+   * when given, with its Driver. `adopt` makes the started App ready, and `check` then throws when
+   * the App table must not take it any more.
+   */
+  async function build(
+    launch: typeof current,
+    asked: BuildOptions,
+    o: {
+      readonly old?: Entry;
+      readonly scene?: Optional<Scene | string>;
+      readonly revision: Optional<number>;
+      readonly adopt: (app: App) => Promise<void>;
+      readonly check: () => void;
+    },
+  ): Promise<Entry> {
+    const { base, gameName } = launch;
+    const { appId, mode, executor, studio } = asked;
+    const { old, scene, revision } = o;
     const game = studio ?? base.game;
-    const role = studio ? "editor" : "game";
-    if (table.has(appId) || starting.has(appId)) {
-      throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is in the Host.`, {
-        hint: "Dispose it first with host.dispose_app.",
-      });
-    }
     if (game === undefined) throw noProject();
-    starting.add(appId);
-    try {
-      const scene = sceneFrom === undefined ? o.scene : await savedWorld(sceneFrom);
-      const fields = lend?.(appId) ?? {};
-      // A Game App presents to Window Textures, the Editor App to textures of its own.
-      const presentationTargets =
-        fields.presentationTargets ??
-        (studio ? undefined : windowTextures.presentationTargets(appId));
-      const entry: Omit<Entry, "app"> = {
-        role,
-        game: studio ? studio.name : (gameName ?? nameOf(game)),
-        paused: o.paused ?? false,
-        lastError: undefined,
-      };
-      const app = await startApp(
-        {
-          ...base,
-          game,
-          ...(scene !== undefined && { scene }),
-          ...(o.mode !== undefined && { mode: o.mode }),
-          // No Task Pool Worker can import the Editor App's Plugin.
-          ...(studio && { executor: "single" }),
-          ...(o.executor !== undefined && { executor: o.executor }),
+    const fields = lend?.(appId) ?? {};
+    // A Game App presents to Window Textures, the Editor App to textures of its own.
+    const presentationTargets =
+      fields.presentationTargets ??
+      (studio ? undefined : windowTextures.presentationTargets(appId));
+    const made: Omit<Entry, "app"> = {
+      asked,
+      game: studio ? studio.name : (gameName ?? nameOf(game)),
+      generation: old ? old.generation + 1 : 0,
+      paused: asked.paused,
+      lastError: undefined,
+    };
+    const notifyCurrent = () => {
+      if (table.get(appId) === made) notifyApps();
+    };
+    const app = await startApp(
+      {
+        ...base,
+        game,
+        ...(scene !== undefined && { scene }),
+        ...(mode !== undefined && { mode }),
+        // No Task Pool Worker can import the Editor App's Plugin.
+        ...(studio && { executor: "single" }),
+        ...(executor !== undefined && { executor }),
+      },
+      {
+        extra: [addressedDriver],
+        onUncaught(message) {
+          made.lastError = message;
+          notifyCurrent();
         },
-        [addressedDriver],
-        (message) => {
-          entry.lastError = message;
-        },
-        {
+        shared: {
           ...fields,
           gpuDevice,
           ...(presentationTargets && { presentationTargets }),
           ...(studio && { windowTextures }),
         },
-      ).catch((e: unknown) => {
-        windowTextures.release(appId);
-        throw e;
+        revision,
+      },
+    );
+    try {
+      await o.adopt(app);
+      o.check();
+    } catch (e) {
+      await app.dispose();
+      throw e;
+    }
+    if (old) {
+      stopDriver(old.app);
+      made.paused = old.paused;
+    }
+    // The same object onUncaught writes to.
+    const entry: Entry = Object.assign(made, { app });
+    table.set(appId, entry);
+    drive(app, frameOf(app), {
+      paused: entry.paused,
+      onPausedChange(now, reason) {
+        entry.paused = now;
+        entry.lastError = reason ?? entry.lastError;
+        notifyCurrent();
+      },
+    });
+    tableChanged();
+    return entry;
+  }
+
+  /** Adds an App of the Host's Game, or the Editor App of the Plugin `studio`. */
+  async function create(o: CreateAppOptions, studio?: AnyPlugin): Promise<HostApp> {
+    const { appId, sceneFrom, scene, mode, paused = false, executor } = o;
+    const launch = current;
+    if (closed) throw closedHost();
+    if (table.has(appId) || starting.has(appId)) {
+      throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is in the Host.`, {
+        hint: "Dispose it first with host.dispose_app.",
       });
-      // The same object onUncaught writes to.
-      const added: Entry = Object.assign(entry, { app });
-      table.set(appId, added);
-      drive(app, frameOf(app), {
-        paused: added.paused,
-        onPausedChange(now, reason) {
-          added.paused = now;
-          added.lastError = reason ?? added.lastError;
+    }
+    starting.add(appId);
+    try {
+      const world =
+        sceneFrom === undefined ? undefined : await savedWorld(entryOf(sceneFrom, "sceneFrom").app);
+      const file =
+        typeof scene === "string" && launch.project ? sceneFileOf(launch.project, scene) : scene;
+      const entry = await build(
+        launch,
+        { appId, mode, paused, executor, studio },
+        {
+          scene: world ? undefined : file,
+          revision: launch.revision.current,
+          async adopt(app) {
+            if (world) loadScene(app.world, world, "replace");
+          },
+          check() {
+            if (closed) throw closedHost();
+            if (studio || current === launch) return;
+            throw new IcicleError(
+              "icicle.bad_state",
+              `The Host opened another Project while "${appId}" started.`,
+            );
+          },
         },
-      });
-      onAppsChanged?.();
-      return listed(appId, added);
+      );
+      return listed(entry);
+    } catch (e) {
+      windowTextures.release(appId);
+      throw e;
     } finally {
       starting.delete(appId);
     }
   }
 
+  async function rebuild(appId: string, executor?: AppInputs["executor"]): Promise<HostApp> {
+    const launch = current;
+    const old = entryOf(appId);
+    if (old.asked.studio) {
+      throw new IcicleError("icicle.bad_state", "The Editor App is not built from the Game.", {
+        hint: "Rebuild a Game App, such as main.",
+      });
+    }
+    const revision = nextRevision();
+    const check = () => {
+      if (table.get(appId) === old) return;
+      throw new IcicleError("icicle.method_failed", `The App "${appId}" changed during rebuild.`);
+    };
+    let entry: Entry;
+    try {
+      const [world, windows] = await Promise.all([savedWorld(old.app), windowsOf(old.app)]);
+      check();
+      const asked = { ...old.asked, executor: executor ?? old.asked.executor };
+      entry = await build(launch, asked, {
+        old,
+        revision,
+        async adopt(app) {
+          const client = createInspectionClient(serveInspection(app));
+          for (const window of windows) await client.call("render.add_window", window);
+          loadScene(app.world, world, "replace");
+        },
+        check,
+      });
+    } catch (e) {
+      check();
+      old.lastError = e instanceof Error ? e.message : String(e);
+      notifyApps();
+      throw new IcicleError(
+        "icicle.method_failed",
+        `Rebuilding "${appId}" failed, so it keeps running its earlier build: ${old.lastError}`,
+      );
+    }
+    launch.revision.current = revision;
+    await old.app.dispose().catch((e: unknown) => {
+      entry.app.log.write("error", "host", `The earlier build failed to dispose: ${e}`);
+    });
+    return listed(entry);
+  }
+
   async function dispose(appId: string): Promise<void> {
-    const entry = table.get(appId);
-    if (!entry) throw unknownApp(appId);
+    const entry = entryOf(appId);
     table.delete(appId);
     stopDriver(entry.app);
+    // Before an App that takes the appId again makes its own.
+    windowTextures.release(appId);
     try {
       await entry.app.dispose();
     } finally {
-      windowTextures.release(appId);
-      onAppsChanged?.();
+      tableChanged();
     }
   }
 
@@ -488,7 +671,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       }),
     }),
     createApp: ({ appId, mode, scene, sceneFrom, paused, executor }) =>
-      create({
+      host.create({
         appId,
         mode,
         scene,
@@ -496,6 +679,8 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         paused,
         executor: executor === undefined ? undefined : projectExecutor(executor),
       }),
+    rebuildApp: ({ appId, executor }) =>
+      host.rebuild(appId, executor === undefined ? undefined : projectExecutor(executor)),
     async disposeApp({ appId }) {
       await dispose(appId);
       return null;
@@ -507,6 +692,11 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     { readOnly = false, notify, signal }: AppConnectOptions = {},
   ): Send {
     const hostOnly = serveHost(methods, undefined, { readOnly, signal });
+    if (notify && !signal?.aborted) {
+      const listener = (notification: string) => notify(notification);
+      listeners.add(listener);
+      signal?.addEventListener("abort", () => listeners.delete(listener), { once: true });
+    }
     const served = new WeakMap<App, Send>();
     return (message) => {
       const app = table.get(appId)?.app;
@@ -522,17 +712,21 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   }
 
   async function open(dir: Optional<string>): Promise<void> {
-    if (dir !== undefined && !(await openProject(dir))) {
+    // Reads the new Project before the old one's Apps go, so a bad one changes nothing.
+    const next = await target(dir === undefined ? kept : { ...kept, game: dir });
+    if (dir !== undefined && !next.project) {
       throw new IcicleError("icicle.invalid_input", `"${dir}" is not a directory.`, {
         hint: noProjectManifestHint,
       });
     }
-    // Reads the new Project before the old one's Apps go, so a bad one changes nothing.
-    const next = await target(dir === undefined ? kept : { ...kept, game: dir });
-    for (const [appId, { role }] of [...table]) if (role === "game") await dispose(appId);
+    // Not the code of an earlier opening.
+    next.revision.current = nextRevision();
     current = next;
-    if (dir !== undefined) await create({ appId: "main", scene: current.startScene, paused });
-    onAppsChanged?.();
+    // Those Apps are of the old Project, so they do not join the App table.
+    await Promise.allSettled(building);
+    for (const [appId, { asked }] of [...table]) if (!asked.studio) await dispose(appId);
+    if (dir !== undefined) await host.create({ appId: "main", scene: next.startScene, paused });
+    tableChanged();
   }
 
   const host: AppHost = {
@@ -542,18 +736,22 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     gpuDevice,
     windowTextures,
     apps,
-    create,
+    create: (o) => tracked(create(o)),
+    rebuild: (appId, executor) => tracked(rebuild(appId, executor)),
     dispose,
     open,
     connect,
     async close() {
+      closed = true;
+      listeners.clear();
       await Promise.allSettled([...table.keys()].map(dispose));
+      await Promise.allSettled(building);
       (await lent?.catch(() => undefined))?.destroy();
     },
   };
   try {
     if (current.base.game !== undefined) {
-      await create({ appId: "main", scene: current.startScene, paused });
+      await host.create({ appId: "main", scene: current.startScene, paused });
     }
     if (editor) await create({ appId: "editor", mode: "play" }, editor(host));
     return host;

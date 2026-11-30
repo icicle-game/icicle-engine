@@ -46,7 +46,6 @@ export {
   longestClaim,
   memoryAssetSource,
   NotFoundError,
-  parseAssetManifest,
   parseAssetRef,
 } from "./asset.ts";
 export {
@@ -159,6 +158,7 @@ export {
 } from "./executor.ts";
 export { ChildOf, type Hierarchy } from "./hierarchy.ts";
 export {
+  appsChanged,
   type HostHandlers,
   type HostMethod,
   type HostServeOptions,
@@ -238,10 +238,13 @@ export {
 export { resolveEntity } from "./prepared-write.ts";
 export {
   noProjectManifestHint,
+  type OpenedProject,
+  openProject,
   parseProjectManifest,
   projectManifestFile,
   projectManifestOf,
   projectText,
+  readScene,
 } from "./project.ts";
 export {
   type Applied,

@@ -11,6 +11,7 @@ import {
   Transform,
 } from "@icicle-engine/core";
 import {
+  createAppHost,
   createSharedGpuDevice,
   createWindowTextures,
   type RgbaImage,
@@ -239,4 +240,38 @@ test("when the Shared Device is lost, both Apps rebuild on the one new device th
   expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
   await gameApp.dispose();
   await editorApp.dispose();
+});
+
+test("host.rebuild_app keeps the App's Windows, their sizes and the Shared Device", async () => {
+  const plugin = definePlugin({ name: "game", requires: [RenderPlugins] });
+  const host = await createAppHost({ game: plugin, mode: "edit", paused: true });
+  try {
+    const client = createInspectionClient(host.connect("main"));
+    await client.call("render.set_window_size", { width: 48, height: 32 });
+    await client.call("render.add_window", { window: "viewport-2", width: 24, height: 16 });
+    await client.call("app.step");
+    const device = await host.gpuDevice();
+    const sizes = async () =>
+      (await client.call("render.view_info")).windows.map(({ id, size, presented }) => [
+        id,
+        size,
+        presented,
+      ]);
+    const before = [
+      ["main", [48, 32], true],
+      ["viewport-2", [24, 16], true],
+    ];
+    expect(await sizes()).toEqual(before);
+    const { instance } = await client.call("app.info");
+
+    await client.call("host.rebuild_app", { appId: "main" });
+    expect((await client.call("app.info")).instance).not.toBe(instance);
+    expect(await sizes()).toEqual(before);
+    expect(await host.gpuDevice()).toBe(device);
+    await client.call("app.step");
+    const texture = host.windowTextures.get("main", "main");
+    expect([texture?.width, texture?.height]).toEqual([48, 32]);
+  } finally {
+    await host.close();
+  }
 });

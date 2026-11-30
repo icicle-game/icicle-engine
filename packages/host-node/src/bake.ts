@@ -39,7 +39,7 @@ export async function bake(
   dir: string,
   { out = join(dir, "dist") }: { readonly out?: string } = {},
 ): Promise<BakeResult> {
-  const project = await openProject(dir);
+  const project = await openProject(dir, { baked: false });
   if (!project)
     throw new IcicleError("icicle.invalid_input", `"${dir}" is not a Project directory.`);
   const { root, manifest: projectManifest } = project;

@@ -1,13 +1,11 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, relative, resolve, sep } from "node:path";
 import {
   type AddressedPlugin,
   type AnyPlugin,
   type App,
   AppBuildError,
   type AppMode,
-  type AssetManifest,
   addressedInspectionPlugin,
   createApp,
   createInspectionClient,
@@ -21,18 +19,15 @@ import {
   type JsonObject,
   type LogLevel,
   loadScene,
+  NotFoundError,
   type Nullable,
-  noProjectManifestHint,
+  type OpenedProject,
   type Optional,
+  openProject as openProjectFiles,
   type PluginRef,
-  type ProjectManifest,
-  parseAssetManifest,
-  parseAssetRef,
-  parseDocument,
-  projectManifestFile,
-  projectManifestOf,
   type RunScript,
   readRunScript,
+  readScene,
   type Scene,
   SceneError,
   type ScriptRunner,
@@ -47,6 +42,7 @@ import {
 } from "@icicle-engine/core";
 import { writeWhole } from "@icicle-engine/node-io";
 import { assetDirectory, bakedDirectory } from "./file-asset-source.ts";
+import { moduleUrl } from "./game-revision.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
 import { nodeHost, type SharedHostFields } from "./node-host.ts";
@@ -217,11 +213,17 @@ async function readJson<T>(
   }
 }
 
-/** The Game Plugin itself, or the default export of the module at its path. */
-export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
+/**
+ * The Game Plugin itself, or the default export of the module at its path, loaded from its files
+ * anew for a `revision` not loaded yet.
+ */
+export async function loadGame(
+  game: AnyPlugin | string,
+  revision?: Optional<number>,
+): Promise<AnyPlugin> {
   if (typeof game !== "string") return game;
   try {
-    const plugin = (await import(pathToFileURL(resolve(game)).href)).default as AnyPlugin;
+    const plugin = (await import(moduleUrl(game, revision))).default as AnyPlugin;
     if (typeof plugin?.build !== "function") throw new Error("its default export is not a Plugin");
     return plugin;
   } catch (e) {
@@ -232,71 +234,61 @@ export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
   }
 }
 
-/** The Project whose root is `dir`, or nothing when `dir` is not a directory. */
+/**
+ * The Project whose root is `dir`, or nothing when `dir` is not a directory; with `baked` false,
+ * not what `icicle bake` made of it.
+ */
 export async function openProject(
   dir: string,
-): Promise<Optional<{ readonly root: string; readonly manifest: ProjectManifest }>> {
+  options?: { readonly baked?: boolean },
+): Promise<Optional<OpenedProject>> {
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
-  const file = join(dir, projectManifestFile);
-  const text = await readFile(file, "utf8").catch((e: Error) => {
-    throw new IcicleError(
-      "icicle.invalid_input",
-      `Cannot read the Project Manifest "${file}": ${e.message}`,
-      { hint: noProjectManifestHint },
-    );
-  });
-  return { root: resolve(dir), manifest: projectManifestOf(text) };
+  const root = resolve(dir);
+  const read = (path: string) =>
+    readFile(join(root, path), "utf8").catch((e: NodeJS.ErrnoException) => {
+      throw e.code === "ENOENT" ? new NotFoundError(e.message) : e;
+    });
+  return openProjectFiles(root, read, options);
 }
 
-/** The Asset Manifest at `file`, or undefined when there is none: the Project is not baked. */
-async function readAssetManifest(file: string): Promise<Optional<AssetManifest["assets"]>> {
-  const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return undefined;
-    throw e;
-  });
-  if (text === undefined) return undefined;
-  try {
-    return parseAssetManifest(text);
-  } catch (e) {
-    throw new IcicleError(
-      "icicle.invalid_input",
-      `Cannot read the Asset Manifest "${file}": ${(e as Error).message}`,
-      { hint: "Run icicle bake again to write it anew." },
-    );
-  }
+/** The file to read for the Scene at `path`, absolute or from the Project root. */
+export function sceneFileOf(project: OpenedProject, path: string): string {
+  const { root } = project;
+  const inProject = relative(root, resolve(root, path)).replaceAll(sep, "/");
+  return resolve(root, project.sceneFile(inProject));
 }
 
 /**
  * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
- * Scene, and a Scene's path made absolute. A Project with `baked/manifest.json`, as `icicle bake`
- * writes it, has `baked/` for its asset root, and a start Scene under the asset root is read from
- * there by the Asset Manifest.
+ * Scene, and a Scene's path made the absolute one of the file to read, baked when the Project is.
+ * A Project given `assets` runs on those, baked or not.
  */
 export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> {
-  const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
-  const given =
-    typeof inputs.scene === "string"
-      ? resolve(project?.root ?? inputs.root ?? ".", inputs.scene)
-      : inputs.scene;
-  if (!project) return given === undefined ? inputs : { ...inputs, scene: given };
-  const { root, manifest } = project;
-  const bakedDir = join(root, "baked");
-  const baked =
-    inputs.assets === undefined
-      ? await readAssetManifest(join(bakedDir, "manifest.json"))
-      : undefined;
-  const start = startScenePath(manifest);
-  const asset = manifest.startScene && parseAssetRef(manifest.startScene).path;
-  const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
-  const scene = given ?? (bakedStart ? join(bakedDir, bakedStart) : start && join(root, start));
-  return {
+  return (await openInputs(inputs)).inputs;
+}
+
+/** `projectInputs` and the Project they open, if any. */
+export async function openInputs<T extends AppInputs>(
+  inputs: T,
+): Promise<{ readonly inputs: T; readonly project: Optional<OpenedProject> }> {
+  const { game, scene: given, assets } = inputs;
+  const project =
+    typeof game === "string" ? await openProject(game, { baked: assets === undefined }) : undefined;
+  if (!project) {
+    if (typeof given !== "string") return { inputs, project };
+    return { inputs: { ...inputs, scene: resolve(inputs.root ?? ".", given) }, project };
+  }
+  const { root, manifest, baked } = project;
+  const scene = given ?? startScenePath(manifest);
+  const swapped = {
     ...inputs,
     game: join(root, manifest.game),
-    assets: inputs.assets ?? (baked ? bakedDir : join(root, manifest.assets)),
-    ...(baked && { baked: true }),
+    assets: assets ?? join(root, project.assets),
+    ...(baked && { baked }),
     root: inputs.root ?? root,
-    ...(scene && { scene }),
+    ...(scene && { scene: typeof scene === "string" ? sceneFileOf(project, scene) : scene }),
   };
+  return { inputs: swapped, project };
 }
 
 /** What an App is built and started from. */
@@ -322,16 +314,24 @@ export type LaunchInputs = Omit<AppInputs, "game"> & {
   readonly game?: Optional<AppInputs["game"]>;
 };
 
+/** What an App Host adds to an App it starts. */
+export interface StartOptions {
+  readonly extra?: readonly AddressedPlugin[];
+  /** Hears each error a Task Pool Worker does not catch, after the App's log. */
+  readonly onUncaught?: (message: string) => void;
+  /** What an App Host lends the App besides. */
+  readonly shared?: SharedHostFields;
+  /** The load of the Game's module to run; Node's own, of the first, without one. */
+  readonly revision?: Optional<number>;
+}
+
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
- * it and loads the Scene. Each error a Task Pool Worker does not catch goes to the App's log, then
- * to `onUncaught`. `shared` is what an App Host lends the App besides.
+ * it and loads the Scene.
  */
 export async function startApp(
   inputs: AppInputs,
-  extra: readonly AddressedPlugin[] = [],
-  onUncaught?: (message: string) => void,
-  shared: SharedHostFields = {},
+  { extra = [], onUncaught, shared = {}, revision }: StartOptions = {},
 ): Promise<App> {
   const {
     game,
@@ -347,14 +347,15 @@ export async function startApp(
     baked,
     root,
   } = await projectInputs(inputs);
-  const plugin = await loadGame(game);
-  const loaded = scene && (await readJson(scene, "Scene", parseDocument));
+  const plugin = await loadGame(game, revision);
+  const loaded =
+    typeof scene === "string" ? await readScene(scene, () => readFile(scene, "utf8")) : scene;
   // Task Pool Workers import the roots again, so the Parallel Executor and a third-party one, which
   // may take the Task Pool, get them by address. The Game is addressed only then, so `auto` keeps a
   // Headless run on the App Thread.
   const gameRef: PluginRef =
     (executor === "parallel" || typeof executor === "object") && typeof game === "string"
-      ? { module: pathToFileURL(resolve(game)).href, plugin }
+      ? { module: moduleUrl(game, revision), plugin }
       : plugin;
   const factory = typeof executor === "object" ? await importExecutor(executor) : executor;
   const app = createApp({

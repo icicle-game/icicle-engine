@@ -1,18 +1,16 @@
 /** The Page Bridge: the page main thread's side of every App Worker on the page, and their Host. */
 import {
   type AppMode,
-  type AssetManifest,
+  appsChanged,
   createInspectionClient,
   type HostApp,
   hostMethods,
   IcicleError,
-  noProjectManifestHint,
+  type OpenedProject,
   type Optional,
+  openProject as openProjectFiles,
   type ProjectManifest,
-  parseAssetManifest,
-  parseDocument,
-  projectManifestFile,
-  projectManifestOf,
+  readScene,
   type Scene,
   type Send,
   serveHost,
@@ -195,11 +193,10 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   /** Each canvas an App Worker has taken over, and the copy that later took its place on the page. */
   const replacedBy = new WeakMap<HTMLCanvasElement, Optional<HTMLCanvasElement>>();
   let project: Optional<{
-    readonly root: URL;
-    readonly manifest: ProjectManifest;
+    readonly opened: OpenedProject;
     readonly options: ProjectOptions;
-    /** The Asset Manifest's files by Asset Path, when `icicle bake` baked the Project. */
-    readonly baked: Optional<AssetManifest["assets"]>;
+    /** The text of the Project's file at a path from its root. */
+    readonly read: (path: string) => Promise<string>;
   }>;
   /** The Relay's own client of each App, and of the Host alone under ""; read-only when the Relay is. */
   const relayClients = new Map<string, { readonly readOnly: boolean; readonly send: Send }>();
@@ -248,7 +245,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     rebuildTimer = schedule(() => {
       if (seq !== gameChangedSeq) return;
       for (const [appId, app] of apps) {
-        if (app.mode === "edit" && app.game === project?.manifest.game) {
+        if (app.mode === "edit" && app.game === project?.opened.manifest.game) {
           rebuild(appId).catch(() => {});
         }
       }
@@ -316,34 +313,12 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
    */
   async function openProject(options: ProjectOptions = {}): Promise<ProjectManifest> {
     const root = new URL(options.root ?? "/", env.baseUrl);
-    const url = new URL(projectManifestFile, root);
-    const response = await env.fetch(url);
-    if (!response.ok) {
-      throw new IcicleError("icicle.invalid_input", `No Project Manifest at ${url}.`, {
-        hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server. ${noProjectManifestHint}`,
-      });
-    }
-    const manifest = projectManifestOf(await response.text());
-    const bakedUrl = new URL("baked/manifest.json", root);
-    const bytes = await fetchFile(bakedUrl, "baked/manifest.json", undefined, env.fetch).catch(
-      (e: Error) => {
-        if (e.name === "NotFoundError") return undefined;
-        throw e;
-      },
-    );
-    let baked: Optional<AssetManifest["assets"]>;
-    try {
-      baked = bytes && parseAssetManifest(new TextDecoder().decode(bytes));
-    } catch (e) {
-      throw new IcicleError(
-        "icicle.invalid_input",
-        `Cannot read the Asset Manifest at ${bakedUrl}: ${(e as Error).message}`,
-        { hint: "Run icicle bake again to write it anew." },
-      );
-    }
-    project = { root, manifest, options, baked };
+    const read = async (path: string) =>
+      new TextDecoder().decode(await fetchFile(new URL(path, root), path, undefined, env.fetch));
+    const opened = await openProjectFiles(root.href, read);
+    project = { opened, options, read };
     announce();
-    return manifest;
+    return opened.manifest;
   }
 
   /**
@@ -430,7 +405,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     worker.addEventListener("message", onFileRequest);
     stops(worker).add(() => worker.removeEventListener("message", onFileRequest));
     stops(worker).add(serveClipboard(worker, env.clipboard));
-    const root = String(project?.root ?? new URL("/", env.baseUrl));
+    const root = project?.opened.root ?? new URL("/", env.baseUrl).href;
     type StartReply = Extract<WorkerToPage, { kind: "started" | "start-failed" }>;
     const reply = await new Promise<StartReply>((resolve) => {
       const done = (result: StartReply) => {
@@ -454,7 +429,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
           game: url,
           root,
           ...start,
-          ...(project?.baked && { baked: true }),
+          ...(project?.opened.baked && { baked: true }),
           ...(offscreen !== undefined && { canvas: offscreen }),
         },
         offscreen ? [offscreen] : [],
@@ -560,11 +535,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   /** Tells the Relay and every listening client that the Apps changed. */
   function changed(): void {
     announce();
-    const message = JSON.stringify({
-      jsonrpc: "2.0",
-      method: "host.apps_changed",
-      params: { apps: listApps() },
-    });
+    const message = appsChanged(listApps());
     for (const notify of listeners) notify(message);
   }
 
@@ -597,7 +568,11 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       scene,
       assets,
       createCanvas,
-    }: { scene?: unknown; assets?: string; createCanvas?: () => Optional<HTMLCanvasElement> } = {},
+    }: {
+      scene?: Optional<Scene>;
+      assets?: string;
+      createCanvas?: () => Optional<HTMLCanvasElement>;
+    } = {},
   ): Promise<MountedApp> {
     if (apps.has(appId) || starting.has(appId)) {
       throw new IcicleError(
@@ -627,7 +602,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       }));
       if (scene !== undefined) {
         const loading = clientOf(worker).call("scene.load", {
-          scene: scene as Scene,
+          scene,
           mode: "replace",
         });
         await loading.catch((e) => {
@@ -802,7 +777,9 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       if (!isCurrent()) throw new Error("it changed meanwhile");
       const { mode, paused, assets, workers } = app;
       const asked =
-        executor === undefined ? app.executor : absolute(executor, project?.root ?? env.baseUrl);
+        executor === undefined
+          ? app.executor
+          : absolute(executor, project?.opened.root ?? env.baseUrl);
       const { worker, kind, instance } = await startWorker(app.url, {
         inspect: true,
         mode,
@@ -860,46 +837,23 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       hint: "Call openProject on the page first.",
     });
 
-  /** The file of a baked Project holding the file at `path`, both relative to the root. */
-  function bakedFile(path: string): string {
-    if (!project?.baked) return path;
-    const assets = new URL(`${project.manifest.assets}/`, project.root).href;
-    const url = new URL(path, project.root).href;
-    const asset = url.startsWith(assets) ? decodeURIComponent(url.slice(assets.length)) : "";
-    return Object.hasOwn(project.baked, asset) ? `baked/${project.baked[asset]}` : path;
-  }
-
-  async function readScene(path: string, root: URL): Promise<unknown> {
-    const response = await env.fetch(new URL(bakedFile(path), root));
-    const fail = (why: string) =>
-      new IcicleError("icicle.invalid_params", `Cannot read the Scene "${path}"${why}.`, {
-        path: "scene",
-      });
-    if (!response.ok) throw fail("");
-    const text = await response.text();
-    try {
-      return parseDocument(text);
-    } catch (e) {
-      throw fail(`: ${(e as Error).message}`);
-    }
-  }
-
   const methods = hostMethods({
     apps: listApps,
     project: () => {
       if (!project) throw noProject();
-      return project.manifest;
+      return project.opened.manifest;
     },
     async createApp({ appId, mode, scene, sceneFrom, paused = false, executor }) {
       if (!project) throw noProject();
-      const { root, manifest, options } = project;
+      const { opened, options, read } = project;
+      const { root, manifest } = opened;
       const source = sceneFrom === undefined ? undefined : apps.get(sceneFrom);
       if (sceneFrom !== undefined && !source) throw unknownApp(sceneFrom);
       const loaded = source
         ? (await clientOf(source.worker).call("scene.save")).scene
         : scene === undefined
           ? undefined
-          : await readScene(scene, root);
+          : await readScene(scene, () => read(opened.sceneFile(scene)));
       const url = String(new URL(manifest.game, root));
       await mountAs(
         url,

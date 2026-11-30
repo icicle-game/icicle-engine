@@ -38,11 +38,14 @@ test("a Window Texture of a lost device is gone until its App configures the Win
   next.destroy();
 });
 
+/** The color of an App that fails to start, its Window already configured. */
+const failing: GPUColorDict = { r: 0, g: 0, b: 0, a: 0 };
+
 /**
  * Each Step clears the App's Window main on the device its Host lends, as the RenderPlugin presents,
  * to the first of `colors` in the first App, to the second in the next.
  */
-const clearing = (...colors: GPUColorDict[]) =>
+const clearing = (colors: GPUColorDict[]) =>
   definePlugin({
     name: "game",
     async start({ host, onStep }) {
@@ -51,6 +54,7 @@ const clearing = (...colors: GPUColorDict[]) =>
       const target = host.presentationTargets?.get("main") as PresentationTarget;
       Object.assign(target.canvas, { width: 2, height: 2 });
       target.configure({ device, format: "rgba8unorm" });
+      if (color === failing) throw new Error("no color");
       onStep(() => {
         const encoder = device.createCommandEncoder();
         const view = target.getCurrentTexture().createView();
@@ -86,7 +90,10 @@ test("Apps of one App Host render on the Shared Device into Window Textures the 
   let frame: Optional<(now: number) => void>;
   let editorHost: Optional<Host>;
   const host = await createAppHost({
-    game: clearing({ r: 1, g: 0, b: 0, a: 1 }, { r: 0, g: 0, b: 1, a: 1 }),
+    game: clearing([
+      { r: 1, g: 0, b: 0, a: 1 },
+      { r: 0, g: 0, b: 1, a: 1 },
+    ]),
     editor: () =>
       definePlugin({
         name: "studio",
@@ -115,6 +122,65 @@ test("Apps of one App Host render on the Shared Device into Window Textures the 
     expect(editorHost?.windowTextures?.get("play", "main")).toBeUndefined();
     expect(await firstTexel(device, play)).toEqual(expect.stringMatching(/destroyed/i));
     expect(await firstTexel(device, main)).toEqual([255, 0, 0, 255]);
+  } finally {
+    await host.close();
+  }
+});
+
+test("a rebuilt App draws on the same Shared Device into the same Window Texture, which keeps the earlier build's frame until then", async () => {
+  let frame: Optional<(now: number) => void>;
+  const colors = [{ r: 1, g: 0, b: 0, a: 1 }];
+  const host = await createAppHost({
+    game: clearing(colors),
+    requestFrame: (callback) => {
+      frame = callback;
+    },
+  });
+  try {
+    frame?.(0);
+    const device = await host.gpuDevice();
+    const texture = host.windowTextures.get("main", "main") as GPUTexture;
+    colors.push({ r: 0, g: 1, b: 0, a: 1 });
+    await host.rebuild("main");
+    expect(host.windowTextures.get("main", "main")).toBe(texture);
+    expect(await firstTexel(device, texture)).toEqual([255, 0, 0, 255]);
+    frame?.(16);
+    expect(await host.gpuDevice()).toBe(device);
+    expect(host.windowTextures.get("main", "main")).toBe(texture);
+    expect(await firstTexel(device, texture)).toEqual([0, 255, 0, 255]);
+
+    colors.push(failing);
+    await expect(host.rebuild("main")).rejects.toThrow("no color");
+    frame?.(32);
+    expect(host.windowTextures.get("main", "main")).toBe(texture);
+    expect(await firstTexel(device, texture)).toEqual([0, 255, 0, 255]);
+  } finally {
+    await host.close();
+  }
+});
+
+test("an App that takes the appId of one still disposing keeps its own Window Textures", async () => {
+  let frame: Optional<(now: number) => void>;
+  const disposed = Promise.withResolvers<void>();
+  const game = clearing([
+    { r: 1, g: 0, b: 0, a: 1 },
+    { r: 0, g: 1, b: 0, a: 1 },
+  ]);
+  const host = await createAppHost({
+    game: definePlugin({ name: "slow", requires: [game], dispose: () => disposed.promise }),
+    requestFrame: (callback) => {
+      frame = callback;
+    },
+  });
+  try {
+    frame?.(0);
+    const disposing = host.dispose("main");
+    await host.create({ appId: "main" });
+    disposed.resolve();
+    await disposing;
+    frame?.(16);
+    const texture = host.windowTextures.get("main", "main") as GPUTexture;
+    expect(await firstTexel(await host.gpuDevice(), texture)).toEqual([0, 255, 0, 255]);
   } finally {
     await host.close();
   }

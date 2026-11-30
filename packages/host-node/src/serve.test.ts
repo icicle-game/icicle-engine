@@ -47,8 +47,11 @@ async function overStdio(readOnly = false): Promise<Send> {
   serving = await serve({ game, input, output, readOnly });
   return async (message) => {
     input.write(`${message}\n`);
-    const [line] = (await once(output, "data")) as [string];
-    return line.trimEnd();
+    for (;;) {
+      const [line] = (await once(output, "data")) as [string];
+      // A notification is no answer.
+      if (!line.startsWith('{"jsonrpc":"2.0","method"')) return line.trimEnd();
+    }
   };
 }
 

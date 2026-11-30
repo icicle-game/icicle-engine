@@ -95,7 +95,9 @@ export async function serveMcp({
   transport: givenTransport,
 }: McpOptions): Promise<McpHandle> {
   // Host IO, like a screenshot's path, is relative to the Project, else to the working directory.
-  const root = (project !== undefined && (await openProject(project))?.root) || process.cwd();
+  const root =
+    (project !== undefined && (await openProject(project, { baked: false }))?.root) ||
+    process.cwd();
   const clientOptions = timeout === undefined ? {} : { timeout };
   let serving: Optional<InProcessServing>;
   let client: InspectionClient;

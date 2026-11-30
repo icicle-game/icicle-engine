@@ -136,6 +136,14 @@ test.each([
   });
 });
 
+test("a bake writes over a damaged one in the Project itself", async () => {
+  await project(dir, assets);
+  await mkdir(join(dir, "baked"));
+  await writeFile(join(dir, "baked", "manifest.json"), "{");
+  expect((await bake(dir, { out: dir })).problems).toEqual([]);
+  expect(await projectInputs({ game: dir })).toMatchObject({ baked: true });
+});
+
 test("a second bake takes every import from the Import Cache", async () => {
   await project(dir, assets);
   await bake(dir);

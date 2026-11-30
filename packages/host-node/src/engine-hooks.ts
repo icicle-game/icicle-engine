@@ -3,6 +3,7 @@
 // module, or `node --import` (which worker_threads inherit).
 import { registerHooks } from "node:module";
 import { engineModule } from "./engine-resolve.ts";
+import "./game-revision.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {

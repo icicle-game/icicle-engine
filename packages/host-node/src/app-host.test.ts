@@ -8,12 +8,14 @@ import {
   definePlugin,
   defineSystem,
   type Host,
+  type HostAppsChanged,
   type Optional,
   type PresentationTarget,
+  SceneId,
   schema,
   Update,
 } from "@icicle-engine/core";
-import { afterEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { type AppHost, createAppHost } from "./app-host.ts";
 
 const game = definePlugin({ name: "game", build() {} });
@@ -58,12 +60,20 @@ test("an aborted signal ends the connection: its subscriptions are read no more 
   const other = createInspectionClient(host.connect("main"));
   await main.call("rpc.subscribe", { method: "game.feed" });
   await other.call("app.step");
-  const before = reads;
-  expect(before).toBeGreaterThan(1);
+  expect(reads).toBeGreaterThan(1);
 
+  const heard = changesOf(host, ended.signal);
+  await other.call("app.resume");
+  expect(heard).toEqual([["main running 0"]]);
+  await other.call("app.pause");
+
+  const before = reads;
   ended.abort();
   await other.call("app.step");
+  await other.call("app.resume");
+  await other.call("app.pause");
   expect(reads).toBe(before);
+  expect(heard).toEqual([["main running 0"], ["main paused 0"]]);
   for (const method of ["app.info", "host.apps"]) {
     await expect(main.call(method)).rejects.toMatchObject({ kind: "icicle.disconnected" });
   }
@@ -201,9 +211,11 @@ async function directory(): Promise<string> {
 }
 
 /** A Project whose Game is a plain module, in a new directory. */
-async function projectDir(): Promise<string> {
+async function projectDir(
+  source = 'export default { name: "game", build() {} };\n',
+): Promise<string> {
   const root = await directory();
-  await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
+  await writeFile(join(root, "game.js"), source);
   await writeFile(
     join(root, "project.iproject"),
     'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
@@ -396,4 +408,294 @@ test("the Executor flags build the Game Apps, not the Editor App, whose Plugin n
     ["editor", "single"],
     ["play", "parallel"],
   ]);
+});
+
+const sceneOf = (id: string) => `format = "icicle.scene@1"\n\n[[entities]]\nid = "${id}"\n`;
+const client = (appId: string) => createInspectionClient((host as AppHost).connect(appId));
+const sceneIds = async (appId: string) =>
+  ((await client(appId).call("scene.save")).scene?.entities ?? []).map((e) => e.id);
+
+test("a baked Project's Apps load every Scene under its asset root from its baked file", async () => {
+  const root = await projectDir();
+  await mkdir(join(root, "baked"));
+  await mkdir(join(root, "assets"));
+  await writeFile(
+    join(root, "baked/manifest.json"),
+    JSON.stringify({
+      format: "icicle.assetManifest@1",
+      assets: { "other.iscene": "00.bin", "gone.iscene": "01.bin" },
+    }),
+  );
+  await writeFile(join(root, "baked/00.bin"), sceneOf("baked"));
+  await writeFile(join(root, "assets/other.iscene"), sceneOf("source"));
+  host = await createAppHost({ game: root });
+  for (const scene of ["assets/other.iscene", join(root, "assets/other.iscene")]) {
+    await host.create({ appId: "play", mode: "play", scene });
+    expect(await sceneIds("play")).toEqual(["baked"]);
+    await host.dispose("play");
+  }
+  for (const scene of ["assets/gone.iscene", "assets/none.iscene"]) {
+    await expect(
+      client("main").call("host.create_app", { appId: "play", mode: "play", scene }),
+    ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "scene" });
+  }
+  await host.close();
+
+  host = await createAppHost({ game: root, assets: join(root, "assets") });
+  await host.create({ appId: "play", mode: "play", scene: "assets/other.iscene" });
+  expect(await sceneIds("play")).toEqual(["source"]);
+});
+
+test("host.create_app with sceneFrom holds that World alone, not what the Game spawns besides", async () => {
+  const spawning = definePlugin({
+    name: "game",
+    start: ({ world }) => void world.spawn([SceneId, "spawned"]),
+  });
+  host = await createAppHost({ game: spawning });
+  await host.create({ appId: "play", mode: "play", sceneFrom: "main" });
+  expect(await sceneIds("play")).toEqual(["spawned"]);
+});
+
+/** The `apps` of each host.apps_changed the next calls cause, as appId, status and generation. */
+function changesOf(appHost: AppHost, signal?: AbortSignal): string[][] {
+  const heard: string[][] = [];
+  appHost.connect("main", {
+    signal,
+    notify(text) {
+      const { method, params } = JSON.parse(text) as HostAppsChanged;
+      expect(method).toBe("host.apps_changed");
+      heard.push(params.apps.map((a) => `${a.appId} ${a.status} ${a.generation}`));
+    },
+  });
+  return heard;
+}
+
+test("a client that takes notifications hears host.apps_changed as Apps come, go, pause and resume", async () => {
+  host = await createAppHost({ game, paused: true });
+  const heard = changesOf(host);
+  await client("main").call("host.create_app", { appId: "play", mode: "play" });
+  await client("play").call("app.pause");
+  await client("main").call("app.resume");
+  await client("main").call("host.dispose_app", { appId: "play" });
+  expect(heard).toEqual([
+    ["main paused 0", "play running 0"],
+    ["main paused 0", "play paused 0"],
+    ["main running 0", "play paused 0"],
+    ["main running 0"],
+  ]);
+  heard.length = 0;
+  await host.close();
+  expect(heard).toEqual([]);
+});
+
+test("a failing Step pauses the App, and host.apps_changed says why", async () => {
+  const failing = definePlugin({
+    name: "game",
+    build: (app) =>
+      void app.addSystems(Update, [
+        defineSystem({
+          id: "game.fail",
+          run() {
+            throw new Error("no fuel");
+          },
+        }),
+      ]),
+  });
+  let frame: Optional<(now: number) => void>;
+  host = await createAppHost({
+    game: failing,
+    requestFrame: (callback) => {
+      frame = callback;
+    },
+  });
+  const heard = changesOf(host);
+  frame?.(0);
+  expect(heard).toEqual([["main paused 0"]]);
+  expect(host.apps()[0]?.lastError).toContain("no fuel");
+});
+
+/** A Game module whose Plugin is named `name`. */
+const named = (name: string) => `export default { name: "${name}", build() {} };\n`;
+/** The name of the Game Plugin the App `appId` runs, of those `named` made. */
+const gameOf = async (appId: string) =>
+  (await client(appId).call("registry.report")).plugins
+    .map((plugin) => plugin.name)
+    .find((name) => ["first", "second", "third", "fourth"].includes(name));
+
+test("host.rebuild_app builds the App anew from its Game's files, with the same World, as the next generation", async () => {
+  const root = await projectDir(named("first"));
+  host = await createAppHost({ game: root, mode: "edit" });
+  const main = client("main");
+  await main.call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await main.call("app.pause");
+  const before = await main.call("app.info");
+  expect(await gameOf("main")).toBe("first");
+  const heard = changesOf(host);
+
+  await writeFile(join(root, "game.js"), named("second"));
+  const rebuilt = await main.call("host.rebuild_app", { appId: "main" });
+  expect(rebuilt).toMatchObject({ appId: "main", mode: "edit", generation: 1, status: "paused" });
+  expect(rebuilt.instance).not.toBe(before.instance);
+  expect(heard).toEqual([["main paused 1"]]);
+  // The same client follows the App.
+  expect((await main.call("app.info")).instance).toBe(rebuilt.instance);
+  expect(await gameOf("main")).toBe("second");
+  expect(await sceneIds("main")).toEqual(["lamp"]);
+  // An App made later runs what the rebuild read.
+  await writeFile(join(root, "game.js"), named("third"));
+  await host.create({ appId: "play", mode: "play" });
+  expect(await gameOf("play")).toBe("second");
+  expect(await main.call("host.rebuild_app", { appId: "main" })).toMatchObject({ generation: 2 });
+  expect(await gameOf("main")).toBe("third");
+
+  await writeFile(join(root, "game.js"), named("fourth"));
+  await host.open(root);
+  expect(await gameOf("main")).toBe("fourth");
+});
+
+test("when host.rebuild_app fails the old App keeps running, lastError says why, and the next one that succeeds clears it", async () => {
+  const root = await projectDir();
+  host = await createAppHost({ game: root, mode: "edit" });
+  const main = client("main");
+  const { instance } = await main.call("app.info");
+  const heard = changesOf(host);
+  for (const bad of [
+    "export default {",
+    'export default { name: "game", build() {}, start() { throw new Error("no fuel"); } };\n',
+  ]) {
+    await writeFile(join(root, "game.js"), bad);
+    await expect(main.call("host.rebuild_app", { appId: "main" })).rejects.toMatchObject({
+      kind: "icicle.method_failed",
+    });
+    expect((await main.call("host.apps"))[0]).toMatchObject({
+      instance,
+      generation: 0,
+      lastError: expect.any(String),
+    });
+  }
+  expect((await main.call("host.apps"))[0]?.lastError).toContain("no fuel");
+  expect(heard).toEqual([["main running 0"], ["main running 0"]]);
+  await main.call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  // Apps made meanwhile run the build that works.
+  await host.create({ appId: "play", mode: "play" });
+
+  await writeFile(join(root, "game.js"), named("mended"));
+  const rebuilt = await main.call("host.rebuild_app", { appId: "main" });
+  expect(rebuilt).toMatchObject({ generation: 1 });
+  expect(rebuilt.lastError).toBeUndefined();
+  expect(await sceneIds("main")).toEqual(["lamp"]);
+});
+
+test("host.rebuild_app takes an executor, which later rebuilds keep", async () => {
+  const root = await projectDir();
+  host = await createAppHost({ game: root, executor: "single", workers: 1 });
+  const executors = [];
+  for (const executor of [undefined, "parallel", undefined] as const) {
+    executors.push(
+      (await client("main").call("host.rebuild_app", { appId: "main", executor })).executor,
+    );
+  }
+  expect(executors).toEqual(["single", "parallel", "parallel"]);
+});
+
+test("host.rebuild_app refuses the Editor App and an unknown one", async () => {
+  host = await createAppHost({ game, editor: () => game });
+  const rebuild = (appId: string) => client("main").call("host.rebuild_app", { appId });
+  await expect(rebuild("editor")).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await expect(rebuild("gone")).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    candidates: ["main", "editor"],
+  });
+});
+
+/** A Game whose Apps start once the test lets each go, and count while they live. */
+function slowGame() {
+  const gates: (() => void)[] = [];
+  const live = new Set<object>();
+  const plugin = definePlugin({
+    name: "game",
+    async start(ctx) {
+      live.add(ctx.world);
+      await new Promise<void>((go) => gates.push(go));
+    },
+    dispose: (ctx) => void live.delete(ctx.world),
+  });
+  const starting = (n: number) => vi.waitFor(() => expect(gates).toHaveLength(n));
+  return { plugin, gates, live, starting };
+}
+
+test("the first of two overlapping rebuilds wins; the other disposes its App and says the App changed", async () => {
+  const { plugin, gates, live, starting } = slowGame();
+  const opening = createAppHost({ game: plugin });
+  await starting(1);
+  gates[0]?.();
+  host = await opening;
+  const rebuilds = [host.rebuild("main"), host.rebuild("main")];
+  await starting(3);
+  // Both in one turn, so each is ready before either takes the old one's place.
+  gates[1]?.();
+  gates[2]?.();
+  const [first, second] = await Promise.allSettled(rebuilds);
+  expect([first?.status, second?.status].toSorted()).toEqual(["fulfilled", "rejected"]);
+  expect(host.apps()).toMatchObject([{ appId: "main", generation: 1 }]);
+  expect(host.apps()[0]?.lastError).toBeUndefined();
+  expect(live.size).toBe(1);
+});
+
+test("an App disposed while it rebuilds stays gone", async () => {
+  const { plugin, gates, live, starting } = slowGame();
+  const opening = createAppHost({ game: plugin });
+  await starting(1);
+  gates[0]?.();
+  host = await opening;
+  const rebuilding = host.rebuild("main");
+  await starting(2);
+  await host.dispose("main");
+  gates[1]?.();
+  await expect(rebuilding).rejects.toMatchObject({ kind: "icicle.method_failed" });
+  expect(host.apps()).toEqual([]);
+  expect(live.size).toBe(0);
+});
+
+test("close waits for the Apps still starting and leaves none behind", async () => {
+  const { plugin, gates, live, starting } = slowGame();
+  const opening = createAppHost({ game: plugin });
+  await starting(1);
+  gates[0]?.();
+  host = await opening;
+  const creating = host.create({ appId: "play", mode: "play" });
+  await starting(2);
+  let closed = false;
+  const closing = host.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(closed).toBe(false);
+  gates[1]?.();
+  await expect(creating).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await closing;
+  expect(host.apps()).toEqual([]);
+  expect(live.size).toBe(0);
+  await expect(host.create({ appId: "late", mode: "play" })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+});
+
+test("an App still starting when another Project opens does not join it", async () => {
+  const { plugin, gates, live, starting } = slowGame();
+  const opening = createAppHost({ game: plugin });
+  await starting(1);
+  gates[0]?.();
+  host = await opening;
+  await host.dispose("main");
+  const creating = host.create({ appId: "main", mode: "play" });
+  await starting(2);
+  const opened = host.open(await projectDir());
+  // Opens the Project once its files are read.
+  await vi.waitFor(() => expect(host?.project).toBeDefined());
+  gates[1]?.();
+  await expect(creating).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await opened;
+  expect(host.apps()).toMatchObject([{ appId: "main", game: "game.js" }]);
+  expect(live.size).toBe(0);
 });

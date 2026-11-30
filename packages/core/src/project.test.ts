@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { parseProjectManifest, projectManifestOf, projectText } from "./project.ts";
+import { NotFoundError } from "./asset.ts";
+import {
+  openProject,
+  parseProjectManifest,
+  projectManifestOf,
+  projectText,
+  readScene,
+} from "./project.ts";
 import { startScenePath } from "./protocol-client.ts";
 
 const manifest = {
@@ -83,4 +90,80 @@ test("a Project Manifest read from TOML is checked like one read from JSON", () 
   expect(() => projectManifestOf('format = "icicle.project@2"\n')).toThrow(
     expect.objectContaining({ kind: "icicle.invalid_input", path: "game" }),
   );
+});
+
+/** Reads the files of a Project held in memory. */
+const filesOf = (files: Record<string, string>) => async (path: string) => {
+  const text = files[path];
+  if (text === undefined) throw new NotFoundError(`No file "${path}".`);
+  return text;
+};
+const assetManifest = (assets: Record<string, string>) =>
+  JSON.stringify({ format: "icicle.assetManifest@1", assets });
+
+test("an opened Project that is not baked keeps its asset root and its Scene files", async () => {
+  const opened = await openProject("/p", filesOf({ "project.iproject": projectText(manifest) }));
+  expect(opened).toMatchObject({ root: "/p", manifest, assets: "assets", baked: false });
+  expect(opened.sceneFile("assets/scenes/main.iscene")).toBe("assets/scenes/main.iscene");
+});
+
+test("a baked Project has baked/ for its asset root, and every Scene under its own asset root is the baked file", async () => {
+  const files = {
+    "project.iproject": projectText({ ...manifest, assets: "./game/assets/" }),
+    "baked/manifest.json": assetManifest({
+      "scenes/main.iscene": "aa.bin",
+      "scenes/other.iscene": "bb.bin",
+    }),
+  };
+  const opened = await openProject("/p", filesOf(files));
+  expect(opened).toMatchObject({ assets: "baked", baked: true });
+  expect(opened.sceneFile("game/assets/scenes/main.iscene")).toBe("baked/aa.bin");
+  expect(opened.sceneFile("./game/x/../assets//scenes/other.iscene")).toBe("baked/bb.bin");
+  for (const kept of [
+    "game/assets/scenes/new.iscene",
+    "scenes/main.iscene",
+    "game/assets/toString",
+    "../game/assets/scenes/main.iscene",
+    "/game/assets/scenes/main.iscene",
+  ]) {
+    expect(opened.sceneFile(kept)).toBe(kept);
+  }
+  // Its own asset root given instead, such as to bake it again.
+  const source = await openProject("/p", filesOf(files), { baked: false });
+  expect(source).toMatchObject({ assets: "./game/assets/", baked: false });
+  expect(source.sceneFile("game/assets/scenes/main.iscene")).toBe("game/assets/scenes/main.iscene");
+});
+
+test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {
+  await expect(openProject("/p", filesOf({}))).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: expect.stringContaining("/p/project.iproject"),
+    hint: expect.stringContaining("icicle migrate"),
+  });
+  const bad = { "project.iproject": projectText(manifest), "baked/manifest.json": "{" };
+  await expect(openProject("http://h/p/", filesOf(bad))).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: expect.stringContaining('"http://h/p/baked/manifest.json"'),
+    hint: expect.stringContaining("icicle bake"),
+  });
+  // A baked/ that cannot be read is no Project without one.
+  const down = (path: string) =>
+    path === "project.iproject" ? filesOf(bad)(path) : Promise.reject(new Error("EACCES"));
+  await expect(openProject("/p", down)).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: expect.stringContaining("EACCES"),
+  });
+});
+
+test("a Scene file that cannot be read or parsed fails with icicle.invalid_params at scene", async () => {
+  expect(await readScene("a.iscene", async () => 'format = "icicle.scene@1"\n')).toEqual({
+    format: "icicle.scene@1",
+  });
+  for (const read of [async () => "format = \n", () => Promise.reject(new Error("gone"))]) {
+    await expect(readScene("a.iscene", read)).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "scene",
+      message: expect.stringContaining('"a.iscene"'),
+    });
+  }
 });

@@ -4,6 +4,7 @@ import type { Declared, Effect } from "./inspection-method.ts";
 import {
   createInspectionClient,
   type HostApp,
+  type HostAppsChanged,
   type HostWindowState,
   IcicleError,
   type InspectionMethods,
@@ -295,6 +296,12 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
     );
   }
   return methods;
+}
+
+/** The `host.apps_changed` notification that the Host's Apps are now `apps`. */
+export function appsChanged(apps: readonly HostApp[]): string {
+  const notification: HostAppsChanged = { method: "host.apps_changed", params: { apps } };
+  return JSON.stringify({ jsonrpc: "2.0", ...notification });
 }
 
 export interface HostServeOptions {

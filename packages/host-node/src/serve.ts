@@ -74,7 +74,7 @@ export async function serveInProcess(options: ServeInProcessOptions): Promise<In
 
 /**
  * Starts the Game's App Host and serves its Inspection Protocol over stdio or local HTTP, with the
- * Host Methods `host.apps`, `host.project`, `host.create_app` and `host.dispose_app`. The App it
+ * Host Methods, such as `host.create_app` and `host.rebuild_app`. The App it
  * starts with is `main`, whose Driver starts paused: it steps by `app.step`, or in real time after
  * `app.resume`.
  */
