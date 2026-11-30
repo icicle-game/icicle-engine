@@ -1074,8 +1074,12 @@ async function servingIn(env: Record<string, string>, ...args: string[]) {
   throw new Error(`icicle ${args[0]} exited without serving: ${stderr}`);
 }
 const children: ChildProcess[] = [];
-afterEach(() => {
-  for (const child of children.splice(0)) child.kill();
+// What still runs writes into the directory being removed.
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    const exited = once(child, "exit");
+    if (child.kill()) await exited;
+  }
 });
 
 test("editor --serve serves main in Edit Mode and the Editor App, whose Editor Commands write to main", async () => {
