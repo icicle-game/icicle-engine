@@ -3,6 +3,7 @@ import type { Nullable, Optional } from "@icicle-engine/core";
 import { type Bounds, MeshoptClusterizer } from "meshoptimizer/clusterizer";
 import { MeshoptSimplifier, type SimplifierFlags } from "meshoptimizer/simplifier";
 import type { MeshSource, MeshSourceSection } from "./bake-mesh.ts";
+import { rowIds } from "./row-ids.ts";
 
 /** Words per Cluster in Stream 10 (`clusterLod`): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), packedPages(u32). */
 export const CLUSTER_LOD_WORDS = 12;
@@ -120,68 +121,94 @@ function sphereDist(a: readonly number[], b: readonly number[]): number {
   return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 }
 
-/** Extracts global triangle indices of a cluster into `out`. */
-function appendClusterIndices(cluster: DagCluster, out: number[]): void {
-  const { vertices, triangles } = cluster;
-  for (let i = 0; i < triangles.length; i++) {
-    out.push(vertices[triangles[i]!]!);
+/** One Mesh's vertices while its Cluster DAG is built, with scratch that is all 0 between uses. */
+interface DagVertices {
+  readonly positions: Float32Array;
+  /** Per vertex: the vertex its position goes by. */
+  readonly posRemap: Uint32Array;
+  /** Per position: 1 where more than one Section has it. */
+  readonly crossSectionPos: Uint8Array;
+  /** Per position, scratch: how many groups have it. */
+  readonly posGroupCount: Int32Array;
+  /** Per position, scratch: the last group counted, plus 1. */
+  readonly posLastGroup: Int32Array;
+  /** Per vertex, scratch: its number in a compacted list, plus 1. */
+  readonly localOf: Uint32Array;
+}
+
+/**
+ * A triangle list over only the vertices it uses, numbered in order of first use, and the Mesh
+ * vertex of each: meshoptimizer copies every vertex it is given.
+ */
+function compactTriangles(
+  meshIndices: Uint32Array,
+  { positions: meshPositions, localOf }: DagVertices,
+): {
+  readonly indices: Uint32Array;
+  readonly positions: Float32Array;
+  readonly vertices: Uint32Array;
+} {
+  const indices = new Uint32Array(meshIndices.length);
+  const used = new Uint32Array(meshIndices.length);
+  let count = 0;
+  for (let i = 0; i < meshIndices.length; i++) {
+    const v = meshIndices[i]!;
+    if (localOf[v] === 0) {
+      used[count++] = v;
+      localOf[v] = count;
+    }
+    indices[i] = localOf[v]! - 1;
   }
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const v = used[i]!;
+    localOf[v] = 0;
+    for (let k = 0; k < 3; k++) positions[i * 3 + k] = meshPositions[v * 3 + k]!;
+  }
+  return { indices, positions, vertices: used.subarray(0, count) };
 }
 
 /**
  * Deterministic adjacency + Morton spatial partitioning into groups of ~`TARGET_GROUP_SIZE` clusters.
  */
-function partitionClusters(
-  frontier: readonly DagCluster[],
-  posRemap: Uint32Array,
-  vertexCount: number,
-): number[][] {
+function partitionClusters(frontier: readonly DagCluster[], posRemap: Uint32Array): number[][] {
   const n = frontier.length;
   if (n <= TARGET_GROUP_SIZE) return [Array.from({ length: n }, (_, i) => i)];
 
   // 1. Build undirected cluster adjacency weighted by shared canonical position edges.
-  const stride = Math.max(vertexCount, 1);
-  const edgeOwners = new Map<number, number[]>();
+  const corners = frontier.reduce((sum, c) => sum + c.triangles.length, 0);
+  const edges = new Int32Array(corners * 2);
+  const owners = new Uint32Array(corners);
+  let edgeCount = 0;
   for (let fi = 0; fi < n; fi++) {
     const { vertices, triangles } = frontier[fi]!;
-    const seenEdges = new Set<number>();
-    for (let t = 0; t < triangles.length; t += 3) {
-      const p0 = posRemap[vertices[triangles[t]!]!]!;
-      const p1 = posRemap[vertices[triangles[t + 1]!]!]!;
-      const p2 = posRemap[vertices[triangles[t + 2]!]!]!;
-      const pairs: readonly [number, number][] = [
-        [p0, p1],
-        [p1, p2],
-        [p2, p0],
-      ];
-      for (const [a, b] of pairs) {
-        if (a === b) continue;
-        const key = a < b ? a * stride + b : b * stride + a;
-        if (seenEdges.has(key)) continue;
-        seenEdges.add(key);
-        let owners = edgeOwners.get(key);
-        if (!owners) {
-          owners = [];
-          edgeOwners.set(key, owners);
-        }
-        owners.push(fi);
-      }
+    for (let i = 0; i < triangles.length; i++) {
+      const a = posRemap[vertices[triangles[i]!]!]!;
+      const b = posRemap[vertices[triangles[i % 3 === 2 ? i - 2 : i + 1]!]!]!;
+      if (a === b) continue;
+      edges[edgeCount * 2] = Math.min(a, b);
+      edges[edgeCount * 2 + 1] = Math.max(a, b);
+      owners[edgeCount++] = fi;
     }
   }
-
+  const { ids, first } = rowIds(edges.subarray(0, edgeCount * 2), 2);
   const adj: Map<number, number>[] = Array.from({ length: n }, () => new Map<number, number>());
-  for (const owners of edgeOwners.values()) {
-    if (owners.length < 2) continue;
-    for (let i = 0; i < owners.length; i++) {
-      const u = owners[i]!;
-      const adjU = adj[u]!;
-      for (let j = i + 1; j < owners.length; j++) {
-        const v = owners[j]!;
-        adjU.set(v, (adjU.get(v) ?? 0) + 1);
-        const adjV = adj[v]!;
-        adjV.set(u, (adjV.get(u) ?? 0) + 1);
-      }
+  // Per distinct edge the last of its owners so far, per owner the one before it.
+  const last = new Int32Array(first.length).fill(-1);
+  const before = new Int32Array(edgeCount);
+  for (let e = 0; e < edgeCount; e++) {
+    const v = owners[e]!;
+    const tail = last[ids[e]!]!;
+    if (tail >= 0 && owners[tail] === v) continue;
+    const adjV = adj[v]!;
+    for (let o = tail; o >= 0; o = before[o]!) {
+      const u = owners[o]!;
+      const shared = (adjV.get(u) ?? 0) + 1;
+      adjV.set(u, shared);
+      adj[u]!.set(v, shared);
     }
+    before[e] = tail;
+    last[ids[e]!] = e;
   }
 
   // 2. Deterministic Morton ordering of frontier centers.
@@ -345,15 +372,16 @@ function partitionClusters(
 }
 
 function buildSectionClusters(
-  indices: Uint32Array,
-  positions: Float32Array,
+  meshIndices: Uint32Array,
+  mesh: DagVertices,
   lodLevel: number,
   isLeaf: boolean,
   lodSphere: Nullable<[number, number, number, number]>,
   lodError: number,
   rawGroupId: number,
 ): DagCluster[] {
-  if (indices.length === 0) return [];
+  if (meshIndices.length === 0) return [];
+  const { indices, positions, vertices } = compactTriangles(meshIndices, mesh);
   const buffers = MeshoptClusterizer.buildMeshletsFlex(
     indices,
     positions,
@@ -382,7 +410,7 @@ function buildSectionClusters(
       ? [lodSphere[0], lodSphere[1], lodSphere[2], lodSphere[3]]
       : [cullSphere[0], cullSphere[1], cullSphere[2], cullSphere[3]];
     out.push({
-      vertices: buffers.vertices.slice(vOff, vOff + vCount),
+      vertices: buffers.vertices.subarray(vOff, vOff + vCount).map((v) => vertices[v]!),
       triangles: buffers.triangles.slice(tOff, tOff + tCount * 3),
       cullSphere,
       cone: [b.coneAxisX, b.coneAxisY, b.coneAxisZ, b.coneCutoff],
@@ -431,12 +459,9 @@ function mergeLodSpheres(children: readonly DagCluster[]): [number, number, numb
 
 function buildSectionDag(
   section: MeshSourceSection,
-  positions: Float32Array,
-  posRemap: Uint32Array,
-  crossSectionPos: Uint8Array,
-  vertexCount: number,
+  mesh: DagVertices,
 ): { readonly clusters: DagCluster[]; readonly leafClusterCount: number } {
-  const leaves = buildSectionClusters(section.indices, positions, 0, true, null, 0, 0);
+  const leaves = buildSectionClusters(section.indices, mesh, 0, true, null, 0, 0);
   const leafClusterCount = leaves.length;
   if (leafClusterCount <= 1) {
     return { clusters: leaves, leafClusterCount };
@@ -444,23 +469,21 @@ function buildSectionDag(
 
   const allClusters: DagCluster[] = [...leaves];
   let frontier: DagCluster[] = leaves;
-  const vertexLock = new Uint8Array(vertexCount);
-  const posGroupCount = new Int32Array(vertexCount);
+  const { posRemap, crossSectionPos, posGroupCount, posLastGroup } = mesh;
   let nextGroupId = 1;
 
   for (let level = 0; level < MAX_LEVELS && frontier.length > 1; level++) {
-    const groups = partitionClusters(frontier, posRemap, vertexCount);
+    const groups = partitionClusters(frontier, posRemap);
 
     // Count how many groups reference each canonical position id so inter-group borders stay locked.
     const touchedPos: number[] = [];
-    for (const g of groups) {
-      const seenInGroup = new Set<number>();
+    for (const [gi, g] of groups.entries()) {
       for (const fi of g) {
         const { vertices } = frontier[fi]!;
         for (let i = 0; i < vertices.length; i++) {
           const pid = posRemap[vertices[i]!]!;
-          if (seenInGroup.has(pid)) continue;
-          seenInGroup.add(pid);
+          if (posLastGroup[pid] === gi + 1) continue;
+          posLastGroup[pid] = gi + 1;
           if (posGroupCount[pid] === 0) touchedPos.push(pid);
           posGroupCount[pid]!++;
         }
@@ -470,37 +493,33 @@ function buildSectionDag(
     const nextFrontier: DagCluster[] = [];
     for (const g of groups) {
       const children = g.map((fi) => frontier[fi]!);
-      const groupIndicesList: number[] = [];
-      for (const child of children) appendClusterIndices(child, groupIndicesList);
-      if (groupIndicesList.length === 0) continue;
+      const groupIndices = new Uint32Array(children.reduce((n, c) => n + c.triangles.length, 0));
+      if (groupIndices.length === 0) continue;
+      let at = 0;
+      for (const { vertices, triangles } of children) {
+        for (let i = 0; i < triangles.length; i++) groupIndices[at++] = vertices[triangles[i]!]!;
+      }
 
-      const groupIndices = new Uint32Array(groupIndicesList);
-      const lockedVerts: number[] = [];
-      for (let i = 0; i < groupIndices.length; i++) {
-        const v = groupIndices[i]!;
-        if (vertexLock[v]) continue;
-        const pid = posRemap[v]!;
-        if (posGroupCount[pid]! > 1 || crossSectionPos[pid] === 1) {
-          vertexLock[v] = 1;
-          lockedVerts.push(v);
-        }
+      const group = compactTriangles(groupIndices, mesh);
+      const locked = new Uint8Array(group.vertices.length);
+      for (let i = 0; i < locked.length; i++) {
+        const pid = posRemap[group.vertices[i]!]!;
+        if (posGroupCount[pid]! > 1 || crossSectionPos[pid] === 1) locked[i] = 1;
       }
 
       const targetIndices = Math.max(3, Math.floor((groupIndices.length / 3) * SIMPLIFY_RATIO) * 3);
       const [simplified, rawError] = MeshoptSimplifier.simplifyWithAttributes(
-        groupIndices,
-        positions,
+        group.indices,
+        group.positions,
         3,
         EMPTY_ATTRS,
         0,
         EMPTY_WEIGHTS,
-        vertexLock,
+        locked,
         targetIndices,
         1e30,
         SIMPLIFY_FLAGS,
       );
-
-      for (const v of lockedVerts) vertexLock[v] = 0;
 
       // Stall protection: keep children as DAG roots if simplification made insufficient progress.
       if (
@@ -527,8 +546,8 @@ function buildSectionDag(
       }
 
       const parents = buildSectionClusters(
-        simplified,
-        positions,
+        simplified.map((v) => group.vertices[v]!),
+        mesh,
         level + 1,
         false,
         groupSphere,
@@ -541,7 +560,10 @@ function buildSectionDag(
       }
     }
 
-    for (const pid of touchedPos) posGroupCount[pid] = 0;
+    for (const pid of touchedPos) {
+      posGroupCount[pid] = 0;
+      posLastGroup[pid] = 0;
+    }
     frontier = nextFrontier;
   }
 
@@ -905,9 +927,17 @@ export async function buildClusterDag(
     }
   }
 
+  const mesh: DagVertices = {
+    positions: source.positions,
+    posRemap,
+    crossSectionPos,
+    posGroupCount: new Int32Array(vertexCount),
+    posLastGroup: new Int32Array(vertexCount),
+    localOf: new Uint32Array(vertexCount),
+  };
   const built = source.sections.map((section) => ({
     material: section.material,
-    ...buildSectionDag(section, source.positions, posRemap, crossSectionPos, vertexCount),
+    ...buildSectionDag(section, mesh),
   }));
 
   let totalClusters = 0;
