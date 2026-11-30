@@ -219,7 +219,7 @@ export interface InspectionMethods {
   "world.spawn_entity": { params: OpParams<"spawn">; result: AppliedOne };
   "world.insert_components": { params: OpParams<"insert">; result: AppliedOne };
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
-  "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
+  "world.mutate_components": { params: Omit<OpParams<"mutate">, "restore">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
   "world.reparent_entity": { params: OpParams<"reparent">; result: AppliedOne };
   /** The copy of the Entity, which heads a copy of its subtree. */
@@ -818,6 +818,8 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
+      /** As inverses have it: does nothing when its Entity, a Component or an Entity its values name is gone. */
+      readonly restore?: Optional<boolean>;
       readonly expect?: Optional<ComponentValues>;
     }
   | {
@@ -837,6 +839,8 @@ export type WorldOp =
       readonly op: "set_resource";
       readonly resource: string;
       readonly value: JsonValue;
+      /** As inverses have it: keeps the fields left out, and does nothing when an Entity it names is gone. */
+      readonly restore?: Optional<boolean>;
       readonly expect?: Optional<JsonValue>;
     };
 
@@ -844,7 +848,7 @@ type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">
 
 /** What `world.apply` did. */
 export interface Applied {
-  /** By op: the Entity it wrote to, or null for a Resource. */
+  /** By op: the Entity it wrote to, or null for a Resource or a restore that did nothing. */
   readonly results: readonly Nullable<EntityInfo>[];
   /**
    * Ops that undo the batch, each expecting the values the batch left. An Entity they spawn again

@@ -314,6 +314,40 @@ test.each<[string, Structure, Structure]>([
   },
 );
 
+test.each<[string, Structure, Structure]>([
+  [
+    "RigidBody",
+    (w, e) => w.insert(e, RigidBody, { kind: "dynamic" }),
+    (w, e) => w.remove(e, RigidBody),
+  ],
+  [
+    "RigidBody2D",
+    (w, e) => w.insert(e, RigidBody2D, { kind: "dynamic" }),
+    (w, e) => w.remove(e, RigidBody2D),
+  ],
+])(
+  "a %s taken away and added again before the next Step has its PhysicsHandle name its body",
+  async (_, gain, lose) => {
+    const app = await started(plain);
+    const { world } = app;
+    const e = world.spawn([Transform], [Collider], [Collider2D]);
+    gain(world, e);
+    app.step(1 / 60);
+    lose(world, e);
+    world.remove(e, PhysicsHandle);
+    gain(world, e);
+    expect(world.get(e, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+    app.step(1 / 60);
+    const queries = world.resource(PhysicsQueries) as PhysicsQueries;
+    const { entityOf, physicsSystem } = world.resource(JoltWorld) as JoltPhysics;
+    const handle = world.get(e, PhysicsHandle)?.handle as number;
+    expect(handle).toBe(queries.body(e)?.handle);
+    expect(entityOf(handle)).toBe(e);
+    expect(physicsSystem.GetNumBodies()).toBe(1);
+    await app.dispose();
+  },
+);
+
 test("a Rigid Body that gains a parent loses its body with one warning and is shown where its parent puts it", async () => {
   const app = await started(plain);
   const { world } = app;

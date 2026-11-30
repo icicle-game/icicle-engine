@@ -140,28 +140,8 @@ export function commitWrite(w: WorldData, x: Valued, prepared: unknown): unknown
   return out;
 }
 
-/**
- * Fails unless `parent` and what is above it are outside every Scene Instance and above `child`
- * only once. `safe`, when given, holds what is known to be so, and gains what this walk finds.
- */
-function checkAncestors(
-  child: Optional<number>,
-  parent: number,
-  parentOf: (n: number) => Optional<number>,
-  instance: (n: number) => boolean,
-  path: string,
-  safe?: Set<number>,
-): void {
-  const walked = new Set<number>();
-  for (let a: Optional<number> = parent; a !== undefined && !safe?.has(a); a = parentOf(a)) {
-    if (a === child) throw new SceneError(path, "is the Entity itself or its descendant");
-    if (instance(a)) throw new SceneError(path, "is a Scene Instance or was made by one");
-    // A cycle `child` is not in; the Entities in it fail.
-    if (walked.has(a)) return;
-    walked.add(a);
-  }
-  for (const a of walked) safe?.add(a);
-}
+const SELF_OR_BELOW = "is the Entity itself or its descendant";
+const IN_INSTANCE = "is a Scene Instance or was made by one";
 
 /** The parent of a live Entity, undefined for a root. */
 const parentIn = (w: WorldData, e: Entity): Optional<Entity> => w.get(e, ChildOf)?.parent;
@@ -169,7 +149,7 @@ const parentIn = (w: WorldData, e: Entity): Optional<Entity> => w.get(e, ChildOf
 /**
  * Fails unless `e`, or a new Entity, may go under `parent`, or among the roots without one. A
  * Scene Instance's subtree is its Scene's: spawning it again would undo the move. To `restore` an
- * Entity where it was, only the parent has to be there.
+ * Entity where it was, only the parent has to be there. `outside` is as `insideInstance` has it.
  */
 export function checkMove(
   w: WorldData,
@@ -178,21 +158,23 @@ export function checkMove(
   entityPath: string,
   parentPath: string,
   restore = false,
+  outside?: Set<Entity>,
 ): void {
   if (parent === NO_ENTITY) throw new SceneError(parentPath, "must name the parent");
   if (parent !== undefined) resolveEntity(w, parent, parentPath);
   if (restore) return;
-  if (e !== undefined && insideInstance(w, e)) {
+  if (e !== undefined && insideInstance(w, e, outside)) {
     throw new SceneError(entityPath, "was made by a Scene Instance, whose Scene places it");
   }
   if (parent === undefined) return;
-  checkAncestors(
-    e,
-    parent,
-    (a) => parentIn(w, a),
-    (a) => isSceneInstance(w, a),
-    parentPath,
-  );
+  // Only an Entity with children is above any other.
+  const above = e !== undefined && w.hasChildren(e);
+  for (let a: Optional<Entity> = parent; a !== undefined; a = above ? parentIn(w, a) : undefined) {
+    if (a === e) throw new SceneError(parentPath, SELF_OR_BELOW);
+  }
+  if (isSceneInstance(w, parent) || insideInstance(w, parent, outside)) {
+    throw new SceneError(parentPath, IN_INSTANCE);
+  }
 }
 
 /** checkMove for the ChildOf among the values to write to `e`, or to a new Entity, if one moves it. */
@@ -203,12 +185,13 @@ export function checkChildOf(
   entityPath: string,
   componentsPath: string,
   restore = false,
+  outside?: Set<Entity>,
 ): void {
   for (const [c, value] of writes) {
     if (c !== ChildOf) continue;
     const { parent } = value as ChildOf;
     if (e !== undefined && parentIn(w, e) === parent && w.alive(parent)) continue;
-    checkMove(w, e, parent, entityPath, `${componentsPath}.${ChildOf.id}.parent`, restore);
+    checkMove(w, e, parent, entityPath, `${componentsPath}.${ChildOf.id}.parent`, restore, outside);
   }
 }
 
@@ -223,9 +206,17 @@ export function checkTree(
 ): void {
   const orphan = parents.indexOf(NO_ENTITY);
   if (orphan >= 0) throw new SceneError(pathOf(orphan), "must name the parent");
+  /** Outside every Scene Instance and in no cycle, as is all above them. */
   const safe = new Set<number>();
   parents.forEach((parent, i) => {
-    if (parent === undefined) return;
-    checkAncestors(i, parent, (n) => parents[n], instance, pathOf(i), safe);
+    const walked = new Set<number>();
+    for (let a = parent; a !== undefined && !safe.has(a); a = parents[a]) {
+      if (a === i) throw new SceneError(pathOf(i), SELF_OR_BELOW);
+      if (instance(a)) throw new SceneError(pathOf(i), IN_INSTANCE);
+      // A cycle `i` is not in; the Entities in it fail.
+      if (walked.has(a)) return;
+      walked.add(a);
+    }
+    for (const a of walked) safe.add(a);
   });
 }

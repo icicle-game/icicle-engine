@@ -358,6 +358,35 @@ test("the despawn of an Entity a Scene Instance made is undone and redone in its
   }
 });
 
+test("a batch checks each ChildOf against what its earlier ops made of the Hierarchy", async () => {
+  const { fail, state } = await connect();
+  const before = await state();
+  const spawn = (parent?: string) => ({
+    op: "spawn",
+    components: parent === undefined ? {} : childOf({ parent }),
+  });
+  const insert = (entity: string, components: object) => ({ op: "insert", entity, components });
+  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } };
+  const tree = [spawn(), spawn("~0"), spawn("~1")];
+  const last: [object[], string][] = [
+    [[insert("~0", instance), spawn("~1")], "is a Scene Instance or was made by one"],
+    [[insert("~0", instance), spawn("~0")], "is a Scene Instance or was made by one"],
+    [[insert("~0", childOf({ parent: "~2" }))], "is the Entity itself or its descendant"],
+    [[insert("~2", childOf({ parent: "~2" }))], "is the Entity itself or its descendant"],
+    [
+      [insert("~2", childOf({ parent: "top" })), insert("top", childOf({ parent: "~2" }))],
+      "is the Entity itself or its descendant",
+    ],
+  ];
+  for (const [ops, message] of last) {
+    expect(await fail("world.apply", { ops: [...tree, ...ops] })).toMatchObject({
+      kind: invalid,
+      message: expect.stringContaining(message),
+    });
+  }
+  expect(await state()).toEqual(before);
+});
+
 test("a restore op still needs a live parent, and moves no Entity to another one", async () => {
   const { fail, state } = await connect();
   const before = await state();

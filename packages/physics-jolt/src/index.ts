@@ -182,6 +182,8 @@ interface Wanted {
   readonly t: Readonly<Transform>;
   /** Linear and angular. */
   readonly velocity: readonly [readonly number[], readonly number[]];
+  /** Its PhysicsHandle. */
+  readonly handle: number;
   readonly parent: Optional<unknown>;
 }
 
@@ -467,14 +469,15 @@ const prepare = defineSystem({
     const wanted = (e: Entity): Optional<Wanted> => {
       const row = q.bodies.get(e);
       if (row) {
-        const [body, collider, t, vel, , parent] = row;
-        return { planar: false, body, collider, t, velocity: [vel.linear, vel.angular], parent };
+        const [body, collider, t, vel, { handle }, parent] = row;
+        const velocity = [vel.linear, vel.angular] as const;
+        return { planar: false, body, collider, t, velocity, handle, parent };
       }
       const row2d = q.bodies2d.get(e);
       if (!row2d) return undefined;
-      const [body, collider, t, vel, , parent] = row2d;
+      const [body, collider, t, vel, { handle }, parent] = row2d;
       const velocity = lift(vel.linear, vel.angular);
-      return { planar: true, body, collider, t, velocity, parent };
+      return { planar: true, body, collider, t, velocity, handle, parent };
     };
 
     // A body goes when its Components no longer make it up, or make up another one.
@@ -483,7 +486,11 @@ const prepare = defineSystem({
       if (handle === undefined) continue;
       const index = handle & INDEX;
       const now = wanted(entity);
-      if (now && !now.parent && s.built[index] === builtFrom(now)) continue;
+      if (now && !now.parent && s.built[index] === builtFrom(now)) {
+        // Taken away and added again, it names no body.
+        if (now.handle !== handle) (handles.get(entity) as [PhysicsHandle])[0].handle = handle;
+        continue;
+      }
       const id = s.ids[index] as Jolt.BodyID;
       bi.RemoveBody(id);
       bi.DestroyBody(id);

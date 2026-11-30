@@ -131,6 +131,10 @@ function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
   return new Map(archetype.components.map((c) => [c, w.get(e, c as never)]));
 }
 
+/** Only the named fields of a value. */
+const pick = <T>(value: unknown, names: readonly string[]): Record<string, T> =>
+  Object.fromEntries(names.map((name) => [name, (value as Record<string, T>)[name] as T]));
+
 /** An op of the inverse that puts back an Entity a Scene Instance made. */
 const restoring = (op: WorldOp): WorldOp =>
   op.op === "spawn" || op.op === "reparent" ? { ...op, restore: true } : op;
@@ -205,6 +209,8 @@ function applyBatch(
   /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
   const respawns = new Map<Entity, number>();
   const holders = createEntityHolders(w);
+  /** As `insideInstance` has it; checkMove lets nothing in it move into a Scene Instance. */
+  const outside = new Set<Entity>();
   /**
    * Builds an op's inverse now, naming Entities as `ref` does now, and again as the inverse is put
    * together: an Entity a later op despawned is then named `~k` after its spawn in the inverse, as
@@ -278,7 +284,7 @@ function applyBatch(
     path: string,
     restore = rollback,
   ): [AnyComponent, unknown][] => {
-    checkChildOf(w, e, prepared, join(path, "entity"), join(path, "components"), restore);
+    checkChildOf(w, e, prepared, join(path, "entity"), join(path, "components"), restore, outside);
     return prepared.map(([c, value]) => [c, commitWrite(w, c, value)]);
   };
 
@@ -329,10 +335,14 @@ function applyBatch(
 
   /**
    * Runs `write` on the Entity; its inverse removes the Components the write added and
-   * restores the old values of those it changed or removed. If the write or putting its inverse
-   * together throws, the Entity is as it was.
+   * restores the old values of those it changed or removed, only of the fields in `restore` when
+   * given. If the write or putting its inverse together throws, the Entity is as it was.
    */
-  const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
+  const change = (
+    e: Entity,
+    write: () => void,
+    restore?: ComponentValues,
+  ): [EntityInfo, Inverse] => {
     const before = snapshot(w, e);
     const parent = w.get(e, ChildOf)?.parent;
     const next = w.nextSibling(e);
@@ -342,6 +352,8 @@ function applyBatch(
       // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
       const moved = w.get(e, ChildOf)?.parent !== parent && next !== undefined;
       const gained = [...after.keys()].filter((c) => !before.has(c));
+      // What is below it was made by it from now on.
+      if (gained.some((c) => c.sceneInstance)) outside.clear();
       return deferred((to) => {
         const now = (c: AnyComponent) =>
           after.has(c) ? encodeValue(w, c, after.get(c), to) : null;
@@ -351,8 +363,11 @@ function applyBatch(
         for (const [c, old] of before) {
           const was = encodeValue(w, c, old, to);
           if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
-          restored[c.id] = was;
-          expect[c.id] = now(c);
+          const only = c.object ? undefined : restore?.[c.id];
+          const part = (json: JsonValue): JsonValue =>
+            only === undefined ? json : pick(json, Object.keys(only as JsonObject));
+          restored[c.id] = part(was);
+          expect[c.id] = part(now(c));
         }
         const entity = to(e);
         const ops: WorldOp[] = [];
@@ -361,7 +376,7 @@ function applyBatch(
         }
         if (Object.keys(restored).length > 0) {
           ops.push({
-            op: "insert",
+            ...(restore ? { op: "mutate", restore: true } : { op: "insert" }),
             entity,
             components: restored,
             ...(ops.length === 0 && { expect }),
@@ -384,9 +399,18 @@ function applyBatch(
     );
   };
 
+  /** What a restoring write does that has nothing left to write. */
+  const nothing: [Nullable<EntityInfo>, Inverse] = [null, () => []];
   /** Applies op `i`; returns its result and its inverse as a function of where that inverse starts in a batch. */
   const applyOne = (op: ApplyOp, i: number): [Nullable<EntityInfo>, Inverse] => {
     const path = pathOf(i);
+    if (op.op === "mutate" && op.restore) {
+      const [archetype] = w.locate(target(op.entity, join(path, "entity")));
+      const at = join(path, "components");
+      for (const name of Object.keys(op.components)) {
+        if (!archetype.has(componentNamed(w, name, join(at, name)))) return nothing;
+      }
+    }
     if ("expect" in op && "entity" in op && op.expect) {
       expectValues(target(op.entity, join(path, "entity")), op.expect, join(path, "expect"));
     }
@@ -418,7 +442,7 @@ function applyBatch(
         const parent = w.get(e, ChildOf)?.parent;
         const next = w.nextSibling(e);
         // A field pointing at an Entity respawned later goes in after every spawn.
-        const derived = insideInstance(w, e);
+        const derived = insideInstance(w, e, outside);
         const gone = new Set(doomed);
         const dying = new Set([e]);
         for (const d of dying) for (const child of w.children(d)) dying.add(child);
@@ -432,18 +456,17 @@ function applyBatch(
           // What points at them held numbers that died with them.
           const dead = (x: Entity) => (gone.has(x) ? x : to(x));
           for (const { entity, of, value, fields } of held) {
-            const restored = encodeValue(w, of, value, to) as JsonObject;
-            const expect = encodeValue(w, of, value, dead) as JsonObject;
-            const some = (json: JsonObject) =>
-              Object.fromEntries(fields.map((name) => [name, json[name] as JsonValue]));
+            const restored = pick<JsonValue>(encodeValue(w, of, value, to), fields);
+            const expect = pick<JsonValue>(encodeValue(w, of, value, dead), fields);
             ops.push(
               entity === undefined
-                ? { op: "set_resource", resource: of.id, value: restored, expect }
+                ? { op: "set_resource", resource: of.id, value: restored, restore: true, expect }
                 : {
                     op: "mutate",
                     entity: to(entity),
-                    components: { [of.id]: some(restored) },
-                    expect: { [of.id]: some(expect) },
+                    components: { [of.id]: restored },
+                    restore: true,
+                    expect: { [of.id]: expect },
                   },
             );
           }
@@ -482,7 +505,7 @@ function applyBatch(
           }
         }
         if (!rollback && gone.includes(ChildOf)) {
-          checkMove(w, e, undefined, join(path, "entity"), "");
+          checkMove(w, e, undefined, join(path, "entity"), "", false, outside);
         }
         return change(e, () => {
           for (const c of gone) w.remove(e, c);
@@ -500,9 +523,10 @@ function applyBatch(
           return [c, prepare(c, mergePatch(current, patch, at), at, e)] as const;
         });
         const inits = commitAll(e, prepared, path);
-        return change(e, () => {
+        const write = () => {
           for (const [c, value] of inits) insert(e, c, value);
-        });
+        };
+        return change(e, write, op.restore ? op.components : undefined);
       }
       case "reparent": {
         const e = target(op.entity, join(path, "entity"));
@@ -510,7 +534,7 @@ function applyBatch(
         const was = w.get(e, ChildOf)?.parent;
         // A restore may only put the Entity back among the siblings it has.
         if (!rollback && !(op.restore && parent === was)) {
-          checkMove(w, e, parent, join(path, "entity"), join(path, "parent"));
+          checkMove(w, e, parent, join(path, "entity"), join(path, "parent"), false, outside);
         }
         const before = op.before == null ? undefined : target(op.before, join(path, "before"));
         if (before === e) throw invalidParams(join(path, "before"), "is the Entity itself");
@@ -571,7 +595,10 @@ function applyBatch(
             },
           );
         }
-        const value = commitWrite(w, r, prepare(r, op.value, join(path, "value")));
+        const given = commitWrite(w, r, prepare(r, op.value, join(path, "value")));
+        const only = op.restore && !r.object ? Object.keys(op.value as JsonObject) : undefined;
+        const part = (x: JsonValue): JsonValue => (only ? pick(x, only) : x);
+        const value = only ? { ...(was as object), ...pick(given, only) } : given;
         w.insertResource(r as never, value as never);
         const is = w.resource(r as never);
         holders.wrote(undefined, r, is);
@@ -581,8 +608,9 @@ function applyBatch(
               {
                 op: "set_resource",
                 resource: r.id,
-                value: encodeValue(w, r, was, to),
-                expect: encodeValue(w, r, is, to),
+                value: part(encodeValue(w, r, was, to)),
+                ...(op.restore && { restore: true }),
+                expect: part(encodeValue(w, r, is, to)),
               },
             ]),
           () => w.insertResource(r as never, was as never),
@@ -593,6 +621,17 @@ function applyBatch(
     throw new Error(`Unknown op "${(op as WorldOp).op}".`);
   };
 
+  /** applyOne, but what points at an Entity is restored only while it and all it points at live. */
+  const applyOrSkip: typeof applyOne = (op, i) => {
+    try {
+      return applyOne(op, i);
+    } catch (e) {
+      const restores = (op.op === "mutate" || op.op === "set_resource") && op.restore;
+      if (restores && e instanceof IcicleError && e.kind === "icicle.no_entity") return nothing;
+      throw e;
+    }
+  };
+
   const undo = (): WorldOp[] => {
     const inverse: WorldOp[] = [];
     for (const of of inverses.reverse()) inverse.push(...of(inverse.length));
@@ -600,7 +639,7 @@ function applyBatch(
   };
   try {
     ops.forEach((op, i) => {
-      const [result, inverse] = asInvalidParams(() => applyOne(op, i));
+      const [result, inverse] = asInvalidParams(() => applyOrSkip(op, i));
       results.push(result);
       inverses.push(inverse);
     });
@@ -643,6 +682,7 @@ const names = schema.array(schema.string());
 const entityShape = { entity: schema.integer(), sceneId: schema.optional(schema.string()) };
 const entityInfo = schema.object(entityShape);
 
+const mutateShape = { entity: entityRef, components: values, expect: schema.optional(values) };
 /** Each op's params, besides `op` itself. */
 const opShapes = {
   spawn: {
@@ -653,7 +693,7 @@ const opShapes = {
   despawn: { entity: entityRef, expect: schema.optional(values) },
   insert: { entity: entityRef, components: values, expect: schema.optional(values) },
   remove: { entity: entityRef, components: names, expect: schema.optional(values) },
-  mutate: { entity: entityRef, components: values, expect: schema.optional(values) },
+  mutate: { ...mutateShape, restore: schema.optional(schema.boolean()) },
   reparent: {
     entity: entityRef,
     parent: schema.union(entityRef, schema.literal(null)),
@@ -662,7 +702,12 @@ const opShapes = {
     restore: schema.optional(schema.boolean()),
     expect: schema.optional(values),
   },
-  set_resource: { resource: schema.string(), value: json, expect: schema.optional(json) },
+  set_resource: {
+    resource: schema.string(),
+    value: json,
+    restore: schema.optional(schema.boolean()),
+    expect: schema.optional(json),
+  },
 } as const satisfies Record<WorldOp["op"], object>;
 
 /** One op: picks the op's Schema by its `op`, so errors point into that op. */
@@ -1016,7 +1061,7 @@ export const worldMethods: readonly Registrable[] = [
     summary:
       "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
     effect: "write",
-    params: schema.object(opShapes.mutate),
+    params: schema.object(mutateShape),
     result: appliedOne,
     handle: (params, app) => applyOne(app, { op: "mutate", ...params }),
   }),

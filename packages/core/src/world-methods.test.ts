@@ -469,6 +469,16 @@ test.each<[string, WorldOp[]]>([
     ],
   ],
   [
+    " after another's and pointing others at it",
+    [
+      { op: "despawn", entity: 0 },
+      { op: "insert", entity: 4, components: { "game.Target": { of: 1 } } },
+      { op: "set_resource", resource: "game.Focus", value: { on: 4 } },
+      { op: "set_resource", resource: "game.Focus", value: { on: 1 } },
+      { op: "despawn", entity: 1 },
+    ],
+  ],
+  [
     " before pointing others elsewhere",
     [
       { op: "despawn", entity: 1 },
@@ -512,6 +522,113 @@ test.each<[string, WorldOp[]]>([
     }
   },
 );
+
+/** A `holder` without a Scene Id and the Resource Focus, pointing at `c` and the last root `a`. */
+async function pointed() {
+  const Squad = defineComponent("game.Squad", { of: array(entity, 2), lead: entity, size: u32 });
+  const Focus = defineResource("game.Focus", { of: array(entity, 2), on: entity, zoom: f32 });
+  const game = definePlugin({ name: "game", register: [Health, Squad, Focus] });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  const client = createInspectionClient(serveInspection(app));
+  const apply = async (...ops: WorldOp[]) => (await client.call("world.apply", { ops })).inverse;
+  const { results } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "a", components: {} },
+      { op: "spawn", sceneId: "c", components: {} },
+      {
+        op: "spawn",
+        components: { "game.Squad": { of: ["a", "c"], lead: "a", size: 1 }, "game.Health": {} },
+      },
+      { op: "set_resource", resource: "game.Focus", value: { of: ["a", "c"], on: "a", zoom: 1 } },
+      { op: "reparent", entity: "a", parent: null },
+    ],
+  });
+  const holder = results[2]?.entity as number;
+  const numbers = async (...ids: string[]) =>
+    Promise.all(
+      ids.map(async (e) => (await client.call("world.get_components", { entity: e })).entity),
+    );
+  return { app, client, apply, holder, numbers, Squad, Focus };
+}
+
+/** `ops` as a forced undo sends them. */
+const forced = (ops: readonly WorldOp[]) =>
+  ops.map((op) => {
+    const { expect: _, ...rest } = op as WorldOp & { expect?: unknown };
+    return rest as WorldOp;
+  });
+
+test.each<[string, (holder: number) => WorldOp[], boolean]>([
+  ["despawned", (entity) => [{ op: "despawn", entity }], false],
+  ["despawned", (entity) => [{ op: "despawn", entity }], true],
+  [
+    "without the Component that did",
+    (entity) => [{ op: "remove", entity, components: ["game.Squad"] }],
+    true,
+  ],
+])(
+  "undoing a despawn brings the Entity back when what pointed at it is %s meanwhile",
+  async (_, meanwhile, force) => {
+    const { app, client, apply, holder, numbers, Focus } = await pointed();
+    let inverse = await apply({ op: "despawn", entity: "a" });
+    await apply(...meanwhile(holder));
+    const without = await client.call("world.hash");
+    inverse = await apply(...(force ? forced(inverse) : inverse));
+    const [a] = await numbers("a");
+    expect(app.world.resource(Focus).on).toBe(a);
+    expect(await client.call("world.hash")).not.toEqual(without);
+    for (let round = 0; round < 2; round++) {
+      inverse = await apply(...inverse);
+      expect(await client.call("world.hash")).toEqual(without);
+      inverse = await apply(...inverse);
+    }
+  },
+);
+
+test("a redone despawn goes in when what pointed at the Entity died since the undo", async () => {
+  const { app, apply, holder, Focus } = await pointed();
+  const undo = await apply({ op: "despawn", entity: "a" });
+  let inverse = await apply(...undo);
+  app.world.despawn(holder);
+  inverse = await apply(...inverse);
+  expect(app.world.sceneIds.get("a")).toBeUndefined();
+  await apply(...inverse);
+  expect(app.world.resource(Focus).on).toBe(app.world.sceneIds.get("a"));
+});
+
+test("undoing a despawn brings the Entity back when another that what pointed at it names is gone", async () => {
+  const { app, apply } = await pointed();
+  const inverse = await apply({ op: "despawn", entity: "a" });
+  app.world.despawn(app.world.sceneIds.get("c") as number);
+  await apply(...inverse);
+  expect(app.world.sceneIds.get("a")).toBeDefined();
+});
+
+test("undoing a despawn writes only the fields that pointed at the Entity, of Components and Resources, and so does redoing it", async () => {
+  const { app, apply, holder, numbers, Squad, Focus } = await pointed();
+  const w = app.world;
+  let inverse = await apply({ op: "despawn", entity: "a" });
+  for (let n = 2; n < 6; n++) {
+    w.insert(holder, Squad, { ...(w.get(holder, Squad) as object), size: n });
+    w.insertResource(Focus, { ...w.resource(Focus), zoom: n });
+    inverse = await apply(...inverse);
+    expect(w.get(holder, Squad)?.size).toBe(n);
+    expect(w.resource(Focus).zoom).toBe(n);
+    if (n % 2 === 1) continue;
+    const [a, c] = await numbers("a", "c");
+    expect(w.get(holder, Squad)).toEqual({ of: [a, c], lead: a, size: n });
+    expect(w.resource(Focus)).toEqual({ of: [a, c], on: a, zoom: n });
+  }
+});
+
+test("a restore write still fails with icicle.conflict unless the fields hold what it expects", async () => {
+  const { apply, holder, client } = await pointed();
+  const inverse = await apply({ op: "despawn", entity: "a" });
+  await apply({ op: "mutate", entity: holder, components: { "game.Squad": { lead: "c" } } });
+  const before = await client.call("world.hash");
+  await expect(apply(...inverse)).rejects.toMatchObject({ kind: "icicle.conflict" });
+  expect(await client.call("world.hash")).toEqual(before);
+});
 
 test("a failed batch that despawned an Entity leaves what points at it pointing at it", async () => {
   const { client } = connect();
@@ -846,6 +963,69 @@ test("a batch eight times as long takes about eight times the work, not its squa
   };
   await work(500);
   expect((await work(4_000)) / (await work(500))).toBeLessThan(24);
+});
+
+test("writing a Hierarchy eight times as deep takes about eight times the work, not its square", {
+  timeout: 30_000,
+}, async () => {
+  const work = async (n: number) => {
+    const { client } = connect();
+    const ops = Array.from({ length: n }, (_, i): WorldOp => {
+      const components = i === 0 ? {} : { "icicle.ChildOf": { parent: `~${i - 1}` } };
+      return { op: "spawn", components };
+    });
+    const start = process.threadCpuUsage();
+    await client.call("world.apply", { ops });
+    return process.threadCpuUsage(start).user;
+  };
+  await work(500);
+  expect((await work(4_000)) / (await work(500))).toBeLessThan(24);
+});
+
+test("despawning takes no more work in a World where many Entities point at others", async () => {
+  const work = async (n: number) => {
+    const { client } = connect();
+    const of = (i: number): WorldOp => ({
+      op: "spawn",
+      components: i < 101 ? {} : { "game.Target": { of: "~0" } },
+    });
+    const ops = Array.from({ length: n }, (_, i) => of(i));
+    const { results } = await client.call("world.apply", { ops });
+    const despawn = (i: number) =>
+      client.call("world.despawn_entity", { entity: results[i]?.entity as number });
+    await despawn(100);
+    const start = process.threadCpuUsage();
+    for (let i = 1; i < 100; i++) await despawn(i);
+    return process.threadCpuUsage(start).user;
+  };
+  await work(200);
+  expect((await work(20_000)) / (await work(200))).toBeLessThan(10);
+});
+
+test("undoing a despawn points at it again what came to point at it since an earlier despawn, however it was written", async () => {
+  const { app, apply, holder, Squad } = await pointed();
+  const w = app.world;
+  const c = () => w.sceneIds.get("c") as number;
+  const [late, none] = [w.spawn([Squad], [Health]), w.spawn([Squad], [Health])];
+  // One batch writes their Chunk and looks for what points at `a`; the next write has its change tick.
+  await apply(
+    { op: "mutate", entity: late, components: { "game.Squad": { size: 9 } } },
+    { op: "despawn", entity: "a" },
+  );
+  w.insert(late, Squad, { lead: c() });
+  const writes = [
+    () => {},
+    // Moves its row within its Chunk, and then to another Chunk.
+    () => w.despawn(holder),
+    () => w.remove(late, Health),
+    () => w.insert(none, Squad, { lead: c() }),
+  ];
+  for (const write of writes) {
+    write();
+    await apply(...(await apply({ op: "despawn", entity: "c" })));
+    expect(w.get(late, Squad)?.lead).toBe(c());
+  }
+  expect(w.get(none, Squad)?.lead).toBe(c());
 });
 
 test("a Scene Id names one Entity: taking one that is in use fails with icicle.conflict", async () => {

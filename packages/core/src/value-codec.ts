@@ -411,12 +411,18 @@ export const migrated = (
 export const isSceneInstance = (w: WorldData, e: Entity): boolean =>
   w.locate(e)[0].components.some((c) => c.sceneInstance);
 
-/** Whether a Scene Instance made the Entity. */
-export function insideInstance(w: WorldData, e: Entity): boolean {
+/**
+ * Whether a Scene Instance made the Entity. `outside`, when given, holds Entities that are no
+ * Scene Instance and were made by none, and gains what this walk finds.
+ */
+export function insideInstance(w: WorldData, e: Entity, outside?: Set<Entity>): boolean {
+  const walked: Entity[] = [];
   let a = w.get(e, ChildOf)?.parent;
-  for (; a !== undefined && w.alive(a); a = w.get(a, ChildOf)?.parent) {
+  for (; a !== undefined && w.alive(a) && !outside?.has(a); a = w.get(a, ChildOf)?.parent) {
     if (isSceneInstance(w, a)) return true;
+    walked.push(a);
   }
+  for (const x of walked) outside?.add(x);
   return false;
 }
 
