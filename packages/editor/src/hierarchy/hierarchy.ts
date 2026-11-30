@@ -22,9 +22,11 @@ import type { LayoutStore } from "../dock/dock.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
+import type { Panel } from "../panels.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { entityNumber, selectionId } from "../selection/ids.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
+import { createRowSet } from "./row-set.ts";
 import { type HierarchyRow, hierarchyRows, shortName } from "./rows.ts";
 
 const TREE = "hierarchy-tree";
@@ -39,6 +41,8 @@ export interface HierarchyOptions {
   readonly selection: SelectionStore;
   /** The edited App, which a drop of Assets on the rows writes, so none drops while playing. */
   readonly main: AppSession;
+  /** The Play App. */
+  readonly game: AppSession;
   /** The shown App: the edited App, or the Play App while playing. */
   readonly world: () => AppSession;
   /** Where the Project keeps which rows are open; none keeps it in memory. */
@@ -50,25 +54,12 @@ export interface HierarchyOptions {
 }
 
 /** The Hierarchy Panel, as the Editor App wires it in. */
-export interface Hierarchy {
-  /** Reads which rows the Project keeps open. */
-  load(): Promise<void>;
-  /** The Panel's content: the toolbar over the tree, or over what stands for none. */
-  build(ctx: BuildContext): UiNode;
-  /** The Panel's actions on its tab strip. */
-  actions(ctx: BuildContext): readonly UiNode[];
+export interface Hierarchy extends Panel {
   /**
    * When the Hierarchy filters and has the focus, the Scene Ids of the rows it shows, which
    * Select All and Invert Selection take in place of every Entity.
    */
   shown(): Optional<readonly string[]>;
-  /**
-   * Once a frame: reveals an Entity made Active elsewhere, focuses what was asked for and resends
-   * Render Hiding.
-   */
-  frame(): void;
-  /** Registers the Hierarchy's and the Entities' Editor Commands. */
-  register(commands: CommandRegistry): void;
 }
 
 const filterArgs = schema.object({ text: schema.optional(schema.string()) });
@@ -81,24 +72,31 @@ const renameArgs = schema.object({ entity: schema.string(), name: schema.string(
  * `entity.*` Editor Commands that change them.
  */
 export function createHierarchy(options: HierarchyOptions): Hierarchy {
-  const { selection, surface, rebuild, requestFrame, main, world } = options;
+  const { selection, surface, rebuild, requestFrame, main, game, world } = options;
+  /** The rows whose children show. */
+  const open = createRowSet(main, game, world);
+  let openVersion = 0;
+  /** The rows Render Hiding keeps out of the Viewport. */
+  const hidden = createRowSet(main, game, world);
+  /** Each App's Entities as the row sets last followed them. */
+  const followed = new Map<AppSession, EntityIndex>();
+  for (const app of [main, game]) app.onReplaced(() => void followed.delete(app));
   /** The shown App's Entities as last read; read again, which rebuilds the UI, once they changed. */
   const entities = (): Optional<EntityIndex> => {
-    void world()
-      .index()
-      .catch(() => {});
-    return world().lastIndex;
+    const app = world();
+    void app.index().catch(() => {});
+    const index = app.lastIndex;
+    const last = followed.get(app);
+    if (index && index !== last) {
+      followed.set(app, index);
+      if (last) {
+        hidden.follow(last, index);
+        if (open.follow(last, index)) save();
+      }
+    }
+    return index;
   };
   let registry: Optional<CommandRegistry>;
-  /** The keys of the rows whose children show. */
-  const open = new Set<string>();
-  let openVersion = 0;
-  /** The keys of the rows Render Hiding keeps out of the Viewport. */
-  const hidden = new Set<string>();
-  // The number of an Entity without a Scene Id is another Entity's in another App.
-  main.onReplaced(() => {
-    for (const key of hidden) if (entityNumber(key) !== undefined) hidden.delete(key);
-  });
   let hovered: Optional<string>;
   /** The derived Components, such as GlobalTransform, which the type filter leaves out; once read. */
   let derived: Optional<ReadonlySet<string>>;
@@ -130,17 +128,12 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   function save() {
     openVersion++;
-    const expanded = [...open].filter((k) => entityNumber(k) === undefined).sort();
+    const expanded = open.sceneIds.toSorted();
     void options.store?.write(tomlText({ expanded })).catch(() => {});
   }
   function setOpen(keys: readonly string[], to: boolean) {
     let changed = false;
-    for (const key of keys) {
-      if (open.has(key) === to) continue;
-      if (to) open.add(key);
-      else open.delete(key);
-      changed = true;
-    }
+    for (const key of keys) changed = open.set(key, to) || changed;
     if (!changed) return;
     save();
     rebuild();
@@ -513,7 +506,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
 
   /** Sends Render Hiding as the hidden rows or the Entities below them change; a Play App gets main's. */
   function syncHidden(index: EntityIndex) {
-    const hides = [...hidden].flatMap((key) => {
+    const hides = hidden.keys.flatMap((key) => {
       const e = index.entityOf(key);
       if (e === undefined) return [];
       const below = (x: number): number[] => [x, ...index.childrenOf(x).flatMap(below)];
@@ -536,9 +529,11 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   }
 
   const hierarchy: Hierarchy = {
-    async load(): Promise<void> {
+    async opened(): Promise<void> {
       open.clear();
       openVersion++;
+      hidden.clear();
+      filter.text = "";
       const stored = await options.store?.read().catch(() => undefined);
       if (stored === undefined) return;
       let expanded: unknown;
@@ -548,7 +543,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         return;
       }
       if (!Array.isArray(expanded)) return;
-      for (const key of expanded) if (typeof key === "string") open.add(key);
+      for (const key of expanded) if (typeof key === "string") open.set(key, true);
       openVersion++;
     },
 
@@ -678,13 +673,10 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         run(ctx, args: SchemaValue<typeof entitiesArgs>) {
           const keys = args.entities ?? ctx.selection.current.ids;
           const hide = keys.some((k) => !hidden.has(k));
-          for (const k of keys) {
-            if (hide) hidden.add(k);
-            else hidden.delete(k);
-          }
+          for (const k of keys) hidden.set(k, hide);
           rebuild();
           requestFrame();
-          return { hidden: [...hidden] };
+          return { hidden: [...hidden.keys] };
         },
       });
       commands.register({
@@ -750,15 +742,11 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
           await ctx.call(ctx.world, "world.apply", {
             ops: [{ op: "insert", entity, components: { "icicle.SceneId": name } }],
           });
-          for (const set of [open, hidden]) {
-            if (set.delete(entity)) set.add(name);
-          }
           const { ids, active } = ctx.selection.current;
           if (ids.includes(entity)) {
             const swap = (id: string) => (id === entity ? name : id);
             ctx.selection.set(selectionOf(ids.map(swap), active === null ? null : swap(active)));
           }
-          if (open.has(name)) save();
         },
       });
     },

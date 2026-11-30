@@ -1,4 +1,5 @@
 import type { JsonObject, Optional } from "@icicle-engine/core";
+import type { LaidOutUiNode } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
 import { projectsEditor } from "./projects.fixture.ts";
 import type { EditorUiNode } from "./protocol.ts";
@@ -462,4 +463,102 @@ test("another Project's main is met once the Editor is there: the last one's cam
   expect(overrides).toHaveLength(1);
   const camera = (await h.state()).viewports[0]?.camera;
   expect(camera?.transform.translation.map(Math.round)).toEqual([0, 0, 8]);
+});
+
+test("another Project starts with no row hidden, no Hierarchy filter and an unlocked Inspector, though it has an Entity of the same Scene Id", async () => {
+  const hidden: number[] = [];
+  const h = await projectsEditor(
+    { open: "/work/my-game" },
+    {
+      "render.set_hidden": ({ entities }) => {
+        hidden.push((entities as number[]).length);
+        return null;
+      },
+    },
+  );
+  const rows = async () => names(await h.nodes(), "treeitem");
+  const lock = async () => (await h.find("button", "Lock Inspector")).states;
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.run("inspector.toggle-lock");
+  await h.run("hierarchy.toggle-hidden", { entities: ["cube"] });
+  await h.run("hierarchy.filter", { text: "nothing" });
+  await h.frames(4);
+  expect(hidden.at(-1)).toBe(1);
+  expect(await rows()).toEqual([]);
+  expect(await lock()).toContain("checked");
+
+  await h.run("project.open", { path: "/work/other" });
+  await h.frames(6);
+  expect(hidden.at(-1)).toBe(0);
+  expect(await rows()).toEqual(["cube"]);
+  expect(await lock()).not.toContain("checked");
+});
+
+test("another Project's Timeline plays nothing, though its Entity of the same Scene Id has a clip of the same name", async () => {
+  const previews: JsonObject[] = [];
+  const h = await projectsEditor(
+    { open: "/work/my-game" },
+    {
+      "world.get_components": () => ({
+        entity: 0,
+        sceneId: "cube",
+        components: {
+          "icicle.AnimationPlayer": {
+            clip: ["icicle.animationClip:moves.ianim", null, null, null],
+            weight: [1, 0, 0, 0],
+            time: [0, 0, 0, 0],
+          },
+          "icicle.SceneInstance": { scene: "icicle.scene:puppet.iscene" },
+        },
+      }),
+      "asset.load": () => ({}),
+      "asset.info": () => ({ state: "ready", generation: 1, pending: false }),
+      "asset.read": () => ({ json: { duration: 2, channels: [] } }),
+      "animation.clip_channels": () => ({ duration: 2, channels: [] }),
+      "animation.preview": (params) => {
+        previews.push(params);
+        return null;
+      },
+      "animation.clear_preview": () => null,
+    },
+  );
+  await h.run("panel.focus.timeline");
+  await h.run("selection.set", { entities: ["cube"] });
+  await h.frames(8);
+  await h.run("timeline.toggle-playback");
+  await h.frames(8);
+  expect(previews.length).toBeGreaterThan(0);
+  // Before a frame shows the new main, an agent selects there as it opens it.
+  await h.agent.call("editor.run_command", {
+    id: "project.open",
+    args: { path: "/work/other" },
+  });
+  previews.length = 0;
+  await h.agent.call("editor.run_command", {
+    id: "selection.set",
+    args: { entities: ["cube"] },
+  });
+  await h.frames(8);
+  expect((await h.state()).project?.name).toBe("other");
+  expect(previews).toEqual([]);
+});
+
+test("a Project closed while its game has the input leaves the Shortcuts to the Editor", async () => {
+  const h = await projectsEditor(
+    { open: "/work/my-game" },
+    {
+      "host.create_app": () => ({}),
+      "host.set_input_focus": () => null,
+      "host.window": () => ({ maximized: false, inputFocus: { appId: "play", window: "main" } }),
+    },
+  );
+  const inputToGame = async () => (await h.state()).context.inputToGame;
+  await h.run("play.toggle");
+  await h.frames(4);
+  const { x, y, width, height } = h.tree.findKey("game-picture") as LaidOutUiNode;
+  await h.click({ rect: { x, y, width, height } });
+  expect(await inputToGame()).toBe(true);
+  await h.run("project.close");
+  await h.frames(4);
+  expect(await inputToGame()).toBe(false);
 });

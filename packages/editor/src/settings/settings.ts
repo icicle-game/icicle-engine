@@ -11,6 +11,7 @@ import {
   type UiSurface,
   type UiText,
 } from "@icicle-engine/ui";
+import type { AppearanceModel } from "../appearance.ts";
 import type { BuildContext } from "../build-context.ts";
 import { keymapConflicts, parseChord } from "../commands/keymap.ts";
 import type { CommandRegistry, EditorCommand } from "../commands/registry.ts";
@@ -20,7 +21,7 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuCommand, Menus } from "../menus/menu.ts";
 import { modal } from "../menus/overlays.ts";
-import { type Appearance, UI_SCALES } from "../preferences.ts";
+import { UI_SCALES } from "../preferences.ts";
 import { UPSCALERS } from "../status-bar.ts";
 import type { StatusFeed } from "../status-feed.ts";
 import {
@@ -42,10 +43,7 @@ export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 export interface SettingsHost {
   readonly registry: CommandRegistry;
   readonly menus: Menus;
-  appearance(): Appearance;
-  themes(): readonly ThemeEntry[];
-  /** The Language dropdown's choices, as the View menu lists them. */
-  languages(): readonly MenuCommand[];
+  readonly appearance: Pick<AppearanceModel, "current" | "themes" | "languages">;
   /** The laid-out tree, which the fields measure their labels in. */
   surface(): Optional<UiSurface>;
   /** A command's Shortcuts in effect, the user's or its defaults. */
@@ -381,7 +379,7 @@ export function createSettings(host: SettingsHost): Settings {
     };
 
     const appearance = (): UiNode[] => {
-      const now = host.appearance();
+      const now = host.appearance.current;
       const diagnostics = (entry: ThemeEntry) =>
         entry.diagnostics
           .map((d) => {
@@ -465,7 +463,7 @@ export function createSettings(host: SettingsHost): Settings {
       const newTheme = command("view.new-theme");
       const editTheme = command("view.edit-theme");
       return [
-        commandChoice("language", msg.settings.language, host.languages()),
+        commandChoice("language", msg.settings.language, host.appearance.languages()),
         section("themes", msg.settings.theme, [
           {
             key: "cards",
@@ -477,7 +475,7 @@ export function createSettings(host: SettingsHost): Settings {
               gap: t.space[3],
               padding: [t.space[2], 0],
             },
-            children: host.themes().map(card),
+            children: host.appearance.themes.map(card),
           },
           {
             key: "theme-actions",

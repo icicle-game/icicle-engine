@@ -28,7 +28,7 @@ import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { assetLook } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
-import { EDITED_APP } from "../panels.ts";
+import { EDITED_APP, type Panel } from "../panels.ts";
 import { baseName, fileOf, folderOf } from "../paths.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import type { AssetCatalogue } from "./catalogue.ts";
@@ -61,20 +61,11 @@ export interface AssetsOptions {
 }
 
 /** The Assets Panel, as the Editor App wires it in. */
-export interface AssetBrowser {
-  build(ctx: BuildContext): UiNode;
-  actions(ctx: BuildContext): readonly UiNode[];
+export interface AssetBrowser extends Panel {
   /** The folder shown, relative to the asset root: where imports go. */
   folder(): string;
   /** The Asset Selection: the Asset Paths of the selected files and folders. */
   selected(): readonly string[];
-  /** Forgets the Project shown, for another one: its folder, history and selection. */
-  reset(): void;
-  /** Reads the folder shown, the view and the Thumbnail size the Project kept. */
-  load(): Promise<void>;
-  /** Once a frame: scrolls to and focuses what was asked for. */
-  frame(): void;
-  register(commands: CommandRegistry): void;
 }
 
 const pathArgs = schema.object({ path: schema.optional(schema.string()) });
@@ -535,7 +526,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     folder: () => folder,
     selected: () => selection.ids,
 
-    reset(): void {
+    async opened(): Promise<void> {
       made = [];
       folder = "";
       view = "grid";
@@ -544,10 +535,6 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       forward.length = 0;
       filter.text = "";
       selection = NO_SELECTION;
-      rebuild();
-    },
-
-    async load(): Promise<void> {
       const stored = await options.store?.read().catch(() => undefined);
       let kept: Record<string, unknown> = {};
       try {

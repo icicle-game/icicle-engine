@@ -634,3 +634,23 @@ test("Esc clears the Keymap's search, then closes Settings", async () => {
   await input(key("Escape"));
   expect(await settings()).toEqual([]);
 });
+
+test("an edit of settings.toml outside the Editor folds and unfolds Inspector cards and sets whether Play brings Game to the front", async () => {
+  const { store, edit } = memoryStore();
+  const { run, find, frames, agent } = await settingsEditor({ preferences: store });
+  await run("entity.create-empty");
+  const open = async () => (await find("button", "Transform"))?.states.includes("expanded");
+  const focuses = async () =>
+    (await agent.call("editor.commands")).find((c) => c.id === "play.toggle-focus-game-view")
+      ?.checked;
+  expect([await open(), await focuses()]).toEqual([true, true]);
+  await edit("settings", {
+    inspector: { collapsed: ["icicle.Transform"] },
+    play: { focusGameView: false },
+  });
+  await frames();
+  expect([await open(), await focuses()]).toEqual([false, false]);
+  await edit("settings", { appearance: { density: "compact" } });
+  await frames();
+  expect([await open(), await focuses()]).toEqual([true, true]);
+});

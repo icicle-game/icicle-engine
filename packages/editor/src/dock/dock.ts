@@ -16,7 +16,8 @@ import { iconButton, textStyle } from "../controls/controls.ts";
 import { tabOf, tabPayload } from "../dnd/payloads.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
-import { type PanelSpec, placeholder } from "../panels.ts";
+import type { Panel, PanelSpec } from "../panels.ts";
+import type { EditorState } from "../protocol.ts";
 import {
   type AppliedLayout,
   activate,
@@ -55,8 +56,12 @@ export interface LayoutStore {
   write(text: string): Promise<void>;
 }
 
+/** A Panel the Dock shows, and its content. */
+export type DockPanel = PanelSpec & { readonly content: Panel };
+
 export interface DockOptions {
-  readonly panels: readonly PanelSpec[];
+  readonly panels: readonly DockPanel[];
+  readonly play: () => EditorState["play"];
   readonly store?: Optional<LayoutStore>;
   /** The Editor's UI, once started. */
   readonly surface: () => Optional<UiSurface>;
@@ -419,7 +424,7 @@ export function createDock(options: DockOptions) {
             command: "panel.move-to",
             key: o.id,
             args: { panel, target: { group: o.id } },
-            label: (spec(o.active) as PanelSpec).title,
+            label: (spec(o.active) as DockPanel).title,
           })),
       },
     ];
@@ -451,10 +456,10 @@ export function createDock(options: DockOptions) {
 
   function tab(ctx: BuildContext, g: DockGroup, panel: string, focused: boolean): UiNode {
     const { t, msg } = ctx;
-    const p = spec(panel) as PanelSpec;
+    const p = spec(panel) as DockPanel;
     const active = g.active === panel;
     const title = p.title(msg);
-    const play = p.play?.() ?? "stopped";
+    const play = p.followsPlay ? options.play() : "stopped";
     // Tabs too many for their strip: the inactive ones show only their icon.
     const iconOnly = !active && tierOf(g) > 0;
     const closeButton = iconButton(t, {
@@ -550,7 +555,7 @@ export function createDock(options: DockOptions) {
 
   function island(ctx: BuildContext, g: DockGroup, focus: Nullable<string>): UiNode {
     const { t, msg } = ctx;
-    const shown = spec(g.active) as PanelSpec;
+    const shown = spec(g.active) as DockPanel;
     const bare = shown.bare === true;
     const focused = focus === g.active;
     const maximized = layout?.maximized === g.id;
@@ -600,7 +605,7 @@ export function createDock(options: DockOptions) {
               key: "actions",
               style: { flexDirection: "row", alignItems: "center", gap: 4, padding: [0, 4] },
               children: [
-                ...(shown.actions?.(ctx) ?? []),
+                ...(shown.content.actions?.(ctx) ?? []),
                 ...(tierOf(g) === 2
                   ? [
                       iconButton(t, {
@@ -647,7 +652,7 @@ export function createDock(options: DockOptions) {
               background: t.color.surface.panel,
             }),
           },
-          children: [(shown.build ?? placeholder)(ctx)],
+          children: [shown.content.build(ctx)],
         },
       ],
     };
@@ -952,7 +957,7 @@ export function createDock(options: DockOptions) {
           const from = focusedGroup();
           if (!from || !layout) return Promise.resolve(undefined);
           const panel = from.active;
-          const name = (g: DockGroup) => (spec(g.active) as PanelSpec).title;
+          const name = (g: DockGroup) => (spec(g.active) as DockPanel).title;
           const items = groupsOf(layout.root).flatMap((g) => [
             ...(g === from
               ? []

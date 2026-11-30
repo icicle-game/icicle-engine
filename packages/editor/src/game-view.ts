@@ -239,11 +239,16 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
       ];
     },
 
+    /** The game that had the input is gone with its Project. */
+    opened(): void {
+      inputToGame = false;
+    },
+
     /**
-     * Once a frame: follows the Panel's size, sends the Play App's main Window the size it shows
-     * at, and asks the Host whether it gave the input back.
+     * Follows the Panel's size, sends the Play App's main Window the size it shows at, and asks the
+     * Host whether it gave the input back.
      */
-    frame(now: number): void {
+    frame(_dt: number, now: number): void {
       if (play() === "stopped") {
         if (inputToGame) {
           inputToGame = false;

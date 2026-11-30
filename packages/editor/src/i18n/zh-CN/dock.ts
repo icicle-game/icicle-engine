@@ -7,7 +7,6 @@ export const dock = {
   maximize: "最大化面板",
   restore: "还原面板",
   toggleMaximize: "切换面板最大化",
-  notBuilt: "将在后续版本中提供。",
   layoutUnreadable: "无法读取已保存的布局。已显示“默认”布局。",
   closeOtherTabs: "关闭其他标签页",
   movePanel: "移动面板",

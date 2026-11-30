@@ -728,3 +728,43 @@ test("nothing drops into a Scene Instance, and the blank below the rows moves to
   });
   expect(await names()).toEqual(["room", "left", "camera"]);
 });
+
+test("a row stays open and hidden through a rename, its undo and its redo", async () => {
+  const main = await sceneMain();
+  const { input, run, names, of } = await hierarchyEditor(main);
+  const client = createInspectionClient(serveInspection(main));
+  const hidden = async () => {
+    const { entities } = of("render.set_hidden").at(-1) as { entities: number[] };
+    const read = entities.map((entity) =>
+      client.call("world.get_components", { entity, components: [] }),
+    );
+    return (await Promise.all(read)).map((e) => e.sceneId);
+  };
+  await run("selection.set", { entities: ["floor"] });
+  await run("hierarchy.toggle-hidden", { entities: ["room"] });
+  await input();
+  for (const [step, name] of [
+    [() => run("entity.rename", { entity: "room", name: "hall" }), "hall"],
+    [() => run("edit.undo"), "room"],
+    [() => run("edit.redo"), "hall"],
+  ] as const) {
+    await step();
+    await input();
+    expect(await names()).toEqual(["camera", name, "floor", "wall", "left"]);
+    expect(await hidden()).toEqual([name, "floor", "wall", "lamp"]);
+  }
+});
+
+test("a row stays open through a rename by another client, and the Project keeps it under its new name", async () => {
+  const main = await sceneMain();
+  const expanded = memoryFile('expanded = ["room"]');
+  const { input, names } = await hierarchyEditor(main, { expanded });
+  expect(await names()).toEqual(["camera", "room", "floor", "wall", "left"]);
+  await createInspectionClient(serveInspection(main)).call("world.apply", {
+    ops: [{ op: "insert", entity: "room", components: { "icicle.SceneId": "hall" } }],
+  });
+  await input();
+  expect(await names()).toEqual(["camera", "hall", "floor", "wall", "left"]);
+  expect(expanded.text).toContain('"hall"');
+  expect(expanded.text).not.toContain("room");
+});

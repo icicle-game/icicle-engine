@@ -11,7 +11,6 @@ import {
   logger,
   type Optional,
   type Plugin,
-  parseToml,
   RedrawRequest,
   res,
   type SchemaValue,
@@ -19,23 +18,14 @@ import {
   schema,
   Time,
   Transform,
-  tomlText,
   Update,
 } from "@icicle-engine/core";
 import {
-  BUILTIN_THEMES,
-  builtinTheme,
-  DEFAULT_THEME_ID,
   type Density,
   type DesignTokens,
   describeUiTree,
   layoutUiText,
   resolveDesignTokens,
-  resolveThemeCatalog,
-  THEME_ID,
-  type ThemeCatalog,
-  type ThemeDefinition,
-  themeFileText,
   type UiNode,
   UiPlugin,
   UiRuntime,
@@ -45,18 +35,13 @@ import {
   uiHudCamera,
 } from "@icicle-engine/ui";
 import { type AppSession, createAppSession } from "./app-session.ts";
+import { createAppearance } from "./appearance.ts";
 import { createAssetBrowser } from "./assets/assets.ts";
 import { createAssetCatalogue } from "./assets/catalogue.ts";
 import type { BuildContext } from "./build-context.ts";
-import { keymapConflicts, parseChord, readKeymap, resolveShortcut } from "./commands/keymap.ts";
-import {
-  type CommandContext,
-  CommandError,
-  commandCategory,
-  createCommandRegistry,
-  type EditorCommand,
-  type Toast,
-} from "./commands/registry.ts";
+import { commandCategory, createCommandRegistry, type Toast } from "./commands/registry.ts";
+import { createShortcuts } from "./commands/shortcuts.ts";
+import { registerUndoCommands } from "./commands/undo.ts";
 import type { ContextKeys } from "./commands/when.ts";
 import { createConsole } from "./console/console.ts";
 import { registerDndCommands } from "./dnd/commands.ts";
@@ -73,31 +58,15 @@ import { header, type WindowAction, type WindowEdge, windowEdges } from "./heade
 import { createHierarchy } from "./hierarchy/hierarchy.ts";
 import { enUS, type Messages } from "./i18n/en-US/index.ts";
 import { type Formatters, formatters } from "./i18n/format.ts";
-import {
-  catalog,
-  LANGUAGE_NAMES,
-  type LanguagePreference,
-  type Locale,
-  matchLocale,
-  PUBLISHED,
-  type PublishedLocale,
-} from "./i18n/locale.ts";
+import { catalog, type Locale } from "./i18n/locale.ts";
 import { entityIcon } from "./icons.ts";
 import { createInspector } from "./inspector/inspector.ts";
 import { mainMenu } from "./menus/main-menu.ts";
 import { createMenus } from "./menus/menu.ts";
 import { createPalette, PALETTE_LIST } from "./palette/palette.ts";
-import { EDITED_APP, PANELS, type PanelSpec } from "./panels.ts";
+import { EDITED_APP, PANELS, type Panel, type PanelId } from "./panels.ts";
 import { createPlay, PLAY_APP } from "./play.ts";
-import {
-  type Appearance,
-  appearanceTable,
-  DENSITIES,
-  defaultAppearance,
-  storedAppearance,
-  UI_SCALES,
-  type UserPreferenceStore,
-} from "./preferences.ts";
+import type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferences.ts";
 import { createProjects, type OpenedProject, type ProjectSession } from "./project.ts";
 import type { EditorCommandInfo, EditorState, EditorThemeInfo, EditorUiTree } from "./protocol.ts";
 import { createSceneSession, type RecoveryStore } from "./scene.ts";
@@ -114,7 +83,7 @@ import {
 import { type StatusBarView, statusBar } from "./status-bar.ts";
 import { createStatusFeed } from "./status-feed.ts";
 import { createThemeEditor } from "./theme-editor/theme-editor.ts";
-import { availableTheme, firstError, themeInfo, themeToast } from "./themes.ts";
+import { themeInfo } from "./themes.ts";
 import { createTimeline } from "./timeline/timeline.ts";
 import { commandTooltip, tooltipView } from "./tooltip.ts";
 import type { UndoStack } from "./undo.ts";
@@ -303,15 +272,6 @@ function hostEvent(e: SchemaValue<typeof inputEvent>): HostInputEvent {
   }
 }
 
-const glacier = builtinTheme(DEFAULT_THEME_ID) as ThemeDefinition;
-
-/** An id in `args`, such as a Theme id, valid when `why` answers nothing for it. */
-const checkedId = (why: (id: string) => Optional<string>) =>
-  schema.raw<string>({ type: "string" }, (value, path) => {
-    const problem = typeof value === "string" ? why(value) : "must be a string";
-    return problem === undefined ? undefined : { path, message: problem };
-  });
-
 /**
  * The Plugin of the Editor App: its UI, its Editor Commands and the `editor.*` Inspection Methods.
  * It reaches the Game Apps only through `connect`, one JSON-RPC message per read or write.
@@ -323,7 +283,7 @@ export function editorPlugin({
   density: initialDensity,
   uiScale: initialUiScale,
   locale: sessionLocale,
-  systemLanguages = [],
+  systemLanguages,
   layout: layoutStore,
   project,
   scene,
@@ -378,15 +338,28 @@ export function editorPlugin({
   };
   /** Whether the window is the Start Screen: no Project is open where one may be. */
   const onStart = () => projectSession !== undefined && opened === undefined;
-  let appearance: Appearance = { ...defaultAppearance, ...overrides };
-  let themes: ThemeCatalog = resolveThemeCatalog(BUILTIN_THEMES, []);
-  /** The Theme the tokens come from: the appearance's, or what stands in while it does not load. */
-  let inUse: ThemeDefinition = glacier;
-  /** The Theme id a Toast told could not load, until it loads. */
-  let toldTheme: Optional<string>;
   let toldNotSaved = false;
-  // Built-in Themes come first, so a user file with a built-in id never stands for it.
-  const findTheme = (id: string) => themes.find((e) => e.id === id);
+  /** Writes a setting; tells, once a session, that the preferences cannot be saved. */
+  const save: UserPreferenceStore["writeSetting"] = async (...setting) => {
+    const saved = await preferences?.writeSetting(...setting);
+    if (saved === false && !toldNotSaved) {
+      toldNotSaved = true;
+      toast({ kind: "error", text: (m) => m.settings.notSaved });
+    }
+    return saved === true;
+  };
+  const appearance = createAppearance({
+    preferences,
+    save,
+    overrides,
+    locale: sessionLocale,
+    systemLanguages,
+    toast: (given) => toast(given),
+    changed() {
+      ui?.tree.motion.snapAll();
+      rebuild();
+    },
+  });
   /** The Editor's UI, once started. */
   let ui: Optional<UiSurface>;
   const surface = () => ui;
@@ -398,11 +371,6 @@ export function editorPlugin({
     return keys?.has("ControlLeft") === true || keys?.has("ControlRight") === true;
   };
   let previewCopies = false;
-  /** The session's locale, until the user picks a language. */
-  let session = sessionLocale;
-  const systemLocale = matchLocale(systemLanguages);
-  const activeLocale = (): Locale =>
-    session ?? (appearance.language === "system" ? systemLocale : appearance.language);
   const fmts: Partial<Record<Locale, Formatters>> = {};
   /** The App whose World the Panels show and edit: main, or the Play App while playing. */
   const world = (): AppSession => (play.state === "stopped" ? main : game);
@@ -485,13 +453,13 @@ export function editorPlugin({
     const { tree } = ui;
     const t = resolveDesignTokens({
       theme: themeEditor.shown(),
-      density: appearance.density,
-      reduceMotion: appearance.reduceMotion,
+      density: appearance.current.density,
+      reduceMotion: appearance.current.reduceMotion,
     });
     tokens = t;
     chrome = t.size.header + t.size.statusBar + t.size.island.gap;
-    const locale = activeLocale();
-    tree.setScale(appearance.uiScale);
+    const { locale } = appearance;
+    tree.setScale(appearance.current.uiScale);
     tree.motion.tokens = t.motion;
     tree.wheelStep = 3 * t.size.row;
     tree.locale = locale;
@@ -505,7 +473,12 @@ export function editorPlugin({
       commandTooltip(id: string) {
         const command = registry.get(id);
         if (!command) throw new Error(`No Editor Command "${id}" for a Tooltip.`);
-        return commandTooltip(command, msg, keysOf(command), registry.context("button", false));
+        return commandTooltip(
+          command,
+          msg,
+          shortcuts.keysOf(command),
+          registry.context("button", false),
+        );
       },
     };
     ui.dragPreview = (payload) =>
@@ -520,7 +493,7 @@ export function editorPlugin({
       feed,
       selected: selection.store.current.ids.length,
       entities: world().cache.hierarchy.length,
-      uiScale: appearance.uiScale,
+      uiScale: appearance.current.uiScale,
       run: (id, args) => void registry.run(id, args, "button", true),
     };
     const engine = runtime?.atlas.engine;
@@ -574,141 +547,24 @@ export function editorPlugin({
       children: [...(base.children ?? []), ...edges, ...portals],
     };
   }
-  /**
-   * Uses the Theme the appearance names. While it does not load the Editor keeps the Theme it
-   * shows, its last colors when it broke while in use, and Glacier when its file went while in
-   * use; one Toast tells of it until it loads.
-   */
-  function pickTheme() {
-    const wanted = appearance.theme;
-    const entry = findTheme(wanted);
-    if (entry?.definition) {
-      inUse = entry.definition;
-      toldTheme = undefined;
-      return;
-    }
-    if (!entry && inUse.id === wanted) inUse = glacier;
-    if (toldTheme === wanted) return;
-    toldTheme = wanted;
-    toast(themeToast(wanted, entry, entry !== undefined && inUse.id === wanted));
-  }
-  /** Tells, once a session, that the preferences cannot be saved. */
-  function notSaved() {
-    if (toldNotSaved) return;
-    toldNotSaved = true;
-    toast({ kind: "error", text: (m) => m.settings.notSaved });
-  }
-  /** Applies `change` at once, then writes it to the preferences unless `persist` is false. */
-  async function setAppearance(change: Partial<Appearance>, persist = true): Promise<undefined> {
-    appearance = { ...appearance, ...change };
-    pickTheme();
-    // A Theme, Density, UI scale or Reduce Motion change lands at once, without transitions.
-    ui?.tree.motion.snapAll();
-    rebuild();
-    if (!persist || !preferences) return;
-    for (const [key, value] of Object.entries(change)) {
-      if (await preferences.writeSetting("appearance", key, value)) {
-        storedTable = { ...storedTable, [key]: value };
-      } else {
-        notSaved();
-      }
-    }
-  }
-  const store = (): UserPreferenceStore => {
-    if (!preferences)
-      throw new Error("This Editor has no user config directory to keep Themes in.");
-    return preferences;
-  };
-
-  /** The `[appearance]` table as last read or written, so a reload applies only the keys an edit changed. */
-  let storedTable: JsonObject = {};
   let unwatch: Optional<() => void>;
-  /** Rereads the Theme files, and applies the appearance keys an edit of the settings changed. */
+  /** Reads the user's preferences again after an edit of them. */
   async function reload(from: UserPreferenceStore) {
-    const [settings, files] = await Promise.all([
-      from.readSettings().catch(() => ({})),
-      from.listThemes().catch(() => []),
-      loadKeymap(from),
+    const [settings] = await Promise.all([
+      from.readSettings().catch((): JsonObject => ({})),
+      shortcuts.load(),
       layouts.load(),
     ]);
-    themes = resolveThemeCatalog(BUILTIN_THEMES, files);
-    warnConflicts();
     // shortcut: a file that does not parse reads as empty, so an empty read changes nothing; a
-    // deleted file keeps the appearance until the next start.
-    if (Object.keys(settings).length === 0) return setAppearance({}, false);
-    viewport.load(settings);
-    const table = appearanceTable(settings);
-    const stored = storedAppearance(settings);
-    const changed = (Object.keys(defaultAppearance) as (keyof Appearance)[]).filter(
-      (key) => JSON.stringify(table[key]) !== JSON.stringify(storedTable[key]),
-    );
-    storedTable = table;
-    if (changed.includes("language")) {
-      session = undefined;
-      warnUnknownLanguage(settings, stored);
-    }
-    const change = Object.fromEntries(
-      changed.map((key) => [key, stored[key] ?? defaultAppearance[key]]),
-    );
-    return setAppearance(change, false);
+    // deleted file keeps its settings until the next start.
+    const read = Object.keys(settings).length > 0;
+    if (read) configure(settings);
+    await appearance.load(read ? settings : undefined);
   }
-
-  /** The user's Shortcuts by command id, from `keymap.toml`; each replaces the command's own. */
-  let userKeys: Readonly<Record<string, readonly string[]>> = {};
-  /** The keymap.toml problems a Toast told of, so a reload tells only of new ones. */
-  let toldKeymap = new Set<string>();
-  async function loadKeymap(from: UserPreferenceStore) {
-    const doc = await from.readSettings("keymap").catch(() => ({}));
-    const { bindings, problems } = readKeymap(doc, (id) => registry.get(id) !== undefined);
-    userKeys = bindings;
-    const told = new Set<string>();
-    for (const problem of problems) {
-      const at = JSON.stringify(problem);
-      told.add(at);
-      if (toldKeymap.has(at)) continue;
-      toast({
-        kind: "warning",
-        text: (m) =>
-          problem.kind === "unknown-command"
-            ? m.settings.keymapUnknownCommand({ id: problem.id })
-            : m.settings.keymapBadShortcut({ id: problem.id, chord: problem.chord }),
-      });
-    }
-    toldKeymap = told;
-  }
-  const keysOf = (command: EditorCommand<never>): readonly string[] =>
-    userKeys[command.id] ?? command.keys ?? [];
-  /** Warnings for the Editor's log that are not Toasts, such as Shortcut conflicts. */
-  const toWarn: ((m: Messages) => string)[] = [];
-  /** The Shortcut conflicts the log told of, so a reload tells only of new ones. */
-  let toldConflicts = new Set<string>();
-  /** Logs each new pair of commands on one Shortcut whose When Clauses can both hold. */
-  function warnConflicts() {
-    const bindings = registry.list().map((c) => ({ id: c.id, keys: keysOf(c), when: c.when }));
-    const told = new Set<string>();
-    for (const { chord, ids } of keymapConflicts(bindings)) {
-      const at = `${chord} ${ids.join(" ")}`;
-      told.add(at);
-      if (toldConflicts.has(at)) continue;
-      const [first, second] = ids.map((id) => {
-        const title = registry.get(id)?.title;
-        return (m: Messages) => `${title?.(m) ?? id} (${id})`;
-      }) as [(m: Messages) => string, (m: Messages) => string];
-      toWarn.push((m) =>
-        m.settings.keymapConflictWarning({ chord, first: first(m), second: second(m) }),
-      );
-    }
-    toldConflicts = told;
-  }
-  /** Writes `[bindings]` of keymap.toml for `id`, or removes it for nothing. */
-  async function writeKeys(id: string, keys: Optional<readonly string[]>): Promise<undefined> {
-    const { [id]: _, ...others } = userKeys;
-    userKeys = keys === undefined ? others : { ...others, [id]: keys };
-    // Tooltips show the Shortcuts in effect.
-    rebuild();
-    const written = await preferences?.writeSetting("bindings", id, keys && [...keys], "keymap");
-    if (written === false) notSaved();
-    return undefined;
+  /** Gives what reads `settings.toml` beside the appearance its part. */
+  function configure(settings: JsonObject) {
+    play.configure(settings);
+    for (const panel of Object.values(panels)) panel.configure?.(settings);
   }
 
   /** Whether a field's commit is running, whose own commands commit nothing more. */
@@ -730,7 +586,7 @@ export function editorPlugin({
     get registry() {
       return registry;
     },
-    keysOf,
+    keysOf: (command) => shortcuts.keysOf(command),
     recent: () => recent,
     run(id) {
       recent = [id, ...recent.filter((r) => r !== id)].slice(0, 50);
@@ -764,7 +620,11 @@ export function editorPlugin({
       }));
     },
   });
-  const defaults = resolveDesignTokens({ theme: glacier, density: "default", reduceMotion: false });
+  const defaults = resolveDesignTokens({
+    theme: appearance.theme,
+    density: "default",
+    reduceMotion: false,
+  });
   const feedback = createFeedback(
     () => runtime?.clock() ?? 0,
     defaults.motion.delay,
@@ -774,7 +634,7 @@ export function editorPlugin({
     get registry() {
       return registry;
     },
-    keysOf,
+    keysOf: (command) => shortcuts.keysOf(command),
     rebuild: () => rebuild(),
     focus(id) {
       ui?.focus(id, "pointer");
@@ -783,32 +643,17 @@ export function editorPlugin({
     now: () => runtime?.clock() ?? 0,
     fade: (id, open) => void ui?.tree.motion.presence(id, open),
   });
-  const systemName = (): string => LANGUAGE_NAMES[systemLocale as PublishedLocale] ?? systemLocale;
-  /** The View menu's Language choices, which the Settings dropdown lists too. */
-  const languageEntries = () =>
-    (["system", ...PUBLISHED] as const).map((language) => ({
-      command: "view.language",
-      key: language,
-      args: { language },
-      label: (m: Messages) =>
-        language === "system"
-          ? m.settings.languageSystem({ name: systemName() })
-          : LANGUAGE_NAMES[language],
-      checked: () => appearance.language === language,
-    }));
   const settings = createSettings({
     get registry() {
       return registry;
     },
     menus,
-    appearance: () => appearance,
-    themes: () => themes,
-    languages: languageEntries,
+    appearance,
     surface,
-    keysOf,
-    rebound: (id) => id in userKeys,
+    keysOf: (command) => shortcuts.keysOf(command),
+    rebound: (id) => shortcuts.rebound(id),
     viewport: () => viewport.state(),
-    focusGameView: () => focusGameView,
+    focusGameView: () => play.focusGameView,
     feed,
     upscalingError: () => upscalingError,
     rebuild: () => rebuild(),
@@ -821,7 +666,7 @@ export function editorPlugin({
     rebuild();
   };
   /** The Main Menu as the header's button and `menu.open` open it. */
-  const mainMenuEntries = () => mainMenu(languageEntries(), layouts.menu(), projects?.menu());
+  const mainMenuEntries = () => mainMenu(appearance.languages(), layouts.menu(), projects?.menu());
   const mainMenuButton = menus.button(mainMenuEntries);
   const projectMenuButton = menus.button(() => [
     {
@@ -867,14 +712,6 @@ export function editorPlugin({
     receiptAt = now();
     rebuild();
   };
-  /** A stored language the Editor does not have is read as `system`, with a warning. */
-  const warnUnknownLanguage = (settings: JsonObject, stored: Partial<Appearance>) => {
-    const { language } = appearanceTable(settings);
-    if (language === undefined || stored.language !== undefined) return;
-    const value = typeof language === "string" ? language : JSON.stringify(language);
-    toast({ kind: "warning", text: (m) => m.settings.unknownLanguage({ value }) });
-  };
-
   /** The Asset Selection's Active Asset Path, and whether it changed after the Selection did. */
   let activeAsset: Optional<string>;
   let assetsLast = false;
@@ -899,6 +736,17 @@ export function editorPlugin({
       toast,
     };
   }, commitField);
+  /** Warnings for the Editor's log that are not Toasts, such as Shortcut conflicts. */
+  const toWarn: ((m: Messages) => string)[] = [];
+  const shortcuts = createShortcuts({
+    registry,
+    preferences,
+    save,
+    contextKeys: () => contextKeys(),
+    toast,
+    warn: (text) => toWarn.push(text),
+    rebuild: () => rebuild(),
+  });
   const sceneSession = createSceneSession({
     get project() {
       return opened?.path;
@@ -929,11 +777,10 @@ export function editorPlugin({
     const g = layout && groupOf(layout, "game");
     return g && g === groupOf(layout, "viewport") ? g : undefined;
   };
-  /** The `[play] focusGameView` setting: whether Play brings Game to the front. */
-  let focusGameView = true;
   const play = createPlay({
     main,
     game,
+    save,
     changed: () => rebuild(),
     leaving: cancelGestures,
     started() {
@@ -942,7 +789,7 @@ export function editorPlugin({
       selection.prune(numbered(mainSelection));
       inspector.stale();
       const g = sharedGroup();
-      if (!focusGameView || !g || g.active === "game") return;
+      if (!play.focusGameView || !g || g.active === "game") return;
       dock.show("game");
       broughtGame = true;
     },
@@ -973,6 +820,7 @@ export function editorPlugin({
   const hierarchy = createHierarchy({
     selection: selection.store,
     main,
+    game,
     world,
     store: projectHierarchy,
     surface,
@@ -1058,13 +906,13 @@ export function editorPlugin({
   });
   const themeEditor = createThemeEditor({
     fields: createFields({ rebuild, surface }),
-    theme: () => inUse,
-    path: () => findTheme(inUse.id)?.path,
+    theme: () => appearance.theme,
+    path: () => appearance.find(appearance.theme.id)?.path,
     isOpen: () => !dock.layout || groupOf(dock.layout, "theme-editor") !== undefined,
     run: (id, args) => registry.run(id, args, "button", false),
     inputBox: (spec) => palette.inputBox(spec),
     quickPick: (spec) => palette.quickPick(spec),
-    validateId: (text) => newThemeReason(text),
+    validateId: appearance.newThemeReason,
     toast,
     rebuild: () => rebuild(),
   });
@@ -1084,20 +932,21 @@ export function editorPlugin({
     now,
     store: projectVfxGraph,
   });
-  const builds: Readonly<Record<string, Partial<PanelSpec>>> = {
-    console: { build: logPanel.build, actions: logPanel.actions },
-    hierarchy: { build: hierarchy.build, actions: hierarchy.actions, play: () => play.state },
-    assets: { build: assetBrowser.build, actions: assetBrowser.actions },
-    viewport: { build: viewport.build },
-    game: { build: gameView.build, actions: gameView.actions },
-    "field-gallery": { build: gallery.build },
-    "theme-editor": { build: themeEditor.build },
-    inspector: { build: inspector.build, actions: inspector.actions, play: () => play.state },
-    timeline: { build: timeline.build },
-    "vfx-graph": { build: vfxGraph.build },
+  const panels: Readonly<Record<PanelId, Panel>> = {
+    console: logPanel,
+    hierarchy,
+    inspector,
+    assets: assetBrowser,
+    "vfx-graph": vfxGraph,
+    viewport,
+    timeline,
+    game: gameView,
+    "theme-editor": themeEditor,
+    "field-gallery": gallery,
   };
   const dock = createDock({
-    panels: PANELS.map((p) => ({ ...p, ...builds[p.id] })),
+    panels: PANELS.map((p) => ({ ...p, content: panels[p.id] })),
+    play: () => play.state,
     store: projectLayout,
     surface,
     rebuild,
@@ -1114,15 +963,11 @@ export function editorPlugin({
     run: (id, args) => void registry.run(id, args, "button", true),
   });
   layouts.register(registry);
-  logPanel.register(registry);
-  hierarchy.register(registry);
-  inspector.register(registry);
-  assetBrowser.register(registry);
-  vfxGraph.register(registry);
-  viewport.register(registry);
-  timeline.register(registry);
+  for (const panel of Object.values(panels)) panel.register?.(registry);
   selection.register(registry);
   registerDndCommands(registry, { main, assets, index: () => world().index() });
+  /** Has every Panel drop the last Project and read what the one open keeps for it. */
+  const opening = () => Promise.all(Object.values(panels).map((panel) => panel.opened?.()));
   /** While the Host puts another Project's App in main's place. */
   let moving = false;
   /**
@@ -1145,9 +990,7 @@ export function editorPlugin({
     upscaling = undefined;
     upscalingError = undefined;
     assets.reset();
-    assetBrowser.reset();
-    viewport.reset();
-    const loading = [dock.load(), hierarchy.load(), vfxGraph.load(), assetBrowser.load()];
+    const loading = [dock.load(), opening()];
     main.forget();
     await Promise.all(loading);
     await sceneSession.start();
@@ -1163,7 +1006,7 @@ export function editorPlugin({
       goOn: (ctx) => sceneSession.confirm(ctx),
       keys(id) {
         const command = registry.get(id);
-        return command && keysOf(command)[0];
+        return command && shortcuts.keysOf(command)[0];
       },
       run: (id, args) => void registry.run(id, args, "button", true),
       rebuild: () => rebuild(),
@@ -1217,299 +1060,12 @@ export function editorPlugin({
       return { entity: applied.results[0]?.entity ?? null, sceneId };
     },
   });
-  /** Undoes or redoes the last group, telling of a conflict with a Toast that offers to force it. */
-  const undoing =
-    (redo: boolean, force: boolean) =>
-    async (ctx: CommandContext): Promise<undefined> => {
-      try {
-        const done = await (redo ? undo.redo(force) : undo.undo(force));
-        // A group of file writes changes no World, so no Change Feed tells the Inspector.
-        inspector.stale();
-        if (done)
-          ctx.status((m) => (redo ? m.commands.redid : m.commands.undid)({ label: done(m) }));
-      } catch (e) {
-        const label = redo ? undo.redoLabel : undo.undoLabel;
-        if (!(e instanceof IcicleError) || e.kind !== "icicle.conflict" || !label) throw e;
-        throw new CommandError(e.message, {
-          kind: "error",
-          text: (m) =>
-            (redo ? m.commands.redoConflict : m.commands.undoConflict)({ label: label(m) }),
-          detail: e.message,
-          actions: [redo ? "edit.force-redo" : "edit.force-undo", "edit.cancel-force"],
-        });
-      }
-    };
-  // Play App writes are not on the stack, and main's would change a World not shown while playing.
-  const playing = (m: Messages) => m.commands.availableWhileNotPlaying;
-  const nothingToUndo = () =>
-    play.state !== "stopped"
-      ? playing
-      : undo.canUndo
-        ? undefined
-        : (m: Messages) => m.commands.nothingToUndo;
-  const nothingToRedo = () =>
-    play.state !== "stopped"
-      ? playing
-      : undo.canRedo
-        ? undefined
-        : (m: Messages) => m.commands.nothingToRedo;
-  registry.register({
-    id: "edit.undo",
-    title: (m) => {
-      const label = undo.undoLabel;
-      return label ? m.commands.undoGroup({ label: label(m) }) : m.commands.editUndo;
-    },
-    icon: "undo",
-    enabled: nothingToUndo,
-    run: undoing(false, false),
+  registerUndoCommands(registry, {
+    undo,
+    playing: () => play.state !== "stopped",
+    done: () => inspector.stale(),
   });
-  registry.register({
-    id: "edit.redo",
-    title: (m) => {
-      const label = undo.redoLabel;
-      return label ? m.commands.redoGroup({ label: label(m) }) : m.commands.editRedo;
-    },
-    icon: "redo",
-    enabled: nothingToRedo,
-    run: undoing(true, false),
-  });
-  registry.register({
-    id: "edit.force-undo",
-    title: (m) => m.commands.editForceUndo,
-    palette: false,
-    enabled: nothingToUndo,
-    run: undoing(false, true),
-  });
-  registry.register({
-    id: "edit.force-redo",
-    title: (m) => m.commands.editForceRedo,
-    palette: false,
-    enabled: nothingToRedo,
-    run: undoing(true, true),
-  });
-  registry.register({
-    id: "edit.cancel-force",
-    title: (m) => m.commands.editCancelForce,
-    palette: false,
-    // A Toast's button closes it; there is nothing else to do.
-    run: () => undefined,
-  });
-  /** Why `id` names no Theme that loads. */
-  const notUsable = (id: string): Optional<string> => {
-    const entry = findTheme(id);
-    if (entry?.definition) return undefined;
-    const error = entry?.diagnostics.find((d) => d.severity === "error");
-    if (!error) return `must be a Theme id that editor.state lists, not "${id}"`;
-    const at = error.path === "" ? "" : `${error.path}: `;
-    return `is the Theme "${id}", which does not load: ${at}${error.message}`;
-  };
-  const newThemeId = (id: string): Optional<string> =>
-    THEME_ID.test(id) && !builtinTheme(id)
-      ? undefined
-      : `must be lowercase letters, digits and hyphens, and not a built-in Theme id, not "${id}"`;
-  /** Why the user cannot name a new Theme `id`, as the input box asking for it tells. */
-  const newThemeReason = (id: string): Optional<(m: Messages) => string> =>
-    newThemeId(id) !== undefined
-      ? (m) => m.commands.themeIdInvalid
-      : findTheme(id)
-        ? (m) => m.commands.themeExists({ id })
-        : undefined;
-  const userThemeId = (id: string): Optional<string> =>
-    themes.some((e) => e.source === "user" && e.id === id)
-      ? undefined
-      : `must be the id of a user Theme, not "${id}"`;
-  registry.register({
-    id: "view.theme",
-    title: (m) => m.commands.viewTheme,
-    icon: "theme",
-    params: schema.object({
-      theme: checkedId(notUsable),
-      persist: schema.optional(schema.boolean()),
-    }),
-    ask(ctx) {
-      const before = appearance.theme;
-      return ctx.quickPick({
-        placeholder: (m) => m.commands.searchThemes,
-        activeId: appearance.theme,
-        // A broken user Theme shows greyed, its first error in the Tooltip.
-        items: themes.map((entry) => {
-          const error = entry.definition ? undefined : firstError(entry);
-          return {
-            id: entry.id,
-            label: entry.name,
-            value: { theme: entry.id },
-            ...(!entry.definition && {
-              disabledReason: (m: Messages) => m.commands.themeUnusable,
-            }),
-            ...(error && { tooltip: error }),
-          };
-        }),
-        onActive: ({ theme }) => void setAppearance({ theme }, false),
-        onCancel: () => void setAppearance({ theme: before }, false),
-      });
-    },
-    async run(ctx, { theme, persist }: { theme: string; persist?: Optional<boolean> }) {
-      const name = findTheme(theme)?.name ?? theme;
-      ctx.status((m) => m.commands.themeReceipt({ name }));
-      await setAppearance({ theme }, persist);
-    },
-  });
-  registry.register({
-    id: "view.new-theme",
-    title: (m) => m.commands.viewNewTheme,
-    params: schema.object({
-      id: checkedId(newThemeId),
-      from: schema.optional(checkedId(notUsable)),
-    }),
-    async ask(ctx) {
-      const id = await ctx.inputBox({
-        placeholder: (m) => m.commands.newThemeId,
-        validate: newThemeReason,
-      });
-      return id === undefined ? undefined : { id };
-    },
-    async run(_ctx, { id, from }: { id: string; from?: Optional<string> }) {
-      if (findTheme(id))
-        throw new Error(`The Theme "${id}" already exists; view.save-theme changes it.`);
-      const source = findTheme(from ?? inUse.id)?.definition ?? inUse;
-      const path = await store().writeTheme(id, themeFileText({ ...source, name: id }));
-      await reload(store());
-      await setAppearance({ theme: id });
-      return { path };
-    },
-  });
-  registry.register({
-    id: "view.save-theme",
-    title: (m) => m.commands.viewSaveTheme,
-    palette: false,
-    params: schema.object({
-      id: checkedId(newThemeId),
-      name: schema.optional(schema.string()),
-      mode: schema.optional(schema.enum("dark", "light")),
-      base: schema.optional(
-        schema.object({
-          hue: schema.optional(schema.number()),
-          chroma: schema.optional(schema.number()),
-        }),
-      ),
-      accent: schema.optional(schema.string()),
-      highlight: schema.optional(schema.string()),
-      contrast: schema.optional(schema.number()),
-      colors: schema.optional(schema.record(schema.string())),
-    }),
-    async run(_ctx, { id, ...fields }: { id: string } & JsonObject) {
-      const file = (await store().listThemes()).find((f) => f.id === id);
-      let doc: JsonObject = {};
-      if (file) {
-        try {
-          doc = parseToml(file.text);
-        } catch (e) {
-          throw new Error(
-            `${file.path} does not parse, so it is left as it is: ${(e as Error).message}`,
-          );
-        }
-      }
-      const { colors, ...rest } = { ...doc, ...fields };
-      // An empty [colors] table is left out, as a Theme file without overrides has none.
-      const written = colors && Object.keys(colors).length > 0 ? { ...rest, colors } : rest;
-      const path = await store().writeTheme(id, tomlText(written));
-      await reload(store());
-      const saved = findTheme(id);
-      const diagnostics = (saved?.diagnostics ?? []) as unknown as JsonValue;
-      return { path, status: saved?.status ?? "broken", diagnostics };
-    },
-  });
-  registry.register({
-    id: "view.edit-theme",
-    title: (m) => m.commands.viewEditTheme,
-    icon: "theme-editor",
-    params: schema.object({ theme: schema.optional(checkedId(notUsable)) }),
-    async run(_ctx, { theme }: { theme?: Optional<string> }) {
-      if (theme !== undefined && theme !== inUse.id) await setAppearance({ theme });
-      const opened = await registry.run("panel.focus.theme-editor", undefined, "button", false);
-      if (!opened.ok) throw new Error(opened.message);
-    },
-  });
-  registry.register({
-    id: "view.delete-theme",
-    title: (m) => m.commands.viewDeleteTheme,
-    palette: false,
-    params: schema.object({ id: checkedId(userThemeId) }),
-    async run(_ctx, { id }: { id: string }) {
-      if (appearance.theme === id) await setAppearance({ theme: DEFAULT_THEME_ID });
-      await store().deleteTheme(id);
-      await reload(store());
-    },
-  });
-  registry.register({
-    id: "view.language",
-    title: (m) => m.commands.viewLanguage,
-    params: schema.object({
-      language: schema.enum("system", ...PUBLISHED),
-      persist: schema.optional(schema.boolean()),
-    }),
-    ask: (ctx) =>
-      ctx.quickPick({
-        placeholder: (m) => m.commands.searchLanguages,
-        activeId: appearance.language,
-        items: [
-          {
-            id: "system",
-            value: { language: "system" as LanguagePreference },
-            label: (m) =>
-              m.settings.languageSystem({
-                name: LANGUAGE_NAMES[systemLocale as PublishedLocale] ?? systemLocale,
-              }),
-          },
-          ...PUBLISHED.map((id) => ({
-            id,
-            label: LANGUAGE_NAMES[id],
-            value: { language: id as LanguagePreference },
-          })),
-        ],
-      }),
-    run(
-      _ctx,
-      { language, persist }: { language: LanguagePreference; persist?: Optional<boolean> },
-    ) {
-      session = undefined;
-      return setAppearance({ language }, persist);
-    },
-  });
-  registry.register({
-    id: "view.density",
-    title: (m) => m.commands.viewDensity,
-    checked: () => appearance.density === "compact",
-    params: schema.object({ density: schema.optional(schema.enum(...DENSITIES)) }),
-    run: (_ctx, { density }: { density?: Optional<Density> }) =>
-      setAppearance({
-        density: density ?? (appearance.density === "default" ? "compact" : "default"),
-      }),
-  });
-  registry.register({
-    id: "view.ui-scale",
-    title: (m) => m.commands.viewUiScale,
-    params: schema.object({ scale: schema.enum(...UI_SCALES) }),
-    ask: (ctx) =>
-      ctx.quickPick({
-        placeholder: (m) => m.commands.searchUiScales,
-        activeId: String(appearance.uiScale),
-        items: UI_SCALES.map((scale) => ({
-          id: String(scale),
-          label: (m: Messages) => m.shell.uiScale({ ratio: scale }),
-          value: { scale },
-        })),
-      }),
-    run: (_ctx, { scale }: { scale: number }) => setAppearance({ uiScale: scale }),
-  });
-  registry.register({
-    id: "view.reduce-motion",
-    title: (m) => m.commands.viewReduceMotion,
-    checked: () => appearance.reduceMotion,
-    params: schema.object({ enabled: schema.optional(schema.boolean()) }),
-    run: (_ctx, { enabled }: { enabled?: Optional<boolean> }) =>
-      setAppearance({ reduceMotion: enabled ?? !appearance.reduceMotion }),
-  });
+  appearance.register(registry);
   registry.register({
     id: "palette.open",
     title: (m) => m.commands.paletteOpen,
@@ -1533,18 +1089,6 @@ export function editorPlugin({
     },
   });
   play.register(registry);
-  registry.register({
-    id: "play.toggle-focus-game-view",
-    title: (m) => m.commands.playFocusGameView,
-    params: schema.object({ enabled: schema.optional(schema.boolean()) }),
-    checked: () => focusGameView,
-    run(_ctx, { enabled }: { enabled?: Optional<boolean> }) {
-      focusGameView = enabled ?? !focusGameView;
-      void preferences?.writeSetting("play", "focusGameView", focusGameView);
-      rebuild();
-    },
-  });
-  gameView.register(registry);
   /** Why main last refused an upscaling request; it never falls back to another upscaler. */
   let upscalingError: Optional<string>;
   /** The upscaling last asked of main, which an App that takes its place gets too. */
@@ -1596,37 +1140,7 @@ export function editorPlugin({
     icon: "keyboard",
     run: () => settings.open("keymap"),
   });
-  const commandId = checkedId((id) =>
-    registry.get(id)
-      ? undefined
-      : `must be an Editor Command id that editor.commands lists, not "${id}"`,
-  );
-  const chord = checkedId((written) =>
-    parseChord(written)
-      ? undefined
-      : `must be a Shortcut written as [Ctrl+][Alt+][Shift+][Meta+]<Key>, not "${written}"`,
-  );
-  registry.register({
-    id: "keymap.set",
-    title: (m) => m.commands.keymapSet,
-    palette: false,
-    params: schema.object({ command: commandId, keys: schema.array(chord) }),
-    run: (_ctx, { command, keys }: { command: string; keys: string[] }) =>
-      writeKeys(
-        command,
-        keys.map((k) => parseChord(k) as string),
-      ),
-  });
-  registry.register({
-    id: "keymap.reset",
-    title: (m) => m.commands.keymapReset,
-    params: schema.object({ command: schema.optional(commandId) }),
-    async run(_ctx, { command }: { command?: Optional<string> }) {
-      for (const id of command === undefined ? Object.keys(userKeys) : [command]) {
-        await writeKeys(id, undefined);
-      }
-    },
-  });
+  shortcuts.register();
 
   /** While the Palette is open, the Panel it was opened over. */
   const openedOver = (): Optional<string> => {
@@ -1640,14 +1154,7 @@ export function editorPlugin({
     recentProjects: projects?.state() ?? [],
     play: play.state,
     ...viewport.state(),
-    locale: { active: activeLocale(), preference: appearance.language, available: PUBLISHED },
-    theme: {
-      active: inUse.id,
-      density: appearance.density,
-      uiScale: appearance.uiScale,
-      reduceMotion: appearance.reduceMotion,
-      available: themes.map(availableTheme),
-    },
+    ...appearance.state(),
     focus: {
       panel: openedOver() ?? ui?.focusedPanel() ?? null,
       popup: palette.popup ?? menus.popup ?? (settings.isOpen ? "modal" : null),
@@ -1683,7 +1190,7 @@ export function editorPlugin({
         title: command.title(enUS),
         ...(description !== undefined && { description }),
         category: commandCategory(command.id) as string,
-        keys: keysOf(command),
+        keys: shortcuts.keysOf(command),
         ...(command.when !== undefined && { when: command.when }),
         enabled: disabled === undefined,
         ...(disabled && { disabledReason: disabled(enUS) }),
@@ -1716,23 +1223,6 @@ export function editorPlugin({
       canRedo: shown.canRedo,
     };
   };
-  /**
-   * Runs the command `chord` is bound to in one stage of key dispatch, if any; a held key's
-   * repeats run only a repeatable one, and the others take them without running.
-   */
-  const runShortcut = (chord: string, panelStage: boolean, repeat: boolean): boolean => {
-    const bindings = registry.list().map((command) => ({
-      id: command.id,
-      keys: keysOf(command),
-      when: command.when,
-      user: command.id in userKeys,
-    }));
-    const id = resolveShortcut(bindings, chord, contextKeys(), panelStage);
-    if (id === undefined) return false;
-    if (repeat && registry.get(id)?.repeat !== true) return true;
-    void registry.run(id, undefined, "key", true);
-    return true;
-  };
 
   return definePlugin({
     name: "icicle.editor",
@@ -1747,14 +1237,7 @@ export function editorPlugin({
           menus.frame();
           if (onStart()) return;
           dock.frame((h) => h - chrome);
-          themeEditor.frame();
-          logPanel.frame();
-          hierarchy.frame();
-          inspector.frame();
-          assetBrowser.frame();
-          vfxGraph.frame();
-          viewport.frame(time.dt, time.elapsed * 1000);
-          timeline.frame(time.dt);
+          for (const panel of Object.values(panels)) panel.frame?.(time.dt, now());
           drops.frame(
             (i) => WINDOWS[i] as string,
             (i, x, y) => viewport.dropPoint(i, x, y),
@@ -1806,8 +1289,8 @@ export function editorPlugin({
         effect: "read",
         params: schema.object({ id: schema.optional(schema.string()) }),
         result: schema.raw<EditorThemeInfo>({ type: "object" }),
-        handle({ id = inUse.id }) {
-          const entry = findTheme(id);
+        handle({ id = appearance.theme.id }) {
+          const entry = appearance.find(id);
           // The draft the Theme Editor shows, unless another Theme is asked for.
           const draft = themeEditor.shown();
           if (entry && id === draft.id && themeEditor.unsaved) {
@@ -1883,38 +1366,24 @@ export function editorPlugin({
       }),
     ],
     async start({ world, onStep }) {
-      if (preferences) {
-        // Preferences that cannot be read leave the Editor on its defaults, never unable to start.
-        const [settings, files, history] = await Promise.all([
-          preferences.readSettings().catch((): JsonObject => ({})),
-          preferences.listThemes().catch(() => []),
-          preferences.readSettings("history").catch((): JsonObject => ({})),
-          loadKeymap(preferences),
-        ]);
-        const ids = (history.palette as Optional<JsonObject>)?.recent;
-        if (Array.isArray(ids)) recent = ids.filter((id) => typeof id === "string");
-        const stored = storedAppearance(settings);
-        appearance = { ...defaultAppearance, ...stored, ...overrides };
-        storedTable = appearanceTable(settings);
-        themes = resolveThemeCatalog(BUILTIN_THEMES, files);
-        inspector.load(settings);
-        viewport.load(settings);
-        focusGameView = (settings.play as Optional<JsonObject>)?.focusGameView !== false;
-        warnUnknownLanguage(settings, stored);
-        unwatch = preferences.watch?.(() => void reload(preferences));
-      }
-      warnConflicts();
-      pickTheme();
+      // Preferences that cannot be read leave the Editor on its defaults, never unable to start.
+      const read = (file?: PreferenceFile) =>
+        preferences?.readSettings(file).catch((): JsonObject => ({}));
+      const [settings, history] = await Promise.all([read(), read("history"), shortcuts.load()]);
+      const ids = (history?.palette as Optional<JsonObject>)?.recent;
+      if (Array.isArray(ids)) recent = ids.filter((id) => typeof id === "string");
+      if (settings) configure(settings);
       redraw = () => world.resource(RedrawRequest)?.request();
-      await Promise.all([dock.load(), hierarchy.load(), layouts.load(), assetBrowser.load()]);
+      await Promise.all([appearance.load(settings), dock.load(), layouts.load(), opening()]);
+      unwatch = preferences?.watch?.(() => void reload(preferences));
       world.spawn(...uiHudCamera({ clear: "color", clearColor: [0, 0, 0, 1] }), [Transform, {}]);
-      const tree = new UiTree({ key: "shell" }, 0, 0, appearance.uiScale);
+      const tree = new UiTree({ key: "shell" }, 0, 0, appearance.current.uiScale);
       tree.tooltipView = (tip) => tooltipView(tokens as DesignTokens, tip);
       runtime = world.resource(UiRuntime) as UiRuntime;
       ui = runtime.setWindowUi("main", tree);
       ui.keyRouting = {
-        panel: (chord, _panel, e) => runShortcut(chord, true, e.repeat),
-        global: (chord, e) => runShortcut(chord, false, e.repeat),
+        panel: (chord, _panel, e) => shortcuts.run(chord, true, e.repeat),
+        global: (chord, e) => shortcuts.run(chord, false, e.repeat),
       };
       if (notAProject !== undefined) projects?.failed(notAProject);
       rebuild();
@@ -1940,7 +1409,6 @@ export function editorPlugin({
         play.frame(now());
         if (play.state !== "stopped") void game.cache.pull().catch(() => {});
         if (logPanel.source === "editor") void self.cache.pull().catch(() => {});
-        gameView.frame(now());
         // Ctrl pressed or let go mid-drag shows or hides the preview's `+` without a move.
         if (ui?.state.drag && dragCopies() !== previewCopies) ui.refreshDragPreview();
         previewCopies = dragCopies();

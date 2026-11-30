@@ -489,7 +489,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
   let registry: Optional<CommandRegistry>;
 
   /** Forgets the open asset and reads where the Project's nodes were moved to. */
-  async function loadPlaces() {
+  async function opened() {
     void gestures.cancel();
     open = undefined;
     views.clear();
@@ -503,7 +503,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
       places = {};
     }
   }
-  void loadPlaces();
 
   const canvas = () => options.surface()?.tree.findKey(CANVAS);
   const placesOf = (path: string) => {
@@ -1448,8 +1447,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
       }
     },
 
-    /** Another Project opened: the Panel shows no asset and reads where its nodes were moved to. */
-    load: (): Promise<void> => loadPlaces(),
+    opened: (): Promise<void> => opened(),
 
     register(commands: CommandRegistry): void {
       registry = commands;

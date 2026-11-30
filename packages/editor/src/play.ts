@@ -1,6 +1,8 @@
+import { type JsonObject, type Optional, schema } from "@icicle-engine/core";
 import type { AppSession } from "./app-session.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
+import type { UserPreferenceStore } from "./preferences.ts";
 import type { EditorState } from "./protocol.ts";
 
 /** The App Play In Editor runs, made from the edited App's World and dropped on Stop. */
@@ -14,6 +16,8 @@ const CLOCK_MS = 100;
 export interface PlayOptions {
   readonly main: AppSession;
   readonly game: AppSession;
+  /** Writes a setting. */
+  readonly save: UserPreferenceStore["writeSetting"];
   /** Hears each change of the Play state or clock. */
   readonly changed: () => void;
   /**
@@ -30,7 +34,8 @@ export interface PlayOptions {
  * Play In Editor: Play makes the Play App from main's World with `host.create_app`, Stop drops it
  * with `host.dispose_app`, leaving main as it was; Pause, Resume and Step drive the Play App.
  */
-export function createPlay({ main, game, changed, leaving, started, stopped }: PlayOptions) {
+export function createPlay({ main, game, save, changed, leaving, started, stopped }: PlayOptions) {
+  let focusGameView = true;
   let state: PlayState = "stopped";
   let clock = { time: 0, frame: 0 };
   /** A start or stop under way, which other runs of play.toggle wait out. */
@@ -65,6 +70,14 @@ export function createPlay({ main, game, changed, leaving, started, stopped }: P
   return {
     get state(): PlayState {
       return state;
+    },
+    /** The `[play] focusGameView` setting: whether Play brings Game to the front. */
+    get focusGameView(): boolean {
+      return focusGameView;
+    },
+    /** Takes the settings' `[play]` table. */
+    configure(settings: JsonObject): void {
+      focusGameView = (settings.play as Optional<JsonObject>)?.focusGameView !== false;
     },
     /** The Play App's simulated seconds and Steps, as last read. */
     get clock(): { readonly time: number; readonly frame: number } {
@@ -144,6 +157,17 @@ export function createPlay({ main, game, changed, leaving, started, stopped }: P
           clock = { time: stepped.time, frame: stepped.frame };
           changed();
           return undefined;
+        },
+      });
+      registry.register({
+        id: "play.toggle-focus-game-view",
+        title: (m) => m.commands.playFocusGameView,
+        params: schema.object({ enabled: schema.optional(schema.boolean()) }),
+        checked: () => focusGameView,
+        run(_ctx, { enabled }: { enabled?: Optional<boolean> }) {
+          focusGameView = enabled ?? !focusGameView;
+          void save("play", "focusGameView", focusGameView);
+          changed();
         },
       });
     },

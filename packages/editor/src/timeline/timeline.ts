@@ -26,6 +26,7 @@ import type { CommandContext, CommandRegistry, Toast } from "../commands/registr
 import { commandLink, emptyState, iconButton, textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
+import type { Panel } from "../panels.ts";
 import { baseName, fileOf, refPath } from "../paths.ts";
 import { entityNumber } from "../selection/ids.ts";
 import type { Selection } from "../selection/selection.ts";
@@ -74,13 +75,9 @@ export interface TimelineOptions {
 }
 
 /** The Timeline Panel, as the Editor App wires it in. */
-export interface Timeline {
-  build(ctx: BuildContext): UiNode;
-  /** Once a frame: follows the Selection, plays the preview by `dt` seconds and resends its pose. */
-  frame(dt: number): void;
+export interface Timeline extends Panel {
   /** The edited App wrote these Components, or nothing for a fresh read of all of it. */
   changed(components: Optional<ReadonlySet<string>>): void;
-  register(commands: CommandRegistry): void;
 }
 
 /** What the Active Entity animates with: the Animation Player above it and its clips. */
@@ -1174,6 +1171,15 @@ export function createTimeline(options: TimelineOptions): Timeline {
         style: { position: "relative", flexGrow: 1, flexDirection: "column", minHeight: 0 },
         children: [...(target.kind === "player" && clip ? [toolbar(ctx)] : []), body],
       };
+    },
+
+    opened(): void {
+      // Drops what a read of the last Project's target under way finds.
+      resolving++;
+      target = { kind: "none" };
+      followed = "";
+      posed = false;
+      show(undefined);
     },
 
     changed(components: Optional<ReadonlySet<string>>): void {

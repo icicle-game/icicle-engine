@@ -18,6 +18,7 @@ import { iconButton, textStyle } from "../controls/controls.ts";
 import type { FieldEdit, Fields } from "../fields/fields.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { modal } from "../menus/overlays.ts";
+import type { Panel } from "../panels.ts";
 
 export interface ThemeEditorHost {
   readonly fields: Fields;
@@ -65,17 +66,11 @@ function saveArgs(d: ThemeDefinition, id: string, name: string): JsonObject {
   };
 }
 
-export interface ThemeEditor {
+export interface ThemeEditor extends Panel {
   /** The Theme the Editor shows: the draft while there is one. */
   shown(): ThemeDefinition;
   /** Whether the Editor shows a draft that differs from the Theme's file. */
   readonly unsaved: boolean;
-  build(ctx: BuildContext): UiNode;
-  /**
-   * Once a frame: a draft whose Panel closed, or whose Theme is no longer in use, is dropped,
-   * with a Toast when it held unsaved changes.
-   */
-  frame(): void;
 }
 
 /**
@@ -648,6 +643,10 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
       return unsaved();
     },
     build: (ctx) => build(ctx),
+    /**
+     * A draft whose Panel closed, or whose Theme is no longer in use, is dropped, with a Toast when
+     * it held unsaved changes.
+     */
     frame(): void {
       if (!draft || (draft.id === host.theme().id && host.isOpen())) return;
       const was = unsaved() || draft.id !== host.theme().id;

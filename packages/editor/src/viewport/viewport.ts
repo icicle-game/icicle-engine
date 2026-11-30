@@ -1699,7 +1699,7 @@ export function createViewport(options: ViewportOptions) {
      * it, only the keys that changed since the last read or write; a wrong value is left out, and
      * a deleted key goes back to its default.
      */
-    load(settings: JsonObject): void {
+    configure(settings: JsonObject): void {
       const table = (settings.viewport ?? {}) as JsonObject;
       const before = stored;
       const changed = (key: string) => JSON.stringify(table[key]) !== JSON.stringify(before[key]);
@@ -1732,7 +1732,7 @@ export function createViewport(options: ViewportOptions) {
     },
 
     /** Forgets main's cameras, for another Project's. */
-    reset(): void {
+    opened(): void {
       for (const cell of [...cells, ...(editing?.cells ?? [])]) cell.camera = undefined;
       warnings.upscaler = undefined;
       viewAt = -Infinity;

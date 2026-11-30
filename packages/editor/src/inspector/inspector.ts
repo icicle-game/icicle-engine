@@ -1236,7 +1236,7 @@ export function createInspector(options: InspectorOptions) {
       ];
     },
 
-    /** Once a frame: reads the targets again when they changed or the shown App did. */
+    /** Reads the targets again when they changed or the shown App did. */
     frame(): void {
       void read();
       materials.frame(shownMaterial());
@@ -1247,13 +1247,22 @@ export function createInspector(options: InspectorOptions) {
       stale = true;
     },
 
-    /** Takes the stored card collapse and scale lock from the settings' `[inspector]` table. */
-    load(settings: JsonObject): void {
+    /** Another Project's Entities are not those it was locked on, though one has the same Scene Id. */
+    opened(): void {
+      locked = undefined;
+      nameDraft = undefined;
+      stale = true;
+    },
+
+    /** Takes the card collapse and scale lock from the settings' `[inspector]` table. */
+    configure(settings: JsonObject): void {
       const table = settings.inspector as Optional<JsonObject>;
+      collapsed.clear();
       for (const id of Array.isArray(table?.collapsed) ? table.collapsed : []) {
         if (typeof id === "string") collapsed.add(id);
       }
       scaleLock = table?.scaleLock === true;
+      rebuild();
     },
 
     register(commands: CommandRegistry): void {

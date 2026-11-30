@@ -316,20 +316,6 @@ test("the Editor starts in the stored appearance, and its options override it fo
   expect(writes).toEqual([]);
 });
 
-test("a stored appearance that is unknown or out of range starts on the defaults and is left as it is", async () => {
-  const { store, writes } = memoryStore({
-    appearance: { theme: "neon", density: "roomy", uiScale: 9, reduceMotion: "yes" },
-  });
-  const { agent } = await editorOf(await editApp(), { preferences: store });
-  expect((await agent.call("editor.state")).theme).toMatchObject({
-    active: "glacier",
-    density: "default",
-    uiScale: 1,
-    reduceMotion: false,
-  });
-  expect(writes).toEqual([]);
-});
-
 test("view.theme, view.density, view.ui-scale and view.reduce-motion apply at once and write the preference", async () => {
   const { store, settings } = memoryStore();
   const { editor, agent } = await editorOf(await editApp(), { preferences: store });
@@ -587,78 +573,6 @@ test("a user Theme file is listed in editor.state with its path and diagnostics,
     .call("editor.run_command", { id: "view.theme", args: { theme: "bad" } })
     .catch((e: IcicleError) => e);
   expect(refused).toMatchObject({ kind: "editor.invalid_args" });
-});
-
-test("a stored Theme that is broken starts in Glacier with an error Toast, keeps the preference, and comes back once its file is fixed", async () => {
-  const prefs = memoryStore(
-    { appearance: { theme: "fjord" } },
-    { fjord: 'extends = "glacier"\nmode = ' },
-  );
-  const { editor, agent } = await editorOf(await editApp(), { preferences: prefs.store });
-  const state = await agent.call("editor.state");
-  expect(state.theme.active).toBe("glacier");
-  expect(state.toasts).toEqual([
-    {
-      id: expect.any(String),
-      kind: "error",
-      text: "“fjord” has 1 error. Fix the theme file to use it.",
-      detail: expect.stringMatching(/^The file isn't valid TOML at line 2/),
-      actions: [],
-    },
-  ]);
-
-  prefs.files.set("fjord", fjord);
-  await prefs.changed();
-  expect((await agent.call("editor.state")).theme.active).toBe("fjord");
-  expect(shellOf(editor)?.root.style?.background).toEqual(red);
-  expect(prefs.writes).toEqual([]);
-});
-
-test("when the Theme in use breaks it keeps its last colors with a Toast, and when its file goes the Editor shows Glacier", async () => {
-  const prefs = memoryStore({ appearance: { theme: "fjord" } }, { fjord });
-  const { editor, agent } = await editorOf(await editApp(), { preferences: prefs.store });
-  expect((await agent.call("editor.state")).toasts).toEqual([]);
-
-  // Setting a key twice is a TOML syntax error, so the whole file is unusable.
-  prefs.files.set("fjord", `${fjord}"surface.app" = "#00ff00"\n`);
-  await prefs.changed();
-  let state = await agent.call("editor.state");
-  expect(state.theme.active).toBe("fjord");
-  expect(shellOf(editor)?.root.style?.background).toEqual(red);
-  expect(state.toasts.map((t) => t.text)).toEqual([
-    "“fjord” has 1 error. Keeping its last colors until the theme file is fixed.",
-  ]);
-  await prefs.changed();
-  expect((await agent.call("editor.state")).toasts).toHaveLength(1);
-
-  prefs.files.delete("fjord");
-  await prefs.changed();
-  state = await agent.call("editor.state");
-  expect(state.theme.active).toBe("glacier");
-  expect(shellOf(editor)?.root.style?.background).not.toEqual(red);
-  expect(prefs.settings()).toEqual({ appearance: { theme: "fjord" } });
-});
-
-test("a hand edit to a Theme that is missing keeps the Theme shown with a Toast, and uses it once its file appears", async () => {
-  const prefs = memoryStore({ appearance: { theme: "basalt" } });
-  const { editor, agent } = await editorOf(await editApp(), { preferences: prefs.store });
-  const basalt = shellOf(editor)?.root.style?.background;
-
-  prefs.edit({ appearance: { theme: "fjord" } });
-  await prefs.changed();
-  let state = await agent.call("editor.state");
-  expect(state.theme.active).toBe("basalt");
-  expect(shellOf(editor)?.root.style?.background).toEqual(basalt);
-  expect(state.toasts.map((t) => t.text)).toEqual([
-    "Theme “fjord” isn't available. Check its file name in the themes folder.",
-  ]);
-
-  prefs.files.set("fjord", fjord);
-  await prefs.changed();
-  state = await agent.call("editor.state");
-  expect(state.theme.active).toBe("fjord");
-  expect(shellOf(editor)?.root.style?.background).toEqual(red);
-  expect(state.toasts).toHaveLength(1);
 });
 
 test("a preference the store refuses to write still applies, with one error Toast a session", async () => {

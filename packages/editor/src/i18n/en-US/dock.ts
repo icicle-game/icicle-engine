@@ -7,7 +7,6 @@ export const dock = {
   maximize: "Maximize Panel",
   restore: "Restore Panel",
   toggleMaximize: "Toggle Maximized Panel",
-  notBuilt: "Coming in a later build.",
   layoutUnreadable: "Couldn't read the saved layout. Showing the “Default” layout.",
   closeOtherTabs: "Close Other Tabs",
   movePanel: "Move Panel",

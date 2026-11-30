@@ -554,3 +554,47 @@ test("Play started during a drag of an Inspector field cancels it, and the point
   await h.run("entity.create-empty");
   expect((await h.state()).undo.depth).toBe(1);
 });
+
+test("a row hidden by its Entity's number is that App's alone: main's keeps to main, the Play App's goes with it", async () => {
+  const h = await viewportPlay({ "render.set_hidden": () => null });
+  // Both Apps have an Entity of this number.
+  const { results } = await h.main.call("world.apply", {
+    ops: [{ op: "spawn", components: { "icicle.Transform": {} } }],
+  });
+  const inMain = results[0]?.entity as number;
+  await h.frames(4);
+  await h.run("hierarchy.toggle-hidden", { entities: [`#${inMain}`] });
+  await h.frames(4);
+  expect(h.sentTo("main", "render.set_hidden").at(-1)).toEqual({ entities: [inMain] });
+
+  for (let round = 0; round < 2; round++) {
+    await h.toggle();
+    await h.frames(4);
+    expect(h.sentTo("play", "render.set_hidden").at(-1)).toEqual({ entities: [] });
+    await h.run("hierarchy.toggle-hidden", { entities: [`#${inMain}`] });
+    await h.frames(4);
+    expect(h.sentTo("play", "render.set_hidden").at(-1)).toEqual({ entities: [inMain] });
+    await h.toggle();
+    await h.frames(4);
+    expect(h.sentTo("main", "render.set_hidden").at(-1)).toEqual({ entities: [inMain] });
+  }
+});
+
+test("a rename in the Play App keeps its row hidden there, and main's hidden once Play stops", async () => {
+  const h = await viewportPlay({ "render.set_hidden": () => null });
+  await h.run("hierarchy.toggle-hidden", { entities: ["cube"] });
+  await h.toggle();
+  const game = h.endpoint("play");
+  await game.call("world.apply", {
+    ops: [{ op: "insert", entity: "cube", components: { "icicle.SceneId": "box" } }],
+  });
+  await h.run("entity.create-empty");
+  await h.frames(4);
+  const box = await game.call("world.get_components", { entity: "box", components: [] });
+  expect(h.sentTo("play", "render.set_hidden").at(-1)).toEqual({ entities: [box.entity] });
+  await h.toggle();
+  await h.frames(4);
+  expect(await h.run("hierarchy.toggle-hidden", { entities: ["cube"] })).toEqual({
+    result: { hidden: [] },
+  });
+});

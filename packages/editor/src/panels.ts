@@ -1,14 +1,46 @@
-import type { Optional } from "@icicle-engine/core";
+import type { JsonObject, Optional } from "@icicle-engine/core";
 import type { IconName, UiNode } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
-import { emptyState } from "./controls/controls.ts";
+import type { CommandRegistry } from "./commands/registry.ts";
 import type { PanelHome } from "./dock/model.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import type { EditorState } from "./protocol.ts";
 
-/** A dockable Panel: what its tab shows, where it opens, how small it gets and its content. */
+/** What the Editor App asks of each Panel and tells it, the same of every one. */
+export interface Panel {
+  build(ctx: BuildContext): UiNode;
+  /** Its icon buttons on the tab strip while it is the active tab, three at most. */
+  actions?(ctx: BuildContext): readonly UiNode[];
+  /** Registers its Editor Commands. */
+  register?(commands: CommandRegistry): void;
+  /**
+   * The Editor starts, or another Project, or none, comes in the last one's place: drops what was
+   * of the last one at once, then reads what the Project keeps for the Panel.
+   */
+  opened?(): void | Promise<void>;
+  /** Takes the user's `settings.toml`, at start and after each edit of it outside the Editor. */
+  configure?(settings: JsonObject): void;
+  /**
+   * Once a frame while a Project is open: `dt` seconds after the last, at `now` milliseconds of the
+   * UI frame clock.
+   */
+  frame?(dt: number, now: number): void;
+}
+
+export type PanelId =
+  | "hierarchy"
+  | "viewport"
+  | "game"
+  | "inspector"
+  | "assets"
+  | "console"
+  | "timeline"
+  | "vfx-graph"
+  | "theme-editor"
+  | "field-gallery";
+
+/** A dockable Panel: what its tab shows, where it opens and how small it gets. */
 export interface PanelSpec {
-  readonly id: string;
+  readonly id: PanelId;
   readonly title: (msg: Messages) => string;
   readonly icon: IconName;
   readonly home: PanelHome;
@@ -17,15 +49,8 @@ export interface PanelSpec {
   readonly min: readonly [number, number];
   /** Content drawn straight on the window color as a rounded picture, with no island body. */
   readonly bare?: Optional<boolean>;
-  /** The content; a placeholder until the Panel is built. */
-  readonly build?: Optional<(ctx: BuildContext) => UiNode>;
-  /** Its icon buttons on the tab strip while it is the active tab, three at most. */
-  readonly actions?: Optional<(ctx: BuildContext) => readonly UiNode[]>;
-  /**
-   * The Play state when the Panel follows the Play App, which its tab shows with a dot in the
-   * Play color while playing.
-   */
-  readonly play?: Optional<() => EditorState["play"]>;
+  /** Whether it follows the Play App, which its tab shows with a dot in the Play color. */
+  readonly followsPlay?: Optional<boolean>;
 }
 
 /** The App the Editor edits. */
@@ -40,6 +65,7 @@ export const PANELS: readonly PanelSpec[] = [
     home: "left",
     closable: true,
     min: [200, 160],
+    followsPlay: true,
   },
   {
     id: "viewport",
@@ -66,6 +92,7 @@ export const PANELS: readonly PanelSpec[] = [
     home: "right",
     closable: true,
     min: [260, 160],
+    followsPlay: true,
   },
   {
     id: "assets",
@@ -117,7 +144,3 @@ export const PANELS: readonly PanelSpec[] = [
     min: [320, 200],
   },
 ];
-
-/** What a Panel shows before it is built: one quiet line in its middle. */
-export const placeholder = (ctx: BuildContext): UiNode =>
-  emptyState(ctx, "placeholder", ctx.msg.dock.notBuilt);
