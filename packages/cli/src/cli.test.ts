@@ -1346,7 +1346,7 @@ test("editor-shot --help names every state it can shoot and no --legacy", async 
   const { stdout } = await icicle("editor-shot", "--help");
   expect(stdout).toContain("Usage: icicle editor-shot <projectDir> | --demo --out <dir>");
   expect(stdout).toContain(
-    "one of default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, prototype, console-editor, play-viewport",
+    "one of default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, code, prototype, console-editor, play-viewport",
   );
   expect(stdout).not.toContain("--legacy");
 });
@@ -1362,7 +1362,7 @@ test("editor-shot refuses an unknown state before it renders anything, naming th
   );
   expect(code).toBe(2);
   expect(JSON.parse(stdout).errors[0].message).toMatch(
-    /^Unknown editor state "dragging"; use default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, prototype, console-editor, play-viewport\./,
+    /^Unknown editor state "dragging"; use default, selected, hover, tooltip, focus, palette, console, toast, animate, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, material, theme-editor, play, settings, keymap, settings-viewport, field-menu, assets, code, prototype, console-editor, play-viewport\./,
   );
   expect(await readdir(dir)).toEqual([]);
 });
