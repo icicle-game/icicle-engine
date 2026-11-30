@@ -622,3 +622,15 @@ test("Search by Shortcut lists the commands on the Shortcut pressed, and Esc goe
   expect((await find("textbox", "Search keymap"))?.states).toContain("focused");
   expect((await keymapRows(settings)).length).toBeGreaterThan(4);
 });
+
+test("Esc clears the Keymap's search, then closes Settings", async () => {
+  const { run, input, settings, find } = await settingsEditor();
+  await run("keymap.open");
+  await input({ kind: "text", text: "undo" });
+  expect((await keymapRows(settings)).map((r) => r.id)).toEqual(["edit.undo"]);
+  await input(key("Escape"));
+  expect((await keymapRows(settings)).length).toBeGreaterThan(4);
+  expect((await find("textbox", "Search keymap"))?.states).toContain("focused");
+  await input(key("Escape"));
+  expect(await settings()).toEqual([]);
+});

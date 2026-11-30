@@ -6,6 +6,7 @@ import {
   type UiDragPayload,
   type UiNode,
 } from "@icicle-engine/ui";
+import { textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { assetLook } from "../icons.ts";
@@ -29,7 +30,7 @@ export function dragPreview(
   copying = false,
 ): UiNode {
   const others = countOf(payload) - 1;
-  const style = { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight };
+  const style = textStyle(t.type.body);
   const name: UiNode = {
     key: "name",
     style: { color: t.color.text.primary, flexShrink: 1, minWidth: 0 },

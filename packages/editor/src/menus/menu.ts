@@ -4,11 +4,11 @@ import {
   type IconName,
   icon,
   type UiNode,
-  type UiPlacement,
   type UiPointerEvent,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandRegistry, CommandSource, EditorCommand } from "../commands/registry.ts";
+import { textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 
 /** A line of a menu: a separator, an Editor Command, or a submenu. */
@@ -79,8 +79,6 @@ export interface MenuSpec {
   readonly entries: readonly MenuEntry[];
   /** A node id, or a point in window logical pixels such as a right-click's. */
   readonly anchor: string | readonly [number, number];
-  readonly placement: UiPlacement;
-  readonly offset: number;
   /** Opened from the keyboard: its first item is highlighted. */
   readonly keyboard: boolean;
   readonly source: Extract<CommandSource, "menu" | "context-menu">;
@@ -113,9 +111,12 @@ interface Level {
   readonly focus: Optional<string>;
 }
 
+/** Where a context menu is asked for, and whether from the keyboard. */
+type ContextPress = Pick<UiPointerEvent, "x" | "y" | "keyboard">;
+
 /** Handlers that open a menu on a button's press. */
 export type MenuButtonHandlers = Required<
-  Pick<UiNode, "onPointerDown" | "onPointerMove" | "onPointerUp">
+  Pick<UiNode, "onClick" | "onPointerDown" | "onPointerMove" | "onPointerUp">
 >;
 
 /** The menus that are open: at most one chain of a menu and its submenus. */
@@ -125,11 +126,13 @@ export interface Menus {
   close(): void;
   /** What is open, as `editor.state.focus.popup` gives it. */
   readonly popup: Nullable<"menu">;
+  /** Opens a context menu where a right click, or Shift+F10 on the focused node, was. */
+  context(entries: readonly MenuEntry[], e: ContextPress): void;
   /**
    * Handlers for a button that opens a menu below it on press: dragging onto an item and releasing
    * there runs it, while a quick click leaves the menu open.
    */
-  button(spec: () => Omit<MenuSpec, "keyboard" | "anchor">): MenuButtonHandlers;
+  button(entries: () => readonly MenuEntry[]): MenuButtonHandlers;
   /** Drops the levels that have faded out; called once a frame. */
   frame(): void;
   /** The open levels' Portals, and those still fading out. */
@@ -222,11 +225,7 @@ export function createMenus(host: MenuHost): Menus {
         l.kind === "command" &&
         (l.command.icon !== undefined || l.command.checked || l.entry.checked),
     );
-    const caption = {
-      family: "ui" as const,
-      size: t.type.caption.fontSize,
-      lineHeight: t.type.caption.lineHeight,
-    };
+    const caption = textStyle(t.type.caption);
     const item = (line: Exclude<Line, { kind: "separator" }>): UiNode => {
       const id = `${menuId(n)}/${line.key}`;
       const on = level.highlight === line.key;
@@ -329,11 +328,7 @@ export function createMenus(host: MenuHost): Menus {
             key: "label",
             text: {
               content: label,
-              style: {
-                family: "ui",
-                size: t.type.body.fontSize,
-                lineHeight: t.type.body.lineHeight,
-              },
+              style: textStyle(t.type.body),
             },
             style: { color, flexGrow: 1, flexShrink: 1, minWidth: 0 },
           },
@@ -393,7 +388,11 @@ export function createMenus(host: MenuHost): Menus {
         layer: "overlay",
         anchor:
           n === 0
-            ? { to: spec.anchor, placement: spec.placement, offset: spec.offset }
+            ? {
+                to: spec.anchor,
+                placement: "bottom-start",
+                offset: typeof spec.anchor === "string" ? t.space[1] : 2,
+              }
             : {
                 to: `${menuId(n - 1)}/${chain?.levels[n - 1]?.highlight}/anchor`,
                 placement: "right-start",
@@ -476,13 +475,23 @@ export function createMenus(host: MenuHost): Menus {
       return chain ? "menu" : null;
     },
 
-    button(spec: () => Omit<MenuSpec, "keyboard" | "anchor">) {
+    context(entries, { x, y, keyboard }) {
+      open({ entries, anchor: [x, y], keyboard: keyboard === true, source: "context-menu" });
+    },
+
+    button(entries) {
+      const below = (anchor: string, keyboard: boolean) =>
+        open({ entries: entries(), anchor, keyboard, source: "menu" });
       return {
+        onClick(e: UiPointerEvent) {
+          // A press has opened it already.
+          if (e.keyboard) below(e.nodeId, true);
+        },
         onPointerDown(e: UiPointerEvent) {
           if (e.button !== 0) return;
           pressed = { x: e.x, y: e.y, at: host.now() };
           // Opened by the pointer: nothing is highlighted until the pointer or a key moves.
-          open({ ...spec(), anchor: e.nodeId, keyboard: false });
+          below(e.nodeId, false);
         },
         onPointerMove(e: UiPointerEvent) {
           const found = pressed && itemAt(host.pick(e.x, e.y));

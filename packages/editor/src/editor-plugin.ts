@@ -821,31 +821,17 @@ export function editorPlugin({
     rebuild();
   };
   /** The Main Menu as the header's button and `menu.open` open it. */
-  const mainMenuSpec = () =>
-    ({
-      entries: mainMenu(languageEntries(), layouts.menu(), projects?.menu()),
-      placement: "bottom-start",
-      offset: 4,
-      source: "menu",
-    }) as const;
-  const mainMenuButton = menus.button(mainMenuSpec);
-  const projectMenuButton = menus.button(
-    () =>
-      ({
-        entries: [
-          {
-            submenu: "recent-projects",
-            title: (m: Messages) => m.menus.recentProjects,
-            items: projects?.menu() ?? [],
-          },
-          "-",
-          ...PROJECT_MENU.map((command) => ({ command })),
-        ],
-        placement: "bottom-start",
-        offset: 4,
-        source: "menu",
-      }) as const,
-  );
+  const mainMenuEntries = () => mainMenu(languageEntries(), layouts.menu(), projects?.menu());
+  const mainMenuButton = menus.button(mainMenuEntries);
+  const projectMenuButton = menus.button(() => [
+    {
+      submenu: "recent-projects",
+      title: (m: Messages) => m.menus.recentProjects,
+      items: projects?.menu() ?? [],
+    },
+    "-",
+    ...PROJECT_MENU.map((command) => ({ command })),
+  ]);
   /** The Host Methods the edited App's Host answers, as its rpc.discover lists them. */
   let hostCan = new Set<string>();
   const readHost = () =>
@@ -1537,7 +1523,13 @@ export function editorPlugin({
     title: (m) => m.commands.menuOpen,
     params: schema.object({ path: schema.optional(schema.array(schema.string())) }),
     run(_ctx, { path }: { path?: Optional<string[]> }) {
-      menus.open({ ...mainMenuSpec(), anchor: MAIN_MENU_BUTTON, keyboard: true, path });
+      menus.open({
+        entries: mainMenuEntries(),
+        anchor: MAIN_MENU_BUTTON,
+        keyboard: true,
+        source: "menu",
+        path,
+      });
     },
   });
   play.register(registry);

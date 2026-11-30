@@ -20,6 +20,7 @@ import {
   type QuickPickSpec,
 } from "../commands/registry.ts";
 import type { ContextKeys } from "../commands/when.ts";
+import { textStyle } from "../controls/controls.ts";
 import { enUS, type Messages } from "../i18n/en-US/index.ts";
 import { rankCommands } from "./rank.ts";
 
@@ -108,15 +109,7 @@ const text = (
   content: string,
   color: UiColor,
 ): Pick<UiNode, "text" | "style"> => ({
-  text: {
-    content,
-    style: {
-      family: token.fontFamily === "mono" ? "mono" : "ui",
-      size: token.fontSize,
-      lineHeight: token.lineHeight,
-      weight: token.fontWeight === "normal" ? 400 : token.fontWeight === "semibold" ? 500 : 600,
-    },
-  },
+  text: { content, style: textStyle(token) },
   style: { color, flexShrink: 0 },
 });
 
@@ -544,11 +537,7 @@ export function createPalette(host: PaletteHost): Palette {
                   textInput: {
                     value: query,
                     placeholder,
-                    style: {
-                      family: "ui",
-                      size: t.type.heading.fontSize,
-                      lineHeight: t.type.heading.lineHeight,
-                    },
+                    style: textStyle(t.type.heading),
                     selectionColor: t.color.selection.focused,
                     onChange(value) {
                       query = value;

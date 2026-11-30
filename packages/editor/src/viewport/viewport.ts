@@ -7,9 +7,7 @@ import {
 } from "@icicle-engine/core";
 import {
   type DesignTokens,
-  elevationStyle,
   type IconName,
-  icon,
   linearColor,
   snapRect,
   type UiColor,
@@ -23,6 +21,7 @@ import {
 import { type AppSession, type Call, STATS_MS } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandRegistry } from "../commands/registry.ts";
+import { type ChromeButton, chromeButton, chromeGroup, textStyle } from "../controls/controls.ts";
 import { groundPoint } from "../dnd/drop-point.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
@@ -79,46 +78,36 @@ const CELL_PRESETS: readonly PresetView[] = ["top", "front", "right"];
 const TOOLS = ["select", "move", "rotate", "scale"] as const;
 export type ViewportTool = (typeof TOOLS)[number];
 type Text = (m: Messages) => string;
-const TOOL_INFO: Readonly<
-  Record<ViewportTool, { icon: IconName; key: string; title: Text; hint: Text }>
-> = {
+const TOOL_INFO: Readonly<Record<ViewportTool, { icon: IconName; title: Text; hint: Text }>> = {
   select: {
     icon: "select",
-    key: "Q",
     title: (m) => m.viewport.toolSelect,
     hint: (m) => m.viewport.toolSelectHint,
   },
   move: {
     icon: "translate",
-    key: "W",
     title: (m) => m.viewport.toolMove,
     hint: (m) => m.viewport.toolMoveHint,
   },
   rotate: {
     icon: "rotate",
-    key: "E",
     title: (m) => m.viewport.toolRotate,
     hint: (m) => m.viewport.toolRotateHint,
   },
   scale: {
     icon: "scale",
-    key: "R",
     title: (m) => m.viewport.toolScale,
     hint: (m) => m.viewport.toolScaleHint,
   },
 };
 
-const VIEWS: Readonly<Record<PresetView, { title: Text; command: Text; key: string }>> = {
-  top: { title: (m) => m.viewport.top, command: (m) => m.viewport.viewTop, key: "Numpad7" },
-  bottom: {
-    title: (m) => m.viewport.bottom,
-    command: (m) => m.viewport.viewBottom,
-    key: "Ctrl+Numpad7",
-  },
-  front: { title: (m) => m.viewport.front, command: (m) => m.viewport.viewFront, key: "Numpad1" },
-  back: { title: (m) => m.viewport.back, command: (m) => m.viewport.viewBack, key: "Ctrl+Numpad1" },
-  right: { title: (m) => m.viewport.right, command: (m) => m.viewport.viewRight, key: "Numpad3" },
-  left: { title: (m) => m.viewport.left, command: (m) => m.viewport.viewLeft, key: "Ctrl+Numpad3" },
+const VIEWS: Readonly<Record<PresetView, { title: Text; command: Text }>> = {
+  top: { title: (m) => m.viewport.top, command: (m) => m.viewport.viewTop },
+  bottom: { title: (m) => m.viewport.bottom, command: (m) => m.viewport.viewBottom },
+  front: { title: (m) => m.viewport.front, command: (m) => m.viewport.viewFront },
+  back: { title: (m) => m.viewport.back, command: (m) => m.viewport.viewBack },
+  right: { title: (m) => m.viewport.right, command: (m) => m.viewport.viewRight },
+  left: { title: (m) => m.viewport.left, command: (m) => m.viewport.viewLeft },
 };
 
 /** Every View Mode of `render.set_view_mode`, in menu order. */
@@ -332,127 +321,9 @@ export function statsPanel(
       key: i,
       text: {
         content,
-        style: { family: "mono", size: t.type.mono.fontSize, lineHeight: t.type.mono.lineHeight },
+        style: textStyle(t.type.mono),
       },
     })),
-  };
-}
-
-/** A floating group of buttons over a Game App's picture. */
-export function chromeGroup(
-  t: DesignTokens,
-  key: string,
-  name: string,
-  children: readonly UiNode[],
-): UiNode {
-  return {
-    key,
-    role: "toolbar",
-    name,
-    interactive: true,
-    style: {
-      flexDirection: "row",
-      alignItems: "center",
-      flexShrink: 0,
-      height: t.size.toolbar,
-      padding: 4,
-      radius: t.radius.md,
-      background: t.color.viewport.chrome,
-      backdropBlur: t.blur.viewportChrome,
-      border: { width: t.stroke.hairline, color: t.color.border.default },
-      ...elevationStyle(t, "low"),
-    },
-    children,
-  };
-}
-
-/** A button of a floating group: an icon, a label or both, and a chevron when it opens a choice. */
-export interface ChromeButton {
-  readonly key: string;
-  readonly name: string;
-  readonly icon?: Optional<IconName>;
-  readonly label?: Optional<string>;
-  /** The label is data, such as a file name, shown as it is. */
-  readonly verbatim?: Optional<boolean>;
-  readonly chevron?: Optional<boolean>;
-  readonly on?: Optional<boolean>;
-  readonly color?: Optional<UiColor>;
-  /** Padding over the default, such as a toggle drawn as one segment with the button after it. */
-  readonly padding?: Optional<readonly [number, number, number, number]>;
-  readonly tooltip: {
-    title: string;
-    description?: Optional<string>;
-    shortcut?: Optional<string>;
-  };
-  readonly onClick: () => void;
-}
-/** A 24 px high button of a floating group. */
-export function chromeButton(t: DesignTokens, spec: ChromeButton): UiNode {
-  const on = spec.on === true;
-  const text = spec.label !== undefined;
-  const color = on
-    ? t.color.accent.base
-    : (spec.color ?? (text ? t.color.text.primary : t.color.text.secondary));
-  return {
-    key: spec.key,
-    role: "button",
-    name: spec.name,
-    ...(spec.on !== undefined && { states: { checked: on } }),
-    tooltip: spec.tooltip,
-    style: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      flexShrink: 0,
-      gap: 4,
-      height: 24,
-      minWidth: 28,
-      padding: spec.padding ?? (text ? [0, 6, 0, 8] : [0, 6]),
-      radius: t.radius.sm,
-      color,
-      ...(on && { background: t.color.state.press }),
-    },
-    variants: {
-      hover: on ? {} : { background: t.color.state.hover, color: t.color.text.primary },
-      press: { background: t.color.state.press },
-    },
-    children: [
-      ...(spec.icon
-        ? [
-            {
-              ...icon(spec.icon, t.size.icon),
-              key: "icon",
-              ...(text && !on && { style: { color: t.color.text.secondary } }),
-            },
-          ]
-        : []),
-      ...(text
-        ? [
-            {
-              key: "label",
-              text: {
-                content: spec.label as string,
-                style: {
-                  family: "ui",
-                  size: t.type.body.fontSize,
-                  lineHeight: t.type.body.lineHeight,
-                },
-                ...(spec.verbatim && { verbatim: true }),
-              },
-            },
-          ]
-        : []),
-      ...(spec.chevron
-        ? [
-            {
-              ...icon("chevron-down", 14),
-              key: "chevron",
-              style: { color: t.color.text.tertiary },
-            },
-          ]
-        : []),
-    ],
-    onClick: spec.onClick,
   };
 }
 
@@ -1241,32 +1112,33 @@ export function createViewport(options: ViewportOptions) {
   const group = (key: string, name: string, children: readonly UiNode[]) =>
     chromeGroup(tokens(), key, name, children);
   const button = (spec: ChromeButton) => chromeButton(tokens(), spec);
+  /** A button that runs the Editor Command `id`. */
+  const commandButton = (
+    ctx: BuildContext,
+    id: string,
+    spec: Omit<ChromeButton, "tooltip" | "onClick">,
+  ) => button({ ...spec, tooltip: ctx.commandTooltip(id), onClick: () => run(id) });
 
-  const shortcut = (id: string) => registry?.get(id)?.keys?.[0];
   const viewTitle = (m: Messages, camera: Optional<EditorCamera>) => {
     const preset = camera && camera.projection === "orthographic" ? presetOf(camera) : undefined;
     if (preset) return VIEWS[preset].title(m);
     return camera?.projection === "orthographic" ? m.viewport.orthographic : m.viewport.perspective;
   };
 
-  function toolsGroup({ msg }: BuildContext, more: boolean): UiNode {
+  function toolsGroup(ctx: BuildContext, more: boolean): UiNode {
+    const { msg } = ctx;
     return group("tools", msg.viewport.groupTools, [
-      ...TOOLS.map((id) => {
-        const info = TOOL_INFO[id];
-        return button({
+      ...TOOLS.map((id) =>
+        commandButton(ctx, `tool.${id}`, {
           key: `tool-${id}`,
-          name: info.title(msg),
-          icon: info.icon,
+          icon: TOOL_INFO[id].icon,
           on: tool === id,
-          tooltip: { title: info.title(msg), description: info.hint(msg), shortcut: info.key },
-          onClick: () => run(`tool.${id}`),
-        });
-      }),
+        }),
+      ),
       ...(more
         ? [
             button({
               key: "more",
-              name: msg.viewport.more,
               icon: "more",
               tooltip: { title: msg.viewport.more },
               onClick: () =>
@@ -1286,83 +1158,64 @@ export function createViewport(options: ViewportOptions) {
     ]);
   }
 
-  function snappingGroup({ msg }: BuildContext): UiNode {
+  function snappingGroup(ctx: BuildContext): UiNode {
+    const { msg } = ctx;
     const local = space === "local";
     return group("snapping", msg.viewport.groupSnapping, [
-      button({
+      commandButton(ctx, "viewport.toggle-space", {
         key: "space",
-        name: msg.viewport.useLocalSpace,
         icon: local ? "space-local" : "space-world",
         label: local ? msg.viewport.local : msg.viewport.world,
-        tooltip: { title: msg.viewport.useLocalSpace, shortcut: shortcut("viewport.toggle-space") },
-        onClick: () => run("viewport.toggle-space"),
       }),
-      button({
+      commandButton(ctx, "viewport.toggle-snap", {
         key: "snap",
         padding: [0, 2, 0, 8],
-        name: msg.viewport.snap,
         icon: "snap",
         on: snap.enabled,
-        tooltip: { title: msg.viewport.snap },
-        onClick: () => run("viewport.toggle-snap"),
       }),
-      button({
+      commandButton(ctx, "viewport.snap-step", {
         key: "snap-step",
         padding: [0, 6, 0, 2],
-        name: msg.viewport.snapStep,
         label: msg.viewport.meters({ value: snap.step }),
         chevron: true,
-        tooltip: { title: msg.viewport.snapStep },
-        onClick: () => run("viewport.snap-step"),
       }),
-      button({
+      commandButton(ctx, "viewport.toggle-angle-snap", {
         key: "angle-snap",
         padding: [0, 2, 0, 8],
-        name: msg.viewport.angleSnap,
         icon: "snap-angle",
         on: angleSnap.enabled,
-        tooltip: { title: msg.viewport.angleSnap },
-        onClick: () => run("viewport.toggle-angle-snap"),
       }),
-      button({
+      commandButton(ctx, "viewport.angle-snap-step", {
         key: "angle-step",
         padding: [0, 6, 0, 2],
-        name: msg.viewport.angleSnapStep,
         label: msg.viewport.degrees({ value: angleSnap.step }),
         chevron: true,
-        tooltip: { title: msg.viewport.angleSnapStep },
-        onClick: () => run("viewport.angle-snap-step"),
       }),
     ]);
   }
 
-  function cameraGroup({ msg }: BuildContext): UiNode {
+  function cameraGroup(ctx: BuildContext): UiNode {
+    const { msg } = ctx;
     return group("camera", msg.viewport.groupCamera, [
-      button({
+      commandButton(ctx, "viewport.view", {
         key: "view",
-        name: msg.viewport.setView,
         label: viewTitle(msg, focusCamera()),
         chevron: true,
-        tooltip: { title: msg.viewport.setView },
-        onClick: () => run("viewport.view"),
       }),
     ]);
   }
 
-  function displayGroup({ msg }: BuildContext): UiNode {
+  function displayGroup(ctx: BuildContext): UiNode {
+    const { msg } = ctx;
     const mode = (cells[focused] as Cell).mode;
     return group("display", msg.viewport.groupDisplay, [
-      button({
+      commandButton(ctx, "viewport.view-mode", {
         key: "view-mode",
-        name: msg.viewport.viewMode,
         label: VIEW_MODES[mode](msg),
         chevron: true,
-        tooltip: { title: msg.viewport.viewMode },
-        onClick: () => run("viewport.view-mode"),
       }),
       button({
         key: "show",
-        name: msg.viewport.show,
         icon: "show-flags",
         chevron: true,
         tooltip: { title: msg.viewport.show },
@@ -1372,13 +1225,10 @@ export function createViewport(options: ViewportOptions) {
             (m) => m.viewport.searchCommands,
           ),
       }),
-      button({
+      commandButton(ctx, "viewport.cells", {
         key: "cells",
-        name: msg.viewport.cells,
         icon: "viewport-cells",
         chevron: true,
-        tooltip: { title: msg.viewport.cells },
-        onClick: () => run("viewport.cells"),
       }),
     ]);
   }
@@ -1413,7 +1263,6 @@ export function createViewport(options: ViewportOptions) {
         marks.map((m) =>
           button({
             key: m.key,
-            name: m.title,
             icon: "warning",
             color: t.color.status.warning,
             tooltip: { title: m.title, description: m.hint },
@@ -1548,7 +1397,6 @@ export function createViewport(options: ViewportOptions) {
             : group("display", msg.viewport.groupDisplay, [
                 button({
                   key: "more",
-                  name: msg.viewport.more,
                   icon: "more",
                   tooltip: { title: msg.viewport.more },
                   onClick: () =>
@@ -1593,11 +1441,7 @@ export function createViewport(options: ViewportOptions) {
                   key: "text",
                   text: {
                     content: msg.viewport.flyHint,
-                    style: {
-                      family: "ui",
-                      size: t.type.caption.fontSize,
-                      lineHeight: t.type.caption.lineHeight,
-                    },
+                    style: textStyle(t.type.caption),
                   },
                 },
               ],
@@ -1994,7 +1838,6 @@ export function createViewport(options: ViewportOptions) {
 
     register(commands: CommandRegistry): void {
       registry = commands;
-      const inViewport = "focusedPanel == 'viewport' && !flying";
       for (const id of TOOLS) {
         const info = TOOL_INFO[id];
         commands.register({
@@ -2002,8 +1845,6 @@ export function createViewport(options: ViewportOptions) {
           title: info.title,
           icon: info.icon,
           description: info.hint,
-          keys: [info.key],
-          when: inViewport,
           checked: () => tool === id,
           run() {
             tool = id;
@@ -2014,8 +1855,6 @@ export function createViewport(options: ViewportOptions) {
       commands.register({
         id: "viewport.toggle-space",
         title: (m) => m.viewport.useLocalSpace,
-        keys: ["X"],
-        when: inViewport,
         checked: () => space === "local",
         run() {
           space = space === "local" ? "world" : "local";
@@ -2115,8 +1954,6 @@ export function createViewport(options: ViewportOptions) {
         commands.register({
           id: `viewport.view-${view}`,
           title: info.command,
-          keys: [info.key],
-          when: inViewport,
           run() {
             setView(view);
           },
@@ -2125,8 +1962,6 @@ export function createViewport(options: ViewportOptions) {
       commands.register({
         id: "viewport.toggle-projection",
         title: (m) => m.viewport.toggleProjection,
-        keys: ["Numpad5"],
-        when: inViewport,
         checked: () => focusCamera()?.projection === "orthographic",
         run() {
           updateFocused((c) => ({
@@ -2138,15 +1973,11 @@ export function createViewport(options: ViewportOptions) {
       commands.register({
         id: "viewport.frame-selection",
         title: (m) => m.viewport.frameSelection,
-        keys: ["F"],
-        when: `${inViewport} && selectionCount > 0`,
         run: () => frameBox(drawn(options.selection().ids)),
       });
       commands.register({
         id: "viewport.frame-all",
         title: (m) => m.viewport.frameAll,
-        keys: ["Shift+F"],
-        when: inViewport,
         run: () => frameBox(app.cache.hierarchy),
       });
       commands.register({

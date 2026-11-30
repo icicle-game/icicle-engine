@@ -248,6 +248,21 @@ test("the ⋯ button opens the Panel's menu on press; dragging onto an item and 
   expect((await find("group", "Assets")).rect.height).toBeGreaterThan(800);
 });
 
+test("a menu button opens its menu from the keyboard, its first item highlighted, below its left edge", async () => {
+  const { input, key, items, nodes, tree, center, pointer } = await menuEditor();
+  const tab = await center("tab", "Assets");
+  await input(pointer("down", tab), pointer("up", tab), key("End"));
+  const more = (await nodes()).find((n) => n.states.includes("focused"));
+  expect(more?.name).toBe("More Actions");
+  await input(key("Enter"));
+  expect((await items(0)).highlighted).toBe("Close Tab");
+  const { x, y, height } = more?.rect ?? { x: 0, y: 0, height: 0 };
+  // Below the button, or above it where the window ends.
+  const menu = tree.findLayout("shell/menu-0");
+  expect(menu?.x).toBe(x);
+  expect([y + height + 4, y - 4 - (menu?.height ?? 0)]).toContain(menu?.y);
+});
+
 test("tabs that do not fit their strip bring a ▾ menu listing the group's Panels, the active one checked", async () => {
   const { run, frames, nodes, input, pointer, items, find } = await menuEditor();
   const moreTabs = async () => (await nodes()).find((n) => n.name === "More Tabs");

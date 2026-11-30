@@ -12,6 +12,7 @@ import type { AssetCatalogue } from "../assets/catalogue.ts";
 import { createThumbnails, thumbnailRef } from "../assets/thumbnails.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
+import { iconButton, textStyle } from "../controls/controls.ts";
 import { type FieldEdit, type Fields, MIXED, type Mixed } from "../fields/fields.ts";
 import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
@@ -395,19 +396,15 @@ export function createInspector(options: InspectorOptions) {
     return {
       ...node,
       onRightClick: (e) =>
-        options.menus.open({
-          entries: [
+        options.menus.context(
+          [
             { command: "inspector.reset-value", args },
             { command: "inspector.copy-value", args },
             { command: "inspector.paste-value", args },
             { command: "inspector.copy-field-path", args },
           ],
-          anchor: [e.x, e.y],
-          placement: "bottom-start",
-          offset: 4,
-          keyboard: e.keyboard === true,
-          source: "context-menu",
-        }),
+          e,
+        ),
     };
   }
 
@@ -555,11 +552,7 @@ export function createInspector(options: InspectorOptions) {
               key: "label",
               text: verbatim({
                 content: f.label,
-                style: {
-                  family: "ui",
-                  size: t.type.body.fontSize,
-                  lineHeight: t.type.body.lineHeight,
-                },
+                style: textStyle(t.type.body),
               }),
             },
           ],
@@ -628,16 +621,6 @@ export function createInspector(options: InspectorOptions) {
       void options.preferences?.writeSetting("inspector", "collapsed", [...collapsed]);
       rebuild();
     };
-    const openMenu = (anchor: string | readonly [number, number], keyboard: boolean) =>
-      menu &&
-      options.menus.open({
-        entries: menu,
-        anchor,
-        placement: "bottom-end",
-        offset: 4,
-        keyboard,
-        source: "context-menu",
-      });
     return {
       key: `card-${id}`,
       style: { flexDirection: "column" },
@@ -654,7 +637,7 @@ export function createInspector(options: InspectorOptions) {
             gap: 4,
             padding: [0, 4],
           },
-          ...(menu && { onRightClick: (e) => openMenu([e.x, e.y], e.keyboard === true) }),
+          ...(menu && { onRightClick: (e) => options.menus.context(menu, e) }),
           children: [
             {
               key: "toggle",
@@ -686,38 +669,20 @@ export function createInspector(options: InspectorOptions) {
                   style: { flexGrow: 1, minWidth: 0, color: t.color.text.primary },
                   text: verbatim({
                     content: title,
-                    style: {
-                      family: "ui",
-                      size: t.type.bodyStrong.fontSize,
-                      lineHeight: t.type.bodyStrong.lineHeight,
-                      weight: 500,
-                    },
+                    style: textStyle(t.type.bodyStrong),
                   }),
                 },
               ],
             },
             ...(menu
               ? [
-                  {
+                  iconButton(t, {
                     key: "more",
-                    role: "button" as const,
-                    name: msg.inspector.componentActions,
+                    icon: "more",
                     tooltip: { title: msg.inspector.componentActions },
-                    style: {
-                      width: 20,
-                      height: 20,
-                      flexShrink: 0,
-                      radius: t.radius.sm,
-                      alignItems: "center" as const,
-                      justifyContent: "center" as const,
-                      color: t.color.text.secondary,
-                    },
-                    variants: {
-                      hover: { background: t.color.state.hover, color: t.color.text.primary },
-                    },
-                    onClick: (e: { nodeId: string }) => openMenu(e.nodeId, false),
-                    children: [{ ...icon("more", t.size.icon), key: "icon" }],
-                  },
+                    size: t.size.controlSm,
+                    ...options.menus.button(() => menu),
+                  }),
                 ]
               : []),
           ],
@@ -739,7 +704,7 @@ export function createInspector(options: InspectorOptions) {
       ),
     );
     const visibility = schemas?.components[VISIBILITY] !== undefined;
-    const body = { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight };
+    const body = textStyle(t.type.body);
     const commit = (text: string) => {
       nameDraft = undefined;
       if (single === undefined || text === single) return;
@@ -805,43 +770,30 @@ export function createInspector(options: InspectorOptions) {
         ...(visibility
           ? [
               {
-                key: "visibility",
-                role: "button" as const,
-                name: msg.inspector.visibility,
+                ...iconButton(t, {
+                  key: "visibility",
+                  icon: hidden === true ? "hidden" : "visible",
+                  tooltip: { title: msg.inspector.visibility },
+                  ...(hidden === true && { color: t.color.text.tertiary }),
+                  onClick() {
+                    const app = options.world();
+                    const mode = hidden === true ? "inherited" : "hidden";
+                    const label = (m: Messages) =>
+                      m.inspector.change({ field: m.inspector.visibility });
+                    // An insert, as an Entity that was never hidden has no Visibility yet.
+                    const ops: WorldOp[] = ids.map((entity) => ({
+                      op: "insert",
+                      entity,
+                      components: { [VISIBILITY]: { mode } },
+                    }));
+                    void app.undo.group(label, async (group) => {
+                      writes++;
+                      await send(app, ops, label, group);
+                      stale = true;
+                    });
+                  },
+                }),
                 states: { checked: hidden === MIXED ? ("mixed" as const) : hidden !== true },
-                tooltip: { title: msg.inspector.visibility },
-                style: {
-                  width: t.size.control,
-                  height: t.size.control,
-                  flexShrink: 0,
-                  radius: t.radius.sm,
-                  alignItems: "center" as const,
-                  justifyContent: "center" as const,
-                  color: hidden === true ? t.color.text.tertiary : t.color.text.secondary,
-                },
-                variants: {
-                  hover: { background: t.color.state.hover, color: t.color.text.primary },
-                },
-                onClick() {
-                  const app = options.world();
-                  const mode = hidden === true ? "inherited" : "hidden";
-                  const label = (m: Messages) =>
-                    m.inspector.change({ field: m.inspector.visibility });
-                  // An insert, as an Entity that was never hidden has no Visibility yet.
-                  const ops: WorldOp[] = ids.map((entity) => ({
-                    op: "insert",
-                    entity,
-                    components: { [VISIBILITY]: { mode } },
-                  }));
-                  void app.undo.group(label, async (group) => {
-                    writes++;
-                    await send(app, ops, label, group);
-                    stale = true;
-                  });
-                },
-                children: [
-                  { ...icon(hidden === true ? "hidden" : "visible", t.size.icon), key: "icon" },
-                ],
               },
             ]
           : []),
@@ -873,12 +825,7 @@ export function createInspector(options: InspectorOptions) {
   function sceneHeader(ctx: BuildContext): UiNode {
     const { t, msg } = ctx;
     const scene = options.sceneName?.(msg);
-    const style = {
-      family: "ui",
-      size: t.type.bodyStrong.fontSize,
-      lineHeight: t.type.bodyStrong.lineHeight,
-      weight: 500,
-    };
+    const style = textStyle(t.type.bodyStrong);
     return {
       key: "inspector-head",
       style: { flexShrink: 0, flexDirection: "column", gap: 2, padding: [4, 12, 8, 12] },
@@ -912,11 +859,7 @@ export function createInspector(options: InspectorOptions) {
           style: { color: t.color.text.tertiary },
           text: {
             content: msg.inspector.noSelection,
-            style: {
-              family: "ui",
-              size: t.type.caption.fontSize,
-              lineHeight: t.type.caption.lineHeight,
-            },
+            style: textStyle(t.type.caption),
           },
         },
       ],
@@ -926,11 +869,7 @@ export function createInspector(options: InspectorOptions) {
   /** A line of caption text, such as why there is nothing to show. */
   function caption(ctx: BuildContext, key: string, content: string, data = false): UiNode {
     const { t } = ctx;
-    const style = {
-      family: "ui",
-      size: t.type.caption.fontSize,
-      lineHeight: t.type.caption.lineHeight,
-    };
+    const style = textStyle(t.type.caption);
     return {
       key,
       style: { color: t.color.text.tertiary, minWidth: 0 },
@@ -974,12 +913,7 @@ export function createInspector(options: InspectorOptions) {
               style: { minWidth: 0, color: t.color.text.primary },
               text: verbatim({
                 content: baseName(path),
-                style: {
-                  family: "ui",
-                  size: t.type.bodyStrong.fontSize,
-                  lineHeight: t.type.bodyStrong.lineHeight,
-                  weight: 500,
-                },
+                style: textStyle(t.type.bodyStrong),
               }),
             },
           ],
@@ -1120,12 +1054,7 @@ export function createInspector(options: InspectorOptions) {
               key: "label",
               text: {
                 content: msg.common.addComponent,
-                style: {
-                  family: "ui",
-                  size: t.type.bodyStrong.fontSize,
-                  lineHeight: t.type.bodyStrong.lineHeight,
-                  weight: 500,
-                },
+                style: textStyle(t.type.bodyStrong),
               },
             },
           ],
@@ -1296,33 +1225,14 @@ export function createInspector(options: InspectorOptions) {
 
     /** The lock on the tab strip: while on, the Inspector stays on the Entities it shows. */
     actions(ctx: BuildContext): readonly UiNode[] {
-      const { t } = ctx;
-      const on = locked !== undefined;
       return [
-        {
+        iconButton(ctx.t, {
           key: "inspector-lock",
-          role: "button",
-          name: ctx.msg.commands.inspectorToggleLock,
-          states: { checked: on },
+          icon: "lock",
           tooltip: ctx.commandTooltip("inspector.toggle-lock"),
-          style: {
-            width: t.size.control,
-            height: t.size.control,
-            radius: t.radius.sm,
-            alignItems: "center",
-            justifyContent: "center",
-            color: on ? t.color.accent.base : t.color.text.secondary,
-            ...(on && { background: t.color.state.press }),
-          },
-          variants: {
-            hover: {
-              background: t.color.state.hover,
-              color: on ? t.color.accent.base : t.color.text.primary,
-            },
-          },
+          on: locked !== undefined,
           onClick: () => void registry?.run("inspector.toggle-lock", undefined, "button", false),
-          children: [{ ...icon("lock", t.size.icon), key: "icon" }],
-        },
+        }),
       ];
     },
 

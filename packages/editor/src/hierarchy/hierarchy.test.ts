@@ -382,8 +382,18 @@ test("an empty scene says so and offers Create Empty Entity, which spawns one th
   const main = await started(
     createApp({ plugins: [InspectionPlugin, TransformPlugin], mode: "edit" }),
   );
-  const { nodes, find, click, rows } = await hierarchyEditor(main);
+  const { nodes, find, click, rows, tree } = await hierarchyEditor(main);
   expect((await nodes()).some((n) => n.name === "No entities in this scene.")).toBe(true);
+  // What does not fit beside the message wraps under it, in the Panel.
+  const panel = tree.findKey("hierarchy-empty");
+  const links = [
+    await find("button", "Create Empty Entity"),
+    await find("button", "Add from Assets…"),
+  ];
+  for (const { rect } of links) {
+    expect(rect.x).toBeGreaterThanOrEqual(panel?.x ?? 0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual((panel?.x ?? 0) + (panel?.width ?? 0));
+  }
   const button = await find("button", "Create Empty Entity");
   expect(button.tooltip?.shortcut).toBe("Ctrl+N");
   await click(button);
@@ -424,6 +434,70 @@ test("F2 renames the Active Entity in its row: Enter writes the Scene Id, which 
   await key("Escape");
   expect(await names()).toEqual(["camera", "room", "left"]);
   expect((await nodes()).some((n) => n.role === "textbox" && n.name === "Scene Id")).toBe(false);
+});
+
+test("leaving the rename field commits its text and leaves the focus where the press put it; an empty name changes nothing", async () => {
+  const { row, click, key, input, names, find, nodes } = await hierarchyEditor(await sceneMain());
+  await click(await row("camera"));
+  await key("F2");
+  await input({ kind: "text", text: "eye" });
+  await click(await find("textbox", "Filter entities"));
+  expect(await names()).toEqual(["eye", "room", "left"]);
+  expect((await find("textbox", "Filter entities")).states).toContain("focused");
+
+  await click(await row("eye"));
+  await key("F2");
+  await key("Backspace");
+  await click(await find("textbox", "Filter entities"));
+  expect(await names()).toEqual(["eye", "room", "left"]);
+  expect((await nodes()).some((n) => n.role === "textbox" && n.name === "Scene Id")).toBe(false);
+});
+
+test("a rename whose row scrolls out of view keeps its text and goes on when it is back", async () => {
+  const main = await sceneMain((app) => {
+    for (let i = 0; i < 80; i++) app.world.spawn([SceneId, `e${i}`], [Transform, {}]);
+  });
+  const { row, click, key, input, find, nodes, tree, names } = await hierarchyEditor(main);
+  await click(await row("camera"));
+  await key("F2");
+  await input({ kind: "text", text: "eye" });
+  const list = tree.findKey("hierarchy-tree");
+  const at = { x: (list?.x ?? 0) + 40, y: (list?.y ?? 0) + 60 };
+  await input({ kind: "wheel", ...at, dy: -60.5 });
+  expect((await nodes()).some((n) => n.name === "Scene Id")).toBe(false);
+  await input({ kind: "wheel", ...at, dy: 60.5 });
+  expect((await find("textbox", "Scene Id")).states).toContain("focused");
+  await key("Enter");
+  expect(await names()).toContain("eye");
+});
+
+test("a rename ends with its Entity: one made again under its name is not being renamed", async () => {
+  const main = await sceneMain();
+  const { row, click, key, input, nodes, settle, run } = await hierarchyEditor(main);
+  const client = createInspectionClient(serveInspection(main));
+  await click(await row("camera"));
+  await key("F2");
+  await input({ kind: "text", text: "eye" });
+  await client.call("world.apply", { ops: [{ op: "despawn", entity: "camera" }] });
+  await settle();
+  await client.call("world.apply", {
+    ops: [{ op: "spawn", sceneId: "camera", components: { "icicle.Transform": {} } }],
+  });
+  await settle();
+  await run("selection.set", { entities: ["camera"] });
+  await settle();
+  expect((await row("camera")).states).toContain("selected");
+  expect((await nodes()).some((n) => n.role === "textbox" && n.name === "Scene Id")).toBe(false);
+});
+
+test("renaming an Entity the filter leaves out clears the filter", async () => {
+  const { row, click, key, names, find, run, settle } = await hierarchyEditor(await sceneMain());
+  await click(await row("camera"));
+  await run("hierarchy.filter", { text: "room" });
+  await settle();
+  expect(await names()).toEqual(["room"]);
+  await key("F2");
+  expect((await find("textbox", "Scene Id")).states).toContain("focused");
 });
 
 test("Ctrl+D duplicates the selected Entities with their subtrees and selects the copies; Delete despawns them; each undoes in one step", async () => {

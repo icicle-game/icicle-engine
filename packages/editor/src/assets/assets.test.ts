@@ -286,12 +286,12 @@ test("clicks select assets as in any list, arrow keys move in the grid, and edit
 test("the view button shows the folder as rows of icon, name and kind, and back as tiles", async () => {
   const { names, items, find, click, run, tree } = await assetsEditor(await projectMain());
   await run("assets.open", { path: "models" });
-  await click(await find("button", "Grid View"));
+  await click(await find("button", "Toggle Grid and List"));
   const [row] = await items();
   expect(row).toMatchObject({ role: "listitem", name: "hero.glb", rect: { height: 24 } });
   expect(tree.findNode(`${row?.id}/icon`)?.icon?.name).toBe("model");
   expect(tree.findNode(`${row?.id}/kind`)?.text?.content).toBe("icicle.gltf");
-  await click(await find("button", "List View"));
+  await click(await find("button", "Toggle Grid and List"));
   expect((await items()).map((n) => n.role)).toEqual(["gridcell"]);
   expect(await names()).toEqual(["hero.glb"]);
 });
@@ -310,6 +310,91 @@ test("F2 renames an asset in its tile through asset.move; an agent renames by ar
   expect((await state()).assetSelection).toEqual(["materials/steel.imaterial"]);
   await run("assets.rename", { path: "materials/red_wall.imaterial", name: "brick.imaterial" });
   expect(await names()).toEqual(["brick.imaterial", "steel.imaterial"]);
+});
+
+test("after a rename the focus is on the tile: Enter on the renamed one, Esc on the one kept; leaving the field commits", async () => {
+  const { names, item, click, key, input, run, find, state } = await assetsEditor(
+    await projectMain(),
+  );
+  await run("assets.open", { path: "materials" });
+  await click(await item("chrome.imaterial"));
+  await key("F2");
+  await input({ kind: "text", text: "steel.imaterial" }, { kind: "key", key: "Enter" });
+  await expect.poll(names).toEqual(["red_wall.imaterial", "steel.imaterial"]);
+  expect((await item("steel.imaterial")).states).toContain("focused");
+
+  await key("F2");
+  await input({ kind: "text", text: "never" }, { kind: "key", key: "Escape" });
+  expect((await item("steel.imaterial")).states).toContain("focused");
+  expect((await state()).focus.panel).toBe("assets");
+
+  await key("F2");
+  await input({ kind: "text", text: "iron.imaterial" });
+  await click(await find("textbox", "Filter assets"));
+  await expect.poll(names).toEqual(["iron.imaterial", "red_wall.imaterial"]);
+  expect((await find("textbox", "Filter assets")).states).toContain("focused");
+});
+
+test("New Folder scrolls to its tile and names it there, clearing a filter that hides it", async () => {
+  const files = Object.fromEntries(
+    Array.from({ length: 120 }, (_, i) => [`a${String(i).padStart(3, "0")}/x.txt`, "x"]),
+  );
+  const { names, find, input, key, nodes, item, state, run } = await assetsEditor(
+    await projectMain(files),
+  );
+  await expect.poll(names).toContain("a000");
+  await run("assets.new-folder");
+  expect((await find("textbox", "File name")).states).toContain("focused");
+  await input({ kind: "text", text: "zoo" }, { kind: "key", key: "Enter" });
+  expect((await item("zoo")).states).toContain("focused");
+
+  await input({ kind: "key", key: "f", code: "KeyF", modifiers: CTRL });
+  await input({ kind: "text", text: "a00" });
+  await run("assets.new-folder");
+  expect((await find("textbox", "File name")).states).toContain("focused");
+  expect((await state()).assetSelection).toEqual(["new-folder"]);
+  await key("Escape");
+  expect((await nodes()).some((n) => n.name === "File name")).toBe(false);
+});
+
+test("F2 on an asset of another folder shows that folder", async () => {
+  const { run, key, find, click, item, names } = await assetsEditor(await projectMain());
+  await run("assets.open", { path: "materials" });
+  await click(await item("chrome.imaterial"));
+  await run("assets.parent-folder");
+  await run("panel.focus.assets");
+  await key("F2");
+  expect(await names()).toContain("red_wall.imaterial");
+  expect((await find("textbox", "File name")).states).toContain("focused");
+});
+
+test("Esc in the filter box clears it and puts the focus on the items", async () => {
+  const { names, run, input, key, state, find } = await assetsEditor(await projectMain());
+  await run("assets.filter");
+  await input({ kind: "text", text: "nothing-like-it" });
+  expect(await names()).toEqual([]);
+  await key("Escape");
+  expect(await names()).toContain("notes.txt");
+  expect((await state()).focus.panel).toBe("assets");
+  expect((await find("grid", "Assets")).states).toContain("focused");
+});
+
+test("PageDown in the list moves a page of rows as tall as the Density makes them", async () => {
+  const files = Object.fromEntries(
+    Array.from({ length: 90 }, (_, i) => [`f${String(i).padStart(2, "0")}.txt`, "x"]),
+  );
+  const { names, item, click, key, run, state, tree } = await assetsEditor(
+    await projectMain(files),
+  );
+  await expect.poll(names).toContain("f00.txt");
+  await run("assets.toggle-view");
+  await run("view.density", { density: "compact" });
+  const first = await item("f00.txt");
+  expect(first.rect.height).toBe(20);
+  await click(first);
+  await key("PageDown");
+  const rows = Math.floor((tree.findKey("assets-items")?.height ?? 0) / 20) - 1;
+  expect((await state()).assetSelection).toEqual([`f${String(rows).padStart(2, "0")}.txt`]);
 });
 
 test("Ctrl+D duplicates the selected files beside them under a free name, and selects the copies", async () => {

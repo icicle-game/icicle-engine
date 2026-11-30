@@ -14,6 +14,7 @@ import {
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandOutcome, EditorServices, Toast } from "../commands/registry.ts";
+import { iconButton, textStyle } from "../controls/controls.ts";
 import type { FieldEdit, Fields } from "../fields/fields.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { modal } from "../menus/overlays.ts";
@@ -163,12 +164,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
         key: "text",
         text: {
           content: text,
-          style: {
-            family: "ui",
-            size: t.type.heading.fontSize,
-            lineHeight: t.type.heading.lineHeight,
-            weight: 600,
-          },
+          style: textStyle(t.type.heading),
         },
         style: { flexGrow: 1, color: t.color.text.primary },
       },
@@ -179,11 +175,27 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
     key,
     text: {
       content: text,
-      style: { family: "ui", size: t.type.caption.fontSize, lineHeight: t.type.caption.lineHeight },
+      style: textStyle(t.type.caption),
       wrap: "word",
     },
     style: { color },
   });
+  /** Takes the override of `token` away. */
+  const removeButton = ({ t, msg }: BuildContext, token: ColorTokenName): UiNode => {
+    const button = iconButton(t, {
+      key: "remove",
+      icon: "close",
+      tooltip: { title: msg.themeEditor.removeOverride },
+      color: t.color.text.tertiary,
+      size: t.size.controlSm,
+      onClick: () =>
+        update((x) => {
+          const { [token]: _, ...rest } = x.overrides;
+          return { ...x, overrides: rest };
+        }),
+    });
+    return { ...button, style: { ...button.style, margin: [0, t.size.pad.panel - 4, 0, 0] } };
+  };
   const actionButton = (
     ctx: BuildContext,
     key: string,
@@ -219,12 +231,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
           key: "label",
           text: {
             content: label,
-            style: {
-              family: "ui",
-              size: t.type.bodyStrong.fontSize,
-              lineHeight: t.type.bodyStrong.lineHeight,
-              weight: 500,
-            },
+            style: textStyle(t.type.bodyStrong),
           },
         },
       ],
@@ -263,12 +270,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
             key: "label",
             text: {
               content: label,
-              style: {
-                family: "ui",
-                size: t.type.body.fontSize,
-                lineHeight: t.type.body.lineHeight,
-                ...(on && { weight: 500 }),
-              },
+              style: textStyle(on ? t.type.bodyStrong : t.type.body),
             },
           },
         ],
@@ -287,7 +289,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
           key: "label",
           text: {
             content: msg.themeEditor.mode,
-            style: { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight },
+            style: textStyle(t.type.body),
           },
           style: { width: LABEL_WIDTH, flexShrink: 0, color: t.color.text.secondary },
         },
@@ -324,11 +326,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
       (a, b) => Number(a.pass) - Number(b.pass) || a.ratio / a.floor - b.ratio / b.floor,
     );
     const failing = checks.filter((c) => !c.pass).length;
-    const tokenStyle = {
-      family: "mono",
-      size: t.type.caption.fontSize,
-      lineHeight: t.type.caption.lineHeight,
-    } as const;
+    const tokenStyle = { ...textStyle(t.type.caption), family: "mono" } as const;
     const overrides = Object.entries(d.overrides) as [ColorTokenName, UiColor][];
     const dirty = unsaved();
     return {
@@ -463,30 +461,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
                           }),
                         ],
                       },
-                      {
-                        ...icon("close", t.size.iconSm),
-                        key: "remove",
-                        role: "button",
-                        name: msg.themeEditor.removeOverride,
-                        tooltip: { title: msg.themeEditor.removeOverride },
-                        hitSlop: 2,
-                        style: {
-                          width: 20,
-                          height: 20,
-                          flexShrink: 0,
-                          margin: [0, t.size.pad.panel - 4, 0, 0],
-                          radius: t.radius.sm,
-                          color: t.color.text.tertiary,
-                        },
-                        variants: {
-                          hover: { color: t.color.text.primary, background: t.color.state.hover },
-                        },
-                        onClick: () =>
-                          update((x) => {
-                            const { [token]: _, ...rest } = x.overrides;
-                            return { ...x, overrides: rest };
-                          }),
-                      },
+                      removeButton(ctx, token),
                     ],
                   }),
                 )),
@@ -641,12 +616,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
               key: "title",
               text: {
                 content: title,
-                style: {
-                  family: "ui",
-                  size: t.type.title.fontSize,
-                  lineHeight: t.type.title.lineHeight,
-                  weight: 600,
-                },
+                style: textStyle(t.type.title),
               },
               style: { color: t.color.text.primary },
             },
@@ -654,11 +624,7 @@ export function createThemeEditor(host: ThemeEditorHost): ThemeEditor {
               key: "body",
               text: {
                 content: msg.themeEditor.deleteBody({ path: host.path() ?? d.id }),
-                style: {
-                  family: "ui",
-                  size: t.type.body.fontSize,
-                  lineHeight: t.type.body.lineHeight,
-                },
+                style: textStyle(t.type.body),
               },
               style: { color: t.color.text.secondary },
             },

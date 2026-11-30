@@ -1,6 +1,7 @@
 import {
   InputModifier,
   type JsonValue,
+  type Nullable,
   type Optional,
   parseToml,
   type SchemaValue,
@@ -8,7 +9,6 @@ import {
   tomlText,
 } from "@icicle-engine/core";
 import {
-  composite,
   icon,
   type UiDrop,
   type UiNode,
@@ -19,6 +19,9 @@ import {
 import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
+import { commandLink, emptyState, iconButton, rowHover, textStyle } from "../controls/controls.ts";
+import { createFilter } from "../controls/filter.ts";
+import { createList } from "../controls/list.ts";
 import { assetsOf, assetsPayload, filesOf } from "../dnd/payloads.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
@@ -27,7 +30,6 @@ import { assetLook } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { EDITED_APP } from "../panels.ts";
 import { baseName, fileOf, folderOf } from "../paths.ts";
-import { createListSelection } from "../selection/list.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import type { AssetCatalogue } from "./catalogue.ts";
 import { type AssetEntry, entriesIn } from "./entries.ts";
@@ -36,8 +38,7 @@ import { createThumbnails, thumbnailRef } from "./thumbnails.ts";
 const PANEL = "assets";
 const ITEMS = "assets-items";
 const FILTER = "assets-filter";
-const RENAME = "assets-rename";
-const { Control: CTRL, Alt: ALT } = InputModifier;
+const { Control: CTRL } = InputModifier;
 /** Space between tiles, both ways. */
 const GAP = 8;
 
@@ -71,7 +72,7 @@ export interface AssetBrowser {
   reset(): void;
   /** Reads the folder shown, the view and the Thumbnail size the Project kept. */
   load(): Promise<void>;
-  /** Once a frame, after the UI is laid out: focuses the field or item asked for. */
+  /** Once a frame: scrolls to and focuses what was asked for. */
   frame(): void;
   register(commands: CommandRegistry): void;
 }
@@ -105,16 +106,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   let folder = "";
   const back: string[] = [];
   const forward: string[] = [];
-  let text = "";
   let view: "grid" | "list" = "grid";
   let thumb = THUMB.min;
   let selection: Selection = NO_SELECTION;
-  let renaming: Optional<string>;
-  let focusRename = false;
-  let focusFilter = false;
   const thumbnails = createThumbnails(options.main, assets, rebuild);
 
-  const entries = (): AssetEntry[] => entriesIn(assets, folder, text, made);
+  const entries = (): AssetEntry[] => entriesIn(assets, folder, filter.text, made);
   const isFolder = (path: string) =>
     path === "" || made.includes(path) || assets.paths.some((p) => p.startsWith(`${path}/`));
   const taken = (path: string) => assets.paths.includes(path) || isFolder(path);
@@ -142,10 +139,31 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     options.changed?.(next);
     rebuild();
   }
-  const list = createListSelection<string>({
+  const list = createList<string>({
+    panel: PANEL,
+    key: ITEMS,
     rows: () => entries().map((e) => e.path),
     get: () => selection,
     set: select,
+    surface,
+    rebuild,
+    requestFrame,
+    activate: (path) => run("assets.open", { path }),
+    menus: options.menus,
+    menu,
+    rename: {
+      label: (m) => m.assets.fileName,
+      name: baseName,
+      commit: (path, name) => void registry?.run("assets.rename", { path, name }, "button", false),
+    },
+  });
+  const filter = createFilter({
+    panel: PANEL,
+    key: FILTER,
+    name: (m) => m.assets.filter,
+    surface,
+    rebuild,
+    focusList: () => list.focus(),
   });
   const run = (id: string, args?: JsonValue) => void registry?.run(id, args, "button", true);
 
@@ -159,19 +177,11 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     rebuild();
   }
 
+  /** Renames `path` in its tile, in the folder it is in and past a filter that hides it. */
   function startRename(path: string) {
-    renaming = path;
-    focusRename = true;
-    rebuild();
-    requestFrame();
-  }
-  function endRename(name: Optional<string>) {
-    const was = renaming;
-    if (was === undefined) return;
-    renaming = undefined;
-    if (name !== undefined && name !== "" && name !== baseName(was))
-      void registry?.run("assets.rename", { path: was, name }, "button", false);
-    rebuild();
+    go(folderOf(path));
+    if (!entries().some((e) => e.path === path)) filter.text = "";
+    list.startRename(path);
   }
 
   /** The Asset each of `chosen` drags as, with its kind: a model as its Scene. */
@@ -182,7 +192,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     return assetsPayload({ paths: placed.map((p) => p.path), kinds: placed.map((p) => p.kind) });
   }
 
-  function menu(entry: Optional<AssetEntry>): MenuEntry[] {
+  function menu(path: Nullable<string>): MenuEntry[] {
     const make: MenuEntry[] = [
       { command: "assets.new-folder" },
       {
@@ -191,12 +201,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         items: [{ command: "assets.new-material" }, { command: "assets.new-scene" }],
       },
     ];
-    if (!entry) return [{ command: "assets.import" }, ...make, "-", { command: "assets.reveal" }];
-    const placed = entry.folder ? undefined : assets.assetOf(entry.path);
+    if (path === null)
+      return [{ command: "assets.import" }, ...make, "-", { command: "assets.reveal" }];
+    const placed = isFolder(path) ? undefined : assets.assetOf(path);
     return [
-      { command: "assets.open", args: { path: entry.path } },
+      { command: "assets.open", args: { path } },
       ...(placed ? [{ command: "assets.place", args: { path: placed.path } }] : []),
-      { command: "assets.reveal", args: { path: entry.path } },
+      { command: "assets.reveal", args: { path } },
       "-",
       { command: "assets.rename" },
       { command: "assets.duplicate" },
@@ -207,55 +218,6 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       ...make,
     ];
   }
-  const openMenu = (
-    entries: MenuEntry[],
-    p: { x: number; y: number; keyboard?: Optional<boolean> },
-  ) =>
-    options.menus.open({
-      entries,
-      anchor: [p.x, p.y],
-      placement: "bottom-start",
-      offset: 2,
-      keyboard: p.keyboard === true,
-      source: "context-menu",
-    });
-
-  const caption = ({ t }: BuildContext) => ({
-    family: "ui",
-    size: t.type.caption.fontSize,
-    lineHeight: t.type.caption.lineHeight,
-  });
-  const body = ({ t }: BuildContext) => ({
-    family: "ui",
-    size: t.type.body.fontSize,
-    lineHeight: t.type.body.lineHeight,
-  });
-
-  function renameBox(ctx: BuildContext, e: AssetEntry, center: boolean): UiNode {
-    const { t, msg } = ctx;
-    return {
-      key: RENAME,
-      role: "textbox",
-      name: msg.assets.fileName,
-      textInput: {
-        value: e.name,
-        selectionColor: t.color.selection.focused,
-        style: center ? caption(ctx) : body(ctx),
-        onSubmit: (value) => endRename(value),
-      },
-      style: {
-        ...(center ? { width: "100%" } : { flexGrow: 1 }),
-        minWidth: 0,
-        padding: [0, 4],
-        radius: t.radius.sm,
-        background: t.color.surface.input,
-        border: { width: t.stroke.hairline, color: t.color.focus.ring },
-        color: t.color.text.primary,
-      },
-      onBlur: () => endRename(undefined),
-    };
-  }
-
   /** The files `paths` drag: a sub-Asset as the file it is in, each once. */
   const filesIn = (paths: readonly string[]) => [...new Set(paths.map(fileOf))];
 
@@ -293,47 +255,20 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   }
 
   /** What every tile and row shares: its selection, pointer handlers, menu and drag. */
-  function item(ctx: BuildContext, e: AssetEntry, focused: boolean, node: UiNode): UiNode {
-    const { t } = ctx;
-    const selected = selection.ids.includes(e.path);
+  function item({ t }: BuildContext, e: AssetEntry, node: UiNode): UiNode {
     const target = e.folder && dropOn(e.path);
-    const background = target
-      ? t.color.accent.muted
-      : selected
-        ? focused
-          ? t.color.selection.focused
-          : t.color.selection.unfocused
-        : undefined;
-    return {
+    const background = target ? t.color.accent.muted : list.background(t, e.path);
+    return list.row(e.path, {
       ...node,
       key: `asset:${e.path}`,
       name: e.name,
-      states: { selected },
       style: {
         ...node.style,
         radius: t.radius.sm,
         background,
         ...(target && { border: { width: t.stroke.hairline, color: t.color.accent.base } }),
       },
-      variants: {
-        hover: {
-          background: background ? composite(t.color.state.hover, background) : t.color.state.hover,
-        },
-      },
-      onPointerDown(p) {
-        if (p.button === 0) list.press(e.path, p.modifiers);
-      },
-      onClick(p) {
-        list.release(e.path, false);
-        if (p.clickCount === 2) run("assets.open", { path: e.path });
-      },
-      onRightClick(p) {
-        if (!selected) {
-          list.press(e.path, 0);
-          list.release(e.path, false);
-        }
-        openMenu(menu(e), p);
-      },
+      variants: rowHover(t, background),
       ...(e.folder && { drop: folderDrop(e.path) }),
       drag: {
         payload() {
@@ -344,17 +279,17 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           return dragged([e]);
         },
       },
-    };
+    });
   }
 
-  function tile(ctx: BuildContext, e: AssetEntry, focused: boolean): UiNode {
+  function tile(ctx: BuildContext, e: AssetEntry): UiNode {
     const { t } = ctx;
     const look = e.folder ? { icon: "folder" as const, stripe: undefined } : assetLook(e.kind);
     const ref = e.folder ? undefined : thumbnailRef(e.kind, e.path);
     const image = ref === undefined ? undefined : thumbnails.get(ref);
     const selected = selection.ids.includes(e.path);
     const label = e.folder ? e.name : split(e.name)[0];
-    return item(ctx, e, focused, {
+    return item(ctx, e, {
       role: "gridcell",
       style: { flexDirection: "column", alignItems: "center", gap: 4, padding: [4, 0, 2, 0] },
       children: [
@@ -397,32 +332,30 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
                 ]),
           ],
         },
-        renaming === e.path
-          ? renameBox(ctx, e, true)
-          : {
-              key: "name",
-              style: {
-                width: "100%",
-                padding: [0, 2],
-                color: selected ? t.color.text.primary : t.color.text.secondary,
-              },
-              text: verbatim({
-                content: label,
-                style: caption(ctx),
-                align: "center",
-                overflow: "ellipsis-middle",
-                maxLines: 1,
-              }),
-            },
+        list.renameBox(ctx, e.path, "caption", { width: "100%" }) ?? {
+          key: "name",
+          style: {
+            width: "100%",
+            padding: [0, 2],
+            color: selected ? t.color.text.primary : t.color.text.secondary,
+          },
+          text: verbatim({
+            content: label,
+            style: textStyle(t.type.caption),
+            align: "center",
+            overflow: "ellipsis-middle",
+            maxLines: 1,
+          }),
+        },
       ],
     });
   }
 
-  function row(ctx: BuildContext, e: AssetEntry, focused: boolean): UiNode {
+  function row(ctx: BuildContext, e: AssetEntry): UiNode {
     const { t } = ctx;
     const look = e.folder ? { icon: "folder" as const } : assetLook(e.kind);
     const selected = selection.ids.includes(e.path);
-    return item(ctx, e, focused, {
+    return item(ctx, e, {
       role: "listitem",
       style: { flexDirection: "row", alignItems: "center", gap: 8, padding: [0, 8] },
       children: [
@@ -434,57 +367,21 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             color: selected ? t.color.text.primary : t.color.text.secondary,
           },
         },
-        renaming === e.path
-          ? renameBox(ctx, e, false)
-          : {
-              key: "name",
-              style: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: t.color.text.primary },
-              text: verbatim({ content: e.name, style: body(ctx), maxLines: 1 }),
-            },
+        list.renameBox(ctx, e.path, "body", { flexGrow: 1 }) ?? {
+          key: "name",
+          style: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: t.color.text.primary },
+          text: verbatim({ content: e.name, style: textStyle(ctx.t.type.body), maxLines: 1 }),
+        },
         {
           key: "kind",
           style: { flexShrink: 0, color: t.color.text.tertiary },
-          text: verbatim({ content: e.kind, style: caption(ctx) }),
+          text: verbatim({ content: e.kind, style: textStyle(t.type.caption) }),
         },
       ],
     });
   }
 
   const cellWidth = () => thumb + 24;
-  /** The tiles in a row of the grid as last laid out. */
-  function columns(): number {
-    const width = surface()?.tree.findKey(ITEMS)?.width ?? 0;
-    return Math.max(1, Math.floor((width + GAP) / (cellWidth() + GAP)));
-  }
-
-  /** Arrow keys move in the grid or the list; Home, End, the page keys and Space as in any list. */
-  function key(e: { readonly key: string; readonly modifiers: number; stop(): void }): void {
-    const s = surface();
-    const focused = s?.state.focusedId;
-    const at = focused == null ? undefined : s?.tree.virtualIndexOf(focused);
-    if (!s || at === undefined || e.modifiers & ALT) return;
-    const grid = view === "grid";
-    const across = e.key === "ArrowLeft" || e.key === "ArrowRight";
-    const down = e.key === "ArrowUp" || e.key === "ArrowDown";
-    if (across && !grid) return;
-    // In the grid, Left and Right step one tile and Up and Down a row, as list moves by one and a page.
-    const moved = grid
-      ? ({
-          ArrowLeft: "ArrowUp",
-          ArrowRight: "ArrowDown",
-          ArrowUp: "PageUp",
-          ArrowDown: "PageDown",
-        }[e.key] ?? e.key)
-      : e.key;
-    const box = s.tree.findKey(ITEMS);
-    const rows = Math.max(1, Math.floor((box?.height ?? 0) / (grid ? thumb + 26 + GAP : 24)) - 1);
-    const page = grid ? (down ? columns() : rows * columns()) : rows;
-    const to = list.key({ key: moved, modifiers: e.modifiers }, at, page);
-    if (to === undefined) return;
-    s.focusIndex(box?.id ?? "", to);
-    e.stop();
-  }
-
   function crumbs(ctx: BuildContext): UiNode {
     const { t, msg } = ctx;
     const parts = folder === "" ? [] : folder.split("/");
@@ -503,7 +400,12 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       children: [
         {
           key: "label",
-          text: { content: label, style: body(ctx), maxLines: 1, verbatim: key !== "root" },
+          text: {
+            content: label,
+            style: textStyle(ctx.t.type.body),
+            maxLines: 1,
+            verbatim: key !== "root",
+          },
         },
       ],
       onClick: () => go(to),
@@ -534,7 +436,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   }
 
   function toolbar(ctx: BuildContext): UiNode {
-    const { t, msg } = ctx;
+    const { t } = ctx;
     return {
       key: "assets-toolbar",
       style: {
@@ -548,151 +450,54 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       children: [
         crumbs(ctx),
         { key: "space", style: { flexGrow: 1 } },
-        {
-          key: "filter-box",
-          style: {
-            width: 200,
-            flexShrink: 1,
-            minWidth: 60,
-            height: t.size.control,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            padding: [0, 8, 0, 6],
-            radius: t.radius.sm,
-            background: t.color.surface.input,
-            border: { width: t.stroke.hairline, color: t.color.border.default },
-          },
-          children: [
-            {
-              ...icon("search", t.size.iconSm),
-              key: "icon",
-              style: { flexShrink: 0, color: t.color.text.tertiary },
-            },
-            {
-              key: FILTER,
-              role: "textbox",
-              name: msg.assets.filter,
-              textInput: {
-                value: text,
-                placeholder: msg.assets.filter,
-                style: body(ctx),
-                onChange(value) {
-                  text = value;
-                  rebuild();
-                },
-              },
-              style: { flexGrow: 1, minWidth: 0, color: t.color.text.primary },
-            },
-          ],
-        },
+        filter.node(ctx, { width: 200, flexGrow: 0 }),
       ],
     };
   }
 
-  /** A link of the empty folder that runs `id`, shown only while the Host has `methods`. */
-  function link(
-    ctx: BuildContext,
-    id: string,
-    title: string,
-    methods: readonly string[],
-  ): UiNode[] {
-    const { t } = ctx;
-    if (!methods.every(can)) return [];
-    return [
-      {
-        key: id,
-        role: "button",
-        name: title,
-        tooltip: ctx.commandTooltip(id),
-        style: {
-          padding: [0, 2],
-          radius: t.radius.sm,
-          color: t.color.accent.base,
-          cursor: "pointer",
-        },
-        variants: { hover: { color: t.color.text.primary } },
-        text: { content: title, style: body(ctx) },
-        onClick: () => run(id),
-      },
-    ];
-  }
-
-  /** The folder's empty state; an empty folder, not a filter that matches nothing, offers links. */
-  function empty(ctx: BuildContext, message: string, links: boolean): UiNode {
-    const { t, msg } = ctx;
-    return {
-      key: "assets-empty",
-      style: {
-        flexGrow: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        padding: t.size.pad.panel,
-        color: t.color.text.tertiary,
-      },
-      onRightClick: (p) => openMenu(menu(undefined), p),
-      children: [
-        { key: "message", text: { content: message, style: body(ctx) } },
-        ...(links
-          ? [
-              {
-                key: "links",
-                style: { flexDirection: "row" as const, alignItems: "center" as const, gap: 12 },
-                children: [
-                  ...link(ctx, "assets.import", msg.assets.import, [
-                    "host.import_files",
-                    "host.pick_files",
-                  ]),
-                  ...link(ctx, "assets.reveal", msg.assets.reveal, ["host.reveal"]),
-                ],
-              },
-            ]
-          : []),
-      ],
-    };
-  }
+  /** The link of an empty folder that runs `id`, while the Host has `methods`. */
+  const link = (ctx: BuildContext, id: string, title: string, methods: readonly string[]) =>
+    methods.every(can) ? [commandLink(ctx, id, run, title)] : [];
 
   const browser: AssetBrowser = {
     build(ctx: BuildContext): UiNode {
       const { t, msg } = ctx;
       const shown = entries();
-      const s = surface();
-      const focused = s !== undefined && s.focusedPanel() === PANEL;
-      const grid = view === "grid";
+      const filtered = filter.text.trim() !== "";
+      const links = () => [
+        ...link(ctx, "assets.import", msg.assets.import, ["host.import_files", "host.pick_files"]),
+        ...link(ctx, "assets.reveal", msg.assets.reveal, ["host.reveal"]),
+      ];
       const items: UiNode =
         shown.length === 0
-          ? text.trim() === ""
-            ? empty(ctx, msg.assets.empty, true)
-            : empty(ctx, msg.assets.noMatches, false)
-          : {
-              ...(grid
+          ? {
+              ...emptyState(
+                ctx,
+                "assets-empty",
+                filtered ? msg.assets.noMatches : msg.assets.empty,
+                { actions: filtered ? [] : links() },
+              ),
+              onRightClick: (p) => list.openMenu(null, p),
+            }
+          : list.node({
+              ...(view === "grid"
                 ? virtualGrid({
                     key: ITEMS,
                     count: shown.length,
                     cellWidth: cellWidth(),
                     cellHeight: thumb + 26,
                     gap: GAP,
-                    cell: (i) => tile(ctx, shown[i] as AssetEntry, focused),
+                    cell: (i) => tile(ctx, shown[i] as AssetEntry),
                     style: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
                   })
                 : virtualList({
                     key: ITEMS,
                     count: shown.length,
                     rowHeight: t.size.row,
-                    row: (i) => row(ctx, shown[i] as AssetEntry, focused),
+                    row: (i) => row(ctx, shown[i] as AssetEntry),
                     style: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
                   })),
               name: msg.panels.assets,
-              focusable: true,
-              defaultFocus: true,
-              onKeyDown: key,
-              onPointerDown(p) {
-                if (p.targetId === p.nodeId && p.button === 0) list.press(null, p.modifiers);
-              },
-              onRightClick(p) {
-                if (p.targetId === p.nodeId) openMenu(menu(undefined), p);
-              },
               onWheel(w) {
                 if (!(w.modifiers & CTRL) || w.dy === 0) return;
                 w.stop();
@@ -701,7 +506,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
                 save();
                 rebuild();
               },
-            };
+            });
       return {
         key: PANEL,
         style: { position: "relative", flexGrow: 1, flexDirection: "column", minHeight: 0 },
@@ -717,30 +522,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     },
 
     actions(ctx: BuildContext): readonly UiNode[] {
-      const { t, msg } = ctx;
       return [
-        {
+        iconButton(ctx.t, {
           key: "assets-view",
-          role: "button",
-          name: view === "grid" ? msg.assets.gridView : msg.assets.listView,
+          icon: view === "grid" ? "view-grid" : "view-list",
           tooltip: ctx.commandTooltip("assets.toggle-view"),
-          style: {
-            width: t.size.control,
-            height: t.size.control,
-            radius: t.radius.sm,
-            alignItems: "center",
-            justifyContent: "center",
-            color: t.color.text.secondary,
-          },
-          variants: {
-            hover: { background: t.color.state.hover, color: t.color.text.primary },
-            press: { background: t.color.state.press, color: t.color.text.primary },
-          },
-          children: [
-            { ...icon(view === "grid" ? "view-grid" : "view-list", t.size.icon), key: "icon" },
-          ],
           onClick: () => run("assets.toggle-view"),
-        },
+        }),
       ];
     },
 
@@ -754,7 +542,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       thumb = THUMB.min;
       back.length = 0;
       forward.length = 0;
-      text = "";
+      filter.text = "";
       selection = NO_SELECTION;
       rebuild();
     },
@@ -775,24 +563,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       rebuild();
     },
 
-    frame(): void {
-      const s = surface();
-      if (!s) return;
-      if (focusFilter) {
-        const box = s.tree.findKey(FILTER);
-        if (box) {
-          s.focus(box.id);
-          focusFilter = false;
-        }
-      }
-      if (focusRename) {
-        const field = s.tree.findKey(RENAME);
-        if (field) {
-          s.focus(field.id);
-          focusRename = false;
-        } else requestFrame();
-      }
-    },
+    frame: () => list.frame(),
 
     register(commands: CommandRegistry): void {
       registry = commands;
@@ -823,7 +594,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           const path = args.path ?? selection.active;
           if (path === undefined || path === null) return;
           if (isFolder(path)) {
-            text = "";
+            filter.text = "";
             go(path);
             return;
           }
@@ -873,11 +644,8 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         icon: "filter",
         params: filterArgs,
         async run(ctx, args: SchemaValue<typeof filterArgs>) {
-          if (args.text !== undefined) text = args.text;
-          await commands.run("panel.focus.assets", undefined, ctx.source, false);
-          focusFilter = true;
-          rebuild();
-          requestFrame();
+          if (args.text !== undefined) filter.text = args.text;
+          await filter.focus(commands, ctx.source);
         },
       });
       commands.register({
@@ -906,11 +674,14 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         async run(ctx, { path, name }: SchemaValue<typeof renameArgs>) {
           if (name.includes("/")) throw new Error(`"${name}" is a file name, without folders.`);
           const to = join(folderOf(path), name);
+          const held = list.focused === path;
           if (made.includes(path)) made = made.map((m) => (m === path ? to : m));
           else await ctx.call(EDITED_APP, "asset.move", { from: path, to });
           const swap = (id: string) => (id === path ? to : id);
           select(selectionOf(selection.ids.map(swap), selection.active && swap(selection.active)));
-          return after({ path: to });
+          await assets.relist();
+          if (held) list.focus(to);
+          return { path: to };
         },
       });
       commands.register({
@@ -1115,7 +886,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             await commands.run("assets.open", { path }, ctx.source, ctx.interactive);
             return;
           }
-          text = "";
+          filter.text = "";
           go(folderOf(path));
           select(selectionOf([path]));
           await commands.run("panel.focus.assets", undefined, ctx.source, false);

@@ -1,6 +1,7 @@
 import type { Optional } from "@icicle-engine/core";
 import type { IconName, UiNode } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
+import { emptyState } from "./controls/controls.ts";
 import type { PanelHome } from "./dock/model.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import type { EditorState } from "./protocol.ts";
@@ -118,25 +119,5 @@ export const PANELS: readonly PanelSpec[] = [
 ];
 
 /** What a Panel shows before it is built: one quiet line in its middle. */
-export const placeholder = ({ t, msg }: BuildContext): UiNode => ({
-  key: "placeholder",
-  style: {
-    flexGrow: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    color: t.color.text.tertiary,
-    padding: t.size.pad.panel,
-  },
-  children: [
-    {
-      text: {
-        content: msg.dock.notBuilt,
-        style: {
-          family: "ui",
-          size: t.type.body.fontSize,
-          lineHeight: t.type.body.lineHeight,
-        },
-      },
-    },
-  ],
-});
+export const placeholder = (ctx: BuildContext): UiNode =>
+  emptyState(ctx, "placeholder", ctx.msg.dock.notBuilt);

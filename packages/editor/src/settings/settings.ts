@@ -14,6 +14,7 @@ import {
 import type { BuildContext } from "../build-context.ts";
 import { keymapConflicts, parseChord } from "../commands/keymap.ts";
 import type { CommandRegistry, EditorCommand } from "../commands/registry.ts";
+import { filterBox, iconButton, textStyle } from "../controls/controls.ts";
 import { createFields } from "../fields/fields.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
@@ -125,15 +126,9 @@ const CARD = { width: 168, preview: 76 };
 
 type TypeToken = DesignTokens["type"]["body"];
 
-const WEIGHTS = { normal: 400, semibold: 500, bold: 600 } as const;
 const textOf = (token: TypeToken, content: string): UiText => ({
   content,
-  style: {
-    family: token.fontFamily === "mono" ? "mono" : "ui",
-    size: token.fontSize,
-    lineHeight: token.lineHeight,
-    weight: WEIGHTS[token.fontWeight as keyof typeof WEIGHTS] ?? 400,
-  },
+  style: textStyle(token),
 });
 
 /** Each Theme's tokens for its card, derived once per definition. */
@@ -162,10 +157,12 @@ export function createSettings(host: SettingsHost): Settings {
     open = false;
     host.rebuild();
   };
-  /** Esc stops recording, drops a conflict or ends the Shortcut search first, then closes. */
+  /** Esc stops recording, drops a conflict, or clears or ends the search first, then closes. */
   const cancel = () => {
-    if (recording === undefined && pending === undefined && !byKeys) return close();
+    const searching = byKeys || (page === "keymap" && query !== "");
+    if (recording === undefined && pending === undefined && !searching) return close();
     if (recording === undefined && pending === undefined) {
+      if (!byKeys) query = "";
       byKeys = false;
       pressedKeys = undefined;
       focusSearch = true;
@@ -556,23 +553,15 @@ export function createSettings(host: SettingsHost): Settings {
         const keys = host.keysOf(c);
         const clash = clashes.filter((x) => x.ids.includes(c.id));
         const waiting = pending?.id === c.id ? pending : undefined;
-        const tiny = (key: string, name: string, glyph: IconName, press: () => void): UiNode => ({
-          key,
-          role: "button",
-          name,
-          tooltip: { title: name },
-          style: {
-            width: 20,
-            height: 20,
-            alignItems: "center",
-            justifyContent: "center",
-            radius: t.radius.sm,
+        const tiny = (key: string, name: string, glyph: IconName, press: () => void): UiNode =>
+          iconButton(t, {
+            key,
+            icon: glyph,
+            tooltip: { title: name },
             color: t.color.text.tertiary,
-          },
-          variants: { hover: { background: t.color.state.hover, color: t.color.text.primary } },
-          onClick: press,
-          children: [{ ...icon(glyph, t.size.iconSm), key: "icon" }],
-        });
+            size: t.size.controlSm,
+            onClick: press,
+          });
         return {
           key: c.id,
           role: "listitem",
@@ -761,63 +750,28 @@ export function createSettings(host: SettingsHost): Settings {
           children: [
             byKeys
               ? keysBox
-              : {
+              : filterBox(ctx, {
                   key: "search",
-                  role: "textbox",
                   name: msg.settings.searchKeymap,
-                  ...(focusSearch && { autoFocus: true }),
-                  textInput: {
-                    value: query,
-                    placeholder: msg.settings.searchKeymap,
-                    style: {
-                      family: "ui",
-                      size: t.type.body.fontSize,
-                      lineHeight: t.type.body.lineHeight,
-                    },
-                    selectionColor: t.color.selection.focused,
-                    onChange(value) {
-                      query = value;
-                      host.rebuild();
-                    },
+                  value: query,
+                  autoFocus: focusSearch,
+                  onChange(value) {
+                    query = value;
+                    host.rebuild();
                   },
-                  style: {
-                    flexGrow: 1,
-                    height: t.component.input.height,
-                    padding: [0, t.space[2]],
-                    radius: t.component.input.radius,
-                    background: t.component.input.fill,
-                    border: { width: t.stroke.hairline, color: t.component.input.border },
-                    color: t.component.input.text,
-                  },
-                  variants: {
-                    hover: { border: { width: 1, color: t.component.input.borderHover } },
-                  },
-                },
-            {
+                }),
+            iconButton(t, {
               key: "by-keys",
-              role: "button",
-              name: msg.settings.searchByShortcut,
+              icon: "keyboard",
               tooltip: { title: msg.settings.searchByShortcut },
-              states: { checked: byKeys },
-              style: {
-                width: t.size.control,
-                height: t.size.control,
-                flexShrink: 0,
-                alignItems: "center",
-                justifyContent: "center",
-                radius: t.radius.sm,
-                color: byKeys ? t.color.accent.base : t.color.text.secondary,
-                ...(byKeys && { background: t.color.state.press }),
-              },
-              variants: { hover: { background: t.color.state.hover, color: t.color.text.primary } },
+              on: byKeys,
               onClick() {
                 byKeys = !byKeys;
                 pressedKeys = undefined;
                 focusSearch = !byKeys;
                 host.rebuild();
               },
-              children: [{ ...icon("keyboard", t.size.icon), key: "icon" }],
-            },
+            }),
             secondaryButton("reset-all", msg.common.resetAll, () => run("keymap.reset", {})),
           ],
         },
@@ -1139,27 +1093,13 @@ export function createSettings(host: SettingsHost): Settings {
                   style: { flexGrow: 1 },
                   children: [label("text", t.type.title, msg.settings.title, t.color.text.primary)],
                 },
-                {
+                iconButton(t, {
                   key: "close",
-                  role: "button",
-                  name: msg.common.close,
+                  icon: "close",
                   tooltip: { title: msg.common.close, shortcut: "Escape" },
-                  style: {
-                    width: 28,
-                    height: 28,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    radius: t.radius.sm,
-                    color: t.color.text.secondary,
-                  },
-                  variants: {
-                    hover: { background: t.color.state.hover, color: t.color.text.primary },
-                    press: { background: t.color.state.press },
-                    focusVisible: ring,
-                  },
+                  size: 28,
                   onClick: close,
-                  children: [iconNode("icon", "close")],
-                },
+                }),
               ],
             },
             {

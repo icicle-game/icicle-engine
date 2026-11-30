@@ -635,3 +635,26 @@ test("the Quick Picks of Add Component and of an asset field open below the butt
     await s.key("Escape");
   }
 });
+
+test("a card's ⋯ opens its menu below it on press, and a right click at the pointer", async () => {
+  const s = await inspecting();
+  await s.select("cube");
+  const more = await s.find("button", "Component Actions");
+  const menu = () => s.tree.findLayout("shell/menu-0");
+  const items = async () => (await s.nodes()).filter((n) => n.role === "menuitem");
+  const at = { x: more.rect.x + 10, y: more.rect.y + 10 };
+  await s.input({ kind: "pointer", phase: "down", ...at });
+  expect(menu()?.y).toBe(more.rect.y + more.rect.height + 4);
+  expect((await items()).filter((n) => n.states.includes("selected"))).toEqual([]);
+  await s.input({ kind: "pointer", phase: "up", ...at });
+  await s.key("Escape");
+  await s.settle(1);
+
+  const head = await s.find("button", "Transform");
+  const point = { x: head.rect.x + 30, y: head.rect.y + 10 };
+  await s.input(
+    { kind: "pointer", phase: "down", ...point, button: 2 },
+    { kind: "pointer", phase: "up", ...point, button: 2 },
+  );
+  expect([menu()?.x, menu()?.y]).toEqual([point.x, point.y + 2]);
+});

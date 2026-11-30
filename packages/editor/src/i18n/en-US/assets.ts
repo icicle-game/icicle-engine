@@ -25,8 +25,6 @@ export const assets = {
   newMaterial: "New Material",
   newScene: "New Scene",
   filterAssets: "Filter Assets",
-  gridView: "Grid View",
-  listView: "List View",
   toggleView: "Toggle Grid and List",
   quickOpen: "Go to Asset…",
   select: "Select Assets",

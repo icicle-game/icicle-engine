@@ -1,6 +1,7 @@
 import type { JsonValue, Optional } from "@icicle-engine/core";
 import { icon, type UiColor, type UiNode, type UiText } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
+import { textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { verbatim } from "./i18n/pseudo.ts";
 import type { EditorState } from "./protocol.ts";
@@ -91,12 +92,7 @@ export function statusBar(
   const measure = fit?.measure ?? (() => 0);
   const text = (content: string): UiText => ({
     content,
-    style: {
-      family: "ui",
-      size: t.type.caption.fontSize,
-      lineHeight: t.type.caption.lineHeight,
-      features: ["tnum"],
-    },
+    style: { ...textStyle(t.type.caption), features: ["tnum"] },
   });
   const label = (key: string, shown: UiText): UiNode => ({ key, text: shown });
   const button = (command: string, args?: JsonValue) => ({

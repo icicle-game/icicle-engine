@@ -23,6 +23,7 @@ import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
 import type { AssetCatalogue } from "../assets/catalogue.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, Toast } from "../commands/registry.ts";
+import { commandLink, emptyState, iconButton, textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { baseName, fileOf, refPath } from "../paths.ts";
@@ -546,48 +547,15 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   // ---- The UI ----
 
-  const font = (ctx: BuildContext, token: "body" | "caption") => ({
-    family: "ui",
-    size: ctx.t.type[token].fontSize,
-    lineHeight: ctx.t.type[token].lineHeight,
-  });
-
-  /** An icon button of the toolbar that runs `command`; `on` draws it as a toggle that is on. */
-  function iconButton(ctx: BuildContext, command: string, glyph: IconName, on = false): UiNode {
-    const { t } = ctx;
-    const tooltip = ctx.commandTooltip(command);
-    const disabled = tooltip.reason !== undefined;
-    return {
+  /** An icon button of the toolbar that runs `command`; `on` tells a toggle's state. */
+  const commandButton = (ctx: BuildContext, command: string, glyph: IconName, on?: boolean) =>
+    iconButton(ctx.t, {
       key: command,
-      role: "button",
-      name: tooltip.title,
-      states: { disabled, checked: on },
-      tooltip,
-      style: {
-        width: t.size.control,
-        height: t.size.control,
-        flexShrink: 0,
-        radius: t.radius.sm,
-        alignItems: "center",
-        justifyContent: "center",
-        background: on ? t.color.state.press : undefined,
-        color: disabled ? t.color.text.disabled : on ? t.color.accent.base : t.color.text.secondary,
-      },
-      variants: disabled
-        ? {}
-        : {
-            hover: {
-              background: on
-                ? composite(t.color.state.hover, t.color.state.press)
-                : t.color.state.hover,
-              color: on ? t.color.accent.base : t.color.text.primary,
-            },
-            press: { background: t.color.state.press },
-          },
-      children: [{ ...icon(glyph, t.size.icon), key: "icon" }],
+      icon: glyph,
+      tooltip: ctx.commandTooltip(command),
+      on,
       onClick: () => run(command),
-    };
-  }
+    });
 
   /** A button with a command's title as its text. */
   function textButton(ctx: BuildContext, command: string): UiNode {
@@ -613,7 +581,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       variants: disabled
         ? {}
         : { hover: { background: composite(t.color.state.hover, t.color.surface.raised) } },
-      text: { content: tooltip.title, style: font(ctx, "body") },
+      text: { content: tooltip.title, style: textStyle(t.type.body) },
       onClick: () => run(command),
     };
   }
@@ -621,7 +589,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   function toolbar(ctx: BuildContext): UiNode {
     const { t, msg, fmt } = ctx;
     const frame = Math.round(time * FPS);
-    const readout = { ...font(ctx, "body"), features: ["tnum"] };
+    const readout = { ...textStyle(ctx.t.type.body), features: ["tnum"] };
     return {
       key: "timeline-toolbar",
       role: "toolbar",
@@ -635,10 +603,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
         padding: [0, 8],
       },
       children: [
-        iconButton(ctx, "timeline.first-frame", "skip-back"),
-        iconButton(ctx, "timeline.toggle-playback", playing ? "pause" : "play", playing),
-        iconButton(ctx, "timeline.last-frame", "skip-forward"),
-        iconButton(ctx, "timeline.toggle-loop", "loop", loop),
+        commandButton(ctx, "timeline.first-frame", "skip-back"),
+        commandButton(ctx, "timeline.toggle-playback", playing ? "pause" : "play", playing),
+        commandButton(ctx, "timeline.last-frame", "skip-forward"),
+        commandButton(ctx, "timeline.toggle-loop", "loop", loop),
         {
           key: "readout",
           style: { flexDirection: "row", alignItems: "center", gap: 8, padding: [0, 8] },
@@ -657,7 +625,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
         },
         { key: "spacer", style: { flexGrow: 1 } },
         ...(document?.editable === false ? [textButton(ctx, "timeline.make-editable")] : []),
-        iconButton(ctx, "timeline.add-key", "add-keyframe"),
+        commandButton(ctx, "timeline.add-key", "add-keyframe"),
         {
           key: "clip-picker",
           role: "button",
@@ -685,7 +653,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
               style: { flexShrink: 1, minWidth: 0 },
               text: verbatim({
                 content: clip === undefined ? msg.timeline.clip : clipName(clip),
-                style: font(ctx, "body"),
+                style: textStyle(ctx.t.type.body),
                 maxLines: 1,
               }),
             },
@@ -701,43 +669,18 @@ export function createTimeline(options: TimelineOptions): Timeline {
     };
   }
 
-  function empty(ctx: BuildContext, message: string, hint?: string, command?: string): UiNode {
-    const { t } = ctx;
-    return {
-      key: "timeline-empty",
-      style: {
-        flexGrow: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        padding: t.size.pad.panel,
-      },
-      children: [
-        {
-          key: "message",
-          style: { color: t.color.text.secondary },
-          text: { content: message, style: font(ctx, "body") },
-        },
-        ...(hint === undefined
-          ? []
-          : [
-              {
-                key: "hint",
-                style: { color: t.color.text.tertiary },
-                text: { content: hint, style: font(ctx, "body") },
-              },
-            ]),
-        ...(command === undefined ? [] : [textButton(ctx, command)]),
-      ],
-    };
-  }
+  const empty = (ctx: BuildContext, message: string, hint?: string, command?: string) =>
+    emptyState(ctx, "timeline-empty", message, {
+      ...(hint !== undefined && { detail: { content: hint } }),
+      ...(command !== undefined && { actions: [commandLink(ctx, command, run)] }),
+    });
 
   function ruler(ctx: BuildContext, width: number): UiNode {
     const { t, fmt, msg } = ctx;
     const v = view;
     const ticks = v ? rulerTicks(v, width) : [];
     const x = v ? timeToX(v, time) : 0;
-    const label = { ...font(ctx, "caption"), features: ["tnum"] };
+    const label = { ...textStyle(ctx.t.type.caption), features: ["tnum"] };
     return {
       key: RULER,
       role: "slider",
@@ -859,12 +802,12 @@ export function createTimeline(options: TimelineOptions): Timeline {
             {
               key: "target",
               style: { flexShrink: 1, minWidth: 0 },
-              text: verbatim({ content: name, style: font(ctx, "body"), maxLines: 1 }),
+              text: verbatim({ content: name, style: textStyle(ctx.t.type.body), maxLines: 1 }),
             },
             {
               key: "path",
               style: { flexShrink: 0, color: t.color.text.tertiary },
-              text: verbatim({ content: c.path, style: font(ctx, "caption") }),
+              text: verbatim({ content: c.path, style: textStyle(ctx.t.type.caption) }),
             },
           ],
         },

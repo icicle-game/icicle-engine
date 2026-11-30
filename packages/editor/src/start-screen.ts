@@ -9,6 +9,7 @@ import {
   type UiText,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
+import { textStyle } from "./controls/controls.ts";
 import { verbatim } from "./i18n/pseudo.ts";
 
 /** What the Start Screen shows and does. */
@@ -94,12 +95,6 @@ export function middleEllipsis(text: string, max: number, measure: (s: string) =
  */
 export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
   const { t, msg } = ctx;
-  const font = (token: DesignTokens["type"]["body"]) => ({
-    family: "ui" as const,
-    size: token.fontSize,
-    lineHeight: token.lineHeight,
-    weight: token.fontWeight === "normal" ? 400 : token.fontWeight === "semibold" ? 500 : 600,
-  });
   const label = (
     key: string,
     content: string,
@@ -108,7 +103,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
     style: UiStyle = {},
   ): UiNode => ({
     key,
-    text: { content, style: font(token) },
+    text: { content, style: textStyle(token) },
     style: { color, flexShrink: 0, ...style },
   });
   const data = (key: string, text: UiText, color: UiColor, style: UiStyle = {}): UiNode => ({
@@ -156,7 +151,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       name,
       textInput: {
         value,
-        style: font(t.type.body),
+        style: textStyle(t.type.body),
         selectionColor: t.color.selection.focused,
         onChange,
       },
@@ -196,7 +191,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
               { ...icon("warning", 14), key: "icon", style: { color: t.color.status.warning } },
               data(
                 "text",
-                { content: view.problem.text, style: font(t.type.body) },
+                { content: view.problem.text, style: textStyle(t.type.body) },
                 t.color.status.warning,
                 { flexShrink: 1 },
               ),
@@ -295,7 +290,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       variants: { hover: { color: t.color.text.primary }, focusVisible: ring },
     };
     const width = (content: string, token = t.type.body) =>
-      view.measure?.({ content, style: font(token) }) ?? 0;
+      view.measure?.({ content, style: textStyle(token) }) ?? 0;
     const trailing = p.exists
       ? width(hovered ? msg.start.remove : p.when)
       : 14 + 6 + width(msg.start.notFound) + 12 + width(msg.start.remove);
@@ -305,14 +300,19 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       ? middleEllipsis(
           p.shown,
           room,
-          (s) => view.measure?.(verbatim({ content: s, style: font(t.type.body) })) ?? 0,
+          (s) => view.measure?.(verbatim({ content: s, style: textStyle(t.type.body) })) ?? 0,
         )
       : p.shown;
-    const path = data("path", { content: shown, style: font(t.type.body) }, t.color.text.tertiary, {
-      flexGrow: 1,
-      flexShrink: 1,
-      flexBasis: 0,
-    });
+    const path = data(
+      "path",
+      { content: shown, style: textStyle(t.type.body) },
+      t.color.text.tertiary,
+      {
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 0,
+      },
+    );
     const missing: UiNode = {
       key: "missing",
       style: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
@@ -341,7 +341,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       variants: { focusVisible: ring },
       children: [
         { ...icon("folder", 16), key: "icon", style: { color: t.color.text.secondary } },
-        data("name", { content: p.name, style: font(t.type.body) }, t.color.text.primary, {
+        data("name", { content: p.name, style: textStyle(t.type.body) }, t.color.text.primary, {
           width: 120,
           flexShrink: 0,
         }),
@@ -352,7 +352,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
                 ? remove
                 : data(
                     "when",
-                    { content: p.when, style: font(t.type.body) },
+                    { content: p.when, style: textStyle(t.type.body) },
                     t.color.text.tertiary,
                     {
                       flexShrink: 0,
@@ -386,7 +386,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
         ? [
             data(
               "keys",
-              { content: view.openKeys, style: font(t.type.caption) },
+              { content: view.openKeys, style: textStyle(t.type.caption) },
               t.color.text.tertiary,
             ),
           ]

@@ -7,6 +7,7 @@ import {
   type UiTooltip,
 } from "@icicle-engine/ui";
 import type { CommandContext, EditorCommand } from "./commands/registry.ts";
+import { textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 
 /** The widest a Tooltip grows; a longer description wraps. */
@@ -38,18 +39,13 @@ export function commandTooltip(
  * and the reason it is unavailable, each at most two lines.
  */
 export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
-  const font = (token: DesignTokens["type"]["body"]) => ({
-    family: "ui",
-    size: token.fontSize,
-    lineHeight: token.lineHeight,
-  });
   const below = (key: string, content: Optional<string>): UiNode[] =>
     content === undefined
       ? []
       : [
           {
             key,
-            text: { content, style: font(t.type.body), wrap: "word", maxLines: 2 },
+            text: { content, style: textStyle(t.type.body), wrap: "word", maxLines: 2 },
             style: { color: t.color.text.secondary, margin: [t.space[1], 0, 0, 0] },
           },
         ];
@@ -74,7 +70,7 @@ export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
         children: [
           {
             key: "text",
-            text: { content: tip.title, style: font(t.type.body), maxLines: 1 },
+            text: { content: tip.title, style: textStyle(t.type.body), maxLines: 1 },
             // Growing puts the Shortcut at the right when the description is wider.
             style: { ...color(t.color.text.primary), flexGrow: 1, flexShrink: 1, minWidth: 0 },
           },
@@ -84,7 +80,7 @@ export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
                 {
                   key: "shortcut",
                   // Key names are not translated.
-                  text: { content: tip.shortcut, style: font(t.type.caption), verbatim: true },
+                  text: { content: tip.shortcut, style: textStyle(t.type.caption), verbatim: true },
                   style: { ...color(t.color.text.tertiary), flexShrink: 0 },
                 } satisfies UiNode,
               ]),

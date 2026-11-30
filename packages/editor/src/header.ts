@@ -1,6 +1,5 @@
 import type { Optional } from "@icicle-engine/core";
 import {
-  type DesignTokens,
   type IconName,
   type IconSize,
   icon,
@@ -11,6 +10,7 @@ import {
   type UiTooltip,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
+import { actionLook, iconButton, textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { verbatim } from "./i18n/pseudo.ts";
 import type { MenuButtonHandlers } from "./menus/menu.ts";
@@ -144,12 +144,6 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
   const { t, msg } = ctx;
   const control = t.component.header.control;
   const row = { flexDirection: "row", alignItems: "center", flexShrink: 0 } as const;
-  const font = (token: DesignTokens["type"]["body"], weight: 400 | 500 = 400) => ({
-    family: "ui",
-    size: token.fontSize,
-    lineHeight: token.lineHeight,
-    weight,
-  });
   const glyph = (name: IconName, size: IconSize, color?: Optional<UiColor>): UiNode => ({
     ...icon(name, size),
     key: name,
@@ -163,7 +157,10 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
     children: readonly UiNode[],
     extra: UiNode = {},
   ): UiNode => {
-    const disabled = tooltip?.reason !== undefined;
+    const look = actionLook(t, {
+      tooltip: tooltip ?? { title: name },
+      color: t.color.text.secondary,
+    });
     return {
       key,
       role: "button",
@@ -171,7 +168,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
       ...(tooltip && { tooltip }),
       // The keyboard reaches the header by Shortcuts; a click leaves the focus in its Panel.
       focusable: false,
-      ...(disabled && { states: { disabled: true } }),
+      states: look.states,
       ...extra,
       style: {
         ...row,
@@ -179,36 +176,38 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
         justifyContent: "center",
         gap: 4,
         radius: t.radius.sm,
-        color: disabled ? t.color.text.disabled : t.color.text.secondary,
+        ...look.style,
         ...extra.style,
       },
-      variants: {
-        hover: { background: t.color.state.hover, color: t.color.text.primary },
-        press: { background: t.color.state.press, color: t.color.text.primary },
-        ...extra.variants,
-      },
+      variants: { ...look.variants, ...extra.variants },
       children,
     };
   };
   /** A square button with only an icon, which runs `command`. */
-  const iconButton = (
+  const iconCommand = (
     key: string,
     command: string,
     name: IconName,
     tooltip: UiTooltip = ctx.commandTooltip(command),
-  ): UiNode =>
-    headerButton(key, tooltip.title, tooltip, [glyph(name, t.size.iconToolbar)], {
-      style: { width: control },
+  ): UiNode => ({
+    ...iconButton(t, {
+      key,
+      icon: name,
+      tooltip,
+      size: control,
+      glyph: t.size.iconToolbar,
       onClick: (e) => view.run(command, e.nodeId),
-    });
+    }),
+    focusable: false,
+  });
   const measure = fit.measure ?? (() => 0);
   const chevron = glyph("chevron-down", t.size.iconSm, t.color.text.tertiary);
 
   // Left: the Project and the Scene.
   const { scene } = view;
   const projectName =
-    scene && verbatim({ content: scene.project, style: font(t.type.bodyStrong, 500) });
-  const sceneName = scene && verbatim({ content: scene.scene(msg), style: font(t.type.body) });
+    scene && verbatim({ content: scene.project, style: textStyle(t.type.bodyStrong) });
+  const sceneName = scene && verbatim({ content: scene.scene(msg), style: textStyle(t.type.body) });
   const fits = headerYield(fit.width, {
     project: projectName ? measure(projectName) : 0,
     scene: sceneName ? measure(sceneName) : 0,
@@ -217,7 +216,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
   if (view.start) {
     left.push({
       key: "brand",
-      text: { content: msg.start.brand, style: font(t.type.bodyStrong, 500) },
+      text: { content: msg.start.brand, style: textStyle(t.type.bodyStrong) },
       style: { color: t.color.text.primary },
     });
   } else if (scene && projectName && sceneName) {
@@ -237,7 +236,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
       ),
       {
         key: "slash",
-        text: { content: msg.shell.pathSeparator, style: font(t.type.body) },
+        text: { content: msg.shell.pathSeparator, style: textStyle(t.type.body) },
         style: { padding: [0, 4], color: t.color.text.tertiary, flexShrink: 0 },
       },
       headerButton(
@@ -309,7 +308,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
               content: playing
                 ? msg.shell.playing({ seconds: view.clock.time })
                 : msg.shell.paused({ frame: view.clock.frame }),
-              style: { ...font(t.type.body), features: ["tnum"] },
+              style: { ...textStyle(t.type.body), features: ["tnum"] },
             },
             style: {
               position: "absolute",
@@ -324,7 +323,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
   // Right: the Palette entry, Layouts, Theme, Settings and the window controls.
   const keycap = ctx.commandTooltip("palette.open").shortcut?.replaceAll("+", " ");
   const palette = fits.paletteIcon
-    ? { ...iconButton("palette", "palette.open", "search"), name: msg.shell.searchCommands }
+    ? { ...iconCommand("palette", "palette.open", "search"), name: msg.shell.searchCommands }
     : headerButton(
         "palette",
         msg.shell.searchCommands,
@@ -333,14 +332,14 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
           glyph("search", t.size.iconSm, t.color.text.tertiary),
           {
             key: "placeholder",
-            text: { content: msg.shell.searchCommands, style: font(t.type.body) },
+            text: { content: msg.shell.searchCommands, style: textStyle(t.type.body) },
             style: { flexGrow: 1, color: t.color.text.tertiary },
           },
           ...(keycap
             ? [
                 {
                   key: "keycap",
-                  text: verbatim({ content: keycap, style: font(t.type.caption) }),
+                  text: verbatim({ content: keycap, style: textStyle(t.type.caption) }),
                   style: {
                     padding: [0, 4] as const,
                     radius: t.radius.xs,
@@ -367,7 +366,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
   const layoutName = applied.modified
     ? msg.shell.layoutModified({ name: applied.name })
     : applied.name;
-  const layoutText = { content: layoutName, style: font(t.type.body) };
+  const layoutText = { content: layoutName, style: textStyle(t.type.body) };
   // The name's room: the switcher less its padding, icon, chevron and the gaps between.
   const nameRoom = LAYOUT_WIDTH - 2 * 8 - t.size.icon - t.size.iconSm - 2 * 6;
   const cut = !fits.layoutIcon && measure(layoutText) > nameRoom;
@@ -422,8 +421,8 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
         key: "view",
         style: { ...row, gap: 4 },
         children: [
-          iconButton("theme", "view.theme", "theme"),
-          iconButton("settings", "settings.open", "settings"),
+          iconCommand("theme", "view.theme", "theme"),
+          iconCommand("settings", "settings.open", "settings"),
         ],
       },
       ...(view.window

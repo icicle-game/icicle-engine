@@ -3,16 +3,10 @@ import { icon, type UiNode, type UiSurface } from "@icicle-engine/ui";
 import { type AppSession, STATS_MS } from "./app-session.ts";
 import type { BuildContext } from "./build-context.ts";
 import type { CommandRegistry } from "./commands/registry.ts";
+import { chromeButton, chromeGroup, emptyState, textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import type { PlayState } from "./play.ts";
-import {
-  chromeButton,
-  chromeGroup,
-  type FrameStats,
-  frameStatsReader,
-  playEdge,
-  statsPanel,
-} from "./viewport/viewport.ts";
+import { type FrameStats, frameStatsReader, playEdge, statsPanel } from "./viewport/viewport.ts";
 
 /** The sizes the Game's Window takes: the box it shows in, an aspect fitted in it, or fixed pixels. */
 export const GAME_SIZES = ["free", "16:9", "16:10", "4:3", "1920x1080", "1280x720"] as const;
@@ -111,62 +105,39 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
       .catch(() => {});
   }
 
-  function empty({ t, msg, commandTooltip }: BuildContext): UiNode {
-    const tooltip = commandTooltip("play.toggle");
-    const font = { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight };
-    return {
-      key: "game",
+  function empty(ctx: BuildContext): UiNode {
+    const { t, msg } = ctx;
+    const tooltip = ctx.commandTooltip("play.toggle");
+    const play: UiNode = {
+      key: "play",
+      role: "button",
+      name: tooltip.title,
+      tooltip,
       style: {
-        flexGrow: 1,
-        flexDirection: "column",
+        flexDirection: "row",
         alignItems: "center",
-        justifyContent: "center",
-        gap: 12,
+        gap: 6,
+        height: 24,
+        padding: [0, 12],
+        radius: t.radius.sm,
+        background: t.color.accent.solid,
+        color: t.color.text.onAccent,
       },
       children: [
-        {
-          key: "not-playing",
-          text: { content: msg.viewport.gameNotPlaying, style: font },
-          style: { color: t.color.text.tertiary },
-        },
-        {
-          key: "play",
-          role: "button",
-          name: tooltip.title,
-          tooltip,
-          style: {
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            height: 24,
-            padding: [0, 12],
-            radius: t.radius.sm,
-            background: t.color.accent.solid,
-            color: t.color.text.onAccent,
-          },
-          children: [
-            { ...icon("play", t.size.icon), key: "icon" },
-            { key: "label", text: { content: tooltip.title, style: { ...font, weight: 500 } } },
-            ...(tooltip.shortcut === undefined
-              ? []
-              : [
-                  {
-                    key: "keys",
-                    text: {
-                      content: tooltip.shortcut,
-                      style: {
-                        family: "ui",
-                        size: t.type.caption.fontSize,
-                        lineHeight: t.type.caption.lineHeight,
-                      },
-                    },
-                  },
-                ]),
-          ],
-          onClick: () => run("play.toggle"),
-        },
+        { ...icon("play", t.size.icon), key: "icon" },
+        { key: "label", text: { content: tooltip.title, style: textStyle(t.type.bodyStrong) } },
+        ...(tooltip.shortcut === undefined
+          ? []
+          : [
+              {
+                key: "keys",
+                text: { content: tooltip.shortcut, style: textStyle(t.type.caption) },
+              },
+            ]),
       ],
+      onClick: () => run("play.toggle"),
     };
+    return emptyState(ctx, "game", msg.viewport.gameNotPlaying, { actions: [play] });
   }
 
   return {
@@ -219,18 +190,16 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
               chromeGroup(t, "game-size", msg.viewport.gameGroup, [
                 chromeButton(t, {
                   key: "size",
-                  name: msg.viewport.gameSize,
                   label: sizeLabel(msg, size),
                   chevron: true,
-                  tooltip: { title: msg.viewport.gameSize },
+                  tooltip: { ...ctx.commandTooltip("game.size"), title: msg.viewport.gameSize },
                   onClick: () => run("game.size"),
                 }),
                 chromeButton(t, {
                   key: "scale",
-                  name: msg.viewport.gameScale,
                   label: msg.viewport.gameRatio({ ratio: scale }),
                   chevron: true,
-                  tooltip: { title: msg.viewport.gameScale },
+                  tooltip: { ...ctx.commandTooltip("game.scale"), title: msg.viewport.gameScale },
                   onClick: () => run("game.scale"),
                 }),
               ]),
@@ -243,10 +212,9 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
               chromeGroup(t, "game-display", msg.viewport.groupDisplay, [
                 chromeButton(t, {
                   key: "stats",
-                  name: msg.viewport.showStats,
                   label: msg.viewport.gameStats,
                   on: showStats,
-                  tooltip: { title: msg.viewport.showStats },
+                  tooltip: ctx.commandTooltip("game.toggle-stats"),
                   onClick: () => run("game.toggle-stats"),
                 }),
               ]),
@@ -264,11 +232,7 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
           key: "release",
           text: {
             content: msg.viewport.gameRelease,
-            style: {
-              family: "ui",
-              size: t.type.caption.fontSize,
-              lineHeight: t.type.caption.lineHeight,
-            },
+            style: textStyle(t.type.caption),
           },
           style: { color: t.color.text.tertiary, padding: [0, 8, 0, 0] },
         },

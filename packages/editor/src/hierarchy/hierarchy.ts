@@ -8,17 +8,13 @@ import {
   schema,
   tomlText,
 } from "@icicle-engine/core";
-import {
-  composite,
-  icon,
-  type UiNode,
-  type UiSurface,
-  type UiTree,
-  virtualList,
-} from "@icicle-engine/ui";
+import { icon, type UiKeyEvent, type UiNode, type UiSurface, virtualList } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandContext, CommandRegistry, SelectionStore } from "../commands/registry.ts";
+import { commandLink, emptyState, iconButton, rowHover, textStyle } from "../controls/controls.ts";
+import { createFilter } from "../controls/filter.ts";
+import { createList } from "../controls/list.ts";
 import { hierarchyDnd, insertionLine } from "../dnd/hierarchy.ts";
 import type { DropPointer, DropRow, HierarchyDrop } from "../dnd/hierarchy-drop.ts";
 import { entitiesOf } from "../dnd/payloads.ts";
@@ -28,19 +24,16 @@ import { verbatim } from "../i18n/pseudo.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import type { EntityIndex } from "../selection/entities.ts";
 import { entityNumber, selectionId } from "../selection/ids.ts";
-import { createListSelection } from "../selection/list.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import { type HierarchyRow, hierarchyRows, shortName } from "./rows.ts";
 
 const TREE = "hierarchy-tree";
 const FILTER = "hierarchy-filter";
-const RENAME = "hierarchy-rename";
 const PANEL = "hierarchy";
 /** Logical pixels from a row's left edge to where its depth-0 content starts: its inset and padding. */
 const INSET = 4 + 8;
 const SHIFT = 1;
 const CTRL = 2;
-const ALT = 4;
 
 export interface HierarchyOptions {
   readonly selection: SelectionStore;
@@ -70,8 +63,8 @@ export interface Hierarchy {
    */
   shown(): Optional<readonly string[]>;
   /**
-   * Once a frame, after the UI is laid out: reveals an Entity made Active elsewhere, focuses the
-   * field or row asked for and resends Render Hiding.
+   * Once a frame: reveals an Entity made Active elsewhere, focuses what was asked for and resends
+   * Render Hiding.
    */
   frame(): void;
   /** Registers the Hierarchy's and the Entities' Editor Commands. */
@@ -106,23 +99,13 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   main.onReplaced(() => {
     for (const key of hidden) if (entityNumber(key) !== undefined) hidden.delete(key);
   });
-  let text = "";
   let hovered: Optional<string>;
-  /** The Entity being renamed in place. */
-  let renaming: Optional<string>;
-  let focusRename = false;
-  let focusFilter = false;
-  let focusTree = false;
   /** The derived Components, such as GlobalTransform, which the type filter leaves out; once read. */
   let derived: Optional<ReadonlySet<string>>;
   /** The read of the schema `derived` is from. */
   let schemaRead: Optional<Promise<unknown>>;
-  /** The Entity whose row to focus once it is laid out. */
-  let focusRow: Optional<number>;
   /** The Active Entity last seen, so one made Active elsewhere is revealed. */
   let revealed: Nullable<string> = null;
-  /** The row to scroll to the middle once it is laid out. */
-  let centre: Optional<string>;
   let view: Optional<{
     readonly index: EntityIndex;
     readonly version: number;
@@ -134,13 +117,13 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   function rows(): readonly HierarchyRow[] {
     const index = entities();
     if (!index) return [];
-    if (view?.index === index && view.version === openVersion && view.text === text)
+    if (view?.index === index && view.version === openVersion && view.text === filter.text)
       return view.rows;
     view = {
       index,
       version: openVersion,
-      text,
-      rows: hierarchyRows(index, (k) => open.has(k), text),
+      text: filter.text,
+      rows: hierarchyRows(index, (k) => open.has(k), filter.text),
     };
     return view.rows;
   }
@@ -178,10 +161,32 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       false,
     );
   }
-  const list = createListSelection<string>({
+  const list = createList<string>({
+    panel: PANEL,
+    key: TREE,
     rows: () => rows().map((r) => r.key),
     get: () => selection.current,
     set: select,
+    surface,
+    rebuild,
+    requestFrame,
+    activate: () => run("viewport.frame-selection"),
+    menus: options.menus,
+    menu,
+    rename: {
+      label: (m) => m.hierarchy.rename,
+      name: (id) => (entityNumber(id) === undefined ? id : ""),
+      commit: (entity, name) =>
+        void registry?.run("entity.rename", { entity, name }, "button", false),
+    },
+  });
+  const filter = createFilter({
+    panel: PANEL,
+    key: FILTER,
+    name: (m) => m.hierarchy.filter,
+    surface,
+    rebuild,
+    focusList: () => list.focus(),
   });
   const run = (id: string, args?: JsonValue) => void registry?.run(id, args, "button", true);
 
@@ -241,8 +246,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   }
 
   /**
-   * Opens the ancestors of `sceneId`'s Entity and scrolls its row to the middle once laid out;
-   * false while the index does not know it yet.
+   * Opens the ancestors of `sceneId`'s Entity and reveals its row; false while the index does not
+   * know it yet.
    */
   function reveal(sceneId: string): boolean {
     const index = entities();
@@ -252,36 +257,24 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     for (let a = index.parentOf(entity); a !== undefined; a = index.parentOf(a))
       up.push(index.idOf(a));
     setOpen(up, true);
-    centre = sceneId;
-    requestFrame();
+    list.reveal(sceneId);
     return true;
   }
 
-  /** Starts renaming the Active Entity in its row. */
-  function startRename(sceneId: string) {
-    renaming = sceneId;
-    focusRename = true;
-    reveal(sceneId);
-    rebuild();
-  }
-  function endRename(name: Optional<string>) {
-    const was = renaming;
-    if (was === undefined) return;
-    renaming = undefined;
-    focusRow = entities()?.entityOf(was);
-    if (name !== undefined && name !== was && name !== "")
-      void registry?.run("entity.rename", { entity: was, name }, "button", false);
-    rebuild();
-    requestFrame();
+  /** Renames `id` in its row, past a filter that hides it. */
+  function startRename(id: string) {
+    reveal(id);
+    if (!rows().some((r) => r.key === id)) filter.text = "";
+    list.startRename(id);
   }
 
-  function menu(row: Optional<HierarchyRow>): MenuEntry[] {
+  function menu(row: Nullable<string>): MenuEntry[] {
     const create: MenuEntry = {
       submenu: "create",
       title: (m) => m.menus.create,
       items: [{ command: "entity.create-empty" }, { command: "entity.create-child" }],
     };
-    if (!row) return [create];
+    if (row === null) return [create];
     return [
       create,
       "-",
@@ -289,7 +282,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       { command: "entity.duplicate" },
       { command: "entity.delete" },
       "-",
-      { command: "hierarchy.toggle-hidden", args: { entities: [row.key] } },
+      { command: "hierarchy.toggle-hidden", args: { entities: [row] } },
       { command: "viewport.frame-selection" },
     ];
   }
@@ -297,63 +290,32 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
   function rowNode(
     ctx: BuildContext,
     r: HierarchyRow,
-    focused: boolean,
     drop: { readonly into: boolean; readonly dragged: boolean },
   ): UiNode {
     const { t, msg } = ctx;
-    const selected = selection.current.ids.includes(r.key);
-    const background = selected
-      ? focused
-        ? t.color.selection.focused
-        : t.color.selection.unfocused
-      : undefined;
+    const background = list.background(t, r.key);
+    const selected = background !== undefined;
     const name = r.sceneId ?? msg.hierarchy.unnamed({ entity: r.entity });
     const isHidden = hidden.has(r.key);
     const eye = isHidden || selected || hovered === r.key;
-    const caption = {
-      family: "ui",
-      size: t.type.body.fontSize,
-      lineHeight: t.type.body.lineHeight,
+    const label: UiNode = list.renameBox(ctx, r.key, "body", {
+      flexGrow: 1,
+      height: t.size.control - 4,
+    }) ?? {
+      key: "name",
+      style: {
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+        color: r.context || r.sceneId === undefined ? t.color.text.tertiary : undefined,
+      },
+      text: verbatim({ content: name, style: textStyle(t.type.body) }),
     };
-    const label: UiNode =
-      renaming === r.key
-        ? {
-            key: RENAME,
-            role: "textbox",
-            name: msg.hierarchy.rename,
-            textInput: {
-              value: r.sceneId ?? "",
-              selectionColor: t.color.selection.focused,
-              style: caption,
-              onSubmit: (value) => endRename(value),
-            },
-            style: {
-              flexGrow: 1,
-              minWidth: 0,
-              height: t.size.control - 4,
-              padding: [0, 4],
-              radius: t.radius.sm,
-              background: t.color.surface.input,
-              border: { width: t.stroke.hairline, color: t.color.focus.ring },
-              color: t.color.text.primary,
-            },
-            onBlur: () => endRename(undefined),
-          }
-        : {
-            key: "name",
-            style: {
-              flexGrow: 1,
-              flexShrink: 1,
-              minWidth: 0,
-              color: r.context || r.sceneId === undefined ? t.color.text.tertiary : undefined,
-            },
-            text: verbatim({ content: name, style: caption }),
-          };
-    return {
+    return list.row(r.key, {
       key: `row-${r.entity}`,
       role: "treeitem",
       name,
-      states: { selected, ...(r.fold !== "none" && { expanded: r.fold === "open" }) },
+      states: { ...(r.fold !== "none" && { expanded: r.fold === "open" }) },
       ...(r.sceneId === undefined && {
         tooltip: { title: name, description: msg.hierarchy.noSceneId },
       }),
@@ -375,13 +337,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
               border: { width: t.stroke.hairline, color: t.color.accent.base },
             }),
           },
-          variants: {
-            hover: {
-              background: background
-                ? composite(t.color.state.hover, background)
-                : t.color.state.hover,
-            },
-          },
+          variants: rowHover(t, background),
           children: [
             {
               key: "chevron",
@@ -426,56 +382,25 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
             ...(eye
               ? [
                   {
-                    key: "eye",
-                    role: "button",
-                    name: msg.commands.hierarchyToggleHidden,
+                    ...iconButton(t, {
+                      key: "eye",
+                      icon: isHidden ? "hidden" : "visible",
+                      tooltip: ctx.commandTooltip("hierarchy.toggle-hidden"),
+                      size: t.size.controlSm,
+                      ...(isHidden && { color: t.color.text.tertiary }),
+                      onPointerDown: (e) => e.stop(),
+                      onClick(e) {
+                        e.stop();
+                        run("hierarchy.toggle-hidden", { entities: [r.key] });
+                      },
+                    }),
                     states: { checked: isHidden },
-                    tooltip: ctx.commandTooltip("hierarchy.toggle-hidden"),
-                    style: {
-                      width: 20,
-                      height: 20,
-                      flexShrink: 0,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      radius: t.radius.sm,
-                      color: isHidden ? t.color.text.tertiary : t.color.text.secondary,
-                    },
-                    variants: { hover: { color: t.color.text.primary } },
-                    children: [
-                      { ...icon(isHidden ? "hidden" : "visible", t.size.iconSm), key: "icon" },
-                    ],
-                    onPointerDown: (e) => e.stop(),
-                    onClick: (e) => {
-                      e.stop();
-                      run("hierarchy.toggle-hidden", { entities: [r.key] });
-                    },
-                  } satisfies UiNode,
+                  },
                 ]
               : []),
           ],
         },
       ],
-      onPointerDown(e) {
-        if (e.button === 0) list.press(r.key, e.modifiers);
-      },
-      onClick(e) {
-        list.release(r.key, false);
-        if (e.clickCount === 2) run("viewport.frame-selection");
-      },
-      onRightClick(e) {
-        if (!selected) {
-          list.press(r.key, 0);
-          list.release(r.key, false);
-        }
-        options.menus.open({
-          entries: menu(r),
-          anchor: [e.x, e.y],
-          placement: "bottom-start",
-          offset: 2,
-          keyboard: e.keyboard === true,
-          source: "context-menu",
-        });
-      },
       onPointerEnter() {
         hovered = r.key;
         rebuild();
@@ -492,7 +417,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
           onIntent: () => setOpen([r.key], true),
         },
       }),
-    };
+    });
   }
 
   /** The insertion line of `drop`, from the indent of its depth to the rows' right edge. */
@@ -514,43 +439,23 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     setOpen(deep ? subtree(index, r.entity) : [r.key], r.fold !== "open");
   }
 
-  /** Arrow keys, Home, End, the page keys, Space and Enter on the row the focus is on. */
-  function key(e: { readonly key: string; readonly modifiers: number; stop(): void }): void {
-    const s = surface();
-    const focused = s?.state.focusedId;
-    const at = focused == null ? undefined : s?.tree.virtualIndexOf(focused);
+  /** Right and Left open and fold the row at `at` or move to its child and parent; Enter frames it. */
+  function key(e: UiKeyEvent, _id: string, at: number): boolean {
     const shown = rows();
-    const r = at === undefined ? undefined : shown[at];
-    if (!s || at === undefined || !r || e.modifiers & ALT) return;
-    const go = (to: number) => {
-      const id = shown[to]?.key;
-      if (id === undefined) return;
-      list.press(id, 0);
-      list.release(id, false);
-      s.focusIndex(treeId(s.tree), to);
-    };
+    const r = shown[at];
+    const go = (to: Optional<HierarchyRow>) => to && list.go(to.key);
     const deep = (e.modifiers & SHIFT) !== 0;
-    if (e.key === "ArrowRight" && !(e.modifiers & CTRL)) {
+    if (r && e.key === "ArrowRight" && !(e.modifiers & CTRL)) {
       if (r.fold === "closed" || (deep && r.fold === "open"))
         toggle({ ...r, fold: "closed" }, deep);
-      else if (r.fold === "open") go(at + 1);
-    } else if (e.key === "ArrowLeft" && !(e.modifiers & CTRL)) {
+      else if (r.fold === "open") go(shown[at + 1]);
+    } else if (r && e.key === "ArrowLeft" && !(e.modifiers & CTRL)) {
       if (r.fold === "open" || (deep && r.fold === "closed")) toggle({ ...r, fold: "open" }, deep);
-      else {
-        const up = shown.findLastIndex((p, i) => i < at && p.depth < r.depth);
-        if (up >= 0) go(up);
-      }
-    } else if (e.key === "Enter" && e.modifiers === 0) {
-      run("viewport.frame-selection");
-    } else {
-      const page = Math.max(1, Math.floor((s.tree.findKey(TREE)?.height ?? 0) / rowHeight) - 1);
-      const to = list.key(e, at, page);
-      if (to === undefined) return;
-      s.focusIndex(treeId(s.tree), to);
-    }
-    e.stop();
+      else go(shown.findLast((p, i) => i < at && p.depth < r.depth));
+    } else if (e.key === "Enter" && e.modifiers === 0) run("viewport.frame-selection");
+    else return false;
+    return true;
   }
-  const treeId = (tree: UiTree) => tree.findKey(TREE)?.id ?? "";
   let rowHeight = 24;
 
   function toolbar(ctx: BuildContext): UiNode {
@@ -581,78 +486,16 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         padding: [0, 8],
       },
       children: [
-        {
-          key: "filter-box",
-          style: {
-            flexGrow: 1,
-            flexShrink: 1,
-            minWidth: 60,
-            height: t.size.control,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            padding: [0, 8, 0, 6],
-            radius: t.radius.sm,
-            background: t.color.surface.input,
-            border: { width: t.stroke.hairline, color: t.color.border.default },
-          },
-          children: [
-            {
-              ...icon("search", t.size.iconSm),
-              key: "icon",
-              style: { flexShrink: 0, color: t.color.text.tertiary },
-            },
-            {
-              key: FILTER,
-              role: "textbox",
-              name: msg.hierarchy.filter,
-              textInput: {
-                value: text,
-                placeholder: msg.hierarchy.filter,
-                style: {
-                  family: "ui",
-                  size: t.type.body.fontSize,
-                  lineHeight: t.type.body.lineHeight,
-                },
-                onChange(value) {
-                  text = value;
-                  rebuild();
-                },
-                onEscape() {
-                  text = "";
-                  focusTree = true;
-                  rebuild();
-                  requestFrame();
-                },
-              },
-              style: { flexGrow: 1, minWidth: 0, color: t.color.text.primary },
-            },
-          ],
-        },
-        {
+        filter.node(ctx),
+        iconButton(t, {
           key: "filter-type",
-          role: "button",
-          name: msg.hierarchy.filterType,
-          states: { checked: /(^|\s)t:/.test(text) },
+          icon: "filter",
           tooltip: { title: msg.hierarchy.filterType },
-          style: {
-            width: t.size.control,
-            height: t.size.control,
-            flexShrink: 0,
-            radius: t.radius.sm,
-            alignItems: "center",
-            justifyContent: "center",
-            color: /(^|\s)t:/.test(text) ? t.color.accent.base : t.color.text.secondary,
-          },
-          variants: {
-            hover: { background: t.color.state.hover, color: t.color.text.primary },
-            press: { background: t.color.state.press, color: t.color.text.primary },
-          },
-          children: [{ ...icon("filter", t.size.icon), key: "icon" }],
-          ...options.menus.button(() => ({
-            entries: types.map((type) => {
+          on: /(^|\s)t:/.test(filter.text),
+          ...options.menus.button(() =>
+            types.map((type) => {
               const word = `t:${type}`;
-              const words = text.split(/\s+/).filter((w) => w !== "");
+              const words = filter.text.split(/\s+/).filter((w) => w !== "");
               const on = words.includes(word);
               return {
                 command: "hierarchy.filter",
@@ -662,64 +505,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
                 args: { text: (on ? words.filter((w) => w !== word) : [...words, word]).join(" ") },
               };
             }),
-            placement: "bottom-end",
-            offset: 4,
-            source: "menu",
-          })),
-        },
-      ],
-    };
-  }
-
-  function empty(ctx: BuildContext, message: string, create: boolean): UiNode {
-    const { t, msg } = ctx;
-    const action = (key: string, title: string, command: string): UiNode => ({
-      key,
-      role: "button",
-      name: title,
-      tooltip: ctx.commandTooltip(command),
-      style: {
-        height: t.size.control,
-        padding: [0, 8],
-        radius: t.radius.sm,
-        alignItems: "center",
-        justifyContent: "center",
-        background: t.color.surface.raised,
-        color: t.color.text.primary,
-      },
-      variants: {
-        hover: { background: composite(t.color.state.hover, t.color.surface.raised) },
-      },
-      text: {
-        content: title,
-        style: { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight },
-      },
-      onClick: () => run(command),
-    });
-    return {
-      key: "hierarchy-empty",
-      style: {
-        flexGrow: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        padding: t.size.pad.panel,
-        color: t.color.text.tertiary,
-      },
-      children: [
-        {
-          key: "message",
-          text: {
-            content: message,
-            style: { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight },
-          },
-        },
-        ...(create
-          ? [
-              action("create", msg.commands.entityCreateEmpty, "entity.create-empty"),
-              action("add-from-assets", msg.common.addFromAssets, "panel.focus.assets"),
-            ]
-          : []),
+          ),
+        }),
       ],
     };
   }
@@ -771,49 +558,42 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       indent = t.size.indent;
       const shown = rows();
       const { drop, dragged } = dropOver();
-      const s = surface();
-      const focused = s !== undefined && s.focusedPanel() === PANEL;
-      const filtered = text.trim() !== "";
+      const filtered = filter.text.trim() !== "";
+      const links = () => [
+        commandLink(ctx, "entity.create-empty", run),
+        commandLink(ctx, "panel.focus.assets", run, msg.common.addFromAssets),
+      ];
       const body: UiNode =
         entities() === undefined
           ? { key: "hierarchy-empty", style: { flexGrow: 1 } }
           : shown.length === 0
-            ? empty(ctx, filtered ? msg.hierarchy.noMatches : msg.hierarchy.empty, !filtered)
-            : {
-                ...virtualList({
-                  key: TREE,
-                  count: shown.length,
-                  rowHeight: t.size.row,
-                  row: (i) => {
-                    const r = shown[i] as HierarchyRow;
-                    return rowNode(ctx, r, focused, {
-                      into: drop?.kind === "into" && drop.row === i,
-                      dragged: dragged.has(r.key),
-                    });
-                  },
-                  style: { flexGrow: 1, flexBasis: 0, minHeight: 0, padding: [0, 0, 8, 0] },
-                }),
-                role: "tree",
-                name: msg.panels.hierarchy,
-                focusable: true,
-                defaultFocus: true,
-                onKeyDown: key,
-                drop: dnd.listDrop,
-                onPointerDown(e) {
-                  if (e.targetId === e.nodeId && e.button === 0) list.press(null, e.modifiers);
+            ? emptyState(
+                ctx,
+                "hierarchy-empty",
+                filtered ? msg.hierarchy.noMatches : msg.hierarchy.empty,
+                { actions: filtered ? [] : links() },
+              )
+            : list.node(
+                {
+                  ...virtualList({
+                    key: TREE,
+                    count: shown.length,
+                    rowHeight: t.size.row,
+                    row: (i) => {
+                      const r = shown[i] as HierarchyRow;
+                      return rowNode(ctx, r, {
+                        into: drop?.kind === "into" && drop.row === i,
+                        dragged: dragged.has(r.key),
+                      });
+                    },
+                    style: { flexGrow: 1, flexBasis: 0, minHeight: 0, padding: [0, 0, 8, 0] },
+                  }),
+                  role: "tree",
+                  name: msg.panels.hierarchy,
+                  drop: dnd.listDrop,
                 },
-                onRightClick(e) {
-                  if (e.targetId !== e.nodeId) return;
-                  options.menus.open({
-                    entries: menu(undefined),
-                    anchor: [e.x, e.y],
-                    placement: "bottom-start",
-                    offset: 2,
-                    keyboard: e.keyboard === true,
-                    source: "context-menu",
-                  });
-                },
-              };
+                key,
+              );
       return {
         key: "hierarchy",
         style: { position: "relative", flexGrow: 1, flexDirection: "column", minHeight: 0 },
@@ -822,34 +602,19 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
     },
 
     actions(ctx: BuildContext): readonly UiNode[] {
-      const { t, msg } = ctx;
       return [
-        {
+        iconButton(ctx.t, {
           key: "hierarchy-create",
-          role: "button",
-          name: msg.commands.entityCreateEmpty,
+          icon: "add",
           tooltip: ctx.commandTooltip("entity.create-empty"),
-          style: {
-            width: t.size.control,
-            height: t.size.control,
-            radius: t.radius.sm,
-            alignItems: "center",
-            justifyContent: "center",
-            color: t.color.text.secondary,
-          },
-          variants: {
-            hover: { background: t.color.state.hover, color: t.color.text.primary },
-            press: { background: t.color.state.press, color: t.color.text.primary },
-          },
-          children: [{ ...icon("add", t.size.icon), key: "icon" }],
           onClick: () => run("entity.create-empty"),
-        },
+        }),
       ];
     },
 
     shown(): Optional<readonly string[]> {
       const s = surface();
-      if (text.trim() === "" || !s || s.focusedPanel() !== PANEL) return undefined;
+      if (filter.text.trim() === "" || !s || s.focusedPanel() !== PANEL) return undefined;
       return rows().flatMap((r) => (r.sceneId === undefined ? [] : [r.sceneId]));
     },
 
@@ -867,29 +632,7 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
       const active = selection.current.active;
       // An Entity just spawned is revealed once the index has read it.
       if (active !== revealed && (active === null || reveal(active))) revealed = active;
-      const tree = s.tree.findKey(TREE);
-      const shown = rows();
-      if (centre !== undefined && tree) {
-        const at = shown.findIndex((r) => r.key === centre);
-        centre = undefined;
-        if (at >= 0) {
-          const [x, y] = s.tree.scrollPosition(tree.id);
-          const top = at * rowHeight;
-          if (top < y || top + rowHeight > y + tree.height) {
-            const middle = top + rowHeight / 2 - tree.height / 2;
-            s.tree.scrollTo(
-              tree.id,
-              x,
-              Math.max(0, Math.min(tree.scrollHeight - tree.height, middle)),
-            );
-            requestFrame();
-          }
-        }
-      }
-      if (focusTree && tree) {
-        s.focus(tree.id);
-        focusTree = false;
-      }
+      list.frame();
       const read = world().once("registry.schema");
       if (read !== schemaRead) {
         schemaRead = read;
@@ -909,25 +652,6 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
           },
         );
       }
-      if (focusFilter) {
-        const box = s.tree.findKey(FILTER);
-        if (box) {
-          s.focus(box.id);
-          focusFilter = false;
-        }
-      }
-      if (focusRename) {
-        const field = s.tree.findKey(RENAME);
-        if (field) {
-          s.focus(field.id);
-          focusRename = false;
-        } else requestFrame();
-      }
-      if (focusRow !== undefined && tree) {
-        const at = shown.findIndex((r) => r.entity === focusRow);
-        focusRow = undefined;
-        if (at >= 0) s.focusIndex(tree.id, at);
-      }
       syncHidden(index);
     },
 
@@ -942,11 +666,8 @@ export function createHierarchy(options: HierarchyOptions): Hierarchy {
         title: (m) => m.commands.hierarchyFilter,
         params: filterArgs,
         async run(ctx, args: SchemaValue<typeof filterArgs>) {
-          if (args.text !== undefined) text = args.text;
-          await commands.run("panel.focus.hierarchy", undefined, ctx.source, false);
-          focusFilter = true;
-          rebuild();
-          requestFrame();
+          if (args.text !== undefined) filter.text = args.text;
+          await filter.focus(commands, ctx.source);
         },
       });
       commands.register({

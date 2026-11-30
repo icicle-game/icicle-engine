@@ -9,6 +9,7 @@ import {
 } from "@icicle-engine/ui";
 import type { BuildContext } from "./build-context.ts";
 import type { Toast } from "./commands/registry.ts";
+import { iconButton, textStyle } from "./controls/controls.ts";
 import { enUS, type Messages } from "./i18n/en-US/index.ts";
 
 /** A Toast as shown: `count` is how many times it came within 10 s of the last. */
@@ -156,7 +157,7 @@ const line = (
 ): UiNode => ({
   text: {
     content,
-    style: { family: "ui", size: t.type.body.fontSize, lineHeight: t.type.body.lineHeight },
+    style: textStyle(t.type.body),
     wrap: "word",
     ...extra,
   },
@@ -182,6 +183,21 @@ export function toastStack(
   const close = (id: string) => {
     feedback.dismiss(id);
     commands.rebuild();
+  };
+  const closeButton = (id: string): UiNode => {
+    const button = iconButton(t, {
+      key: "close",
+      icon: "close",
+      tooltip: { title: msg.shell.dismiss },
+      size: CLOSE,
+      glyph: t.size.iconXs,
+      onClick: () => close(id),
+    });
+    return {
+      ...button,
+      focusable: false,
+      style: { ...button.style, ...corner("right", CLOSE) },
+    };
   };
   const pressable = (
     key: string,
@@ -230,12 +246,7 @@ export function toastStack(
           {
             text: {
               content: title,
-              style: {
-                family: "ui",
-                size: t.type.body.fontSize,
-                lineHeight: t.type.body.lineHeight,
-                weight: 500,
-              },
+              style: textStyle(t.type.bodyStrong),
             },
             style: { color: t.color.text.primary },
           },
@@ -309,20 +320,7 @@ export function toastStack(
               },
             ]
           : []),
-        {
-          ...pressable("close", msg.shell.dismiss, () => close(id), {
-            ...icon("close", 12),
-            style: { color: t.color.text.secondary },
-          }),
-          style: {
-            ...corner("right", CLOSE),
-            width: CLOSE,
-            height: CLOSE,
-            radius: t.radius.sm,
-            alignItems: "center",
-            justifyContent: "center",
-          },
-        },
+        closeButton(id),
       ],
     };
   };

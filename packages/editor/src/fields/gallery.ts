@@ -1,5 +1,6 @@
 import type { UiColor, UiNode } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
+import { textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { type FieldEdit, type FieldSpec, type Fields, MIXED, type Mixed } from "./fields.ts";
 
@@ -146,12 +147,7 @@ export function createFieldGallery(fields: Fields, rebuild: () => void) {
           key: "heading",
           text: {
             content: g(look),
-            style: {
-              family: "ui",
-              size: t.type.heading.fontSize,
-              lineHeight: t.type.heading.lineHeight,
-              weight: 600,
-            },
+            style: textStyle(t.type.heading),
           },
           style: { padding: [8, t.size.pad.panel], color: t.color.text.primary },
         },

@@ -227,6 +227,12 @@ test("console.filter opens the Console at the levels it names and puts the focus
   expect((await rows()).map((n) => n.name)).toEqual(["broken"]);
   expect((await find("textbox", "Filter messages")).states).toContain("focused");
   expect((await agent.call("editor.state")).focus.panel).toBe("console");
+  // Shown again, the Panel's list has the focus.
+  await run("panel.focus.assets");
+  await settle();
+  await run("panel.focus.console");
+  await settle();
+  expect((await find("textbox", "Filter messages")).states).not.toContain("focused");
 });
 
 test("Up and Down move the Selection with the focus, and Shift extends it", async () => {
@@ -242,6 +248,71 @@ test("Up and Down move the Selection with the focus, and Shift extends it", asyn
   expect(await selected()).toEqual(["three", "four"]);
   await input({ kind: "key", key: "ArrowUp" }, { kind: "key", key: "ArrowUp" });
   expect(await selected()).toEqual(["two"]);
+});
+
+test("the Console selects as any list: Ctrl+Shift adds a run, Ctrl+Down moves only the focus, Space selects, Ctrl+Space toggles, a selected row waits for its release and a press on nothing clears", async () => {
+  const { main, rows, click, input, tree } = await consoleEditor();
+  for (const text of ["one", "two", "three", "four", "five"]) main.log.write("info", "game", text);
+  await input();
+  const selected = async () =>
+    (await rows()).filter((n) => n.states.includes("selected")).map((n) => n.name);
+  const row = async (name: string) => (await rows()).find((n) => n.name === name) as EditorUiNode;
+  const [SHIFT, CTRL] = [1, 2];
+
+  await click(await row("one"));
+  await click(await row("three"), CTRL);
+  await click(await row("five"), CTRL | SHIFT);
+  expect(await selected()).toEqual(["one", "three", "four", "five"]);
+
+  const { x, y, height } = (await row("three")).rect;
+  await input({ kind: "pointer", phase: "down", x: x + 60, y: y + height / 2 });
+  expect(await selected()).toEqual(["one", "three", "four", "five"]);
+  await input({ kind: "pointer", phase: "up", x: x + 60, y: y + height / 2, buttons: 0 });
+  expect(await selected()).toEqual(["three"]);
+
+  await input({ kind: "key", key: "ArrowDown", modifiers: CTRL });
+  expect(await selected()).toEqual(["three"]);
+  await input({ kind: "key", key: " ", code: "Space", modifiers: CTRL });
+  expect(await selected()).toEqual(["three", "four"]);
+  await input({ kind: "key", key: " ", code: "Space" });
+  expect(await selected()).toEqual(["four"]);
+
+  const list = tree.findKey("console-list");
+  const blank = { x: (list?.x ?? 0) + 60, y: (list?.y ?? 0) + (list?.height ?? 0) - 4 };
+  await input({ kind: "pointer", phase: "down", ...blank });
+  expect(await selected()).toEqual([]);
+});
+
+test("Esc in the filter box clears it and puts the focus back on the list, even when nothing matched", async () => {
+  const { main, rows, input, find, run, settle, tree, agent } = await consoleEditor();
+  main.log.write("info", "game", "Level loaded");
+  await run("console.filter");
+  await settle();
+  await input({ kind: "text", text: "nothing like it" });
+  expect(await rows()).toEqual([]);
+  await input({ kind: "key", key: "Escape" });
+  await settle();
+  expect((await rows()).map((n) => n.name)).toEqual(["Level loaded"]);
+  expect((await find("textbox", "Filter messages")).states).not.toContain("focused");
+  expect(tree.findKey("console-list")?.id).toBeDefined();
+  expect((await agent.call("editor.state")).focus.panel).toBe("console");
+  // The filter shortcut works again, also from inside the box.
+  for (let i = 0; i < 2; i++) {
+    await input({ kind: "key", key: "f", code: "KeyF", modifiers: 2 });
+    await settle();
+    expect((await find("textbox", "Filter messages")).states).toContain("focused");
+  }
+  await run("console.filter");
+  await settle();
+  expect((await find("textbox", "Filter messages")).states).toContain("focused");
+});
+
+test("the Clear Console button's Tooltip shows the Shortcut in effect", async () => {
+  const { run, settle, find } = await consoleEditor();
+  expect((await find("button", "Clear Console")).tooltip?.shortcut).toBe("Ctrl+L");
+  await run("keymap.set", { command: "console.clear", keys: ["Ctrl+Shift+L"] });
+  await settle();
+  expect((await find("button", "Clear Console")).tooltip?.shortcut).toBe("Ctrl+Shift+L");
 });
 
 test("in the pseudo-locale the Console's own texts come from its catalog and none is cut off, while log lines stay as they are", async () => {

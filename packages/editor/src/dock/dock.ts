@@ -1,6 +1,5 @@
 import { type JsonValue, type Nullable, type Optional, schema } from "@icicle-engine/core";
 import {
-  type IconName,
   icon,
   type LaidOutUiNode,
   type UiColor,
@@ -9,11 +8,11 @@ import {
   type UiKeyEvent,
   type UiNode,
   type UiSurface,
-  type UiTooltip,
   type UiTree,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
 import type { CommandRegistry } from "../commands/registry.ts";
+import { iconButton, textStyle } from "../controls/controls.ts";
 import { tabOf, tabPayload } from "../dnd/payloads.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
@@ -68,7 +67,7 @@ export interface DockOptions {
   /** Asks for another frame, such as to focus a Panel once its island is laid out. */
   readonly requestFrame: () => void;
   /** Opens the tabs' context menus and the tab strips' menus. */
-  readonly menus: Pick<Menus, "open" | "button">;
+  readonly menus: Pick<Menus, "context" | "button">;
 }
 
 const CLEAR: UiColor = [0, 0, 0, 0];
@@ -132,9 +131,19 @@ export function createDock(options: DockOptions) {
   let pendingFocus: Optional<{
     readonly panel: string;
     readonly modality: UiInputModality;
+    /** The focus as it was asked for: one that moved into the Panel since stays. */
+    readonly from: Nullable<string>;
     /** The start's focus, which gives way to one the user gave first. */
     readonly start?: Optional<boolean>;
   }>;
+  function askFocus(panel: string, modality: UiInputModality, start = false) {
+    pendingFocus = {
+      panel,
+      modality,
+      from: options.surface()?.state.focusedId ?? null,
+      start,
+    };
+  }
   let focusedOnce = false;
   /** The Layout and the split's length as a splitter drag began; the drag rebuilds the splitter. */
   /** The group under the pointer, which shows its maximize button. */
@@ -383,37 +392,6 @@ export function createDock(options: DockOptions) {
     });
   }
 
-  /** A 24 x 24 icon button of a tab strip's actions. */
-  function iconButton(
-    { t }: BuildContext,
-    key: string,
-    tooltip: UiTooltip,
-    glyph: IconName,
-    handlers: Partial<Pick<UiNode, "onClick" | "onPointerDown" | "onPointerMove" | "onPointerUp">>,
-    hidden = false,
-  ): UiNode {
-    return {
-      key,
-      role: "button",
-      name: tooltip.title,
-      tooltip,
-      style: {
-        width: t.size.control,
-        height: t.size.control,
-        radius: t.radius.sm,
-        alignItems: "center",
-        justifyContent: "center",
-        color: hidden ? CLEAR : t.color.text.secondary,
-      },
-      variants: {
-        hover: { background: t.color.state.hover, color: t.color.text.primary },
-        press: { background: t.color.state.press, color: t.color.text.primary },
-      },
-      children: [{ ...icon(glyph, t.size.icon), key: "icon" }],
-      ...handlers,
-    };
-  }
-
   /** A tab's context menu, and its group's ⋯ menu for the active one. */
   function panelMenu(panel: string): MenuEntry[] {
     const g = layout && groupOf(layout, panel);
@@ -479,6 +457,14 @@ export function createDock(options: DockOptions) {
     const play = p.play?.() ?? "stopped";
     // Tabs too many for their strip: the inactive ones show only their icon.
     const iconOnly = !active && tierOf(g) > 0;
+    const closeButton = iconButton(t, {
+      key: "close",
+      icon: "close",
+      size: 16,
+      glyph: t.size.iconXs,
+      tooltip: ctx.commandTooltip("dock.close-tab"),
+      onClick: () => close(panel),
+    });
     return {
       key: `tab-${panel}`,
       role: "tab",
@@ -514,12 +500,7 @@ export function createDock(options: DockOptions) {
                 key: "title",
                 text: {
                   content: title,
-                  style: {
-                    family: "ui",
-                    size: t.type.body.fontSize,
-                    lineHeight: t.type.body.lineHeight,
-                    weight: active ? 500 : 400,
-                  },
+                  style: textStyle(active ? t.type.bodyStrong : t.type.body),
                 },
                 style: { color: active ? t.color.text.primary : t.color.text.secondary },
               },
@@ -541,22 +522,9 @@ export function createDock(options: DockOptions) {
         ...(p.closable
           ? [
               {
-                key: "close",
-                role: "button" as const,
-                name: msg.dock.closeTab,
-                tooltip: ctx.commandTooltip("dock.close-tab"),
-                style: {
-                  width: 16,
-                  height: 16,
-                  radius: t.radius.sm,
-                  alignItems: "center" as const,
-                  justifyContent: "center" as const,
-                },
-                variants: {
-                  hover: { background: t.color.state.hover, color: t.color.text.primary },
-                },
-                children: [{ ...icon("close", 12), key: "icon" }],
-                onClick: () => close(panel),
+                ...closeButton,
+                // Inherits the tab's color, which hides it on the tabs at rest.
+                style: { ...closeButton.style, color: undefined },
               },
             ]
           : []),
@@ -565,14 +533,7 @@ export function createDock(options: DockOptions) {
       drag: { payload: () => tabPayload(panel, title) },
       onRightClick(e) {
         if (layout) change(activate(layout, panel));
-        options.menus.open({
-          entries: panelMenu(panel),
-          anchor: [e.x, e.y],
-          placement: "bottom-start",
-          offset: 2,
-          keyboard: e.keyboard === true,
-          source: "context-menu",
-        });
+        options.menus.context(panelMenu(panel), e);
       },
       hoverIntent: {
         delay: t.motion.delay.dragSwitch,
@@ -642,35 +603,32 @@ export function createDock(options: DockOptions) {
                 ...(shown.actions?.(ctx) ?? []),
                 ...(tierOf(g) === 2
                   ? [
-                      iconButton(ctx, "tabs-menu", { title: msg.dock.moreTabs }, "chevron-down", {
-                        ...options.menus.button(() => ({
-                          entries: g.panels.map((p) => ({
+                      iconButton(t, {
+                        key: "tabs-menu",
+                        icon: "chevron-down",
+                        tooltip: { title: msg.dock.moreTabs },
+                        ...options.menus.button(() =>
+                          g.panels.map((p) => ({
                             command: `panel.focus.${p}`,
                             checked: () => g.active === p,
                           })),
-                          placement: "bottom-end",
-                          offset: 4,
-                          source: "menu",
-                        })),
+                        ),
                       }),
                     ]
                   : []),
-                iconButton(
-                  ctx,
-                  "maximize",
-                  { ...ctx.commandTooltip("dock.toggle-maximize"), title: actionTitle },
-                  maximized ? "restore-panel" : "maximize-panel",
-                  { onClick: () => maximize(g.id) },
+                iconButton(t, {
+                  key: "maximize",
+                  icon: maximized ? "restore-panel" : "maximize-panel",
+                  tooltip: { ...ctx.commandTooltip("dock.toggle-maximize"), title: actionTitle },
+                  onClick: () => maximize(g.id),
                   // Shown on the focused or hovered group; it keeps its place so the tabs never jump.
-                  !(focused || maximized || hovered === g.id),
-                ),
-                iconButton(ctx, "more", { title: msg.dock.moreActions }, "more", {
-                  ...options.menus.button(() => ({
-                    entries: panelMenu(g.active),
-                    placement: "bottom-end",
-                    offset: 4,
-                    source: "menu",
-                  })),
+                  ...(!(focused || maximized || hovered === g.id) && { color: CLEAR }),
+                }),
+                iconButton(t, {
+                  key: "more",
+                  icon: "more",
+                  tooltip: { title: msg.dock.moreActions },
+                  ...options.menus.button(() => panelMenu(g.active)),
                 }),
               ],
             },
@@ -742,7 +700,7 @@ export function createDock(options: DockOptions) {
     show(panel: string): void {
       if (!layout || !groupOf(layout, panel)) return;
       change(activate(layout, panel));
-      pendingFocus = { panel, modality: "pointer" };
+      askFocus(panel, "pointer");
     },
 
     /** What the current Layout was applied from, and whether it changed since. */
@@ -813,7 +771,7 @@ export function createDock(options: DockOptions) {
       if (!focusedOnce && layout) {
         focusedOnce = true;
         const first = groupsOf(layout.root)[0];
-        if (first) pendingFocus ??= { panel: first.active, modality: "pointer", start: true };
+        if (first && !pendingFocus) askFocus(first.active, "pointer", true);
       }
       // The start's focus gives way to one the user already gave.
       if (pendingFocus?.start && s.state.focusedId !== null) {
@@ -1047,7 +1005,7 @@ export function createDock(options: DockOptions) {
         const at = g.panels.indexOf(g.active) + by;
         const next = g.panels[(at + g.panels.length) % g.panels.length] as string;
         change(activate(layout, next));
-        pendingFocus = { panel: next, modality: "keyboard" };
+        askFocus(next, "keyboard");
       };
       registry.register({ id: "dock.next-tab", title: (m) => m.dock.nextTab, run: cycle(1) });
       registry.register({
@@ -1063,7 +1021,7 @@ export function createDock(options: DockOptions) {
           run() {
             if (!layout) return;
             change(openPanel(layout, p.id, homeOf));
-            pendingFocus = { panel: p.id, modality: "keyboard" };
+            askFocus(p.id, "keyboard");
           },
         });
       }
@@ -1095,6 +1053,10 @@ export function createDock(options: DockOptions) {
     const g = layout && groupOf(layout, panel);
     const island = g && s.tree.findKey(`island-${g.id}`);
     if (!island || island.node.panel !== panel) return false;
+    if (s.focusedPanel() === panel && s.state.focusedId !== pendingFocus?.from) {
+      pendingFocus = undefined;
+      return true;
+    }
     const inside = s.tree.paintList.find(
       (e) => e.id.startsWith(`${island.id}/`) && e.node.defaultFocus === true,
     );

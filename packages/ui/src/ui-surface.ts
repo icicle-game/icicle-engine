@@ -1609,6 +1609,7 @@ export class UiSurface {
         button: 0,
         modifiers: e.modifiers,
         clickCount: 1,
+        keyboard: true,
         stop: () => {},
         capture: () => {},
       });

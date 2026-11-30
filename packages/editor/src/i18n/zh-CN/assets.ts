@@ -25,8 +25,6 @@ export const assets = {
   newMaterial: "新建材质",
   newScene: "新建场景",
   filterAssets: "筛选资产",
-  gridView: "网格视图",
-  listView: "列表视图",
   toggleView: "切换网格与列表",
   quickOpen: "转到资产…",
   select: "选择资产",

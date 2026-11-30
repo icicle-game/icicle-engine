@@ -194,6 +194,22 @@ test("the current tool shows its icon in the accent on the pressed color, and Q,
   expect((await agent.call("editor.state")).tool).toBe("scale");
 });
 
+test("the tool buttons' Tooltips show the Shortcuts in effect", async () => {
+  const { agent, find, frame, tree } = await viewportEditor();
+  const shortcut = async (name: string) => (await find("button", name)).tooltip?.shortcut;
+  expect(await shortcut("Move")).toBe("W");
+  expect(await shortcut("Use Local Space")).toBe("X");
+  const rebind = (command: string, keys: string[]) =>
+    agent.call("editor.run_command", { id: "keymap.set", args: { command, keys } });
+  await rebind("tool.move", ["G"]);
+  await rebind("viewport.toggle-space", ["L"]);
+  await rebind("viewport.toggle-snap", ["S"]);
+  await frame();
+  expect(await shortcut("Move")).toBe("G");
+  expect(await shortcut("Use Local Space")).toBe("L");
+  expect(tree.findKey("snap")?.node.tooltip?.shortcut).toBe("S");
+});
+
 test("a click on the picture picks main's Window at that pixel and selects what it hit; Shift adds and a click on nothing clears", async () => {
   let hit: unknown = { entity: 7, sceneId: "cube" };
   const { agent, of, input, frame } = await viewportEditor({

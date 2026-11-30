@@ -23,6 +23,7 @@ import {
   type UiText,
 } from "@icicle-engine/ui";
 import type { BuildContext } from "../build-context.ts";
+import { textStyle } from "../controls/controls.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import { popover } from "../menus/overlays.ts";
 import {
@@ -171,17 +172,8 @@ export function createFields(options: {
   const openedWith = new Map<string, UiColor>();
   const boxOf = (id: string) => options.surface()?.tree.findLayout(id);
 
-  const textStyle = (ctx: BuildContext, token: "body" | "bodyStrong" | "caption") => {
-    const k = ctx.t.type[token];
-    return {
-      family: "ui",
-      size: k.fontSize,
-      lineHeight: k.lineHeight,
-      ...(token === "bodyStrong" && { weight: 500 }),
-    } as const;
-  };
   const say = (ctx: BuildContext, token: "body" | "bodyStrong" | "caption", content: string) =>
-    verbatim({ content, style: textStyle(ctx, token) }) satisfies UiText;
+    verbatim({ content, style: textStyle(ctx.t.type[token]) }) satisfies UiText;
   /** Whether `text` fits in `width` on one line, by the Text Engine the tree last laid out with. */
   const fits = (ctx: BuildContext, text: UiText, width: number) => {
     const engine = options.surface()?.tree.textEngine;
@@ -347,7 +339,7 @@ export function createFields(options: {
         autoFocus: true,
         textInput: {
           value: editing.text,
-          style: textStyle(ctx, "body"),
+          style: textStyle(ctx.t.type.body),
           selectOnFocus: !editing.typed,
           selectionColor: t.color.selection.focused,
           onChange(text) {
@@ -633,7 +625,7 @@ export function createFields(options: {
           : [
               {
                 key: "error",
-                text: { content: o.error, style: textStyle(ctx, "caption") },
+                text: { content: o.error, style: textStyle(ctx.t.type.caption) },
                 style: {
                   padding: [
                     0,
@@ -825,7 +817,7 @@ export function createFields(options: {
             }),
             textInput: {
               value,
-              style: textStyle(ctx, "body"),
+              style: textStyle(ctx.t.type.body),
               selectionColor: t.color.selection.focused,
               placeholder: spec.value === MIXED ? DASH : spec.placeholder,
               onChange: (text) => drafts.set(spec.key, text),
@@ -1341,7 +1333,7 @@ export function createFields(options: {
                               name: spec.label,
                               textInput: {
                                 value: hex,
-                                style: textStyle(ctx, "body"),
+                                style: textStyle(ctx.t.type.body),
                                 selectionColor: t.color.selection.focused,
                                 onSubmit(text) {
                                   const parsed = parseColor(text);
@@ -1361,7 +1353,7 @@ export function createFields(options: {
                                       value: colorText(value)
                                         .slice(0, value[3] < 1 ? 9 : 7)
                                         .toUpperCase(),
-                                      style: textStyle(ctx, "body"),
+                                      style: textStyle(ctx.t.type.body),
                                       selectionColor: t.color.selection.focused,
                                       onSubmit(text: string) {
                                         const parsed = parseColor(text);

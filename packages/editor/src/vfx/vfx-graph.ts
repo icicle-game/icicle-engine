@@ -10,7 +10,6 @@ import {
   tomlText,
 } from "@icicle-engine/core";
 import {
-  composite,
   type DesignTokens,
   elevationStyle,
   ICON_SIZES,
@@ -21,6 +20,7 @@ import {
   type UiNode,
   type UiPointerEvent,
   type UiSurface,
+  type UiText,
   type UiVectorStroke,
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
@@ -33,6 +33,14 @@ import type {
   CommandSource,
   Toast,
 } from "../commands/registry.ts";
+import {
+  chromeButton,
+  chromeGroup,
+  commandLink,
+  emptyState,
+  iconButton,
+  textStyle,
+} from "../controls/controls.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { FieldEdit, Fields } from "../fields/fields.ts";
 import { createFieldGestures } from "../fields/gesture.ts";
@@ -48,7 +56,6 @@ import {
   selectionOf,
 } from "../selection/selection.ts";
 import type { UndoLabel } from "../undo.ts";
-import { chromeButton, chromeGroup } from "../viewport/viewport.ts";
 import {
   autoPosition,
   type ConnectProblem,
@@ -558,58 +565,33 @@ export function createVfxGraph(options: VfxGraphOptions) {
 
   // ---- Building ----
 
-  const say = (t: DesignTokens, size: "body" | "caption", content: string, zoom = 1) => ({
-    content,
-    style: {
-      family: "ui" as const,
-      size: t.type[size].fontSize * zoom,
-      lineHeight: t.type[size].lineHeight * zoom,
-    },
-  });
-
-  function emptyState(ctx: BuildContext, text: string, link: boolean, detail?: string): UiNode {
-    const { t, msg } = ctx;
-    const title = msg.vfx.openFromAssets;
+  const say = (
+    t: DesignTokens,
+    size: "body" | "caption",
+    content: string,
+    zoom = 1,
+  ): Pick<UiText, "content" | "style"> => {
+    const style = textStyle(t.type[size]);
     return {
-      key: "vfx-empty",
-      style: {
-        flexGrow: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        padding: t.size.pad.panel,
-        color: t.color.text.tertiary,
-      },
-      children: [
-        { key: "message", text: say(t, "body", text) },
-        ...(detail ? [{ key: "detail", text: verbatim(say(t, "caption", detail)) }] : []),
-        ...(link
-          ? [
-              {
-                key: "open",
-                role: "button",
-                name: title,
-                tooltip: ctx.commandTooltip("vfx.open"),
-                style: {
-                  height: t.size.control,
-                  padding: [0, 8],
-                  radius: t.radius.sm,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: t.color.surface.raised,
-                  color: t.color.text.primary,
-                },
-                variants: {
-                  hover: { background: composite(t.color.state.hover, t.color.surface.raised) },
-                },
-                text: say(t, "body", title),
-                onClick: () => options.run("vfx.open", "button"),
-              } satisfies UiNode,
-            ]
-          : []),
-      ],
+      content,
+      style: { ...style, size: style.size * zoom, lineHeight: style.lineHeight * zoom },
     };
-  }
+  };
+
+  const empty = (ctx: BuildContext, message: string, link: boolean, detail?: string) =>
+    emptyState(ctx, "vfx-empty", message, {
+      ...(detail !== undefined && { detail: { content: detail, verbatim: true } }),
+      ...(link && {
+        actions: [
+          commandLink(
+            ctx,
+            "vfx.open",
+            (id) => options.run(id, "button"),
+            ctx.msg.vfx.openFromAssets,
+          ),
+        ],
+      }),
+    });
 
   const typeColor = (t: DesignTokens, type: PinType): UiColor =>
     type === "particles" ? t.color.assetType.vfx : t.color.assetType.animation;
@@ -910,12 +892,11 @@ export function createVfxGraph(options: VfxGraphOptions) {
             label: baseName(path),
             verbatim: true,
             chevron: true,
-            tooltip: { title: msg.vfx.open, description: path },
+            tooltip: { ...ctx.commandTooltip("vfx.open"), description: path },
             onClick: () => options.run("vfx.open", "button"),
           }),
           button({
             key: "add",
-            name: msg.vfx.addNode,
             icon: "add",
             tooltip: ctx.commandTooltip("vfx.add-node"),
             onClick: () => {
@@ -927,14 +908,12 @@ export function createVfxGraph(options: VfxGraphOptions) {
         chromeGroup(t, "view", msg.vfx.zoom, [
           button({
             key: "frame",
-            name: msg.vfx.frameAll,
             icon: "frame-selection",
             tooltip: ctx.commandTooltip("vfx.frame-all"),
             onClick: () => frameAll(),
           }),
           button({
             key: "zoom",
-            name: msg.vfx.zoom,
             label: ctx.fmt.percent(v.zoom),
             verbatim: true,
             tooltip: { title: msg.vfx.zoom, description: msg.vfx.zoomHint },
@@ -1337,24 +1316,15 @@ export function createVfxGraph(options: VfxGraphOptions) {
       void undo.group(label, (group) =>
         open?.commit(withParam(open.file ?? {}, i, param.path, next), group),
       );
-    const listButton = (key: string, glyph: IconName, name: string, press: () => void): UiNode => ({
-      key,
-      role: "button",
-      name,
-      tooltip: { title: name },
-      style: {
-        width: 20,
-        height: 20,
-        flexShrink: 0,
-        radius: t.radius.sm,
-        alignItems: "center",
-        justifyContent: "center",
+    const listButton = (key: string, glyph: IconName, name: string, press: () => void): UiNode =>
+      iconButton(t, {
+        key,
+        icon: glyph,
+        tooltip: { title: name },
         color: t.color.text.tertiary,
-      },
-      variants: { hover: { background: t.color.state.hover, color: t.color.text.primary } },
-      onClick: press,
-      children: [{ ...icon(glyph, t.size.iconSm), key: "icon" }],
-    });
+        size: t.size.controlSm,
+        onClick: press,
+      });
     const head = (
       key: string,
       text: UiNode["text"],
@@ -1454,12 +1424,12 @@ export function createVfxGraph(options: VfxGraphOptions) {
     build(ctx: BuildContext): UiNode {
       tokens = ctx.t;
       const { msg } = ctx;
-      if (!open) return emptyState(ctx, msg.vfx.noAsset, true);
+      if (!open) return empty(ctx, msg.vfx.noAsset, true);
       const name = baseName(open.path);
       if (open.error !== undefined) {
-        return emptyState(ctx, msg.vfx.cantOpen({ name }), true, open.error);
+        return empty(ctx, msg.vfx.cantOpen({ name }), true, open.error);
       }
-      if (!open.doc) return emptyState(ctx, msg.vfx.opening({ name }), false);
+      if (!open.doc) return empty(ctx, msg.vfx.opening({ name }), false);
       return {
         key: "vfx-graph",
         style: { flexGrow: 1, flexDirection: "row", minWidth: 0, minHeight: 0 },
