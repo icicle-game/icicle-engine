@@ -1,147 +1,32 @@
-import type { Optional } from "@icicle-engine/core";
-import type {
-  Access,
-  CachedPipeline,
-  GpuSession,
-  GraphBuffer,
-  GraphBuilder,
-  GraphTexture,
-  PassResources,
-  PipelineStatus,
-  RenderPath,
-  ShaderDiagnostic,
-  ViewContext,
-  ViewFeature,
-} from "@icicle-engine/gpu";
-import {
-  type ClusterStats,
-  createClusterCuller,
-  type PageFeedbackSink,
-  type ViewCullFrame,
-  type ViewCullState,
-  type VirtualGeometryOptions,
-} from "../cull/cluster-cull.ts";
-import { type CameraView, cameraView } from "../extract/camera.ts";
-import { imageReads } from "../extract/image-targets.ts";
-import type { FrameInputs } from "../extract/scene-lighting.ts";
-import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
-import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
+import type { RenderPath, ViewFeature } from "@icicle-engine/gpu";
+import { cameraView } from "../extract/camera.ts";
+import type { MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
-import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
-import { createSunShadow } from "../opaque-geometry/sun-shadow.ts";
-import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
-import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
-import { GrowableBuffer } from "../pools/growable-buffer.ts";
-import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
-import { type ViewMode, viewModes } from "../protocol.ts";
-import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { ShaderLibraries } from "../shaders/shader-libraries.ts";
-import type { TexturePages } from "../textures/texture-pages.ts";
-import type { TextureTable } from "../textures/texture-table.ts";
-import { icicleLibrary, positionOnlyShadingModel } from "./shading-models.ts";
-
-declare module "@icicle-engine/gpu" {
-  interface PublishedResources {
-    /** A View's uniforms: matrices, Camera, lighting, View Mode and time. */
-    "icicle.view": GraphBuffer;
-    "icicle.geometryPool": GraphBuffer;
-    "icicle.instancePool": GraphBuffer;
-    /** The Material Table. */
-    "icicle.materials": GraphBuffer;
-    /** The Texture Table, where Texture Handles find their page. */
-    "icicle.texturePages": GraphBuffer;
-    /** Indirect draws, one for each Draw Bucket of each culling pass. */
-    "icicle.drawBuckets": GraphBuffer;
-    /** Instance slot and Cluster of each Cluster that survived culling, by Draw Bucket. */
-    "icicle.visibleClusters": GraphBuffer;
-    /** depth32float Reversed-Z depth of the sun's one shadow cascade. */
-    "icicle.shadowMap": GraphTexture;
-    /** depth32float Reversed-Z depth of a View's opaque Meshes. */
-    "icicle.sceneDepth": GraphTexture;
-    /** rgba16float view-space normals of a View's opaque Meshes. */
-    "icicle.sceneNormal": GraphTexture;
-  }
-}
-
-/** Writes depth, view-space normal and Instance Pool slot + 1 for every opaque Cluster in view. */
-export const prepassMaterialPass: MaterialPass = { id: "icicle.prepass", positionOnly: true };
-/** Writes the sun's shadow cascade. */
-export const shadowMaterialPass: MaterialPass = { id: "icicle.shadow", positionOnly: true };
-/** Shades with one directional light and hemisphere ambient where the prepass depth is equal. */
-export const opaqueMaterialPass: MaterialPass = { id: "icicle.opaque" };
-/**
- * Draws a Hull Outline after opaque: back faces pushed out by the Shading Model's `outline_extent`,
- * colored by its `outline_color`, into scene color, depth and id.
- */
-export const outlineMaterialPass: MaterialPass = {
-  id: "icicle.outline",
-  requires: ["outline_extent", "outline_color"],
-};
-
-/** The forward+ Material Passes, in the order a Material Table header lists them. */
-export const materialPasses: readonly MaterialPass[] = [
-  prepassMaterialPass,
-  shadowMaterialPass,
+import {
+  createOpaqueGeometry,
+  materialPasses,
+  type OpaqueGeometry,
+  type OpaqueGeometryOptions,
   opaqueMaterialPass,
-  outlineMaterialPass,
-];
+  prepassMaterialPass,
+  viewSize,
+} from "../opaque-geometry/opaque-geometry.ts";
+import { viewModes } from "../protocol.ts";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
-export interface ForwardPlusOptions {
-  readonly session: GpuSession;
-  /** The Shading Models Materials may use; `icicle.positionOnly` is always added. */
-  readonly models: Iterable<ShadingModel>;
-  readonly geometry: GeometryPool;
-  readonly instances: InstancePool;
-  readonly textures: TextureTable;
-  /** Built with `bindGroup: 1`. */
-  readonly pages: TexturePages;
-  /** The frame's Views, the images they render to, and their View Modes. */
-  readonly views: {
-    readonly views: readonly CameraView[];
-    readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
-    readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
-  };
-  /** The light and time to draw with, read anew each frame. */
-  readonly frame: FrameInputs;
-  /** Edge of the square shadow map, in texels; 2048 by default. */
-  readonly shadowMapSize?: number;
-  /** How far from the camera the shadow cascade reaches, in meters; 50 by default. */
-  readonly shadowDistance?: number;
-  /** Virtual geometry culling thresholds and toggles. */
-  readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
-  /** Optional consumer of per-frame GPU streaming page feedback. */
-  readonly feedbackSink?: Optional<PageFeedbackSink>;
-}
+export type ForwardPlusOptions = Omit<OpaqueGeometryOptions, "materials">;
 
-/** A Draw Bucket and the state of its pipeline. */
-export interface DrawBucketState {
-  readonly drawBucket: string;
-  readonly status: PipelineStatus;
-  readonly diagnostics: readonly ShaderDiagnostic[];
-  /** Visible Clusters it has room for in a View: every Cluster of the instances whose Material falls into it. */
-  readonly capacity: number;
-}
-
-export interface ForwardPlus {
-  /** The Material Table the path draws; its headers list each Material's prepass, shadow, opaque and outline Draw Bucket. */
-  readonly materials: MaterialTable;
+export interface ForwardPlus
+  extends Pick<
+    OpaqueGeometry,
+    "materials" | "drawBuckets" | "readClusterStats" | "readPageFeedback" | "ready"
+  > {
   /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, wireframe, outline, then the shared `icicle.tonemap`, `icicle.view_mode`, `icicle.grid`, `icicle.highlight` and `icicle.debug_draw`. */
   readonly path: RenderPath;
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
-  /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
-  drawBuckets(): DrawBucketState[];
-  /** Reads back the latest GPU cluster culling statistics for `viewId`. */
-  readClusterStats(viewId: string): Promise<ClusterStats>;
-  /** Reads back the latest GPU streaming page feedback words for `viewId`. */
-  readPageFeedback(viewId: string): Promise<Uint32Array>;
-  /** Resolves once every Draw Bucket's pipeline has settled. */
-  ready(): Promise<void>;
 }
-
-// The fixed part of a Draw Bucket's dynamic offset at T0.
-const offsetAlignment = 256;
 
 const draw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
@@ -499,440 +384,30 @@ export const forwardPlusPath: RenderPath = {
 
 /** The default 3D Render Path, `icicle.forwardPlus`, with the Material Table it draws from. */
 export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
-  const { session, geometry, instances, textures, pages, views, frame } = options;
-  const { device, tier } = session;
-  const shadowMapSize = options.shadowMapSize ?? 2048;
-  const shadowDistance = options.shadowDistance ?? 50;
-  const models = new Map<string, ShadingModel>();
-  for (const model of [positionOnlyShadingModel, ...options.models]) models.set(model.id, model);
-  const materials = new MaterialTable({
-    models: models.values(),
-    passes: materialPasses,
-    textures,
-  });
-  const libraries = new ShaderLibraries();
-  for (const library of [
-    icicleLibrary,
-    geometryLibrary,
-    viewLibrary,
-    instancePoolLibrary,
-    materialTableLibrary,
-    pages.library,
-    forwardPlusLibrary(models.values()),
-    ...[...models.values()].flatMap((m) => [m.params, m.shader.library]),
-  ]) {
-    libraries.register(library);
-  }
-
-  const storage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
-    binding,
-    visibility,
-    buffer: { type: "read-only-storage" },
-  });
-  const drawLayout = device.createBindGroupLayout({
-    label: "icicle.forwardPlus.draw",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: "uniform" },
-      },
-      ...[1, 2, 3, 4].map((b) => storage(b, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT)),
-      ...(tier === "T0"
-        ? [
-            {
-              binding: 5,
-              visibility: GPUShaderStage.VERTEX,
-              buffer: { type: "uniform" as const, hasDynamicOffset: true },
-            },
-          ]
-        : []),
-    ],
-  });
-  const sunShadow = createSunShadow(session, "icicle.forwardPlus.shadow", GPUShaderStage.FRAGMENT);
-  const giRes = ddgiBindResources(session);
-  const passLayouts: Record<string, GPUPipelineLayout> = {
-    [prepassMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout],
-    }),
-    [shadowMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout],
-    }),
-    [opaqueMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
-    }),
-    [outlineMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
-    }),
-  };
-
-  const link = (root: string, conditions: Record<string, boolean> = {}) =>
-    libraries.link({ root, tier, features: device.features, conditions });
-  const culler = createClusterCuller({
-    session,
-    geometry,
-    instances,
-    materials,
-    passes: {
-      passCount: materialPasses.length,
-      primaryPass: materialPasses.indexOf(prepassMaterialPass),
-      shadowPass: materialPasses.indexOf(shadowMaterialPass),
-      secondaryPassMask: 1 << materialPasses.indexOf(opaqueMaterialPass),
-      outlinePass: materialPasses.indexOf(outlineMaterialPass),
+  const { session } = options;
+  const opaqueGeometry = createOpaqueGeometry(options, {
+    name: "icicle.forwardPlus",
+    keyPrefix: "",
+    features: {
+      cull: "icicle.cull",
+      shadow: "icicle.shadow",
+      raster: "icicle.prepass",
+      shade: "icicle.opaque",
+      outline: "icicle.outline",
     },
-    virtualGeometry: options.virtualGeometry,
-    feedbackSink: options.feedbackSink,
+    libraries: (models) => [forwardPlusLibrary(models)],
+    entries: {
+      raster: "icicle_forward_plus::prepass",
+      shadow: "icicle_forward_plus::shadow",
+      opaque: "icicle_forward_plus::opaque",
+      outline: "icicle_forward_plus::outline",
+    },
+    targets: { "icicle.sceneNormal": "rgba16float", "icicle.sceneId": "r32uint" },
+    shadowStages: GPUShaderStage.FRAGMENT,
   });
-  const cullStates = new WeakMap<
-    ViewContext,
-    { readonly frame: ViewCullFrame; readonly state: ViewCullState }
-  >();
+  const { cull, shadow, raster, outline } = opaqueGeometry;
 
-  const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
-  function pipelineOf(spec: DrawBucketSpec): CachedPipeline<GPURenderPipeline> {
-    let cached = pipelines.get(spec.key);
-    if (cached) return cached;
-    const model = models.get(spec.modelId) as ShadingModel;
-    const pass = materialPasses.find((p) => p.id === spec.passId) as MaterialPass;
-    const conditions: Record<string, boolean> = { icicle_alpha_mask: spec.alphaMode === "mask" };
-    for (const name of model.switches) {
-      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = spec.switches.includes(name);
-    }
-    const root = (m: ShadingModel) => `icicle_forward_plus::${passName(pass)}::${snakeCase(m.id)}`;
-    const opaque = pass === opaqueMaterialPass;
-    const outline = pass === outlineMaterialPass;
-    const targets: GPUColorTargetState[] = opaque
-      ? [{ format: "rgba16float" }]
-      : pass === prepassMaterialPass || outline
-        ? [{ format: "rgba16float" }, { format: "r32uint" }]
-        : [];
-    cached = session.pipelines.render(`${spec.key}/${tier}`, {
-      shader: () => link(root(model), conditions),
-      // A failed opaque Draw Bucket still draws, in the error color.
-      ...(opaque && { fallback: link(root(positionOnlyShadingModel)) }),
-      descriptor: {
-        label: spec.key,
-        layout: passLayouts[spec.passId] as GPUPipelineLayout,
-        vertex: { entryPoint: "vs" },
-        fragment: { entryPoint: "fs", targets },
-        // The hull shows only its back faces, double-sided or not.
-        primitive: {
-          cullMode: outline ? "front" : spec.doubleSided ? "none" : "back",
-        },
-        depthStencil: {
-          format: "depth32float",
-          depthWriteEnabled: !opaque,
-          depthCompare: opaque ? "equal" : outline ? "greater-equal" : "greater",
-        },
-      },
-    });
-    pipelines.set(spec.key, cached);
-    return cached;
-  }
-
-  const bases = new GrowableBuffer(
-    session,
-    "icicle.forwardPlus.bases",
-    GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  );
-  // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
-  let drawOrder: number[] = [];
-  let cachedBucketCount = -1;
-  let cachedCapacities: number[] = [];
-  let cachedInstancesVersion = -1;
-  let cachedMaterialsVersion = -1;
-  let cachedBasesTotal = 0;
-  let basesDirty = true;
-
-  const matricesOf = (view: CameraView) =>
-    viewMatrices(view, frame.lighting.sunDirection, {
-      distance: shadowDistance,
-      size: shadowMapSize,
-    });
-
-  /** Each Draw Bucket's capacity: the Clusters of the instances whose Material falls into it. */
-  function capacities(): readonly number[] {
-    const iv = instances.clustersVersion;
-    const mv = materials.bucketsVersion;
-    if (iv === cachedInstancesVersion && mv === cachedMaterialsVersion) {
-      return cachedCapacities;
-    }
-    const bucketCount = materials.drawBuckets.length;
-    const passCount = materialPasses.length;
-    const room = new Array<number>(bucketCount).fill(0);
-    instances.forEachMaterialClusters((slot, clusters) => {
-      for (let pass = 0; pass < passCount; pass++) {
-        const b = materials.drawBucketOf(slot, pass);
-        if (b !== undefined) room[b] = (room[b] ?? 0) + clusters;
-      }
-    });
-    cachedCapacities = room;
-    cachedInstancesVersion = iv;
-    cachedMaterialsVersion = mv;
-    basesDirty = true;
-    return room;
-  }
-
-  /**
-   * Writes each Draw Bucket's first visible Cluster for Pass 1 (`0..B-1`) and Pass 2 primary
-   * (`B..2B-1`), packed by capacity at its T0 dynamic offset, followed by its indirect draw slot.
-   */
-  function writeBases(room: readonly number[]): [GPUBuffer, number] {
-    if (!basesDirty) return [bases.buffer, cachedBasesTotal];
-    const bucketCount = room.length;
-    const size = offsetAlignment * Math.max(2, bucketCount * 2);
-    if (bases.size < size) bases.grow(size);
-    const words = new Uint32Array(size / 4);
-    let total = 0;
-    const specs = materials.drawBucketSpecs;
-    room.forEach((capacity, b) => {
-      words[(offsetAlignment / 4) * b] = total;
-      total += capacity;
-    });
-    // Pass 2 primary buckets get disjoint slices of `visible` at indices `bucketCount + b`.
-    room.forEach((capacity, b) => {
-      words[(offsetAlignment / 4) * (bucketCount + b)] = total;
-      if (specs[b]?.passId === prepassMaterialPass.id) total += capacity;
-    });
-    drawOrder.forEach((b, slot) => {
-      words[(offsetAlignment / 4) * b + 1] = slot;
-      words[(offsetAlignment / 4) * (bucketCount + b) + 1] = bucketCount + slot;
-    });
-    device.queue.writeBuffer(bases.buffer, 0, words);
-    cachedBasesTotal = total;
-    basesDirty = false;
-    return [bases.buffer, total];
-  }
-
-  const cullFeature: ViewFeature = {
-    id: "icicle.cull",
-    publishes: [
-      "icicle.view",
-      "icicle.geometryPool",
-      "icicle.instancePool",
-      "icicle.prevWorlds",
-      "icicle.materials",
-      "icicle.texturePages",
-      "icicle.drawBuckets",
-      "icicle.visibleClusters",
-    ],
-    setup(graph, context) {
-      const view = cameraView(context);
-      const specs = materials.drawBucketSpecs;
-      const buckets = specs.length;
-      // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
-      if (buckets !== cachedBucketCount) {
-        drawOrder = [
-          ...Map.groupBy(specs.keys(), (b) => pipelineOf(specs[b] as DrawBucketSpec)).values(),
-        ].flat();
-        cachedBucketCount = buckets;
-        basesDirty = true;
-      }
-      const [baseBuffer, total] = writeBases(capacities());
-      const matrices = matricesOf(view);
-      const mode = views.modes?.get(view.id) ?? "lit";
-      const uniforms = graph.uploadBuffer(
-        "icicle.view",
-        packView(view, matrices, frame.lighting, mode, frame.time),
-      );
-      const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
-      const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
-      const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
-      const t = view.transform;
-      const [renderW, renderH] = viewSize(view);
-      const cullFrame: ViewCullFrame = {
-        viewId: view.id,
-        width: renderW,
-        height: renderH,
-        viewFromWorld: matrices.viewFromWorld,
-        projection: view.projection,
-        cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: matrices.cameraPlanes,
-        shadowPlanes: matrices.shadowPlanes,
-        shadowTexel: matrices.cascade.texel,
-        sunDirection: frame.lighting.sunDirection,
-        bucketCount: buckets,
-        totalCapacity: total,
-        basesBuffer: baseBuffer,
-        instanceBuffer,
-        materialBuffer,
-        geometryBuffer,
-      };
-      const cullState = culler.setupPass1(graph, cullFrame);
-      cullStates.set(context, { frame: cullFrame, state: cullState });
-
-      graph.publish("icicle.view", uniforms);
-      graph.publish("icicle.geometryPool", geometryBuffer);
-      graph.publish("icicle.instancePool", instanceBuffer);
-      graph.publish("icicle.prevWorlds", cullState.prevWorlds);
-      graph.publish("icicle.materials", materialBuffer);
-      graph.publish(
-        "icicle.texturePages",
-        graph.importBuffer("icicle.texturePages", textures.upload(session)),
-      );
-      graph.publish("icicle.drawBuckets", cullState.draws);
-      graph.publish("icicle.visibleClusters", cullState.visible);
-    },
-  };
-
-  /**
-   * The images `pass` of View `id` samples: those of the Materials it draws with more than positions,
-   * of the instances inside the cascade for the shadow pass and the camera frustum otherwise.
-   */
-  function sampledImages(view: CameraView, pass: MaterialPass): number[] {
-    if (materials.images.size === 0) return [];
-    const index = materialPasses.indexOf(pass);
-    const sampling = new Map(
-      [...materials.images].filter(([slot]) => {
-        const spec = materials.drawBucketSpecs[materials.drawBucketOf(slot, index) ?? -1];
-        return spec !== undefined && !spec.positionOnly;
-      }),
-    );
-    if (sampling.size === 0) return [];
-    const { cameraPlanes, shadowPlanes } = matricesOf(view);
-    const planes = pass === shadowMaterialPass ? shadowPlanes : cameraPlanes;
-    const slots = instances.materialsInside(planes, sampling);
-    return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
-  }
-
-  /**
-   * The published buffers and images a Material Pass of `view` reads, and the encoder that draws
-   * its Draw Buckets, each with its own pipeline or all with `pipeline` when given.
-   */
-  function drawing(
-    graph: GraphBuilder,
-    view: CameraView,
-    pass: MaterialPass,
-    pipeline?: CachedPipeline<GPURenderPipeline>,
-    pass2 = false,
-  ) {
-    const buffers = [
-      "icicle.view",
-      "icicle.geometryPool",
-      "icicle.instancePool",
-      "icicle.materials",
-      "icicle.visibleClusters",
-    ].map((name) => graph.published(name) as GraphBuffer);
-    const draws = graph.published("icicle.drawBuckets");
-    const table = graph.published("icicle.texturePages");
-    // The Draw Bucket bases icicle.cull wrote this frame.
-    const offsets =
-      tier === "T0"
-        ? graph.importBuffer(`${pass.id}${pass2 ? ".p2" : ""}.bases`, bases.buffer)
-        : undefined;
-    const reads = [
-      [buffers[0], "uniform"],
-      ...buffers.slice(1).map((b) => [b, "storage"]),
-      [draws, "indirect"],
-      [table, "storage"],
-      ...(offsets ? [[offsets, "uniform"]] : []),
-      ...imageReads(graph, view.id, sampledImages(view, pass), views, (ref) =>
-        textures.handleOf(ref),
-      ),
-    ] as Access[];
-    const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
-      const group = device.createBindGroup({
-        layout: drawLayout,
-        entries: [
-          ...buffers.map((handle, binding) => ({
-            binding,
-            resource: { buffer: r.buffer(handle) },
-          })),
-          ...(offsets ? [{ binding: 5, resource: { buffer: r.buffer(offsets), size: 16 } }] : []),
-        ],
-      });
-      encoder.setBindGroup(1, pages.bindGroup(r.buffer(table)));
-      const specs = drawOrder.map((b) => materials.drawBucketSpecs[b] as DrawBucketSpec);
-      const bucketCount = specs.length;
-      const ready = specs.map((spec) =>
-        spec.passId === pass.id ? (pipeline ?? pipelineOf(spec)).pipeline : undefined,
-      );
-      const args = r.buffer(draws);
-      for (let slot = 0; slot < bucketCount; ) {
-        const current = ready[slot];
-        if (!current) {
-          slot++;
-          continue;
-        }
-        // Draw Buckets on one pipeline sit in adjacent slots and go out as one multi-draw where
-        // the tier has it; below T2 that is a draw each, so each is counted on its own.
-        let count = 1;
-        while (tier === "T2" && ready[slot + count] === current) count++;
-        for (const spec of specs.slice(slot, slot + count)) r.drawBucket(spec.key);
-        encoder.setPipeline(current);
-        const bucketIdx = (pass2 ? bucketCount : 0) + (drawOrder[slot] as number);
-        const base = offsetAlignment * bucketIdx;
-        encoder.setBindGroup(0, group, offsets ? [base] : []);
-        const drawSlot = pass2 ? bucketCount + slot : slot;
-        session.multiDrawIndirect(encoder, args, 16 * drawSlot, count);
-        slot += count;
-      }
-    };
-    return { reads, encode };
-  }
-
-  const viewSize = (view: CameraView): [number, number] => {
-    if (view.renderSize) return [view.renderSize[0], view.renderSize[1]];
-    const [, , width, height] = view.viewport;
-    return [width, height];
-  };
-
-  const shadowFeature: ViewFeature = {
-    id: "icicle.shadow",
-    after: ["icicle.cull"],
-    publishes: ["icicle.shadowMap"],
-    setup(graph, context) {
-      const map = graph.createTexture("icicle.shadowMap", {
-        format: "depth32float",
-        size: [shadowMapSize, shadowMapSize],
-        clear: 0,
-      });
-      const { reads, encode } = drawing(graph, cameraView(context), shadowMaterialPass);
-      graph.rasterPass("shadow", { depth: map, reads }, encode);
-      graph.publish("icicle.shadowMap", map);
-    },
-  };
-
-  const prepassFeature: ViewFeature = {
-    id: "icicle.prepass",
-    after: ["icicle.shadow"],
-    publishes: ["icicle.sceneDepth", "icicle.sceneNormal", "icicle.sceneId", "icicle.hzb"],
-    setup(graph, context) {
-      const view = cameraView(context);
-      const size = viewSize(view);
-      const depth = graph.createTexture("icicle.sceneDepth", {
-        format: "depth32float",
-        size,
-        clear: 0,
-      });
-      const normal = graph.createTexture("icicle.sceneNormal", { format: "rgba16float", size });
-      const id = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
-      const pass1 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, false);
-      graph.rasterPass("prepass", { color: [normal, id], depth, reads: pass1.reads }, pass1.encode);
-
-      const entry = cullStates.get(context);
-      if (entry) {
-        culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
-        const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, undefined, true);
-        graph.rasterPass(
-          "prepass_pass2",
-          { color: [normal, id], depth, reads: pass2.reads },
-          pass2.encode,
-        );
-        culler.setupFinalHzb(graph, entry.state, depth);
-        graph.publish("icicle.hzb", entry.state.currentHzb);
-      }
-
-      graph.publish("icicle.sceneDepth", depth);
-      graph.publish("icicle.sceneNormal", normal);
-      graph.publish("icicle.sceneId", id);
-    },
-  };
-
-  const ddgiBinding = (graph: GraphBuilder) =>
-    ddgiGraphBinding(graph, device, giRes, "icicle.gi.ddgi");
-
-  const opaqueFeature: ViewFeature = {
+  const opaque: ViewFeature = {
     id: "icicle.opaque",
     after: ["icicle.prepass"],
     publishes: ["icicle.sceneColor"],
@@ -943,30 +418,23 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         size: viewSize(view),
         clear: view.clearColor ?? [0, 0, 0, 0],
       });
-      const depth = graph.published("icicle.sceneDepth");
-      const map = graph.published("icicle.shadowMap");
-      const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, cameraView(context), opaqueMaterialPass);
-      graph.rasterPass(
-        "opaque",
-        { color: [color], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
-        (encoder, r) => {
-          encoder.setBindGroup(2, sunShadow.group(r, map));
-          encoder.setBindGroup(3, gi.bindGroup(r));
-          encode(encoder, r);
-        },
-      );
+      opaqueGeometry.draw(graph, context, {
+        name: "opaque",
+        draws: opaqueMaterialPass,
+        color: [color],
+        depth: graph.published("icicle.sceneDepth"),
+      });
       graph.publish("icicle.sceneColor", color);
     },
   };
 
   // Requested the first time a View is in a wireframe mode; draws nothing until compiled.
   const wireframePipeline = () =>
-    session.pipelines.render(`icicle.wireframe/${tier}`, {
-      shader: () => link("icicle_forward_plus::wireframe"),
+    session.pipelines.render(`icicle.wireframe/${session.tier}`, {
+      shader: () => opaqueGeometry.link("icicle_forward_plus::wireframe"),
       descriptor: {
         label: "icicle.wireframe",
-        layout: passLayouts[prepassMaterialPass.id] as GPUPipelineLayout,
+        layout: opaqueGeometry.rasterLayout,
         vertex: { entryPoint: "vs" },
         fragment: {
           entryPoint: "fs",
@@ -986,74 +454,32 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     });
 
   /** Before outline, which writes depth the equal test would then miss near the hull. */
-  const wireframeFeature: ViewFeature = {
+  const wireframe: ViewFeature = {
     id: "icicle.wireframe",
     after: ["icicle.opaque"],
     before: ["icicle.outline"],
     setup(graph, context) {
-      const mode = views.modes?.get(context.id) ?? "lit";
+      const mode = opaqueGeometry.viewMode(context.id);
       if (mode !== "wireframe" && mode !== "litWireframe") return;
-      const color = graph.published("icicle.sceneColor");
-      const depth = graph.published("icicle.sceneDepth");
       // Draws every visible opaque triangle's edges (Pass 1 + Pass 2 combined in primary buckets).
-      const { reads, encode } = drawing(
-        graph,
-        cameraView(context),
-        prepassMaterialPass,
-        wireframePipeline(),
-      );
-      graph.rasterPass("wireframe", { color: [color], depth, reads }, encode);
-    },
-  };
-
-  const outlineFeature: ViewFeature = {
-    id: "icicle.outline",
-    after: ["icicle.opaque"],
-    before: ["icicle.tonemap"],
-    setup(graph, context) {
-      if ((views.modes?.get(context.id) ?? "lit") === "wireframe") return;
-      const color = graph.published("icicle.sceneColor");
-      const id = graph.published("icicle.sceneId");
-      const depth = graph.published("icicle.sceneDepth");
-      const map = graph.published("icicle.shadowMap");
-      const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, cameraView(context), outlineMaterialPass);
-      graph.rasterPass(
-        "outline",
-        { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
-        (encoder, r) => {
-          encoder.setBindGroup(2, sunShadow.group(r, map));
-          encoder.setBindGroup(3, gi.bindGroup(r));
-          encode(encoder, r);
-        },
-      );
-    },
-  };
-
-  const forwardPlus: ForwardPlus = {
-    materials,
-    path: forwardPlusPath,
-    features: [
-      cullFeature,
-      shadowFeature,
-      prepassFeature,
-      opaqueFeature,
-      wireframeFeature,
-      outlineFeature,
-    ],
-    drawBuckets() {
-      const room = capacities();
-      return materials.drawBucketSpecs.map((spec, b) => {
-        const { status, diagnostics } = pipelineOf(spec);
-        return { drawBucket: spec.key, status, diagnostics, capacity: room[b] ?? 0 };
+      opaqueGeometry.draw(graph, context, {
+        name: "wireframe",
+        draws: prepassMaterialPass,
+        color: [graph.published("icicle.sceneColor")],
+        depth: graph.published("icicle.sceneDepth"),
+        pipeline: wireframePipeline(),
       });
     },
-    readClusterStats: (viewId) => culler.readStats(viewId),
-    readPageFeedback: (viewId) => culler.readPageFeedback(viewId),
-    async ready() {
-      forwardPlus.drawBuckets();
-      await culler.ready();
-    },
   };
-  return forwardPlus;
+
+  const { materials, drawBuckets, readClusterStats, readPageFeedback, ready } = opaqueGeometry;
+  return {
+    materials,
+    path: forwardPlusPath,
+    features: [cull, shadow, raster, opaque, wireframe, outline],
+    drawBuckets,
+    readClusterStats,
+    readPageFeedback,
+    ready,
+  };
 }

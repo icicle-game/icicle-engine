@@ -1,8 +1,9 @@
 import { type CapabilityTier, createGpuSession } from "@icicle-engine/gpu";
 import { defaultLighting } from "../extract/scene-lighting.ts";
-import { createForwardPlus, type DrawBucketState } from "../forward-plus/forward-plus.ts";
+import { createForwardPlus } from "../forward-plus/forward-plus.ts";
 import { type Material, readMaterial } from "../materials/material.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
+import type { DrawBucketState } from "../opaque-geometry/opaque-geometry.ts";
 import { GeometryPool } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { TexturePages } from "../textures/texture-pages.ts";

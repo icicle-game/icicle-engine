@@ -157,14 +157,8 @@ export {
 } from "./features/path-2d.ts";
 export {
   createForwardPlus,
-  type DrawBucketState,
   type ForwardPlusOptions,
   forwardPlusPath,
-  materialPasses,
-  opaqueMaterialPass,
-  outlineMaterialPass,
-  prepassMaterialPass,
-  shadowMaterialPass,
 } from "./forward-plus/forward-plus.ts";
 export {
   icicleLibrary,
@@ -241,6 +235,14 @@ export {
   ShadingModelKind,
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
+export {
+  type DrawBucketState,
+  materialPasses,
+  opaqueMaterialPass,
+  outlineMaterialPass,
+  prepassMaterialPass,
+  shadowMaterialPass,
+} from "./opaque-geometry/opaque-geometry.ts";
 export {
   createParticleRenderer,
   depthCameraFromView,

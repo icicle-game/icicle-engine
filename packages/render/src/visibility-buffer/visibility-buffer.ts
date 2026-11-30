@@ -1,85 +1,24 @@
-import type { Optional } from "@icicle-engine/core";
-import type {
-  Access,
-  CachedPipeline,
-  GpuSession,
-  GraphBuffer,
-  GraphBuilder,
-  PassResources,
-  RenderPath,
-  ViewContext,
-  ViewFeature,
-} from "@icicle-engine/gpu";
-import {
-  type ClusterStats,
-  createClusterCuller,
-  type PageFeedbackSink,
-  type ViewCullFrame,
-  type ViewCullState,
-  type VirtualGeometryOptions,
-} from "../cull/cluster-cull.ts";
-import { type CameraView, cameraView } from "../extract/camera.ts";
-import { imageReads } from "../extract/image-targets.ts";
-import type { FrameInputs } from "../extract/scene-lighting.ts";
-import {
-  materialPasses,
-  opaqueMaterialPass,
-  outlineMaterialPass,
-  prepassMaterialPass,
-  shadowMaterialPass,
-} from "../forward-plus/forward-plus.ts";
-import { icicleLibrary, positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
-import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
-import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
+import type { CachedPipeline, RenderPath, ViewFeature } from "@icicle-engine/gpu";
+import { cameraView } from "../extract/camera.ts";
 import { snakeCase } from "../materials/material-schema.ts";
-import {
-  MaterialTable,
-  materialTableLibrary,
-  type ShadingBinSpec,
-} from "../materials/material-table.ts";
+import type { ShadingBinSpec } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
-import { createSunShadow } from "../opaque-geometry/sun-shadow.ts";
-import { packView, viewLibrary, viewMatrices } from "../opaque-geometry/view-uniform.ts";
-import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
-import { GrowableBuffer } from "../pools/growable-buffer.ts";
-import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
-import { type ViewMode, viewModes } from "../protocol.ts";
+import {
+  createOpaqueGeometry,
+  type OpaqueGeometry,
+  type OpaqueGeometryOptions,
+  viewSize,
+} from "../opaque-geometry/opaque-geometry.ts";
+import { viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { ShaderLibraries } from "../shaders/shader-libraries.ts";
-import type { TexturePages } from "../textures/texture-pages.ts";
-import type { TextureTable } from "../textures/texture-table.ts";
 import { barycentricsLibrary } from "./barycentrics.wesl.ts";
 
-export interface VisibilityBufferOptions {
-  readonly session: GpuSession;
-  readonly models: Iterable<ShadingModel>;
-  readonly geometry: GeometryPool;
-  readonly instances: InstancePool;
-  readonly textures: TextureTable;
-  /** Built with `bindGroup: 1`. */
-  readonly pages: TexturePages;
-  /** Optional shared MaterialTable (e.g. from ForwardPlus so both Render Paths share material slots). */
-  readonly materials?: Optional<MaterialTable>;
-  readonly views: {
-    readonly views: readonly CameraView[];
-    readonly targets?: Optional<{ readonly images?: Optional<ReadonlyMap<number, GPUTexture>> }>;
-    readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
-  };
-  /** The light and time to draw with, read anew each frame. */
-  readonly frame: FrameInputs;
-  readonly shadowMapSize?: Optional<number>;
-  readonly shadowDistance?: Optional<number>;
-  readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
-  readonly feedbackSink?: Optional<PageFeedbackSink>;
-}
+export type VisibilityBufferOptions = OpaqueGeometryOptions;
 
-export interface VisibilityBufferInstance {
-  readonly materials: MaterialTable;
+export interface VisibilityBufferInstance
+  extends Pick<OpaqueGeometry, "materials" | "readClusterStats" | "readPageFeedback" | "ready"> {
   readonly path: RenderPath;
   readonly features: readonly ViewFeature[];
-  readClusterStats(viewId: string): Promise<ClusterStats>;
-  readPageFeedback(viewId: string): Promise<Uint32Array>;
-  ready(): Promise<void>;
 }
 
 const offsetAlignment = 256;
@@ -612,35 +551,28 @@ export const visibilityBufferPath: RenderPath = {
 
 /** Creates the Visibility Buffer Render Path (`icicle.visibilityBuffer`). */
 export function createVisibilityBuffer(options: VisibilityBufferOptions): VisibilityBufferInstance {
-  const { session, geometry, instances, textures, pages, views, frame } = options;
+  const { session } = options;
   const { device, tier } = session;
-  const shadowMapSize = options.shadowMapSize ?? 2048;
-  const shadowDistance = options.shadowDistance ?? 50;
-
-  const models = new Map<string, ShadingModel>();
-  for (const model of [positionOnlyShadingModel, ...options.models]) models.set(model.id, model);
-  const materials =
-    options.materials ??
-    new MaterialTable({
-      models: models.values(),
-      passes: materialPasses,
-      textures,
-    });
-
-  const libraries = new ShaderLibraries();
-  for (const library of [
-    icicleLibrary,
-    geometryLibrary,
-    viewLibrary,
-    instancePoolLibrary,
-    materialTableLibrary,
-    barycentricsLibrary,
-    pages.library,
-    visLibrary(models.values()),
-    ...[...models.values()].flatMap((m) => [m.params, m.shader.library]),
-  ]) {
-    libraries.register(library);
-  }
+  const opaqueGeometry = createOpaqueGeometry(options, {
+    name: "icicle.vis",
+    keyPrefix: "vis/",
+    features: {
+      cull: "icicle.visCull",
+      shadow: "icicle.visShadow",
+      raster: "icicle.visRaster",
+      shade: "icicle.visResolve",
+      outline: "icicle.visOutline",
+    },
+    libraries: (models) => [barycentricsLibrary, visLibrary(models)],
+    entries: {
+      raster: "icicle_vis::raster",
+      shadow: "icicle_vis::shadow",
+      outline: "icicle_vis::outline",
+    },
+    targets: { "icicle.visBuffer": "r32uint" },
+    shadowStages: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+  });
+  const { materials, link, linkModel, cull, shadow, raster, outline } = opaqueGeometry;
 
   const roStorage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
     binding,
@@ -653,31 +585,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     buffer: { type: "storage" },
   });
 
-  const drawLayout = device.createBindGroupLayout({
-    label: "icicle.vis.draw",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: "uniform" },
-      },
-      ...[1, 2, 3, 4].map((b) => roStorage(b, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT)),
-      ...(tier === "T0"
-        ? [
-            {
-              binding: 5,
-              visibility: GPUShaderStage.VERTEX,
-              buffer: { type: "uniform" as const, hasDynamicOffset: true },
-            },
-          ]
-        : []),
-    ],
-  });
-  const sunShadow = createSunShadow(
-    session,
-    "icicle.vis.shadow",
-    GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-  );
   const classifyLayout = device.createBindGroupLayout({
     label: "icicle.vis.classify",
     entries: [
@@ -738,22 +645,12 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     ],
   });
 
-  const giRes = ddgiBindResources(session);
-  const rasterPipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [drawLayout, pages.layout],
-  });
-  const outlinePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [drawLayout, pages.layout, sunShadow.layout, giRes.layout],
-  });
   const classifyPipeLayout = device.createPipelineLayout({
     bindGroupLayouts: [classifyLayout],
   });
   const resolvePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [resolveLayout, pages.layout, sunShadow.layout, giRes.layout],
+    bindGroupLayouts: [resolveLayout, ...opaqueGeometry.shadingLayouts],
   });
-
-  const link = (root: string, conditions: Record<string, boolean> = {}) =>
-    libraries.link({ root, tier, features: device.features, conditions });
 
   const resetDispatchPipe = session.pipelines.compute(`icicle.vis.resetDispatch/${tier}`, {
     shader: () => link("icicle_vis::classify"),
@@ -772,78 +669,12 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     },
   });
 
-  const culler = createClusterCuller({
-    session,
-    geometry,
-    instances,
-    materials,
-    passes: {
-      passCount: materialPasses.length,
-      primaryPass: materialPasses.indexOf(prepassMaterialPass),
-      shadowPass: materialPasses.indexOf(shadowMaterialPass),
-      secondaryPassMask: 0,
-      outlinePass: materialPasses.indexOf(outlineMaterialPass),
-    },
-    virtualGeometry: options.virtualGeometry,
-    feedbackSink: options.feedbackSink,
-  });
-  const cullStates = new WeakMap<
-    ViewContext,
-    { readonly frame: ViewCullFrame; readonly state: ViewCullState }
-  >();
-
-  const renderPipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
-  function rasterPipelineOf(spec: DrawBucketSpec): Optional<CachedPipeline<GPURenderPipeline>> {
-    const isRaster = spec.passId === prepassMaterialPass.id;
-    const isShadow = spec.passId === shadowMaterialPass.id;
-    const isOutline = spec.passId === outlineMaterialPass.id;
-    if (!isRaster && !isShadow && !isOutline) return undefined;
-    let cached = renderPipelines.get(spec.key);
-    if (cached) return cached;
-    const model = models.get(spec.modelId) as ShadingModel;
-    const conditions: Record<string, boolean> = { icicle_alpha_mask: spec.alphaMode === "mask" };
-    for (const name of model.switches) {
-      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = spec.switches.includes(name);
-    }
-    const kind = isRaster ? "raster" : isShadow ? "shadow" : "outline";
-    const root = `icicle_vis::${kind}::${snakeCase(model.id)}`;
-    const targets: GPUColorTargetState[] = isRaster
-      ? [{ format: "r32uint" }]
-      : isOutline
-        ? [{ format: "rgba16float" }, { format: "r32uint" }]
-        : [];
-    cached = session.pipelines.render(`vis/${spec.key}/${tier}`, {
-      shader: () => link(root, conditions),
-      descriptor: {
-        label: `vis/${spec.key}`,
-        layout: isOutline ? outlinePipeLayout : rasterPipeLayout,
-        vertex: { entryPoint: "vs" },
-        fragment: { entryPoint: "fs", targets },
-        primitive: {
-          cullMode: isOutline ? "front" : spec.doubleSided ? "none" : "back",
-        },
-        depthStencil: {
-          format: "depth32float",
-          depthWriteEnabled: true,
-          depthCompare: isOutline ? "greater-equal" : "greater",
-        },
-      },
-    });
-    renderPipelines.set(spec.key, cached);
-    return cached;
-  }
-
   const resolvePipelines = new Map<string, CachedPipeline<GPUComputePipeline>>();
   function resolvePipelineOf(bin: ShadingBinSpec): CachedPipeline<GPUComputePipeline> {
     let cached = resolvePipelines.get(bin.key);
     if (cached) return cached;
-    const model = models.get(bin.modelId) as ShadingModel;
-    const conditions: Record<string, boolean> = {};
-    for (const name of model.switches) {
-      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = bin.switches.includes(name);
-    }
     cached = session.pipelines.compute(`icicle.vis.resolve/${bin.key}/${tier}`, {
-      shader: () => link(`icicle_vis::resolve::${snakeCase(model.id)}`, conditions),
+      shader: () => linkModel("icicle_vis::resolve", bin.modelId, bin.switches),
       descriptor: {
         label: `icicle.vis.resolve/${bin.key}`,
         layout: resolvePipeLayout,
@@ -854,306 +685,21 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     return cached;
   }
 
-  const bases = new GrowableBuffer(
-    session,
-    "icicle.vis.bases",
-    GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  );
-  let drawOrder: number[] = [];
-  let cachedBucketCount = -1;
-  let cachedCapacities: number[] = [];
-  let cachedInstancesVersion = -1;
-  let cachedMaterialsVersion = -1;
-  let cachedBasesTotal = 0;
-  let basesDirty = true;
-
-  const viewSizeOf = (view: CameraView): [number, number] =>
-    view.renderSize
-      ? [view.renderSize[0], view.renderSize[1]]
-      : [view.viewport[2], view.viewport[3]];
-
-  const matricesOf = (view: CameraView) =>
-    viewMatrices(view, frame.lighting.sunDirection, {
-      distance: shadowDistance,
-      size: shadowMapSize,
-    });
-
-  function capacities(): readonly number[] {
-    const iv = instances.clustersVersion;
-    const mv = materials.bucketsVersion;
-    if (iv === cachedInstancesVersion && mv === cachedMaterialsVersion) {
-      return cachedCapacities;
-    }
-    const bucketCount = materials.drawBuckets.length;
-    const passCount = materialPasses.length;
-    const room = new Array<number>(bucketCount).fill(0);
-    instances.forEachMaterialClusters((slot, clusters) => {
-      for (let pass = 0; pass < passCount; pass++) {
-        const b = materials.drawBucketOf(slot, pass);
-        if (b !== undefined) room[b] = (room[b] ?? 0) + clusters;
-      }
-    });
-    cachedCapacities = room;
-    cachedInstancesVersion = iv;
-    cachedMaterialsVersion = mv;
-    basesDirty = true;
-    return room;
-  }
-
-  function writeBases(room: readonly number[]): [GPUBuffer, number] {
-    if (!basesDirty) return [bases.buffer, cachedBasesTotal];
-    const bucketCount = room.length;
-    const size = offsetAlignment * Math.max(2, bucketCount * 2);
-    if (bases.size < size) bases.grow(size);
-    const words = new Uint32Array(size / 4);
-    let total = 0;
-    const specs = materials.drawBucketSpecs;
-    room.forEach((capacity, b) => {
-      words[(offsetAlignment / 4) * b] = total;
-      total += capacity;
-    });
-    room.forEach((capacity, b) => {
-      words[(offsetAlignment / 4) * (bucketCount + b)] = total;
-      if (specs[b]?.passId === prepassMaterialPass.id) total += capacity;
-    });
-    drawOrder.forEach((b, slot) => {
-      words[(offsetAlignment / 4) * b + 1] = slot;
-      words[(offsetAlignment / 4) * (bucketCount + b) + 1] = bucketCount + slot;
-    });
-    device.queue.writeBuffer(bases.buffer, 0, words);
-    cachedBasesTotal = total;
-    basesDirty = false;
-    return [bases.buffer, total];
-  }
-
-  function sampledImages(view: CameraView, pass: MaterialPass): number[] {
-    if (materials.images.size === 0) return [];
-    const index = materialPasses.indexOf(pass);
-    const sampling = new Map(
-      [...materials.images].filter(([slot]) => {
-        const spec = materials.drawBucketSpecs[materials.drawBucketOf(slot, index) ?? -1];
-        return spec !== undefined && !spec.positionOnly;
-      }),
-    );
-    if (sampling.size === 0) return [];
-    const { cameraPlanes, shadowPlanes } = matricesOf(view);
-    const planes = pass === shadowMaterialPass ? shadowPlanes : cameraPlanes;
-    const slots = instances.materialsInside(planes, sampling);
-    return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
-  }
-
-  function drawing(graph: GraphBuilder, view: CameraView, pass: MaterialPass, pass2 = false) {
-    const buffers = [
-      "icicle.view",
-      "icicle.geometryPool",
-      "icicle.instancePool",
-      "icicle.materials",
-      "icicle.visibleClusters",
-    ].map((name) => graph.published(name) as GraphBuffer);
-    const draws = graph.published("icicle.drawBuckets");
-    const table = graph.published("icicle.texturePages");
-    const offsets =
-      tier === "T0"
-        ? graph.importBuffer(`vis.${pass.id}${pass2 ? ".p2" : ""}.bases`, bases.buffer)
-        : undefined;
-    const reads = [
-      [buffers[0], "uniform"],
-      ...buffers.slice(1).map((b) => [b, "storage"]),
-      [draws, "indirect"],
-      [table, "storage"],
-      ...(offsets ? [[offsets, "uniform"]] : []),
-      ...imageReads(graph, view.id, sampledImages(view, pass), views, (ref) =>
-        textures.handleOf(ref),
-      ),
-    ] as Access[];
-    const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
-      const group = device.createBindGroup({
-        layout: drawLayout,
-        entries: [
-          ...buffers.map((handle, binding) => ({
-            binding,
-            resource: { buffer: r.buffer(handle) },
-          })),
-          ...(offsets ? [{ binding: 5, resource: { buffer: r.buffer(offsets), size: 16 } }] : []),
-        ],
-      });
-      encoder.setBindGroup(1, pages.bindGroup(r.buffer(table)));
-      const specs = drawOrder.map((b) => materials.drawBucketSpecs[b] as DrawBucketSpec);
-      const bucketCount = specs.length;
-      const ready = specs.map((spec) =>
-        spec.passId === pass.id ? rasterPipelineOf(spec)?.pipeline : undefined,
-      );
-      const args = r.buffer(draws);
-      for (let slot = 0; slot < bucketCount; ) {
-        const current = ready[slot];
-        if (!current) {
-          slot++;
-          continue;
-        }
-        let count = 1;
-        while (tier === "T2" && ready[slot + count] === current) count++;
-        for (const spec of specs.slice(slot, slot + count)) r.drawBucket(spec.key);
-        encoder.setPipeline(current);
-        const bucketIdx = (pass2 ? bucketCount : 0) + (drawOrder[slot] as number);
-        const base = offsetAlignment * bucketIdx;
-        encoder.setBindGroup(0, group, offsets ? [base] : []);
-        const drawSlot = pass2 ? bucketCount + slot : slot;
-        session.multiDrawIndirect(encoder, args, 16 * drawSlot, count);
-        slot += count;
-      }
-    };
-    return { reads, encode };
-  }
-
-  const ddgiBinding = (graph: GraphBuilder) =>
-    ddgiGraphBinding(graph, device, giRes, "icicle.vis.ddgi");
-
-  const visCullFeature: ViewFeature = {
-    id: "icicle.visCull",
-    publishes: [
-      "icicle.view",
-      "icicle.geometryPool",
-      "icicle.instancePool",
-      "icicle.prevWorlds",
-      "icicle.materials",
-      "icicle.texturePages",
-      "icicle.drawBuckets",
-      "icicle.visibleClusters",
-    ],
-    setup(graph, context) {
-      const view = cameraView(context);
-      const specs = materials.drawBucketSpecs;
-      const buckets = specs.length;
-      if (buckets !== cachedBucketCount) {
-        drawOrder = [
-          ...Map.groupBy(specs.keys(), (b) =>
-            rasterPipelineOf(specs[b] as DrawBucketSpec),
-          ).values(),
-        ].flat();
-        cachedBucketCount = buckets;
-        basesDirty = true;
-      }
-      // Request resolve compute pipelines eagerly for every active Shading Bin.
-      for (const bin of materials.shadingBins) resolvePipelineOf(bin);
-
-      const [baseBuffer, total] = writeBases(capacities());
-      const matrices = matricesOf(view);
-      const mode = views.modes?.get(view.id) ?? "lit";
-      const uniforms = graph.uploadBuffer(
-        "icicle.view",
-        packView(view, matrices, frame.lighting, mode, frame.time),
-      );
-      const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
-      const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
-      const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
-      const t = view.transform;
-      const [renderW, renderH] = viewSizeOf(view);
-      const cullFrame: ViewCullFrame = {
-        viewId: view.id,
-        width: renderW,
-        height: renderH,
-        viewFromWorld: matrices.viewFromWorld,
-        projection: view.projection,
-        cameraPos: [t[3] as number, t[7] as number, t[11] as number],
-        cameraPlanes: matrices.cameraPlanes,
-        shadowPlanes: matrices.shadowPlanes,
-        shadowTexel: matrices.cascade.texel,
-        sunDirection: frame.lighting.sunDirection,
-        bucketCount: buckets,
-        totalCapacity: total,
-        basesBuffer: baseBuffer,
-        instanceBuffer,
-        materialBuffer,
-        geometryBuffer,
-      };
-      const cullState = culler.setupPass1(graph, cullFrame);
-      cullStates.set(context, { frame: cullFrame, state: cullState });
-
-      graph.publish("icicle.view", uniforms);
-      graph.publish("icicle.geometryPool", geometryBuffer);
-      graph.publish("icicle.instancePool", instanceBuffer);
-      graph.publish("icicle.prevWorlds", cullState.prevWorlds);
-      graph.publish("icicle.materials", materialBuffer);
-      graph.publish(
-        "icicle.texturePages",
-        graph.importBuffer("icicle.texturePages", textures.upload(session)),
-      );
-      graph.publish("icicle.drawBuckets", cullState.draws);
-      graph.publish("icicle.visibleClusters", cullState.visible);
-    },
-  };
-
-  const visShadowFeature: ViewFeature = {
-    id: "icicle.visShadow",
-    after: ["icicle.visCull"],
-    publishes: ["icicle.shadowMap"],
-    setup(graph, context) {
-      const map = graph.createTexture("icicle.shadowMap", {
-        format: "depth32float",
-        size: [shadowMapSize, shadowMapSize],
-        clear: 0,
-      });
-      const { reads, encode } = drawing(graph, cameraView(context), shadowMaterialPass);
-      graph.rasterPass("visShadow", { depth: map, reads }, encode);
-      graph.publish("icicle.shadowMap", map);
-    },
-  };
-
-  const visRasterFeature: ViewFeature = {
-    id: "icicle.visRaster",
-    after: ["icicle.visShadow"],
-    publishes: ["icicle.visBuffer", "icicle.sceneDepth", "icicle.hzb"],
-    setup(graph, context) {
-      const view = cameraView(context);
-      const size = viewSizeOf(view);
-      const depth = graph.createTexture("icicle.sceneDepth", {
-        format: "depth32float",
-        size,
-        clear: 0,
-      });
-      const visBuffer = graph.createTexture("icicle.visBuffer", {
-        format: "r32uint",
-        size,
-        clear: [0, 0, 0, 0],
-      });
-      const pass1 = drawing(graph, cameraView(context), prepassMaterialPass, false);
-      graph.rasterPass(
-        "visRaster",
-        { color: [visBuffer], depth, reads: pass1.reads },
-        pass1.encode,
-      );
-
-      const entry = cullStates.get(context);
-      if (entry) {
-        culler.setupMidHzbAndPass2(graph, entry.frame, entry.state, depth);
-        const pass2 = drawing(graph, cameraView(context), prepassMaterialPass, true);
-        graph.rasterPass(
-          "visRaster_pass2",
-          { color: [visBuffer], depth, reads: pass2.reads },
-          pass2.encode,
-        );
-        culler.setupFinalHzb(graph, entry.state, depth);
-        graph.publish("icicle.hzb", entry.state.currentHzb);
-      }
-
-      graph.publish("icicle.visBuffer", visBuffer);
-      graph.publish("icicle.sceneDepth", depth);
-    },
-  };
-
-  const visResolveFeature: ViewFeature = {
+  const resolve: ViewFeature = {
     id: "icicle.visResolve",
     after: ["icicle.visRaster"],
     before: ["icicle.visOutline", "icicle.tonemap"],
     publishes: ["icicle.sceneColor", "icicle.sceneNormal", "icicle.sceneId"],
     setup(graph, context) {
       const view = cameraView(context);
-      const [width, height] = viewSizeOf(view);
+      const [width, height] = viewSize(view);
       const size: [number, number] = [width, height];
       const tilesX = Math.ceil(width / 8);
       const tilesY = Math.ceil(height / 8);
       const maxTiles = Math.max(1, tilesX * tilesY);
       const bins = materials.shadingBins;
+      // Requested as soon as a Material brings a new Shading Bin.
+      for (const bin of bins) resolvePipelineOf(bin);
       const binCount = Math.min(bins.length, MAX_SHADING_BINS);
 
       const sceneColor = graph.createTexture("icicle.sceneColor", { format: "rgba16float", size });
@@ -1164,13 +710,11 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const sceneId = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
 
       const visBuffer = graph.published("icicle.visBuffer");
-      const shadowMap = graph.published("icicle.shadowMap");
       const viewUniforms = graph.published("icicle.view");
       const geometryBuffer = graph.published("icicle.geometryPool");
       const instanceBuffer = graph.published("icicle.instancePool");
       const materialBuffer = graph.published("icicle.materials");
       const visibleBuffer = graph.published("icicle.visibleClusters");
-      const tableBuffer = graph.published("icicle.texturePages");
 
       const classifyWords = new ArrayBuffer(32);
       new Uint32Array(classifyWords, 0, 4).set([width, height, binCount, maxTiles]);
@@ -1189,14 +733,6 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const resolveDispatch = graph.createBuffer("icicle.visResolveDispatch", {
         size: 16 * MAX_SHADING_BINS,
       });
-
-      const resolveImageReads = imageReads(
-        graph,
-        context.id,
-        sampledImages(view, opaqueMaterialPass),
-        views,
-        (ref) => textures.handleOf(ref),
-      );
 
       graph.computePass(
         "visClassify",
@@ -1242,7 +778,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         },
       );
 
-      const gi = ddgiBinding(graph);
+      const shading = opaqueGeometry.shading(graph, context);
       graph.computePass(
         "visResolve",
         {
@@ -1250,16 +786,13 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
             [viewUniforms, "uniform"],
             [binUniforms, "uniform"],
             [visBuffer, "sampled"],
-            [shadowMap, "sampled"],
             [geometryBuffer, "storage"],
             [instanceBuffer, "storage"],
             [materialBuffer, "storage"],
             [visibleBuffer, "storage"],
             [tileLists, "storage"],
-            [tableBuffer, "storage"],
             [resolveDispatch, "indirect"],
-            ...resolveImageReads,
-            ...gi.reads,
+            ...shading.reads,
           ],
           writes: [
             [sceneColor, "storage"],
@@ -1285,9 +818,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
               { binding: 10, resource: r.texture(sceneId).createView() },
             ],
           });
-          pass.setBindGroup(1, pages.bindGroup(r.buffer(tableBuffer)));
-          pass.setBindGroup(2, sunShadow.group(r, shadowMap));
-          pass.setBindGroup(3, gi.bindGroup(r));
+          shading.bind(pass, r);
           const dispatchBuf = r.buffer(resolveDispatch);
           for (let b = 0; b < binCount; b++) {
             const pipe = resolvePipelineOf(bins[b] as ShadingBinSpec).pipeline;
@@ -1305,47 +836,16 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     },
   };
 
-  const visOutlineFeature: ViewFeature = {
-    id: "icicle.visOutline",
-    after: ["icicle.visResolve"],
-    before: ["icicle.tonemap"],
-    setup(graph, context) {
-      if ((views.modes?.get(context.id) ?? "lit") === "wireframe") return;
-      const color = graph.published("icicle.sceneColor");
-      const id = graph.published("icicle.sceneId");
-      const depth = graph.published("icicle.sceneDepth");
-      const map = graph.published("icicle.shadowMap");
-      const gi = ddgiBinding(graph);
-      const { reads, encode } = drawing(graph, cameraView(context), outlineMaterialPass);
-      graph.rasterPass(
-        "visOutline",
-        { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
-        (encoder, r) => {
-          encoder.setBindGroup(2, sunShadow.group(r, map));
-          encoder.setBindGroup(3, gi.bindGroup(r));
-          encode(encoder, r);
-        },
-      );
-    },
-  };
-
-  const instance: VisibilityBufferInstance = {
+  const { readClusterStats, readPageFeedback } = opaqueGeometry;
+  return {
     materials,
     path: visibilityBufferPath,
-    features: [
-      visCullFeature,
-      visShadowFeature,
-      visRasterFeature,
-      visResolveFeature,
-      visOutlineFeature,
-    ],
-    readClusterStats: (viewId) => culler.readStats(viewId),
-    readPageFeedback: (viewId) => culler.readPageFeedback(viewId),
+    features: [cull, shadow, raster, resolve, outline],
+    readClusterStats,
+    readPageFeedback,
     async ready() {
-      for (const spec of materials.drawBucketSpecs) rasterPipelineOf(spec);
       for (const bin of materials.shadingBins) resolvePipelineOf(bin);
-      await culler.ready();
+      await opaqueGeometry.ready();
     },
   };
-  return instance;
 }

@@ -11,11 +11,11 @@ import {
   createForwardPlus,
   type ForwardPlus as ForwardPlusInstance,
   forwardPlusPath,
-  materialPasses,
 } from "../forward-plus/forward-plus.ts";
 import { positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
 import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
+import { materialPasses } from "../opaque-geometry/opaque-geometry.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
 import { Deformer, extractDeform } from "./deform-extract.ts";

@@ -1,6 +1,5 @@
 import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
-import { materialPasses } from "../forward-plus/forward-plus.ts";
 import {
   icicleLibrary,
   pbrShadingModel,
@@ -8,6 +7,7 @@ import {
 } from "../forward-plus/shading-models.ts";
 import { readMaterial } from "../materials/material.ts";
 import { MaterialTable } from "../materials/material-table.ts";
+import { materialPasses } from "../opaque-geometry/opaque-geometry.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
