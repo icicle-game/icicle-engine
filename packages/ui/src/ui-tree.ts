@@ -324,6 +324,8 @@ export interface UiTooltip {
   readonly title: string;
   /** Concise explanation or usage hint shown below the title. */
   readonly description?: Optional<string>;
+  /** Data below the description, such as a path: a line each, shown as it is. */
+  readonly data?: Optional<readonly string[]>;
   /** Optional keyboard shortcut badge (e.g. `"W"`, `"F5"`, `"Ctrl+Z"`). */
   readonly shortcut?: Optional<string>;
   /** Why a disabled control cannot be used; a disabled control without one shows no tooltip. */

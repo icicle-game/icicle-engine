@@ -224,6 +224,7 @@ export interface EditorUiNode {
     readonly title: string;
     readonly shortcut?: Optional<string>;
     readonly description?: Optional<string>;
+    readonly data?: Optional<readonly string[]>;
     readonly reason?: Optional<string>;
   }>;
   readonly layer: "base" | "overlay" | "toast" | "tooltip" | "drag";

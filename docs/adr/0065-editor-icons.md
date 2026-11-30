@@ -106,7 +106,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 - 悬停、按下引起的颜色变化与文字一样走 `motion.hover` / `motion.press` 的阻尼过渡。
 - 删除等破坏性动作的图标平时不是红色；红色只在确认对话框的按钮上。
 - 复选框的勾与半选横线是字段的值，用 `strong`，框是 `surface.input` 加 1 px `border.strong`，勾选时不填强调色：一个 Inspector 里常有五六个打勾的布尔字段，填强调色会让强调色数不过来（ADR-0058 原则 2）。`accent` 只给工具与模式这类"当前是哪一个"的单选状态。
-- **没有类型色**：实体、组件、资产图标一律按上表取色。资产类型色（ADR-0060）只用在 Assets Panel 资产格底部色条与节点图的引脚、连线上，从不染图标。Gizmo 轴色也不进图标。
+- **没有类型色**：实体、组件、资产图标一律按上表取色。资产类型色（ADR-0060）只用在 Asset Browser 的色条与节点图的引脚、连线上，从不染图标。Gizmo 轴色也不进图标。
 - 对比度：`text.secondary` 在 panel 上 ≥ 4.5:1、`accent.base` 对 app/panel/control ≥ 3:1（ADR-0060 的底线），都高于 WCAG 对非文字图形的 3:1。
 
 ## 图标清单
@@ -154,7 +154,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 | `vfx` | `sparkles`（粒子系统、VFX 资产、VFX Graph Panel） | | `tag` | `tag` |
 | `sprite` | `sticker` | | `resource` | `database` |
 
-**资产**（资产格按 Asset Kind id 取图标：`icicle.scene`→`scene`，`icicle.gltf`→`model`，`icicle.mesh`→`mesh`，`icicle.material`→`material`，`icicle.texture`、`icicle.image`→`texture`，`icicle.animationClip`→`animation`，`icicle.vfx`→`vfx`，`icicle.vrm`→`avatar`，其余→`file`）
+**资产**（图标由 Asset Kind 与 Importer 的 `look.icon` 声明，ADR-0069；没有声明或名字不在清单里的用 `file`）
 
 | Icon Name | 来源 | | Icon Name | 来源 |
 |---|---|---|---|---|
@@ -244,7 +244,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 - **把整个 `lucide-static` 加成 devDependency**：拒绝。72 MB，只用其中约 124 个几百字节的 SVG；入库的 SVG 还能在评审里看到差异。
 - **实体、资产图标按类型上色**：拒绝，违反 ADR-0058 原则 2 与 ADR-0060。
 - **Viewport Panel 用 `box`**（ADR-0061 的原表）：改为 `view`。`box` 已是 Mesh，一个图形不承载两种含义。
-- **让 Plugin 为自己的 Asset Kind 或组件注册图标**：暂不做。现在没有这样的 Plugin；未知 Asset Kind 用 `file`，未知组件用 `component`。需要时再给 Asset Kind 加可选的 Icon Name 字段。
+- **让 Plugin 为自己的组件注册图标**：暂不做。现在没有这样的 Plugin；未知组件用 `component`。Asset Kind 的图标由它自己声明（ADR-0069），但只能取清单里的 Icon Name。
 - **Busy 用旋转的 spinner**：拒绝，ADR-0058 不要循环动画；用静止的 `hourglass` 与进度文字。
 
 ## Consequences

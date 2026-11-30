@@ -5,6 +5,7 @@ import {
   type UiNode,
 } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
+import { kindLook } from "../assets/looks.ts";
 import { enUS } from "../i18n/en-US/index.ts";
 import { assetsPayload, entitiesPayload, tabPayload } from "./payloads.ts";
 import { dragPreview } from "./preview.ts";
@@ -14,7 +15,13 @@ const t = resolveDesignTokens({
   density: "default",
   reduceMotion: false,
 });
-const preview = (p: Parameters<typeof dragPreview>[1]) => dragPreview({ t, msg: enUS }, p);
+/** The icon each kind declares. */
+const ICONS: Readonly<Record<string, string>> = {
+  "icicle.scene": "scene",
+  "icicle.animationClip": "animation",
+};
+const assets = { lookOf: (kind: string) => kindLook(kind, { icon: ICONS[kind] }) };
+const preview = (p: Parameters<typeof dragPreview>[1]) => dragPreview({ t, msg: enUS }, p, assets);
 const texts = (n: UiNode): string[] => [
   ...(typeof n.text?.content === "string" ? [n.text.content] : []),
   ...(n.children ?? []).flatMap(texts),
@@ -54,7 +61,7 @@ test("a preview of several items follows the first one's name with +N", () => {
 });
 
 test("a drag that copies where it drops, as with Ctrl held, shows a + before the first item's icon", () => {
-  const node = dragPreview({ t, msg: enUS }, entitiesPayload(["crate"], "crate"), true);
+  const node = dragPreview({ t, msg: enUS }, entitiesPayload(["crate"], "crate"), assets, true);
   expect(icons(node)).toEqual(["add", "entity"]);
   expect(icons(preview(entitiesPayload(["crate"], "crate")))).toEqual(["entity"]);
 });

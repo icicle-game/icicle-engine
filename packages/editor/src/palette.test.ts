@@ -147,10 +147,10 @@ test("Ctrl+K opens the Palette below the header, its input 40 high and focused, 
   // The list starts below an input row 40 high.
   expect((await node("shell/palette/box/list"))?.rect.y).toBe(size.header + 8 + 40);
   expect((await node("shell/palette/box/input/field"))?.states).toContain("focused");
-  const row = await node("shell/palette/box/list/entity.create-empty");
-  expect(row).toMatchObject({ role: "listitem", name: "Entity: Create Empty Entity" });
+  const row = await node("shell/palette/box/list/settings.open");
+  expect(row).toMatchObject({ role: "listitem", name: "Edit: Settings" });
   expect(row?.rect.height).toBe(28);
-  expect(row?.children?.map((c) => c.name)).toContain("Ctrl+N");
+  expect(row?.children?.map((c) => c.name)).toContain("Ctrl+,");
 });
 
 test("typing filters the commands, Down and Up move the highlight round the list, and Enter runs the highlighted one and closes", async () => {
@@ -380,8 +380,8 @@ test("the default Keymap puts no two commands that can both run at once on one S
 test("a command's row in the Palette has its description as its Tooltip", async () => {
   const { input, node } = await sizedEditor();
   await input(ctrlK);
-  expect((await node("shell/palette/box/list/entity.create-empty"))?.tooltip).toMatchObject({
-    title: "Entity: Create Empty Entity",
+  expect((await node("shell/palette/box/list/settings.open"))?.tooltip).toMatchObject({
+    title: "Edit: Settings",
     description: expect.any(String),
   });
 });

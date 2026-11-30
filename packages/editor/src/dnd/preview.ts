@@ -6,18 +6,18 @@ import {
   type UiDragPayload,
   type UiNode,
 } from "@icicle-engine/ui";
+import type { AssetCatalogue } from "../assets/catalogue.ts";
 import { textStyle } from "../controls/controls.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { assetLook } from "../icons.ts";
 import { PANELS } from "../panels.ts";
 import { assetsOf, countOf, tabOf } from "./payloads.ts";
 
-function iconOf(payload: UiDragPayload): IconName {
+function iconOf(payload: UiDragPayload, assets: Pick<AssetCatalogue, "lookOf">): IconName {
   const tab = tabOf(payload);
   if (tab) return PANELS.find((p) => p.id === tab.panel)?.icon ?? "file";
   if (payload.kind === "entities") return "entity";
-  return assetLook(assetsOf(payload)?.kinds[0] ?? "").icon;
+  return assets.lookOf(assetsOf(payload)?.kinds[0] ?? "").icon;
 }
 
 /**
@@ -27,6 +27,7 @@ function iconOf(payload: UiDragPayload): IconName {
 export function dragPreview(
   { t, msg }: { readonly t: DesignTokens; readonly msg: Messages },
   payload: UiDragPayload,
+  assets: Pick<AssetCatalogue, "lookOf">,
   copying = false,
 ): UiNode {
   const others = countOf(payload) - 1;
@@ -59,7 +60,7 @@ export function dragPreview(
         ? [{ ...icon("add", t.size.icon), key: "copy", style: { color: t.color.text.primary } }]
         : []),
       {
-        ...icon(iconOf(payload), t.size.icon),
+        ...icon(iconOf(payload, assets), t.size.icon),
         key: "icon",
         style: { color: t.color.text.secondary },
       },

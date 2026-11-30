@@ -6,6 +6,14 @@ const f = formatters("zh-CN");
 export const assets = {
   filter: "筛选资产",
   fileName: "文件名",
+  file: "文件",
+  typed: ({ name, type }: { name: string; type: string }): string => `${name}，${type}`,
+  name: "名称",
+  type: "类型",
+  types: "类型",
+  sortBy: "排序方式",
+  sortName: "按名称排序",
+  sortType: "按类型排序",
   empty: "此文件夹为空。",
   noMatches: "没有与筛选条件匹配的资产。",
   open: "打开",
@@ -38,4 +46,16 @@ export const assets = {
   notSaved: ({ name }: { name: string }): string => `无法保存“${name}”。`,
   copiedPath: "已复制路径",
   deleted: ({ n }: { n: number }): string => `已删除 ${f.integer(n)} 个资产`,
+};
+
+/** The names of the engine's Asset Kinds and Importers, by id. */
+export const assetTypes = {
+  "icicle.scene": "场景",
+  "icicle.material": "材质",
+  "icicle.vfx": "VFX 特效",
+  "icicle.animationClip": "动画片段",
+  "icicle.mesh": "网格",
+  "icicle.texture": "纹理",
+  "icicle.gltf": "模型",
+  "icicle.vrm": "VRM",
 };

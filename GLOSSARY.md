@@ -868,6 +868,10 @@ _Avoid_: Resource（Resource 是 ECS 的全局单例）, Content, File
 Asset 的种类，以带命名空间的注册名加版本号标识，决定这种 Asset 的数据形状和驻留方式。
 _Avoid_: Asset type, Resource type, Loader
 
+**Asset Look**:
+Asset Kind 或 Importer 声明的类型外观：名字、Icon Name 与一个资产类型色；Editor 用它把资产的类型显示给人看，不显示文件后缀。
+_Avoid_: Asset color, Thumbnail（那是某个 Asset 自己的画面）, File icon
+
 **Authored Asset**:
 引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，文件名结尾（如 `.material.toml`）由该 Asset Kind 认领。
 _Avoid_: Native asset, Engine file, Resource file, Prefab

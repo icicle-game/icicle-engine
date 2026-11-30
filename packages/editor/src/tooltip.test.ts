@@ -17,6 +17,7 @@ import {
 import { afterEach, expect, test } from "vitest";
 import { editorPlugin } from "./editor-plugin.ts";
 import type { EditorUiNode } from "./protocol.ts";
+import { tooltipView } from "./tooltip.ts";
 
 const apps: App[] = [];
 afterEach(async () => {
@@ -145,4 +146,23 @@ test("every icon-only button in the Editor has a Tooltip, with the Dock as it st
   const maximized = (await editor.nodes()).filter(iconOnly);
   expect(maximized.some((b) => b.name === "Restore Panel")).toBe(true);
   expect(maximized.filter((b) => !b.tooltip?.title)).toEqual([]);
+});
+
+test("a Tooltip's data are lines of their own below the description, as they are, and break anywhere", () => {
+  const t = resolveDesignTokens({
+    theme: builtinTheme("glacier") as ThemeDefinition,
+    density: "default",
+    reduceMotion: false,
+  });
+  const view = tooltipView(t, {
+    title: "floor",
+    description: "Material",
+    data: ["materials/floor.material.toml", "k7m2qx9rtv"],
+  });
+  expect(view.children?.map((c) => c.key)).toEqual(["title", "description", "data-0", "data-1"]);
+  expect(view.children?.[2]?.text).toMatchObject({
+    content: "materials/floor.material.toml",
+    verbatim: true,
+    wrap: "anywhere",
+  });
 });

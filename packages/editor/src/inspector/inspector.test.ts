@@ -137,7 +137,10 @@ async function inspecting(
   await settle();
   const nodes = async () => flat((await agent.call("editor.ui_tree", {})).nodes);
   const find = async (role: string, name: string) => {
-    const found = (await nodes()).find((n) => n.role === role && n.name === name);
+    // The Asset Browser's type chips have names of fields.
+    const found = (await nodes()).find(
+      (n) => n.role === role && n.name === name && !n.id.includes("/assets-toolbar/"),
+    );
     if (!found) throw new Error(`No ${role} "${name}" in the Editor's UI.`);
     return found;
   };
@@ -532,13 +535,13 @@ test("an asset field takes an Asset of its kind dragged onto it, as one Undo Gro
     await s.input({ kind: "pointer", phase: drop ? "up" : "cancel", x: to[0], y: to[1] });
     return over;
   };
-  expect(await drag("ball.glb", true)).toBe((await s.find("button", "Mesh")).id);
+  expect(await drag("ball, Mesh", true)).toBe((await s.find("button", "Mesh")).id);
   expect(await mesh()).toBe("game.mesh:models/ball.glb");
   expect((await s.state()).undo.undoLabel).toBe("Change Mesh");
   await s.run("edit.undo");
   expect(await mesh()).toBe(null);
   await s.run("assets.open", { path: "" });
-  expect(await drag("readme.txt", true)).toBe(null);
+  expect(await drag("readme, File", true)).toBe(null);
   expect(await mesh()).toBe(null);
 });
 

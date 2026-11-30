@@ -6,6 +6,14 @@ const f = formatters("en-US");
 export const assets = {
   filter: "Filter assets",
   fileName: "File name",
+  file: "File",
+  typed: ({ name, type }: { name: string; type: string }): string => `${name}, ${type}`,
+  name: "Name",
+  type: "Type",
+  types: "Types",
+  sortBy: "Sort By",
+  sortName: "Sort by Name",
+  sortType: "Sort by Type",
   empty: "This folder is empty.",
   noMatches: "No assets match the filter.",
   open: "Open",
@@ -39,4 +47,16 @@ export const assets = {
   copiedPath: "Copied path",
   deleted: ({ n }: { n: number }): string =>
     `Deleted ${f.plural(n, { one: "# asset", other: "# assets" })}`,
+};
+
+/** The names of the engine's Asset Kinds and Importers, by id. */
+export const assetTypes = {
+  "icicle.scene": "Scene",
+  "icicle.material": "Material",
+  "icicle.vfx": "VFX Effect",
+  "icicle.animationClip": "Animation Clip",
+  "icicle.mesh": "Mesh",
+  "icicle.texture": "Texture",
+  "icicle.gltf": "Model",
+  "icicle.vrm": "VRM",
 };

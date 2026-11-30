@@ -58,7 +58,7 @@ export interface Importer<S = unknown> {
   readonly extensions: readonly string[];
   /** The Asset Kinds loaded through it; other kinds get the file's bytes as they are. */
   readonly produces: readonly string[];
-  /** How a tool shows its source files; by default as the kind it produces, when that is one. */
+  /** How a tool shows its source files; those of an Importer that produces one kind are shown as it. */
   readonly look?: AssetLook;
   /** The Asset Kind of the Asset it imports by the name after `#`; the first it produces by default. */
   kindOf?(name: string): string;

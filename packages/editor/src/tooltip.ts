@@ -9,6 +9,7 @@ import {
 import type { CommandContext, EditorCommand } from "./commands/registry.ts";
 import { textStyle } from "./controls/controls.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
+import { verbatim } from "./i18n/pseudo.ts";
 
 /** The widest a Tooltip grows; a longer description wraps. */
 const MAX_WIDTH = 280;
@@ -36,7 +37,7 @@ export function commandTooltip(
 
 /**
  * A Tooltip as the Editor draws it: the title with its Shortcut at the right, then the description
- * and the reason it is unavailable, each at most two lines.
+ * and the reason it is unavailable, each at most two lines, with its data between.
  */
 export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
   const below = (key: string, content: Optional<string>): UiNode[] =>
@@ -49,6 +50,18 @@ export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
             style: { color: t.color.text.secondary, margin: [t.space[1], 0, 0, 0] },
           },
         ];
+  const data = (tip.data ?? []).map(
+    (content, i): UiNode => ({
+      key: `data-${i}`,
+      text: verbatim({
+        content,
+        style: textStyle(t.type.caption),
+        wrap: "anywhere",
+        maxLines: 3,
+      }),
+      style: { color: t.color.text.tertiary, margin: [t.space[1], 0, 0, 0] },
+    }),
+  );
   const color = (c: UiColor) => ({ color: c });
   return {
     key: "tooltip",
@@ -87,6 +100,7 @@ export function tooltipView(t: DesignTokens, tip: UiTooltip): UiNode {
         ],
       },
       ...below("description", tip.description),
+      ...data,
       ...below("reason", tip.reason),
     ],
   };

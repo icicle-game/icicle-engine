@@ -18,6 +18,7 @@ const zh = entries(zhCN).map(({ at, message }) => ({ at, text: render(message) }
 
 /** Messages that read the same in both languages: only numbers, units and data. */
 const sameOnPurpose = new Set([
+  "assetTypes.icicle.vrm",
   "timeline.track",
   "timeline.clip",
   "shell.frame",
@@ -66,6 +67,7 @@ const keptLatin = new Set([
   "WASD",
   "Gizmo",
   "VFX",
+  "VRM",
   // 2D and 3D.
   "D",
   "icicle",

@@ -1,0 +1,32 @@
+# Editor 里不显示文件后缀：资产的类型由类型名、图标与色条一起表达，外观由 Asset Kind 与 Importer 声明
+
+作者文件一律叫 `<名字>.<类型>.toml`（ADR-0067），后缀长而雷同，列在图块上只会挤掉名字。Editor 因此不显示后缀；同名不同类型的文件（`floor` 材质、`floor` 场景）允许并存，类型必须一眼可辨。
+
+## 外观的单一来源
+
+- `AssetKind` 与 `Importer` 可选声明 `look: { label?, icon?, hue? }`（`AssetLook`），经 `asset.kinds`、`asset.importers` 给出。`label` 是英文名；`icon` 是 Icon Name（ADR-0065）；`hue` 是七个语义色之一（`scene`、`mesh`、`material`、`texture`、`animation`、`audio`、`vfx`）。core 不依赖 ui，所以三者都是普通字符串，由 Editor 核对：不认识的图标退回 `file`，不认识的颜色退回 `other`。
+- 产出一种 Asset Kind 的 Importer，源文件按那个 Asset Kind 显示（`.png` 是 Texture）；产出多种的按 Importer 自己的外观（`.glb` 是 Model）。
+- 引擎自带种类的名字在 Editor 的消息目录里按 id 翻译（`assetTypes`）；Plugin 的种类显示它声明的 `label`，没有就由 id 最后一段得出（`game.lootTable` → Loot Table），不翻译。没有人认领的文件是 File。
+- Plugin 只能从七色里选，不能自带颜色：自带颜色会撞色，也过不了主题的对比度底线。
+
+## Asset Browser
+
+- 图块第一行是不含后缀的主名（源文件也是），第二行是类型名；有缩略图时左下角叠类型图标，没有时图标就是主体；底边 3 px 类型色条。文件夹不变。颜色从不单独承担含义（WCAG 1.4.1）。
+- 列表视图行首竖色条、图标、主名、类型列；列头即排序。排序按名称（再按类型）或按类型（再按名称），随 Project 保存。
+- 同一文件夹里主名与类型都相同（`a.png`、`a.jpg`）时，这些文件补显示后缀。
+- 类型过滤 chip 只列当前文件夹之下实际有的类型，可多选（OR）；`t:` 匹配类型的名字（当前语言与英文）或 id。
+- 提示里有完整路径（含后缀）；读屏与 UI 树里的名字是 `floor, Material`。
+- 改名只编辑主名，后缀不变；`assets.rename` 的 `name` 同样是主名，重复写出的后缀会去掉。
+
+## 颜色
+
+七色的色相不变，明度错开（ADR-0060）：等明度时 mesh/texture、animation/vfx 在绿色盲下的 OKLab 距离只有 0.004–0.008。测试按 Machado 2009（强度 1）对每个内置主题核对正常、红色盲、绿色盲三种视觉下两两距离 > 0.055，且对 `surface.panel` 与 `surface.raised` ≥ 3:1。图标仍不染色（ADR-0065）。
+
+## Considered Options
+
+- **显示后缀，或给一个"显示后缀"开关**：拒绝。后缀在提示与复制路径里可见；少一个状态。
+- **只用颜色或只用图标**：拒绝。缩略图盖住图标，几种视觉下颜色难辨；Unity 藏后缀又不写类型名，用户反复要求把后缀加回来。
+- **Editor 里的硬编码表**：删除。Plugin 的 Asset Kind 进不去。
+- **类型图标染色**：拒绝，沿用 ADR-0065。
+- **Plugin 自带颜色、自带图标图形**：拒绝，见上。
+- **源文件显示 `Texture · PNG`**：拒绝。类型名保持单一；真正同名同类型时后缀已经补出来。

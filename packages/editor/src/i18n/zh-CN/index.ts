@@ -28,7 +28,7 @@
  *   - Key names, unit symbols, Component type and field names stay as they are.
  */
 import type { Messages } from "../en-US/index.ts";
-import { assets } from "./assets.ts";
+import { assets, assetTypes } from "./assets.ts";
 import { commands } from "./commands.ts";
 import { common } from "./common.ts";
 import { consolePanel } from "./console.ts";
@@ -74,6 +74,7 @@ export const zhCN: Messages = {
   inspector,
   timeline,
   assets,
+  assetTypes,
   vfx,
   vfxNodes,
   vfxPins,

@@ -14,6 +14,8 @@ export interface FilterOptions {
   readonly rebuild: () => void;
   /** Focuses the list it narrows, as Esc does after clearing the text. */
   readonly focusList: () => void;
+  /** Clears what else narrows the list, as Esc does with the text. */
+  readonly clear?: Optional<() => void>;
 }
 
 /** A Panel's filter. */
@@ -25,7 +27,7 @@ export interface Filter {
 }
 
 export function createFilter(options: FilterOptions): Filter {
-  const { panel, key, name, surface, rebuild, focusList } = options;
+  const { panel, key, name, surface, rebuild, focusList, clear } = options;
   /** The box takes the focus as its Panel shows. */
   let awaited = false;
   const filter: Filter = {
@@ -46,6 +48,7 @@ export function createFilter(options: FilterOptions): Filter {
         },
         onEscape() {
           filter.text = "";
+          clear?.();
           rebuild();
           focusList();
         },

@@ -3,19 +3,35 @@ import { expect, test } from "vitest";
 import type { AppSession } from "../app-session.ts";
 import type { CommandContext, QuickPickSpec } from "../commands/registry.ts";
 import { enUS } from "../i18n/en-US/index.ts";
+import { zhCN } from "../i18n/zh-CN/index.ts";
 import { createAssetCatalogue } from "./catalogue.ts";
 
 const KINDS = [
   { id: "icicle.scene", extensions: [".scene.toml"] },
-  { id: "icicle.vfx", extensions: [".vfx.toml"] },
-  { id: "icicle.animationClip", extensions: [".anim.toml"] },
-  { id: "game.table", extensions: [".game.table.toml"] },
+  { id: "icicle.vfx", extensions: [".vfx.toml"], look: { icon: "vfx", hue: "vfx" } },
+  {
+    id: "icicle.animationClip",
+    extensions: [".anim.toml"],
+    look: { icon: "animation", hue: "animation" },
+  },
+  {
+    id: "icicle.texture",
+    extensions: [],
+    look: { label: "Texture", icon: "texture", hue: "texture" },
+  },
+  {
+    id: "game.table",
+    extensions: [".game.table.toml"],
+    look: { label: "Loot Table", icon: "grid", hue: "audio" },
+  },
+  { id: "game.oddThing", extensions: [], look: { icon: "no-such-icon", hue: "other" } },
 ];
 const IMPORTERS = [
   {
     id: "icicle.gltf",
     extensions: [".glb", ".gltf"],
     produces: ["icicle.mesh", "icicle.scene", "icicle.animationClip"],
+    look: { label: "Model", icon: "model", hue: "mesh" },
   },
   { id: "icicle.image", extensions: [".png"], produces: ["icicle.texture"] },
 ];
@@ -134,6 +150,28 @@ test("a path parts into its name and the ending that claims it", async () => {
   expect(split("data/loot.v2.game.table.toml")).toEqual(["data/loot.v2", ".game.table.toml"]);
   expect(split("models/hero.v2.glb")).toEqual(["models/hero.v2", ".glb"]);
   expect(split("README.md")).toEqual(["README", ".md"]);
+});
+
+test("a kind or an Importer is shown by the look it declares; what it leaves out or the Editor does not know is a plain file's, its name that of its id", async () => {
+  const { lookOf } = await pulled();
+  const shown = (id: string, msg = enUS) => {
+    const { icon, hue, label } = lookOf(id);
+    return [label(msg), icon, hue];
+  };
+  expect(shown("game.table")).toEqual(["Loot Table", "grid", "audio"]);
+  expect(shown("icicle.gltf")).toEqual(["Model", "model", "mesh"]);
+  expect(shown("icicle.scene")).toEqual(["Scene", "file", "other"]);
+  expect(shown("game.oddThing")).toEqual(["Odd Thing", "file", "other"]);
+  expect(shown("game.gone")).toEqual(["Gone", "file", "other"]);
+  expect(shown("")).toEqual(["File", "file", "other"]);
+  // An engine type reads in the Editor's language, a Plugin's as it declares it.
+  expect(shown("icicle.texture", zhCN)).toEqual(["纹理", "texture", "texture"]);
+  expect(shown("game.table", zhCN)).toEqual(["Loot Table", "grid", "audio"]);
+  expect([lookOf("icicle.texture").own, lookOf("game.table").own, lookOf("").own]).toEqual([
+    false,
+    true,
+    false,
+  ]);
 });
 
 test("a path stands for an authored file's Asset, an imported model's Scene or a sub-Asset by its name", async () => {

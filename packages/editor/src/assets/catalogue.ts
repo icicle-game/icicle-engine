@@ -8,8 +8,8 @@ import {
 } from "@icicle-engine/core";
 import type { AppSession } from "../app-session.ts";
 import type { CommandContext, QuickPickItem } from "../commands/registry.ts";
-import { assetLook } from "../icons.ts";
 import { refPath } from "../paths.ts";
+import { type KindLook, kindLook } from "./looks.ts";
 
 /** The edited App's Assets: its Project's files, what claims each and what it imports to. */
 export interface AssetCatalogue {
@@ -20,6 +20,8 @@ export interface AssetCatalogue {
    * the Importer's own id (a model's `icicle.gltf`); empty when nothing claims it.
    */
   kindOf(path: string): string;
+  /** How a kind, as `kindOf` names it, is shown. */
+  lookOf(kind: string): KindLook;
   /** A path up to its ending, and the ending: the longest one claimed, else from its last dot. */
   split(path: string): [stem: string, ending: string];
   /**
@@ -103,6 +105,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
       return own;
     },
     kindOf,
+    lookOf: (kind) => kindLook(kind, [...kinds, ...importers].find((k) => k.id === kind)?.look),
     split: (path) => splitEnding([...kinds, ...importers], path),
     assetOf(path) {
       const [file = path, sub] = path.split("#", 2);
@@ -137,7 +140,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
         .map((f) => ({
           id: f.path,
           label: f.path,
-          icon: assetLook(f.kind).icon,
+          icon: catalogue.lookOf(f.kind).icon,
           value: { path: f.path },
         })),
     async pick(ctx, kind, { current, anchor }) {

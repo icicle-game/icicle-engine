@@ -17,6 +17,7 @@ const byCode = [
   "descriptions",
   "categories",
   "fieldGallery",
+  "assetTypes",
   "vfxNodes",
   "vfxPins",
   "vfxParams",

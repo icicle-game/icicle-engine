@@ -555,7 +555,7 @@ export function editorPlugin({
       },
     };
     ui.dragPreview = (payload) =>
-      dragPreview(ctx, payload, payload.kind === "entities" && dragCopies());
+      dragPreview(ctx, payload, assets, payload.kind === "entities" && dragCopies());
     ui.refreshDragPreview();
     const phase = receiptPhase();
     built = { phase, width: tree.width };
@@ -933,6 +933,7 @@ export function editorPlugin({
   const assetBrowser = createAssetBrowser({
     main,
     assets,
+    messages: () => catalog(appearance.locale),
     surface,
     menus,
     rebuild: panelRebuild("assets"),

@@ -14,7 +14,9 @@ import {
   icon,
   type UiDrop,
   type UiNode,
+  type UiStyle,
   type UiSurface,
+  type UiText,
   virtualGrid,
   virtualList,
 } from "@icicle-engine/ui";
@@ -28,13 +30,12 @@ import { assetsOf, assetsPayload, filesOf } from "../dnd/payloads.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
-import { assetLook } from "../icons.ts";
 import type { MenuEntry, Menus } from "../menus/menu.ts";
 import { EDITED_APP, type Panel } from "../panels.ts";
 import { baseName, fileOf, folderOf } from "../paths.ts";
 import { NO_SELECTION, type Selection, selectionOf } from "../selection/selection.ts";
 import type { AssetCatalogue } from "./catalogue.ts";
-import { type AssetEntry, entriesIn } from "./entries.ts";
+import { type AssetEntry, type AssetOrder, entriesIn, typesIn } from "./entries.ts";
 import { createThumbnails, thumbnailRef } from "./thumbnails.ts";
 
 const PANEL = "assets";
@@ -43,11 +44,19 @@ const FILTER = "assets-filter";
 const { Control: CTRL } = InputModifier;
 /** Space between tiles, both ways. */
 const GAP = 8;
+/** A type's color along a tile or a row. */
+const STRIPE = 3;
+/** The side of a tile's type icon over its Thumbnail. */
+const BADGE = 18;
+/** The width of the list view's type column. */
+const TYPE_COLUMN = 120;
 
 export interface AssetsOptions {
   /** The edited App, whose Project's files it shows. */
   readonly main: AppSession;
   readonly assets: AssetCatalogue;
+  /** The text of the Editor's language. */
+  readonly messages: () => Messages;
   readonly surface: () => Optional<UiSurface>;
   readonly menus: Menus;
   readonly rebuild: () => void;
@@ -58,7 +67,7 @@ export interface AssetsOptions {
   readonly can?: Optional<(method: string) => boolean>;
   /** Imports system files into `folder` through `host.import_files`; the Asset Paths of the copies. */
   readonly importFiles?: Optional<(paths: readonly string[], folder: string) => Promise<unknown>>;
-  /** Where the Project keeps the folder shown, the view and the Thumbnail size; none keeps them in memory. */
+  /** Where the Project keeps the folder shown, the view, the order and the Thumbnail size; none keeps them in memory. */
   readonly store?: Optional<LayoutStore>;
 }
 
@@ -73,7 +82,10 @@ export interface AssetBrowser extends Panel {
 const pathArgs = schema.object({ path: schema.optional(schema.string()) });
 const pathsArgs = schema.object({ paths: schema.array(schema.string()) });
 const renameArgs = schema.object({ path: schema.string(), name: schema.string() });
-const filterArgs = schema.object({ text: schema.optional(schema.string()) });
+const filterArgs = schema.object({
+  text: schema.optional(schema.string()),
+  types: schema.optional(schema.array(schema.string())),
+});
 const nameArgs = schema.object({ name: schema.optional(schema.string()) });
 const moveArgs = schema.object({ paths: schema.array(schema.string()), folder: schema.string() });
 const importArgs = schema.object({ paths: schema.array(schema.string()) });
@@ -82,11 +94,11 @@ const THUMB = { min: 64, max: 160, step: 16 };
 
 /**
  * The Assets Panel: the Project's files by folder as tiles or rows, with Thumbnails the edited App
- * draws, a breadcrumb, a filter, the Asset Selection, drags out to the Viewport, the Hierarchy and
+ * draws, a breadcrumb, a filter by name and type, the Asset Selection, drags out to the Viewport, the Hierarchy and
  * fields, and the `assets.*` Editor Commands that open, make, rename, copy and delete files.
  */
 export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
-  const { assets, surface, rebuild, requestFrame } = options;
+  const { assets, messages, surface, rebuild, requestFrame } = options;
   let registry: Optional<CommandRegistry>;
   /** Folders made in the Panel that hold no file yet. */
   let made: string[] = [];
@@ -95,10 +107,31 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   const forward: string[] = [];
   let view: "grid" | "list" = "grid";
   let thumb = THUMB.min;
+  let sort: AssetOrder = "name";
+  /** The kinds the files shown are narrowed to; none narrows nothing. */
+  let types: ReadonlySet<string> = new Set();
   let selection: Selection = NO_SELECTION;
   const thumbnails = createThumbnails(options.main, assets, rebuild);
 
-  const entries = (): AssetEntry[] => entriesIn(assets, folder, filter.text, made);
+  let listed: Optional<{ readonly of: readonly unknown[]; readonly entries: AssetEntry[] }>;
+  const entries = (): AssetEntry[] => {
+    const of = [assets.paths, messages(), folder, filter.text, types, sort, made];
+    if (!listed?.of.every((v, i) => v === of[i])) {
+      const options = { text: filter.text, types, by: sort, made };
+      listed = { of, entries: entriesIn(assets, messages(), folder, options) };
+    }
+    return listed.entries;
+  };
+  const filtering = () => filter.text.trim() !== "" || types.size > 0;
+  const clearFilter = () => {
+    filter.text = "";
+    types = new Set();
+  };
+  /** A file's name without its ending, which a rename keeps; a folder's whole. */
+  const nameOf = (path: string) => baseName(isFolder(path) ? path : assets.split(path)[0]);
+  /** A folder's name, or a file's with its type's. */
+  const spoken = (m: Messages, e: AssetEntry) =>
+    e.folder ? e.name : m.assets.typed({ name: e.name, type: assets.lookOf(e.kind).label(m) });
   const isFolder = (path: string) =>
     path === "" || made.includes(path) || assets.paths.some((p) => p.startsWith(`${path}/`));
   const taken = (path: string) => assets.paths.includes(path) || isFolder(path);
@@ -113,7 +146,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   const join = (dir: string, name: string) => (dir === "" ? name : `${dir}/${name}`);
   const can = (method: string) => options.can?.(method) ?? false;
   const save = () =>
-    void options.store?.write(tomlText({ folder, view, thumbnail: thumb })).catch(() => {});
+    void options.store?.write(tomlText({ folder, view, sort, thumbnail: thumb })).catch(() => {});
 
   assets.onChanged(() => {
     made = made.filter((m) => !assets.paths.some((p) => p.startsWith(`${m}/`)));
@@ -140,7 +173,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     menu,
     rename: {
       label: (m) => m.assets.fileName,
-      name: baseName,
+      name: nameOf,
       commit: (path, name) => void registry?.run("assets.rename", { path, name }, "button", false),
     },
   });
@@ -151,6 +184,9 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     surface,
     rebuild,
     focusList: () => list.focus(),
+    clear() {
+      types = new Set();
+    },
   });
   const run = (id: string, args?: JsonValue) => void registry?.run(id, args, "button", true);
 
@@ -178,7 +214,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   /** Renames `path` in its tile, in the folder it is in and past a filter that hides it. */
   function startRename(path: string) {
     go(folderOf(path));
-    if (!entries().some((e) => e.path === path)) filter.text = "";
+    if (!entries().some((e) => e.path === path)) clearFilter();
     list.startRename(path);
   }
 
@@ -200,7 +236,18 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       },
     ];
     if (path === null)
-      return [{ command: "assets.import" }, ...make, "-", { command: "assets.reveal" }];
+      return [
+        { command: "assets.import" },
+        ...make,
+        "-",
+        {
+          submenu: "sort",
+          title: (m) => m.assets.sortBy,
+          items: [{ command: "assets.sort-name" }, { command: "assets.sort-type" }],
+        },
+        "-",
+        { command: "assets.reveal" },
+      ];
     const placed = isFolder(path) ? undefined : assets.assetOf(path);
     return [
       { command: "assets.open", args: { path } },
@@ -253,13 +300,20 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
   }
 
   /** What every tile and row shares: its selection, pointer handlers, menu and drag. */
-  function item({ t }: BuildContext, e: AssetEntry, node: UiNode): UiNode {
+  function item({ t, msg }: BuildContext, e: AssetEntry, node: UiNode): UiNode {
     const target = e.folder && dropOn(e.path);
     const background = target ? t.color.accent.muted : list.background(t, e.path);
     return list.row(e.path, {
       ...node,
       key: `asset:${e.path}`,
-      name: e.name,
+      name: spoken(msg, e),
+      ...(!e.folder && {
+        tooltip: {
+          title: e.name,
+          description: assets.lookOf(e.kind).label(msg),
+          data: [e.path],
+        },
+      }),
       style: {
         ...node.style,
         radius: t.radius.sm,
@@ -280,13 +334,23 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     });
   }
 
+  /** A type's name, as a caption. */
+  function typeText({ t, msg }: BuildContext, e: AssetEntry): UiText {
+    const { label, own } = assets.lookOf(e.kind);
+    const text = { content: label(msg), style: textStyle(t.type.caption), maxLines: 1 };
+    return own ? verbatim(text) : text;
+  }
+
   function tile(ctx: BuildContext, e: AssetEntry): UiNode {
     const { t } = ctx;
-    const look = e.folder ? { icon: "folder" as const, stripe: undefined } : assetLook(e.kind);
+    const type = e.folder ? undefined : assets.lookOf(e.kind);
     const ref = e.folder ? undefined : thumbnailRef(e.kind, e.path);
     const image = ref === undefined ? undefined : thumbnails.get(ref);
     const selected = selection.ids.includes(e.path);
-    const label = e.folder ? e.name : assets.split(e.name)[0];
+    const overlay = (node: UiNode): UiNode => ({
+      ...node,
+      style: { ...node.style, position: "absolute", left: 0, bottom: 0 },
+    });
     return item(ctx, e, {
       role: "gridcell",
       style: { flexDirection: "column", alignItems: "center", gap: 4, padding: [4, 0, 2, 0] },
@@ -312,38 +376,64 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
                   image: { source: image, fit: "contain" },
                   style: { width: thumb - 8, height: thumb - 8 },
                 }
-              : { ...icon(look.icon, t.size.iconXl), key: "icon" },
-            ...(look.stripe === undefined
-              ? []
-              : [
-                  {
+              : { ...icon(type?.icon ?? "folder", t.size.iconXl), key: "icon" },
+            ...(type && image
+              ? [
+                  overlay({
+                    key: "badge",
+                    style: {
+                      width: BADGE,
+                      height: BADGE + STRIPE,
+                      padding: [0, 0, STRIPE, 0],
+                      alignItems: "center",
+                      justifyContent: "center",
+                      radius: [0, t.radius.sm, 0, 0],
+                      background: t.color.surface.raised,
+                      color: t.color.text.secondary,
+                    },
+                    children: [{ ...icon(type.icon, t.size.iconSm), key: "icon" }],
+                  }),
+                ]
+              : []),
+            ...(type
+              ? [
+                  overlay({
                     key: "stripe",
                     style: {
-                      position: "absolute" as const,
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: 2,
-                      background: t.color.assetType[look.stripe],
+                      width: thumb,
+                      height: STRIPE,
+                      background: t.color.assetType[type.hue],
                     },
-                  },
-                ]),
+                  }),
+                ]
+              : []),
           ],
         },
-        list.renameBox(ctx, e.path, "caption", { width: "100%" }) ?? {
-          key: "name",
-          style: {
-            width: "100%",
-            padding: [0, 2],
-            color: selected ? t.color.text.primary : t.color.text.secondary,
-          },
-          text: verbatim({
-            content: label,
-            style: textStyle(t.type.caption),
-            align: "center",
-            overflow: "ellipsis-middle",
-            maxLines: 1,
-          }),
+        {
+          key: "label",
+          style: { width: "100%", flexDirection: "column", padding: [0, 2] },
+          children: [
+            list.renameBox(ctx, e.path, "caption", { width: "100%" }) ?? {
+              key: "name",
+              style: { color: selected ? t.color.text.primary : t.color.text.secondary },
+              text: verbatim({
+                content: e.name,
+                style: textStyle(t.type.caption),
+                align: "center",
+                overflow: "ellipsis-middle",
+                maxLines: 1,
+              }),
+            },
+            ...(type
+              ? [
+                  {
+                    key: "type",
+                    style: { color: t.color.text.tertiary },
+                    text: { ...typeText(ctx, e), align: "center" },
+                  } satisfies UiNode,
+                ]
+              : []),
+          ],
         },
       ],
     });
@@ -351,14 +441,36 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
 
   function row(ctx: BuildContext, e: AssetEntry): UiNode {
     const { t } = ctx;
-    const look = e.folder ? { icon: "folder" as const } : assetLook(e.kind);
+    const type = e.folder ? undefined : assets.lookOf(e.kind);
     const selected = selection.ids.includes(e.path);
     return item(ctx, e, {
       role: "listitem",
-      style: { flexDirection: "row", alignItems: "center", gap: 8, padding: [0, 8] },
+      style: {
+        position: "relative",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        padding: [0, 8, 0, 10],
+      },
       children: [
+        ...(type
+          ? [
+              {
+                key: "stripe",
+                style: {
+                  position: "absolute",
+                  left: 0,
+                  top: 3,
+                  bottom: 3,
+                  width: STRIPE,
+                  radius: t.radius.xs,
+                  background: t.color.assetType[type.hue],
+                },
+              } satisfies UiNode,
+            ]
+          : []),
         {
-          ...icon(look.icon, t.size.icon),
+          ...icon(type?.icon ?? "folder", t.size.icon),
           key: "icon",
           style: {
             flexShrink: 0,
@@ -368,15 +480,137 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         list.renameBox(ctx, e.path, "body", { flexGrow: 1 }) ?? {
           key: "name",
           style: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: t.color.text.primary },
-          text: verbatim({ content: e.name, style: textStyle(ctx.t.type.body), maxLines: 1 }),
+          text: verbatim({
+            content: e.name,
+            style: textStyle(t.type.body),
+            overflow: "ellipsis-middle",
+            maxLines: 1,
+          }),
         },
-        {
-          key: "kind",
-          style: { flexShrink: 0, color: t.color.text.tertiary },
-          text: verbatim({ content: e.kind, style: textStyle(t.type.caption) }),
-        },
+        ...(type
+          ? [
+              {
+                key: "type",
+                style: {
+                  width: TYPE_COLUMN,
+                  flexShrink: 0,
+                  color: t.color.text.secondary,
+                },
+                text: typeText(ctx, e),
+              } satisfies UiNode,
+            ]
+          : []),
       ],
     });
+  }
+
+  /** The headers of the list view's columns, which order the rows. */
+  function header(ctx: BuildContext): UiNode {
+    const { t, msg } = ctx;
+    const column = (by: AssetOrder, label: string, style: UiStyle): UiNode => {
+      const tooltip = ctx.commandTooltip(`assets.sort-${by}`);
+      return {
+        key: `by-${by}`,
+        role: "button",
+        name: tooltip.title,
+        states: { checked: sort === by },
+        tooltip,
+        style: {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          minWidth: 0,
+          color: sort === by ? t.color.text.secondary : t.color.text.tertiary,
+          ...style,
+        },
+        variants: { hover: { color: t.color.text.primary } },
+        children: [
+          {
+            key: "label",
+            text: { content: label, style: textStyle(t.type.caption), maxLines: 1 },
+          },
+          ...(sort === by ? [{ ...icon("chevron-down", t.size.iconXs), key: "order" }] : []),
+        ],
+        onClick: () => run(`assets.sort-${by}`),
+      };
+    };
+    return {
+      key: "assets-header",
+      style: {
+        height: t.size.row,
+        flexShrink: 0,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        padding: [0, 8, 0, 10],
+      },
+      children: [
+        column("name", msg.assets.name, { flexGrow: 1, flexShrink: 1, flexBasis: 0 }),
+        column("type", msg.assets.type, { width: TYPE_COLUMN, flexShrink: 0 }),
+      ],
+    };
+  }
+
+  /** A button for each type there is under the folder, which narrow the files to theirs. */
+  function chips(ctx: BuildContext): UiNode[] {
+    const { t, msg } = ctx;
+    const there = typesIn(assets, msg, folder);
+    const kinds = [...there, ...[...types].filter((kind) => !there.includes(kind))];
+    if (kinds.length < 2 && types.size === 0) return [];
+    return [
+      {
+        key: "types",
+        role: "group",
+        name: msg.assets.types,
+        style: {
+          maxWidth: "100%",
+          flexDirection: "row",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 4,
+        },
+        children: kinds.map((kind): UiNode => {
+          const type = assets.lookOf(kind);
+          const on = types.has(kind);
+          const content = type.label(msg);
+          return {
+            key: `type-${kind}`,
+            role: "button",
+            name: content,
+            states: { checked: on },
+            style: {
+              height: t.size.controlSm,
+              flexShrink: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              padding: [0, 8, 0, 6],
+              radius: t.radius.full,
+              border: {
+                width: t.stroke.hairline,
+                color: on ? t.color.accent.base : t.color.border.default,
+              },
+              background: on ? t.color.accent.muted : undefined,
+              color: on ? t.color.text.primary : t.color.text.secondary,
+            },
+            variants: rowHover(t, on ? t.color.accent.muted : undefined),
+            children: [
+              { ...icon(type.icon, t.size.iconXs), key: "icon" },
+              {
+                key: "label",
+                text: { content, style: textStyle(t.type.caption), verbatim: type.own },
+              },
+            ],
+            onClick() {
+              const next = new Set(types);
+              if (!next.delete(kind)) next.add(kind);
+              types = next;
+              rebuild();
+            },
+          };
+        }),
+      },
+    ];
   }
 
   const cellWidth = () => thumb + 24;
@@ -438,17 +672,19 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     return {
       key: "assets-toolbar",
       style: {
-        height: t.size.toolbar,
+        minHeight: t.size.toolbar,
         flexShrink: 0,
         flexDirection: "row",
+        flexWrap: "wrap",
         alignItems: "center",
         gap: 8,
-        padding: [0, 8, 0, 12],
+        padding: [4, 8, 4, 12],
       },
       children: [
         crumbs(ctx),
         { key: "space", style: { flexGrow: 1 } },
         filter.node(ctx, { width: 200, flexGrow: 0 }),
+        ...chips(ctx),
       ],
     };
   }
@@ -461,7 +697,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
     build(ctx: BuildContext): UiNode {
       const { t, msg } = ctx;
       const shown = entries();
-      const filtered = filter.text.trim() !== "";
+      const filtered = filtering();
       const links = () => [
         ...link(ctx, "assets.import", msg.assets.import, ["host.import_files", "host.pick_files"]),
         ...link(ctx, "assets.reveal", msg.assets.reveal, ["host.reveal"]),
@@ -480,7 +716,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
                     key: ITEMS,
                     count: shown.length,
                     cellWidth: cellWidth(),
-                    cellHeight: thumb + 26,
+                    cellHeight: thumb + 42,
                     gap: GAP,
                     cell: (i) => tile(ctx, shown[i] as AssetEntry),
                     style: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
@@ -514,8 +750,14 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           toolbar(ctx),
           {
             key: "assets-body",
-            style: { flexGrow: 1, flexBasis: 0, minHeight: 0, padding: [4, 12, 0, 12] },
-            children: [items],
+            style: {
+              flexGrow: 1,
+              flexBasis: 0,
+              minHeight: 0,
+              padding: [4, 12, 0, 12],
+              flexDirection: "column",
+            },
+            children: [...(view === "list" && shown.length > 0 ? [header(ctx)] : []), items],
           },
         ],
       };
@@ -540,9 +782,10 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       folder = "";
       view = "grid";
       thumb = THUMB.min;
+      sort = "name";
       back.length = 0;
       forward.length = 0;
-      filter.text = "";
+      clearFilter();
       selection = NO_SELECTION;
       const stored = await options.store?.read().catch(() => undefined);
       let kept: Record<string, unknown> = {};
@@ -553,6 +796,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
       }
       if (typeof kept.folder === "string") folder = kept.folder;
       if (kept.view === "grid" || kept.view === "list") view = kept.view;
+      if (kept.sort === "name" || kept.sort === "type") sort = kept.sort;
       const size = kept.thumbnail;
       if (typeof size === "number" && size >= THUMB.min && size <= THUMB.max)
         thumb = Math.round(size / THUMB.step) * THUMB.step;
@@ -629,7 +873,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           const path = args.path ?? selection.active;
           if (path === undefined || path === null) return;
           if (isFolder(path)) {
-            filter.text = "";
+            clearFilter();
             go(path);
             return;
           }
@@ -680,6 +924,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         params: filterArgs,
         async run(ctx, args: SchemaValue<typeof filterArgs>) {
           if (args.text !== undefined) filter.text = args.text;
+          if (args.types !== undefined) types = new Set(args.types);
           await filter.focus(commands, ctx.source);
         },
       });
@@ -693,6 +938,19 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           rebuild();
         },
       });
+      for (const by of ["name", "type"] as const) {
+        commands.register({
+          id: `assets.sort-${by}`,
+          title: by === "name" ? (m) => m.assets.sortName : (m) => m.assets.sortType,
+          icon: "sort",
+          checked: () => sort === by,
+          run() {
+            sort = by;
+            save();
+            rebuild();
+          },
+        });
+      }
       commands.register({
         id: "assets.rename",
         title: (m) => m.assets.rename,
@@ -710,7 +968,10 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         },
         async run(ctx, { path, name }: SchemaValue<typeof renameArgs>) {
           if (name.includes("/")) throw new Error(`"${name}" is a file name, without folders.`);
-          const to = join(folderOf(path), name);
+          const ending = isFolder(path) ? "" : assets.split(path)[1];
+          const bare =
+            ending !== "" && name.endsWith(ending) ? name.slice(0, -ending.length) : name;
+          const to = join(folderOf(path), bare + ending);
           const held = list.focused === path;
           if (to !== path) await relocate(ctx, [path], () => to);
           if (held) list.focus(to);
@@ -743,9 +1004,15 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         // Asking makes sure, as deleting cannot be undone.
         async ask(ctx) {
           const gone = selection.ids;
-          const name = baseName(gone[0] ?? "");
+          const first = gone[0] ?? "";
+          const named = (m: Messages) => {
+            const entry = entriesIn(assets, m, folderOf(first), { made }).find(
+              (e) => e.path === first,
+            );
+            return entry ? spoken(m, entry) : baseName(first);
+          };
           const ok = await ctx.quickPick({
-            placeholder: (m) => m.assets.deleteTitle({ n: gone.length, name }),
+            placeholder: (m) => m.assets.deleteTitle({ n: gone.length, name: named(m) }),
             items: [
               {
                 id: "delete",
@@ -896,7 +1163,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
             await commands.run("assets.open", { path }, ctx.source, ctx.interactive);
             return;
           }
-          filter.text = "";
+          clearFilter();
           go(folderOf(path));
           select(selectionOf([path]));
           await commands.run("panel.focus.assets", undefined, ctx.source, false);

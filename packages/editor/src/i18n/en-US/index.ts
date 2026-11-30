@@ -1,4 +1,4 @@
-import { assets } from "./assets.ts";
+import { assets, assetTypes } from "./assets.ts";
 import { commands } from "./commands.ts";
 import { common } from "./common.ts";
 import { consolePanel } from "./console.ts";
@@ -44,6 +44,7 @@ export const enUS: {
   readonly inspector: typeof inspector;
   readonly timeline: typeof timeline;
   readonly assets: typeof assets;
+  readonly assetTypes: typeof assetTypes;
   readonly vfx: typeof vfx;
   readonly vfxNodes: typeof vfxNodes;
   readonly vfxPins: typeof vfxPins;
@@ -71,6 +72,7 @@ export const enUS: {
   inspector,
   timeline,
   assets,
+  assetTypes,
   vfx,
   vfxNodes,
   vfxPins,
