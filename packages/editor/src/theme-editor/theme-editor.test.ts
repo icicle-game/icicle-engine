@@ -13,7 +13,7 @@ import { UiRuntime, type UiTree } from "@icicle-engine/ui";
 import { afterEach, expect, test } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "../editor-plugin.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
-import type { EditorUiNode } from "../protocol.ts";
+import type { EditorInputEvent, EditorUiNode } from "../protocol.ts";
 
 const apps: App[] = [];
 afterEach(async () => {
@@ -54,10 +54,6 @@ function memoryStore(settings: JsonObject, themes: Record<string, string> = {}) 
   return { store, files, settings: () => state.settings };
 }
 
-type InputEvent = {
-  readonly kind: "pointer" | "wheel" | "key" | "text" | "ime" | "drop" | "focus";
-} & Record<string, unknown>;
-
 /** An Editor App 1600 x 900 logical pixels with the Theme Editor open, and an agent's client of it. */
 async function themeEditor(options: Omit<EditorPluginOptions, "connect"> = {}) {
   const main = await started(
@@ -85,7 +81,7 @@ async function themeEditor(options: Omit<EditorPluginOptions, "connect"> = {}) {
     await frames();
     return result;
   };
-  const input = async (...events: InputEvent[]) => {
+  const input = async (...events: EditorInputEvent[]) => {
     for (const event of events) {
       await agent.call("editor.input", { events: [event] });
       await frames();

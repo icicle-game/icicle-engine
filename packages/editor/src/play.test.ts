@@ -8,6 +8,7 @@ import {
 } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
 import { projectEditor } from "./project-editor.fixture.ts";
+import type { EditorInputEvent } from "./protocol.ts";
 
 const glacier = builtinTheme(DEFAULT_THEME_ID) as ThemeDefinition;
 
@@ -236,7 +237,11 @@ const middle = (h: Awaited<ReturnType<typeof viewportPlay>>, dx = 0): [number, n
   if (!cell) throw new Error("No Viewport picture.");
   return [cell.x + cell.width / 2 + dx, cell.y + cell.height / 2];
 };
-const press = (phase: string, [x, y]: readonly [number, number], extra: object = {}) => ({
+const press = (
+  phase: "down" | "move" | "up",
+  [x, y]: readonly [number, number],
+  extra: { buttons?: number; dx?: number; dy?: number } = {},
+): EditorInputEvent => ({
   kind: "pointer",
   phase,
   x,
@@ -253,7 +258,7 @@ test("while playing a click picks the Play App's viewport Window and selects the
   hit = { entity, sceneId: "ball" };
   const before = h.sent.length;
   const at = middle(h);
-  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] as never });
+  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] });
   await h.frames(4);
   expect((await h.state()).selection).toEqual({ entities: ["ball"], active: "ball" });
   const picks = h.sent.slice(before).filter((m) => m.method === "render.pick");
@@ -284,14 +289,14 @@ test("while playing a Gizmo drag moves the Play App's Entity, leaves main and it
       ] as { translation: number[] }
     ).translation[0] ?? 0;
   const game = h.endpoint("play");
-  const drag = async (end: object) => {
-    await h.agent.call("editor.input", { events: [press("down", middle(h, 60))] as never });
+  const drag = async (end: EditorInputEvent) => {
+    await h.agent.call("editor.input", { events: [press("down", middle(h, 60))] });
     await h.frames(1);
     await h.agent.call("editor.input", {
-      events: [press("move", middle(h, 160), { buttons: 1 })] as never,
+      events: [press("move", middle(h, 160), { buttons: 1 })],
     });
     await h.frames(2);
-    await h.agent.call("editor.input", { events: [end] as never });
+    await h.agent.call("editor.input", { events: [end] });
     await h.frames(3);
   };
   await drag(press("up", middle(h, 160)));
@@ -328,7 +333,7 @@ test("while playing the Hierarchy and Inspector show the Play App: a runtime Ent
 
   hit = { entity, sceneId: "ball" };
   const at = middle(h);
-  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] as never });
+  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] });
   await h.frames(4);
   expect((await h.state()).selection).toEqual({ entities: ["ball"], active: "ball" });
   expect((await h.find("treeitem", "ball")).states).toContain("selected");
@@ -337,7 +342,7 @@ test("while playing the Hierarchy and Inspector show the Play App: a runtime Ent
     events: [
       { kind: "text", text: "3" },
       { kind: "key", key: "Enter" },
-    ] as never,
+    ],
   });
   await h.frames(4);
   const ball = await game.call("world.get_components", { entity: "ball" });
@@ -386,7 +391,7 @@ test("while playing a runtime Entity without a Scene Id is selected by its Entit
     events: [
       { kind: "text", text: "3" },
       { kind: "key", key: "Enter" },
-    ] as never,
+    ],
   });
   await h.frames(4);
   const { components } = await game.call("world.get_components", { entity });
@@ -404,7 +409,7 @@ test("while playing a click in the Viewport selects a runtime Entity without a S
   await h.frames(4);
   hit = { entity };
   const at = middle(h);
-  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] as never });
+  await h.agent.call("editor.input", { events: [press("down", at), press("up", at)] });
   await h.frames(4);
   expect((await h.state()).selection).toEqual({ entities: [`#${entity}`], active: `#${entity}` });
 
@@ -458,8 +463,8 @@ async function gizmoDrag(playing: boolean) {
   if (playing) await h.toggle();
   await h.run("selection.set", { entities: ["cube"] });
   await h.frames(4);
-  const input = async (...events: object[]) => {
-    await h.agent.call("editor.input", { events: events as never });
+  const input = async (...events: EditorInputEvent[]) => {
+    await h.agent.call("editor.input", { events });
     await h.frames(3);
   };
   await input(press("down", middle(h, 60)));
@@ -520,8 +525,8 @@ test("Play started during a drag of an Inspector field cancels it, and the point
   const { rect } = await h.find("slider", "Position X");
   const at = (dx: number) =>
     [rect.x + rect.width / 2 + dx, rect.y + rect.height / 2] as [number, number];
-  const input = async (...events: object[]) => {
-    await h.agent.call("editor.input", { events: events as never });
+  const input = async (...events: EditorInputEvent[]) => {
+    await h.agent.call("editor.input", { events });
     await h.frames(3);
   };
   await input(press("down", at(0)));

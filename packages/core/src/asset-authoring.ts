@@ -680,7 +680,8 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
   const found = await store.importFile(file);
   if (!found) throw invalid("ref", "names no Asset imported from a source file");
   if (!found.result) throw invalid("ref", `names a file that does not import: ${found.error}`);
-  const bytes = found.result.assets[name];
+  const { assets } = found.result;
+  const bytes = Object.hasOwn(assets, name) ? assets[name] : undefined;
   const { importer } = found;
   if (!bytes || (importer.kindOf?.(name) ?? importer.produces[0]) !== id) {
     throw invalid("ref", `names no Asset "${file}" imports to`);

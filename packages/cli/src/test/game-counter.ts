@@ -5,6 +5,7 @@ import {
   definePlugin,
   defineSystem,
   IcicleError,
+  type InspectionMethods,
   logger,
   type Plugin,
   query,
@@ -26,12 +27,20 @@ const FakeRender = definePlugin({
       id: "render.screenshot",
       summary: "Writes a solid 2×2 PNG.",
       effect: "read",
-      params: schema.object({ name: schema.string(), path: schema.string() }),
-      result: schema.raw<object>({}),
-      async handle({ name, path }, app) {
+      params: schema.object({
+        name: schema.optional(schema.string()),
+        path: schema.optional(schema.string()),
+        view: schema.optional(schema.string()),
+        window: schema.optional(schema.string()),
+        inline: schema.optional(schema.enum("preview")),
+      }),
+      result: schema.raw<InspectionMethods["render.screenshot"]["result"]>({}),
+      async handle({ name = "", path = "" }, app) {
         const data = new Uint8Array(16).fill(128);
         await writeFile(path, encodePng({ width: 2, height: 2, data }));
-        return { name, frame: app.world.resource(Time).frame, path, width: 2, height: 2 };
+        const { frame } = app.world.resource(Time);
+        const image = { width: 2, height: 2, pixelHash: "", likelyBlank: true, meanColor: [128] };
+        return { name, frame, view: "main", window: "main", path, ...image };
       },
     }),
   ],

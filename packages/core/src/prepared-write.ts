@@ -123,7 +123,7 @@ export function prepareWrite(
     (ref, at, kind) => prepareAsset(w, ref, at, kind, source.inlineAssets),
   );
   for (const [name, field] of Object.entries(x.fields)) {
-    if (!(name in value) && refersToEntities(field)) value[name] = noEntities(field);
+    if (!Object.hasOwn(value, name) && refersToEntities(field)) value[name] = noEntities(field);
   }
   return value;
 }

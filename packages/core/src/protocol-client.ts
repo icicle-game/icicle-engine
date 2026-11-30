@@ -29,10 +29,10 @@ export interface InspectionMethods {
       instance: string;
       mode: "edit" | "play";
       seed: number;
-      host?: string;
+      host?: Optional<string>;
       executor: string;
       threads: number;
-      paused?: boolean;
+      paused?: Optional<boolean>;
       /** The Steps the App has run. */
       frame: number;
       /** The simulated seconds those Steps covered. */
@@ -135,7 +135,7 @@ export interface InspectionMethods {
     /** `frames` is 1 and `dt` 1/60 by default. */
     params: { frames?: Optional<number>; dt?: Optional<number>; hash?: Optional<boolean> };
     /** `time` is the seconds elapsed over every Step; `worldHash` is there only with `hash`. */
-    result: { frame: number; time: number; worldHash?: string };
+    result: { frame: number; time: number; worldHash?: Optional<string> };
   };
   "log.read": {
     params: {
@@ -165,7 +165,7 @@ export interface InspectionMethods {
     params: {
       /** The `cursor` of the previous read; the oldest kept by default. */
       since?: Optional<number>;
-      /** 300 by default. */
+      /** At least 1; 300 by default. */
       limit?: Optional<number>;
       /** Also give each Step's spans; false by default. */
       spans?: Optional<boolean>;
@@ -185,7 +185,7 @@ export interface InspectionMethods {
       without?: Optional<readonly string[]>;
       /** Components to return values of; `with` by default. */
       select?: Optional<readonly string[] | "all">;
-      /** 100 by default. */
+      /** At least 1; 100 by default. */
       limit?: Optional<number>;
       /** The `next` of the previous page. */
       cursor?: Optional<string>;
@@ -397,7 +397,7 @@ export interface InspectionMethods {
       /** Requests of the running batch that finished; 0 between batches. */
       done: number;
       /** The requests of the running, or else the last, batch that failed. */
-      failed: { path: string; error: string }[];
+      failed: readonly { readonly path: string; readonly error: string }[];
     };
   };
   "asset.info": {
@@ -723,7 +723,7 @@ export interface PosePreviewState {
 /** An Entity in results: its number in this run and its Scene Id, if it has one. */
 export interface EntityInfo {
   readonly entity: number;
-  readonly sceneId?: string;
+  readonly sceneId?: Optional<string>;
 }
 
 /** Values by registered name; `entity` fields are Entity numbers, and on input also EntityRefs. */
@@ -794,30 +794,34 @@ export type WorldOp =
   | {
       readonly op: "spawn";
       readonly components: ComponentValues;
-      readonly sceneId?: string;
+      readonly sceneId?: Optional<string>;
       /** As inverses have it: puts back what a despawn took from a Scene Instance, which takes no other Entity. */
-      readonly restore?: boolean;
+      readonly restore?: Optional<boolean>;
     }
-  | { readonly op: "despawn"; readonly entity: EntityRef; readonly expect?: ComponentValues }
+  | {
+      readonly op: "despawn";
+      readonly entity: EntityRef;
+      readonly expect?: Optional<ComponentValues>;
+    }
   | {
       readonly op: "insert";
       readonly entity: EntityRef;
       /** Omitted fields are zero, and omitted Entities none. */
       readonly components: ComponentValues;
-      readonly expect?: ComponentValues;
+      readonly expect?: Optional<ComponentValues>;
     }
   | {
       readonly op: "remove";
       readonly entity: EntityRef;
       readonly components: readonly string[];
-      readonly expect?: ComponentValues;
+      readonly expect?: Optional<ComponentValues>;
     }
   | {
       readonly op: "mutate";
       readonly entity: EntityRef;
       /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
-      readonly expect?: ComponentValues;
+      readonly expect?: Optional<ComponentValues>;
     }
   | {
       readonly op: "reparent";
@@ -825,18 +829,18 @@ export type WorldOp =
       /** The new parent; null makes it a root. */
       readonly parent: Nullable<EntityRef>;
       /** The sibling it goes before; null or omitted puts it last. */
-      readonly before?: Nullable<EntityRef>;
+      readonly before?: Optional<Nullable<EntityRef>>;
       /** Rewrites its Transform so its world placement stays as it was. */
-      readonly keepWorldTransform?: boolean;
+      readonly keepWorldTransform?: Optional<boolean>;
       /** As inverses have it: puts the Entity back among its siblings, also in a Scene Instance. */
-      readonly restore?: boolean;
-      readonly expect?: ComponentValues;
+      readonly restore?: Optional<boolean>;
+      readonly expect?: Optional<ComponentValues>;
     }
   | {
       readonly op: "set_resource";
       readonly resource: string;
       readonly value: JsonValue;
-      readonly expect?: JsonValue;
+      readonly expect?: Optional<JsonValue>;
     };
 
 type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">;
@@ -999,7 +1003,7 @@ export interface LogRecord {
   /** A System's registered name, a Plugin's Namespace, or `host`. */
   readonly source: string;
   readonly msg: string;
-  readonly data?: unknown;
+  readonly data?: Optional<JsonValue>;
 }
 
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;

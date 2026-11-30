@@ -1259,3 +1259,59 @@ test("diffWorlds names each Entity, Component, field and Resource that differs b
   ]);
   expect(diffWorlds(da, da)).toEqual([]);
 });
+
+test.each(["constructor", "toString", "__proto__", 3])(
+  "an op named %j is an unknown op",
+  async (op) => {
+    const { client } = connect();
+    await expect(client.call("world.apply", { ops: [{ op } as never] })).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      code: -32602,
+      path: "ops[0].op",
+    });
+  },
+);
+
+test.each(["toString", "constructor", "__proto__"])(
+  "a field named %j is not one a Component has",
+  async (name) => {
+    const { client } = connect();
+    const { entity } = await client.call("world.spawn_entity", {
+      components: { "game.Health": {} },
+    });
+    const components = { "game.Health": JSON.parse(`{ "${name}": { "a": 1 } }`) };
+    const wrong = {
+      kind: "icicle.invalid_params",
+      message: `Invalid params: "components.game.Health.${name}" is not a field.`,
+    };
+    await expect(
+      client.call("world.insert_components", { entity, components }),
+    ).rejects.toMatchObject(wrong);
+    await expect(
+      client.call("world.mutate_components", { entity, components }),
+    ).rejects.toMatchObject(wrong);
+  },
+);
+
+test("world.query pages hold at least one Entity, so following next reaches the end", async () => {
+  const { client } = connect();
+  for (let i = 0; i < 3; i++)
+    await client.call("world.spawn_entity", { components: { "game.Health": {} } });
+  for (const limit of [0, -1, 1.5]) {
+    await expect(
+      client.call("world.query", { with: ["game.Health"], limit }),
+    ).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "limit",
+      message: 'Invalid params: "limit" must be an integer >= 1.',
+    });
+  }
+  const seen: number[] = [];
+  let cursor: Optional<string>;
+  do {
+    const page = await client.call("world.query", { with: ["game.Health"], limit: 2, cursor });
+    seen.push(...page.entities.map((e) => e.entity));
+    cursor = page.next;
+  } while (cursor !== undefined);
+  expect(new Set(seen).size).toBe(3);
+});

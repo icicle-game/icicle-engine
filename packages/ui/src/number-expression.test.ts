@@ -56,6 +56,16 @@ describe("number expressions", () => {
     expect(evaluate("2 *")).toEqual({ error: "unexpected-end", at: 3 });
     expect(evaluate("")).toEqual({ error: "unexpected-end", at: 0 });
     expect(evaluate("foo + 1")).toEqual({ error: "unknown-name", token: "foo", at: 0 });
+    expect(evaluate("constructor(1)")).toEqual({
+      error: "unknown-name",
+      token: "constructor",
+      at: 0,
+    });
+    expect(evaluate("3 toString", { unit: "m" })).toEqual({
+      error: "unknown-unit",
+      token: "toString",
+      at: 2,
+    });
     expect(evaluate("3 kg", { unit: "m" })).toEqual({ error: "unknown-unit", token: "kg", at: 2 });
     expect(evaluate("3 cm", { unit: "°" })).toEqual({ error: "unknown-unit", token: "cm", at: 2 });
     expect(evaluate("3 cm")).toEqual({ error: "unknown-unit", token: "cm", at: 2 });

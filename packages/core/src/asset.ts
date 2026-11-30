@@ -757,7 +757,7 @@ export function createAssets(
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
     const { result, cached } = await imported(importer, file);
-    const data = result.assets[name];
+    const data = Object.hasOwn(result.assets, name) && result.assets[name];
     if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
     return [
       data,

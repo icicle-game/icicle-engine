@@ -1,7 +1,7 @@
 /** What an Inspection Method is; the Inspection Protocol's own methods are in other modules. */
 import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
-import type { InspectionMethods } from "./protocol-client.ts";
+import type { InspectionMethods, JsonValue } from "./protocol-client.ts";
 import { type DefinedEntry, defineKind, type Kind, type Registrable, replace } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 
@@ -70,14 +70,52 @@ export interface MethodSpec<I extends string, P, R> {
   readonly effect: Effect;
   readonly params: Schema<P>;
   readonly result: Schema<R>;
-  handle(params: P, app: App, connection: Connection): R | Promise<R>;
+  handle(
+    params: NoInfer<P>,
+    app: App,
+    connection: Connection,
+  ): Returned<I, R> | Promise<Returned<I, R>>;
 }
 
-/** Defines a self-registering Inspection Method, binding known protocol ids to `InspectionMethods[K]`. */
-export function defineMethod<K extends keyof InspectionMethods>(
-  method: MethodSpec<K, InspectionMethods[K]["params"], InspectionMethods[K]["result"]>,
-): MethodOf<K>;
-export function defineMethod<P, R>(method: MethodSpec<string, P, R>): DefinedMethod<P, R>;
+/** What `handle` returns: the result declared in `InspectionMethods`, else the one its Schema describes. */
+type Returned<I extends string, R> = I extends keyof InspectionMethods
+  ? InspectionMethods[I]["result"]
+  : R;
+
+/** `T` with every optional property required, so comparing also sees one that a side lacks. */
+type Sharp<T> = [JsonValue] extends [T]
+  ? T
+  : T extends object
+    ? string extends keyof T
+      ? T
+      : {
+          readonly [K in keyof T]-?:
+            | Sharp<T[K]>
+            | (Record<never, never> extends Pick<T, K> ? undefined : never);
+        }
+    : T;
+
+type Same<A, B> = [Sharp<A>, Sharp<B>] extends [Sharp<B>, Sharp<A>] ? true : false;
+
+/**
+ * What a method's Schemas must be besides Schemas: those of an id `InspectionMethods` declares
+ * describe the params and result declared there, no more and no less.
+ */
+export type Declared<I extends string, P, R> = I extends keyof InspectionMethods
+  ? {
+      readonly params: Same<P, InspectionMethods[I]["params"]> extends true
+        ? unknown
+        : { readonly "differs from InspectionMethods": InspectionMethods[I]["params"] };
+      readonly result: Same<R, InspectionMethods[I]["result"]> extends true
+        ? unknown
+        : { readonly "differs from InspectionMethods": InspectionMethods[I]["result"] };
+    }
+  : unknown;
+
+/** Defines a self-registering Inspection Method, checked against `InspectionMethods` when it is declared there. */
+export function defineMethod<const I extends string, P, R>(
+  method: MethodSpec<I, P, R> & Declared<I, P, R>,
+): I extends keyof InspectionMethods ? MethodOf<I> : DefinedMethod<P, R>;
 export function defineMethod<P, R>(method: InspectionMethod<P, R>): DefinedMethod<P, R> {
   return InspectionMethodKind.define(method) as DefinedMethod<P, R>;
 }

@@ -204,7 +204,7 @@ export const VrmKind: DefinedAssetKind<Vrm> = defineAssetKind<Vrm>({
       ctx.warn(`${names.length} Expressions; kept the first ${MAX_EXPRESSIONS}.`);
     }
     const expressions = names.slice(0, MAX_EXPRESSIONS).map((name): VrmExpression => {
-      const e: Raw = preset[name] ?? (PRESETS.includes(name as never) ? {} : custom[name]);
+      const e: Raw = (PRESETS.includes(name as never) ? preset[name] : custom[name]) ?? {};
       const override = (v: unknown): Override => (v === "block" || v === "blend" ? v : "none");
       return {
         name,

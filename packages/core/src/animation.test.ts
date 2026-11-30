@@ -542,6 +542,8 @@ test("a clip that is cut short, or has a Channel its Property Path cannot drive,
     "e.clip": one("game.Lamp.level", [0, 1], "linear"),
     "f.clip": one("rotation", [0, 0, 0, 1, 0, 0]),
     "g.clip": one("power", [0, 1]),
+    "i.clip": one("constructor", [0, 1]),
+    "j.clip": one("game.Lamp.constructor", [0, 1]),
     "h.clip": encodeAnimationClip(one("game.Lamp.power", [0, 1])).slice(0, -4),
   };
   const app = await started(bad, [lamps]);
@@ -556,6 +558,8 @@ test("a clip that is cut short, or has a Channel its Property Path cannot drive,
     'Property Path "game.Lamp.level" drives integers, which only step interpolation can.',
     'Property Path "rotation" drives a rotation, which takes 4 numbers per keyframe, not 3.',
     'Property Path "power" is not "<Component>.<field>" with an optional "[index]".',
+    'Property Path "constructor" is not "<Component>.<field>" with an optional "[index]".',
+    'Property Path "game.Lamp.constructor" names no field "constructor" of "game.Lamp".',
     'The clip ends before Channel "game.Lamp.power" does.',
   ]);
 });

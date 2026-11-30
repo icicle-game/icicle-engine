@@ -12,22 +12,19 @@ export type NumberExpressionError =
 export type NumberExpressionResult = { readonly value: number } | NumberExpressionError;
 
 /** Unit suffixes by dimension, as multiples of the dimension's base. */
-const UNITS: readonly Readonly<Record<string, number>>[] = [
-  { m: 1, cm: 0.01, mm: 0.001, km: 1000 },
-  { "°": 1, deg: 1, rad: 180 / Math.PI },
+const UNITS: readonly ReadonlyMap<Optional<string>, number>[] = [
+  new Map(Object.entries({ m: 1, cm: 0.01, mm: 0.001, km: 1000 })),
+  new Map(Object.entries({ "°": 1, deg: 1, rad: 180 / Math.PI })),
 ];
 
-const CONSTANTS: Readonly<Record<string, number>> = { pi: Math.PI, tau: 2 * Math.PI };
+const CONSTANTS: ReadonlyMap<string, number> = new Map(
+  Object.entries({ pi: Math.PI, tau: 2 * Math.PI }),
+);
 
-const FUNCTIONS: Readonly<Record<string, (...args: number[]) => number>> = {
-  sqrt: Math.sqrt,
-  abs: Math.abs,
-  min: Math.min,
-  max: Math.max,
-  round: Math.round,
-  floor: Math.floor,
-  ceil: Math.ceil,
-};
+const { sqrt, abs, min, max, round, floor, ceil } = Math;
+const FUNCTIONS: ReadonlyMap<string, (...args: number[]) => number> = new Map(
+  Object.entries({ sqrt, abs, min, max, round, floor, ceil }),
+);
 
 interface Token {
   readonly kind: "number" | "name" | "op" | "end";
@@ -94,14 +91,14 @@ export function evaluateNumberExpression(
       if (t.text !== op || t.kind !== "op") unexpected(t);
     };
 
-    const fieldDim = UNITS.find((d) => options.unit !== undefined && d[options.unit] !== undefined);
+    const fieldDim = UNITS.find((d) => d.has(options.unit));
     const unitScale = (t: Token): Optional<number> => {
-      if (t.kind !== "name" || CONSTANTS[t.text] !== undefined || FUNCTIONS[t.text]) return;
-      const dim = UNITS.find((d) => d[t.text] !== undefined);
+      if (t.kind !== "name" || CONSTANTS.has(t.text) || FUNCTIONS.has(t.text)) return;
+      const dim = UNITS.find((d) => d.has(t.text));
       if (t.text === options.unit) return 1;
       if (!dim || dim !== fieldDim)
         throw new Fail({ error: "unknown-unit", token: t.text, at: t.at });
-      return (dim[t.text] as number) / (dim[options.unit as string] as number);
+      return (dim.get(t.text) as number) / (dim.get(options.unit) as number);
     };
 
     const primary = (): number => {
@@ -113,9 +110,9 @@ export function evaluateNumberExpression(
         return v;
       }
       if (t.kind === "name") {
-        const constant = CONSTANTS[t.text];
+        const constant = CONSTANTS.get(t.text);
         if (constant !== undefined) return constant;
-        const f = FUNCTIONS[t.text];
+        const f = FUNCTIONS.get(t.text);
         if (!f) throw new Fail({ error: "unknown-name", token: t.text, at: t.at });
         expect("(");
         const args = [sum()];

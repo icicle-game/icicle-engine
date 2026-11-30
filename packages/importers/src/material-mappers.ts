@@ -18,13 +18,16 @@ const present = (params: Record<string, Optional<JsonValue>>): JsonObject =>
 /** 1 when a glTF texture reference reads the second UV set; Shading Models take it as `<texture>TexCoord`. */
 const texCoord = (info: unknown) => (objectOf(info).texCoord === 1 ? 1 : undefined);
 
-const alphaModes: Record<string, string> = { OPAQUE: "opaque", MASK: "mask" };
+const alphaModes: ReadonlyMap<string, string> = new Map([
+  ["OPAQUE", "opaque"],
+  ["MASK", "mask"],
+]);
 
 function renderState(m: JsonObject, ctx: MaterialMapContext): JsonObject {
   const mode = typeof m.alphaMode === "string" ? m.alphaMode : "OPAQUE";
-  if (!(mode in alphaModes)) ctx.warn(`alphaMode ${mode} is not supported; drawn as opaque.`);
+  if (!alphaModes.has(mode)) ctx.warn(`alphaMode ${mode} is not supported; drawn as opaque.`);
   return {
-    alphaMode: alphaModes[mode] ?? "opaque",
+    alphaMode: alphaModes.get(mode) ?? "opaque",
     alphaCutoff: typeof m.alphaCutoff === "number" ? m.alphaCutoff : 0.5,
     doubleSided: m.doubleSided === true,
   };

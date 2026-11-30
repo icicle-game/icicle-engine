@@ -59,6 +59,29 @@ test.each([
   [{ ...valid, tags: {} }, "tags", "must be an array"],
   [{ ...valid, tags: [{ id: "a", weight: 1 }, { id: "b" }] }, "tags[1].weight", "is required"],
   [{ ...valid, extra: 1 }, "extra", "is not a known property"],
+  [{ ...valid, toString: 1 }, "toString", "is not a known property"],
+  [JSON.parse('{ "__proto__": {} }'), "__proto__", "is not a known property"],
 ])("a mismatch names its path: %j", (value, path, message) => {
   expect(Spawn.check(value, "")).toEqual({ path, message });
+});
+
+test("a property named like one every object inherits is only there when the value gives it", () => {
+  const s = schema.object({
+    constructor: schema.string(),
+    valueOf: schema.optional(schema.number()),
+  });
+  expect(s.check({}, "")).toEqual({ path: "constructor", message: "is required" });
+  expect(s.check({ constructor: "a" }, "")).toBeUndefined();
+});
+
+test("an integer takes a lowest value", () => {
+  const limit = schema.integer(1);
+  expect(limit.json).toEqual({ type: "integer", minimum: 1 });
+  expect(limit.check(1, "limit")).toBeUndefined();
+  for (const bad of [0, -1, 1.5, "1"]) {
+    expect(limit.check(bad, "limit")).toEqual({
+      path: "limit",
+      message: "must be an integer >= 1",
+    });
+  }
 });

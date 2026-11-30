@@ -15,7 +15,7 @@ import { afterEach, expect, test } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
 import type { PreferenceFile, UserPreferenceStore } from "./preferences.ts";
 import { projectEditor } from "./project-editor.fixture.ts";
-import type { EditorUiNode } from "./protocol.ts";
+import type { EditorInputEvent, EditorUiNode } from "./protocol.ts";
 
 const CTRL = 2;
 const SHIFT = 1;
@@ -75,10 +75,6 @@ async function started(app: App): Promise<App> {
   return app;
 }
 
-type InputEvent = {
-  readonly kind: "pointer" | "wheel" | "key" | "text" | "ime" | "drop" | "focus";
-} & Record<string, unknown>;
-
 /** An Editor App 800 x 600 logical pixels, an agent's client of it, and input that waits a frame. */
 async function sizedEditor(options: Omit<EditorPluginOptions, "connect"> = {}) {
   const main = await started(
@@ -106,7 +102,7 @@ async function sizedEditor(options: Omit<EditorPluginOptions, "connect"> = {}) {
   };
   await frames();
   /** Each event in a frame of its own, so a key lands in the overlay the key before opened. */
-  const input = async (...events: InputEvent[]) => {
+  const input = async (...events: EditorInputEvent[]) => {
     for (const event of events) {
       await agent.call("editor.input", { events: [event] });
       await frames();

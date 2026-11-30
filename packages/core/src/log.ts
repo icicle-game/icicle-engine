@@ -61,7 +61,7 @@ export const logRead: MethodOf<"log.read"> = defineMethod({
     since: schema.optional(schema.integer()),
     level: schema.optional(level),
     source: schema.optional(schema.string()),
-    limit: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer(1)),
   }),
   result: schema.object({
     records: schema.array(

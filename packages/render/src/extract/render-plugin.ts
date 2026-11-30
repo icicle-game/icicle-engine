@@ -1307,14 +1307,14 @@ const readGpuProfiles = defineMethod({
   effect: "read",
   params: schema.object({
     since: schema.optional(schema.integer()),
-    limit: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer(1)),
   }),
   result: schema.raw<GpuProfiles>({ type: "object" }),
   handle({ since = 0, limit = Infinity }, app) {
     const { session, gpuProfiles: log } = rendererStateOf(app);
     const oldest = log.count - log.kept.length;
     const from = Math.max(since, oldest);
-    const given = log.kept.slice(from - oldest).slice(0, Math.max(0, limit));
+    const given = log.kept.slice(from - oldest).slice(0, limit);
     return {
       // Past the newest, the cursor is where the next one kept will be.
       cursor: Math.min(from + given.length, log.count),

@@ -18,7 +18,7 @@ import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
 import type { UserPreferenceStore } from "./preferences.ts";
 import type { NewProject, OpenedProject, ProjectSession } from "./project.ts";
 import { memoryRecovery } from "./project-editor.fixture.ts";
-import type { EditorState, EditorUiNode } from "./protocol.ts";
+import type { EditorInputEvent, EditorState, EditorUiNode } from "./protocol.ts";
 
 /** A file held in memory. */
 export function memoryFile(text?: string): LayoutStore & { text: Optional<string> } {
@@ -227,8 +227,8 @@ export async function projectsEditor(
   };
   await frames();
   const nodes = async () => flat((await agent.call("editor.ui_tree", {})).nodes);
-  const input = async (...events: JsonObject[]) => {
-    await agent.call("editor.input", { events: events as never });
+  const input = async (...events: EditorInputEvent[]) => {
+    await agent.call("editor.input", { events });
     await frames(4);
   };
   return {

@@ -78,6 +78,9 @@ test("a file an Importer claims loads as the Baked Data it imports, by the name 
   expect(await loaded(app, "game.text:a.txt#lines/9")).toBe(
     'Importer "game.upper" made no Asset "a.txt#lines/9".',
   );
+  expect(await loaded(app, "game.text:a.txt#constructor")).toBe(
+    'Importer "game.upper" made no Asset "a.txt#constructor".',
+  );
 });
 
 test("a failed load writes an error log record with the Asset Path, the Importer and why", async () => {

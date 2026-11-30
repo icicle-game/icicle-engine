@@ -60,4 +60,8 @@ test("a read keeps records at the level and above from the source, and a limit s
     records: [{ msg: "lost device" }],
     cursor: 3,
   });
+  await expect(client.call("log.read", { limit: 0 })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "limit",
+  });
 });

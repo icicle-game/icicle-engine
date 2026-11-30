@@ -1,10 +1,9 @@
 import type { Nullable } from "@icicle-engine/types";
 import { describeMethod, jsonRpc, runMethod } from "./inspection.ts";
-import type { Effect } from "./inspection-method.ts";
+import type { Declared, Effect } from "./inspection-method.ts";
 import {
   createInspectionClient,
   type HostApp,
-  type HostExecutor,
   type HostWindowState,
   IcicleError,
   type InspectionMethods,
@@ -23,14 +22,16 @@ export interface HostMethod<P = never, R = unknown> {
   readonly effect: Effect;
   readonly params: Schema<P>;
   readonly result: Schema<R>;
-  handle(params: P): R | Promise<R>;
+  handle(params: NoInfer<P>): NoInfer<R> | Promise<NoInfer<R>>;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a method of any params and result.
 type AnyHostMethod = HostMethod<any, unknown>;
 
-/** Infers a Host Method's params and result types from its Schemas. */
-export function hostMethod<P, R>(method: HostMethod<P, R>): HostMethod<P, R> {
+/** A Host Method, its Schemas checked against `InspectionMethods` when it is declared there. */
+function hostMethod<const I extends string, P, R>(
+  method: HostMethod<P, R> & { readonly id: I } & Declared<I, P, R>,
+): HostMethod<P, R> {
   return method;
 }
 
@@ -78,7 +79,7 @@ const executor = schema.optional(
   schema.union(
     schema.enum("auto", "single", "parallel"),
     schema.object({ module: schema.string(), export: schema.string() }),
-  ) as Schema<HostExecutor>,
+  ),
 );
 
 /** The standard Host Methods, with the Host's `handlers`. */

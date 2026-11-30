@@ -236,11 +236,7 @@ const runScriptSchema: Schema<unknown> = schema.object({
   format: schema.literal("icicle.run@1"),
   steps: schema.array(
     schema.object({
-      frame: schema.raw<number>({ type: "integer", minimum: 0 }, (v, path) =>
-        Number.isSafeInteger(v) && (v as number) >= 0
-          ? undefined
-          : { path, message: "must be an integer >= 0" },
-      ),
+      frame: schema.integer(0),
       call: schema.string(),
       params: schema.optional(
         schema.raw<JsonObject>({ type: "object" }, (v, path) =>

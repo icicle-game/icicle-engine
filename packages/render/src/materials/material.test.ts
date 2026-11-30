@@ -186,6 +186,13 @@ test("every invalid field of Material JSON is reported with its path", () => {
   ]);
 });
 
+test("a param named __proto__ is not one of the Shading Model's", () => {
+  const params = JSON.parse('{ "__proto__": 1 }');
+  expect(issuesOf({ shadingModel: "acme.hair@2", params })).toMatchObject([
+    { path: "params.__proto__", message: expect.stringContaining("is not a field here") },
+  ]);
+});
+
 test("the error message lists every issue on its own line", () => {
   expect(() =>
     readMaterial({ shadingModel: "acme.hair@2", params: { baseColor: [1], shift: 2 } }, [hair]),

@@ -76,7 +76,7 @@ export const perfProfiles: MethodOf<"perf.profiles"> = defineMethod({
   effect: "read",
   params: schema.object({
     since: schema.optional(schema.integer()),
-    limit: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer(1)),
     spans: schema.optional(schema.boolean()),
   }),
   result: schema.object({
@@ -94,7 +94,7 @@ export const perfProfiles: MethodOf<"perf.profiles"> = defineMethod({
   }),
   handle({ since = 0, limit = Infinity, spans = false }, app) {
     const from = app.profiles.filter((p) => p.step >= since);
-    const given = from.slice(0, Math.max(0, limit));
+    const given = from.slice(0, limit);
     const rest = from[given.length];
     return {
       // With nothing left to give, the cursor is the next Step's number, whether or not it is kept.

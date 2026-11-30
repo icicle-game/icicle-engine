@@ -1864,7 +1864,7 @@ export function editorPlugin({
           if (entry && id === draft.id && themeEditor.unsaved) {
             return {
               ...themeInfo({ ...entry, name: draft.name, definition: draft }),
-              unsaved: true,
+              unsaved: true as const,
             };
           }
           if (!entry) {
@@ -1912,9 +1912,7 @@ export function editorPlugin({
         result: schema.object({ queued: schema.integer() }),
         handle({ events }) {
           if (!runtime) throw new IcicleError("icicle.bad_state", "The Editor has not started.");
-          // The params Schema checked each event against `inputEvent`.
-          const checked = events as readonly SchemaValue<typeof inputEvent>[];
-          return { queued: runtime.queueInput(checked.map(hostEvent)) };
+          return { queued: runtime.queueInput(events.map(hostEvent)) };
         },
       }),
       defineMethod({

@@ -50,6 +50,28 @@ test("params that do not match the method's Schema fail with -32602 and the path
   expect((error as Error).message).toBe('Invalid params: "b" must be a number.');
 });
 
+test("a params Schema whose check throws fails the call with a kind and a code", async () => {
+  const broken = defineMethod({
+    id: "game.broken",
+    summary: "Has a params Schema that throws.",
+    effect: "read",
+    params: schema.raw<object>({ type: "object" }, () => {
+      throw new TypeError("no such variant");
+    }),
+    result: schema.null(),
+    handle: () => null,
+  });
+  const { client } = connect([
+    InspectionPlugin,
+    definePlugin({ name: "game.broken", register: [broken] }),
+  ]);
+  await expect(client.call("game.broken", {})).rejects.toMatchObject({
+    code: -32010,
+    kind: "icicle.method_failed",
+    message: 'Method "game.broken" failed: no such variant',
+  });
+});
+
 test("an unknown method fails with -32601 and the closest method names as candidates", async () => {
   const { client } = connect();
   const error = await client.call("game.ad", { a: 1 }).catch((e: unknown) => e);

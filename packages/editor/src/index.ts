@@ -34,6 +34,7 @@ export type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferen
 export type { NewProject, OpenedProject, ProjectSession } from "./project.ts";
 export type {
   EditorCommandInfo,
+  EditorInputEvent,
   EditorState,
   EditorThemeInfo,
   EditorUiNode,

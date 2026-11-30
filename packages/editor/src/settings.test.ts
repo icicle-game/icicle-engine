@@ -14,7 +14,7 @@ import { UiRuntime, type UiTree } from "@icicle-engine/ui";
 import { afterEach, expect, test } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
 import type { PreferenceFile, UserPreferenceStore } from "./preferences.ts";
-import type { EditorUiNode } from "./protocol.ts";
+import type { EditorInputEvent, EditorUiNode } from "./protocol.ts";
 
 const CTRL = 2;
 
@@ -74,10 +74,6 @@ async function started(app: App): Promise<App> {
 const flat = (nodes: readonly EditorUiNode[]): EditorUiNode[] =>
   nodes.flatMap((n) => [n, ...flat(n.children ?? [])]);
 
-type InputEvent = {
-  readonly kind: "pointer" | "wheel" | "key" | "text" | "ime" | "drop" | "focus";
-} & Record<string, unknown>;
-
 /** What a stand-in for a rendering `main` answers a method with; a throw answers an error. */
 type Answers = Record<string, (params: JsonObject) => JsonValue>;
 
@@ -125,7 +121,7 @@ async function settingsEditor(
     }
   };
   await frames();
-  const input = async (...events: InputEvent[]) => {
+  const input = async (...events: EditorInputEvent[]) => {
     for (const event of events) {
       await agent.call("editor.input", { events: [event] });
       await frames();

@@ -168,7 +168,7 @@ function validate(value: unknown, schema: JsonRecord, path: string, issues: Mate
     const { properties } = schema;
     for (const [key, item] of Object.entries(value)) {
       const at = path ? `${path}.${key}` : key;
-      const property = properties[key];
+      const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
       if (isRecord(property)) validate(item, property, at, issues);
       else {
         const known = Object.keys(properties).join(", ") || "nothing";

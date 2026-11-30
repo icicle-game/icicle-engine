@@ -10,7 +10,7 @@ import {
   type JsonValue,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
+import { defineMethod } from "./inspection-method.ts";
 import { MessageKind } from "./message.ts";
 import type { HostFiles } from "./plugin.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
@@ -24,6 +24,7 @@ import {
 } from "./prepared-write.ts";
 import {
   type Applied,
+  type AppliedOne,
   type ComponentValues,
   type EntityInfo,
   type EntityRef,
@@ -31,7 +32,7 @@ import {
   type Scene,
   type WorldOp,
 } from "./protocol-client.ts";
-import { closest, type Kind, type Verb } from "./registry.ts";
+import { closest, type Kind, type Registrable, type Verb } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { loadScene, saveScene, sceneSchema, sceneText, worldDetail, worldHash } from "./scene.ts";
 import { SceneId, sceneIdPattern } from "./scene-id.ts";
@@ -118,12 +119,12 @@ export function mergePatch(target: JsonValue, patch: JsonValue, path: string): J
     }
     return items;
   }
-  const out: Record<string, JsonValue> = isObject(target) ? { ...target } : {};
+  const out = new Map(isObject(target) ? Object.entries(target) : []);
   for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete out[key];
-    else out[key] = mergePatch(out[key] ?? null, value, join(path, key));
+    if (value === null) out.delete(key);
+    else out.set(key, mergePatch(out.get(key) ?? null, value, join(path, key)));
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 /** The Entity's Components and their values. */
@@ -613,7 +614,7 @@ const values = schema.raw<ComponentValues>(
 const json = schema.raw<JsonValue>({});
 const names = schema.array(schema.string());
 const entityShape = { entity: schema.integer(), sceneId: schema.optional(schema.string()) };
-const entityInfo: Schema<EntityInfo> = schema.object(entityShape) as Schema<never>;
+const entityInfo = schema.object(entityShape);
 
 /** Each op's params, besides `op` itself. */
 const opShapes = {
@@ -635,24 +636,23 @@ const opShapes = {
     expect: schema.optional(values),
   },
   set_resource: { resource: schema.string(), value: json, expect: schema.optional(json) },
-} as const;
-type OpName = keyof typeof opShapes;
+} as const satisfies Record<WorldOp["op"], object>;
 
 /** One op: picks the op's Schema by its `op`, so errors point into that op. */
 export const worldOp: Schema<WorldOp> = (() => {
-  const variants = Object.fromEntries(
+  const variants = new Map<unknown, Schema<unknown>>(
     Object.entries(opShapes).map(([op, shape]) => [
       op,
       schema.object({ op: schema.literal(op), ...shape }),
     ]),
-  ) as Record<string, Schema<unknown>>;
+  );
   return schema.raw<WorldOp>(
-    { oneOf: Object.values(variants).map((s) => s.json) },
+    { oneOf: [...variants.values()].map((s) => s.json) },
     (value, path) => {
       if (!isObject(value)) return { path, message: "must be an object" };
-      const variant = variants[value.op as string];
+      const variant = variants.get(value.op);
       if (variant) return variant.check(value, path);
-      const ops = Object.keys(variants).map((op) => JSON.stringify(op));
+      const ops = [...variants.keys()].map((op) => JSON.stringify(op));
       return { path: join(path, "op"), message: `must be one of ${ops.join(", ")}` };
     },
   );
@@ -663,23 +663,13 @@ const applied = {
   cursor: schema.string(),
 };
 
-/** `world.apply` with the one op that a single-write method stands for. */
-const single = <K extends OpName>(op: K, id: string, summary: string): DefinedMethod =>
-  defineMethod({
-    id,
-    summary,
-    effect: "write",
-    params: schema.object(opShapes[op]) as Schema<Record<string, unknown>>,
-    result: schema.object({ ...entityShape, ...applied }) as never,
-    handle(params, app) {
-      const { results, inverse, cursor } = applyOps(
-        app.world as WorldData,
-        [{ op, ...params } as WorldOp],
-        () => "",
-      );
-      return { ...(results[0] as EntityInfo), inverse, cursor };
-    },
-  }) as unknown as DefinedMethod;
+const appliedOne = schema.object({ ...entityShape, ...applied });
+
+/** `world.apply` with one op that writes an Entity. */
+const applyOne = (app: App, op: Exclude<WorldOp, { op: "set_resource" }>): AppliedOne => {
+  const { results, inverse, cursor } = applyOps(app.world as WorldData, [op], () => "");
+  return { ...(results[0] as EntityInfo), inverse, cursor };
+};
 
 const worldHashMethod = defineMethod({
   id: "world.hash",
@@ -701,7 +691,7 @@ const worldHashMethod = defineMethod({
       ),
     ),
     resources: schema.optional(values),
-  }) as never,
+  }),
   handle: ({ detail }, app) => ({
     frame: app.world.resource(Time).frame,
     ...worldHash(app.world),
@@ -722,11 +712,14 @@ const worldApply = defineMethod({
   handle: ({ ops }, app) => applyOps(app.world as WorldData, ops, (i) => `ops[${i}]`),
 });
 
-const worldSpawnEntity = single(
-  "spawn",
-  "world.spawn_entity",
-  "Spawns an Entity with these Components, and a Scene Id if given.",
-);
+const worldSpawnEntity = defineMethod({
+  id: "world.spawn_entity",
+  summary: "Spawns an Entity with these Components, and a Scene Id if given.",
+  effect: "write",
+  params: schema.object(opShapes.spawn),
+  result: appliedOne,
+  handle: (params, app) => applyOne(app, { op: "spawn", ...params }),
+});
 
 /**
  * The ops that copy an Entity and its subtree. Entity fields that point into the subtree point at
@@ -771,7 +764,7 @@ const worldDuplicate = defineMethod({
     "Copies an Entity and its subtree right after it, under the same parent, and returns the copy and the ops that undo it. Entity fields that point into the subtree point into the copy; each copy with a Scene Id gets <id>-<lowest free n>; derived Components and a Scene Instance's subtree are left to the engine.",
   effect: "write",
   params: schema.object({ entity: entityRef }),
-  result: schema.object({ ...entityShape, ...applied }) as never,
+  result: appliedOne,
   handle({ entity }, app) {
     const w = app.world as WorldData;
     const ops = duplicateOps(w, resolveEntity(w, entity, "entity"));
@@ -799,7 +792,7 @@ const worldGetComponents = defineMethod({
   summary: "Reads an Entity's Components, all or the named ones it has, with every field.",
   effect: "read",
   params: schema.object({ entity: entityRef, components: schema.optional(names) }),
-  result: schema.object({ ...entityShape, components: values }) as never,
+  result: schema.object({ ...entityShape, components: values }),
   handle({ entity, components }, app) {
     const w = app.world as WorldData;
     const e = resolveEntity(w, entity, "entity");
@@ -817,7 +810,7 @@ const worldQuery = defineMethod({
     with: names,
     without: schema.optional(names),
     select: schema.optional(schema.union(names, schema.literal("all"))),
-    limit: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer(1)),
     cursor: schema.optional(schema.string()),
     names: schema.optional(schema.boolean()),
   }),
@@ -827,7 +820,7 @@ const worldQuery = defineMethod({
       schema.object({ ...entityShape, components: values, names: schema.optional(names) }),
     ),
     next: schema.optional(schema.string()),
-  }) as never,
+  }),
   handle(params, app) {
     const w = app.world as WorldData;
     const list = (key: "with" | "without" | "select", names: readonly string[] = []) =>
@@ -963,23 +956,52 @@ const worldChanges = defineMethod({
 });
 
 /** The `world.*` Inspection Methods. */
-export const worldMethods: readonly DefinedMethod[] = [
+export const worldMethods: readonly Registrable[] = [
   worldHashMethod,
   worldApply,
   worldSpawnEntity,
-  single("despawn", "world.despawn_entity", "Despawns an Entity and its descendants."),
-  single("insert", "world.insert_components", "Inserts Components, or replaces their values."),
-  single("remove", "world.remove_components", "Removes Components the Entity has."),
-  single(
-    "mutate",
-    "world.mutate_components",
-    "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
-  ),
-  single(
-    "reparent",
-    "world.reparent_entity",
-    "Makes an Entity a child of another, or a root, at a place among its siblings; with keepWorldTransform its world placement stays.",
-  ),
+  defineMethod({
+    id: "world.despawn_entity",
+    summary: "Despawns an Entity and its descendants.",
+    effect: "write",
+    params: schema.object(opShapes.despawn),
+    result: appliedOne,
+    handle: (params, app) => applyOne(app, { op: "despawn", ...params }),
+  }),
+  defineMethod({
+    id: "world.insert_components",
+    summary: "Inserts Components, or replaces their values.",
+    effect: "write",
+    params: schema.object(opShapes.insert),
+    result: appliedOne,
+    handle: (params, app) => applyOne(app, { op: "insert", ...params }),
+  }),
+  defineMethod({
+    id: "world.remove_components",
+    summary: "Removes Components the Entity has.",
+    effect: "write",
+    params: schema.object(opShapes.remove),
+    result: appliedOne,
+    handle: (params, app) => applyOne(app, { op: "remove", ...params }),
+  }),
+  defineMethod({
+    id: "world.mutate_components",
+    summary:
+      "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
+    effect: "write",
+    params: schema.object(opShapes.mutate),
+    result: appliedOne,
+    handle: (params, app) => applyOne(app, { op: "mutate", ...params }),
+  }),
+  defineMethod({
+    id: "world.reparent_entity",
+    summary:
+      "Makes an Entity a child of another, or a root, at a place among its siblings; with keepWorldTransform its world placement stays.",
+    effect: "write",
+    params: schema.object(opShapes.reparent),
+    result: appliedOne,
+    handle: (params, app) => applyOne(app, { op: "reparent", ...params }),
+  }),
   worldDuplicate,
   worldHierarchy,
   worldGetComponents,
@@ -988,7 +1010,7 @@ export const worldMethods: readonly DefinedMethod[] = [
   worldInsertResources,
   worldWriteMessages,
   worldChanges,
-] as never;
+];
 
 const sceneJson = schema.raw<Scene>({ type: "object" }, (v, path) =>
   isObject(v) ? undefined : { path, message: "must be an object" },
@@ -1013,7 +1035,7 @@ async function readSceneFile(app: App, path: string): Promise<Scene> {
 }
 
 /** The `scene.*` Inspection Methods. */
-export const sceneMethods: readonly DefinedMethod[] = [
+export const sceneMethods: readonly Registrable[] = [
   defineMethod({
     id: "scene.schema",
     summary: "Gives the JSON Schema of this App's Scene files.",
@@ -1077,4 +1099,4 @@ export const sceneMethods: readonly DefinedMethod[] = [
       return { entities };
     },
   }),
-] as never;
+];

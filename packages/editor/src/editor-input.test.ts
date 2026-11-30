@@ -110,7 +110,7 @@ test("a Shortcut sent through editor.input runs its Editor Command", async () =>
 test("editor.input refuses an event that is not a Host Input Event", async () => {
   const { agent } = await sizedEditor();
   const kind = await agent
-    .call("editor.input", { events: [{ kind: "pointer", phase: "hover" }] })
+    .call("editor.input", { events: [{ kind: "pointer", phase: "hover" } as never] })
     .catch((e: IcicleError) => e.kind);
   expect(kind).toBe("icicle.invalid_params");
 });

@@ -242,7 +242,7 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
   });
 }
 
-/** Checks access and params, then runs `handle`; any error but an IcicleError becomes `icicle.method_failed`. */
+/** Checks access and params, then runs `handle`. */
 export async function runMethod(
   m: Pick<AnyMethod, "id" | "effect" | "params">,
   params: unknown,
@@ -261,16 +261,13 @@ export async function runMethod(
     const message = `Invalid params: ${where} ${mismatch.message}.`;
     throw new IcicleError("icicle.invalid_params", message, { path: mismatch.path });
   }
-  try {
-    return (await handle()) ?? null;
-  } catch (e) {
-    if (e instanceof IcicleError) throw e;
-    const message = `Method "${m.id}" failed: ${e instanceof Error ? e.message : String(e)}`;
-    throw new IcicleError("icicle.method_failed", message);
-  }
+  return (await handle()) ?? null;
 }
 
-/** Answers JSON-RPC 2.0 messages, single or batched, by calling `call` for each request. */
+/**
+ * Answers JSON-RPC 2.0 messages, single or batched, by calling `call` for each request; any error
+ * but an IcicleError becomes `icicle.method_failed`.
+ */
 export function jsonRpc(call: (method: string, params: unknown) => Promise<unknown>): Send {
   /** The response to one request, or nothing for a notification. */
   const answer = async (request: unknown): Promise<Optional<object>> => {
@@ -288,7 +285,10 @@ export function jsonRpc(call: (method: string, params: unknown) => Promise<unkno
       const result = await call(r.method as string, r.params ?? {});
       return id === undefined ? undefined : { jsonrpc: "2.0", id, result };
     } catch (e) {
-      return id === undefined ? undefined : failure(id, e as IcicleError);
+      if (id === undefined) return undefined;
+      if (e instanceof IcicleError) return failure(id, e);
+      const message = `Method "${r.method}" failed: ${e instanceof Error ? e.message : String(e)}`;
+      return failure(id, new IcicleError("icicle.method_failed", message));
     }
   };
 

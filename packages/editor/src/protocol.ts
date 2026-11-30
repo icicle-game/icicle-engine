@@ -1,3 +1,4 @@
+import type { HostInputEvent } from "@icicle-engine/core";
 import type {
   JsonObject,
   JsonValue,
@@ -235,6 +236,19 @@ export interface EditorUiTree {
   readonly nodes: readonly EditorUiNode[];
 }
 
+type HostEvent<K extends HostInputEvent["kind"]> = Extract<HostInputEvent, { kind: K }>;
+/** Each of the events `E` with the properties `D` optional. */
+type Defaulted<E, D extends string> = E extends unknown
+  ? Omit<E, D> & { readonly [P in keyof E & D]?: Optional<E[P]> }
+  : never;
+
+/** One event of `editor.input`: a Host Input Event with defaults for what is left out; `window` is `main`. */
+export type EditorInputEvent =
+  | Defaulted<HostEvent<"pointer">, "window" | "button" | "buttons" | "pointerId" | "modifiers">
+  | Defaulted<HostEvent<"wheel">, "window" | "dx" | "dy" | "modifiers">
+  | Defaulted<HostEvent<"key">, "window" | "phase" | "code" | "repeat" | "modifiers">
+  | Defaulted<HostEvent<"text" | "ime" | "drop" | "focus">, "window">;
+
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "editor.state": { params: Record<never, never>; result: EditorState };
@@ -244,11 +258,8 @@ declare module "@icicle-engine/core/protocol-client" {
       result: EditorUiTree;
     };
     "editor.input": {
-      /** Host Input Events; `window` defaults to `main`, and most fields have defaults. */
       params: {
-        events: readonly ({
-          readonly kind: "pointer" | "wheel" | "key" | "text" | "ime" | "drop" | "focus";
-        } & Record<string, unknown>)[];
+        events: readonly EditorInputEvent[];
       };
       result: { queued: number };
     };

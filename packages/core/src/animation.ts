@@ -160,12 +160,12 @@ export function encodeAnimationClip(clip: AnimationClipData): Uint8Array {
   return bytes;
 }
 
-const ALIASES: Readonly<Record<string, string>> = {
-  translation: "icicle.Transform.translation",
-  rotation: "icicle.Transform.rotation",
-  scale: "icicle.Transform.scale",
-  morphWeights: "icicle.MorphWeights.weights",
-};
+const ALIASES: ReadonlyMap<string, string> = new Map([
+  ["translation", "icicle.Transform.translation"],
+  ["rotation", "icicle.Transform.rotation"],
+  ["scale", "icicle.Transform.scale"],
+  ["morphWeights", "icicle.MorphWeights.weights"],
+]);
 
 /** Where a Property Path leads, for a Channel whose keyframes hold `width` numbers each. */
 function resolvePath(
@@ -175,12 +175,12 @@ function resolvePath(
   interpolation: Interpolation,
 ): Pick<Channel, "component" | "field" | "start" | "stride" | "rotation" | "integer"> {
   const fail = (why: string) => new Error(`Property Path "${path}" ${why}.`);
-  const match = /^(.+)\.(\w+)(?:\[(\d+)\])?$/.exec(ALIASES[path] ?? path);
+  const match = /^(.+)\.(\w+)(?:\[(\d+)\])?$/.exec(ALIASES.get(path) ?? path);
   if (!match) throw fail('is not "<Component>.<field>" with an optional "[index]"');
   const [, id = "", field = "", index] = match;
   const c = registry.entry(ComponentKind, id)?.value;
   if (!c) throw fail(`names no registered Component "${id}"`);
-  const f = c.object ? undefined : c.fields[field];
+  const f = c.object || !Object.hasOwn(c.fields, field) ? undefined : c.fields[field];
   if (!f) throw fail(`names no field "${field}" of "${id}"`);
   if (!f.animate) throw fail("names a field that is not animatable");
   const item = (f.of ?? f).json;

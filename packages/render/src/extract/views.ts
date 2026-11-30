@@ -760,7 +760,7 @@ const viewInfo = defineMethod({
       views: rendered.views.map((v) => ({
         id: v.id,
         camera: v.camera === noCamera ? null : v.camera,
-        target: v.window === undefined ? "image" : "window",
+        target: v.window === undefined ? ("image" as const) : ("window" as const),
         window: v.window ?? null,
         path: v.path.id,
         size: [v.target.width, v.target.height],

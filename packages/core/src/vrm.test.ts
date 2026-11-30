@@ -379,6 +379,19 @@ test("an agent writes Expression weights and the Look At target with world.apply
   expect((details as { expressions: string[] }).expressions.indexOf("wink")).toBe(18);
 });
 
+test("a custom Expression may be named like a property every object inherits", async () => {
+  const expressions = { custom: { constructor: { ...bind(2), isBinary: true } } };
+  const app = await started({ "face.vrm": vrmJson({ expressions }) });
+  const h = app.assets.load("icicle.vrm:face.vrm");
+  await app.assets.settled();
+  app.step(0);
+  expect((app.assets.get(h) as Vrm).expressions.at(-1)).toMatchObject({
+    name: "constructor",
+    isBinary: true,
+    morphTargetBinds: [{ index: 2 }],
+  });
+});
+
 test("the Spring Bone definitions name nodes by Target Id, and unknown nodes by null", async () => {
   const app = await started({
     "hair.vrm": vrmJson({}, ["Head", "Head/Hair", "Head/Hair/Tip"], {

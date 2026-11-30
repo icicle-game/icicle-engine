@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
+import { defineMethod } from "./inspection-method.ts";
 import {
   checkChildOf,
   checkMove,
@@ -11,7 +11,7 @@ import {
   type WriteSource,
 } from "./prepared-write.ts";
 import { IcicleError } from "./protocol-client.ts";
-import { closest } from "./registry.ts";
+import { closest, type Registrable } from "./registry.ts";
 import { SceneId } from "./scene-id.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
@@ -232,7 +232,4 @@ const pasteComponents = defineMethod({
 });
 
 /** `scene.copy_components` and `scene.paste_components`. */
-export const componentSnippetMethods: readonly DefinedMethod[] = [
-  copyComponents,
-  pasteComponents,
-] as never;
+export const componentSnippetMethods: readonly Registrable[] = [copyComponents, pasteComponents];

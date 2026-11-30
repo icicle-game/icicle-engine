@@ -357,7 +357,7 @@ export function decodeFields(
   for (const [name, v] of Object.entries(json)) {
     const names = Object.keys(fields);
     const field =
-      fields[name] ??
+      (Object.hasOwn(fields, name) ? fields[name] : undefined) ??
       fail(`${path}.${name}`, "is not a field", {
         candidates: closest(name, names),
         hint: `Its fields are ${names.join(", ")}.`,

@@ -48,10 +48,12 @@ function object<const S extends Shape>(shape: S): Schema<ObjectValue<S>> {
         return { path, message: "must be an object" };
       }
       for (const key of Object.keys(value)) {
-        if (!(key in shape)) return { path: join(path, key), message: "is not a known property" };
+        if (!Object.hasOwn(shape, key)) {
+          return { path: join(path, key), message: "is not a known property" };
+        }
       }
       for (const [key, s] of Object.entries(shape)) {
-        const item = (value as Record<string, unknown>)[key];
+        const item = Object.hasOwn(value, key) ? value[key as keyof typeof value] : undefined;
         if (item === undefined) {
           if (s.optional) continue;
           return { path: join(path, key), message: "is required" };
@@ -126,8 +128,15 @@ export const schema = {
   string: (): Schema<string> => typed({ type: "string" }, (v) => typeof v === "string", "a string"),
   number: (): Schema<number> =>
     typed({ type: "number" }, (v) => typeof v === "number" && Number.isFinite(v), "a number"),
-  integer: (): Schema<number> =>
-    typed({ type: "integer" }, (v) => Number.isSafeInteger(v), "an integer"),
+  /** At least `min`, when given. */
+  integer: (min?: number): Schema<number> =>
+    min === undefined
+      ? typed({ type: "integer" }, (v) => Number.isSafeInteger(v), "an integer")
+      : typed(
+          { type: "integer", minimum: min },
+          (v) => Number.isSafeInteger(v) && (v as number) >= min,
+          `an integer >= ${min}`,
+        ),
   boolean: (): Schema<boolean> =>
     typed({ type: "boolean" }, (v) => typeof v === "boolean", "true or false"),
   enum: <const V extends readonly Scalar[]>(...values: V): Schema<V[number]> =>

@@ -1381,6 +1381,17 @@ test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitiv
   expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections).toHaveLength(1);
 });
 
+test("an alphaMode named like a property every object inherits imports as opaque with a warning", async () => {
+  const file = await glb(quadAndTriangle(), (json) => {
+    json.materials[0].alphaMode = "constructor";
+  });
+  const result = await run({ "panel.glb": file }, "panel.glb");
+  expect(result.warnings).toEqual([
+    "material/Red: alphaMode constructor is not supported; drawn as opaque.",
+  ]);
+  expect(json(result.assets["material/Red"]).renderState.alphaMode).toBe("opaque");
+});
+
 test("two Material Mappers declaring a material's extension fail the import, naming both", async () => {
   const file = await glb(quadAndTriangle(), (json) => {
     json.materials[1].extensions = { KHR_materials_unlit: {} };

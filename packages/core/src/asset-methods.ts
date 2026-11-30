@@ -24,9 +24,9 @@ import {
 } from "./asset-authoring.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import { ImporterKind } from "./importer.ts";
-import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
+import { defineMethod } from "./inspection-method.ts";
 import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
-import { closest } from "./registry.ts";
+import { closest, type Registrable } from "./registry.ts";
 import { schema } from "./schema.ts";
 import { isObject } from "./value-codec.ts";
 
@@ -52,7 +52,7 @@ function requested(app: App, ref: string): AssetHandle {
   return handle;
 }
 
-export const assetMethods: readonly DefinedMethod[] = [
+export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.list",
     summary: "Lists the Asset Paths of the source files under a prefix, sorted.",
@@ -499,4 +499,4 @@ export const assetMethods: readonly DefinedMethod[] = [
     }),
     handle: async ({ prefix = "" }, app) => ({ broken: await brokenAssetRefs(app, prefix) }),
   }),
-] as never;
+];
