@@ -609,7 +609,7 @@ test("editor.theme gives a Theme's seeds, overrides, every color token, its cont
   });
   expect(glacier.seeds?.accent).toBe("oklch(0.70 0.14 235)");
   expect(glacier.tokens?.["surface.panel"]).toBe("#181c20ff");
-  expect(Object.keys(glacier.tokens ?? {})).toHaveLength(54);
+  expect(Object.keys(glacier.tokens ?? {})).toHaveLength(55);
   expect(glacier.contrast).toContainEqual({
     fg: "text.primary",
     bg: "surface.panel",

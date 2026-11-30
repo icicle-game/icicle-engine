@@ -28,7 +28,7 @@ test("over MCP, the showcase spawns a probe, renders it, and picks it", async ()
     expect([method, result.isError]).toEqual([method, undefined]);
     return textOf(result);
   };
-  const mesh = "icicle.mesh:models/props.glb#mesh/Box";
+  const mesh = "icicle.mesh:assets/models/props.glb#mesh/Box";
   // Halfway along the Camera's line of sight to (0, 0.8, 0), so it covers the middle pixel.
   await call("world.spawn_entity", {
     sceneId: "probe",
@@ -39,7 +39,7 @@ test("over MCP, the showcase spawns a probe, renders it, and picks it", async ()
   });
   // A load takes effect in a Step, and app.step does not wait for it: step until the mesh and
   // the Materials it loads, without which it draws nothing, are there.
-  const material = "icicle.material:models/props.glb#material/Crate";
+  const material = "icicle.material:assets/models/props.glb#material/Crate";
   const loaded = async () => {
     await call("app.step", { frames: 1 });
     const states = [mesh, material].map(async (ref) => (await call("asset.info", { ref })).state);

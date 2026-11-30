@@ -52,8 +52,9 @@ components."game.Label" = { text = 'game.text:models/hero.vrm' }
 
 const project = {
   "icicle.toml": `format = "icicle.project@2"
-game = "src/main.ts"
+game = "icicle.script:gaama1aaaa"
 assets = "assets"
+code = "src"
 
 [settings]
 hero = "game.text:models/hero.vrm"   # the hero model
@@ -225,8 +226,9 @@ test("asset.move of a directory moves every file under it and rewrites the refer
 
 test("asset.move of the start Scene rewrites the Project Manifest's reference to it", async () => {
   const manifest = `format = "icicle.project@2"
-game = "src/main.ts"
+game = "icicle.script:src/main.ts"
 assets = "assets"
+code = "src"
 startScene = "icicle.scene:scenes/a.scene.toml"   # where the Editor opens
 `;
   const { client, host, read } = await connect(heroFiles, undefined, manifest);
@@ -302,6 +304,8 @@ test("asset.move changes no file when the target exists, the new name changes wh
 
 test("asset.broken_refs lists references to missing files, to names the import does not make, and of unknown kinds", async () => {
   const { client } = await connect({
+    "src/game.ts": "",
+    "src/game.ts.uid": 'id = "gaama1aaaa"\n',
     "models/hero.vrm": "hero",
     "scenes/a.scene.toml": `a = "game.text:models/hero.vrm#mesh/Body"
 b = "game.text:models/gone.vrm"

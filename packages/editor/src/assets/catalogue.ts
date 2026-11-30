@@ -1,7 +1,7 @@
 import {
   type InspectionMethods,
-  importSettingsSuffix,
   isAssetId,
+  isSidecar,
   longestClaim,
   type Nullable,
   type Optional,
@@ -30,7 +30,7 @@ export interface ShownAsset {
 
 /** The edited App's Assets: its Project's files, what claims each and what it imports to. */
 export interface AssetCatalogue {
-  /** The Project's own files by Asset Path: no Import Settings and no package Assets (`@…`). */
+  /** The Project's own files by Asset Path: no Import Settings, no files of ids and no package Assets (`@…`). */
   readonly paths: readonly string[];
   /**
    * The kind of a file: its authored Asset Kind, else the one Asset Kind its Importer makes, else
@@ -124,7 +124,7 @@ export function createAssetCatalogue(main: AppSession): AssetCatalogue {
     { files }: InspectionMethods["asset.list"]["result"],
     changed: readonly string[],
   ) {
-    const sources = files.map((f) => f.path).filter((p) => !p.endsWith(importSettingsSuffix));
+    const sources = files.map((f) => f.path).filter((p) => !isSidecar(p));
     all = new Set(sources);
     own = sources.filter((p) => !p.startsWith("@"));
     const known = files.flatMap((f) => (f.id === undefined ? [] : [[f.path, f.id] as const]));

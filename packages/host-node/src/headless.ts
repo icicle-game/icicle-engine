@@ -40,7 +40,14 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { assetIdScanner, writeWhole } from "@icicle-engine/node-io";
-import { assetDirectory, bakedDirectory } from "./file-asset-source.ts";
+import {
+  type AssetMount,
+  assetDirectories,
+  bakedDirectories,
+  bakedMounts,
+  projectMounts,
+  rootMount,
+} from "./file-asset-source.ts";
 import { moduleUrl } from "./game-revision.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
@@ -50,7 +57,7 @@ import { decodePng } from "./png.ts";
 export interface RunOptions {
   /**
    * The Game's Plugin, the path of a module whose default export is it, or a Project directory,
-   * whose asset root and start Scene are then the defaults of `assets` and `scene`.
+   * whose directories are then mounted and whose start Scene is the default of `scene`.
    */
   readonly game: AnyPlugin | string;
   /**
@@ -75,9 +82,14 @@ export interface RunOptions {
   readonly without?: readonly string[];
   /** Config by Plugin name; `seed` wins over `icicle.app`'s. */
   readonly configure?: Readonly<Record<string, JsonObject>>;
-  /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
+  /**
+   * A directory served as the Asset Source `icicle.files`, mounted at the root; for a Project, the
+   * directory of its assets.
+   */
   readonly assets?: string;
-  /** Whether `assets` holds what `icicle bake` wrote, served as the baked Asset Source `icicle.baked` instead. */
+  /** The directories Asset Sources serve, in place of `assets`. */
+  readonly mounts?: readonly AssetMount[];
+  /** Whether `mounts` hold what `icicle bake` wrote. */
   readonly baked?: boolean;
   /** The root of Host IO, such as `scene.save`'s path: the Project directory; the working directory by default. */
   readonly root?: string;
@@ -151,6 +163,7 @@ const replayed = [
   "without",
   "configure",
   "assets",
+  "mounts",
   "baked",
   "root",
   "script",
@@ -247,7 +260,7 @@ export async function openProject(
     readFile(join(root, path), "utf8").catch((e: NodeJS.ErrnoException) => {
       throw e.code === "ENOENT" ? new NotFoundError(e.message) : e;
     });
-  const ids = (assets: string) => assetIdScanner(join(root, assets))();
+  const ids = (dirs: readonly string[]) => assetIdScanner(root, dirs)();
   return openProjectFiles(root, read, { ...options, ids });
 }
 
@@ -259,7 +272,7 @@ export function sceneFileOf(project: OpenedProject, path: string): string {
 }
 
 /**
- * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
+ * `inputs` with a Project directory in `game` swapped for the Project's Game, mounts and start
  * Scene, and a Scene's path made the absolute one of the file to read, baked when the Project is.
  * A Project given `assets` runs on those, baked or not.
  */
@@ -282,8 +295,11 @@ export async function openInputs<T extends AppInputs>(
   const scene = given ?? (await project.startScene());
   const swapped = {
     ...inputs,
-    game: join(root, manifest.game),
-    assets: assets ?? join(root, project.assets),
+    game: join(root, await project.game()),
+    assets: undefined,
+    mounts: baked
+      ? bakedMounts(root, manifest)
+      : projectMounts(root, manifest, assets && resolve(assets)),
     ...(baked && { baked }),
     root: inputs.root ?? root,
     ...(scene && { scene: typeof scene === "string" ? sceneFileOf(project, scene) : scene }),
@@ -304,6 +320,7 @@ export type AppInputs = Pick<
   | "without"
   | "configure"
   | "assets"
+  | "mounts"
   | "baked"
   | "root"
 >;
@@ -344,6 +361,7 @@ export async function startApp(
     without,
     configure,
     assets,
+    mounts = assets === undefined ? [] : [rootMount(resolve(assets))],
     baked,
     root,
   } = await projectInputs(inputs);
@@ -362,7 +380,7 @@ export async function startApp(
     plugins: [
       addressedInspectionPlugin,
       ...extra,
-      ...(assets ? [(baked ? bakedDirectory : assetDirectory)(resolve(assets))] : []),
+      ...(mounts.length > 0 ? [(baked ? bakedDirectories : assetDirectories)(mounts)] : []),
       gameRef,
     ],
     host: nodeHost({

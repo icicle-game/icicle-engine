@@ -121,7 +121,7 @@ describe("deriveColorTokens", () => {
       const { color } = deriveColorTokens(seeds, {});
       const { other: _, ...hues } = color.assetType;
       const names = Object.keys(hues) as (keyof typeof hues)[];
-      expect(names).toHaveLength(7);
+      expect(names).toHaveLength(8);
       for (const name of names) {
         for (const on of [color.surface.panel, color.surface.raised]) {
           expect(contrastRatio(hues[name], on), name).toBeGreaterThan(3);

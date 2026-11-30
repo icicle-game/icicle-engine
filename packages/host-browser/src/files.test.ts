@@ -93,13 +93,20 @@ test("an App takes the Project's Asset Ids from one answer of the dev server, wh
   const asked: FileRequest[] = [];
   const scope = fakeScope((id, request) => {
     asked.push(request);
-    return { id, ids: [["m/hero.glb", "hera1aaaaa"]] };
+    return {
+      id,
+      ids: [
+        ["assets/m/hero.glb", "hera1aaaaa"],
+        ["src/game.ts", "gaama1aaaa"],
+      ],
+    };
   });
   const root = "http://localhost/ids/";
   expect(await openAssets(root, false, scope)).toBe(true);
   expect(asked).toEqual([{ op: "ids" }]);
-  const store = await storeWith(projectAssets(root, "assets"));
-  expect(store.ids.pathOf("hera1aaaaa")).toBe("m/hero.glb");
+  const store = await storeWith(projectAssets(root, ["assets", "src"]));
+  expect(store.ids.pathOf("hera1aaaaa")).toBe("assets/m/hero.glb");
+  expect(store.ids.pathOf("gaama1aaaa")).toBe("src/game.ts");
   expect(asked).toHaveLength(1);
 
   const readOnly = fakeScope((id) => ({ id, ids: [], readOnly: true }));
@@ -110,8 +117,8 @@ test("an App of Baked Data takes the Asset Ids of its Asset Manifest and may giv
   vi.stubGlobal("fetch", async () =>
     Response.json({
       format: "icicle.assetManifest@1",
-      assets: { "m/hero.glb#scene": "00.bin" },
-      ids: { "m/hero.glb": "hera1aaaaa" },
+      assets: { "assets/m/hero.glb#scene": "00.bin" },
+      ids: { "assets/m/hero.glb": "hera1aaaaa" },
     }),
   );
   onTestFinished(() => void vi.unstubAllGlobals());
@@ -125,6 +132,6 @@ test("an App of Baked Data takes the Asset Ids of its Asset Manifest and may giv
       }),
     ),
   ).toBe(false);
-  const store = await storeWith(bakedAssets(root));
-  expect(store.ids.pathOf("hera1aaaaa")).toBe("m/hero.glb");
+  const store = await storeWith(bakedAssets(root, ["assets", "src"]));
+  expect(store.ids.pathOf("hera1aaaaa")).toBe("assets/m/hero.glb");
 });

@@ -467,7 +467,10 @@ test("two files with one id are both named, neither loads, and giving one up men
 
 test("asset.broken_refs tells a reference by path from a broken one, with what to write instead", async () => {
   const project = new Map([
-    ["icicle.toml", 'format = "icicle.project@2"\ngame = "src/main.ts"\nassets = "assets"\n'],
+    [
+      "icicle.toml",
+      'format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n',
+    ],
     [
       "src/main.ts",
       `const a = "game.note:${X}", b = "game.text:models/hero.pack#at";\nload("game.note:${Z}"); load(\`game.text:${Y}#gone\`);\nnot("other.kind:${Z}");\n`,
@@ -476,6 +479,8 @@ test("asset.broken_refs tells a reference by path from a broken one, with what t
   const { client } = await open(
     {
       ...base,
+      "src/game.ts": "",
+      "src/game.ts.uid": 'id = "gaama1aaaa"\n',
       "u.game.note.toml": `uses = ["game.text:models/hero.pack#at", "game.text:${Y}#at", "game.note:${Z}", "game.text:gone.pack", "game.text:${Y}#gone", "game.text:${X}", "game.zap:${X}", "game.text:plain.txt"]\n`,
       "plain.txt": "no Asset Kind claims it, so only its path names it",
     },
@@ -537,7 +542,7 @@ test("asset.assign_ids gives every file that takes an id one and makes reference
   const project = new Map([
     [
       "icicle.toml",
-      'format = "icicle.project@2"\ngame = "src/main.ts"\nassets = "assets"\n\n[settings]\nhero = "game.text:models/hero.pack#at"\n',
+      'format = "icicle.project@2"\ngame = "icicle.script:src/main.ts"\nassets = "assets"\ncode = "src"\n\n[settings]\nhero = "game.text:models/hero.pack#at"\n',
     ],
   ]);
   const files = {

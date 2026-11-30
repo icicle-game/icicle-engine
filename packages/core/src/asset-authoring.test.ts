@@ -89,7 +89,8 @@ function memoryFiles(files: Record<string, string>): HostFiles & { text(path: st
 async function plainApp(
   assets: Record<string, string>,
   projectFiles: Record<string, string> = {
-    "icicle.toml": 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n',
+    "icicle.toml":
+      'format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n',
     "src/game.ts": 'export const hero = "models/hero.vrm";\n',
     "src/node_modules/pkg/index.ts": 'export const ignored = "models/hero.vrm";\n',
     "src/.hidden/skip.ts": 'export const skipped = "models/hero.vrm";\n',
@@ -119,6 +120,8 @@ async function plainApp(
 
 test("brokenAssetRefs finds missing files, missing sub-assets and unknown kinds without InspectionPlugin", async () => {
   const { app } = await plainApp({
+    "src/game.ts": "",
+    "src/game.ts.uid": 'id = "gaama1aaaa"\n',
     "models/hero.vrm": "hero",
     "scenes/a.game.mat.toml": [
       'ok = "game.text:models/hero.vrm#mesh/Body"',

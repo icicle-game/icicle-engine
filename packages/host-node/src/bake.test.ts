@@ -40,12 +40,14 @@ const scene = (...refs: string[]) =>
 async function project(root: string, assets: Record<string, string> = {}) {
   const manifest = {
     format: "icicle.project@2",
-    game: "src/game.ts",
+    game: "icicle.script:gaama1aaaa",
     assets: "assets",
+    code: "src",
     startScene: `icicle.scene:${SCENE}`,
   } as const;
   const files = {
     "icicle.toml": projectText(manifest),
+    "src/game.ts.uid": 'id = "gaama1aaaa"\n',
     "src/game.ts": `export { default } from ${JSON.stringify(fixture)};\n`,
     ...Object.fromEntries(Object.entries(assets).map(([p, text]) => [`assets/${p}`, text])),
   };
@@ -62,7 +64,7 @@ const assets = {
   "scenes/main.scene.toml": scene(
     `game.text:${PAIR}#left`,
     `game.text:${PAIR}#right`,
-    "game.text:notes.txt",
+    "game.text:assets/notes.txt",
   ),
 };
 /** The Scene as it is baked: its Asset Id is in the Asset Manifest. */
@@ -79,19 +81,41 @@ test("bake writes each imported Asset's Baked Data and each other file as it is,
   expect(manifest).toEqual({
     format: "icicle.assetManifest@1",
     assets: {
-      "notes.txt": contentName("plain"),
-      "scenes/main.scene.toml": contentName(bakedScene),
-      "words.pair#left": contentName("hello"),
-      "words.pair#right": contentName("world"),
+      "assets/notes.txt": contentName("plain"),
+      "assets/scenes/main.scene.toml": contentName(bakedScene),
+      "assets/words.pair#left": contentName("hello"),
+      "assets/words.pair#right": contentName("world"),
     },
-    ids: { "scenes/main.scene.toml": SCENE, "words.pair": PAIR },
+    ids: { "assets/scenes/main.scene.toml": SCENE, "assets/words.pair": PAIR },
   });
-  const baked = async (path: string) => readFile(join(out, "baked", manifest.assets[path]), "utf8");
+  const baked = async (path: string) =>
+    readFile(join(out, "baked", manifest.assets[`assets/${path}`]), "utf8");
   expect(await baked("words.pair#left")).toBe("hello");
   expect(await baked("scenes/main.scene.toml")).toBe(bakedScene);
   expect((await readdir(join(out, "baked"))).sort()).toEqual(
     ["manifest.json", ...Object.values(manifest.assets)].sort(),
   );
+});
+
+test("bake leaves the Game a build wrote to its Asset Manifest, and gives no code of the Project a file", async () => {
+  await project(dir, assets);
+  const out = join(dir, "dist");
+  await mkdir(join(out, "baked"), { recursive: true });
+  await writeFile(
+    join(out, "baked", "manifest.json"),
+    JSON.stringify({
+      format: "icicle.assetManifest@1",
+      game: "chunks/game-1.js",
+      assets: {},
+      ids: {},
+    }),
+  );
+  for (let i = 0; i < 2; i++) {
+    expect(await bake(dir, { out })).toEqual({ problems: [], assets: 4 });
+    const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
+    expect(manifest.game).toBe("chunks/game-1.js");
+    expect(Object.keys(manifest.assets).filter((p) => p.startsWith("src/"))).toEqual([]);
+  }
 });
 
 test("bake writes to dist under the Project by default", async () => {
@@ -114,7 +138,7 @@ test("a Headless run of the bake's output reaches the World Hash of the Project'
     expect: { state: "ready" },
   });
   const steps = ["words.pair#left", "words.pair#right", "notes.txt"].map((p) =>
-    ready(`game.text:${p}`),
+    ready(`game.text:assets/${p}`),
   );
   await writeFile(script, runScriptText({ format: "icicle.run@1", steps }));
   const run = (game: string) => runHeadless({ game, frames: 3, script, log: { write() {} } });
@@ -168,13 +192,13 @@ test("bake writes emitted chunks into manifest.chunks without polluting assets, 
   expect(await bake(dir, { out })).toEqual({ problems: [], assets: 4 });
   const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
   expect(Object.keys(manifest.assets).sort()).toEqual([
-    "notes.txt",
-    "scenes/main.scene.toml",
-    "words.pair#left",
-    "words.pair#right",
+    "assets/notes.txt",
+    "assets/scenes/main.scene.toml",
+    "assets/words.pair#left",
+    "assets/words.pair#right",
   ]);
   expect(manifest.chunks).toEqual({
-    "words.pair#extra/page-1.bin": contentName("chunk-payload"),
+    "assets/words.pair#extra/page-1.bin": contentName("chunk-payload"),
   });
 
   // A second warm-cache bake still writes all chunks into the manifest.
@@ -191,6 +215,7 @@ test("bake writes emitted chunks into manifest.chunks without polluting assets, 
   const { default: game } = await import("./test/game-pair.ts");
   const source = bakedAssetSource(
     "test.baked",
+    "assets/",
     (file) => readFile(join(out, "baked", file)),
     () => parseAssetManifest(JSON.stringify(manifest)),
   );
@@ -201,7 +226,7 @@ test("bake writes emitted chunks into manifest.chunks without polluting assets, 
     await app.start();
     const store = app.world.resource(AssetsResource);
     if (!store) throw new Error("AssetsResource missing");
-    const handle = store.load("game.text:words.pair#left");
+    const handle = store.load("game.text:assets/words.pair#left");
     await store.settled();
     app.step(0);
     const bytes = await store.readChunk(handle, "extra/page-1.bin");
@@ -215,8 +240,8 @@ test("bake writes emitted chunks into manifest.chunks without polluting assets, 
 test.each([
   {
     what: "a reference to a missing file",
-    files: { "scenes/main.scene.toml": scene("game.text:gone.txt") },
-    problem: 'scenes/main.scene.toml: "game.text:gone.txt" names a missing file.',
+    files: { "scenes/main.scene.toml": scene("game.text:assets/gone.txt") },
+    problem: 'assets/scenes/main.scene.toml: "game.text:assets/gone.txt" names a missing file.',
   },
   {
     what: "a failed import",
@@ -225,7 +250,7 @@ test.each([
       "scenes/main.scene.toml": scene(),
       [`bad.pair${importSettingsSuffix}`]: "fail = true\n",
     },
-    problem: '"bad.pair" failed to import: This pair is set to fail.',
+    problem: '"assets/bad.pair" failed to import: This pair is set to fail.',
   },
 ])("bake lists $what as a problem and writes no Asset Manifest", async ({ files, problem }) => {
   await project(dir, files);

@@ -10,7 +10,7 @@ const engine = await loadTextEngine();
 test("an icon's code point is in plane 15, a block per size tier, a slot per name in order", () => {
   expect(iconCodePoint("add", 12)).toBe(0xf0000);
   expect(iconCodePoint("add-keyframe", 14)).toBe(0xf1001);
-  expect(iconCodePoint("window-restore", 32)).toBe(0xf4085);
+  expect(iconCodePoint("window-restore", 32)).toBe(0xf4086);
 });
 
 test("the Text Engine has a glyph of its own for every Icon Name at every size tier", () => {

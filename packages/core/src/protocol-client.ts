@@ -14,7 +14,7 @@ export interface AssetLook {
   readonly label?: Optional<string>;
   /** An icon of the Editor's set, as `"material"`. */
   readonly icon?: Optional<string>;
-  /** The Theme's asset type color: `scene`, `mesh`, `material`, `texture`, `animation`, `audio` or `vfx`. */
+  /** The Theme's asset type color: `scene`, `mesh`, `material`, `texture`, `animation`, `audio`, `vfx` or `script`. */
   readonly hue?: Optional<string>;
 }
 
@@ -80,8 +80,8 @@ export interface InspectionMethods {
   };
   "host.project": { params: Record<never, never>; result: ProjectInfo };
   /**
-   * Copies files at absolute `paths` into `folder` of the Project's asset root, where the asset
-   * watcher imports them; `path` is each copy's Asset Path.
+   * Copies files at absolute `paths` into `folder`, a directory of the Project's assets or code by
+   * its path from the Project root; `path` is each copy's Asset Path.
    */
   "host.import_files": {
     params: { paths: string[]; folder: string };
@@ -98,6 +98,8 @@ export interface InspectionMethods {
     params: { path: string; root?: Optional<"project" | "themes"> };
     result: null;
   };
+  /** Opens the Script or Shader at an Asset Path in the code editor on the Host's screen. */
+  "host.open_code": { params: { path: string }; result: null };
   /** The absolute paths the user picks in the system's file dialog: files, or one folder; none on cancel. */
   "host.pick_files": {
     params: { folder?: Optional<boolean>; multiple?: Optional<boolean> };
@@ -636,7 +638,7 @@ export interface InspectionMethods {
   };
   "asset.write": {
     /**
-     * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
+     * A file's Asset Path, and its contents: JSON, text or base64 bytes. JSON for a file an Asset Kind
      * authors, such as a `.scene.toml` or `.material.toml`, is written as that kind's canonical text,
      * and JSON for the `<file>.import.toml` of a file an Importer claims as canonical TOML by its
      * settings schema, unchecked; other JSON is written as plain TOML to a `.toml` file and indented
@@ -647,6 +649,7 @@ export interface InspectionMethods {
     params: {
       path: string;
       json?: Optional<JsonValue>;
+      text?: Optional<string>;
       base64?: Optional<string>;
       create?: Optional<true>;
     };
@@ -1271,18 +1274,22 @@ export interface HostAppsChanged {
 /** `icicle.toml` in the Project root; its paths are relative to that root. */
 export interface ProjectManifest {
   readonly format: "icicle.project@2";
-  /** The Game module: its default export is the Game's Plugin. */
+  /** An `icicle.script:` reference, by Asset Id, to the Game module: its default export is the Game's Plugin. */
   readonly game: string;
-  /** The asset root, which Asset Paths are relative to. */
+  /** The directory of the Project's assets. */
   readonly assets: string;
+  /** The directory of the Game's code. */
+  readonly code: string;
   /** An `icicle.scene:` reference, by Asset Id, to the `.scene.toml` file the Project opens with. */
   readonly startScene?: string;
   /** Project-wide settings, such as import defaults. */
   readonly settings?: JsonObject;
 }
 
-/** A Project as a Host has it open: its Project Manifest, and where its start Scene is now. */
+/** A Project as a Host has it open: its Project Manifest, and where its Game and start Scene are now. */
 export interface ProjectInfo extends ProjectManifest {
+  /** The Project path of the Game module; absent when there is none. */
+  readonly gamePath?: string;
   /** The Project path of the start Scene's file, for `scene.load` and `host.create_app`; absent when there is none. */
   readonly startScenePath?: string;
 }
@@ -1292,6 +1299,8 @@ export const endpointFile = ".icicle/endpoint.json";
 
 /** What a source file's name ends with in the name of its Import Settings file. */
 export const importSettingsSuffix = ".import.toml";
+/** What a file of code's name ends with in the name of the file that holds its Asset Id. */
+export const assetIdSuffix = ".uid";
 /** What a Scene file's name ends with. */
 export const sceneSuffix = ".scene.toml";
 /** What a Material file's name ends with. */

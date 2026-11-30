@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { IcicleError, type Nullable } from "@icicle-engine/core";
+import { IcicleError, type Nullable, type Optional } from "@icicle-engine/core";
 
 /**
  * Runs a program and answers its exit code and standard output once it exits; throws when it
@@ -12,10 +12,12 @@ export type Launch = (
   args: readonly string[],
 ) => Promise<{ readonly code: Nullable<number>; readonly stdout: string }>;
 
-/** The system's file manager and file dialog, as `host.reveal` and `host.pick_files` use them. */
+/** The system's file manager, code editor and file dialog, as `host.reveal`, `host.open_code` and `host.pick_files` use them. */
 export interface SystemFiles {
   /** Shows the file at the absolute `path` selected in its folder, or the folder `path` open. */
   reveal(path: string, directory: boolean): Promise<void>;
+  /** Opens the file of code at the absolute `path`, of the Project at `root`, in the user's code editor. */
+  openCode(path: string, root: string): Promise<void>;
   /** The absolute paths the user picks: files, or one folder; none when they cancel. */
   pick(options: { readonly folder: boolean; readonly multiple: boolean }): Promise<string[]>;
 }
@@ -64,8 +66,15 @@ const appleScriptDialog = (folder: boolean, multiple: boolean) => [
   "out",
 ];
 
-/** The file manager and file dialog of `platform`, its programs started by `launch`. */
-export function systemFiles(platform: NodeJS.Platform, launch: Launch = spawnLaunch): SystemFiles {
+/**
+ * The file manager, code editor and file dialog of `platform`, its programs started by `launch`;
+ * `editor` is the program code opens in, if the user named one.
+ */
+export function systemFiles(
+  platform: NodeJS.Platform,
+  launch: Launch = spawnLaunch,
+  editor: Optional<string> = process.env.ICICLE_CODE_EDITOR,
+): SystemFiles {
   /** The picked paths of a dialog that exits 0 with them, and non-zero on cancel. */
   async function dialog(command: string, args: readonly string[]): Promise<string[]> {
     const { code, stdout } = await launch(command, args);
@@ -93,6 +102,24 @@ export function systemFiles(platform: NodeJS.Platform, launch: Launch = spawnLau
           if (shown?.code === 0) return;
         }
         await launch("xdg-open", [directory ? path : dirname(path)]);
+      }
+    },
+
+    async openCode(path, root) {
+      if (editor) {
+        await launch(editor, [path]);
+        return;
+      }
+      if (platform === "win32") {
+        // The user picks the program: a script's own opening runs it, and Code's is a batch file.
+        await launch("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", path]);
+        return;
+      }
+      try {
+        await launch("code", [root, path]);
+      } catch (e) {
+        if (!notInstalled(e)) throw e;
+        await (platform === "darwin" ? launch("open", ["-t", path]) : launch("xdg-open", [path]));
       }
     },
 

@@ -113,6 +113,7 @@ test("the desktop Host answers host.reveal and host.pick_files with the system's
     upscaler: "none",
     systemFiles: {
       reveal: async () => {},
+      openCode: async () => {},
       pick: async (options) => {
         picked.push(options);
         return [];

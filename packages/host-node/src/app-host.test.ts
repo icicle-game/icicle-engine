@@ -241,7 +241,7 @@ async function projectDir(
   await writeFile(join(root, "game.js"), source);
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   return root;
 }
@@ -279,7 +279,7 @@ test("open drops every Game App, points the Host at another Project and starts i
     ["main", "edit"],
   ]);
   expect((await main.call("app.info")).instance).not.toBe(before);
-  expect(await main.call("host.project")).toMatchObject({ game: "game.js" });
+  expect(await main.call("host.project")).toMatchObject({ gamePath: "game.js" });
   expect(changes).toBeGreaterThan(0);
 
   await host.open(undefined);
@@ -305,7 +305,7 @@ test("host.import_files copies files into a folder of the Project's asset root, 
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   const outside = await directory();
   const crate = join(outside, "crate.png");
@@ -316,12 +316,12 @@ test("host.import_files copies files into a folder of the Project's asset root, 
 
   const result = await client.call("host.import_files", {
     paths: [crate, crate, missing, "crate.png"],
-    folder: "textures/props",
+    folder: "assets/textures/props",
   });
   expect(result).toEqual({
     imported: [
-      { source: crate, path: "textures/props/crate.png" },
-      { source: crate, path: "textures/props/crate-2.png" },
+      { source: crate, path: "assets/textures/props/crate.png" },
+      { source: crate, path: "assets/textures/props/crate-2.png" },
     ],
     failed: [
       { source: missing, error: expect.stringContaining("gone.png") },
@@ -329,9 +329,9 @@ test("host.import_files copies files into a folder of the Project's asset root, 
     ],
   });
   expect(await readFile(join(root, "assets/textures/props/crate-2.png"), "utf8")).toBe("crate");
-  expect((await client.call("host.import_files", { paths: [crate], folder: "" })).imported).toEqual(
-    [{ source: crate, path: "crate.png" }],
-  );
+  expect(
+    (await client.call("host.import_files", { paths: [crate], folder: "assets" })).imported,
+  ).toEqual([{ source: crate, path: "assets/crate.png" }]);
   const level = join(outside, "level.v2.scene.toml");
   const settings = join(outside, "crate.png.import.toml");
   await writeFile(level, "");
@@ -340,37 +340,42 @@ test("host.import_files copies files into a folder of the Project's asset root, 
     (
       await client.call("host.import_files", {
         paths: [level, level, settings, settings],
-        folder: "",
+        folder: "assets",
       })
     ).imported.map((i) => i.path),
   ).toEqual([
-    "level.v2.scene.toml",
-    "level.v2-2.scene.toml",
-    "crate.png.import.toml",
-    "crate-2.png.import.toml",
+    "assets/level.v2.scene.toml",
+    "assets/level.v2-2.scene.toml",
+    "assets/crate.png.import.toml",
+    "assets/crate-2.png.import.toml",
   ]);
-  for (const folder of ["../elsewhere", "/abs"]) {
+  for (const folder of ["", ".", "other", "assets/../other", "../elsewhere", "/abs"]) {
     await expect(
       client.call("host.import_files", { paths: [crate], folder }),
     ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "folder" });
   }
 });
 
-test("host.reveal shows a Project path in the system's file manager, and host.pick_files gives what the user picks; a Host without system files has neither", async () => {
+test("host.reveal shows a Project path in the system's file manager, host.open_code opens a Script in the code editor, and host.pick_files gives what the user picks; a Host without system files has neither", async () => {
   const root = await directory();
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   await mkdir(join(root, "assets"));
   await writeFile(join(root, "assets/crate.png"), "crate");
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src/a.ts"), "");
+  await writeFile(join(root, "src/a.desktop"), "");
+  const code: string[][] = [];
   const shown: [string, boolean][] = [];
   const picked: unknown[] = [];
   host = await createAppHost({
     game: root,
     systemFiles: {
       reveal: async (path, directory) => void shown.push([path, directory]),
+      openCode: async (path, at) => void code.push([path, at]),
       pick: async (options) => {
         picked.push(options);
         return ["/home/ada/crate.png"];
@@ -386,6 +391,13 @@ test("host.reveal shows a Project path in the system's file manager, and host.pi
   ]);
   for (const path of ["assets/gone.png", "../elsewhere", "/abs"]) {
     await expect(client.call("host.reveal", { path })).rejects.toMatchObject({ path: "path" });
+  }
+  expect(await client.call("host.open_code", { path: "src/a.ts" })).toBe(null);
+  expect(code).toEqual([[join(root, "src/a.ts"), root]]);
+  for (const path of ["src/gone.ts", "src/a.desktop", "game.js", "src/../game.js", "/abs.ts"]) {
+    await expect(client.call("host.open_code", { path })).rejects.toMatchObject({
+      kind: "icicle.unknown_name",
+    });
   }
   expect(await client.call("host.pick_files", { multiple: true })).toEqual({
     paths: ["/home/ada/crate.png"],
@@ -407,6 +419,7 @@ test("host.reveal with root themes shows the user's Theme folder, made if missin
     userThemes: themes,
     systemFiles: {
       reveal: async (path, directory) => void shown.push([path, directory]),
+      openCode: async () => {},
       pick: async () => [],
     },
   });
@@ -428,7 +441,7 @@ test("host.import_files needs a Project", async () => {
   await expect(
     createInspectionClient(host.connect("main")).call("host.import_files", {
       paths: [],
-      folder: "",
+      folder: "assets",
     }),
   ).rejects.toMatchObject({ kind: "icicle.bad_state" });
 });
@@ -463,7 +476,7 @@ test("a baked Project's Apps load every Scene under its asset root from its bake
     join(root, "baked/manifest.json"),
     JSON.stringify({
       format: "icicle.assetManifest@1",
-      assets: { "other.scene.toml": "00.bin", "gone.scene.toml": "01.bin" },
+      assets: { "assets/other.scene.toml": "00.bin", "assets/gone.scene.toml": "01.bin" },
       ids: {},
     }),
   );

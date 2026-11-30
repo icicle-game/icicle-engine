@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
+import { ScriptAssetKind, ShaderAssetKind } from "./code-kinds.ts";
 import type { JsonObject } from "./component.ts";
 import { FramePacing, pausedOf, RedrawRequest } from "./driver.ts";
 import {
@@ -172,6 +173,8 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
     AssetsResource,
     AssetEvent,
     SceneAssetKind,
+    ScriptAssetKind,
+    ShaderAssetKind,
     SceneInstance,
     SpawnedScene,
     applyAssetLoads,

@@ -396,15 +396,20 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
   };
   const manifest = {
     format: "icicle.assetManifest@1",
-    assets: { "a.pair#left": "1.bin", "a.pair#right": "2.bin", "notes.txt": "3.bin" },
-    ids: { "a.pair": "k7m2qx9rtv" },
+    assets: {
+      "data/a.pair#left": "1.bin",
+      "data/a.pair#right": "2.bin",
+      "data/notes.txt": "3.bin",
+      "other/notes.txt": "1.bin",
+    },
+    ids: { "data/a.pair": "k7m2qx9rtv" },
   } as const;
   const baked = memoryAssetSource("game.baked", {
     "1.bin": "L",
     "2.bin": "R",
     "3.bin": "N",
   });
-  const source = bakedAssetSource("game.release", baked.read, () => manifest);
+  const source = bakedAssetSource("game.release", "data/", baked.read, () => manifest);
   const game = definePlugin({
     name: "game",
     build: (app) =>
@@ -412,7 +417,7 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
   });
   const app = createApp({ plugins: [game] });
   await app.start();
-  const refs = ["a.pair#left", "a.pair#right", "notes.txt", "a.pair#gone"];
+  const refs = ["a.pair#left", "a.pair#right", "notes.txt", "a.pair#gone"].map((p) => `data/${p}`);
   const handles = refs.map((p) => app.assets.load(`game.text:${p}`));
   expect(app.assets.load("game.text:k7m2qx9rtv#left")).toBe(handles[0]);
   await app.assets.settled();
@@ -420,7 +425,7 @@ test("a baked Asset Source serves each Asset by its Asset Manifest, and no Impor
   expect(handles.slice(0, 3).map((h) => app.assets.get(h))).toEqual(["L", "R", "N"]);
   expect(app.assets.info(handles[3] as number)).toMatchObject({
     state: "failed",
-    error: 'No Baked Data for "a.pair#gone".',
+    error: 'No Baked Data for "data/a.pair#gone".',
   });
   expect(imports).toBe(0);
   expect(await source.list?.()).toEqual(["notes.txt"]);

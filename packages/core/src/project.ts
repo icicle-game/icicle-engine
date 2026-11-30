@@ -1,7 +1,9 @@
 import type { Optional } from "@icicle-engine/types";
 import { type AssetManifest, endsIn, NotFoundError, parseAssetManifest } from "./asset.ts";
 import { isAssetId, withoutAssetId } from "./asset-id.ts";
+import { assetIdsSeenFile, createAssetIndex } from "./asset-index.ts";
 import { assetPath } from "./asset-ref.ts";
+import { scriptExtensions } from "./code-kinds.ts";
 import type { JsonObject } from "./component.ts";
 import {
   IcicleError,
@@ -20,25 +22,18 @@ export const projectManifestFile = "icicle.toml";
 /** The hint for a directory without a Project Manifest. */
 export const noProjectManifestHint: string = `A Project directory holds ${projectManifestFile}.`;
 
-/** A path relative to the Project root that stays inside it. */
-const inside = () =>
-  schema.raw<string>({ type: "string" }, (value, path) =>
-    typeof value !== "string"
-      ? { path, message: "must be a string" }
-      : value === "" || /^([a-zA-Z]:)?[\\/]/.test(value) || value.split(/[\\/]/).includes("..")
-        ? { path, message: "must be a path inside the Project root" }
-        : undefined,
-  );
-
-/** An `icicle.scene:` reference to a Scene file: an imported Scene has no file to load. */
-const sceneFileRef = () =>
+/** A reference of the Asset Kind `kind` to a file that ends in one of `endings`: an imported Asset has no file to load. */
+const fileRef = (kind: string, endings: readonly string[], like: string) =>
   schema.raw<string>({ type: "string" }, (value, path) => {
-    const prefix = "icicle.scene:";
+    const prefix = `${kind}:`;
     const file =
       typeof value === "string" && value.startsWith(prefix) && value.slice(prefix.length);
     if (file && isAssetId(file)) return undefined;
-    if (!file || file.includes("#") || !endsIn(file, sceneSuffix)) {
-      return { path, message: `must be an "${prefix}" reference to a ${sceneSuffix} file` };
+    if (!file || file.includes("#") || !endings.some((e) => endsIn(file, e))) {
+      return {
+        path,
+        message: `must be an "${prefix}" reference to a ${endings.join(", ")} file, like "${prefix}${like}"`,
+      };
     }
     try {
       assetPath(file);
@@ -48,11 +43,26 @@ const sceneFileRef = () =>
     return undefined;
   });
 
+/** A directory in the Project, as Asset Paths under it start: no `.`, `..`, `\\` or trailing `/`. */
+const mountedDir = (what: string, like: string) =>
+  schema.raw<string>({ type: "string" }, (value, path) => {
+    let canonical: Optional<string>;
+    try {
+      if (typeof value === "string" && !value.includes("#")) canonical = assetPath(value);
+    } catch {
+      // No path: told of below.
+    }
+    return canonical !== undefined && canonical === value && !value.startsWith("@")
+      ? undefined
+      : { path, message: `must be ${what}: a directory in the Project, like "${like}"` };
+  });
+
 const manifestSchema = schema.object({
   format: schema.literal("icicle.project@2"),
-  game: inside(),
-  assets: inside(),
-  startScene: schema.optional(sceneFileRef()),
+  game: fileRef("icicle.script", scriptExtensions, "src/game.ts"),
+  assets: mountedDir("the asset directory", "assets"),
+  code: mountedDir("the directory of the Game's code", "src"),
+  startScene: schema.optional(fileRef("icicle.scene", [sceneSuffix], "assets/main.scene.toml")),
   settings: schema.optional(
     schema.raw<JsonObject>({ type: "object" }, (value, path) =>
       typeof value === "object" && value !== null && !Array.isArray(value)
@@ -62,6 +72,15 @@ const manifestSchema = schema.object({
   ),
 });
 
+/** The directories of a Project its Assets are in; Asset Paths start with one of them. */
+export const projectDirs = ({
+  assets,
+  code,
+}: Pick<ProjectManifest, "assets" | "code">): readonly [assets: string, code: string] => [
+  assets,
+  code,
+];
+
 /** Checks a parsed Project Manifest; fails with `icicle.invalid_input` at the first bad field. */
 export function parseProjectManifest(json: unknown): ProjectManifest {
   const mismatch = manifestSchema.check(json, "");
@@ -70,7 +89,13 @@ export function parseProjectManifest(json: unknown): ProjectManifest {
     const message = `Invalid Project Manifest: ${where} ${mismatch.message}.`;
     throw new IcicleError("icicle.invalid_input", message, { path: mismatch.path });
   }
-  return json as ProjectManifest;
+  const manifest = json as ProjectManifest;
+  const [assets, code] = projectDirs(manifest).map((dir) => `${dir}/`) as [string, string];
+  if (assets.startsWith(code) || code.startsWith(assets)) {
+    const message = 'Invalid Project Manifest: "code" must be a directory apart from "assets".';
+    throw new IcicleError("icicle.invalid_input", message, { path: "code" });
+  }
+  return manifest;
 }
 
 /** The Project Manifest in `text`; fails with `icicle.invalid_input` when it is not TOML or not valid. */
@@ -94,12 +119,12 @@ export interface OpenedProject {
   /** The directory or URL it was opened at. */
   readonly root: string;
   readonly manifest: ProjectManifest;
-  /** The path of the asset root: `baked` when `baked`. */
-  readonly assets: string;
-  /** Whether `assets` holds what `icicle bake` wrote. */
+  /** Whether its Assets are what `icicle bake` wrote to `baked`. */
   readonly baked: boolean;
-  /** The Project Manifest, and where the start Scene is now, unless no file is it. */
+  /** The Project Manifest, and where the Game and the start Scene are now, unless no file is it. */
   info(): Promise<ProjectInfo>;
+  /** The path of the Game module now from the Project root; rejects when no file is it. */
+  game(): Promise<string>;
   /** The path of the start Scene's file now from the Project root, none without one; rejects when no file is it. */
   startScene(): Promise<Optional<string>>;
   /** The path of the file to read for the Scene at `path`, both from the Project root. */
@@ -109,12 +134,29 @@ export interface OpenedProject {
 export interface OpenOptions {
   /** Whether to run what `icicle bake` made of it, if it did; true by default. */
   readonly baked?: boolean;
-  /** The Asset Ids of the files under the Project's asset root, by path from it. */
+  /** The Asset Ids of the files in the Project's directories `dirs`, by path from its root. */
   readonly ids?: (
-    assets: string,
+    dirs: readonly string[],
   ) =>
     | Iterable<readonly [path: string, id: string]>
     | Promise<Iterable<readonly [path: string, id: string]>>;
+}
+
+/** What a reference's Asset is in: an Asset Id or an Asset Path. */
+const targetOf = (ref: string) => ref.slice(ref.indexOf(":") + 1);
+
+/**
+ * The Asset Path of the file the Project Manifest's reference `ref` names, whose id is among `ids`;
+ * undefined when it is in no file, or in several.
+ */
+export function projectFile(
+  ref: string,
+  ids: Iterable<readonly [path: string, id: string]>,
+): Optional<string> {
+  const target = targetOf(ref);
+  if (!isAssetId(target)) return assetPath(target);
+  const found = [...ids].filter(([, id]) => id === target);
+  return found.length === 1 ? found[0]?.[0] : undefined;
 }
 
 /** The segments of `path`, without `.` or empty ones, nor `..` but those leaving the root. */
@@ -148,53 +190,69 @@ export async function openProject(
   });
   const manifest = projectManifestOf(text);
   let packed: Optional<AssetManifest>;
-  if (baked) {
-    try {
-      packed = parseAssetManifest(await read("baked/manifest.json"));
-    } catch (e) {
-      if (!(e instanceof NotFoundError)) {
-        const hint = "Run icicle bake again to write it anew.";
-        throw bad("Asset Manifest", "baked/manifest.json", e, hint);
-      }
+  try {
+    packed = parseAssetManifest(await read("baked/manifest.json"));
+  } catch (e) {
+    if (baked && !(e instanceof NotFoundError)) {
+      const hint = "Run icicle bake again to write it anew.";
+      throw bad("Asset Manifest", "baked/manifest.json", e, hint);
     }
   }
-  const files = packed?.assets;
-  const target = manifest.startScene?.slice("icicle.scene:".length);
-  const startScenePath = async (): Promise<Optional<string>> => {
-    let scene = target;
-    if (target !== undefined && isAssetId(target)) {
-      const held = packed ? Object.entries(packed.ids) : ((await ids?.(manifest.assets)) ?? []);
-      const found = [...held].filter(([, id]) => id === target).map(([path]) => path);
-      scene = found.length === 1 ? found[0] : undefined;
-    }
-    return scene === undefined ? undefined : `${manifest.assets}/${scene}`;
+  const files = baked ? packed?.assets : undefined;
+  const { startScene } = manifest;
+  const held = async (ref: string) =>
+    isAssetId(targetOf(ref)) ? [...((await ids?.(projectDirs(manifest))) ?? [])] : [];
+  const gamePath = async (): Promise<Optional<string>> => {
+    if (packed?.game !== undefined) return packed.game;
+    const now = await held(manifest.game);
+    const path = projectFile(manifest.game, now);
+    if (path !== undefined || now.some(([, id]) => id === targetOf(manifest.game))) return path;
+    // Its id may be lost until an editing session gives it again where it was.
+    const seen = createAssetIndex();
+    seen.recall(await read(assetIdsSeenFile).catch(() => ""));
+    return seen.lastPathOf(targetOf(manifest.game));
   };
+  const startScenePath = async (): Promise<Optional<string>> =>
+    startScene === undefined
+      ? undefined
+      : projectFile(
+          startScene,
+          files && packed ? Object.entries(packed.ids) : await held(startScene),
+        );
+  const lost = (what: string, key: string, ref: string, like: string) =>
+    new IcicleError(
+      "icicle.invalid_input",
+      `The ${what} "${ref}" names no file: no one file has that Asset Id.`,
+      {
+        hint: `icicle ids --list lists the Project's ids; set ${key} in ${projectManifestFile} to its ${like}.`,
+      },
+    );
   return {
     root,
     manifest,
-    assets: files ? "baked" : manifest.assets,
     baked: files !== undefined,
     async info() {
-      const path = await startScenePath();
-      return { ...manifest, ...(path !== undefined && { startScenePath: path }) };
+      const [game, scene] = [await gamePath(), await startScenePath()];
+      return {
+        ...manifest,
+        ...(game !== undefined && { gamePath: game }),
+        ...(scene !== undefined && { startScenePath: scene }),
+      };
+    },
+    async game() {
+      const path = await gamePath();
+      if (path !== undefined) return path;
+      throw lost("Game", "game", manifest.game, 'Script\'s, or to "icicle.script:<its path>"');
     },
     async startScene() {
       const path = await startScenePath();
-      if (target === undefined || path !== undefined) return path;
-      throw new IcicleError(
-        "icicle.invalid_input",
-        `The start Scene "${manifest.startScene}" names no file: no one file has that Asset Id.`,
-        {
-          hint: "icicle ids lists the Project's ids; set startScene in icicle.toml to its Scene's.",
-        },
-      );
+      if (startScene === undefined || path !== undefined) return path;
+      throw lost("start Scene", "startScene", startScene, "Scene's");
     },
     sceneFile(path) {
-      const under = segmentsOf(manifest.assets);
-      const segments = segmentsOf(path);
-      const inside = !path.startsWith("/") && under.every((s, i) => segments[i] === s);
-      const asset = segments.slice(under.length).join("/");
-      return files && inside && Object.hasOwn(files, asset) ? `baked/${files[asset]}` : path;
+      const asset = segmentsOf(path).join("/");
+      const inside = files && !path.startsWith("/") && Object.hasOwn(files, asset);
+      return inside ? `baked/${files[asset]}` : path;
     },
   };
 }

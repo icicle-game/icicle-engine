@@ -71,15 +71,15 @@ export interface SceneSession {
   register(registry: CommandRegistry): void;
 }
 
-/** The Asset Path of the file at `path` under the asset root `root`; nothing outside it. */
-function assetPathOf(path: Optional<string>, root: string): Optional<string> {
+/** The path from the Project root `root` of the file at `path`; nothing outside it. */
+function projectPathOf(path: Optional<string>, root: string): Optional<string> {
   const slashed = (p: string) => p.replaceAll("\\", "/").replace(/\/(\.\/)+/g, "/");
   const under = `${slashed(root).replace(/\/+$/, "")}/`;
   const file = path === undefined ? undefined : slashed(path);
   return file?.startsWith(under) ? file.slice(under.length) : undefined;
 }
 
-/** An Asset Path of a Scene file the Editor may write: inside the asset root. */
+/** A path of a Scene file the Editor may write: inside the Project. */
 const scenePath = (path: string) =>
   endsIn(path, sceneSuffix) && !/^\/|\\/.test(path) && !path.split("/").includes("..");
 
@@ -90,7 +90,7 @@ const scenePath = (path: string) =>
  */
 export function createSceneSession(options: SceneSessionOptions): SceneSession {
   const { call, undo, selection, recovery, toast, rebuild } = options;
-  /** The asset root from the Project root, once `host.project` answers. */
+  /** The directory of the Project's assets, once `host.project` answers. */
   let assets: Optional<string>;
   /** The Scene's Asset Path, null while it is Untitled, and the Undo Stack's position at its save. */
   let scene: Optional<{
@@ -132,7 +132,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
     selection.set(NO_SELECTION);
   };
   const save = async (ctx: CommandContext, path: string): Promise<undefined> => {
-    await call("scene.save", { path: `${assets}/${path}` });
+    await call("scene.save", { path });
     loaded(path);
     ctx.status((m) => m.commands.savedScene({ name: options.assets.nameOf(path) }));
   };
@@ -141,7 +141,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
     const ended = (text: string) => (endsIn(text, sceneSuffix) ? text : text + sceneSuffix);
     const typed = await ctx.inputBox({
       placeholder: (m) => m.commands.sceneFileName,
-      value: scene?.path ? options.assets.split(scene.path)[0] : "scenes/untitled",
+      value: scene?.path ? options.assets.split(scene.path)[0] : `${assets}/scenes/untitled`,
       validate: (text) => (scenePath(ended(text)) ? undefined : (m) => m.commands.sceneFileInvalid),
     });
     return typed === undefined ? undefined : ended(typed);
@@ -187,7 +187,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
   const needsChanges = () =>
     needsProject() ??
     (dirty() && scene?.path ? undefined : (m: Messages) => m.commands.requiresChanges);
-  const notScenePath = `must be the Asset Path of a ${sceneSuffix} file, such as scenes/main${sceneSuffix}`;
+  const notScenePath = `must be the Asset Path of a ${sceneSuffix} file, such as assets/scenes/main${sceneSuffix}`;
   const path = schema.raw<string>({ type: "string" }, (value, at) =>
     typeof value === "string" && scenePath(value) ? undefined : { path: at, message: notScenePath },
   );
@@ -238,8 +238,8 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         assets = manifest.assets;
         await options.assets.pull().catch(() => {});
         scene = at(
-          assetPathOf(options.startedFrom?.(), `${options.project}/${manifest.assets}`) ??
-            assetPathOf(manifest.startScenePath, manifest.assets) ??
+          projectPathOf(options.startedFrom?.(), options.project) ??
+            manifest.startScenePath ??
             null,
           undo.position,
         );
@@ -306,7 +306,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         // Run by a person, as from the Assets Panel, it asks before changes are dropped.
         async run(ctx, { path }: { path: string }) {
           if (ctx.interactive && !(await goOn(ctx, true))) return;
-          await replace({ path: `${assets}/${path}` });
+          await replace({ path });
           loaded(path);
         },
       });
@@ -345,7 +345,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         ask: async (ctx) => ((await goOn(ctx, false)) ? {} : undefined),
         async run() {
           const from = scene?.path as string;
-          await replace({ path: `${assets}/${from}` });
+          await replace({ path: from });
           loaded(from);
         },
       });

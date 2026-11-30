@@ -40,12 +40,15 @@ export {
   asset,
   assetClaimants,
   assetIdsIn,
+  authoredKindOf,
   bakedAssetSource,
   type DefinedAssetKind,
   type DefinedAssetSource,
   defineAssetKind,
   defineAssetSource,
   endsIn,
+  idHolderOf,
+  isSidecar,
   longestClaim,
   memoryAssetSource,
   NotFoundError,
@@ -96,6 +99,12 @@ export {
   unreferencedAssets,
 } from "./asset-referrers.ts";
 export { changeFeed } from "./change-feed.ts";
+export {
+  ScriptAssetKind,
+  ShaderAssetKind,
+  scriptExtensions,
+  shaderExtensions,
+} from "./code-kinds.ts";
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,
@@ -186,6 +195,7 @@ export {
   serveHost,
 } from "./host-method.ts";
 export {
+  assetIdSuffix,
   type DefinedImporter,
   defineImporter,
   type ImportContext,
@@ -261,6 +271,8 @@ export {
   type OpenedProject,
   openProject,
   parseProjectManifest,
+  projectDirs,
+  projectFile,
   projectManifestFile,
   projectManifestOf,
   projectText,

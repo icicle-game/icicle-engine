@@ -425,11 +425,12 @@ export const assetMethods: readonly Registrable[] = [
   defineMethod({
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
+      "Writes a source file, given as JSON, text or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
       json: schema.optional(json),
+      text: schema.optional(schema.string()),
       base64: schema.optional(schema.string()),
       create: schema.optional(schema.literal(true)),
     }),
@@ -437,22 +438,24 @@ export const assetMethods: readonly Registrable[] = [
     async handle(params, app) {
       const store = storeOf(app);
       const path = assetFilePath(store, params.path);
-      if ("json" in params === "base64" in params) {
-        throw invalidParams("", "must give exactly one of json and base64");
+      if (["json", "text", "base64"].filter((key) => key in params).length !== 1) {
+        throw invalidParams("", "must give exactly one of json, text and base64");
       }
       const bytes =
-        params.base64 === undefined
-          ? authorAssetBytes(
-              app.registry,
-              path,
-              // Only what holds references to Assets: a string of another file may merely look like one.
-              store.takesId(path) || path.endsWith(importSettingsSuffix)
-                ? withCanonicalRefs(params.json as JsonValue, store.canonical)
-                : (params.json as JsonValue),
-            )
-          : param("base64", () =>
-              Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
-            );
+        params.text !== undefined
+          ? new TextEncoder().encode(params.text)
+          : params.base64 === undefined
+            ? authorAssetBytes(
+                app.registry,
+                path,
+                // Only what holds references to Assets: a string of another file may merely look like one.
+                store.takesId(path) || path.endsWith(importSettingsSuffix)
+                  ? withCanonicalRefs(params.json as JsonValue, store.canonical)
+                  : (params.json as JsonValue),
+              )
+            : param("base64", () =>
+                Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
+              );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
       if (params.create && (await assetFileExists(store, path))) {
         throw conflict("path", "names a file that exists");

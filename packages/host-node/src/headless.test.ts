@@ -475,7 +475,7 @@ test("a Scene path is relative to the Project root, whatever the working directo
   await mkdir(join(root, "scenes"), { recursive: true });
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "game.ts"\nassets = "scenes"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:game.ts"\nassets = "scenes"\ncode = "src"\n',
   );
   await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
   await writeFile(

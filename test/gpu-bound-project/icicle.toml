@@ -1,3 +1,4 @@
 format = "icicle.project@2"
-game = "src/game-loop.ts"
+game = "icicle.script:bp3a776es8"
 assets = "assets"
+code = "src"

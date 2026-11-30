@@ -166,6 +166,7 @@ function makeBakedSource(
   const manifest = { format, assets: assetMap, chunks: chunkMap, ids: {} };
   return bakedAssetSource(
     id,
+    "",
     async (file) => {
       const bytes = blobs.get(file);
       if (!bytes) throw new Error(`Missing baked blob "${file}".`);

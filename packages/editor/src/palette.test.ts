@@ -160,6 +160,7 @@ test("Ctrl+K opens the Palette below the header, its input 40 high and focused, 
   // The list starts below an input row 40 high.
   expect((await node("shell/palette/box/list"))?.rect.y).toBe(size.header + 8 + 40);
   expect((await node("shell/palette/box/input/field"))?.states).toContain("focused");
+  await input(type("settings"));
   const row = await node("shell/palette/box/list/settings.open");
   expect(row).toMatchObject({ role: "listitem", name: "Edit: Settings" });
   expect(row?.rect.height).toBe(28);
@@ -392,7 +393,7 @@ test("the default Keymap puts no two commands that can both run at once on one S
 
 test("a command's row in the Palette has its description as its Tooltip", async () => {
   const { input, node } = await sizedEditor();
-  await input(ctrlK);
+  await input(ctrlK, type("settings"));
   expect((await node("shell/palette/box/list/settings.open"))?.tooltip).toMatchObject({
     title: "Edit: Settings",
     description: expect.any(String),
@@ -403,7 +404,7 @@ test("a command's row in the Palette has its description as its Tooltip", async 
 async function paletteOn(query: string) {
   const text = 'id = "ather1aaaa"\nformat = "icicle.scene@1"\nentities = []\n';
   const p = await projectEditor({}, {}, 1600, {
-    assets: { "notes.txt": "notes", "scenes/other.scene.toml": text },
+    assets: { "assets/notes.txt": "notes", "assets/scenes/other.scene.toml": text },
   });
   await p.frames(4);
   await p.run("palette.open", { query });
@@ -426,11 +427,13 @@ test("in the Palette # lists the Project's Assets by path; Enter shows one in it
   await p.frames(2);
   expect((await p.names())[0]).toBe("notes, File");
   await p.enter();
-  await expect.poll(async () => (await p.state()).assetSelection).toEqual(["notes.txt"]);
+  await expect.poll(async () => (await p.state()).assetSelection).toEqual(["assets/notes.txt"]);
   await p.run("palette.open", { query: "# other" });
   await p.frames(2);
   await p.enter();
-  await expect.poll(async () => (await p.state()).scene?.path).toBe("scenes/other.scene.toml");
+  await expect
+    .poll(async () => (await p.state()).scene?.path)
+    .toBe("assets/scenes/other.scene.toml");
 });
 
 test("in the Palette @ lists the Scene's Entities by name, and Enter selects one", async () => {

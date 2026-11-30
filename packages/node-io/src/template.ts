@@ -30,7 +30,7 @@ const standaloneTsconfig = `${JSON.stringify(
 /** Files a Project Template has that a monorepo example leaves to its repository. */
 const standaloneFiles: Readonly<Record<string, string>> = {
   ".gitattributes":
-    "# Two branches that each add Import Settings conflict instead of merging to two ids in one file.\n*.import.toml -merge\n",
+    "# Two branches that each give a file its id conflict instead of merging to two ids in one file.\n*.import.toml -merge\n*.uid -merge\n",
   ".gitignore": ".icicle/\ndist/\nnode_modules/\n",
   "tsconfig.json": standaloneTsconfig,
 };

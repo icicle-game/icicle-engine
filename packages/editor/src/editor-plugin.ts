@@ -66,6 +66,7 @@ import { mainMenu } from "./menus/main-menu.ts";
 import { createMenus } from "./menus/menu.ts";
 import { createPalette, PALETTE_LIST } from "./palette/palette.ts";
 import { EDITED_APP, PANELS, type Panel, type PanelId } from "./panels.ts";
+import { baseName } from "./paths.ts";
 import { createPlay, PLAY_APP } from "./play.ts";
 import type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferences.ts";
 import { createProjects, type OpenedProject, type ProjectSession } from "./project.ts";
@@ -951,6 +952,7 @@ export function editorPlugin({
       rebuild();
     },
     can: (method) => hostCan.has(method),
+    projectName: () => (opened?.path === undefined ? undefined : baseName(opened.path)),
     importFiles: (paths, folder) => drops.importFiles(paths, folder),
     store: projectAssets,
   });

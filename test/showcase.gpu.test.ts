@@ -163,7 +163,7 @@ test("6. a served Edit App spawns a probe, renders, picks it and undoes it back 
   const before = await rpc("world.hash");
 
   // Halfway along the Camera's line of sight to (0, 0.8, 0), so it covers the middle pixel.
-  const mesh = "icicle.mesh:models/props.glb#mesh/Box";
+  const mesh = "icicle.mesh:assets/models/props.glb#mesh/Box";
   const probe = await rpc("world.spawn_entity", {
     sceneId: "probe",
     components: {

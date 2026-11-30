@@ -10,6 +10,7 @@ import {
   type Optional,
   openProject as openProjectFiles,
   type ProjectInfo,
+  projectDirs,
   readScene,
   type Scene,
   type Send,
@@ -27,6 +28,7 @@ import type {
   PageToPort,
   PageToWorker,
   PortToPage,
+  ProjectDirs,
   WorkerToPage,
 } from "./worker-protocol.ts";
 
@@ -137,11 +139,11 @@ interface Mounted {
   readonly inspect: boolean;
   readonly mode: AppMode;
   /** The URL the App Worker imports the Game from. */
-  readonly url: string;
+  url: string;
   /** The Game as `host.apps` names it. */
-  readonly game: string;
-  /** The Project's asset root, for an App the Host created. */
-  readonly assets: Optional<string>;
+  game: string;
+  /** The Project's directories, for an App the Host created. */
+  readonly dirs: Optional<ProjectDirs>;
   readonly workers: Optional<number>;
   /** As asked for, an address's module absolute; a rebuild may change it. */
   executor: Optional<Executor>;
@@ -197,10 +199,12 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   /** Each canvas an App Worker has taken over, and the copy that later took its place on the page. */
   const replacedBy = new WeakMap<HTMLCanvasElement, Optional<HTMLCanvasElement>>();
   let project: Optional<{
-    readonly opened: OpenedProject;
+    opened: OpenedProject;
     readonly options: ProjectOptions;
     /** The text of the Project's file at a path from its root. */
     readonly read: (path: string) => Promise<string>;
+    /** Opens it anew, as its Game may have moved. */
+    readonly open: () => Promise<OpenedProject>;
   }>;
   /** The Relay's own client of each App, and of the Host alone under ""; read-only when the Relay is. */
   const relayClients = new Map<string, { readonly readOnly: boolean; readonly send: Send }>();
@@ -249,14 +253,14 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     rebuildTimer = schedule(() => {
       if (seq !== gameChangedSeq) return;
       for (const [appId, app] of apps) {
-        if (app.mode === "edit" && app.game === project?.opened.manifest.game) {
+        if (app.mode === "edit" && app.dirs !== undefined) {
           rebuild(appId).catch(() => {});
         }
       }
     }, 200);
   });
 
-  // The dev server saw files under the Project's asset root change: every App Worker hears of them.
+  // The dev server saw files in the Project's directories change: every App Worker hears of them.
   hot?.on("icicle:files-changed", ({ paths }: { paths: string[] }) => {
     for (const app of apps.values()) {
       app.worker.postMessage({ kind: "files-changed", paths });
@@ -319,17 +323,17 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
    * Opens the Project the dev server serves: reads its Project Manifest, and makes this page its
    * Host, where `host.create_app` builds Apps from its Game module and a change to the Game's code
    * rebuilds its Edit Apps. A Project with `baked/manifest.json`, as `icicle bake` writes it, loads
-   * its Assets from `baked/` instead of its asset root.
+   * its Assets from `baked/` instead of its directories.
    */
   async function openProject(options: ProjectOptions = {}): Promise<ProjectInfo> {
     const root = new URL(options.root ?? "/", env.baseUrl);
     const read = async (path: string) =>
       new TextDecoder().decode(await fetchFile(new URL(path, root), path, undefined, env.fetch));
     const ids = async () => (await askServer({ op: "ids" })).ids ?? [];
-    const opened = await openProjectFiles(root.href, read, { ids });
-    project = { opened, options, read };
+    const open = () => openProjectFiles(root.href, read, { ids });
+    project = { opened: await open(), options, read, open };
     announce();
-    return opened.info();
+    return project.opened.info();
   }
 
   /**
@@ -403,7 +407,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       inspect: boolean;
       mode: AppMode;
       paused: boolean;
-      assets?: string;
+      dirs?: ProjectDirs;
       workers?: number;
       executor?: Executor;
       canvas?: HTMLCanvasElement;
@@ -442,7 +446,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
           ...start,
           ...(project?.opened.baked && { baked: true }),
           // Files get ids from the Apps that edit them, or from the one App a page runs.
-          ...(options.assets !== undefined &&
+          ...(options.dirs !== undefined &&
             (options.mode === "edit" || apps.size === 0) &&
             !project?.opened.baked && { assignIds: true }),
           ...(offscreen !== undefined && { canvas: offscreen }),
@@ -587,11 +591,11 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     }: MountOptions,
     {
       scene,
-      assets,
+      dirs,
       createCanvas,
     }: {
       scene?: Optional<Scene>;
-      assets?: string;
+      dirs?: ProjectDirs;
       createCanvas?: () => Optional<HTMLCanvasElement>;
     } = {},
   ): Promise<MountedApp> {
@@ -616,7 +620,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         inspect,
         mode,
         paused,
-        ...(assets !== undefined && { assets }),
+        ...(dirs !== undefined && { dirs }),
         ...(workers !== undefined && { workers }),
         ...(executor !== undefined && { executor }),
         ...(canvas && { canvas }),
@@ -641,7 +645,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       mode,
       url,
       game,
-      assets,
+      dirs,
       workers,
       executor,
       kind,
@@ -796,16 +800,20 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     try {
       const { scene } = await clientOf(old).call("scene.save");
       if (!isCurrent()) throw new Error("it changed meanwhile");
-      const { mode, paused, assets, workers } = app;
+      const { mode, paused, dirs, workers } = app;
       const asked =
         executor === undefined
           ? app.executor
           : absolute(executor, project?.opened.root ?? env.baseUrl);
-      const { worker, kind, instance } = await startWorker(app.url, {
+      // The Game of an App the Host created may have moved.
+      const opened = dirs === undefined ? undefined : await reopened();
+      const game = (await opened?.game()) ?? app.game;
+      const url = opened ? String(new URL(game, opened.root)) : app.url;
+      const { worker, kind, instance } = await startWorker(url, {
         inspect: true,
         mode,
         paused,
-        ...(assets !== undefined && { assets }),
+        ...(dirs !== undefined && { dirs }),
         ...(workers !== undefined && { workers }),
         ...(asked !== undefined && { executor: asked }),
         ...(canvas && { canvas }),
@@ -818,7 +826,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         stopWorker(worker);
         throw e;
       }
-      app.worker = worker;
+      Object.assign(app, { worker, url, game });
       app.executor = asked;
       app.kind = kind;
       app.generation++;
@@ -858,6 +866,14 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       hint: "Call openProject on the page first.",
     });
 
+  /** The Project as it is now. */
+  async function reopened(): Promise<OpenedProject> {
+    const current = project;
+    if (!current) throw noProject();
+    current.opened = await current.open();
+    return current.opened;
+  }
+
   const methods = hostMethods({
     apps: listApps,
     project: () => {
@@ -866,7 +882,8 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     },
     async createApp({ appId, mode, scene, sceneFrom, paused = false, executor }) {
       if (!project) throw noProject();
-      const { opened, options, read } = project;
+      const { options, read } = project;
+      const opened = await reopened();
       const { root, manifest } = opened;
       const source = sceneFrom === undefined ? undefined : apps.get(sceneFrom);
       if (sceneFrom !== undefined && !source) throw unknownApp(sceneFrom, "sceneFrom");
@@ -875,10 +892,10 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         : scene === undefined
           ? undefined
           : await readScene(scene, () => read(opened.sceneFile(scene)));
-      const url = String(new URL(manifest.game, root));
+      const game = await opened.game();
       await mountAs(
-        url,
-        manifest.game,
+        String(new URL(game, root)),
+        game,
         {
           appId,
           inspect: true,
@@ -888,7 +905,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
         },
         {
           scene: loaded,
-          assets: manifest.assets,
+          dirs: projectDirs(manifest),
           createCanvas: () => options.canvas?.(appId, "main"),
         },
       );
@@ -975,7 +992,7 @@ function browserBridge(): PageBridge {
  * Opens the Project the dev server serves: reads its Project Manifest, and makes this page its
  * Host, where `host.create_app` builds Apps from its Game module and a change to the Game's code
  * rebuilds its Edit Apps. A Project with `baked/manifest.json`, as `icicle bake` writes it, loads
- * its Assets from `baked/` instead of its asset root.
+ * its Assets from `baked/` instead of its directories.
  */
 export function openProject(options?: ProjectOptions): Promise<ProjectInfo> {
   return browserBridge().openProject(options);

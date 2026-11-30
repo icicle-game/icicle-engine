@@ -191,7 +191,7 @@ const glyphIdFor = (name: string, size: number): number =>
   ) ?? 0;
 
 test("the generated Icon Names are the manifest's, in alphabetical order", () => {
-  expect(ICON_NAMES.length).toBe(134);
+  expect(ICON_NAMES.length).toBe(135);
   expect([...ICON_NAMES]).toEqual(Object.keys(manifest.icons).sort());
   expect(ICON_SIZES).toEqual([12, 14, 16, 20, 32]);
 });
@@ -199,7 +199,7 @@ test("the generated Icon Names are the manifest's, in alphabetical order", () =>
 test("exactly the SVGs the manifest uses are checked in, with the Lucide license", () => {
   expect(svgNames("lucide")).toEqual(sources("lucide"));
   expect(svgNames("custom")).toEqual(sources("custom"));
-  expect(sources("lucide")).toHaveLength(124);
+  expect(sources("lucide")).toHaveLength(125);
   const license = readFileSync(new URL("lucide/LICENSE", assetsUrl), "utf8");
   expect(license).toContain("ISC License");
   expect(readFileSync(new URL("../LICENSES/Lucide-ISC.txt", fontsUrl), "utf8")).toBe(license);

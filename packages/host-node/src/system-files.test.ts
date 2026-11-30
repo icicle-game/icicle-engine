@@ -40,6 +40,26 @@ test("on Linux a file shows selected through the FileManager1 portal, and its fo
   expect(folder.ran).toEqual([["xdg-open", "/p"]]);
 });
 
+test("code opens in the program the user named, else in Visual Studio Code, else as the system has it", async () => {
+  const named = recorder(() => ok());
+  await systemFiles("linux", named.launch, "zed").openCode("/p/src/a.ts", "/p");
+  expect(named.ran).toEqual([["zed", "/p/src/a.ts"]]);
+  const code = recorder(() => ok());
+  await systemFiles("linux", code.launch, "").openCode("/p/src/a.ts", "/p");
+  expect(code.ran).toEqual([["code", "/p", "/p/src/a.ts"]]);
+  const none = (platform: NodeJS.Platform) =>
+    recorder((command) => (command === "code" ? missing() : ok(platform)));
+  const linux = none("linux");
+  await systemFiles("linux", linux.launch, "").openCode("/p/src/a.ts", "/p");
+  expect(linux.ran.at(-1)).toEqual(["xdg-open", "/p/src/a.ts"]);
+  const mac = none("darwin");
+  await systemFiles("darwin", mac.launch, "").openCode("/p/src/a.ts", "/p");
+  expect(mac.ran.at(-1)).toEqual(["open", "-t", "/p/src/a.ts"]);
+  const win = recorder(() => ok());
+  await systemFiles("win32", win.launch, "").openCode("C:\\p\\a.js", "C:\\p");
+  expect(win.ran).toEqual([["rundll32.exe", "shell32.dll,OpenAs_RunDLL", "C:\\p\\a.js"]]);
+});
+
 test("on Windows Explorer selects a file and opens a folder; on macOS Finder does", async () => {
   // Explorer answers 1 even when it shows the file.
   const win = recorder(() => ({ code: 1, stdout: "" }));

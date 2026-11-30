@@ -14,7 +14,7 @@ import {
   withAssetId,
   withoutAssetId,
 } from "./asset-id.ts";
-import { type AssetIndex, createAssetIndex } from "./asset-index.ts";
+import { type AssetIndex, assetIdsSeenFile, createAssetIndex } from "./asset-index.ts";
 import { assetPath, parseAssetRef, splitName, withCanonicalRefs } from "./asset-ref.ts";
 import {
   createField,
@@ -28,6 +28,7 @@ import { createFeed } from "./feed.ts";
 import { createHasher, hash64 } from "./hash.ts";
 import { importCached, readCachedChunk, reimportToCache } from "./import-cache.ts";
 import {
+  assetIdSuffix,
   type Importer,
   ImporterKind,
   type ImportResult,
@@ -94,6 +95,11 @@ export interface AssetKind<T = unknown> {
    * namespace being its id's first part.
    */
   readonly extensions?: readonly string[];
+  /**
+   * Its files are code, not the engine's TOML: their endings are of any form, each has its Asset Id in
+   * `<file>.uid` beside it, and none is Baked Data.
+   */
+  readonly code?: true;
   /** How a tool shows its Assets. */
   readonly look?: AssetLook;
   /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
@@ -117,7 +123,8 @@ export interface AssetSource {
   list?(): Promise<string[]>;
   /**
    * The Asset Id of each file that has one, by its path relative to the prefix: the one at the start
-   * of a `.toml` file's text, that of an Import Settings file being its source file's. Without
+   * of a `.toml` file's text, that of an Import Settings file being its source file's and that of a
+   * `.uid` file that of the code beside it. Without
    * `watch`, each call tells of the files as they are then; with it, of those it has not told of since.
    */
   ids?(): Iterable<readonly [path: string, id: string]>;
@@ -183,7 +190,7 @@ function claimedExtensions(registry: Registry): {
   for (const { id, plugin, value } of kinds) {
     const [form, pattern] = endingForm(id);
     for (const ext of value.extensions ?? []) {
-      if (pattern.test(ext)) continue;
+      if (value.code || pattern.test(ext)) continue;
       issues.push({
         code: "asset/ending-form",
         kind: AssetKindKind.id,
@@ -313,9 +320,17 @@ export function* assetIdsIn<T>(
   }
 }
 
-/** The file whose Asset Id the text of the file `path` holds: an Import Settings file holds its source file's. */
+/** The endings of files that are another's: its Import Settings, and what holds its Asset Id. */
+export const sidecarSuffixes: readonly string[] = [importSettingsSuffix, assetIdSuffix];
+
+const sidecarSuffixOf = (path: string) => sidecarSuffixes.find((suffix) => path.endsWith(suffix));
+
+/** Whether the file at `path` is no Asset but belongs to the one whose path its own starts with. */
+export const isSidecar = (path: string): boolean => sidecarSuffixOf(path) !== undefined;
+
+/** The file whose Asset Id the text of the file `path` holds: one beside another holds that one's. */
 export const idFileOf = (path: string): string =>
-  path.endsWith(importSettingsSuffix) ? path.slice(0, -importSettingsSuffix.length) : path;
+  path.slice(0, path.length - (sidecarSuffixOf(path)?.length ?? 0));
 
 /** An Asset Source over files held in memory, by path relative to its prefix. */
 export function memoryAssetSource(
@@ -356,6 +371,8 @@ export function memoryAssetSource(
 /** What `icicle bake` writes beside its Baked Data files: the file of each Asset Path, `#` names included. */
 export interface AssetManifest {
   readonly format: "icicle.assetManifest@1";
+  /** The path from the Project root of the Game module that `vite build` made. */
+  readonly game?: Optional<string>;
   readonly assets: Readonly<Record<string, string>>;
   /** The Asset Id of each source file that has one, by its Asset Path. */
   readonly ids: Readonly<Record<string, string>>;
@@ -374,30 +391,40 @@ export function parseAssetManifest(text: string): AssetManifest {
 }
 
 /**
- * A baked Asset Source mounted at the root, serving what `icicle bake` wrote: `read` reads a file
+ * A baked Asset Source mounted at `prefix`, serving what `icicle bake` wrote: `read` reads a file
  * of that output by its name, and `manifest` gives its Asset Manifest, once it is first needed.
  */
 export function bakedAssetSource(
   id: string,
+  prefix: string,
   read: (file: string) => Promise<Uint8Array>,
   manifest: () => AssetManifest,
 ): DefinedAssetSource {
+  const own = (path: string) => path.startsWith(prefix);
   return defineAssetSource({
     id,
-    prefix: "",
+    prefix,
     baked: true,
     async read(path) {
       const { assets } = manifest();
-      if (!Object.hasOwn(assets, path)) throw new NotFoundError(`No Baked Data for "${path}".`);
-      return read(assets[path] as string);
+      const asset = prefix + path;
+      if (!Object.hasOwn(assets, asset)) throw new NotFoundError(`No Baked Data for "${asset}".`);
+      return read(assets[asset] as string);
     },
     async readChunk(path) {
       const { chunks = {} } = manifest();
-      if (!Object.hasOwn(chunks, path)) return undefined;
-      return read(chunks[path] as string);
+      const chunk = prefix + path;
+      if (!Object.hasOwn(chunks, chunk)) return undefined;
+      return read(chunks[chunk] as string);
     },
-    list: async () => Object.keys(manifest().assets).filter((p) => !p.includes("#")),
-    ids: () => Object.entries(manifest().ids),
+    list: async () =>
+      Object.keys(manifest().assets)
+        .filter((p) => own(p) && !p.includes("#"))
+        .map((p) => p.slice(prefix.length)),
+    ids: () =>
+      Object.entries(manifest().ids)
+        .filter(([p]) => own(p))
+        .map(([p, id]) => [p.slice(prefix.length), id] as const),
   });
 }
 
@@ -685,8 +712,8 @@ function claimOf<T extends AssetClaimant>(
   claimants: readonly T[],
   file: string,
 ): Optional<readonly [ending: string, claimant: T]> {
-  // Import Settings are no Asset of their own.
-  if (file.endsWith(importSettingsSuffix)) return undefined;
+  // Nor is a type declaration, which no module is made of, an Asset.
+  if (isSidecar(file) || /\.d\.[cm]?ts$/i.test(file)) return undefined;
   return claimants
     .flatMap((c) => (c.extensions ?? []).filter((e) => endsIn(file, e)).map((e) => [e, c] as const))
     .sort(([a], [b]) => b.length - a.length)[0];
@@ -698,7 +725,7 @@ export const assetClaimants = (registry: Registry): AssetClaimant[] => [
   ...enabledOf(registry, ImporterKind),
 ];
 
-/** The one of `claimants` claiming the file's longest ending; none claims an Import Settings file. */
+/** The one of `claimants` claiming the file's longest ending; none claims a file that belongs to another. */
 export const longestClaim = <T extends AssetClaimant>(
   claimants: readonly T[],
   file: string,
@@ -706,14 +733,15 @@ export const longestClaim = <T extends AssetClaimant>(
 
 /**
  * `path` up to its ending, and the ending: the longest one `claimants` claim, else from the last
- * dot of its name; an Import Settings file's starts with its source file's.
+ * dot of its name; that of a file that belongs to another starts with the other's.
  */
 export function splitEnding(
   claimants: readonly AssetClaimant[],
   path: string,
 ): [stem: string, ending: string] {
-  if (endsIn(path, importSettingsSuffix)) {
-    const at = path.length - importSettingsSuffix.length;
+  const sidecar = sidecarSuffixOf(path);
+  if (sidecar !== undefined && endsIn(path, sidecar)) {
+    const at = path.length - sidecar.length;
     const [stem, ending] = splitEnding(claimants, path.slice(0, at));
     return [stem, ending + path.slice(at)];
   }
@@ -756,6 +784,10 @@ export function authoredKindOf(registry: Registry, file: string): Optional<Asset
   return longestClaim(enabledOf(registry, AssetKindKind), file);
 }
 
+/** The file whose text holds the Asset Id of the file `path`, of the Asset Kind `kind` if one claims it. */
+export const idHolderOf = (path: string, kind: Optional<AssetKind>): string =>
+  kind ? (kind.code ? `${path}${assetIdSuffix}` : path) : `${path}${importSettingsSuffix}`;
+
 export function createAssets(
   registry: Registry,
   host: {
@@ -791,7 +823,7 @@ export function createAssets(
   const read = async (path: string): Promise<Uint8Array> => {
     const [file] = splitName(path);
     const source = mount(file);
-    if (!source) throw new Error(`No Asset Source mounts "${file}".`);
+    if (!source) throw new NotFoundError(`No Asset Source mounts "${file}".`);
     return source.read(file.slice(source.prefix.length));
   };
   const readFile = async (path: string): Promise<Uint8Array> => {
@@ -1150,7 +1182,7 @@ export function createAssets(
   };
   /** The Asset Id in the text of what holds the file's, as it is now. */
   const idNow = async (file: string): Promise<Optional<string>> => {
-    for (const path of [`${file}${importSettingsSuffix}`, file]) {
+    for (const path of [...sidecarSuffixes.map((suffix) => file + suffix), file]) {
       if (!mayHoldAssetId(path)) continue;
       const bytes = await read(path).catch(() => undefined);
       const id = bytes && assetIdOf(idText.decode(bytes));
@@ -1231,18 +1263,17 @@ export function createAssets(
   const lookAgain = async (file: string): Promise<void> => {
     if ((await idNow(file)) === index().heldBy(file)) return;
     if (!mount(file)?.watch) await refreshIds();
-    else await readIds([mayHoldAssetId(file) ? file : `${file}${importSettingsSuffix}`]);
+    else await readIds([mayHoldAssetId(file) ? file : idHolderOf(file, authoredKind(file))]);
   };
   const takesId = (path: string): boolean =>
     mount(path)?.ids !== undefined &&
     !path.startsWith("@") &&
-    !path.endsWith(importSettingsSuffix) &&
     !path.split("/").slice(0, -1).some(isPassedOver) &&
     (authoredKind(path) ?? claimant(path)) !== undefined;
   /** The file whose text holds the Asset Id of the file `path`; undefined for one that gets none. */
   const idHolder = (path: string): Optional<string> => {
     if (!takesId(path) || !mount(path)?.write) return undefined;
-    return authoredKind(path) ? path : `${path}${importSettingsSuffix}`;
+    return idHolderOf(path, authoredKind(path));
   };
   const listFiles = async (prefix: string): Promise<string[]> => {
     const lists = await Promise.all(
@@ -1261,13 +1292,12 @@ export function createAssets(
       source.write?.(path.slice(source.prefix.length), bytes),
     );
   };
-  const seenFile = ".icicle/cache/asset-ids.json";
   let seen: Optional<string>;
   /** Takes what the cache tells of where ids were last, once. */
   const recallIds = async (): Promise<void> => {
     if (seen !== undefined) return;
     index();
-    const bytes = await host.files?.read(seenFile).catch(() => undefined);
+    const bytes = await host.files?.read(assetIdsSeenFile).catch(() => undefined);
     seen = bytes ? new TextDecoder().decode(bytes) : "";
     scanned.recall(seen);
     followIds();
@@ -1330,8 +1360,8 @@ export function createAssets(
     if (text === seen || !host.files) return;
     seen = text;
     await host.files
-      .write(seenFile, utf8.encode(text))
-      .catch((e) => say(`"${seenFile}" could not be written: ${(e as Error).message}`));
+      .write(assetIdsSeenFile, utf8.encode(text))
+      .catch((e) => say(`"${assetIdsSeenFile}" could not be written: ${(e as Error).message}`));
   };
   let tending: Optional<ReturnType<typeof setTimeout>>;
   let disposed = false;
@@ -1597,7 +1627,7 @@ export function createAssets(
       /** The id the file had before its line was. */
       const lost = () => (create ? undefined : free(index().lostAt(owner)));
       if (!mayHoldAssetId(path)) {
-        // A source file's id is in its Import Settings, written first so it imports with them.
+        // Its id is in a file beside it, written first so a source file imports with its Import Settings.
         const written = [path];
         if (held === undefined && fresh && claimed !== undefined && claimed !== path) {
           const text = await read(claimed).then(

@@ -74,7 +74,7 @@ test("rootFs reads, writes, lists sorted forward-slash paths, moves, and removes
 test("rootFs stops pruning empty directories at pruneStop when provided", async () => {
   const root = await tempDir();
   const assets = join(root, "content", "assets");
-  const fs = rootFs(root, { pruneStop: () => assets });
+  const fs = rootFs(root, { pruneStop: () => [assets] });
 
   await fs.write("content/assets/models/a.png", new Uint8Array([1]));
   await fs.write("content/assets/models/b.png", new Uint8Array([2]));

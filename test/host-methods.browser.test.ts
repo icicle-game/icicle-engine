@@ -40,7 +40,9 @@ const edit = async (): Promise<HostApp> =>
 const hash = async () => (await call("edit", "world.hash")).hash as string;
 
 test("the page creates its Edit App from the Project Manifest's Game and start Scene", async () => {
-  expect(await call(undefined, "host.project")).toMatchObject({ game: "src/game-project.ts" });
+  expect(await call(undefined, "host.project")).toMatchObject({
+    gamePath: "src/game-project.ts",
+  });
   expect(await edit()).toMatchObject({
     mode: "edit",
     game: "src/game-project.ts",
@@ -84,43 +86,52 @@ test("the Play flow: scene.save to a Project path, then host.create_app on that 
 
 test("an App the Host creates reads and writes assets under the Project's asset root", async () => {
   expect(await call("edit", "asset.list")).toEqual({
-    files: [{ path: "scenes/main.scene.toml", id: expect.any(String), kind: "icicle.scene" }],
+    files: [
+      { path: "assets/scenes/main.scene.toml", id: expect.any(String), kind: "icicle.scene" },
+      { path: "src/game-project.ts", id: expect.any(String), kind: "icicle.script" },
+      { path: "src/game-project.ts.uid" },
+      { path: "src/version.ts", id: expect.any(String), kind: "icicle.script" },
+      { path: "src/version.ts.uid" },
+    ],
   });
-  await call("edit", "asset.write", { path: "notes/a.json", json: { n: 1 } });
-  expect(await call("edit", "asset.list", { prefix: "notes/" })).toEqual({
-    files: [{ path: "notes/a.json" }],
+  await call("edit", "asset.write", { path: "assets/notes/a.json", json: { n: 1 } });
+  expect(await call("edit", "asset.list", { prefix: "assets/notes/" })).toEqual({
+    files: [{ path: "assets/notes/a.json" }],
   });
   const written = await fetch(`${base}/assets/notes/a.json`);
   expect(await written.json()).toEqual({ n: 1 });
 });
 
 test("asset.move in an App the Host creates moves a file on disk through the dev server", async () => {
-  await call("edit", "asset.write", { path: "notes/b.json", json: { n: 2 } });
+  await call("edit", "asset.write", { path: "assets/notes/b.json", json: { n: 2 } });
   expect(
-    await call("edit", "asset.move", { from: "notes/b.json", to: "notes/moved/c.json" }),
+    await call("edit", "asset.move", {
+      from: "assets/notes/b.json",
+      to: "assets/notes/moved/c.json",
+    }),
   ).toEqual({
-    moved: [{ from: "notes/b.json", to: "notes/moved/c.json" }],
+    moved: [{ from: "assets/notes/b.json", to: "assets/notes/moved/c.json" }],
     rewritten: [],
     project: false,
     mentions: [],
   });
-  expect((await call("edit", "asset.list", { prefix: "notes/" })).files).toEqual([
-    { path: "notes/a.json" },
-    { path: "notes/moved/c.json" },
+  expect((await call("edit", "asset.list", { prefix: "assets/notes/" })).files).toEqual([
+    { path: "assets/notes/a.json" },
+    { path: "assets/notes/moved/c.json" },
   ]);
   expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
 });
 
 test("asset.delete in an App the Host creates deletes a file on disk through the dev server", async () => {
-  await call("edit", "asset.write", { path: "notes/d.json", json: { n: 3 } });
-  expect(await call("edit", "asset.delete", { path: "notes/d.json" })).toEqual({
-    deleted: ["notes/d.json"],
+  await call("edit", "asset.write", { path: "assets/notes/d.json", json: { n: 3 } });
+  expect(await call("edit", "asset.delete", { path: "assets/notes/d.json" })).toEqual({
+    deleted: ["assets/notes/d.json"],
     broken: [],
     mentions: [],
     reloaded: [],
   });
-  expect((await call("edit", "asset.list", { prefix: "notes/" })).files).not.toContainEqual({
-    path: "notes/d.json",
+  expect((await call("edit", "asset.list", { prefix: "assets/notes/" })).files).not.toContainEqual({
+    path: "assets/notes/d.json",
   });
 });
 
@@ -185,12 +196,12 @@ async function png(size: number): Promise<string> {
 }
 
 test("a PNG rewritten outside the page reloads the texture an App loaded from it", async () => {
-  const ref = "icicle.texture:watched.png";
+  const ref = "icicle.texture:assets/watched.png";
   await commands.relayWriteFile("relay-project", "assets/watched.png", await png(1), "base64");
   // Once the App has heard of the new file, a load reads it and no later report reloads it.
   await expect
     .poll(async () => (await call("edit", "asset.file_changes")).paths, { timeout: 30_000 })
-    .toContain("watched.png");
+    .toContain("assets/watched.png");
   await call("edit", "asset.load", { ref });
   await expect
     .poll(async () => (await call("edit", "asset.info", { ref })).state, { timeout: 30_000 })

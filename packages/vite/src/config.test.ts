@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer, resolveConfig } from "vite";
+import { build, createServer, resolveConfig } from "vite";
 import { expect, test, vi } from "vitest";
 import { icicle } from "./index.ts";
 
@@ -35,6 +35,40 @@ test.each([
   await resolveConfig(config, "serve");
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/icicle\.toml" is not valid/));
   warn.mockRestore();
+  await rm(project, { recursive: true });
+});
+
+test("a build finds the Game by its Asset Id and tells in its Asset Manifest which chunk it is", async () => {
+  const project = await mkdtemp(join(tmpdir(), "icicle-build-"));
+  const files = {
+    "icicle.toml": `format = "icicle.project@2"\ngame = "icicle.script:gaama1aaaa"\nassets = "assets"\ncode = "src"\n`,
+    "index.html": '<script type="module" src="/page.js"></script>\n',
+    "page.js": "console.log(1);\n",
+    "src/app/main.ts": 'import { name } from "../lib.ts";\nexport default { name };\n',
+    "src/app/main.ts.uid": 'id = "gaama1aaaa"\n',
+    "src/lib.ts": 'export const name = "the-game";\n',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(project, path, ".."), { recursive: true });
+    await writeFile(join(project, path), text);
+  }
+  const config = {
+    root: project,
+    configFile: false as const,
+    logLevel: "silent" as const,
+    plugins: [icicle()],
+  };
+  await build(config);
+  const { game, ...rest } = JSON.parse(
+    await readFile(join(project, "dist/baked/manifest.json"), "utf8"),
+  );
+  expect(rest).toEqual({ format: "icicle.assetManifest@1", assets: {}, ids: {} });
+  expect(await readFile(join(project, "dist", game), "utf8")).toContain("the-game");
+
+  await rm(join(project, "src/app/main.ts.uid"));
+  await expect(build(config)).rejects.toThrow(
+    'The Game "icicle.script:gaama1aaaa" of icicle.toml names no file.',
+  );
   await rm(project, { recursive: true });
 });
 

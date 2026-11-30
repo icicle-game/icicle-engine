@@ -77,10 +77,10 @@ function within(root: string, path: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-/** Removes `dir` and each empty parent up to, and not including, `stop`; never leaves `stop`. */
-async function pruneEmpty(stop: string, dir: string): Promise<void> {
-  const top = resolve(stop);
-  for (let d = dir; d !== top && within(top, d); d = dirname(d)) {
+/** Removes `dir` and each empty parent up to, and not including, the one of `stops` it is in. */
+async function pruneEmpty(stops: readonly string[], dir: string): Promise<void> {
+  const top = stops.map((stop) => resolve(stop)).find((stop) => within(stop, dir));
+  for (let d = dir; top !== undefined && d !== top; d = dirname(d)) {
     const removed = await rmdir(d).then(
       () => true,
       () => false,
@@ -90,12 +90,16 @@ async function pruneEmpty(stop: string, dir: string): Promise<void> {
 }
 
 /**
- * Finds the Asset Ids of the files under `root`, as an Asset Source's `ids` gives them. Each call
+ * Finds the Asset Ids of the files in the directories `dirs` of `root`, all of it by default, by
+ * their path from `root`, as an Asset Source's `ids` gives them. Each call
  * looks at every file, but reads only the starts of those that changed since the last one; it passes
  * over dot directories and `node_modules`.
  */
-export function assetIdScanner(root: string): () => (readonly [path: string, id: string])[] {
-  /** The start of each `.toml` file, as of its change time and size. */
+export function assetIdScanner(
+  root: string,
+  dirs: readonly string[] = [""],
+): () => (readonly [path: string, id: string])[] {
+  /** The start of each file that may hold an id, as of its change time and size. */
   let heads = new Map<string, { readonly stamp: string; readonly text: string }>();
   const head = (path: string): string => {
     const fd = openSync(join(root, path), "r");
@@ -136,7 +140,7 @@ export function assetIdScanner(root: string): () => (readonly [path: string, id:
         }
       }
     };
-    walk("");
+    for (const dir of dirs) walk(dir === "" ? "" : `${dir}/`);
     heads = found;
     return [...assetIdsIn(found, ({ text }) => text)];
   };
@@ -151,8 +155,8 @@ const readdirNamed = (dir: string) =>
 export interface RootFsOptions {
   /** Name for the root directory used in out-of-root error messages; `"root"` by default. */
   readonly label?: string;
-  /** Directory up to which `move` and `remove` prune empty parents; `root` by default. */
-  readonly pruneStop?: () => string;
+  /** Directories up to which `move` and `remove` prune empty parents; `root` by default. */
+  readonly pruneStop?: () => readonly string[];
 }
 
 export interface RootFs {
@@ -165,13 +169,14 @@ export interface RootFs {
 
 /**
  * Root-confined filesystem operations under `root`: rejects path traversal and symlink escapes,
- * writes atomically via `writeWhole`, sorts `list` results with forward slashes, and prunes empty
- * directories left by `move` and `remove`.
+ * writes atomically via `writeWhole`, sorts `list` results with forward slashes, leaving out those in
+ * dot directories and `node_modules` below the directory listed, and prunes empty directories left by
+ * `move` and `remove`.
  */
 export function rootFs(root: string, options: RootFsOptions = {}): RootFs {
   const top = resolve(root);
   const label = options.label ?? "root";
-  const stop = options.pruneStop ?? (() => top);
+  const stop = options.pruneStop ?? (() => [top]);
 
   const inside = async (path: string): Promise<string> => {
     const target = resolve(top, path);
@@ -212,10 +217,16 @@ export function rootFs(root: string, options: RootFsOptions = {}): RootFs {
       if (real === undefined) return [];
       const realRoot = await realpath(top).catch(() => undefined);
       if (realRoot === undefined || (real !== realRoot && !within(realRoot, real))) throw outside;
-      return (await readdir(real, { recursive: true, withFileTypes: true }))
-        .filter((e) => e.isFile())
-        .map((e) => relative(real, join(e.parentPath, e.name)).split(sep).join("/"))
-        .sort();
+      const found: string[] = [];
+      const walk = async (under: string): Promise<void> => {
+        for (const entry of await readdir(join(real, under), { withFileTypes: true })) {
+          const path = `${under}${entry.name}`;
+          if (entry.isFile()) found.push(path);
+          else if (entry.isDirectory() && !isPassedOver(entry.name)) await walk(`${path}/`);
+        }
+      };
+      await walk("");
+      return found.sort();
     },
     async move(from, to) {
       const [source, target] = [await inside(from), await inside(to)];

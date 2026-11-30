@@ -106,6 +106,7 @@ export const commands = {
   sceneDiscardRecovery: "Discard Changes",
   requiresProject: "Requires an open project",
   requiresFileManager: "Requires a host that can show files in a file manager",
+  requiresCodeEditor: "Requires a host that can open a code editor",
   requiresFileDialog: "Requires a host with a file dialog",
   requiresChanges: "Requires unsaved changes",
   searchScenes: "Search scenes",

@@ -119,10 +119,10 @@ export interface ProjectEditor {
 }
 
 /**
- * The Project `/work/my-game` whose start Scene `scenes/main.scene.toml` holds the Entity `cube`, with
- * `scenes/other.scene.toml` empty; `main` edits it and an Editor App in a `width` x 900 window edits
+ * The Project `/work/my-game` whose start Scene `assets/scenes/main.scene.toml` holds the Entity `cube`, with
+ * `assets/scenes/other.scene.toml` empty; `main` edits it and an Editor App in a `width` x 900 window edits
  * `main`. The Host creates the App `play` from `main`'s World, driven by `playFrames`; `host`
- * answers Host Methods before it does, and the Editor App reaches itself as `editor`. `game` adds Plugins to `main` and files to its assets.
+ * answers Host Methods before it does, and the Editor App reaches itself as `editor`. `game` adds Plugins to `main` and files by Asset Path.
  */
 export async function projectEditor(
   options: Omit<EditorPluginOptions, "connect"> = {},
@@ -134,7 +134,11 @@ export async function projectEditor(
   } = {},
 ): Promise<ProjectEditor> {
   const files = memoryFiles();
-  const scenes = { "scenes/main.scene.toml": "", "scenes/other.scene.toml": "", ...game.assets };
+  const scenes = {
+    "assets/scenes/main.scene.toml": "",
+    "assets/scenes/other.scene.toml": "",
+    ...game.assets,
+  };
   /** The Game's own Plugins, which `main` and the Play App both run. */
   const gamePlugins = () => [
     ...(game.plugins ?? []),
@@ -162,9 +166,11 @@ export async function projectEditor(
   await mainClient.call("scene.save", { path: "assets/scenes/main.scene.toml" });
   const manifest = {
     format: "icicle.project@2" as const,
-    game: "src/game.ts",
+    game: "icicle.script:src/game.ts",
     assets: "assets",
-    startScene: "icicle.scene:scenes/main.scene.toml",
+    code: "src",
+    startScene: "icicle.scene:assets/scenes/main.scene.toml",
+    gamePath: "src/game.ts",
     startScenePath: "assets/scenes/main.scene.toml",
   };
   let play: Optional<App>;

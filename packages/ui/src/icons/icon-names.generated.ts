@@ -95,6 +95,7 @@ export const ICON_NAMES = [
   "select",
   "select-arrows",
   "settings",
+  "shader",
   "show-flags",
   "skeleton",
   "skip-back",
@@ -140,4 +141,4 @@ export const ICON_SIZES = [12, 14, 16, 20, 32] as const;
 export type IconSize = (typeof ICON_SIZES)[number];
 export const ICON_CODEPOINT_BASE = 0xf0000;
 export const ICON_SIZE_STRIDE = 0x1000;
-export const ICON_FONT_SHA256 = "0bd5aa2cf4548c5a5f244ca12fcf461ddaba7d621b5100fbd26d56b4553e6fcc";
+export const ICON_FONT_SHA256 = "15267632938481208f594fdd5dcabbed7f92aa7c3967522d068cc858afb7b8dd";

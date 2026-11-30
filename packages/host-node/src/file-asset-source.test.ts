@@ -11,7 +11,7 @@ const tempRoot = () => mkdtemp(join(tmpdir(), "icicle-assets-"));
 test("reads and writes files under its root", async () => {
   const root = await tempRoot();
   await writeFile(join(root, "a.txt"), "hello");
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   expect(source.prefix).toBe("");
   expect(new TextDecoder().decode(await source.read("a.txt"))).toBe("hello");
 
@@ -21,13 +21,15 @@ test("reads and writes files under its root", async () => {
 });
 
 test("does not watch its files, so a Headless run reloads nothing on its own", async () => {
-  expect(fileAssetSource("game.files", await tempRoot()).watch).toBeUndefined();
+  expect(
+    fileAssetSource({ id: "game.files", prefix: "", root: await tempRoot() }).watch,
+  ).toBeUndefined();
 });
 
 test("a missing file fails to read with a NotFoundError; one that cannot be read fails otherwise", async () => {
   const root = await tempRoot();
   await mkdir(join(root, "dir"));
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   const missing = await source.read("dir/missing.png").catch((e: unknown) => e);
   expect(missing).toBeInstanceOf(NotFoundError);
   expect(missing).toMatchObject({ message: 'No file "dir/missing.png".' });
@@ -38,7 +40,7 @@ test("a missing file fails to read with a NotFoundError; one that cannot be read
 
 test("writes of one file at once leave one of them whole, never a mix, and no other file", async () => {
   const root = await tempRoot();
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   const long = new Uint8Array(4 << 20).fill(97);
   const short = new Uint8Array(1 << 20).fill(98);
   for (let i = 0; i < 4; i++) {
@@ -51,7 +53,7 @@ test("writes of one file at once leave one of them whole, never a mix, and no ot
 
 test("lists every file under its root sorted by forward-slash path", async () => {
   const root = await tempRoot();
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   await source.write?.("z.txt", new Uint8Array());
   await source.write?.("a.txt", new Uint8Array());
   await source.write?.("dir/sub/b.png", new Uint8Array());
@@ -60,7 +62,7 @@ test("lists every file under its root sorted by forward-slash path", async () =>
 
 test("moves a file into new directories, removes the directories it leaves empty, and never replaces a file", async () => {
   const root = await tempRoot();
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   await source.write?.("models/kit/a.png", new Uint8Array([1]));
   await source.write?.("models/b.png", new Uint8Array([2]));
   await source.move?.("models/kit/a.png", "chars/new/a.png");
@@ -79,7 +81,7 @@ test("moves a file into new directories, removes the directories it leaves empty
 
 test("removes a file and the directories it leaves empty, but never its root", async () => {
   const root = await tempRoot();
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   await source.write?.("models/kit/a.png", new Uint8Array([1]));
   await source.write?.("models/b.png", new Uint8Array([2]));
   await source.remove?.("models/kit/a.png");
@@ -93,7 +95,7 @@ test("removes a file and the directories it leaves empty, but never its root", a
 test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
   "refuses %j, which is outside its root",
   async (path) => {
-    const source = fileAssetSource("game.files", await tempRoot());
+    const source = fileAssetSource({ id: "game.files", prefix: "", root: await tempRoot() });
     await expect(source.read(path)).rejects.toThrow(`"${path}" is outside the Asset Source root`);
     await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
     await expect(source.move?.(path, "a.txt")).rejects.toThrow("outside");
@@ -111,7 +113,7 @@ test("refuses a symlink inside its root that leads outside", async () => {
   await writeFile(join(outside, "secret.txt"), "keep");
   await symlink(outside, join(root, "link"));
 
-  const source = fileAssetSource("game.files", root);
+  const source = fileAssetSource({ id: "game.files", prefix: "", root: root });
   await expect(source.read("link/secret.txt")).rejects.toThrow("outside the Asset Source root");
   await expect(source.write?.("link/new.txt", new Uint8Array([1]))).rejects.toThrow("outside");
   await expect(source.remove?.("link/secret.txt")).rejects.toThrow("outside");

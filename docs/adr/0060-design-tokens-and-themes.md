@@ -94,7 +94,7 @@ ADR-0058 定了视觉语言的结构，色值只是默认主题。用户追加�
 | `gizmo.hover` | 等于 `viewport.active` | Gizmo 轴悬停与拖动中 |
 | `axis.x` / `axis.y` / `axis.z` | H 25 C 0.19 / H 140 C 0.18 / H 255 C 0.17，L 从暗 0.70 / 亮 0.55 出发 | 界面里的轴标签（向量字段、坐标指示），对 panel、control ≥ 3:1 |
 
-**资产类型色**：`assetType.scene` H 285、`mesh` 200、`material` 150、`texture` 330、`animation` 75、`audio` 30、`vfx` 110，C 0.10；L 错开，使正常、红色盲、绿色盲三种视觉下两两可辨（ADR-0069）：依上面的顺序，暗 0.66 / 0.72 / 0.84 / 0.60 / 0.78 / 0.72 / 0.60，亮 0.48 / 0.48 / 0.60 / 0.42 / 0.42 / 0.48 / 0.54。`assetType.other` 等于 `text.tertiary`。只用在两处：Asset Browser 图块与列表行的 3 px 色条，以及节点图（VFX Graph、Material）里的引脚与连线类型。**没有实体类型色**：Hierarchy 的类型图标一律单色（`text.secondary`），符合 ADR-0058 原则 2。
+**资产类型色**：`assetType.scene` H 285、`mesh` 200、`material` 150、`texture` 330、`animation` 75、`audio` 30、`vfx` 110、`script` 245，C 0.10；L 错开，使正常、红色盲、绿色盲三种视觉下两两可辨（ADR-0069）：依上面的顺序，暗 0.66 / 0.72 / 0.84 / 0.60 / 0.78 / 0.72 / 0.60 / 0.84，亮 0.48 / 0.48 / 0.60 / 0.42 / 0.42 / 0.48 / 0.54 / 0.60。`assetType.other` 等于 `text.tertiary`。只用在两处：Asset Browser 图块与列表行的 3 px 色条，以及节点图（VFX Graph、Material）里的引脚与连线类型。**没有实体类型色**：Hierarchy 的类型图标一律单色（`text.secondary`），符合 ADR-0058 原则 2。
 
 **阴影与遮罩**：`shadow.color` 暗色为黑，亮色为 `oklch(0.25, 2·base.chroma, base.hue)`；`scrim`（模态框背后）暗色为黑 alpha 0.50，亮色为 `N(0.20)` alpha 0.28。
 

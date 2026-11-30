@@ -53,8 +53,9 @@ const model: Importer<{ materials?: Optional<Record<string, string>> }> = {
 };
 
 const project = `format = "icicle.project@2"
-game = "src/main.ts"
+game = "icicle.script:src/main.ts"
 assets = "assets"
+code = "src"
 
 [settings]
 skin = "game.mat:models/hero.glb#material/Skin"

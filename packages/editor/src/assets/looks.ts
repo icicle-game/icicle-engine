@@ -25,6 +25,7 @@ const HUES: ReadonlySet<string> = new Set<AssetHue>([
   "animation",
   "audio",
   "vfx",
+  "script",
 ]);
 const ICONS: ReadonlySet<string> = new Set(ICON_NAMES);
 

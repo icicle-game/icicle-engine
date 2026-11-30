@@ -5,7 +5,7 @@ import type { AssetCatalogue } from "./catalogue.ts";
 
 /** A folder or a file the Assets Panel shows. */
 export interface AssetEntry {
-  /** Relative to the asset root, without a trailing `/`. */
+  /** From the Project root, without a trailing `/`. */
   readonly path: string;
   /** A file's without its ending, unless another of its folder has that name and is of that type. */
   readonly name: string;

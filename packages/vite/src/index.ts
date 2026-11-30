@@ -2,9 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
+  type AssetManifest,
   NotFoundError,
   type Optional,
   type ProjectManifest,
+  projectDirs,
+  projectFile,
   projectManifestFile,
   projectManifestOf,
   projectText,
@@ -98,13 +101,27 @@ function tsconfigProblem(root: string): Optional<string> {
   return undefined;
 }
 
-/** The asset root of the Project at `root`, or `root` itself without a valid Project Manifest. */
-const assetRoot = (root: string): string => resolve(root, servedManifestOf(root)?.assets ?? "");
+/** The directories of the Project at `root` its Assets are in; none without a valid Project Manifest. */
+function dirsOf(root: string): readonly string[] {
+  const manifest = servedManifestOf(root);
+  return manifest ? projectDirs(manifest) : [];
+}
 
-/** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
-function gameOf(root: string, building = false): Optional<string> {
-  const manifest = building ? manifestOf(root) : servedManifestOf(root);
-  return manifest && normalizePath(resolve(root, manifest.game));
+/** The id scanner of the directories `dirs` of each Project `root`. */
+const scanners = new Map<string, ReturnType<typeof assetIdScanner>>();
+
+/** The Asset Ids of the files in the directories `dirs` of `root`. */
+function idsIn(root: string, dirs: readonly string[]): (readonly [path: string, id: string])[] {
+  const key = [root, ...dirs].join("\n");
+  const scan = scanners.get(key) ?? assetIdScanner(root, dirs);
+  scanners.set(key, scan);
+  return scan();
+}
+
+/** The Game module of the Project at `root`, or nothing without a valid Project Manifest or when no file is it. */
+function gameOf(root: string, manifest: Optional<ProjectManifest>): Optional<string> {
+  const path = manifest && projectFile(manifest.game, idsIn(root, projectDirs(manifest)));
+  return path === undefined ? undefined : normalizePath(resolve(root, path));
 }
 
 /** Whether `game` is among the modules or what imports them, directly or not. */
@@ -144,7 +161,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     enforce: "pre",
     config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
       building = command === "build";
-      const game = gameOf(resolve(root), building);
+      const at = resolve(root);
+      const game = gameOf(at, building ? manifestOf(at) : servedManifestOf(at));
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
         // dependencies this one serves. Not node_modules: a Project without dependencies has none.
@@ -177,7 +195,10 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     buildStart() {
       const manifest = building ? manifestOf(root) : undefined;
       if (!manifest) return;
-      const id = resolve(root, manifest.game);
+      const id = gameOf(root, manifest);
+      if (id === undefined) {
+        throw new Error(`The Game "${manifest.game}" of ${projectManifestFile} names no file.`);
+      }
       const game = this.emitFile({ type: "chunk", id, preserveSignature: "allow-extension" });
       project = { manifest, game };
     },
@@ -191,17 +212,25 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     },
     generateBundle() {
       if (!project) return;
-      // The page finds the Game at run time by the Project Manifest's path; `icicle bake` adds the Assets.
       const { manifest, game } = project;
+      const source = projectText(manifest);
+      this.emitFile({ type: "asset", fileName: projectManifestFile, source });
+      // The page finds the Game at run time by what this says; `icicle bake` adds the Assets.
+      const assets: AssetManifest = {
+        format: "icicle.assetManifest@1",
+        game: this.getFileName(game),
+        assets: {},
+        ids: {},
+      };
       this.emitFile({
         type: "asset",
-        fileName: projectManifestFile,
-        source: projectText({ ...manifest, game: this.getFileName(game) }),
+        fileName: "baked/manifest.json",
+        source: `${JSON.stringify(assets, null, 2)}\n`,
       });
     },
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
-      const game = gameOf(server.config.root);
+      const game = gameOf(server.config.root, servedManifestOf(server.config.root));
       if (game === undefined || !imports(game, modules)) return;
       // App Workers load the Game anew on a rebuild, so they must get the changed code.
       const invalidated = new Set<EnvironmentModuleNode>();
@@ -260,14 +289,11 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         pending.get(reply.id)?.done(reply);
         pending.delete(reply.id);
       });
-      const files = rootFs(root, { label: "Project root", pruneStop: () => assetRoot(root) });
+      const files = rootFs(root, {
+        label: "Project root",
+        pruneStop: () => [...dirsOf(root), ""].map((dir) => join(root, dir)),
+      });
 
-      const scanners = new Map<string, ReturnType<typeof assetIdScanner>>();
-      const scanIds = (dir: string) => {
-        const scan = scanners.get(dir) ?? assetIdScanner(dir);
-        scanners.set(dir, scan);
-        return scan();
-      };
       server.ws.on("icicle:file", async (request: FileRequest, page: PageClient) => {
         try {
           if (request.op === "list") {
@@ -275,7 +301,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
             return;
           }
           if (request.op === "ids") {
-            const ids = scanIds(assetRoot(root));
+            const ids = idsIn(root, dirsOf(root));
             page.send("icicle:file", { id: request.id, ids, ...(readOnly && { readOnly }) });
             return;
           }
@@ -357,17 +383,16 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
 }
 
 /**
- * Sends pages `icicle:files-changed {paths}` for the files added, changed or removed under the
- * Project's asset root, relative to the Project root, gathered until none changes for 50 ms.
+ * Sends pages `icicle:files-changed {paths}` for the files added, changed or removed in the
+ * Project's directories, by path from its root, gathered until none changes for 50 ms.
  */
 function tellFilesChanged(server: ViteDevServer): void {
   const root = server.config.root;
   let changed = new Set<string>();
   let timer: Optional<ReturnType<typeof setTimeout>>;
   const flush = () => {
-    const manifest = servedManifestOf(root);
-    const assets = manifest && normalizePath(relative(root, resolve(root, manifest.assets)));
-    const paths = [...changed].filter((p) => assets !== undefined && p.startsWith(`${assets}/`));
+    const dirs = dirsOf(root);
+    const paths = [...changed].filter((p) => dirs.some((dir) => p.startsWith(`${dir}/`)));
     changed = new Set();
     if (paths.length > 0) server.ws.send("icicle:files-changed", { paths });
   };

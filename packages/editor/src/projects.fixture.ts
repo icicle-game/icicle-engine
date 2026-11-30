@@ -177,9 +177,11 @@ export async function projectsEditor(
   };
   const manifest = {
     format: "icicle.project@2",
-    game: "src/game.ts",
+    game: "icicle.script:src/game.ts",
     assets: "assets",
-    startScene: "icicle.scene:scenes/main.scene.toml",
+    code: "src",
+    startScene: "icicle.scene:assets/scenes/main.scene.toml",
+    gamePath: "src/game.ts",
     startScenePath: "assets/scenes/main.scene.toml",
   };
   const answers: Record<string, (params: JsonObject) => unknown> = {

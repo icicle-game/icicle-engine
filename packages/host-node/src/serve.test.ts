@@ -231,7 +231,8 @@ async function project(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "icicle-serve-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
-  const manifest = 'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n';
+  const manifest =
+    'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n';
   await writeFile(join(root, "icicle.toml"), manifest);
   return root;
 }
@@ -489,7 +490,10 @@ test("serveInProcess dispatches Inspection and Host Methods directly without std
   expect(await client.call("host.apps")).toMatchObject([
     { appId: "main", mode: "play", game: "game.js", instance, status: "paused" },
   ]);
-  expect(await client.call("host.project")).toMatchObject({ game: "game.js", assets: "assets" });
+  expect(await client.call("host.project")).toMatchObject({
+    gamePath: "game.js",
+    assets: "assets",
+  });
   expect(await client.call("app.step", { frames: 2, dt: 0.25 })).toEqual({ frame: 2, time: 0.5 });
 });
 

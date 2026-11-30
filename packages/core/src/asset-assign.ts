@@ -2,7 +2,7 @@ import type { Optional } from "@icicle-engine/types";
 import { assetIdOf, derivedAssetId, newAssetId, withAssetId } from "./asset-id.ts";
 import type { AssetIndex } from "./asset-index.ts";
 import { refParts, rewriteStrings } from "./asset-ref.ts";
-import { importSettingsSuffix } from "./protocol-client.ts";
+import { assetIdSuffix, importSettingsSuffix } from "./protocol-client.ts";
 import { parseToml } from "./toml.ts";
 
 export interface AssignIdsOptions {
@@ -209,8 +209,9 @@ export async function assignIds(
   }
 
   for (const path of files) {
-    if (!path.endsWith(importSettingsSuffix) || only) continue;
-    const source = path.slice(0, -importSettingsSuffix.length);
+    const suffix = [importSettingsSuffix, assetIdSuffix].find((s) => path.endsWith(s));
+    if (suffix === undefined || only) continue;
+    const source = path.slice(0, -suffix.length);
     if (listed.has(source)) continue;
     tell(
       path,

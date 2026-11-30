@@ -103,6 +103,7 @@ export const commands = {
   sceneDiscardRecovery: "丢弃改动",
   requiresProject: "需要先打开项目",
   requiresFileManager: "需要能在文件管理器中显示文件的宿主",
+  requiresCodeEditor: "需要能打开代码编辑器的宿主",
   requiresFileDialog: "需要有文件对话框的宿主",
   requiresChanges: "需要先有未保存的改动",
   searchScenes: "搜索场景",

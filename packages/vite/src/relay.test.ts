@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,7 +133,8 @@ test("the Relay routes a request to the App named in the path, or else the lates
 });
 
 /** The Project Manifest of a Project whose Game is `src/game.ts`. */
-const manifest = 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n';
+const manifest =
+  'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n';
 
 test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
   expect((await rpc("/__icicle/rpc")).status).toBe(404);
@@ -176,7 +186,31 @@ test("a change to code the Project's Game module imports reaches pages as icicle
   expect((await fetch(`${base}/src/other.ts`)).ok).toBe(true);
   await writeFile(join(root, "src", "n.ts"), "export const n = 2;\n");
   expect(await p.next("icicle:game-changed")).toEqual({ file: "src/n.ts" });
-  expect(p.inbox.filter((m) => m.type !== "connected")).toEqual([]);
+  // Nor does it reload the page; it hears besides that the files changed, as those of any Asset do.
+  expect(
+    p.inbox.filter((m) => m.type !== "connected" && m.event !== "icicle:files-changed"),
+  ).toEqual([]);
+});
+
+test("the Game is followed by its Asset Id to where it was moved", async () => {
+  await mkdir(join(root, "src", "main"), { recursive: true });
+  await writeFile(
+    join(root, "icicle.toml"),
+    manifest.replace("icicle.script:src/game.ts", "icicle.script:gaama1aaaa"),
+  );
+  await writeFile(join(root, "src/game.ts"), "export default 1;\n");
+  await writeFile(join(root, "src/game.ts.uid"), 'id = "gaama1aaaa"\n');
+  const p = await page();
+  await rename(join(root, "src/game.ts.uid"), join(root, "src/main/game.ts.uid"));
+  await rename(join(root, "src/game.ts"), join(root, "src/main/game.ts"));
+  expect((await fetch(`${base}/src/main/game.ts`)).ok).toBe(true);
+  // The watcher may start late: write until it tells.
+  await expect
+    .poll(async () => {
+      await writeFile(join(root, "src/main/game.ts"), `export default ${Math.random()};\n`);
+      return p.inbox.some((m) => m.event === "icicle:game-changed");
+    })
+    .toBe(true);
 });
 
 test("an appId no page has announced gets -32001 with the known appIds", async () => {
@@ -274,10 +308,14 @@ test("a page lists the files under a directory of the Project root through the R
   }
 });
 
-test("a page gets the Asset Ids of the files under the Project's asset root through the Relay, and whether it may only read", async () => {
-  await write("icicle.toml", 'format = "icicle.project@2"\ngame = "g.ts"\nassets = "assets"\n');
+test("a page gets the Asset Ids of the files in the Project's directories through the Relay, and whether it may only read", async () => {
+  await write(
+    "icicle.toml",
+    'format = "icicle.project@2"\ngame = "icicle.script:gaaa1aaaaa"\nassets = "assets"\ncode = "src"\n',
+  );
   await write("assets/a.scene.toml", 'id = "aaaa1aaaaa"\n');
   await write("assets/m/hero.glb.import.toml", 'id = "hera1aaaaa"\n');
+  await write("src/g.ts.uid", 'id = "gaaa1aaaaa"\n');
   await write("other.scene.toml", 'id = "bbbb1aaaaa"\n');
   const ask = async () => {
     const p = await page();
@@ -285,8 +323,9 @@ test("a page gets the Asset Ids of the files under the Project's asset root thro
     return p.next("icicle:file");
   };
   const ids = [
-    ["a.scene.toml", "aaaa1aaaaa"],
-    ["m/hero.glb", "hera1aaaaa"],
+    ["assets/a.scene.toml", "aaaa1aaaaa"],
+    ["assets/m/hero.glb", "hera1aaaaa"],
+    ["src/g.ts", "gaaa1aaaaa"],
   ];
   expect(await ask()).toEqual({ id: 5, ids });
   await serve({ readOnly: true });
@@ -357,16 +396,19 @@ test("a page deletes a file under the Project root through the Relay, which remo
   });
 });
 
-test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
+test("deleting or moving away the last file in one of the Project's directories keeps the directory", async () => {
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "content/assets"\ncode = "src"\n',
   );
   await write("content/assets/models/a.png", "a");
   await write("content/assets/models/b.png", "b");
   expect(await remove("content/assets/models/a.png")).toEqual({ id: 4 });
   expect(await move("content/assets/models/b.png", "b.png")).toEqual({ id: 3 });
   expect(await readdir(join(root, "content", "assets"))).toEqual([]);
+  await write("src/a.ts", "a");
+  expect(await remove("src/a.ts")).toEqual({ id: 4 });
+  expect(await readdir(join(root, "src"))).toEqual([]);
 });
 
 test("a delete outside the Project root is refused and deletes nothing", async () => {
@@ -411,12 +453,13 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
   });
 });
 
-test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
+test("files changing in the Project's directories reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
   await writeFile(
     join(root, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./assets/"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
   );
   await mkdir(join(root, "assets", "tex"), { recursive: true });
+  await mkdir(join(root, "src"));
   await mkdir(join(root, ".icicle"), { recursive: true });
   await serve();
   const p = await page();
@@ -434,8 +477,9 @@ test("files changing under the Project's asset root reach pages as one icicle:fi
   await writeFile(join(root, "other.txt"), "x");
   await writeFile(join(root, "assets", "tex", "a.png"), "x");
   await writeFile(join(root, "assets", "b.png"), "x");
+  await writeFile(join(root, "src", "c.wesl"), "x");
   expect((await p.next("icicle:files-changed")).paths).toEqual(
-    expect.arrayContaining(["assets/tex/a.png", "assets/b.png"]),
+    expect.arrayContaining(["assets/tex/a.png", "assets/b.png", "src/c.wesl"]),
   );
   await rm(join(root, "assets", "b.png"));
   expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/b.png"] });

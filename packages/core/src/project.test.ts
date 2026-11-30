@@ -10,9 +10,10 @@ import {
 
 const manifest = {
   format: "icicle.project@2" as const,
-  game: "src/game.ts",
+  game: "icicle.script:src/game.ts",
   assets: "assets",
-  startScene: "icicle.scene:scenes/main.scene.toml",
+  code: "src",
+  startScene: "icicle.scene:assets/scenes/main.scene.toml",
   settings: { pixelsPerUnit: 100 },
 };
 
@@ -26,7 +27,22 @@ test.each([
   [{ ...manifest, format: "icicle.project@3" }, "format"],
   [{ ...manifest, game: undefined }, "game"],
   [{ ...manifest, assets: 3 }, "assets"],
-  [{ ...manifest, game: "/abs/game.ts" }, "game"],
+  [{ ...manifest, assets: "." }, "assets"],
+  [{ ...manifest, assets: "./assets" }, "assets"],
+  [{ ...manifest, assets: "assets/" }, "assets"],
+  [{ ...manifest, assets: "../assets" }, "assets"],
+  [{ ...manifest, assets: "@assets" }, "assets"],
+  [{ ...manifest, code: undefined }, "code"],
+  [{ ...manifest, code: "." }, "code"],
+  [{ ...manifest, code: "/src" }, "code"],
+  [{ ...manifest, code: "assets" }, "code"],
+  [{ ...manifest, code: "assets/src" }, "code"],
+  [{ ...manifest, code: "src", assets: "src/assets" }, "code"],
+  [{ ...manifest, game: "src/game.ts" }, "game"],
+  [{ ...manifest, game: "icicle.script:/abs/game.ts" }, "game"],
+  [{ ...manifest, game: "icicle.script:../game.ts" }, "game"],
+  [{ ...manifest, game: "icicle.script:src/game.toml" }, "game"],
+  [{ ...manifest, game: "icicle.scene:gaama1aaaa" }, "game"],
   [{ ...manifest, startScene: "assets/scenes/main.scene.toml" }, "startScene"],
   [{ ...manifest, startScene: "icicle.material:scenes/main.scene.toml" }, "startScene"],
   [{ ...manifest, startScene: "icicle.scene:models/hero.glb#scene" }, "startScene"],
@@ -48,9 +64,10 @@ test("a Project Manifest is written as canonical TOML and read back from it", ()
   expect(text).toBe(
     [
       'format = "icicle.project@2"',
-      'game = "src/game.ts"',
+      'game = "icicle.script:src/game.ts"',
       'assets = "assets"',
-      'startScene = "icicle.scene:scenes/main.scene.toml"',
+      'code = "src"',
+      'startScene = "icicle.scene:assets/scenes/main.scene.toml"',
       "",
       "[settings]",
       "pixelsPerUnit = 100",
@@ -84,36 +101,36 @@ const filesOf = (files: Record<string, string>) => async (path: string) => {
 const assetManifest = (assets: Record<string, string>, ids: Record<string, string> = {}) =>
   JSON.stringify({ format: "icicle.assetManifest@1", assets, ids });
 
-test("an opened Project that is not baked keeps its asset root and its Scene files", async () => {
+test("an opened Project that is not baked keeps its Scene files", async () => {
   const opened = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
-  expect(opened).toMatchObject({ root: "/p", manifest, assets: "assets", baked: false });
+  expect(opened).toMatchObject({ root: "/p", manifest, baked: false });
   expect(opened.sceneFile("assets/scenes/main.scene.toml")).toBe("assets/scenes/main.scene.toml");
 });
 
-test("a baked Project has baked/ for its asset root, and every Scene under its own asset root is the baked file", async () => {
+test("every Scene of a baked Project is the baked file", async () => {
   const files = {
-    "icicle.toml": projectText({ ...manifest, assets: "./game/assets/" }),
+    "icicle.toml": projectText({ ...manifest, assets: "game/assets" }),
     "baked/manifest.json": assetManifest({
-      "scenes/main.scene.toml": "aa.bin",
-      "scenes/other.scene.toml": "bb.bin",
+      "game/assets/scenes/main.scene.toml": "aa.bin",
+      "game/assets/scenes/other.scene.toml": "bb.bin",
     }),
   };
   const opened = await openProject("/p", filesOf(files));
-  expect(opened).toMatchObject({ assets: "baked", baked: true });
+  expect(opened).toMatchObject({ baked: true });
   expect(opened.sceneFile("game/assets/scenes/main.scene.toml")).toBe("baked/aa.bin");
   expect(opened.sceneFile("./game/x/../assets//scenes/other.scene.toml")).toBe("baked/bb.bin");
   for (const kept of [
     "game/assets/scenes/new.scene.toml",
     "scenes/main.scene.toml",
-    "game/assets/toString",
+    "toString",
     "../game/assets/scenes/main.scene.toml",
     "/game/assets/scenes/main.scene.toml",
   ]) {
     expect(opened.sceneFile(kept)).toBe(kept);
   }
-  // Its own asset root given instead, such as to bake it again.
+  // Its own directories given instead, such as to bake it again.
   const source = await openProject("/p", filesOf(files), { baked: false });
-  expect(source).toMatchObject({ assets: "./game/assets/", baked: false });
+  expect(source).toMatchObject({ baked: false });
   expect(source.sceneFile("game/assets/scenes/main.scene.toml")).toBe(
     "game/assets/scenes/main.scene.toml",
   );
@@ -124,24 +141,28 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
   const files = {
     "icicle.toml": projectText({ ...manifest, startScene: `icicle.scene:${id}` }),
   };
-  const ids = (held: [string, string][]) => (assets: string) =>
-    assets === "assets" ? held : Promise.reject(new Error(assets));
+  const ids = (held: [string, string][]) => (dirs: readonly string[]) =>
+    dirs.join() === "assets,src" ? held : Promise.reject(new Error(dirs.join()));
   const moved = await openProject("/p", filesOf(files), {
     ids: ids([
-      ["a.scene.toml", "a111111111"],
-      ["levels/one.scene.toml", id],
+      ["assets/a.scene.toml", "a111111111"],
+      ["assets/levels/one.scene.toml", id],
     ]),
   });
   expect(await moved.startScene()).toBe("assets/levels/one.scene.toml");
   expect(await moved.info()).toEqual({
     ...moved.manifest,
+    gamePath: "src/game.ts",
     startScenePath: "assets/levels/one.scene.toml",
   });
   const baked = await openProject(
     "/p",
     filesOf({
       ...files,
-      "baked/manifest.json": assetManifest({ "x.scene.toml": "aa.bin" }, { "x.scene.toml": id }),
+      "baked/manifest.json": assetManifest(
+        { "assets/x.scene.toml": "aa.bin" },
+        { "assets/x.scene.toml": id },
+      ),
     }),
   );
   expect(await baked.startScene()).toBe("assets/x.scene.toml");
@@ -149,8 +170,8 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
   for (const held of [
     [],
     [
-      ["a.scene.toml", id],
-      ["b.scene.toml", id],
+      ["assets/a.scene.toml", id],
+      ["assets/b.scene.toml", id],
     ],
   ] as [string, string][][]) {
     const lost = await openProject("/p", filesOf(files), { ids: ids(held) });
@@ -167,6 +188,46 @@ test("the start Scene is found by its Asset Id where its file is, and one no one
   expect(await without.startScene()).toBeUndefined();
   const byPath = await openProject("/p", filesOf({ "icicle.toml": projectText(manifest) }));
   expect(await byPath.startScene()).toBe("assets/scenes/main.scene.toml");
+});
+
+test("the Game is found by its Asset Id where its file is, in a build where its chunk is, and after its id is lost where it last was", async () => {
+  const id = "gaama1aaaa";
+  const files = { "icicle.toml": projectText({ ...manifest, game: `icicle.script:${id}` }) };
+  let held: [string, string][] = [["src/game.ts", id]];
+  const opened = await openProject("/p", filesOf(files), { ids: () => held });
+  expect(await opened.game()).toBe("src/game.ts");
+  held = [["src/app/main.ts", id]];
+  expect(await opened.game()).toBe("src/app/main.ts");
+  expect((await opened.info()).gamePath).toBe("src/app/main.ts");
+
+  const built = await openProject(
+    "/p",
+    filesOf({
+      ...files,
+      "baked/manifest.json": JSON.stringify({
+        ...JSON.parse(assetManifest({})),
+        game: "chunks/game-1.js",
+      }),
+    }),
+    { ids: () => Promise.reject(new Error("no files")) },
+  );
+  expect(await built.game()).toBe("chunks/game-1.js");
+
+  const seen = { ...files, ".icicle/cache/asset-ids.json": JSON.stringify({ [id]: "src/old.ts" }) };
+  const lost = await openProject("/p", filesOf(seen), { ids: () => [] });
+  expect(await lost.game()).toBe("src/old.ts");
+  // Two files that have it are told of, whatever the cache says.
+  const twice = await openProject("/p", filesOf(seen), {
+    ids: () => [
+      ["src/a.ts", id],
+      ["src/old.ts", id],
+    ],
+  });
+  await expect(twice.game()).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: `The Game "icicle.script:${id}" names no file: no one file has that Asset Id.`,
+  });
+  expect(await twice.info()).not.toHaveProperty("gamePath");
 });
 
 test("a Project without a readable Project Manifest or Asset Manifest fails with icicle.invalid_input naming the file", async () => {

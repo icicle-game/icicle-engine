@@ -934,15 +934,15 @@ test("system files dropped on the Assets Panel import into the folder it shows",
 
 test("a double click on a Scene opens it, asking first when the open one has changes", async () => {
   const { run, find, click, state, frames } = await projectEditor();
-  await run("assets.open", { path: "scenes" });
+  await run("assets.open", { path: "assets/scenes" });
   await frames(4);
   await click(await find("gridcell", "other, Scene"), 2);
-  await expect.poll(async () => (await state()).scene?.path).toBe("scenes/other.scene.toml");
+  await expect.poll(async () => (await state()).scene?.path).toBe("assets/scenes/other.scene.toml");
   await run("entity.create-empty");
   await frames(4);
   await click(await find("gridcell", "main, Scene"), 2);
   expect((await state()).focus.popup).toBe("quick-pick");
-  expect((await state()).scene?.path).toBe("scenes/other.scene.toml");
+  expect((await state()).scene?.path).toBe("assets/scenes/other.scene.toml");
 });
 
 test("a tile shows its type's icon until the edited App has drawn its Thumbnail, asked for once, then as a badge on it", async () => {
@@ -1031,7 +1031,6 @@ test("Reveal in File Manager shows the selected asset, else the folder shown, th
     await projectMain(),
     {
       ...discover("host.reveal"),
-      "host.project": () => ({ format: "icicle.project@2", game: "game.ts", assets: "assets" }),
       "host.reveal": (params) => {
         revealed.push(params);
         return null;
@@ -1049,9 +1048,9 @@ test("Reveal in File Manager shows the selected asset, else the folder shown, th
   await expect
     .poll(() => revealed)
     .toEqual([
-      { path: "assets/materials" },
-      { path: "assets/materials/chrome.material.toml" },
-      { path: "assets/notes.txt" },
+      { path: "materials" },
+      { path: "materials/chrome.material.toml" },
+      { path: "notes.txt" },
       { path: "" },
       { path: "", root: "themes" },
     ]);
@@ -1100,6 +1099,142 @@ test("Import… asks the system's file dialog for files and imports them into th
     { paths: ["/u/a.png", "/u/b.png"], folder: "materials" },
     { paths: ["/u/c.png"], folder: "materials" },
   ]);
+});
+
+/** A Project's files in its two directories, and what its Host answers of it. */
+const CODED: Readonly<Record<string, string>> = {
+  "assets/chrome.material.toml": "rough = 0.1\n",
+  "src/game.ts": "export default 1;\n",
+  "src/game.ts.uid": 'id = "gaama1aaaa"\n',
+  "src/glow.wesl": "fn glow() {}\n",
+  "src/parts/types.d.ts": "",
+};
+const codedProject = {
+  "host.project": () => ({
+    format: "icicle.project@2",
+    game: "icicle.script:gaama1aaaa",
+    gamePath: "src/game.ts",
+    assets: "assets",
+    code: "src",
+  }),
+};
+
+test("at the root the Project's two directories show under its name, which stay where they are; a code file's id shows nowhere", async () => {
+  const { run, agent, names, find, settle, item, click } = await assetsEditor(
+    await projectMain({ "src/game.ts": "", "src/game.ts.uid": 'id = "gaama1aaaa"\n' }),
+    codedProject,
+    { project: "/home/ada/game" },
+  );
+  await expect.poll(names).toEqual(["assets", "src"]);
+  await find("button", "game");
+  await run("assets.filter", { text: "game" });
+  expect(await names()).toEqual(["game, Script"]);
+  await run("assets.filter", { text: "" });
+  await click(await item("src"));
+  const off = async (id: string) =>
+    (await agent.call("editor.commands", {})).find((c) => c.id === id)?.disabledReason;
+  for (const id of ["assets.delete", "assets.rename", "assets.move"]) {
+    await expect(
+      agent.call("editor.run_command", { id, interactive: true }),
+      id,
+    ).rejects.toMatchObject({ kind: "editor.command_disabled" });
+  }
+  expect(await off("assets.delete")).toBe("Not available for the project's own folders");
+  await settle();
+  expect(await names()).toEqual(["assets", "src"]);
+});
+
+test("files made or imported at the root go in the assets' directory, and the folder picked to move to is in the file's own", async () => {
+  const imports: unknown[] = [];
+  const { run, agent, files, nodes, settle, state, item, find } = await assetsEditor(
+    await projectMain(CODED),
+    {
+      ...codedProject,
+      ...discover("host.import_files", "host.pick_files"),
+      "host.import_files": (params) => {
+        imports.push(params);
+        return { imported: [], failed: [] };
+      },
+    },
+  );
+  await run("assets.import", { paths: ["/u/a.png"] });
+  expect(imports).toEqual([{ paths: ["/u/a.png"], folder: "assets" }]);
+  await run("assets.new-material");
+  expect(await files()).toContain("assets/new-material.material.toml");
+  await item("new-material, Material");
+  await run("assets.open", { path: "" });
+  expect(await run("assets.new-folder", { name: "deep" })).toMatchObject({
+    result: { path: "assets/deep" },
+  });
+
+  await run("assets.select", { paths: ["assets/chrome.material.toml"] });
+  await agent.call("editor.run_command", { id: "assets.move", interactive: true });
+  await settle();
+  expect((await state()).focus.popup).toBe("quick-pick");
+  const picks = (await nodes()).filter((n) => n.layer === "overlay" && n.role === "listitem");
+  expect(picks.map((n) => n.name)).toEqual(["assets/deep"]);
+  await find("listitem", "assets/deep");
+});
+
+test("a double click on a Script or a Shader opens it in the system's code editor; a Host without one tells so", async () => {
+  const opened: unknown[] = [];
+  const host = await assetsEditor(await projectMain(CODED), {
+    ...codedProject,
+    ...discover("host.open_code"),
+    "host.open_code": (params) => {
+      opened.push(params);
+      return null;
+    },
+  });
+  await host.run("assets.open", { path: "src" });
+  await host.click(await host.item("glow, Shader"), 0, 2);
+  await host.run("assets.open", { path: "src/game.ts" });
+  await host.click(await host.item("parts"), 0, 2);
+  expect(opened).toEqual([{ path: "src/glow.wesl" }, { path: "src/game.ts" }]);
+
+  const none = await assetsEditor(await projectMain(CODED), codedProject);
+  await none.run("assets.open", { path: "src" });
+  await expect(
+    none.agent.call("editor.run_command", { id: "assets.open", args: { path: "src/game.ts" } }),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining("Requires a host that can open a code editor"),
+  });
+  expect((await none.state()).toasts).toMatchObject([
+    { kind: "info", text: "Requires a host that can open a code editor" },
+  ]);
+});
+
+test("New Script asks for a name and writes a Component and a System of that name among the Project's code, selected", async () => {
+  const { run, agent, settle, input, files, item, state, of } = await assetsEditor(
+    await projectMain(CODED),
+    codedProject,
+  );
+  await agent.call("editor.run_command", { id: "assets.new-script", interactive: true });
+  await settle();
+  await input(
+    { kind: "key", key: "a", code: "KeyA", modifiers: CTRL },
+    { kind: "text", text: "slow-door" },
+    { kind: "key", key: "Enter" },
+  );
+  await expect.poll(files).toContain("src/slow-door.ts");
+  await item("slow-door, Script");
+  expect((await state()).assetSelection).toEqual(["src/slow-door.ts"]);
+  const [written] = of("asset.write") as { path: string; text: string; create: boolean }[];
+  expect(written).toMatchObject({ path: "src/slow-door.ts", create: true });
+  expect(written?.text).toContain('export const SlowDoor = defineComponent("game.SlowDoor", {');
+  expect(written?.text).toContain("export const slowDoorSystem = defineSystem({");
+
+  // A taken name gets a free one, in the folder of the code shown.
+  await run("assets.open", { path: "src/parts" });
+  await run("assets.new-script", { name: "slow-door" });
+  await run("assets.new-script", { name: "slow-door" });
+  expect(await files()).toContain("src/parts/slow-door-2.ts");
+  expect((of("asset.write") as { text: string }[]).at(-1)?.text).toContain("SlowDoor2");
+  for (const name of ["", "../x", "2x", "a b"]) {
+    await expect(
+      agent.call("editor.run_command", { id: "assets.new-script", args: { name } }),
+    ).rejects.toThrow();
+  }
 });
 
 test("Shift+F10 in the Assets Panel opens its menu with the first item highlighted", async () => {

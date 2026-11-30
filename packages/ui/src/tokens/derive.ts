@@ -28,7 +28,7 @@ export interface ColorTokens {
   readonly gizmo: Group<"x" | "y" | "z" | "hover">;
   readonly axis: Group<"x" | "y" | "z">;
   readonly assetType: Group<
-    "scene" | "mesh" | "material" | "texture" | "animation" | "audio" | "vfx" | "other"
+    "scene" | "mesh" | "material" | "texture" | "animation" | "audio" | "vfx" | "script" | "other"
   >;
   readonly shadow: Group<"color">;
   readonly scrim: UiColor;
@@ -260,6 +260,7 @@ export function deriveColorTokens(
       animation: asset(75, 0.78, 0.42),
       audio: asset(30, 0.72, 0.48),
       vfx: asset(110, 0.6, 0.54),
+      script: asset(245, 0.84, 0.6),
       other: text.tertiary,
     },
     shadow: { color: dark ? [0, 0, 0, 1] : oklch(0.25, 2 * chroma, hue) },

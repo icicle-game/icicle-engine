@@ -32,6 +32,9 @@ export interface AssetIndex {
   recall(text: string): void;
 }
 
+/** Where a Project keeps the last-seen cache. */
+export const assetIdsSeenFile = ".icicle/cache/asset-ids.json";
+
 export function createAssetIndex(): AssetIndex {
   const byPath = new Map<string, string>();
   const byId = new Map<string, Set<string>>();

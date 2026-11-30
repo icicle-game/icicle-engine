@@ -1,5 +1,5 @@
 import { mkdir, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type AnyPlugin,
@@ -18,13 +18,17 @@ import {
   hostMethods,
   IcicleError,
   loadScene,
+  longestClaim,
   noProjectManifestHint,
   type OpenedProject,
   type Optional,
   type PresentationTarget,
+  projectDirs,
   projectManifestFile,
   type Scene,
+  ScriptAssetKind,
   type Send,
+  ShaderAssetKind,
   serveHost,
   serveInspection,
   stopDriver,
@@ -38,6 +42,7 @@ import {
   type AppInputs,
   type LaunchInputs,
   openInputs,
+  openProject,
   sceneFileOf,
   startApp,
 } from "./headless.ts";
@@ -202,7 +207,7 @@ export interface AppHostOptions extends LaunchInputs {
   readonly nativeWindow?: Optional<
     Pick<HostHandlers, "window" | "windowControl" | "setInputFocus">
   >;
-  /** The system's file manager and file dialog, for host.reveal and host.pick_files; none has neither. */
+  /** The system's file manager, code editor and file dialog, for host.reveal, host.open_code and host.pick_files; none has none. */
   readonly systemFiles?: Optional<SystemFiles>;
   /** The folder of the user's Theme files host.reveal shows; the user config directory's by default. */
   readonly userThemes?: Optional<string>;
@@ -323,11 +328,12 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     systemFiles,
     ...inputs
   } = options;
-  // A Project opened later keeps the first one's flags, not its Game, Scene or asset root.
+  // A Project opened later keeps the first one's flags, not its Game, Scene or mounts.
   const {
     game: _game,
     scene: _scene,
     assets: _assets,
+    mounts: _mounts,
     baked: _baked,
     root: _root,
     ...kept
@@ -345,6 +351,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         base: given,
         gameName: undefined,
         revision,
+        reopened: undefined,
       };
     }
     const { inputs: opened, project } = await openInputs({ ...given, game });
@@ -353,8 +360,11 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       project,
       startScene,
       base,
-      gameName: project?.manifest.game ?? nameOf(game),
+      gameName: (await project?.game()) ?? nameOf(game),
       revision,
+      reopened:
+        project &&
+        (async () => (await openProject(project.root, { baked: project.baked })) ?? project),
     };
   }
   let current = await target(inputs);
@@ -495,10 +505,13 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       readonly check: () => void;
     },
   ): Promise<Entry> {
-    const { base, gameName } = launch;
+    const { base } = launch;
     const { appId, mode, executor, studio } = asked;
     const { old, scene, revision, signal } = o;
-    const game = studio ?? base.game;
+    // The Project's Game may have moved since.
+    const project = studio ? undefined : await launch.reopened?.();
+    const gameName = (await project?.game()) ?? launch.gameName;
+    const game = studio ?? (project ? join(project.root, gameName as string) : base.game);
     if (game === undefined) throw noProject();
     const fields = lend?.(appId) ?? {};
     // A Game App presents to Window Textures, the Editor App to textures of its own.
@@ -705,12 +718,16 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const methods = hostMethods({
     ...nativeWindow,
     apps,
-    project: () => opened().info(),
+    project: async () => {
+      const known = opened();
+      return ((await current.reopened?.()) ?? known).info();
+    },
     async importFiles(params) {
       const { root: projectRoot, manifest } = opened();
       const main = table.get("main")?.app;
       const result = await importFiles(
-        resolve(projectRoot, manifest.assets),
+        projectRoot,
+        projectDirs(manifest),
         params,
         main && assetClaimants(main.registry),
       );
@@ -740,6 +757,17 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
           });
         }
         await systemFiles.reveal(at, found.isDirectory());
+        return null;
+      },
+      async openCode({ path }) {
+        const { root, manifest } = opened();
+        const at = posix.normalize(path);
+        const code =
+          projectDirs(manifest).some((dir) => at.startsWith(`${dir}/`)) &&
+          longestClaim([ScriptAssetKind, ShaderAssetKind], at);
+        const file = code ? await stat(join(root, at)).catch(() => undefined) : undefined;
+        if (!file?.isFile()) throw unknownName("Script or Shader", path, [], "path");
+        await systemFiles.openCode(join(root, at), root);
         return null;
       },
       pickFiles: async ({ folder = false, multiple = false }) => ({

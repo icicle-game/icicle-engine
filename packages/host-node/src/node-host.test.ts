@@ -35,7 +35,7 @@ test("the Node Host keeps the Import Cache in .icicle/cache under its root, so a
     const game = definePlugin({
       name: "game",
       register: [
-        fileAssetSource("game.files", join(dir, "assets")),
+        fileAssetSource({ id: "game.files", prefix: "", root: join(dir, "assets") }),
         defineAssetKind({ id: "game.text", decode: (b) => new TextDecoder().decode(b) }),
         upper,
       ],

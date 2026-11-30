@@ -54,8 +54,8 @@
       "source": "https://registry.npmjs.org/lucide-static/-/lucide-static-1.73.0.tgz",
       "upstream": "https://github.com/lucide-icons/lucide",
       "processing": "packages/ui/scripts/build-icon-font.py: the SVGs in packages/ui/assets/icons, strokes expanded per size tier and merged into one outline",
-      "sha256": "0bd5aa2cf4548c5a5f244ca12fcf461ddaba7d621b5100fbd26d56b4553e6fcc",
-      "bytes": 126456,
+      "sha256": "15267632938481208f594fdd5dcabbed7f92aa7c3967522d068cc858afb7b8dd",
+      "bytes": 127508,
       "axes": {},
       "hinting": "none",
       "license": "../LICENSES/Lucide-ISC.txt"

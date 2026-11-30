@@ -1489,6 +1489,13 @@ test("rpc.discover describes the asset methods", async () => {
             "schema": {},
           },
           {
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
             "name": "base64",
             "required": false,
             "schema": {
@@ -1534,7 +1541,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
+        "summary": "Writes a source file, given as JSON, text or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a .toml file is written as TOML: the canonical text of a file an Asset Kind authors, such as .scene.toml or .material.toml, or of the .import.toml of a file an Importer claims, unchecked. References by path in the JSON are written by id. A file keeps its Asset Id; with create, it gets a new one, and the write fails when the file exists. Lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1911,7 +1918,7 @@ test("asset.write fails on a bad path, bad content, or a path no writable Asset 
   expect(await fail({ path: "a.png#frame", ...content })).toMatchObject({ path: "path" });
   expect(await fail({ path: "a.txt" })).toMatchObject({
     kind: "icicle.invalid_params",
-    message: "Invalid params: params must give exactly one of json and base64.",
+    message: "Invalid params: params must give exactly one of json, text and base64.",
   });
   expect(await fail({ path: "a.txt", json: 1, base64: "" })).toMatchObject({
     kind: "icicle.invalid_params",

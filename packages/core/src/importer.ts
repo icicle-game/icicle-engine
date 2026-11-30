@@ -1,10 +1,15 @@
 import type { Optional } from "@icicle-engine/types";
-import { type AssetLook, importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
+import {
+  type AssetLook,
+  assetIdSuffix,
+  importSettingsSuffix,
+  type JsonObject,
+} from "./protocol-client.ts";
 import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 import { parseToml } from "./toml.ts";
 
-export { importSettingsSuffix };
+export { assetIdSuffix, importSettingsSuffix };
 
 /** Everything an Importer may read. */
 export interface ImportContext<S> {

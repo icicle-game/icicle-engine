@@ -80,6 +80,7 @@ export const descriptions: Messages["descriptions"] = {
   "assets.new-folder": "在显示的文件夹中新建空文件夹",
   "assets.new-material": "在显示的文件夹中新建材质文件",
   "assets.new-scene": "在显示的文件夹中新建空场景文件",
+  "assets.new-script": "新建含有一个组件和一个系统的脚本",
   "assets.quick-open": "按名称、路径或标识查找项目中的任意资产",
   "assets.reveal": "在系统文件管理器中显示所选资产或当前文件夹",
   "assets.import": "选择磁盘上的文件并复制到当前文件夹",

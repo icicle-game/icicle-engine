@@ -422,7 +422,8 @@ function createFetch(
   }) as typeof globalThis.fetch;
 }
 
-const projectManifest = 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n';
+const projectManifest =
+  'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n';
 
 function setupBridge(
   options: {
@@ -1199,13 +1200,33 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
     expect(hot?.sent.filter((entry) => entry.event === "icicle:file")).toEqual([]);
   });
 
+  test("a Game that moved is what an App the Host made is rebuilt with, and one made next starts with", async () => {
+    const files = { "/icicle.toml": projectManifest };
+    const { bridge, workers } = setupBridge({ files });
+    await bridge.openProject();
+    const host = createInspectionClient(bridge.connect());
+    const before = await host.call("host.create_app", { appId: "edit", mode: "edit" });
+    const at = before.game as string;
+    files["/icicle.toml"] = projectManifest.replace(at, "src/app/moved.ts");
+    expect(await host.call("host.rebuild_app", { appId: "edit" })).toMatchObject({
+      game: "src/app/moved.ts",
+      generation: 1,
+    });
+    await host.call("host.create_app", { appId: "play", mode: "play" });
+    expect(workers.map((w) => new URL(w.startMessage?.game ?? "").pathname)).toEqual([
+      `/${at}`,
+      "/src/app/moved.ts",
+      "/src/app/moved.ts",
+    ]);
+  });
+
   test("icicle:files-changed forwards to every mounted worker and vite:ws:connect announces inspectable apps and host status", async () => {
     const { bridge, workers, hot } = setupBridge({
       files: {
         "/icicle.toml": projectManifest,
         "/baked/manifest.json": JSON.stringify({
           format: "icicle.assetManifest@1",
-          assets: { "scenes/start.scene.toml": "hash-start.scene.toml" },
+          assets: { "assets/scenes/start.scene.toml": "hash-start.scene.toml" },
           ids: {},
         }),
         "/baked/hash-start.scene.toml": 'format = "icicle.scene@2"\n',

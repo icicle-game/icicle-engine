@@ -79,6 +79,7 @@ export const descriptions = {
   "assets.new-folder": "Make an empty folder in the folder shown",
   "assets.new-material": "Make a Material file in the folder shown",
   "assets.new-scene": "Make an empty Scene file in the folder shown",
+  "assets.new-script": "Make a Script with a Component and a System in it",
   "assets.quick-open": "Find any Asset of the Project by its name, path or id",
   "assets.reveal": "Show the selected Asset or the folder in the system's file manager",
   "assets.import": "Choose files on disk and copy them into the folder shown",

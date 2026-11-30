@@ -54,6 +54,7 @@ export interface HostHandlers {
   readonly setInputFocus?: Call<"host.set_input_focus">;
   readonly importFiles?: Call<"host.import_files">;
   readonly reveal?: Call<"host.reveal">;
+  readonly openCode?: Call<"host.open_code">;
   readonly pickFiles?: Call<"host.pick_files">;
 }
 
@@ -86,7 +87,8 @@ const executor = schema.optional(
 /** The standard Host Methods, with the Host's `handlers`. */
 export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
   const { apps, project, createApp, disposeApp, rebuildApp, addWindow, removeWindow } = handlers;
-  const { window, windowControl, setInputFocus, importFiles, reveal, pickFiles } = handlers;
+  const { window, windowControl, setInputFocus, importFiles, reveal, openCode, pickFiles } =
+    handlers;
   const methods: AnyHostMethod[] = [
     hostMethod({
       id: "host.apps",
@@ -251,7 +253,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.import_files",
         summary:
-          "Copies the files at absolute paths into folder, a path relative to the Project's asset root ('' for the root itself), naming a copy whose name is taken name-2, name-3 and so on; the asset watcher then imports them. imported gives each copy's Asset Path, failed each file it could not copy and why.",
+          "Copies the files at absolute paths into folder, a directory of the Project's assets or code by its path from the Project root, naming a copy whose name is taken name-2, name-3 and so on. imported gives each copy's Asset Path, failed each file it could not copy and why.",
         effect: "control",
         params: schema.object({ paths: schema.array(schema.string()), folder: schema.string() }),
         result: schema.object({
@@ -275,6 +277,19 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
         }),
         result: none,
         handle: reveal,
+      }),
+    );
+  }
+  if (openCode) {
+    methods.push(
+      hostMethod({
+        id: "host.open_code",
+        summary:
+          "Opens the Script or Shader at path, an Asset Path, in the code editor on the Host's screen: the program ICICLE_CODE_EDITOR names, else Visual Studio Code, else the system's own.",
+        effect: "control",
+        params: schema.object({ path: schema.string() }),
+        result: none,
+        handle: openCode,
       }),
     );
   }

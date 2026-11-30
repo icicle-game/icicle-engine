@@ -1,6 +1,8 @@
 import { playwright } from "@vitest/browser-playwright";
+import type { Plugin } from "vite";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import type { BrowserCommand } from "vitest/node";
+import { assetIdScanner } from "./packages/node-io/src/index.ts";
 import { runPhysicsPage } from "./test/physics-commands.ts";
 import { runProjectPage } from "./test/project-commands.ts";
 import {
@@ -54,6 +56,25 @@ const mouseDrag: BrowserCommand<
   await context.page.mouse.up();
 };
 
+/**
+ * Answers, for the test Projects whose pages this server serves without the Relay, where their Asset
+ * Ids were last seen: an editing session's cache, which tells such a page where the Game is.
+ */
+const lastSeenIds: Plugin = {
+  name: "last-seen-ids",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const project = /^\/(test\/[\w-]+)\/\.icicle\/cache\/asset-ids\.json/.exec(
+        req.url ?? "",
+      )?.[1];
+      if (project === undefined) return next();
+      const ids = assetIdScanner(project, ["src"])().map(([path, id]) => [id, path]);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(Object.fromEntries(ids)));
+    });
+  },
+};
+
 // A UI Build Boundary that its deps do not rebuild when it should throws.
 const checkBoundaries = { ICICLE_CHECK_BOUNDARIES: "1" };
 
@@ -94,6 +115,7 @@ const config: ViteUserConfig = defineConfig({
         optimizeDeps: {
           include: ["@icicle-engine/render > wesl"],
         },
+        plugins: [lastSeenIds],
         server: {
           headers: {
             "Cross-Origin-Opener-Policy": "same-origin",

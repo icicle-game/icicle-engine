@@ -62,7 +62,7 @@ test("icicle editor without a Project starts on the Start Screen, makes a Projec
   expect(saved.scene.entities.length).toBeGreaterThan(0);
   expect(await rpc(editor, "editor.state")).toMatchObject({
     project: { path: made, name: "made" },
-    scene: { path: "scenes/main.scene.toml", dirty: false },
+    scene: { path: "assets/scenes/main.scene.toml", dirty: false },
   });
   const recent = parseToml(await readFile(join(dir, "config", "editor", "recent.toml"), "utf8"));
   expect(recent).toMatchObject({ projects: [{ path: made }] });

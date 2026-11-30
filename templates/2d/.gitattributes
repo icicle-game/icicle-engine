@@ -1,2 +1,3 @@
-# Two branches that each add Import Settings conflict instead of merging to two ids in one file.
+# Two branches that each give a file its id conflict instead of merging to two ids in one file.
 *.import.toml -merge
+*.uid -merge

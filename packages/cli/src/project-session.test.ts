@@ -24,7 +24,7 @@ async function templateRoot(): Promise<string> {
   await writeFile(join(plain, "game.js"), 'export default { name: "plain", build() {} };\n');
   await writeFile(
     join(plain, "icicle.toml"),
-    'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n',
+    'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n',
   );
   return root;
 }

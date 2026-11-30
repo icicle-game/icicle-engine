@@ -268,6 +268,10 @@ test("host.reveal shows a Project path in the system's file manager and host.pic
       asked.push(params);
       return null;
     },
+    openCode: (params) => {
+      asked.push(params);
+      return null;
+    },
     pickFiles: (params) => {
       asked.push(params);
       return { paths: ["/home/ada/crate.png"] };
@@ -275,25 +279,33 @@ test("host.reveal shows a Project path in the system's file manager and host.pic
   });
   const client = createInspectionClient(serveHost(files));
   const described = (await client.call("rpc.discover")).methods.filter((m) =>
-    /^host\.(reveal|pick_files)$/.test(m.name),
+    /^host\.(reveal|open_code|pick_files)$/.test(m.name),
   );
   expect(described.map((m) => [m.name, m["x-icicle-effect"]])).toEqual([
+    ["host.open_code", "control"],
     ["host.pick_files", "control"],
     ["host.reveal", "control"],
   ]);
   expect(await client.call("host.reveal", { path: "assets/crate.png" })).toBe(null);
+  expect(await client.call("host.open_code", { path: "src/game.ts" })).toBe(null);
   expect(await client.call("host.pick_files", { multiple: true })).toEqual({
     paths: ["/home/ada/crate.png"],
   });
-  expect(asked).toEqual([{ path: "assets/crate.png" }, { multiple: true }]);
+  expect(asked).toEqual([
+    { path: "assets/crate.png" },
+    { path: "src/game.ts" },
+    { multiple: true },
+  ]);
   await expect(client.call("host.pick_files", { folder: "yes" as never })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "folder",
   });
   const readOnly = createInspectionClient(serveHost(files, undefined, { readOnly: true }));
-  await expect(readOnly.call("host.reveal", { path: "" })).rejects.toMatchObject({
-    kind: "icicle.forbidden",
-  });
+  for (const method of ["host.reveal", "host.open_code"] as const) {
+    await expect(readOnly.call(method, { path: "" })).rejects.toMatchObject({
+      kind: "icicle.forbidden",
+    });
+  }
   // A Host without them leaves them out.
   const none = await createInspectionClient(serveHost(methods)).call("rpc.discover");
   expect(none.methods.map((m) => m.name)).not.toContain("host.reveal");

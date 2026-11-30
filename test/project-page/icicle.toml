@@ -1,4 +1,5 @@
 format = "icicle.project@2"
-game = "src/game-drift.ts"
+game = "icicle.script:acpbda62rm"
 assets = "assets"
+code = "src"
 startScene = "icicle.scene:gmc5entm73"

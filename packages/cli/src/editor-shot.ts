@@ -414,7 +414,10 @@ const states: Readonly<
   /** The Console showing the Editor App's own log, which holds the error Toast of a failed command. */
   async "console-editor"(editor) {
     await editor
-      .call("editor.run_command", { id: "scene.open", args: { path: "scenes/missing.scene.toml" } })
+      .call("editor.run_command", {
+        id: "scene.open",
+        args: { path: "assets/scenes/missing.scene.toml" },
+      })
       .catch(() => {});
     await editor.call("editor.run_command", { id: "panel.focus.console" });
     return editor.call("editor.run_command", { id: "console.source", args: { source: "editor" } });

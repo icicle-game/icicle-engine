@@ -2,13 +2,16 @@ import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import {
   AssetKindKind,
+  type AssetSource,
   type AssetStore,
   AssetsResource,
   assetSources,
   authoredKindOf,
   enabledOf,
+  idHolderOf,
   longestClaim,
   mountIn,
+  sidecarSuffixes,
 } from "./asset.ts";
 import type { AssetIdProblem, AssignedId, AssignIdsOptions } from "./asset-assign.ts";
 import { isAssetId, withAssetId } from "./asset-id.ts";
@@ -20,7 +23,7 @@ import {
   rewriteStrings,
   withCanonicalRefs,
 } from "./asset-ref.ts";
-import { ImporterKind, importSettings, importSettingsSuffix } from "./importer.ts";
+import { assetIdSuffix, ImporterKind, importSettings, importSettingsSuffix } from "./importer.ts";
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
 import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
@@ -33,7 +36,7 @@ import { mergePatch } from "./world-methods.ts";
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
 
-const gameCode = /\.(ts|tsx|js|mjs)$/;
+const gameCode = /\.[cm]?[jt]sx?$/;
 const skippedDir = (segment: string) =>
   segment.startsWith(".") || segment === "node_modules" || segment === "dist";
 
@@ -68,31 +71,26 @@ export interface GameMention {
 }
 
 /**
- * The lines of the Game's code matching `match`: in `.ts`, `.tsx`, `.js` and `.mjs` files under
- * the directory of the Project Manifest's `game`, skipping dot directories, `node_modules` and
- * `dist`, by Project path and 1-based line. None without `files` or a `game` path.
+ * The lines of the Game's code matching `match`: in the TypeScript and JavaScript files under the
+ * Project Manifest's `code`, skipping dot directories, `node_modules` and `dist`, by Project path
+ * and 1-based line. None without `files` or a `code` directory.
  */
 export async function gameCodeMentions(
   files: Optional<HostFiles>,
   match: (line: string) => boolean,
 ): Promise<GameMention[]> {
   if (!files) return [];
-  let game: unknown;
+  let dir: unknown;
   try {
-    ({ game } = parseToml(decoder.decode(await files.read(projectManifestFile))));
+    ({ code: dir } = parseToml(decoder.decode(await files.read(projectManifestFile))));
   } catch {
     return [];
   }
-  if (typeof game !== "string") return [];
-  const dir = game
-    .split("/")
-    .slice(0, -1)
-    .filter((s) => s !== "" && s !== ".")
-    .join("/");
+  if (typeof dir !== "string") return [];
   const code = (await files.list(dir))
     .filter((p) => gameCode.test(p) && !p.split("/").slice(0, -1).some(skippedDir))
     .sort()
-    .map((p) => (dir === "" ? p : `${dir}/${p}`));
+    .map((p) => `${dir}/${p}`);
   const mentions: GameMention[] = [];
   for (const file of code) {
     const lines = decoder.decode(await files.read(file)).split("\n");
@@ -147,7 +145,10 @@ async function refHolders(
       ? [holder(projectManifestFile, () => files.read(projectManifestFile), true)]
       : []),
     ...(await store.list(prefix))
-      .filter((p) => p.endsWith(importSettingsSuffix) || authoredKindOf(registry, p) !== undefined)
+      .filter((p) => {
+        const kind = authoredKindOf(registry, p);
+        return p.endsWith(importSettingsSuffix) || (kind !== undefined && !kind.code);
+      })
       .map((p) => holder(p, () => store.readRaw(p))),
   ]);
   return held.filter((h) => h !== undefined);
@@ -528,6 +529,19 @@ export function configureAsset(
   return done;
 }
 
+/** The file and those of `existing` that belong to it. */
+const filesOf = (existing: ReadonlySet<string>, file: string): string[] => [
+  file,
+  ...sidecarSuffixes.map((suffix) => file + suffix).filter((p) => existing.has(p)),
+];
+
+/** Fails at `key` when `path` is a directory an Asset Source serves. */
+function refuseMount(sources: readonly AssetSource[], path: string, key: string): void {
+  if (sources.some((s) => s.prefix === `${path}/`)) {
+    throw invalidParams(key, "is a directory the Project's Assets are in, which stays");
+  }
+}
+
 export interface MoveAssetResult {
   readonly moved: { from: string; to: string }[];
   readonly rewritten: string[];
@@ -543,10 +557,7 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   const all = await store.list("");
   const existing = new Set(all);
   const isDir = !existing.has(src);
-  const sidecar = `${src}${importSettingsSuffix}`;
-  const files = isDir
-    ? all.filter((p) => p.startsWith(`${src}/`))
-    : [src, ...(existing.has(sidecar) ? [sidecar] : [])];
+  const files = isDir ? all.filter((p) => p.startsWith(`${src}/`)) : filesOf(existing, src);
   if (files.length === 0) throw unknownName("file or directory", from, all, "from");
   if (dst === src || dst.startsWith(`${src}/`))
     throw invalidParams("to", "is where it is, or inside it");
@@ -555,17 +566,16 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
       ? file.startsWith(`${src}/`)
         ? dst + file.slice(src.length)
         : undefined
-      : file === src
-        ? dst
-        : file === sidecar
-          ? `${dst}${importSettingsSuffix}`
-          : undefined;
+      : [src, ...sidecarSuffixes.map((suffix) => src + suffix)].includes(file)
+        ? dst + file.slice(src.length)
+        : undefined;
   const moved = files.map((f) => ({ from: f, to: target(f) as string }));
   const importers = enabledOf(app.registry, ImporterKind);
   const claim = (f: string) => authoredKindOf(app.registry, f) ?? longestClaim(importers, f);
   const taken = (p: string) => existing.has(p) || all.some((q) => q.startsWith(`${p}/`));
   if (taken(dst)) throw conflict("to", "names a file or directory that exists");
   const sources = assetSources(app.registry);
+  refuseMount(sources, src, "from");
   for (const m of moved) {
     if (taken(m.to)) throw conflict("to", `would replace "${m.to}"`);
     const [was, now] = [claim(m.from), claim(m.to)];
@@ -602,10 +612,13 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
       const why = problems.map((p) => `"${p.path}" ${p.problem}`).join("; ");
       throw new IcicleError("icicle.bad_state", `Cannot move "${path}": ${why}.`);
     }
-    const holder = `${path}${importSettingsSuffix}`;
-    if (authoredKindOf(app.registry, path) || existing.has(holder)) continue;
-    moved.push({ from: holder, to: `${target(path)}${importSettingsSuffix}` });
+    const holder = idHolderOf(path, authoredKindOf(app.registry, path));
+    if (holder === path || existing.has(holder)) continue;
+    moved.push({ from: holder, to: `${target(path)}${holder.slice(path.length)}` });
   }
+  // An id beside code goes ahead of it, so code looked for by its id is never at its old path.
+  const ahead = (m: { from: string }) => Number(!m.from.endsWith(assetIdSuffix));
+  moved.sort((a, b) => ahead(a) - ahead(b));
   // Every rewrite first, the files that move included, written where they are; then the moves.
   await inSteps("move", [
     ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
@@ -633,15 +646,11 @@ export async function copyAsset(
   const src = assetFilePath(store, from, "from");
   const dst = assetFilePath(store, to, "to");
   if (!existing.has(src)) throw unknownName("file", from, existing, "from");
-  const sidecar = `${src}${importSettingsSuffix}`;
-  const copied = [
-    { from: src, to: dst },
-    ...(existing.has(sidecar) ? [{ from: sidecar, to: `${dst}${importSettingsSuffix}` }] : []),
-  ];
+  const copied = filesOf(existing, src).map((from) => ({ from, to: dst + from.slice(src.length) }));
   const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
   if (copied.some((c) => taken(c.to)))
     throw conflict("to", "names a file or directory that exists");
-  // The Import Settings first, so the copy imports with them; the copy gets an Asset Id of its own.
+  // What is beside it first, so the copy imports with them; the copy gets an Asset Id of its own.
   for (const c of [...copied].reverse()) {
     await writeAssetFile(app, c.to, await store.read(c.from), { create: true });
   }
@@ -668,12 +677,12 @@ export async function deleteAsset(
   const store = storeOf(app);
   const clean = assetFilePath(store, path);
   const all = await store.list("");
-  const sidecar = `${clean}${importSettingsSuffix}`;
   const deleted = all.includes(clean)
-    ? [clean, ...(all.includes(sidecar) ? [sidecar] : [])]
+    ? filesOf(new Set(all), clean)
     : all.filter((p) => p.startsWith(`${clean}/`));
   if (deleted.length === 0) throw unknownName("file or directory", path, all, "path");
   const sources = assetSources(app.registry);
+  refuseMount(sources, clean, "path");
   for (const file of deleted) {
     if (!mountIn(sources, file)?.remove) {
       throw new IcicleError("icicle.bad_state", `No Asset Source can delete "${file}".`);

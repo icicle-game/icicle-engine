@@ -10,7 +10,10 @@ import type {
 
 export type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
-/** Asset Ids by path relative to the asset root. */
+/** The directories of a Project its Assets are in. */
+export type ProjectDirs = readonly [assets: string, code: string];
+
+/** Asset Ids by path from the Project root. */
 export type AssetIds = readonly (readonly [path: string, id: string])[];
 
 /** What an App Worker or the Page Bridge asks of the Project's files under the Project root. */
@@ -19,7 +22,7 @@ export type FileRequest =
   | { readonly op: "move"; readonly path: string; readonly to: string }
   | { readonly op: "remove"; readonly path: string }
   | { readonly op: "list"; readonly path: string }
-  /** The Asset Ids of the files under the Project's asset root. */
+  /** The Asset Ids of the files in the Project's directories. */
   | { readonly op: "ids" };
 
 /** The page's or dev server's answer to one FileRequest. */
@@ -48,9 +51,9 @@ export interface StartMessage {
   readonly mode: AppMode;
   /** The URL of the Project root, which Host IO paths are relative to. */
   readonly root: string;
-  /** The Project's asset root, served as the Asset Source `icicle.project`. */
-  readonly assets?: Optional<string>;
-  /** Whether the Project was baked: its `baked/` is served instead of the asset root. */
+  /** The directories of the Project's assets and code, each served as an Asset Source. */
+  readonly dirs?: Optional<ProjectDirs>;
+  /** Whether the Project was baked: its `baked/` is served instead. */
   readonly baked?: Optional<boolean>;
   readonly canvas?: Optional<OffscreenCanvas>;
   /** Whether the App gives files without an Asset Id one. */

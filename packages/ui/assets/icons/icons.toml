@@ -67,6 +67,7 @@ folder-open = { lucide = "folder-open" }
 model = { lucide = "boxes" }
 texture = { lucide = "image" }
 script = { lucide = "file-code" }
+shader = { lucide = "blend" }
 file = { lucide = "file" }
 missing = { lucide = "file-x" }
 material = { custom = "material" }

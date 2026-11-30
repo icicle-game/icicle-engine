@@ -11,20 +11,21 @@ import {
 type ImportFiles = InspectionMethods["host.import_files"];
 
 /**
- * Copies each file at an absolute path into `folder` of `assetRoot`, as `host.import_files` does:
- * a name already taken becomes name-2, name-3 and so on, before the ending one of `claimants` claims.
+ * Copies each file at an absolute path into `folder` of the Project at `root`, one of its directories
+ * `dirs` or below one, as `host.import_files` does: a name already taken becomes name-2, name-3 and so on, before the ending one of `claimants` claims.
  */
 export async function importFiles(
-  assetRoot: string,
+  root: string,
+  dirs: readonly string[],
   { paths, folder }: ImportFiles["params"],
   claimants: readonly AssetClaimant[] = [],
 ): Promise<ImportFiles["result"]> {
-  const within = posix.normalize(folder.replaceAll("\\", "/"));
-  if (isAbsolute(folder) || posix.isAbsolute(within) || within.split("/")[0] === "..") {
-    throw invalidParams("folder", `must be a path inside the asset root, not "${folder}"`);
+  const within = posix.normalize(folder.replaceAll("\\", "/")).replace(/\/$/, "");
+  if (!dirs.some((d) => within === d || within.startsWith(`${d}/`))) {
+    const names = dirs.map((d) => `"${d}"`).join(" or ");
+    throw invalidParams("folder", `must be ${names} or a directory in it, not "${folder}"`);
   }
-  const prefix = within === "." ? "" : `${within}/`;
-  const dir = join(assetRoot, within);
+  const dir = join(root, within);
   const result: ImportFiles["result"] = { imported: [], failed: [] };
   for (const source of paths) {
     if (!isAbsolute(source)) {
@@ -37,7 +38,7 @@ export async function importFiles(
       const name = n === 1 ? `${stem}${ext}` : `${stem}-${n}${ext}`;
       try {
         await copyFile(source, join(dir, name), constants.COPYFILE_EXCL);
-        result.imported.push({ source, path: `${prefix}${name}` });
+        result.imported.push({ source, path: `${within}/${name}` });
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;

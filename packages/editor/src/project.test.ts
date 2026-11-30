@@ -85,7 +85,7 @@ test("project.open opens a Project in main, shows the Dock with its name in the 
   expect((await find("button", "my-game")).rect).toMatchObject({ x: size.header + 4, y: 10 });
   const s = await state();
   expect(s.project).toEqual({ path: "/work/my-game", name: "my-game" });
-  expect(s.scene).toEqual({ path: "scenes/main.scene.toml", dirty: false });
+  expect(s.scene).toEqual({ path: "assets/scenes/main.scene.toml", dirty: false });
   expect(s.recentProjects.map((p) => [p.path, p.name, p.exists])).toEqual([
     ["/work/my-game", "my-game", true],
     ["/work/other", "other", true],
@@ -317,7 +317,7 @@ test("opening another Project brings its own Layout, open Hierarchy rows and rec
   other.hierarchy.text = 'expanded = ["cube"]\n';
   other.recovery.text = JSON.stringify({ format: "icicle.scene@1", components: {}, entities: [] });
   await run("entity.create-empty");
-  await run("assets.select", { paths: ["scenes/main.scene.toml"] });
+  await run("assets.select", { paths: ["assets/scenes/main.scene.toml"] });
   expect((await state()).undo.canUndo).toBe(true);
   await run("project.open", { path: "/work/other" });
   const s = await state();

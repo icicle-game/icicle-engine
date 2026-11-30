@@ -83,7 +83,7 @@ async function handleStart(data: StartMessage): Promise<void> {
   try {
     // Every root by address, so the Parallel Executor's Task Pool Workers can rebuild the App.
     const game = await importPlugin({ module: data.game });
-    const { root, assets } = data;
+    const { root, dirs } = data;
     let executor: AppOptions["executor"];
     try {
       executor =
@@ -93,7 +93,7 @@ async function handleStart(data: StartMessage): Promise<void> {
       post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
-    const writable = assets !== undefined && (await openAssets(root, data.baked === true, scope));
+    const writable = dirs !== undefined && (await openAssets(root, data.baked === true, scope));
     const appTargets = new Map<string, PresentationTarget>();
     const context = data.canvas?.getContext("webgpu");
     if (context) appTargets.set("main", wrapTarget(context, "main"));
@@ -101,9 +101,7 @@ async function handleStart(data: StartMessage): Promise<void> {
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
         addressedDriver,
-        ...(assets === undefined
-          ? []
-          : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
+        ...(dirs === undefined ? [] : [(data.baked ? bakedAssets : projectAssets)(root, dirs)]),
         game,
       ],
       host: {

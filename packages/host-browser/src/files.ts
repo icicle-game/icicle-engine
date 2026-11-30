@@ -16,6 +16,7 @@ import type {
   FileReply,
   FileRequest,
   PageToWorker,
+  ProjectDirs,
   WorkerToPage,
 } from "./worker-protocol.ts";
 
@@ -107,6 +108,9 @@ export function workerFiles(
   };
 }
 
+/** The Asset Sources of a Project's directories, assets then code. */
+const sourceIds = ["icicle.project", "icicle.code"];
+
 /** What `openAssets` read for the Asset Sources of the Project at each root, which answer at once. */
 const openedIds = new Map<string, AssetIds>();
 const openedManifests = new Map<string, AssetManifest>();
@@ -131,58 +135,64 @@ export async function openAssets(
   return false;
 }
 
-/** Serves the Project's asset root `dir` as the Asset Source `icicle.project`; `root` is the Project's URL. */
-export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = definePlugin({
+/**
+ * Serves the directories of the Project's assets and code as the Asset Sources `icicle.project` and
+ * `icicle.code`; `root` is the Project's URL.
+ */
+export const ProjectAssetsPlugin: Plugin<{ root: string; dirs: string[] }> = definePlugin({
   name: "icicle.project",
-  defaults: { root: "/", dir: "assets" },
-  register({ root, dir }) {
+  defaults: { root: "/", dirs: ["assets", "src"] },
+  register({ root, dirs }) {
     const scope = globalThis as unknown as WorkerMessageScope;
     const files = workerFiles(root, scope);
-    const under = (path: string) => `${dir}/${path}`;
-    return [
-      defineAssetSource({
-        id: "icicle.project",
-        prefix: "",
+    return dirs.map((dir, i) => {
+      const prefix = `${dir}/`;
+      const under = (path: string) => prefix + path;
+      const within = <T>(path: string, f: (path: string) => T): T[] =>
+        path.startsWith(prefix) ? [f(path.slice(prefix.length))] : [];
+      return defineAssetSource({
+        id: sourceIds[i] as string,
+        prefix,
         read: (path) => files.read(under(path)),
         write: (path, bytes) => files.write(under(path), bytes),
         list: () => files.list(dir),
-        ids: () => openedIds.get(root) ?? [],
+        ids: () =>
+          (openedIds.get(root) ?? []).flatMap(([path, id]) =>
+            within(path, (own) => [own, id] as const),
+          ),
         move: (from, to) => files.move(under(from), under(to)),
         watch(onChange) {
           // The page passes on the dev server's file changes, relative to the Project root.
-          const prefix = `${dir
-            .split("/")
-            .filter((s) => s !== "" && s !== ".")
-            .join("/")}/`;
           const listener = ({ data }: MessageEvent<PageToWorker>) => {
             if (data?.kind !== "files-changed") return;
-            const paths = data.paths
-              .filter((p) => p.startsWith(prefix))
-              .map((p) => p.slice(prefix.length));
+            const paths = data.paths.flatMap((path) => within(path, (own) => own));
             if (paths.length) onChange(paths);
           };
           scope.addEventListener("message", listener);
           return () => scope.removeEventListener("message", listener);
         },
         remove: (path) => files.remove(under(path)),
-      }),
-    ];
+      });
+    });
   },
 });
 
 /** ProjectAssetsPlugin by address, so Task Pool Workers can import it again. */
-export const projectAssets = (root: string, dir: string): AddressedPlugin => ({
+export const projectAssets = (root: string, dirs: ProjectDirs): AddressedPlugin => ({
   module: import.meta.url,
   export: "ProjectAssetsPlugin",
-  config: { root, dir },
+  config: { root, dirs: [...dirs] },
   plugin: ProjectAssetsPlugin,
 });
 
-/** Serves what `icicle bake` wrote to `baked/` of the Project at `root` as the baked Asset Source `icicle.baked`. */
-export const BakedAssetsPlugin: Plugin<{ root: string }> = definePlugin({
+/**
+ * Serves what `icicle bake` wrote to `baked/` of the Project at `root` as baked Asset Sources mounted
+ * where its directories are.
+ */
+export const BakedAssetsPlugin: Plugin<{ root: string; dirs: string[] }> = definePlugin({
   name: "icicle.baked",
-  defaults: { root: "/" },
-  register({ root }) {
+  defaults: { root: "/", dirs: ["assets", "src"] },
+  register({ root, dirs }) {
     const base = new URL("baked/", root);
     const read = (file: string) => fetchFile(new URL(file, base), file);
     const manifest = () => {
@@ -190,14 +200,16 @@ export const BakedAssetsPlugin: Plugin<{ root: string }> = definePlugin({
       if (!opened) throw new Error(`The Asset Manifest of "${root}" was not read.`);
       return opened;
     };
-    return [bakedAssetSource("icicle.baked", read, manifest)];
+    return dirs.map((dir, i) =>
+      bakedAssetSource(sourceIds[i] as string, `${dir}/`, read, manifest),
+    );
   },
 });
 
 /** BakedAssetsPlugin by address, so Task Pool Workers can import it again. */
-export const bakedAssets = (root: string): AddressedPlugin => ({
+export const bakedAssets = (root: string, dirs: ProjectDirs): AddressedPlugin => ({
   module: import.meta.url,
   export: "BakedAssetsPlugin",
-  config: { root },
+  config: { root, dirs: [...dirs] },
   plugin: BakedAssetsPlugin,
 });

@@ -2,7 +2,7 @@
 export const baseName = (path: string): string =>
   path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-/** The folder an Asset Path is in; `""` for the asset root. */
+/** The folder an Asset Path is in; `""` for the Project root. */
 export const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
 /** The file an Asset Path is in: itself, without a sub-Asset's `#name`. */
