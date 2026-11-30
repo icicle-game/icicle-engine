@@ -129,7 +129,7 @@ export interface GraphBuilder {
   /**
    * What this feature keeps for this View under `name` from frame to frame, such as a buffer that
    * grows: made when it keeps none, and destroyed after the first advancing frame in which it does
-   * not ask for it.
+   * not ask for it, or with the graph.
    */
   perView<T extends { destroy(): void }>(name: string, create: () => T): T;
   /** Marks a resource as a Graph Output, so the passes it depends on are not culled. */
@@ -249,6 +249,8 @@ export interface RenderGraph {
   render(views: readonly View[], frame?: RenderFrameOptions): void;
   /** The Graph Snapshot of the last rendered frame. */
   snapshot(): GraphSnapshot;
+  /** Destroys what its features keep for their Views; its textures and buffers go with the GPU Session. */
+  dispose(): void;
 }
 
 export type PassKind = "raster" | "compute" | "copy" | "external";
@@ -1092,6 +1094,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             ]),
         ),
       };
+    },
+    dispose() {
+      for (const object of kept.values()) object.destroy();
+      kept.clear();
     },
   };
 }

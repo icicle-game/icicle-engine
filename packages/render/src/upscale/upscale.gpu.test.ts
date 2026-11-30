@@ -520,6 +520,35 @@ describe("upscaling pipeline", () => {
     await app.dispose();
   });
 
+  test("a native upscaler's context is destroyed when its device is lost, and when the App is disposed", async () => {
+    const live = new Set<object>();
+    const { app, client } = await startScene({
+      upscaler: {
+        ...nativeUpscaler,
+        createContext: () => {
+          const context = { evaluate: () => true, destroy: () => void live.delete(context) };
+          live.add(context);
+          return context;
+        },
+      },
+    });
+    await client.call("render.set_upscaling", { enabled: true, backend: "auto" });
+    app.step(1 / 60);
+    expect(live.size).toBe(1);
+    const lost = app.world.resource(Renderer) as Renderer;
+    lost.session.device.destroy();
+    await lost.session.device.lost;
+    await vi.waitFor(() => {
+      const renderer = app.world.resource(Renderer) as Renderer;
+      expect(renderer !== lost && !renderer.rebuilding).toBe(true);
+    });
+    expect(live.size).toBe(0);
+    app.step(1 / 60);
+    expect(live.size).toBe(1);
+    await app.dispose();
+    expect(live.size).toBe(0);
+  });
+
   test("a capture leaves the native upscaler's own history alone", async () => {
     const evaluate = vi.fn(() => true);
     const createContext = vi.fn(() => ({ evaluate, destroy() {} }));

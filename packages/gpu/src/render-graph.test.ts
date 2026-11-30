@@ -439,6 +439,11 @@ test("what a feature keeps for a View lasts until an advancing frame in which it
   ]);
   expect(render([named("a"), named("c")], false)).toEqual(["use a", "make c", "use c"]);
   expect(render([])).toEqual(["destroy a", "destroy b'", "destroy c"]);
+  render([named("a"), named("b", "test.other")]);
+  graph.dispose();
+  expect(log.splice(0)).toEqual(["destroy a", "destroy b'"]);
+  graph.dispose();
+  expect(log).toEqual([]);
 });
 
 const feedback: RenderFeature = {

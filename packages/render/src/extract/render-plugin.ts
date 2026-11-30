@@ -751,6 +751,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         },
         stale: () => feed.cursor() !== stepped,
         snapshot: undefined,
+        dispose() {
+          graph?.dispose();
+          session.dispose();
+        },
         features: features.map((f) => f.id),
       };
       states.set(opened, state);
@@ -766,6 +770,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         ]);
         rebuilt = rebuilt.then(async () => {
           try {
+            state.dispose();
             const next = await newSession(session.generation + 1);
             if (disposed.has(world)) return next.dispose();
             const { enabled, frames } = current;
@@ -808,7 +813,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   },
   dispose({ world }) {
     disposed.add(world);
-    world.resource(Renderer)?.session.dispose();
+    const renderer = world.resource(Renderer);
+    if (renderer) stateOf(renderer).dispose();
   },
 });
 

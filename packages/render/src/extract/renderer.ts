@@ -78,6 +78,8 @@ export interface RendererState {
   readonly views: readonly CameraView[];
   stale(): boolean;
   snapshot: Optional<GraphSnapshot>;
+  /** Destroys the Render Graph, when a frame built it, and then the GPU Session. */
+  dispose(): void;
   readonly features: readonly string[];
 }
 
