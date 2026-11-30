@@ -121,9 +121,11 @@ bool setDesktopWindowSize(const std::string& windowId, int width, int height);
 bool minimizeDesktopWindow(const std::string& windowId);
 bool toggleMaximizeDesktopWindow(const std::string& windowId);
 bool restoreDesktopWindow(const std::string& windowId);
+bool setDesktopWindowFullscreen(const std::string& windowId, bool fullscreen);
 struct WindowState {
   bool maximized = false;
   bool minimized = false;
+  bool fullscreen = false;
   bool focused = false;
 };
 bool getDesktopWindowState(const std::string& windowId, WindowState& out);

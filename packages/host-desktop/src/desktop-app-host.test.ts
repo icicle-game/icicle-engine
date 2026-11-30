@@ -143,6 +143,7 @@ test("with an Editor App, the editor presents to the native window and gets its 
     scaleFactor: 2,
     maximized: false,
     minimized: false,
+    fullscreen: false,
     focused: true,
     inputFocus: { appId: "editor", window: "main" },
   });
@@ -232,7 +233,7 @@ test("host.window_control acts on the native window, which host.window then desc
   });
   expect(await control({ action: "minimize" })).toEqual({ done: true });
   expect(addon.calls).toEqual(["minimize"]);
-  addon.state = { maximized: true, minimized: true, focused: false };
+  addon.state = { maximized: true, minimized: true, fullscreen: true, focused: false };
   expect(await agent.call("host.window")).toMatchObject(addon.state);
   expect(await control({ action: "close" })).toEqual({ done: true });
   expect(desktop.window.closeRequested).toBe(true);

@@ -653,6 +653,7 @@ export async function shootEditor(options: EditorShotOptions): Promise<EditorSho
               scaleFactor: uiScale,
               maximized: false,
               minimized: false,
+              fullscreen: false,
               focused: true,
               inputFocus,
             }),

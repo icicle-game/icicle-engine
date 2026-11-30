@@ -206,6 +206,7 @@ test("host.window reads the native window, host.window_control and host.set_inpu
     scaleFactor: 1,
     maximized: false,
     minimized: false,
+    fullscreen: false,
     focused: true,
     inputFocus: { appId: "editor", window: "main" },
   };
@@ -239,7 +240,10 @@ test("host.window reads the native window, host.window_control and host.set_inpu
   const rect = { x: 10, y: 20, width: 320, height: 240 };
   const focus = { appId: "play", window: "main", rect };
   expect(await client.call("host.set_input_focus", focus)).toBe(null);
-  expect(asked).toEqual([resize, focus]);
+  expect(await client.call("host.window_control", { action: "fullscreen" })).toEqual({
+    done: true,
+  });
+  expect(asked).toEqual([resize, focus, { action: "fullscreen" }]);
   await expect(
     client.call("host.window_control", { action: "fly" as never }),
   ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "action" });

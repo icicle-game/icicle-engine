@@ -564,6 +564,16 @@ napi_value fnRestoreWindow(napi_env env, napi_callback_info info) {
   return makeBool(env, restoreDesktopWindow(winId));
 }
 
+napi_value fnSetWindowFullscreen(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
+  bool fullscreen = false;
+  if (argc >= 2) napi_get_value_bool(env, args[1], &fullscreen);
+  return makeBool(env, setDesktopWindowFullscreen(winId, fullscreen));
+}
+
 napi_value fnGetWindowState(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
@@ -578,6 +588,7 @@ napi_value fnGetWindowState(napi_env env, napi_callback_info info) {
   napi_create_object(env, &out);
   setProp(env, out, "maximized", makeBool(env, state.maximized));
   setProp(env, out, "minimized", makeBool(env, state.minimized));
+  setProp(env, out, "fullscreen", makeBool(env, state.fullscreen));
   setProp(env, out, "focused", makeBool(env, state.focused));
   return out;
 }
@@ -764,6 +775,7 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "minimizeWindow", fnMinimizeWindow);
   exportFn(env, exports, "toggleMaximizeWindow", fnToggleMaximizeWindow);
   exportFn(env, exports, "restoreWindow", fnRestoreWindow);
+  exportFn(env, exports, "setWindowFullscreen", fnSetWindowFullscreen);
   exportFn(env, exports, "getWindowState", fnGetWindowState);
   exportFn(env, exports, "startWindowDrag", fnStartWindowDrag);
   exportFn(env, exports, "getClipboardText", fnGetClipboardText);

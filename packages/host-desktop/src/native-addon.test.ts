@@ -58,11 +58,21 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(addon.getWindowState("test-main")).toEqual({
         maximized: false,
         minimized: false,
+        fullscreen: false,
         focused: expect.any(Boolean),
       });
       expect(() => addon.getWindowState("missing-window")).toThrow("missing-window");
       expect(addon.restoreWindow("test-main")).toBe(true);
       expect(addon.restoreWindow("missing-window")).toBe(false);
+
+      const windowed = addon.getWindowMetrics("test-main");
+      expect(addon.setWindowFullscreen("test-main", true)).toBe(true);
+      expect(addon.getWindowState("test-main").fullscreen).toBe(true);
+      expect(addon.setWindowFullscreen("test-main", true)).toBe(true);
+      expect(addon.setWindowFullscreen("test-main", false)).toBe(true);
+      expect(addon.getWindowState("test-main").fullscreen).toBe(false);
+      expect(addon.getWindowMetrics("test-main")).toEqual(windowed);
+      expect(addon.setWindowFullscreen("missing-window", true)).toBe(false);
 
       expect(addon.setClipboardText("test-main", "icicle-glfw-clipboard")).toBe(true);
       expect(typeof addon.getClipboardText("test-main")).toBe("string");

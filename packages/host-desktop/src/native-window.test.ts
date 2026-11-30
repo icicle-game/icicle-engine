@@ -29,12 +29,21 @@ test("the window is controlled in one place, and its state follows the system's"
     scaleFactor: 2,
     maximized: true,
     minimized: false,
+    fullscreen: false,
     focused: true,
   });
   expect(window.control({ action: "maximize" })).toBe(true);
   expect(window.control({ action: "restore" })).toBe(true);
   expect(window.control({ action: "minimize" })).toBe(true);
-  expect(addon.calls).toEqual(["size 640x480", "toggle-maximize", "restore", "minimize"]);
+  expect(window.control({ action: "fullscreen" })).toBe(true);
+  addon.state = { ...addon.state, fullscreen: true };
+  expect(window.state().fullscreen).toBe(true);
+  expect(window.control({ action: "fullscreen" })).toBe(true);
+  expect(window.control({ action: "restore" })).toBe(true);
+  expect(addon.calls).toEqual([
+    ...["size 640x480", "toggle-maximize", "restore", "minimize"],
+    ...["fullscreen true", "fullscreen false"],
+  ]);
 });
 
 test("the window is dragged only while a pointer button is held on it", () => {

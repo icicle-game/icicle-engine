@@ -97,14 +97,16 @@ export interface InspectionMethods {
   /** The Host's native window, in logical pixels, and the App Window its input goes to. */
   "host.window": { params: Record<never, never>; result: HostWindowState };
   /**
-   * Acts on the native window; `resize` takes `width` and `height` in logical pixels, and
-   * `start_move` / `start_resize` (with `edge`) are done only while a pointer button is held.
+   * Acts on the native window; `restore` takes it back from minimized, maximized or full screen,
+   * `resize` takes `width` and `height` in logical pixels, and `start_move` / `start_resize` (with
+   * `edge`) are done only while a pointer button is held.
    */
   "host.window_control": {
     params: {
       action:
         | "minimize"
         | "maximize"
+        | "fullscreen"
         | "restore"
         | "close"
         | "resize"
@@ -1121,6 +1123,7 @@ export interface HostWindowState {
   readonly scaleFactor: number;
   readonly maximized: boolean;
   readonly minimized: boolean;
+  readonly fullscreen: boolean;
   /** Whether the OS gives the native window keyboard focus. */
   readonly focused: boolean;
   /** The App Window the native window's keyboard and pointer go to. */

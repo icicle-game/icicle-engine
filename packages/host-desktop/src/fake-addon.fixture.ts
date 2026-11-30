@@ -21,7 +21,7 @@ export function fakeAddon(overrides: Partial<DesktopNativeAddon> = {}): FakeAddo
     dropped: [],
     closing: [],
     calls,
-    state: { maximized: false, minimized: false, focused: true },
+    state: { maximized: false, minimized: false, fullscreen: false, focused: true },
     probeVulkan: () => ({ available: false, loaderPath: "", error: "", devices: [] }),
     probeUpscalers: () => ({ platform: "linux", preferredNative: null, backends: [] }),
     createWindow: () => ({
@@ -46,6 +46,7 @@ export function fakeAddon(overrides: Partial<DesktopNativeAddon> = {}): FakeAddo
     minimizeWindow: () => done("minimize"),
     toggleMaximizeWindow: () => done("toggle-maximize"),
     restoreWindow: () => done("restore"),
+    setWindowFullscreen: (_, on) => done(`fullscreen ${on}`),
     startWindowDrag: (_, mode) => done(`drag ${mode}`),
     ...overrides,
   };

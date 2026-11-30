@@ -188,6 +188,11 @@ struct GlfwWindowRecord {
   bool pointerLocked = false;
   double lockPrevX = 0.0;  // GLFW virtual cursor position (screen coordinates) while locked
   double lockPrevY = 0.0;
+  // Where the window was before it went full screen, in screen coordinates.
+  int windowedX = 0;
+  int windowedY = 0;
+  int windowedWidth = 0;
+  int windowedHeight = 0;
   ImeStateInput imeState{};
 #if defined(__linux__)
   XIM xim = nullptr;
@@ -949,12 +954,55 @@ bool restoreDesktopWindow(const std::string& windowId) {
   return true;
 }
 
+// The monitor the window's windowed rectangle overlaps most, the primary one when it overlaps none.
+static GLFWmonitor* monitorOf(const GlfwWindowRecord& rec) {
+  GLFWmonitor* best = glfwGetPrimaryMonitor();
+  int count = 0;
+  GLFWmonitor** monitors = glfwGetMonitors(&count);
+  long bestArea = 0;
+  for (int i = 0; i < count; i++) {
+    const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
+    if (!mode) continue;
+    int mx = 0;
+    int my = 0;
+    glfwGetMonitorPos(monitors[i], &mx, &my);
+    const long w = std::min(rec.windowedX + rec.windowedWidth, mx + mode->width) - std::max(rec.windowedX, mx);
+    const long h = std::min(rec.windowedY + rec.windowedHeight, my + mode->height) - std::max(rec.windowedY, my);
+    if (w <= 0 || h <= 0 || w * h <= bestArea) continue;
+    bestArea = w * h;
+    best = monitors[i];
+  }
+  return best;
+}
+
+bool setDesktopWindowFullscreen(const std::string& windowId, bool fullscreen) {
+  auto it = g_windowsById.find(windowId);
+  if (it == g_windowsById.end() || !it->second.handle) return false;
+  GlfwWindowRecord& rec = it->second;
+  if ((glfwGetWindowMonitor(rec.handle) != nullptr) == fullscreen) return true;
+  if (!fullscreen) {
+    glfwSetWindowMonitor(
+        rec.handle, nullptr, rec.windowedX, rec.windowedY, rec.windowedWidth, rec.windowedHeight, GLFW_DONT_CARE);
+    return true;
+  }
+  glfwGetWindowPos(rec.handle, &rec.windowedX, &rec.windowedY);
+  glfwGetWindowSize(rec.handle, &rec.windowedWidth, &rec.windowedHeight);
+  GLFWmonitor* monitor = monitorOf(rec);
+  const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+  if (!mode) return false;
+  // It stays on screen when a file dialog or another window takes the keyboard.
+  glfwSetWindowAttrib(rec.handle, GLFW_AUTO_ICONIFY, GLFW_FALSE);
+  glfwSetWindowMonitor(rec.handle, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+  return glfwGetWindowMonitor(rec.handle) != nullptr;
+}
+
 bool getDesktopWindowState(const std::string& windowId, WindowState& out) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end() || !it->second.handle) return false;
   GLFWwindow* win = it->second.handle;
   out.maximized = glfwGetWindowAttrib(win, GLFW_MAXIMIZED) == GLFW_TRUE;
   out.minimized = glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE;
+  out.fullscreen = glfwGetWindowMonitor(win) != nullptr;
   out.focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) == GLFW_TRUE;
   return true;
 }

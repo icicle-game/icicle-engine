@@ -187,7 +187,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.window",
         summary:
-          "Gives the native window's size in logical pixels, scale factor, whether it is maximized, minimized and focused, and inputFocus, the App Window its keyboard and pointer go to.",
+          "Gives the native window's size in logical pixels, scale factor, whether it is maximized, minimized, full-screen and focused, and inputFocus, the App Window its keyboard and pointer go to.",
         effect: "read",
         params: schema.object({}),
         result: schema.raw<HostWindowState>({ type: "object" }),
@@ -200,12 +200,13 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.window_control",
         summary:
-          "Minimizes, maximizes, restores or closes the native window, or resizes it to width and height in logical pixels. start_move and start_resize (with edge) begin an OS move or resize and are done only while a pointer button is held; otherwise done is false.",
+          "Minimizes, maximizes or closes the native window, shows it full screen, restores it from minimized, maximized or full screen, or resizes it to width and height in logical pixels. start_move and start_resize (with edge) begin an OS move or resize and are done only while a pointer button is held; otherwise done is false.",
         effect: "control",
         params: schema.object({
           action: schema.enum(
             "minimize",
             "maximize",
+            "fullscreen",
             "restore",
             "close",
             "resize",

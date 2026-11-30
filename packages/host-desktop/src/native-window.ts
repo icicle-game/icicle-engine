@@ -337,8 +337,12 @@ export function createNativeWindow(
           return addon.minimizeWindow(id);
         case "maximize":
           return addon.getWindowState(id).maximized || addon.toggleMaximizeWindow(id);
+        case "fullscreen":
+          return addon.getWindowState(id).fullscreen || addon.setWindowFullscreen(id, true);
         case "restore":
-          return addon.restoreWindow(id);
+          return addon.getWindowState(id).fullscreen
+            ? addon.setWindowFullscreen(id, false)
+            : addon.restoreWindow(id);
         case "close":
           closeRequested = true;
           return true;

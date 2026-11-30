@@ -131,6 +131,7 @@ export interface NativeWindowMetrics {
 export interface NativeWindowState {
   readonly maximized: boolean;
   readonly minimized: boolean;
+  readonly fullscreen: boolean;
   readonly focused: boolean;
 }
 
@@ -227,6 +228,8 @@ export interface DesktopNativeAddon {
   toggleMaximizeWindow(windowId: string): boolean;
   /** Restores a minimized or maximized window to its normal size. */
   restoreWindow(windowId: string): boolean;
+  /** Shows the window full screen on its monitor, or windowed where it was. */
+  setWindowFullscreen(windowId: string, fullscreen: boolean): boolean;
   getWindowState(windowId: string): NativeWindowState;
   startWindowDrag(
     windowId: string,

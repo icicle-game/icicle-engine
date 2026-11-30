@@ -72,7 +72,7 @@ describe("native window on the GPU and multi-frame driver", () => {
       expect(cancels.length).toBe(2);
       expect(addon.startWindowDrag("main", "bogus" as "move")).toBe(false);
       expect(addon.startWindowDrag("missing-window", "move")).toBe(false);
-      for (const action of ["minimize", "maximize", "restore", "close"] as const) {
+      for (const action of ["minimize", "maximize", "fullscreen", "restore", "close"] as const) {
         expect(window.control({ action })).toBe(true);
       }
       expect(window.closeRequested).toBe(true);
