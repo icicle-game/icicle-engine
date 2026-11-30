@@ -37,6 +37,7 @@ export const assets = {
   deleteTitle: ({ n, name }: { n: number; name: string }): string =>
     n === 1 ? `Delete “${name}”?` : `Delete ${f.integer(n)} assets?`,
   deleteBody: "This can't be undone. References to it in other assets will break.",
+  notSaved: ({ name }: { name: string }): string => `Couldn't save “${name}”.`,
   copiedPath: "Copied path",
   deleted: ({ n }: { n: number }): string =>
     `Deleted ${f.plural(n, { one: "# asset", other: "# assets" })}`,

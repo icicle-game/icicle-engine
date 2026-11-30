@@ -8,7 +8,6 @@ export const vfx = {
   openFromAssets: "Open from Assets…",
   opening: ({ name }: { name: string }): string => `Opening “${name}”…`,
   cantOpen: ({ name }: { name: string }): string => `Couldn't open “${name}”.`,
-  notSaved: ({ name }: { name: string }): string => `Couldn't save “${name}”.`,
   searchAssets: "Search VFX assets",
   searchNodes: "Search nodes",
   emitter: "Emitter",

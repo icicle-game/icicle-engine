@@ -20,8 +20,9 @@ import {
   virtualList,
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
+import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
 import type { BuildContext } from "../build-context.ts";
-import type { CommandContext, CommandRegistry } from "../commands/registry.ts";
+import type { CommandContext, CommandRegistry, Toast } from "../commands/registry.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { Selection } from "../selection/selection.ts";
@@ -66,6 +67,7 @@ export interface TimelineOptions {
     readonly tree: UiTree;
     readonly controller: UiInteractionController;
   }>;
+  readonly toast: (toast: Toast) => void;
   readonly rebuild: () => void;
   readonly requestFrame: () => void;
 }
@@ -77,6 +79,8 @@ export interface Timeline {
   frame(dt: number): void;
   /** The edited App wrote these Components, or nothing for a fresh read of all of it. */
   changed(components: Optional<ReadonlySet<string>>): void;
+  /** The files at `paths` changed. */
+  filesChanged(paths: readonly string[]): void;
   register(commands: CommandRegistry): void;
 }
 
@@ -100,6 +104,7 @@ type Gesture =
   | { readonly kind: "scrub" }
   | {
       readonly kind: "keys";
+      readonly document: AssetDocument<ClipData>;
       readonly from: ClipData;
       readonly keys: readonly KeyRef[];
       readonly x: number;
@@ -118,8 +123,6 @@ const clipArgs = schema.object({ clip: schema.string() });
 
 /** The Asset Path of a clip reference. */
 const pathOf = (ref: string) => ref.slice(KIND.length);
-/** Whether the clip is a `.ianim` file the Timeline can write. */
-const authored = (ref: string) => !ref.includes("#") && ref.endsWith(".ianim");
 /** A clip's short name: its `#` name's last part, or its file's name. */
 const clipName = (ref: string) => {
   const path = pathOf(ref);
@@ -140,20 +143,6 @@ const fileJson = ({ duration, targetPaths, channels }: ClipData): JsonObject => 
   })),
 });
 
-/** JSON with every object's keys sorted, so two documents compare whatever their key order. */
-const canonical = (v: unknown): unknown =>
-  Array.isArray(v)
-    ? v.map(canonical)
-    : v !== null && typeof v === "object"
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, canonical((v as Record<string, unknown>)[k])]),
-        )
-      : v;
-const sameJson = (a: unknown, b: unknown) =>
-  JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-
 const isKind = (e: unknown, kind: string) => e instanceof IcicleError && e.kind === kind;
 
 /**
@@ -170,9 +159,26 @@ export function createTimeline(options: TimelineOptions): Timeline {
   let followed = "";
   let resolving = 0;
   let clip: Optional<string>;
-  let data: Optional<ClipData>;
-  let clipState: "loading" | "failed" | "ready" = "loading";
-  let retryIn = 0;
+  const documents = createAssetDocuments<ClipData>({
+    main,
+    kind: KIND.slice(0, -1),
+    extension: ".ianim",
+    async decode({ ref }) {
+      const read = await call("animation.clip_channels", { clip: ref });
+      return { duration: read.duration, targetPaths: read.targetPaths, channels: read.channels };
+    },
+    encode: fileJson,
+    toast: options.toast,
+    rebuild,
+    given(ref) {
+      if (ref !== clip) return;
+      reloading = true;
+      pose();
+    },
+  });
+  /** The clip shown, as its document, and what it last showed, whose keys `selected` names. */
+  let document: Optional<AssetDocument<ClipData>>;
+  let seen: Optional<ClipData>;
   let time = 0;
   let playing = false;
   let loop = true;
@@ -186,9 +192,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
   let posing = false;
   /** Sends of the pose left to retry while the Scene Instance is not ready. */
   let retries = 0;
-  /** Clip data to give the clip with `asset.preview`, and whether a send is on its way. */
-  let previewDue: Optional<ClipData>;
-  let previewing = false;
   /** Whether the clip waits for a reload to take effect before it is posed again. */
   let reloading = false;
   let checking = false;
@@ -197,8 +200,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   const run = (id: string, args?: JsonValue) =>
     void registry?.run(id, args, "button", true).then(() => rebuild());
-  const editable = () => clip !== undefined && authored(clip) && data !== undefined;
-  const duration = () => data?.duration ?? 0;
+  const editable = () => document?.editable === true && document.file !== undefined;
+  const duration = () => document?.doc?.duration ?? 0;
   const instance = () => (target.kind === "player" ? target.instance : undefined);
 
   // ---- The target and its clip ----
@@ -279,37 +282,14 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (ref === clip) return;
     cancelTracks();
     clip = ref;
-    data = undefined;
+    document = ref === undefined ? undefined : documents.at(pathOf(ref));
+    document?.frame();
     view = undefined;
     selected = [];
     rows.clear();
     playing = false;
     time = 0;
-    clipState = "loading";
     poseDue = false;
-    if (ref !== undefined) void load(ref);
-  }
-
-  async function load(ref: string) {
-    try {
-      const read = (await call("animation.clip_channels", { clip: ref })) as ClipData;
-      if (clip !== ref) return;
-      data = { duration: read.duration, targetPaths: read.targetPaths, channels: read.channels };
-      clipState = "ready";
-    } catch (e) {
-      if (clip !== ref) return;
-      // A clip still loading is read again a few frames on.
-      if (isKind(e, "icicle.bad_state") && (e as IcicleError).details) {
-        const { state } = (e as IcicleError).details as { state?: string };
-        if (state === "loading") {
-          retryIn = 6;
-          requestFrame();
-          return;
-        }
-      }
-      clipState = "failed";
-    }
-    rebuild();
   }
 
   // ---- The pose preview ----
@@ -342,23 +322,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
       })
       .finally(() => {
         posing = false;
-        requestFrame();
-      });
-  }
-
-  function sendClipPreview() {
-    const next = previewDue;
-    if (!next || previewing || !clip) return;
-    previewDue = undefined;
-    previewing = true;
-    void call("asset.preview", { ref: clip, json: fileJson(next) })
-      .then(() => {
-        reloading = true;
-        pose();
-      })
-      .catch(() => {})
-      .finally(() => {
-        previewing = false;
         requestFrame();
       });
   }
@@ -414,45 +377,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
     rebuild();
   }
 
-  // ---- Edits ----
-
-  /** Writes `after` over `expected` in the clip's file, unless another client changed it since. */
-  async function rewrite(ref: string, expected: ClipData, after: ClipData, force: boolean) {
-    const path = pathOf(ref);
-    if (!force) {
-      const { json } = (await call("asset.read", { path })) as { json: JsonValue };
-      if (!sameJson(json, fileJson(expected)))
-        throw new IcicleError("icicle.conflict", `"${path}" changed since this edit.`);
-    }
-    await call("asset.write", { path, json: fileJson(after) });
-    if (clip === ref) {
-      data = after;
-      selected = [];
-      reloading = true;
-      pose();
-      rebuild();
-    }
-  }
-
-  /** Writes `after` to the clip's file as one undoable write, inside `group` or the open one. */
-  async function commit(
-    before: ClipData,
-    after: ClipData,
-    group: Pick<UndoGesture, "record"> = undo,
-  ) {
-    const ref = clip;
-    if (!ref) return;
-    data = after;
-    await call("asset.write", { path: pathOf(ref), json: fileJson(after) });
-    group.record({
-      undo: (force) => rewrite(ref, after, before, force),
-      redo: (force) => rewrite(ref, before, after, force),
-    });
-    reloading = true;
-    pose();
-    rebuild();
-  }
-
   // ---- Pointer gestures ----
 
   const laneOrigin = (): Optional<{ x: number; width: number }> => {
@@ -465,6 +389,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     const s = surface();
     const list = s?.tree.findKey(TRACKS);
     const lane = laneOrigin();
+    const data = document?.doc;
     if (!s || !list || !lane || !data) return undefined;
     const rowHeight = list.node.virtual?.rowHeight ?? 24;
     const scroll = s.tree.scrollPosition(list.id)[1] ?? 0;
@@ -474,7 +399,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   }
 
   function keyAt(row: number, lx: number): Optional<KeyRef> {
-    const times = data?.channels[row]?.times ?? [];
+    const times = document?.doc?.channels[row]?.times ?? [];
     if (!view) return undefined;
     let best: Optional<KeyRef>;
     let gap = KEY_HIT;
@@ -496,6 +421,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     const s = surface();
     const list = s?.tree.findKey(TRACKS);
     const lane = laneOrigin();
+    const data = document?.doc;
     if (!s || !list || !lane || !data || !view) return [];
     const rowHeight = list.node.virtual?.rowHeight ?? 24;
     const scroll = s.tree.scrollPosition(list.id)[1] ?? 0;
@@ -516,7 +442,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   function pressTracks(e: UiPointerEvent) {
     if (e.button !== 0) return;
     const hit = trackAt(e.x, e.y);
-    if (!hit || !data) {
+    if (!hit) {
       gesture = undefined;
       return;
     }
@@ -545,8 +471,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
       return;
     }
     if (!isSelected(key)) selected = additive ? [...selected, key] : [key];
-    if (editable()) {
-      gesture = { kind: "keys", from: data, keys: selected, x: e.x, group: undefined };
+    if (document?.editable && document.file) {
+      const from = document.file;
+      gesture = { kind: "keys", document, from, keys: selected, x: e.x, group: undefined };
     }
     rebuild();
   }
@@ -565,12 +492,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (!g.group && Math.abs(e.x - g.x) <= DRAG) return;
     g.group ??= undo.begin((m) => m.timeline.moveKeys, { stop: () => stopTracks(g) });
     const moved = moveKeys(g.from, g.keys, (e.x - g.x) / view.scale);
-    if (data && sameJson(fileJson(moved.clip), fileJson(data))) return;
-    data = moved.clip;
+    if (JSON.stringify(moved.clip) === JSON.stringify(g.document.doc)) return;
+    seen = moved.clip;
     selected = moved.keys;
-    previewDue = moved.clip;
-    requestFrame();
-    rebuild();
+    g.document.preview(moved.clip);
   }
 
   async function releaseTracks() {
@@ -578,17 +503,11 @@ export function createTimeline(options: TimelineOptions): Timeline {
     gesture = undefined;
     if (g?.kind === "box") rebuild();
     if (g?.kind !== "keys" || !g.group) return;
-    const to = data;
+    const { doc } = g.document;
     const written = undo.group(
       (m) => m.timeline.moveKeys,
       async (group) => {
-        try {
-          if (to) await commit(g.from, to, group);
-        } catch {
-          // The file kept the keys where they were.
-          data = g.from;
-          rebuild();
-        }
+        if (doc) await g.document.commit(doc, group);
       },
     );
     g.group.end();
@@ -598,18 +517,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
   /** Puts the keys a drag moved back where they were. */
   function stopTracks(g: Extract<Gesture, { kind: "keys" }>) {
     gesture = undefined;
-    data = g.from;
+    seen = g.from;
     selected = g.keys;
-    previewDue = undefined;
-    // The file never changed; reading it again ends the preview of the moved keys.
-    if (clip !== undefined)
-      void call("asset.reload", { ref: clip })
-        .catch(() => {})
-        .then(() => {
-          reloading = true;
-          pose();
-        });
-    rebuild();
+    return g.document.revert();
   }
 
   function cancelTracks() {
@@ -753,9 +663,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
           ],
         },
         { key: "spacer", style: { flexGrow: 1 } },
-        ...(clip !== undefined && !authored(clip)
-          ? [textButton(ctx, "timeline.make-editable")]
-          : []),
+        ...(document?.editable === false ? [textButton(ctx, "timeline.make-editable")] : []),
         iconButton(ctx, "timeline.add-key", "add-keyframe"),
         {
           key: "clip-picker",
@@ -901,6 +809,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
 
   function track(ctx: BuildContext, channel: number, width: number, focused: boolean): UiNode {
     const { t, msg } = ctx;
+    const data = document?.doc;
     const c = data?.channels[channel];
     if (!c || !data) return { key: `track-${channel}` };
     const name = data.targetPaths?.[String(c.target)]?.split("/").at(-1) ?? `#${c.target}`;
@@ -981,7 +890,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     const focused = s !== undefined && s.controller.focusedPanel(s.tree) === "timeline";
     const lane = laneOrigin();
     const width = lane?.width ?? 0;
-    const count = data?.channels.length ?? 0;
+    const count = document?.doc?.channels.length ?? 0;
     const lanes = s?.tree.findKey(BODY);
     const v = view;
     const playhead =
@@ -1063,12 +972,12 @@ export function createTimeline(options: TimelineOptions): Timeline {
   const needsStop = () =>
     options.playing() ? (m: Messages) => m.commands.availableWhileNotPlaying : undefined;
   const needsClip = () =>
-    data === undefined ? (m: Messages) => m.timeline.noClipShown : undefined;
+    document?.doc === undefined ? (m: Messages) => m.timeline.noClipShown : undefined;
   const needsEdit = () =>
     needsClip() ?? (editable() ? undefined : (m: Messages) => m.timeline.readOnly);
   /** Every key time of the shown tracks, ascending. */
   const keyTimes = () =>
-    [...new Set(data?.channels.flatMap((c) => [...c.times]) ?? [])].sort((a, b) => a - b);
+    [...new Set(document?.doc?.channels.flatMap((c) => [...c.times]) ?? [])].sort((a, b) => a - b);
 
   function register(commands: CommandRegistry): void {
     registry = commands;
@@ -1157,12 +1066,13 @@ export function createTimeline(options: TimelineOptions): Timeline {
       icon: "add-keyframe",
       enabled: needsEdit,
       async run() {
-        const before = data;
-        if (!before || !clip) return;
-        const channels = rows.size > 0 ? [...rows] : before.channels.map((_, i) => i);
-        const read = await call("animation.clip_channels", { clip, at: time });
+        const to = document;
+        if (!to) return;
+        const read = await call("animation.clip_channels", { clip: to.ref, at: time });
+        if (!to.file) return;
+        const channels = rows.size > 0 ? [...rows] : to.file.channels.map((_, i) => i);
         const values = channels.map((c) => read.channels[c]?.value ?? []);
-        await commit(before, insertKeys(before, channels, snap(time), values));
+        await to.commit(insertKeys(to.file, channels, snap(time), values));
       },
     });
     commands.register({
@@ -1172,11 +1082,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
       enabled: () =>
         needsEdit() ?? (selected.length === 0 ? (m: Messages) => m.timeline.noKeys : undefined),
       async run() {
-        const before = data;
-        if (!before) return;
-        const after = deleteKeys(before, selected);
-        selected = [];
-        await commit(before, after);
+        const before = document?.file;
+        if (before) await document?.commit(deleteKeys(before, selected));
       },
     });
     commands.register({
@@ -1210,9 +1117,10 @@ export function createTimeline(options: TimelineOptions): Timeline {
       enabled: () =>
         needsStop() ??
         needsClip() ??
-        (clip !== undefined && authored(clip) ? (m: Messages) => m.timeline.readOnly : undefined),
+        (document?.editable ? (m: Messages) => m.timeline.readOnly : undefined),
       async run(ctx) {
         const ref = clip;
+        const data = document?.doc;
         if (!ref || !data || target.kind !== "player") return;
         const path = pathOf(ref);
         const hash = path.indexOf("#");
@@ -1340,9 +1248,9 @@ export function createTimeline(options: TimelineOptions): Timeline {
             ? empty(ctx, msg.timeline.noPlayer, undefined, "timeline.add-player")
             : target.clips.length === 0
               ? empty(ctx, msg.timeline.noClips, undefined, "timeline.assign-clip")
-              : clipState === "failed"
+              : document?.error !== undefined
                 ? empty(ctx, msg.timeline.failed)
-                : !data
+                : !document?.doc
                   ? empty(ctx, msg.timeline.loading)
                   : tracks(ctx);
       return {
@@ -1357,6 +1265,8 @@ export function createTimeline(options: TimelineOptions): Timeline {
         followed = "";
     },
 
+    filesChanged: documents.changed,
+
     frame(dt: number): void {
       const active = options.selection().active ?? undefined;
       const key = `${active}|${undo.position}`;
@@ -1364,7 +1274,15 @@ export function createTimeline(options: TimelineOptions): Timeline {
         followed = key;
         void follow(active);
       }
-      if (retryIn > 0 && --retryIn === 0 && clip) void load(clip);
+      if (gesture?.kind !== "keys") document?.frame();
+      const data = document?.doc;
+      if (data !== seen) {
+        // Its keys are numbered anew.
+        seen = data;
+        selected = [];
+        if (posed) pose();
+        rebuild();
+      }
       // Play Mode ends the preview of the edited App.
       if (options.playing() && (posed || playing)) void endPreview().then(rebuild);
       if (options.playing()) followPlay();
@@ -1388,7 +1306,6 @@ export function createTimeline(options: TimelineOptions): Timeline {
         pose();
         rebuild();
       }
-      sendClipPreview();
       checkReload();
       sendPose();
     },

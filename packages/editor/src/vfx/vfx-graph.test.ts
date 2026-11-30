@@ -300,6 +300,10 @@ test("a dragged field previews the effect in main and writes the file once at it
   await s.input({ kind: "pointer", phase: "up", x: x + 4, y });
   await s.settle();
   expect((await s.running()).emitters[0]?.spawn.rate).toBe(40);
+  const { previewed } = await s.mainClient.call("asset.info", {
+    ref: "icicle.vfx:vfx/fountain.ivfx",
+  });
+  expect(previewed).toBeUndefined();
   expect((await s.state()).undo.depth).toBe(0);
 
   await hold();

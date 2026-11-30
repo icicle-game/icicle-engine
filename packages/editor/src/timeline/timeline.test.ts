@@ -415,6 +415,49 @@ test("a clip another client gives the Animation Player shows without the Selecti
   expect(await names(editor)).toContain("walk.clip");
 });
 
+/** Another client's edit of the clip's file: its middle key `at`. */
+const agentMoves = (editor: ProjectEditor, at: number) =>
+  editor.main.call("asset.write", {
+    path: "moves.ianim",
+    json: { ...moves, channels: moves.channels.map((c) => ({ ...c, times: [0, at, 2] })) },
+  });
+
+test("a change another client writes to the clip's file shows in the tracks, which the next drag starts from", async () => {
+  const editor = await timeline();
+  await agentMoves(editor, 0.5);
+  await editor.frames(2, 0.3);
+  await settle(editor);
+  const start = await at(editor, 0.5);
+  const end = await at(editor, 1.5);
+  await input(editor, pointer("down", start));
+  await input(editor, pointer("move", end), pointer("up", end));
+  expect(await fileTimes(editor)).toEqual([0, 1.5, 2]);
+  await editor.run("edit.undo");
+  expect(await fileTimes(editor)).toEqual([0, 0.5, 2]);
+});
+
+test("a key let go over what another client wrote meanwhile tells so, shows that and leaves no Undo Group", async () => {
+  const editor = await timeline();
+  const start = await at(editor, 1);
+  const end = await at(editor, 1.5);
+  await input(editor, pointer("down", start));
+  await input(editor, pointer("move", end));
+  await agentMoves(editor, 0.5);
+  await editor.frames(2, 0.3);
+  await input(editor, pointer("up", end));
+  await settle(editor);
+  expect(await fileTimes(editor)).toEqual([0, 0.5, 2]);
+  expect((await editor.state()).toasts.map((t) => t.text)).toEqual([
+    "Couldn't save “moves.ianim”.",
+  ]);
+  expect((await editor.state()).undo.depth).toBe(0);
+  expect(await editor.main.call("asset.info", { ref: AUTHORED })).not.toHaveProperty("previewed");
+  const key = await at(editor, 0.5);
+  await input(editor, pointer("down", key), pointer("up", key));
+  await editor.run("timeline.delete-keys");
+  expect(await fileTimes(editor)).toEqual([0, 2]);
+});
+
 test("Play started during a drag of a key puts it back, and the file and main's Undo stay as they were", async () => {
   const editor = await timeline();
   const start = await at(editor, 1);

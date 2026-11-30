@@ -386,7 +386,7 @@ test("a change another client writes to the Material file shows in the Inspector
     path: "materials/hero.imaterial",
     json: { shadingModel: "icicle.pbr@1", params: { roughnessFactor: 0.125 } },
   });
-  await s.settle(1.1);
+  await s.settle(0.3, 2);
   await s.settle();
   expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.125");
   // A param the file leaves out shows its default.
@@ -495,10 +495,10 @@ test("Play started during a drag of a Material param drops the preview, and leav
   expect((await h.state()).undo.depth).toBe(1);
 });
 
-test("an App that takes main's place gives its Shading Models anew, and a change of the file by its count of generations shows", async () => {
+test("an App that takes main's place gives its Shading Models anew, and a change of its file shows", async () => {
   const s = await editing();
   await s.run("assets.select", { paths: ["materials/hero.imaterial"] });
-  // The Editor's own writes take the first App's count ahead of the next one's.
+  // The Editor's own writes take the first App's count of generations ahead of the next one's.
   for (const roughness of ["0.1", "0.2", "0.3"]) await s.type("Roughness Factor", roughness);
   const models = () => s.sent.filter((m) => m.method === "render.shading_models").length;
   expect(models()).toBe(1);
@@ -510,6 +510,6 @@ test("an App that takes main's place gives its Shading Models anew, and a change
     path: "materials/hero.imaterial",
     json: { ...json, params: { ...(json.params as JsonObject), roughnessFactor: 0.75 } },
   });
-  await s.settle(1.1, 4);
+  await s.settle(0.3, 4);
   expect(await s.inside(await s.find("slider", "Roughness Factor"))).toContain("0.75");
 });

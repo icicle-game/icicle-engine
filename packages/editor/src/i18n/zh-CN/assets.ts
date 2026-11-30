@@ -37,6 +37,7 @@ export const assets = {
   deleteTitle: ({ n, name }: { n: number; name: string }): string =>
     n === 1 ? `删除“${name}”？` : `删除 ${f.integer(n)} 个资产？`,
   deleteBody: "此操作无法撤销。其他资产中对它的引用将失效。",
+  notSaved: ({ name }: { name: string }): string => `无法保存“${name}”。`,
   copiedPath: "已复制路径",
   deleted: ({ n }: { n: number }): string => `已删除 ${f.integer(n)} 个资产`,
 };

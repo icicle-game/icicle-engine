@@ -8,7 +8,6 @@ export const vfx = {
   openFromAssets: "从资产打开…",
   opening: ({ name }: { name: string }): string => `正在打开“${name}”…`,
   cantOpen: ({ name }: { name: string }): string => `无法打开“${name}”。`,
-  notSaved: ({ name }: { name: string }): string => `无法保存“${name}”。`,
   searchAssets: "搜索 VFX 资产",
   searchNodes: "搜索节点",
   emitter: "发射器",

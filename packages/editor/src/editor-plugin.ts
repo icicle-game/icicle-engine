@@ -1019,7 +1019,11 @@ export function editorPlugin({
     can: (method) => hostCan.has(method),
     importFiles: (paths, folder) => drops.importFiles(paths, folder),
     store: projectAssets,
-    filesChanged: (paths) => inspector.filesChanged(paths),
+    filesChanged(paths) {
+      inspector.filesChanged(paths);
+      vfxGraph.filesChanged(paths);
+      timeline.filesChanged(paths);
+    },
   });
   const drops = createDrops({
     call: main.call,
@@ -1076,6 +1080,7 @@ export function editorPlugin({
     selection: () => selection.store.current,
     playing: () => play.state !== "stopped",
     surface,
+    toast,
     rebuild,
     requestFrame: () => redraw?.(),
   });
@@ -1103,7 +1108,6 @@ export function editorPlugin({
     status,
     toast,
     rebuild,
-    requestFrame: () => redraw?.(),
     now,
     store: projectVfxGraph,
   });

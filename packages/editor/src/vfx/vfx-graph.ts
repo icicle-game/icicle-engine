@@ -1,5 +1,4 @@
 import {
-  IcicleError,
   InputModifier,
   type JsonObject,
   type JsonValue,
@@ -26,6 +25,7 @@ import {
   type UiVectorStroke,
 } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
+import { type AssetDocument, createAssetDocuments } from "../asset-document.ts";
 import { assetRefs } from "../assets/refs.ts";
 import type { BuildContext } from "../build-context.ts";
 import type {
@@ -37,7 +37,7 @@ import type {
 } from "../commands/registry.ts";
 import type { LayoutStore } from "../dock/dock.ts";
 import type { FieldEdit, Fields } from "../fields/fields.ts";
-import { createFieldGestures, type FieldTarget } from "../fields/gesture.ts";
+import { createFieldGestures } from "../fields/gesture.ts";
 import type { NumberSpec } from "../fields/number.ts";
 import type { Messages } from "../i18n/en-US/index.ts";
 import { verbatim } from "../i18n/pseudo.ts";
@@ -49,7 +49,7 @@ import {
   type Selection,
   selectionOf,
 } from "../selection/selection.ts";
-import type { UndoGesture, UndoLabel } from "../undo.ts";
+import type { UndoLabel } from "../undo.ts";
 import { chromeButton, chromeGroup } from "../viewport/viewport.ts";
 import {
   autoPosition,
@@ -97,8 +97,6 @@ const CANVAS = "vfx-canvas";
 const PIN_HIT = 8;
 const WIRE_HIT = 5;
 const SIDEBAR = 288;
-/** How often an open asset is read again for changes made elsewhere, in ms. */
-const POLL = 500;
 const { Shift: SHIFT, Control: CTRL, Alt: ALT } = InputModifier;
 
 const ICONS: Readonly<Record<NodeKind, IconName>> = {
@@ -404,22 +402,6 @@ const PROBLEMS: Readonly<Record<ConnectProblem, (m: Messages) => string>> = {
 };
 
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** The `.ivfx` asset the Panel shows, as main last gave it and as the Panel last wrote it. */
-interface Open {
-  readonly path: string;
-  readonly ref: string;
-  /** What the Panel shows: the file, or a drag's preview of it. */
-  doc: Optional<JsonObject>;
-  /** What the file holds, as last read or written. */
-  file: Optional<JsonObject>;
-  error: Optional<string>;
-  /** The asset's generation the Panel last read. */
-  generation: number;
-  polling: boolean;
-  polledAt: number;
-}
 
 type Gesture =
   | { readonly kind: "pan" }
@@ -458,7 +440,6 @@ export interface VfxGraphOptions {
   readonly status: (text: (m: Messages) => string) => void;
   readonly toast: (toast: Toast) => void;
   readonly rebuild: () => void;
-  readonly requestFrame: () => void;
   /** Milliseconds of the UI frame clock. */
   readonly now: () => number;
   /** Where the nodes' places are kept, by asset; none keeps them in memory. */
@@ -474,7 +455,19 @@ export interface VfxGraphOptions {
 export function createVfxGraph(options: VfxGraphOptions) {
   const { main, fields, rebuild } = options;
   const { call, undo } = main;
-  let open: Optional<Open>;
+  const documents = createAssetDocuments<JsonObject>({
+    main,
+    kind: "icicle.vfx",
+    extension: ".ivfx",
+    decode(info) {
+      if (info.state !== "ready") throw new Error(info.error);
+      return info.details as JsonObject;
+    },
+    encode: (doc) => doc,
+    toast: options.toast,
+    rebuild,
+  });
+  let open: Optional<AssetDocument<JsonObject>>;
   const views = new Map<string, View>();
   /** Where moved nodes stand, by asset path then node id. */
   let places: Record<string, Record<string, Vec>> = {};
@@ -486,10 +479,6 @@ export function createVfxGraph(options: VfxGraphOptions) {
   let pointer: Optional<Vec>;
   /** Where the next added node goes, in graph units, as Tab or a right click asked. */
   let placeAt: Optional<Vec>;
-  let writing = 0;
-  /** Preview and write calls in order; a preview waiting its turn takes the newest document. */
-  let chain: Promise<unknown> = Promise.resolve();
-  let nextPreview: Optional<JsonObject>;
   let tokens: Optional<DesignTokens>;
   const gestures = createFieldGestures({
     now: options.now,
@@ -544,149 +533,16 @@ export function createVfxGraph(options: VfxGraphOptions) {
     undo.record({ undo: show(before), redo: show(after) });
   }
 
-  function request(asset: Open) {
-    void call("asset.load", { ref: asset.ref }).catch((e) => {
-      asset.error = message(e);
-      rebuild();
-    });
-  }
-  // Another App has not loaded it, and counts its generations anew.
-  main.onReplaced(() => {
-    if (!open) return;
-    open.generation = -1;
-    request(open);
-  });
-
   function load(path: string) {
-    if (open?.path === path && open.error === undefined) return;
+    // An asset that could not be read is tried again.
+    documents.changed([path]);
+    if (open?.path === path) return;
     void gestures.cancel();
-    const ref = `icicle.vfx:${path}`;
-    const opened: Open = {
-      path,
-      ref,
-      doc: undefined,
-      file: undefined,
-      error: undefined,
-      generation: -1,
-      polling: false,
-      polledAt: Number.NEGATIVE_INFINITY,
-    };
-    open = opened;
+    open = documents.at(path);
     selection = NO_SELECTION;
     selectedWire = undefined;
     gesture = undefined;
-    request(opened);
     rebuild();
-    options.requestFrame();
-  }
-
-  /** Reads the asset again: on open, until it loads, and every `POLL` ms for changes from elsewhere. */
-  function poll() {
-    const asset = open;
-    if (!asset || asset.polling) return;
-    const idle = gesture === undefined && !gestures.active && writing === 0;
-    if (asset.doc !== undefined && (!idle || options.now() - asset.polledAt < POLL)) return;
-    asset.polling = true;
-    asset.polledAt = options.now();
-    void (
-      call("asset.info", { ref: asset.ref }) as Promise<{
-        state: string;
-        generation: number;
-        pending: boolean;
-        error?: Optional<string>;
-        details?: Optional<JsonValue>;
-      }>
-    )
-      .then((info) => {
-        if (info.pending) return;
-        if (info.state === "failed") {
-          if (asset.error === info.error) return;
-          asset.error = info.error ?? "";
-          asset.doc = undefined;
-          rebuild();
-          return;
-        }
-        const busy = gesture !== undefined || gestures.active || writing > 0;
-        if (info.state !== "ready" || info.generation === asset.generation || busy) return;
-        asset.generation = info.generation;
-        asset.doc = asset.file = info.details as JsonObject;
-        asset.error = undefined;
-        rebuild();
-      })
-      .catch(() => {})
-      .finally(() => {
-        asset.polling = false;
-        if (asset === open && asset.doc === undefined && asset.error === undefined)
-          options.requestFrame();
-      });
-  }
-
-  function preview(doc: JsonObject) {
-    const asset = open;
-    if (!asset) return;
-    asset.doc = doc;
-    const queued = nextPreview !== undefined;
-    nextPreview = doc;
-    if (queued) return;
-    chain = chain.then(() => {
-      const json = nextPreview;
-      nextPreview = undefined;
-      return json && call("asset.preview", { ref: asset.ref, json }).catch(() => {});
-    });
-  }
-
-  /** Writes `next` as the asset's file, inside `group` or the open one; a failure puts back the file's. */
-  async function commit(
-    next: JsonObject,
-    group: Pick<UndoGesture, "record"> = undo,
-  ): Promise<void> {
-    const asset = open;
-    if (!asset?.file) return;
-    const before = asset.file;
-    nextPreview = undefined;
-    asset.doc = asset.file = next;
-    writing++;
-    rebuild();
-    const written = chain.then(() => rewrite(asset.path, undefined, next));
-    chain = written.catch(() => {});
-    try {
-      let held = await written;
-      group.record({
-        undo: async (force) => {
-          held = await rewrite(asset.path, force ? undefined : held, before);
-        },
-        redo: async (force) => {
-          held = await rewrite(asset.path, force ? undefined : held, next);
-        },
-      });
-    } catch (e) {
-      asset.doc = asset.file = before;
-      options.toast({
-        kind: "error",
-        text: (m) => m.vfx.notSaved({ name: fileName(asset.path) }),
-        detail: message(e),
-      });
-    } finally {
-      writing--;
-      rebuild();
-    }
-  }
-
-  /**
-   * Writes `json` to the file at `path`, failing with `icicle.conflict` when it no longer holds
-   * `expected`; shows it if the asset is open, and answers what the file holds now.
-   */
-  async function rewrite(path: string, expected: Optional<JsonValue>, json: JsonObject) {
-    const read = async () => ((await call("asset.read", { path })) as { json: JsonValue }).json;
-    if (expected !== undefined && JSON.stringify(await read()) !== JSON.stringify(expected)) {
-      throw new IcicleError("icicle.conflict", `"${path}" changed since this edit.`);
-    }
-    await call("asset.write", { path, json });
-    if (open?.path === path) {
-      open.doc = open.file = json;
-      rebuild();
-    }
-    return read();
   }
 
   /** A field's edit: a drag previews, and writes the file when it ends. */
@@ -698,26 +554,11 @@ export function createVfxGraph(options: VfxGraphOptions) {
     e: FieldEdit<T>,
   ): Promise<void> {
     if (!open?.file) return;
-    const target: FieldTarget<T, T, JsonObject> = {
-      key,
-      label,
-      undo,
-      start,
-      next: (from, apply) => set(apply(from)),
-      preview,
-      write: commit,
-      async revert() {
-        if (open?.file) preview(open.file);
-        // What main holds is the drag's until it has the file again, so it is not read before.
-        writing++;
-        await chain;
-        writing--;
-        rebuild();
-      },
-    };
-    const done = gestures.edit(target, e);
-    rebuild();
-    return done;
+    const { preview, commit: write, revert } = open;
+    return gestures.edit<T, T, JsonObject>(
+      { key, label, undo, start, next: (from, apply) => set(apply(from)), preview, write, revert },
+      e,
+    );
   }
 
   // ---- Building ----
@@ -1311,13 +1152,13 @@ export function createVfxGraph(options: VfxGraphOptions) {
         else
           void undo.group(
             (m) => m.vfx.connect,
-            (group) => commit(connected(base, g.from, target), group),
+            (group) => open?.commit(connected(base, g.from, target), group),
           );
       } else if (!target && g.detach !== undefined) {
         const detach = g.detach;
         void undo.group(
           (m) => m.vfx.disconnect,
-          (group) => commit(disconnected(doc, detach), group),
+          (group) => open?.commit(disconnected(doc, detach), group),
         );
       }
     }
@@ -1514,7 +1355,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
     const items = itemsOf(i, param.path);
     const write = (label: (m: Messages) => string, next: JsonValue[]) =>
       void undo.group(label, (group) =>
-        commit(withParam(open?.file ?? {}, i, param.path, next), group),
+        open?.commit(withParam(open.file ?? {}, i, param.path, next), group),
       );
     const listButton = (key: string, glyph: IconName, name: string, press: () => void): UiNode => ({
       key,
@@ -1657,13 +1498,17 @@ export function createVfxGraph(options: VfxGraphOptions) {
 
     /** Once a frame: reads the open asset when due, and fits a newly shown asset in the view. */
     frame(): void {
-      poll();
+      // A gesture on the canvas writes the document it began on.
+      if (!gesture) open?.frame();
       if (open?.doc && !views.has(open.path)) {
         const c = canvas();
         // A newly shown asset starts framed, at 100%.
         if (c && c.width > 0) frameAll();
       }
     },
+
+    /** The files at `paths` changed. */
+    filesChanged: (paths: readonly string[]): void => documents.changed(paths),
 
     /** Another Project opened: the Panel shows no asset and reads where its nodes were moved to. */
     load: (): Promise<void> => loadPlaces(),
@@ -1735,7 +1580,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
           }
           const next = args.node === "emitter" ? withEmitter(doc) : withCollision(doc, i);
           place(doc, next);
-          await commit(next);
+          await open?.commit(next);
           return undefined;
         },
       });
@@ -1754,7 +1599,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
           if (selectedWire?.endsWith(":spawn.trigger")) {
             const wire = selectedWire;
             selectedWire = undefined;
-            await commit(disconnected(doc, emitterOf(wire)));
+            await open.commit(disconnected(doc, emitterOf(wire)));
             return undefined;
           }
           const ids = selection.ids;
@@ -1769,7 +1614,7 @@ export function createVfxGraph(options: VfxGraphOptions) {
           }
           if (removed.size > 0) replaced(open.path, { ...shown }, moved);
           selection = NO_SELECTION;
-          await commit(withoutNodes(doc, ids));
+          await open.commit(withoutNodes(doc, ids));
           return undefined;
         },
       });

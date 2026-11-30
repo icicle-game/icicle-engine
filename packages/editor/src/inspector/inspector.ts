@@ -218,7 +218,7 @@ export function createInspector(options: InspectorOptions) {
   const context = (): Optional<CommandContext> => registry?.context("button", true);
   const materials = createMaterialFiles({
     main,
-    context,
+    toast: (toast) => context()?.toast(toast),
     rebuild,
     now: options.now,
   });
@@ -245,7 +245,7 @@ export function createInspector(options: InspectorOptions) {
     owner.kind === "resource"
       ? resources[owner.id]
       : owner.kind === "material"
-        ? materials.doc(owner.id)
+        ? materials.at(owner.id).doc
         : data.get(id)?.[owner.id];
   const idsOf = (owner: Owner): readonly string[] =>
     owner.kind === "component" ? owner.entities : [owner.id];
@@ -365,18 +365,17 @@ export function createInspector(options: InspectorOptions) {
   ): Promise<void> {
     const { show, wire } = viewOf(shape);
     const label = (m: Messages) => m.inspector.change({ field: f.label });
-    const file = f.owner.id;
-    const undo = context()?.undo;
-    if (!undo || !materials.doc(file)) return;
+    const document = materials.at(f.owner.id);
+    if (!document.file) return;
     const target: FieldTarget<T, T, JsonObject> = {
       key: f.key,
       label,
-      undo,
-      start: () => show(valueAt(f, file)) as T,
-      next: (from, apply) => setIn(materials.doc(file), f.path, wire(apply(from))) as JsonObject,
-      preview: (doc) => materials.preview(file, doc),
-      write: (doc, group) => materials.write(file, doc, label, group),
-      revert: () => materials.revert(file),
+      undo: main.undo,
+      start: () => show(getIn(document.file, f.path) ?? f.default) as T,
+      next: (from, apply) => setIn(document.file, f.path, wire(apply(from))) as JsonObject,
+      preview: document.preview,
+      write: document.commit,
+      revert: document.revert,
     };
     return gestures.edit(target, e);
   }
@@ -987,7 +986,7 @@ export function createInspector(options: InspectorOptions) {
   function assetHeader(ctx: BuildContext, path: string): UiNode {
     const { t, msg } = ctx;
     const material = materialFile(`icicle.material:${path}`) !== undefined;
-    const state = materials.state(path);
+    const { state } = materials.at(path);
     const saved =
       state === "previewing"
         ? msg.inspector.previewing
@@ -1067,9 +1066,9 @@ export function createInspector(options: InspectorOptions) {
   /** The Material's preview, Shading Model and fields by that model's Material JSON Schema. */
   function materialBody(ctx: BuildContext, path: string): UiNode[] {
     const { msg } = ctx;
-    const doc = materials.doc(path);
+    const document = materials.at(path);
+    const { doc, error } = document;
     if (!doc) {
-      const error = materials.error(path);
       return error === undefined ? [] : [padded(caption(ctx, "material-error", error, true))];
     }
     const models = materials.models();
@@ -1096,10 +1095,10 @@ export function createInspector(options: InspectorOptions) {
         options: models.map((m) => ({ value: m.id, label: name(m.id) ?? m.id })),
         onEdit(e) {
           const picked = models.find((m) => m.id === e.apply(current));
-          const undo = context()?.undo;
-          if (e.phase === "cancel" || !picked || picked.id === current || !undo) return;
-          void undo.group(label, (group) =>
-            materials.write(path, withShadingModel(doc, picked), label, group),
+          const { file } = document;
+          if (e.phase === "cancel" || !picked || picked.id === current || !file) return;
+          void main.undo.group(label, (group) =>
+            document.commit(withShadingModel(file, picked), group),
           );
         },
       }),
@@ -1374,7 +1373,6 @@ export function createInspector(options: InspectorOptions) {
     /** The shown App changed: the next frame reads the targets again. */
     stale(): void {
       stale = true;
-      materials.stale();
     },
 
     /** Takes the stored card collapse and scale lock from the settings' `[inspector]` table. */
@@ -1386,8 +1384,9 @@ export function createInspector(options: InspectorOptions) {
       scaleLock = table?.scaleLock === true;
     },
 
-    /** Draws the Thumbnails of the files at `paths` again, which changed. */
+    /** Reads the files at `paths` again, which changed, and draws their Thumbnails. */
     filesChanged(paths: readonly string[]): void {
+      materials.changed(paths);
       thumbnails.forget(paths);
       rebuild();
     },
