@@ -153,34 +153,6 @@ test("animation.clear_preview puts back what the preview wrote, except items wri
   expect(await unchanged()).toEqual(before);
 });
 
-test("a conditional clear only restores the named live Entity of the matching App", async () => {
-  const old = await puppets();
-  const { app, client } = await puppets();
-  const a = await idOf(client, "a");
-  const b = await idOf(client, "b");
-  expect(await idOf(old.client, "a")).toBe(a);
-  await client.call("animation.preview", { entity: a, clip: CLIP, time: 1 });
-  await client.call("animation.clear_preview_for", { entity: a, instance: old.app.instance });
-  await client.call("animation.clear_preview_for", { entity: b, instance: app.instance });
-  await client.call("world.despawn_entity", { entity: b });
-  await client.call("animation.clear_preview_for", { entity: b });
-  expect((await pose(client, "a")).translation).toEqual([1, 1, 0]);
-
-  await client.call("animation.clear_preview_for", { entity: a, instance: app.instance });
-  expect((await pose(client, "a")).translation).toEqual([0, 1, 0]);
-});
-
-test("a conditional clear takes the Entity's Scene Id", async () => {
-  const { client } = await puppets();
-  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 1 });
-  await client.call("animation.clear_preview_for", { entity: "b" });
-  await client.call("animation.clear_preview_for", { entity: "gone" });
-  expect((await pose(client, "a")).translation).toEqual([1, 1, 0]);
-
-  await client.call("animation.clear_preview_for", { entity: "a" });
-  expect((await pose(client, "a")).translation).toEqual([0, 1, 0]);
-});
-
 test("previewing another clip or another instance first puts back what the last preview wrote", async () => {
   const nod: AnimationClipData = {
     channels: [{ target: HIPS, path: "translation", times: [0, 1], values: [0, 0, 0, 0, 0, 4] }],
@@ -760,7 +732,6 @@ test("rpc.discover lists the pose preview methods of icicle.animation, its state
       .map((m) => [m.name, m["x-icicle-effect"], m["x-icicle-plugin"]]),
   ).toEqual([
     ["animation.clear_preview", "write", "icicle.animation"],
-    ["animation.clear_preview_for", "write", "icicle.animation"],
     ["animation.clip_channels", "read", "icicle.animation"],
     ["animation.clip_keys", "read", "icicle.animation"],
     ["animation.preview", "write", "icicle.animation"],

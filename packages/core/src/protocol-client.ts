@@ -248,11 +248,6 @@ export interface InspectionMethods {
     result: { time: number; duration: number };
   };
   "animation.clear_preview": { params: Record<never, never>; result: null };
-  "animation.clear_preview_for": {
-    /** Clears only this live Entity's preview. An Instance Id also guards against an App rebuild. */
-    params: { entity: EntityRef; instance?: Optional<string> };
-    result: null;
-  };
   /**
    * The App's pose preview and the state of the Scene Instance `entity` names. Without `since`, or
    * with a cursor of another state, `updates` holds the current one; otherwise it is empty.

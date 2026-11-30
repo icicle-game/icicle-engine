@@ -61,7 +61,7 @@ import {
 import { Time } from "./time.ts";
 import { parseDocument, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
-import { NO_ENTITY, sceneIdOf } from "./value-codec.ts";
+import { NO_ENTITY } from "./value-codec.ts";
 import type { World } from "./world.ts";
 import { entityRef } from "./world-methods.ts";
 
@@ -812,28 +812,6 @@ const clearPreview = defineMethod({
   },
 });
 
-const clearPreviewFor = defineMethod({
-  id: "animation.clear_preview_for",
-  summary:
-    "Clears the preview if it belongs to this live Entity in the given App Instance Id, or in the current App when no Instance Id is given.",
-  effect: "write",
-  params: schema.object({ entity: entityRef, instance: schema.optional(schema.string()) }),
-  result: schema.null(),
-  handle({ entity, instance }, app) {
-    editOnly(app);
-    const { world } = app;
-    const p = previews.get(world);
-    if (
-      (instance === undefined || instance === app.instance) &&
-      p &&
-      livePreview(world, p) &&
-      (p.entity === entity || sceneIdOf(world, p.entity) === entity)
-    )
-      restore(world);
-    return null;
-  },
-});
-
 const previewState = defineMethod({
   id: "animation.preview_state",
   summary:
@@ -988,7 +966,6 @@ export const AnimationPlugin: Plugin = definePlugin({
     AnimationClipKind,
     preview,
     clearPreview,
-    clearPreviewFor,
     previewState,
     clipKeys,
     clipChannels,
