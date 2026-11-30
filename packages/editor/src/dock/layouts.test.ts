@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import type { UserPreferenceStore } from "../preferences.ts";
 import { projectEditor } from "../project-editor.fixture.ts";
 import type { EditorUiNode } from "../protocol.ts";
+import { bottomTop, size } from "../shell.fixture.ts";
 
 const box = ({ rect: { x, y, width, height } }: EditorUiNode) => [x, x + width, y, y + height];
 
@@ -42,8 +43,8 @@ test("layout.apply shows the Animate and VFX presets at the window's size; a cha
 
   await run("layout.apply", { id: "animate" });
   await frames();
-  expect(box(await find("group", "Timeline"))).toEqual([268, 1272, 588, 872]);
-  expect(box(await find("group", "Inspector"))).toEqual([1276, 1596, 40, 872]);
+  expect(box(await find("group", "Timeline"))).toEqual([268, 1272, bottomTop("animate"), 872]);
+  expect(box(await find("group", "Inspector"))).toEqual([1276, 1596, size.header, 872]);
   expect((await state()).layout).toMatchObject({ base: "animate", modified: false });
   await find("button", "Animate");
 
@@ -58,11 +59,11 @@ test("layout.apply shows the Animate and VFX presets at the window's size; a cha
   await run("layout.reset");
   await frames();
   expect((await state()).layout).toMatchObject({ base: "animate", modified: false });
-  expect(box(await find("group", "Timeline"))).toEqual([268, 1272, 588, 872]);
+  expect(box(await find("group", "Timeline"))).toEqual([268, 1272, bottomTop("animate"), 872]);
 
   await run("layout.apply", { id: "vfx" });
   await frames();
-  expect(box(await find("group", "VFX Graph"))).toEqual([268, 1272, 496, 872]);
+  expect(box(await find("group", "VFX Graph"))).toEqual([268, 1272, bottomTop("vfx"), 872]);
   await expect(run("layout.apply", { id: "rigging" })).rejects.toMatchObject({
     kind: "editor.invalid_args",
   });
@@ -106,7 +107,12 @@ test("layout.save-as keeps the Layout in layouts.toml under its trimmed name, th
   });
   await second.run("layout.apply", { name: "Rigging" });
   await second.frames();
-  expect(box(await second.find("group", "Timeline"))).toEqual([268, 1272, 588, 872]);
+  expect(box(await second.find("group", "Timeline"))).toEqual([
+    268,
+    1272,
+    bottomTop("animate"),
+    872,
+  ]);
   await expect(second.find("group", "Assets")).rejects.toThrow();
   expect((await second.state()).layout).toMatchObject({ base: "Rigging", modified: false });
 

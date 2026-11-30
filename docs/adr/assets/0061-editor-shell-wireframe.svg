@@ -21,7 +21,8 @@
   <!-- window -->
   <rect class="app" x="0" y="0" width="1600" height="900"/>
 
-  <!-- header 40 -->
+  <!-- header 48 -->
+  <g transform="translate(0 4)">
   <rect class="t1" x="10" y="10" width="20" height="20" rx="4" fill-opacity="0.5"/>
   <text class="t1" x="52" y="25">my-game ▾</text>
   <text class="t3" x="122" y="25">/</text>
@@ -45,9 +46,11 @@
   <text class="t2" x="1480" y="25">–</text>
   <text class="t2" x="1526" y="25">□</text>
   <text class="t2" x="1572" y="25">×</text>
+  </g>
 
   <!-- Hierarchy island 260 -->
-  <rect class="island" x="4" y="40" width="260" height="832" rx="6"/>
+  <g transform="translate(0 8)">
+  <rect class="island" x="4" y="40" width="260" height="824" rx="6"/>
   <text class="t1" x="16" y="61">Hierarchy</text>
   <rect class="t3" x="16" y="70" width="40" height="2" fill-opacity="0.42"/>
   <rect class="control" x="12" y="80" width="244" height="24" rx="4"/>
@@ -56,13 +59,15 @@
   <text class="t2" x="32" y="152">Camera</text>
   <text class="t2" x="32" y="176">Sun</text>
   <text class="t2" x="16" y="200">▸ Citadel</text>
+  </g>
 
-  <!-- Viewport island: tabs on app color, image 1004 x 580 -->
+  <!-- Viewport island: tabs on app color, image 1004 x 572 -->
+  <g transform="translate(0 8)">
   <text class="t1" x="280" y="61">Viewport</text>
   <rect class="accent" x="280" y="70" width="50" height="2"/>
   <text class="t2" x="352" y="61">Game</text>
-  <rect class="image" x="268" y="72" width="1004" height="580" rx="6"/>
-  <rect class="ring" x="267.5" y="71.5" width="1005" height="581" rx="6.5"/>
+  <rect class="image" x="268" y="72" width="1004" height="572" rx="6"/>
+  <rect class="ring" x="267.5" y="71.5" width="1005" height="573" rx="6.5"/>
   <!-- overlay groups -->
   <rect class="overlay" x="276" y="80" width="112" height="28" rx="6"/>
   <text class="t2" x="286" y="98">Q   W   E   R</text>
@@ -72,12 +77,13 @@
   <text class="t2" x="538" y="98">Perspective ▾</text>
   <rect class="overlay" x="1120" y="80" width="144" height="28" rx="6"/>
   <text class="t2" x="1130" y="98">Lit ▾   Show ▾   ▣ ▾</text>
-  <rect class="overlay" x="276" y="600" width="112" height="44" rx="4" fill-opacity="0.6"/>
-  <text class="t2" x="284" y="618" font-family="JetBrains Mono, monospace" font-size="11">60 fps 16.6 ms</text>
-  <text class="t2" x="284" y="634" font-family="JetBrains Mono, monospace" font-size="11">CPU 4.1 GPU 9.8</text>
-  <circle class="overlay" cx="1232" cy="612" r="32"/>
-  <text class="t2" x="1228" y="592">Y</text><text class="t2" x="1252" y="616">X</text><text class="t2" x="1212" y="630">Z</text>
-  <text class="t1" x="680" y="366" text-anchor="middle" fill-opacity="0.5">Viewport image 1004 × 580</text>
+  <rect class="overlay" x="276" y="592" width="112" height="44" rx="4" fill-opacity="0.6"/>
+  <text class="t2" x="284" y="610" font-family="JetBrains Mono, monospace" font-size="11">60 fps 16.6 ms</text>
+  <text class="t2" x="284" y="626" font-family="JetBrains Mono, monospace" font-size="11">CPU 4.1 GPU 9.8</text>
+  <circle class="overlay" cx="1232" cy="604" r="32"/>
+  <text class="t2" x="1228" y="584">Y</text><text class="t2" x="1252" y="608">X</text><text class="t2" x="1212" y="622">Z</text>
+  <text class="t1" x="680" y="366" text-anchor="middle" fill-opacity="0.5">Viewport image 1004 × 572</text>
+  </g>
 
   <!-- Bottom island 1004 x 216 -->
   <rect class="island" x="268" y="656" width="1004" height="216" rx="6"/>
@@ -92,7 +98,8 @@
   <rect class="control" x="480" y="728" width="88" height="88" rx="4"/>
 
   <!-- Inspector island 320 -->
-  <rect class="island" x="1276" y="40" width="320" height="832" rx="6"/>
+  <g transform="translate(0 8)">
+  <rect class="island" x="1276" y="40" width="320" height="824" rx="6"/>
   <text class="t1" x="1288" y="61">Inspector</text>
   <rect class="t3" x="1288" y="70" width="52" height="2"/>
   <rect class="control" x="1284" y="84" width="304" height="28" rx="4"/>
@@ -101,6 +108,7 @@
   <text class="t1" x="1296" y="135">▸ Mesh Renderer</text>
   <rect class="control" x="1284" y="148" width="304" height="28" rx="4"/>
   <text class="t1" x="1296" y="167">▸ Visibility</text>
+  </g>
 
   <!-- status bar 24 -->
   <circle class="accent" cx="16" cy="888" r="3"/>
@@ -111,20 +119,20 @@
 
   <!-- dimensions -->
   <g>
-    <line class="dimline" x1="0" y1="40" x2="1600" y2="40"/>
+    <line class="dimline" x1="0" y1="48" x2="1600" y2="48"/>
     <line class="dimline" x1="0" y1="876" x2="1600" y2="876"/>
-    <text class="dim" x="560" y="38">header 40</text>
+    <text class="dim" x="560" y="46">header 48</text>
     <text class="dim" x="560" y="874">status bar 24 (y 876–900)</text>
-    <text class="dim" x="40" y="260">260 × 832</text>
+    <text class="dim" x="40" y="260">260 × 824</text>
     <text class="dim" x="40" y="274">x 4–264</text>
-    <text class="dim" x="1300" y="260">320 × 832</text>
+    <text class="dim" x="1300" y="260">320 × 824</text>
     <text class="dim" x="1300" y="274">x 1276–1596</text>
     <text class="dim" x="600" y="770">1004 × 216 (y 656–872)</text>
-    <text class="dim" x="560" y="390">group 1004 × 612 (y 40–652), x 268–1272</text>
-    <text class="dim" x="276" y="124">8 inset, groups 28 high, gap 4</text>
-    <text class="dim" x="760" y="52">Play 96 × 28, centered on window</text>
-    <text class="dim" x="1026" y="52">palette 240</text>
-    <text class="dim" x="1462" y="52">3 × 46</text>
+    <text class="dim" x="560" y="390">group 1004 × 604 (y 48–652), x 268–1272</text>
+    <text class="dim" x="276" y="132">8 inset, groups 28 high, gap 4</text>
+    <text class="dim" x="760" y="60">Play 96 × 28, centered on window</text>
+    <text class="dim" x="1026" y="60">palette 240</text>
+    <text class="dim" x="1462" y="60">3 × 46</text>
     <text class="dim" x="1196" y="568">compass 64</text>
     <text class="dim" x="264" y="168" transform="rotate(90 264 168)">gutter 4</text>
   </g>

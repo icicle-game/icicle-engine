@@ -162,7 +162,7 @@ ADR-0058 定了视觉语言的结构，色值只是默认主题。用户追加�
 | `size.controlSm` | 20 | 16 | 行内图标按钮、标签 |
 | `size.tab` | 32 | 28 | Panel 标签栏 |
 | `size.toolbar` | 32 | 28 | Panel 工具条、视口浮动工具条 |
-| `size.header` | 40 | 36 | 单行主头部 |
+| `size.header` | 48 | 40 | 单行主头部 |
 | `size.statusBar` | 24 | 20 | 状态栏 |
 | `size.iconXs` / `size.iconSm` | 12 / 14 | 12 / 14 | 小图标：状态栏计数、复选框勾；输入框前缀、下拉与展开箭头（ADR-0065） |
 | `size.icon` / `size.iconToolbar` | 16 / 20 | 16 / 16 | 图标 |

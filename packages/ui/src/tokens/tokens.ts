@@ -122,7 +122,7 @@ function componentTokens(
     overlay: { fill: color.surface.overlay, border: color.border.default, radius: radius.md },
     palette: { input: 40, row: size.fieldRow },
     header: {
-      control: size.header - 12,
+      control: size.control + 4,
       controlBg: mode === "dark" ? color.surface.control : color.surface.panel,
     },
   };

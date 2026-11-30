@@ -3,43 +3,44 @@ import { builtinTheme, resolveDesignTokens, type ThemeDefinition } from "@icicle
 import { expect, test } from "vitest";
 import { headerYield } from "./header.ts";
 import { projectEditor } from "./project-editor.fixture.ts";
+import { size } from "./shell.fixture.ts";
 
 const rectOf = (n: { rect: object }) => n.rect;
 
 test("a narrower window shrinks the Palette entry to an icon below 1440, the Layout switcher below 1200, then cuts the Scene name to 120 and then the Project name", () => {
   const short = { project: 60, scene: 70 };
-  expect(headerYield(1600, short)).toEqual({
+  expect(headerYield(1600, 52, short)).toEqual({
     paletteIcon: false,
     layoutIcon: false,
     sceneMax: 240,
     projectMax: 200,
   });
-  expect(headerYield(1400, short)).toMatchObject({ paletteIcon: true, layoutIcon: false });
-  expect(headerYield(1100, short)).toMatchObject({ paletteIcon: true, layoutIcon: true });
-  expect(headerYield(960, short)).toMatchObject({ sceneMax: 240, projectMax: 200 });
-  expect(headerYield(960, { project: 100, scene: 230 })).toMatchObject({
+  expect(headerYield(1400, 52, short)).toMatchObject({ paletteIcon: true, layoutIcon: false });
+  expect(headerYield(1100, 52, short)).toMatchObject({ paletteIcon: true, layoutIcon: true });
+  expect(headerYield(960, 52, short)).toMatchObject({ sceneMax: 240, projectMax: 200 });
+  expect(headerYield(960, 52, { project: 100, scene: 230 })).toMatchObject({
     sceneMax: 120,
     projectMax: 200,
   });
-  expect(headerYield(960, { project: 200, scene: 240 })).toMatchObject({
+  expect(headerYield(960, 52, { project: 200, scene: 240 })).toMatchObject({
     sceneMax: 120,
     projectMax: 120,
   });
 });
 
-test("the header is one 40 px row: the Main Menu button, Project / Scene, the Play control centered on the window, the Palette entry and the right-hand buttons", async () => {
+test("the header is one 48 px row: the Main Menu button, Project / Scene, the Play control centered on the window, the Palette entry and the right-hand buttons", async () => {
   const { find, nodes } = await projectEditor();
-  expect(rectOf(await find("button", "Main Menu"))).toEqual({ x: 0, y: 0, width: 40, height: 40 });
+  expect(rectOf(await find("button", "Main Menu"))).toEqual({ x: 0, y: 0, width: 48, height: 48 });
   const project = await find("button", "my-game");
   const scene = await find("button", "main.iscene");
-  expect(project.rect).toMatchObject({ x: 44, y: 6, height: 28 });
+  expect(project.rect).toMatchObject({ x: 52, y: 10, height: 28 });
   expect(scene.rect.x).toBeGreaterThan(project.rect.x + project.rect.width);
   for (const [name, x] of [
     ["Play", 752],
     ["Pause", 784],
     ["Step", 816],
   ] as const) {
-    expect(rectOf(await find("button", name)), name).toEqual({ x, y: 6, width: 32, height: 28 });
+    expect(rectOf(await find("button", name)), name).toEqual({ x, y: 10, width: 32, height: 28 });
   }
   expect(await find("button", "Pause")).toMatchObject({
     states: ["disabled"],
@@ -48,7 +49,7 @@ test("the header is one 40 px row: the Main Menu button, Project / Scene, the Pl
   expect((await find("button", "Step")).tooltip).toMatchObject({ shortcut: "F8" });
   expect((await find("button", "Play")).tooltip).toMatchObject({ shortcut: "F5" });
   expect((await find("button", "Search commands")).rect).toMatchObject({
-    y: 6,
+    y: 10,
     width: 240,
     height: 28,
   });
@@ -78,7 +79,7 @@ test("the Main Menu button opens the Main Menu below it, whose File menu lists t
   const menus = (await nodes()).filter((n) => n.role === "menu");
   expect(menus).toHaveLength(1);
   // Below the button, kept 8 px inside the window.
-  expect(menus[0]?.rect).toMatchObject({ x: 8, y: 44 });
+  expect(menus[0]?.rect).toMatchObject({ x: 8, y: size.header + 4 });
   await run("menu.open", { path: ["file"] });
   await frames(8);
   const items = (await nodes())
@@ -155,7 +156,7 @@ test("on a Host with a native window the header has its controls, is a drag hand
   );
   await frames();
   const close = await find("button", "Close");
-  expect(close.rect).toEqual({ x: 1554, y: 0, width: 46, height: 40 });
+  expect(close.rect).toEqual({ x: 1554, y: 0, width: 46, height: size.header });
   expect(rectOf(await find("button", "Minimize"))).toMatchObject({ x: 1462, width: 46 });
   // At 1600 the right-hand side starts at 1026, as the shell's layout puts it.
   expect(rectOf(await find("button", "Search commands"))).toMatchObject({ x: 1026, width: 240 });

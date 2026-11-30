@@ -48,13 +48,14 @@ describe("resolveDesignTokens", () => {
       normal.size.control,
       normal.size.header,
       normal.size.pad.panel,
-    ]).toEqual([24, 24, 40, 12]);
+    ]).toEqual([24, 24, 48, 12]);
     expect([
       compact.size.row,
       compact.size.control,
       compact.size.header,
       compact.size.pad.panel,
-    ]).toEqual([20, 20, 36, 8]);
+    ]).toEqual([20, 20, 40, 8]);
+    expect(compact.component.header.control).toBe(24);
     expect(compact.size.island).toEqual(normal.size.island);
     expect(compact.type).toEqual(normal.type);
     expect(normal.type.body).toEqual({

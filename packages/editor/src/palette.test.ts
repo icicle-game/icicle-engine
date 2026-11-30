@@ -16,6 +16,7 @@ import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
 import type { PreferenceFile, UserPreferenceStore } from "./preferences.ts";
 import { projectEditor } from "./project-editor.fixture.ts";
 import type { EditorInputEvent, EditorUiNode } from "./protocol.ts";
+import { size } from "./shell.fixture.ts";
 
 const CTRL = 2;
 const SHIFT = 1;
@@ -141,10 +142,10 @@ test("Ctrl+K opens the Palette below the header, its input 40 high and focused, 
   expect((await agent.call("editor.state")).focus.popup).toBe("palette");
 
   const box = await node("shell/palette/box");
-  // min(0.62 x 800, 600) wide, centered, 8 below the 40 high header.
-  expect(box?.rect).toMatchObject({ x: 152, y: 48, width: 496 });
+  // min(0.62 x 800, 600) wide, centered, 8 below the header.
+  expect(box?.rect).toMatchObject({ x: 152, y: size.header + 8, width: 496 });
   // The list starts below an input row 40 high.
-  expect((await node("shell/palette/box/list"))?.rect.y).toBe(48 + 40);
+  expect((await node("shell/palette/box/list"))?.rect.y).toBe(size.header + 8 + 40);
   expect((await node("shell/palette/box/input/field"))?.states).toContain("focused");
   const row = await node("shell/palette/box/list/entity.create-empty");
   expect(row).toMatchObject({ role: "listitem", name: "Entity: Create Empty Entity" });

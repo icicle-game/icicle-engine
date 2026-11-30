@@ -3,6 +3,7 @@ import type { LaidOutUiNode } from "@icicle-engine/ui";
 import { expect, test } from "vitest";
 import { projectsEditor } from "./projects.fixture.ts";
 import type { EditorUiNode } from "./protocol.ts";
+import { size } from "./shell.fixture.ts";
 import { middleEllipsis } from "./start-screen.ts";
 
 const names = (nodes: readonly EditorUiNode[], role: string) =>
@@ -81,7 +82,7 @@ test("project.open opens a Project in main, shows the Dock with its name in the 
   expect(calls).toEqual(["/work/other", "/work/my-game"]);
   expect(await main()?.call("world.hierarchy")).toBeDefined();
   expect(tree.findKey("dock")).toBeDefined();
-  expect((await find("button", "my-game")).rect).toMatchObject({ x: 44, y: 6 });
+  expect((await find("button", "my-game")).rect).toMatchObject({ x: size.header + 4, y: 10 });
   const s = await state();
   expect(s.project).toEqual({ path: "/work/my-game", name: "my-game" });
   expect(s.scene).toEqual({ path: "scenes/main.iscene", dirty: false });

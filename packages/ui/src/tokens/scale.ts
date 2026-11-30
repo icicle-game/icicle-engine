@@ -65,7 +65,7 @@ export function sizeTokens(density: Density): SizeTokens {
     controlSm: d ? 20 : 16,
     tab: d ? 32 : 28,
     toolbar: d ? 32 : 28,
-    header: d ? 40 : 36,
+    header: d ? 48 : 40,
     statusBar: d ? 24 : 20,
     iconXs: 12,
     iconSm: 14,

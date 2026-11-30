@@ -17,6 +17,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { type EditorPluginOptions, editorPlugin } from "../editor-plugin.ts";
 import type { EditorUiNode } from "../protocol.ts";
+import { bottomTop, DOCK_HEIGHT, PICTURE_BOTTOM, PICTURE_TOP, size } from "../shell.fixture.ts";
 import { groupOf, layoutText, movePanel, parseLayout, presetLayout } from "./model.ts";
 
 const apps: App[] = [];
@@ -104,11 +105,11 @@ const box = ({ rect: { x, y, width, height } }: EditorUiNode) => [x, x + width, 
 
 test("at 1600 x 900 the islands sit where the shell's grid puts them, 4 px apart", async () => {
   const { find, tree } = await dockEditor();
-  expect(box(await find("group", "Hierarchy"))).toEqual([4, 264, 40, 872]);
-  expect(box(await find("group", "Viewport"))).toEqual([268, 1272, 40, 652]);
-  expect(box(await find("image", "Viewport"))).toEqual([268, 1272, 72, 652]);
+  expect(box(await find("group", "Hierarchy"))).toEqual([4, 264, 48, 872]);
+  expect(box(await find("group", "Viewport"))).toEqual([268, 1272, 48, 652]);
+  expect(box(await find("image", "Viewport"))).toEqual([268, 1272, 80, 652]);
   expect(box(await find("group", "Assets"))).toEqual([268, 1272, 656, 872]);
-  expect(box(await find("group", "Inspector"))).toEqual([1276, 1596, 40, 872]);
+  expect(box(await find("group", "Inspector"))).toEqual([1276, 1596, 48, 872]);
   expect(tree.findKey("status")).toMatchObject({ y: 876, height: 24 });
 });
 
@@ -148,14 +149,17 @@ test("the Editor sizes main's Window to the Viewport's picture in device pixels"
   const { sent, frame } = await dockEditor();
   frame();
   expect(sent.filter((m) => m.method === "render.set_window_size")).toEqual([
-    { method: "render.set_window_size", params: { window: "main", width: 1004, height: 580 } },
+    {
+      method: "render.set_window_size",
+      params: { window: "main", width: 1004, height: PICTURE_BOTTOM - PICTURE_TOP },
+    },
   ]);
   const scaled = await dockEditor({ uiScale: 1.25 });
   scaled.frame();
   expect(scaled.sent.find((m) => m.method === "render.set_window_size")?.params).toEqual({
     window: "main",
     width: 1255,
-    height: 725,
+    height: Math.round((PICTURE_BOTTOM - PICTURE_TOP) * 1.25),
   });
 });
 
@@ -254,13 +258,13 @@ test("dragging a splitter resizes the group beside it down to its minimum, and t
   const splitter = (await nodes()).filter((n) => n.role === "separator")[0];
   const at = [(splitter?.rect.x ?? 0) + 1, 400] as const;
   await input(pointer("down", at), pointer("move", [at[0] + 40, 400]));
-  expect(box(await find("group", "Hierarchy"))).toEqual([4, 304, 40, 872]);
+  expect(box(await find("group", "Hierarchy"))).toEqual([4, 304, size.header, 872]);
   await input(pointer("move", [at[0] - 20, 400]));
   // The delta counts from where the drag began.
-  expect(box(await find("group", "Hierarchy"))).toEqual([4, 244, 40, 872]);
+  expect(box(await find("group", "Hierarchy"))).toEqual([4, 244, size.header, 872]);
   await input(pointer("move", [at[0] - 200, 400]), pointer("up", [at[0] - 200, 400]));
   // Hierarchy needs 200.
-  expect(box(await find("group", "Hierarchy"))).toEqual([4, 204, 40, 872]);
+  expect(box(await find("group", "Hierarchy"))).toEqual([4, 204, size.header, 872]);
   expect((await find("group", "Viewport")).rect.x).toBe(208);
   await vi.waitFor(() => expect(writes).toHaveLength(1), { timeout: 2000 });
   const saved = parseLayout(writes[0] as string, () => true);
@@ -271,7 +275,7 @@ test("a focused splitter moves 8 px a press of an arrow key", async () => {
   const { input, find } = await dockEditor();
   // With no Panel focused, Tab reaches the splitters between them, first the one under the Viewport.
   await input({ kind: "key", key: "Tab" }, { kind: "key", key: "ArrowDown" });
-  expect(box(await find("group", "Assets"))).toEqual([268, 1272, 664, 872]);
+  expect(box(await find("group", "Assets"))).toEqual([268, 1272, bottomTop("default") + 8, 872]);
 });
 
 test("dragging a tab over an island previews the zone under the pointer, and dropping docks it there", async () => {
@@ -281,11 +285,17 @@ test("dragging a tab over an island previews the zone under the pointer, and dro
   // The bottom band of Hierarchy, away from the Dock's edges.
   const to = [hierarchy.rect.x + 130, hierarchy.rect.y + hierarchy.rect.height - 60] as const;
   await input(pointer("down", from), pointer("move", [from[0] + 10, from[1]]), pointer("move", to));
-  expect(tree.findKey("drop-preview")).toMatchObject({ x: 4, y: 458, width: 260, height: 414 });
+  const half = (DOCK_HEIGHT - size.island.gap) / 2;
+  expect(tree.findKey("drop-preview")).toMatchObject({
+    x: 4,
+    y: size.header + half + size.island.gap,
+    width: 260,
+    height: half,
+  });
   await input(pointer("up", to));
   expect(tree.findKey("drop-preview")).toBeUndefined();
-  expect(box(await find("group", "Hierarchy"))).toEqual([4, 264, 40, 454]);
-  expect(box(await find("group", "Console"))).toEqual([4, 264, 458, 872]);
+  expect(box(await find("group", "Hierarchy"))).toEqual([4, 264, size.header, size.header + half]);
+  expect(box(await find("group", "Console"))).toEqual([4, 264, 872 - half, 872]);
 });
 
 test("a tab dragged over another tab for 500 ms switches to it", async () => {
@@ -307,13 +317,13 @@ test("Shift+Space maximizes the focused group over the Dock, and again restores 
   const at = await center("tab", "Assets");
   await input(pointer("down", at), pointer("up", at));
   await input({ kind: "key", key: " ", code: "Space", modifiers: 1 });
-  expect(box(await find("group", "Assets"))).toEqual([4, 1596, 40, 872]);
+  expect(box(await find("group", "Assets"))).toEqual([4, 1596, size.header, 872]);
   expect((await nodes()).filter((n) => n.role === "tab").map((n) => n.name)).toEqual([
     "Assets",
     "Console",
   ]);
   await input({ kind: "key", key: " ", code: "Space", modifiers: 1 });
-  expect(box(await find("group", "Assets"))).toEqual([268, 1272, 656, 872]);
+  expect(box(await find("group", "Assets"))).toEqual([268, 1272, bottomTop("default"), 872]);
 });
 
 test("layout.toml keeps the preset applied and whether the Layout changed since, and the next session starts in both", async () => {
@@ -325,7 +335,7 @@ test("layout.toml keeps the preset applied and whether the Layout changed since,
     base: "vfx",
     modified: false,
   });
-  expect(box(await next.find("group", "VFX Graph"))).toEqual([268, 1272, 496, 872]);
+  expect(box(await next.find("group", "VFX Graph"))).toEqual([268, 1272, bottomTop("vfx"), 872]);
 
   await next.agent.call("editor.run_command", { id: "dock.close-tab", args: { panel: "console" } });
   await vi.waitFor(() => expect(next.writes).toHaveLength(1), { timeout: 2000 });
@@ -337,16 +347,16 @@ test("layout.toml keeps the preset applied and whether the Layout changed since,
 });
 
 test("the Editor starts in the Project's layout.toml, and in Default with a status receipt when it cannot read it", async () => {
-  const stored = movePanel(presetLayout("default", 1600, 832), "inspector", {
+  const stored = movePanel(presetLayout("default", 1600, DOCK_HEIGHT), "inspector", {
     kind: "tabs",
     group: "hierarchy",
     index: 1,
   });
   const { find } = await dockEditor({ text: layoutText(stored) });
-  expect(box(await find("group", "Inspector"))).toEqual([4, 264, 40, 872]);
+  expect(box(await find("group", "Inspector"))).toEqual([4, 264, size.header, 872]);
 
   const broken = await dockEditor({ text: "version = 3\nroot = 1\n" });
-  expect(box(await broken.find("group", "Inspector"))).toEqual([1276, 1596, 40, 872]);
+  expect(box(await broken.find("group", "Inspector"))).toEqual([1276, 1596, size.header, 872]);
   expect((await broken.agent.call("editor.state")).status).toBe(
     "Couldn't read the saved layout. Showing the “Default” layout.",
   );

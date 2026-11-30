@@ -24,6 +24,7 @@ import { afterEach, expect, test } from "vitest";
 import { editorPlugin } from "../editor-plugin.ts";
 import type { UserPreferenceStore } from "../preferences.ts";
 import type { EditorUiNode } from "../protocol.ts";
+import { PICTURE_BOTTOM, PICTURE_TOP } from "../shell.fixture.ts";
 
 const apps: App[] = [];
 afterEach(async () => {
@@ -152,14 +153,14 @@ test("the tool groups float 8 px inside the picture's top corners, 32 tall and 4
   const snapping = await find("toolbar", "Space and Snapping");
   const camera = await find("toolbar", "Camera");
   const display = await find("toolbar", "Display");
-  // The picture spans x 268–1272 and y 72–652.
-  expect(box(tools).slice(0, 2)).toEqual([276, 80]);
+  // The picture spans x 268–1272.
+  expect(box(tools).slice(0, 2)).toEqual([276, PICTURE_TOP + 8]);
   expect(tools.rect.height).toBe(32);
   expect(snapping.rect.x).toBe(tools.rect.x + tools.rect.width + 4);
   expect(camera.rect.x).toBe(snapping.rect.x + snapping.rect.width + 4);
   expect(display.rect.x + display.rect.width).toBe(1272 - 8);
-  expect(display.rect.y).toBe(80);
-  expect(box(await find("button", "Move"))).toEqual([276 + 4 + 28, 84, 28, 24]);
+  expect(display.rect.y).toBe(PICTURE_TOP + 8);
+  expect(box(await find("button", "Move"))).toEqual([276 + 4 + 28, PICTURE_TOP + 12, 28, 24]);
 });
 
 const pointer = (phase: string, [x, y]: readonly [number, number], extra: object = {}) => ({
@@ -173,7 +174,8 @@ const click = (at: readonly [number, number], modifiers = 0) => [
   pointer("down", at, { modifiers }),
   pointer("up", at, { modifiers }),
 ];
-/** A point of main's picture, which spans x 268–1272 and y 72–652 of the window. */
+const PICTURE_HEIGHT = PICTURE_BOTTOM - PICTURE_TOP;
+/** A point of main's picture, which spans x 268–1272 of the window. */
 const picture = [600, 400] as const;
 const lastOf = <T>(list: readonly T[]) => list[list.length - 1];
 
@@ -217,7 +219,7 @@ test("a click on the picture picks main's Window at that pixel and selects what 
   });
   await input(...click(picture));
   await frame();
-  expect(lastOf(of("render.pick"))).toEqual({ window: "main", x: 600 - 268, y: 400 - 72 });
+  expect(lastOf(of("render.pick"))).toEqual({ window: "main", x: 600 - 268, y: 400 - PICTURE_TOP });
   expect((await agent.call("editor.state")).selection.entities).toEqual(["cube"]);
 
   hit = { entity: 8, sceneId: "sphere" };
@@ -273,7 +275,7 @@ test("dragging a box on the picture selects what render.pick_rect finds in it", 
   await input(pointer("up", [500, 260]));
   await frame();
   expect(of("render.pick_rect")).toEqual([
-    { window: "main", x: 400 - 268, y: 200 - 72, width: 100, height: 60 },
+    { window: "main", x: 400 - 268, y: 200 - PICTURE_TOP, width: 100, height: 60 },
   ]);
   expect((await agent.call("editor.state")).selection.entities).toEqual(["a"]);
 });
@@ -528,7 +530,7 @@ test("the Editor starts on the camera main shows and sends main a View Override 
   expect(camera?.projection).toMatchObject({ kind: "perspective" });
 
   // A wheel tick in the picture's middle dollies a tenth of the way to the pivot 10 m ahead.
-  await input({ kind: "wheel", x: 770, y: 362, dy: -1 });
+  await input({ kind: "wheel", x: 770, y: (PICTURE_TOP + PICTURE_BOTTOM) / 2, dy: -1 });
   const sent = lastOf(of("render.set_view_override")) as {
     window: string;
     override: { transform: { translation: number[] } };
@@ -757,7 +759,7 @@ test("a narrow Viewport folds Space and Snapping into a More button, and a narro
   const names = async (editor: typeof narrow) =>
     (await editor.nodes()).filter((n) => n.role === "toolbar" && n.rect.x > 200).map((n) => n.name);
   expect(await names(narrow)).toEqual(["Tools", "Camera", "Display"]);
-  expect((await narrow.find("button", "More")).rect.y).toBe(84);
+  expect((await narrow.find("button", "More")).rect.y).toBe(PICTURE_TOP + 12);
 
   const narrower = await viewportEditor({ width: 1000 });
   expect(await names(narrower)).toEqual(["Tools", "Display"]);
@@ -770,7 +772,7 @@ test("splitting the Viewport adds main's viewport-2 Window as a second cell, lab
   await frame();
   await frame();
   expect(of("render.add_window")).toEqual([
-    { window: "viewport-2", width: expect.any(Number), height: 580 },
+    { window: "viewport-2", width: expect.any(Number), height: PICTURE_HEIGHT },
   ]);
   expect(lastOf(of("render.set_highlight"))?.windows).toEqual(["main", "viewport-2"]);
   const label = await find("button", "Top · Lit");
@@ -851,10 +853,10 @@ async function cubeSelected(answers: Partial<Answers> = {}) {
     ).translation;
   return { ...editor, translation };
 }
-/** The cube's center in the window: the middle of main's picture, x 268–1272 and y 72–652. */
-const cubeAt = [770, 362] as const;
-/** Meters a pixel spans 5 m away on the 580-pixel-tall picture: 2 · 5 · tan(22.5°) / 580. */
-const METERS_PER_PIXEL = 0.0071417;
+/** The cube's center in the window: the middle of main's picture, x 268–1272. */
+const cubeAt = [770, (PICTURE_TOP + PICTURE_BOTTOM) / 2] as const;
+/** Meters a pixel spans 5 m away on the picture. */
+const METERS_PER_PIXEL = (2 * 5 * Math.tan(Math.PI / 8)) / PICTURE_HEIGHT;
 
 test("the Editor starts on the Move tool and draws its Gizmo on the selected entity in main's Window", async () => {
   const { agent, of, frame } = await cubeSelected();

@@ -30,7 +30,7 @@ test.each([
 ])(
   "the default Layout of a %ix%i window: Hierarchy %i, bottom group %i, Inspector %i",
   (w, h, hierarchy, bottom, inspector) => {
-    const layout = presetLayout("default", w, h - 40 - 24 - 4);
+    const layout = presetLayout("default", w, h - 48 - 24 - 4);
     expect(shape(layout.root)).toEqual({
       row: [
         `hierarchy[hierarchy]*hierarchy@${hierarchy}`,
@@ -48,13 +48,13 @@ test.each([
 
 test.each([
   // window, bottom group: Default clamp(180, 0.26 H, 320), Animate clamp(240, 0.34 H, 400), VFX clamp(280, 0.45 H, 640)
-  [1280, 720, 180, 240, 292],
-  [1600, 900, 216, 284, 376],
-  [2560, 1440, 320, 400, 616],
+  [1280, 720, 180, 240, 288],
+  [1600, 900, 216, 280, 372],
+  [2560, 1440, 320, 400, 612],
 ])(
   "the presets of a %ix%i window differ only in the bottom group: Default %i, Animate %i, VFX %i tall",
   (w, h, base, animate, vfx) => {
-    const dockHeight = h - 40 - 24 - 4;
+    const dockHeight = h - 48 - 24 - 4;
     const middle = (bottom: string) => ({
       row: [
         expect.stringMatching(/^hierarchy\[hierarchy\]\*hierarchy@/),

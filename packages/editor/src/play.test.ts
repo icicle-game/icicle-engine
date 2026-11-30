@@ -161,7 +161,10 @@ test("Play shows in three places: the Play control and its clock, the edge of th
   await h.playFrames(75);
   await h.frames(8);
   const label = await h.find("group", "Playing · 00:01.2");
-  expect(label.rect).toMatchObject({ x: 800 + 56, y: 12 });
+  expect(label.rect).toMatchObject({
+    x: 800 + 56,
+    y: (t.size.header - t.type.body.lineHeight) / 2,
+  });
   expect(await h.find("group", "Playing")).toBeDefined();
   expect(h.tree.findKey("play")?.node.style?.background).toEqual(t.color.accent.muted);
   expect(edge("game-picture")).toEqual({

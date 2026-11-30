@@ -99,8 +99,8 @@ export interface HeaderFit {
   readonly measure?: Optional<(text: UiText) => number>;
 }
 
-/** Where the left group starts: after the 40 px Main Menu button and a 4 px gap. */
-const LEFT = 44;
+/** The gap between the Main Menu button and the left group. */
+const LEFT_GAP = 4;
 /** A Project or Scene button beside its name: 8 padding each side, 4 gap and the 14 px chevron. */
 const NAME_BUTTON = 34;
 /** The `/` between them with its padding, and the Scene's unsaved dot with its gap. */
@@ -117,13 +117,15 @@ const LAYOUT_WIDTH = 112;
 /**
  * What a header `width` wide gives up, in order: the Palette entry becomes an icon below 1440,
  * the Layout switcher one below 1200, and when the Project and Scene names (`left`, as measured)
- * reach within 24 of the Play control, the Scene name is cut to 120, then the Project name.
+ * start at `start` and reach within 24 of the Play control, the Scene name is cut to 120, then the
+ * Project name.
  */
 export function headerYield(
   width: number,
+  start: number,
   left: { readonly project: number; readonly scene: number },
 ): { paletteIcon: boolean; layoutIcon: boolean; sceneMax: number; projectMax: number } {
-  const room = width / 2 - (3 * SEGMENT) / 2 - 24 - LEFT;
+  const room = width / 2 - (3 * SEGMENT) / 2 - 24 - start;
   const need = (projectMax: number, sceneMax: number) =>
     Math.min(left.project, projectMax) +
     Math.min(left.scene, sceneMax) +
@@ -136,7 +138,7 @@ export function headerYield(
 }
 
 /**
- * The 40 px header: the Main Menu, the Project and Scene, the Play control centered on the window,
+ * The header: the Main Menu, the Project and Scene, the Play control centered on the window,
  * the Palette entry, Layouts, Theme, Settings and the window controls. Its blank space moves the
  * window, and a double click there maximizes or restores it.
  */
@@ -208,7 +210,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
   const projectName =
     scene && verbatim({ content: scene.project, style: textStyle(t.type.bodyStrong) });
   const sceneName = scene && verbatim({ content: scene.scene(msg), style: textStyle(t.type.body) });
-  const fits = headerYield(fit.width, {
+  const fits = headerYield(fit.width, t.size.header + LEFT_GAP, {
     project: projectName ? measure(projectName) : 0,
     scene: sceneName ? measure(sceneName) : 0,
   });
@@ -485,7 +487,7 @@ export function header(ctx: BuildContext, view: HeaderView, fit: HeaderFit): UiN
       ),
       {
         key: "left",
-        style: { ...row, margin: [0, 0, 0, 4], flexShrink: 1, minWidth: 0 },
+        style: { ...row, margin: [0, 0, 0, LEFT_GAP], flexShrink: 1, minWidth: 0 },
         children: left,
       },
       { key: "space", style: { flexGrow: 1 } },

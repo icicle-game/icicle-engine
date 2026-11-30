@@ -1,24 +1,24 @@
-# Editor 外壳：40 px 单行头部、视口居中的三列岛式 Dock、24 px 状态栏、视口内浮动工具组、整窗起始界面
+# Editor 外壳：48 px 单行头部、视口居中的三列岛式 Dock、24 px 状态栏、视口内浮动工具组、整窗起始界面
 
 本 ADR 定下自绘 GPU Editor 的外壳布局与信息架构，是 ADR-0058（岛、一个强调色、视口是主角、Play 状态全局可见、Ctrl+K）的具体落地，界面跑在 ADR-0059 的 Editor App 里，尺寸与颜色取 ADR-0060 的 Token。文中尺寸是 Default Density 下的逻辑像素；Compact 时头部、标签条、状态栏、工具条按 `size.*` 换值，布局规则不变。线框图另见 [assets/0061-editor-shell-wireframe.svg](assets/0061-editor-shell-wireframe.svg)。
 
 ## 窗口骨架
 
-从上到下只有三段：头部 40（`size.header`）、Dock、状态栏 24（`size.statusBar`）。Dock 距窗口左右和底边各 4（`island.gap`），顶边直接贴着头部（头部是 `surface.app` 底色，头部控件 28 高、垂直居中，自带 6 px 视觉留白；28 是组件 Token `header.control`）。没有单独的工具栏行、菜单栏行、标签栏行或提问栏。首次启动窗口为 1600×900（不超过工作区的 90%），之后记住上次的位置和大小；最小窗口 960×600。
+从上到下只有三段：头部 48（`size.header`，Compact 40）、Dock、状态栏 24（`size.statusBar`）。Dock 距窗口左右和底边各 4（`island.gap`），顶边直接贴着头部（头部是 `surface.app` 底色，头部控件 28 高、垂直居中，上下各留 10 px，Compact 是 24 高、各留 8；控件高是组件 Token `header.control`，等于 `size.control` + 4）。没有单独的工具栏行、菜单栏行、标签栏行或提问栏。首次启动窗口为 1600×900（不超过工作区的 90%），之后记住上次的位置和大小；最小窗口 960×600。
 
 ```
 1600 × 900（默认密度；一格字符不按比例，坐标以标注为准）
 y=0    ┌───────────────────────────────────────────────────────────────────────────────────────────────────────┐
        │ [≡] my-game ▾ / main.iscene ●   [ > | || | >| ] Playing 00:12 [Search  Ctrl K][Default ▾][◐][⚙] _ □ x │
-y=40   ├─┬────────────────┬─┬────────────────────────────────────────────────────────┬─┬─────────────────────┬─┤
+y=48   ├─┬────────────────┬─┬────────────────────────────────────────────────────────┬─┬─────────────────────┬─┤
        │ │ Hierarchy    ⋯ │ │ Viewport  Game          (tabs on app color)            │ │ Inspector  [lock] ⋯ │ │
        │ │ [Filter     ]  │ │ ╭────────────────────────────────────────────────────╮ │ │                     │ │
        │ │ ▾ World        │ │ │ [A tools][B space·snap][C camera]   ! [D display]  │ │ │ ▸ Transform         │ │
        │ │   Camera       │ │ │                                                    │ │ │ ▸ Mesh Renderer     │ │
-       │ │   Sun          │ │ │             Viewport image 1004 x 580              │ │ │ ▸ Visibility        │ │
+       │ │   Sun          │ │ │             Viewport image 1004 x 572              │ │ │ ▸ Visibility        │ │
        │ │ ▸ Citadel      │ │ │                                                    │ │ │ [+ Add Component]   │ │
        │ │                │ │ │ [E stats]                                   [F xyz]│ │ │                     │ │
-       │ │   260 x 832    │ │ ╰────────────────────────────────────────────────────╯ │ │     320 x 832       │ │
+       │ │   260 x 824    │ │ ╰────────────────────────────────────────────────────╯ │ │     320 x 824       │ │
 y=652  │ │                │ ├────────────────────────────────────────────────────────┤ │                     │ │
 y=656  │ │                │ │ Assets  Console                                  ⋯     │ │                     │ │
        │ │                │ │ assets / models                  [Filter     ]         │ │                     │ │
@@ -30,13 +30,13 @@ y=900  └───────────────────────�
        x=0 4              264 268                                                    1272 1276               1596 1600
 ```
 
-## 头部（40）
+## 头部（48）
 
 一行合并：没有系统标题栏（原生窗口无边框），也没有内联菜单栏。头部所有空白处是窗口拖动区，双击切换最大化。
 
 | 区 | 内容（从左到右） | 尺寸与规则 |
 |---|---|---|
-| 左 | **主菜单按钮**：应用标志（20 px 单色字形）本身就是汉堡按钮，Tooltip 标题 "Main Menu"、快捷键 "Alt"，单按 Alt 或 F10 也打开；菜单是 File / Edit / Entity / View / Window / Help 六个子菜单，每一项都是 Editor Command | 40×40，占满头部高度 |
+| 左 | **主菜单按钮**：应用标志（20 px 单色字形）本身就是汉堡按钮，Tooltip 标题 "Main Menu"、快捷键 "Alt"，单按 Alt 或 F10 也打开；菜单是 File / Edit / Entity / View / Window / Help 六个子菜单，每一项都是 Editor Command | 48×48，占满头部高度 |
 |  | **Project 按钮** `my-game ▾`：Recent Projects、Open Project…、New Project…、Reveal in File Manager、Close Project（回到起始界面） | 高 28，文字 `type.bodyStrong`，最宽 200，超出省略 |
 |  | `/` 分隔（三级文字色）+ **Scene 按钮** `main.iscene ●`：点开列出 Project 里的 `.iscene`（`asset.list`）；有未保存的修改时名字后跟 6 px 圆点，用二级文字色而不是强调色 | 文字最宽 240 |
 | 中 | **Play 段控件** `[▶ Play \| ⏸ Pause \| ⏭ Step]`：三段 32×28，只圆外侧两角；以窗口而不是剩余空间水平居中，所以永远不动；底色是组件 Token `header.controlBg`（见下） | 96×28，x = W/2 − 48 |
@@ -45,7 +45,7 @@ y=900  └───────────────────────�
 |  | **Layout 切换器** `▦ Default ▾`：下拉菜单列出 Layout 预设、用户的 Named Layout，分隔线后是 Save Layout As…、Reset to “Default”、Delete Layout…；当前 Layout 与所应用的那个不同时名字后加 "•" | 最宽 120；窗口宽 < 1200 时只留图标 |
 |  | **主题切换** `◐`：运行不带参数的 `view.theme`，即 ADR-0060 的主题 Quick Pick（上下移动实时预览，Enter 确认，Esc 还原）；Quick Pick 末尾两项是 Edit Theme…（`view.edit-theme`）与 New Theme…（`view.new-theme`） | 28×28 |
 |  | **Settings** `⚙`（Ctrl+,），打开 Settings 模态框 | 28×28 |
-|  | **窗口控制** 最小化 / 最大化·还原 / 关闭：占满头部高度，关闭悬停时用错误色底、白色图标 | 各 46×40，贴右边 |
+|  | **窗口控制** 最小化 / 最大化·还原 / 关闭：占满头部高度，关闭悬停时用错误色底、白色图标 | 各 46×48，贴右边 |
 
 头部直接画在 `surface.app` 上，所以头部里带底色的控件（Play 段控件）不用 `surface.control`，而用组件 Token `header.controlBg`：暗色取 `surface.control`，亮色取 `surface.panel`。亮色的推导里 control 与 app 只差 0.25Δ（Glacier Light 1.03:1），段控件在头部上会消失（外壳原型实测）；亮色里白色控件压在灰色头部上，与暗色里浅一档的控件压在深色头部上是同一层级关系。
 
@@ -102,15 +102,15 @@ Play 状态在三处同时可见：
 
 - Hierarchy 宽 `clamp(240, 0.1625·W, 300)`
 - Inspector 宽 `clamp(300, 0.20·W, 380)`
-- 底部组高 `clamp(180, 0.26·H_dock, 320)`，`H_dock = H − 40 − 24 − 4`
+- 底部组高 `clamp(180, 0.26·H_dock, 320)`，`H_dock = H − 48 − 24 − 4`
 
 | 窗口 | Dock | Hierarchy | 中列 | Viewport 组 | 底部组 | Inspector |
 |---|---|---|---|---|---|---|
-| 1280×720 | 1272×652 | 240 | 724 | 724×468 | 724×180 | 300 |
-| 1600×900 | 1592×832，x 4–1596，y 40–872 | 260，x 4–264 | 1004，x 268–1272 | 1004×612，y 40–652 | 1004×216，y 656–872 | 320，x 1276–1596 |
-| 2560×1440 | 2552×1372，x 4–2556，y 40–1412 | 300，x 4–304 | 1864，x 308–2172 | 1864×1048，y 40–1088 | 1864×320，y 1092–1412 | 380，x 2176–2556 |
+| 1280×720 | 1272×644 | 240 | 724 | 724×460 | 724×180 | 300 |
+| 1600×900 | 1592×824，x 4–1596，y 48–872 | 260，x 4–264 | 1004，x 268–1272 | 1004×604，y 48–652 | 1004×216，y 656–872 | 320，x 1276–1596 |
+| 2560×1440 | 2552×1364，x 4–2556，y 48–1412 | 300，x 4–304 | 1864，x 308–2172 | 1864×1040，y 48–1088 | 1864×320，y 1092–1412 | 380，x 2176–2556 |
 
-2560 宽时 Viewport 组的图像区是 1864×1016，接近 16:9。
+2560 宽时 Viewport 组的图像区是 1864×1008，接近 16:9。
 
 **岛与分隔条**：每个 Panel 组是一块 `island.radius` 6 的岛（`surface.panel`，`elevation.none`）；岛间缝隙 4，分隔条命中区 8（`size.splitterHit`，向两侧岛内各伸 2），悬停 150 ms 后缝隙中线显示 2 px `border.strong`，拖动时变成 `accent.base`；光标为双向箭头。组的最小尺寸取组内 Panel 最小尺寸的最大值；拖到最小值后分隔条停住，不把别的组挤没。窗口缩到所有组的最小值之和时，窗口本身不再缩小。
 
@@ -170,7 +170,7 @@ Panel 内工具条的规则：
 Viewport 图像里只有浮动的分段组，没有贴边的工具栏行。每组高 32（`size.toolbar`），内边距 4，按钮 28×24、图标 16，分段只圆外侧两角（`radius.md`）；组底为 `viewport.chrome` 加 `blur.viewportChrome`（模糊的是 Editor 帧里已画好的视口图像，ADR-0059）、`elevation.low` 和 1 px `border.default`；组间距 4，距图像边 8。开着的开关与当前工具用 `accent.base` 图标加 `state.press` 底，不用实心强调色底。下面的文字图以 28 高示意。
 
 ```
-Viewport image 1004 x 580 (Viewport group 1004 x 612 minus the 32 tab strip)
+Viewport image 1004 x 572 (Viewport group 1004 x 604 minus the 32 tab strip)
 ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ [Sel Q|Move W|Rot E|Scale R] [World|Snap 0.5m▾|15°▾] [Perspective▾]    ! [Lit▾][Show▾][Cells▾] │
 │  A tools                      B space + snap           C camera      warn D display + cells    │
