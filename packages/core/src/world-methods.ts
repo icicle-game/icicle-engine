@@ -1195,12 +1195,12 @@ export const sceneMethods: readonly Registrable[] = [
       }
       const files = filesOf(app);
       const assets = assetsOf(app.world as WorldData);
-      // The file keeps its Asset Id; a new one of an editing session gets one.
-      const was = await files.read(path).then(
+      // The file keeps its Asset Id, one whose line was lost gets it back as files get theirs, and a
+      // new one of an editing session gets one.
+      const id = await files.read(path).then(
         (bytes) => assetIdOf(new TextDecoder().decode(bytes)),
-        () => undefined,
+        () => (app.host.assignIds ? assets.newId() : undefined),
       );
-      const id = was ?? (app.host.assignIds ? assets.newId() : undefined);
       const written = id === undefined ? text : withAssetId(text, id);
       await files.write(path, new TextEncoder().encode(written));
       await assets.refreshIds();

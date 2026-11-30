@@ -92,6 +92,20 @@ test("an App that edits a Project gives its files Asset Ids as it opens, and kee
   expect((await client.call("asset.broken_refs")).broken).toEqual([]);
 });
 
+test("a Scene saved over its file after its id line was lost gets its id back", async () => {
+  await project();
+  const client = await open({ mode: "edit" });
+  const path = "assets/scenes/main.scene.toml";
+  await writeFile(join(dir, path), sceneText(""));
+  await client.call("scene.save", { path });
+  await expect
+    .poll(() => readFile(join(dir, path), "utf8"), { timeout: 5000 })
+    .toMatch(new RegExp(`^id = "${SCENE}"\n`));
+  expect((await client.call("asset.resolve", { ref: path.slice("assets/".length) })).id).toBe(
+    SCENE,
+  );
+});
+
 test("a file imported into a Project has its Asset Id in its Import Settings at once", async () => {
   await project();
   await put({ "outside/more.pair": "a|b" });
