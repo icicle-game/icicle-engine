@@ -1,7 +1,6 @@
 import {
   type App,
   applyProjectionJitter,
-  closest,
   defineMethod,
   defineObjectResource,
   definePlugin,
@@ -13,6 +12,7 @@ import {
   globalMatrix,
   haltonJitterPx,
   IcicleError,
+  invalidParams,
   jitterPhaseCount,
   type MethodOf,
   type NativeUpscaler,
@@ -30,6 +30,7 @@ import {
   type UpscaleQuality,
   type UpscalerKind,
   type UpscalingOptions,
+  unknownName,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -575,11 +576,7 @@ export function windowsOf(views: RenderViews): ReadonlyMap<string, WindowState> 
 export function knownWindow(views: RenderViews, window: string, path = "window"): string {
   const ids = [...windowsOf(views).keys()];
   if (ids.includes(window)) return window;
-  throw new IcicleError("icicle.unknown_name", `The App has no Window "${window}".`, {
-    path,
-    candidates: closest(window, ids),
-    hint: "render.view_info lists the Windows.",
-  });
+  throw unknownName("Window", window, ids, path, { hint: "render.view_info lists the Windows." });
 }
 
 /** The optional `window` param of the methods that act on one Window. */
@@ -601,15 +598,11 @@ export function windowCamera(
   path: string,
 ): Entity {
   if (window !== "main") {
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `Window "${window}" has no Cameras; only the main Window does.`,
-      { path },
-    );
+    throw invalidParams(path, `must be left out for Window "${window}": only main has Cameras`);
   }
   const entity = resolveEntity(world, camera, path);
   if (world.get(entity, Camera) === undefined) {
-    throw new IcicleError("icicle.invalid_params", `Entity ${entity} has no Camera.`, { path });
+    throw invalidParams(path, `is Entity ${entity}, which has no Camera`);
   }
   return entity;
 }
@@ -829,9 +822,7 @@ const setViewOverride = defineMethod({
         ? undefined
         : windowCamera(app.world, window, override.camera, "override.camera");
     if (override && !(override.projection.far > override.projection.near)) {
-      throw new IcicleError("icicle.invalid_params", "Invalid params: far must exceed near.", {
-        path: "override.projection.far",
-      });
+      throw invalidParams("override.projection.far", "must exceed near");
     }
     views.setOverride(window, override ? { ...override, camera } : null);
     return {};
@@ -897,17 +888,13 @@ const setUpscaling: MethodOf<"render.set_upscaling"> = defineMethod({
       renderScale !== undefined &&
       !(Number.isFinite(renderScale) && renderScale > 0 && renderScale <= 1)
     ) {
-      throw new IcicleError("icicle.invalid_params", "renderScale must be in (0, 1].", {
-        path: "renderScale",
-      });
+      throw invalidParams("renderScale", "must be in (0, 1]");
     }
     if (
       sharpness !== undefined &&
       !(Number.isFinite(sharpness) && sharpness >= 0 && sharpness <= 1)
     ) {
-      throw new IcicleError("icicle.invalid_params", "sharpness must be in [0, 1].", {
-        path: "sharpness",
-      });
+      throw invalidParams("sharpness", "must be in [0, 1]");
     }
     views.setUpscaling(
       id,

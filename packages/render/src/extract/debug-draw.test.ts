@@ -127,7 +127,7 @@ test("render.debug_draw checks RenderViews and validates Windows against it", as
       shapes: [segment],
       windows: ["main", "w3"],
     }),
-  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows.1", candidates: ["w2"] });
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows[1]", candidates: ["w2"] });
 
   const corners = [
     [0, 0, 0],

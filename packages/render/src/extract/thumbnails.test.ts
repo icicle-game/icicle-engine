@@ -139,8 +139,9 @@ test("a Thumbnail is drawn once per generation of the Asset; after a reload it s
 test("an Asset not requested, still loading, or of an Asset Kind no Thumbnailer draws has no Thumbnail", async () => {
   const { app, client } = await start();
   await expect(client.call("render.thumbnail", { ref })).rejects.toMatchObject({
-    kind: "icicle.bad_state",
-    message: `Asset "${ref}" has not been requested.`,
+    kind: "icicle.unknown_name",
+    path: "ref",
+    message: `There is no requested Asset "${ref}".`,
   });
   app.assets.load(ref);
   await expect(client.call("render.thumbnail", { ref })).rejects.toMatchObject({
@@ -152,7 +153,7 @@ test("an Asset not requested, still loading, or of an Asset Kind no Thumbnailer 
   ).rejects.toMatchObject({
     kind: "icicle.unknown_name",
     path: "ref",
-    message: 'No Thumbnailer draws Asset Kind "icicle.mesh".',
+    message: 'There is no Thumbnailer for Asset Kind "icicle.mesh".',
   });
   await expect(client.call("render.thumbnail", { ref, size: 257 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",

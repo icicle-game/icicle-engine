@@ -285,6 +285,7 @@ export {
   type WorldDifference,
   type WorldOp,
 } from "./protocol-client.ts";
+export { invalidParams, unknownName } from "./protocol-error.ts";
 export {
   type Filters,
   opt,

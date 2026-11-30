@@ -116,6 +116,7 @@ test("render.set_view_mode rejects a camera that names no Camera and a mode it d
 
   await expect(set({ camera: plain, mode: "unlit" })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
+    message: `Invalid params: "camera" is Entity ${plain}, which has no Camera.`,
     path: "camera",
   });
   await expect(set({ camera: 999, mode: "unlit" })).rejects.toMatchObject({

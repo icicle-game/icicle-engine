@@ -22,7 +22,8 @@ import {
   type ScheduleReport,
   type Send,
 } from "./protocol-client.ts";
-import { closest, type Kind, type Verb } from "./registry.ts";
+import { invalidParams, unknownMethod } from "./protocol-error.ts";
+import type { Kind, Verb } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { schema } from "./schema.ts";
 import { pollSubscriptions, subscribe, unsubscribe } from "./subscription.ts";
@@ -232,10 +233,7 @@ export function serveInspection(
     }
     const m = methods.get(method);
     if (!m) {
-      throw new IcicleError("icicle.method_not_found", `Method "${method}" is not registered.`, {
-        candidates: closest(method, [...methods.keys()]),
-        hint: "Call rpc.discover to list every method.",
-      });
+      throw unknownMethod(method, methods.keys());
     }
     try {
       return await runMethod(m, params, readOnly, () => m.handle(params, app, connection));
@@ -266,11 +264,7 @@ export async function runMethod(
     });
   }
   const mismatch = m.params.check(params, "");
-  if (mismatch) {
-    const where = mismatch.path ? `"${mismatch.path}"` : "params";
-    const message = `Invalid params: ${where} ${mismatch.message}.`;
-    throw new IcicleError("icicle.invalid_params", message, { path: mismatch.path });
-  }
+  if (mismatch) throw invalidParams(mismatch.path, mismatch.message);
   return (await handle()) ?? null;
 }
 

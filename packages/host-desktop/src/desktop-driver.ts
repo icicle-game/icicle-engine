@@ -1,10 +1,12 @@
 import {
   createInspectionClient,
   IcicleError,
+  invalidParams,
   type Optional,
   type PresentationTarget,
   type UpscaleQuality,
   type UpscalerKind,
+  unknownName,
 } from "@icicle-engine/core";
 import {
   type AppHost,
@@ -140,23 +142,10 @@ export async function createDesktopAppHost(
         setInputFocus({ appId, window, rect }) {
           const appIds = (appHost?.apps() ?? []).map((a) => a.appId);
           if (!appIds.includes(appId)) {
-            throw new IcicleError(
-              "icicle.unknown_name",
-              `No App with appId "${appId}" is in the Host.`,
-              {
-                path: "appId",
-                candidates: appIds,
-              },
-            );
+            throw unknownName("App", appId, [], "appId", { candidates: appIds });
           }
           if (rect && !(rect.width > 0 && rect.height > 0)) {
-            throw new IcicleError(
-              "icicle.invalid_params",
-              "rect takes a positive width and height.",
-              {
-                path: "rect",
-              },
-            );
+            throw invalidParams("rect", "must have a positive width and height");
           }
           input.setFocus({ appId, window, ...(rect && { rect }) });
           return null;

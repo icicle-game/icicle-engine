@@ -1,6 +1,6 @@
 import {
   defineMethod,
-  IcicleError,
+  invalidParams,
   type MethodOf,
   type Optional,
   type Schema,
@@ -186,9 +186,7 @@ function checkMesh(shape: DebugShape, path: string): void {
   if (shape.kind !== "mesh") return;
   const { positions, indices } = shape;
   const fail = (at: string, message: string) => {
-    throw new IcicleError("icicle.invalid_params", `Invalid params: "${at}" ${message}.`, {
-      path: at,
-    });
+    throw invalidParams(at, message);
   };
   if (indices === undefined) {
     if (positions.length % 3 !== 0) fail(`${path}.positions`, "must hold three per triangle");
@@ -393,7 +391,7 @@ export function debugDraw(): {
     result: schema.empty(),
     handle({ layer, shapes, windows }, app) {
       const views = viewsOf(app);
-      windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
+      windows?.forEach((w, i) => void knownWindow(views, w, `windows[${i}]`));
       shapes?.forEach((s, i) => void checkMesh(s, `shapes[${i}]`));
       if (shapes) layers.set(layer, { shapes, windows: windows && new Set(windows) });
       else layers.delete(layer);

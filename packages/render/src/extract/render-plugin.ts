@@ -1,7 +1,6 @@
 import {
   type App,
   changeFeed,
-  closest,
   defineMethod,
   defineObjectResource,
   definePlugin,
@@ -10,6 +9,7 @@ import {
   Extract,
   FramePacing,
   IcicleError,
+  invalidParams,
   type JsonObject,
   type JsonValue,
   type LogLevel,
@@ -28,6 +28,7 @@ import {
   StepNumber,
   schema,
   Time,
+  unknownName,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -618,11 +619,7 @@ function windowFor(
   window: Optional<string>,
 ): RenderWindow {
   if (view?.window !== undefined && window !== undefined && view.window !== window) {
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `View "${view.id}" renders to Window "${view.window}", not "${window}".`,
-      { path: "view" },
-    );
+    throw invalidParams("view", `renders to Window "${view.window}", not "${window}"`);
   }
   return windowOf(app, state, view?.window ?? window);
 }
@@ -698,12 +695,8 @@ function viewOf(state: RendererState, id: string): CameraView {
   rendering(state);
   const view = state.views.find((v) => v.id === id);
   if (!view) {
-    throw new IcicleError("icicle.unknown_name", `The last frame has no View "${id}".`, {
-      path: "view",
-      candidates: closest(
-        id,
-        state.views.map((v) => v.id),
-      ),
+    const known = state.views.map((v) => v.id);
+    throw unknownName("View in the last frame", id, known, "view", {
       hint: "render.view_info lists the Views.",
     });
   }
@@ -923,11 +916,7 @@ async function pickAt(app: App, state: RendererState, { x, y, view, ...params }:
     ["y", y, target.height],
   ] as const) {
     if (value < 0 || value >= size) {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Invalid params: "${key}" must be in [0, ${size}).`,
-        { path: key },
-      );
+      throw invalidParams(key, `must be in [0, ${size})`);
     }
   }
   const texels = state.views
@@ -1007,11 +996,7 @@ async function pickRectIn(app: App, state: RendererState, params: PickRectParams
     ["height", height, 1, target.height - y],
   ] as const) {
     if (value < min || value > max) {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Invalid params: "${key}" must be in [${min}, ${max}].`,
-        { path: key },
-      );
+      throw invalidParams(key, `must be in [${min}, ${max}]`);
     }
   }
   // Topmost first: each pixel counts for the first of these that drew something there.
@@ -1081,11 +1066,7 @@ function checkSize(state: RendererState, size: WindowSize): WindowSize {
   const max = state.session.device.limits.maxTextureDimension2D;
   for (const key of ["width", "height"] as const) {
     if (size[key] < 1 || size[key] > max) {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Invalid params: "${key}" must be in [1, ${max}].`,
-        { path: key },
-      );
+      throw invalidParams(key, `must be in [1, ${max}]`);
     }
   }
   return size;
@@ -1137,11 +1118,7 @@ const addWindow = defineMethod({
     const { windows } = state;
     const { host } = app;
     if (!windowId.test(id)) {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Invalid params: "window" must match ${windowId.source}.`,
-        { path: "window" },
-      );
+      throw invalidParams("window", `must match ${windowId.source}`);
     }
     if (windows.has(id)) return {};
     if (windows.size >= maxWindows) {
@@ -1179,9 +1156,7 @@ const removeWindow = defineMethod({
   handle({ window: id }, app) {
     const state = rendererStateOf(app);
     if (id === "main") {
-      throw new IcicleError("icicle.invalid_params", "The main Window cannot be removed.", {
-        path: "window",
-      });
+      throw invalidParams("window", "is the main Window, which cannot be removed");
     }
     const window = windowOf(app, state, id);
     window.presented?.unconfigure();
@@ -1336,10 +1311,7 @@ const pathSchema = {
 function pathOf(state: RendererState, id: string): RenderPathData {
   const path = state.paths.get(id);
   if (!path) {
-    throw new IcicleError("icicle.unknown_name", `No Render Path "${id}" is registered.`, {
-      path: "id",
-      candidates: closest(id, [...state.paths.keys()]),
-    });
+    throw unknownName("Render Path", id, state.paths.keys(), "id");
   }
   const { features, options } = path;
   return { id, features: [...features], ...(options && { options }) };
@@ -1366,14 +1338,7 @@ const setPath = defineMethod({
     pathOf(state, id);
     features.forEach((feature, i) => {
       if (state.features.includes(feature)) return;
-      throw new IcicleError(
-        "icicle.unknown_name",
-        `No Render Feature "${feature}" is registered.`,
-        {
-          path: `features.${i}`,
-          candidates: closest(feature, state.features),
-        },
-      );
+      throw unknownName("Render Feature", feature, state.features, `features[${i}]`);
     });
     state.paths.set(id, options ? { id, features, options } : { id, features });
     return pathOf(state, id);

@@ -45,7 +45,8 @@ test("perf.read gives the frame and every registered counter, or only the named 
   });
   await expect(client.call("perf.read", { names: ["game.launch"] })).rejects.toMatchObject({
     kind: "icicle.unknown_name",
-    message: 'No perf counter is named "game.launch".',
+    message: 'There is no perf counter "game.launch".',
+    path: "names[0]",
     candidates: ["game.launches"],
   });
 });

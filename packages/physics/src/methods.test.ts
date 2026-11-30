@@ -5,6 +5,7 @@ import {
   definePlugin,
   type IcicleError,
   InspectionPlugin,
+  SceneId,
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -59,14 +60,18 @@ function connect({ queries = true, mode = "play" as AppMode } = {}) {
         shapeCast2d: record("shapeCast2d", () => hit(2)),
         overlap: record("overlap", () => [7]),
         overlap2d: record("overlap2d", () => [3, 7]),
-        body: record("body", (entity) => (entity === 7 ? sampleBody : null)),
+        body: record("body", (entity) => (entity === crate ? sampleBody : null)),
         stats: record("stats", () => sampleStats),
       } as unknown as PhysicsQueries);
     },
   });
   const app = createApp({ mode, plugins: [InspectionPlugin, backend] });
+  const bare = app.world.spawn();
+  const crate = app.world.spawn([SceneId, "crate"]);
   return {
     app,
+    bare,
+    crate,
     calls,
     sampleBody,
     sampleStats,
@@ -145,10 +150,10 @@ test("a Collider's restitution above 1 fails at its path", async () => {
 });
 
 test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D", async () => {
-  const { app, calls, client } = connect();
+  const { app, bare, calls, client } = connect();
   await app.start();
   const ray = { origin: [0, 1, 0], direction: [0, 0, -1], maxDistance: 50 };
-  expect(await client.call("physics.raycast", { ...ray, mask: 2, exclude: [4] })).toEqual({
+  expect(await client.call("physics.raycast", { ...ray, mask: 2, exclude: [bare] })).toEqual({
     hits: [{ entity: 7, distance: 1, point: [0, 0, 0], normal: [1, 1, 1] }],
   });
   expect(await client.call("physics.raycast", { ...ray, mask: 0 })).toEqual({ hits: [] });
@@ -186,7 +191,7 @@ test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D"
   });
   const all = { mask: 2 ** 32 - 1 };
   expect(calls).toEqual([
-    ["raycast", [0, 1, 0], [0, 0, -1], 50, { mask: 2, exclude: [4] }],
+    ["raycast", [0, 1, 0], [0, 0, -1], 50, { mask: 2, exclude: [bare] }],
     ["raycast", [0, 1, 0], [0, 0, -1], 50, { mask: 0 }],
     ["raycastAll", [0, 1, 0], [0, 0, -1], 50, all],
     ["raycast2d", [0, 1], [1, 0], 5, all],
@@ -295,14 +300,39 @@ test("physics queries reject degenerate polygons and mismatched shapes before re
 });
 
 test("physics.body and physics.stats ask the Backend through PhysicsQueries", async () => {
-  const { app, calls, sampleBody, sampleStats, client } = connect();
+  const { app, bare, calls, crate, sampleBody, sampleStats, client } = connect();
   await app.start();
-  expect(await client.call("physics.body", { entity: 7 })).toEqual(sampleBody);
+  expect(await client.call("physics.body", { entity: crate })).toEqual(sampleBody);
   expect(await client.call("physics.stats", {})).toEqual(sampleStats);
-  await expect(kindOf(client.call("physics.body", { entity: 999 }))).resolves.toBe(
+  await expect(kindOf(client.call("physics.body", { entity: bare }))).resolves.toBe(
     "icicle.bad_state",
   );
-  expect(calls).toEqual([["body", 7], ["stats"], ["body", 999]]);
+  expect(calls).toEqual([["body", crate], ["stats"], ["body", bare]]);
+});
+
+test("physics methods take an Entity by Scene Id, and fail with icicle.no_entity for one that is not there", async () => {
+  const { app, calls, crate, sampleBody, client } = connect();
+  await app.start();
+  expect(await client.call("physics.body", { entity: "crate" })).toEqual(sampleBody);
+  const ray = { origin: [0, 1, 0], direction: [0, 0, -1], maxDistance: 50 };
+  await client.call("physics.raycast", { ...ray, mask: 1, exclude: ["crate"] });
+  expect(calls).toEqual([
+    ["body", crate],
+    ["raycast", [0, 1, 0], [0, 0, -1], 50, { mask: 1, exclude: [crate] }],
+  ]);
+
+  await expect(client.call("physics.body", { entity: "crat" })).rejects.toMatchObject({
+    kind: "icicle.no_entity",
+    path: "entity",
+    candidates: ["crate"],
+  });
+  await expect(client.call("physics.body", { entity: 999 })).rejects.toMatchObject({
+    kind: "icicle.no_entity",
+    path: "entity",
+  });
+  await expect(
+    client.call("physics.raycast", { ...ray, exclude: [crate, "gone"] }),
+  ).rejects.toMatchObject({ kind: "icicle.no_entity", path: "exclude[1]" });
 });
 
 test("physics methods answer icicle.bad_state without a started Backend or in Edit Mode", async () => {

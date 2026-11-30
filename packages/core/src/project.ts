@@ -2,6 +2,7 @@ import type { Nullable, Optional } from "@icicle-engine/types";
 import { type AssetManifest, assetPath, NotFoundError, parseAssetManifest } from "./asset.ts";
 import type { JsonObject } from "./component.ts";
 import { IcicleError, type ProjectManifest } from "./protocol-client.ts";
+import { invalidParams, unknownName } from "./protocol-error.ts";
 import type { Scene } from "./scene.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, parseToml, TomlSyntaxError, tomlText } from "./toml.ts";
@@ -152,12 +153,20 @@ export async function openProject(
   };
 }
 
-/** The Scene in the file `name`, whose text `read` gives; fails with `icicle.invalid_params` at `scene`. */
-export async function readScene(name: string, read: () => Promise<string>): Promise<Scene> {
+/**
+ * The Scene in the file `name`, whose text `read` gives; fails at `path` with `icicle.unknown_name`
+ * when `read` finds no file, and with `icicle.invalid_params` when it is not a Scene file.
+ */
+export async function readScene(
+  name: string,
+  read: () => Promise<string>,
+  path = "scene",
+): Promise<Scene> {
   try {
     return parseDocument(await read()) as unknown as Scene;
   } catch (e) {
-    const message = `Cannot read the Scene "${name}": ${(e as Error).message}`;
-    throw new IcicleError("icicle.invalid_params", message, { path: "scene" });
+    const { name: error, message } = e as Error;
+    if (error === "NotFoundError") throw unknownName("Scene", name, [], path);
+    throw invalidParams(path, `is the Scene "${name}", which cannot be read: ${message}`);
   }
 }

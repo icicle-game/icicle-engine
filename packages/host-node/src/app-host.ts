@@ -25,6 +25,7 @@ import {
   serveHost,
   serveInspection,
   stopDriver,
+  unknownName,
   type WindowTextures,
 } from "@icicle-engine/core";
 import { userConfigDir, userThemesDir } from "@icicle-engine/node-io";
@@ -360,10 +361,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
   const table = new Map<string, Entry>();
   const starting = new Set<string>();
   const unknownApp = (appId: string, path = "appId") =>
-    new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is in the Host.`, {
-      path,
-      candidates: [...table.keys()],
-    });
+    unknownName("App", appId, [], path, { candidates: [...table.keys()] });
 
   const due = new Map<App, ((now: number) => void)[]>();
   let ticking = false;
@@ -657,11 +655,10 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
             ? undefined
             : await stat(at).catch(() => undefined);
         if (!found) {
-          throw new IcicleError(
-            "icicle.unknown_name",
-            `No file or directory "${path}" is in the ${themes ? "user's Theme folder" : "Project"}.`,
-            { path: "path", hint: "path is relative to root, '' for the root itself." },
-          );
+          const what = `file or directory in the ${themes ? "user's Theme folder" : "Project"}`;
+          throw unknownName(what, path, [], "path", {
+            hint: "path is relative to root, '' for the root itself.",
+          });
         }
         await systemFiles.reveal(at, found.isDirectory());
         return null;
@@ -670,15 +667,22 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
         paths: await systemFiles.pick({ folder, multiple }),
       }),
     }),
-    createApp: ({ appId, mode, scene, sceneFrom, paused, executor }) =>
-      host.create({
+    async createApp({ appId, mode, scene, sceneFrom, paused, executor }) {
+      if (scene !== undefined) {
+        const { project, base } = current;
+        const at = project ? sceneFileOf(project, scene) : resolve(base.root ?? ".", scene);
+        if (!(await stat(at).catch(() => undefined)))
+          throw unknownName("Scene", scene, [], "scene");
+      }
+      return host.create({
         appId,
         mode,
         scene,
         sceneFrom,
         paused,
         executor: executor === undefined ? undefined : projectExecutor(executor),
-      }),
+      });
+    },
     rebuildApp: ({ appId, executor }) =>
       host.rebuild(appId, executor === undefined ? undefined : projectExecutor(executor)),
     async disposeApp({ appId }) {

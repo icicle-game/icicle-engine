@@ -9,7 +9,7 @@ import {
   type MethodOf,
 } from "./inspection-method.ts";
 import { callEffect, IcicleError } from "./protocol-client.ts";
-import { closest } from "./registry.ts";
+import { invalidParams, unknownMethod } from "./protocol-error.ts";
 import { schema } from "./schema.ts";
 
 interface Subscription {
@@ -28,7 +28,7 @@ function read(s: Subscription, app: App): Record<string, unknown> {
   const params = s.since === undefined ? s.params : { ...s.params, since: s.since };
   const result = s.method.handle(params, app, s.connection);
   if (result instanceof Promise) {
-    throw invalid("method", "answers asynchronously, so it cannot be subscribed to");
+    throw invalidParams("method", "answers asynchronously, so it cannot be subscribed to");
   }
   s.since = (result as { cursor?: unknown }).cursor;
   return result as Record<string, unknown>;
@@ -57,12 +57,6 @@ export function pollSubscriptions(app: App): void {
   }
 }
 
-const invalid = (path: string, message: string, hint?: string) =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, {
-    path,
-    ...(hint !== undefined && { hint }),
-  });
-
 export const subscribe: MethodOf<"rpc.subscribe"> = defineMethod({
   id: "rpc.subscribe",
   summary:
@@ -86,24 +80,17 @@ export const subscribe: MethodOf<"rpc.subscribe"> = defineMethod({
     const entries = app.registry.entries(InspectionMethodKind);
     const m = entries.find((e) => e.id === method)?.value;
     if (!m) {
-      throw new IcicleError("icicle.invalid_params", `Invalid params: "method" names no method.`, {
-        path: "method",
-        candidates: closest(
-          method,
-          entries.map((e) => e.id),
-        ),
-      });
+      const known = entries.map((e) => e.id);
+      throw unknownMethod(method, known, { path: "method" });
     }
     const { properties = {} } = m.params.json as { properties?: object };
     if (callEffect(m.effect, m.writeParams, params) !== "read" || !("since" in properties)) {
-      throw invalid(
-        "method",
-        "cannot be subscribed to",
-        "Subscribe to a read method with a since param, like world.changes.",
-      );
+      throw invalidParams("method", "cannot be subscribed to", {
+        hint: "Subscribe to a read method with a since param, like world.changes.",
+      });
     }
     const mismatch = m.params.check(params, "params");
-    if (mismatch) throw invalid(mismatch.path, mismatch.message);
+    if (mismatch) throw invalidParams(mismatch.path, mismatch.message);
     const s: Subscription = { connection, method: m, params, since: params.since };
     const result = read(s, app);
     let all = subscriptions.get(app);
@@ -127,7 +114,7 @@ export const unsubscribe: MethodOf<"rpc.unsubscribe"> = defineMethod({
   handle({ subscription }, app, connection) {
     const all = subscriptions.get(app);
     if (all?.get(subscription)?.connection !== connection) {
-      throw invalid("subscription", "is not a subscription of this client");
+      throw invalidParams("subscription", "is not a subscription of this client");
     }
     all.delete(subscription);
     return null;

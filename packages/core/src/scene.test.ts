@@ -1,6 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
+import { NotFoundError } from "./asset.ts";
 import {
   type AnyComponent,
   ComponentKind,
@@ -583,7 +584,8 @@ test("scene.schema describes this App's Scene files, with Entities as Scene Ids"
 test("scene.save and scene.load take a Project path and go through the Host's files", async () => {
   const files = new Map<string, Uint8Array>();
   const hostFiles: HostFiles = {
-    read: async (path) => files.get(path) ?? Promise.reject(new Error(`No file "${path}".`)),
+    read: async (path) =>
+      files.get(path) ?? Promise.reject(new NotFoundError(`No file "${path}".`)),
     write: async (path, bytes) => void files.set(path, bytes),
     list: async () => [...files.keys()],
   };
@@ -610,6 +612,13 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
 
   await expect(
     client.call("scene.load", { path: "missing.json", mode: "replace" }),
+  ).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "path",
+  });
+  files.set("broken.iscene", new TextEncoder().encode("= 1"));
+  await expect(
+    client.call("scene.load", { path: "broken.iscene", mode: "replace" }),
   ).rejects.toMatchObject({
     kind: "icicle.invalid_params",
     path: "path",

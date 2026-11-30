@@ -1,6 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AnyComponent, Entity } from "./component.ts";
-import { type Changes, IcicleError } from "./protocol-client.ts";
+import type { Changes } from "./protocol-client.ts";
+import { invalidParams } from "./protocol-error.ts";
 import { SceneId } from "./scene-id.ts";
 import type { StructuralChange, World, WorldData } from "./world.ts";
 
@@ -61,18 +62,14 @@ function createChangeFeed(w: WorldData): ChangeFeed {
       const [, seq = "", tick = ""] = /^(\d+)\.(\d+)$/.exec(since) ?? [];
       const from = Number(seq);
       if (!seq || from > dropped + records.length) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          `Invalid params: "${path}" is not a cursor of this App's Change Feed.`,
-          { path, hint: "Call world.changes without since to get a cursor." },
-        );
+        throw invalidParams(path, "is not a cursor of this App's Change Feed", {
+          hint: "Call world.changes without since to get a cursor.",
+        });
       }
       if (from < dropped) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          `Invalid params: "${path}" is older than the changes kept.`,
-          { path, hint: "Read the World again, then follow it from a new cursor." },
-        );
+        throw invalidParams(path, "is older than the changes kept", {
+          hint: "Read the World again, then follow it from a new cursor.",
+        });
       }
       const wanted = (c: AnyComponent) => !components || components.includes(c);
       const structural = records.slice(from - dropped).flatMap((r) => {

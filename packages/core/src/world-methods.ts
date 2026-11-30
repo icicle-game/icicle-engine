@@ -23,6 +23,7 @@ import {
   protocolSource,
   resolveEntity,
 } from "./prepared-write.ts";
+import { readScene } from "./project.ts";
 import {
   type Applied,
   type AppliedOne,
@@ -33,13 +34,14 @@ import {
   type Scene,
   type WorldOp,
 } from "./protocol-client.ts";
-import { closest, type Kind, type Registrable, type Verb } from "./registry.ts";
+import { invalidParams, unknownName } from "./protocol-error.ts";
+import type { Kind, Registrable, Verb } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { loadScene, saveScene, sceneSchema, sceneText, worldDetail, worldHash } from "./scene.ts";
 import { SceneId, sceneIdPattern } from "./scene-id.ts";
 import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
-import { parseDocument, TomlValueError } from "./toml.ts";
+import { TomlValueError } from "./toml.ts";
 import { globalMatrix, Transform, transformUnder } from "./transform.ts";
 import {
   asInvalidParams,
@@ -72,19 +74,14 @@ function named<T extends { readonly id: string }, V extends Verb>(
   const found = w.registry.entry(kind, name);
   if (found) return found.value;
   const ids = w.registry.entries(kind).map((e) => e.id);
-  throw new IcicleError("icicle.unknown_name", `No ${what} is registered as "${name}".`, {
-    path,
-    candidates: closest(name, ids),
+  throw unknownName(what, name, ids, path, {
     hint: "Call registry.schema to list every Component, Resource and Message.",
   });
 }
-const componentNamed = (w: WorldData, name: string, path: string): AnyComponent =>
+export const componentNamed = (w: WorldData, name: string, path: string): AnyComponent =>
   named(w, ComponentKind, "Component", name, path);
 const resourceNamed = (w: WorldData, name: string, path: string): AnyResource =>
   named(w, ResourceKind, "Resource", name, path);
-
-const invalid = (path: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
 
 /** Whether two values of a field are stored as the same words. */
 function sameValue(field: Field<unknown>, a: unknown, b: unknown): boolean {
@@ -114,7 +111,7 @@ export function mergePatch(target: JsonValue, patch: JsonValue, path: string): J
     for (const [key, value] of Object.entries(patch)) {
       const at = `${path}[${key}]`;
       if (!/^\d+$/.test(key) || Number(key) >= items.length) {
-        throw invalid(at, `is not an item of the array of ${items.length}`);
+        throw invalidParams(at, `is not an item of the array of ${items.length}`);
       }
       items[Number(key)] = mergePatch(items[Number(key)] ?? null, value, at);
     }
@@ -236,7 +233,7 @@ function applyBatch(
   ): unknown => {
     if (c === SceneId) {
       if (typeof json !== "string" || !sceneIdPattern.test(json)) {
-        throw invalid(path, "must be a Scene Id of [A-Za-z0-9_.:/-]");
+        throw invalidParams(path, "must be a Scene Id of [A-Za-z0-9_.:/-]");
       }
       const owner = w.sceneIds.get(json);
       if (owner !== undefined && (e === undefined || sceneIdOf(w, e) !== json)) {
@@ -481,7 +478,7 @@ function applyBatch(
           const by = archetype.components.find((k) => !gone.includes(k) && k.requires.includes(c));
           if (by) {
             const at = `${join(path, "components")}[${n}]`;
-            throw invalid(at, `is required by "${by.id}", which stays on Entity ${e}`);
+            throw invalidParams(at, `is required by "${by.id}", which stays on Entity ${e}`);
           }
         }
         if (!rollback && gone.includes(ChildOf)) {
@@ -497,7 +494,8 @@ function applyBatch(
         const prepared = Object.entries(op.components).map(([name, patch]) => {
           const at = join(join(path, "components"), name);
           const c = componentNamed(w, name, at);
-          if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
+          if (!archetype.has(c))
+            throw invalidParams(at, `is not on Entity ${e}; insert it instead`);
           const current = encodeValue(w, c, w.get(e, c as never), (x) => x);
           return [c, prepare(c, mergePatch(current, patch, at), at, e)] as const;
         });
@@ -515,9 +513,9 @@ function applyBatch(
           checkMove(w, e, parent, join(path, "entity"), join(path, "parent"));
         }
         const before = op.before == null ? undefined : target(op.before, join(path, "before"));
-        if (before === e) throw invalid(join(path, "before"), "is the Entity itself");
+        if (before === e) throw invalidParams(join(path, "before"), "is the Entity itself");
         if (before !== undefined && w.get(before, ChildOf)?.parent !== parent) {
-          throw invalid(
+          throw invalidParams(
             join(path, "before"),
             parent === undefined ? "is not a root" : `is not a child of Entity ${parent}`,
           );
@@ -866,7 +864,7 @@ const worldQuery = defineMethod({
     }
     // shortcut: the cursor is an offset, so a page shifts if the World changes between calls; follow the Change Feed for exact sync.
     if (params.cursor !== undefined && !/^\d+$/.test(params.cursor)) {
-      throw invalid("cursor", "is not the next of an earlier page");
+      throw invalidParams("cursor", "is not the next of an earlier page");
     }
     const from = Number(params.cursor ?? 0);
     const to = from + (params.limit ?? 100);
@@ -1053,16 +1051,6 @@ function filesOf(app: App): HostFiles {
   });
 }
 
-async function readSceneFile(app: App, path: string): Promise<Scene> {
-  const files = filesOf(app);
-  try {
-    return parseDocument(new TextDecoder().decode(await files.read(path))) as unknown as Scene;
-  } catch (e) {
-    const message = `Invalid params: cannot read the Scene "${path}": ${(e as Error).message}`;
-    throw new IcicleError("icicle.invalid_params", message, { path: "path" });
-  }
-}
-
 /** The `scene.*` Inspection Methods. */
 export const sceneMethods: readonly Registrable[] = [
   defineMethod({
@@ -1115,12 +1103,10 @@ export const sceneMethods: readonly Registrable[] = [
     result: schema.object({ entities: schema.array(schema.integer()) }),
     async handle({ scene: given, path, mode }, app) {
       if ((given === undefined) === (path === undefined)) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          "Invalid params: give one of scene and path.",
-        );
+        throw invalidParams("", "must give exactly one of scene and path");
       }
-      const scene = given ?? (await readSceneFile(app, path as string));
+      const text = async () => new TextDecoder().decode(await filesOf(app).read(path as string));
+      const scene = given ?? (await readScene(path as string, text, "path"));
       const w = app.world as WorldData;
       // Writes between Steps count as one System run, so change detection sees them.
       w.tick = (w.tick + 1) >>> 0;

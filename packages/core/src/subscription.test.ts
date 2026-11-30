@@ -101,7 +101,7 @@ test("only a client that can be pushed to subscribes, to a read method with sinc
   });
   const { client } = pushing();
   await expect(client.call("rpc.subscribe", { method: "world.chnages" })).rejects.toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.method_not_found",
     path: "method",
     candidates: ["world.changes"],
   });

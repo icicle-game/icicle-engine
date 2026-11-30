@@ -20,6 +20,7 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { IcicleError, type SceneInstanceState } from "./protocol-client.ts";
+import { invalidParams } from "./protocol-error.ts";
 import { loadScene, type Scene, sceneText } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { defineSystem, logger, type PlacedSystem, readMessages, world } from "./system.ts";
@@ -203,11 +204,7 @@ export function instanceState(world: World, root: Entity): Nullable<SceneInstanc
 export function readyInstance(world: World, root: Entity): void {
   const instance = instanceState(world, root);
   if (!instance) {
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `Invalid params: "entity" is Entity ${root}, which is not a Scene Instance.`,
-      { path: "entity" },
-    );
+    throw invalidParams("entity", `is Entity ${root}, which is not a Scene Instance`);
   }
   if (instance.state !== "ready") {
     throw new IcicleError(

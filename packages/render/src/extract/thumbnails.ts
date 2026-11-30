@@ -3,17 +3,18 @@ import {
   type AssetHandle,
   type AssetStore,
   AssetsResource,
-  closest,
   type DefinedEntry,
   defineKind,
   defineMethod,
   IcicleError,
+  invalidParams,
   type Kind,
   type MethodOf,
   type Optional,
   parseAssetRef,
   type Schema,
   schema,
+  unknownName,
 } from "@icicle-engine/core";
 import type { Thumbnail } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
@@ -97,7 +98,8 @@ function readyAsset(store: AssetStore, ref: string): AssetHandle {
   const handle = store.lookup(ref);
   const step = "Step the App until asset.info says it is ready.";
   if (handle === undefined) {
-    throw new IcicleError("icicle.bad_state", `Asset "${ref}" has not been requested.`, {
+    const known = store.entries().map((e) => e.ref);
+    throw unknownName("requested Asset", ref, known, "ref", {
       hint: `Call asset.load {"ref": "${ref}"}, then ${step.toLowerCase()}`,
     });
   }
@@ -146,10 +148,9 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
   }),
   async handle(params, app) {
     if (params.file === false && params.inline !== "preview") {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        'Invalid params: "inline" must be "preview" when "file" is false, or the image goes nowhere.',
-        { path: "inline" },
+      throw invalidParams(
+        "inline",
+        'must be "preview" when "file" is false, or the image goes nowhere',
       );
     }
     const store = storeOf(app);
@@ -158,23 +159,14 @@ export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
     try {
       ref = store.canonical(params.ref);
     } catch (e) {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Invalid params: "ref" is invalid: ${(e as Error).message.replace(/\.$/, "")}.`,
-        { path: "ref" },
-      );
+      throw invalidParams("ref", `is invalid: ${(e as Error).message}`);
     }
     const { kind, path: assetPath } = parseAssetRef(ref);
     const thumbnailers = app.registry.entries(ThumbnailerKind).filter((e) => e.enabled);
     const thumbnailer = thumbnailers.find((e) => e.id === kind)?.value;
     if (!thumbnailer) {
-      throw new IcicleError("icicle.unknown_name", `No Thumbnailer draws Asset Kind "${kind}".`, {
-        path: "ref",
-        candidates: closest(
-          kind,
-          thumbnailers.map((e) => e.id),
-        ),
-      });
+      const known = thumbnailers.map((e) => e.id);
+      throw unknownName("Thumbnailer for Asset Kind", kind, known, "ref");
     }
     const asset = readyAsset(store, ref);
     const { host } = app;

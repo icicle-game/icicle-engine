@@ -5,7 +5,6 @@ import {
   type AssetStore,
   AssetsResource,
   assetReferences,
-  closest,
   defineKind,
   defineMethod,
   defineObjectResource,
@@ -25,6 +24,7 @@ import {
   readMessages,
   type Schema,
   schema,
+  unknownName,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
@@ -637,18 +637,10 @@ const residencyMethod = defineMethod({
     } catch {}
     const placed = report.assets.filter((a) => a.ref === canonical);
     if (placed.length === 0) {
-      throw new IcicleError(
-        "icicle.unknown_name",
-        `No Mesh, Texture or Material "${ref}" took effect.`,
-        {
-          path: "ref",
-          candidates: closest(
-            ref,
-            report.assets.map((a) => a.ref),
-          ),
-          hint: "render.residency without ref lists every Mesh, Texture and Material whose load took effect.",
-        },
-      );
+      const known = report.assets.map((a) => a.ref);
+      throw unknownName("loaded Mesh, Texture or Material", ref, known, "ref", {
+        hint: "render.residency without ref lists every Mesh, Texture and Material whose load took effect.",
+      });
     }
     return { ...report, assets: placed };
   },

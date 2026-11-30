@@ -1388,6 +1388,7 @@ test("asset.info describes a requested Asset: its Handle, state and why it faile
 
   expect(await fail("asset.info", { ref: "game.text:c.txt" })).toMatchObject({
     kind: "icicle.unknown_name",
+    path: "ref",
     candidates: ["game.text:a.txt", "game.text:b.txt"],
   });
   expect(await fail("asset.info", { ref: "game.text:../a.txt" })).toMatchObject({
@@ -1469,13 +1470,13 @@ test("asset.release with cascade also releases the dependencies nothing else ref
   });
 });
 
-test("asset.release fails with icicle.invalid_params for a reference no Asset has", async () => {
+test("asset.release fails with icicle.unknown_name for a reference no Asset has", async () => {
   const { client, fail } = await connect({ "a.txt": "hi" });
   await client.call("asset.load", { ref: "game.text:a.txt" });
   expect(await fail("asset.release", { ref: "game.text:b.txt" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.unknown_name",
     path: "ref",
-    message: 'Invalid params: "ref" names no requested Asset.',
+    message: 'There is no requested Asset "game.text:b.txt".',
     candidates: ["game.text:a.txt"],
   });
   expect(await fail("asset.release", { ref: "game.nope:a.txt" })).toMatchObject({
@@ -1523,7 +1524,7 @@ test("asset.unreferenced fails with icicle.unknown_name for a kind no Asset Kind
   expect(await fail("asset.unreferenced", { kind: "game.txt" })).toMatchObject({
     kind: "icicle.unknown_name",
     path: "kind",
-    message: 'No Asset Kind is registered as "game.txt".',
+    message: 'There is no Asset Kind "game.txt".',
     candidates: ["game.text"],
   });
 });
@@ -1661,7 +1662,10 @@ test("asset.write fails on a bad path, bad content, or a path no writable Asset 
     path: "path",
   });
   expect(await fail({ path: "a.png#frame", ...content })).toMatchObject({ path: "path" });
-  expect(await fail({ path: "a.txt" })).toMatchObject({ kind: "icicle.invalid_params" });
+  expect(await fail({ path: "a.txt" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    message: "Invalid params: params must give exactly one of json and base64.",
+  });
   expect(await fail({ path: "a.txt", json: 1, base64: "" })).toMatchObject({
     kind: "icicle.invalid_params",
   });
@@ -1697,12 +1701,17 @@ test("asset.read fails for a file that is not a document or does not exist, and 
     "a.png": "png",
     "bad.imaterial": 'shadingModel = "x"\nrough = \n',
   });
-  for (const path of ["a.png", "gone.imaterial", "a.png#frame"]) {
+  for (const path of ["a.png", "a.png#frame"]) {
     expect(await fail("asset.read", { path })).toMatchObject({
       kind: "icicle.invalid_params",
       path: "path",
     });
   }
+  expect(await fail("asset.read", { path: "bda.imaterial" })).toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "path",
+    candidates: ["bad.imaterial"],
+  });
   expect(await fail("asset.read", { path: "bad.imaterial" })).toMatchObject({
     kind: "icicle.bad_state",
     message: expect.stringMatching(/"bad\.imaterial": line 2, column \d+/),
@@ -1938,7 +1947,7 @@ test("asset.copy copies a file with its Import Settings to a new path, and fails
   });
   expect(await client.call("asset.read", { path: "a.imaterial" })).toEqual({ json: { rough: 1 } });
   expect(await fail("asset.copy", { from: "none.imaterial", to: "b.imaterial" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.unknown_name",
     path: "from",
   });
 });

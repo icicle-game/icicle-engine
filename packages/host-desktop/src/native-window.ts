@@ -3,8 +3,8 @@ import {
   type HostInput,
   type HostInputEvent,
   type HostWindowState,
-  IcicleError,
   type InspectionMethods,
+  invalidParams,
   type Optional,
   type PresentationTarget,
 } from "@icicle-engine/core";
@@ -89,7 +89,7 @@ const isFourByteColorFormat = (format: GPUTextureFormat): boolean =>
 
 const positive = (path: string, value: Optional<number>): number => {
   if (value !== undefined && value > 0) return value;
-  throw new IcicleError("icicle.invalid_params", `resize takes a positive ${path}.`, { path });
+  throw invalidParams(path, "must be positive");
 };
 
 /** The addon's id of the process's one native window, the Window Id its input names too. */
@@ -348,9 +348,7 @@ export function createNativeWindow(
           return pointer.buttons !== 0 && addon.startWindowDrag(id, "move");
         case "start_resize":
           if (edge === undefined) {
-            throw new IcicleError("icicle.invalid_params", "start_resize takes an edge.", {
-              path: "edge",
-            });
+            throw invalidParams("edge", "is required by start_resize");
           }
           return pointer.buttons !== 0 && addon.startWindowDrag(id, edge);
       }

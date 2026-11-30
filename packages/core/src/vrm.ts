@@ -33,6 +33,7 @@ import {
 } from "./pose-preview-state.ts";
 import { resolveEntity } from "./prepared-write.ts";
 import { type ExpressionState, IcicleError, type JsonObject } from "./protocol-client.ts";
+import { invalidParams } from "./protocol-error.ts";
 import { query, read, write } from "./query.ts";
 import { readyInstance, spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
@@ -661,9 +662,6 @@ const lookAtSystem = defineSystem({
   },
 });
 
-const invalid = (path: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
-
 const clamp01 = (w: Optional<number>) => Math.fround(Math.min(Math.max(w ?? 0, 0), 1));
 
 /** The Expression layer of `root`'s preview: it sets the bound Morph weights as Expressions do. */
@@ -761,7 +759,8 @@ const previewExpressions = defineMethod({
     const { world } = app;
     const root = resolveEntity(world, params.entity, "entity");
     const handle = world.get(root, VrmModel)?.vrm;
-    if (handle === undefined) throw invalid("entity", `is Entity ${root}, which is not a VRM root`);
+    if (handle === undefined)
+      throw invalidParams("entity", `is Entity ${root}, which is not a VRM root`);
     readyInstance(world, root);
     const [model] = vrmOf(world, root) ?? [];
     if (!model) {
@@ -780,8 +779,9 @@ const previewExpressions = defineMethod({
     const seen = new Set<string>();
     params.weights.forEach(({ name, weight }, i) => {
       const index = model.expressions.findIndex((e) => e.name === name);
-      if (index < 0) throw invalid(`weights.${i}.name`, `names no Expression of this VRM`);
-      if (seen.has(name)) throw invalid(`weights.${i}.name`, `names an Expression given before`);
+      if (index < 0) throw invalidParams(`weights[${i}].name`, `names no Expression of this VRM`);
+      if (seen.has(name))
+        throw invalidParams(`weights[${i}].name`, `names an Expression given before`);
       seen.add(name);
       input[index] = clamp01(weight);
     });

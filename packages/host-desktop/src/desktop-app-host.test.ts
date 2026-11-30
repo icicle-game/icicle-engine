@@ -227,6 +227,7 @@ test("host.window_control acts on the native window, which host.window then desc
   expect(await control({ action: "start_move" })).toEqual({ done: false });
   await expect(control({ action: "resize", width: 640 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
+    message: 'Invalid params: "height" must be positive.',
     path: "height",
   });
   expect(await control({ action: "minimize" })).toEqual({ done: true });

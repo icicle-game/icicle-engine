@@ -99,6 +99,29 @@ test("host.create_app with sceneFrom starts from another App's World, saved in m
   });
 });
 
+test("host.create_app fails at scene for a Project path that names no file, or no Scene", async () => {
+  const root = await mkdtemp(join(tmpdir(), "icicle-"));
+  onTestFinished(() => rm(root, { recursive: true }));
+  await writeFile(join(root, "bad.iscene"), "= 1");
+  await writeFile(
+    join(root, "lamp.iscene"),
+    'format = "icicle.scene@1"\n[[entities]]\nid = "lamp"\n',
+  );
+  host = await createAppHost({ game, root });
+  const main = createInspectionClient(host.connect("main"));
+  for (const [scene, kind] of [
+    ["gone.iscene", "icicle.unknown_name"],
+    ["bad.iscene", "icicle.invalid_params"],
+  ] as const) {
+    await expect(
+      main.call("host.create_app", { appId: "play", mode: "play", scene }),
+    ).rejects.toMatchObject({ kind, path: "scene", message: expect.stringContaining(scene) });
+  }
+  await main.call("host.create_app", { appId: "play", mode: "play", scene: "lamp.iscene" });
+  const { scene } = await createInspectionClient(host.connect("play")).call("scene.save");
+  expect(scene?.entities.map((e) => e.id)).toEqual(["lamp"]);
+});
+
 test("host.dispose_app drops the App: its endpoint keeps only the Host Methods until its appId is made again", async () => {
   host = await createAppHost({ game });
   const play = createInspectionClient(host.connect("play"));
@@ -437,7 +460,7 @@ test("a baked Project's Apps load every Scene under its asset root from its bake
   for (const scene of ["assets/gone.iscene", "assets/none.iscene"]) {
     await expect(
       client("main").call("host.create_app", { appId: "play", mode: "play", scene }),
-    ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "scene" });
+    ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "scene" });
   }
   await host.close();
 

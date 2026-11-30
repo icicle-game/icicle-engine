@@ -229,13 +229,13 @@ test.each([
     "an unknown name",
     { entity: "b", weights: [{ name: "wink", weight: 1 }] },
     "icicle.invalid_params",
-    "weights.0.name",
+    "weights[0].name",
   ],
   [
     "a name given twice",
     { entity: "b", weights: [...blink, { name: "happy", weight: 0 }, ...blink] },
     "icicle.invalid_params",
-    "weights.2.name",
+    "weights[2].name",
   ],
 ])("vrm.preview_expressions with %s fails and keeps the preview", async (_, params, kind, path) => {
   const { app, client, source } = await faces();

@@ -1,9 +1,13 @@
 import {
   type App,
   defineMethod,
+  type EntityRef,
+  entityRef,
   IcicleError,
+  invalidParams,
   type Optional,
   type Registrable,
+  resolveEntity,
   schema,
 } from "@icicle-engine/core";
 import type { PhysicsQueryPose, PhysicsQueryShape } from "./protocol.ts";
@@ -23,7 +27,7 @@ const dim = schema.optional(schema.enum("3d", "2d"));
 const filterParams = {
   /** Collision Layers to see; all by default. */
   mask: schema.optional(schema.integer()),
-  exclude: schema.optional(schema.array(schema.integer())),
+  exclude: schema.optional(schema.array(entityRef)),
 };
 const shapeParams = {
   shape: schema.object({
@@ -56,7 +60,7 @@ type XYZ = readonly [number, number, number];
 type Quat = readonly [number, number, number, number];
 
 const plain = (h: QueryHit | QueryHit2D) => ({ ...h, point: [...h.point], normal: [...h.normal] });
-type Filter = { mask?: Optional<number>; exclude?: Optional<readonly number[]> };
+type Filter = { mask?: Optional<number>; exclude?: Optional<readonly EntityRef[]> };
 
 /** The Backend's PhysicsQueries, which answer only in Play Mode once a Backend has started. */
 function queriesOf(app: App): PhysicsQueries {
@@ -70,40 +74,41 @@ function queriesOf(app: App): PhysicsQueries {
   return pq;
 }
 
-const invalid = (path: string, must: string) =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" must ${must}.`, { path });
-
 function vec2(v: readonly number[], path: string): XY {
   const [x, y] = v;
-  if (v.length !== 2 || x === undefined || y === undefined) throw invalid(path, "have 2 numbers");
+  if (v.length !== 2 || x === undefined || y === undefined)
+    throw invalidParams(path, "must have 2 numbers");
   return [x, y];
 }
 
 function vec3(v: readonly number[], path: string): XYZ {
   const [x, y, z] = v;
   if (v.length !== 3 || x === undefined || y === undefined || z === undefined)
-    throw invalid(path, "have 3 numbers");
+    throw invalidParams(path, "must have 3 numbers");
   return [x, y, z];
 }
 
 function quat(v: readonly number[], path: string): Quat {
   const [x, y, z, w] = v;
   if (v.length !== 4 || x === undefined || y === undefined || z === undefined || w === undefined)
-    throw invalid(path, "have 4 numbers");
+    throw invalidParams(path, "must have 4 numbers");
   return [x, y, z, w];
 }
 
-const filterOf = ({ mask = 2 ** 32 - 1, exclude }: Filter): QueryFilter =>
-  exclude ? { mask, exclude } : { mask };
+const filterOf = ({ mask = 2 ** 32 - 1, exclude }: Filter, { world }: App): QueryFilter =>
+  exclude
+    ? { mask, exclude: exclude.map((ref, i) => resolveEntity(world, ref, `exclude[${i}]`)) }
+    : { mask };
 
 function polygonVertices(vertices: Optional<readonly (readonly number[])[]>): XY[] {
-  if (!vertices || vertices.length < 3) throw invalid("shape.vertices", "have at least 3 vertices");
+  if (!vertices || vertices.length < 3)
+    throw invalidParams("shape.vertices", "must have at least 3 vertices");
   const corners = vertices.map((v, i) => vec2(v, `shape.vertices[${i}]`));
   const [x0, y0] = corners[0] as XY;
   const hasArea = corners.some(([ax, ay]) =>
     corners.some(([bx, by]) => Math.abs((ax - x0) * (by - y0) - (ay - y0) * (bx - x0)) > 1e-6),
   );
-  if (!hasArea) throw invalid("shape.vertices", "not all lie on one line");
+  if (!hasArea) throw invalidParams("shape.vertices", "must not all lie on one line");
   return corners;
 }
 
@@ -121,7 +126,7 @@ function shape3d(s: PhysicsQueryShape): QueryShape {
     case "cylinder":
       return { shape: s.shape, radius: s.radius ?? 0.5, halfHeight: s.halfHeight ?? 0.5 };
     default:
-      throw invalid("shape.shape", "be one of box, sphere, capsule, cylinder");
+      throw invalidParams("shape.shape", "must be one of box, sphere, capsule, cylinder");
   }
 }
 
@@ -137,7 +142,7 @@ function shape2d(s: PhysicsQueryShape): QueryShape2D {
     case "polygon":
       return { shape: "polygon", vertices: polygonVertices(s.vertices) };
     default:
-      throw invalid("shape.shape", "be one of circle, box, capsule, polygon");
+      throw invalidParams("shape.shape", "must be one of circle, box, capsule, polygon");
   }
 }
 
@@ -167,7 +172,7 @@ const raycast = defineMethod({
   result: hits,
   handle: ({ dim: d, origin, direction, maxDistance, all, ...filter }, app) => {
     const pq = queriesOf(app);
-    const f = filterOf(filter);
+    const f = filterOf(filter, app);
     const found =
       d === "2d"
         ? all
@@ -194,7 +199,7 @@ const shapeCast = defineMethod({
   result: hits,
   handle: ({ dim: d, shape, pose, direction, maxDistance, ...filter }, app) => {
     const pq = queriesOf(app);
-    const f = filterOf(filter);
+    const f = filterOf(filter, app);
     const hit =
       d === "2d"
         ? pq.shapeCast2d(shape2d(shape), pose2d(pose), vec2(direction, "direction"), maxDistance, f)
@@ -211,7 +216,7 @@ const overlap = defineMethod({
   result: schema.object({ entities: schema.array(schema.integer()) }),
   handle: ({ dim: d, shape, pose, ...filter }, app) => {
     const pq = queriesOf(app);
-    const f = filterOf(filter);
+    const f = filterOf(filter, app);
     return {
       entities:
         d === "2d"
@@ -228,7 +233,7 @@ const body = defineMethod({
   summary:
     "Describes an Entity's Rigid Body as the Physics World has it: handle, sleep, mass, pose and velocity.",
   effect: "read",
-  params: schema.object({ entity: schema.integer() }),
+  params: schema.object({ entity: entityRef }),
   result: schema.object({
     entity: schema.integer(),
     handle: schema.integer(),
@@ -239,8 +244,10 @@ const body = defineMethod({
     linear: xyz,
     angular: xyz,
   }),
-  handle: ({ entity }, app) => {
-    const found = queriesOf(app).body(entity);
+  handle: ({ entity: ref }, app) => {
+    const queries = queriesOf(app);
+    const entity = resolveEntity(app.world, ref, "entity");
+    const found = queries.body(entity);
     if (!found)
       throw new IcicleError(
         "icicle.bad_state",

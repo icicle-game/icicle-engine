@@ -170,6 +170,17 @@ test("a conditional clear only restores the named live Entity of the matching Ap
   expect((await pose(client, "a")).translation).toEqual([0, 1, 0]);
 });
 
+test("a conditional clear takes the Entity's Scene Id", async () => {
+  const { client } = await puppets();
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 1 });
+  await client.call("animation.clear_preview_for", { entity: "b" });
+  await client.call("animation.clear_preview_for", { entity: "gone" });
+  expect((await pose(client, "a")).translation).toEqual([1, 1, 0]);
+
+  await client.call("animation.clear_preview_for", { entity: "a" });
+  expect((await pose(client, "a")).translation).toEqual([0, 1, 0]);
+});
+
 test("previewing another clip or another instance first puts back what the last preview wrote", async () => {
   const nod: AnimationClipData = {
     channels: [{ target: HIPS, path: "translation", times: [0, 1], values: [0, 0, 0, 0, 0, 4] }],

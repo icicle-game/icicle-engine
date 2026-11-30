@@ -928,7 +928,7 @@ describe("resource cleanup (relayClients and connect signal)", () => {
     const reply2 = hot?.sent.find(
       (entry) => entry.event === "icicle:rpc" && (entry.data as { id: number }).id === 11,
     )?.data as { response?: string; error?: string };
-    expect(reply2.error).toContain('No App with appId "play" is mounted.');
+    expect(reply2.error).toContain('There is no App "play".');
 
     // Remounting the same appId without inspect must stay forbidden to the Relay.
     const app2 = await bridge.mount("/game.ts", { appId: "play", inspect: false });
@@ -1054,7 +1054,13 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
   });
 
   test("host.create_app with sceneFrom loads the World another App saves in memory", async () => {
-    const { bridge, workers } = setupBridge({ files: { "/project.iproject": projectManifest } });
+    const { bridge, workers } = setupBridge({
+      files: {
+        "/project.iproject": projectManifest,
+        "/fallback.iscene": { status: 200, body: "<html>", contentType: "text/html" },
+        "/bad.iscene": "= 1",
+      },
+    });
     await bridge.openProject();
     const host = createInspectionClient(bridge.connect());
     await host.call("host.create_app", { appId: "main", mode: "edit" });
@@ -1066,7 +1072,21 @@ describe("HMR events, debounced game-changed, and unified icicle:file", () => {
     });
     await expect(
       host.call("host.create_app", { appId: "other", mode: "play", sceneFrom: "gone" }),
-    ).rejects.toMatchObject({ kind: "icicle.unknown_name" });
+    ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "sceneFrom" });
+    await expect(host.call("host.dispose_app", { appId: "gone" })).rejects.toMatchObject({
+      kind: "icicle.unknown_name",
+      path: "appId",
+      candidates: ["main", "play"],
+    });
+    for (const [scene, kind] of [
+      ["gone.iscene", "icicle.unknown_name"],
+      ["fallback.iscene", "icicle.unknown_name"],
+      ["bad.iscene", "icicle.invalid_params"],
+    ] as const) {
+      await expect(
+        host.call("host.create_app", { appId: "other", mode: "play", scene }),
+      ).rejects.toMatchObject({ kind, path: "scene" });
+    }
   });
 
   test("writeProjectFile and worker file-request share unified icicle:file with isolated server ids and preserve NotFoundError", async () => {

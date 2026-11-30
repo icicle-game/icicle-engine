@@ -1,5 +1,5 @@
 import type { Optional } from "@icicle-engine/types";
-import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
+import type { AnyComponent, Entity, JsonValue } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { defineMethod } from "./inspection-method.ts";
 import {
@@ -11,7 +11,8 @@ import {
   type WriteSource,
 } from "./prepared-write.ts";
 import { IcicleError } from "./protocol-client.ts";
-import { closest, type Registrable } from "./registry.ts";
+import { invalidParams } from "./protocol-error.ts";
+import type { Registrable } from "./registry.ts";
 import { SceneId } from "./scene-id.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
@@ -27,19 +28,9 @@ import {
   versioned,
 } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
-import { type ApplyOp, applyOps, entityRef, worldOp } from "./world-methods.ts";
+import { type ApplyOp, applyOps, componentNamed, entityRef, worldOp } from "./world-methods.ts";
 
 const snippetFormat = "icicle.components@1";
-
-const invalid = (
-  path: string,
-  message: string,
-  extra: { candidates?: readonly string[] } = {},
-): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, {
-    path,
-    ...extra,
-  });
 
 const copyComponents = defineMethod({
   id: "scene.copy_components",
@@ -60,20 +51,11 @@ const copyComponents = defineMethod({
     const e = resolveEntity(w, entity, "entity");
     const [archetype] = w.locate(e);
     const saved = coverage(w.registry).components.filter((c) => c !== SceneId);
-    const registered = w.registry.entries(ComponentKind).map((x) => x.value);
     const named = (id: string, i: number): AnyComponent => {
       const path = `components[${i}]`;
-      const c = registered.find((x) => x.id === id);
-      if (!c) {
-        throw invalid(path, "is not a registered Component", {
-          candidates: closest(
-            id,
-            registered.map((x) => x.id),
-          ),
-        });
-      }
-      if (!saved.includes(c)) throw invalid(path, "is not state a Scene saves");
-      if (!archetype.has(c)) throw invalid(path, `is not on Entity ${e}`);
+      const c = componentNamed(w, id, path);
+      if (!saved.includes(c)) throw invalidParams(path, "is not state a Scene saves");
+      if (!archetype.has(c)) throw invalidParams(path, `is not on Entity ${e}`);
       return c;
     };
     const chosen =
@@ -148,7 +130,9 @@ function prepareSnippet(
   }
   const ids = names ?? Object.keys(given);
   names?.forEach((id, i) => {
-    if (!(id in given)) throw invalid(`components[${i}]`, "is not in the Component Snippet");
+    const path = `components[${i}]`;
+    componentNamed(w, id, path);
+    if (!Object.hasOwn(given, id)) throw invalidParams(path, "is not in the Component Snippet");
   });
   const source: WriteSource = {
     inlineAssets: true,
@@ -187,16 +171,17 @@ const pasteComponents = defineMethod({
   }),
   handle({ entities, text, components: names }, app) {
     const w = app.world as WorldData;
-    if (entities.length === 0) throw invalid("entities", "must name at least one Entity");
+    if (entities.length === 0) throw invalidParams("entities", "must name at least one Entity");
     const targets = entities.map((ref, i) => resolveEntity(w, ref, `entities[${i}]`));
     let doc: JsonValue;
     try {
       doc = parseDocument(text);
     } catch (e) {
-      throw invalid("text", `is not a Component Snippet: ${(e as Error).message}`);
+      throw invalidParams("text", `is not a Component Snippet: ${(e as Error).message}`);
     }
-    if (!isObject(doc)) throw invalid("text", "is not a Component Snippet");
-    if (doc.format !== snippetFormat) throw invalid("text.format", `must be "${snippetFormat}"`);
+    if (!isObject(doc)) throw invalidParams("text", "is not a Component Snippet");
+    if (doc.format !== snippetFormat)
+      throw invalidParams("text.format", `must be "${snippetFormat}"`);
     const unresolved: string[] = [];
     const { entries, toRoot } = asInvalidParams(() => {
       const all = prepareSnippet(w, doc, names, targets.length, unresolved);

@@ -1,7 +1,7 @@
 import type { App } from "./app.ts";
 import { defineMethod, type MethodOf } from "./inspection-method.ts";
-import { IcicleError } from "./protocol-client.ts";
-import { closest, type DefinedEntry, defineKind, type Kind } from "./registry.ts";
+import { unknownName } from "./protocol-error.ts";
+import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
@@ -118,14 +118,12 @@ export const perfRead: MethodOf<"perf.read"> = defineMethod({
   handle({ names }, app) {
     const all = app.registry.entries(PerfCounterKind).filter((e) => e.enabled);
     const ids = all.map((e) => e.id);
-    for (const name of names ?? []) {
-      if (!ids.includes(name)) {
-        throw new IcicleError("icicle.unknown_name", `No perf counter is named "${name}".`, {
-          candidates: closest(name, ids),
-          hint: "Call perf.read without names to list every counter.",
-        });
-      }
-    }
+    names?.forEach((name, i) => {
+      if (ids.includes(name)) return;
+      throw unknownName("perf counter", name, ids, `names[${i}]`, {
+        hint: "Call perf.read without names to list every counter.",
+      });
+    });
     const counters: Record<string, number> = {};
     for (const { id, value } of all) {
       if (!names || names.includes(id)) counters[id] = value.read(app);

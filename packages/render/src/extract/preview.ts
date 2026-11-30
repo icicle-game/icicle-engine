@@ -1,4 +1,4 @@
-import { IcicleError } from "@icicle-engine/core";
+import { invalidParams } from "@icicle-engine/core";
 
 /** 8-bit RGBA pixels, rows top to bottom. */
 export interface Rgba {
@@ -16,8 +16,7 @@ export const previewSize = 256;
  */
 export function ownedPath(folder: string, name: string, param: string): string {
   if (name.split(/[\\/]/).includes("..")) {
-    const message = `Invalid params: "${param}" names a file outside ${folder}.`;
-    throw new IcicleError("icicle.invalid_params", message, { path: param });
+    throw invalidParams(param, `names a file outside ${folder}`);
   }
   return `${folder}/${name}.png`;
 }

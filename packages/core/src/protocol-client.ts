@@ -250,7 +250,7 @@ export interface InspectionMethods {
   "animation.clear_preview": { params: Record<never, never>; result: null };
   "animation.clear_preview_for": {
     /** Clears only this live Entity's preview. An Instance Id also guards against an App rebuild. */
-    params: { entity: number; instance?: Optional<string> };
+    params: { entity: EntityRef; instance?: Optional<string> };
     result: null;
   };
   /**
@@ -1243,12 +1243,12 @@ const codes: Readonly<Record<string, number>> = {
 
 export interface IcicleErrorDetails {
   /** JSON-RPC error code; by default the one of the error's kind. */
-  readonly code?: number;
-  readonly hint?: string;
+  readonly code?: Optional<number>;
+  readonly hint?: Optional<string>;
   /** Where in the params the problem is, like `items[0].name`. */
-  readonly path?: string;
+  readonly path?: Optional<string>;
   /** Close matches for a name that was not found. */
-  readonly candidates?: readonly string[];
+  readonly candidates?: Optional<readonly string[]>;
   readonly details?: unknown;
 }
 

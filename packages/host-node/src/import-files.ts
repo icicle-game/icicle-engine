@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, posix } from "node:path";
-import { IcicleError, type InspectionMethods } from "@icicle-engine/core";
+import { type InspectionMethods, invalidParams } from "@icicle-engine/core";
 
 type ImportFiles = InspectionMethods["host.import_files"];
 
@@ -15,11 +15,7 @@ export async function importFiles(
 ): Promise<ImportFiles["result"]> {
   const within = posix.normalize(folder.replaceAll("\\", "/"));
   if (isAbsolute(folder) || posix.isAbsolute(within) || within.split("/")[0] === "..") {
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `Invalid params: "folder" must be a path inside the asset root, not "${folder}".`,
-      { path: "folder" },
-    );
+    throw invalidParams("folder", `must be a path inside the asset root, not "${folder}"`);
   }
   const prefix = within === "." ? "" : `${within}/`;
   const dir = join(assetRoot, within);

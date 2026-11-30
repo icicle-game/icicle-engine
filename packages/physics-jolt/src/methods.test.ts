@@ -71,7 +71,8 @@ test("physics methods query and describe the Jolt Physics World", async () => {
     workerThreads: 0,
   });
   await expect(client.call("physics.body", { entity: 999 })).rejects.toMatchObject({
-    kind: "icicle.bad_state",
+    kind: "icicle.no_entity",
+    path: "entity",
   });
   await app.dispose();
 });

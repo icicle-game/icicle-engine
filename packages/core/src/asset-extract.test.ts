@@ -177,18 +177,22 @@ test("extracting a Material keeps the model's other remaps", async () => {
 test("asset.extract rejects a ref that is no imported Asset with an authored format, or a `to` that exists or is not of its kind, changing no file", async () => {
   const { fail, snapshot } = await connect({ ...heroFiles, "taken.imaterial": "" });
   const before = await snapshot();
-  const cases: [JsonObject, string][] = [
+  const cases: [JsonObject, string, kind?: string][] = [
     [{ ref: "game.mat:models/hero.glb#material/Skin", to: "taken.imaterial" }, "to"],
     [{ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.toml" }, "to"],
     [{ ref: "game.mat:materials/look.imaterial", to: "copy.imaterial" }, "ref"],
     [{ ref: "game.mesh:models/hero.glb#mesh/Body", to: "body.imaterial" }, "ref"],
-    [{ ref: "game.mat:models/hero.glb#material/Nope", to: "nope.imaterial" }, "ref"],
+    [
+      { ref: "game.mat:models/hero.glb#material/Nope", to: "nope.imaterial" },
+      "ref",
+      "icicle.unknown_name",
+    ],
     [{ ref: "game.mat:models/none.glb#material/Skin", to: "none.imaterial" }, "ref"],
     [{ ref: "game.nope:models/hero.glb#material/Skin", to: "nope.imaterial" }, "ref"],
   ];
-  for (const [params, path] of cases) {
+  for (const [params, path, kind = "icicle.invalid_params"] of cases) {
     expect(await fail(params), JSON.stringify(params)).toMatchObject({
-      kind: "icicle.invalid_params",
+      kind,
       path,
     });
   }

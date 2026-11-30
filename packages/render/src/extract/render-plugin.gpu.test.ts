@@ -507,7 +507,11 @@ test("render.set_path changes which features a Render Path runs from the next fr
   expect(await client.call("render.get_path", { id: "acme.path" })).toEqual(path);
   await expect(
     client.call("render.set_path", { id: "acme.path", features: ["acme.fil"] }),
-  ).rejects.toMatchObject({ kind: "icicle.unknown_name", candidates: ["acme.fill"] });
+  ).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "features[0]",
+    candidates: ["acme.fill"],
+  });
   await expect(client.call("render.get_path", { id: "acme.paht" })).rejects.toMatchObject({
     kind: "icicle.unknown_name",
     candidates: ["acme.path"],

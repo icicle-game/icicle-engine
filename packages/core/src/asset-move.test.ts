@@ -270,7 +270,7 @@ test("asset.move changes no file when the target exists, the new name changes wh
     path: "to",
   });
   expect(await fail("asset.move", { from: "models/nope.vrm", to: "a.vrm" })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.unknown_name",
     path: "from",
   });
   expect(await fail("asset.move", { from: "models", to: "models/inner" })).toMatchObject({
@@ -373,9 +373,13 @@ test("asset.delete of a directory deletes every file under it, and its requested
 test("asset.delete deletes nothing for a missing path, a path with a # name, or files an Asset Source cannot delete", async () => {
   const { fail, snapshot } = await connect(deletable);
   const before = await snapshot();
-  for (const path of ["models/nope.vrm", "nope", "models/hero.vrm#mesh/Body"]) {
+  for (const [path, kind] of [
+    ["models/nope.vrm", "icicle.unknown_name"],
+    ["nope", "icicle.unknown_name"],
+    ["models/hero.vrm#mesh/Body", "icicle.invalid_params"],
+  ] as const) {
     expect(await fail("asset.delete", { path })).toMatchObject({
-      kind: "icicle.invalid_params",
+      kind,
       path: "path",
     });
   }

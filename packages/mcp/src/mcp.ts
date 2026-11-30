@@ -235,7 +235,11 @@ export function createMcpServer(
           })),
         );
       const found = methods.find((m) => m.name === method);
-      if (!found) throw new IcicleError("icicle.unknown_name", `There is no method "${method}".`);
+      if (!found) {
+        throw new IcicleError("icicle.method_not_found", `Method "${method}" is not registered.`, {
+          hint: "Call icicle_discover without method to list every method.",
+        });
+      }
       return json(found);
     }),
   );

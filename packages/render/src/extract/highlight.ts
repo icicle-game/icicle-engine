@@ -284,7 +284,7 @@ export function highlight(): {
     result: schema.empty(),
     handle(params, app) {
       const views = viewsOf(app);
-      params.windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
+      params.windows?.forEach((w, i) => void knownWindow(views, w, `windows[${i}]`));
       const entities = params.entities.map((ref, i) =>
         resolveEntity(app.world, ref, `entities[${i}]`),
       );

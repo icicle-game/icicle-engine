@@ -6,13 +6,12 @@ import {
   type HostApp,
   type HostAppsChanged,
   type HostWindowState,
-  IcicleError,
   type InspectionMethods,
   type OpenRpcDocument,
   type ProjectManifest,
   type Send,
 } from "./protocol-client.ts";
-import { closest } from "./registry.ts";
+import { invalidParams, unknownMethod } from "./protocol-error.ts";
 import { type Schema, schema } from "./schema.ts";
 
 /** An operation the Host provides on every client's endpoint, about its Apps rather than in one. */
@@ -124,9 +123,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
         result: hostApp,
         handle(params) {
           if (params.scene !== undefined && params.sceneFrom !== undefined) {
-            throw new IcicleError("icicle.invalid_params", "Give scene or sceneFrom, not both.", {
-              path: "sceneFrom",
-            });
+            throw invalidParams("sceneFrom", "must be left out when scene is given");
           }
           return createApp(params);
         },
@@ -348,8 +345,7 @@ export function serveHost(
       return { ...doc, methods: all };
     }
     if (!client) {
-      throw new IcicleError("icicle.method_not_found", `Method "${method}" is not a Host Method.`, {
-        candidates: closest(method, [...byId.keys()]),
+      throw unknownMethod(method, byId.keys(), {
         hint: "This endpoint has no App: create one with host.create_app, then call it at its appId.",
       });
     }

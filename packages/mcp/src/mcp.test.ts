@@ -161,7 +161,7 @@ test("icicle_discover lists methods with their effects, and describes one by nam
   });
   const missing = await discover({ method: "world.nope" });
   expect(missing.isError).toBe(true);
-  expect(textOf(missing)).toMatchObject({ kind: "icicle.unknown_name" });
+  expect(textOf(missing)).toMatchObject({ kind: "icicle.method_not_found" });
 });
 
 test("icicle_call spawns an Entity that a Step then counts", async () => {

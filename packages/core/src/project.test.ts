@@ -155,10 +155,13 @@ test("a Project without a readable Project Manifest or Asset Manifest fails with
   });
 });
 
-test("a Scene file that cannot be read or parsed fails with icicle.invalid_params at scene", async () => {
+test("a Scene file that is not there fails with icicle.unknown_name at scene, and one that cannot be read or parsed with icicle.invalid_params", async () => {
   expect(await readScene("a.iscene", async () => 'format = "icicle.scene@1"\n')).toEqual({
     format: "icicle.scene@1",
   });
+  await expect(
+    readScene("a.iscene", () => Promise.reject(new NotFoundError("gone"))),
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "scene" });
   for (const read of [async () => "format = \n", () => Promise.reject(new Error("gone"))]) {
     await expect(readScene("a.iscene", read)).rejects.toMatchObject({
       kind: "icicle.invalid_params",

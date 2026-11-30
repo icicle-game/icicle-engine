@@ -274,6 +274,15 @@ test("pasting only named Components leaves the snippet's others out, and one the
       .call("scene.paste_components", { entities: ["b"], text, components: ["game.Player"] })
       .catch((e: unknown) => e),
   ).toMatchObject({ kind: "icicle.invalid_params", path: "components[0]" });
+  expect(
+    await client
+      .call("scene.paste_components", { entities: ["b"], text, components: ["game.Bdy"] })
+      .catch((e: unknown) => e),
+  ).toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "components[0]",
+    candidates: expect.arrayContaining(["game.Body"]),
+  });
 });
 
 test("copying fails for a dead Entity, an unregistered Component, and one the Entity lacks", async () => {
@@ -283,7 +292,7 @@ test("copying fails for a dead Entity, an unregistered Component, and one the En
     client.call("scene.copy_components", params).catch((e: unknown) => e);
   expect(await fail({ entity: "nobody" })).toMatchObject({ kind: "icicle.no_entity" });
   expect(await fail({ entity: "a", components: ["game.Body", "game.Bdy"] })).toMatchObject({
-    kind: "icicle.invalid_params",
+    kind: "icicle.unknown_name",
     path: "components[1]",
     candidates: expect.arrayContaining(["game.Body"]),
   });

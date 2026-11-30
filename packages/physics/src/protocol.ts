@@ -1,4 +1,4 @@
-import type { Entity, Optional } from "@icicle-engine/core";
+import type { Entity, EntityRef, Optional } from "@icicle-engine/core";
 
 /** A Rigid Body as the Physics World has it. */
 export interface PhysicsBody {
@@ -57,7 +57,7 @@ export interface PhysicsQueryPose {
 export interface PhysicsQueryFilterParams {
   readonly dim?: Optional<"3d" | "2d">;
   readonly mask?: Optional<number>;
-  readonly exclude?: Optional<readonly number[]>;
+  readonly exclude?: Optional<readonly EntityRef[]>;
 }
 
 declare module "@icicle-engine/core/protocol-client" {
@@ -88,7 +88,7 @@ declare module "@icicle-engine/core/protocol-client" {
       result: { readonly entities: readonly Entity[] };
     };
     "physics.body": {
-      params: { readonly entity: Entity };
+      params: { readonly entity: EntityRef };
       result: PhysicsBody;
     };
     "physics.stats": {

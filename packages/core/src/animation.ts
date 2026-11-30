@@ -43,6 +43,7 @@ import {
 } from "./pose-preview-state.ts";
 import { resolveEntity } from "./prepared-write.ts";
 import { IcicleError, type JsonObject, type PosePreviewState } from "./protocol-client.ts";
+import { invalidParams } from "./protocol-error.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { instanceState, readyInstance, spawnSceneInstances } from "./scene-instance.ts";
@@ -60,7 +61,7 @@ import {
 import { Time } from "./time.ts";
 import { parseDocument, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
-import { NO_ENTITY } from "./value-codec.ts";
+import { NO_ENTITY, sceneIdOf } from "./value-codec.ts";
 import type { World } from "./world.ts";
 import { entityRef } from "./world-methods.ts";
 
@@ -724,9 +725,6 @@ function editOnly(app: App): void {
   }
 }
 
-const invalid = (path: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
-
 /** The canonical reference and data of the Animation Clip `ref` names, requesting it if no one has; it must be ready. */
 function readyClip(world: World, ref: string): [string, AnimationClip] {
   const store = world.resource(AssetsResource) as AssetStore;
@@ -737,7 +735,7 @@ function readyClip(world: World, ref: string): [string, AnimationClip] {
       throw new Error(`its Asset Kind is not ${AnimationClipKind.id}`);
     handle = store.load(ref);
   } catch (e) {
-    throw invalid("clip", `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
+    throw invalidParams("clip", `is invalid: ${(e as Error).message}`);
   }
   const { state, error, ref: canonical } = store.info(handle);
   if (state !== "ready") {
@@ -778,7 +776,7 @@ const preview = defineMethod({
       }
     }
     if (posed.length === 0) {
-      throw invalid(
+      throw invalidParams(
         "clip",
         `drives no Transform or MorphWeights of an Animation Target under Scene Instance ${root}`,
       );
@@ -819,7 +817,7 @@ const clearPreviewFor = defineMethod({
   summary:
     "Clears the preview if it belongs to this live Entity in the given App Instance Id, or in the current App when no Instance Id is given.",
   effect: "write",
-  params: schema.object({ entity: schema.integer(), instance: schema.optional(schema.string()) }),
+  params: schema.object({ entity: entityRef, instance: schema.optional(schema.string()) }),
   result: schema.null(),
   handle({ entity, instance }, app) {
     editOnly(app);
@@ -827,8 +825,9 @@ const clearPreviewFor = defineMethod({
     const p = previews.get(world);
     if (
       (instance === undefined || instance === app.instance) &&
-      p?.entity === entity &&
-      livePreview(world, p)
+      p &&
+      livePreview(world, p) &&
+      (p.entity === entity || sceneIdOf(world, p.entity) === entity)
     )
       restore(world);
     return null;

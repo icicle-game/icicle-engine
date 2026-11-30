@@ -148,6 +148,13 @@ test("render.view_info gives each Window the upscaling render.set_upscaling requ
       { enabled: true, backend: "wgsl-fsr", quality: "quality", renderScale: 0.5, sharpness: 0 },
     ],
   ]);
+  await expect(
+    client.call("render.set_upscaling", { enabled: true, renderScale: 2 }),
+  ).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    message: 'Invalid params: "renderScale" must be in (0, 1].',
+    path: "renderScale",
+  });
   await client.call("render.set_upscaling", { window: "b", enabled: false });
   expect((await upscaling())[1]).toEqual(["b", off]);
   await app.dispose();

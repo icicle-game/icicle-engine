@@ -12,11 +12,12 @@ import {
   type Words,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { type EntityRef, IcicleError, type WorldOp } from "./protocol-client.ts";
+import type { EntityRef, IcicleError, WorldOp } from "./protocol-client.ts";
+import { invalidParams } from "./protocol-error.ts";
 import { closest, type Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene-id.ts";
-import type { WorldData } from "./world.ts";
+import type { World, WorldData } from "./world.ts";
 
 /** Never alive: an index this high is never allocated. */
 export const NO_ENTITY: number = Number.MAX_SAFE_INTEGER;
@@ -60,11 +61,7 @@ export class SceneError extends Error {
   /** Converts this error to an `icicle.invalid_params` error, optionally prefixing `path`. */
   toInvalidParams(prefix?: string): IcicleError {
     const path = prefix ? `${prefix}.${this.path}` : this.path;
-    return new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${this.reason}.`, {
-      path,
-      ...(this.candidates !== undefined && { candidates: this.candidates }),
-      ...(this.hint !== undefined && { hint: this.hint }),
-    });
+    return invalidParams(path, this.reason, { candidates: this.candidates, hint: this.hint });
   }
 }
 
@@ -139,7 +136,7 @@ export const refOf = (w: WorldData, handle: AssetHandle): Nullable<string> =>
   handle === 0 ? null : assetsOf(w).info(handle).ref;
 
 /** The Scene Id of a live Entity, if it has one. */
-export const sceneIdOf = (w: WorldData, e: Entity): Optional<string> =>
+export const sceneIdOf = (w: World, e: Entity): Optional<string> =>
   w.alive(e) ? w.get(e, SceneId) : undefined;
 
 /** The shortest decimal that reads back as the same f32. */

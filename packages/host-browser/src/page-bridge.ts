@@ -14,6 +14,7 @@ import {
   type Scene,
   type Send,
   serveHost,
+  unknownName,
 } from "@icicle-engine/core";
 import { located } from "./errors.ts";
 import { fetchFile } from "./fetch-asset-source.ts";
@@ -517,10 +518,8 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
   /** The Page Bridge's own client of the App in `worker`. */
   const clientOf = (worker: BridgeWorker) => createInspectionClient(openPort(worker));
 
-  const unknownApp = (appId: string) =>
-    new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
-      candidates: [...apps.keys()],
-    });
+  const unknownApp = (appId: string, path = "appId") =>
+    unknownName("App", appId, [], path, { candidates: [...apps.keys()] });
 
   function hostApp(appId: string, app: Mounted): HostApp {
     const { mode, game, kind: executor, generation, instance, paused, lastError } = app;
@@ -848,7 +847,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
       const { opened, options, read } = project;
       const { root, manifest } = opened;
       const source = sceneFrom === undefined ? undefined : apps.get(sceneFrom);
-      if (sceneFrom !== undefined && !source) throw unknownApp(sceneFrom);
+      if (sceneFrom !== undefined && !source) throw unknownApp(sceneFrom, "sceneFrom");
       const loaded = source
         ? (await clientOf(source.worker).call("scene.save")).scene
         : scene === undefined

@@ -16,6 +16,7 @@ import { ImporterKind, importSettings, importSettingsSuffix } from "./importer.t
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
 import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
+import { invalidParams, unknownName } from "./protocol-error.ts";
 import type { Registry } from "./registry.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import { isObject } from "./value-codec.ts";
@@ -236,22 +237,19 @@ function scanRefs(
 
 export const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
 
-export const invalid = (key: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${key}" ${message}.`, { path: key });
-
 /** `f()`, failing with icicle.invalid_params at `key` when it throws. */
 export function param<T>(key: string, f: () => T): T {
   try {
     return f();
   } catch (e) {
-    throw invalid(key, `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
+    throw invalidParams(key, `is invalid: ${(e as Error).message}`);
   }
 }
 
 /** The canonical Asset Path of a file, failing at `key` for a bad one or one with a `#` name. */
 export function assetFilePath(given: string, key = "path"): string {
   const path = param(key, () => assetPath(given));
-  if (path.includes("#")) throw invalid(key, "names an Asset inside a file, not a file");
+  if (path.includes("#")) throw invalidParams(key, "names an Asset inside a file, not a file");
   return path;
 }
 
@@ -367,14 +365,14 @@ export function authorAssetBytes(
     : source !== undefined
       ? `the Import Settings of "${source}"`
       : `"${path}"`;
-  if (!isObject(value)) throw invalid(key, `must be an object to write ${what}`);
+  if (!isObject(value)) throw invalidParams(key, `must be an object to write ${what}`);
   try {
     return kind?.author
       ? kind.author(value, registry)
       : utf8.encode(tomlText(value, importer?.settings.json));
   } catch (e) {
     if (!(e instanceof TomlValueError)) throw e;
-    throw invalid(`${key}.${e.path}`, e.message.slice(e.path.length + 2));
+    throw invalidParams(`${key}.${e.path}`, e.message.slice(e.path.length + 2));
   }
 }
 
@@ -387,11 +385,14 @@ export async function readAssetDocument(app: App, path: string): Promise<JsonVal
     !clean.endsWith(importSettingsSuffix) &&
     !clean.endsWith(".json")
   ) {
-    throw invalid("path", "is not a document: no authored Asset, Import Settings or .json file");
+    throw invalidParams(
+      "path",
+      "is not a document: no authored Asset, Import Settings or .json file",
+    );
   }
-  const bytes = await store.read(clean).catch((e: Error) => {
-    if (e?.name === "NotFoundError") throw invalid("path", "names no file");
-    throw e;
+  const bytes = await store.read(clean).catch(async (e: Error) => {
+    if (e?.name !== "NotFoundError") throw e;
+    throw unknownName("file", path, await store.list(""), "path");
   });
   try {
     const text = decoder.decode(bytes);
@@ -468,7 +469,7 @@ export function configureAsset(
   const store = storeOf(app);
   const run = async (): Promise<ConfigureAssetResult> => {
     const importer = longestClaim(enabledOf(app.registry, ImporterKind), clean);
-    if (!importer) throw invalid("path", "is a file no Importer claims");
+    if (!importer) throw invalidParams("path", "is a file no Importer claims");
     const current = await importSettings(importer, clean, store.read);
     const settings = mergePatch(current as JsonValue, patch, "patch");
     const sidecar = `${clean}${importSettingsSuffix}`;
@@ -504,8 +505,9 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   const files = isDir
     ? all.filter((p) => p.startsWith(`${src}/`))
     : [src, ...(existing.has(sidecar) ? [sidecar] : [])];
-  if (files.length === 0) throw invalid("from", "names no file, nor a directory with files");
-  if (dst === src || dst.startsWith(`${src}/`)) throw invalid("to", "is where it is, or inside it");
+  if (files.length === 0) throw unknownName("file or directory", from, all, "from");
+  if (dst === src || dst.startsWith(`${src}/`))
+    throw invalidParams("to", "is where it is, or inside it");
   const target = (file: string): Optional<string> =>
     isDir
       ? file.startsWith(`${src}/`)
@@ -520,14 +522,17 @@ export async function moveAsset(app: App, from: string, to: string): Promise<Mov
   const importers = enabledOf(app.registry, ImporterKind);
   const claim = (f: string) => authoredKindOf(app.registry, f) ?? longestClaim(importers, f);
   const taken = (p: string) => existing.has(p) || all.some((q) => q.startsWith(`${p}/`));
-  if (taken(dst)) throw invalid("to", "names a file or directory that exists");
+  if (taken(dst)) throw invalidParams("to", "names a file or directory that exists");
   const sources = assetSources(app.registry);
   for (const m of moved) {
-    if (taken(m.to)) throw invalid("to", `would replace "${m.to}"`);
+    if (taken(m.to)) throw invalidParams("to", `would replace "${m.to}"`);
     const [was, now] = [claim(m.from), claim(m.to)];
     if (was !== now) {
       const name = (c: typeof was) => (c ? `"${c.id}"` : "nothing");
-      throw invalid("to", `would be claimed by ${name(now)}, not ${name(was)} as "${m.from}" is`);
+      throw invalidParams(
+        "to",
+        `would be claimed by ${name(now)}, not ${name(was)} as "${m.from}" is`,
+      );
     }
     const source = mountIn(sources, m.from);
     if (!source?.move || !source.write || mountIn(sources, m.to) !== source) {
@@ -570,14 +575,15 @@ export async function copyAsset(
   const src = assetFilePath(from, "from");
   const dst = assetFilePath(to, "to");
   const existing = new Set(await store.list(""));
-  if (!existing.has(src)) throw invalid("from", "names no file");
+  if (!existing.has(src)) throw unknownName("file", from, existing, "from");
   const sidecar = `${src}${importSettingsSuffix}`;
   const copied = [
     { from: src, to: dst },
     ...(existing.has(sidecar) ? [{ from: sidecar, to: `${dst}${importSettingsSuffix}` }] : []),
   ];
   const taken = (p: string) => existing.has(p) || [...existing].some((q) => q.startsWith(`${p}/`));
-  if (copied.some((c) => taken(c.to))) throw invalid("to", "names a file or directory that exists");
+  if (copied.some((c) => taken(c.to)))
+    throw invalidParams("to", "names a file or directory that exists");
   // The Import Settings first, so the copy imports with them.
   for (const c of [...copied].reverse()) await writeAssetFile(app, c.to, await store.read(c.from));
   return { copied };
@@ -607,7 +613,7 @@ export async function deleteAsset(
   const deleted = all.includes(clean)
     ? [clean, ...(all.includes(sidecar) ? [sidecar] : [])]
     : all.filter((p) => p.startsWith(`${clean}/`));
-  if (deleted.length === 0) throw invalid("path", "names no file, nor a directory with files");
+  if (deleted.length === 0) throw unknownName("file or directory", path, all, "path");
   const sources = assetSources(app.registry);
   for (const file of deleted) {
     if (!mountIn(sources, file)?.remove) {
@@ -650,26 +656,28 @@ export async function extractAsset(app: App, ref: string, to: string): Promise<E
   const canonical = param("ref", () => store.canonical(ref));
   const { kind: id, path } = parseAssetRef(canonical);
   const hash = path.indexOf("#");
-  if (hash <= 0) throw invalid("ref", "names no Asset imported from a source file");
+  if (hash <= 0) throw invalidParams("ref", "names no Asset imported from a source file");
   const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
   const kind = enabledOf(app.registry, AssetKindKind).find((k) => k.id === id);
   if (!kind?.author || !kind.extensions?.length) {
-    throw invalid("ref", `is of kind "${id}", which has no authored file format`);
+    throw invalidParams("ref", `is of kind "${id}", which has no authored file format`);
   }
   const dst = assetFilePath(to, "to");
   if (authoredKindOf(app.registry, dst) !== kind) {
     const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
-    throw invalid("to", `must end with ${endings}, as "${id}" files do`);
+    throw invalidParams("to", `must end with ${endings}, as "${id}" files do`);
   }
-  if (await assetFileExists(store, dst)) throw invalid("to", "names a file that exists");
+  if (await assetFileExists(store, dst)) throw invalidParams("to", "names a file that exists");
   const found = await store.importFile(file);
-  if (!found) throw invalid("ref", "names no Asset imported from a source file");
-  if (!found.result) throw invalid("ref", `names a file that does not import: ${found.error}`);
+  if (!found) throw invalidParams("ref", "names no Asset imported from a source file");
+  if (!found.result)
+    throw invalidParams("ref", `names a file that does not import: ${found.error}`);
   const { assets } = found.result;
   const bytes = Object.hasOwn(assets, name) ? assets[name] : undefined;
   const { importer } = found;
   if (!bytes || (importer.kindOf?.(name) ?? importer.produces[0]) !== id) {
-    throw invalid("ref", `names no Asset "${file}" imports to`);
+    const known = Object.keys(assets).map((n) => `${id}:${file}#${n}`);
+    throw unknownName("Asset", canonical, known, "ref");
   }
   let authored: Uint8Array;
   try {

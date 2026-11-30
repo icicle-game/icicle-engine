@@ -15,7 +15,6 @@ import {
   copyAsset,
   deleteAsset,
   extractAsset,
-  invalid,
   moveAsset,
   param,
   readAssetDocument,
@@ -25,8 +24,9 @@ import {
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import { ImporterKind } from "./importer.ts";
 import { defineMethod } from "./inspection-method.ts";
-import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
-import { closest, type Registrable } from "./registry.ts";
+import type { JsonObject, JsonValue } from "./protocol-client.ts";
+import { invalidParams, unknownName } from "./protocol-error.ts";
+import type { Registrable } from "./registry.ts";
 import { schema } from "./schema.ts";
 import { isObject } from "./value-codec.ts";
 
@@ -41,11 +41,8 @@ function requested(app: App, ref: string): AssetHandle {
   const store = storeOf(app);
   const handle = param("ref", () => store.lookup(ref));
   if (handle === undefined) {
-    throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
-      candidates: closest(
-        ref,
-        store.entries().map((e) => e.ref),
-      ),
+    const known = store.entries().map((e) => e.ref);
+    throw unknownName("requested Asset", ref, known, "ref", {
       hint: "Loading it, or setting an asset field to it, requests it.",
     });
   }
@@ -139,10 +136,7 @@ export const assetMethods: readonly Registrable[] = [
     handle({ kind }, app) {
       const kinds = enabledOf(app.registry, AssetKindKind).map((k) => k.id);
       if (kind !== undefined && !kinds.includes(kind)) {
-        throw new IcicleError("icicle.unknown_name", `No Asset Kind is registered as "${kind}".`, {
-          path: "kind",
-          candidates: closest(kind, kinds),
-        });
+        throw unknownName("Asset Kind", kind, kinds, "kind");
       }
       return { refs: unreferencedAssets(app.world, kind) };
     },
@@ -320,20 +314,7 @@ export const assetMethods: readonly Registrable[] = [
     }),
     handle({ ref, cascade }, app) {
       const store = storeOf(app);
-      const handle = param("ref", () => store.lookup(ref));
-      if (handle === undefined) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          'Invalid params: "ref" names no requested Asset.',
-          {
-            path: "ref",
-            candidates: closest(
-              ref,
-              store.entries().map((e) => e.ref),
-            ),
-          },
-        );
-      }
+      const handle = requested(app, ref);
       if (!cascade) {
         store.release(ref);
         return { handle, generation: store.info(handle).generation };
@@ -357,10 +338,7 @@ export const assetMethods: readonly Registrable[] = [
     async handle(params, app) {
       const path = assetFilePath(params.path);
       if ("json" in params === "base64" in params) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          "Invalid params: give exactly one of json and base64.",
-        );
+        throw invalidParams("", "must give exactly one of json and base64");
       }
       const bytes =
         params.base64 === undefined
@@ -370,7 +348,7 @@ export const assetMethods: readonly Registrable[] = [
             );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
       if (params.create && (await assetFileExists(storeOf(app), path))) {
-        throw invalid("path", "names a file that exists");
+        throw invalidParams("path", "names a file that exists");
       }
       return { reloaded: await writeAssetFile(app, path, bytes) };
     },
@@ -388,21 +366,19 @@ export const assetMethods: readonly Registrable[] = [
       const { kind: id, path } = parseAssetRef(ref);
       const kind = authoredKindOf(app.registry, path);
       if (path.includes("#") || kind?.id !== id || !kind.author) {
-        throw invalid("ref", "names no authored Asset: a file its Asset Kind claims and writes");
+        throw invalidParams(
+          "ref",
+          "names no authored Asset: a file its Asset Kind claims and writes",
+        );
       }
       let handle: AssetHandle;
       try {
         handle = await store.previewJson(ref, params.json);
       } catch (e) {
         const { message, issues } = e as Error & { issues?: unknown };
-        throw new IcicleError(
-          "icicle.invalid_params",
-          `Invalid params: "json" is invalid: ${message}`,
-          {
-            path: "json",
-            ...(Array.isArray(issues) && { details: { issues } }),
-          },
-        );
+        throw invalidParams("json", `is invalid: ${message}`, {
+          ...(Array.isArray(issues) && { details: { issues } }),
+        });
       }
       return { handle, generation: store.info(handle).generation };
     },

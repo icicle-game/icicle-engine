@@ -67,10 +67,10 @@ test("render.set_highlight takes the Windows to outline on, and rejects a Window
   ).resolves.toEqual({});
   await expect(
     client.call("render.set_highlight", { entities: [], windows: ["main", "w3"] }),
-  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows.1", candidates: ["w2"] });
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows[1]", candidates: ["w2"] });
   await expect(
     client.call("render.set_highlight", { entities: [], windows: ["w3"] }),
-  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows.0" });
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", path: "windows[0]" });
   for (const windows of ["w2", [2]]) {
     await expect(
       client.call("render.set_highlight", { entities: [], windows } as never),
