@@ -1,6 +1,7 @@
 import "./protocol.ts";
 import {
   array,
+  ChildOf,
   type ComponentOf,
   defineComponent,
   defineMessage,
@@ -393,7 +394,10 @@ const interpolate = defineSystem({
   params: {
     fixed: res(FixedTime),
     hierarchy: hierarchy(),
-    bodies: query([read(Transform), read(StepPoses), read(GlobalTransform)]),
+    // A child moves with its parent, which its StepPoses leave out.
+    bodies: query([read(Transform), read(StepPoses), read(GlobalTransform)], {
+      without: [ChildOf],
+    }),
     // Only `get` reaches this write Query, so only the Chunks of redrawn Entities count as changed.
     globals: query([read(Transform), write(GlobalTransform)]),
   },

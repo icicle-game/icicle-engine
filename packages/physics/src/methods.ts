@@ -246,7 +246,7 @@ const body = defineMethod({
         "icicle.bad_state",
         `Entity ${entity} has no body in the Physics World.`,
         {
-          hint: "A Rigid Body needs a Collider and must be a root Entity; log.read tells why one was skipped.",
+          hint: "A Rigid Body needs a Transform and a Collider and must be a root Entity; log.read tells what else kept it out.",
         },
       );
     return found;

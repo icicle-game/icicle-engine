@@ -14,6 +14,7 @@ import {
 } from "@icicle-engine/core";
 import {
   Collider,
+  Collider2D,
   ColliderFlags,
   ExternalForce,
   ExternalImpulse,
@@ -21,7 +22,9 @@ import {
   PhysicsHandle,
   PhysicsQueries,
   RigidBody,
+  RigidBody2D,
   Velocity,
+  Velocity2D,
 } from "@icicle-engine/physics";
 import { expect, test } from "vitest";
 import { fall } from "./fall.fixture.ts";
@@ -271,6 +274,68 @@ test("despawning a Rigid Body, or taking its Collider away, removes its body", a
   expect(physicsSystem.GetNumBodies()).toBe(9);
 });
 
+type Structure = (world: World, e: Entity) => void;
+const outer = (world: World) => world.spawn([Transform, { translation: [0, 0, 4] }]);
+
+test.each<[string, Structure, Structure]>([
+  ["a Transform", (w, e) => w.insert(e, Transform), (w, e) => w.remove(e, Transform)],
+  ["a Collider", (w, e) => w.insert(e, Collider), (w, e) => w.remove(e, Collider)],
+  ["a Collider2D", (w, e) => w.insert(e, Collider2D), (w, e) => w.remove(e, Collider2D)],
+  ["a Velocity", (w, e) => w.insert(e, Velocity), (w, e) => w.remove(e, Velocity)],
+  ["a Velocity2D", (w, e) => w.insert(e, Velocity2D), (w, e) => w.remove(e, Velocity2D)],
+  [
+    "no parent",
+    (w, e) => w.remove(e, ChildOf),
+    (w, e) => w.insert(e, ChildOf, { parent: outer(w) }),
+  ],
+])(
+  "a Rigid Body has a body while it has %s, whenever it gains or loses it",
+  async (what, gain, lose) => {
+    const app = await started(plain);
+    const { world } = app;
+    const { physicsSystem } = world.resource(JoltWorld) as JoltPhysics;
+    const box = () =>
+      what.endsWith("2D")
+        ? world.spawn([Transform], [RigidBody2D, { kind: "dynamic" }], [Collider2D])
+        : world.spawn([Transform], [RigidBody, { kind: "dynamic" }], [Collider]);
+    const [body, other] = [box(), box()];
+    for (let round = 0; round < 2; round++) {
+      lose(world, body);
+      app.step(1 / 60);
+      expect(world.get(body, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+      expect(physicsSystem.GetNumBodies()).toBe(1);
+      gain(world, body);
+      app.step(1 / 60);
+      expect(world.get(body, PhysicsHandle)?.handle).not.toBe(2 ** 32 - 1);
+      expect(physicsSystem.GetNumBodies()).toBe(2);
+    }
+    expect(world.get(other, PhysicsHandle)?.handle).not.toBe(2 ** 32 - 1);
+    await app.dispose();
+  },
+);
+
+test("a Rigid Body that gains a parent loses its body with one warning and is shown where its parent puts it", async () => {
+  const app = await started(plain);
+  const { world } = app;
+  const body = world.spawn(
+    [Transform, { translation: [0, 1, 0] }],
+    [RigidBody, { kind: "dynamic", gravityScale: 0 }],
+    [Collider],
+  );
+  app.step(1 / 60);
+  world.insert(body, ChildOf, { parent: outer(world) });
+  for (let i = 0; i < 4; i++) {
+    // Another in its Chunk, which has it looked at again.
+    world.spawn([Transform], [RigidBody], [Collider], [ChildOf, { parent: body }]);
+    app.step(1 / 60);
+  }
+  expect((world.resource(PhysicsQueries) as PhysicsQueries).body(body)).toBeNull();
+  expect(world.get(body, GlobalTransform)?.matrix.filter((_, i) => i % 4 === 3)).toEqual([0, 1, 4]);
+  const warned = app.log.read({ level: "warn" }).records.map((r) => r.data as { entity: Entity });
+  expect(warned.filter((d) => d.entity === body)).toHaveLength(1);
+  await app.dispose();
+});
+
 test("changing a Collider or Rigid Body rebuilds its body; touching neither keeps it", async () => {
   const app = await started(plain);
   const [box, other] = boxesOverGround(app.world) as [Entity, Entity];
@@ -310,6 +375,10 @@ test("a Rigid Body the Physics World cannot hold gets no body and a warning, and
     ["icicle.jolt.prepare", { entity: child }],
     ["icicle.jolt.prepare", { entity: extra }],
   ]);
+
+  app.world.despawn(built);
+  app.step(1 / 60);
+  expect(app.world.get(extra, PhysicsHandle)?.handle).not.toBe(2 ** 32 - 1);
 });
 
 test("the multithread build starts inside a worker thread and steps as it does on the main thread", async () => {

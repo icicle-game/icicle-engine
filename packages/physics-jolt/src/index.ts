@@ -100,9 +100,10 @@ interface State extends JoltPhysics {
   /** By body index: the values last applied to or written back from the Physics World. */
   readonly last: Float32Array;
   readonly kinematic: Set<Entity>;
-  /** Entities that gained or lost a Rigid Body or Collider since the latest prepare. */
-  readonly added: Set<Entity>;
-  readonly removed: Set<Entity>;
+  /** Entities that gained or lost a Rigid Body since the latest prepare; bodies are built in this order. */
+  readonly touched: Set<Entity>;
+  /** Why the Physics World holds no body for a Rigid Body that is otherwise complete. */
+  readonly refused: Map<Entity, string>;
   /** Index of each `layers mask` combination. */
   readonly combos: Map<string, number>;
   /** By combination index. */
@@ -173,8 +174,21 @@ function objectLayer(
   return 4 * c + 2 * +planar + +moving;
 }
 
-/** The values a body is built from, to compare with later ones. */
-const builtFrom = (body: object, collider: object, planar: boolean): string =>
+/** What a body is to be built from. */
+interface Wanted {
+  readonly planar: boolean;
+  readonly body: Readonly<RigidBody>;
+  readonly collider: Readonly<Collider> | Readonly<Collider2D>;
+  readonly t: Readonly<Transform>;
+  /** Linear and angular. */
+  readonly velocity: readonly [readonly number[], readonly number[]];
+  readonly parent: Optional<unknown>;
+}
+
+const FULL = "The Physics World is full; this Rigid Body gets no body.";
+
+/** The values a change to which needs the body built again, to compare with later ones. */
+const builtFrom = ({ planar, body, collider }: Wanted): string =>
   JSON.stringify([
     Object.keys(RigidBody.fields).map((k) => body[k as keyof typeof body]),
     Object.keys((planar ? Collider2D : Collider).fields).map(
@@ -292,8 +306,8 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       handles,
       last: new Float32Array(config.maxBodies * LAST),
       kinematic: new Set(),
-      added: new Set(),
-      removed: new Set(),
+      touched: new Set(),
+      refused: new Map(),
       combos: new Map(),
       collisionLayers,
       maxCombos: config.maxLayerCombos,
@@ -365,7 +379,7 @@ const bodies = query([
   read(Collider),
   read(Transform),
   read(Velocity),
-  write(PhysicsHandle),
+  read(PhysicsHandle),
   opt(ChildOf),
 ]);
 const bodies2d = query([
@@ -373,7 +387,7 @@ const bodies2d = query([
   read(Collider2D),
   read(Transform),
   read(Velocity2D),
-  write(PhysicsHandle),
+  read(PhysicsHandle),
   opt(ChildOf),
 ]);
 
@@ -383,32 +397,14 @@ const collect = defineSystem({
   on: First,
   params: {
     s: res(Backend),
-    addedBodies: readMessages(added(RigidBody)),
-    addedColliders: readMessages(added(Collider)),
-    removedBodies: readMessages(removed(RigidBody)),
-    removedColliders: readMessages(removed(Collider)),
-    addedBodies2d: readMessages(added(RigidBody2D)),
-    addedColliders2d: readMessages(added(Collider2D)),
-    removedBodies2d: readMessages(removed(RigidBody2D)),
-    removedColliders2d: readMessages(removed(Collider2D)),
+    added3d: readMessages(added(RigidBody)),
+    added2d: readMessages(added(RigidBody2D)),
+    removed3d: readMessages(removed(RigidBody)),
+    removed2d: readMessages(removed(RigidBody2D)),
   },
-  run({ s, ...messages }) {
-    const { addedBodies, addedColliders, removedBodies, removedColliders } = messages;
-    const { addedBodies2d, addedColliders2d, removedBodies2d, removedColliders2d } = messages;
-    for (const { entity } of [
-      ...removedBodies,
-      ...removedColliders,
-      ...removedBodies2d,
-      ...removedColliders2d,
-    ])
-      s.removed.add(entity);
-    for (const { entity } of [
-      ...addedBodies,
-      ...addedColliders,
-      ...addedBodies2d,
-      ...addedColliders2d,
-    ])
-      s.added.add(entity);
+  run({ s, added3d, added2d, removed3d, removed2d }) {
+    for (const messages of [added3d, added2d, removed3d, removed2d])
+      for (const { entity } of messages) s.touched.add(entity);
   },
 });
 
@@ -437,10 +433,11 @@ const prepare = defineSystem({
     bodies,
     bodies2d,
     handles: query([write(PhysicsHandle)]),
-    changedBodies: query([read(RigidBody), read(Collider)], { changed: [RigidBody] }),
-    changedColliders: query([read(RigidBody), read(Collider)], { changed: [Collider] }),
-    changedBodies2d: query([read(RigidBody2D), read(Collider2D)], { changed: [RigidBody2D] }),
-    changedColliders2d: query([read(RigidBody2D), read(Collider2D)], { changed: [Collider2D] }),
+    // Moving to another Archetype counts as a change, so these see any Component come or go.
+    changedBodies: query([], { changed: [RigidBody] }),
+    changedColliders: query([], { with: [RigidBody], changed: [Collider] }),
+    changedBodies2d: query([], { changed: [RigidBody2D] }),
+    changedColliders2d: query([], { with: [RigidBody2D], changed: [Collider2D] }),
     moved: query([read(RigidBody), read(Transform)], { changed: [Transform] }),
     moved2d: query([read(RigidBody2D), read(Transform)], { changed: [Transform] }),
     pushed: query([read(RigidBody), read(Velocity)], { changed: [Velocity] }),
@@ -461,21 +458,32 @@ const prepare = defineSystem({
     s.v.Set(gx, gy, gz);
     s.physicsSystem.SetGravity(s.v);
 
-    // A body built from other values than its components now have is built again.
-    const rebuilt = new Set<Entity>();
-    const check = (planar: boolean) => (body: object, collider: object, e: Entity) => {
-      const h = s.handles.get(e);
-      if (h !== undefined && s.built[h & INDEX] !== builtFrom(body, collider, planar))
-        rebuilt.add(e);
+    const { touched, refused, created } = s;
+    q.changedBodies.forEach((e) => void touched.add(e));
+    q.changedColliders.forEach((e) => void touched.add(e));
+    q.changedBodies2d.forEach((e) => void touched.add(e));
+    q.changedColliders2d.forEach((e) => void touched.add(e));
+    /** What the Entity's Components say its body is; undefined while they do not make one up. */
+    const wanted = (e: Entity): Optional<Wanted> => {
+      const row = q.bodies.get(e);
+      if (row) {
+        const [body, collider, t, vel, , parent] = row;
+        return { planar: false, body, collider, t, velocity: [vel.linear, vel.angular], parent };
+      }
+      const row2d = q.bodies2d.get(e);
+      if (!row2d) return undefined;
+      const [body, collider, t, vel, , parent] = row2d;
+      const velocity = lift(vel.linear, vel.angular);
+      return { planar: true, body, collider, t, velocity, parent };
     };
-    q.changedBodies.forEach(check(false));
-    q.changedColliders.forEach(check(false));
-    q.changedBodies2d.forEach(check(true));
-    q.changedColliders2d.forEach(check(true));
-    for (const entity of [...s.removed, ...rebuilt]) {
+
+    // A body goes when its Components no longer make it up, or make up another one.
+    for (const entity of touched) {
       const handle = s.handles.get(entity);
       if (handle === undefined) continue;
       const index = handle & INDEX;
+      const now = wanted(entity);
+      if (now && !now.parent && s.built[index] === builtFrom(now)) continue;
       const id = s.ids[index] as Jolt.BodyID;
       bi.RemoveBody(id);
       bi.DestroyBody(id);
@@ -488,44 +496,22 @@ const prepare = defineSystem({
       if (row) row[0].handle = NO_BODY;
     }
 
-    const { created } = s;
     created.clear();
-    s.removed.clear();
-    /** Builds the body of a Rigid Body and its Collider; gives whether it did. */
-    const build = (
-      entity: Entity,
-      planar: boolean,
-      body: Readonly<RigidBody>,
-      collider: Readonly<Collider> | Readonly<Collider2D>,
-      t: Readonly<Transform>,
-      [linear, angular]: readonly [readonly number[], readonly number[]],
-      handle: { handle: number },
-      parent: unknown,
-    ): void => {
-      if (parent) {
-        log.warn("A Rigid Body must be a root Entity; it gets no body in the Physics World.", {
-          entity,
-        });
-        return;
-      }
-      const moving = body.kind !== "static";
-      const layer = objectLayer(s, planar, moving, collider.layers, collider.mask);
-      if (layer === undefined) {
-        log.warn("The Physics World has no object layer left for this Collider combination.", {
-          entity,
-          layers: collider.layers,
-          mask: collider.mask,
-        });
-        return;
-      }
+    const full = () => s.physicsSystem.GetNumBodies() >= s.physicsSystem.GetMaxBodies();
+    /** Builds the Entity's body; gives why it does not, if so. */
+    const build = (entity: Entity, from: Wanted): Optional<string> => {
+      const { planar, body, collider, t, parent } = from;
+      const [linear, angular] = from.velocity;
+      if (parent)
+        return "A Rigid Body must be a root Entity; it gets no body in the Physics World.";
+      if (full()) return FULL;
+      const layer = objectLayer(s, planar, body.kind !== "static", collider.layers, collider.mask);
+      if (layer === undefined)
+        return `The Physics World has no object layer left for layers ${collider.layers} with mask ${collider.mask}.`;
       const shape =
         "vertices" in collider ? shape2dOf(J, collider, s.v) : shapeOf(J, collider, s.v);
-      if (!shape) {
-        log.warn("A polygon Collider2D needs at least three corners that are not on one line.", {
-          entity,
-        });
-        return;
-      }
+      if (!shape)
+        return "A polygon Collider2D needs at least three corners that are not on one line.";
       poseOf(s, t, planar);
       const motion =
         body.kind === "dynamic"
@@ -558,40 +544,34 @@ const prepare = defineSystem({
       const made = bi.CreateBody(settings);
       J.destroy(settings);
       shape.Release();
-      if (J.getPointer(made) === 0) {
-        log.warn("The Physics World is full; this Rigid Body gets no body.", { entity });
-        return;
-      }
       const id = made.GetID();
       const index = id.GetIndex();
       const h = id.GetIndexAndSequenceNumber();
       s.ids[index] = new J.BodyID(h);
       s.entities[index] = entity;
-      s.built[index] = builtFrom(body, collider, planar);
+      s.built[index] = builtFrom(from);
       s.planar[index] = planar;
       s.handles.set(entity, h);
       s.channel.setReported(h, collider.flags);
       if (body.kind === "kinematic") s.kinematic.add(entity);
-      handle.handle = h;
+      (handles.get(entity) as [PhysicsHandle])[0].handle = h;
       s.last.set([...t.translation, ...t.rotation, ...linear, ...angular], index * LAST);
       created.push_back(s.ids[index] as Jolt.BodyID);
+      return undefined;
     };
-    // Spawning gives both Lifecycle Messages; each Entity is tried once.
-    const added = new Set([...s.added, ...rebuilt]);
-    s.added.clear();
-    for (const entity of added) {
+    // Nothing touches a Rigid Body that waits for room.
+    if (!full()) for (const [entity, why] of refused) if (why === FULL) touched.add(entity);
+    for (const entity of touched) {
       if (s.handles.has(entity)) continue;
-      const row = q.bodies.get(entity);
-      if (row) {
-        const [body, collider, t, vel, handle, parent] = row;
-        build(entity, false, body, collider, t, [vel.linear, vel.angular], handle, parent);
-        continue;
+      const now = wanted(entity);
+      const why = now && build(entity, now);
+      if (why === undefined) refused.delete(entity);
+      else if (refused.get(entity) !== why) {
+        refused.set(entity, why);
+        log.warn(why, { entity });
       }
-      const row2d = q.bodies2d.get(entity);
-      if (!row2d) continue;
-      const [body, collider, t, vel, handle, parent] = row2d;
-      build(entity, true, body, collider, t, lift(vel.linear, vel.angular), handle, parent);
     }
+    touched.clear();
     if (!created.empty()) {
       // Adding the new bodies as one batch builds a better broad phase than one at a time.
       const n = created.size();
