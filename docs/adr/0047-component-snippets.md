@@ -14,6 +14,6 @@ Editor 要能把一个 Entity 上的 Component 复制到别的 Entity 上，包�
 ## Consequences
 
 - 不复制 `icicle.SceneId`。默认也不复制 `icicle.ChildOf`，点名时才复制。
-- Entity 字段的目标如果没有 Scene Id，复制时清空；目标的 Scene Id 在粘贴的 World 里不存在，粘贴时清空。两种情况都在结果的 `unresolved` 里列出路径，不报错。
+- Entity 字段的目标如果没有 Scene Id，复制时清空；目标的 Scene Id 在粘贴的 World 里不存在，粘贴时清空。两种情况都在结果的 `unresolved` 里列出路径，不报错。`icicle.ChildOf` 的父被清空就是没有父：目标成为根，不会被销毁。
 - Component 版本升级以后，旧片段照样能粘贴，走和 Scene 相同的迁移。
 - 粘贴的错误路径以 `text` 开头：语法错误在 `text`，格式不对在 `text.format`，版本在 `text.versions.<id>`，字段值在 `text.components.<id>.<字段>`。

@@ -22,4 +22,4 @@ Scene Id 是 `[A-Za-z0-9_.:/-]+` 字符串，在一个 World 内唯一，存在�
 
 - 作者想让某个 Component 不进存档，就要把它声明成派生数据；同时它也不进 World Hash。两者用的是同一个分类。
 - 撤销一次销毁会在末尾重新生成实体，再保存时它在 Scene 里的位置随之变化；World Hash 只看内容，不变。（修订：逆操作恢复位置，见 ADR-0042）
-- 检查协议里的 `entity` 字段用数值，Scene 里用 Scene Id 字符串；协议的输入两种都接受，字符串按 Scene Id 解析。
+- 检查协议里的 `entity` 字段用数值，Scene 里用 Scene Id 字符串；协议的输入两种都接受，字符串按 Scene Id 解析。与 Scene 一样，省略或写 `null` 表示没有 Entity，而不是 Entity 0。

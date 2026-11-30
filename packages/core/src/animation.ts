@@ -41,6 +41,7 @@ import {
   restore,
   restoreInvalidPreview,
 } from "./pose-preview-state.ts";
+import { resolveEntity } from "./prepared-write.ts";
 import { IcicleError, type JsonObject, type PosePreviewState } from "./protocol-client.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
@@ -61,7 +62,7 @@ import { parseDocument, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { NO_ENTITY } from "./value-codec.ts";
 import type { World } from "./world.ts";
-import { entityRef, resolveEntity } from "./world-methods.ts";
+import { entityRef } from "./world-methods.ts";
 
 /** How a Channel's value changes between two keyframes, as glTF defines it. */
 export type Interpolation = "step" | "linear" | "cubicSpline";

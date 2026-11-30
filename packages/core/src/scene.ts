@@ -1,4 +1,4 @@
-import type { Nullable } from "@icicle-engine/types";
+import type { Nullable, Optional } from "@icicle-engine/types";
 import type { AssetHandle } from "./asset.ts";
 import {
   type AnyComponent,
@@ -11,25 +11,21 @@ import {
 } from "./component.ts";
 import { createHasher } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { checkTree, commitWrite, prepareWrite, type WriteSource } from "./prepared-write.ts";
 import type { Scene, SceneEntity, WorldDetail } from "./protocol-client.ts";
 import type { Registry } from "./registry.ts";
 import type { AnyResource } from "./resource.ts";
 import { tomlText } from "./toml.ts";
 import {
   assetsOf,
-  commitAsset,
   coverage,
-  decodeFields,
   encodeValue,
-  fillOmittedEntities,
   inlineKinds,
   isObject,
   isSceneInstance,
   mapLeaves,
   migrated,
   NO_ENTITY,
-  type PreparedAsset,
-  prepareAsset,
   refersToEntities,
   refOf,
   SceneError,
@@ -465,27 +461,17 @@ export function loadScene(
     positions.set(id as string, i);
   });
 
-  /** The value to write, its Entities still positions in the file and Assets prepared. */
-  const decode = (
+  /** A Scene file names its Entities by id: until they are spawned, each is its position in the file. */
+  const source: WriteSource = {
+    inlineAssets: true,
+    entity: (id, at) =>
+      positions.get(id as string) ?? fail(at, "must be the id of an Entity in the file"),
+  };
+  const prepare = (
     [x, version]: [AnyComponent | AnyResource, number],
     raw: unknown,
     path: string,
-  ): unknown => {
-    const json = migrated(x, version, raw);
-    if (x.object) return x.serialize?.load(json as JsonValue);
-    const value = decodeFields(
-      x.fields,
-      json,
-      path,
-      (v, at) =>
-        v === null || v === ""
-          ? -1
-          : (positions.get(v as string) ?? fail(at, "must be the id of an Entity in the file")),
-      (ref, at, kind) => prepareAsset(w, ref, at, kind),
-    );
-    // A Scene file names an Entity only by its Scene Id, so a field of Entities it leaves out has none.
-    return fillOmittedEntities(x.fields, value, -1);
-  };
+  ): unknown => prepareWrite(w, x, migrated(x, version, raw), path, source);
 
   const refers = (c: AnyComponent) => !c.object && Object.values(c.fields).some(refersToEntities);
   const plans = entities.map((e, i) => {
@@ -497,16 +483,29 @@ export function loadScene(
     for (const [id, raw] of Object.entries(own)) {
       const path = `entities[${i}].components.${id}`;
       const found = componentVersions.get(id) ?? fail(path, "is not in the components table");
-      (refers(found[0]) ? later : now).push([found[0], decode(found, raw, path)]);
+      (refers(found[0]) ? later : now).push([found[0], prepare(found, raw, path)]);
     }
     return { now, later };
   });
+  checkTree(
+    plans.map(
+      ({ later }) => (later.find(([c]) => c === ChildOf)?.[1] as Optional<ChildOf>)?.parent,
+    ),
+    (i) => {
+      const { now, later } = plans[i] as (typeof plans)[number];
+      return [...now, ...later].some(([c]) => [c, ...requiredBy(c)].some((r) => r.sceneInstance));
+    },
+    (i) => `entities[${i}].components.${ChildOf.id}.parent`,
+  );
   const resourcesJson = under === undefined && isObject(scene.resources) ? scene.resources : {};
   const values = Object.entries(resourcesJson).map(([id, raw]): [AnyResource, unknown] => {
     const path = `resources.${id}`;
     const found = resourceVersions.get(id) ?? fail(path, "is not in the resourceVersions table");
-    return [found[0], decode(found, raw, path)];
+    return [found[0], prepare(found, raw, path)];
   });
+  for (const write of [...plans.flatMap(({ now, later }) => [...now, ...later]), ...values]) {
+    write[1] = commitWrite(w, write[0], write[1]);
+  }
 
   if (mode === "replace") {
     const all = w.archetypes.flatMap((a) =>
@@ -515,32 +514,28 @@ export function loadScene(
     for (const e of all) if (w.alive(e)) w.despawn(e);
   }
   const spawned: Entity[] = [];
-  /** The value to write: Entities and prepared Assets committed to this World. */
-  const resolve = (c: AnyComponent | AnyResource, value: unknown) =>
+  /** The value with the Entities its positions in the file became. */
+  const placed = (c: AnyComponent | AnyResource, value: unknown) =>
     c.object
       ? value
       : Object.fromEntries(
           Object.entries(value as Record<string, unknown>).map(([name, v]) => [
             name,
-            mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) => {
-              if (isEntity(f)) return x === -1 ? NO_ENTITY : spawned[x as number];
-              if (f.asset !== undefined) return commitAsset(w, x as PreparedAsset);
-              return x;
-            }),
+            mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) =>
+              isEntity(f) ? (spawned[x as number] ?? NO_ENTITY) : x,
+            ),
           ]),
         );
   // Components that refer to Entities go in once every Entity exists, so a parent may come after its child.
-  for (const { now } of plans) {
-    spawned.push(w.spawn(...(now.map(([c, v]) => [c, resolve(c, v)]) as never[])));
-  }
+  for (const { now } of plans) spawned.push(w.spawn(...(now as never[])));
   plans.forEach(({ later }, i) => {
     for (const [c, value] of later)
-      w.insert(spawned[i] as Entity, c as Component, resolve(c, value) as never);
+      w.insert(spawned[i] as Entity, c as Component, placed(c, value) as never);
     if (under !== undefined && !later.some(([c]) => c === ChildOf)) {
       w.insert(spawned[i] as Entity, ChildOf, { parent: under });
     }
   });
-  for (const [r, value] of values) w.insertResource(r as never, resolve(r, value) as never);
+  for (const [r, value] of values) w.insertResource(r as never, placed(r, value) as never);
   return spawned;
 }
 

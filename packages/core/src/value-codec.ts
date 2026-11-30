@@ -1,12 +1,5 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
-import {
-  type AssetHandle,
-  AssetKindKind,
-  type AssetStore,
-  AssetsResource,
-  decodeInlineAsset,
-  type InlineAsset,
-} from "./asset.ts";
+import { type AssetHandle, AssetKindKind, type AssetStore, AssetsResource } from "./asset.ts";
 import {
   type AnyComponent,
   ComponentKind,
@@ -82,6 +75,15 @@ export class SceneError extends Error {
       ...(this.candidates !== undefined && { candidates: this.candidates }),
       ...(this.hint !== undefined && { hint: this.hint }),
     });
+  }
+}
+
+/** Runs `run`, whose SceneError becomes an `icicle.invalid_params` error with `prefix` before its path. */
+export function asInvalidParams<T>(run: () => T, prefix?: string): T {
+  try {
+    return run();
+  } catch (e) {
+    throw e instanceof SceneError ? e.toInvalidParams(prefix) : e;
   }
 }
 
@@ -217,26 +219,6 @@ export function encodeValue(
 
 export const refersToEntities = (field: Field<unknown>): boolean =>
   isEntity(field) || (field.of !== undefined && refersToEntities(field.of));
-
-/** A field of Entities with `empty` in every leaf. */
-export const emptyEntities = (field: Field<unknown>, empty: unknown = NO_ENTITY): unknown => {
-  const { of } = field;
-  return of
-    ? Array.from({ length: field.json.minItems as number }, () => emptyEntities(of, empty))
-    : empty;
-};
-
-/** Fills any omitted Entity-referencing field in `value` with `empty` in every leaf. */
-export function fillOmittedEntities(
-  fields: Fields,
-  value: Record<string, unknown>,
-  empty: unknown = NO_ENTITY,
-): Record<string, unknown> {
-  for (const [name, field] of Object.entries(fields)) {
-    if (!(name in value) && refersToEntities(field)) value[name] = emptyEntities(field, empty);
-  }
-  return value;
-}
 
 /**
  * A value as a Scene holds it, at `path`: without the fields that hold their default, Entities
@@ -452,60 +434,6 @@ export const migrated = (
   for (let v = version; v < x.version; v++) json = (x as AnyComponent).migrate[v]?.(json as never);
   return json;
 };
-
-/** An Asset leaf validated and prepared without mutating the AssetStore. */
-export type PreparedAsset = Nullable<string | InlineAsset>;
-
-/**
- * Phase 1 of two-phase Asset loading: validates and decodes a reference string or inline Asset
- * without mutating `AssetStore`. Throws `SceneError` on failure.
- */
-export function prepareAsset(
-  w: WorldData,
-  ref: Nullable<string | JsonObject>,
-  path: string,
-  kind: string,
-  inline = true,
-): PreparedAsset {
-  if (ref === null) return null;
-  if (!inline && typeof ref !== "string") {
-    throw new SceneError(path, `must be a "${kind}" reference, not ${JSON.stringify(ref)}`);
-  }
-  try {
-    const assets = assetsOf(w);
-    return typeof ref === "string"
-      ? assets.canonical(ref)
-      : decodeInlineAsset(w.registry, assets.canonical, kind, ref);
-  } catch (e) {
-    throw new SceneError(path, (e as Error).message);
-  }
-}
-
-/**
- * Phase 2 of two-phase Asset loading: commits a `PreparedAsset` into the World's `AssetStore`,
- * returning its `AssetHandle` (0 for null).
- */
-export function commitAsset(w: WorldData, prepared: PreparedAsset): AssetHandle {
-  if (prepared === null) return 0;
-  const assets = assetsOf(w);
-  return typeof prepared === "string" ? assets.load(prepared) : assets.loadInline(prepared);
-}
-
-/** Commits every `PreparedAsset` leaf in a decoded POD field map to its `AssetHandle`. */
-export function commitFieldAssets(
-  w: WorldData,
-  fields: Fields,
-  value: Record<string, unknown>,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [name, v] of Object.entries(value)) {
-    const field = fields[name] as Field<unknown>;
-    out[name] = mapLeaves(field, v, (f, leaf) =>
-      f.asset !== undefined ? commitAsset(w, leaf as PreparedAsset) : leaf,
-    );
-  }
-  return out;
-}
 
 /** Whether `e` carries a Component that spawns a derived Scene Instance subtree. */
 export const isSceneInstance = (w: WorldData, e: Entity): boolean =>

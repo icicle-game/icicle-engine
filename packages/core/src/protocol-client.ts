@@ -796,7 +796,7 @@ export type WorldOp =
   | {
       readonly op: "insert";
       readonly entity: EntityRef;
-      /** Omitted fields are zero. */
+      /** Omitted fields are zero, and omitted Entities none. */
       readonly components: ComponentValues;
       readonly expect?: ComponentValues;
     }

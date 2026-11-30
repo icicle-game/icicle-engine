@@ -1,0 +1,230 @@
+/**
+ * The one way JSON becomes values in a World: every value of a write is prepared, which checks it
+ * all and changes nothing, then committed. ChildOfs are checked against the Hierarchy as well, as
+ * the World itself despawns a child whose parent is gone.
+ */
+import type { Nullable, Optional } from "@icicle-engine/types";
+import { type AssetHandle, decodeInlineAsset, type InlineAsset } from "./asset.ts";
+import type { AnyComponent, Entity, Field, JsonObject, JsonValue } from "./component.ts";
+import { ChildOf } from "./hierarchy.ts";
+import type { Message } from "./message.ts";
+import { type EntityRef, IcicleError } from "./protocol-client.ts";
+import { closest } from "./registry.ts";
+import type { AnyResource } from "./resource.ts";
+import {
+  assetsOf,
+  decodeFields,
+  isSceneInstance,
+  mapLeaves,
+  NO_ENTITY,
+  refersToEntities,
+  SceneError,
+  sceneIds,
+} from "./value-codec.ts";
+import type { World, WorldData } from "./world.ts";
+
+/** What has a value to write. */
+type Valued = AnyComponent | AnyResource | Message;
+
+/** What only the source of a write knows. */
+export interface WriteSource {
+  /** What to hold for an Entity leaf that is not empty; throws when it names no Entity. */
+  readonly entity: (ref: unknown, path: string) => number;
+  /** Whether an Asset leaf may hold an anonymous Asset inline. */
+  readonly inlineAssets: boolean;
+}
+
+/** The live Entity a number or Scene Id names. */
+export function resolveEntity(w: World, ref: EntityRef, path: string): Entity {
+  if (typeof ref === "number") {
+    if (w.alive(ref)) return ref;
+    throw new IcicleError("icicle.no_entity", `Entity ${ref} is not alive.`, {
+      path,
+      hint: "Entity numbers hold for one run and die with their Entity; refer to Entities by Scene Id.",
+    });
+  }
+  const ids = sceneIds(w);
+  const found = ids.get(ref);
+  if (found !== undefined) return found;
+  throw new IcicleError("icicle.no_entity", `No Entity has Scene Id "${ref}".`, {
+    path,
+    candidates: closest(ref, [...ids.keys()]),
+  });
+}
+
+/** The values of Inspection Methods: an Entity is its number, alive or not, or what `resolve` takes. */
+export const protocolSource = (resolve: (ref: string, path: string) => Entity): WriteSource => ({
+  inlineAssets: false,
+  entity(ref, path) {
+    if (typeof ref === "string") return resolve(ref, path);
+    if (Number.isSafeInteger(ref) && (ref as number) >= 0) return ref as number;
+    throw new SceneError(path, "must be an Entity number, a Scene Id or null");
+  },
+});
+
+/** An Asset leaf, checked and decoded without touching the AssetStore. */
+type PreparedAsset = Nullable<string | InlineAsset>;
+
+function prepareAsset(
+  w: WorldData,
+  ref: Nullable<string | JsonObject>,
+  path: string,
+  kind: string,
+  inline: boolean,
+): PreparedAsset {
+  if (ref === null) return null;
+  if (!inline && typeof ref !== "string") {
+    throw new SceneError(path, `must be a "${kind}" reference, not ${JSON.stringify(ref)}`);
+  }
+  try {
+    const assets = assetsOf(w);
+    return typeof ref === "string"
+      ? assets.canonical(ref)
+      : decodeInlineAsset(w.registry, assets.canonical, kind, ref);
+  } catch (e) {
+    throw new SceneError(path, (e as Error).message);
+  }
+}
+
+function commitAsset(w: WorldData, prepared: PreparedAsset): AssetHandle {
+  if (prepared === null) return 0;
+  const assets = assetsOf(w);
+  return typeof prepared === "string" ? assets.load(prepared) : assets.loadInline(prepared);
+}
+
+/** A field of Entities with none in every leaf. */
+const noEntities = (field: Field<unknown>): unknown => {
+  const { of } = field;
+  return of
+    ? Array.from({ length: field.json.minItems as number }, () => noEntities(of))
+    : NO_ENTITY;
+};
+
+/**
+ * Checks a value's JSON, at its current version, without changing anything; commitWrite makes the
+ * result the value to write. An Entity left out, null or "" is NO_ENTITY, other fields left out
+ * stay out. Throws SceneError, or what `source` throws.
+ */
+export function prepareWrite(
+  w: WorldData,
+  x: Valued,
+  json: unknown,
+  path: string,
+  source: WriteSource,
+): unknown {
+  if ("object" in x && x.object) {
+    if (!x.serialize) throw new SceneError(path, "has no JSON form, so it cannot be written");
+    return json === null ? undefined : x.serialize.load(json as JsonValue);
+  }
+  const value = decodeFields(
+    x.fields,
+    json,
+    path,
+    (v, at) => (v === null || v === "" ? NO_ENTITY : source.entity(v, at)),
+    (ref, at, kind) => prepareAsset(w, ref, at, kind, source.inlineAssets),
+  );
+  for (const [name, field] of Object.entries(x.fields)) {
+    if (!(name in value) && refersToEntities(field)) value[name] = noEntities(field);
+  }
+  return value;
+}
+
+/** The value to write for a prepared one: its Assets loaded. */
+export function commitWrite(w: WorldData, x: Valued, prepared: unknown): unknown {
+  if ("object" in x && x.object) return prepared;
+  const out: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(prepared as Record<string, unknown>)) {
+    out[name] = mapLeaves(x.fields[name] as Field<unknown>, v, (f, leaf) =>
+      f.asset !== undefined ? commitAsset(w, leaf as PreparedAsset) : leaf,
+    );
+  }
+  return out;
+}
+
+/**
+ * Fails unless `parent` and what is above it are outside every Scene Instance and above `child`
+ * only once. `safe`, when given, holds what is known to be so, and gains what this walk finds.
+ */
+function checkAncestors(
+  child: Optional<number>,
+  parent: number,
+  parentOf: (n: number) => Optional<number>,
+  instance: (n: number) => boolean,
+  path: string,
+  safe?: Set<number>,
+): void {
+  const walked = new Set<number>();
+  for (let a: Optional<number> = parent; a !== undefined && !safe?.has(a); a = parentOf(a)) {
+    if (a === child) throw new SceneError(path, "is the Entity itself or its descendant");
+    if (instance(a)) throw new SceneError(path, "is a Scene Instance or was made by one");
+    // A cycle `child` is not in; the Entities in it fail.
+    if (walked.has(a)) return;
+    walked.add(a);
+  }
+  for (const a of walked) safe?.add(a);
+}
+
+/** The parent of a live Entity, undefined for a root. */
+const parentIn = (w: WorldData, e: Entity): Optional<Entity> => w.get(e, ChildOf)?.parent;
+
+/**
+ * Fails unless `e`, or a new Entity, may go under `parent`, or among the roots without one. A
+ * Scene Instance's subtree is its Scene's: spawning it again would undo the move.
+ */
+export function checkMove(
+  w: WorldData,
+  e: Optional<Entity>,
+  parent: Optional<Entity>,
+  entityPath: string,
+  parentPath: string,
+): void {
+  if (parent === NO_ENTITY) throw new SceneError(parentPath, "must name the parent");
+  if (parent !== undefined) resolveEntity(w, parent, parentPath);
+  for (let a = e === undefined ? e : parentIn(w, e); a !== undefined; a = parentIn(w, a)) {
+    if (isSceneInstance(w, a)) {
+      throw new SceneError(entityPath, "was made by a Scene Instance, whose Scene places it");
+    }
+  }
+  if (parent === undefined) return;
+  checkAncestors(
+    e,
+    parent,
+    (a) => parentIn(w, a),
+    (a) => isSceneInstance(w, a),
+    parentPath,
+  );
+}
+
+/** checkMove for the ChildOf among the values to write to `e`, or to a new Entity, if one moves it. */
+export function checkChildOf(
+  w: WorldData,
+  e: Optional<Entity>,
+  writes: Iterable<readonly [AnyComponent, unknown]>,
+  entityPath: string,
+  componentsPath: string,
+): void {
+  for (const [c, value] of writes) {
+    if (c !== ChildOf) continue;
+    const { parent } = value as ChildOf;
+    if (e !== undefined && parentIn(w, e) === parent && w.alive(parent)) continue;
+    checkMove(w, e, parent, entityPath, `${componentsPath}.${ChildOf.id}.parent`);
+  }
+}
+
+/**
+ * checkMove for Entities to spawn together, whose ChildOfs name each other by position;
+ * `pathOf(i)` is where Entity `i`'s parent is written.
+ */
+export function checkTree(
+  parents: readonly Optional<number>[],
+  instance: (i: number) => boolean,
+  pathOf: (i: number) => string,
+): void {
+  const orphan = parents.indexOf(NO_ENTITY);
+  if (orphan >= 0) throw new SceneError(pathOf(orphan), "must name the parent");
+  const safe = new Set<number>();
+  parents.forEach((parent, i) => {
+    if (parent === undefined) return;
+    checkAncestors(i, parent, (n) => parents[n], instance, pathOf(i), safe);
+  });
+}

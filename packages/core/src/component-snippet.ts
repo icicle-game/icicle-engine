@@ -1,26 +1,25 @@
 import type { Optional } from "@icicle-engine/types";
-import {
-  type AnyComponent,
-  type Component,
-  ComponentKind,
-  type Entity,
-  type JsonValue,
-} from "./component.ts";
+import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
+import {
+  checkChildOf,
+  checkMove,
+  commitWrite,
+  prepareWrite,
+  resolveEntity,
+  type WriteSource,
+} from "./prepared-write.ts";
 import { IcicleError } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
 import { schema } from "./schema.ts";
 import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import {
-  commitFieldAssets,
+  asInvalidParams,
   coverage,
-  decodeFields,
-  fillOmittedEntities,
   isObject,
   migrated,
   NO_ENTITY,
-  prepareAsset,
   SceneError,
   SceneId,
   sceneIds,
@@ -29,13 +28,7 @@ import {
   versioned,
 } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
-import {
-  applyOps,
-  entityRef,
-  type PreparedInsertOp,
-  resolveEntity,
-  worldOp,
-} from "./world-methods.ts";
+import { type ApplyOp, applyOps, entityRef, worldOp } from "./world-methods.ts";
 
 const snippetFormat = "icicle.components@1";
 
@@ -129,14 +122,12 @@ const copyComponents = defineMethod({
   },
 });
 
-type PreparedEntry =
-  | { readonly kind: "pod"; readonly component: Component; readonly value: Record<string, unknown> }
-  | { readonly kind: "object"; readonly component: AnyComponent; readonly perTarget: unknown[] };
+/** A Component and its value for every target, or for an Object Component, for each. */
+type SnippetEntry = readonly [c: AnyComponent, values: readonly unknown[]];
 
 /**
- * Validates and prepares the snippet's Component values without touching the World or AssetStore.
- * Entity fields resolve here by Scene Id; Asset leaves stay prepared until all Components pass.
- * Throws SceneError at a path under `text`.
+ * Prepares the snippet's Component values without touching the World or AssetStore; Entity fields
+ * resolve here by Scene Id. Throws SceneError at a path under `text`.
  */
 function prepareSnippet(
   w: WorldData,
@@ -144,7 +135,7 @@ function prepareSnippet(
   names: Optional<readonly string[]>,
   targetCount: number,
   unresolved: string[],
-): PreparedEntry[] {
+): SnippetEntry[] {
   const found = versioned(
     doc.versions,
     "text.versions",
@@ -161,34 +152,23 @@ function prepareSnippet(
     if (!(id in given)) throw invalid(`components[${i}]`, "is not in the Component Snippet");
   });
   const live = sceneIds(w);
-  return [...new Set(ids)].sort().map((id): PreparedEntry => {
+  const source: WriteSource = {
+    inlineAssets: true,
+    entity(id, at) {
+      if (typeof id !== "string") throw new SceneError(at, "must be a Scene Id");
+      const t = live.get(id);
+      if (t === undefined) unresolved.push(at.slice("text.".length));
+      return t ?? NO_ENTITY;
+    },
+  };
+  return [...new Set(ids)].sort().map((id): SnippetEntry => {
     const [x, version] = found.get(id) as [AnyComponent, number];
     const path = `text.components.${id}`;
-    const json = migrated(x, version, given[id]) as JsonValue;
-    if (x.object) {
-      if (!x.serialize) throw new SceneError(path, "has no JSON form, so it cannot be written");
-      const { load } = x.serialize;
-      const perTarget = Array.from({ length: targetCount }, () =>
-        json === null ? undefined : load(json),
-      );
-      return { kind: "object", component: x, perTarget };
-    }
-    const value = decodeFields(
-      x.fields,
-      json,
-      path,
-      (v, at) => {
-        if (v === null || v === "") return NO_ENTITY;
-        if (typeof v !== "string") throw new SceneError(at, "must be a Scene Id");
-        const t = live.get(v);
-        if (t === undefined) unresolved.push(at.slice("text.".length));
-        return t ?? NO_ENTITY;
-      },
-      (ref, at, kind) => prepareAsset(w, ref, at, kind),
+    const json = migrated(x, version, given[id]);
+    const values = Array.from({ length: x.object ? targetCount : 1 }, () =>
+      prepareWrite(w, x, json, path, source),
     );
-    // A snippet names an Entity only by its Scene Id, so a field of Entities it leaves out has none.
-    fillOmittedEntities(x.fields, value);
-    return { kind: "pod", component: x, value };
+    return [x, values];
   });
 }
 
@@ -220,30 +200,34 @@ const pasteComponents = defineMethod({
     if (!isObject(doc)) throw invalid("text", "is not a Component Snippet");
     if (doc.format !== snippetFormat) throw invalid("text.format", `must be "${snippetFormat}"`);
     const unresolved: string[] = [];
-    let prepared: PreparedEntry[];
-    try {
-      prepared = prepareSnippet(w, doc, names, targets.length, unresolved);
-    } catch (e) {
-      if (e instanceof SceneError) throw e.toInvalidParams();
-      throw e;
-    }
-    const committed = prepared.map((entry) =>
-      entry.kind === "object"
-        ? entry
-        : {
-            kind: "pod" as const,
-            component: entry.component,
-            value: commitFieldAssets(w, entry.component.fields, entry.value),
-          },
-    );
-    const ops: PreparedInsertOp[] = targets.map((entity, t) => ({
-      op: "insert_prepared",
-      entity,
-      entries: committed.map((entry) => [
-        entry.component,
-        entry.kind === "object" ? entry.perTarget[t] : entry.value,
-      ]),
-    }));
+    const { entries, toRoot } = asInvalidParams(() => {
+      const all = prepareSnippet(w, doc, names, targets.length, unresolved);
+      const parent = (all.find(([c]) => c === ChildOf)?.[1][0] as Optional<ChildOf>)?.parent;
+      // A ChildOf that names no Entity leaves each target without a parent.
+      const toRoot = parent === NO_ENTITY;
+      const entries = all.filter(([c]) => c !== ChildOf || !toRoot);
+      targets.forEach((e, t) => {
+        const at = `entities[${t}]`;
+        if (toRoot) checkMove(w, e, undefined, at, "text");
+        else if (parent !== undefined) {
+          checkChildOf(w, e, [[ChildOf, { parent }]], at, "text.components");
+        }
+      });
+      return {
+        toRoot,
+        entries: entries.map(
+          ([c, values]): SnippetEntry => [c, values.map((v) => commitWrite(w, c, v))],
+        ),
+      };
+    });
+    const ops = targets.flatMap((entity, t): ApplyOp[] => [
+      {
+        op: "insert_prepared",
+        entity,
+        entries: entries.map(([c, values]) => [c, values[c.object ? t : 0]]),
+      },
+      ...(toRoot ? [{ op: "remove" as const, entity, components: [ChildOf.id] }] : []),
+    ]);
     const { inverse, cursor } = applyOps(w, ops, () => "text");
     return { inverse, cursor, unresolved };
   },

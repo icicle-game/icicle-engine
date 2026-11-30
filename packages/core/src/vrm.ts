@@ -31,6 +31,7 @@ import {
   previews,
   repose,
 } from "./pose-preview-state.ts";
+import { resolveEntity } from "./prepared-write.ts";
 import { type ExpressionState, IcicleError, type JsonObject } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import { readyInstance, spawnSceneInstances } from "./scene-instance.ts";
@@ -53,7 +54,7 @@ import {
   Transform,
 } from "./transform.ts";
 import type { World } from "./world.ts";
-import { entityRef, resolveEntity } from "./world-methods.ts";
+import { entityRef } from "./world-methods.ts";
 
 /** The preset Expressions, in the order of the VRM 1.0 schema; they take the first Expression indices. */
 const PRESETS = [

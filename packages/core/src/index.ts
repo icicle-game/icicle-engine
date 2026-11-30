@@ -237,6 +237,7 @@ export {
   type TaskWorker,
   type WindowTextures,
 } from "./plugin.ts";
+export { resolveEntity } from "./prepared-write.ts";
 export {
   noProjectManifestHint,
   parseProjectManifest,
@@ -478,4 +479,4 @@ export {
   type World,
   type WorldOptions,
 } from "./world.ts";
-export { entityRef, resolveEntity } from "./world-methods.ts";
+export { entityRef } from "./world-methods.ts";

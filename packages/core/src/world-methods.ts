@@ -6,7 +6,6 @@ import {
   ComponentKind,
   type Entity,
   type Field,
-  type Fields,
   type JsonObject,
   type JsonValue,
 } from "./component.ts";
@@ -15,6 +14,14 @@ import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import { MessageKind } from "./message.ts";
 import type { HostFiles } from "./plugin.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
+import {
+  checkChildOf,
+  checkMove,
+  commitWrite,
+  prepareWrite,
+  protocolSource,
+  resolveEntity,
+} from "./prepared-write.ts";
 import {
   type Applied,
   type ComponentValues,
@@ -32,15 +39,11 @@ import { Time } from "./time.ts";
 import { parseDocument, TomlValueError } from "./toml.ts";
 import { globalMatrix, Transform, transformUnder } from "./transform.ts";
 import {
+  asInvalidParams,
   buildSubtreeSpawnOps,
   collectSubtree,
-  commitFieldAssets,
-  decodeFields,
   encodeValue,
   isObject,
-  isSceneInstance,
-  NO_ENTITY,
-  prepareAsset,
   restorable,
   SceneError,
   SceneId,
@@ -56,24 +59,6 @@ const describe = (w: WorldData, e: Entity): EntityInfo => {
   const sceneId = sceneIdOf(w, e);
   return sceneId === undefined ? { entity: e } : { entity: e, sceneId };
 };
-
-/** The live Entity a number or Scene Id names. */
-export function resolveEntity(w: World, ref: EntityRef, path: string): Entity {
-  if (typeof ref === "number") {
-    if (w.alive(ref)) return ref;
-    throw new IcicleError("icicle.no_entity", `Entity ${ref} is not alive.`, {
-      path,
-      hint: "Entity numbers hold for one run and die with their Entity; refer to Entities by Scene Id.",
-    });
-  }
-  const ids = sceneIds(w);
-  const found = ids.get(ref);
-  if (found !== undefined) return found;
-  throw new IcicleError("icicle.no_entity", `No Entity has Scene Id "${ref}".`, {
-    path,
-    candidates: closest(ref, [...ids.keys()]),
-  });
-}
 
 /** The registered value of a kind by name; fails with icicle.unknown_name and close names. */
 function named<T extends { readonly id: string }, V extends Verb>(
@@ -98,37 +83,8 @@ const componentNamed = (w: WorldData, name: string, path: string): AnyComponent 
 const resourceNamed = (w: WorldData, name: string, path: string): AnyResource =>
   named(w, ResourceKind, "Resource", name, path);
 
-/** Something with a value of its own: a Component or a Resource. */
-type Valued = AnyComponent | AnyResource;
-
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
-
-/**
- * Checks the fields a POD value's JSON gives; `target` resolves each Entity given by EntityRef,
- * and each Asset reference string loads to its Asset Handle once all fields pass validation.
- */
-function decodeJson(
-  w: WorldData,
-  fields: Fields,
-  json: JsonValue,
-  path: string,
-  target: (ref: EntityRef, path: string) => Entity,
-): Record<string, unknown> {
-  try {
-    const prepared = decodeFields(
-      fields,
-      json,
-      path,
-      (v, at) => (v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at)),
-      (ref, at, kind) => prepareAsset(w, ref, at, kind, false),
-    );
-    return commitFieldAssets(w, fields, prepared);
-  } catch (e) {
-    if (!(e instanceof SceneError)) throw e;
-    throw e.toInvalidParams();
-  }
-}
 
 /** Whether two values of a field are stored as the same words. */
 function sameValue(field: Field<unknown>, a: unknown, b: unknown): boolean {
@@ -212,7 +168,7 @@ function worldMatrixOf(w: World, e: Optional<Entity>): Optional<number[]> {
   return chain.reduceRight<Optional<number[]>>((m, t) => globalMatrix(t, m), undefined);
 }
 
-/** A pre-validated, pre-decoded insert op used to write prepared Component values without re-decoding. */
+/** An insert of Component values already prepared, checked and committed. */
 export interface PreparedInsertOp {
   readonly op: "insert_prepared";
   readonly entity: Entity;
@@ -226,12 +182,14 @@ type Inverse = (base: number) => WorldOp[];
 
 /**
  * Runs a batch of ops in order, rolling back all writes if any op throws.
- * `pathOf(i)` is where op `i` sits in the params, for errors.
+ * `pathOf(i)` is where op `i` sits in the params, for errors. A `rollback` puts Entities back where
+ * they were, also where only a Scene Instance may put them.
  */
 function applyBatch(
   w: WorldData,
   ops: readonly ApplyOp[],
   pathOf: (i: number) => string,
+  rollback = false,
 ): Omit<Applied, "cursor"> {
   /** The Entity each spawn op of this batch spawned, by op index. */
   const spawned: Entity[] = [];
@@ -247,13 +205,7 @@ function applyBatch(
       { path },
     );
   };
-  /** Whether a Scene Instance made `e`: one is an ancestor of it. */
-  const madeByInstance = (e: Entity): boolean => {
-    for (let a = w.get(e, ChildOf)?.parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
-      if (isSceneInstance(w, a)) return true;
-    }
-    return false;
-  };
+  const source = protocolSource(target);
   /** How an inverse refers to an Entity: by Scene Id when it has one. */
   const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
   /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
@@ -277,8 +229,8 @@ function applyBatch(
       });
   };
 
-  /** Checks the JSON of one value and returns the value to write. */
-  const decode = (c: Valued, json: JsonValue, path: string): unknown => {
+  /** Checks the JSON of one value and prepares it. */
+  const prepare = (c: AnyComponent | AnyResource, json: JsonValue, path: string): unknown => {
     if (c === SceneId) {
       if (typeof json !== "string" || !sceneIdPattern.test(json)) {
         throw invalid(path, "must be a Scene Id of [A-Za-z0-9_.:/-]");
@@ -293,25 +245,37 @@ function applyBatch(
       }
       return json;
     }
-    if (c.object) {
-      if (!c.serialize) throw invalid(path, "has no JSON form, so it cannot be written");
-      return json === null ? undefined : c.serialize.load(json);
-    }
-    return decodeJson(w, c.fields, json, path, target);
+    return prepareWrite(w, c, json, path, source);
   };
   /** Whether a value holds the fields `want` gives, or for an Object value, equals it. */
-  const holds = (c: Valued, value: unknown, want: JsonValue, path: string): boolean =>
-    c.object
-      ? JSON.stringify(encodeValue(w, c, value, ref)) === JSON.stringify(want)
-      : Object.entries(decodeJson(w, c.fields, want, path, target)).every(([name, v]) =>
-          sameValue(c.fields[name] as Field<unknown>, v, (value as Record<string, unknown>)[name]),
-        );
-  const decodeAll = (values: ComponentValues, path: string): [AnyComponent, unknown][] =>
+  const holds = (
+    c: AnyComponent | AnyResource,
+    value: unknown,
+    want: JsonValue,
+    path: string,
+  ): boolean => {
+    if (c.object) return JSON.stringify(encodeValue(w, c, value, ref)) === JSON.stringify(want);
+    const given = commitWrite(w, c, prepareWrite(w, c, want, path, source));
+    const of = (v: unknown, name: string) => (v as Record<string, unknown>)[name];
+    return Object.keys(want as JsonObject).every((name) =>
+      sameValue(c.fields[name] as Field<unknown>, of(given, name), of(value, name)),
+    );
+  };
+  const prepareAll = (values: ComponentValues, path: string): [AnyComponent, unknown][] =>
     Object.entries(values).map(([name, json]) => {
       const at = join(path, name);
       const c = componentNamed(w, name, at);
-      return [c, decode(c, json, at)];
+      return [c, prepare(c, json, at)];
     });
+  /** The values to write to `e`, or to a new Entity, once they all and their ChildOf are checked. */
+  const commitAll = (
+    e: Optional<Entity>,
+    prepared: readonly (readonly [AnyComponent, unknown])[],
+    path: string,
+  ): [AnyComponent, unknown][] => {
+    if (!rollback) checkChildOf(w, e, prepared, join(path, "entity"), join(path, "components"));
+    return prepared.map(([c, value]) => [c, commitWrite(w, c, value)]);
+  };
 
   /** Fails with icicle.conflict unless the Entity's Components hold what `expect` says. */
   const expectValues = (e: Entity, expect: ComponentValues, path: string): void => {
@@ -348,10 +312,20 @@ function applyBatch(
   const results: Nullable<EntityInfo>[] = [];
   const inverses: Inverse[] = [];
 
+  /** Runs `run`, and takes back what it wrote if it throws. */
+  const orElse = <T>(run: () => T, takeBack: () => void): T => {
+    try {
+      return run();
+    } catch (e) {
+      takeBack();
+      throw e;
+    }
+  };
+
   /**
    * Runs `write` on the Entity; its inverse removes the Components the write added and
-   * restores the old values of those it changed or removed. If `write` throws partway through,
-   * records the inverse of partial changes so batch rollback restores `e`.
+   * restores the old values of those it changed or removed. If the write or putting its inverse
+   * together throws, the Entity is as it was.
    */
   const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
     const before = snapshot(w, e);
@@ -391,13 +365,17 @@ function applyBatch(
         return ops;
       });
     };
-    try {
-      write();
-    } catch (err) {
-      inverses.push(buildInverse());
-      throw err;
-    }
-    return [describe(w, e), buildInverse()];
+    return orElse(
+      () => {
+        write();
+        return [describe(w, e), buildInverse()];
+      },
+      () => {
+        for (const c of snapshot(w, e).keys()) if (!before.has(c)) w.remove(e, c);
+        for (const [c, old] of before) insert(e, c, old);
+        w.reorder(e, next);
+      },
+    );
   };
 
   /** Applies op `i`; returns its result and its inverse as a function of where that inverse starts in a batch. */
@@ -408,16 +386,18 @@ function applyBatch(
     }
     switch (op.op) {
       case "spawn": {
-        const inits = decodeAll(op.components, join(path, "components"));
+        const prepared = prepareAll(op.components, join(path, "components"));
         if (op.sceneId !== undefined) {
-          inits.push([SceneId, decode(SceneId, op.sceneId, join(path, "sceneId"))]);
+          prepared.push([SceneId, prepare(SceneId, op.sceneId, join(path, "sceneId"))]);
         }
-        const e = w.spawn(...(inits as never[]));
+        const e = w.spawn(...(commitAll(undefined, prepared, path) as never[]));
         spawned[i] = e;
         const after = snapshot(w, e);
-        const inverse = deferred((to) => [
-          { op: "despawn", entity: to(e), expect: encodeState(after, to) },
-        ]);
+        const inverse = orElse(
+          () =>
+            deferred((to) => [{ op: "despawn", entity: to(e), expect: encodeState(after, to) }]),
+          () => w.despawn(e),
+        );
         return [describe(w, e), inverse];
       }
       case "despawn": {
@@ -443,7 +423,7 @@ function applyBatch(
       }
       case "insert": {
         const e = target(op.entity, join(path, "entity"));
-        const inits = decodeAll(op.components, join(path, "components"));
+        const inits = commitAll(e, prepareAll(op.components, join(path, "components")), path);
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
         });
@@ -466,6 +446,9 @@ function applyBatch(
             throw invalid(at, `is required by "${by.id}", which stays on Entity ${e}`);
           }
         }
+        if (!rollback && gone.includes(ChildOf)) {
+          checkMove(w, e, undefined, join(path, "entity"), "");
+        }
         return change(e, () => {
           for (const c of gone) w.remove(e, c);
         });
@@ -473,13 +456,14 @@ function applyBatch(
       case "mutate": {
         const e = target(op.entity, join(path, "entity"));
         const [archetype] = w.locate(e);
-        const inits = Object.entries(op.components).map(([name, patch]) => {
+        const prepared = Object.entries(op.components).map(([name, patch]) => {
           const at = join(join(path, "components"), name);
           const c = componentNamed(w, name, at);
           if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
           const current = encodeValue(w, c, w.get(e, c as never), (x) => x);
-          return [c, decode(c, mergePatch(current, patch, at), at)] as const;
+          return [c, prepare(c, mergePatch(current, patch, at), at)] as const;
         });
+        const inits = commitAll(e, prepared, path);
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
         });
@@ -487,20 +471,7 @@ function applyBatch(
       case "reparent": {
         const e = target(op.entity, join(path, "entity"));
         const parent = op.parent === null ? undefined : target(op.parent, join(path, "parent"));
-        // A Scene Instance's subtree is its Scene's: spawning it again would undo the move.
-        if (madeByInstance(e)) {
-          throw invalid(
-            join(path, "entity"),
-            "was made by a Scene Instance, whose Scene places it",
-          );
-        }
-        if (parent !== undefined && (isSceneInstance(w, parent) || madeByInstance(parent))) {
-          throw invalid(join(path, "parent"), "is a Scene Instance or was made by one");
-        }
-        for (let a = parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
-          if (a === e)
-            throw invalid(join(path, "parent"), "is the Entity itself or its descendant");
-        }
+        if (!rollback) checkMove(w, e, parent, join(path, "entity"), join(path, "parent"));
         const before = op.before == null ? undefined : target(op.before, join(path, "before"));
         if (before === e) throw invalid(join(path, "before"), "is the Entity itself");
         if (before !== undefined && w.get(before, ChildOf)?.parent !== parent) {
@@ -560,16 +531,21 @@ function applyBatch(
             },
           );
         }
-        w.insertResource(r as never, decode(r, op.value, join(path, "value")) as never);
+        const value = commitWrite(w, r, prepare(r, op.value, join(path, "value")));
+        w.insertResource(r as never, value as never);
         const is = w.resource(r as never);
-        const inverse = deferred((to) => [
-          {
-            op: "set_resource",
-            resource: r.id,
-            value: encodeValue(w, r, was, to),
-            expect: encodeValue(w, r, is, to),
-          },
-        ]);
+        const inverse = orElse(
+          () =>
+            deferred((to) => [
+              {
+                op: "set_resource",
+                resource: r.id,
+                value: encodeValue(w, r, was, to),
+                expect: encodeValue(w, r, is, to),
+              },
+            ]),
+          () => w.insertResource(r as never, was as never),
+        );
         return [null, inverse];
       }
     }
@@ -583,13 +559,13 @@ function applyBatch(
   };
   try {
     ops.forEach((op, i) => {
-      const [result, inverse] = applyOne(op, i);
+      const [result, inverse] = asInvalidParams(() => applyOne(op, i));
       results.push(result);
       inverses.push(inverse);
     });
   } catch (e) {
     // Undo the ops that went in, so a failed batch leaves the World as it was.
-    applyBatch(w, undo(), () => "");
+    applyBatch(w, undo(), () => "", true);
     throw e;
   }
   return { results, inverse: undo() };
@@ -887,7 +863,7 @@ const worldGetResources = defineMethod({
 
 const worldInsertResources = defineMethod({
   id: "world.insert_resources",
-  summary: "Sets Resource values; omitted fields are zero.",
+  summary: "Sets Resource values; omitted fields are zero, and omitted Entities none.",
   effect: "write",
   params: schema.object({ resources: values }),
   result: schema.object(applied),
@@ -902,16 +878,19 @@ const worldInsertResources = defineMethod({
 
 const worldWriteMessages = defineMethod({
   id: "world.write_messages",
-  summary: "Writes Messages that Systems read in the next Step; omitted fields are zero.",
+  summary:
+    "Writes Messages that Systems read in the next Step; omitted fields are zero, and omitted Entities none.",
   effect: "write",
   params: schema.object({ message: schema.string(), values: schema.array(values) }),
   result: schema.null(),
   handle(params, app) {
     const w = app.world as WorldData;
     const m = named(w, MessageKind, "Message", params.message, "message");
-    const target = (ref: EntityRef, path: string) => resolveEntity(w, ref, path);
-    const all = params.values.map((v, i) => decodeJson(w, m.fields, v, `values[${i}]`, target));
-    for (const value of all) w.messages.write(m, value);
+    const source = protocolSource((id, path) => resolveEntity(w, id, path));
+    const all = asInvalidParams(() =>
+      params.values.map((v, i) => prepareWrite(w, m, v, `values[${i}]`, source)),
+    );
+    for (const value of all) w.messages.write(m, commitWrite(w, m, value) as never);
     return null;
   },
 });
@@ -1075,14 +1054,9 @@ export const sceneMethods: readonly DefinedMethod[] = [
       const w = app.world as WorldData;
       // Writes between Steps count as one System run, so change detection sees them.
       w.tick = (w.tick + 1) >>> 0;
-      try {
-        const entities = loadScene(w, scene, mode);
-        restoreInvalidPreview(w);
-        return { entities };
-      } catch (e) {
-        if (!(e instanceof SceneError)) throw e;
-        throw e.toInvalidParams("scene");
-      }
+      const entities = asInvalidParams(() => loadScene(w, scene, mode), "scene");
+      restoreInvalidPreview(w);
+      return { entities };
     },
   }),
 ] as never;
