@@ -1,6 +1,6 @@
 # ECS 的核心是 C++：Chunk、Commands 回放与 Transform 传播编成一个 WASM，System 仍是 TypeScript
 
-ADR-0072 拒绝过把 Page 放进 `WebAssembly.Memory`。对照 Flecs 实测之后推翻它：结构变更与 Transform 传播的内核在 C++ 里快 4–10 倍，接进引擎后整帧比全 TypeScript 的实现快 1.8–8.5 倍（见 Consequences），而 ADR-0007、ADR-0011 的契约（Page、Chunk、迭代顺序、Commands 的顺序、World Hash）一条都不用改。
+ADR-0072 拒绝过把 Page 放进 `WebAssembly.Memory`。对照 Flecs 实测之后推翻它：结构变更与 Transform 传播的内核在 C++ 里快 4–10 倍，接进引擎后整帧比全 TypeScript 的实现快 1.7–8.5 倍（见 Consequences），而 ADR-0007、ADR-0011 的契约（Page、Chunk、迭代顺序、Commands 的顺序、World Hash）一条都不用改。
 
 **C++ 只换核心。** `packages/core/native/ecs.cpp` 里是：Chunk 的分配与回收、Commands 的回放、Transform 的传播。System、Query、调度、Executor、Message、Resource 仍是 TypeScript，Game 的写法不变。没有第二份 TypeScript 实现；旧实现在随机改动下的摘要固定在 `ecs-random.test.ts` 里作对照。`placeSubtree` 按调用者的 Query 过滤，仍是 TypeScript。
 
@@ -23,7 +23,7 @@ ADR-0072 拒绝过把 Page 放进 `WebAssembly.Memory`。对照 Flecs 实测之�
 
 ## Consequences
 
-- 对 5102003a（全 TypeScript），Node、14 核、机器有负载、5 次中位数：单线程 1.8–6.5 倍，8 线程 2.0–8.5 倍，14 线程 1.8–7.3 倍。10 万层级单线程 10.1 ms 变 1.8 ms，8 线程 3.5 ms 变 0.48 ms，与 Flecs 相当；增删实体、组合很多时单线程仍比 Flecs 慢 1.7–9 倍。数据与程序在 `research/ecs-cpp-core` 分支。
+- 对 5102003a（全 TypeScript），Node、14 核、机器有负载、5 次中位数：单线程 1.9–5.4 倍，8 线程 2.0–8.5 倍，14 线程 1.7–7.0 倍。10 万层级单线程 9.5 ms 变 1.8 ms，8 线程 3.2 ms 变 0.45 ms，与 Flecs 相当；增删实体、组合很多时单线程仍比 Flecs 慢 1.3–10 倍。批量生成带跟踪 Component 或 `ChildOf` 的 Entity 快约 2.5 倍，带 Object Component 的慢约 20%。数据与程序在 `research/ecs-cpp-core` 分支。
 - 上限：Page 一共 4 GiB、65 536 个 Archetype、2¹⁸ 个 Chunk（一个不到 2 GiB），层级里有后续同级的祖先 8 万多层；用尽时抛出 RangeError。那一次 spawn、insert、remove、despawn 什么都不改；回放中途用尽的话，之前的 Commands 已经生效，之后的丢掉。
 - 每个 World 预留 4 GiB 的地址空间（V8 里 8 GiB，不占内存）。一个进程里同时活着的 World 因此有限：Chromium 约 124 个，Firefox 近千，Node 一万五，WebKit 15 个以后每个的上限减半。用完的 App 要 dispose。
 - 所有列、Resource 的视图都是共享内存，Single-Thread Executor 也是：`TextDecoder.decode`、`getRandomValues`、`Blob`、`ImageData` 不收，要先复制；`postMessage` 在没有隔离的页面里失败，在隔离的页面里是共享而不是复制。
