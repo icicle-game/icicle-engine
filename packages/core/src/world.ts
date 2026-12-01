@@ -364,14 +364,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const { memory } = options;
     let buffer: ArrayBufferLike;
     let base = 0;
-    if (memory) {
-      base = heap;
-      heap = roundUp(16, heap + bytes);
-      const missing = heap - memory.buffer.byteLength;
-      if (missing > 0) memory.grow(Math.ceil(missing / 65536));
-      // Growing leaves the buffers handed out before as they are.
-      buffer = memory.buffer as ArrayBufferLike;
-    } else buffer = options.shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
+    if (memory) [buffer, base] = reserve(memory, bytes);
+    else buffer = options.shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
     const page = {
       index: pages.length,
       buffer,
@@ -384,6 +378,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return page;
   };
   let heap = HEAP;
+  /** Zeroed bytes for good, and where they are. */
+  const reserve = (memory: WebAssembly.Memory, bytes: number): [ArrayBufferLike, number] => {
+    const base = heap;
+    heap = roundUp(16, heap + bytes);
+    const missing = heap - memory.buffer.byteLength;
+    // Growing leaves the buffers handed out before as they are.
+    if (missing > 0) memory.grow(Math.ceil(missing / 65536));
+    return [memory.buffer as ArrayBufferLike, base];
+  };
   /** What native/ecs.cpp finds its way by; each grows by moving, as no thread runs it meanwhile. */
   const table = (words: number) => {
     let room = 0;
@@ -393,13 +396,18 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       at(i: number, header: number): Uint32Array {
         if (i >= room) {
           room = Math.max(64, room * 2, i + 1);
-          const { buffer, base } = newPage(room * words * 4, room * words * 4);
+          const [buffer, base] = reserve(options.memory as WebAssembly.Memory, room * words * 4);
           const grown = new Uint32Array(buffer, base, room * words);
           grown.set(view);
           view = grown;
           new Uint32Array(buffer, HEADER, H.words)[header] = base;
         }
         return view.subarray(i * words, i * words + words);
+      },
+      /** Word `k` of entry `i`, which there is. */
+      get: (i: number, k: number): number => view[i * words + k] as number,
+      set(i: number, k: number, value: number): void {
+        view[i * words + k] = value;
       },
     };
   };
@@ -412,7 +420,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     : new Uint32Array(H.words);
   /** Words of memory for native/ecs.cpp, and their address; kept for good. */
   const wordsFor = (n: number): [Uint32Array, number] => {
-    const { buffer, base } = newPage(n * 4, n * 4);
+    const [buffer, base] = reserve(options.memory as WebAssembly.Memory, n * 4);
     return [new Uint32Array(buffer, base, n), base];
   };
   // shortcut: only a returned Chunk of the same byte size is reused; coalesce free space if Pages fragment.
@@ -642,10 +650,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
 
   /** Tells native/ecs.cpp which Chunk is an Archetype's last. */
   const noteTail = (archetype: ArchetypeData): void => {
-    archetypeTable.at(archetype.id, 4)[9] = (archetype.chunks.at(-1)?.id ?? -1) + 1;
+    archetypeTable.set(archetype.id, 9, (archetype.chunks.at(-1)?.id ?? -1) + 1);
   };
   const noteLength = (chunk: ChunkData): void => {
-    if (options.memory) chunkWords.at(chunk.id, 3)[1] = chunk.length;
+    if (options.memory) chunkWords.set(chunk.id, 1, chunk.length);
   };
   const newChunk = (archetype: ArchetypeData): ChunkData => {
     const spare = takeSpare(archetype);
@@ -1083,13 +1091,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     }
   };
 
+  const dense = [...infos.values()];
   /** Where Commands are while native/ecs.cpp replays them, and the real Entities of temporary ones. */
   let code: [Uint32Array, number] = [new Uint32Array(), 0];
   let reals: [Uint32Array, number] = [new Uint32Array(), 0];
   let dirty: [Uint32Array, number] = [new Uint32Array(), 0];
   const replayWords = ({ words, used, side, spawned }: WordBuffer): void => {
     const kernels = world.kernels as Kernels;
-    const dense = [...infos.values()];
     if (code[0].length < used) code = wordsFor(used * 2);
     code[0].set(words.u32.subarray(0, used));
     if (reals[0].length < spawned * 2) reals = wordsFor(spawned * 4);
@@ -1152,10 +1160,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       revision++;
       for (let i = st[H.dirtyCount] as number; i > 0; i--) {
         const archetype = archetypes[dirty[0][i - 1] as number] as ArchetypeData;
-        archetypeTable.at(archetype.id, 4)[10] = 0;
+        archetypeTable.set(archetype.id, 10, 0);
         archetype.changed = ++structure;
         const tail = archetype.chunks.at(-1);
-        if (tail) tail.length = chunkWords.at(tail.id, 3)[1] as number;
+        if (tail) tail.length = chunkWords.get(tail.id, 1);
       }
       st[H.dirtyCount] = 0;
       if (status === DONE) break;
@@ -1453,9 +1461,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     replay: (buffer: WordBuffer) => replayWords(buffer),
     kernels: undefined,
     threadMemory: () => {
-      const page = newPage(THREAD_BYTES, THREAD_BYTES);
-      structure++;
-      return page.base;
+      return reserve(options.memory as WebAssembly.Memory, THREAD_BYTES)[1];
     },
   } as WorldData;
   if (options.memory) {
@@ -1465,8 +1471,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       strides[i.dense] = i.stride + (i.c.track || i.c.object ? HAS : 0);
     }
     st[H.strides] = at;
-    st[H.lists] = wordsFor(1024 * 32)[1];
-    st[H.transitions] = wordsFor(1024 * 8)[1];
+    st[H.lists] = wordsFor(2048 * 32)[1];
+    st[H.transitions] = wordsFor(4096 * 8)[1];
   }
   if (options.memory) world.kernels = createKernels(options.memory, world.threadMemory());
   return world;

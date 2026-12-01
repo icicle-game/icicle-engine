@@ -98,14 +98,23 @@ export const HEAP: number = 2 ** 16;
 export function pageMemory(): WebAssembly.Memory | undefined {
   if (typeof SharedArrayBuffer === "undefined" || typeof WebAssembly === "undefined") return;
   if ((globalThis as { ICICLE_NO_WASM?: boolean }).ICICLE_NO_WASM) return;
-  return new WebAssembly.Memory({ initial: 1, maximum: MAX_PAGES, shared: true });
+  // A Content Security Policy may forbid compiling, and memory may be short: then TypeScript does it all.
+  try {
+    compile();
+    return new WebAssembly.Memory({ initial: 1, maximum: MAX_PAGES, shared: true });
+  } catch {
+    return;
+  }
 }
 
 let compiled: WebAssembly.Module | undefined;
+function compile(): WebAssembly.Module {
+  compiled ??= new WebAssembly.Module(Uint8Array.from(atob(ecsWasm), (c) => c.charCodeAt(0)));
+  return compiled;
+}
 
 export function createKernels(memory: WebAssembly.Memory, thread: number): Kernels {
-  compiled ??= new WebAssembly.Module(Uint8Array.from(atob(ecsWasm), (c) => c.charCodeAt(0)));
-  const { exports } = new WebAssembly.Instance(compiled, { env: { memory } });
+  const { exports } = new WebAssembly.Instance(compile(), { env: { memory } });
   const stackPointer = exports.__stack_pointer as WebAssembly.Global;
   stackPointer.value = thread + CPP_BYTES;
   return {

@@ -162,7 +162,7 @@ class WordCommandsOf implements WordBuffer {
     this.world = world;
     this.words = from?.words ?? noWords;
     this.used = from?.used ?? 0;
-    this.side = [...(from?.side ?? [])];
+    this.side = from ? [...from.side] : [];
     this.spawned = from?.spawned ?? 0;
   }
   get records(): readonly CommandRecord[] {
@@ -170,7 +170,9 @@ class WordCommandsOf implements WordBuffer {
   }
   private room(n: number): void {
     if (this.used + n <= this.words.u32.length) return;
-    const grown = wordsOf(Math.max(64, (this.used + n) * 2));
+    const spare = this.used === 0 ? spareWords.pop() : undefined;
+    const grown =
+      spare && spare.u32.length >= n ? spare : wordsOf(Math.max(64, (this.used + n) * 2));
     grown.u32.set(this.words.u32.subarray(0, this.used));
     this.words = grown;
   }
@@ -232,7 +234,10 @@ class WordCommandsOf implements WordBuffer {
   }
   insert(e: Entity, ...init: never[]): void {
     const pair = init as unknown as Pair;
-    if (!this.plain(pair) || !Number.isSafeInteger(e)) return this.record(["insert", e, own(pair)]);
+    if (!this.plain(pair) || !Number.isSafeInteger(e)) {
+      this.record(["insert", e, own(pair)]);
+      return;
+    }
     const from = this.used;
     this.room(4);
     this.words.u32[this.used++] = INSERT;
@@ -243,7 +248,10 @@ class WordCommandsOf implements WordBuffer {
   }
   remove(e: Entity, c: AnyComponent): void {
     const info = this.world.infoFor(c);
-    if (!info || !Number.isSafeInteger(e)) return this.record(["remove", e, c]);
+    if (!info || !Number.isSafeInteger(e)) {
+      this.record(["remove", e, c]);
+      return;
+    }
     this.room(5);
     this.words.u32[this.used++] = REMOVE;
     this.words.u32[this.used++] = 5;
@@ -251,7 +259,10 @@ class WordCommandsOf implements WordBuffer {
     this.words.u32[this.used++] = info.dense;
   }
   despawn(e: Entity): void {
-    if (!Number.isSafeInteger(e)) return this.record(["despawn", e]);
+    if (!Number.isSafeInteger(e)) {
+      this.record(["despawn", e]);
+      return;
+    }
     this.room(4);
     this.words.u32[this.used++] = DESPAWN;
     this.words.u32[this.used++] = 4;
@@ -262,10 +273,17 @@ class WordCommandsOf implements WordBuffer {
     const { words, used, side, spawned } = this;
     this.used = this.spawned = 0;
     this.side = [];
+    this.words = noWords;
     this.world.replay({ words, used, side, spawned });
+    spareWordsTake(words);
   }
 }
 const noWords = wordsOf(0);
+/** The memory of buffers that were replayed, for the next: each Slice has one. */
+const spareWords: Words[] = [];
+export const spareWordsTake = (words: Words): void => {
+  if (spareWords.length < 1024 && words.u32.length <= 4096) spareWords.push(words);
+};
 
 export type WordCommands = CommandBuffer & WordBuffer;
 export const createWordCommands = (world: WorldData, from?: WordBuffer): WordCommands =>

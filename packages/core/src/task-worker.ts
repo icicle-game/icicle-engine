@@ -102,7 +102,11 @@ async function rebuild(
   }
   const world = createWorld(registry) as WorldData;
   if (init.memory && init.thread !== undefined) {
-    world.kernels = createKernels(init.memory, init.thread);
+    try {
+      world.kernels = createKernels(init.memory, init.thread);
+    } catch {
+      // Not allowed here: this Worker does it in TypeScript.
+    }
   }
   return {
     schedules,

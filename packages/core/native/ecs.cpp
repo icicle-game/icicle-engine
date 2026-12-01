@@ -213,9 +213,14 @@ static bool unplace(Header &h, u32 id, u32 chunk, u32 row, u32 tick) {
   return tail.length == 0;
 }
 static Transition *transitionOf(Header &h, u32 from, u32 key) {
-  Transition *t = &h.transitions[(from * 31 + key * 7) & 1023];
-  h.argument = reinterpret_cast<u32>(t);
-  return t->from == from + 1 && t->key == key ? t : 0;
+  const u32 hash = (from * 2654435761u ^ key * 2246822519u) >> 16;
+  for (u32 i = 0; i < 4; i++) {
+    Transition *t = &h.transitions[(hash + i) & 4095];
+    if (t->from == from + 1 && t->key == key) return t;
+    if (i == 0 || !t->from) h.argument = reinterpret_cast<u32>(t);
+    if (!t->from) break;
+  }
+  return 0;
 }
 
 // Replays the Commands in `code` from `h.position` on, up to the first that JavaScript has to help with.
@@ -235,12 +240,18 @@ static Transition *transitionOf(Header &h, u32 from, u32 key) {
         hash = (hash ^ id) * 16777619u;
         value += 1 + (*value & HAS ? h.strides[id] & ~HAS : 0);
       }
-      SpawnList &list = h.lists[(hash ^ hash >> 15) & 1023];
-      h.argument = reinterpret_cast<u32>(&list);
-      bool known = list.archetype && list.count == n;
-      for (u32 i = 0; known && i < n; i++) known = list.ids[i] == ids[i];
-      if (!known) return NEED_LIST;
-      const u32 id = list.archetype - 1;
+      hash ^= hash >> 15;
+      u32 found = 0;
+      for (u32 k = 0; k < 4 && !found; k++) {
+        const SpawnList &list = h.lists[(hash + k) & 2047];
+        if (k == 0 || !list.archetype) h.argument = reinterpret_cast<u32>(&list);
+        if (!list.archetype) break;
+        bool known = list.count == n;
+        for (u32 i = 0; known && i < n; i++) known = list.ids[i] == ids[i];
+        if (known) found = list.archetype;
+      }
+      if (!found) return NEED_LIST;
+      const u32 id = found - 1;
       Archetype &a = h.archetypes[id];
       if (a.slow) return SLOW;
       if (!roomIn(h, a)) return h.argument = id, NEED_CHUNK;
