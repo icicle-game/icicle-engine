@@ -816,9 +816,11 @@ test("ChildOf's last value is what counts, next to Tags and where Entity 0 is go
       [ChildOf, { parent: gone }],
     ],
   ];
-  // Twice, as the first of each list is replayed as it is learnt.
-  for (const list of [...lists, ...lists]) cmd.spawn(...list, [A, { x: 1 }]);
-  cmd.replay();
+  // One by one, as those after one that C++ leaves are left too.
+  for (const list of [...lists, ...lists]) {
+    cmd.spawn(...list, [A, { x: 1 }]);
+    cmd.replay();
+  }
   expect(w.children(parent).length).toBe(6);
   expect(w.roots()).toEqual([parent]);
   const { rows, linked } = known(w);
