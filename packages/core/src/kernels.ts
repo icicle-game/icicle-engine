@@ -3,20 +3,18 @@ import { ecsWasm } from "./ecs-wasm.ts";
 /** The functions of native/ecs.cpp over one World's Pages, on one thread. */
 export interface Kernels {
   readonly memory: WebAssembly.Memory;
+  /** Words of this thread's own for anything, and their address. */
+  readonly scratch: Uint32Array;
+  readonly scratchAt: number;
   /** The first byte of this thread's stack for traversals, and how many nodes deep it goes. */
   readonly stack: number;
   readonly depth: number;
-  propagate(
-    chunk: number,
-    archetype: number,
-    from: number,
-    to: number,
-    dirty: number,
-    tick: number,
-    movedRan: number,
-    movedLast: number,
-    reparentedRan: number,
-    reparentedLast: number,
+  /** Places the pieces from `at` on; how far it got. */
+  place(
+    pieces: number,
+    at: number,
+    count: number,
+    runs: number,
     stack: number,
     depth: number,
   ): number;
@@ -120,9 +118,10 @@ export const HAS: number = 2 ** 31;
 export const TEMPORARY = 0xffffffff;
 
 const MAX_PAGES = 2 ** 16;
-/** Bytes of each thread's own memory: 8 KiB for C++, the rest for traversals. */
+/** Bytes of each thread's own memory: 8 KiB for C++, as much for `scratch`, the rest for traversals. */
 export const THREAD_BYTES: number = 2 ** 16;
 const CPP_BYTES = 2 ** 13;
+const SCRATCH = 2 ** 11;
 /** Where native/ecs.cpp finds its tables, and the first byte after them. */
 export const HEADER: number = 1024;
 export const HEAP: number = 2 ** 16;
@@ -150,11 +149,15 @@ export function createKernels(memory: WebAssembly.Memory, thread: number): Kerne
   const { exports } = new WebAssembly.Instance(compile(), { env: { memory } });
   const stackPointer = exports.__stack_pointer as WebAssembly.Global;
   stackPointer.value = thread + CPP_BYTES;
+  const scratchAt = thread + CPP_BYTES;
+  const stack = scratchAt + SCRATCH * 4;
   return {
     memory,
-    stack: thread + CPP_BYTES,
-    depth: Math.floor((THREAD_BYTES - CPP_BYTES) / 12),
-    propagate: exports.propagate as Kernels["propagate"],
+    scratch: new Uint32Array(memory.buffer, scratchAt, SCRATCH),
+    scratchAt,
+    stack,
+    depth: Math.floor((THREAD_BYTES - CPP_BYTES - SCRATCH * 4) / 12),
+    place: exports.place as Kernels["place"],
     replay: exports.replay as Kernels["replay"],
     learnList: exports.learnList as Kernels["learnList"],
     addChunk: exports.addChunk as Kernels["addChunk"],

@@ -274,7 +274,9 @@ class Run implements SystemRun {
     const clock = recording && (!this.sliced || from < to) ? options.now : undefined;
     const startMs = clock?.();
     if (!this.sliced) this.system.run(this.params.values());
-    for (let i = from; i < to; i++) this.system.run(this.params.values(slices[i]));
+    const { system, params } = this;
+    if (system.runSlices && from < to) system.runSlices(params.values(), slices, from, to);
+    else for (let i = from; i < to; i++) system.run(params.values(slices[i]));
     if (clock && startMs !== undefined) this.recordSpan("app", startMs, clock());
   }
   recordSpan(thread: StepProfileSpan["thread"], startMs: number, endMs: number): void {

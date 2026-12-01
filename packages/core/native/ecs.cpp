@@ -202,8 +202,7 @@ static inline bool changed(u32 chunk, u32 tickAt, u32 ran, u32 lastRun) {
 // Places rows [from, to) of a Chunk of roots, if dirty, and the dirty nodes below them, marking what
 // it wrote with `tick`. Returns how many nodes below it placed, or -1 when `stack` is too short: then
 // it may be called again with a longer one.
-EXPORT("propagate")
-i32 propagate(u32 chunk, u32 archetype, u32 from, u32 to, u32 dirty, u32 tick, u32 movedRan, u32 movedLast,
+static i32 propagate(u32 chunk, u32 archetype, u32 from, u32 to, u32 dirty, u32 tick, u32 movedRan, u32 movedLast,
               u32 reparentedRan, u32 reparentedLast, u32 stackAt, u32 depthMax) {
   const Header &h = header();
   Visit *const stack = at_<Visit>(stackAt);
@@ -263,6 +262,56 @@ i32 propagate(u32 chunk, u32 archetype, u32 from, u32 to, u32 dirty, u32 tick, u
     }
   }
   return placed;
+}
+
+/** Rows [from, to) of a Chunk of an Archetype. */
+struct Piece {
+  u32 chunk, archetype, from, to;
+};
+struct Runs {
+  u32 tick;
+  u32 rootsRan, rootsLast, movedRan, movedLast, reparentedRan, reparentedLast;
+  u32 any;     // whether a child may be dirty
+  u32 placed;  // set when anything was
+};
+// Places the Pieces whose Chunks are of roots from `at` on, up to the first that JavaScript has to do:
+// one so deep that `stack` is too short, or of children, one of which has a parent that is no node.
+EXPORT("place")
+u32 placePieces(u32 piecesAt, u32 at, u32 n, u32 runsAt, u32 stack, u32 depthMax) {
+  const Header &h = header();
+  const Piece *pieces = at_<Piece>(piecesAt);
+  Runs &r = *at_<Runs>(runsAt);
+  for (; at < n; at++) {
+    const Piece &p = pieces[at];
+    const Archetype &a = h.archetypes[p.archetype];
+    if (p.from >= p.to) continue;
+    const u32 base = h.chunks[p.chunk].base;
+    if (a.childOf) {
+      if (!r.any) continue;
+      const u32 *parents = at_<u32>(base + a.childOf);
+      u32 i = p.from;
+      for (; i < p.to; i++) {
+        const u32 index = parents[i * 2];
+        if (index >= h.indices) break;
+        const Location &parent = h.locations[index >> h.shift][index & h.mask];
+        const Archetype &of = h.archetypes[parent.archetype];
+        if (parent.generation != parents[i * 2 + 1] || !of.transform || !of.global) break;
+      }
+      if (i < p.to) return at;
+      continue;
+    }
+    const u32 dirty = changed(base, a.transformTick, r.rootsRan, r.rootsLast);
+    if (!dirty && !r.any) continue;
+    if (dirty) {
+      u32 &mark = *at_<u32>(base + a.globalTick);
+      if (mark != r.tick) mark = r.tick;
+    }
+    const i32 placed = propagate(base, p.archetype, p.from, p.to, dirty, r.tick, r.movedRan, r.movedLast,
+                                 r.reparentedRan, r.reparentedLast, stack, depthMax);
+    if (placed < 0) return at;
+    if (dirty || placed > 0) r.placed = 1;
+  }
+  return n;
 }
 
 // ---- Chunks

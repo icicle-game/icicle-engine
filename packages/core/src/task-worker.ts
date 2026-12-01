@@ -193,7 +193,8 @@ function run(s: Served, m: RunMessage): void {
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
     if (times && now) times[0] = now();
     if (system.parallel === undefined) runOne();
-    for (let i = m.from; i < m.to; i++) runOne(slices[i]);
+    else if (system.runSlices) system.runSlices(params.values(), slices, m.from, m.to);
+    else for (let i = m.from; i < m.to; i++) runOne(slices[i]);
     if (s.world.kernels) {
       // All that the Slices recorded, in their order, goes with the first.
       const words: [number, number, EncodedRecord[]][] = [];

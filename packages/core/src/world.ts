@@ -508,6 +508,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   if (options.memory && !attached) {
     st[H.rows] = rows;
+    const transform = entries.find(({ value: c }) => c.id === "icicle.Transform")?.value;
+    if (transform && !transform.object) {
+      // What its default rotation and scale are stored with.
+      const { rotation, scale } = transform.fields;
+      st.set([rotation?.mask?.[3] ?? 0, ...(scale?.mask ?? [])], H.masks);
+    }
     st[H.pageBytes] = pageBytes;
     st[H.chunkLimit] = CHUNKS;
     st[H.chunks] = wordsFor(CHUNKS * CHUNK)[1];

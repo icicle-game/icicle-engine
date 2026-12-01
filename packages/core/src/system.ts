@@ -193,6 +193,8 @@ export interface System<P extends Params = Params> {
   readonly parallel?: string;
   /** How many row ranges per Chunk to give its sliced Query, one by default. */
   readonly slicePartitions?: number;
+  /** Does what `run` would for each of the Slices [from, to), one after another. */
+  runSlices?(params: ParamValues<P>, slices: readonly Slice[], from: number, to: number): void;
 }
 
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
