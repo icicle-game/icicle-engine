@@ -216,16 +216,15 @@ static inline void marked(u32 chunk, u32 tickAt, u32 tick) {
   if (mark != tick) mark = tick;
 }
 
-// Places the dirty nodes below row `row` of a Chunk, whose GlobalTransform is `parent`, all of them if
-// `below`. False when `stack` is too short.
-static inline bool placeBelow(const Header &h, Runs &r, f64 entity, const f32 *parent, u32 below, Visit *stack, u32 depthMax) {
+// Places the dirty nodes from `link` on, siblings and what is below, whose parent's GlobalTransform is
+// `parent`, all of them if `below`. False when `stack` is too short.
+static bool placeBelow(const Header &h, Runs &r, u32 link, const f32 *parent, u32 below, Visit *stack, u32 depthMax) {
   P<Location> *const locations = h.locations;
   Archetype *const archetypes = h.archetypes;
   Chunk *const chunks = h.chunks;
   const u32 shift = h.shift, mask = h.mask;
   const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
-  const u32 index = (u32)(uint64_t)entity;
-  u32 link = locations[index >> shift][index & mask].first, depth = 0;
+  u32 depth = 0;
   for (;;) {
     if (link == 0) {
       if (depth == 0) return true;
@@ -270,6 +269,13 @@ u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
   Runs &r = *at_<Runs>(runsAt);
   Visit *const stack = at_<Visit>(stackAt);
   const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
+  P<Location> *const locations = h.locations;
+  const u32 shift = h.shift, mask = h.mask;
+  // An Entity's first child.
+  const auto below = [=](f64 entity) {
+    const u32 index = (u32)(uint64_t)entity;
+    return locations[index >> shift][index & mask].first;
+  };
   for (u32 at = 0; at < n; at++) {
     const Piece &p = pieces[at];
     const Archetype &a = h.archetypes[p.archetype];
@@ -299,7 +305,8 @@ u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
           marked(base, a.globalTick, r.tick);
           r.placed = 1;
         }
-        if (!placeBelow(h, r, entities[i], gs + i * 12, dirty, stack, depthMax)) return 0;
+        const u32 first = below(entities[i]);
+        if (first && !placeBelow(h, r, first, gs + i * 12, dirty, stack, depthMax)) return 0;
       }
       continue;
     }
@@ -312,8 +319,10 @@ u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
       for (; i + 4 <= p.to; i += 4) placeRoots4(ts + i * 12, gs + i * 12, h.masks);
       for (; i < p.to; i++) placeRoot(ts + i * 12, gs + i * 12, m);
     }
-    for (u32 i = p.from; i < p.to; i++)
-      if (!placeBelow(h, r, entities[i], gs + i * 12, dirty, stack, depthMax)) return 0;
+    for (u32 i = p.from; i < p.to; i++) {
+      const u32 first = below(entities[i]);
+      if (first && !placeBelow(h, r, first, gs + i * 12, dirty, stack, depthMax)) return 0;
+    }
   }
   return 1;
 }
