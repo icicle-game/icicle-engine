@@ -1,14 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AssembleOptions, ExecutorChoice } from "./app.ts";
-import {
-  type CommandBuffer,
-  type CommandRecord,
-  createWordCommands,
-  encoderOf,
-  type Pair,
-  Recorded,
-} from "./commands.ts";
-import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
+import { type CommandBuffer, createWordCommands, type Pair } from "./commands.ts";
+import { type AnyComponent, ComponentKind, type ObjectComponent, viewsOf } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
 import type { JsonValue, StepProfileSpan } from "./protocol-client.ts";
@@ -109,18 +102,13 @@ export interface WakeMessage {
 /** Tasks a Worker holds at once: the one it runs and the next, so it never waits for the App Thread between them. */
 export const LANES = 2;
 
-/** A Component as its registered id, with its value. */
-type EncodedPair = readonly [string, unknown?];
-export type EncodedRecord =
-  | readonly ["spawn", readonly EncodedPair[]]
-  | readonly ["insert", Entity, EncodedPair]
-  | readonly ["remove", Entity, string]
-  | readonly ["despawn", Entity];
+/** An Object Component as its registered id, with its saved value. */
+export type EncodedObject = readonly [string, JsonValue];
 
 /** What one slice recorded: Message writes in order, the Message readers it iterated, and its log records. */
 export interface SliceResult {
-  /** Commands buffers of all the task's Slices, with the first: how many words follow the result, temporary Entities, records without words. */
-  readonly words?: readonly (readonly [number, number, readonly EncodedRecord[]])[];
+  /** Commands buffers of all the task's Slices, with the first: how many words follow the result, temporary Entities, Object Components. */
+  readonly words?: readonly (readonly [number, number, readonly EncodedObject[]])[];
   readonly messages: readonly (readonly [string, unknown])[];
   readonly read: readonly string[];
   readonly logs: LogRecords;
@@ -183,24 +171,13 @@ export function taskWorkerDied(lifeline: TaskWorkerLifeline, reason: string): vo
   Atomics.notify(control, 0);
 }
 
-export function encodeRecord(record: CommandRecord): EncodedRecord {
-  const pair = ([c, value]: Pair): EncodedPair => {
-    if (c.object && !c.serialize) {
-      throw new Error(
-        `Object Component "${c.id}" cannot pass through Commands on the Task Pool; declare the System pinned.`,
-      );
-    }
-    if (c.object) return [c.id, c.serialize?.save(value)];
-    if (value instanceof Recorded) {
-      const { words, at, encoder } = value;
-      return [c.id, [...words.u32.subarray(at, at + encoder.stride)]];
-    }
-    return value === undefined ? [c.id] : [c.id, value];
-  };
-  if (record[0] === "spawn") return ["spawn", record[1].map(pair)];
-  if (record[0] === "insert") return ["insert", record[1], pair(record[2])];
-  if (record[0] === "remove") return ["remove", record[1], record[2].id];
-  return record;
+export function encodeObject([c, value]: Pair): EncodedObject {
+  if (!c.object || !c.serialize) {
+    throw new Error(
+      `Object Component "${c.id}" cannot pass through Commands on the Task Pool; declare the System pinned.`,
+    );
+  }
+  return [c.id, c.serialize.save(value)];
 }
 
 /** What one Slice recorded, back on the App Thread: its Commands, Message writes in order, the Message readers it iterated, and its log records. */
@@ -422,41 +399,21 @@ export function createTaskPool(
     for (const p of Object.values(task.system.params)) {
       if ("type" in p && p.type === "messages" && p.write) messages.set(p.message.id, p.message);
     }
-    const component = (id: string) => components?.get(id) as AnyComponent;
-    const pair = ([id, value]: EncodedPair): Pair => {
-      const c = component(id);
-      if (c.object) return [c, c.serialize?.load(value as JsonValue)];
-      const info = (world as WorldData).infoFor(c);
-      if (value === undefined || !info || !Array.isArray(value)) return [c, value];
-      const u32 = Uint32Array.from(value as number[]);
-      const words = {
-        u32,
-        f32: new Float32Array(u32.buffer),
-        i32: new Int32Array(u32.buffer),
-      };
-      return [c, new Recorded(words, 0, encoderOf(info))];
-    };
-    const record = (r: EncodedRecord): CommandRecord => {
-      if (r[0] === "spawn") return ["spawn", r[1].map(pair)];
-      if (r[0] === "insert") return ["insert", r[1], pair(r[2])];
-      if (r[0] === "remove") return ["remove", r[1], component(r[2])];
-      return r;
+    const object = ([id, value]: EncodedObject): Pair => {
+      const c = components?.get(id) as ObjectComponent<unknown>;
+      return [c, c.serialize?.load(value)];
     };
     const slices = decodeResult(text) as (SliceResult | 0)[];
     const decoded = (slice: SliceResult): TaskSlice => ({
-      commands: (slice.words ?? []).map(([used, spawned, side]) => {
+      commands: (slice.words ?? []).map(([used, spawned, objects]) => {
         const u32 = tail.slice(tailAt, tailAt + used);
         tailAt += used;
-        const words = {
-          u32,
-          f32: new Float32Array(u32.buffer),
-          i32: new Int32Array(u32.buffer),
-        };
+        const words = viewsOf(u32.buffer, 0, used);
         return createWordCommands(world as WorldData, {
           words,
           used,
           spawned,
-          side: side.map(record),
+          objects: objects.map(object),
         });
       }),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),

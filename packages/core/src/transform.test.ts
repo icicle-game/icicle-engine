@@ -244,6 +244,37 @@ test("globalMatrix gives the same bits down a chain, with fields left out or not
   expect(hash64(JSON.stringify(all))).toBe("581a64fab7c66101");
 });
 
+test("`any` of a Query of changed GlobalTransforms is true again in the Schedule in which propagation placed some", async () => {
+  const found: boolean[] = [];
+  const watch = (id: string, at: object) =>
+    defineSystem({
+      id,
+      on: PostUpdate,
+      ...at,
+      params: { q: query([], { changed: [GlobalTransform] }) },
+      run: ({ q }) => void found.push(q.any()),
+    });
+  const game = definePlugin({
+    name: "game",
+    requires: [TransformPlugin],
+    register: [
+      watch("game.before", { before: ["icicle.transform"] }),
+      watch("game.after", { after: ["icicle.transform"] }),
+    ],
+  });
+  const app = createApp({ plugins: [game], executor: "single" });
+  await app.start();
+  const e = app.world.spawn([Transform]);
+  app.step(0);
+  app.step(0);
+  app.step(0);
+  found.length = 0;
+  app.world.insert(e, Transform, { translation: [1, 2, 3] });
+  app.step(0);
+  expect(found).toEqual([false, true]);
+  await app.dispose();
+});
+
 /** An App with a chain of so many Entities, each 1 along x from its parent and followed by a sibling. */
 async function chain(length: number) {
   const app = createApp({ plugins: [TransformPlugin] });

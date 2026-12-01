@@ -58,7 +58,7 @@ export const removed = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[1];
 
 /** Page memory that Message logs take Segments from and return them to. */
 export interface SegmentSource {
-  /** Bytes at a 16-byte aligned offset, as [Page, byte offset]. */
+  /** The address of bytes that are 16-byte aligned. */
   allocate(bytes: number): number;
   release(at: number, bytes: number): void;
   views(at: number, words: number): Words;
@@ -68,6 +68,8 @@ export interface SegmentSource {
 export interface MessageStore {
   /** Appends the value; omitted fields are zero. */
   write(m: Message, value: unknown): void;
+  /** Throws unless there is room for so many more, for which it then keeps it. */
+  makeRoom(m: Message, values: number): void;
   /** Sequence numbers [first, end) of the values that have not expired. */
   live(m: Message): readonly [number, number];
   /** Decodes the values with sequence numbers [from, to), oldest first, each into a new object. */
@@ -76,7 +78,7 @@ export interface MessageStore {
   endStep(): void;
   /**
    * Adds where each Message type's log lives to `out`: the sequence number of its first Segment's
-   * first value, then how many Segments it has and each one's Page and byte offset.
+   * first value, then how many Segments it has and each one's address.
    */
   layout(out: number[]): void;
   /** Takes the logs of another thread's store over the same Pages from `at` on; returns where they end. */
@@ -139,12 +141,16 @@ export function createMessageStore(
     at,
     words: source.views(at, log.per * log.stride),
   });
+  const makeRoom = (log: Log, values: number): void => {
+    while (log.end - log.base + values > log.segments.length * log.per)
+      log.segments.push(segment(log, source.allocate(log.bytes)));
+  };
   return {
+    makeRoom: (m, values) => makeRoom(logOf(m), values),
     write(m, value) {
       const log = logOf(m);
+      makeRoom(log, 1);
       const i = log.end - log.base;
-      if (i === log.segments.length * log.per)
-        log.segments.push(segment(log, source.allocate(log.bytes)));
       const { words } = log.segments[Math.floor(i / log.per)] as Log["segments"][number];
       const at = (i % log.per) * log.stride;
       words.u32.fill(0, at, at + log.stride);

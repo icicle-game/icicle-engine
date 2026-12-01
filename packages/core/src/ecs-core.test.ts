@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
-import type { Commands } from "./commands.ts";
+import { type Commands, createWordCommands } from "./commands.ts";
 import {
   type AnyComponent,
+  array,
   createField,
   defineComponent,
   defineObjectComponent,
@@ -14,11 +15,14 @@ import {
   fixedString,
   u32,
   vec3f,
+  vec4f,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { pageMemory } from "./kernels.ts";
+import { added } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
+import { SceneId } from "./scene-id.ts";
 import { Update } from "./schedule.ts";
 import { commands, defineSystem, world } from "./system.ts";
 import type { World, WorldData } from "./world.ts";
@@ -365,7 +369,6 @@ test("where memory is short, making more throws and leaves the World as it was",
   const { createWorld } = await import("./world.ts");
   const { createRegistryBuilder } = await import("./registry.ts");
   const { ComponentKind } = await import("./component.ts");
-  const { createWordCommands } = await import("./commands.ts");
   const { H, HEADER } = await import("./kernels.ts");
   const builder = createRegistryBuilder();
   for (const c of [A, B]) builder.add("core", ComponentKind, c);
@@ -375,7 +378,7 @@ test("where memory is short, making more throws and leaves the World as it was",
   new Uint32Array(memory.buffer, HEADER, H.words)[H.chunkLimit] = 1;
   const cmd = createWordCommands(w);
   cmd.spawn([B, { y: 1 }]);
-  expect(() => cmd.replay(w)).toThrow("full");
+  expect(() => cmd.replay()).toThrow("full");
   expect(() => w.spawn([B, { y: 1 }])).toThrow("full");
   expect(w.alive(first + 1)).toBe(false);
   expect(w.roots()).toEqual([first]);
@@ -393,7 +396,7 @@ async function small(components: readonly AnyComponent[], maximum = 1024) {
   for (const c of components) builder.add(c.id.split(".")[0] as string, ComponentKind, c);
   const memory = new WebAssembly.Memory({ initial: 256, maximum, shared: true });
   const w = createWorld(builder.build(), { memory, pageBytes: 65536 });
-  return { w, header: () => new Uint32Array(memory.buffer, HEADER, H.words), H };
+  return { w: w as WorldData, header: () => new Uint32Array(memory.buffer, HEADER, H.words), H };
 }
 
 test("a parent that there is no room to give or take leaves the Entity among its siblings", async () => {
@@ -450,6 +453,234 @@ test("at the limit a spare Chunk of another Archetype is used while there is roo
   w.despawn(w.spawn([A, { x: 1 }]));
   header()[H.chunkLimit] = 1;
   expect(w.get(w.spawn([B, { y: 2 }]), B)).toEqual({ y: 2 });
+});
+
+/** Every Entity with a row, and those that the Hierarchy knows. */
+const known = (w: WorldData) => {
+  const rows = w.archetypes.flatMap((a) =>
+    a.chunks.flatMap((c) => [...c.entities.subarray(0, c.length)] as Entity[]),
+  );
+  const linked: Entity[] = [...w.roots()];
+  for (let i = 0; i < linked.length; i++) linked.push(...w.children(linked[i] as Entity));
+  const sort = (es: Entity[]) => es.sort((a, b) => a - b);
+  return { rows: sort(rows), linked: sort(linked) };
+};
+
+test("where there is no room for a Lifecycle Message nothing is changed", async () => {
+  const { w, header, H } = await small([ChildOf, A, Price], 256);
+  for (let i = 0; i < 600; i++) w.spawn([Price, { of: i }]);
+  const untracked = Array.from({ length: 600 }, () => w.spawn([A, { x: 1 }]));
+  const [parent] = w.roots() as [Entity];
+  const heap = header()[H.heap] as number;
+  header()[H.heap] = 2 ** 24 - 64;
+  const until = (fn: (i: number) => void) => {
+    for (let i = 0; ; i++) {
+      try {
+        fn(i);
+      } catch (error) {
+        expect(String(error)).toContain("full");
+        break;
+      }
+      const { rows, linked } = known(w);
+      expect(linked).toEqual(rows);
+      if (i > 5000) throw new Error("It never ran out.");
+    }
+    const { rows, linked } = known(w);
+    expect(linked).toEqual(rows);
+    return rows.length;
+  };
+  const rows = until(() => w.spawn([Price, { of: 1 }]));
+  expect(until(() => w.spawn([Price, { of: 1 }]))).toBe(rows);
+  until((i) => w.insert(untracked[i] as Entity, ChildOf, { parent }));
+  until((i) => w.remove(w.roots()[i] as Entity, Price));
+  until(() => w.despawn(w.roots().find((e) => w.get(e, Price)) as Entity));
+  until((i) => w.insert(untracked[i] as Entity, Price, { of: 1 }));
+  header()[H.heap] = heap;
+  w.despawn(parent);
+  const { rows: left, linked } = known(w);
+  expect(linked).toEqual(left);
+}, 20_000);
+
+test("a Chunk of more bytes than there can be is refused each time", async () => {
+  const Huge = defineComponent("core.Huge", { v: array(vec4f, 2 ** 20) });
+  const { w } = await small([A, Huge]);
+  const other = w.spawn([A, { x: 1 }]);
+  for (let k = 0; k < 2; k++) {
+    expect(() => w.spawn([Huge])).toThrow("would take over 2 GiB");
+    expect(() => w.insert(other, Huge)).toThrow("would take over 2 GiB");
+  }
+  expect(w.archetypes.length).toBe(1);
+  expect(w.get(other, A)).toEqual({ x: 1 });
+});
+
+test("a value its Component cannot hold leaves the World as it was", async () => {
+  const { w } = await small([ChildOf, A, Kind, SceneId]);
+  const first = w.spawn([A, { x: 1 }]);
+  const bad = { kind: "c" as "a" };
+  expect(() => w.spawn([SceneId, "id"], [A, { x: 2 }], [Kind, bad])).toThrow("not one of");
+  expect(() => w.insert(first, Kind, bad)).toThrow("not one of");
+  expect(w.get(first, Kind)).toBeUndefined();
+  expect([...w.sceneIds.keys()]).toEqual([]);
+  expect(known(w)).toEqual({ rows: [first], linked: [first] });
+  const next = w.spawn([Kind, { kind: "b" }], [ChildOf, { parent: first }]);
+  expect(w.children(first)).toEqual([next]);
+});
+
+test("ChildOf without a value names the Entity 0", async () => {
+  const { w } = await small([ChildOf, A]);
+  const zero = w.spawn();
+  const [a, b] = [w.spawn(), w.spawn()];
+  w.insert(a, ChildOf);
+  const cmd = createWordCommands(w);
+  cmd.insert(b, ChildOf);
+  cmd.replay();
+  expect(w.children(zero)).toEqual([a, b]);
+  expect(w.roots()).toEqual([zero]);
+});
+
+test("no Entity has a free index, whatever generation its number has", async () => {
+  const { w } = await small([ChildOf, A]);
+  const e = w.spawn([A, { x: 1 }]);
+  w.despawn(e);
+  const next = (e + 2 ** 32) as Entity;
+  expect(w.alive(next)).toBe(false);
+  expect(() => w.get(next, A)).toThrow("not alive");
+  const cmd = createWordCommands(w);
+  cmd.despawn(next);
+  cmd.insert(next, A, { x: 2 });
+  cmd.replay();
+  expect(w.roots()).toEqual([]);
+  expect(w.alive(w.spawn())).toBe(true);
+});
+
+test("a number past every temporary Entity is not the one of the Slice before", async () => {
+  const { w } = await small([A]);
+  const cmd = createWordCommands(w);
+  cmd.spawn([A, { x: 1 }]);
+  cmd.spawn([A, { x: 2 }]);
+  cmd.mark();
+  cmd.despawn(-(2 ** 32 - 1) as Entity);
+  expect(() => cmd.replay()).toThrow("not a temporary Entity");
+  expect(w.roots().length).toBe(2);
+});
+
+test("an observer that despawns during a despawn leaves every index to be given once", async () => {
+  const { w } = await small([ChildOf, A]);
+  const parent = w.spawn();
+  for (let i = 0; i < 62; i++) w.spawn([ChildOf, { parent }]);
+  const others = [1, 2, 3].map(() => w.spawn());
+  w.observe = (kind, e) => {
+    if (kind !== "despawn" || others.length === 0 || e === parent) return;
+    w.despawn(others.pop() as Entity);
+  };
+  w.despawn(parent);
+  w.observe = undefined;
+  const made = Array.from({ length: 80 }, () => w.spawn());
+  expect(new Set(made).size).toBe(80);
+  expect(w.roots()).toEqual(made);
+});
+
+test("a spawn without a value after one with it is of zeros", async () => {
+  const { w } = await small([A]);
+  const cmd = createWordCommands(w);
+  for (const x of [1, undefined, 2, undefined]) cmd.spawn(x ? [A, { x }] : [A]);
+  cmd.replay();
+  expect(w.roots().map((e) => w.get(e, A)?.x)).toEqual([1, 0, 2, 0]);
+});
+
+test("spawns of more Components than C++ lists, and of few of an Archetype of many, have every value", async () => {
+  const many = Array.from({ length: 40 }, (_, i) => defineComponent(`core.M${i}`, { n: u32 }));
+  const All = defineComponent("core.All", { n: u32 }, { requires: many });
+  const { w } = await small([...many, All]);
+  const cmd = createWordCommands(w) as unknown as {
+    spawn(...inits: unknown[]): Entity;
+    replay(): void;
+  };
+  cmd.spawn([many[0], { n: 9 }]);
+  cmd.replay();
+  w.despawn(w.roots()[0] as Entity);
+  for (let k = 0; k < 2; k++) {
+    cmd.spawn(...many.map((c, i) => [c, { n: i + 1 }]));
+    cmd.spawn([All, { n: 100 }], [many[7], { n: 7 }], [many[7], { n: 8 }]);
+  }
+  cmd.replay();
+  const [a, b, c, d] = w.roots().map((e) => many.map((m) => w.get(e, m)?.n));
+  expect(a).toEqual(many.map((_, i) => i + 1));
+  expect(c).toEqual(a);
+  expect(b).toEqual(many.map((_, i) => (i === 7 ? 8 : 0)));
+  expect(d).toEqual(b);
+});
+
+test("an index whose generations are used up is given no more", async () => {
+  const { w } = await small([A]);
+  const e = w.spawn([A, { x: 1 }]);
+  const { memory } = w.kernels;
+  const words = new Uint32Array(memory.buffer);
+  const { H, HEADER } = await import("./kernels.ts");
+  const table = words[HEADER / 4 + H.locations] as number;
+  const last = 2 ** 21 - 1;
+  words[(words[table / 4] as number) / 4] = last;
+  const old = (e + last * 2 ** 32) as Entity;
+  expect(w.alive(old)).toBe(true);
+  const cmd = createWordCommands(w);
+  cmd.despawn(old);
+  cmd.replay();
+  expect(w.alive(old)).toBe(false);
+  expect(w.spawn()).toBe(1);
+});
+
+test("Commands of more words than C++ gets at once, one of them alone, are all replayed", async () => {
+  const Long = defineComponent("core.Long", { v: array(vec4f, 75_000 as number) });
+  const { w } = await small([A, Long], 65536);
+  const cmd = createWordCommands(w);
+  for (let i = 0; i < 100_000; i++) cmd.spawn([A, { x: i }]);
+  cmd.spawn([Long, { v: Array.from({ length: 75_000 }, (_, i) => [i, 0, 0, i]) as never }]);
+  for (let i = 0; i < 1000; i++) cmd.spawn([A, { x: i }]);
+  cmd.replay();
+  const roots = w.roots();
+  expect(roots.length).toBe(101_001);
+  expect(w.get(roots[99_999] as Entity, A)?.x).toBe(99_999);
+  const long = w.get(roots[100_000] as Entity, Long) as unknown as { v: number[][] };
+  expect(long.v[74_999]).toEqual([74_999, 0, 0, 74_999]);
+  expect(w.get(roots[101_000] as Entity, A)?.x).toBe(999);
+}, 20_000);
+
+test("Object Components among others, and observers that come and go, replay in order", async () => {
+  const { w } = await small([A, B, Held]);
+  const seen: string[] = [];
+  const cmd = createWordCommands(w);
+  for (let i = 0; i < 100; i++) {
+    cmd.spawn([A, { x: i }]);
+    const e = cmd.spawn([A, { x: -i }], [Held, i], [B, { y: i }]);
+    if (i % 3 === 0) cmd.insert(e, Held, i * 2);
+    if (i % 5 === 0) cmd.remove(e, Held);
+    if (i === 50) w.observe = (kind) => void seen.push(kind);
+  }
+  cmd.replay();
+  w.observe = undefined;
+  const roots = w.roots();
+  expect(roots.map((e) => w.get(e, A)?.x)).toEqual(
+    Array.from({ length: 200 }, (_, i) => (i % 2 ? -((i - 1) / 2) : i / 2)),
+  );
+  expect(roots.filter((_, i) => i % 2).map((e) => w.get(e, Held))).toEqual(
+    Array.from({ length: 100 }, (_, i) => (i % 5 ? (i % 3 ? i : i * 2) : undefined)),
+  );
+  expect(roots.filter((_, i) => i % 2).map((e) => w.get(e, B)?.y)).toEqual(
+    Array.from({ length: 100 }, (_, i) => i),
+  );
+  expect(seen.length).toBeGreaterThan(200);
+});
+
+test("inserting what requires a tracked Component says that this was added", async () => {
+  const Needs = defineComponent("core.Needs", { n: u32 }, { requires: [Price] });
+  const { w } = await small([A, Price, Needs]);
+  const es = [1, 2].map((x) => w.spawn([A, { x }]));
+  const cmd = createWordCommands(w);
+  for (const e of es) cmd.insert(e, Needs, { n: 1 });
+  cmd.replay();
+  const log = added(Price);
+  const { live, read: values } = w.messages;
+  expect([...values(log, ...live(log))].map((m) => (m as { entity: number }).entity)).toEqual(es);
 });
 
 test("more Archetypes than a World has room for throw each time", async () => {

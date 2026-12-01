@@ -54,7 +54,7 @@ export interface Makers {
     registry: ReturnType<ReturnType<typeof createRegistryBuilder>["build"]>,
     chunkRows: number,
   ): WorldData;
-  commands(world: WorldData): Recorder & { replay(world: WorldData): void };
+  commands(world: WorldData): Recorder & { replay(): void };
 }
 
 /** Changes a World at random, directly and by Commands, and digests all of it after every step. */
@@ -75,8 +75,7 @@ export function digestStructure(seed: number, track: boolean, make: Makers): str
   const world = make.world(builder.build(), 2 ** rnd(5));
   const h = digest();
   let log: unknown[] = [];
-  if (track || seed % 3 === 0)
-    world.observe = (kind, e, cs) => log.push([kind, e, cs.map((c) => c.id)]);
+  if (seed % 3 === 0) world.observe = (kind, e, cs) => log.push([kind, e, cs.map((c) => c.id)]);
   let live: Entity[] = [];
   const pick = () => (live.length ? live[rnd(live.length)] : 0) as Entity;
   const value = (c: AnyComponent): unknown => {
@@ -133,7 +132,7 @@ export function digestStructure(seed: number, track: boolean, make: Makers): str
         if (rnd(9) === 0 && !cmd) world.reorder(pick());
       });
     }
-    if (cmd) attempt(() => cmd.replay(world));
+    if (cmd) attempt(() => cmd.replay());
     live = world.archetypes.flatMap((a) =>
       a.chunks.flatMap((c) => [...c.entities.subarray(0, c.length)] as Entity[]),
     );

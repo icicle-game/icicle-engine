@@ -217,26 +217,35 @@ test("a letter that a Task Pool Worker cannot open fails the Step, and the Worke
   }
 });
 
-test("timers fire on a Task Pool Worker that gets letter after letter", {
-  timeout: 20_000,
-}, async () => {
-  const app = await start(nodeHost(), (pool, few, many) => {
-    many.run();
-    const slices = few.start();
-    for (let i = 0; i < slices; i++) pool.submit(few, i, i + 1);
-    while (pool.completed(true).length === 0);
-    few.finish();
-  });
-  try {
-    for (let i = 0; i < 150 && counts(app).timers === 0; i++) {
-      app.step(1 / 60);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+test.each([
+  ["as fast as it can", 0],
+  ["60 times a second", 16],
+])(
+  "timers go on firing on a Task Pool Worker of an App that steps %s",
+  {
+    timeout: 20_000,
+  },
+  async (_, pause) => {
+    const app = await start(nodeHost(), (pool, few, many) => {
+      many.run();
+      const slices = few.start();
+      for (let i = 0; i < slices; i++) pool.submit(few, i, i + 1);
+      while (pool.completed(true).length === 0);
+      few.finish();
+    });
+    try {
+      const until = Date.now() + 1000;
+      while (Date.now() < until) {
+        app.step(1 / 60);
+        if (pause) await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+      // A timer of 1 ms each time.
+      expect(counts(app).timers).toBeGreaterThan(100);
+    } finally {
+      await app.dispose();
     }
-    expect(counts(app).timers).toBe(1);
-  } finally {
-    await app.dispose();
-  }
-});
+  },
+);
 
 test("hundreds of letters and messages in turn each run once", { timeout: 20_000 }, async () => {
   const app = await start(nodeHost(), inTurn);

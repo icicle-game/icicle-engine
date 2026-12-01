@@ -72,14 +72,14 @@ export const H: Readonly<
   transitions: 19,
   position: 20,
   argument: 21,
-  listKey: 23,
-  reals: 24,
-  realCount: 25,
-  heap: 26,
-  pageBytes: 29,
-  sizes: 30,
-  chunkLimit: 32,
-  realBase: 34,
+  listKey: 22,
+  reals: 23,
+  realCount: 24,
+  heap: 25,
+  pageBytes: 28,
+  sizes: 29,
+  chunkLimit: 31,
+  realBase: 33,
   words: 64,
 };
 /** Words of an Archetype in native/ecs.cpp, how many, and of how many there is room for. */
@@ -93,6 +93,11 @@ export const CHUNKS: number = 2 ** 18;
 /** Words of a SpawnList in native/ecs.cpp, and how many of them there are. */
 export const LIST = 96;
 export const LISTS = 1024;
+/** Words of a Transition in native/ecs.cpp, and how many of them there are. */
+export const TRANSITION = 8;
+export const TRANSITIONS = 4096;
+/** What a free index's Location has for an Archetype. */
+export const NONE = 0xffffffff;
 /** What `replay` returns. */
 export const DONE = 0;
 export const SLOW = 1;
@@ -106,8 +111,9 @@ export const SPAWN = 1;
 export const DESPAWN = 2;
 export const INSERT = 3;
 export const REMOVE = 4;
-export const RECORD = 5;
+export const SPAWN_WITH_OBJECTS = 5;
 export const MARK = 6;
+export const INSERT_OBJECT = 7;
 /** Added to SPAWN and INSERT when a value has temporary Entities in it. */
 export const TEMPORARIES = 64;
 /** Set on a Component's dense id when its value follows. */
@@ -130,8 +136,20 @@ export const HEAP: number = 2 ** 16;
  * Shared memory for a World's Pages; every thread's views stay as they are when it grows. Pages that
  * are not cross-origin isolated have it too, only not as a SharedArrayBuffer to make or to send.
  */
-export const pageMemory = (): WebAssembly.Memory =>
-  new WebAssembly.Memory({ initial: FIRST_PAGES, maximum: MAX_PAGES, shared: true });
+export function pageMemory(): WebAssembly.Memory {
+  // Less where there is no room for as much, such as on a phone or beside many other Worlds.
+  for (let maximum = MAX_PAGES; ; maximum /= 2) {
+    try {
+      return new WebAssembly.Memory({ initial: FIRST_PAGES, maximum, shared: true });
+    } catch (cause) {
+      if (maximum > 2 * FIRST_PAGES) continue;
+      throw new RangeError(
+        "There is no room for another World's memory; dispose Apps that are not needed.",
+        { cause },
+      );
+    }
+  }
+}
 
 let compiled: WebAssembly.Module | undefined;
 function compile(): WebAssembly.Module {

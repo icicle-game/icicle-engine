@@ -353,8 +353,7 @@ class Schedule implements ScheduleRun {
   }
   /** Replays every System Run's Commands in linear order, then slice order. */
   sync(): void {
-    for (const { params } of this.all)
-      for (const buffer of params.commands) buffer.replay(this.world);
+    for (const { params } of this.all) for (const buffer of params.commands) buffer.replay();
   }
   open(): this {
     this.base = this.world.tick;

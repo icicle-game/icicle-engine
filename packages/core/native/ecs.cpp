@@ -1,5 +1,5 @@
-// Kernels over the Pages, which are in this module's memory. They keep nothing of their own: the
-// tables they read are what world.ts writes at HEADER, so any thread may run them on its own Slice.
+// What is hot of a World's storage, over the memory its Pages are in. It keeps nothing of its own: the
+// tables are what world.ts writes at HEADER. Any thread may `place`; the rest is the App Thread's.
 #include <stdint.h>
 
 using u32 = uint32_t;
@@ -40,8 +40,11 @@ template <class T> static inline T *at_(u32 a) { return reinterpret_cast<T *>(me
 static inline u32 addressOf(const void *p) { return (u32)(reinterpret_cast<uintptr_t>(p) - memory()); }
 
 struct Location {
-  u32 generation, archetype, chunk, row, first, last, prev, next;
+  u32 generation;
+  u32 archetype;  // NONE while no Entity has the index
+  u32 chunk, row, first, last, prev, next;
 };
+static const u32 NONE = 0xffffffffu;
 struct Chunk {
   u32 base, length;
   u32 archetype;  // or, of one that is free, the next such one + 1
@@ -102,7 +105,6 @@ struct Header {
   P<SpawnList> lists;
   P<Transition> transitions;
   u32 position, argument;
-  u32 structure;  // another each time rows come, go or move
   u32 listKey;    // what a SpawnList is found by
   P<u32[2]> reals;
   u32 realCount;
@@ -111,6 +113,8 @@ struct Header {
   u32 chunkCount, chunkLimit, stamps;
   u32 realBase;  // the first of the Slice's whose Commands are replayed
 };
+static_assert(sizeof(Location) == 32 && sizeof(Chunk) == 16 && sizeof(Archetype) == 128);
+static_assert(sizeof(SpawnList) == 384 && sizeof(Transition) == 32 && sizeof(Header) <= 256);
 static inline Header &header() { return *at_<Header>(1024); }
 
 struct Visit {
@@ -293,7 +297,7 @@ u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
         if (index < h.indices) {
           const Location &parent = h.locations[index >> h.shift][index & h.mask];
           const Archetype &of = h.archetypes[parent.archetype];
-          if (parent.generation == parents[i * 2 + 1] && of.global) {
+          if (parent.generation == parents[i * 2 + 1] && parent.archetype != NONE && of.global) {
             if (of.transform) continue;
             orphaned = changed(h.chunks[parent.chunk].base, of.globalTick, r.orphanedRan, r.orphanedLast);
           }
@@ -416,7 +420,9 @@ EXPORT("dropChunk") void dropChunkOf(u32 archetype) { dropChunk(header(), archet
 // ---- Commands
 
 enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION, NEED_FREE, FULL };
-enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, RECORD, MARK };
+// The operations it knows; those of others are JavaScript's.
+enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, MARK = 6 };
+constexpr u32 TEMPORARY = 0xffffffffu;
 constexpr u32 HAS = 0x80000000u;
 constexpr u32 LISTS = 1024, TRANSITIONS = 4096, LIST_MAX = 30;
 
@@ -556,7 +562,6 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
   Header &h = header();
   const u32 *code = at_<u32>(codeAt);
   SpawnList *known = 0;
-  h.structure++;
   for (u32 pos = h.position; pos < end; h.position = pos) {
     const u32 *c = code + pos;
     if (end - pos < 2 || c[1] > end - pos) return DONE;
@@ -626,16 +631,16 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     }
     if (op < DESPAWN || op > REMOVE) return SLOW;
     u32 index = c[2], generation = c[3];
-    if (generation == 0xffffffffu) {
+    if (generation == TEMPORARY) {
+      if (index >= h.realCount - h.realBase) return SLOW;
       index += h.realBase;
-      if (index >= h.realCount) return SLOW;
       generation = h.reals[index][1], index = h.reals[index][0];
     }
     pos += c[1];
     // `h.position` stays at this Command until it is done.
     if (index >= h.indices) continue;
     Location &at = locationOf(h, index);
-    if (at.generation != generation) continue;
+    if (at.generation != generation || at.archetype == NONE) continue;
     const u32 from = at.archetype;
     Archetype &a = h.archetypes[from];
     if (a.slow || (op == DESPAWN && at.first)) return SLOW;
@@ -651,6 +656,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
         h.lastRoot = at.prev;
       unplace(h, from, at.chunk, at.row, tick);
       at.generation++;
+      at.archetype = NONE;
       at.first = at.last = at.prev = at.next = 0;
       if (at.generation < 1u << 21) h.free[h.freeTail++ & h.freeMask] = index;
       continue;
