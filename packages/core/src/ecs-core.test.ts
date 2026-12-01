@@ -832,6 +832,22 @@ test.each([true, false])(
   },
 );
 
+test.each([true, false])(
+  "an Entity spawned under what would be itself is despawned like one whose parent is gone, by Commands: %s",
+  async (recorded) => {
+    for (const list of [[ChildOf], [ChildOf, { parent: 0 as Entity }]] as const) {
+      const { w } = await small([ChildOf, A]);
+      const cmd = createWordCommands(w);
+      (recorded ? cmd : w).spawn(list as never);
+      cmd.replay();
+      expect(known(w).rows).toEqual([]);
+      const e = w.spawn();
+      expect(w.roots()).toEqual([e]);
+      w.despawn(e);
+    }
+  },
+);
+
 test("more Archetypes than a World has room for throw each time", async () => {
   const memory = pageMemory();
   const { createWorld } = await import("./world.ts");

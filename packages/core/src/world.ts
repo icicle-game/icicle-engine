@@ -1173,11 +1173,11 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
   /** One link word of the Entity index whose link is `link`. */
   const linkOf = (link: number, word: number): number =>
     locWords(link - 1)[((link - 1) & locMask) * LOC + word] as number;
-  /** The sibling list `e` is on: its parent's link, 0 for the roots, undefined when its parent is gone. */
+  /** The sibling list `e` is on: its parent's link, 0 for the roots, undefined when its parent is gone or itself. */
   const listOf = (e: Entity): Optional<number> => {
     const parent = parentOf(e);
     if (parent === undefined) return 0;
-    return alive(parent) ? (parent >>> 0) + 1 : undefined;
+    return parent !== e && alive(parent) ? (parent >>> 0) + 1 : undefined;
   };
   /** The FIRST or LAST end of a sibling list. */
   const endOf = (list: number, word: number): number =>
