@@ -69,7 +69,7 @@ export const LISTS = 8;
 export const IN_MESSAGE = 0;
 export const IN_LETTER = 1;
 /** How often a thread looks before it waits asleep, which takes longer to end. */
-const SPINS = 1000;
+const SPINS = 300;
 const pause = (Atomics as { pause?: (n?: number) => void }).pause ?? (() => {});
 /** Looks for another value than `seen` for a while; whether there was one. */
 export function spin(words: Int32Array, at: number, seen: number): boolean {

@@ -137,6 +137,37 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
 });
 
+test("where this thread, or a Task Pool Worker, may not run WebAssembly the swarm reaches the same World Hash", {
+  timeout: 60_000,
+}, async () => {
+  const { hash } = await runSwarm({ executor: "single" });
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  let refused = 0;
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      ...worker,
+      postMessage(m) {
+        const thread = (m as { thread?: number }).thread;
+        // A Worker without memory of its own runs no WebAssembly.
+        if (thread !== undefined) refused++;
+        worker.postMessage(thread === undefined ? m : { ...(m as object), thread: undefined });
+      },
+    };
+  };
+  const without = await runSwarm({ host, executor: "parallel", workers: 3 });
+  expect(refused).toBe(3);
+  const flag = globalThis as { ICICLE_NO_WASM?: boolean };
+  flag.ICICLE_NO_WASM = true;
+  try {
+    const none = await runSwarm({ host: nodeHost(), executor: "parallel", workers: 3 });
+    expect([without.hash, none.hash]).toEqual([hash, hash]);
+  } finally {
+    delete flag.ICICLE_NO_WASM;
+  }
+});
+
 /** Steps 6 Chunks of parents with 0 to 3 children each, then again after reparenting some children. */
 async function runKin(options: Omit<AppOptions, "plugins">) {
   const kin = { module: new URL("./fixtures/kin.ts", import.meta.url).href, export: "KinPlugin" };
