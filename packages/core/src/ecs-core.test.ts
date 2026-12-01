@@ -19,7 +19,7 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { pageMemory } from "./kernels.ts";
-import { added, removed } from "./message.ts";
+import { added, type Message, removed } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { SceneId } from "./scene-id.ts";
@@ -499,7 +499,7 @@ test("where there is no room for a Lifecycle Message nothing is changed", async 
   expect(until(spawnByCommand)).toBe(rows);
   until((i) => w.insert(untracked[i] as Entity, ChildOf, { parent }));
   until((i) => w.remove(w.roots()[i] as Entity, Price));
-  until(() => w.despawn(w.roots().find((e) => w.get(e, Price)) as Entity));
+  until(() => w.despawn(w.roots().find((e) => e !== parent && w.get(e, Price)) as Entity));
   until((i) => w.insert(untracked[i] as Entity, Price, { of: 1 }));
   header()[H.heap] = heap;
   w.despawn(parent);
@@ -690,11 +690,14 @@ test("inserting what requires a tracked Component says that this was added", asy
 });
 
 /** What Commands leave of tracked Components and of the Hierarchy, replayed as usual and while observed. */
-async function bothWays(record: (cmd: Commands, es: readonly Entity[], w: WorldData) => void) {
+async function bothWays(
+  record: (cmd: Commands, es: readonly Entity[], w: WorldData) => void,
+  more: readonly AnyComponent[] = [],
+) {
   const found = [];
   for (const observed of [false, true]) {
     const Mark = defineTag("core.Mark");
-    const { w } = await small([Mark, ChildOf, A, Held, Price, Text]);
+    const { w } = await small([Mark, ChildOf, A, Held, Price, Text, ...more]);
     const parent = w.spawn([A, { x: 1 }]);
     const gone = w.spawn();
     const kids = [1, 2, 3, 4].map((of) => w.spawn([ChildOf, { parent }], [Price, { of }]));
@@ -847,6 +850,115 @@ test.each([true, false])(
     }
   },
 );
+
+test("what would be despawned at once changes nothing where that has no room", async () => {
+  const { w } = await small([ChildOf, A, Price]);
+  const parent = w.spawn();
+  const e = w.spawn([Price, { of: 1 }]);
+  w.despawn(parent);
+  const { makeRoom } = w.messages;
+  Object.assign(w.messages, {
+    makeRoom: (m: Message, n: number) => {
+      if (m === removed(Price)) throw new Error("full");
+      makeRoom(m, n);
+    },
+  });
+  expect(() => w.spawn([Price, { of: 1 }], [ChildOf, { parent }])).toThrow("full");
+  expect(known(w)).toEqual({ rows: [e], linked: [e] });
+  expect(() => w.insert(e, ChildOf, { parent })).toThrow("full");
+  expect(known(w)).toEqual({ rows: [e], linked: [e] });
+  expect(w.get(e, ChildOf)).toBeUndefined();
+});
+
+test("a bad value throws as it is where there is no room for free indices", async () => {
+  const { w, header, H } = await small([A], 256);
+  const e = w.spawn([A, { x: 1 }]);
+  header()[H.heap] = 2 ** 24 - 64;
+  const bad = {
+    get x(): number {
+      throw new Error("bad");
+    },
+  };
+  expect(() => w.spawn([A, bad])).toThrow("bad");
+  expect(w.roots()).toEqual([e]);
+});
+
+test("Commands that say nothing need no room for Lifecycle Messages", async () => {
+  const { w } = await small([A, Price]);
+  const e = w.spawn([A, { x: 1 }]);
+  w.spawn([Price, { of: 1 }]);
+  w.despawn(w.spawn());
+  Object.assign(w.messages, {
+    makeRoom: () => {
+      throw new Error("full");
+    },
+  });
+  const cmd = createWordCommands(w);
+  cmd.insert(e, A, { x: 2 });
+  cmd.replay();
+  expect(w.get(e, A)?.x).toBe(2);
+  cmd.despawn(e);
+  cmd.replay();
+  expect(w.alive(e)).toBe(false);
+});
+
+test("Commands that an observer replays amid others leave these their temporary Entities", async () => {
+  const { w } = await small([A]);
+  for (const keeps of [true, false]) {
+    for (const root of w.roots()) w.despawn(root);
+    const cmd = createWordCommands(w);
+    const made = [1, 2, 3].map((x) => cmd.spawn([A, { x }]));
+    made.forEach((e, i) => {
+      cmd.insert(e, A, { x: 10 + i });
+    });
+    const inner = createWordCommands(w);
+    w.observe = () => {
+      w.observe = undefined;
+      for (const x of [50, 51, 52, 53]) inner.spawn([A, { x }]);
+      inner.replay();
+      if (keeps) w.observe = () => {};
+    };
+    cmd.replay();
+    w.observe = undefined;
+    const xs = w.roots().map((e) => w.get(e, A)?.x as number);
+    expect(xs.sort()).toEqual([10, 11, 12, 50, 51, 52, 53]);
+  }
+});
+
+test("removing ChildOf that names no Entity any more leaves the roots as they are", async () => {
+  const { w } = await small([ChildOf, A]);
+  const [parent, other] = [w.spawn(), w.spawn()] as const;
+  const e = w.spawn([ChildOf, { parent }]);
+  const third = w.spawn();
+  for (const a of w.archetypes) for (const c of a.chunks) c.column(ChildOf)?.u32.fill(4000);
+  w.remove(e, ChildOf);
+  expect(w.roots()).toEqual([parent, other, third, e]);
+});
+
+test("Commands say what inserts and removes of tracked Components do, required ones too", async () => {
+  const Needs = defineComponent("core.Needs", { n: u32 }, { requires: [Price] });
+  const Under = defineComponent("core.Under", { n: u32 }, { requires: [ChildOf] });
+  const { said, all } = await bothWays(
+    (cmd, es) => {
+      const [parent, , a, b] = es as [Entity, Entity, Entity, Entity];
+      for (let i = 0; i < 400; i++) {
+        const e = cmd.spawn([A, { x: i }]);
+        cmd.insert(e, Price, { of: i });
+        cmd.insert(e, Price, { of: -i });
+        if (i % 2) cmd.remove(e, Price);
+        if (i % 3 === 0) cmd.insert(e, Needs, { n: i });
+        if (i % 5 === 0) cmd.insert(e, Text, { s: "t" });
+        if (i % 100 === 0) cmd.insert(e, Under, { n: i });
+      }
+      cmd.remove(a, Price);
+      cmd.remove(b, ChildOf);
+      cmd.insert(b, ChildOf, { parent });
+    },
+    [Needs, Under],
+  );
+  expect(said.map((es) => es.length)).toEqual([4 + 400 + 67, 201, 80, 0]);
+  expect(all.length).toBe(405);
+});
 
 test("more Archetypes than a World has room for throw each time", async () => {
   const memory = pageMemory();

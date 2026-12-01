@@ -90,10 +90,10 @@ struct Transition {
   P<u32[2]> pairs;  // the slots of each Component both have
   u32 gained;
   P<u32> slots;
-  u32 slow;  // JavaScript makes it: a tracked Component is gained
+  u32 tells;  // a tracked Component is gained or lost
 };
 struct Event {
-  u32 kind;  // twice its Archetype, one more when despawned
+  u32 from, to;  // its Archetype + 1 before and after; 0 when there was or is none
   u32 index, generation;
 };
 struct Header {
@@ -506,8 +506,8 @@ static inline Ends endsOf(Header &h, u32 childOf, u32 base, u32 row) {
   if (at.generation != parent[1] || at.archetype == NONE) return {0, 0};
   return {&at.first, &at.last};
 }
-static inline void tell(Header &h, u32 kind, u32 index, u32 generation) {
-  h.events[h.eventCount++] = {kind, index, generation};
+static inline void tell(Header &h, u32 from, u32 to, u32 index, u32 generation) {
+  h.events[h.eventCount++] = {from, to, index, generation};
 }
 /** The Transition, or 0: then `argument` is where to write it. */
 static inline Transition *transitionOf(Header &h, u32 from, u32 key) {
@@ -652,7 +652,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       else
         *ends.first = index + 1;
       *ends.last = index + 1;
-      if (a.tracked) tell(h, id * 2, index, at.generation);
+      if (a.tracked) tell(h, 0, id + 1, index, at.generation);
       h.reals[h.realCount][0] = index, h.reals[h.realCount][1] = at.generation;
       h.realCount++;
       pos += c[1];
@@ -692,7 +692,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
         else
           *ends.last = at.prev;
       }
-      if (a.tracked) tell(h, from * 2 + 1, index, generation);
+      if (a.tracked) tell(h, from + 1, 0, index, generation);
       unplace(h, from, at.chunk, at.row, tick);
       at.generation++;
       at.archetype = NONE;
@@ -706,10 +706,10 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     // Inserting one it has still adds any that one requires and it has lost.
     const Transition *t = transitionOf(h, from, dense * 2 + (op == REMOVE));
     if (!t) return NEED_TRANSITION;
-    if (t->slow) return SLOW;
     const u32 id = t->to;
     if (id != from) {
-      if (h.archetypes[id].slow) return SLOW;
+      if (h.archetypes[id].slow || !a.childOf != !h.archetypes[id].childOf) return SLOW;
+      if (t->tells && h.eventCount == h.eventRoom) return EVENTS;
       if (!roomFor(h, id)) return FULL;
       const u32 chunk = at.chunk, row = at.row, src = h.chunks[chunk].base;
       const u32 dst = place(h, id, index, at), placed = at.row;
@@ -723,6 +723,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       }
       for (u32 i = 0; i < t->gained; i++) clear(to, ticks, dst, placed, t->slots[i], tick);
       unplace(h, from, chunk, row, tick);
+      if (t->tells) tell(h, from + 1, id + 1, index, generation);
     }
     if (op == INSERT) {
       const Archetype &to = h.archetypes[id];

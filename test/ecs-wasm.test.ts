@@ -10,7 +10,7 @@ test("the WebAssembly is built from the C++ beside it, stays under 24 KB and imp
   const bytes = Buffer.from(ecsWasm, "base64");
   // Another when the compiler or its flags are.
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(
-    "8375fe3c467a004ae8138a978afd9146afaaff0d8cba14f83b8a548eeb2611ca",
+    "32f963f2194798dba9b80b8614617a896343b926910e6cc073af13057b6c9f36",
   );
   expect(bytes.length).toBeLessThan(24 * 1024);
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes));

@@ -114,7 +114,7 @@ export const NEED_FREE = 5;
 export const FULL = 6;
 export const EVENTS = 7;
 /** Words of an Event in native/ecs.cpp, and how many it may leave before they are taken. */
-export const EVENT = 3;
+export const EVENT = 4;
 export const EVENT_ROOM = 256;
 /** Commands as words: an operation and its count, then how many words it takes. */
 export const SPAWN = 1;

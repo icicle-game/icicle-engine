@@ -203,6 +203,8 @@ interface Transition {
   readonly gainedSlots: readonly number[];
   readonly gainedComponents: readonly AnyComponent[];
   readonly gainedTracked: readonly Info[];
+  /** How many tracked Components are gained or lost. */
+  readonly tells: number;
   /** Where native/ecs.cpp finds `kept`, then `gainedSlots`. */
   readonly address: number;
 }
@@ -578,13 +580,12 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     st[H.sizes] = wordsFor(ARCHETYPES * 2)[1];
     const [strides, at] = wordsFor(Math.max(1, entries.length));
     for (const i of infos.values()) {
-      strides[i.dense] = i.stride + (i.c.track || i.c.object ? HAS : 0);
+      strides[i.dense] = i.stride + (i.c.object || i.c === ChildOf ? HAS : 0);
     }
     st[H.strides] = at;
     st[H.lists] = wordsFor(LISTS * LIST)[1];
     st[H.transitions] = wordsFor(TRANSITIONS * TRANSITION)[1];
     st[H.events] = reserve(EVENT_ROOM * EVENT * 4);
-    st[H.eventRoom] = EVENT_ROOM;
     st[H.shift] = locShift;
     st[H.mask] = locMask;
   }
@@ -764,6 +765,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       tables.archetypes[at + A.childOf] = column("icicle.ChildOf");
       tables.archetypes[at + A.tracked] = archetype.tracked.length;
       for (const { c } of archetype.tracked) told.add(added(c)).add(removed(c));
+      st[H.eventRoom] = 0;
     }
     return archetype;
   };
@@ -792,6 +794,9 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     return chunk;
   };
 
+  /** The tracked Components that the one has and the other lacks. */
+  const lacking = (one: ArchetypeData, other: Optional<ArchetypeData>): readonly Info[] =>
+    other ? one.tracked.filter(({ c }) => !other.slots.has(c)) : one.tracked;
   const transition = (from: ArchetypeData, members: readonly Info[]): Transition => {
     const to = archetypeOf(members);
     const gained = to.infos.filter(({ c }) => !from.slots.has(c));
@@ -809,7 +814,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       gainedSlots,
       address,
       gainedComponents: gained.map(({ c }) => c),
-      gainedTracked: gained.filter(({ c }) => c.track),
+      gainedTracked: lacking(to, from),
+      tells: lacking(to, from).length + lacking(from, to).length,
     };
   };
   // These only ever make the Archetypes that are asked for, as their order is the iteration order.
@@ -1134,6 +1140,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
 
   /** Writes the Lifecycle Message for each Component in `tracked`. */
   const lifecycle = (kind: typeof added, e: Entity, tracked: readonly Info[]): void => {
+    const room = st[H.eventRoom] as number;
+    if (room > 0 && tracked.length > 0) st[H.eventRoom] = room - 1;
     for (const { c } of tracked) messages.write(kind(c), { entity: e });
   };
 
@@ -1186,7 +1194,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     if (list > 0) relink(list, word, to);
     else st[word === FIRST ? H.firstRoot : H.lastRoot] = to;
   };
-  const detach = (e: Entity, list = listOf(e)): void => {
+  const detach = (e: Entity, list: Optional<number>): void => {
     if (list === undefined) return;
     const index = e >>> 0;
     const words = locWords(index);
@@ -1226,10 +1234,11 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     const n = (st[H.eventCount] as number) * EVENT;
     st[H.eventCount] = 0;
     for (let i = 0; i < n; i += EVENT) {
-      const kind = events[i] as number;
-      const e = (events[i + 1] as number) + (events[i + 2] as number) * INDEX;
-      const { tracked } = archetypes[kind >>> 1] as ArchetypeData;
-      lifecycle(kind & 1 ? removed : added, e, tracked);
+      const from = archetypes[(events[i] as number) - 1];
+      const to = archetypes[(events[i + 1] as number) - 1];
+      const e = (events[i + 2] as number) + (events[i + 3] as number) * INDEX;
+      if (from) lifecycle(removed, e, lacking(from, to));
+      if (to) lifecycle(added, e, lacking(to, from));
     }
   };
   /** Takes an Entity's row and index from it, leaving its children alone. */
@@ -1258,12 +1267,20 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     world.observe?.("despawn", e, archetype.components);
     vacate(e);
   };
-  /** Throws, before anything is changed, unless there is room to despawn them all. */
-  const roomToDespawn = (doomed: readonly Entity[]): void => {
+  /** `e` and its descendants, breadth first. */
+  const family = (e: Entity): Entity[] => {
+    const found = [e];
+    for (let i = 0; i < found.length; i++) found.push(...children(found[i] as Entity));
+    return found;
+  };
+  /** Throws, before anything is changed, unless there is room to despawn them all, the first as one of `first`. */
+  const roomToDespawn = (doomed: readonly Entity[], first?: ArchetypeData): void => {
     roomForFree(doomed.length);
     const counts = new Map<AnyComponent, number>();
-    for (const e of doomed)
-      for (const { c } of locate(e)[0].tracked) counts.set(c, (counts.get(c) ?? 0) + 1);
+    for (const e of doomed) {
+      const { tracked } = (e === doomed[0] && first) || locate(e)[0];
+      for (const { c } of tracked) counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
     for (const [c, n] of counts) messages.makeRoom(removed(c), n);
   };
 
@@ -1273,6 +1290,35 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
   let reals: [Uint32Array, number] = [new Uint32Array(), 0];
   /** How many words of Commands native/ecs.cpp gets at once, unless one Command has more. */
   const RUN = 2 ** 18;
+  const spare: (readonly [typeof code, typeof reals])[] = [];
+  let replaying = false;
+  const replay = (buffer: WordBuffer): void => {
+    if (!replaying) {
+      replaying = true;
+      try {
+        replayWords(buffer);
+      } finally {
+        replaying = false;
+      }
+      return;
+    }
+    // An observer's, in the middle of others.
+    const [realCount, realBase] = [st[H.realCount] as number, st[H.realBase] as number];
+    const outer = [code, reals] as const;
+    [code, reals] = spare.pop() ?? [
+      [new Uint32Array(), 0],
+      [new Uint32Array(), 0],
+    ];
+    try {
+      replayWords(buffer);
+    } finally {
+      spare.push([code, reals]);
+      [code, reals] = outer;
+      st[H.reals] = reals[1];
+      st[H.realCount] = realCount;
+      st[H.realBase] = realBase;
+    }
+  };
   const replayWords = ({ words, used, objects, spawned }: WordBuffer): void => {
     structure++;
     if (reals[0].length < spawned * 2) {
@@ -1348,11 +1394,14 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       let left = -1;
       // Until it has got to the end, or to a Command that is not all there.
       for (;;) {
-        for (const m of told) messages.makeRoom(m, EVENT_ROOM);
         const status = world.observe ? SLOW : kernels.replay(code[1], run, tick);
         revision++;
         if ((st[H.eventCount] as number) > 0) tellAll();
-        if (status === EVENTS) continue;
+        if (status === EVENTS) {
+          for (const m of told) messages.makeRoom(m, EVENT_ROOM);
+          st[H.eventRoom] = EVENT_ROOM;
+          continue;
+        }
         if (status === DONE) break;
         const now = st[H.position] as number;
         const at = from + now;
@@ -1379,7 +1428,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
             change.address,
             change.gainedSlots.length,
             change.address + change.kept.length * 4,
-            change.gainedTracked.length,
+            change.tells,
           ]);
         } else {
           left = now;
@@ -1444,7 +1493,13 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     },
     spawn(...inits) {
       const archetype = spawnedWith(inits);
-      for (const { c } of archetype.tracked) messages.makeRoom(added(c), 1);
+      const child = archetype.slots.has(ChildOf);
+      // It may be despawned at once.
+      roomForFree(1);
+      for (const { c } of archetype.tracked) {
+        messages.makeRoom(added(c), 1);
+        if (child) messages.makeRoom(removed(c), 1);
+      }
       const head = st[H.freeHead] as number;
       const indices = st[H.indices] as number;
       let e: Entity;
@@ -1470,7 +1525,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       }
       lifecycle(added, e, archetype.tracked);
       world.observe?.("spawn", e, archetype.components);
-      if (archetype.slots.has(ChildOf)) attach(e);
+      if (child) attach(e);
       else link(e, 0, 0);
       return e;
     },
@@ -1494,6 +1549,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       const [from] = row;
       const list = moves ? listOf(e) : undefined;
       const change = inserting(from, c);
+      if (moves && !alive(parent)) roomToDespawn(family(e), change.to);
       for (const gained of change.gainedTracked) messages.makeRoom(added(gained.c), 1);
       // First, as there may be no room for it.
       if (change.to !== from) row = move(e, row, change);
@@ -1532,7 +1588,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       }
       const to = before === undefined ? 0 : (before >>> 0) + 1;
       if (list === undefined || linkOf((e >>> 0) + 1, NEXT) === to) return;
-      detach(e);
+      detach(e, list);
       link(e, list, to);
       world.observe?.("reorder", e, [ChildOf]);
     },
@@ -1551,14 +1607,12 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     despawn(e) {
       if (!hasChildren(e)) {
         roomToDespawn([e]);
-        detach(e);
+        detach(e, listOf(e));
         return destroy(e);
       }
-      // Breadth first: the Entity, its children, then theirs.
-      const doomed = [e];
-      for (let i = 0; i < doomed.length; i++) doomed.push(...children(doomed[i] as Entity));
+      const doomed = family(e);
       roomToDespawn(doomed);
-      detach(e);
+      detach(e, listOf(e));
       for (const d of doomed) destroy(d);
     },
     alive,
@@ -1625,7 +1679,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     },
     assetData,
     infoFor: (c: AnyComponent) => infos.get(c),
-    replay: replayWords,
+    replay,
     kernels,
     threadMemory: () => reserve(THREAD_BYTES),
   } as WorldData;
