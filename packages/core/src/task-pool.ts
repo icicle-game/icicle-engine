@@ -21,6 +21,9 @@ export interface TaskPoolInit {
   readonly registryHash: string;
   readonly scheduleHash: string;
   readonly profileTimeOrigin?: number;
+  /** What the Pages are in, and each Worker's own part of it. */
+  readonly memory?: WebAssembly.Memory;
+  readonly threads?: readonly number[];
 }
 
 /** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
@@ -35,6 +38,7 @@ export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
   readonly type: "init";
   /** Where the Worker writes each task's result, by the lane the task names. */
   readonly results: readonly SharedArrayBuffer[];
+  readonly thread?: Optional<number>;
 }
 
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
@@ -225,7 +229,14 @@ export function createTaskPool(
         }
       });
     });
-    const message: InitMessage = { type: "init", ...init, control: control.buffer, results, death };
+    const message: InitMessage = {
+      type: "init",
+      ...init,
+      control: control.buffer,
+      results,
+      death,
+      thread: init.threads?.[i],
+    };
     worker.postMessage(message);
     const lanes = results.map((result) => ({
       result,

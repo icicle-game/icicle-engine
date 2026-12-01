@@ -10,6 +10,7 @@ import {
   type Words,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { createKernels, HEADER, HEAP, type Kernels, THREAD_BYTES } from "./kernels.ts";
 import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
@@ -29,6 +30,8 @@ export interface WorldOptions {
   readonly pageBytes?: number;
   /** Pages are SharedArrayBuffers, so Task Pool Workers can see them. */
   readonly shared?: boolean;
+  /** The Pages are in this memory instead, where native/ecs.cpp reads them. */
+  readonly memory?: Optional<WebAssembly.Memory>;
 }
 
 /** One Component's column in a Chunk: views over its words, row 0 first. */
@@ -154,6 +157,9 @@ interface Page {
   /** Its place in allocation order. */
   readonly index: number;
   readonly buffer: ArrayBufferLike;
+  /** Its first byte in the buffer, and the first after it. */
+  readonly base: number;
+  readonly end: number;
   /** Bytes below it have been handed out. */
   top: number;
   /** Offsets of returned Chunks, by byte size. */
@@ -242,6 +248,10 @@ export interface WorldData extends World {
   adopt(layout: Float64Array, pages: readonly ArrayBufferLike[]): void;
   /** Copies of ready Assets' data, encoded by their Asset Kind, so every thread can read them. */
   readonly assetData: AssetDataStore;
+  /** native/ecs.cpp on this thread, when the Pages are in its memory. */
+  kernels: Optional<Kernels>;
+  /** A thread's own memory for them. */
+  threadMemory(): number;
 }
 
 /** Ready Assets' data as bytes in the Pages, by Asset Handle. */
@@ -325,17 +335,57 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const pages: Page[] = [];
   /** A zeroed Page whose first `used` bytes are handed out. */
   const newPage = (bytes: number, used: number): Page => {
-    const buffer = options.shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
-    const page = { index: pages.length, buffer, top: used, free: new Map() };
+    const { memory } = options;
+    let buffer: ArrayBufferLike;
+    let base = 0;
+    if (memory) {
+      base = heap;
+      heap = roundUp(16, heap + bytes);
+      const missing = heap - memory.buffer.byteLength;
+      if (missing > 0) memory.grow(Math.ceil(missing / 65536));
+      // Growing leaves the buffers handed out before as they are.
+      buffer = memory.buffer as ArrayBufferLike;
+    } else buffer = options.shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
+    const page = {
+      index: pages.length,
+      buffer,
+      base,
+      end: base + bytes,
+      top: base + used,
+      free: new Map(),
+    };
     pages.push(page);
     return page;
   };
+  let heap = HEAP;
+  /** What native/ecs.cpp finds its way by; each grows by moving, as no thread runs it meanwhile. */
+  const table = (words: number) => {
+    let room = 0;
+    let view: Uint32Array = new Uint32Array();
+    return {
+      /** The words of entry `i`, and the address of the first. */
+      at(i: number, header: number): Uint32Array {
+        if (i >= room) {
+          room = Math.max(64, room * 2, i + 1);
+          const { buffer, base } = newPage(room * words * 4, room * words * 4);
+          const grown = new Uint32Array(buffer, base, room * words);
+          grown.set(view);
+          view = grown;
+          new Uint32Array(buffer, HEADER, 16)[header] = base;
+        }
+        return view.subarray(i * words, i * words + words);
+      },
+    };
+  };
+  const locationTable = table(1);
+  const chunkTableWords = table(1);
+  const archetypeTable = table(8);
   // shortcut: only a returned Chunk of the same byte size is reused; coalesce free space if Pages fragment.
   const allocate = (bytes: number): [Page, number] => {
     for (const page of pages) {
       const reused = page.free.get(bytes)?.pop();
       if (reused !== undefined) return [page, reused];
-      if (page.top + bytes <= page.buffer.byteLength) {
+      if (page.top + bytes <= page.end) {
         page.top += bytes;
         return [page, page.top - bytes];
       }
@@ -345,7 +395,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       freeChunkIds.push(id);
       return [page, offset];
     }
-    return [newPage(Math.max(pageBytes, bytes), bytes), 0];
+    const page = newPage(Math.max(pageBytes, bytes), bytes);
+    return [page, page.base];
   };
   /** The Archetypes with a spare Chunk, by its bytes. */
   const spares = new Map<number, Set<ArchetypeData>>();
@@ -368,9 +419,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const loc = (index: number): Uint32Array => {
     const page = index >>> locShift;
     while (locPages.length <= page) {
-      const { index, buffer } = newPage(pageBytes, pageBytes);
-      locations.push(index);
-      locPages.push(new Uint32Array(buffer));
+      const { index, buffer, base } = newPage(pageBytes, pageBytes);
+      locations.push(index, base);
+      if (options.memory) {
+        locationTable.at(locPages.length, 0)[0] = base;
+        const header = new Uint32Array(buffer, HEADER, 16);
+        header[1] = locShift;
+        header[2] = locMask;
+      }
+      locPages.push(new Uint32Array(buffer, base, pageBytes / 4));
     }
     return locPages[page] as Uint32Array;
   };
@@ -424,6 +481,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     };
     archetypes.push(archetype);
     byKey.set(key, archetype);
+    if (options.memory) {
+      const of = (id: string) => sorted.findIndex((i) => i.c.id === id);
+      const column = (id: string) => (of(id) < 0 ? 0 : (offsets[of(id)] as number));
+      const tickOf = (id: string) => (of(id) < 0 ? 0 : rows * 8 + of(id) * 4);
+      const [t, g] = ["icicle.Transform", "icicle.GlobalTransform"] as const;
+      archetypeTable
+        .at(archetype.id, 4)
+        .set([column(t), column(g), tickOf(t), tickOf(g), tickOf("icicle.ChildOf")]);
+    }
     return archetype;
   };
 
@@ -498,6 +564,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [page, offset] = allocate(archetype.bytes);
     const chunk = chunkAt(archetype, page, offset, freeChunkIds.pop() ?? chunkTable.length);
     chunkTable[chunk.id] = chunk;
+    if (options.memory) chunkTableWords.at(chunk.id, 3)[0] = offset;
     archetype.chunks.push(chunk);
     return chunk;
   };
@@ -1100,14 +1167,17 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (first) pages.length = locations.length = locPages.length = 0;
       for (let i = pages.length, n = next(); i < n; i++) {
         const buffer = buffers[i] as ArrayBufferLike;
-        pages.push({ index: i, buffer, top: buffer.byteLength, free: new Map() });
+        const end = buffer.byteLength;
+        // This thread hands out none of it, so where it starts does not matter.
+        pages.push({ index: i, buffer, base: 0, end, top: end, free: new Map() });
       }
       indices = next();
-      for (let i = 0, n = next(); i < n; i++) {
+      for (let i = 0, n = next(); i < n; i += 2) {
         const page = next();
+        const base = next();
         if (i < locations.length) continue;
-        locations.push(page);
-        locPages.push(new Uint32Array((pages[page] as Page).buffer));
+        locations.push(page, base);
+        locPages.push(new Uint32Array((pages[page] as Page).buffer, base, pageBytes / 4));
       }
       for (const r of podResources) {
         const page = next();
@@ -1159,6 +1229,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       adopted = version;
     },
     assetData,
+    kernels: undefined,
+    threadMemory: () => {
+      const page = newPage(THREAD_BYTES, THREAD_BYTES);
+      structure++;
+      return page.base;
+    },
   } as WorldData;
+  if (options.memory) world.kernels = createKernels(options.memory, world.threadMemory());
   return world;
 }

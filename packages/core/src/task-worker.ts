@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { assemble, makeRegistryReport } from "./app.ts";
+import { createKernels } from "./kernels.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
@@ -97,9 +98,13 @@ async function rebuild(
   } else if (init.profileTimeOrigin !== undefined) {
     for (const result of init.results) new Float64Array(result, 8, 2)[0] = NaN;
   }
+  const world = createWorld(registry) as WorldData;
+  if (init.memory && init.thread !== undefined) {
+    world.kernels = createKernels(init.memory, init.thread);
+  }
   return {
     schedules,
-    world: createWorld(registry) as WorldData,
+    world,
     pages: [],
     bound: new Map(),
     control: new Int32Array(init.control),

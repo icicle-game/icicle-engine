@@ -9,11 +9,13 @@ import {
   vec4f,
 } from "./component.ts";
 import { ChildOf, type Hierarchy } from "./hierarchy.ts";
+import { HEADER } from "./kernels.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import {
   opt,
   parallelQuery,
   type Query,
+  type QueryData,
   query,
   type RowLocation,
   read,
@@ -455,6 +457,8 @@ export function placeSubtree(
   endTraversal();
 }
 
+const masksWritten = new WeakSet<WebAssembly.Memory>();
+
 const propagate = defineSystem({
   id: "icicle.transform.propagate",
   on: PostUpdate,
@@ -491,6 +495,18 @@ const propagate = defineSystem({
     // What a traversal that threw left.
     top = parentCount = 0;
 
+    const { world } = candidates as unknown as QueryData;
+    const { kernels } = world;
+    if (kernels && !masksWritten.has(kernels.memory)) {
+      new Uint32Array(kernels.memory.buffer, HEADER, 16).set(
+        [rotationW, scaleX, scaleY, scaleZ],
+        5,
+      );
+      masksWritten.add(kernels.memory);
+    }
+    const moved = (movedChildren as unknown as QueryData).lastRun;
+    const attached = (reparented as unknown as QueryData).lastRun;
+
     // Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
     // a GlobalTransform column, but all Slices stamp that column with the same tick.
     candidates.forEachChunk((chunk, from, to) => {
@@ -502,6 +518,30 @@ const propagate = defineSystem({
         const rootDirty = movedRoots.has(entities[from] as Entity);
         if (!rootDirty && !anyChildDirty) return;
 
+        if (kernels) {
+          // Stamp this Chunk's GlobalTransform column once, then write every row in place.
+          if (rootDirty) transforms.has(entities[from] as Entity);
+          const { archetype, chunk: at } = (() => {
+            world.find(entities[from] as Entity);
+            return world.found;
+          })();
+          const placed = kernels.propagate(
+            at.offset,
+            archetype.id,
+            from,
+            to,
+            rootDirty ? 1 : 0,
+            world.tick,
+            moved === undefined ? 0 : 1,
+            moved ?? 0,
+            attached === undefined ? 0 : 1,
+            attached ?? 0,
+            kernels.stack,
+            kernels.depth,
+          );
+          if (placed > 0) world.stamps(GlobalTransform).count++;
+          if (placed >= 0) return;
+        }
         const gc = chunk.column(GlobalTransform) as Column;
         const gf = gc.f32;
         const gStride = gc.stride;

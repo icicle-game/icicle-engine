@@ -299,6 +299,7 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   slices(partitions?: number): readonly Slice[];
   /** Limits `forEach`, `chunks`, `forEachChunk`, `get`, `has`, `locate` and `any` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
+  readonly world: WorldData;
 }
 
 export function bindQuery<T extends readonly Term[]>(
@@ -462,6 +463,7 @@ export function bindQuery<T extends readonly Term[]>(
   const rows = new Map<AnyComponent, RowCopy>();
   const args: unknown[] = [];
   const q: QueryData<T> = {
+    world,
     begin,
     get lastRun() {
       return lastRun;
