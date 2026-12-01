@@ -188,7 +188,7 @@ test("thousands of Messages a Step read back as written, and the memory of expir
     },
   });
   const app = await appWith({ [Update]: [writer], [PostUpdate]: [reader] });
-  const pages = () => (app.world as WorldData).layout().pages;
+  const pages = () => (app.world as WorldData).pageBuffers(0).length;
   for (step = 1; step <= 2; step++) app.step(0);
   const early = pages();
   for (; step <= 30; step++) app.step(0);

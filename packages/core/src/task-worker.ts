@@ -127,10 +127,8 @@ function run(s: Served, m: RunMessage): void {
   /** This task's log records by Slice, the one that threw included. */
   let logs: readonly LogRecords[] = [];
   try {
-    if (m.layout) {
-      s.pages.push(...(m.pages ?? []));
-      s.world.adopt(m.layout, s.pages);
-    }
+    if (m.pages) s.pages.push(...m.pages);
+    if (m.layout) s.world.adopt(m.layout, s.pages);
     s.world.tick = m.tick;
     const system = s.schedules.find((f) => f.id === m.schedule)?.systems[m.position]?.entry.value;
     if (!system) throw new Error(`No System at ${m.position} in Schedule "${m.schedule}".`);
@@ -148,17 +146,18 @@ function run(s: Served, m: RunMessage): void {
     const { params, written } = bound;
     const slices = params.resume(m.lastRuns, m.windows);
     logs = params.logs;
-    const out: SliceResult[] = [];
+    const out: (SliceResult | 0)[] = [];
     const runOne = (slice?: Slice) => {
       const before = params.commands.length;
       written.length = 0;
       system.run(params.values(slice));
-      out.push({
-        commands: params.commands.slice(before).map((b) => b.records.map(encodeRecord)),
-        messages: [...written],
-        read: params.iterated(),
-        logs: params.logs.at(-1) ?? [],
-      });
+      const commands = params.commands
+        .slice(before)
+        .flatMap(({ records }) => (records.length > 0 ? [records.map(encodeRecord)] : []));
+      const read = params.iterated();
+      const logs = params.logs.at(-1) ?? [];
+      const some = commands.length + written.length + read.length + logs.length > 0;
+      out.push(some ? { commands, messages: [...written], read, logs } : 0);
     };
     const { now } = s;
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
@@ -166,7 +165,7 @@ function run(s: Served, m: RunMessage): void {
     if (system.parallel === undefined) runOne();
     for (let i = m.from; i < m.to; i++) runOne(slices[i]);
     if (times && now) times[1] = now();
-    text = encodeResult(out);
+    text = out.some((slice) => slice !== 0) ? encodeResult(out) : "";
   } catch (e) {
     status = FAILED;
     // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.

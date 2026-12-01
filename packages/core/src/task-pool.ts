@@ -11,7 +11,7 @@ import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
 import type { JsonValue, StepProfileSpan } from "./protocol-client.ts";
 import type { BoundParams, LogRecords, System, Window } from "./system.ts";
-import type { WorldData, WorldLayout } from "./world.ts";
+import type { WorldData } from "./world.ts";
 
 /** What a Task Pool Worker gets first: how to rebuild the App, and the hashes the rebuild must match. */
 export interface TaskPoolInit {
@@ -40,10 +40,10 @@ export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
 export interface RunMessage {
   readonly type: "run";
-  /** Pages this Worker has not got yet, in allocation order; only with `layout`. */
+  /** Pages this Worker has not got yet, in allocation order. */
   readonly pages?: readonly ArrayBufferLike[];
-  /** Only when the World's structure may have changed since this Worker's last task. */
-  readonly layout?: WorldLayout;
+  /** Only when it changed since this Worker's last task; it stays as it is until this task ended. */
+  readonly layout?: Float64Array;
   readonly schedule: string;
   readonly position: number;
   readonly tick: number;
@@ -91,10 +91,10 @@ export const FAILED = 2;
 const DEATH_BYTES = 1024;
 
 /**
- * What a Worker hands back, as JSON that keeps every value: numbers JSON lacks are tagged strings,
- * and a string that would look tagged is tagged itself.
+ * What a Worker hands back, 0 for a Slice that recorded nothing, as JSON that keeps every value:
+ * numbers JSON lacks are tagged strings, and a string that would look tagged is tagged itself.
  */
-export const encodeResult = (result: readonly SliceResult[] | TaskFailure): string =>
+export const encodeResult = (result: readonly (SliceResult | 0)[] | TaskFailure): string =>
   JSON.stringify(result, (_key, v: unknown) =>
     typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))
       ? `#${Object.is(v, -0) ? "-0" : v}`
@@ -102,14 +102,15 @@ export const encodeResult = (result: readonly SliceResult[] | TaskFailure): stri
         ? `#${v}`
         : v,
   );
+const untag = (_key: string, v: unknown): unknown =>
+  typeof v !== "string" || !v.startsWith("#")
+    ? v
+    : v.startsWith("##")
+      ? v.slice(1)
+      : Number(v.slice(1));
+/** A reviver costs more than the parse, so only text with what may be a tagged string gets it. */
 const decodeResult = (text: string): unknown =>
-  JSON.parse(text, (_key, v: unknown) =>
-    typeof v !== "string" || !v.startsWith("#")
-      ? v
-      : v.startsWith("##")
-        ? v.slice(1)
-        : Number(v.slice(1)),
-  );
+  JSON.parse(text, text.includes('"#') ? untag : undefined);
 
 const encoder = new TextEncoder();
 
@@ -162,10 +163,11 @@ export interface Task {
   readonly tick: number;
   readonly from: number;
   readonly to: number;
-  /** Changes whenever the World's structure may have; a Worker gets the layout only then. */
-  readonly structure: number;
-  /** Takes what each Slice recorded, in Slice order; one entry for an unsliced System. */
-  done(slices: readonly TaskSlice[], timing?: TaskTiming): void;
+  /**
+   * Takes what each Slice recorded, in Slice order, undefined for one that recorded nothing; one
+   * entry for an unsliced System, none when no Slice recorded anything.
+   */
+  done(slices: readonly Optional<TaskSlice>[], timing?: TaskTiming): void;
   /** Takes the log records of the Slices a failed task ran, in Slice order, the one that threw last. */
   failed(logs: readonly LogRecords[]): void;
 }
@@ -242,7 +244,7 @@ export function createTaskPool(
 
   let world: Optional<WorldData>;
   let components: Optional<Map<string, AnyComponent>>;
-  let layout: Optional<{ structure: number; value: WorldLayout }>;
+  let layout: Optional<{ structure: number; words: Float64Array }>;
   const queue: Task[] = [];
   let failure: Optional<Error>;
   const decoder = new TextDecoder();
@@ -257,14 +259,18 @@ export function createTaskPool(
   const give = (on: WorldData, w: Slot): boolean => {
     const task = queue.shift();
     if (!task) return false;
-    const fresh = w.structure !== task.structure;
-    if (fresh && layout?.structure !== task.structure) {
-      layout = { structure: task.structure, value: on.layout() };
+    const { structure } = on;
+    const fresh = w.structure !== structure;
+    if (fresh && layout?.structure !== structure) {
+      // A Worker with a task out may be reading the last one, or be about to.
+      const unread = workers.every(({ out }) => out.length === 0);
+      layout = { structure, words: on.layout(unread ? layout?.words : undefined) };
     }
-    const sent = fresh ? (layout?.value as WorldLayout) : undefined;
+    const pages = fresh ? on.pageBuffers(w.pages) : [];
     const message: RunMessage = {
       type: "run",
-      ...(sent && { pages: on.pageBuffers(w.pages), layout: sent }),
+      ...(pages.length > 0 && { pages }),
+      ...(fresh && layout && { layout: layout.words }),
       schedule: task.schedule,
       position: task.position,
       tick: task.tick,
@@ -274,7 +280,8 @@ export function createTaskPool(
       to: task.to,
       lane: w.lanes.findIndex((l) => !w.out.some((o) => o.lane === l)),
     };
-    if (sent) [w.pages, w.structure] = [sent.pages, task.structure];
+    w.pages += pages.length;
+    w.structure = structure;
     const lane = w.lanes[message.lane] as Slot["lanes"][number];
     w.out.push({ task, lane });
     Atomics.store(lane.head, 0, 0);
@@ -282,7 +289,8 @@ export function createTaskPool(
     return true;
   };
 
-  const decode = (task: Task, text: string): TaskSlice[] => {
+  const decode = (task: Task, text: string): Optional<TaskSlice>[] => {
+    if (text === "") return [];
     const messages = new Map<string, Message>();
     for (const p of Object.values(task.system.params)) {
       if ("type" in p && p.type === "messages" && p.write) messages.set(p.message.id, p.message);
@@ -292,7 +300,8 @@ export function createTaskPool(
       const c = component(id);
       return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
     };
-    return (decodeResult(text) as SliceResult[]).map((slice) => ({
+    const slices = decodeResult(text) as (SliceResult | 0)[];
+    const decoded = (slice: SliceResult): TaskSlice => ({
       commands: slice.commands.map((records) => {
         const buffer = createCommandBuffer();
         // Recording again numbers temporary Entities as the Worker did.
@@ -311,7 +320,8 @@ export function createTaskPool(
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
       logs: slice.logs,
-    }));
+    });
+    return slices.map((slice) => (slice === 0 ? undefined : decoded(slice)));
   };
 
   /** Takes every delivered result, then gives out queued tasks; returns whether any task ended. */
@@ -344,6 +354,8 @@ export function createTaskPool(
           `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${error}`,
         );
         task.failed(logs);
+        // It may have failed before it had taken the layout.
+        w.structure = -1;
       } else {
         // Even once a task failed, so the log keeps what its Slices wrote.
         const startMs = lane.clock?.[0];

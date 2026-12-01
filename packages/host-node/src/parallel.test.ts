@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   AnimationTarget,
+  type App,
   type AppOptions,
   type AssetStore,
   addressedInspectionPlugin,
@@ -34,11 +35,14 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FAIL, SLOW, Voice } from "./fixtures/chatter.ts";
+import { driveChurn } from "./fixtures/churn.ts";
 import { strideClip } from "./fixtures/dancers.ts";
 import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
+import { Ear } from "./fixtures/flood.ts";
 import { Culled, Seen } from "./fixtures/herd.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Meet, MetA, MetB } from "./fixtures/meet.ts";
+import { Quotient } from "./fixtures/nans.ts";
 import { Crossings } from "./fixtures/swarm.ts";
 import { Last, Where, Whole } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
@@ -387,6 +391,237 @@ test("what `any` answers in Slices, after Commands and in an Exclusive System th
   expect(single.seen.join(" ")).toBe("1/2 0/2 0/2 1/2 0/7 7/2 7/2 0/2 0/2 1/2 0/7 7/2 7/2 0/2");
   expect(await run({ host: nodeHost(), executor: "parallel", workers: 1 })).toEqual(single);
   expect(await run({ host: nodeHost(), executor: "parallel", workers: 3 })).toEqual(single);
+});
+
+/** Runs a fixture for `steps` Steps from what `spawn` makes; returns the World Hash after each. */
+async function hashes(
+  plugin: { module: string; export: string },
+  options: Omit<AppOptions, "plugins">,
+  steps: number,
+  spawn: (app: App) => void,
+) {
+  const app = createApp({ plugins: [await importPlugin(plugin)], ...options });
+  await app.start();
+  try {
+    spawn(app);
+    const found: string[] = [];
+    for (let i = 0; i < steps; i++) {
+      app.step(1 / 60);
+      found.push(worldHash(app.world).hash);
+    }
+    return found;
+  } finally {
+    await app.dispose();
+  }
+}
+
+test("a sliced System on Task Pool Workers reads the Messages that earlier Systems of the same Schedule Run wrote into memory the log had not had, and goes on once it gave that back", {
+  timeout: 60_000,
+}, async () => {
+  const flood = {
+    module: new URL("./fixtures/flood.ts", import.meta.url).href,
+    export: "FloodPlugin",
+  };
+  const spawn = (app: App) => {
+    for (let i = 0; i < 3 * 256; i++) app.world.spawn([Ear]);
+  };
+  const single = await hashes(flood, { executor: "single" }, 14, spawn);
+  expect(new Set(single).size).toBe(14);
+  const on = (executor: "parallel" | ExecutorFactory, workers: number) =>
+    hashes(flood, { host: nodeHost(), executor, workers }, 14, spawn);
+  expect(await on("parallel", 1)).toEqual(single);
+  expect(await on("parallel", 3)).toEqual(single);
+  expect(await on(overlapping(), 3)).toEqual(single);
+});
+
+test("a Task Pool Worker that could not take the World's layout fails the Step and gets it again in the next", async () => {
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  let garble = false;
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      ...worker,
+      postMessage(message) {
+        const { layout } = message as { layout?: Float64Array };
+        // One Page more than the Worker has.
+        const garbled = garble ? layout?.slice() : undefined;
+        if (garbled) garbled[1] = (garbled[1] as number) + 1;
+        worker.postMessage(garbled ? { ...(message as object), layout: garbled } : message);
+      },
+    };
+  };
+  const app = createApp({ plugins: [await importPlugin(where)], host, workers: 1 });
+  await app.start();
+  try {
+    for (let i = 0; i < 2; i++) {
+      app.world.spawn([Where, { thread: 0 }]);
+      const e = app.world.spawn([Where, { thread: 0 }]);
+      garble = true;
+      expect(() => app.step(1 / 60)).toThrow("failed on Task Pool Worker 1");
+      garble = false;
+      app.step(1 / 60);
+      expect(app.world.get(e, Where)?.thread).toBeGreaterThan(0);
+    }
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a layout that a Task Pool Worker with a task out may still read stays as it is; once none is, the next layout goes in the same memory", {
+  timeout: 10_000,
+}, async () => {
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  const sent: { layout: Float64Array; copy: number[] }[] = [];
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      ...worker,
+      postMessage(message) {
+        const { layout } = message as { layout?: Float64Array };
+        if (layout) sent.push({ layout, copy: [...layout] });
+        worker.postMessage(message);
+      },
+    };
+  };
+  const module = new URL("./fixtures/flood.ts", import.meta.url).href;
+  const plugins = [await importPlugin({ module, export: "SlowFloodPlugin" })];
+  const app = createApp({ plugins, host, executor: "parallel", workers: 2 });
+  await app.start();
+  try {
+    app.world.spawn([Ear]);
+    app.step(1 / 60);
+    // flood.slow was out throughout.
+    const layouts = new Set(sent.map((s) => s.layout));
+    expect(layouts.size).toBe(2);
+    for (const { layout, copy } of sent) expect([...layout]).toEqual(copy);
+    app.world.spawn([Ear]);
+    const before = sent.length;
+    app.step(1 / 60);
+    expect(layouts).toContain(sent[before]?.layout);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("the NaNs that Slices on Task Pool Workers record in Commands and Messages give the single-thread World Hash", {
+  timeout: 60_000,
+}, async () => {
+  const nans = {
+    module: new URL("./fixtures/nans.ts", import.meta.url).href,
+    export: "NansPlugin",
+  };
+  const spawn = (app: App) => {
+    for (let i = 0; i < 300; i++) app.world.spawn([Quotient, { a: 0, b: 0 }]);
+  };
+  const single = await hashes(nans, { executor: "single" }, 2, spawn);
+  expect(
+    await hashes(nans, { host: nodeHost(), executor: "parallel", workers: 2 }, 2, spawn),
+  ).toEqual(single);
+});
+
+// Each Task Pool Worker imports the churn; the World Hash of some thousand Entities after every Step.
+test("every change to the World's structure, between Systems, Steps and Redraws and around Steps that fail, gives the Pages the bits they have on 1 thread, under any legal order on Task Pools of 1 and 3 Workers", {
+  timeout: 120_000,
+}, async () => {
+  const module = new URL("./fixtures/churn.ts", import.meta.url).href;
+  const run = async (options: Omit<AppOptions, "plugins">) => {
+    const plugins = [await importPlugin({ module, export: "ChurnPlugin" })];
+    const app = createApp({ plugins, ...options });
+    await app.start();
+    try {
+      return driveChurn(app, 1, 32);
+    } finally {
+      await app.dispose();
+    }
+  };
+  const single = await run({ executor: "single" });
+  for (const error of ["on a Slice", "on the App Thread", "halfway"])
+    expect(single.some((line) => line.endsWith(error))).toBe(true);
+  for (const [executor, workers] of [
+    ["parallel", 1],
+    ["parallel", 3],
+    [shuffled(1), 3],
+  ] as const) {
+    expect(await run({ host: nodeHost(), executor, workers })).toEqual(single);
+  }
+});
+
+// Two Task Pools, each Worker importing the churn.
+test("two Apps on one thread, each on a Task Pool two of whose Workers get their first task late, each have the bits they have alone on 1 thread", {
+  timeout: 60_000,
+}, async () => {
+  const module = new URL("./fixtures/churn.ts", import.meta.url).href;
+  const start = async (options: Omit<AppOptions, "plugins">) => {
+    const plugins = [await importPlugin({ module, export: "ChurnPlugin" })];
+    const app = createApp({ plugins, ...options });
+    await app.start();
+    return app;
+  };
+  const firstTasks: string[] = [];
+  /** Gives everything to the first Worker for 20 Schedule Runs, then Slices to all. */
+  const late: ExecutorFactory = (ctx) => {
+    const pool = ctx.taskPool();
+    let runs = 0;
+    return {
+      kind: "test.late",
+      run(schedule) {
+        const s = ctx.begin(schedule);
+        runs++;
+        for (const r of s.systems) {
+          if (r.access.pinned) r.run();
+          else {
+            const slices = r.start();
+            if (runs > 20) pool.run(r);
+            else {
+              pool.submit(r, 0, slices);
+              while (!pool.completed(true).includes(r));
+            }
+            r.finish();
+          }
+        }
+        s.end();
+      },
+      start: async () => {},
+      dispose() {},
+    };
+  };
+  const hostOf = (name: string) => {
+    const host = nodeHost();
+    const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+    host.spawnTaskWorker = (lifeline) => {
+      const worker = spawn(lifeline);
+      let tasks = 0;
+      return {
+        ...worker,
+        postMessage(message) {
+          if ((message as { type: string }).type === "run" && tasks++ === 0) firstTasks.push(name);
+          worker.postMessage(message);
+        },
+      };
+    };
+    return host;
+  };
+  const drive = (apps: App[]) => {
+    const seen = apps.map((): string[] => []);
+    for (let i = 0; i < 12; i++) {
+      apps.forEach((app, a) => void seen[a]?.push(...driveChurn(app, 100 * a + i, 1)));
+    }
+    return seen;
+  };
+  const alone = [await start({ executor: "single" }), await start({ executor: "single" })];
+  const pooled = [
+    await start({ host: hostOf("a"), executor: late, workers: 3 }),
+    await start({ host: hostOf("b"), executor: late, workers: 3 }),
+  ];
+  try {
+    expect(drive(pooled)).toEqual(drive(alone));
+    // After both Apps ran on one Worker each.
+    expect(firstTasks).toEqual(["a", "b", "a", "a", "b", "b"]);
+  } finally {
+    for (const app of [...alone, ...pooled]) await app.dispose();
+  }
 });
 
 test("the swarm's sliced Message reader is not Pinned, and its Slices on the Workers read the Messages the App Thread wrote", {
@@ -972,7 +1207,7 @@ test("a Step waits for tasks already submitted when an Executor returns without 
   }
 });
 
-test("a Task Pool Worker gets the World's layout with its first task after the structure may have changed, not with every task", {
+test("a Task Pool Worker gets the World's layout with its first task after the structure changed, not with every task, Schedule Run or Step", {
   timeout: 10_000,
 }, async () => {
   const host = nodeHost();
@@ -1023,9 +1258,15 @@ test("a Task Pool Worker gets the World's layout with its first task after the s
     for (let i = 0; i < 6 * 256; i++) app.world.spawn([Where, { thread: 0 }]);
     app.step(1 / 60);
     app.step(1 / 60);
-    // A task a Chunk: 6, then 7 once where.last moved Entity 0 to an Archetype of its own. One
-    // layout a Step, since every Schedule Run may follow changes.
+    // A task a Chunk: 6, then 7 once where.last moved Entity 0 to an Archetype of its own.
     expect(sent).toEqual({ tasks: 13, layouts: 2 });
+    app.step(1 / 60);
+    app.world.insert(0 as Entity, Where, { thread: 0 });
+    app.step(1 / 60);
+    expect(sent).toEqual({ tasks: 27, layouts: 2 });
+    app.world.despawn(0 as Entity);
+    app.step(1 / 60);
+    expect(sent.layouts).toBe(3);
   } finally {
     await app.dispose();
   }

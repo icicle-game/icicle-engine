@@ -24,7 +24,9 @@ Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，�
 - `clampTicks` 会改写所有 Chunk 的 change tick，不能在别的 System Run 运行时进行，所以改到 Schedule Run 开始和结束时：这次 Schedule Run 的 tick 区间跨过钳制边界，就在开始时先钳制。
 - 一个 Worker 在任务中死亡时，App Thread 要等其余在途任务结束或死亡后才让 Step 失败，不让任何 Worker 在 Step 失败之后还写 Page。
 - 不切片、非 Pinned 的 System 也会在 Worker 上运行，它写的 POD Resource 直接写进 Page，它的 Commands 和 Message 写入照样经结果缓冲区回传。
-- Task Pool 每个任务都要知道 World 的 layout。layout 只在 Sync Point 改变，所以按结构版本下发：版本没变的任务不再带 layout。
+- Task Pool 每个任务都要知道 World 的 layout。World 自己数结构版本：行、Chunk、Archetype、Message 的段和 Asset 数据一变就加一，别的写入（写列、Resource、调整兄弟顺序）不加。版本变了才下发，每个版本只编码一次进共享内存，所有 Worker 读同一份；每个 Archetype 带着自己最后改变时的版本，Worker 跳过没变的。layout 多在 Sync Point 改变，但 Schedule Run 中途写 Message 也会打开新段，所以有任务在外时新的 layout 写进新的共享内存，不就地改写旧的。
+- Slice 的划分只取决于结构，所以每个 Query 按结构版本留着上次的划分。什么都没记录的任务不回结果。
+- 同一 Archetype 里少数特别重的 Entity 不能靠切分拆开：它们常常在同一个 Chunk 里相邻，而一个 Chunk 最多切成 `slicePartitions` 段。给它们一个 Tag，自成 Archetype，就有自己的 Slice。
 - `logger()` 不再让 System Pinned：System Run 写的日志先缓冲，Worker 上写的经结果缓冲区回传，到 Schedule Run 结束（或 Step 失败）时按（位置，切片序号，记录序号）写进 App 的日志，帧号在写入时盖上。所以 `log.read` 的顺序与 Executor、Worker 数和完成先后无关；Step 失败时，已经写下的记录（包括失败的 Worker 任务里抛错之前写的）排在 Host 的错误记录之前。代价是日志在 Schedule Run 结束前读不到。
 - Asset 数据同理：Asset Kind 提供 `encode`（`decode` 能把它同步还原成相等的数据，且不再 load 别的 Asset），就会在 Page 里保存每个已就绪 Asset 的数据副本，按 Asset Handle 索引。`assetData(kind)` 参数读的就是这份副本，每个线程每个版本解码一次，所以不 Pinned。副本由 `icicle.applyAssetLoads` 随 load、reload、release 一起更新。它因此成为 Exclusive System：更新时没有读者在运行，Worker 也会收到新的 layout。Animation Clip 就是这样让 advance 和 apply System 不再 Pinned 的。
 - Hierarchy 的读者可以切片，Transform 传播于是能按根切片、用显式栈遍历，深层级不再有爆栈风险。Entity 表每个 index 从 16 字节变成 32 字节。

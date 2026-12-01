@@ -56,14 +56,6 @@ export const added = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[0];
 /** Written when replay removes the tracked Component from an Entity, including by despawn. */
 export const removed = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[1];
 
-/** Where one Message type's log lives in the Pages. */
-export interface MessageLogLayout {
-  /** Sequence number of the first Segment's first value. */
-  readonly base: number;
-  /** Each Segment as [Page, byte offset], in sequence order. */
-  readonly segments: readonly (readonly [number, number])[];
-}
-
 /** Page memory that Message logs take Segments from and return them to. */
 export interface SegmentSource {
   /** Bytes at a 16-byte aligned offset, as [Page, byte offset]. */
@@ -82,10 +74,13 @@ export interface MessageStore {
   read(m: Message, from: number, to: number): IterableIterator<unknown>;
   /** Expires what was written before the previous Step ended, returning whole Segments. */
   endStep(): void;
-  /** Where each Message type's log lives, by id. */
-  layout(): Readonly<Record<string, MessageLogLayout>>;
-  /** Takes the logs of another thread's store over the same Pages. */
-  adopt(layout: Readonly<Record<string, MessageLogLayout>>): void;
+  /**
+   * Adds where each Message type's log lives to `out`: the sequence number of its first Segment's
+   * first value, then how many Segments it has and each one's Page and byte offset.
+   */
+  layout(out: number[]): void;
+  /** Takes the logs of another thread's store over the same Pages from `at` on; returns where they end. */
+  adopt(layout: Float64Array, at: number): number;
 }
 
 /** Bytes of a log Segment, unless one value needs more. */
@@ -135,7 +130,6 @@ export function createMessageStore(
       end: 0,
     });
   }
-  const byId = new Map([...logs.values()].map((log) => [log.m.id, log]));
   const logOf = (m: Message): Log => {
     const found = logs.get(m);
     if (!found) throw new Error(`Message "${m.id}" is not registered.`);
@@ -195,21 +189,24 @@ export function createMessageStore(
         }
       }
     },
-    layout() {
-      const layout: Record<string, MessageLogLayout> = {};
-      for (const log of logs.values()) {
-        if (log.segments.length > 0)
-          layout[log.m.id] = { base: log.base, segments: log.segments.map((s) => s.at) };
+    layout(out) {
+      for (const { base, segments } of logs.values()) {
+        out.push(base, segments.length);
+        for (const { at } of segments) out.push(at[0], at[1]);
       }
-      return layout;
     },
-    adopt(layout) {
-      for (const log of byId.values()) {
-        const { base = 0, segments = [] } = layout[log.m.id] ?? {};
-        const known = new Map(log.segments.map((s) => [`${s.at[0]},${s.at[1]}`, s]));
+    adopt(layout, at) {
+      for (const log of logs.values()) {
+        const base = layout[at++] as number;
+        // Segments go at the front and come at the end, so those known only moved up.
+        const known = log.segments.slice((base - log.base) / log.per);
         log.base = base;
-        log.segments = segments.map((at) => known.get(`${at[0]},${at[1]}`) ?? segment(log, at));
+        log.segments = Array.from({ length: layout[at++] as number }, (_, i) => {
+          const place = [layout[at++] as number, layout[at++] as number] as const;
+          return known[i] ?? segment(log, place);
+        });
       }
+      return at;
     },
   };
 }

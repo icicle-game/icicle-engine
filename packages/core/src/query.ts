@@ -77,7 +77,8 @@ export interface ParallelQuerySpec<T extends readonly Term[] = readonly Term[]>
 export interface ParallelQueryOptions extends Filters {
   /**
    * Split each Chunk into up to this many row ranges, fewer when the Chunks are many; 1 by default.
-   * Its terms must be POD.
+   * Its terms must be POD. A few Entities that take far longer than the rest are usually neighbors
+   * in one range: give them a Tag, so that they have an Archetype and Slices of their own.
    */
   readonly slicePartitions?: Optional<number>;
 }
@@ -294,7 +295,7 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   /** Starts a run at the World tick whose previous run was `lastRun`, as another thread's copy decided. */
   resume(lastRun: Optional<number>): void;
   /** Every matched row range in iteration order, `changed` aside. */
-  slices(partitions?: number): Slice[];
+  slices(partitions?: number): readonly Slice[];
   /** Limits `forEach`, `chunks`, `forEachChunk`, `get`, `has`, `locate` and `any` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
 }
@@ -454,6 +455,9 @@ export function bindQuery<T extends readonly Term[]>(
   /** What `any` answered last, and for what. */
   let answered = { any: false, tick, lastRun, revision: -1, stamps: 0 };
 
+  /** The Slices last asked for, and for what. */
+  let sliced = { structure: -1, partitions: 0, slices: [] as readonly Slice[] };
+
   const rows = new Map<AnyComponent, RowCopy>();
   const args: unknown[] = [];
   const q: QueryData<T> = {
@@ -466,6 +470,8 @@ export function bindQuery<T extends readonly Term[]>(
       lastRun = previous;
     },
     slices(partitions = 1) {
+      const { structure } = world;
+      if (sliced.structure === structure && sliced.partitions === partitions) return sliced.slices;
       const matches = [...archetypes().keys()].filter((a) => a.chunks.length > 0);
       // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
       const parts = matches.map(({ chunks }) =>
@@ -490,7 +496,8 @@ export function bindQuery<T extends readonly Term[]>(
           }
         }
       });
-      return rounds.flat();
+      sliced = { structure, partitions, slices: rounds.flat() };
+      return sliced.slices;
     },
     only: undefined,
     *chunks() {

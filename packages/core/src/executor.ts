@@ -176,7 +176,7 @@ class Run implements SystemRun {
   readonly id: string;
   readonly sliced: boolean;
   tick = 0;
-  slices: Slice[] = [];
+  slices: readonly Slice[] = [];
   started = 0;
   firstSpan = Infinity;
   lastSpan = -Infinity;
@@ -191,7 +191,7 @@ class Run implements SystemRun {
   covered = 0;
   /** Tasks given and not yet completed. */
   out = 0;
-  /** What each Slice recorded on a Worker, by Slice index. */
+  /** What each Slice that recorded anything on a Worker recorded, by Slice index. */
   results: TaskSlice[] = [];
   /** completed() handed it back. */
   handed = false;
@@ -341,28 +341,17 @@ class Schedule implements ScheduleRun {
   readonly schedule: string;
   readonly world: WorldData;
   readonly options: ScheduleRunOptions;
-  /** Shared by every Schedule of the World: changes whenever its structure may have. */
-  readonly shape: { structure: number };
-  constructor(
-    schedule: string,
-    world: WorldData,
-    options: ScheduleRunOptions,
-    shape: { structure: number },
-  ) {
+  constructor(schedule: string, world: WorldData, options: ScheduleRunOptions) {
     this.schedule = schedule;
     this.world = world;
     this.options = options;
-    this.shape = shape;
   }
   /** Replays every System Run's Commands in linear order, then slice order. */
   sync(): void {
-    this.shape.structure++;
     for (const { params } of this.all)
       for (const buffer of params.commands) buffer.replay(this.world);
   }
   open(): this {
-    // Anything may have changed the World since the last Schedule Run.
-    this.shape.structure++;
     this.base = this.world.tick;
     // Never while System Runs run: its ticks, the end's included, reach the next boundary.
     if ((this.base % CLAMP_EVERY) + this.all.length + 1 >= CLAMP_EVERY) {
@@ -453,10 +442,9 @@ export function createScheduleRuns(
   options: ScheduleRunOptions,
 ): ScheduleRuns {
   const { edit } = options;
-  const shape = { structure: 0 };
   const runs = new Map(
     schedules.map((s) => {
-      const run = new Schedule(s.id, world, options, shape);
+      const run = new Schedule(s.id, world, options);
       s.systems.forEach(({ entry, access, enabled, edit: policy }, position) => {
         if (!enabled || (edit && policy !== "run")) return;
         const params = bindParams(entry.value, world);
@@ -535,12 +523,13 @@ export function createScheduleRuns(
       const handBack = (found: Run[]): Run[] => {
         for (const r of found) {
           // In Slice order, whichever Worker finished first.
-          for (const { commands, messages, read, logs } of r.results) {
+          // forEach passes over the Slices that recorded nothing.
+          r.results.forEach(({ commands, messages, read, logs }) => {
             r.params.commands.push(...commands);
             r.params.logs.push(logs);
             r.params.iteratedElsewhere(read);
             for (const [m, value] of messages) world.messages.write(m, value);
-          }
+          });
           r.results = [];
           r.next = r.count;
           r.handed = true;
@@ -601,10 +590,9 @@ export function createScheduleRuns(
           tick: run.tick,
           from,
           to,
-          structure: shape.structure,
           done(slices, timing) {
             slices.forEach((slice, i) => {
-              run.results[from + i] = slice;
+              if (slice) run.results[from + i] = slice;
             });
             run.out--;
             if (timing) run.recordSpan(timing.thread, timing.startMs, timing.endMs);

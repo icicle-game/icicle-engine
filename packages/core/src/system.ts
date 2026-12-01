@@ -336,7 +336,7 @@ export interface BoundParams {
    * Starts a run: every Query compares `changed` against the System's previous run.
    * Returns a sliced System's slices; none for any other System.
    */
-  begin(): Slice[];
+  begin(): readonly Slice[];
   /**
    * Starts a run as another thread's copy decided: each Query's previous run and each Message
    * reader's window, by parameter name.
@@ -344,7 +344,7 @@ export interface BoundParams {
   resume(
     lastRuns: Readonly<Record<string, Optional<number>>>,
     windows: Readonly<Record<string, Window>>,
-  ): Slice[];
+  ): readonly Slice[];
   /** Each Query's previous run by parameter name, once the run has begun. */
   lastRuns(): Record<string, Optional<number>>;
   /** Each Message reader's window by parameter name, fixed when the run began. */
@@ -424,7 +424,7 @@ export function bindParams(
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
-  const slices = (): Slice[] => {
+  const slices = (): readonly Slice[] => {
     commands.length = logs.length = 0;
     return sliced ? sliced.slices(s.slicePartitions) : [];
   };

@@ -702,7 +702,9 @@ test("slices still splits an Archetype of few Chunks beside one of many, and spr
   for (let i = 0; i < 8; i++) world.spawn([Position]);
   for (let i = 0; i < 600 * 8; i++) world.spawn([Position], [Velocity]);
   const spec = query([read(Position)]);
-  const slices = (world.query(spec) as QueryData<typeof spec.terms>).slices(8);
+  const q = world.query(spec) as QueryData<typeof spec.terms>;
+  expect(q.slices()).toHaveLength(601);
+  const slices = q.slices(8);
   expect(slices).toHaveLength(608);
   const rows = new Map<Chunk, number[]>();
   for (const [, chunk, from, to] of slices) {
