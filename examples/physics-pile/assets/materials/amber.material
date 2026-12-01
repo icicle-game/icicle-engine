@@ -1,0 +1,7 @@
+id = "bsascx8eye"
+shadingModel = "icicle.pbr@1"
+
+[params]
+baseColorFactor = [0.93, 0.58, 0.14, 1.0]
+metallicFactor = 0.0
+roughnessFactor = 0.55

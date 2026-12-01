@@ -1,0 +1,7 @@
+id = "dk37gbw13h"
+shadingModel = "icicle.pbr@1"
+
+[params]
+baseColorFactor = [0.4, 0.16, 0.32, 1.0]
+metallicFactor = 0.0
+roughnessFactor = 0.55

@@ -29,6 +29,8 @@ export const projectTemplates: readonly string[] = [
   "realtime-gi",
   "particles",
   "showcase",
+  "swarm",
+  "physics-pile",
 ];
 
 /** The Editor's files of the Project at `root`, in its `.icicle/editor/`. */

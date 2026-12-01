@@ -1,0 +1,60 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 1
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.sprites"]
+
+[steps.expect.counters]
+"icicle.render.sprites" = 10003
+
+[[steps]]
+frame = 1
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "swarm.count" },
+  { key = "swarm.keys", text = "Move: gather | Press: scatter | Up/Down: how many" },
+]
+
+[[steps]]
+frame = 1
+call = "world.insert_resources"
+
+[steps.params.resources."swarm.Pointer"]
+state = "gather"
+at = [-4.0, 1.5]
+
+[[steps]]
+frame = 70
+call = "world.insert_resources"
+
+[steps.params.resources."swarm.Pointer"]
+state = "scatter"
+at = [-4.0, 1.5]
+
+[[steps]]
+frame = 91
+call = "world.mutate_components"
+
+[steps.params]
+entity = "school"
+components = { "swarm.School" = { count = 2500 } }
+
+[[steps]]
+frame = 120
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.sprites", "icicle.render.draws"]
+
+[steps.expect.counters]
+"icicle.render.sprites" = 2503
+"icicle.render.draws" = { "$lte" = 8 }

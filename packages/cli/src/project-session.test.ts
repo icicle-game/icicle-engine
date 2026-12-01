@@ -35,7 +35,7 @@ afterEach(async () => {
   host = undefined;
 });
 
-test("the Start Screen offers the six shipped templates, 3D and 2D first, then the examples in a fixed order", async () => {
+test("the Start Screen offers the shipped templates, 3D and 2D first, then the examples in a fixed order", async () => {
   expect(await startTemplates(shippedTemplates)).toEqual([
     "3d",
     "2d",
@@ -43,6 +43,8 @@ test("the Start Screen offers the six shipped templates, 3D and 2D first, then t
     "realtime-gi",
     "particles",
     "showcase",
+    "swarm",
+    "physics-pile",
   ]);
 });
 

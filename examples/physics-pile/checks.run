@@ -1,0 +1,66 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 2
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = 1001
+
+[[steps]]
+frame = 2
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "pile.count" },
+  { key = "pile.keys", text = "Click: launch a ball | R: reset | Up/Down: how many" },
+]
+
+[[steps]]
+frame = 30
+call = "world.write_messages"
+
+[steps.params]
+message = "pile.Launch"
+
+[[steps.params.values]]
+from = [0.00, 12.00, 24.00]
+direction = [0.00, -0.33, -1.00]
+
+[[steps]]
+frame = 36
+call = "world.write_messages"
+
+[steps.params]
+message = "pile.Launch"
+
+[[steps.params.values]]
+from = [5.00, 12.00, 20.00]
+direction = [-0.10, -0.42, -1.00]
+
+[[steps]]
+frame = 40
+call = "world.get_resources"
+
+[steps.params]
+resources = ["pile.Built"]
+
+[steps.expect.resources."pile.Built"]
+count = 1000
+launched = 2
+
+[[steps]]
+frame = 120
+call = "physics.stats"
+
+[steps.expect]
+bodies = 1003
+activeBodies = { "$gte" = 60 }

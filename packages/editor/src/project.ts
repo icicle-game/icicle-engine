@@ -84,6 +84,8 @@ const shippedTemplates = (m: Messages): Record<string, Optional<[string, string]
   "realtime-gi": [m.start.templateRealtimeGi, m.start.templateHintRealtimeGi],
   particles: [m.start.templateParticles, m.start.templateHintParticles],
   showcase: [m.start.templateShowcase, m.start.templateHintShowcase],
+  swarm: [m.start.templateSwarm, m.start.templateHintSwarm],
+  "physics-pile": [m.start.templatePhysicsPile, m.start.templateHintPhysicsPile],
 });
 
 /** A Project Template's name as the Start Screen shows it: its id unless the engine ships it. */

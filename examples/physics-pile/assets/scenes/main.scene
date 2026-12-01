@@ -1,0 +1,66 @@
+id = "jd5jtew29q"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Collider" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.Transform" = 1
+"pile.Pile" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.5, 0.62, 0.67, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.75
+far = 200.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 13.0, 24.5]
+rotation = [-0.225, 0.0, 0.0, 0.974359]
+
+[[entities]]
+id = "table"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fj0ktb2wze#mesh/Table"
+material = "icicle.material:kfh1x83bcx"
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 15.0
+halfHeight = 0.5
+friction = 0.6
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.5, 0.0]
+
+[[entities]]
+id = "pile"
+
+[entities.components."pile.Pile"]
+cube = "icicle.mesh:fj0ktb2wze#mesh/Cube"
+plank = "icicle.mesh:fj0ktb2wze#mesh/Plank"
+ball = "icicle.mesh:fj0ktb2wze#mesh/Ball"
+ballMaterial = "icicle.material:sjmz2prwf6"
+materials = [
+  "icicle.material:cybajvx5rx",
+  "icicle.material:tcwejrh40m",
+  "icicle.material:bsascx8eye",
+  "icicle.material:d867qwvkve",
+  "icicle.material:p338dm4r26",
+  "icicle.material:dk37gbw13h",
+]

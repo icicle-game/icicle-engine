@@ -55,8 +55,11 @@ export interface StartScreenView {
 const NEW_WIDTH = 320;
 const RECENT_WIDTH = 520;
 const COLUMN_GAP = 40;
-/** How far below the header the columns start. */
+/** How far below the header the columns start, at least MIN_TOP in a short window. */
 const TOP = 96;
+const MIN_TOP = 16;
+/** Room around what scrolls for the focus rings inside it. */
+const RING = 4;
 /** A template's row in New Project and the gap between rows. */
 const TEMPLATE_ROW = 44;
 const TEMPLATE_GAP = 4;
@@ -70,6 +73,8 @@ const TEMPLATE_ICONS: Readonly<Record<string, IconName>> = {
   "realtime-gi": "light-directional",
   particles: "vfx",
   showcase: "scene",
+  swarm: "force-field",
+  "physics-pile": "rigid-body",
 };
 
 /** `text` with its middle cut to `…` until it measures at most `max`, keeping more of its end. */
@@ -202,7 +207,16 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
 
   const cards: UiNode = {
     key: "templates",
-    style: { flexDirection: "column", gap: TEMPLATE_GAP, margin: [0, 0, 16, 0] },
+    style: {
+      flexDirection: "column",
+      gap: TEMPLATE_GAP,
+      margin: [-RING, -RING, 16 - RING, -RING],
+      padding: RING,
+      minHeight: TEMPLATE_ROW,
+      flexShrink: 1,
+      overflow: "scroll",
+      scrollAxis: "y",
+    },
     children: view.templates.map(({ id, name, hint }) => {
       const picked = id === view.template;
       return {
@@ -213,6 +227,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
         onClick: () => view.pick(id),
         style: {
           height: TEMPLATE_ROW,
+          flexShrink: 0,
           padding: [0, 12],
           flexDirection: "row",
           alignItems: "center",
@@ -260,7 +275,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       cards,
       {
         key: "fields",
-        style: { flexDirection: "column", gap: 8 },
+        style: { flexDirection: "column", gap: 8, flexShrink: 0 },
         children: [
           field("name", msg.start.name, entry("input", msg.start.name, view.name, view.setName)),
           field(
@@ -274,7 +289,12 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       ...problem("form"),
       {
         key: "actions",
-        style: { flexDirection: "row", justifyContent: "end", margin: [16, 0, 0, 0] },
+        style: {
+          flexDirection: "row",
+          justifyContent: "end",
+          margin: [16, 0, 0, 0],
+          flexShrink: 0,
+        },
         children: [pushButton("create", msg.start.create, view.create, "primary")],
       },
     ],
@@ -420,7 +440,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       flexBasis: 0,
       minHeight: 0,
       margin: [0, t.size.island.gap, t.size.island.gap, t.size.island.gap],
-      padding: [TOP, 0, 0, 0],
+      padding: [0, 0, 16, 0],
       flexDirection: "column",
       alignItems: "center",
       radius: t.size.island.radius,
@@ -428,9 +448,17 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       background: t.color.surface.panel,
     },
     children: [
+      // Goes first as the window gets too short for the columns.
+      { key: "top", style: { height: TOP, minHeight: MIN_TOP, flexShrink: 1000 } },
       {
         key: "columns",
-        style: { flexDirection: "row", gap: COLUMN_GAP, alignItems: "start" },
+        style: {
+          flexDirection: "row",
+          gap: COLUMN_GAP,
+          alignItems: "stretch",
+          minHeight: 0,
+          flexShrink: 1,
+        },
         children: [create, recents],
       },
     ],

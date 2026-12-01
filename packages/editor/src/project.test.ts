@@ -43,7 +43,7 @@ test("the Start Screen has no Scene open, so Ctrl+N creates no Entity there; a P
   expect((await state()).undo).toMatchObject({ canUndo: true, undoLabel: "Create Empty Entity" });
 });
 
-test("New Project lists the six templates, 3D and 2D first, each a row with an icon, its name and a one-line hint", async () => {
+test("New Project lists the templates, 3D and 2D first, each a row with an icon, its name and a one-line hint", async () => {
   const { nodes } = await projectsEditor();
   const all = await nodes();
   const templates = all.filter((n) => n.role === "button" && /\/templates\/[^/]+$/.test(n.id));
@@ -54,6 +54,8 @@ test("New Project lists the six templates, 3D and 2D first, each a row with an i
     "Real-Time GI",
     "Particles & VFX",
     "Showcase",
+    "Swarm",
+    "Physics Pile",
   ]);
   for (const row of templates) {
     expect(row.rect, row.name).toMatchObject({ x: 360, width: 320, height: 44 });
@@ -63,6 +65,22 @@ test("New Project lists the six templates, 3D and 2D first, each a row with an i
   expect(templates.map((n) => n.rect.y)).toEqual(
     templates.map((_, i) => (templates[0]?.rect.y ?? 0) + i * 48),
   );
+});
+
+test("in a window too short for them the templates scroll, above a form that shows whole", async () => {
+  const { find, frames, tree } = await projectsEditor();
+  tree.setViewport(960, 540);
+  await frames();
+  const create = (await find("button", "Create")).rect;
+  const first = (await find("button", "3D")).rect;
+  expect(create.y + create.height).toBeLessThanOrEqual(540 - size.island.gap - 8);
+  expect((await find("textbox", "Name")).rect.y).toBeGreaterThan(first.y + 4 * 48);
+  const last = await find("button", "Physics Pile");
+  tree.scrollIntoView(last.id);
+  await frames(30);
+  const shown = (await find("button", "Physics Pile")).rect;
+  expect(shown.y + shown.height).toBeLessThanOrEqual((await find("textbox", "Name")).rect.y);
+  expect((await find("button", "Create")).rect).toEqual(create);
 });
 
 test("the Start Screen's columns are 880 wide in all, centered, 96 below the header", async () => {

@@ -561,7 +561,7 @@ test("a Project made by new runs in a plain CLI process outside the engine's wor
   expect(code).toBe(0);
 });
 
-test.each(["virtual-geometry", "realtime-gi", "particles", "showcase"])(
+test.each(["virtual-geometry", "realtime-gi", "particles", "showcase", "swarm", "physics-pile"])(
   "new --template %s makes a standalone Project from the example that runs outside the engine's workspace",
   {
     timeout: 60_000,
@@ -629,7 +629,7 @@ test("new names the templates when none is near an unknown one, in the order the
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown template "zzzzzzzzzz"; use 3d, 2d, virtual-geometry, realtime-gi, particles or showcase.',
+        'Unknown template "zzzzzzzzzz"; use 3d, 2d, virtual-geometry, realtime-gi, particles, showcase, swarm or physics-pile.',
     },
   ]);
 });
