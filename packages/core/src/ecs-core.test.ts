@@ -794,7 +794,7 @@ test.each([true, false])(
   "ChildOf's last value is what counts, next to Tags, Entity 0 alive: %s",
   async (alive) => {
     const tags = [1, 2, 3].map((i) => defineTag(`core.Aa${i}`));
-    const { w } = await small([ChildOf, A, ...tags]);
+    const { w } = await small([...tags, ChildOf, A]);
     const [zero, gone, parent] = [w.spawn(), w.spawn(), w.spawn()] as const;
     if (!alive) w.despawn(zero);
     w.despawn(gone);
