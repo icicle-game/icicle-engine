@@ -360,7 +360,7 @@ export interface BoundParams {
   iterated(): string[];
   /** Moves on the cursors of Message readers that another thread's copy iterated in this run. */
   iteratedElsewhere(names: readonly string[]): void;
-  /** The values for the run, or for one slice of it; each call records into Commands of its own. */
+  /** The values for the run, or for one slice of it, which records after the Commands of the slices before. */
   values(slice?: Slice): ParamValues<Params>;
   /** The run's Commands in replay order; the Sync Point empties them. */
   readonly commands: CommandBuffer[];

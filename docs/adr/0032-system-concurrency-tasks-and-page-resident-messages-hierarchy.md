@@ -8,7 +8,7 @@ Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，�
 
 - **只让切片 System 的 Slice 交错，不切片的 System 仍在 App Thread 上**：拒绝。动画的 apply System 和 Spring Bone 之外，多数 gameplay System 不切片；它们和 Pinned 的物理同步、Extract 前的整理工作重叠，正是多核在 System 层面生效的主要来源。
 - **ready 队列按上一帧实测的关键路径排优先级**：不作为内置策略。墙钟数据每次都不同，调度行为难以复现和解释；按线性位置排，单列运行时就退化成参照顺序。按关键路径排的 Executor 可以由第三方按 ADR-0030 写出来，用 Step Profile 的数据校准。
-- **SAB 里的无锁任务队列，Worker 自己去取（work stealing）**：暂不采用。比 `postMessage` 少几十微秒的派发延迟，但任务的 Page、layout 和窗口参数仍要随任务送到，协议要重写；先用每个 Worker 一个任务、完成时经共享计数唤醒 App Thread，基准显示派发成为瓶颈再换，换的是 Task Pool 内部，不动原语。
+- **SAB 里的无锁任务队列，Worker 自己去取（work stealing）**：暂不采用。比 `postMessage` 少几十微秒的派发延迟，但任务的 Page、layout 和窗口参数仍要随任务送到，协议要重写；先用每个 Worker 一个任务、完成时经共享计数唤醒 App Thread，基准显示派发成为瓶颈再换，换的是 Task Pool 内部，不动原语。后来 ADR-0073 把派发换成共享内存里的信，仍由 App Thread 分派。
 - **App Thread 也去跑任务队列里的 Slice**：暂不采用。一个 System Run 的 Slice 分在 App Thread 和 Worker 两边，Commands 要按 Slice 下标落位，还会拖慢随后就绪的 Pinned System。App Thread 只在没有 Worker 空闲、自己也没有就绪的 Pinned System 时，就地运行不切片的 System Run。
 - **跨 Schedule 重叠**（`update` 的尾巴和 `postUpdate` 的头一起跑）：拒绝。Schedule Run 结束时的 Sync Point 要在没有任何 System 运行时回放 Commands（ADR-0012），`run(schedule)` 也要在返回前结束 Schedule Run（ADR-0030）。
 - **Message 随任务拷贝**（派发时把读者的未读值结构化克隆给 Worker）：拒绝。切片读者每个 Worker 各拷一份，一次大批生成产生的上万条 Lifecycle Message 每个读者都要拷；Page 里的日志零拷贝，单线程模式下布局也相同。
@@ -24,7 +24,7 @@ Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，�
 - `clampTicks` 会改写所有 Chunk 的 change tick，不能在别的 System Run 运行时进行，所以改到 Schedule Run 开始和结束时：这次 Schedule Run 的 tick 区间跨过钳制边界，就在开始时先钳制。
 - 一个 Worker 在任务中死亡时，App Thread 要等其余在途任务结束或死亡后才让 Step 失败，不让任何 Worker 在 Step 失败之后还写 Page。
 - 不切片、非 Pinned 的 System 也会在 Worker 上运行，它写的 POD Resource 直接写进 Page，它的 Commands 和 Message 写入照样经结果缓冲区回传。
-- Task Pool 每个任务都要知道 World 的 layout。World 自己数结构版本：行、Chunk、Archetype、Message 的段和 Asset 数据一变就加一，别的写入（写列、Resource、调整兄弟顺序）不加。版本变了才下发，每个版本只编码一次进共享内存，所有 Worker 读同一份；每个 Archetype 带着自己最后改变时的版本，Worker 跳过没变的。layout 多在 Sync Point 改变，但 Schedule Run 中途写 Message 也会打开新段，所以有任务在外时新的 layout 写进新的共享内存，不就地改写旧的。
+- Task Pool 每个任务都要知道 World 的 layout。World 自己数结构版本：行、Chunk、Archetype、Message 的段和 Asset 数据一变就加一，别的写入（写列、Resource、调整兄弟顺序）不加。版本变了才下发，每个版本只编码一次进共享内存，所有 Worker 读同一份；Archetype、Chunk 与位置表 Worker 直接读共享内存里的表（ADR-0073），不在 layout 里。layout 多在 Sync Point 改变，但 Schedule Run 中途写 Message 也会打开新段，所以有任务在外时新的 layout 写进新的共享内存，不就地改写旧的。
 - Slice 的划分只取决于结构，所以每个 Query 按结构版本留着上次的划分。什么都没记录的任务不回结果。
 - 同一 Archetype 里少数特别重的 Entity 不能靠切分拆开：它们常常在同一个 Chunk 里相邻，而一个 Chunk 最多切成 `slicePartitions` 段。给它们一个 Tag，自成 Archetype，就有自己的 Slice。
 - `logger()` 不再让 System Pinned：System Run 写的日志先缓冲，Worker 上写的经结果缓冲区回传，到 Schedule Run 结束（或 Step 失败）时按（位置，切片序号，记录序号）写进 App 的日志，帧号在写入时盖上。所以 `log.read` 的顺序与 Executor、Worker 数和完成先后无关；Step 失败时，已经写下的记录（包括失败的 Worker 任务里抛错之前写的）排在 Host 的错误记录之前。代价是日志在 Schedule Run 结束前读不到。
