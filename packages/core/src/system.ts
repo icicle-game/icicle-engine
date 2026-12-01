@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AssetHandle, AssetKind } from "./asset.ts";
-import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
+import { type CommandBuffer, type Commands, createWordCommands } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Hierarchy } from "./hierarchy.ts";
 import type { Message, MessageStore, MessageValue } from "./message.ts";
@@ -188,6 +188,8 @@ export interface System<P extends Params = Params> {
   readonly parallel?: string;
   /** How many row ranges per Chunk to give its sliced Query, one by default. */
   readonly slicePartitions?: number;
+  /** Does what `run` would for each of the Slices, one after another. */
+  runSlices?(params: ParamValues<P>, slices: readonly Slice[]): void;
 }
 
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
@@ -334,9 +336,11 @@ export function resourceCursor<R extends Resource>(
 export interface BoundParams {
   /**
    * Starts a run: every Query compares `changed` against the System's previous run.
-   * Returns a sliced System's slices; none for any other System.
+   * Returns how many Slices a sliced System has; 0 for any other System.
    */
-  begin(): readonly Slice[];
+  begin(): number;
+  /** The Slices from `from` to `to` of the run, that one excluded. */
+  slicesIn(from: number, to: number): readonly Slice[];
   /**
    * Starts a run as another thread's copy decided: each Query's previous run and each Message
    * reader's window, by parameter name.
@@ -344,11 +348,14 @@ export interface BoundParams {
   resume(
     lastRuns: Readonly<Record<string, Optional<number>>>,
     windows: Readonly<Record<string, Window>>,
-  ): readonly Slice[];
+  ): void;
   /** Each Query's previous run by parameter name, once the run has begun. */
   lastRuns(): Record<string, Optional<number>>;
   /** Each Message reader's window by parameter name, fixed when the run began. */
   windows(): Record<string, Window>;
+  /** The names that `lastRuns` and `windows` give, in their order. */
+  readonly queryNames: readonly string[];
+  readonly readerNames: readonly string[];
   /** The Message readers, by parameter name, iterated since `values` was last called. */
   iterated(): string[];
   /** Moves on the cursors of Message readers that another thread's copy iterated in this run. */
@@ -424,9 +431,11 @@ export function bindParams(
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
-  const slices = (): readonly Slice[] => {
+  /** The Slices of one thread record one after another. */
+  const shared = commandParams.length === 1 ? createWordCommands(w) : undefined;
+  const forget = (): void => {
     commands.length = logs.length = 0;
-    return sliced ? sliced.slices(s.slicePartitions) : [];
+    shared?.empty();
   };
   return {
     begin() {
@@ -436,15 +445,19 @@ export function bindParams(
         r.from = Math.max(r.cursor, first);
         r.to = end;
       }
-      return slices();
+      forget();
+      return sliced ? sliced.sliceCount(s.slicePartitions) : 0;
     },
     resume(lastRuns, windows) {
       for (const [name, q] of queries) q.resume(lastRuns[name]);
       for (const [name, r] of readers) [r.from, r.to] = windows[name] as Window;
-      return slices();
+      forget();
     },
+    slicesIn: (from, to) => (sliced ? sliced.slicesIn(from, to, s.slicePartitions) : []),
     lastRuns: () => Object.fromEntries(queries.map(([name, q]) => [name, q.lastRun])),
     windows: () => Object.fromEntries([...readers].map(([name, r]) => [name, [r.from, r.to]])),
+    queryNames: queries.map(([name]) => name),
+    readerNames: [...readers.keys()],
     iterated: () => [...readers].filter(([, r]) => r.read).map(([name]) => name),
     iteratedElsewhere(names) {
       for (const name of names) {
@@ -464,11 +477,18 @@ export function bindParams(
         values[name] = value;
       }
       if (sliced) sliced.only = slice;
-      for (const name of commandParams) {
-        const buffer = createCommandBuffer();
-        commands.push(buffer);
-        values[name] = buffer;
-      }
+      if (shared) {
+        if (commands[0] === shared) shared.mark();
+        else {
+          commands.unshift(shared);
+          values[commandParams[0] as string] = shared;
+        }
+      } else
+        for (const name of commandParams) {
+          const buffer = createWordCommands(w);
+          commands.push(buffer);
+          values[name] = buffer;
+        }
       if (logParams.length + screenParams.length > 0) {
         const records: LogRecords = [];
         logs.push(records);

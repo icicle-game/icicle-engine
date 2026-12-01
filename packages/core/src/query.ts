@@ -267,11 +267,13 @@ function readerOf({ component: c, access }: Term): Reader {
   const shared = new Cursor();
   return (chunk, slot, row, fresh) => {
     const cursor = fresh ? new Cursor() : shared;
-    cursor.column = chunk.columns[slot] as Column;
+    cursor.column = chunk.columnAt(slot) as Column;
     cursor.base = row * (cursor.column?.stride ?? 0);
     return cursor;
   };
 }
+
+type RowVisitor = (...row: unknown[]) => void;
 
 /** Slots in one matched Archetype. */
 interface Match {
@@ -297,8 +299,13 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   resume(lastRun: Optional<number>): void;
   /** Every matched row range in iteration order, `changed` aside. */
   slices(partitions?: number): readonly Slice[];
+  /** How many those are, which costs less than to list them. */
+  sliceCount(partitions?: number): number;
+  /** Those from `from` to `to`, that one excluded. */
+  slicesIn(from: number, to: number, partitions?: number): readonly Slice[];
   /** Limits `forEach`, `chunks`, `forEachChunk`, `get`, `has`, `locate` and `any` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
+  readonly world: WorldData;
 }
 
 export function bindQuery<T extends readonly Term[]>(
@@ -394,6 +401,26 @@ export function bindQuery<T extends readonly Term[]>(
     return out;
   };
 
+  const eachRow = (
+    fn: RowVisitor,
+    chunk: ChunkData,
+    match: Match,
+    from: number,
+    to: number,
+  ): void => {
+    const { entities } = chunk;
+    const args: unknown[] = [];
+    for (let row = from; row < to; row++) {
+      values(args, chunk, match, row, false);
+      const e = entities[row];
+      // Passing that few on one by one costs much less than spreading them.
+      if (terms.length === 1) fn(args[0], e);
+      else if (terms.length === 2) fn(args[0], args[1], e);
+      else if (terms.length === 3) fn(args[0], args[1], args[2], e);
+      else fn(...args, e);
+    }
+  };
+
   const sliceChunk = (chunk: ChunkData, from: number, to: number): StampedChunk =>
     from === 0 && to === chunk.length
       ? chunk
@@ -416,23 +443,6 @@ export function bindQuery<T extends readonly Term[]>(
           ticks: chunk.ticks,
           slots: chunk.slots,
         };
-
-  const visitMatched = (
-    fn: (chunk: ChunkData, match: Match, from: number, to: number) => void,
-  ): void => {
-    begin();
-    if (q.only) {
-      const [archetype, chunk, from, to] = q.only;
-      const match = matchOf(archetype);
-      if (match && reach(chunk, match)) fn(chunk, match, from, to);
-      return;
-    }
-    for (const match of archetypes()) {
-      for (const chunk of match.archetype.chunks) {
-        if (reach(chunk, match)) fn(chunk, match, 0, chunk.length);
-      }
-    }
-  };
 
   /** How the Archetype of a matched Entity matches, whose row is then in `found`; undefined for another. */
   const find = (e: Entity): Optional<Match> => {
@@ -459,9 +469,44 @@ export function bindQuery<T extends readonly Term[]>(
   /** The Slices last asked for, and for what. */
   let sliced = { structure: -1, partitions: 0, slices: [] as readonly Slice[] };
 
+  /** The Slices of the range last asked for, and for what. */
+  let ranged = { structure: -1, partitions: 0, from: 0, to: 0, slices: [] as readonly Slice[] };
+  /** How many Archetypes that match have Chunks, and how many of those, and for what. */
+  let counted = { structure: -1, archetypes: 0, chunks: 0 };
+  /** Whether each Slice is a Chunk. */
+  const wholeChunks = (partitions: number): boolean => {
+    if (counted.structure !== world.structure) {
+      counted = { structure: world.structure, archetypes: 0, chunks: 0 };
+      for (const { archetype } of archetypes()) {
+        const n = archetype.chunkCount;
+        if (n > 0) counted.archetypes++;
+        counted.chunks += n;
+      }
+    }
+    return partitions === 1 || counted.archetypes >= ENOUGH_SLICES;
+  };
+  /** The Chunks from `from` to `to` in iteration order, as Slices. */
+  const chunksIn = (from: number, to: number): Slice[] => {
+    const slices: Slice[] = [];
+    let at = 0;
+    for (const { archetype } of archetypes()) {
+      if (at >= to) break;
+      const n = archetype.chunkCount;
+      if (at + n > from) {
+        const { chunks } = archetype;
+        for (let i = Math.max(0, from - at); i < n && at + i < to; i++) {
+          const chunk = chunks[i] as ChunkData;
+          slices.push([archetype, chunk, 0, chunk.length]);
+        }
+      }
+      at += n;
+    }
+    return slices;
+  };
+
   const rows = new Map<AnyComponent, RowCopy>();
-  const args: unknown[] = [];
   const q: QueryData<T> = {
+    world,
     begin,
     get lastRun() {
       return lastRun;
@@ -473,6 +518,10 @@ export function bindQuery<T extends readonly Term[]>(
     slices(partitions = 1) {
       const { structure } = world;
       if (sliced.structure === structure && sliced.partitions === partitions) return sliced.slices;
+      if (wholeChunks(partitions)) {
+        sliced = { structure, partitions, slices: chunksIn(0, counted.chunks) };
+        return sliced.slices;
+      }
       const matches = archetypes().flatMap(({ archetype: a }) => (a.chunks.length > 0 ? [a] : []));
       // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
       const parts = matches.map(({ chunks }) =>
@@ -500,6 +549,26 @@ export function bindQuery<T extends readonly Term[]>(
       sliced = { structure, partitions, slices: rounds.flat() };
       return sliced.slices;
     },
+    sliceCount(partitions = 1) {
+      return wholeChunks(partitions) ? counted.chunks : q.slices(partitions).length;
+    },
+    slicesIn(from, to, partitions = 1) {
+      const { structure } = world;
+      const last = ranged;
+      if (
+        last.structure === structure &&
+        last.partitions === partitions &&
+        last.from === from &&
+        last.to === to
+      ) {
+        return last.slices;
+      }
+      const slices = wholeChunks(partitions)
+        ? chunksIn(from, to)
+        : q.slices(partitions).slice(from, to);
+      ranged = { structure, partitions, from, to, slices };
+      return slices;
+    },
     only: undefined,
     *chunks() {
       begin();
@@ -516,15 +585,33 @@ export function bindQuery<T extends readonly Term[]>(
       }
     },
     forEachChunk(fn) {
-      visitMatched((chunk, _match, from, to) => fn(chunk, from, to));
+      begin();
+      const { only } = q;
+      if (only) {
+        const match = matchOf(only[0]);
+        if (match && reach(only[1], match)) fn(only[1], only[2], only[3]);
+        return;
+      }
+      for (const match of archetypes()) {
+        for (const chunk of match.archetype.chunks) {
+          if (reach(chunk, match)) fn(chunk, 0, chunk.length);
+        }
+      }
     },
     forEach(fn) {
-      visitMatched((chunk, match, from, to) => {
-        for (let row = from; row < to; row++) {
-          values(args, chunk, match, row, false)[terms.length] = chunk.entities[row];
-          (fn as (...row: unknown[]) => void)(...args);
+      begin();
+      const { only } = q;
+      if (only) {
+        const match = matchOf(only[0]);
+        if (match && reach(only[1], match))
+          eachRow(fn as RowVisitor, only[1], match, only[2], only[3]);
+        return;
+      }
+      for (const match of archetypes()) {
+        for (const chunk of match.archetype.chunks) {
+          if (reach(chunk, match)) eachRow(fn as RowVisitor, chunk, match, 0, chunk.length);
         }
-      });
+      }
     },
     get(e) {
       const match = find(e);

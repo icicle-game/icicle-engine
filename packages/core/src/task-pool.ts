@@ -3,8 +3,10 @@ import type { AssembleOptions, ExecutorChoice } from "./app.ts";
 import {
   type CommandBuffer,
   type CommandRecord,
-  createCommandBuffer,
+  createWordCommands,
+  encoderOf,
   type Pair,
+  Recorded,
 } from "./commands.ts";
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
@@ -21,6 +23,9 @@ export interface TaskPoolInit {
   readonly registryHash: string;
   readonly scheduleHash: string;
   readonly profileTimeOrigin?: number;
+  /** What the Pages are in, and each Worker's own part of it. */
+  readonly memory?: WebAssembly.Memory;
+  readonly threads?: readonly number[];
 }
 
 /** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
@@ -35,6 +40,44 @@ export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
   readonly type: "init";
   /** Where the Worker writes each task's result, by the lane the task names. */
   readonly results: readonly SharedArrayBuffer[];
+  readonly thread?: Optional<number>;
+  /** Where tasks are written that need no message of their own. */
+  readonly mail: SharedArrayBuffer;
+}
+
+/**
+ * A Worker that has run a task waits a while for the next here, as a message costs far more. Two
+ * Int32, how many tasks it was given and whether it waits, then a letter for each task it can hold:
+ * Float64, LETTER of them.
+ */
+export const GIVEN = 0;
+export const WAITS = 1;
+export const LETTER = 64;
+export const MAIL_HEADER_BYTES = 8;
+/** A task's letter holds these, then each Query's previous run, NaN for none, then each window's two ends. */
+export const KIND = 0;
+export const SCHEDULE = 1;
+export const POSITION = 2;
+export const TICK = 3;
+export const FROM = 4;
+export const TO = 5;
+export const LANE = 6;
+/** 1 when the layout it was last sent is another by now. */
+export const RELAID = 7;
+export const LISTS = 8;
+/** What a letter's KIND says: the task is in a message, or in the letter. */
+export const IN_MESSAGE = 0;
+export const IN_LETTER = 1;
+/** How often a thread looks before it waits asleep, which takes longer to end. */
+const SPINS = 300;
+const pause = (Atomics as { pause?: (n?: number) => void }).pause ?? (() => {});
+/** Looks for another value than `seen` for a while; whether there was one. */
+export function spin(words: Int32Array, at: number, seen: number): boolean {
+  for (let i = 0; i < SPINS; i++) {
+    if (Atomics.load(words, at) !== seen) return true;
+    pause();
+  }
+  return false;
 }
 
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
@@ -54,10 +97,19 @@ export interface RunMessage {
   readonly to: number;
   /** The result buffer to write to. */
   readonly lane: number;
+  /** What letters call the Schedule. */
+  readonly scheduleNumber: number;
+  /** How many tasks it was given before. */
+  readonly task: number;
+}
+
+/** Tells a Worker that there is a letter. */
+export interface WakeMessage {
+  readonly type: "wake";
 }
 
 /** Tasks a Worker holds at once: the one it runs and the next, so it never waits for the App Thread between them. */
-const LANES = 2;
+export const LANES = 2;
 
 /** A Component as its registered id, with its value. */
 type EncodedPair = readonly [string, unknown?];
@@ -67,9 +119,10 @@ export type EncodedRecord =
   | readonly ["remove", Entity, string]
   | readonly ["despawn", Entity];
 
-/** What one slice recorded: each Commands buffer's records, Message writes in order, the Message readers it iterated, and its log records. */
+/** What one slice recorded: Message writes in order, the Message readers it iterated, and its log records. */
 export interface SliceResult {
-  readonly commands: readonly (readonly EncodedRecord[])[];
+  /** Commands buffers of all the task's Slices, with the first: how many words follow the result, temporary Entities, records without words. */
+  readonly words?: readonly (readonly [number, number, readonly EncodedRecord[]])[];
   readonly messages: readonly (readonly [string, unknown])[];
   readonly read: readonly string[];
   readonly logs: LogRecords;
@@ -140,6 +193,10 @@ export function encodeRecord(record: CommandRecord): EncodedRecord {
       );
     }
     if (c.object) return [c.id, c.serialize?.save(value)];
+    if (value instanceof Recorded) {
+      const { words, at, encoder } = value;
+      return [c.id, [...words.u32.subarray(at, at + encoder.stride)]];
+    }
     return value === undefined ? [c.id] : [c.id, value];
   };
   if (record[0] === "spawn") return ["spawn", record[1].map(pair)];
@@ -212,6 +269,7 @@ export function createTaskPool(
         }),
     );
     const death = new SharedArrayBuffer(4 + DEATH_BYTES);
+    const mail = new SharedArrayBuffer(MAIL_HEADER_BYTES + LANES * LETTER * 8);
     const worker = spawn({ control: control.buffer, death });
     const ready = new Promise<void>((resolve, reject) => {
       worker.onMessage((message) => {
@@ -225,17 +283,39 @@ export function createTaskPool(
         }
       });
     });
-    const message: InitMessage = { type: "init", ...init, control: control.buffer, results, death };
+    const message: InitMessage = {
+      type: "init",
+      ...init,
+      control: control.buffer,
+      results,
+      death,
+      thread: init.threads?.[i],
+      mail,
+    };
     worker.postMessage(message);
     const lanes = results.map((result) => ({
       result,
       head: new Int32Array(result, 0, 2),
       clock: init.profileTimeOrigin === undefined ? undefined : new Float64Array(result, 8, 2),
     }));
-    const fixed = { worker, n: i + 1, lanes, death: new Int32Array(death), ready };
+    const fixed = {
+      worker,
+      n: i + 1,
+      lanes,
+      death: new Int32Array(death),
+      ready,
+      mail: new Int32Array(mail, 0, 2),
+      letters: Array.from(
+        { length: LANES },
+        (_, k) => new Float64Array(mail, MAIL_HEADER_BYTES + k * LETTER * 8, LETTER),
+      ),
+      /** The Schedules whose numbers it knows. */
+      schedules: new Set<string>(),
+    };
     /** Tasks given and not yet harvested, in the order the Worker runs them. */
     const out: { task: Task; lane: (typeof lanes)[number] }[] = [];
-    return { ...fixed, pages: 0, structure: -1, out };
+    const sent = undefined as Optional<Float64Array>;
+    return { ...fixed, pages: 0, structure: -1, sent, out };
   });
   type Slot = (typeof workers)[number];
   // Neither delivered the result of its oldest task nor died.
@@ -251,6 +331,8 @@ export function createTaskPool(
   let components: Optional<Map<string, AnyComponent>>;
   let layout: Optional<{ structure: number; words: Float64Array }>;
   const queue: Task[] = [];
+  /** What letters call the Schedules. */
+  const scheduleNumbers = new Map<string, number>();
   let failure: Optional<Error>;
   const decoder = new TextDecoder();
 
@@ -272,29 +354,75 @@ export function createTaskPool(
       layout = { structure, words: on.layout(unread ? layout?.words : undefined) };
     }
     const pages = fresh ? on.pageBuffers(w.pages) : [];
-    const message: RunMessage = {
-      type: "run",
-      ...(pages.length > 0 && { pages }),
-      ...(fresh && layout && { layout: layout.words }),
-      schedule: task.schedule,
-      position: task.position,
-      tick: task.tick,
-      lastRuns: task.params.lastRuns(),
-      windows: task.params.windows(),
-      from: task.from,
-      to: task.to,
-      lane: w.lanes.findIndex((l) => !w.out.some((o) => o.lane === l)),
-    };
+    const free = w.lanes.findIndex((l) => !w.out.some((o) => o.lane === l));
+    const lane = w.lanes[free] as Slot["lanes"][number];
+    const { params } = task;
+    const lastRuns = params.lastRuns();
+    const windows = params.windows();
+    let number = scheduleNumbers.get(task.schedule);
+    if (number === undefined) {
+      number = scheduleNumbers.size;
+      scheduleNumbers.set(task.schedule, number);
+    }
+    const given = w.mail[GIVEN] as number;
+    const letter = w.letters[given & (LANES - 1)] as Float64Array;
+    const relaid = fresh && layout;
+    const runs = Object.values(lastRuns);
+    const ends = Object.values(windows);
+    const lettered =
+      pages.length === 0 &&
+      w.schedules.has(task.schedule) &&
+      !(relaid && w.sent !== relaid.words) &&
+      LISTS + runs.length + ends.length * 2 <= LETTER;
+    letter[KIND] = lettered ? IN_LETTER : IN_MESSAGE;
+    if (lettered) {
+      letter[SCHEDULE] = number;
+      letter[POSITION] = task.position;
+      letter[TICK] = task.tick;
+      letter[FROM] = task.from;
+      letter[TO] = task.to;
+      letter[LANE] = free;
+      letter[RELAID] = relaid ? 1 : 0;
+      let at = LISTS;
+      for (const run of runs) letter[at++] = run ?? NaN;
+      for (const [from, to] of ends) {
+        letter[at++] = from;
+        letter[at++] = to;
+      }
+    }
     w.pages += pages.length;
     w.structure = structure;
-    const lane = w.lanes[message.lane] as Slot["lanes"][number];
     w.out.push({ task, lane });
     Atomics.store(lane.head, 0, 0);
-    w.worker.postMessage(message);
+    Atomics.store(w.mail, GIVEN, (given + 1) | 0);
+    if (!lettered) {
+      w.schedules.add(task.schedule);
+      if (relaid) w.sent = relaid.words;
+      const message: RunMessage = {
+        type: "run",
+        ...(pages.length > 0 && { pages }),
+        ...(relaid && { layout: relaid.words }),
+        schedule: task.schedule,
+        position: task.position,
+        tick: task.tick,
+        lastRuns,
+        windows,
+        from: task.from,
+        to: task.to,
+        lane: free,
+        scheduleNumber: number,
+        task: given,
+      };
+      w.worker.postMessage(message);
+    }
+    // It looks once more after it said that it waits no longer.
+    if (Atomics.load(w.mail, WAITS) === 1) Atomics.notify(w.mail, GIVEN);
+    else if (lettered) w.worker.postMessage({ type: "wake" } satisfies WakeMessage);
     return true;
   };
 
-  const decode = (task: Task, text: string): Optional<TaskSlice>[] => {
+  const decode = (task: Task, text: string, tail: Uint32Array): Optional<TaskSlice>[] => {
+    let tailAt = 0;
     if (text === "") return [];
     const messages = new Map<string, Message>();
     for (const p of Object.values(task.system.params)) {
@@ -303,7 +431,16 @@ export function createTaskPool(
     const component = (id: string) => components?.get(id) as AnyComponent;
     const pair = ([id, value]: EncodedPair): Pair => {
       const c = component(id);
-      return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
+      if (c.object) return [c, c.serialize?.load(value as JsonValue)];
+      const info = (world as WorldData).infoFor(c);
+      if (value === undefined || !info || !Array.isArray(value)) return [c, value];
+      const u32 = Uint32Array.from(value as number[]);
+      const words = {
+        u32,
+        f32: new Float32Array(u32.buffer),
+        i32: new Int32Array(u32.buffer),
+      };
+      return [c, new Recorded(words, 0, encoderOf(info))];
     };
     const record = (r: EncodedRecord): CommandRecord => {
       if (r[0] === "spawn") return ["spawn", r[1].map(pair)];
@@ -313,7 +450,21 @@ export function createTaskPool(
     };
     const slices = decodeResult(text) as (SliceResult | 0)[];
     const decoded = (slice: SliceResult): TaskSlice => ({
-      commands: slice.commands.map((records) => createCommandBuffer(records.map(record))),
+      commands: (slice.words ?? []).map(([used, spawned, side]) => {
+        const u32 = tail.slice(tailAt, tailAt + used);
+        tailAt += used;
+        const words = {
+          u32,
+          f32: new Float32Array(u32.buffer),
+          i32: new Int32Array(u32.buffer),
+        };
+        return createWordCommands(world as WorldData, {
+          words,
+          used,
+          spawned,
+          side: side.map(record),
+        });
+      }),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
       logs: slice.logs,
@@ -353,6 +504,7 @@ export function createTaskPool(
         task.failed(logs);
         // It may have failed before it had taken the layout.
         w.structure = -1;
+        w.sent = undefined;
       } else {
         // Even once a task failed, so the log keeps what its Slices wrote.
         const startMs = lane.clock?.[0];
@@ -360,7 +512,9 @@ export function createTaskPool(
           startMs === undefined || Number.isNaN(startMs)
             ? undefined
             : { thread: w.n, startMs, endMs: lane.clock?.[1] as number };
-        task.done(decode(task, text), timing);
+        const at = RESULT_HEADER_BYTES + Math.ceil(length / 4) * 4;
+        const tail = new Uint32Array(lane.result, at, (lane.result.byteLength - at) >> 2);
+        task.done(decode(task, text, tail), timing);
       }
     }
   };
@@ -401,7 +555,7 @@ export function createTaskPool(
     poll(wait) {
       for (let seen = Atomics.load(control, 0); ; seen = Atomics.load(control, 0)) {
         if (harvest() || failure || !wait || !workers.some((w) => w.out.length > 0)) break;
-        Atomics.wait(control, 0, seen);
+        if (!spin(control, 0, seen)) Atomics.wait(control, 0, seen);
       }
       if (failure) throw failure;
     },

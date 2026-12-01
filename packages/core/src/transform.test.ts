@@ -137,7 +137,7 @@ test("many Transform roots in one Chunk give propagation more than one Slice", a
       .scheduleReport()
       .schedules.flatMap((schedule) => schedule.systems)
       .find((system) => system.id === "icicle.transform.propagate"),
-  ).toMatchObject({ slicePartitions: 8, pinned: false });
+  ).toMatchObject({ slicePartitions: 32, pinned: false });
   expect(roots.map((root) => rows(app, root)?.[3])).toEqual(roots.map(() => 1));
 });
 

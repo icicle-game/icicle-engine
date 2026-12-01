@@ -14,9 +14,11 @@ import {
   opt,
   parallelQuery,
   type Query,
+  type QueryData,
   query,
   type RowLocation,
   read,
+  type Slice,
   type Term,
   write,
 } from "./query.ts";
@@ -455,7 +457,7 @@ export function placeSubtree(
   endTraversal();
 }
 
-const propagate = defineSystem({
+const propagation = defineSystem({
   id: "icicle.transform.propagate",
   on: PostUpdate,
   in: [TransformSet],
@@ -463,7 +465,7 @@ const propagate = defineSystem({
   params: {
     candidates: parallelQuery([opt(ChildOf)], {
       with: [Transform, GlobalTransform],
-      slicePartitions: 8,
+      slicePartitions: 32,
     }),
     // Only `locate`/`has` reaches this write Query, so only placed Entities' Chunks count as changed.
     transforms: query([read(Transform), write(GlobalTransform)]),
@@ -549,6 +551,64 @@ const propagate = defineSystem({
       }
     }
     endTraversal();
+  },
+});
+
+/** Words of `Runs` and `Piece` in native/ecs.cpp. */
+const RUNS = 16;
+const ANY = 7;
+const PLACED = 8;
+const PIECE = 4;
+
+const propagate = Object.assign(propagation, {
+  runSlices(params: Parameters<typeof propagation.run>[0], slices: readonly Slice[]): void {
+    const { candidates, movedRoots, movedChildren, reparented, orphaning } = params;
+    const any = movedChildren.any() || reparented.any() || orphaning.any();
+    if (!any && !movedRoots.any()) return;
+    const sliced = candidates as unknown as QueryData;
+    const { world } = sliced;
+    const { kernels } = world;
+    const runOne = (i: number): void => {
+      sliced.only = slices[i];
+      propagation.run(params);
+    };
+    if (!kernels) {
+      for (let i = 0; i < slices.length; i++) runOne(i);
+      return;
+    }
+    const { scratch } = kernels;
+    const ran = (at: number, q: unknown): void => {
+      const { lastRun } = q as QueryData;
+      scratch[at] = lastRun === undefined ? 0 : 1;
+      scratch[at + 1] = lastRun ?? 0;
+    };
+    scratch[0] = world.tick;
+    ran(1, movedRoots);
+    ran(3, movedChildren);
+    ran(5, reparented);
+    scratch[ANY] = any ? 1 : 0;
+    scratch[PLACED] = 0;
+    const room = Math.floor((scratch.length - RUNS) / PIECE);
+    for (let at = 0; at < slices.length; ) {
+      const count = Math.min(room, slices.length - at);
+      for (let i = 0; i < count; i++) {
+        const slice = slices[at + i] as Slice;
+        const to = RUNS + i * PIECE;
+        scratch[to] = slice[1].id;
+        scratch[to + 1] = slice[0].id;
+        scratch[to + 2] = slice[2];
+        scratch[to + 3] = slice[3];
+      }
+      for (let i = 0; i < count; i++) {
+        const { scratchAt, stack, depth } = kernels;
+        i = kernels.place(scratchAt + RUNS * 4, i, count, scratchAt, stack, depth);
+        if (i === count) break;
+        runOne(at + i);
+      }
+      at += count;
+    }
+    if (scratch[PLACED]) world.stamps(GlobalTransform).count++;
+    sliced.only = undefined;
   },
 });
 

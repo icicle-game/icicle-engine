@@ -14,6 +14,7 @@ import {
 import { createFeed, type Feed } from "./feed.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { pageMemory } from "./kernels.ts";
 import { createLog, type Log } from "./log.ts";
 import { StepNumber } from "./perf.ts";
 import {
@@ -268,7 +269,7 @@ export function createApp(options: AppOptions): App {
   const parallel = choice?.kind === "parallel";
   // A third-party Executor may take the Task Pool, which needs the World in shared memory.
   const shared = parallel || (!!custom && parallelIssues("taskPool", options, host).length === 0);
-  const world = createWorld(registry, { shared }) as WorldData;
+  const world = createWorld(registry, { shared, memory: pageMemory() }) as WorldData;
 
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
@@ -368,6 +369,10 @@ export function createApp(options: AppOptions): App {
             host.timeOrigin !== undefined && {
               profileTimeOrigin: host.timeOrigin,
             }),
+          ...(world.kernels && {
+            memory: world.kernels.memory,
+            threads: Array.from({ length: workers }, () => world.threadMemory()),
+          }),
         },
       )
     : undefined;

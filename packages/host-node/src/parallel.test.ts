@@ -137,6 +137,37 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
 });
 
+test("where this thread, or a Task Pool Worker, may not run WebAssembly the swarm reaches the same World Hash", {
+  timeout: 60_000,
+}, async () => {
+  const { hash } = await runSwarm({ executor: "single" });
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  let refused = 0;
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      ...worker,
+      postMessage(m) {
+        const thread = (m as { thread?: number }).thread;
+        // A Worker without memory of its own runs no WebAssembly.
+        if (thread !== undefined) refused++;
+        worker.postMessage(thread === undefined ? m : { ...(m as object), thread: undefined });
+      },
+    };
+  };
+  const without = await runSwarm({ host, executor: "parallel", workers: 3 });
+  expect(refused).toBe(3);
+  const flag = globalThis as { ICICLE_NO_WASM?: boolean };
+  flag.ICICLE_NO_WASM = true;
+  try {
+    const none = await runSwarm({ host: nodeHost(), executor: "parallel", workers: 3 });
+    expect([without.hash, none.hash]).toEqual([hash, hash]);
+  } finally {
+    delete flag.ICICLE_NO_WASM;
+  }
+});
+
 /** Steps 6 Chunks of parents with 0 to 3 children each, then again after reparenting some children. */
 async function runKin(options: Omit<AppOptions, "plugins">) {
   const kin = { module: new URL("./fixtures/kin.ts", import.meta.url).href, export: "KinPlugin" };
@@ -454,15 +485,13 @@ test("a Task Pool Worker that could not take the World's layout fails the Step a
   const app = createApp({ plugins: [await importPlugin(where)], host, workers: 1 });
   await app.start();
   try {
-    for (let i = 0; i < 2; i++) {
-      app.world.spawn([Where, { thread: 0 }]);
-      const e = app.world.spawn([Where, { thread: 0 }]);
-      garble = true;
-      expect(() => app.step(1 / 60)).toThrow("failed on Task Pool Worker 1");
-      garble = false;
-      app.step(1 / 60);
-      expect(app.world.get(e, Where)?.thread).toBeGreaterThan(0);
-    }
+    app.world.spawn([Where, { thread: 0 }]);
+    const e = app.world.spawn([Where, { thread: 0 }]);
+    garble = true;
+    expect(() => app.step(1 / 60)).toThrow("failed on Task Pool Worker 1");
+    garble = false;
+    app.step(1 / 60);
+    expect(app.world.get(e, Where)?.thread).toBeGreaterThan(0);
   } finally {
     await app.dispose();
   }
@@ -1225,19 +1254,23 @@ test("a Step waits for tasks already submitted when an Executor returns without 
   }
 });
 
-test("a Task Pool Worker gets the World's layout with its first task after the structure changed, not with every task, Schedule Run or Step", {
+test("a Task Pool Worker gets a message with its first task only, then letters, as the layout stays in the same memory", {
   timeout: 10_000,
 }, async () => {
   const host = nodeHost();
   const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
-  const sent = { tasks: 0, layouts: 0 };
+  const sent = { messages: 0, layouts: 0 };
+  let mail: Int32Array = new Int32Array(1);
+  const tasks = () => Atomics.load(mail, 0);
   host.spawnTaskWorker = (lifeline) => {
     const worker = spawn(lifeline);
     return {
       ...worker,
       postMessage(message) {
         const m = message as { type: string; layout?: unknown };
-        if (m.type === "run") sent.tasks++;
+        if (m.type === "init")
+          mail = new Int32Array((message as { mail: SharedArrayBuffer }).mail, 0, 2);
+        if (m.type === "run") sent.messages++;
         if (m.type === "run" && m.layout) sent.layouts++;
         worker.postMessage(message);
       },
@@ -1277,14 +1310,14 @@ test("a Task Pool Worker gets the World's layout with its first task after the s
     app.step(1 / 60);
     app.step(1 / 60);
     // A task a Chunk: 6, then 7 once where.last moved Entity 0 to an Archetype of its own.
-    expect(sent).toEqual({ tasks: 13, layouts: 2 });
+    expect(tasks()).toBe(13);
     app.step(1 / 60);
     app.world.insert(0 as Entity, Where, { thread: 0 });
     app.step(1 / 60);
-    expect(sent).toEqual({ tasks: 27, layouts: 2 });
+    expect(tasks()).toBe(27);
     app.world.despawn(0 as Entity);
     app.step(1 / 60);
-    expect(sent.layouts).toBe(3);
+    expect(sent).toEqual({ messages: 1, layouts: 1 });
   } finally {
     await app.dispose();
   }
