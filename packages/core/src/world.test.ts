@@ -150,6 +150,32 @@ test("the last row fills a hole, and a Chunk that empties goes back to its Page 
   expect([reused.buffer, reused.byteOffset]).toEqual([freed.buffer, freed.byteOffset]);
 });
 
+test("a Chunk its Archetype emptied gives way to another Archetype's of the same bytes when the Pages are full, and comes back whole when not", () => {
+  const Other = defineComponent("game.Other", { v: vec3f });
+  const world = createWorld(registryOf(Velocity, Other), { chunkRows: 4, pageBytes: 128 });
+  const buffers = () =>
+    new Set(world.archetypes.flatMap((a) => a.chunks).map((c) => c.entities.buffer));
+  const full = [world.spawn([Velocity]), world.spawn([Other])];
+  const pages = buffers();
+  for (const e of full) world.despawn(e);
+  const both = world.spawn([Velocity, { v: [1, 2, 3] }]);
+  // Another Chunk of Velocity's, more than its own spare one: it takes the one Other emptied.
+  const more = Array.from({ length: 4 }, (_, i) => world.spawn([Velocity, { v: [i, i, i] }]));
+  // By identity: `toEqual` compares what buffers hold.
+  expect([...buffers()].every((b) => pages.has(b))).toBe(true);
+  expect([both, ...more].map((e) => world.get(e, Velocity)?.v)).toEqual([
+    [1, 2, 3],
+    [0, 0, 0],
+    [1, 1, 1],
+    [2, 2, 2],
+    [3, 3, 3],
+  ]);
+  const other = world.spawn([Other, { v: [7, 8, 9] }]);
+  expect(world.get(other, Other)).toEqual({ v: [7, 8, 9] });
+  expect(world.get(both, Velocity)?.v).toEqual([1, 2, 3]);
+  expect(rowsOf(world)).toEqual([[[both, more[0], more[1], more[2]], [more[3]]], [[other]]]);
+});
+
 test("iteration follows Archetype creation, then Chunk allocation, then row", () => {
   const world = createWorld(registryOf(Velocity, Player), { chunkRows: 2 });
   const e0 = world.spawn([Velocity]);

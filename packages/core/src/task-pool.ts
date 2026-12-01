@@ -305,23 +305,15 @@ export function createTaskPool(
       const c = component(id);
       return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
     };
+    const record = (r: EncodedRecord): CommandRecord => {
+      if (r[0] === "spawn") return ["spawn", r[1].map(pair)];
+      if (r[0] === "insert") return ["insert", r[1], pair(r[2])];
+      if (r[0] === "remove") return ["remove", r[1], component(r[2])];
+      return r;
+    };
     const slices = decodeResult(text) as (SliceResult | 0)[];
     const decoded = (slice: SliceResult): TaskSlice => ({
-      commands: slice.commands.map((records) => {
-        const buffer = createCommandBuffer();
-        // Recording again numbers temporary Entities as the Worker did.
-        const untyped = buffer as unknown as {
-          spawn(...inits: Pair[]): void;
-          insert(e: Entity, ...init: Pair): void;
-        };
-        for (const r of records) {
-          if (r[0] === "spawn") untyped.spawn(...r[1].map(pair));
-          else if (r[0] === "insert") untyped.insert(r[1], ...pair(r[2]));
-          else if (r[0] === "remove") buffer.remove(r[1], component(r[2]));
-          else buffer.despawn(r[1]);
-        }
-        return buffer;
-      }),
+      commands: slice.commands.map((records) => createCommandBuffer(records.map(record))),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
       logs: slice.logs,

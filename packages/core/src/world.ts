@@ -186,6 +186,8 @@ export interface ArchetypeData extends Archetype {
   /** What `structure` was once its Chunks or their rows last changed. */
   changed: number;
   readonly tracked: readonly Info[];
+  /** A Chunk it emptied and may fill again, its views with it; no one else uses its bytes meanwhile. */
+  spare: Optional<ChunkData>;
   readonly inserting: Map<AnyComponent, Transition>;
   readonly removing: Map<AnyComponent, Transition>;
 }
@@ -338,7 +340,22 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         return [page, page.top - bytes];
       }
     }
+    for (const archetype of spares.get(bytes) ?? []) {
+      const { id, page, offset } = takeSpare(archetype) as ChunkData;
+      freeChunkIds.push(id);
+      return [page, offset];
+    }
     return [newPage(Math.max(pageBytes, bytes), bytes), 0];
+  };
+  /** The Archetypes with a spare Chunk, by its bytes. */
+  const spares = new Map<number, Set<ArchetypeData>>();
+  const takeSpare = (archetype: ArchetypeData): Optional<ChunkData> => {
+    const { spare } = archetype;
+    if (spare) {
+      archetype.spare = undefined;
+      spares.get(archetype.bytes)?.delete(archetype);
+    }
+    return spare;
   };
 
   // Location Pages start zeroed: every index's first generation is 0.
@@ -401,6 +418,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       chunks: [],
       changed: ++structure,
       tracked: sorted.filter((i) => i.c.track),
+      spare: undefined,
       inserting: new Map(),
       removing: new Map(),
     };
@@ -459,6 +477,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const newChunk = (archetype: ArchetypeData): ChunkData => {
+    const spare = takeSpare(archetype);
+    if (spare) {
+      archetype.chunks.push(spare);
+      return spare;
+    }
     const [page, offset] = allocate(archetype.bytes);
     const chunk = chunkAt(archetype, page, offset, freeChunkIds.pop() ?? chunkTable.length);
     chunkTable[chunk.id] = chunk;
@@ -660,6 +683,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     for (const objects of tail.held) if (objects) objects[tailRow] = undefined;
     if (tail.length > 0) return;
     archetype.chunks.pop();
+    if (!archetype.spare) {
+      archetype.spare = tail;
+      const others = spares.get(archetype.bytes);
+      if (others) others.add(archetype);
+      else spares.set(archetype.bytes, new Set([archetype]));
+      return;
+    }
     freeChunkIds.push(tail.id);
     const { free } = tail.page;
     if (!free.get(archetype.bytes)?.push(tail.offset)) free.set(archetype.bytes, [tail.offset]);
@@ -1082,13 +1112,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         if (changed <= adopted) continue;
         const members = [...layout.slice(from, chunksFrom)];
         const archetype = archetypes[a] ?? archetypeOf(members.map((d) => dense[d] as Info));
-        const before = new Set(archetype.chunks);
         archetype.chunks.length = 0;
         for (at = chunksFrom; at < end; ) {
           const [id, p, offset, length] = [next(), next(), next(), next()] as const;
           const known = chunkTable[id];
           const chunk =
-            known && before.has(known) && known.page.index === p && known.offset === offset
+            known &&
+            known.slots === archetype.slots &&
+            known.page.index === p &&
+            known.offset === offset
               ? known
               : chunkAt(archetype, pages[p] as Page, offset, id);
           chunk.length = length;

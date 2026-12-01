@@ -70,8 +70,9 @@ function resolve([c, value]: Pair, real: (e: Entity) => Entity): void {
   }
 }
 
-export function createCommandBuffer(): CommandBuffer {
-  let records: CommandRecord[] = [];
+/** Empty, or holding records that another buffer recorded and no one else uses. */
+export function createCommandBuffer(recorded: CommandRecord[] = []): CommandBuffer {
+  let records = recorded;
   let spawned = 0;
   const buffer = {
     get records() {
