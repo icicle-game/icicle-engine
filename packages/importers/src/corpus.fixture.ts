@@ -382,6 +382,23 @@ function spokes(count: number, seed: number): CorpusMesh {
   };
 }
 
+/** `size` by `size` quads around a cylinder, each ring of them turned against the one below. */
+function ribbon(size: number): CorpusMesh {
+  const at = (i: number, j: number) => j * (size + 1) + i;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let j = 0; j <= size; j++) {
+    for (let i = 0; i <= size; i++) {
+      const angle = (j / size) * 20 + (i / size) * 3;
+      positions.push(Math.cos(angle) * 2, (j / size) * 4, Math.sin(angle) * 2);
+      if (i === size || j === size) continue;
+      indices.push(at(i, j), at(i + 1, j), at(i, j + 1));
+      indices.push(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+    }
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices) };
+}
+
 /** `count` triangles, or about as many, no two of which a box along the axes tells apart well. */
 export function hardMeshes(count: number): Record<string, CorpusMesh> {
   const made = (mesh: CorpusMesh) => ({ ...mesh, resolution: 16 });
@@ -431,6 +448,8 @@ export function hardMeshes(count: number): Record<string, CorpusMesh> {
       ];
       return [...on(a, -5), ...on(b + 2, 5), ...(t % 2 ? on(b, -5) : on(a + 2, 5))];
     }),
+    // Its sheared triangles are long and thin, and boxes along the axes of any of them hold few others.
+    "twisted-ribbon": made(ribbon(Math.round(Math.sqrt(count / 2)))),
     needles: triangles((_, unit) => {
       const [a, b] = [0, 0].map(() => [unit() * 2, unit() * 2, unit() * 2]) as [number[], number[]];
       return [...a, ...b, ...b.map((v) => v + (unit() - 0.5) * 1e-4)];

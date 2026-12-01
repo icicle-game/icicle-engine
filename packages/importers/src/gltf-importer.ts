@@ -605,7 +605,7 @@ function concatStreams(parts: readonly Streams[]): Streams {
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 13,
+  version: 14,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",

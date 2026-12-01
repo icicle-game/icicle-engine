@@ -475,7 +475,7 @@ struct Jpeg {
         }
         case 0xffee: {
           size_t end = segmentEnd(at);
-          if (end - at >= 14 && !memcmp(bytes + at + 2, "Adobe", 6)) {
+          if (end - at >= 14 && !memcmp(bytes + at + 2, "Adobe", 5)) {
             adobe = true;
             adobeTransform = bytes[at + 13];
           }

@@ -11,7 +11,7 @@ const exportsOf = (bytes: Buffer<ArrayBuffer>) =>
 
 test("the checked-in wasm is the one scripts/build-wasm.sh builds, imports nothing and stays under 96 KB", () => {
   expect(createHash("sha256").update(wasm).digest("hex")).toBe(
-    "7dc5640cd7b91be0ad76527c768ee44999d3d93a25ee312467ad8b28bab5f4a1",
+    "97b10ec3f20044c76449d70360b31db14adb297d21c208fbba7d9e320c7fd665",
   );
   expect(WebAssembly.Module.imports(new WebAssembly.Module(wasm))).toEqual([]);
   expect(wasm.length).toBeLessThan(96 * 1024);
@@ -20,7 +20,7 @@ test("the checked-in wasm is the one scripts/build-wasm.sh builds, imports nothi
 test("only the wasm for the tests counts its work; it is of the same build", () => {
   const counted = read("../test/icicle-import-counted.wasm");
   expect(createHash("sha256").update(counted).digest("hex")).toBe(
-    "401788ecce7fde5aaddebfe210ff74ff5515a57a02dcdca1622e10dc374c0378",
+    "bac4073ffe884cfb2c53c9a4836b3df49f2b0f3878bc530228edde4434dd410a",
   );
   expect(exportsOf(counted).sort()).toEqual([...exportsOf(wasm), "work"].sort());
 });

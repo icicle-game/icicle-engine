@@ -305,6 +305,8 @@ struct Tree {
   Array<Node> nodes;
   u32 nodeCount = 0;
   i32 root = noChild;
+  /** The nodes and leaves that searches looked at. */
+  mutable u64 looked = 0;
   /** While the tree grows: the triangles in order, or pieces of them. */
   struct Entry {
     Box box;
@@ -329,8 +331,16 @@ struct Tree {
     u32 end() const { return start + count; }
   };
 
+  Tree(const Array<f32> &vertices, f64 slack) : vertices(vertices), slack(slack) {}
+
+  /** Whether triangles are so thin that pieces of this length are cut of them. */
+  bool cuts(f64 piece) const {
+    for (u32 t = 0; t < vertices.size / 9; t++)
+      if (piecesOf(corner(t, 0), piece) > 1) return true;
+    return false;
+  }
   /** `piece` is the length of the pieces that thin triangles are cut in, or more when that makes too many. */
-  Tree(const Array<f32> &vertices, f64 slack, f64 piece) : vertices(vertices), slack(slack) {
+  void grow(f64 piece) {
     const u32 triangles = (u32)(vertices.size / 9);
     const u64 most = triangles + (u64)smaller((f64)triangles * piecesPerTriangle + 1000, mostPieces);
     u64 all = 0;
@@ -643,10 +653,12 @@ struct Tree {
     u32 top = 0;
     stack[top] = root;
     bound[top++] = 0;
+    u32 looks = 0;
     while (top) {
       top--;
       if (bound[top] > search.most) continue;
       COUNT_WORK();
+      looks++;
       const i32 at = stack[top];
       if (at >= 0) {
         const Node &node = nodes[at];
@@ -691,9 +703,15 @@ struct Tree {
         if (search.hit.triangle == t) search.narrow(p, slack);
       }
     }
+    looked += looks;
     return search.hit;
   }
 };
+
+/** Of so many nodes and leaves looked at for a point, a second tree may save more than it takes. */
+constexpr f64 manyLooks = 32;
+/** Every so many-th voxel along each axis tells how many those are. */
+constexpr u32 sampleStep = 6;
 
 struct Result {
   f64 min[3], max[3], maxDistance;
@@ -828,15 +846,52 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
   result.maxDistance = jsHypot(span[0], span[1], span[2]);
   result.flags = single;
 
-  const Tree tree(vertices, farthest * 0x1p-46, longest / target);
   const u32 nx = result.size[0], ny = result.size[1], nz = result.size[2];
+  auto middleOf = [&](u32 ix, u32 iy, u32 iz, f64 p[3]) {
+    p[0] = result.min[0] + ((ix + 0.5) / nx) * span[0];
+    p[1] = result.min[1] + ((iy + 0.5) / ny) * span[1];
+    p[2] = result.min[2] + ((iz + 0.5) / nz) * span[2];
+  };
+  /** What is looked at for a voxel whose nearest triangle is close to the last one's. */
+  auto looksOf = [&](const Tree &tree) {
+    u64 looks = 0;
+    u32 near = 0, points = 0;
+    for (u32 iz = 0; iz < nz; iz += sampleStep) {
+      for (u32 iy = 0; iy < ny; iy += sampleStep) {
+        for (u32 ix = 0; ix < nx; ix += sampleStep, points++) {
+          f64 p[3];
+          middleOf(ix, iy, iz, p);
+          const u32 t = tree.nearest(p, near).triangle;
+          if (t == none) continue;
+          near = t;
+          const u64 before = tree.looked;
+          tree.nearest(p, near);
+          looks += tree.looked - before;
+        }
+      }
+    }
+    return (f64)looks / points;
+  };
+  // Pieces of thin triangles that lie about are apart where the whole ones are not; those of a surface
+  // are no more apart, and more to look at.
+  Tree whole(vertices, farthest * 0x1p-46), cut(vertices, whole.slack);
+  whole.grow(INFINITY);
+  bool pieces = false;
+  if (cut.cuts(longest / target)) {
+    const f64 looks = looksOf(whole);
+    if (looks > manyLooks) {
+      cut.grow(longest / target);
+      pieces = looksOf(cut) < looks;
+    }
+  }
+  const Tree &tree = pieces ? cut : whole;
   Array<u32> voxels((u64)nx * ny * nz);
   u32 near = 0;
   for (u32 iz = 0; iz < nz; iz++) {
     for (u32 iy = 0; iy < ny; iy++) {
       for (u32 ix = 0; ix < nx; ix++) {
-        const f64 p[3] = {result.min[0] + ((ix + 0.5) / nx) * span[0], result.min[1] + ((iy + 0.5) / ny) * span[1],
-                          result.min[2] + ((iz + 0.5) / nz) * span[2]};
+        f64 p[3];
+        middleOf(ix, iy, iz, p);
         u32 &out = voxels[((size_t)iz * ny + iy) * nx + ix];
         const Hit hit = tree.nearest(p, near);
         if (hit.triangle == none) {

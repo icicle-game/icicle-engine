@@ -216,7 +216,8 @@ void decodePng(const u8 *bytes, size_t length, Image &image) {
       alphas = size;
       if (alphas > png.colors) fail("its palette has alpha for % colors, more than it has", alphas);
       for (u32 i = 0; i < alphas; i++) png.palette[i * 4 + 3] = data[i];
-    } else if (!memcmp(type, "tRNS", 4) && (png.type == 0 || png.type == 2) && size == png.channels * 2) {
+    } else if (!memcmp(type, "tRNS", 4) && (png.type == 0 || png.type == 2) && size == png.channels * 2 &&
+               !compressed && !png.keyed) {
       png.keyed = true;
       // Only as many bits as the samples have.
       for (u32 c = 0; c < png.channels; c++) png.key[c] = (data[c * 2] << 8 | data[c * 2 + 1]) & ((1u << png.depth) - 1);

@@ -102,5 +102,6 @@ export const sdfGoldens: Record<string, string> = {
   spokes: "6aa50e784928cd40",
   "stacked-quads": "4950666fba0ff7d6",
   triangle: "75e66b268ad9a5aa",
+  "twisted-ribbon": "1d299405d057b959",
   "twisted-strips": "89405dcd1c360baf",
 };

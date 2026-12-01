@@ -322,14 +322,36 @@ test("a key of the wrong length, or of a PNG with alpha, is ignored", async () =
   }
 });
 
+test("a key after the pixels, or after another key, is ignored", async () => {
+  for (const [type, key] of [
+    [0, [0, 0]],
+    [2, [0, 0, 0, 0, 0, 0]],
+  ] as const) {
+    const image = { width: 8, height: 8, type, rows: new Uint8Array(8 * 33) };
+    const opaque = await rawPng(image);
+    const keyed = await rawPng({ ...image, transparency: key });
+    const find = (bytes: Uint8Array, name: string) =>
+      new TextDecoder("latin1").decode(bytes).indexOf(name) - 4;
+    const keyAt = find(keyed, "tRNS");
+    const chunk = keyed.subarray(keyAt, keyAt + 12 + key.length);
+    const insert = (bytes: Uint8Array, at: number, more: Uint8Array) =>
+      Uint8Array.of(...bytes.subarray(0, at), ...more, ...bytes.subarray(at));
+    const late = insert(opaque, find(opaque, "IEND"), chunk);
+    expect(await pixelsOf(late)).toEqual(await pixelsOf(opaque));
+    const other = await rawPng({ ...image, transparency: key.map(() => 1) });
+    const twice = insert(keyed, find(keyed, "IDAT"), other.subarray(keyAt, keyAt + chunk.length));
+    expect(await pixelsOf(twice)).toEqual(await pixelsOf(keyed));
+  }
+});
+
 describe("a JPEG of three components", () => {
   /** Without the JFIF marker, which says that its colors are YCbCr. */
   const bare = (bytes: Uint8Array, ...more: number[]) => {
     const [start, end] = segment(bytes, 0xe0);
     return Uint8Array.of(...bytes.subarray(0, start), ...more, ...bytes.subarray(end));
   };
-  const adobe = (transform: number) => [
-    ...[0xff, 0xee, 0, 14, ...ascii("Adobe"), 0, 100, 0, 0, 0, 0, transform],
+  const adobe = (transform: number, version = 0) => [
+    ...[0xff, 0xee, 0, 14, ...ascii("Adobe"), version, 100, 0, 0, 0, 0, transform],
   ];
   /** With other ids of its components in its frame header and all its scan headers. */
   const named = (bytes: Uint8Array, ids: readonly number[]) => {
@@ -351,6 +373,7 @@ describe("a JPEG of three components", () => {
   describe.each(["444", "444-progressive", "420", "420-progressive-restarts"])("of %s", (name) => {
     test.each<[string, boolean, (bytes: Uint8Array) => Uint8Array]>([
       ["RGB when Adobe's marker says so", true, (b) => bare(b, ...adobe(0))],
+      ["RGB when Adobe's marker of any version says so", true, (b) => bare(b, ...adobe(0, 1))],
       ["YCbCr when Adobe's marker says so", false, (b) => bare(b, ...adobe(1))],
       ["RGB when its components are named R, G and B", true, (b) => named(bare(b), rgb)],
       [
