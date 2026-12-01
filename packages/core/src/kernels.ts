@@ -49,6 +49,9 @@ export const H: Readonly<
     | "sizes"
     | "chunkLimit"
     | "realBase"
+    | "events"
+    | "eventCount"
+    | "eventRoom"
     | "words",
     number
   >
@@ -80,12 +83,15 @@ export const H: Readonly<
   sizes: 29,
   chunkLimit: 31,
   realBase: 33,
+  events: 34,
+  eventCount: 35,
+  eventRoom: 36,
   words: 64,
 };
 /** Words of an Archetype in native/ecs.cpp, how many, and of how many there is room for. */
 export const A: Readonly<
-  Record<"slots" | "version" | "chunks" | "chunkCount" | "bytes" | "childOf", number>
-> = { slots: 8, version: 10, chunks: 11, chunkCount: 12, bytes: 15, childOf: 19 };
+  Record<"slots" | "version" | "chunks" | "chunkCount" | "bytes" | "childOf" | "tracked", number>
+> = { slots: 8, version: 10, chunks: 11, chunkCount: 12, bytes: 15, childOf: 19, tracked: 20 };
 export const ARCHETYPE = 32;
 export const ARCHETYPES: number = 2 ** 16;
 /** Of how many Chunks there is room for. */
@@ -106,6 +112,10 @@ export const NEED_TRANSITION = 3;
 export const NEED_LOCATION = 4;
 export const NEED_FREE = 5;
 export const FULL = 6;
+export const EVENTS = 7;
+/** Words of an Event in native/ecs.cpp, and how many it may leave before they are taken. */
+export const EVENT = 3;
+export const EVENT_ROOM = 256;
 /** Commands as words: an operation and its count, then how many words it takes. */
 export const SPAWN = 1;
 export const DESPAWN = 2;

@@ -19,7 +19,7 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { pageMemory } from "./kernels.ts";
-import { added } from "./message.ts";
+import { added, removed } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { SceneId } from "./scene-id.ts";
@@ -491,6 +491,12 @@ test("where there is no room for a Lifecycle Message nothing is changed", async 
   };
   const rows = until(() => w.spawn([Price, { of: 1 }]));
   expect(until(() => w.spawn([Price, { of: 1 }]))).toBe(rows);
+  const spawnByCommand = () => {
+    const cmd = createWordCommands(w);
+    cmd.spawn([Price, { of: 1 }]);
+    cmd.replay();
+  };
+  expect(until(spawnByCommand)).toBe(rows);
   until((i) => w.insert(untracked[i] as Entity, ChildOf, { parent }));
   until((i) => w.remove(w.roots()[i] as Entity, Price));
   until(() => w.despawn(w.roots().find((e) => w.get(e, Price)) as Entity));
@@ -681,6 +687,95 @@ test("inserting what requires a tracked Component says that this was added", asy
   const log = added(Price);
   const { live, read: values } = w.messages;
   expect([...values(log, ...live(log))].map((m) => (m as { entity: number }).entity)).toEqual(es);
+});
+
+/** What Commands leave of tracked Components and of the Hierarchy, replayed as usual and while observed. */
+async function bothWays(record: (cmd: Commands, es: readonly Entity[], w: WorldData) => void) {
+  const found = [];
+  for (const observed of [false, true]) {
+    const Mark = defineTag("core.Mark");
+    const { w } = await small([Mark, ChildOf, A, Held, Price, Text]);
+    const parent = w.spawn([A, { x: 1 }]);
+    const gone = w.spawn();
+    const kids = [1, 2, 3, 4].map((of) => w.spawn([ChildOf, { parent }], [Price, { of }]));
+    const es = [parent, gone, ...kids];
+    w.despawn(gone);
+    if (observed) w.observe = () => {};
+    const cmd = createWordCommands(w);
+    record(cmd, es, w);
+    cmd.replay();
+    const said = [added(Price), removed(Price), added(Text), removed(Text)].map((m) =>
+      [...w.messages.read(m, ...w.messages.live(m))].map((v) => (v as { entity: Entity }).entity),
+    );
+    const { rows, linked } = known(w);
+    expect(linked).toEqual(rows);
+    const all = rows.map((e) => [
+      e,
+      w.children(e),
+      w.get(e, A),
+      w.get(e, Price),
+      w.get(e, ChildOf),
+    ]);
+    found.push({ said, roots: w.roots(), all });
+  }
+  expect(found[0]).toEqual(found[1]);
+  return found[0] as (typeof found)[number];
+}
+
+test("Commands say in order what was added and removed, whoever replays each", async () => {
+  const { said } = await bothWays((cmd, es) => {
+    for (let i = 0; i < 600; i++) {
+      const e = cmd.spawn([Price, { of: i }], [A, { x: i }]);
+      if (i % 2) cmd.despawn(e);
+      if (i % 5 === 0) cmd.spawn([Price, { of: i }], [Held, i]);
+      if (i % 7 === 0) cmd.insert(e, Text, { s: "t" });
+      if (i % 11 === 0) cmd.insert(e, A, { x: -i });
+      if (i % 13 === 0) cmd.remove(e, Price);
+      if (i % 17 === 0) cmd.insert(e, Held, i);
+    }
+    cmd.despawn(es[3] as Entity);
+  });
+  expect(said[0]?.length).toBe(4 + 600 + 120);
+  expect(said[1]?.length).toBe(300 + 24 + 1);
+});
+
+test("Commands put a child last among its siblings, take it from any place, and drop one without a parent", async () => {
+  const { all, roots } = await bothWays((cmd, [parent, gone, a, b, c, d]) => {
+    cmd.despawn(a as Entity);
+    cmd.despawn(c as Entity);
+    cmd.despawn(d as Entity);
+    const made = [1, 2, 3].map((x) =>
+      cmd.spawn([A, { x }], [ChildOf, { parent: parent as Entity }]),
+    );
+    cmd.despawn(made[1] as Entity);
+    cmd.spawn([ChildOf, { parent: gone as Entity }], [Price, { of: 8 }]);
+    cmd.spawn([ChildOf, { parent: 999_999 as Entity }], [Price, { of: 8 }]);
+    cmd.spawn([ChildOf], [A, { x: 4 }]);
+    const under = cmd.spawn([ChildOf, { parent: made[0] as Entity }], [A, { x: 5 }]);
+    cmd.spawn([ChildOf, { parent: b as Entity }], [A, { x: 6 }]);
+    cmd.despawn(under);
+    cmd.spawn([ChildOf, { parent: parent as Entity }], [ChildOf, { parent: b as Entity }]);
+    cmd.spawn([ChildOf, { parent: b as Entity }], [ChildOf]);
+  });
+  const children = new Map(all.map(([e, of]) => [e, of as Entity[]]));
+  expect(roots).toEqual([0]);
+  expect(children.get(0)?.length).toBe(5);
+  expect(children.get(children.get(0)?.[0] as Entity)?.length).toBe(2);
+});
+
+test("a Tag listed after ChildOf leaves its parent alone", async () => {
+  const tags = [1, 2, 3].map((i) => defineTag(`core.Aa${i}`));
+  const { w } = await small([ChildOf, ...tags]);
+  const parents = [w.spawn(), w.spawn()] as const;
+  const cmd = createWordCommands(w);
+  const rest = tags.map((t) => [t] as const);
+  const children = [0, 1].map(() =>
+    cmd.spawn([ChildOf, { parent: parents[1] }], ...(rest as never[])),
+  );
+  cmd.replay();
+  expect(children.length).toBe(2);
+  expect(w.children(parents[0])).toEqual([]);
+  expect(w.children(parents[1]).length).toBe(2);
 });
 
 test("more Archetypes than a World has room for throw each time", async () => {

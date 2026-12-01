@@ -29,6 +29,9 @@ import {
   createKernels,
   DESPAWN,
   DONE,
+  EVENT,
+  EVENT_ROOM,
+  EVENTS,
   FULL,
   H,
   HAS,
@@ -55,7 +58,14 @@ import {
   TRANSITION,
   TRANSITIONS,
 } from "./kernels.ts";
-import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
+import {
+  added,
+  createMessageStore,
+  type Message,
+  MessageKind,
+  type MessageStore,
+  removed,
+} from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
 import {
@@ -573,6 +583,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     st[H.strides] = at;
     st[H.lists] = wordsFor(LISTS * LIST)[1];
     st[H.transitions] = wordsFor(TRANSITIONS * TRANSITION)[1];
+    st[H.events] = reserve(EVENT_ROOM * EVENT * 4);
+    st[H.eventRoom] = EVENT_ROOM;
     st[H.shift] = locShift;
     st[H.mask] = locMask;
   }
@@ -676,6 +688,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
   let revision = 0;
   const chunkTable: ChunkData[] = [];
   const archetypes: ArchetypeData[] = [];
+  /** The Lifecycle Messages of the tracked Components that Archetypes have. */
+  const told = new Set<Message>();
   const byKey = new Map<string, ArchetypeData>();
   const archetypeOf = (members: readonly Info[]): ArchetypeData => {
     const sorted = [...new Set(members)].sort((a, b) => a.dense - b.dense);
@@ -739,7 +753,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
           tickOf(t),
           tickOf(g),
           tickOf("icicle.ChildOf"),
-          sorted.some((i) => i.c.track || i.c.object) ? 1 : 0,
+          archetype.objects ? 1 : 0,
           sorted.length,
           address,
           address + sorted.length * 8,
@@ -748,6 +762,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       );
       tables.archetypes.set([bytes, size], at + A.bytes);
       tables.archetypes[at + A.childOf] = column("icicle.ChildOf");
+      tables.archetypes[at + A.tracked] = archetype.tracked.length;
+      for (const { c } of archetype.tracked) told.add(added(c)).add(removed(c));
     }
     return archetype;
   };
@@ -1204,6 +1220,18 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     if (list === undefined) world.despawn(e);
     else link(e, list, 0);
   };
+  const events = new Uint32Array(memory.buffer, st[H.events], EVENT_ROOM * EVENT);
+  /** Writes the Lifecycle Messages of what native/ecs.cpp did. */
+  const tellAll = (): void => {
+    const n = (st[H.eventCount] as number) * EVENT;
+    st[H.eventCount] = 0;
+    for (let i = 0; i < n; i += EVENT) {
+      const kind = events[i] as number;
+      const e = (events[i + 1] as number) + (events[i + 2] as number) * INDEX;
+      const { tracked } = archetypes[kind >>> 1] as ArchetypeData;
+      lifecycle(kind & 1 ? removed : added, e, tracked);
+    }
+  };
   /** Takes an Entity's row and index from it, leaving its children alone. */
   const vacate = (e: Entity): void => {
     roomForFree(1);
@@ -1320,8 +1348,11 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       let left = -1;
       // Until it has got to the end, or to a Command that is not all there.
       for (;;) {
+        for (const m of told) messages.makeRoom(m, EVENT_ROOM);
         const status = world.observe ? SLOW : kernels.replay(code[1], run, tick);
         revision++;
+        if ((st[H.eventCount] as number) > 0) tellAll();
+        if (status === EVENTS) continue;
         if (status === DONE) break;
         const now = st[H.position] as number;
         const at = from + now;
@@ -1348,6 +1379,7 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
             change.address,
             change.gainedSlots.length,
             change.address + change.kept.length * 4,
+            change.gainedTracked.length,
           ]);
         } else {
           left = now;
@@ -1438,7 +1470,8 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
       }
       lifecycle(added, e, archetype.tracked);
       world.observe?.("spawn", e, archetype.components);
-      attach(e);
+      if (archetype.slots.has(ChildOf)) attach(e);
+      else link(e, 0, 0);
       return e;
     },
     insert(e: Entity, c: AnyComponent, given?: unknown) {
