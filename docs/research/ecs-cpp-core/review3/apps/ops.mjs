@@ -1,0 +1,5 @@
+import {createRequire} from "node:module";
+const pw=createRequire("/home/loki/Workspace/icicle-game/icicle-ecs-core/package.json")("playwright");
+for(const kind of ["chromium","firefox","webkit"]){const b=await pw[kind].launch({headless:true,args:kind==="chromium"?["--disable-gpu"]:[]});
+for(const port of [18202,18203]){const p=await b.newPage();await p.goto(`http://127.0.0.1:${port}/`);
+console.log(kind,port===18202?"non-isolated":"isolated",await p.evaluate(()=>{const m=new WebAssembly.Memory({initial:1,maximum:4,shared:true});const v=new Uint8Array(m.buffer,0,64),c=new Uint8ClampedArray(m.buffer,0,64);const t={decode:()=>new TextDecoder().decode(v),encodeInto:()=>new TextEncoder().encodeInto("a",v),random:()=>crypto.getRandomValues(v),blob:()=>new Blob([v]),image:()=>new ImageData(c,4,4),clone:()=>structuredClone(v),post:()=>new MessageChannel().port1.postMessage(v),response:()=>new Response(v)};return Object.entries(t).map(([k,f])=>{try{f();return k+" ok"}catch(e){return k+" "+e.name}}).join(", ");}));await p.close();}await b.close();}

@@ -1,0 +1,28 @@
+obs=false cmd spawn A B            55.8
+obs=false cmd spawn A temp         80.6
+obs=false cmd spawn ChildOf        52.0
+obs=false cmd spawn tracked        40.5
+obs=false cmd spawn object         40.4
+obs=false cmd insert/remove U      24.0
+obs=false cmd insert/remove T      45.2
+obs=false cmd despawn              14.9
+obs=false cmd despawn tree         17.6
+obs=true cmd spawn A B             50.3
+obs=true cmd spawn A temp          70.0
+obs=true cmd spawn ChildOf         48.3
+obs=true cmd spawn tracked         42.4
+obs=true cmd spawn object          36.9
+obs=true cmd insert/remove U       24.2
+obs=true cmd insert/remove T       37.0
+obs=true cmd despawn               18.1
+obs=true cmd despawn tree          16.0
+world spawn                        15.6
+world insert+remove U              18.2
+world get                          8.6
+alternating spawn/despawn 1 row    30.3
+insert/remove alone (1 row chunks) 26.6
+forEach                            19.5
+q.get                              8.8
+many small cmd replays             4.3
+createWorld x50                    0.8
+1000 archetypes spawn              8.0

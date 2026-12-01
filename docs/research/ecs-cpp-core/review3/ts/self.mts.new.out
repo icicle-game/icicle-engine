@@ -1,0 +1,4 @@
+direct undefined [0,false,[],false,4294967296,false,[4294967296]]
+direct {"parent":0} [0,false,[],false,4294967296,false,[4294967296]]
+cmd undefined [null,false,[],false,4294967296,false,[4294967296]]
+cmd {"parent":0} [null,false,[],false,4294967296,false,[4294967296]]

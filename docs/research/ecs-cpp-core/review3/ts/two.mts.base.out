@@ -1,0 +1,5 @@
+ring through an App {"distinct":571,"of":571,"wrong":0}
+exclusive write through stale Chunk, forEach {"corrupted":0,"of":600}
+exclusive write through stale Chunk, forEachChunk {"corrupted":0,"of":600}
+exclusive write through stale Chunk, chunks {"corrupted":0,"of":600}
+Commands kept past its run [0,0,0]

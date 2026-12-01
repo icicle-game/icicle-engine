@@ -1,0 +1,30 @@
+import { mk, cb, k } from "./lib.mts";
+const A = k.defineComponent("g.A", { x: k.f32, v: k.vec3f }), B = k.defineComponent("g.B", { y: k.u32, e: k.entity }), O = k.defineObjectComponent("g.O"), T = k.defineTag("g.T", { track: true }), U = k.defineTag("g.U");
+const all = [A, B, O, T, U, k.ChildOf];
+const med = (f: () => number) => { const r = Array.from({ length: 7 }, f).sort((a, b) => a - b); return r[3]!.toFixed(1); };
+const time = (name: string, setup: () => any, f: (s: any) => void) => { console.log(name.padEnd(34), med(() => { const s = setup(); const t = performance.now(); f(s); return performance.now() - t; })); };
+const N = 50000;
+const fresh = () => { const w = mk(all); w.tick = 1; return { w, c: cb(w) }; };
+for (const obs of [false, true]) {
+  const f2 = () => { const s = fresh(); if (obs) s.w.observe = () => {}; return s; };
+  time(`obs=${obs} cmd spawn A B`, f2, ({ w, c }) => { for (let i = 0; i < N; i++) c.spawn([A, { x: i, v: [1, 2, 3] }], [B, { y: i }]); c.replay(w); });
+  time(`obs=${obs} cmd spawn A temp`, f2, ({ w, c }) => { for (let i = 0; i < N; i++) { const e = c.spawn([A, { x: i }]); c.insert(e, B, { e }); } c.replay(w); });
+  time(`obs=${obs} cmd spawn ChildOf`, f2, ({ w, c }) => { const p = w.spawn(); for (let i = 0; i < N; i++) c.spawn([A, { x: i }], [k.ChildOf, { parent: p }]); c.replay(w); });
+  time(`obs=${obs} cmd spawn tracked`, f2, ({ w, c }) => { for (let i = 0; i < N; i++) c.spawn([A, { x: i }], [T]); c.replay(w); });
+  time(`obs=${obs} cmd spawn object`, f2, ({ w, c }) => { for (let i = 0; i < N; i++) c.spawn([A, { x: i }], [O, 1]); c.replay(w); });
+  time(`obs=${obs} cmd insert/remove U`, () => { const s = f2(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { ...s, es }; }, ({ w, c, es }) => { for (const e of es) c.insert(e, U); c.replay(w); for (const e of es) c.remove(e, U); c.replay(w); });
+  time(`obs=${obs} cmd insert/remove T`, () => { const s = f2(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { ...s, es }; }, ({ w, c, es }) => { for (const e of es) c.insert(e, T); c.replay(w); for (const e of es) c.remove(e, T); c.replay(w); });
+  time(`obs=${obs} cmd despawn`, () => { const s = f2(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { ...s, es }; }, ({ w, c, es }) => { for (const e of es) c.despawn(e); c.replay(w); });
+  time(`obs=${obs} cmd despawn tree`, () => { const s = f2(); const p = s.w.spawn(); for (let i = 0; i < N; i++) s.w.spawn([A], [k.ChildOf, { parent: p }]); return { ...s, p }; }, ({ w, c, p }) => { c.despawn(p); c.replay(w); });
+}
+time("world spawn", fresh, ({ w }) => { for (let i = 0; i < N; i++) w.spawn([A, { x: i }], [B]); });
+time("world insert+remove U", () => { const s = fresh(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { ...s, es }; }, ({ w, es }) => { for (const e of es) w.insert(e, U); for (const e of es) w.remove(e, U); });
+time("world get", () => { const s = fresh(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { ...s, es }; }, ({ w, es }) => { for (const e of es) w.get(e, A); });
+time("alternating spawn/despawn 1 row", fresh, ({ w }) => { for (let i = 0; i < N; i++) w.despawn(w.spawn([A])); });
+time("insert/remove alone (1 row chunks)", fresh, ({ w }) => { const e = w.spawn([A]); for (let i = 0; i < N; i++) { w.insert(e, U); w.remove(e, U); } });
+const q0 = (w: any) => w.query(k.query([k.write(A)]));
+time("forEach", () => { const s = fresh(); for (let i = 0; i < N; i++) s.w.spawn([A]); return { q: q0(s.w) }; }, ({ q }) => { for (let j = 0; j < 10; j++) q.forEach((a: any) => { a.x += 1; }); });
+time("q.get", () => { const s = fresh(); const es = Array.from({ length: N }, () => s.w.spawn([A])); return { q: q0(s.w), es }; }, ({ q, es }) => { for (const e of es) q.get(e); });
+time("many small cmd replays", fresh, ({ w, c }) => { for (let i = 0; i < 5000; i++) { c.spawn([A, { x: i }]); c.replay(w); } });
+time("createWorld x50", () => 0, () => { for (let i = 0; i < 50; i++) mk(all); });
+time("1000 archetypes spawn", () => { const tags = Array.from({ length: 10 }, (_, i) => k.defineTag("t.T" + i)); const w = mk([...all, ...tags]); return { w, tags, c: cb(w) }; }, ({ w, tags, c }) => { for (let i = 0; i < 1024; i++) c.spawn([A], ...tags.filter((_: any, b: number) => i >> b & 1).map((t: any) => [t])); c.replay(w); });

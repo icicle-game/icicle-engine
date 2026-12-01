@@ -8,4 +8,7 @@
 - `native/`：同一份 `ecs.cpp` 编成 Node 插件，与 WASM 对照（`full4.txt`）。
 - `review/`、`review2/`：独立审查时重现问题的程序。
 
+- `core/`：合并后的实现（`ecs-core` 分支）对旧实现与 Flecs 的结果（`run6.out`、`res6.json`），`fuzz6.mts` 带跟踪 Component 与 ChildOf 的随机对照（12 000 多组逐位相同），`mut.py`、`mutc.py` 故意改坏代码看测试抓不抓得住。
+- `review3/`、`review3b/`（三家浏览器）、`review4/`：合并前后几轮审查的程序。
+
 程序里的路径是当时机器上的 `~/.cache/icicle-*`。

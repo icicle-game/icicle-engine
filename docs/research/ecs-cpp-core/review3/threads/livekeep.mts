@@ -1,0 +1,1 @@
+const k: any = await import(`${process.argv[2]}/packages/core/src/index.ts`); const a: any[] = []; try { for (let i = 0; i < 18000; i++) { a.push(k.createApp({ plugins: [] })); } } catch (e) { console.log("FAILED", a.length, String(e)); process.exit(); } console.log("ok", a.length); process.exit(0);

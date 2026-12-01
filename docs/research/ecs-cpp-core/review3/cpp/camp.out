@@ -1,0 +1,32 @@
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+plain 60 bp.txt same
+big 30 bg.txt same
+big 30 bg.txt same
+big 30 bg.txt same
+big 30 bg.txt same
+big 30 bg.txt same
+big 30 bg.txt same
+large 20 bl.txt same
+large 20 bl.txt same
+large 20 bl.txt same
+large 20 bl.txt same
+tags 40 bt.txt same
+tags 40 bt.txt same
+tags 40 bt.txt same
+tags 40 bt.txt same
+wrap 40 bw.txt bw.txt nw.txt differ: byte 6, line 1
+wrap 40 bw.txt bw.txt nw.txt differ: byte 8, line 1
+wrap 40 bw.txt bw.txt nw.txt differ: byte 6, line 1
+wrap 40 bw.txt bw.txt nw.txt differ: byte 8, line 1
+fz 60 bz.txt same
+fz 60 bz.txt same
+fz 60 bz.txt same
+fz 60 bz.txt same

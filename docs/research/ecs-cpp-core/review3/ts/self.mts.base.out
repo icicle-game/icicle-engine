@@ -1,0 +1,4 @@
+direct undefined [0,true,[],[1],1,null,[1]]
+direct {"parent":0} [0,true,[],[1],1,null,[1]]
+cmd undefined [null,true,[],[1],1,null,[1]]
+cmd {"parent":0} [null,true,[],[1],1,null,[1]]

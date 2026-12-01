@@ -1,0 +1,143 @@
+chromium 159.0.8154.6 iso
+w:info {"iso":true,"sab":"function","gpu":true,"sharedIsSab":"[object SharedArrayBuffer]","hc":16} 3ms max proc [VmGiB, RssMiB] [ 1450, 116 ]
+w:par ["locks 0->0 after 0ms","locks 1->0 after 80ms","locks 3->0 after 60ms","seed 1 first diffs -1,-1 f633554c5c13bb97 56861c9fc3a051a7@1581 ","locks 0->0 after 0ms","locks 1->0 after 60ms","locks 3->0 after 60ms","seed 2 first diffs -1,-1 6bc6173922b10d40 ed0a617028e31176@1695 tripped on a Slice","locks 0->0 after 0ms","locks 1->0 after 60ms","locks 3->0 after 60ms","seed 3 first diffs -1,-1 13f1de20d247889f 2804e0385f24348f@1696 "] 15075ms max proc [VmGiB, RssMiB] [ 1463, 334 ]
+w:grow {"n":123000,"total":8400000,"want":8400000,"ok":true,"mb":[18.125,504.25]} 1383ms max proc [VmGiB, RssMiB] [ 1465, 742 ]
+w:timers:true {"steps":10000,"timers":536} 3132ms max proc [VmGiB, RssMiB] [ 1469, 760 ]
+w:timers:false {"steps":180,"timers":44} 3148ms max proc [VmGiB, RssMiB] [ 1469, 656 ]
+w:idleStart "ok" 202ms max proc [VmGiB, RssMiB] [ 1478, 689 ]
+cpu % over 4 s 2.75
+w:idleEnd 0 22ms max proc [VmGiB, RssMiB] [ 1471, 658 ]
+w:disposeNow [[3,0,102],[3,0,105],[3,0,57],[3,0,66],[3,0,55],[3,0,105],[3,0,54],[3,0,102],[3,0,102],[3,0,152]] 3972ms max proc [VmGiB, RssMiB] [ 1493, 808 ]
+w:two [true,true,true,true] 6298ms max proc [VmGiB, RssMiB] [ 1497, 866 ]
+  [console] error Failed to send error to Vite server: JSHandle@object
+  [console] error Failed to send error to Vite server: JSHandle@object
+firefox 159.0 iso
+w:info {"iso":true,"sab":"function","gpu":false,"sharedIsSab":"[object SharedArrayBuffer]","hc":16} 164ms max proc [VmGiB, RssMiB] [ 6, 150 ]
+  [console] error Failed to send error to Vite server: JSHandle@object
+  [console] error Failed to send error to Vite server: JSHandle@object
+  [console] error Failed to send error to Vite server: JSHandle@object
+  [console] error Failed to send error to Vite server: JSHandle@object
+w:par ["locks 0->0 after 0ms","locks 1->0 after 20ms","locks 3->0 after 20ms","seed 1 first diffs -1,-1 f633554c5c13bb97 56861c9fc3a051a7@1581 ","locks 0->0 after 0ms","locks 1->0 after 20ms","locks 3->0 after 20ms","seed 2 first diffs -1,-1 6bc6173922b10d40 ed0a617028e31176@1695 tripped on a Slice","locks 0->0 after 0ms","locks 1->0 after 20ms","locks 3->0 after 20ms","seed 3 first diffs -1,-1 13f1de20d247889f 2804e0385f24348f@1696 "] 12549ms max proc [VmGiB, RssMiB] [ 28, 330 ]
+w:grow {"n":123000,"total":8400000,"want":8400000,"ok":true,"mb":[18.125,504.25]} 2018ms max proc [VmGiB, RssMiB] [ 33, 672 ]
+  [console] error Failed to send error to Vite server: JSHandle@object
+w:timers:true {"steps":6200,"timers":508} 3472ms max proc [VmGiB, RssMiB] [ 37, 568 ]
+w:timers:false {"steps":143,"timers":98} 3437ms max proc [VmGiB, RssMiB] [ 41, 567 ]
+w:idleStart "ok" 755ms max proc [VmGiB, RssMiB] [ 46, 593 ]
+cpu % over 4 s 7.5
+w:idleEnd 0 85ms max proc [VmGiB, RssMiB] [ 46, 563 ]
+w:disposeNow [[3,0,12],[3,0,47],[3,0,8],[3,0,6],[3,0,22],[3,0,11],[3,0,13],[3,0,6],[3,0,9],[3,0,11]] 10416ms max proc [VmGiB, RssMiB] [ 90, 699 ]
+w:two [true,true,true,true] 5275ms max proc [VmGiB, RssMiB] [ 102, 768 ]
+webkit 27.2 iso
+w:info {"iso":true,"sab":"function","gpu":false,"sharedIsSab":"[object SharedArrayBuffer]","hc":8} 3ms max proc [VmGiB, RssMiB] [ 73, 199 ]
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/index.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Importing a module script failed.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/errors.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+w:par "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 830ms max proc [VmGiB, RssMiB] [ 74, 453 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/animation.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/app.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/asset.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module due to access control checks.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module due to access control checks.
+w:grow "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 9ms max proc [VmGiB, RssMiB] [ 74, 453 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+w:timers:true "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 9ms max proc [VmGiB, RssMiB] [ 74, 449 ]
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/index.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Importing a module script failed.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module due to access control checks.
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module due to access control checks.
+w:timers:false "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 8ms max proc [VmGiB, RssMiB] [ 74, 449 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+w:idleStart "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 5ms max proc [VmGiB, RssMiB] [ 74, 446 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/log.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/inspection-method.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/pose-preview-state.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/asset-assign.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/hash.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/import-cache.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/code-paths.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/asset-methods.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/component-snippet.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/subscription.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/index.js' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/commands.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/kernels.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/entity-holders.ts' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Importing a module script failed.
+cpu % over 4 s 4.75
+w:idleEnd 0 3ms max proc [VmGiB, RssMiB] [ 74, 337 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-watch.ts?worker_file&type=module due to access control checks.
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Cannot load http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module due to access control checks.
+w:disposeNow "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 9ms max proc [VmGiB, RssMiB] [ 74, 337 ]
+  [console] error Refused to load 'http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/host-browser/src/task-worker.ts?worker_file&type=module' worker because of Cross-Origin-Embedder-Policy.
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+w:two "THREW A Task Pool Worker could not start: its module failed to load\n@http://localhost:33671/@fs/home/loki/Workspace/icicle-game/icicle-ecs-core/packages/core/src/task-pool.ts:114:29" 825ms max proc [VmGiB, RssMiB] [ 74, 782 ]
+  [console] error Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Failed to load resource: Worker load was blocked by Cross-Origin-Embedder-Policy
+  [console] error Importing a module script failed.
