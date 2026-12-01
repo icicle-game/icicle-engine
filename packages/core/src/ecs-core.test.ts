@@ -766,6 +766,40 @@ test("Commands put a child last among its siblings, take it from any place, and 
   expect(children.get(children.get(0)?.[0] as Entity)?.length).toBe(2);
 });
 
+test("room for Lifecycle Messages is made again once it is used, and for those of new Archetypes", async () => {
+  const { w } = await small([A, Price, Text]);
+  const { makeRoom } = w.messages;
+  const made: Message[] = [];
+  Object.assign(w.messages, {
+    makeRoom: (m: Message, n: number) => {
+      made.push(m);
+      makeRoom(m, n);
+    },
+  });
+  const cmd = createWordCommands(w);
+  for (let i = 0; i < 600; i++) {
+    cmd.spawn([Price, { of: i }]);
+    cmd.replay();
+  }
+  expect(made.filter((m) => m === added(Price)).length).toBe(3);
+  cmd.spawn([Text, { s: "t" }]);
+  cmd.replay();
+  expect(made).toContain(added(Text));
+});
+
+test("more Entities gain and lose a tracked Component at once than C++ tells of at a time", async () => {
+  const { w } = await small([A, Price]);
+  const es = Array.from({ length: 2000 }, (_, x) => w.spawn([A, { x }]));
+  const cmd = createWordCommands(w);
+  for (const e of es) cmd.insert(e, Price, { of: 1 });
+  for (const e of es) cmd.remove(e, Price);
+  cmd.replay();
+  for (const m of [added(Price), removed(Price)])
+    expect(
+      [...w.messages.read(m, ...w.messages.live(m))].map((v) => (v as { entity: Entity }).entity),
+    ).toEqual(es);
+});
+
 test("more tracked Entities come and go at once than C++ tells of at a time", async () => {
   const { said, roots } = await bothWays((cmd, es) => {
     const made = Array.from({ length: 3000 }, (_, i) => cmd.spawn([Price, { of: i }]));

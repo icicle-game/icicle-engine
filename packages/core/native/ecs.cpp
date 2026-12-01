@@ -708,7 +708,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     if (!t) return NEED_TRANSITION;
     const u32 id = t->to;
     if (id != from) {
-      if (h.archetypes[id].slow || !a.childOf != !h.archetypes[id].childOf) return SLOW;
+      if (h.archetypes[id].slow) return SLOW;
       if (t->tells && h.eventCount == h.eventRoom) return EVENTS;
       if (!roomFor(h, id)) return FULL;
       const u32 chunk = at.chunk, row = at.row, src = h.chunks[chunk].base;
