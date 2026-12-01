@@ -63,6 +63,8 @@ interface Served {
   /** The Schedules by what letters call them, and the layout it was last sent. */
   readonly scheduleNames: string[];
   layout: Optional<Float64Array>;
+  /** Where a message has it go on, once the thread did what else there was. */
+  readonly rest: MessagePort;
   /** Set once the thread is ending. */
   dead?: true;
 }
@@ -115,30 +117,39 @@ export function serveTaskWorker(
   };
 }
 
-/** How long it waits for a letter asleep, and until it lets the thread do what else there is, in milliseconds. */
+/** How long it waits for a letter asleep, in milliseconds. */
 const NAP = 50;
-const STINT = 250;
+/** After how many tasks it lets the thread do what else there is, such as end on a rejection, at the next chance or at once. */
+const STINT = 4;
+const LONG_STINT = 64;
 
 /** Runs the tasks in letters, until none came for a while or the next is in a message. */
 function serveLetters(s: Served): void {
   const { mail } = s;
-  const until = Date.now() + STINT;
+  let rests = false;
   for (let stay = true; stay; ) {
     Atomics.store(mail, WAITS, 1);
-    for (;;) {
+    for (let tasks = 0; ; ) {
       const given = Atomics.load(mail, GIVEN);
       if (given !== s.ran) {
         const letter = s.letters[s.ran & (LANES - 1)] as Float64Array;
         if (letter[KIND] === IN_MESSAGE) break;
+        rests = tasks === LONG_STINT;
+        if (rests) break;
+        tasks++;
         s.ran = (s.ran + 1) | 0;
         run(s, opened(s, letter));
         continue;
       }
-      if (Date.now() > until) break;
       if (spin(mail, GIVEN, given)) continue;
-      if (Atomics.wait(mail, GIVEN, given, NAP) === "timed-out") break;
+      rests = tasks >= STINT;
+      if (rests || Atomics.wait(mail, GIVEN, given, NAP) === "timed-out") break;
     }
     Atomics.store(mail, WAITS, 0);
+    if (rests) {
+      s.rest.postMessage(0);
+      return;
+    }
     // One may have been given meanwhile, by a thread that took this one to wait still.
     const given = Atomics.load(mail, GIVEN);
     stay = given !== s.ran && s.letters[s.ran & (LANES - 1)]?.[KIND] === IN_LETTER;
@@ -234,7 +245,8 @@ async function rebuild(
       // Not allowed here: this Worker does it in TypeScript.
     }
   }
-  return {
+  const { port1: rest, port2: rested } = new MessageChannel();
+  const s: Served = {
     schedules,
     world,
     pages: [],
@@ -251,7 +263,12 @@ async function rebuild(
     ran: 0,
     scheduleNames: [],
     layout: undefined,
+    rest,
   };
+  rested.onmessage = () => {
+    if (!s.dead) serveLetters(s);
+  };
+  return s;
 }
 
 const encoder = new TextEncoder();
