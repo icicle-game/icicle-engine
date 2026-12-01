@@ -57,6 +57,7 @@ export const H: Readonly<
     | "pageBytes"
     | "sizes"
     | "chunkLimit"
+    | "realBase"
     | "words",
     number
   >
@@ -87,6 +88,7 @@ export const H: Readonly<
   pageBytes: 29,
   sizes: 30,
   chunkLimit: 32,
+  realBase: 34,
   words: 64,
 };
 /** Words of an Archetype in native/ecs.cpp, how many, and of how many there is room for. */
@@ -111,6 +113,7 @@ export const DESPAWN = 2;
 export const INSERT = 3;
 export const REMOVE = 4;
 export const RECORD = 5;
+export const MARK = 6;
 /** Set on a Component's dense id when its value follows. */
 export const HAS: number = 2 ** 31;
 /** The generation that marks a temporary Entity. */

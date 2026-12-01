@@ -429,8 +429,11 @@ export function bindParams(
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
+  /** With kernels, the Slices of one thread record one after another. */
+  const shared = w.kernels && commandParams.length === 1 ? createWordCommands(w) : undefined;
   const slices = (): readonly Slice[] => {
     commands.length = logs.length = 0;
+    shared?.empty();
     return sliced ? sliced.slices(s.slicePartitions) : [];
   };
   return {
@@ -469,11 +472,18 @@ export function bindParams(
         values[name] = value;
       }
       if (sliced) sliced.only = slice;
-      for (const name of commandParams) {
-        const buffer = w.kernels ? createWordCommands(w) : createCommandBuffer();
-        commands.push(buffer);
-        values[name] = buffer;
-      }
+      if (shared) {
+        if (commands[0] === shared) shared.mark();
+        else {
+          commands.unshift(shared);
+          values[commandParams[0] as string] = shared;
+        }
+      } else
+        for (const name of commandParams) {
+          const buffer = w.kernels ? createWordCommands(w) : createCommandBuffer();
+          commands.push(buffer);
+          values[name] = buffer;
+        }
       if (logParams.length + screenParams.length > 0) {
         const records: LogRecords = [];
         logs.push(records);

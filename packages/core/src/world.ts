@@ -27,6 +27,7 @@ import {
   type Kernels,
   LIST,
   LISTS,
+  MARK,
   NEED_LIST,
   NEED_LOCATION,
   NEED_TRANSITION,
@@ -1218,11 +1219,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (reals[0].length < spawned * 2) reals = wordsFor(spawned * 4);
     roomForFree(used);
     st[H.reals] = reals[1];
-    st[H.realCount] = 0;
+    st[H.realCount] = st[H.realBase] = 0;
     st[H.position] = 0;
     const real = (e: Entity): Entity => {
       if (e >= 0) return e;
-      const i = -e - 1;
+      const i = -e - 1 + (st[H.realBase] as number);
       if (i >= (st[H.realCount] as number)) {
         throw new Error(`Entity ${e} is not a temporary Entity spawned by these Commands.`);
       }
@@ -1293,7 +1294,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         ]);
       } else {
         st[H.position] = here + (words.u32[here + 1] as number);
-        replayRecord(recordAt(here), world, real, took);
+        if (words.u32[here] === MARK) st[H.realBase] = st[H.realCount] as number;
+        else replayRecord(recordAt(here), world, real, took);
       }
     }
   };

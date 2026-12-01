@@ -179,32 +179,32 @@ function run(s: Served, m: RunMessage): void {
       const before = params.commands.length;
       written.length = 0;
       system.run(params.values(slice));
-      const recorded = params.commands.slice(before);
       const commands = s.world.kernels
         ? []
-        : recorded.flatMap(({ records }) =>
-            records.length > 0 ? [records.map(encodeRecord)] : [],
-          );
-      const words: [number, number, EncodedRecord[]][] = [];
-      if (s.world.kernels) {
-        for (const buffer of recorded as unknown as WordCommands[]) {
-          const { used, spawned, side } = buffer;
-          if (used === 0) continue;
-          words.push([used, spawned, side.map(encodeRecord)]);
-          tail.push(buffer.words.u32.subarray(0, used));
-        }
-      }
+        : params.commands
+            .slice(before)
+            .flatMap(({ records }) => (records.length > 0 ? [records.map(encodeRecord)] : []));
       const read = params.iterated();
       const logs = params.logs.at(-1) ?? [];
-      const some = commands.length + words.length + written.length + read.length + logs.length > 0;
-      const all = { commands, messages: [...written], read, logs };
-      out.push(some ? { ...all, ...(words.length > 0 && { words }) } : 0);
+      const some = commands.length + written.length + read.length + logs.length > 0;
+      out.push(some ? { commands, messages: [...written], read, logs } : 0);
     };
     const { now } = s;
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
     if (times && now) times[0] = now();
     if (system.parallel === undefined) runOne();
     for (let i = m.from; i < m.to; i++) runOne(slices[i]);
+    if (s.world.kernels) {
+      // All that the Slices recorded, in their order, goes with the first.
+      const words: [number, number, EncodedRecord[]][] = [];
+      for (const { used, spawned, side, words: own } of params.commands as WordCommands[]) {
+        if (used === 0) continue;
+        words.push([used, spawned, side.map(encodeRecord)]);
+        tail.push(own.u32.subarray(0, used));
+      }
+      const none = { commands: [], messages: [], read: [], logs: [] };
+      if (words.length > 0) out[0] = { ...(out[0] || none), words };
+    }
     if (times && now) times[1] = now();
     text = out.some((slice) => slice !== 0) ? encodeResult(out) : "";
   } catch (e) {

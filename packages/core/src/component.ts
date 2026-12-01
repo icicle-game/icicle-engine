@@ -189,7 +189,7 @@ function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
   const masks = wordsOf(n);
   this.write(masks, 0, fallback);
   const scratch = wordsOf(n);
-  return createField({
+  const made = createField<V>({
     ...this,
     json: { ...this.json, default: fallback as JsonValue },
     mask: masks.u32.slice(0, n).map((m, i) => m ^ (this.mask?.[i] ?? 0)),
@@ -204,7 +204,15 @@ function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
       return this.read(scratch, 0);
     },
   });
+  // A field's `mask` is what the writer XORs with, those of the defaults below it included.
+  if (floatsOf(this) > 0) floatWriters.set(made.write, floatsOf(this));
+  return made;
 }
+
+/** The writers that store `n` floats, and then XOR them with the field's `mask`. */
+const floatWriters = new WeakMap<object, number>();
+/** How many f32 a field is, one word after another; 0 for any other. */
+export const floatsOf = (f: Field<unknown>): number => floatWriters.get(f.write) ?? 0;
 
 function fieldAnimatable<V>(this: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
   if (as === "rotation" && (this.of?.json.type !== "number" || this.json.minItems !== 4)) {
@@ -305,8 +313,11 @@ const fixed = <V>(
     ...(mask && { mask }),
   });
 };
-const vec = <V>(item: Field<number>, n: number): Field<V> =>
-  fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
+const vec = <V>(item: Field<number>, n: number): Field<V> => {
+  const made = fixed<V>(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
+  if (item === f32) floatWriters.set(made.write, n);
+  return made;
+};
 
 /** An index plus a generation packed in one safe integer. */
 export type Entity = number;
@@ -319,6 +330,7 @@ export const f32: Field<number> = createField({
     if (!(value <= Infinity)) words.u32[at] = 0x7fc00000;
   },
 });
+floatWriters.set(f32.write, 1);
 export const i32: Field<number> = scalar(
   { type: "integer", minimum: -(2 ** 31), maximum: 2 ** 31 - 1 },
   "i32",

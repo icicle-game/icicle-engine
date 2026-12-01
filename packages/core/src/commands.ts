@@ -1,5 +1,13 @@
-import { type AnyComponent, type Entity, isEntity, type Words } from "./component.ts";
-import { DESPAWN, HAS, INSERT, RECORD, REMOVE, SPAWN, TEMPORARY } from "./kernels.ts";
+import type { Optional } from "@icicle-engine/types";
+import {
+  type AnyComponent,
+  type Entity,
+  type Field,
+  floatsOf,
+  isEntity,
+  type Words,
+} from "./component.ts";
+import { DESPAWN, HAS, INSERT, MARK, RECORD, REMOVE, SPAWN, TEMPORARY } from "./kernels.ts";
 import type { Info, Init, World, WorldData } from "./world.ts";
 
 /**
@@ -151,13 +159,54 @@ const wordsOf = (n: number): Words => {
   };
 };
 
-/** A Commands buffer that records words; `taken` hands them over and empties it. */
+/** How to record one Component's value. */
+interface Encoder {
+  readonly dense: number;
+  readonly stride: number;
+  readonly fields: readonly {
+    readonly name: string;
+    readonly at: number;
+    readonly field: Field<unknown>;
+    /** How many f32 it is, if nothing else. */
+    readonly floats: number;
+    readonly mask: Optional<ArrayLike<number>>;
+    readonly entity: boolean;
+  }[];
+}
+const encoders = new WeakMap<Info, Encoder>();
+const encoderOf = (info: Info): Encoder => {
+  let found = encoders.get(info);
+  if (!found) {
+    found = {
+      dense: info.dense,
+      stride: info.stride,
+      fields: info.fields.map(([name, at, field]) => ({
+        name,
+        at,
+        field,
+        floats: floatsOf(field),
+        mask: field.mask,
+        entity: isEntity(field),
+      })),
+    };
+    encoders.set(info, found);
+  }
+  return found;
+};
+/** Words a buffer may keep once it was replayed. */
+const KEPT = 2 ** 22;
+
+/** A Commands buffer that records words, which a Command is part of only once all of it is. */
 class WordCommandsOf implements WordBuffer {
   words: Words;
   used: number;
   side: CommandRecord[];
+  /** Temporary Entities in all, and since `mark`. */
   spawned: number;
+  private since = 0;
+  private marked = 0;
   private readonly world: WorldData;
+  private readonly known = new Map<AnyComponent, Optional<Encoder>>();
   constructor(world: WorldData, from?: WordBuffer) {
     this.world = world;
     this.words = from?.words ?? noWords;
@@ -168,83 +217,122 @@ class WordCommandsOf implements WordBuffer {
   get records(): readonly CommandRecord[] {
     return this.side;
   }
-  private room(n: number): void {
-    if (this.used + n <= this.words.u32.length) return;
-    const spare = this.used === 0 ? spareWords.pop() : undefined;
-    const grown =
-      spare && spare.u32.length >= n ? spare : wordsOf(Math.max(64, (this.used + n) * 2));
-    grown.u32.set(this.words.u32.subarray(0, this.used));
+  /** What is recorded next is another Slice's: it has temporary Entities of its own. */
+  mark(): void {
+    this.since = 0;
+    if (this.used === this.marked) return;
+    this.room(this.used + 2);
+    this.words.u32[this.used] = MARK;
+    this.words.u32[this.used + 1] = 2;
+    this.used += 2;
+    this.marked = this.used;
+  }
+  private room(end: number): void {
+    if (end <= this.words.u32.length) return;
+    const grown = wordsOf(Math.max(256, end * 2));
+    grown.u32.set(this.words.u32);
     this.words = grown;
   }
   private record(record: CommandRecord): void {
-    this.room(3);
-    this.words.u32[this.used++] = RECORD;
-    this.words.u32[this.used++] = 3;
-    this.words.u32[this.used++] = this.side.length;
+    this.room(this.used + 3);
+    const { u32 } = this.words;
+    u32[this.used] = RECORD;
+    u32[this.used + 1] = 3;
+    u32[this.used + 2] = this.side.length;
+    this.used += 3;
     this.side.push(record);
   }
-  /** Whether there are words for the value. */
-  private plain([c, value]: Pair): boolean {
-    if (c.object || !this.world.infoFor(c)) return false;
-    if (value === undefined) return true;
-    if (value === null) return false;
-    for (const name of entityFieldsOf(c)) {
-      const e = (value as Record<string, unknown>)[name];
-      if (e !== undefined && !((e as number) >= 0)) return false;
+  /** How to record a Component; undefined for one there are no words for. */
+  private encoder(c: AnyComponent): Optional<Encoder> {
+    let found = this.known.get(c);
+    if (!found && !this.known.has(c)) {
+      const info = c.object ? undefined : this.world.infoFor(c);
+      found = info && encoderOf(info);
+      this.known.set(c, found);
     }
-    return true;
+    return found;
   }
-  private value([c, value]: Pair): void {
-    const { dense, stride, fields } = this.world.infoFor(c) as Info;
-    this.room(1 + stride);
+  /** Records a Component and its value at word `at`; where the next would be, or 0 without words for it. */
+  private value(at: number, c: AnyComponent, value: unknown): number {
+    const encoder = this.encoder(c);
+    if (!encoder || value === null) return 0;
+    const { dense, stride, fields } = encoder;
+    this.room(at + 1 + stride);
     const { words } = this;
+    const { u32, f32 } = words;
     if (value === undefined || stride === 0) {
-      words.u32[this.used++] = dense;
-      return;
+      u32[at] = dense;
+      return at + 1;
     }
-    words.u32[this.used++] = dense + HAS;
-    const base = this.used;
-    for (let i = 0; i < stride; i++) words.u32[base + i] = 0;
+    u32[at] = dense + HAS;
+    const base = at + 1;
+    for (let i = 0; i < stride; i++) u32[base + i] = 0;
     for (let i = 0; i < fields.length; i++) {
-      const [name, at, field] = fields[i] as (typeof fields)[number];
-      const v = (value as Record<string, unknown>)[name];
-      if (v !== undefined) field.write(words, base + at, v);
+      const f = fields[i] as Encoder["fields"][number];
+      const v = (value as Record<string, unknown>)[f.name];
+      if (v === undefined) continue;
+      const to = base + f.at;
+      if (f.floats === 1) {
+        f32[to] = v as number;
+        if (!((v as number) <= Infinity)) u32[to] = 0x7fc00000;
+      } else if (f.floats > 1) {
+        for (let k = 0; k < f.floats; k++) {
+          const x = (v as readonly number[])[k] as number;
+          f32[to + k] = x;
+          if (!(x <= Infinity)) u32[to + k] = 0x7fc00000;
+        }
+      } else {
+        if (f.entity && !((v as number) >= 0)) return 0;
+        f.field.write(words, to, v);
+        continue;
+      }
+      const { mask } = f;
+      if (mask) {
+        for (let k = 0; k < f.floats; k++)
+          u32[to + k] = (u32[to + k] as number) ^ (mask[k] as number);
+      }
     }
-    this.used += stride;
+    return base + stride;
   }
-  private target(e: Entity): boolean {
-    if (!Number.isSafeInteger(e)) return false;
-    this.words.u32[this.used++] = e < 0 ? -e - 1 : e >>> 0;
-    this.words.u32[this.used++] = e < 0 ? TEMPORARY : Math.floor(e / 2 ** 32);
-    return true;
+  /** Records a Command's operation and target. */
+  private head(op: number, e: Entity, words: number): void {
+    const at = this.used;
+    this.room(at + words);
+    const { u32 } = this.words;
+    u32[at] = op;
+    u32[at + 1] = words;
+    u32[at + 2] = e < 0 ? -e - 1 : e >>> 0;
+    u32[at + 3] = e < 0 ? TEMPORARY : Math.floor(e / 2 ** 32);
   }
   spawn(...inits: never[]): Entity {
     const pairs = inits as unknown as Pair[];
-    if (!pairs.every((p) => this.plain(p))) {
-      this.record(["spawn", pairs.map(own)]);
-      return -++this.spawned;
-    }
     const from = this.used;
-    this.room(2);
-    this.words.u32[this.used++] = SPAWN + pairs.length * 256;
-    this.used++;
-    for (const pair of pairs) this.value(pair);
-    this.words.u32[from + 1] = this.used - from;
-    return -++this.spawned;
+    let at = from + 2;
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i] as Pair;
+      at = this.value(at, pair[0], pair[1]);
+      if (at === 0) {
+        this.record(["spawn", pairs.map(own)]);
+        this.spawned++;
+        return -++this.since;
+      }
+    }
+    this.room(at);
+    this.words.u32[from] = SPAWN + pairs.length * 256;
+    this.words.u32[from + 1] = at - from;
+    this.used = at;
+    this.spawned++;
+    return -++this.since;
   }
   insert(e: Entity, ...init: never[]): void {
     const pair = init as unknown as Pair;
-    if (!this.plain(pair) || !Number.isSafeInteger(e)) {
+    const end = Number.isSafeInteger(e) ? this.value(this.used + 4, pair[0], pair[1]) : 0;
+    if (end === 0) {
       this.record(["insert", e, own(pair)]);
       return;
     }
-    const from = this.used;
-    this.room(4);
-    this.words.u32[this.used++] = INSERT;
-    this.used++;
-    this.target(e);
-    this.value(pair);
-    this.words.u32[from + 1] = this.used - from;
+    this.head(INSERT, e, end - this.used);
+    this.used = end;
   }
   remove(e: Entity, c: AnyComponent): void {
     const info = this.world.infoFor(c);
@@ -252,39 +340,35 @@ class WordCommandsOf implements WordBuffer {
       this.record(["remove", e, c]);
       return;
     }
-    this.room(5);
-    this.words.u32[this.used++] = REMOVE;
-    this.words.u32[this.used++] = 5;
-    this.target(e);
-    this.words.u32[this.used++] = info.dense;
+    this.head(REMOVE, e, 5);
+    this.words.u32[this.used + 4] = info.dense;
+    this.used += 5;
   }
   despawn(e: Entity): void {
     if (!Number.isSafeInteger(e)) {
       this.record(["despawn", e]);
       return;
     }
-    this.room(4);
-    this.words.u32[this.used++] = DESPAWN;
-    this.words.u32[this.used++] = 4;
-    this.target(e);
+    this.head(DESPAWN, e, 4);
+    this.used += 4;
+  }
+  /** Forgets every Command. */
+  empty(): void {
+    this.used = this.spawned = this.since = this.marked = 0;
+    this.side = [];
+    if (this.words.u32.length > KEPT) this.words = noWords;
   }
   replay(): void {
     if (this.used === 0) return;
     const { words, used, side, spawned } = this;
-    this.used = this.spawned = 0;
-    this.side = [];
     this.words = noWords;
+    this.empty();
     this.world.replay({ words, used, side, spawned });
-    spareWordsTake(words);
+    if (words.u32.length <= KEPT) this.words = words;
   }
 }
 const noWords = wordsOf(0);
-/** The memory of buffers that were replayed, for the next: each Slice has one. */
-const spareWords: Words[] = [];
-export const spareWordsTake = (words: Words): void => {
-  if (spareWords.length < 1024 && words.u32.length <= 4096) spareWords.push(words);
-};
 
-export type WordCommands = CommandBuffer & WordBuffer;
+export type WordCommands = CommandBuffer & WordBuffer & Pick<WordCommandsOf, "mark" | "empty">;
 export const createWordCommands = (world: WorldData, from?: WordBuffer): WordCommands =>
   new WordCommandsOf(world, from) as unknown as WordCommands;

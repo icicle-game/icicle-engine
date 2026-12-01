@@ -108,6 +108,7 @@ struct Header {
   u32 heap, blockAt, blockEnd, pageBytes;
   P<Size> sizes;
   u32 chunkCount, chunkLimit, stamps;
+  u32 realBase;  // the first of the Slice's whose Commands are replayed
 };
 static inline Header &header() { return *at_<Header>(1024); }
 
@@ -348,7 +349,7 @@ EXPORT("reserve") u32 reserveBytes(u32 bytes) { return reserve(header(), bytes);
 // ---- Commands
 
 enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION };
-enum { SPAWN = 1, DESPAWN, INSERT, REMOVE };
+enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, RECORD, MARK };
 constexpr u32 HAS = 0x80000000u;
 constexpr u32 LISTS = 1024, TRANSITIONS = 4096, LIST_MAX = 30;
 
@@ -544,9 +545,15 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       pos += c[1];
       continue;
     }
+    if (op == MARK) {
+      h.realBase = h.realCount;
+      pos += 2;
+      continue;
+    }
     if (op < DESPAWN || op > REMOVE) return SLOW;
     u32 index = c[2], generation = c[3];
     if (generation == 0xffffffffu) {
+      index += h.realBase;
       if (index >= h.realCount) return SLOW;
       generation = h.reals[index][1], index = h.reals[index][0];
     }
