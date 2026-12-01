@@ -7,9 +7,9 @@
 - **公开零件（`bindParams`、`CommandBuffer.replay`、`world.tick`、`QueryData.begin/resume`、`MessageStore`）**：拒绝。灵活性最高、每个 System 的开销最低，但第三方要自己重新推出 tick 序列、切片 Commands 的顺序和 Exclusive 前后的 Sync Point，任何一处推错都只表现为 hash 不同，而且查不出是哪一步错了。这些零件也会因此冻结成公开 API。
 - **只开放策略钩子**（例如只允许替换切片的分发方式）：拒绝。第三方无法从零写 Executor，System 之间的调度也换不了。
 - **不做检查的快速模式**：拒绝。每个 System Run 的检查只是看一下冲突的前驱是否完成，量级是每 Step 几十次数组读取；为它省下的开销换来静默的 hash 偏离，不值得。
-- **运行中热切换 Executor**：拒绝。World 的 Page 在构建时就定了是 SAB 还是 ArrayBuffer，Task Pool 的 Worker 也是按构建时的 Registry 和 Schedule hash 起的；热切换要搬 Page、重启 Worker，等于重建 App，却不遵守 ADR-0001 的构建后冻结。
-- **把 Executor 做成 Registry Entry（Backend）**：拒绝。Page 是否共享、要不要起 Task Pool，必须在 Plugin 解析之前定下（ADR-0017）。
-- **第三方自带线程，公开 Task Pool 的消息格式**：拒绝。Worker 重建 App、核对 hash、领 Page 的协议是引擎内部的；第三方要离开 App Thread，就用 App 的 Task Pool。
+- **运行中热切换 Executor**：拒绝。Task Pool 的 Worker 是按构建时的 Registry 和 Schedule hash 起的；热切换要重启 Worker，等于重建 App，却不遵守 ADR-0001 的构建后冻结。
+- **把 Executor 做成 Registry Entry（Backend）**：拒绝。要不要起 Task Pool，必须在 Plugin 解析之前定下（ADR-0017）。
+- **第三方自带线程，公开 Task Pool 的消息格式**：拒绝。Worker 重建 App、核对 hash、领任务的协议是引擎内部的；第三方要离开 App Thread，就用 App 的 Task Pool。
 
 ## Consequences
 

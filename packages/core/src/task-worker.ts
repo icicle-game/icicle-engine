@@ -1,7 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { assemble, makeRegistryReport } from "./app.ts";
 import type { WordCommands } from "./commands.ts";
-import { createKernels } from "./kernels.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
@@ -13,8 +12,8 @@ import {
   type Window,
 } from "./system.ts";
 import {
-  type EncodedRecord,
-  encodeRecord,
+  type EncodedObject,
+  encodeObject,
   encodeResult,
   FAILED,
   FROM,
@@ -47,7 +46,6 @@ import { createWorld, type WorldData } from "./world.ts";
 interface Served {
   readonly schedules: readonly FrozenSchedule[];
   readonly world: WorldData;
-  readonly pages: ArrayBufferLike[];
   readonly bound: Map<
     string,
     { system: System; params: BoundParams; written: [string, unknown][] }
@@ -121,8 +119,11 @@ export function serveTaskWorker(
   };
 }
 
-/** How long it waits for a letter asleep, in milliseconds. */
-const NAP = 50;
+/**
+ * How long it waits for a letter asleep, in milliseconds: longer than a Step takes to get to its next
+ * task, shorter than a frame, as the thread does nothing else meanwhile, such as fire a timer.
+ */
+const NAP = 2;
 /** After how many tasks it lets the thread do what else there is, such as end on a rejection, at the next chance or at once. */
 const STINT = 4;
 const LONG_STINT = 64;
@@ -248,33 +249,20 @@ async function rebuild(
   } else if (init.profileTimeOrigin !== undefined) {
     for (const result of init.results) new Float64Array(result, 8, 2)[0] = NaN;
   }
-  const world = createWorld(registry, {
-    memory: init.memory,
-    attached: init.memory !== undefined,
-  }) as WorldData;
-  if (init.memory && init.thread !== undefined) {
-    try {
-      world.kernels = createKernels(init.memory, init.thread);
-    } catch {
-      // Not allowed here: this Worker does it in TypeScript.
-    }
-  }
+  const world = createWorld(registry, { memory: init.memory, thread: init.thread }) as WorldData;
   const rested = () => {
     s.resting = false;
     if (!s.dead) serveLetters(s);
   };
-  // Node takes very many messages before it does anything else, such as firing a timer.
-  const { setImmediate } = globalThis as { setImmediate?: (f: () => void) => void };
-  let rest = () => setImmediate?.(rested);
-  if (!setImmediate) {
-    const { port1, port2 } = new MessageChannel();
-    port2.onmessage = rested;
-    rest = () => port1.postMessage(0);
-  }
+  // A message would come before what else there is: Node takes very many of them first, WebKit all.
+  const { setImmediate, setTimeout } = globalThis as unknown as Record<
+    "setImmediate" | "setTimeout",
+    Optional<(f: () => void, ms?: number) => void>
+  >;
+  const rest = () => (setImmediate ?? setTimeout)?.(rested, 0);
   const s: Served = {
     schedules,
     world,
-    pages: [],
     bound: new Map(),
     control: new Int32Array(init.control),
     results: init.results,
@@ -328,8 +316,7 @@ function run(s: Served, lane: number, order: () => TaskOrder): void {
   const tail: Uint32Array[] = [];
   try {
     const m = order();
-    if (m.pages) s.pages.push(...m.pages);
-    if (m.layout) s.world.adopt(m.layout, s.pages);
+    if (m.layout) s.world.adopt(m.layout);
     s.world.tick = m.tick;
     const { system, params, written } = boundFor(s, m.schedule, m.position);
     params.resume(m.lastRuns, m.windows);
@@ -351,10 +338,10 @@ function run(s: Served, lane: number, order: () => TaskOrder): void {
     else if (system.runSlices) system.runSlices(params.values(), slices);
     else for (const slice of slices) runOne(slice);
     // All that the Slices recorded, in their order, goes with the first.
-    const words: [number, number, EncodedRecord[]][] = [];
-    for (const { used, spawned, side, words: own } of params.commands as WordCommands[]) {
+    const words: [number, number, EncodedObject[]][] = [];
+    for (const { used, spawned, objects, words: own } of params.commands as WordCommands[]) {
       if (used === 0) continue;
-      words.push([used, spawned, side.map(encodeRecord)]);
+      words.push([used, spawned, objects.map(encodeObject)]);
       tail.push(own.u32.subarray(0, used));
     }
     const none = { messages: [], read: [], logs: [] };

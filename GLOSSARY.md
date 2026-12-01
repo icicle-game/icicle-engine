@@ -99,7 +99,7 @@ _Avoid_: Worker pool, Thread pool, Job system
 _Avoid_: Main-thread system, Local system, Exclusive system（独占是另一回事：指运行时不与其他 System 并发）
 
 **Page**:
-存放组件数据的固定大小内存块；有共享内存时所有线程共享同一份，没有时只在 App Thread 上，布局相同。
+存放组件数据的固定大小内存块，在 World 的那块共享 WebAssembly 内存里；Task Pool 的线程看到同一份。
 _Avoid_: Arena, Heap, Block, Chunk（chunk 是 ECS 存储里的概念）
 
 **Extract**:

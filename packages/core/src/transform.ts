@@ -228,20 +228,17 @@ export const POSE = "icicle.pose";
 const TransformSet = defineSystemSet("icicle.transform");
 const PoseSet = defineSystemSet(POSE);
 
-// Reused across Slices, calls and Steps, each of which leaves it empty: placing allocates nothing per node.
+// Reused across calls, each of which leaves it empty: placing allocates nothing per node.
 const rowLoc: RowLocation = { chunk: undefined, row: 0 };
-/** The nodes still to visit, below `top`: their Entities, parents and whether they moved. */
+/** The nodes still to visit, below `top`: their Entities, and their parents' places in `parentMatrices`, -1 without. */
 let top = 0;
 let stackEntities = new Float64Array(512);
-/** The parent's place in `parentMatrices`; -1 - `parentCount` then for a node placed as a root. */
 let stackParents = new Int32Array(512);
-let stackDirty = new Uint8Array(512);
 /** The GlobalTransforms of the parents of the nodes still to visit, the first `parentCount`. */
 let parentMatrices = new Float32Array(12 * 512);
 let parentCount = 0;
-let childrenDirty = false;
 
-function push(entity: Entity, parentSlot: number, dirty: boolean): void {
+function push(entity: Entity, parentSlot: number): void {
   if (top === stackEntities.length) {
     const grown = new Float64Array(top * 2);
     grown.set(stackEntities);
@@ -249,17 +246,13 @@ function push(entity: Entity, parentSlot: number, dirty: boolean): void {
     const parents = new Int32Array(top * 2);
     parents.set(stackParents);
     stackParents = parents;
-    const dirties = new Uint8Array(top * 2);
-    dirties.set(stackDirty);
-    stackDirty = dirties;
   }
   stackEntities[top] = entity;
   stackParents[top] = parentSlot;
-  stackDirty[top] = dirty ? 1 : 0;
   top++;
 }
 
-const pushChild = (child: Entity): void => push(child, parentCount - 1, childrenDirty);
+const pushChild = (child: Entity): void => push(child, parentCount - 1);
 
 function addParent(src: ArrayLike<number>, srcAt: number): void {
   const dst = parentCount++ * 12;
@@ -269,39 +262,6 @@ function addParent(src: ArrayLike<number>, srcAt: number): void {
     parentMatrices = grown;
   }
   for (let k = 0; k < 12; k++) parentMatrices[dst + k] = src[srcAt + k] as number;
-}
-
-/** Pushes the children of `entity`, whose GlobalTransform is `src[srcAt..]`. */
-function pushChildrenOf(
-  hierarchy: Hierarchy,
-  entity: Entity,
-  src: Float32Array,
-  srcAt: number,
-  dirty: boolean,
-): void {
-  addParent(src, srcAt);
-  childrenDirty = dirty;
-  hierarchy.forEachChild(entity, pushChild);
-}
-
-/** Takes the next node off the stack; those left were pushed before it, so no parent since added is theirs. */
-function pop(): number {
-  top--;
-  const parent = stackParents[top] as number;
-  parentCount = parent < 0 ? -1 - parent : parent + 1;
-  return top;
-}
-
-/** Empties what a traversal filled. */
-function endTraversal(): void {
-  top = parentCount = 0;
-  rowLoc.chunk = lastChunk = lastTransforms = lastGlobals = undefined;
-  if (stackEntities.length > 2 ** 14) {
-    stackEntities = new Float64Array(512);
-    stackParents = new Int32Array(512);
-    stackDirty = new Uint8Array(512);
-  }
-  if (parentMatrices.length > 12 * 2 ** 12) parentMatrices = new Float32Array(12 * 512);
 }
 
 // Columns hold a value XORed with its default, which is 0 but for `rotation.w` and the scales.
@@ -317,44 +277,8 @@ const {
   Object.entries(Transform.layout.offsets).map(([k, bytes]) => [k, bytes / 4]),
 );
 
-/**
- * Writes the local matrices of rows [from, to) of a Transform column into a GlobalTransform column.
- * Reads the column in place, as loading each row first costs more than placing it.
- */
-function placeRoots(t: Column, g: Column, from: number, to: number): void {
-  const { f32, i32, stride } = t;
-  const out = g.f32;
-  let b = from * stride;
-  let at = from * g.stride + (g.at.matrix as number);
-  for (let i = from; i < to; i++, b += stride, at += g.stride) {
-    maskedBits[0] = (i32[b + ROTATION + 3] as number) ^ rotationW;
-    maskedBits[1] = (i32[b + SCALE] as number) ^ scaleX;
-    maskedBits[2] = (i32[b + SCALE + 1] as number) ^ scaleY;
-    maskedBits[3] = (i32[b + SCALE + 2] as number) ^ scaleZ;
-    const x = f32[b + ROTATION] as number;
-    const y = f32[b + ROTATION + 1] as number;
-    const z = f32[b + ROTATION + 2] as number;
-    const w = masked[0] as number;
-    const sx = masked[1] as number;
-    const sy = masked[2] as number;
-    const sz = masked[3] as number;
-    out[at] = (1 - 2 * (y * y + z * z)) * sx;
-    out[at + 1] = 2 * (x * y - w * z) * sy;
-    out[at + 2] = 2 * (x * z + w * y) * sz;
-    out[at + 3] = f32[b + TRANSLATION] as number;
-    out[at + 4] = 2 * (x * y + w * z) * sx;
-    out[at + 5] = (1 - 2 * (x * x + z * z)) * sy;
-    out[at + 6] = 2 * (y * z - w * x) * sz;
-    out[at + 7] = f32[b + TRANSLATION + 1] as number;
-    out[at + 8] = 2 * (x * z - w * y) * sx;
-    out[at + 9] = 2 * (y * z + w * x) * sy;
-    out[at + 10] = (1 - 2 * (x * x + y * y)) * sz;
-    out[at + 11] = f32[b + TRANSLATION + 2] as number;
-  }
-}
-
-/** Composes row-major 3x4 `parents[p..]` with the local matrix of a row of a Transform column, into `out[at..]`. */
-function placeChild(
+/** Writes the GlobalTransform of a row of a Transform column under row-major 3x4 `parents[p..]`, none for p < 0, to `out[at..]`. */
+function placeRow(
   t: Column,
   row: number,
   parents: Float32Array,
@@ -362,6 +286,7 @@ function placeChild(
   out: Float32Array,
   at: number,
 ): void {
+  // Read in place, as loading the row first costs more than placing it.
   const { f32, i32 } = t;
   const b = row * t.stride;
   maskedBits[0] = (i32[b + ROTATION + 3] as number) ^ rotationW;
@@ -387,6 +312,21 @@ function placeChild(
   const b9 = 2 * (y * z + w * x) * sy;
   const b10 = (1 - 2 * (x * x + y * y)) * sz;
   const b11 = f32[b + TRANSLATION + 2] as number;
+  if (p < 0) {
+    out[at] = b0;
+    out[at + 1] = b1;
+    out[at + 2] = b2;
+    out[at + 3] = b3;
+    out[at + 4] = b4;
+    out[at + 5] = b5;
+    out[at + 6] = b6;
+    out[at + 7] = b7;
+    out[at + 8] = b8;
+    out[at + 9] = b9;
+    out[at + 10] = b10;
+    out[at + 11] = b11;
+    return;
+  }
   for (let r = 0; r < 12; r += 4) {
     const a0 = parents[p + r] as number;
     const a1 = parents[p + r + 1] as number;
@@ -429,11 +369,11 @@ function placeNode(
   const { row } = rowLoc;
   const out = globals.f32;
   const at = row * globals.stride + (globals.at.matrix as number);
-  if (parentSlot >= 0) {
-    placeChild(transforms, row, parentMatrices, parentSlot * 12, out, at);
-  } else placeRoots(transforms, globals, row, row + 1);
-  // Children compose with the stored f32 values, just as when only the children are dirty.
-  if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, out, at, true);
+  placeRow(transforms, row, parentMatrices, parentSlot * 12, out, at);
+  if (!hierarchy.hasChildren(entity)) return;
+  // Children compose with the stored f32 values, as propagation has them.
+  addParent(out, at);
+  hierarchy.forEachChild(entity, pushChild);
 }
 
 /**
@@ -449,15 +389,30 @@ export function placeSubtree(
   // What a traversal that threw left.
   top = parentCount = 0;
   if (parent) addParent(parent, 0);
-  push(e, parent ? 0 : -1, true);
+  push(e, parent ? 0 : -1);
   while (top > 0) {
-    const i = pop();
-    placeNode(stackEntities[i] as Entity, stackParents[i] as number, nodes, hierarchy);
+    const parentSlot = stackParents[--top] as number;
+    // Those left were pushed before it, so no parent since added is theirs.
+    parentCount = parentSlot + 1;
+    placeNode(stackEntities[top] as Entity, parentSlot, nodes, hierarchy);
   }
-  endTraversal();
+  rowLoc.chunk = lastChunk = lastTransforms = lastGlobals = undefined;
+  if (stackEntities.length > 2 ** 14) {
+    stackEntities = new Float64Array(512);
+    stackParents = new Int32Array(512);
+  }
+  if (parentMatrices.length > 12 * 2 ** 12) parentMatrices = new Float32Array(12 * 512);
 }
 
-const propagation = defineSystem({
+/** Words of `Runs` and `Piece` in native/ecs.cpp. */
+const RUNS = 16;
+const ANY = 9;
+const PLACED = 10;
+const PIECE = 4;
+
+// Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
+// a GlobalTransform column, but all Slices stamp that column with the same tick.
+const propagate = defineSystem({
   id: "icicle.transform.propagate",
   on: PostUpdate,
   in: [TransformSet],
@@ -467,9 +422,8 @@ const propagation = defineSystem({
       with: [Transform, GlobalTransform],
       slicePartitions: 32,
     }),
-    // Only `locate`/`has` reaches this write Query, so only placed Entities' Chunks count as changed.
+    // Says what is read and written; native/ecs.cpp finds the rows itself.
     transforms: query([read(Transform), write(GlobalTransform)]),
-    nodes: query([read(GlobalTransform)], { with: [Transform] }),
     movedRoots: query([], { without: [ChildOf], changed: [Transform] }),
     movedChildren: query([], { with: [ChildOf], changed: [Transform] }),
     reparented: query([], { changed: [ChildOf] }),
@@ -477,143 +431,61 @@ const propagation = defineSystem({
     orphaning: query([], { without: [Transform], changed: [GlobalTransform] }),
     hierarchy: hierarchy(),
   },
-  run({
-    candidates,
-    transforms,
-    nodes,
-    movedRoots,
-    movedChildren,
-    reparented,
-    orphaning,
-    hierarchy,
-  }) {
-    const anyChildDirty = movedChildren.any() || reparented.any() || orphaning.any();
-    if (!anyChildDirty && !movedRoots.any()) return;
-
-    // What a traversal that threw left.
-    top = parentCount = 0;
-
-    // Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
-    // a GlobalTransform column, but all Slices stamp that column with the same tick.
-    candidates.forEachChunk((chunk, from, to) => {
-      if (to <= from) return;
-      const entities = chunk.entities;
-      const childCol = chunk.column(ChildOf);
-
-      if (!childCol) {
-        const rootDirty = movedRoots.has(entities[from] as Entity);
-        if (!rootDirty && !anyChildDirty) return;
-
-        const gc = chunk.column(GlobalTransform) as Column;
-        const gf = gc.f32;
-        const gStride = gc.stride;
-        const gAt = gc.at.matrix as number;
-
-        if (rootDirty) {
-          // Stamp this Chunk's GlobalTransform column once, then write every row in place.
-          transforms.has(entities[from] as Entity);
-          placeRoots(chunk.column(Transform) as Column, gc, from, to);
-          for (let i = from; i < to; i++) {
-            const entity = entities[i] as Entity;
-            if (hierarchy.hasChildren(entity)) {
-              pushChildrenOf(hierarchy, entity, gf, i * gStride + gAt, true);
-            }
-          }
-        } else {
-          for (let i = from; i < to; i++) {
-            const entity = entities[i] as Entity;
-            if (!hierarchy.hasChildren(entity)) continue;
-            pushChildrenOf(hierarchy, entity, gf, i * gStride + gAt, false);
-          }
-        }
-      } else {
-        if (!anyChildDirty) return;
-        const parentAt = childCol.at.parent as number;
-        const cStride = childCol.stride;
-        for (let i = from; i < to; i++) {
-          const parent = ChildOf.fields.parent.read(childCol, i * cStride + parentAt);
-          if (nodes.has(parent)) continue;
-          push(entities[i] as Entity, -1 - parentCount, orphaning.has(parent));
-        }
-      }
-    });
-
-    while (top > 0) {
-      const i = pop();
-      const entity = stackEntities[i] as Entity;
-      const parentSlot = stackParents[i] as number;
-      const dirty = stackDirty[i] !== 0 || movedChildren.has(entity) || reparented.has(entity);
-      if (dirty) placeNode(entity, parentSlot, transforms, hierarchy);
-      else if (hierarchy.hasChildren(entity) && nodes.locate(entity, rowLoc)) {
-        const gc = (rowLoc.chunk as Chunk).column(GlobalTransform) as Column;
-        const gb = rowLoc.row * gc.stride + (gc.at.matrix as number);
-        pushChildrenOf(hierarchy, entity, gc.f32, gb, false);
-      }
-    }
-    endTraversal();
+  run(params) {
+    const { only, slices } = params.candidates as unknown as QueryData;
+    propagateSlices(params, only ? [only] : slices());
   },
 });
 
-/** Words of `Runs` and `Piece` in native/ecs.cpp. */
-const RUNS = 16;
-const ANY = 7;
-const PLACED = 8;
-const PIECE = 4;
-
-const propagate = Object.assign(propagation, {
-  runSlices(params: Parameters<typeof propagation.run>[0], slices: readonly Slice[]): void {
-    const { candidates, movedRoots, movedChildren, reparented, orphaning } = params;
-    const any = movedChildren.any() || reparented.any() || orphaning.any();
-    if (!any && !movedRoots.any()) return;
-    const sliced = candidates as unknown as QueryData;
-    const { world } = sliced;
-    const { kernels } = world;
-    const runOne = (i: number): void => {
-      sliced.only = slices[i];
-      propagation.run(params);
-    };
-    if (!kernels) {
-      for (let i = 0; i < slices.length; i++) runOne(i);
-      return;
+function propagateSlices(
+  params: Parameters<typeof propagate.run>[0],
+  slices: readonly Slice[],
+): void {
+  const { candidates, movedRoots, movedChildren, reparented, orphaning } = params;
+  const any = movedChildren.any() || reparented.any() || orphaning.any();
+  if (!any && !movedRoots.any()) return;
+  const { world } = candidates as unknown as QueryData;
+  const { scratch, scratchAt, stack, depth, place } = world.kernels;
+  const ran = (at: number, q: unknown): void => {
+    const { lastRun } = q as QueryData;
+    scratch[at] = lastRun === undefined ? 0 : 1;
+    scratch[at + 1] = lastRun ?? 0;
+  };
+  scratch[0] = world.tick;
+  ran(1, movedRoots);
+  ran(3, movedChildren);
+  ran(5, reparented);
+  ran(7, orphaning);
+  scratch[ANY] = any ? 1 : 0;
+  scratch[PLACED] = 0;
+  const room = Math.floor((scratch.length - RUNS) / PIECE);
+  for (let at = 0; at < slices.length; at += room) {
+    const count = Math.min(room, slices.length - at);
+    for (let i = 0; i < count; i++) {
+      const slice = slices[at + i] as Slice;
+      const to = RUNS + i * PIECE;
+      scratch[to] = slice[1].id;
+      scratch[to + 1] = slice[0].id;
+      scratch[to + 2] = slice[2];
+      scratch[to + 3] = slice[3];
     }
-    const { scratch } = kernels;
-    const ran = (at: number, q: unknown): void => {
-      const { lastRun } = q as QueryData;
-      scratch[at] = lastRun === undefined ? 0 : 1;
-      scratch[at + 1] = lastRun ?? 0;
-    };
-    scratch[0] = world.tick;
-    ran(1, movedRoots);
-    ran(3, movedChildren);
-    ran(5, reparented);
-    scratch[ANY] = any ? 1 : 0;
-    scratch[PLACED] = 0;
-    const room = Math.floor((scratch.length - RUNS) / PIECE);
-    for (let at = 0; at < slices.length; ) {
-      const count = Math.min(room, slices.length - at);
-      for (let i = 0; i < count; i++) {
-        const slice = slices[at + i] as Slice;
-        const to = RUNS + i * PIECE;
-        scratch[to] = slice[1].id;
-        scratch[to + 1] = slice[0].id;
-        scratch[to + 2] = slice[2];
-        scratch[to + 3] = slice[3];
-      }
-      for (let i = 0; i < count; i++) {
-        const { scratchAt, stack, depth } = kernels;
-        i = kernels.place(scratchAt + RUNS * 4, i, count, scratchAt, stack, depth);
-        if (i === count) break;
-        runOne(at + i);
-      }
-      at += count;
+    if (!place(scratchAt + RUNS * 4, count, scratchAt, stack, depth)) {
+      throw new RangeError(
+        `The Hierarchy is too deep: over ${depth} Entities above one another have a sibling after them.`,
+      );
     }
-    if (scratch[PLACED]) world.stamps(GlobalTransform).count++;
-    sliced.only = undefined;
-  },
-});
+  }
+  if (scratch[PLACED]) world.stamps(GlobalTransform).count++;
+}
 
 /** Transform, GlobalTransform, the `icicle.transform` System Set in postUpdate that propagates them, and `icicle.pose`. */
 export const TransformPlugin: Plugin = definePlugin({
   name: "icicle.transform",
-  register: [GlobalTransform, Transform, TransformSet, PoseSet, propagate],
+  register: [
+    GlobalTransform,
+    Transform,
+    TransformSet,
+    PoseSet,
+    Object.assign(propagate, { runSlices: propagateSlices }),
+  ],
 });

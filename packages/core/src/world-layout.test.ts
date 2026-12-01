@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { ComponentKind, defineComponent, defineTag, type Entity, f32, u32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { pageMemory } from "./kernels.ts";
 import { added, defineMessage, MessageKind } from "./message.ts";
 import { type Query, type QueryData, type QuerySpec, query, read, write } from "./query.ts";
 import { createRegistryBuilder } from "./registry.ts";
@@ -71,12 +70,18 @@ const sliced = (queries: readonly Query[]) =>
     ),
   );
 
-/** A World in shared memory, and what keeps Worlds of other threads the same as it. */
-function mirrored(tables = false) {
-  const memory = tables ? pageMemory() : undefined;
-  const options = { chunkRows: 4, pageBytes: 512, memory };
-  const main = createWorld(registry, { ...options, shared: true }) as WorldData;
-  expect(main.kernels !== undefined).toBe(tables);
+/** A World over the same Pages, as another thread has it. */
+const otherThread = (main: WorldData) =>
+  createWorld(registry, {
+    chunkRows: 4,
+    pageBytes: 512,
+    memory: main.kernels.memory,
+    thread: main.threadMemory(),
+  }) as WorldData;
+
+/** A World, and what keeps Worlds of other threads the same as it. */
+function mirrored() {
+  const main = createWorld(registry, { chunkRows: 4, pageBytes: 512 }) as WorldData;
   const kept = queriesOf(main);
   const live = new Set<Entity>();
   const gone: Entity[] = [];
@@ -88,9 +93,8 @@ function mirrored(tables = false) {
     checkSlices: () => expect(sliced(kept)).toBe(sliced(queriesOf(main))),
     /** Makes a World of another thread; the function it returns checks that it is the same. */
     copy() {
-      const world = createWorld(registry, { ...options, attached: tables }) as WorldData;
+      const world = otherThread(main);
       const queries = queriesOf(world);
-      const pages: ArrayBufferLike[] = [];
       let structure = -1;
       let words: Float64Array = new Float64Array();
       return () => {
@@ -99,8 +103,7 @@ function mirrored(tables = false) {
         else {
           structure = main.structure;
           words = main.layout();
-          pages.push(...main.pageBuffers(pages.length));
-          world.adopt(words, pages);
+          world.adopt(words);
         }
         const entities = [...live, ...gone];
         expect(view(world, main, entities)).toBe(view(main, main, entities));
@@ -116,7 +119,7 @@ test.each([
 ] as const)(
   "a World's structure is raised by each change that another thread must learn of, and by no other%s",
   (_, tables) => {
-    const { main, live, copy, checkSlices } = mirrored(tables);
+    const { main, live, copy, checkSlices } = mirrored();
     const check = copy();
     const nth = (n: number) => [...live].at(n) as Entity;
     const spawn = (n: number) => {
@@ -186,7 +189,7 @@ test.each([
         state = (state * 48_271) % 2_147_483_647;
         return state % n;
       };
-      const { main, live, gone, copy, checkSlices } = mirrored(tables);
+      const { main, live, gone, copy, checkSlices } = mirrored();
       const [often, seldom] = [copy(), copy()];
       const pick = () => [...live][random(live.size)] as Entity;
       const change = () => {
@@ -240,11 +243,11 @@ test("a layout goes into the memory it is given when that has room, and into new
   expect(main.layout(first)).toBe(first);
   expect(first).toEqual(main.layout());
   const before = [...first];
-  for (let i = 0; i < 1000; i++) main.spawn([Hp]);
+  for (let i = 0; i < 1000; i++) main.assetData.set(i, "a", new Uint8Array(1));
   const grown = main.layout(first);
   expect(grown).not.toBe(first);
   expect([...first]).toEqual(before);
-  main.despawn(entityAt(1000, 0));
+  main.despawn(entityAt(1, 0));
   expect(main.layout(grown)).toBe(grown);
 });
 
@@ -252,8 +255,8 @@ test("after this thread wrote a Chunk that another thread marked as changed at t
   const { main } = mirrored();
   main.tick = 1;
   main.spawn([Speed]);
-  const other = createWorld(registry, { chunkRows: 4, pageBytes: 512 }) as WorldData;
-  other.adopt(main.layout(), main.pageBuffers(0));
+  const other = otherThread(main);
+  other.adopt(main.layout());
   const seen = other.query(query([], { changed: [Speed] })) as unknown as QueryData;
   const written = other.query(query([write(Speed)])) as unknown as QueryData;
   main.tick = other.tick = 5;

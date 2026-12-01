@@ -153,16 +153,15 @@ test("the last row fills a hole, and the memory of a Chunk that empties serves t
 test("a Chunk its Archetype emptied gives way to another Archetype's of the same bytes when the Pages are full, and comes back whole when not", () => {
   const Other = defineComponent("game.Other", { v: vec3f });
   const world = createWorld(registryOf(Velocity, Other), { chunkRows: 4, pageBytes: 128 });
-  const buffers = () =>
-    new Set(world.archetypes.flatMap((a) => a.chunks).map((c) => c.entities.buffer));
+  const places = () =>
+    new Set(world.archetypes.flatMap((a) => a.chunks).map((c) => c.entities.byteOffset));
   const full = [world.spawn([Velocity]), world.spawn([Other])];
-  const pages = buffers();
+  const pages = places();
   for (const e of full) world.despawn(e);
   const both = world.spawn([Velocity, { v: [1, 2, 3] }]);
   // Another Chunk of Velocity's, more than its own spare one: it takes the one Other emptied.
   const more = Array.from({ length: 4 }, (_, i) => world.spawn([Velocity, { v: [i, i, i] }]));
-  // By identity: `toEqual` compares what buffers hold.
-  expect([...buffers()].every((b) => pages.has(b))).toBe(true);
+  expect([...places()].every((at) => pages.has(at))).toBe(true);
   expect([both, ...more].map((e) => world.get(e, Velocity)?.v)).toEqual([
     [1, 2, 3],
     [0, 0, 0],

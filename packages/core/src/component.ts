@@ -167,10 +167,15 @@ export type ComponentValue<C extends { readonly fields: Fields }> = {
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 
-const wordsOf = (n: number): Words => {
-  const bytes = new ArrayBuffer(Math.max(4, n * 4));
-  return { f32: new Float32Array(bytes), u32: new Uint32Array(bytes), i32: new Int32Array(bytes) };
-};
+/** Views of so many words at a byte offset. */
+export const viewsOf = (buffer: ArrayBufferLike, at: number, words: number): Words => ({
+  f32: new Float32Array(buffer, at, words),
+  u32: new Uint32Array(buffer, at, words),
+  i32: new Int32Array(buffer, at, words),
+});
+/** Zeroed words of their own, at least one. */
+export const wordsOf = (n: number): Words =>
+  viewsOf(new ArrayBuffer(Math.max(1, n) * 4), 0, Math.max(1, n));
 
 /** `base` with `hint` applied to its JSON Schema, or to each item's of a vector or fixed-length array. */
 const eachItem = <V>(base: Field<V>, hint: (json: JsonObject) => JsonObject): Field<V> => {

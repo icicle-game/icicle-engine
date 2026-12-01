@@ -57,7 +57,11 @@ export function browserHost(
       if (data.type === "uncaught") onUncaught?.(`${name}: ${data.message}`);
       watched ??= new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
-        port1.onmessage = () => resolve();
+        port1.onmessage = () => {
+          resolve();
+          // An open port keeps all that its listener can reach, such as the World's memory.
+          port1.close();
+        };
         watching.postMessage({ lock, lifeline, port: port2 }, [port2]);
       });
       void watched.then(() => {

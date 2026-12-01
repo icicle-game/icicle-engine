@@ -1,5 +1,5 @@
-// Kernels over the Pages, which are in this module's memory. They keep nothing of their own: the
-// tables they read are what world.ts writes at HEADER, so any thread may run them on its own Slice.
+// What is hot of a World's storage, over the memory its Pages are in. It keeps nothing of its own: the
+// tables are what world.ts writes at HEADER. Any thread may `place`; the rest is the App Thread's.
 #include <stdint.h>
 
 using u32 = uint32_t;
@@ -40,8 +40,11 @@ template <class T> static inline T *at_(u32 a) { return reinterpret_cast<T *>(me
 static inline u32 addressOf(const void *p) { return (u32)(reinterpret_cast<uintptr_t>(p) - memory()); }
 
 struct Location {
-  u32 generation, archetype, chunk, row, first, last, prev, next;
+  u32 generation;
+  u32 archetype;  // NONE while no Entity has the index
+  u32 chunk, row, first, last, prev, next;
 };
+static const u32 NONE = 0xffffffffu;
 struct Chunk {
   u32 base, length;
   u32 archetype;  // or, of one that is free, the next such one + 1
@@ -50,7 +53,7 @@ struct Chunk {
 // Byte offsets within a Chunk of columns and of their change ticks; 0 for one the Archetype lacks.
 struct Archetype {
   u32 transform, global, transformTick, globalTick, childOfTick;
-  u32 slow;         // JavaScript changes its rows: it has a tracked or Object Component
+  u32 slow;         // JavaScript changes its rows: it has an Object Component
   u32 count;        // of Components
   P<u32> columns;   // each Component's byte offset and words per row
   P<u32> slots;     // by dense Component id: its slot + 1
@@ -63,7 +66,8 @@ struct Archetype {
   u32 size;         // its Size
   u32 spareNext, sparePrev;  // the Archetypes of that Size with a spare, as id + 1
   u32 childOf;
-  u32 pad[12];
+  u32 tracked;      // it has a tracked Component
+  u32 pad[11];
 };
 /** What Archetypes whose Chunks have as many bytes share. */
 struct Size {
@@ -76,7 +80,8 @@ struct SpawnList {
   u32 count;      // of Components in the list, each with HAS when it has a value
   u32 steps;      // that copy a value or, with HAS, clear a column
   u32 plain;      // `steps` says it all: each Component is there once
-  u32 ids[30];
+  u32 parent;     // words from the Command to its ChildOf's value, 0 when none is given
+  u32 ids[29];
   struct { u32 slot, skip; } step[31];  // `skip`: words from the value before to this one
 };
 struct Transition {
@@ -85,7 +90,11 @@ struct Transition {
   P<u32[2]> pairs;  // the slots of each Component both have
   u32 gained;
   P<u32> slots;
-  u32 pad;
+  u32 tells;  // a tracked Component is gained or lost
+};
+struct Event {
+  u32 from, to;  // its Archetype + 1 before and after; 0 when there was or is none
+  u32 index, generation;
 };
 struct Header {
   P<P<Location>> locations;
@@ -102,7 +111,6 @@ struct Header {
   P<SpawnList> lists;
   P<Transition> transitions;
   u32 position, argument;
-  u32 structure;  // another each time rows come, go or move
   u32 listKey;    // what a SpawnList is found by
   P<u32[2]> reals;
   u32 realCount;
@@ -110,7 +118,11 @@ struct Header {
   P<Size> sizes;
   u32 chunkCount, chunkLimit, stamps;
   u32 realBase;  // the first of the Slice's whose Commands are replayed
+  P<Event> events;  // of Entities with tracked Components, for JavaScript to write Lifecycle Messages of
+  u32 eventCount, eventRoom;
 };
+static_assert(sizeof(Location) == 32 && sizeof(Chunk) == 16 && sizeof(Archetype) == 128);
+static_assert(sizeof(SpawnList) == 384 && sizeof(Transition) == 32 && sizeof(Header) <= 256);
 static inline Header &header() { return *at_<Header>(1024); }
 
 struct Visit {
@@ -200,119 +212,131 @@ static inline bool changed(u32 chunk, u32 tickAt, u32 ran, u32 lastRun) {
   return !ran || (i32)(*at_<u32>(chunk + tickAt) - lastRun) > 0;
 }
 
-// Places rows [from, to) of a Chunk of roots, if dirty, and the dirty nodes below them, marking what
-// it wrote with `tick`. Returns how many nodes below it placed, or -1 when `stack` is too short: then
-// it may be called again with a longer one.
-static i32 propagate(u32 chunk, u32 archetype, u32 from, u32 to, u32 dirty, u32 tick, u32 movedRan, u32 movedLast,
-              u32 reparentedRan, u32 reparentedLast, u32 stackAt, u32 depthMax) {
-  const Header &h = header();
-  Visit *const stack = at_<Visit>(stackAt);
-  P<Location> *const locations = h.locations;
-  Archetype *const archetypes = h.archetypes;
-  Chunk *const chunks = h.chunks;
-  const u32 shift = h.shift, mask = h.mask;
-  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
-  const Archetype &own = archetypes[archetype];
-  const f64 *entities = at_<f64>(chunk);
-  const f32 *ts = at_<f32>(chunk + own.transform);
-  f32 *gs = at_<f32>(chunk + own.global);
-  if (dirty) {
-    u32 i = from;
-    for (; i + 4 <= to; i += 4) placeRoots4(ts + i * 12, gs + i * 12, h.masks);
-    for (; i < to; i++) placeRoot(ts + i * 12, gs + i * 12, m);
-  }
-  i32 placed = 0;
-  for (u32 i = from; i < to; i++) {
-    const u32 index = (u32)(uint64_t)entities[i];
-    u32 link = locations[index >> shift][index & mask].first;
-    const f32 *parent = gs + i * 12;
-    u32 below = dirty, depth = 0;
-    for (;;) {
-      if (link == 0) {
-        if (depth == 0) break;
-        const Visit &v = stack[--depth];
-        link = v.link, parent = v.parent, below = v.dirty;
-      }
-      const Location &at = locations[(link - 1) >> shift][(link - 1) & mask];
-      const Archetype &a = archetypes[at.archetype];
-      u32 first = 0, moved = below;
-      f32 *g = 0;
-      if (a.transform && a.global) {
-        const u32 c = chunks[at.chunk].base;
-        if (!moved && a.childOfTick)
-          moved = changed(c, a.transformTick, movedRan, movedLast) ||
-                  changed(c, a.childOfTick, reparentedRan, reparentedLast);
-        g = at_<f32>(c + a.global) + at.row * 12;
-        if (moved) {
-          placeChild(parent, at_<f32>(c + a.transform) + at.row * 12, g, m);
-          u32 &mark = *at_<u32>(c + a.globalTick);
-          if (mark != tick) mark = tick;
-          placed++;
-        }
-        first = at.first;
-      }
-      const u32 next = at.next;
-      if (first) {
-        if (next) {
-          if (depth == depthMax) return -1;
-          stack[depth++] = {next, {addressOf(parent)}, below};
-        }
-        link = first, parent = g, below = moved;
-      } else
-        link = next;
-    }
-  }
-  return placed;
-}
-
 /** Rows [from, to) of a Chunk of an Archetype. */
 struct Piece {
   u32 chunk, archetype, from, to;
 };
 struct Runs {
   u32 tick;
-  u32 rootsRan, rootsLast, movedRan, movedLast, reparentedRan, reparentedLast;
+  u32 rootsRan, rootsLast, movedRan, movedLast, reparentedRan, reparentedLast, orphanedRan, orphanedLast;
   u32 any;     // whether a child may be dirty
   u32 placed;  // set when anything was
 };
-// Places the Pieces whose Chunks are of roots from `at` on, up to the first that JavaScript has to do:
-// one so deep that `stack` is too short, or of children, one of which has a parent that is no node.
+static inline void marked(u32 chunk, u32 tickAt, u32 tick) {
+  u32 &mark = *at_<u32>(chunk + tickAt);
+  // Threads that share its cache line need not write it again.
+  if (mark != tick) mark = tick;
+}
+
+// Places the dirty nodes from `link` on, siblings and what is below, whose parent's GlobalTransform is
+// `parent`, all of them if `below`. False when `stack` is too short.
+static bool placeBelow(const Header &h, Runs &r, u32 link, const f32 *parent, u32 below, Visit *stack, u32 depthMax) {
+  P<Location> *const locations = h.locations;
+  Archetype *const archetypes = h.archetypes;
+  Chunk *const chunks = h.chunks;
+  const u32 shift = h.shift, mask = h.mask;
+  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
+  u32 depth = 0;
+  for (;;) {
+    if (link == 0) {
+      if (depth == 0) return true;
+      const Visit &v = stack[--depth];
+      link = v.link, parent = v.parent, below = v.dirty;
+    }
+    const Location &at = locations[(link - 1) >> shift][(link - 1) & mask];
+    const Archetype &a = archetypes[at.archetype];
+    u32 first = 0, moved = below;
+    f32 *g = 0;
+    if (a.transform && a.global) {
+      const u32 c = chunks[at.chunk].base;
+      if (!moved && a.childOfTick)
+        moved = changed(c, a.transformTick, r.movedRan, r.movedLast) ||
+                changed(c, a.childOfTick, r.reparentedRan, r.reparentedLast);
+      g = at_<f32>(c + a.global) + at.row * 12;
+      if (moved) {
+        placeChild(parent, at_<f32>(c + a.transform) + at.row * 12, g, m);
+        marked(c, a.globalTick, r.tick);
+        r.placed = 1;
+      }
+      first = at.first;
+    }
+    const u32 next = at.next;
+    if (first) {
+      if (next) {
+        if (depth == depthMax) return false;
+        stack[depth++] = {next, {addressOf(parent)}, below};
+      }
+      link = first, parent = g, below = moved;
+    } else
+      link = next;
+  }
+}
+
+// Places the Pieces' rows that have no parent with a Transform, if dirty, and the dirty nodes below them,
+// marking what it wrote. False when `stack` is too short.
 EXPORT("place")
-u32 placePieces(u32 piecesAt, u32 at, u32 n, u32 runsAt, u32 stack, u32 depthMax) {
+u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
   const Header &h = header();
   const Piece *pieces = at_<Piece>(piecesAt);
   Runs &r = *at_<Runs>(runsAt);
-  for (; at < n; at++) {
+  Visit *const stack = at_<Visit>(stackAt);
+  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
+  P<Location> *const locations = h.locations;
+  const u32 shift = h.shift, mask = h.mask;
+  // An Entity's first child.
+  const auto below = [=](f64 entity) {
+    const u32 index = (u32)(uint64_t)entity;
+    return locations[index >> shift][index & mask].first;
+  };
+  for (u32 at = 0; at < n; at++) {
     const Piece &p = pieces[at];
     const Archetype &a = h.archetypes[p.archetype];
     if (p.from >= p.to) continue;
     const u32 base = h.chunks[p.chunk].base;
+    const f64 *entities = at_<f64>(base);
+    const f32 *ts = at_<f32>(base + a.transform);
+    f32 *gs = at_<f32>(base + a.global);
     if (a.childOf) {
       if (!r.any) continue;
       const u32 *parents = at_<u32>(base + a.childOf);
-      u32 i = p.from;
-      for (; i < p.to; i++) {
+      for (u32 i = p.from; i < p.to; i++) {
         const u32 index = parents[i * 2];
-        if (index >= h.indices) break;
-        const Location &parent = h.locations[index >> h.shift][index & h.mask];
-        const Archetype &of = h.archetypes[parent.archetype];
-        if (parent.generation != parents[i * 2 + 1] || !of.transform || !of.global) break;
+        u32 orphaned = 0;
+        if (index < h.indices) {
+          const Location &parent = h.locations[index >> h.shift][index & h.mask];
+          const Archetype &of = h.archetypes[parent.archetype];
+          if (parent.generation == parents[i * 2 + 1] && parent.archetype != NONE && of.global) {
+            if (of.transform) continue;
+            orphaned = changed(h.chunks[parent.chunk].base, of.globalTick, r.orphanedRan, r.orphanedLast);
+          }
+        }
+        const u32 dirty = orphaned || changed(base, a.transformTick, r.movedRan, r.movedLast) ||
+                          changed(base, a.childOfTick, r.reparentedRan, r.reparentedLast);
+        if (dirty) {
+          placeRoot(ts + i * 12, gs + i * 12, m);
+          marked(base, a.globalTick, r.tick);
+          r.placed = 1;
+        }
+        const u32 first = below(entities[i]);
+        if (first && !placeBelow(h, r, first, gs + i * 12, dirty, stack, depthMax)) return 0;
       }
-      if (i < p.to) return at;
       continue;
     }
     const u32 dirty = changed(base, a.transformTick, r.rootsRan, r.rootsLast);
     if (!dirty && !r.any) continue;
     if (dirty) {
-      u32 &mark = *at_<u32>(base + a.globalTick);
-      if (mark != r.tick) mark = r.tick;
+      marked(base, a.globalTick, r.tick);
+      r.placed = 1;
+      u32 i = p.from;
+      for (; i + 4 <= p.to; i += 4) placeRoots4(ts + i * 12, gs + i * 12, h.masks);
+      for (; i < p.to; i++) placeRoot(ts + i * 12, gs + i * 12, m);
     }
-    const i32 placed = propagate(base, p.archetype, p.from, p.to, dirty, r.tick, r.movedRan, r.movedLast,
-                                 r.reparentedRan, r.reparentedLast, stack, depthMax);
-    if (placed < 0) return at;
-    if (dirty || placed > 0) r.placed = 1;
+    for (u32 i = p.from; i < p.to; i++) {
+      const u32 first = below(entities[i]);
+      if (first && !placeBelow(h, r, first, gs + i * 12, dirty, stack, depthMax)) return 0;
+    }
   }
-  return n;
+  return 1;
 }
 
 // ---- Chunks
@@ -403,10 +427,12 @@ EXPORT("dropChunk") void dropChunkOf(u32 archetype) { dropChunk(header(), archet
 
 // ---- Commands
 
-enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION, NEED_FREE, FULL };
-enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, RECORD, MARK };
+enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION, NEED_FREE, FULL, EVENTS };
+// The operations it knows; those of others are JavaScript's.
+enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, MARK = 6 };
+constexpr u32 TEMPORARY = 0xffffffffu;
 constexpr u32 HAS = 0x80000000u;
-constexpr u32 LISTS = 1024, TRANSITIONS = 4096, LIST_MAX = 30;
+constexpr u32 LISTS = 1024, TRANSITIONS = 4096, LIST_MAX = 29;
 
 static inline Location &locationOf(const Header &h, u32 index) {
   return h.locations[index >> h.shift][index & h.mask];
@@ -468,6 +494,21 @@ static inline void unplace(Header &h, u32 id, u32 chunk, u32 row, u32 tick) {
   }
   if (last == 0) dropChunk(h, id);
 }
+/** Where the first and the last link are of the sibling list that a row's Entity is on; 0 when its parent is gone. */
+struct Ends {
+  u32 *first, *last;
+};
+static inline Ends endsOf(Header &h, u32 childOf, u32 base, u32 row) {
+  if (!childOf) return {&h.firstRoot, &h.lastRoot};
+  const u32 *parent = at_<u32>(base + childOf) + row * 2;
+  if (parent[0] >= h.indices) return {0, 0};
+  Location &at = locationOf(h, parent[0]);
+  if (at.generation != parent[1] || at.archetype == NONE) return {0, 0};
+  return {&at.first, &at.last};
+}
+static inline void tell(Header &h, u32 from, u32 to, u32 index, u32 generation) {
+  h.events[h.eventCount++] = {from, to, index, generation};
+}
 /** The Transition, or 0: then `argument` is where to write it. */
 static inline Transition *transitionOf(Header &h, u32 from, u32 key) {
   const u32 hash = ((from + 1) * 2654435761u ^ key * 2246822519u) >> 16;
@@ -512,7 +553,7 @@ void learnList(u32 listAt, u32 code, u32 n, u32 archetype) {
   const Header &h = header();
   SpawnList &list = *at_<SpawnList>(listAt);
   const Archetype &a = h.archetypes[archetype];
-  list.archetype = archetype + 1, list.count = n, list.steps = 0, list.plain = 1;
+  list.archetype = archetype + 1, list.count = n, list.steps = 0, list.plain = 1, list.parent = 0;
   const u32 *value = at_<u32>(code);
   u32 from = 0;
   u32 given[8] = {};  // slots
@@ -523,6 +564,7 @@ void learnList(u32 listAt, u32 code, u32 n, u32 archetype) {
     if (slot >= 256 || (given[slot >> 5] >> (slot & 31) & 1)) list.plain = 0;
     else given[slot >> 5] |= 1u << (slot & 31);
     from++;
+    if (a.childOf && stride && a.columns[slot * 2] == a.childOf) list.parent = has ? (u32)(value - at_<u32>(code)) + 3 : 0;
     if (has && list.steps < 31) list.step[list.steps++] = {slot, from}, from += stride;
     else if (has) list.plain = 0;
     value += 1 + (has ? stride : 0);
@@ -544,7 +586,6 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
   Header &h = header();
   const u32 *code = at_<u32>(codeAt);
   SpawnList *known = 0;
-  h.structure++;
   for (u32 pos = h.position; pos < end; h.position = pos) {
     const u32 *c = code + pos;
     if (end - pos < 2 || c[1] > end - pos) return DONE;
@@ -558,6 +599,14 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       const u32 id = list.archetype - 1;
       const Archetype &a = h.archetypes[id];
       if (a.slow) return SLOW;
+      if (a.tracked && h.eventCount == h.eventRoom) return EVENTS;
+      if (a.childOf) {
+        // One whose parent is gone is despawned at once.
+        const u32 none[2] = {}, *parent = list.parent ? c + list.parent : none;
+        if (parent[0] >= h.indices) return SLOW;
+        const Location &of = locationOf(h, parent[0]);
+        if (of.generation != parent[1] || of.archetype == NONE) return SLOW;
+      }
       const bool reuse = h.freeHead != h.freeTail;
       const u32 index = reuse ? h.free[h.freeHead & h.freeMask] : h.indices;
       if (!reuse && !h.locations[index >> h.shift]) return h.argument = index, NEED_LOCATION;
@@ -595,13 +644,15 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
             clear(a, ticks, base, row, a.slots[dense] - 1, tick);
         }
       }
-      // Last among the roots.
-      at.prev = h.lastRoot, at.next = 0;
-      if (h.lastRoot)
-        locationOf(h, h.lastRoot - 1).next = index + 1;
+      // Last among its siblings.
+      const Ends ends = endsOf(h, a.childOf, base, row);
+      at.prev = *ends.last, at.next = 0;
+      if (at.prev)
+        locationOf(h, at.prev - 1).next = index + 1;
       else
-        h.firstRoot = index + 1;
-      h.lastRoot = index + 1;
+        *ends.first = index + 1;
+      *ends.last = index + 1;
+      if (a.tracked) tell(h, 0, id + 1, index, at.generation);
       h.reals[h.realCount][0] = index, h.reals[h.realCount][1] = at.generation;
       h.realCount++;
       pos += c[1];
@@ -614,31 +665,37 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     }
     if (op < DESPAWN || op > REMOVE) return SLOW;
     u32 index = c[2], generation = c[3];
-    if (generation == 0xffffffffu) {
+    if (generation == TEMPORARY) {
+      if (index >= h.realCount - h.realBase) return SLOW;
       index += h.realBase;
-      if (index >= h.realCount) return SLOW;
       generation = h.reals[index][1], index = h.reals[index][0];
     }
     pos += c[1];
     // `h.position` stays at this Command until it is done.
     if (index >= h.indices) continue;
     Location &at = locationOf(h, index);
-    if (at.generation != generation) continue;
+    if (at.generation != generation || at.archetype == NONE) continue;
     const u32 from = at.archetype;
     Archetype &a = h.archetypes[from];
     if (a.slow || (op == DESPAWN && at.first)) return SLOW;
     if (op == DESPAWN) {
       if (!h.free || h.freeTail - h.freeHead > h.freeMask) return NEED_FREE;
-      if (at.prev)
-        locationOf(h, at.prev - 1).next = at.next;
-      else
-        h.firstRoot = at.next;
-      if (at.next)
-        locationOf(h, at.next - 1).prev = at.prev;
-      else
-        h.lastRoot = at.prev;
+      if (a.tracked && h.eventCount == h.eventRoom) return EVENTS;
+      const Ends ends = endsOf(h, a.childOf, h.chunks[at.chunk].base, at.row);
+      if (ends.first) {
+        if (at.prev)
+          locationOf(h, at.prev - 1).next = at.next;
+        else
+          *ends.first = at.next;
+        if (at.next)
+          locationOf(h, at.next - 1).prev = at.prev;
+        else
+          *ends.last = at.prev;
+      }
+      if (a.tracked) tell(h, from + 1, 0, index, generation);
       unplace(h, from, at.chunk, at.row, tick);
       at.generation++;
+      at.archetype = NONE;
       at.first = at.last = at.prev = at.next = 0;
       if (at.generation < 1u << 21) h.free[h.freeTail++ & h.freeMask] = index;
       continue;
@@ -652,6 +709,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     const u32 id = t->to;
     if (id != from) {
       if (h.archetypes[id].slow) return SLOW;
+      if (t->tells && h.eventCount == h.eventRoom) return EVENTS;
       if (!roomFor(h, id)) return FULL;
       const u32 chunk = at.chunk, row = at.row, src = h.chunks[chunk].base;
       const u32 dst = place(h, id, index, at), placed = at.row;
@@ -665,6 +723,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       }
       for (u32 i = 0; i < t->gained; i++) clear(to, ticks, dst, placed, t->slots[i], tick);
       unplace(h, from, chunk, row, tick);
+      if (t->tells) tell(h, from + 1, id + 1, index, generation);
     }
     if (op == INSERT) {
       const Archetype &to = h.archetypes[id];

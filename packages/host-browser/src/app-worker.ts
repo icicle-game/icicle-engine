@@ -218,12 +218,5 @@ async function blockedByPolicy(): Promise<string[]> {
       "The Content Security Policy's script-src lacks data:, so Jolt's worker threads cannot load their code and physics runs on the App Thread alone.",
     );
   }
-  try {
-    await WebAssembly.compile(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
-  } catch {
-    warnings.push(
-      "The Content Security Policy's script-src lacks 'wasm-unsafe-eval', so no Wasm module, Jolt's among them, can compile.",
-    );
-  }
   return warnings;
 }

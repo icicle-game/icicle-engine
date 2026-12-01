@@ -31,7 +31,7 @@ const few = defineSystem({
   on: Update,
   params: { q: parallelQuery([write(Runs)]) },
   run({ q }) {
-    if (!started) setTimeout(() => timers++, 1);
+    if (!started) setInterval(() => timers++, 1);
     started = true;
     hook.few?.();
     q.forEach((r) => {

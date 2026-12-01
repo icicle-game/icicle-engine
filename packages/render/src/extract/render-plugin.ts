@@ -782,9 +782,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       };
       states.set(opened, state);
       // The whole render side is made again on a new device; the World never notices.
-      void session.device.lost.then(({ reason, message }) => {
-        lostDevices.add(session.device);
-        if (disposed.has(world)) return;
+      onLost(session.device, world, ({ reason, message }) => {
         state.rebuilding = true;
         notices.push([
           "warn",
@@ -838,7 +836,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     disposed.add(world);
     stopText.get(world)?.();
     const renderer = world.resource(Renderer);
-    if (renderer) stateOf(renderer).dispose();
+    if (!renderer) return;
+    const state = stateOf(renderer);
+    lossListeners.get(state.session.device)?.delete(world);
+    state.dispose();
   },
 });
 
@@ -848,3 +849,27 @@ const stopText = new WeakMap<World, () => void>();
 const disposed = new WeakSet<World>();
 /** Devices that were lost. */
 const lostDevices = new WeakSet<GPUDevice>();
+/** What each device's loss calls, by World. */
+const lossListeners = new WeakMap<GPUDevice, Map<World, (info: GPUDeviceLostInfo) => void>>();
+/** Through one listener for each device, which keeps no World once it is disposed, as its promise would until the device is lost. */
+function onLost(
+  device: GPUDevice,
+  world: World,
+  listener: (info: GPUDeviceLostInfo) => void,
+): void {
+  const known = lossListeners.get(device);
+  if (lostDevices.has(device)) {
+    void device.lost.then(listener);
+    return;
+  }
+  if (known) {
+    known.set(world, listener);
+    return;
+  }
+  const listeners = new Map([[world, listener]]);
+  lossListeners.set(device, listeners);
+  void device.lost.then((info) => {
+    lostDevices.add(device);
+    for (const listen of listeners.values()) listen(info);
+  });
+}
