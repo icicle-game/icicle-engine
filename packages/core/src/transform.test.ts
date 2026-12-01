@@ -248,7 +248,7 @@ test("globalMatrix gives the same bits down a chain, with fields left out or not
 async function chain(length: number) {
   const app = createApp({ plugins: [TransformPlugin] });
   await app.start();
-  const value = { translation: [1, 0, 0] } as const;
+  const value: Partial<Transform> = { translation: [1, 0, 0] };
   let parent = app.world.spawn([Transform, value]);
   let sibling = parent;
   for (let i = 1; i < length; i++) {
