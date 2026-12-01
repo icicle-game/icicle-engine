@@ -16,17 +16,18 @@ typedef u32 u32x4u __attribute__((vector_size(16), aligned(4)));
 #define EXPORT(name) extern "C" [[clang::export_name(name)]]
 // Not a sum with a null pointer, which has no meaning in C++.
 static inline uintptr_t memory() { return 0; }
-static inline void ensure(u32 end) {
+/** Whether there is memory up to `end`, more of it if need be. */
+static inline bool ensure(u32 end) {
   const u32 have = __builtin_wasm_memory_size(0);
   const u32 want = (u32)(((uint64_t)end + 65535) >> 16);
-  if (want > have && __builtin_wasm_memory_grow(0, want - have) == (__SIZE_TYPE__)-1) __builtin_trap();
+  return want <= have || __builtin_wasm_memory_grow(0, want - have) != (__SIZE_TYPE__)-1;
 }
 #else
 // Compiled for this machine instead, over memory that whoever includes it maps.
 #define EXPORT(name) static
 static char *M;
 static inline uintptr_t memory() { return reinterpret_cast<uintptr_t>(M); }
-static inline void ensure(u32) {}
+static inline bool ensure(u32) { return true; }
 #endif
 
 /** An address in that memory, where every pointer takes 32 bits. */
@@ -316,10 +317,10 @@ u32 placePieces(u32 piecesAt, u32 at, u32 n, u32 runsAt, u32 stack, u32 depthMax
 
 // ---- Chunks
 
+/** Bytes for good, or 0 when there are none left. */
 static u32 reserve(Header &h, u32 bytes) {
   const u32 at = h.heap, end = at + ((bytes + 63) & ~63u);
-  if (end < at) __builtin_trap();
-  ensure(end);
+  if (end < at || bytes > 0xffffffc0u || !ensure(end)) return 0;
   return h.heap = end, at;
 }
 static u32 unspare(Header &h, Archetype &a) {
@@ -333,46 +334,49 @@ static u32 unspare(Header &h, Archetype &a) {
   a.spareNext = a.sparePrev = 0;
   return id;
 }
-/** Gives the Archetype another Chunk, its last, and returns its id. */
-static u32 addChunk(Header &h, u32 archetype) {
+/** Gives the Archetype another Chunk, its last; false, changing nothing, when there is no room for it. */
+static bool addChunk(Header &h, u32 archetype) {
   Archetype &a = h.archetypes[archetype];
+  if (a.chunkCount == a.chunkRoom) {
+    const u32 room = a.chunkRoom ? a.chunkRoom * 2 : 4, to = reserve(h, room * 4);
+    if (!to) return false;
+    for (u32 i = 0; i < a.chunkCount; i++) at_<u32>(to)[i] = a.chunks[i];
+    a.chunks.a = to, a.chunkRoom = room;
+  }
   u32 id;
   if (a.spare)
     id = unspare(h, a);
   else {
     Size &size = h.sizes[a.size];
+    const bool own = a.bytes > h.pageBytes, fits = !own && h.blockEnd - h.blockAt >= a.bytes;
     if (size.free) {
       id = size.free - 1;
       size.free = h.chunks[id].archetype;
-    } else if (size.spares)
+    } else if (!fits && size.spares)
       id = unspare(h, h.archetypes[size.spares - 1]);
     else {
-      if (h.chunkCount == h.chunkLimit) __builtin_trap();
+      if (h.chunkCount == h.chunkLimit) return false;
+      if (!fits) {
+        const u32 got = reserve(h, own ? a.bytes : h.pageBytes);
+        if (!got) return false;
+        if (own)
+          h.chunks[h.chunkCount].base = got;
+        else
+          h.blockAt = got, h.blockEnd = got + h.pageBytes;
+      }
       id = h.chunkCount++;
-      u32 &base = h.chunks[id].base;
-      if (a.bytes > h.pageBytes)
-        base = reserve(h, a.bytes);
-      else {
-        if (h.blockEnd - h.blockAt < a.bytes) {
-          h.blockAt = reserve(h, h.pageBytes);
-          h.blockEnd = h.blockAt + h.pageBytes;
-        }
-        base = h.blockAt;
+      if (!own) {
+        h.chunks[id].base = h.blockAt;
         h.blockAt += a.bytes;
       }
     }
     Chunk &c = h.chunks[id];
     c.archetype = archetype, c.length = 0, c.stamp = ++h.stamps;
   }
-  if (a.chunkCount == a.chunkRoom) {
-    const u32 room = a.chunkRoom ? a.chunkRoom * 2 : 4, to = reserve(h, room * 4);
-    for (u32 i = 0; i < a.chunkCount; i++) at_<u32>(to)[i] = a.chunks[i];
-    a.chunks.a = to, a.chunkRoom = room;
-  }
   a.chunks[a.chunkCount++] = id;
   a.tail = id + 1;
   a.version++;
-  return id;
+  return true;
 }
 /** Takes its last Chunk, which is empty, from the Archetype. */
 static void dropChunk(Header &h, u32 archetype) {
@@ -391,13 +395,15 @@ static void dropChunk(Header &h, u32 archetype) {
   h.chunks[id].archetype = size.free;
   size.free = id + 1;
 }
-EXPORT("addChunk") u32 addChunkOf(u32 archetype) { return addChunk(header(), archetype); }
+// Its id + 1, or 0 when there is no room for it.
+EXPORT("addChunk") u32 addChunkOf(u32 archetype) {
+  return addChunk(header(), archetype) ? header().archetypes[archetype].tail : 0;
+}
 EXPORT("dropChunk") void dropChunkOf(u32 archetype) { dropChunk(header(), archetype); }
-EXPORT("reserve") u32 reserveBytes(u32 bytes) { return reserve(header(), bytes); }
 
 // ---- Commands
 
-enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION };
+enum { DONE, SLOW, NEED_LIST, NEED_TRANSITION, NEED_LOCATION, NEED_FREE, FULL };
 enum { SPAWN = 1, DESPAWN, INSERT, REMOVE, RECORD, MARK };
 constexpr u32 HAS = 0x80000000u;
 constexpr u32 LISTS = 1024, TRANSITIONS = 4096, LIST_MAX = 30;
@@ -417,10 +423,14 @@ static inline void clearWords(u32 *to, u32 n) {
   for (; n; n--) *to++ = 0;
 }
 
-/** Appends a row for an Entity; every column of it is still to be written. */
+/** Makes room for a row of the Archetype; false when there is none. */
+static inline bool roomFor(Header &h, u32 id) {
+  const Archetype &a = h.archetypes[id];
+  return (a.tail && h.chunks[a.tail - 1].length < h.rows) || addChunk(h, id);
+}
+/** Appends a row, for which there is room, for an Entity; every column of it is still to be written. */
 static inline u32 place(Header &h, u32 id, u32 index, Location &at) {
   Archetype &a = h.archetypes[id];
-  if (!a.tail || h.chunks[a.tail - 1].length == h.rows) addChunk(h, id);
   Chunk &c = h.chunks[a.tail - 1];
   const u32 row = c.length++;
   at_<f64>(c.base)[row] = index + at.generation * 4294967296.0;
@@ -527,7 +537,8 @@ void learnList(u32 listAt, u32 code, u32 n, u32 archetype) {
   }
 }
 
-// Replays the Commands in `code` from `h.position` on, up to the first that JavaScript has to help with.
+// Replays the Commands in `code` from `h.position` on, up to the first that JavaScript has to help with
+// or that is not all there.
 EXPORT("replay")
 u32 replay(u32 codeAt, u32 end, u32 tick) {
   Header &h = header();
@@ -536,6 +547,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
   h.structure++;
   for (u32 pos = h.position; pos < end; h.position = pos) {
     const u32 *c = code + pos;
+    if (end - pos < 2 || c[1] > end - pos) return DONE;
     const u32 op = c[0] & 255;
     if (op == SPAWN) {
       const u32 n = c[0] >> 8;
@@ -548,11 +560,12 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
       if (a.slow) return SLOW;
       const bool reuse = h.freeHead != h.freeTail;
       const u32 index = reuse ? h.free[h.freeHead & h.freeMask] : h.indices;
-      if (!reuse) {
-        if (!h.locations[index >> h.shift]) return h.argument = index, NEED_LOCATION;
-        h.indices++;
-      } else
+      if (!reuse && !h.locations[index >> h.shift]) return h.argument = index, NEED_LOCATION;
+      if (!roomFor(h, id)) return FULL;
+      if (reuse)
         h.freeHead++;
+      else
+        h.indices++;
       Location &at = locationOf(h, index);
       const u32 base = place(h, id, index, at), row = at.row;
       u32 *ticks = ticksOf(h, base);
@@ -615,6 +628,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     Archetype &a = h.archetypes[from];
     if (a.slow || (op == DESPAWN && at.first)) return SLOW;
     if (op == DESPAWN) {
+      if (!h.free || h.freeTail - h.freeHead > h.freeMask) return NEED_FREE;
       if (at.prev)
         locationOf(h, at.prev - 1).next = at.next;
       else
@@ -638,6 +652,7 @@ u32 replay(u32 codeAt, u32 end, u32 tick) {
     const u32 id = t->to;
     if (id != from) {
       if (h.archetypes[id].slow) return SLOW;
+      if (!roomFor(h, id)) return FULL;
       const u32 chunk = at.chunk, row = at.row, src = h.chunks[chunk].base;
       const u32 dst = place(h, id, index, at), placed = at.row;
       const Archetype &to = h.archetypes[id];

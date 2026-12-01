@@ -3,9 +3,10 @@ import type { AssembleOptions, ExecutorChoice } from "./app.ts";
 import {
   type CommandBuffer,
   type CommandRecord,
-  createCommandBuffer,
   createWordCommands,
+  encoderOf,
   type Pair,
+  Recorded,
 } from "./commands.ts";
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
@@ -116,10 +117,9 @@ export type EncodedRecord =
   | readonly ["remove", Entity, string]
   | readonly ["despawn", Entity];
 
-/** What one slice recorded: each Commands buffer's records, Message writes in order, the Message readers it iterated, and its log records. */
+/** What one slice recorded: Message writes in order, the Message readers it iterated, and its log records. */
 export interface SliceResult {
-  readonly commands: readonly (readonly EncodedRecord[])[];
-  /** Commands buffers whose words follow the result: how many, temporary Entities, records without words. */
+  /** Commands buffers of all the task's Slices, with the first: how many words follow the result, temporary Entities, records without words. */
   readonly words?: readonly (readonly [number, number, readonly EncodedRecord[]])[];
   readonly messages: readonly (readonly [string, unknown])[];
   readonly read: readonly string[];
@@ -191,6 +191,10 @@ export function encodeRecord(record: CommandRecord): EncodedRecord {
       );
     }
     if (c.object) return [c.id, c.serialize?.save(value)];
+    if (value instanceof Recorded) {
+      const { words, at, encoder } = value;
+      return [c.id, [...words.u32.subarray(at, at + encoder.stride)]];
+    }
     return value === undefined ? [c.id] : [c.id, value];
   };
   if (record[0] === "spawn") return ["spawn", record[1].map(pair)];
@@ -424,7 +428,16 @@ export function createTaskPool(
     const component = (id: string) => components?.get(id) as AnyComponent;
     const pair = ([id, value]: EncodedPair): Pair => {
       const c = component(id);
-      return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
+      if (c.object) return [c, c.serialize?.load(value as JsonValue)];
+      const info = (world as WorldData).infoFor(c);
+      if (value === undefined || !info || !Array.isArray(value)) return [c, value];
+      const u32 = Uint32Array.from(value as number[]);
+      const words = {
+        u32,
+        f32: new Float32Array(u32.buffer),
+        i32: new Int32Array(u32.buffer),
+      };
+      return [c, new Recorded(words, 0, encoderOf(info))];
     };
     const record = (r: EncodedRecord): CommandRecord => {
       if (r[0] === "spawn") return ["spawn", r[1].map(pair)];
@@ -434,23 +447,21 @@ export function createTaskPool(
     };
     const slices = decodeResult(text) as (SliceResult | 0)[];
     const decoded = (slice: SliceResult): TaskSlice => ({
-      commands: slice.words
-        ? slice.words.map(([used, spawned, side]) => {
-            const u32 = tail.slice(tailAt, tailAt + used);
-            tailAt += used;
-            const words = {
-              u32,
-              f32: new Float32Array(u32.buffer),
-              i32: new Int32Array(u32.buffer),
-            };
-            return createWordCommands(world as WorldData, {
-              words,
-              used,
-              spawned,
-              side: side.map(record),
-            });
-          })
-        : slice.commands.map((records) => createCommandBuffer(records.map(record))),
+      commands: (slice.words ?? []).map(([used, spawned, side]) => {
+        const u32 = tail.slice(tailAt, tailAt + used);
+        tailAt += used;
+        const words = {
+          u32,
+          f32: new Float32Array(u32.buffer),
+          i32: new Int32Array(u32.buffer),
+        };
+        return createWordCommands(world as WorldData, {
+          words,
+          used,
+          spawned,
+          side: side.map(record),
+        });
+      }),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
       logs: slice.logs,

@@ -1,11 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AssetHandle, AssetKind } from "./asset.ts";
-import {
-  type CommandBuffer,
-  type Commands,
-  createCommandBuffer,
-  createWordCommands,
-} from "./commands.ts";
+import { type CommandBuffer, type Commands, createWordCommands } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Hierarchy } from "./hierarchy.ts";
 import type { Message, MessageStore, MessageValue } from "./message.ts";
@@ -436,8 +431,8 @@ export function bindParams(
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
-  /** With kernels, the Slices of one thread record one after another. */
-  const shared = w.kernels && commandParams.length === 1 ? createWordCommands(w) : undefined;
+  /** The Slices of one thread record one after another. */
+  const shared = commandParams.length === 1 ? createWordCommands(w) : undefined;
   const forget = (): void => {
     commands.length = logs.length = 0;
     shared?.empty();
@@ -490,7 +485,7 @@ export function bindParams(
         }
       } else
         for (const name of commandParams) {
-          const buffer = w.kernels ? createWordCommands(w) : createCommandBuffer();
+          const buffer = createWordCommands(w);
           commands.push(buffer);
           values[name] = buffer;
         }

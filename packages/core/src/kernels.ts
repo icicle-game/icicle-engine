@@ -20,7 +20,7 @@ export interface Kernels {
   ): number;
   replay(code: number, end: number, tick: number): number;
   learnList(list: number, code: number, count: number, archetype: number): void;
-  /** Gives an Archetype another Chunk, its last; its id. */
+  /** Gives an Archetype another Chunk, its last; its id + 1, or 0 when there is no room for it. */
   addChunk(archetype: number): number;
   /** Takes an Archetype's last Chunk, which is empty. */
   dropChunk(archetype: number): void;
@@ -102,9 +102,12 @@ export const LIST = 96;
 export const LISTS = 1024;
 /** What `replay` returns. */
 export const DONE = 0;
+export const SLOW = 1;
 export const NEED_LIST = 2;
 export const NEED_TRANSITION = 3;
 export const NEED_LOCATION = 4;
+export const NEED_FREE = 5;
+export const FULL = 6;
 /** Commands as words: an operation and its count, then how many words it takes. */
 export const SPAWN = 1;
 export const DESPAWN = 2;
@@ -112,12 +115,16 @@ export const INSERT = 3;
 export const REMOVE = 4;
 export const RECORD = 5;
 export const MARK = 6;
+/** Added to SPAWN and INSERT when a value has temporary Entities in it. */
+export const TEMPORARIES = 64;
 /** Set on a Component's dense id when its value follows. */
 export const HAS: number = 2 ** 31;
 /** The generation that marks a temporary Entity. */
 export const TEMPORARY = 0xffffffff;
 
 const MAX_PAGES = 2 ** 16;
+/** Room for the tables, so that where there is none TypeScript does it all. */
+const FIRST_PAGES = 2 ** 8;
 /** Bytes of each thread's own memory: 8 KiB for C++, as much for `scratch`, the rest for traversals. */
 export const THREAD_BYTES: number = 2 ** 16;
 const CPP_BYTES = 2 ** 13;
@@ -133,7 +140,7 @@ export function pageMemory(): WebAssembly.Memory | undefined {
   // A Content Security Policy may forbid compiling, and memory may be short: then TypeScript does it all.
   try {
     compile();
-    return new WebAssembly.Memory({ initial: 1, maximum: MAX_PAGES, shared: true });
+    return new WebAssembly.Memory({ initial: FIRST_PAGES, maximum: MAX_PAGES, shared: true });
   } catch {
     return;
   }

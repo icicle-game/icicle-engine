@@ -312,18 +312,12 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
     logs = params.logs;
     const out: (SliceResult | 0)[] = [];
     const runOne = (slice?: Slice) => {
-      const before = params.commands.length;
       written.length = 0;
       system.run(params.values(slice));
-      const commands = s.world.kernels
-        ? []
-        : params.commands
-            .slice(before)
-            .flatMap(({ records }) => (records.length > 0 ? [records.map(encodeRecord)] : []));
       const read = params.iterated();
       const logs = params.logs.at(-1) ?? [];
-      const some = commands.length + written.length + read.length + logs.length > 0;
-      out.push(some ? { commands, messages: [...written], read, logs } : 0);
+      const some = written.length + read.length + logs.length > 0;
+      out.push(some ? { messages: [...written], read, logs } : 0);
     };
     const { now } = s;
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
@@ -331,17 +325,15 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
     if (system.parallel === undefined) runOne();
     else if (system.runSlices) system.runSlices(params.values(), slices);
     else for (const slice of slices) runOne(slice);
-    if (s.world.kernels) {
-      // All that the Slices recorded, in their order, goes with the first.
-      const words: [number, number, EncodedRecord[]][] = [];
-      for (const { used, spawned, side, words: own } of params.commands as WordCommands[]) {
-        if (used === 0) continue;
-        words.push([used, spawned, side.map(encodeRecord)]);
-        tail.push(own.u32.subarray(0, used));
-      }
-      const none = { commands: [], messages: [], read: [], logs: [] };
-      if (words.length > 0) out[0] = { ...(out[0] || none), words };
+    // All that the Slices recorded, in their order, goes with the first.
+    const words: [number, number, EncodedRecord[]][] = [];
+    for (const { used, spawned, side, words: own } of params.commands as WordCommands[]) {
+      if (used === 0) continue;
+      words.push([used, spawned, side.map(encodeRecord)]);
+      tail.push(own.u32.subarray(0, used));
     }
+    const none = { messages: [], read: [], logs: [] };
+    if (words.length > 0) out[0] = { ...(out[0] || none), words };
     if (times && now) times[1] = now();
     text = out.some((slice) => slice !== 0) ? encodeResult(out) : "";
   } catch (e) {

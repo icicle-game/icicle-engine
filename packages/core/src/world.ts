@@ -1,5 +1,13 @@
 import type { Optional } from "@icicle-engine/types";
-import { type CommandRecord, type Pair, replayRecord, type WordBuffer } from "./commands.ts";
+import {
+  type CommandRecord,
+  encoderOf,
+  type Pair,
+  Recorded,
+  replayRecord,
+  unknownTemporary,
+  type WordBuffer,
+} from "./commands.ts";
 import {
   type AnyComponent,
   type Component,
@@ -19,6 +27,7 @@ import {
   createKernels,
   DESPAWN,
   DONE,
+  FULL,
   H,
   HAS,
   HEADER,
@@ -28,11 +37,14 @@ import {
   LIST,
   LISTS,
   MARK,
+  NEED_FREE,
   NEED_LIST,
   NEED_LOCATION,
   NEED_TRANSITION,
   RECORD,
+  SLOW,
   SPAWN,
+  TEMPORARIES,
   TEMPORARY,
   THREAD_BYTES,
 } from "./kernels.ts";
@@ -540,13 +552,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   /** Zeroed bytes for good, and where they are. */
   const reserve = (memory: WebAssembly.Memory, bytes: number): [ArrayBufferLike, number] => {
+    if (attached) throw new Error("Only the thread that made a World makes it larger.");
     const base = st[H.heap] as number;
     const end = roundUp(64, base + bytes);
-    if (end > 2 ** 32) throw new RangeError("The World's Pages are over 4 GiB.");
-    st[H.heap] = end;
+    if (end >= 2 ** 32) throw new RangeError("The World's Pages are full: they are 4 GiB.");
     const missing = end - memory.buffer.byteLength;
     // Growing leaves the buffers handed out before as they are.
     if (missing > 0) memory.grow(Math.ceil(missing / 65536));
+    st[H.heap] = end;
     return [memory.buffer as ArrayBufferLike, base];
   };
   /** Words of memory for native/ecs.cpp, and their address; kept for good. */
@@ -710,6 +723,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     }
     const slots = new Map(sorted.map((info, slot) => [info.c, slot]));
     const id = archetypes.length;
+    if (tables && id >= ARCHETYPES) {
+      throw new RangeError(`A World has at most ${ARCHETYPES} Archetypes.`);
+    }
     const bytes = roundUp(16, end);
     const archetype = new ArchetypeOf(
       id,
@@ -724,7 +740,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     archetypes.push(archetype);
     byKey.set(key, archetype);
     if (tables && !attached) {
-      if (id >= ARCHETYPES) throw new RangeError(`A World has at most ${ARCHETYPES} Archetypes.`);
       const of = (id: string) => sorted.findIndex((i) => i.c.id === id);
       const column = (id: string) => (of(id) < 0 ? 0 : (offsets[of(id)] as number));
       const tickOf = (id: string) => (of(id) < 0 ? 0 : rows * 8 + of(id) * 4);
@@ -857,8 +872,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return archetype;
   };
 
+  const full = () => new RangeError("The World's Pages are full.");
   const newChunk = (archetype: ArchetypeData): ChunkData => {
-    if (kernels) return chunkOf(kernels.addChunk(archetype.id) >>> 0);
+    if (kernels) {
+      const id = kernels.addChunk(archetype.id) >>> 0;
+      if (id === 0) throw full();
+      // Now, for those who go over the Archetype's Chunks meanwhile.
+      return archetype.chunks.at(-1) as ChunkData;
+    }
     const spare = takeSpare(archetype);
     if (spare) {
       archetype.chunks.push(spare);
@@ -921,6 +942,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (!column || c.object) return;
     const { stride, u32 } = column;
     const base = row * stride;
+    if (value instanceof Recorded) {
+      for (let i = 0; i < stride; i++) u32[base + i] = value.words.u32[value.at + i] as number;
+      return;
+    }
     for (let i = base; i < base + stride; i++) u32[i] = 0;
     if (value === undefined || value === null) return;
     for (const [name, at, field] of (archetype.infos[slot] as Info).fields) {
@@ -1034,6 +1059,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const dropTail = (archetype: ArchetypeData): void => {
     if (kernels) {
       kernels.dropChunk(archetype.id);
+      // Now, for those who go over the Archetype's Chunks meanwhile.
+      void archetype.chunks;
       return;
     }
     const tail = archetype.chunks.pop() as ChunkData;
@@ -1072,6 +1099,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   for (const { value: r } of registry.entries(ResourceKind)) {
     if (r.object) resources.set(r, { object: undefined });
+    else if (attached) podResources.push(r);
     else {
       const [page, offset] = allocate(roundUp(16, Math.max(4, r.layout.size)));
       podResources.push(r);
@@ -1257,25 +1285,23 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const dense = [...infos.values()];
-  /** Where Commands are while native/ecs.cpp replays them, and the real Entities of temporary ones. */
+  /** Where a run of Commands is while native/ecs.cpp replays it, and the real Entities of temporary ones. */
   let code: [Uint32Array, number] = [new Uint32Array(), 0];
   let reals: [Uint32Array, number] = [new Uint32Array(), 0];
+  /** How many words of Commands native/ecs.cpp gets at once, unless one Command has more. */
+  const RUN = 2 ** 18;
   const replayWords = ({ words, used, side, spawned }: WordBuffer): void => {
-    const kernels = world.kernels as Kernels;
     structure++;
-    if (code[0].length < used) code = wordsFor(used * 2);
-    code[0].set(words.u32.subarray(0, used));
-    if (reals[0].length < spawned * 2) reals = wordsFor(spawned * 4);
-    roomForFree(used);
+    if (reals[0].length < spawned * 2) {
+      const n = Math.max(64, spawned * 4);
+      reals = options.memory ? wordsFor(n) : [new Uint32Array(n), 0];
+    }
     st[H.reals] = reals[1];
     st[H.realCount] = st[H.realBase] = 0;
-    st[H.position] = 0;
     const real = (e: Entity): Entity => {
       if (e >= 0) return e;
       const i = -e - 1 + (st[H.realBase] as number);
-      if (i >= (st[H.realCount] as number)) {
-        throw new Error(`Entity ${e} is not a temporary Entity spawned by these Commands.`);
-      }
+      if (!Number.isInteger(i) || i >= (st[H.realCount] as number)) throw unknownTemporary(e);
       return (reals[0][i * 2] as number) + (reals[0][i * 2 + 1] as number) * INDEX;
     };
     const took = (e: Entity): void => {
@@ -1289,14 +1315,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const head = words.u32[at] as number;
       const info = dense[head % HAS] as Info;
       if (head < HAS) return [[info.c], at + 1];
-      const value: Record<string, unknown> = {};
-      for (const [name, offset, field] of info.fields)
-        value[name] = field.read(words, at + 1 + offset);
-      return [[info.c, value], at + 1 + info.stride];
+      return [[info.c, new Recorded(words, at + 1, encoderOf(info))], at + 1 + info.stride];
     };
     const recordAt = (at: number): CommandRecord => {
       const head = words.u32[at] as number;
-      const op = head & 255;
+      const op = head & (TEMPORARIES - 1);
       if (op === RECORD) return side[words.u32[at + 2] as number] as CommandRecord;
       if (op === SPAWN) {
         const pairs: Pair[] = [];
@@ -1314,38 +1337,56 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (op === INSERT) return ["insert", e, pairAt(at + 4)[0]];
       return ["remove", e, (dense[words.u32[at + 4] as number] as Info).c];
     };
-    for (;;) {
-      const at = st[H.position] as number;
-      if (at >= used) break;
-      const status = world.observe ? -1 : kernels.replay(code[1], used, tick);
-      revision++;
-      if (status === DONE) break;
-      const here = st[H.position] as number;
-      const argument = st[H.argument] as number;
-      if (status === NEED_LOCATION) loc(argument);
-      else if (status === NEED_LIST) {
-        const pairs = recordAt(here)[1] as readonly Pair[];
-        const archetype = spawnedWith(pairs);
-        kernels.learnList(argument, st[H.listKey] as number, pairs.length, archetype.id);
-      } else if (status === NEED_TRANSITION) {
-        const record = recordAt(here) as readonly ["insert" | "remove", Entity, never];
-        const { archetype } = locateReal(real(record[1]));
-        const c = (record[0] === "insert" ? (record[2] as Pair)[0] : record[2]) as AnyComponent;
-        const change = record[0] === "insert" ? inserting(archetype, c) : removing(archetype, c);
-        new Uint32Array((options.memory as WebAssembly.Memory).buffer, argument, 8).set([
-          archetype.id + 1,
-          infoOf(c).dense * 2 + (record[0] === "remove" ? 1 : 0),
-          change.to.id,
-          change.kept.length / 2,
-          change.address,
-          change.gainedSlots.length,
-          change.address + change.kept.length * 4,
-        ]);
-      } else {
-        st[H.position] = here + (words.u32[here + 1] as number);
-        if (words.u32[here] === MARK) st[H.realBase] = st[H.realCount] as number;
-        else replayRecord(recordAt(here), world, real, took);
+    /** Replays the Command at word `at` here; where the next is. */
+    const replayOne = (at: number): number => {
+      const next = at + (words.u32[at + 1] as number);
+      if (words.u32[at] === MARK) st[H.realBase] = st[H.realCount] as number;
+      else replayRecord(recordAt(at), world, real, took);
+      return next;
+    };
+    for (let from = 0; from < used; ) {
+      const { kernels } = world;
+      if (!kernels || world.observe) {
+        from = replayOne(from);
+        continue;
       }
+      const least = words.u32[from + 1] as number;
+      const want = Math.min(used - from, Math.max(RUN, least));
+      if (code[0].length < want) code = wordsFor(Math.min(want * 2, Math.max(RUN, want)));
+      const run = Math.min(used - from, code[0].length);
+      code[0].set(words.u32.subarray(from, from + run));
+      st[H.position] = 0;
+      // Until it has got to the end, or to a Command that is not all there.
+      for (;;) {
+        const status = world.observe ? SLOW : kernels.replay(code[1], run, tick);
+        revision++;
+        if (status === DONE) break;
+        const here = from + (st[H.position] as number);
+        const argument = st[H.argument] as number;
+        if (status === NEED_LOCATION) loc(argument);
+        else if (status === NEED_FREE) roomForFree(1);
+        else if (status === FULL) throw full();
+        else if (status === NEED_LIST) {
+          const pairs = recordAt(here)[1] as readonly Pair[];
+          const archetype = spawnedWith(pairs);
+          kernels.learnList(argument, st[H.listKey] as number, pairs.length, archetype.id);
+        } else if (status === NEED_TRANSITION) {
+          const record = recordAt(here) as readonly ["insert" | "remove", Entity, never];
+          const { archetype } = locateReal(real(record[1]));
+          const c = (record[0] === "insert" ? (record[2] as Pair)[0] : record[2]) as AnyComponent;
+          const change = record[0] === "insert" ? inserting(archetype, c) : removing(archetype, c);
+          new Uint32Array((options.memory as WebAssembly.Memory).buffer, argument, 8).set([
+            archetype.id + 1,
+            infoOf(c).dense * 2 + (record[0] === "remove" ? 1 : 0),
+            change.to.id,
+            change.kept.length / 2,
+            change.address,
+            change.gainedSlots.length,
+            change.address + change.kept.length * 4,
+          ]);
+        } else st[H.position] = replayOne(here) - from;
+      }
+      from += st[H.position] as number;
     }
   };
   const locateReal = (e: Entity) => {
@@ -1404,10 +1445,21 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
     spawn(...inits) {
       const archetype = spawnedWith(inits);
-      const index = newIndex();
-      const generation = loc(index)[(index & locMask) * LOC] as number;
-      const e = index + generation * INDEX;
-      const row = place(archetype, e);
+      const head = st[H.freeHead] as number;
+      const indices = st[H.indices] as number;
+      let e: Entity;
+      let row: Row;
+      try {
+        const index = newIndex();
+        const generation = loc(index)[(index & locMask) * LOC] as number;
+        e = index + generation * INDEX;
+        row = place(archetype, e);
+      } catch (error) {
+        // No room: the index goes back.
+        st[H.freeHead] = head;
+        st[H.indices] = indices;
+        throw error;
+      }
       for (let slot = 0; slot < archetype.infos.length; slot++) clear(row[1], row[2], slot);
       for (const [c, value] of inits) write(row, c, value);
       lifecycle(added, e, archetype.tracked);
@@ -1417,14 +1469,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
     insert(e: Entity, c: AnyComponent, value?: unknown) {
       // The same parent again keeps the Entity's place among its siblings.
-      const moves =
-        c === ChildOf &&
-        !(
-          parentOf(e) === (value as Optional<{ parent?: Entity }>)?.parent &&
-          listOf(e) !== undefined
-        );
+      const named =
+        c !== ChildOf
+          ? undefined
+          : value instanceof Recorded
+            ? (value.field("parent") as Entity)
+            : (value as Optional<{ parent?: Entity }>)?.parent;
+      const moves = c === ChildOf && !(parentOf(e) === named && listOf(e) !== undefined);
       if (moves) {
-        const parent = (value as Optional<{ parent?: Entity }>)?.parent ?? 0;
+        const parent = named ?? 0;
         for (let a: Optional<Entity> = parent; a !== undefined && alive(a); a = parentOf(a)) {
           if (a === e) {
             throw new Error(

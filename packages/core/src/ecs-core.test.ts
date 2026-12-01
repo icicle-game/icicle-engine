@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type App, createApp } from "./app.ts";
+import type { Commands } from "./commands.ts";
+import {
+  type AnyComponent,
+  createField,
+  defineComponent,
+  defineObjectComponent,
+  type Entity,
+  entity,
+  enumOf,
+  f32,
+  fixedString,
+  u32,
+  vec3f,
+} from "./component.ts";
+import { ChildOf } from "./hierarchy.ts";
+import { pageMemory } from "./kernels.ts";
+import { definePlugin } from "./plugin.ts";
+import { query, read, write } from "./query.ts";
+import { Update } from "./schedule.ts";
+import { commands, defineSystem, world } from "./system.ts";
+import type { World, WorldData } from "./world.ts";
+
+const A = defineComponent("core.A", { x: f32 });
+const B = defineComponent("core.B", { y: u32 });
+const V = defineComponent("core.V", { v: vec3f });
+const Kind = defineComponent("core.Kind", { kind: enumOf("a", "b") });
+const Link = defineComponent("core.Link", { to: entity });
+// Stores cents, so that reading what was written need not give it back.
+const cents = createField<number>({
+  align: 4,
+  size: 4,
+  json: { type: "number" },
+  write: (words, at, value) => {
+    words.i32[at] = Math.trunc(value * 100);
+  },
+  read: (words, at) => (words.i32[at] as number) / 100,
+});
+const Price = defineComponent("core.Price", { of: cents }, { track: true });
+const Text = defineComponent("core.Text", { s: fixedString(16) }, { track: true });
+const Held = defineObjectComponent<number>("core.Held");
+// A writer that needs the alignment its field declares.
+const wide = createField<number>({
+  align: 8,
+  size: 8,
+  json: { type: "number" },
+  write: (words, at, value) => {
+    new Float64Array(words.u32.buffer, words.u32.byteOffset + at * 4, 1)[0] = value;
+  },
+  read: (words, at) =>
+    new Float64Array(words.u32.buffer, words.u32.byteOffset + at * 4, 1)[0] as number,
+});
+const Wide = defineComponent("core.Wide", { n: u32, d: wide });
+
+const flag = globalThis as { ICICLE_NO_WASM?: boolean };
+
+describe.each([
+  ["C++", false],
+  ["TypeScript", true],
+])("the core in %s", (_name, noWasm) => {
+  let app: App;
+  let act: (cmd: Commands, w?: World) => void = () => {};
+  let alone: (w: World) => void = () => {};
+  const game = definePlugin({
+    name: "core",
+    register: [
+      A,
+      B,
+      V,
+      Kind,
+      Link,
+      Price,
+      Text,
+      Held as AnyComponent as never,
+      Wide,
+      defineSystem({
+        id: "core.alone",
+        on: Update,
+        params: { w: world() },
+        run: ({ w }) => alone(w),
+      }),
+      defineSystem({
+        id: "core.act",
+        on: Update,
+        params: { cmd: commands() },
+        pinned: true,
+        run: ({ cmd }) => act(cmd),
+      }),
+    ],
+  });
+  beforeEach(async () => {
+    flag.ICICLE_NO_WASM = noWasm;
+    act = alone = () => {};
+    app = createApp({ plugins: [game], executor: "single" });
+    await app.start();
+    expect((app.world as WorldData).kernels === undefined).toBe(noWasm);
+  });
+  afterEach(async () => {
+    flag.ICICLE_NO_WASM = false;
+    await app.dispose();
+  });
+  const step = (fn: typeof act) => {
+    act = fn;
+    app.step(0);
+    act = () => {};
+  };
+  const rows = <C extends typeof A | typeof B>(c: C): number[] => {
+    const found: number[] = [];
+    app.world.query(query([read(c as typeof A)])).forEach((v) => {
+      found.push((v as { x?: number; y?: number }).x ?? (v as unknown as { y: number }).y);
+    });
+    return found;
+  };
+
+  test("despawning an Entity with many children, then others, gives every index once again", () => {
+    const { world } = app;
+    const parent = world.spawn();
+    for (let i = 0; i < 63; i++) world.spawn([ChildOf, { parent }]);
+    const leaves = [1, 2, 3, 4, 5].map(() => world.spawn());
+    step((cmd) => {
+      cmd.despawn(parent);
+      for (const leaf of leaves) cmd.despawn(leaf);
+    });
+    const made = Array.from({ length: 80 }, () => world.spawn());
+    expect(new Set(made).size).toBe(80);
+    expect(world.roots()).toEqual(made);
+  });
+
+  test("a Chunk that is dropped while a Query goes over its Archetype is not visited", () => {
+    const { world } = app;
+    const es: Entity[] = [];
+    for (let i = 0; i < 700; i++) es.push(world.spawn([A, { x: i }]));
+    let visits = 0;
+    alone = (w) => {
+      w.query(query([write(A)])).forEach((a) => {
+        a.x = -1;
+        if (visits++ > 0) return;
+        for (let i = 699; i >= 256; i--) w.despawn(es[i] as Entity);
+        for (let i = 0; i < 600; i++) w.spawn([B, { y: i + 1 }]);
+      });
+    };
+    app.step(0);
+    expect(visits).toBe(256);
+    expect(rows(B)).toEqual(Array.from({ length: 600 }, (_, i) => i + 1));
+  });
+
+  test("Commands hold a value as it was when recorded", () => {
+    const scratch: [number, number, number] = [0, 0, 0];
+    step((cmd) => {
+      for (let i = 0; i < 3; i++) {
+        scratch[0] = i;
+        cmd.spawn([V, { v: scratch }], ...((i === 1 ? [[Held, 1]] : []) as unknown as []));
+      }
+    });
+    const xs: number[] = [];
+    app.world.query(query([read(V)])).forEach(({ v }) => {
+      xs.push(v[0]);
+    });
+    expect(xs.sort()).toEqual([0, 1, 2]);
+  });
+
+  test("a value that a field cannot hold throws in the System, which may go on without that Command", () => {
+    let caught: unknown;
+    step((cmd) => {
+      cmd.spawn([A, { x: 1 }]);
+      try {
+        cmd.spawn([A, { x: 2 }], [Kind, { kind: "c" as never }]);
+      } catch (e) {
+        caught = e;
+      }
+      cmd.spawn([A, { x: 3 }]);
+    });
+    expect(String(caught)).toContain('"c" is not one of a, b');
+    expect(rows(A)).toEqual([1, 3]);
+  });
+
+  test.each([
+    ["despawn", (cmd: Commands, e: Entity) => cmd.despawn(e)],
+    ["remove", (cmd: Commands, e: Entity) => cmd.remove(e, A)],
+    ["insert", (cmd: Commands, e: Entity) => cmd.insert(e, A, { x: 1 })],
+    ["an entity field", (cmd: Commands, e: Entity) => cmd.spawn([Link, { to: e }])],
+  ])("%s of what is no Entity throws", (_what, record) => {
+    for (const e of [NaN, -0.5, -7, -(2 ** 32) - 3, undefined as unknown as Entity]) {
+      if (e === undefined && _what === "an entity field") continue;
+      expect(() => step((cmd) => record(cmd, e))).toThrow(
+        `Entity ${e} is not a temporary Entity spawned by these Commands.`,
+      );
+    }
+  });
+
+  test("temporary Entities stand for their Entity as targets and in fields, next to Object Components too", () => {
+    step((cmd) => {
+      const a = cmd.spawn([A, { x: 1 }]);
+      const b = cmd.spawn([B, { y: 2 }], [Link, { to: a }]);
+      cmd.spawn([Link, { to: b }], [Held, 3]);
+      cmd.insert(a, Link, { to: b });
+      cmd.insert(b, ChildOf, { parent: a });
+    });
+    const links: number[][] = [];
+    app.world.query(query([read(Link)])).forEach(({ to }, e) => {
+      links.push([e, to]);
+    });
+    const { world } = app;
+    const a = world.roots().find((e) => world.get(e, A)) as Entity;
+    const [b] = world.children(a);
+    expect(world.get(b as Entity, B)).toEqual({ y: 2 });
+    expect(new Map(links as [number, number][]).get(a as number)).toBe(b);
+    expect(new Map(links as [number, number][]).get(b as number)).toBe(a);
+    expect(links.filter(([, to]) => to === b).length).toBe(2);
+  });
+
+  test("the methods of Commands work on their own", () => {
+    const { world } = app;
+    const es = [world.spawn(), world.spawn()];
+    step(({ spawn, despawn }) => {
+      spawn([A, { x: 4 }]);
+      es.forEach(despawn);
+    });
+    expect(rows(A)).toEqual([4]);
+    expect(es.map((e) => world.alive(e))).toEqual([false, false]);
+  });
+
+  test("tracked Components hold the words their fields wrote, observed or not", () => {
+    const { world } = app;
+    for (const observed of [false, true]) {
+      (world as WorldData).observe = observed ? () => {} : undefined;
+      step((cmd) => {
+        cmd.spawn([Price, { of: 0.295 }], [Text, { s: "﻿ab" }]);
+        cmd.insert(cmd.spawn([A, { x: 0 }]), Price, { of: 0.295 });
+      });
+    }
+    (world as WorldData).observe = undefined;
+    const words = (c: typeof Price | typeof Text, n: number) =>
+      world.archetypes.flatMap((a) =>
+        a.chunks.flatMap((chunk) => {
+          const column = chunk.column(c as never);
+          return column ? [...column.u32.subarray(0, chunk.length * n)] : [];
+        }),
+      );
+    expect(words(Price, 1)).toEqual([29, 29, 29, 29]);
+    expect(new Set(words(Text, 4).slice(0, 4))).toEqual(new Set(words(Text, 4).slice(4, 8)));
+  });
+
+  test("a writer gets the alignment its field declares", () => {
+    step((cmd) => {
+      cmd.spawn();
+      for (let i = 0; i < 3; i++) cmd.spawn([B, { y: i }], [Wide, { n: i, d: i + 0.5 }]);
+    });
+    const ds: number[] = [];
+    app.world.query(query([read(Wide)])).forEach(({ d }) => {
+      ds.push(d);
+    });
+    expect(ds).toEqual([0.5, 1.5, 2.5]);
+  });
+
+  test("null is a value without fields", () => {
+    step((cmd) => {
+      cmd.spawn([A, null as never]);
+    });
+    expect(rows(A)).toEqual([0]);
+  });
+
+  test("a Cursor as a value gives its row's fields", () => {
+    app.world.spawn([A, { x: 7 }]);
+    step((cmd) => {
+      app.world.query(query([read(A)])).forEach((a) => {
+        cmd.spawn([A, a]);
+      });
+    });
+    expect(rows(A)).toEqual([7, 7]);
+  });
+});
+
+test("where memory is short, making more throws and leaves the World as it was", async () => {
+  const memory = pageMemory() as WebAssembly.Memory;
+  expect(memory).toBeDefined();
+  const { createWorld } = await import("./world.ts");
+  const { createRegistryBuilder } = await import("./registry.ts");
+  const { ComponentKind } = await import("./component.ts");
+  const { createWordCommands } = await import("./commands.ts");
+  const { H, HEADER } = await import("./kernels.ts");
+  const builder = createRegistryBuilder();
+  for (const c of [A, B]) builder.add("core", ComponentKind, c);
+  const w = createWorld(builder.build(), { memory }) as WorldData;
+  const first = w.spawn([A, { x: 1 }]);
+  // No Chunk more.
+  new Uint32Array(memory.buffer, HEADER, H.words)[H.chunkLimit] = 1;
+  const cmd = createWordCommands(w);
+  cmd.spawn([B, { y: 1 }]);
+  expect(() => cmd.replay(w)).toThrow("full");
+  expect(() => w.spawn([B, { y: 1 }])).toThrow("full");
+  expect(w.alive(first + 1)).toBe(false);
+  expect(w.roots()).toEqual([first]);
+  const next = w.spawn([A, { x: 2 }]);
+  expect(w.roots()).toEqual([first, next]);
+});
+
+test("more Archetypes than a World has room for throw each time", async () => {
+  const memory = pageMemory() as WebAssembly.Memory;
+  const { createWorld } = await import("./world.ts");
+  const { createRegistryBuilder } = await import("./registry.ts");
+  const { ComponentKind, defineTag } = await import("./component.ts");
+  const { ARCHETYPES } = await import("./kernels.ts");
+  const tags = Array.from({ length: 17 }, (_, i) => defineTag(`core.T${i}`));
+  const builder = createRegistryBuilder();
+  for (const c of tags) builder.add("core", ComponentKind, c);
+  const w = createWorld(builder.build(), { memory, chunkRows: 1, pageBytes: 65536 });
+  const of = (n: number) => tags.filter((_, i) => n & (1 << i)).map((t) => [t] as const);
+  for (let n = 0; n < ARCHETYPES; n++) w.despawn(w.spawn(...(of(n) as never[])));
+  for (let k = 0; k < 2; k++) {
+    expect(() => w.spawn(...(of(ARCHETYPES) as never[]))).toThrow("at most");
+  }
+  expect(w.archetypes.length).toBe(ARCHETYPES);
+});
