@@ -273,6 +273,8 @@ function readerOf({ component: c, access }: Term): Reader {
   };
 }
 
+type RowVisitor = (...row: unknown[]) => void;
+
 /** Slots in one matched Archetype. */
 interface Match {
   readonly archetype: ArchetypeData;
@@ -395,6 +397,26 @@ export function bindQuery<T extends readonly Term[]>(
     return out;
   };
 
+  const eachRow = (
+    fn: RowVisitor,
+    chunk: ChunkData,
+    match: Match,
+    from: number,
+    to: number,
+  ): void => {
+    const { entities } = chunk;
+    const args: unknown[] = [];
+    for (let row = from; row < to; row++) {
+      values(args, chunk, match, row, false);
+      const e = entities[row];
+      // Passing that few on one by one costs much less than spreading them.
+      if (terms.length === 1) fn(args[0], e);
+      else if (terms.length === 2) fn(args[0], args[1], e);
+      else if (terms.length === 3) fn(args[0], args[1], args[2], e);
+      else fn(...args, e);
+    }
+  };
+
   const sliceChunk = (chunk: ChunkData, from: number, to: number): StampedChunk =>
     from === 0 && to === chunk.length
       ? chunk
@@ -417,23 +439,6 @@ export function bindQuery<T extends readonly Term[]>(
           ticks: chunk.ticks,
           slots: chunk.slots,
         };
-
-  const visitMatched = (
-    fn: (chunk: ChunkData, match: Match, from: number, to: number) => void,
-  ): void => {
-    begin();
-    if (q.only) {
-      const [archetype, chunk, from, to] = q.only;
-      const match = matchOf(archetype);
-      if (match && reach(chunk, match)) fn(chunk, match, from, to);
-      return;
-    }
-    for (const match of archetypes()) {
-      for (const chunk of match.archetype.chunks) {
-        if (reach(chunk, match)) fn(chunk, match, 0, chunk.length);
-      }
-    }
-  };
 
   /** How the Archetype of a matched Entity matches, whose row is then in `found`; undefined for another. */
   const find = (e: Entity): Optional<Match> => {
@@ -461,7 +466,6 @@ export function bindQuery<T extends readonly Term[]>(
   let sliced = { structure: -1, partitions: 0, slices: [] as readonly Slice[] };
 
   const rows = new Map<AnyComponent, RowCopy>();
-  const args: unknown[] = [];
   const q: QueryData<T> = {
     world,
     begin,
@@ -475,6 +479,17 @@ export function bindQuery<T extends readonly Term[]>(
     slices(partitions = 1) {
       const { structure } = world;
       if (sliced.structure === structure && sliced.partitions === partitions) return sliced.slices;
+      if (partitions === 1) {
+        const slices: Slice[] = [];
+        for (const { archetype } of archetypes()) {
+          for (const chunk of archetype.chunks) {
+            const { length } = chunk;
+            if (length > 0) slices.push([archetype, chunk, 0, length]);
+          }
+        }
+        sliced = { structure, partitions, slices };
+        return slices;
+      }
       const matches = archetypes().flatMap(({ archetype: a }) => (a.chunks.length > 0 ? [a] : []));
       // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
       const parts = matches.map(({ chunks }) =>
@@ -518,15 +533,33 @@ export function bindQuery<T extends readonly Term[]>(
       }
     },
     forEachChunk(fn) {
-      visitMatched((chunk, _match, from, to) => fn(chunk, from, to));
+      begin();
+      const { only } = q;
+      if (only) {
+        const match = matchOf(only[0]);
+        if (match && reach(only[1], match)) fn(only[1], only[2], only[3]);
+        return;
+      }
+      for (const match of archetypes()) {
+        for (const chunk of match.archetype.chunks) {
+          if (reach(chunk, match)) fn(chunk, 0, chunk.length);
+        }
+      }
     },
     forEach(fn) {
-      visitMatched((chunk, match, from, to) => {
-        for (let row = from; row < to; row++) {
-          values(args, chunk, match, row, false)[terms.length] = chunk.entities[row];
-          (fn as (...row: unknown[]) => void)(...args);
+      begin();
+      const { only } = q;
+      if (only) {
+        const match = matchOf(only[0]);
+        if (match && reach(only[1], match))
+          eachRow(fn as RowVisitor, only[1], match, only[2], only[3]);
+        return;
+      }
+      for (const match of archetypes()) {
+        for (const chunk of match.archetype.chunks) {
+          if (reach(chunk, match)) eachRow(fn as RowVisitor, chunk, match, 0, chunk.length);
         }
-      });
+      }
     },
     get(e) {
       const match = find(e);

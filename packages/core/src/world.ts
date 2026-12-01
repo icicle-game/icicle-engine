@@ -316,6 +316,59 @@ export interface ArchetypeData extends Archetype {
   readonly removing: Map<AnyComponent, Transition>;
 }
 
+class ArchetypeOf implements ArchetypeData {
+  changed = 0;
+  spare: Optional<ChunkData>;
+  readonly inserting: Map<AnyComponent, Transition> = new Map();
+  readonly removing: Map<AnyComponent, Transition> = new Map();
+  readonly id: number;
+  readonly infos: readonly Info[];
+  readonly components: readonly AnyComponent[];
+  readonly tracked: readonly Info[];
+  readonly objects: boolean;
+  readonly slots: ReadonlyMap<AnyComponent, number>;
+  readonly offsets: readonly number[];
+  readonly bytes: number;
+  private readonly table: Optional<Uint32Array>;
+  private readonly version: number;
+  private readonly listChunks: (id: number, list: ChunkData[]) => void;
+  private readonly list: ChunkData[] = [];
+  /** The version `list` is of. */
+  private listed = 0;
+  constructor(
+    id: number,
+    infos: readonly Info[],
+    slots: ReadonlyMap<AnyComponent, number>,
+    offsets: readonly number[],
+    bytes: number,
+    table: Optional<Uint32Array>,
+    listChunks: (id: number, list: ChunkData[]) => void,
+  ) {
+    this.id = id;
+    this.infos = infos;
+    this.components = infos.map((i) => i.c);
+    this.tracked = infos.filter((i) => i.c.track);
+    this.objects = infos.some((i) => i.c.object);
+    this.slots = slots;
+    this.offsets = offsets;
+    this.bytes = bytes;
+    this.table = table;
+    this.version = id * ARCHETYPE + A.version;
+    this.listChunks = listChunks;
+  }
+  has(c: AnyComponent): boolean {
+    return this.slots.has(c);
+  }
+  get chunks(): ChunkData[] {
+    const { table } = this;
+    if (table && table[this.version] !== this.listed) {
+      this.listed = table[this.version] as number;
+      this.listChunks(this.id, this.list);
+    }
+    return this.list;
+  }
+}
+
 /**
  * A structural change: an Entity spawned or despawned, Components inserted or removed, or an
  * Entity moved among its siblings, which names ChildOf.
@@ -652,24 +705,16 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const slots = new Map(sorted.map((info, slot) => [info.c, slot]));
     const id = archetypes.length;
     const bytes = roundUp(16, end);
-    const chunks = tables && chunksOf(id, tables.archetypes);
-    const archetype: ArchetypeData = {
+    const archetype = new ArchetypeOf(
       id,
-      infos: sorted,
+      sorted,
       slots,
       offsets,
-      objects: sorted.some((i) => i.c.object),
       bytes,
-      components: sorted.map((i) => i.c),
-      has: (c: AnyComponent) => slots.has(c),
-      ...(chunks ? {} : { chunks: [] }),
-      changed: ++structure,
-      tracked: sorted.filter((i) => i.c.track),
-      spare: undefined,
-      inserting: new Map(),
-      removing: new Map(),
-    } as unknown as ArchetypeData;
-    if (chunks) Object.defineProperty(archetype, "chunks", { get: chunks, enumerable: true });
+      tables?.archetypes,
+      listChunks,
+    );
+    archetype.changed = ++structure;
     archetypes.push(archetype);
     byKey.set(key, archetype);
     if (tables && !attached) {
@@ -711,22 +756,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   /** By a Chunk's bytes, the number native/ecs.cpp gives them. */
   const sizes = new Map<number, number>();
-  /** Reads an Archetype's Chunks from the table, again when there are others. */
-  const chunksOf = (id: number, table: Uint32Array): (() => ChunkData[]) => {
-    const list: ChunkData[] = [];
-    let seen = 0;
-    const at = id * ARCHETYPE;
-    return () => {
-      const version = table[at + A.version] as number;
-      if (version === seen) return list;
-      seen = version;
-      const n = table[at + A.chunkCount] as number;
-      const from = table[at + A.chunks] as number;
-      const words = wordsTo(from + n * 4);
-      list.length = n;
-      for (let i = 0; i < n; i++) list[i] = chunkOf(words[from / 4 + i] as number);
-      return list;
-    };
+  /** Lists an Archetype's Chunks as the table has them. */
+  const listChunks = (id: number, list: ChunkData[]): void => {
+    const table = (tables as NonNullable<typeof tables>).archetypes;
+    const n = table[id * ARCHETYPE + A.chunkCount] as number;
+    const from = table[id * ARCHETYPE + A.chunks] as number;
+    const words = wordsTo(from + n * 4);
+    list.length = n;
+    for (let i = 0; i < n; i++) list[i] = chunkOf(words[from / 4 + i] as number);
   };
   /** The Chunk with that id, which some Archetype has. */
   const chunkOf = (id: number): ChunkData => {
