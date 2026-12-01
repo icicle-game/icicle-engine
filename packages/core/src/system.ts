@@ -1,6 +1,11 @@
 import type { Optional } from "@icicle-engine/types";
 import type { AssetHandle, AssetKind } from "./asset.ts";
-import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
+import {
+  type CommandBuffer,
+  type Commands,
+  createCommandBuffer,
+  createWordCommands,
+} from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Hierarchy } from "./hierarchy.ts";
 import type { Message, MessageStore, MessageValue } from "./message.ts";
@@ -465,7 +470,7 @@ export function bindParams(
       }
       if (sliced) sliced.only = slice;
       for (const name of commandParams) {
-        const buffer = createCommandBuffer();
+        const buffer = w.kernels ? createWordCommands(w) : createCommandBuffer();
         commands.push(buffer);
         values[name] = buffer;
       }

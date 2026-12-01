@@ -1,11 +1,13 @@
 import type { Optional } from "@icicle-engine/types";
 import { assemble, makeRegistryReport } from "./app.ts";
+import type { WordCommands } from "./commands.ts";
 import { createKernels } from "./kernels.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams, type LogRecords } from "./system.ts";
 import {
+  type EncodedRecord,
   encodeRecord,
   encodeResult,
   FAILED,
@@ -143,6 +145,8 @@ function run(s: Served, m: RunMessage): void {
   let text: string;
   /** This task's log records by Slice, the one that threw included. */
   let logs: readonly LogRecords[] = [];
+  /** The words of Commands, after the result. */
+  const tail: Uint32Array[] = [];
   try {
     if (m.pages) s.pages.push(...m.pages);
     if (m.layout) s.world.adopt(m.layout, s.pages);
@@ -168,13 +172,26 @@ function run(s: Served, m: RunMessage): void {
       const before = params.commands.length;
       written.length = 0;
       system.run(params.values(slice));
-      const commands = params.commands
-        .slice(before)
-        .flatMap(({ records }) => (records.length > 0 ? [records.map(encodeRecord)] : []));
+      const recorded = params.commands.slice(before);
+      const commands = s.world.kernels
+        ? []
+        : recorded.flatMap(({ records }) =>
+            records.length > 0 ? [records.map(encodeRecord)] : [],
+          );
+      const words: [number, number, EncodedRecord[]][] = [];
+      if (s.world.kernels) {
+        for (const buffer of recorded as unknown as WordCommands[]) {
+          const { used, spawned, side } = buffer;
+          if (used === 0) continue;
+          words.push([used, spawned, side.map(encodeRecord)]);
+          tail.push(buffer.words.u32.subarray(0, used));
+        }
+      }
       const read = params.iterated();
       const logs = params.logs.at(-1) ?? [];
-      const some = commands.length + written.length + read.length + logs.length > 0;
-      out.push(some ? { commands, messages: [...written], read, logs } : 0);
+      const some = commands.length + words.length + written.length + read.length + logs.length > 0;
+      const all = { commands, messages: [...written], read, logs };
+      out.push(some ? { ...all, ...(words.length > 0 && { words }) } : 0);
     };
     const { now } = s;
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
@@ -190,10 +207,16 @@ function run(s: Served, m: RunMessage): void {
   }
   const result = s.results[m.lane] as SharedArrayBuffer;
   let bytes = encoder.encode(text);
-  if (!fits(result, RESULT_HEADER_BYTES + bytes.length)) {
+  if (status === FAILED) tail.length = 0;
+  const tailBytes = tail.reduce((n, t) => n + t.byteLength, 0);
+  if (!fits(result, RESULT_HEADER_BYTES + Math.ceil(bytes.length / 4) * 4 + tailBytes)) {
     status = FAILED;
+    tail.length = 0;
     bytes = encoder.encode(
-      failed(`its slices recorded ${bytes.length} bytes, over what a Worker can return.`, []),
+      failed(
+        `its slices recorded ${bytes.length + tailBytes} bytes, over what a Worker can return.`,
+        [],
+      ),
     );
   }
   // A Worker that died during the task has already counted itself done.
@@ -201,6 +224,11 @@ function run(s: Served, m: RunMessage): void {
   const head = new Int32Array(result, 0, 2);
   head[1] = bytes.length;
   new Uint8Array(result, RESULT_HEADER_BYTES, bytes.length).set(bytes);
+  let at = RESULT_HEADER_BYTES + Math.ceil(bytes.length / 4) * 4;
+  for (const t of tail) {
+    new Uint32Array(result, at, t.length).set(t);
+    at += t.byteLength;
+  }
   // Last, so the App Thread reading a status finds the whole result.
   Atomics.store(head, 0, status);
   Atomics.add(s.control, 0, 1);

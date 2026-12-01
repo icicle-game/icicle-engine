@@ -4,6 +4,7 @@ import {
   type CommandBuffer,
   type CommandRecord,
   createCommandBuffer,
+  createWordCommands,
   type Pair,
 } from "./commands.ts";
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
@@ -74,6 +75,8 @@ export type EncodedRecord =
 /** What one slice recorded: each Commands buffer's records, Message writes in order, the Message readers it iterated, and its log records. */
 export interface SliceResult {
   readonly commands: readonly (readonly EncodedRecord[])[];
+  /** Commands buffers whose words follow the result: how many, temporary Entities, records without words. */
+  readonly words?: readonly (readonly [number, number, readonly EncodedRecord[]])[];
   readonly messages: readonly (readonly [string, unknown])[];
   readonly read: readonly string[];
   readonly logs: LogRecords;
@@ -305,7 +308,8 @@ export function createTaskPool(
     return true;
   };
 
-  const decode = (task: Task, text: string): Optional<TaskSlice>[] => {
+  const decode = (task: Task, text: string, tail: Uint32Array): Optional<TaskSlice>[] => {
+    let tailAt = 0;
     if (text === "") return [];
     const messages = new Map<string, Message>();
     for (const p of Object.values(task.system.params)) {
@@ -324,7 +328,23 @@ export function createTaskPool(
     };
     const slices = decodeResult(text) as (SliceResult | 0)[];
     const decoded = (slice: SliceResult): TaskSlice => ({
-      commands: slice.commands.map((records) => createCommandBuffer(records.map(record))),
+      commands: slice.words
+        ? slice.words.map(([used, spawned, side]) => {
+            const u32 = tail.slice(tailAt, tailAt + used);
+            tailAt += used;
+            const words = {
+              u32,
+              f32: new Float32Array(u32.buffer),
+              i32: new Int32Array(u32.buffer),
+            };
+            return createWordCommands(world as WorldData, {
+              words,
+              used,
+              spawned,
+              side: side.map(record),
+            });
+          })
+        : slice.commands.map((records) => createCommandBuffer(records.map(record))),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
       logs: slice.logs,
@@ -371,7 +391,9 @@ export function createTaskPool(
           startMs === undefined || Number.isNaN(startMs)
             ? undefined
             : { thread: w.n, startMs, endMs: lane.clock?.[1] as number };
-        task.done(decode(task, text), timing);
+        const at = RESULT_HEADER_BYTES + Math.ceil(length / 4) * 4;
+        const tail = new Uint32Array(lane.result, at, (lane.result.byteLength - at) >> 2);
+        task.done(decode(task, text, tail), timing);
       }
     }
   };

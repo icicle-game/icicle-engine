@@ -20,14 +20,78 @@ export interface Kernels {
     stack: number,
     depth: number,
   ): number;
+  replay(code: number, end: number, tick: number): number;
 }
+
+/** Words of the Header in native/ecs.cpp. */
+export const H: Readonly<
+  Record<
+    | "masks"
+    | "firstRoot"
+    | "lastRoot"
+    | "indices"
+    | "freeHead"
+    | "freeTail"
+    | "free"
+    | "freeMask"
+    | "rows"
+    | "strides"
+    | "lists"
+    | "transitions"
+    | "position"
+    | "argument"
+    | "dirtyCount"
+    | "dirty"
+    | "reals"
+    | "realCount"
+    | "words",
+    number
+  >
+> = {
+  masks: 5,
+  firstRoot: 9,
+  lastRoot: 10,
+  indices: 11,
+  freeHead: 12,
+  freeTail: 13,
+  free: 14,
+  freeMask: 15,
+  rows: 16,
+  strides: 17,
+  lists: 18,
+  transitions: 19,
+  position: 20,
+  argument: 21,
+  dirtyCount: 22,
+  dirty: 23,
+  reals: 24,
+  realCount: 25,
+  words: 64,
+};
+/** What `replay` returns. */
+export const DONE = 0;
+export const EMPTIED = 3;
+export const NEED_CHUNK = 2;
+export const NEED_LIST = 4;
+export const NEED_TRANSITION = 5;
+export const NEED_LOCATION = 6;
+/** Commands as words: an operation and its count, then how many words it takes. */
+export const SPAWN = 1;
+export const DESPAWN = 2;
+export const INSERT = 3;
+export const REMOVE = 4;
+export const RECORD = 5;
+/** Set on a Component's dense id when its value follows. */
+export const HAS: number = 2 ** 31;
+/** The generation that marks a temporary Entity. */
+export const TEMPORARY = 0xffffffff;
 
 const MAX_PAGES = 2 ** 14;
 /** Bytes of each thread's own memory: 8 KiB for C++, the rest for traversals. */
 export const THREAD_BYTES: number = 2 ** 16;
 const CPP_BYTES = 2 ** 13;
 /** Where native/ecs.cpp finds its tables, and the first byte after them. */
-export const HEADER = 1024;
+export const HEADER: number = 1024;
 export const HEAP: number = 2 ** 16;
 
 /** Shared memory for a World's Pages; undefined where there is none. */
@@ -49,5 +113,6 @@ export function createKernels(memory: WebAssembly.Memory, thread: number): Kerne
     stack: thread + CPP_BYTES,
     depth: Math.floor((THREAD_BYTES - CPP_BYTES) / 12),
     propagate: exports.propagate as Kernels["propagate"],
+    replay: exports.replay as Kernels["replay"],
   };
 }

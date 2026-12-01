@@ -3,7 +3,7 @@
 set -euo pipefail
 core="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$(mktemp)"
-"$WASI_SDK/bin/clang++" --target=wasm32-unknown-unknown -O3 -msimd128 -mbulk-memory -matomics -std=c++20 \
+"$WASI_SDK/bin/clang++" --target=wasm32-unknown-unknown -O3 -msimd128 -mnontrapping-fptoint -mbulk-memory -matomics -std=c++20 \
   -fno-exceptions -fno-rtti -ffp-contract=off -nostdlib -ffreestanding -Wall -Wextra "$core/native/ecs.cpp" -o "$out" \
   -Wl,--no-entry,--import-memory,--shared-memory,--max-memory=1073741824,--strip-all,--export=__stack_pointer \
   -Wl,--export-dynamic
