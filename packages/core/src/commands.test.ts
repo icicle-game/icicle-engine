@@ -222,7 +222,7 @@ test("each Slice has temporary Entities of its own, whose Commands replay in the
         if (p.x % 200 !== 0) return;
         const twin = cmd.spawn([Position, { x: -p.x }]);
         cmd.insert(twin, Target, { of });
-        cmd.despawn(cmd.spawn([Position, { x: 7 }]));
+        cmd.despawn(cmd.spawn([Position, { x: 0.5 }]));
       }),
   });
   const app = await appWith({ [Update]: [seed], [PostUpdate]: [twins] });
@@ -237,5 +237,5 @@ test("each Slice has temporary Entities of its own, whose Commands replay in the
     [-400, 400],
     [-600, 600],
   ]);
-  expect(positions(app.world.query(query([read(Position)]))).filter((x) => x === 7)).toEqual([]);
+  expect(positions(app.world.query(query([read(Position)]))).filter((x) => x === 0.5)).toEqual([]);
 });
