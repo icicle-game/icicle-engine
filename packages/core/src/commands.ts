@@ -47,15 +47,27 @@ interface Target {
 const own = ([c, value]: Pair): Pair =>
   c.object || value === undefined ? [c, value] : [c, { ...value }];
 
-/** Makes temporary Entities in the copy's `entity` fields real. */
-function resolve([c, value]: Pair, real: (e: Entity) => Entity): Pair {
-  if (c.object || value === undefined) return [c, value];
-  const fields = value as Record<string, unknown>;
-  for (const [name, field] of Object.entries(c.fields)) {
+/** The names of each Component's `entity` fields. */
+const entityFields = new WeakMap<AnyComponent, readonly string[]>();
+function entityFieldsOf(c: AnyComponent): readonly string[] {
+  let found = entityFields.get(c);
+  if (!found) {
     // shortcut: only plain `entity` fields are resolved, not arrays of them; resolve those when a Component needs it.
-    if (isEntity(field) && typeof fields[name] === "number") fields[name] = real(fields[name]);
+    found = Object.entries(c.object ? {} : c.fields).flatMap(([name, field]) =>
+      isEntity(field) ? [name] : [],
+    );
+    entityFields.set(c, found);
   }
-  return [c, value];
+  return found;
+}
+
+/** Makes temporary Entities in the copy's `entity` fields real. */
+function resolve([c, value]: Pair, real: (e: Entity) => Entity): void {
+  if (value === undefined) return;
+  const fields = value as Record<string, unknown>;
+  for (const name of entityFieldsOf(c)) {
+    if (typeof fields[name] === "number") fields[name] = real(fields[name]);
+  }
 }
 
 export function createCommandBuffer(): CommandBuffer {
@@ -95,13 +107,16 @@ export function createCommandBuffer(): CommandBuffer {
       };
       for (const record of pending) {
         if (record[0] === "spawn") {
-          reals.push(target.spawn(...record[1].map((init) => resolve(init, real))));
+          for (const init of record[1]) resolve(init, real);
+          reals.push(target.spawn(...record[1]));
           continue;
         }
         const e = real(record[1]);
         if (!target.alive(e)) continue;
-        if (record[0] === "insert") target.insert(e, ...resolve(record[2], real));
-        else if (record[0] === "remove") target.remove(e, record[2]);
+        if (record[0] === "insert") {
+          resolve(record[2], real);
+          target.insert(e, ...record[2]);
+        } else if (record[0] === "remove") target.remove(e, record[2]);
         else target.despawn(e);
       }
     },

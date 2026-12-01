@@ -5,6 +5,7 @@ import {
   ComponentKind,
   type ComponentValue,
   type Entity,
+  type Field,
   type ObjectComponent,
   type Words,
 } from "./component.ts";
@@ -129,6 +130,24 @@ interface Info {
   /** Words per row; zero for Tags and Object Components. */
   readonly stride: number;
   readonly at: Readonly<Record<string, number>>;
+  /** Each field's name, word offset and type. */
+  readonly fields: readonly (readonly [string, number, Field<unknown>])[];
+}
+
+/** What inserting or removing one Component does to the Entities of an Archetype. */
+interface Transition {
+  readonly to: ArchetypeData;
+  /** The slots of each Component both have: from, to, from, to. */
+  readonly kept: readonly number[];
+  readonly gainedSlots: readonly number[];
+  readonly gainedComponents: readonly AnyComponent[];
+  readonly gainedTracked: readonly Info[];
+}
+
+/** The Archetypes of spawns, by the Components they list, in order. */
+interface SpawnList {
+  archetype?: ArchetypeData;
+  readonly next: Map<AnyComponent, SpawnList>;
 }
 
 interface Page {
@@ -166,6 +185,9 @@ export interface ArchetypeData extends Archetype {
   readonly chunks: ChunkData[];
   /** What `structure` was once its Chunks or their rows last changed. */
   changed: number;
+  readonly tracked: readonly Info[];
+  readonly inserting: Map<AnyComponent, Transition>;
+  readonly removing: Map<AnyComponent, Transition>;
 }
 
 /**
@@ -262,7 +284,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const at: Record<string, number> = {};
     if (!c.object)
       for (const [name, bytes] of Object.entries(c.layout.offsets)) at[name] = bytes / 4;
-    infos.set(c, { c, dense, stride: c.object ? 0 : c.layout.size / 4, at });
+    const fields = Object.entries(c.object ? {} : c.fields).map(
+      ([name, field]) => [name, at[name] as number, field] as const,
+    );
+    infos.set(c, { c, dense, stride: c.object ? 0 : c.layout.size / 4, at, fields });
   });
   const issues: BuildIssue[] = entries.flatMap(({ value: c, plugin }) =>
     c.requires
@@ -322,20 +347,20 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   // A power of two, so an index splits into its place by bits.
   const locShift = Math.max(0, Math.floor(Math.log2(pageBytes / 4 / LOC)));
   const locMask = 2 ** locShift - 1;
-  const loc = (index: number): [Uint32Array, number] => {
+  /** The location table's words an index is in, new ones if need be. */
+  const loc = (index: number): Uint32Array => {
     const page = index >>> locShift;
     while (locPages.length <= page) {
       const { index, buffer } = newPage(pageBytes, pageBytes);
       locations.push(index);
       locPages.push(new Uint32Array(buffer));
     }
-    return [locPages[page] as Uint32Array, (index & locMask) * LOC];
+    return locPages[page] as Uint32Array;
   };
   let indices = 0;
   /** Freed indices, reused first in, first out from `head`. */
   let free: number[] = [];
   let head = 0;
-  // Queries ask for rows by Entity all the time, so these read the location table without `loc`'s tuple.
   const locWords = (index: number): Uint32Array => locPages[index >>> locShift] as Uint32Array;
   const alive = (e: Entity): boolean => {
     if (!Number.isSafeInteger(e) || e < 0) return false;
@@ -375,10 +400,62 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       has: (c) => slots.has(c),
       chunks: [],
       changed: ++structure,
+      tracked: sorted.filter((i) => i.c.track),
+      inserting: new Map(),
+      removing: new Map(),
     };
     archetypes.push(archetype);
     byKey.set(key, archetype);
     return archetype;
+  };
+
+  const transition = (from: ArchetypeData, members: readonly Info[]): Transition => {
+    const to = archetypeOf(members);
+    const gained = to.infos.filter(({ c }) => !from.slots.has(c));
+    return {
+      to,
+      kept: from.infos.flatMap(({ c }, s) => {
+        const d = to.slots.get(c);
+        return d === undefined ? [] : [s, d];
+      }),
+      gainedSlots: gained.map(({ c }) => to.slots.get(c) as number),
+      gainedComponents: gained.map(({ c }) => c),
+      gainedTracked: gained.filter(({ c }) => c.track),
+    };
+  };
+  // These only ever make the Archetypes that are asked for, as their order is the iteration order.
+  const inserting = (from: ArchetypeData, c: AnyComponent): Transition => {
+    let found = from.inserting.get(c);
+    if (!found) {
+      found = transition(from, [...from.infos, ...withRequired([c])]);
+      from.inserting.set(c, found);
+    }
+    return found;
+  };
+  const removing = (from: ArchetypeData, c: AnyComponent): Transition => {
+    let found = from.removing.get(c);
+    if (!found) {
+      found = transition(
+        from,
+        from.infos.filter((i) => i.c !== c),
+      );
+      from.removing.set(c, found);
+    }
+    return found;
+  };
+  const spawnLists: SpawnList = { next: new Map() };
+  const spawnedWith = (inits: readonly (readonly [AnyComponent, unknown?])[]): ArchetypeData => {
+    let list = spawnLists;
+    for (const [c] of inits) {
+      let next = list.next.get(c);
+      if (!next) {
+        next = { next: new Map() };
+        list.next.set(c, next);
+      }
+      list = next;
+    }
+    list.archetype ??= archetypeOf(withRequired(inits.map(([c]) => c)));
+    return list.archetype;
   };
 
   const newChunk = (archetype: ArchetypeData): ChunkData => {
@@ -472,12 +549,24 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (objects) objects[row] = value;
     const column = chunk.columns[slot];
     if (!column || c.object) return;
-    const base = row * column.stride;
-    column.u32.fill(0, base, base + column.stride);
-    for (const [name, field] of Object.entries(c.fields)) {
-      const v = (value as Optional<Record<string, unknown>>)?.[name];
-      if (v !== undefined) field.write(column, base + (column.at[name] as number), v);
+    const { stride, u32 } = column;
+    const base = row * stride;
+    for (let i = base; i < base + stride; i++) u32[i] = 0;
+    if (value === undefined || value === null) return;
+    for (const [name, at, field] of (archetype.infos[slot] as Info).fields) {
+      const v = (value as Record<string, unknown>)[name];
+      if (v !== undefined) field.write(column, base + at, v);
     }
+  };
+  /** Gives one Component of a row just placed its default value. */
+  const clear = (chunk: ChunkData, row: number, slot: number): void => {
+    chunk.ticks[slot] = tick;
+    revision++;
+    const column = chunk.columns[slot];
+    if (!column) return;
+    const { stride, u32 } = column;
+    const base = row * stride;
+    for (let i = base; i < base + stride; i++) u32[i] = 0;
   };
 
   const read = ([archetype, chunk, row]: Row, c: AnyComponent): unknown => {
@@ -489,8 +578,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const column = chunk.columns[slot];
     if (!column || c.object) return value;
     const base = row * column.stride;
-    for (const [name, field] of Object.entries(c.fields)) {
-      value[name] = field.read(column, base + (column.at[name] as number));
+    for (const [name, at, field] of (archetype.infos[slot] as Info).fields) {
+      value[name] = field.read(column, base + at);
     }
     return value;
   };
@@ -519,27 +608,33 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     revision++;
     archetype.changed = ++structure;
     chunk.entities[row] = e;
-    const [words, at] = loc(e % INDEX);
-    words.set([archetype.id, chunk.id, row], at + 1);
+    const index = e >>> 0;
+    const words = loc(index);
+    const at = (index & locMask) * LOC;
+    words[at + 1] = archetype.id;
+    words[at + 2] = chunk.id;
+    words[at + 3] = row;
     return [archetype, chunk, row];
   };
 
-  /** Copies the Components both rows' Archetypes have. */
-  const copy = ([from, src, srcRow]: Row, [to, dst, dstRow]: Row): void => {
-    from.infos.forEach(({ c }, s) => {
-      const d = to.slots.get(c);
-      if (d === undefined) return;
-      dst.ticks[d] = tick;
-      const objects = src.held[s];
-      if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
-      const column = src.columns[s];
-      if (!column) return;
-      const n = column.stride;
-      (dst.columns[d] as Column).u32.set(
-        column.u32.subarray(srcRow * n, srcRow * n + n),
-        dstRow * n,
-      );
-    });
+  /** Copies one Component of a row. */
+  const copy = (
+    src: ChunkData,
+    srcRow: number,
+    s: number,
+    dst: ChunkData,
+    dstRow: number,
+    d: number,
+  ): void => {
+    dst.ticks[d] = tick;
+    const objects = src.held[s];
+    if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
+    const column = src.columns[s];
+    if (!column) return;
+    const n = column.stride;
+    const from = column.u32;
+    const to = (dst.columns[d] as Column).u32;
+    for (let i = 0; i < n; i++) to[dstRow * n + i] = from[srcRow * n + i] as number;
   };
 
   /** Fills the hole with the Archetype's last row, so every Chunk but the last stays full. */
@@ -550,11 +645,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     revision++;
     archetype.changed = ++structure;
     if (tail !== chunk || tailRow !== row) {
-      copy([archetype, tail, tailRow], hole);
+      for (let s = 0; s < archetype.infos.length; s++) copy(tail, tailRow, s, chunk, row, s);
       const moved = tail.entities[tailRow] as number;
       chunk.entities[row] = moved;
-      const [words, at] = loc(moved % INDEX);
-      words.set([chunk.id, row], at + 2);
+      const index = moved >>> 0;
+      const words = locWords(index);
+      const at = (index & locMask) * LOC;
+      words[at + 2] = chunk.id;
+      words[at + 3] = row;
     }
     for (const objects of tail.held) if (objects) objects[tailRow] = undefined;
     if (tail.length > 0) return;
@@ -564,9 +662,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (!free.get(archetype.bytes)?.push(tail.offset)) free.set(archetype.bytes, [tail.offset]);
   };
 
-  const move = (e: Entity, from: Row, to: ArchetypeData): Row => {
+  const move = (e: Entity, from: Row, { to, kept }: Transition): Row => {
     const row = place(to, e);
-    copy(from, row);
+    for (let i = 0; i < kept.length; i += 2) {
+      copy(from[1], from[2], kept[i] as number, row[1], row[2], kept[i + 1] as number);
+    }
     unplace(from);
     return row;
   };
@@ -657,9 +757,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
   };
 
-  /** Writes the Lifecycle Message for each tracked Component in `infos`. */
-  const lifecycle = (kind: typeof added, e: Entity, infos: Iterable<Info>): void => {
-    for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
+  /** Writes the Lifecycle Message for each Component in `tracked`. */
+  const lifecycle = (kind: typeof added, e: Entity, tracked: readonly Info[]): void => {
+    for (const { c } of tracked) messages.write(kind(c), { entity: e });
   };
 
   const hasChildren = (parent: Entity): boolean => {
@@ -686,20 +786,18 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   /** Sets one link word of the Entity index whose link is `link`. */
   const relink = (link: number, word: number, to: number): void => {
-    const [words, at] = loc(link - 1);
-    words[at + word] = to;
+    locWords(link - 1)[((link - 1) & locMask) * LOC + word] = to;
   };
   const parentOf = (e: Entity): Optional<Entity> => {
-    const row = locate(e);
-    return row[0].slots.has(ChildOf)
-      ? (read(row, ChildOf) as { parent: Entity }).parent
-      : undefined;
+    const [archetype, chunk, row] = locate(e);
+    const slot = archetype.slots.get(ChildOf);
+    if (slot === undefined) return undefined;
+    const column = chunk.columns[slot] as Column;
+    return ChildOf.fields.parent.read(column, row * column.stride + (column.at.parent as number));
   };
   /** One link word of the Entity index whose link is `link`. */
-  const linkOf = (link: number, word: number): number => {
-    const [words, at] = loc(link - 1);
-    return words[at + word] as number;
-  };
+  const linkOf = (link: number, word: number): number =>
+    locWords(link - 1)[((link - 1) & locMask) * LOC + word] as number;
   // The ends of the root list, as links. Only this thread has them: Systems read children alone.
   let firstRoot = 0;
   let lastRoot = 0;
@@ -707,7 +805,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const listOf = (e: Entity): Optional<number> => {
     const parent = parentOf(e);
     if (parent === undefined) return 0;
-    return alive(parent) ? (parent % INDEX) + 1 : undefined;
+    return alive(parent) ? (parent >>> 0) + 1 : undefined;
   };
   /** The FIRST or LAST end of a sibling list. */
   const endOf = (list: number, word: number): number =>
@@ -720,7 +818,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const detach = (e: Entity): void => {
     const list = listOf(e);
     if (list === undefined) return;
-    const [words, at] = loc(e % INDEX);
+    const index = e >>> 0;
+    const words = locWords(index);
+    const at = (index & locMask) * LOC;
     const prev = words[at + PREV] as number;
     const next = words[at + NEXT] as number;
     if (prev === 0) setEnd(list, FIRST, next);
@@ -732,7 +832,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   /** Links `e` into `list` just before the link `before`, or last for 0. */
   const link = (e: Entity, list: number, before: number): void => {
-    const me = (e % INDEX) + 1;
+    const me = (e >>> 0) + 1;
     const prev = before === 0 ? endOf(list, LAST) : linkOf(before, PREV);
     relink(me, PREV, prev);
     relink(me, NEXT, before);
@@ -753,12 +853,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   /** Frees one Entity's row and index, leaving its children alone. */
   const destroy = (e: Entity): void => {
     const row = locate(e);
-    lifecycle(removed, e, row[0].infos);
+    lifecycle(removed, e, row[0].tracked);
     world.observe?.("despawn", e, row[0].components);
     rename(e, read(row, SceneId) as Optional<string>, undefined);
     unplace(row);
-    const index = e % INDEX;
-    const [words, at] = loc(index);
+    const index = e >>> 0;
+    const words = locWords(index);
+    const at = (index & locMask) * LOC;
     const generation = (words[at] as number) + 1;
     words[at] = generation;
     words.fill(0, at + FIRST, at + LOC);
@@ -816,18 +917,18 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       return found;
     },
     spawn(...inits) {
-      const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));
+      const archetype = spawnedWith(inits);
       const index = head < free.length ? (free[head++] as number) : indices++;
       if (head > 1024 && head * 2 > free.length) {
         free = free.slice(head);
         head = 0;
       }
-      const [words, at] = loc(index);
-      const row = place(archetype, index + (words[at] as number) * INDEX);
-      for (const { c } of archetype.infos) write(row, c, undefined);
+      const generation = loc(index)[(index & locMask) * LOC] as number;
+      const e = index + generation * INDEX;
+      const row = place(archetype, e);
+      for (let slot = 0; slot < archetype.infos.length; slot++) clear(row[1], row[2], slot);
       for (const [c, value] of inits) write(row, c, value);
-      const e = row[1].entities[row[2]] as Entity;
-      lifecycle(added, e, archetype.infos);
+      lifecycle(added, e, archetype.tracked);
       world.observe?.("spawn", e, archetype.components);
       attach(e);
       return e;
@@ -853,18 +954,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       }
       let row = locate(e);
       const [from] = row;
-      const to = archetypeOf([...from.infos, ...withRequired([c])]);
-      const gained = to.infos.filter(({ c: g }) => !from.slots.has(g));
-      if (to !== from) row = move(e, row, to);
-      for (const { c: g } of gained) write(row, g, undefined);
+      const change = inserting(from, c);
+      if (change.to !== from) row = move(e, row, change);
+      for (const slot of change.gainedSlots) clear(row[1], row[2], slot);
       write(row, c, value);
-      lifecycle(added, e, gained);
-      if (gained.length > 0)
-        world.observe?.(
-          "insert",
-          e,
-          gained.map((g) => g.c),
-        );
+      lifecycle(added, e, change.gainedTracked);
+      if (change.gainedSlots.length > 0) world.observe?.("insert", e, change.gainedComponents);
       if (moves) attach(e);
     },
     remove(e: Entity, c: AnyComponent) {
@@ -873,8 +968,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (!archetype.slots.has(c)) return;
       if (c === ChildOf) detach(e);
       if (c === SceneId) rename(e, read(row, SceneId) as Optional<string>, undefined);
-      move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
-      lifecycle(removed, e, [infoOf(c)]);
+      move(e, row, removing(archetype, c));
+      if (c.track) lifecycle(removed, e, [infoOf(c)]);
       world.observe?.("remove", e, [c]);
       if (c === ChildOf) attach(e);
     },
@@ -888,15 +983,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
           `Entity ${before} is not a sibling of Entity ${e}, so it cannot go before it.`,
         );
       }
-      const to = before === undefined ? 0 : (before % INDEX) + 1;
-      if (list === undefined || linkOf((e % INDEX) + 1, NEXT) === to) return;
+      const to = before === undefined ? 0 : (before >>> 0) + 1;
+      if (list === undefined || linkOf((e >>> 0) + 1, NEXT) === to) return;
       detach(e);
       link(e, list, to);
       world.observe?.("reorder", e, [ChildOf]);
     },
     nextSibling(e: Entity) {
       locate(e);
-      const next = linkOf((e % INDEX) + 1, NEXT);
+      const next = linkOf((e >>> 0) + 1, NEXT);
       return next === 0 ? undefined : next - 1 + linkOf(next, 0) * INDEX;
     },
     roots() {
@@ -908,6 +1003,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
     despawn(e) {
       detach(e);
+      if (!hasChildren(e)) return destroy(e);
       // Breadth first: the Entity, its children, then theirs.
       const doomed = [e];
       for (let i = 0; i < doomed.length; i++) doomed.push(...children(doomed[i] as Entity));
