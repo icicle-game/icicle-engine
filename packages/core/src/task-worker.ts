@@ -174,7 +174,6 @@ function run(s: Served, m: RunMessage): void {
   let bytes = encoder.encode(text);
   if (bytes.length > RESULT_BYTES) {
     status = FAILED;
-    // shortcut: one task's Commands and Messages must fit the fixed result buffer; grow it on demand if Games outgrow it.
     bytes = encoder.encode(
       failed(
         `its slices recorded ${bytes.length} bytes, over the ${RESULT_BYTES} a Worker can return.`,
@@ -185,6 +184,8 @@ function run(s: Served, m: RunMessage): void {
   // A Worker that died during the task has already counted itself done.
   if (s.dead) return;
   const result = s.results[m.lane] as SharedArrayBuffer;
+  const size = RESULT_HEADER_BYTES + bytes.length;
+  if (size > result.byteLength) result.grow(Math.min(size * 2, result.maxByteLength));
   const head = new Int32Array(result, 0, 2);
   head[1] = bytes.length;
   new Uint8Array(result, RESULT_HEADER_BYTES, bytes.length).set(bytes);

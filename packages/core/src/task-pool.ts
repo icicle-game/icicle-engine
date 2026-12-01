@@ -83,8 +83,10 @@ interface TaskFailure {
 
 /** Result header: status word, length word, then two Float64 timestamps when profiling. */
 export const RESULT_HEADER_BYTES = 24;
-/** Bytes available for the encoded Slice results. */
-export const RESULT_BYTES: number = 4 * 2 ** 20;
+/** Bytes the encoded Slice results may grow to; a result buffer reserves that much address space, not memory. */
+export const RESULT_BYTES: number = 2 ** 28;
+/** Bytes a result buffer starts with for them. */
+const FIRST_RESULT_BYTES = 2 ** 16;
 export const OK = 1;
 export const FAILED = 2;
 /** Bytes of each Worker's death buffer, after its length word. */
@@ -204,7 +206,10 @@ export function createTaskPool(
   const workers = Array.from({ length: size }, (_, i) => {
     const results = Array.from(
       { length: LANES },
-      () => new SharedArrayBuffer(RESULT_HEADER_BYTES + RESULT_BYTES),
+      () =>
+        new SharedArrayBuffer(RESULT_HEADER_BYTES + FIRST_RESULT_BYTES, {
+          maxByteLength: RESULT_HEADER_BYTES + RESULT_BYTES,
+        }),
     );
     const death = new SharedArrayBuffer(4 + DEATH_BYTES);
     const worker = spawn({ control: control.buffer, death });
