@@ -1,14 +1,10 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { copyProjectTemplate, listProjectTemplates } from "./index.ts";
 
-async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-template-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = () => mkdtemp(join(tmpdir(), "icicle-node-io-template-"));
 
 test("listProjectTemplates returns sorted subdirectory names and empty array for missing directory", async () => {
   const base = await tempDir();

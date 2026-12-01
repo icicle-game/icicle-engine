@@ -11,11 +11,7 @@ vi.mock("node:fs", async (original) => {
   return { ...real, watch: vi.fn(real.watch) };
 });
 
-async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-user-config-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = () => mkdtemp(join(tmpdir(), "icicle-node-io-user-config-"));
 
 test("userConfigDir is ICICLE_CONFIG_DIR, else the OS user config directory's icicle folder", () => {
   expect(userConfigDir({ ICICLE_CONFIG_DIR: "/cfg" }, "linux", "/home/u")).toBe("/cfg");

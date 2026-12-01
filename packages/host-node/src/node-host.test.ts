@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -53,7 +53,6 @@ test("the Node Host keeps the Import Cache in .icicle/cache under its root, so a
   ]);
   expect(await load()).toEqual(["AB", true]);
   expect(runs).toBe(1);
-  await rm(dir, { recursive: true });
 });
 
 test("the Node Host is named node", () => {
@@ -66,7 +65,6 @@ test("the Node Host writes an image as a PNG file, making the directories on its
   const path = join(dir, "out", "shot.png");
   await nodeHost().writeImage?.(path, image);
   expect(decodePng(await readFile(path))).toEqual(image);
-  await rm(dir, { recursive: true });
 });
 
 test("an image rewritten while it is read is always read whole", async () => {
@@ -79,5 +77,4 @@ test("an image rewritten while it is read is always read whole", async () => {
   const reads = Array.from({ length: 200 }, async () => decodePng(await readFile(path)));
   const [, read] = await Promise.all([Promise.all(writes), Promise.all(reads)]);
   for (const r of read) expect(r).toEqual(image);
-  await rm(dir, { recursive: true });
 });

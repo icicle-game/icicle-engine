@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -78,9 +78,8 @@ test("--http names a port of this machine; alone it is the default one, which ed
 test("the Editor's appearance flags work with and without a window, a UI scale up to 2", async () => {
   vi.stubEnv("ICICLE_CONFIG_DIR", await mkdtemp(join(tmpdir(), "icicle-launch-")));
   const config = process.env.ICICLE_CONFIG_DIR as string;
-  onTestFinished(async () => {
+  onTestFinished(() => {
     vi.unstubAllEnvs();
-    await rm(config, { recursive: true });
   });
   await mkdir(join(config, "editor", "themes"), { recursive: true });
   await writeFile(join(config, "editor", "themes", "fjord.toml"), 'extends = "basalt"\n');

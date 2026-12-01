@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,7 +19,7 @@ import {
   Update,
 } from "@icicle-engine/core";
 import type { AppHost } from "@icicle-engine/host-node";
-import { afterEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { createDesktopAppHost, type DesktopAppHost, runDesktopApp } from "./desktop-driver.ts";
 import { fakeAddon, pointer } from "./fake-addon.fixture.ts";
 
@@ -394,7 +394,6 @@ test("--frames N with --dt d advances the Game by N times d, however big d is", 
 
 test("every field of the launch description reaches the Apps, the Executor and Task Pool Workers too", async () => {
   const root = await mkdtemp(join(tmpdir(), "icicle-desktop-"));
-  onTestFinished(() => rm(root, { recursive: true }));
   await writeFile(join(root, "game.ts"), 'export default { name: "game", build() {} };\n');
   await writeFile(
     join(root, "a.scene"),

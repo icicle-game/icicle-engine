@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -29,7 +29,6 @@ async function shoot(width: number, height: number, params: { inline?: "preview"
   });
   const file = decodePng(await readFile(join(root, "shot.png")));
   await app.dispose();
-  await rm(root, { recursive: true });
   return { shot, file };
 }
 

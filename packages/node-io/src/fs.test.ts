@@ -2,14 +2,10 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { assetIdScanner, isWriteTemp, projectEditorFile, rootFs, writeWhole } from "./index.ts";
 
-async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-fs-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = () => mkdtemp(join(tmpdir(), "icicle-node-io-fs-"));
 
 test("writeWhole creates missing parent directories and writes atomically under concurrency", async () => {
   const dir = await tempDir();

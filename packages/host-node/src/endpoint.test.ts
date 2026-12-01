@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -71,7 +71,6 @@ async function fakeRelay(
 
 async function projectDir(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "icicle-connect-http-"));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   await writeFile(
     join(root, "project.icicle"),

@@ -31,6 +31,7 @@ Test layers, chosen by file suffix:
 - `*.test.ts`: unit, Node, no GPU.
 - `*.gpu.test.ts`: gpu-node, Node + Dawn. `navigator.gpu` is preinstalled and is lavapipe; `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers`.
 - Unit and gpu-node tests run with `ICICLE_CHECK_BOUNDARIES` set: an Editor Panel whose reused Build Boundary differs from what it would build now throws `Build Boundary "panel:..." is stale at ...`; what it names changed without that Panel's `rebuild`.
+- `os.tmpdir()` in a unit or gpu-node test file is the file's own directory, removed after its last hook, so a test removes nothing it makes there. It is inside the run's own, removed when the run ends; a run that leaves an `icicle-*` in it, such as from a browser command that does not remove what it makes, fails with `The test run left temporary directories behind: ...`.
 - `*.browser.test.ts`: browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
 
 A new package needs a row in the allowed-edge table in `test/package-graph.test.ts`, a `tsconfig.json` whose `references` match its `@icicle-engine/*` dependencies, and an entry in the root `tsconfig.json`.

@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const hooks = join(root, "packages/host-node/src/engine-hooks.ts");
@@ -14,9 +14,6 @@ const gpu = process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-template-"));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 /** The Run Result of `icicle run` on the Bundled Engine through the resolve hooks, as the Editor runs it. */

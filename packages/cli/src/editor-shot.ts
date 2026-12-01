@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -798,7 +798,17 @@ export async function editorShot(
   checkStates(names);
   // The Host's root holds the Import Cache and Editor preferences: a scratch one keeps the Project
   // untouched and the shots free of local preferences.
-  const root = await mkdtemp(join(tmpdir(), "icicle-editor-shot-"));
+  const remove = () => {
+    process.off("SIGINT", end).off("SIGTERM", end);
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+  };
+  const end = (signal: NodeJS.Signals) => {
+    remove();
+    process.kill(process.pid, signal);
+  };
+  // Before there is a directory: no signal comes between the two without removing it.
+  process.on("SIGINT", end).on("SIGTERM", end);
+  const root = mkdtempSync(join(tmpdir(), "icicle-editor-shot-"));
   const common = {
     project,
     out: values.out,
@@ -816,7 +826,7 @@ export async function editorShot(
     adapter,
     root,
     ...(preferences && { preferences }),
-  }).finally(() => rm(root, { recursive: true, force: true }));
+  }).finally(remove);
   io.stdout.write(`${JSON.stringify({ ok: true, shots })}\n`);
   return 0;
 }

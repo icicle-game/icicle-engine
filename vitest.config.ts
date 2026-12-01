@@ -80,6 +80,7 @@ const checkBoundaries = { ICICLE_CHECK_BOUNDARIES: "1" };
 
 const config: ViteUserConfig = defineConfig({
   test: {
+    globalSetup: ["test/setup/temp-root.ts"],
     projects: [
       {
         test: {
@@ -91,6 +92,7 @@ const config: ViteUserConfig = defineConfig({
             "test/**/*.test.ts",
           ],
           exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts"],
+          setupFiles: ["test/setup/temp-dir.ts"],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
           testTimeout: 30_000,
@@ -105,7 +107,7 @@ const config: ViteUserConfig = defineConfig({
           // A native Dawn crash takes down one child process, not the runner.
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
-          setupFiles: ["test/setup/gpu-node.ts"],
+          setupFiles: ["test/setup/temp-dir.ts", "test/setup/gpu-node.ts"],
           // The first requestAdapter on a cold CI runner spends seconds initializing lavapipe.
           testTimeout: 30_000,
         },

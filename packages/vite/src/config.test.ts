@@ -35,7 +35,6 @@ test.each([
   await resolveConfig(config, "serve");
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/project\.icicle" is not valid/));
   warn.mockRestore();
-  await rm(project, { recursive: true });
 });
 
 test("a build finds the Game by its Asset Id and tells in its Asset Manifest which chunk it is", async () => {
@@ -78,7 +77,6 @@ test("a build finds the Game by its Asset Id and tells in its Asset Manifest whi
   const seen = { gaama1aaaa: "src/app/main.ts" };
   await writeFile(join(project, ".icicle/cache/asset-ids.json"), JSON.stringify(seen));
   await build(config);
-  await rm(project, { recursive: true });
 });
 
 test.each([
@@ -109,7 +107,6 @@ test.each([
   expect(code.join("")).toContain("icicle.importers");
   const wasm = built.flatMap((f) => /(icicle-import|own)-[^/]*\.wasm$/.exec(f)?.[1] ?? []).sort();
   expect(wasm).toEqual(isProject ? ["own"] : ["icicle-import", "own"]);
-  await rm(project, { recursive: true });
 });
 
 test("a cacheDir the config gives stays as it is", async () => {
@@ -125,34 +122,30 @@ test("every example's tsconfig.json transforms cleanly under Vite when copied ou
   const examplesDir = fileURLToPath(new URL("../../../examples", import.meta.url));
   const entries = await readdir(examplesDir, { withFileTypes: true });
   const temp = await mkdtemp(join(tmpdir(), "icicle-example-tsconfig-"));
-  try {
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const src = join(examplesDir, entry.name);
-      const dest = join(temp, entry.name);
-      await cp(join(src, "tsconfig.json"), join(dest, "tsconfig.json"));
-      const json = JSON.parse(await readFile(join(dest, "tsconfig.json"), "utf8")) as {
-        extends?: string;
-        references?: unknown[];
-      };
-      expect(json.extends, entry.name).toBeUndefined();
-      expect(json.references, entry.name).toBeUndefined();
-      await mkdir(join(dest, "src"), { recursive: true });
-      await writeFile(join(dest, "src", "check.ts"), "export const ok: number = 1;\n");
-      const server = await createServer({
-        root: dest,
-        configFile: false,
-        logLevel: "silent",
-        plugins: [icicle()],
-      });
-      try {
-        const result = await server.transformRequest("/src/check.ts");
-        expect(result?.code, entry.name).toContain("export const ok = 1");
-      } finally {
-        await server.close();
-      }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const src = join(examplesDir, entry.name);
+    const dest = join(temp, entry.name);
+    await cp(join(src, "tsconfig.json"), join(dest, "tsconfig.json"));
+    const json = JSON.parse(await readFile(join(dest, "tsconfig.json"), "utf8")) as {
+      extends?: string;
+      references?: unknown[];
+    };
+    expect(json.extends, entry.name).toBeUndefined();
+    expect(json.references, entry.name).toBeUndefined();
+    await mkdir(join(dest, "src"), { recursive: true });
+    await writeFile(join(dest, "src", "check.ts"), "export const ok: number = 1;\n");
+    const server = await createServer({
+      root: dest,
+      configFile: false,
+      logLevel: "silent",
+      plugins: [icicle()],
+    });
+    try {
+      const result = await server.transformRequest("/src/check.ts");
+      expect(result?.code, entry.name).toContain("export const ok = 1");
+    } finally {
+      await server.close();
     }
-  } finally {
-    await rm(temp, { recursive: true, force: true });
   }
 });

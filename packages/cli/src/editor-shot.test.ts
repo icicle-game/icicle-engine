@@ -1,15 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { shotFiles } from "./editor-shot.ts";
 
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-shot-files-"));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 test("a shot reads which Hierarchy rows the Project keeps open, and writes the Project nothing", async () => {

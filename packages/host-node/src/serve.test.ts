@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -229,7 +229,6 @@ test("serve answers the Host Methods host.apps and host.project for its one App"
 /** A Project directory whose Game adds nothing. */
 async function project(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "icicle-serve-"));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
   const manifest =
     'format = "icicle.project@2"\ngame = "icicle.script:game.js"\nassets = "assets"\ncode = "src"\n';

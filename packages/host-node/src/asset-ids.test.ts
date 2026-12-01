@@ -22,7 +22,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await host?.close();
   host = undefined;
-  await rm(dir, { recursive: true, force: true });
 });
 
 /** Writes these files under the Project, whose Game imports `.pair` files. */

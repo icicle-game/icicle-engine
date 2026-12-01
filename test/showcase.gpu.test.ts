@@ -3,7 +3,7 @@
  * only through the `icicle` CLI and the Inspection Protocol, each call a separate process.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,6 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   serving?.kill();
-  await rm(dir, { recursive: true, force: true });
 });
 
 test("1. icicle schema describes the showcase's Components and Scene without a GPU", async () => {

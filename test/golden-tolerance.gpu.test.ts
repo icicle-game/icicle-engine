@@ -1,12 +1,12 @@
 /** The default Golden Image tolerance on a real scene: it catches a small change to the lighting. */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { definePlugin } from "@icicle-engine/core";
 import { compareImages, decodePng, loadGame, runHeadless } from "@icicle-engine/host-node";
 import { type Lighting, SceneLighting } from "@icicle-engine/render";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 
 const project = fileURLToPath(new URL("../examples/showcase/", import.meta.url));
 type Rgb = [number, number, number];
@@ -15,9 +15,6 @@ const sun: Rgb = [2.6, 2.5, 2.3];
 let out: string;
 beforeAll(async () => {
   out = await mkdtemp(join(tmpdir(), "icicle-tolerance-"));
-});
-afterAll(async () => {
-  await rm(out, { recursive: true, force: true });
 });
 
 /** The showcase's first frame, as its `start` Golden Image shows it, under a sun of `sunColor`. */

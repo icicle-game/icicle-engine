@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -207,7 +207,6 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       else process.env.ICICLE_FSR3_SO = prevSo;
       if (prevSha === undefined) delete process.env.ICICLE_FSR3_SHA256;
       else process.env.ICICLE_FSR3_SHA256 = prevSha;
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 

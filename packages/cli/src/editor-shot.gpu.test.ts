@@ -1,21 +1,19 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { decodePng, type RgbaImage } from "@icicle-engine/host-node";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 
 const adapter = process.env.ICICLE_GPU === "hardware" ? "hardware" : "software";
 
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-editor-shot-"));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 // In a process of its own, as people run it: Node loads the Project's Game as it ships.
@@ -209,3 +207,21 @@ test("editor-shot prototype poses the prototype's default shot: the last Entity 
   const selected = await png(join(dir, "glacier-selected.png"));
   expect(changed(selected, await png(join(dir, "glacier-prototype.png")))).toBeGreaterThan(0.01);
 });
+
+test.each(["SIGINT", "SIGTERM"] as const)(
+  "editor-shot ended by %s leaves nothing in the temporary directory",
+  async (signal) => {
+    const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+    const args = [bin, "editor-shot", "--demo", "--out", join(dir, "out"), "--adapter", adapter];
+    const child = spawn(process.execPath, args, {
+      env: { ...process.env, TMPDIR: dir },
+      stdio: "ignore",
+    });
+    const ended = once(child, "exit");
+    const roots = async () => (await readdir(dir)).filter((name) => name.startsWith("icicle-"));
+    await expect.poll(roots, { timeout: 30_000 }).toHaveLength(1);
+    child.kill(signal);
+    expect(await ended).toEqual([null, signal]);
+    expect(await roots()).toEqual([]);
+  },
+);

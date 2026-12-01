@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,21 +9,17 @@ import { expect, test } from "vitest";
 /** The dependencies a cold dev server for `root` pre-bundles before any page asks for a module. */
 async function prebundled(root: string): Promise<string[]> {
   const cacheDir = await mkdtemp(join(tmpdir(), "icicle-deps-"));
-  try {
-    const config = await resolveConfig(
-      {
-        root,
-        configFile: false,
-        logLevel: "silent",
-        cacheDir,
-        plugins: [icicle()],
-      },
-      "serve",
-    );
-    return Object.keys((await optimizeDeps(config, true)).optimized);
-  } finally {
-    await rm(cacheDir, { recursive: true, force: true });
-  }
+  const config = await resolveConfig(
+    {
+      root,
+      configFile: false,
+      logLevel: "silent",
+      cacheDir,
+      plugins: [icicle()],
+    },
+    "serve",
+  );
+  return Object.keys((await optimizeDeps(config, true)).optimized);
 }
 
 const dirOf = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
@@ -46,16 +42,12 @@ test("a cold dev server pre-bundles what the Project Manifest's Game imports whe
 }, async () => {
   // Like a Project the Editor opens: its page comes from elsewhere.
   const root = await mkdtemp(join(tmpdir(), "icicle-project-"));
-  try {
-    const game = relative(join(root, "src"), join(dirOf("project-page"), "src/game-drift.ts"));
-    await mkdir(join(root, "src"));
-    await writeFile(join(root, "src/game.ts"), `export { default } from "${game}";\n`);
-    await writeFile(
-      join(root, "project.icicle"),
-      'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
-    );
-    expect(await prebundled(root)).toContain("wesl");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  const game = relative(join(root, "src"), join(dirOf("project-page"), "src/game-drift.ts"));
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src/game.ts"), `export { default } from "${game}";\n`);
+  await writeFile(
+    join(root, "project.icicle"),
+    'format = "icicle.project@2"\ngame = "icicle.script:src/game.ts"\nassets = "assets"\ncode = "src"\n',
+  );
+  expect(await prebundled(root)).toContain("wesl");
 });

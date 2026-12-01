@@ -45,7 +45,6 @@ async function serve(options?: IcicleOptions) {
 afterEach(async () => {
   await server?.close();
   server = undefined;
-  await rm(dir, { recursive: true, force: true });
 });
 
 interface Custom {

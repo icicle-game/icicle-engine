@@ -2,14 +2,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endpointFile, IcicleError } from "@icicle-engine/core";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { createEndpointFile, endpointUrl } from "./index.ts";
 
-async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-node-io-endpoint-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = () => mkdtemp(join(tmpdir(), "icicle-node-io-endpoint-"));
 
 test("createEndpointFile writes serialized atomic updates and removes its own file on close", async () => {
   const root = await tempDir();

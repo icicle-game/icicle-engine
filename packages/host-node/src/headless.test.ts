@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,7 @@ import {
   u32,
   write,
 } from "@icicle-engine/core";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { diffRuns, type RunOptions, runHeadless } from "./headless.ts";
 import { encodePng } from "./png.ts";
 
@@ -64,9 +64,6 @@ const run = (options: Partial<RunOptions>) =>
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-headless-"));
   lines = [];
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 // Two runs, one with Task Pool Workers that each load the Game: about 1.6 s of CPU time.

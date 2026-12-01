@@ -25,7 +25,6 @@ test("an agent switches the Editor's Theme with editor.run_command: editor.state
   timeout: 120_000,
 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "icicle-editor-theme-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const appHost = await createAppHost({
     game: fileURLToPath(new URL("./test/game-transforms.ts", import.meta.url)),
     mode: "edit",

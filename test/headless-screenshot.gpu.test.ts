@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePng, runHeadless } from "@icicle-engine/host-node";
@@ -41,7 +41,6 @@ test("a Headless run's shots are render.screenshot PNGs on disk, compared with G
 
   await copyFile(join(dir, "out", "end.png"), join(golden, "end.png"));
   expect(await run()).toMatchObject({ exitCode: 0, shots: [{ golden: { status: "match" } }] });
-  await rm(dir, { recursive: true });
 });
 
 test("a Headless run renders the default render Plugins' forward+ and 2D Views, as the Browser Host does", async () => {
@@ -55,5 +54,4 @@ test("a Headless run renders the default render Plugins' forward+ and 2D Views, 
     log: { write() {} },
   });
   expect(result).toMatchObject({ shots: [{ name: "scene", likelyBlank: false }] });
-  await rm(dir, { recursive: true });
 });

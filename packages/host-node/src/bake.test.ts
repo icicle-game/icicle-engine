@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { importSettingsSuffix, projectText, runScriptText } from "@icicle-engine/core";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { bake } from "./bake.ts";
 import { projectInputs, runHeadless } from "./headless.ts";
 import { imports } from "./test/game-pair.ts";
@@ -15,9 +15,6 @@ let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-bake-"));
   imports.count = 0;
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 const SCENE = "scene1aaaa";

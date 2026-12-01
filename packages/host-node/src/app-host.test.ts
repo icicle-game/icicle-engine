@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -101,7 +101,6 @@ test("host.create_app with sceneFrom starts from another App's World, saved in m
 
 test("host.create_app fails at scene for a Project path that names no file, or no Scene", async () => {
   const root = await mkdtemp(join(tmpdir(), "icicle-"));
-  onTestFinished(() => rm(root, { recursive: true }));
   await writeFile(join(root, "bad.scene"), "= 1");
   await writeFile(
     join(root, "lamp.scene"),
@@ -226,12 +225,8 @@ test("each frame Steps the Game Apps first and the Editor App last, whatever ord
   expect(order).toEqual(["game", "game", "studio"]);
 });
 
-/** A new directory, removed after the test. */
-async function directory(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-app-host-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+/** A new directory. */
+const directory = () => mkdtemp(join(tmpdir(), "icicle-app-host-"));
 
 /** A Project whose Game is a plain module, in a new directory. */
 async function projectDir(

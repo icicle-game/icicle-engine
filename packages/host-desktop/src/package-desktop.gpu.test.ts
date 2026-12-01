@@ -5,16 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { packageDesktop } from "./package-desktop.ts";
 
 const template = fileURLToPath(new URL("../../../templates/3d", import.meta.url));
 
-async function scratch(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "icicle-package-desktop-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const scratch = () => mkdtemp(join(tmpdir(), "icicle-package-desktop-"));
 
 test("a packaged Project renders, without the repository, an installed Node or the folder it was packaged into", async () => {
   const dir = await scratch();

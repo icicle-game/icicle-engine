@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 
 const here = (file: string) => new URL(file, import.meta.url).href;
 
@@ -95,7 +95,6 @@ test.each(["single", "parallel"])(
   "on the %s Executor a rebuild reloads every module of the Project, each change of which the Host counts, and keeps each package's one instance",
   async (executor) => {
     const root = await mkdtemp(join(tmpdir(), "icicle-revision-"));
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
     for (const [file, text] of Object.entries(files)) {
       await mkdir(dirname(join(root, file)), { recursive: true });
       await writeFile(join(root, file), text);

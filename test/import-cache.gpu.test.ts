@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,5 +51,4 @@ test("a second icicle run of the showcase loads its imports from the Import Cach
   expect(second.out.expects).toEqual([{ index: 0, ok: true }]);
   expect(second.out.worldHash).toBe(first.out.worldHash);
   expect(await records()).toEqual(before);
-  await rm(dir, { recursive: true });
 }, 60_000);
