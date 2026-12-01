@@ -352,6 +352,7 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
       onPointerLeave: () => view.hover(undefined),
       style: {
         height: ROW,
+        flexShrink: 0,
         margin: [0, -8],
         padding: [0, 8],
         gap: 12,
@@ -417,11 +418,25 @@ export function startScreen(ctx: BuildContext, view: StartScreenView): UiNode {
   };
   const recents: UiNode = {
     key: "recent",
-    style: { flexDirection: "column", width: RECENT_WIDTH, flexShrink: 0 },
+    style: {
+      flexDirection: "column",
+      // With the rows' margins, which it would cut off.
+      width: RECENT_WIDTH + 16,
+      margin: [-RING, -8],
+      padding: [RING, 8],
+      flexShrink: 0,
+      overflow: "scroll",
+      scrollAxis: "y",
+    },
     children: [
       {
         key: "title",
-        style: { flexDirection: "row", alignItems: "center", margin: [0, 0, 12, 0] },
+        style: {
+          flexDirection: "row",
+          alignItems: "center",
+          margin: [0, 0, 12, 0],
+          flexShrink: 0,
+        },
         children: [heading("heading", msg.start.recentProjects, { flexGrow: 1 }), openLink],
       },
       ...(view.recent.length > 0

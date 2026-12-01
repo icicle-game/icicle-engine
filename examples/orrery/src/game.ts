@@ -361,6 +361,8 @@ const grow = defineSystem({
   on: First,
   after: [keys],
   edit: "skip",
+  // It may spawn more than a Task Pool Worker can hand back.
+  pinned: true,
   params: {
     orreries: query([read(Orrery)]),
     parts: query([read(Parts)]),

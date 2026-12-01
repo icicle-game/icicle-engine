@@ -269,6 +269,30 @@ describe("scroll containers", () => {
     tree.scrollIntoView("root/list/row20", "center");
     expect(tree.scrollPosition("root/list")).toEqual([0, 385]);
   });
+
+  test("scrollIntoView brings a row taller than the list to its start", () => {
+    const tree = listTree({ children: [...rows(1), { key: "tall", style: { height: 200 } }] });
+    tree.layout();
+    tree.scrollIntoView("root/list/tall");
+    expect(tree.scrollPosition("root/list")).toEqual([0, 20]);
+    tree.layout();
+    tree.scrollIntoView("root/list/tall");
+    expect(tree.scrollPosition("root/list")).toEqual([0, 20]);
+  });
+
+  test("Tab brings what it focuses into view", () => {
+    const tree = listTree({ children: rows(10).map((r) => ({ ...r, focusable: true })) });
+    tree.layout();
+    const surface = new UiSurface(tree);
+    for (let i = 0; i < 4; i++) {
+      surface.dispatch({
+        ...{ kind: "key", window: "main", phase: "down", code: "Tab", key: "Tab" },
+        ...{ repeat: false, modifiers: 0 },
+      });
+      tree.layout();
+    }
+    expect(tree.scrollPosition("root/list")).toEqual([0, 30]);
+  });
 });
 
 const textEngine = await loadTextEngine();

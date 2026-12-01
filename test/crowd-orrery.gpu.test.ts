@@ -10,13 +10,17 @@ import {
   createApp,
   createHostInputQueue,
   createInspectionClient,
+  type Entity,
   InspectionPlugin,
+  importPlugin,
   type Nullable,
   query,
   read,
   serveInspection,
+  Transform,
   type World,
 } from "@icicle-engine/core";
+import { nodeHost } from "@icicle-engine/host-node";
 import { expect, test } from "vitest";
 import crowd, { Agent, Crowd } from "../examples/crowd/src/game.ts";
 import orrery, { Orrery, Turn } from "../examples/orrery/src/game.ts";
@@ -138,6 +142,16 @@ test("crowd: no two characters stand in one spot while they wander", async () =>
   expect(nearest.filter((d) => d < 0.35)).toEqual([]);
 });
 
+test("crowd: a character spawned where it is going walks on", async () => {
+  let e: Entity = 0;
+  const { app, steps } = await played(crowd, (world) => {
+    e = world.spawn([Crowd, { count: 10 }], [Agent, { index: 5 }], [Transform]);
+  });
+  steps(30);
+  const at = app.world.get(e, Agent)?.at;
+  expect(Math.hypot(...(at ?? [NaN]))).toBeGreaterThan(0.1);
+});
+
 test("orrery: Up and Down add and remove planets with all they carry, and the screen tells how many nodes turn", async () => {
   const { steps, press, count, texts } = await played(
     orrery,
@@ -167,4 +181,20 @@ test("orrery: with the eight planets of its Scene more than ten thousand nodes t
   );
   steps(2);
   expect(count(Turn)).toBeGreaterThan(10_000);
+});
+
+test("orrery: all the planets it may have come in one Step on a Task Pool", async () => {
+  const module = new URL("../examples/orrery/src/game.ts", import.meta.url).href;
+  const plugins = [await importPlugin({ module, export: "default" })];
+  const app = createApp({ plugins, host: nodeHost(), executor: "parallel", workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([Orrery, { planets: 14 }]);
+    app.step(1 / 60);
+    let nodes = 0;
+    app.world.query(query([read(Turn)])).forEach(() => void nodes++);
+    expect(nodes).toBeGreaterThan(20_000);
+  } finally {
+    await app.dispose();
+  }
 });

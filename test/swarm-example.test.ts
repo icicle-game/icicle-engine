@@ -3,11 +3,13 @@ import {
   createApp,
   createHostInputQueue,
   type HostInputEvent,
+  importPlugin,
   query,
   read,
   ScreenMessages,
   Transform,
 } from "@icicle-engine/core";
+import { nodeHost } from "@icicle-engine/host-node";
 import { RenderViews } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import swarm, { Creature, School } from "../examples/swarm/src/game.ts";
@@ -125,4 +127,26 @@ test("Up and Down change how many creatures there are, and the screen says so wi
   input.push(key("ArrowDown"), key("ArrowDown"), key("ArrowDown"), key("ArrowDown"));
   step(2);
   expect(crowd(app, 0, 0).count).toBe(1000);
+});
+
+test("the most creatures there may be come in one Step on a Task Pool", async () => {
+  const module = new URL("../examples/swarm/src/game.ts", import.meta.url).href;
+  const plugins = [await importPlugin({ module, export: "default" })];
+  const app = createApp({ plugins, host: nodeHost(), executor: "parallel", workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([School, { count: 50_000 }]);
+    app.step(1 / 60);
+    expect(crowd(app, 0, 0).count).toBe(50_000);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("creatures swim on when their School is gone", async () => {
+  const { app, step } = await start(1000);
+  step(2);
+  app.world.query(query([read(School)])).forEach((_, e) => void app.world.despawn(e));
+  step(2);
+  expect(crowd(app, 0, 0).distance).toBeLessThan(20);
 });

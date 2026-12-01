@@ -1375,7 +1375,9 @@ export class UiSurface {
       }
       next = (next + stops.length) % stops.length;
     }
-    this.#setFocus(stops[next] as LaidOutUiNode, "keyboard");
+    const stop = stops[next] as LaidOutUiNode;
+    this.#setFocus(stop, "keyboard");
+    this.tree.scrollIntoView(stop.id, "nearest");
     return true;
   }
 

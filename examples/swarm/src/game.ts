@@ -188,6 +188,8 @@ function trait(index: number, salt: number): number {
 const populate = defineSystem({
   id: "swarm.populate",
   on: Update,
+  // It may spawn more than a Task Pool Worker can hand back.
+  pinned: true,
   params: {
     schools: query([read(School)]),
     creatures: query([read(Creature)]),
@@ -342,10 +344,10 @@ const swim = defineSystem({
     const now = time.elapsed;
     const [lureX, lureY] = call.at;
     const scatters = call.state === "scatter";
-    let [reachX, reachY, count] = [17, 9.2, 0];
+    let [reachX, reachY, count] = [17, 9.2, 1];
     schools.forEach((school) => {
       [reachX, reachY] = school.reach;
-      count = school.count;
+      count = Math.max(school.count, 1);
     });
     /** Creatures a cell holds where the school is as dense as it likes to be. */
     const crowd = (count / ((4 * reachX * reachY) / CELL ** 2)) * 3.4;

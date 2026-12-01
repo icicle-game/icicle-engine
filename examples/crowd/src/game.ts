@@ -315,7 +315,7 @@ const wander = defineSystem({
     for (const [i, a] of all.entries()) {
       a.left -= dt;
       const [dx, dz] = [a.goal[0] - a.at[0], a.goal[1] - a.at[1]];
-      const far = Math.hypot(dx, dz);
+      const far = Math.hypot(dx, dz) || 1e-3;
       if (a.act === "enter" && far < 0.4) {
         a.act = "dance";
         a.left = 8 + 12 * random(a);

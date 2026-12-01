@@ -85,6 +85,37 @@ test("in a window too short for them the templates scroll, above a form that sho
   expect((await find("button", "Create")).rect).toEqual(create);
 });
 
+test("Tab brings a template that scrolled away into view", async () => {
+  const { find, frames, tree, key } = await projectsEditor();
+  tree.setViewport(960, 540);
+  await frames();
+  const last = async () => find("button", "Physics Pile");
+  for (let i = 0; i < 40 && !(await last()).states?.includes("focused"); i++) await key("Tab");
+  await frames(30);
+  const { states, rect } = await last();
+  expect(states).toContain("focused");
+  expect(rect.y + rect.height).toBeLessThanOrEqual((await find("textbox", "Name")).rect.y);
+});
+
+test("in a window too short for them the recent Projects keep their height and scroll", async () => {
+  const projects = Array.from({ length: 12 }, (_, i) => ({
+    path: `/work/p${i}`,
+    opened: hoursAgo(i + 1),
+  }));
+  const { find, frames, tree } = await projectsEditor({}, {}, { recent: { projects } });
+  const tall = (await find("button", "p0")).rect;
+  tree.setViewport(960, 540);
+  await frames();
+  const short = (await find("button", "p0")).rect;
+  expect([short.width, short.height]).toEqual([tall.width, 40]);
+  const last = await find("button", "p11");
+  tree.scrollIntoView(last.id);
+  await frames(30);
+  const shown = (await find("button", "p11")).rect;
+  expect(shown.height).toBe(40);
+  expect(shown.y + shown.height).toBeLessThanOrEqual(540 - size.island.gap);
+});
+
 test("the Start Screen's columns are 880 wide in all, centered, 96 below the header", async () => {
   const { find } = await projectsEditor();
   const card = (await find("button", "3D")).rect;

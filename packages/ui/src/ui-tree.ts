@@ -1529,7 +1529,8 @@ export class UiTree {
     const along = (offset: number, size: number, view: number): number => {
       if (align === "center") return offset + size / 2 - view / 2;
       if (offset < 0) return offset;
-      return Math.max(0, offset + size - view);
+      // One longer than the view starts with it.
+      return Math.max(0, Math.min(offset, offset + size - view));
     };
     this.scrollTo(
       box.id,
