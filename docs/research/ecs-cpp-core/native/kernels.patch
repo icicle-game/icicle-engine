@@ -1,0 +1,37 @@
+diff --git a/packages/core/src/kernels.ts b/packages/core/src/kernels.ts
+index 3c1377b5..07772370 100644
+--- a/packages/core/src/kernels.ts
++++ b/packages/core/src/kernels.ts
+@@ -114,14 +114,30 @@ function compile(): WebAssembly.Module {
+ }
+ 
+ export function createKernels(memory: WebAssembly.Memory, thread: number): Kernels {
++  const native = (globalThis as any).process?.env?.ICICLE_NATIVE;
++  if (native) {
++    const m: any = { exports: {} };
++    (process as any).dlopen(m, native);
++    m.exports.bind(memory.buffer);
++    return timed({ memory, stack: thread + CPP_BYTES, depth: Math.floor((THREAD_BYTES - CPP_BYTES) / 12), propagate: m.exports.propagate, replay: m.exports.replay });
++  }
+   const { exports } = new WebAssembly.Instance(compile(), { env: { memory } });
+   const stackPointer = exports.__stack_pointer as WebAssembly.Global;
+   stackPointer.value = thread + CPP_BYTES;
+-  return {
++  return timed({
+     memory,
+     stack: thread + CPP_BYTES,
+     depth: Math.floor((THREAD_BYTES - CPP_BYTES) / 12),
+     propagate: exports.propagate as Kernels["propagate"],
+     replay: exports.replay as Kernels["replay"],
+-  };
++  });
++}
++
++function timed(k: any): any {
++  if (!(globalThis as any).process?.env?.KTIME) return k;
++  const t = ((globalThis as any).ktime = { ms: 0, calls: 0 });
++  const { propagate, replay } = k;
++  return { ...k,
++    propagate: (a: any, b: any, c: any, d: any, e: any, f: any, g: any, h: any, i: any, j: any, l: any, m: any) => { const s = performance.now(); const r = propagate(a, b, c, d, e, f, g, h, i, j, l, m); t.ms += performance.now() - s; t.calls++; return r; },
++    replay: (a: any, b: any, c: any) => { const s = performance.now(); const r = replay(a, b, c); t.ms += performance.now() - s; t.calls++; return r; } };
+ }

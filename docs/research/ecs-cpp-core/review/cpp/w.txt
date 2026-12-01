@@ -1,0 +1,10 @@
+file:///home/loki/Workspace/icicle-game/icicle-wasm-ecs/packages/core/src/component.ts:451
+    offsets[name] = roundUp(field.align, end);
+                                  ^
+
+TypeError: Cannot read properties of undefined (reading 'align')
+    at layoutOf (file:///home/loki/Workspace/icicle-game/icicle-wasm-ecs/packages/core/src/component.ts:451:35)
+    at Module.defineComponent (file:///home/loki/Workspace/icicle-game/icicle-wasm-ecs/packages/core/src/component.ts:479:13)
+    at file:///home/loki/.cache/icicle-ecs/review/cpp/fz.mts:15:13
+
+Node.js v24.20.0

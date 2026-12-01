@@ -1,0 +1,14 @@
+const [root] = process.argv.slice(2);
+if (process.env.TS) (globalThis as any).ICICLE_NO_WASM = true;
+const C = await import(`${root}/packages/core/src/index.ts`);
+let targets: number[] = [];
+const plug = C.definePlugin({ name: "p", register: [C.defineSystem({ id: "p.kill", on: C.Update, params: { commands: C.commands() }, run({ commands }: any) { for (const t of targets.splice(0)) commands.despawn(t); } })] });
+const app = C.createApp({ plugins: [C.TransformPlugin, plug], executor: "single" }); await app.start();
+const w = app.world;
+const tank = w.spawn(); for (let i = 0; i < 63; i++) w.spawn([C.ChildOf, { parent: tank }]);
+const leaf = w.spawn();
+targets = [tank, leaf];
+app.step(1 / 60);
+const made: number[] = []; for (let i = 0; i < 66; i++) made.push(w.spawn());
+console.log("distinct", new Set(made).size, "of", made.length, "first", made.slice(0, 3), "last", made.slice(-3), "row count", w.archetypes.reduce((n: number, a: any) => n + a.chunks.reduce((m: number, c: any) => m + c.length, 0), 0), "roots", w.roots().length);
+process.exit(0);

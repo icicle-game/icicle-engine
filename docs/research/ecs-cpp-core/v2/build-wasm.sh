@@ -1,0 +1,2 @@
+cd ~/.cache/icicle-ecs/v2; E=$HOME/Workspace/icicle-game/icicle-wasm-ecs/packages/core/native/ecs.cpp
+~/.cache/icicle-shots/toolchains/text-wasm/build-wasm/wasi-sdk-34.0-x86_64-linux/bin/clang++ --target=wasm32-unknown-unknown -O3 -msimd128 -mnontrapping-fptoint -mbulk-memory -matomics -std=c++20 -fno-exceptions -fno-rtti -ffp-contract=off -nostdlib -ffreestanding -fno-threadsafe-statics -w -DECS="\"$E\"" bench.cpp -o bench.wasm -Wl,--no-entry,--import-memory,--shared-memory,--max-memory=4294967296,--global-base=1048576,--export=__stack_pointer

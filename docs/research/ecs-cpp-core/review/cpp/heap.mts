@@ -1,0 +1,12 @@
+const root="/home/loki/Workspace/icicle-game/icicle-wasm-ecs";
+const C = await import(`${root}/packages/core/src/index.ts`);
+const { createWorld } = await import(`${root}/packages/core/src/world.ts`);
+const K = await import(`${root}/packages/core/src/kernels.ts`);
+const { createRegistryBuilder } = await import(`${root}/packages/core/src/registry.ts`);
+const { ResourceKind } = await import(`${root}/packages/core/src/resource.ts`);
+const R = C.defineResource("f.R", { x: C.f32 });
+const b = () => { const x = createRegistryBuilder(); x.add("f", ResourceKind, R); return x.build(); };
+const memory = K.pageMemory();
+createWorld(b(), { memory });
+const st = new Uint32Array(memory.buffer, K.HEADER, 64);
+console.log("heap", st[K.H.heap]); createWorld(b(), { memory, attached: true }); console.log("after attach", st[K.H.heap]);

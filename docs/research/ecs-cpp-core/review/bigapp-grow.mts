@@ -1,0 +1,17 @@
+import * as k from "/home/loki/Workspace/icicle-game/icicle-ecs/packages/core/src/index.ts";
+import { nodeHost } from "/home/loki/Workspace/icicle-game/icicle-ecs/packages/host-node/src/index.ts";
+import { C, P } from "./bigplug-grow.ts";
+const W = Number(process.argv[2] ?? 1);
+const p = await k.importPlugin({ module: new URL("./bigplug-grow.ts", import.meta.url).href, export: "BigPlugin" });
+const app = k.createApp({ plugins: [p], executor: "parallel", host: nodeHost(), workers: W }); await app.start();
+app.world.spawn();
+const mem = (l: string) => console.log("icicle-ecs", l, "rss", (process.memoryUsage().rss / 2 ** 20) | 0, "ab", (process.memoryUsage().arrayBuffers / 2 ** 20) | 0);
+mem("start");
+for (const [n, len] of [[100,0],[20000,0],[100,0]]) {
+  app.world.insertResource(P, { n, len });
+  const t = performance.now();
+  try { app.step(1 / 60); } catch (e) { console.log("icicle-ecs ERR", n, len, (e as Error).message.slice(0, 160), (e as Error).message.length); }
+  globalThis.gc?.();
+  mem(`${n}/${len} ${(performance.now() - t) | 0}ms ${JSON.stringify(app.world.alive(0) && app.world.get(0, C))}`);
+}
+await app.dispose();

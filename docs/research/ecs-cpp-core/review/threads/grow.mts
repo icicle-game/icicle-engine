@@ -1,0 +1,11 @@
+import { createApp, importPlugin, query, read } from "/home/loki/Workspace/icicle-game/icicle-wasm-ecs/packages/core/src/index.ts";
+import { nodeHost } from "/home/loki/Workspace/icicle-game/icicle-wasm-ecs/packages/host-node/src/node-host.ts";
+import { Big, Out } from "./grow-plug.ts";
+const app = createApp({ plugins: [await importPlugin({ module: new URL("./grow-plug.ts", import.meta.url).href, export: "P" })], host: nodeHost(), workers: 3 });
+await app.start();
+for (let i = 0; i < 5000; i++) app.world.spawn([Big, { f511: 7 } as any], [Out, { grow: 1 }]);
+const steps = 25; for (let n = 0; n < steps; n++) app.step(1/60);
+let n = 0, total = 0; app.world.query(query([read(Out)])).forEach((o: any) => { n++; total += o.seen; });
+let want = 5000 * 7 * steps; for (let k = 1; k <= steps; k++) want += 10000 * 7 * (steps - k + 0);
+console.log("entities", n, "sum", total, "want", want, "or", want + 10000*7*steps, "bytes", (app.world as any).kernels.memory.buffer.byteLength / 2**20);
+await app.dispose(); process.exit(0);
