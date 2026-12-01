@@ -1234,8 +1234,10 @@ export function createWorld(registry: Registry, options: WorldOptions & WorldMem
     const n = (st[H.eventCount] as number) * EVENT;
     st[H.eventCount] = 0;
     for (let i = 0; i < n; i += EVENT) {
-      const from = archetypes[(events[i] as number) - 1];
-      const to = archetypes[(events[i + 1] as number) - 1];
+      const before = events[i] as number;
+      const after = events[i + 1] as number;
+      const from = before > 0 ? archetypes[before - 1] : undefined;
+      const to = after > 0 ? archetypes[after - 1] : undefined;
       const e = (events[i + 2] as number) + (events[i + 3] as number) * INDEX;
       if (from) lifecycle(removed, e, lacking(from, to));
       if (to) lifecycle(added, e, lacking(to, from));
