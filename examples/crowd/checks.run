@@ -1,0 +1,56 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 30
+call = "world.query"
+
+[steps.params]
+with = ["crowd.Agent", "icicle.AnimationPlayer"]
+limit = 1
+
+[steps.expect]
+total = 80
+
+[[steps]]
+frame = 30
+call = "world.query"
+
+[steps.params]
+with = ["icicle.Joint"]
+limit = 1
+
+[steps.expect]
+total = 4800
+
+[[steps]]
+frame = 30
+call = "world.query"
+
+[steps.params]
+with = ["icicle.SkinnedMesh", "icicle.MaterialOverrides"]
+limit = 1
+
+[steps.expect]
+total = 80
+
+[[steps]]
+frame = 60
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "crowd.count", text = "80 characters, 4,800 joints" },
+  { key = "crowd.times" },
+  { key = "crowd.keys", text = "Up and Down add and remove 10" },
+]
+
+[[steps]]
+frame = 120
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]

@@ -73,6 +73,8 @@ const TEMPLATE_ICONS: Readonly<Record<string, IconName>> = {
   "realtime-gi": "light-directional",
   particles: "vfx",
   showcase: "scene",
+  crowd: "avatar",
+  orrery: "orbit",
   swarm: "force-field",
   "physics-pile": "rigid-body",
 };

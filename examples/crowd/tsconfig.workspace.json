@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": ".tsbuild"
+  },
+  "references": [
+    { "path": "../../packages/cli" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/host-browser" },
+    { "path": "../../packages/importers" },
+    { "path": "../../packages/render" },
+    { "path": "../../packages/vite" }
+  ]
+}

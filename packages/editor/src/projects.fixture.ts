@@ -152,6 +152,8 @@ export async function projectsEditor(
       "realtime-gi",
       "particles",
       "showcase",
+      "crowd",
+      "orrery",
       "swarm",
       "physics-pile",
     ],

@@ -1,0 +1,56 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 5
+call = "world.query"
+
+[steps.params]
+with = ["orrery.Turn"]
+limit = 1
+
+[steps.expect]
+total = { "$gte" = 10000 }
+
+[[steps]]
+frame = 5
+call = "world.query"
+
+[steps.params]
+with = ["orrery.Branch"]
+limit = 1
+
+[steps.expect]
+total = 9
+
+[[steps]]
+frame = 60
+call = "world.get_components"
+
+[steps.params]
+entity = "drive"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+rotation = [0, { "$approx" = [0.05, 0.001] }, 0, { "$approx" = [0.99875, 0.001] }]
+
+[[steps]]
+frame = 60
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "orrery.count" },
+  { key = "orrery.times" },
+  { key = "orrery.keys", text = "Up and Down add and remove a planet" },
+]
+
+[[steps]]
+frame = 120
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]

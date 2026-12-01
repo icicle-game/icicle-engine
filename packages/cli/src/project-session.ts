@@ -29,6 +29,8 @@ export const projectTemplates: readonly string[] = [
   "realtime-gi",
   "particles",
   "showcase",
+  "crowd",
+  "orrery",
   "swarm",
   "physics-pile",
 ];

@@ -314,11 +314,73 @@ importers:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
+  examples/crowd:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@icicle-engine/host-browser':
+        specifier: workspace:^
+        version: link:../../packages/host-browser
+      '@icicle-engine/importers':
+        specifier: workspace:^
+        version: link:../../packages/importers
+      '@icicle-engine/render':
+        specifier: workspace:^
+        version: link:../../packages/render
+    devDependencies:
+      '@gltf-transform/core':
+        specifier: 'catalog:'
+        version: 4.5.1
+      '@icicle-engine/cli':
+        specifier: workspace:^
+        version: link:../../packages/cli
+      '@icicle-engine/vite':
+        specifier: workspace:^
+        version: link:../../packages/vite
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      vite:
+        specifier: 'catalog:'
+        version: 8.3.8(@types/node@24.19.2)
+
   examples/hello:
     devDependencies:
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:../../packages/vite
+      vite:
+        specifier: 'catalog:'
+        version: 8.3.8(@types/node@24.19.2)
+
+  examples/orrery:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@icicle-engine/host-browser':
+        specifier: workspace:^
+        version: link:../../packages/host-browser
+      '@icicle-engine/importers':
+        specifier: workspace:^
+        version: link:../../packages/importers
+      '@icicle-engine/render':
+        specifier: workspace:^
+        version: link:../../packages/render
+    devDependencies:
+      '@gltf-transform/core':
+        specifier: 'catalog:'
+        version: 4.5.1
+      '@icicle-engine/cli':
+        specifier: workspace:^
+        version: link:../../packages/cli
+      '@icicle-engine/vite':
+        specifier: workspace:^
+        version: link:../../packages/vite
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)

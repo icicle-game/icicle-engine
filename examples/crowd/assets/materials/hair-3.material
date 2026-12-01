@@ -1,0 +1,7 @@
+id = "dx53a1j7hc"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.3916, 0.1746, 0.0423, 1.0]
+metallicFactor = 0.0
+roughnessFactor = 0.6

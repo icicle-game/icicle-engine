@@ -18,6 +18,8 @@
     { "path": "../packages/physics-jolt" },
     { "path": "../packages/render" },
     { "path": "../packages/ui" },
+    { "path": "../examples/crowd/tsconfig.workspace.json" },
+    { "path": "../examples/orrery/tsconfig.workspace.json" },
     { "path": "../examples/physics-pile/tsconfig.workspace.json" },
     { "path": "../examples/swarm/tsconfig.workspace.json" },
     { "path": "../examples/ui-upscale/tsconfig.workspace.json" }

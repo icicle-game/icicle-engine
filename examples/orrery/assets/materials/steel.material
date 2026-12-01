@@ -1,0 +1,7 @@
+id = "kwh49kx08w"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.402, 0.4564, 0.5271, 1.0]
+metallicFactor = 0.6
+roughnessFactor = 0.36

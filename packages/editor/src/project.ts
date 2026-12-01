@@ -84,6 +84,8 @@ const shippedTemplates = (m: Messages): Record<string, Optional<[string, string]
   "realtime-gi": [m.start.templateRealtimeGi, m.start.templateHintRealtimeGi],
   particles: [m.start.templateParticles, m.start.templateHintParticles],
   showcase: [m.start.templateShowcase, m.start.templateHintShowcase],
+  crowd: [m.start.templateCrowd, m.start.templateHintCrowd],
+  orrery: [m.start.templateOrrery, m.start.templateHintOrrery],
   swarm: [m.start.templateSwarm, m.start.templateHintSwarm],
   "physics-pile": [m.start.templatePhysicsPile, m.start.templateHintPhysicsPile],
 });

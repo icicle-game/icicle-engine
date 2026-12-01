@@ -1,0 +1,191 @@
+id = "pcce0zk5kn"
+format = "icicle.scene@1"
+
+[components]
+"crowd.Crowd" = 1
+"crowd.Obstacle" = 1
+"crowd.Orbit" = 1
+"crowd.Wardrobe" = 1
+"icicle.Camera" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.62, 0.66, 0.78, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.75
+near = 0.3
+far = 120.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.0, 17.0]
+rotation = [-0.2186, 0.0, 0.0, 0.9758]
+
+[entities.components."crowd.Orbit"]
+target = [0.0, 1.6, 0.0]
+distance = 15.5
+height = 5.2
+
+[[entities]]
+id = "paving"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Paving"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "houses"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Houses"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "tree-1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Tree"
+
+[entities.components."icicle.Transform"]
+translation = [7.971, 0.0, 9.499]
+rotation = [0.0, 0.745113, 0.0, -0.666938]
+
+[entities.components."crowd.Obstacle"]
+radius = 1.3
+
+[[entities]]
+id = "tree-2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Tree"
+
+[entities.components."icicle.Transform"]
+translation = [7.971, 0.0, -9.499]
+rotation = [0.0, 0.980240, 0.0, -0.197814]
+
+[entities.components."crowd.Obstacle"]
+radius = 1.3
+
+[[entities]]
+id = "tree-3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Tree"
+
+[entities.components."icicle.Transform"]
+translation = [-7.971, 0.0, -9.499]
+rotation = [0.0, 0.088399, 0.0, 0.996085]
+
+[entities.components."crowd.Obstacle"]
+radius = 1.3
+
+[[entities]]
+id = "tree-4"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Tree"
+
+[entities.components."icicle.Transform"]
+translation = [-7.971, 0.0, 9.499]
+rotation = [0.0, -0.428155, 0.0, 0.903705]
+
+[entities.components."crowd.Obstacle"]
+radius = 1.3
+
+[[entities]]
+id = "lamp-1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [17.193, 0.0, 4.607]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "lamp-2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [16.727, 0.0, -6.088]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "lamp-3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [4.607, 0.0, -17.193]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "lamp-4"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [-4.607, 0.0, -17.193]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "lamp-5"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [-16.727, 0.0, -6.088]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "lamp-6"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:hh8yy22vbg#mesh/Lamp"
+
+[entities.components."icicle.Transform"]
+translation = [-17.193, 0.0, 4.607]
+
+[entities.components."crowd.Obstacle"]
+radius = 0.2
+
+[[entities]]
+id = "crowd"
+
+[entities.components."crowd.Crowd"]
+count = 80
+character = "icicle.scene:hftjr1ebxs#scene"
+walk = "icicle.animationClip:hftjr1ebxs#animation/Walk"
+run = "icicle.animationClip:hftjr1ebxs#animation/Run"
+dance = "icicle.animationClip:hftjr1ebxs#animation/Dance"
+
+[entities.components."crowd.Wardrobe"]
+from = ["icicle.material:hftjr1ebxs#material/Skin", "icicle.material:hftjr1ebxs#material/Top", "icicle.material:hftjr1ebxs#material/Bottom", "icicle.material:hftjr1ebxs#material/Hair"]
+skins = ["icicle.material:kf6020rqts", "icicle.material:ztb5eqg2zf", "icicle.material:q33rx035fp", "icicle.material:rqcjsmz6jb", "icicle.material:djmg2349rp"]
+tops = ["icicle.material:bwmea1kyyq", "icicle.material:zag6r47jqq", "icicle.material:a3jxj1hp83", "icicle.material:s0jwqnc038", "icicle.material:j7v9qs2hft", "icicle.material:agg6f5wyqx", "icicle.material:m5190khfjw", "icicle.material:rms3hs1j0n"]
+bottoms = ["icicle.material:k9f1vg4gsr", "icicle.material:zqqjh5hzvy", "icicle.material:w36zvgvpcg", "icicle.material:t99y2b5vkg"]
+hair = ["icicle.material:te932cndqf", "icicle.material:mvty79d36a", "icicle.material:dx53a1j7hc", "icicle.material:mwxrwq9jt3", "icicle.material:rhgfrscz8f"]

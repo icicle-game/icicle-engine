@@ -54,6 +54,8 @@ test("New Project lists the templates, 3D and 2D first, each a row with an icon,
     "Real-Time GI",
     "Particles & VFX",
     "Showcase",
+    "Crowd",
+    "Orrery",
     "Swarm",
     "Physics Pile",
   ]);

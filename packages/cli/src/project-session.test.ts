@@ -43,6 +43,8 @@ test("the Start Screen offers the shipped templates, 3D and 2D first, then the e
     "realtime-gi",
     "particles",
     "showcase",
+    "crowd",
+    "orrery",
     "swarm",
     "physics-pile",
   ]);
