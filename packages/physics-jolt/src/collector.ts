@@ -108,8 +108,12 @@ function installCollector(J: JoltModule, p: CollectorParams): void {
   };
   const reported = (a: number, b: number) =>
     J.HEAPU8[p.reports + (a & 0x7fffff)] !== 0 || J.HEAPU8[p.reports + (b & 0x7fffff)] !== 0;
-  const handleOf = (body: number) =>
-    J.wrapPointer(body, J.Body).GetID().GetIndexAndSequenceNumber();
+  // Handles are read from the Wasm heap: each thread keeps every wrapper it made, by address, forever.
+  let idAt = -1;
+  const handleOf = (body: number) => {
+    if (idAt < 0) idAt = J.getPointer(J.wrapPointer(body, J.Body).GetID()) - body;
+    return J.HEAPU32[(body + idAt) >> 2] as number;
+  };
 
   const contacts = J.wrapPointer(p.contacts, J.ContactListenerJS);
   contacts.OnContactValidate = () => J.ValidateResult_AcceptAllContactsForThisBodyPair;
@@ -120,15 +124,14 @@ function installCollector(J: JoltModule, p: CollectorParams): void {
   };
   contacts.OnContactPersisted = () => {};
   contacts.OnContactRemoved = (pair) => {
-    const ids = J.wrapPointer(pair, J.SubShapeIDPair);
-    const a = ids.GetBody1ID().GetIndexAndSequenceNumber();
-    const b = ids.GetBody2ID().GetIndexAndSequenceNumber();
+    // Each BodyID is followed by a SubShapeID, all of one word.
+    const a = J.HEAPU32[pair >> 2] as number;
+    const b = J.HEAPU32[(pair >> 2) + 2] as number;
     if (reported(a, b)) record(2, a, b);
   };
   const activation = J.wrapPointer(p.activation, J.BodyActivationListenerJS);
   activation.OnBodyActivated = () => {};
-  activation.OnBodyDeactivated = (id) =>
-    record(3, J.wrapPointer(id, J.BodyID).GetIndexAndSequenceNumber(), 0);
+  activation.OnBodyDeactivated = (id) => record(3, J.HEAPU32[id >> 2] as number, 0);
   Atomics.add(J.HEAPU32, p.started >> 2, 1);
 }
 

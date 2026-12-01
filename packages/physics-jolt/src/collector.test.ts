@@ -167,3 +167,37 @@ test("contact channel dispose frees its Wasm heap allocations and is idempotent"
   for (let i = 0; i < 10; i++) last = cycle();
   expect(last).toBe(baseline);
 });
+
+test("contacts that come and go leave no wrapper of what they were about behind", async () => {
+  const J = await loadJolt();
+  const w = makeWorld(J, 64);
+  const wrappers = () =>
+    [J.BodyID, J.SubShapeIDPair].map(
+      (c) => Object.keys((J as unknown as { getCache(c: unknown): object }).getCache(c)).length,
+    );
+  try {
+    w.addBox(1 as Entity, -0.5, false, 0, [40, 0.5, 1]);
+    const handles = Array.from({ length: 20 }, (_, i) =>
+      w.addBox((i + 2) as Entity, 0.45, true, 0, [0.5, 0.5, 0.5], i * 2 - 20),
+    );
+    const before = wrappers();
+    const up = new J.Vec3(0, 8, 0);
+    for (let round = 0; round < 3; round++) {
+      for (const h of handles) {
+        const id = new J.BodyID(h);
+        w.bi.SetLinearVelocity(id, up);
+        J.destroy(id);
+      }
+      for (let i = 0; i < 300; i++) w.joltInterface.Step(1 / 60, 1);
+      // They fell back and lie still.
+      w.channel.drain(w.entityOf);
+    }
+    J.destroy(up);
+    const [ids, pairs] = wrappers();
+    // One body is asked where Jolt keeps its id.
+    expect(ids).toBeLessThanOrEqual((before[0] as number) + 1);
+    expect(pairs).toBe(0);
+  } finally {
+    w.dispose();
+  }
+});
