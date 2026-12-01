@@ -586,10 +586,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
 
   const found = { row: 0 } as WorldData["found"];
   const find = (e: Entity): boolean => {
-    if (!alive(e)) return false;
+    if (!Number.isSafeInteger(e) || e < 0) return false;
     const index = e >>> 0;
+    if (index >= indices) return false;
     const words = locWords(index);
     const at = (index & locMask) * LOC;
+    // As `alive` does, here because every lookup comes by.
+    if (words[at] !== (e - index) / INDEX) return false;
     found.archetype = archetypes[words[at + 1] as number] as ArchetypeData;
     found.chunk = chunkTable[words[at + 2] as number] as ChunkData;
     found.row = words[at + 3] as number;

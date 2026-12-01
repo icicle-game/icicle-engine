@@ -275,6 +275,7 @@ function readerOf({ component: c, access }: Term): Reader {
 
 /** Slots in one matched Archetype. */
 interface Match {
+  readonly archetype: ArchetypeData;
   /** By term; undefined for an `opt` term the Archetype lacks. */
   readonly terms: readonly Optional<number>[];
   readonly changed: readonly number[];
@@ -304,6 +305,7 @@ export function bindQuery<T extends readonly Term[]>(
   world: WorldData,
   { terms, filters }: QuerySpec<T>,
 ): QueryData<T> {
+  const { found } = world;
   const changed = filters.changed ?? [];
   const required = [
     ...terms.filter((t) => t.access !== "opt").map((t) => t.component),
@@ -314,22 +316,31 @@ export function bindQuery<T extends readonly Term[]>(
   const writes = terms.filter((t) => t.access === "write").map((t) => t.component);
   const writeStamps = writes.map(world.stamps);
   const changedStamps = changed.map(world.stamps);
-  const matched = new Map<ArchetypeData, Match>();
-  let scanned = 0;
-  const archetypes = (): ReadonlyMap<ArchetypeData, Match> => {
+  const matches: Match[] = [];
+  /** By Archetype id. */
+  const matched: Optional<Match>[] = [];
+  /** How each matched Archetype matches, in iteration order. */
+  const archetypes = (): readonly Match[] => {
     // Archetypes are only ever appended, so only new ones need matching.
-    for (; scanned < world.archetypes.length; scanned++) {
-      const archetype = world.archetypes[scanned] as ArchetypeData;
+    while (matched.length < world.archetypes.length) {
+      const archetype = world.archetypes[matched.length] as ArchetypeData;
       const { slots } = archetype;
-      if (required.every((c) => slots.has(c)) && !excluded.some((c) => slots.has(c))) {
-        matched.set(archetype, {
+      const match = required.every((c) => slots.has(c)) &&
+        !excluded.some((c) => slots.has(c)) && {
+          archetype,
           terms: terms.map((t) => slots.get(t.component)),
           changed: changed.map((c) => slots.get(c) as number),
           writes: writes.map((c) => slots.get(c) as number),
-        });
-      }
+        };
+      matched.push(match || undefined);
+      if (match) matches.push(match);
     }
-    return matched;
+    return matches;
+  };
+  const matchOf = (archetype: ArchetypeData): Optional<Match> => {
+    const { id } = archetype;
+    if (id >= matched.length) archetypes();
+    return matched[id];
   };
 
   // A run is everything done at one World tick; `changed` compares against the previous run's.
@@ -347,9 +358,10 @@ export function bindQuery<T extends readonly Term[]>(
   };
   /** Whether the Chunk passes `changed`, without stamping `writes`. */
   const passesChanged = (chunk: ChunkData, match: Match): boolean => {
-    for (const slot of match.changed) {
-      if (lastRun !== undefined && (((chunk.ticks[slot] as number) - lastRun) | 0) <= 0)
-        return false;
+    const slots = match.changed;
+    if (lastRun === undefined) return true;
+    for (let i = 0; i < slots.length; i++) {
+      if ((((chunk.ticks[slots[i] as number] as number) - lastRun) | 0) <= 0) return false;
     }
     return true;
   };
@@ -357,7 +369,10 @@ export function bindQuery<T extends readonly Term[]>(
   const reach = (chunk: ChunkData, match: Match): boolean => {
     if (!passesChanged(chunk, match)) return false;
     for (let i = 0; i < writeStamps.length; i++) {
-      chunk.ticks[match.writes[i] as number] = tick as number;
+      const slot = match.writes[i] as number;
+      // Once marked, it stays so for the run; Workers that share its cache line need not write it again.
+      if (chunk.ticks[slot] === tick) continue;
+      chunk.ticks[slot] = tick as number;
       (writeStamps[i] as Stamps).count++;
     }
     return true;
@@ -408,45 +423,31 @@ export function bindQuery<T extends readonly Term[]>(
     begin();
     if (q.only) {
       const [archetype, chunk, from, to] = q.only;
-      const match = archetypes().get(archetype);
+      const match = matchOf(archetype);
       if (match && reach(chunk, match)) fn(chunk, match, from, to);
       return;
     }
-    for (const [archetype, match] of archetypes()) {
-      for (const chunk of archetype.chunks) {
+    for (const match of archetypes()) {
+      for (const chunk of match.archetype.chunks) {
         if (reach(chunk, match)) fn(chunk, match, 0, chunk.length);
       }
     }
   };
 
-  let foundChunk: Optional<ChunkData>;
-  let foundMatch: Optional<Match>;
-  let foundRow = 0;
-  /** An Archetype never changes whether it matches, and its Entities come one after another. */
-  let lastArchetype: Optional<ArchetypeData>;
-  let lastMatch: Optional<Match>;
-
-  /** Locates a matched Entity without allocating; callers clear `foundChunk`/`foundMatch` after reading. */
-  const find = (e: Entity): boolean => {
-    if (!world.find(e)) return false;
+  /** How the Archetype of a matched Entity matches, whose row is then in `found`; undefined for another. */
+  const find = (e: Entity): Optional<Match> => {
+    if (!world.find(e)) return undefined;
     begin();
-    const { archetype, chunk, row } = world.found;
-    if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
-    if (archetype !== lastArchetype) {
-      lastArchetype = archetype;
-      lastMatch = archetypes().get(archetype);
-    }
-    const match = lastMatch;
-    if (!match || !reach(chunk, match)) return false;
-    foundChunk = chunk;
-    foundMatch = match;
-    foundRow = row;
-    return true;
+    const { chunk, row } = found;
+    const { only } = q;
+    if (only && (only[1] !== chunk || row < only[2] || row >= only[3])) return undefined;
+    const match = matchOf(found.archetype);
+    return match && reach(chunk, match) ? match : undefined;
   };
 
   const scan = (): boolean => {
-    for (const [archetype, match] of archetypes()) {
-      for (const chunk of archetype.chunks) {
+    for (const match of archetypes()) {
+      for (const chunk of match.archetype.chunks) {
         if (chunk.length > 0 && passesChanged(chunk, match)) return true;
       }
     }
@@ -472,7 +473,7 @@ export function bindQuery<T extends readonly Term[]>(
     slices(partitions = 1) {
       const { structure } = world;
       if (sliced.structure === structure && sliced.partitions === partitions) return sliced.slices;
-      const matches = [...archetypes().keys()].filter((a) => a.chunks.length > 0);
+      const matches = archetypes().flatMap(({ archetype: a }) => (a.chunks.length > 0 ? [a] : []));
       // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
       const parts = matches.map(({ chunks }) =>
         Math.min(
@@ -504,12 +505,12 @@ export function bindQuery<T extends readonly Term[]>(
       begin();
       if (q.only) {
         const [archetype, chunk, from, to] = q.only;
-        const match = archetypes().get(archetype);
+        const match = matchOf(archetype);
         if (match && reach(chunk, match)) yield sliceChunk(chunk, from, to);
         return;
       }
-      for (const [archetype, match] of archetypes()) {
-        for (const chunk of archetype.chunks) {
+      for (const match of archetypes()) {
+        for (const chunk of match.archetype.chunks) {
           if (reach(chunk, match)) yield chunk;
         }
       }
@@ -526,25 +527,16 @@ export function bindQuery<T extends readonly Term[]>(
       });
     },
     get(e) {
-      if (!find(e)) return undefined;
-      const chunk = foundChunk as ChunkData;
-      const match = foundMatch as Match;
-      foundChunk = undefined;
-      foundMatch = undefined;
-      return values([], chunk, match, foundRow, true) as TermValues<T>;
+      const match = find(e);
+      return match && (values([], found.chunk, match, found.row, true) as TermValues<T>);
     },
     has(e) {
-      if (!find(e)) return false;
-      foundChunk = undefined;
-      foundMatch = undefined;
-      return true;
+      return find(e) !== undefined;
     },
     locate(e, out) {
       if (!find(e)) return false;
-      out.chunk = foundChunk;
-      out.row = foundRow;
-      foundChunk = undefined;
-      foundMatch = undefined;
+      out.chunk = found.chunk;
+      out.row = found.row;
       return true;
     },
     row<C extends Component>(c: C) {
@@ -568,9 +560,10 @@ export function bindQuery<T extends readonly Term[]>(
       if (q.only) {
         const [archetype, chunk, from, to] = q.only;
         if (to <= from) return false;
-        const match = archetypes().get(archetype);
+        const match = matchOf(archetype);
         return match !== undefined && passesChanged(chunk, match);
       }
+      if (archetypes().length === 0) return false;
       let stamps = 0;
       for (const s of changedStamps) stamps += s.count;
       // Within one run, writes turn the answer from false to true; only the structure turns it back.

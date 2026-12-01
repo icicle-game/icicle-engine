@@ -16,7 +16,6 @@ import {
   type Query,
   query,
   type RowLocation,
-  type RowWords,
   read,
   type Term,
   write,
@@ -89,72 +88,17 @@ export function angle2d(t: Readonly<Pick<Transform, "rotation">>): number {
   return w < 0 ? 2 * Math.atan2(-z, -w) : 2 * Math.atan2(z, w);
 }
 
-/** Writes a Transform's row-major 3x4 local matrix (scale, rotation, translation) into `out[at..]`; only + - *, so every host gets the same bits. */
-function writeLocal(
-  tx: number,
-  ty: number,
-  tz: number,
-  x: number,
-  y: number,
-  z: number,
-  w: number,
-  sx: number,
-  sy: number,
-  sz: number,
-  out: Float32Array | Float64Array,
-  at: number,
-): void {
-  out[at] = (1 - 2 * (y * y + z * z)) * sx;
-  out[at + 1] = 2 * (x * y - w * z) * sy;
-  out[at + 2] = 2 * (x * z + w * y) * sz;
-  out[at + 3] = tx;
-  out[at + 4] = 2 * (x * y + w * z) * sx;
-  out[at + 5] = (1 - 2 * (x * x + z * z)) * sy;
-  out[at + 6] = 2 * (y * z - w * x) * sz;
-  out[at + 7] = ty;
-  out[at + 8] = 2 * (x * z - w * y) * sx;
-  out[at + 9] = 2 * (y * z + w * x) * sy;
-  out[at + 10] = (1 - 2 * (x * x + y * y)) * sz;
-  out[at + 11] = tz;
-}
-
-/** Composes row-major 3x4 `a[aAt..]` with `b[0..12]` directly into `out[outAt..]`. */
-function composeInto(
-  a: ArrayLike<number>,
-  aAt: number,
-  b: ArrayLike<number>,
-  out: Float32Array | Float64Array,
-  outAt: number,
-): void {
-  const b0 = b[0] as number;
-  const b1 = b[1] as number;
-  const b2 = b[2] as number;
-  const b3 = b[3] as number;
-  const b4 = b[4] as number;
-  const b5 = b[5] as number;
-  const b6 = b[6] as number;
-  const b7 = b[7] as number;
-  const b8 = b[8] as number;
-  const b9 = b[9] as number;
-  const b10 = b[10] as number;
-  const b11 = b[11] as number;
-  for (let r = 0; r < 12; r += 4) {
-    const a0 = a[aAt + r] as number;
-    const a1 = a[aAt + r + 1] as number;
-    const a2 = a[aAt + r + 2] as number;
-    const a3 = a[aAt + r + 3] as number;
-    out[outAt + r] = a0 * b0 + a1 * b4 + a2 * b8;
-    out[outAt + r + 1] = a0 * b1 + a1 * b5 + a2 * b9;
-    out[outAt + r + 2] = a0 * b2 + a1 * b6 + a2 * b10;
-    out[outAt + r + 3] = a0 * b3 + a1 * b7 + a2 * b11 + a3;
-  }
-}
-
 /** `a * b` for row-major 3x4 affine matrices. */
 function compose(a: readonly number[], b: readonly number[]): number[] {
-  const out = new Float64Array(12);
-  composeInto(a, 0, b, out, 0);
-  return Array.from(out);
+  const out: number[] = [];
+  for (let r = 0; r < 12; r += 4) {
+    const [a0, a1, a2, a3] = a.slice(r, r + 4) as Tuple<number, 4>;
+    for (let c = 0; c < 4; c++) {
+      const sum = a0 * (b[c] as number) + a1 * (b[c + 4] as number) + a2 * (b[c + 8] as number);
+      out.push(c === 3 ? sum + a3 : sum);
+    }
+  }
+  return out;
 }
 
 /** Places a Transform under its parent, filling omitted fields with the Component's defaults. */
@@ -166,7 +110,7 @@ export function globalMatrix(
   }: Readonly<Partial<Transform>>,
   parent?: readonly number[],
 ): Tuple<number, 12> {
-  // Plain numbers, not `writeLocal` and `composeInto`: an array to hold them costs more than they do.
+  // Plain numbers: an array to hold them costs more than they do.
   const b0 = (1 - 2 * (y * y + z * z)) * sx;
   const b1 = 2 * (x * y - w * z) * sy;
   const b2 = 2 * (x * z + w * y) * sz;
@@ -283,23 +227,33 @@ const TransformSet = defineSystemSet("icicle.transform");
 const PoseSet = defineSystemSet(POSE);
 
 // Reused across Slices, calls and Steps, each of which leaves it empty: placing allocates nothing per node.
-const scratchLocal = new Float64Array(12);
 const rowLoc: RowLocation = { chunk: undefined, row: 0 };
-/** The nodes still to visit, below `top`. */
+/** The nodes still to visit, below `top`: their Entities, parents and whether they moved. */
 let top = 0;
-const stackEntities: Entity[] = [];
-const stackDirty: boolean[] = [];
+let stackEntities = new Float64Array(512);
 /** The parent's place in `parentMatrices`; -1 for a node placed as a root. */
-const stackParents: number[] = [];
-/** The GlobalTransforms of the first `parentCount` nodes whose children were pushed. */
-let parentMatrices = new Float32Array(12 * 64);
+let stackParents = new Int32Array(512);
+let stackDirty = new Uint8Array(512);
+/** The GlobalTransforms of the parents of the nodes still to visit, the first `parentCount`. */
+let parentMatrices = new Float32Array(12 * 512);
 let parentCount = 0;
 let childrenDirty = false;
 
 function push(entity: Entity, parentSlot: number, dirty: boolean): void {
+  if (top === stackEntities.length) {
+    const grown = new Float64Array(top * 2);
+    grown.set(stackEntities);
+    stackEntities = grown;
+    const parents = new Int32Array(top * 2);
+    parents.set(stackParents);
+    stackParents = parents;
+    const dirties = new Uint8Array(top * 2);
+    dirties.set(stackDirty);
+    stackDirty = dirties;
+  }
   stackEntities[top] = entity;
   stackParents[top] = parentSlot;
-  stackDirty[top] = dirty;
+  stackDirty[top] = dirty ? 1 : 0;
   top++;
 }
 
@@ -328,73 +282,158 @@ function pushChildrenOf(
   hierarchy.forEachChild(entity, pushChild);
 }
 
+/** Takes the next node off the stack; those left were pushed before it, so no later parent is theirs. */
+function pop(): number {
+  top--;
+  parentCount = (stackParents[top] as number) + 1;
+  return top;
+}
+
 /** Empties what a traversal filled. */
 function endTraversal(): void {
   top = parentCount = 0;
-  rowLoc.chunk = undefined;
-  stackEntities.length = 0;
-  stackDirty.length = 0;
-  stackParents.length = 0;
-  if (parentMatrices.length > 12 * 1024) parentMatrices = new Float32Array(12 * 64);
+  rowLoc.chunk = lastChunk = undefined;
+  if (stackEntities.length > 2 ** 14) {
+    stackEntities = new Float64Array(512);
+    stackParents = new Int32Array(512);
+    stackDirty = new Uint8Array(512);
+  }
+  if (parentMatrices.length > 12 * 2 ** 12) parentMatrices = new Float32Array(12 * 512);
 }
 
-/** Writes the local matrix of a loaded Transform into `out[outAt..]`. */
-function writeRowLocal(
-  t: RowWords<typeof Transform>,
-  out: Float32Array | Float64Array,
-  outAt: number,
+// Columns hold a value XORed with its default, which is 0 but for `rotation.w` and the scales.
+const rotationW = Transform.fields.rotation.mask?.[3] ?? 0;
+const [scaleX = 0, scaleY = 0, scaleZ = 0] = Transform.fields.scale.mask ?? [];
+const maskedBits = new Int32Array(4);
+const masked = new Float32Array(maskedBits.buffer);
+const {
+  translation: TRANSLATION = 0,
+  rotation: ROTATION = 0,
+  scale: SCALE = 0,
+} = Object.fromEntries(
+  Object.entries(Transform.layout.offsets).map(([k, bytes]) => [k, bytes / 4]),
+);
+
+/**
+ * Writes the local matrices of rows [from, to) of a Transform column into a GlobalTransform column.
+ * Reads the column in place, as loading each row first costs more than placing it.
+ */
+function placeRoots(t: Column, g: Column, from: number, to: number): void {
+  const { f32, i32, stride } = t;
+  const out = g.f32;
+  let b = from * stride;
+  let at = from * g.stride + (g.at.matrix as number);
+  for (let i = from; i < to; i++, b += stride, at += g.stride) {
+    maskedBits[0] = (i32[b + ROTATION + 3] as number) ^ rotationW;
+    maskedBits[1] = (i32[b + SCALE] as number) ^ scaleX;
+    maskedBits[2] = (i32[b + SCALE + 1] as number) ^ scaleY;
+    maskedBits[3] = (i32[b + SCALE + 2] as number) ^ scaleZ;
+    const x = f32[b + ROTATION] as number;
+    const y = f32[b + ROTATION + 1] as number;
+    const z = f32[b + ROTATION + 2] as number;
+    const w = masked[0] as number;
+    const sx = masked[1] as number;
+    const sy = masked[2] as number;
+    const sz = masked[3] as number;
+    out[at] = (1 - 2 * (y * y + z * z)) * sx;
+    out[at + 1] = 2 * (x * y - w * z) * sy;
+    out[at + 2] = 2 * (x * z + w * y) * sz;
+    out[at + 3] = f32[b + TRANSLATION] as number;
+    out[at + 4] = 2 * (x * y + w * z) * sx;
+    out[at + 5] = (1 - 2 * (x * x + z * z)) * sy;
+    out[at + 6] = 2 * (y * z - w * x) * sz;
+    out[at + 7] = f32[b + TRANSLATION + 1] as number;
+    out[at + 8] = 2 * (x * z - w * y) * sx;
+    out[at + 9] = 2 * (y * z + w * x) * sy;
+    out[at + 10] = (1 - 2 * (x * x + y * y)) * sz;
+    out[at + 11] = f32[b + TRANSLATION + 2] as number;
+  }
+}
+
+/** Composes row-major 3x4 `parents[p..]` with the local matrix of a row of a Transform column, into `out[at..]`. */
+function placeChild(
+  t: Column,
+  row: number,
+  parents: Float32Array,
+  p: number,
+  out: Float32Array,
+  at: number,
 ): void {
-  const { f32 } = t;
-  const { translation, rotation, scale } = t.at;
-  writeLocal(
-    f32[translation] as number,
-    f32[translation + 1] as number,
-    f32[translation + 2] as number,
-    f32[rotation] as number,
-    f32[rotation + 1] as number,
-    f32[rotation + 2] as number,
-    f32[rotation + 3] as number,
-    f32[scale] as number,
-    f32[scale + 1] as number,
-    f32[scale + 2] as number,
-    out,
-    outAt,
-  );
+  const { f32, i32 } = t;
+  const b = row * t.stride;
+  maskedBits[0] = (i32[b + ROTATION + 3] as number) ^ rotationW;
+  maskedBits[1] = (i32[b + SCALE] as number) ^ scaleX;
+  maskedBits[2] = (i32[b + SCALE + 1] as number) ^ scaleY;
+  maskedBits[3] = (i32[b + SCALE + 2] as number) ^ scaleZ;
+  const x = f32[b + ROTATION] as number;
+  const y = f32[b + ROTATION + 1] as number;
+  const z = f32[b + ROTATION + 2] as number;
+  const w = masked[0] as number;
+  const sx = masked[1] as number;
+  const sy = masked[2] as number;
+  const sz = masked[3] as number;
+  const b0 = (1 - 2 * (y * y + z * z)) * sx;
+  const b1 = 2 * (x * y - w * z) * sy;
+  const b2 = 2 * (x * z + w * y) * sz;
+  const b3 = f32[b + TRANSLATION] as number;
+  const b4 = 2 * (x * y + w * z) * sx;
+  const b5 = (1 - 2 * (x * x + z * z)) * sy;
+  const b6 = 2 * (y * z - w * x) * sz;
+  const b7 = f32[b + TRANSLATION + 1] as number;
+  const b8 = 2 * (x * z - w * y) * sx;
+  const b9 = 2 * (y * z + w * x) * sy;
+  const b10 = (1 - 2 * (x * x + y * y)) * sz;
+  const b11 = f32[b + TRANSLATION + 2] as number;
+  for (let r = 0; r < 12; r += 4) {
+    const a0 = parents[p + r] as number;
+    const a1 = parents[p + r + 1] as number;
+    const a2 = parents[p + r + 2] as number;
+    const a3 = parents[p + r + 3] as number;
+    out[at + r] = a0 * b0 + a1 * b4 + a2 * b8;
+    out[at + r + 1] = a0 * b1 + a1 * b5 + a2 * b9;
+    out[at + r + 2] = a0 * b2 + a1 * b6 + a2 * b10;
+    out[at + r + 3] = a0 * b3 + a1 * b7 + a2 * b11 + a3;
+  }
 }
 
 /** A Query that reads Transforms and writes GlobalTransforms, as `placeSubtree` uses it. */
 export type PlacedNodes = Pick<
   Query<readonly [Term<typeof Transform, "read" | "write">, Term<typeof GlobalTransform, "write">]>,
-  "locate" | "row"
+  "locate"
 >;
+
+// The Chunk of the last node placed: a node's children are often in it too.
+let lastChunk: Optional<Chunk>;
+let lastTransforms = undefined as unknown as Column;
+let lastGlobals = undefined as unknown as Column;
 
 /** Places one node under its parent and pushes its children; does nothing unless `nodes` matches it. */
 function placeNode(
   entity: Entity,
   parentSlot: number,
   nodes: PlacedNodes,
-  local: RowWords<typeof Transform>,
   hierarchy: Hierarchy,
 ): void {
   if (!nodes.locate(entity, rowLoc)) return;
   const chunk = rowLoc.chunk as Chunk;
-  const gc = chunk.column(GlobalTransform) as Column;
-  const gb = rowLoc.row * gc.stride + (gc.at.matrix as number);
-  local.load(chunk, rowLoc.row);
-  if (parentSlot >= 0) {
-    writeRowLocal(local, scratchLocal, 0);
-    composeInto(parentMatrices, parentSlot * 12, scratchLocal, gc.f32, gb);
-  } else {
-    writeRowLocal(local, gc.f32, gb);
+  if (chunk !== lastChunk) {
+    lastChunk = chunk;
+    lastTransforms = chunk.column(Transform) as Column;
+    lastGlobals = chunk.column(GlobalTransform) as Column;
   }
+  const { row } = rowLoc;
+  const out = lastGlobals.f32;
+  const at = row * lastGlobals.stride + (lastGlobals.at.matrix as number);
+  if (parentSlot >= 0) {
+    placeChild(lastTransforms, row, parentMatrices, parentSlot * 12, out, at);
+  } else placeRoots(lastTransforms, lastGlobals, row, row + 1);
   // Children compose with the stored f32 values, just as when only the children are dirty.
-  if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, gc.f32, gb, true);
+  if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, out, at, true);
 }
 
 /**
  * Recomputes the GlobalTransforms of `e` and its descendants from their Transforms, under the
- * parent's GlobalTransform matrix; for Systems that change Transforms after propagation. Loads
- * Transforms into `nodes.row(Transform)`.
+ * parent's GlobalTransform matrix; for Systems that change Transforms after propagation.
  */
 export function placeSubtree(
   e: Entity,
@@ -406,10 +445,9 @@ export function placeSubtree(
   top = parentCount = 0;
   if (parent) addParent(parent, 0);
   push(e, parentCount - 1, true);
-  const local = nodes.row(Transform);
   while (top > 0) {
-    top--;
-    placeNode(stackEntities[top] as Entity, stackParents[top] as number, nodes, local, hierarchy);
+    const i = pop();
+    placeNode(stackEntities[i] as Entity, stackParents[i] as number, nodes, hierarchy);
   }
   endTraversal();
 }
@@ -447,7 +485,6 @@ const propagate = defineSystem({
     const anyChildDirty = movedChildren.any() || reparented.any() || orphaning.any();
     if (!anyChildDirty && !movedRoots.any()) return;
 
-    const local = transforms.row(Transform);
     // What a traversal that threw left.
     top = parentCount = 0;
 
@@ -468,14 +505,14 @@ const propagate = defineSystem({
         const gAt = gc.at.matrix as number;
 
         if (rootDirty) {
-          // Stamp this Chunk's GlobalTransform column once, then write every row directly in f32.
+          // Stamp this Chunk's GlobalTransform column once, then write every row in place.
           transforms.has(entities[from] as Entity);
+          placeRoots(chunk.column(Transform) as Column, gc, from, to);
           for (let i = from; i < to; i++) {
-            const gb = i * gStride + gAt;
-            local.load(chunk, i);
-            writeRowLocal(local, gf, gb);
             const entity = entities[i] as Entity;
-            if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, gf, gb, true);
+            if (hierarchy.hasChildren(entity)) {
+              pushChildrenOf(hierarchy, entity, gf, i * gStride + gAt, true);
+            }
           }
         } else {
           for (let i = from; i < to; i++) {
@@ -497,12 +534,11 @@ const propagate = defineSystem({
     });
 
     while (top > 0) {
-      top--;
-      const entity = stackEntities[top] as Entity;
-      const parentSlot = stackParents[top] as number;
-      const dirty =
-        (stackDirty[top] as boolean) || movedChildren.has(entity) || reparented.has(entity);
-      if (dirty) placeNode(entity, parentSlot, transforms, local, hierarchy);
+      const i = pop();
+      const entity = stackEntities[i] as Entity;
+      const parentSlot = stackParents[i] as number;
+      const dirty = stackDirty[i] !== 0 || movedChildren.has(entity) || reparented.has(entity);
+      if (dirty) placeNode(entity, parentSlot, transforms, hierarchy);
       else if (hierarchy.hasChildren(entity) && nodes.locate(entity, rowLoc)) {
         const gc = (rowLoc.chunk as Chunk).column(GlobalTransform) as Column;
         const gb = rowLoc.row * gc.stride + (gc.at.matrix as number);
