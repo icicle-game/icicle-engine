@@ -99,6 +99,8 @@ export interface RunMessage {
   readonly lane: number;
   /** What letters call the Schedule. */
   readonly scheduleNumber: number;
+  /** How many tasks it was given before. */
+  readonly task: number;
 }
 
 /** Tells a Worker that there is a letter. */
@@ -409,6 +411,7 @@ export function createTaskPool(
         to: task.to,
         lane: free,
         scheduleNumber: number,
+        task: given,
       };
       w.worker.postMessage(message);
     }

@@ -63,8 +63,10 @@ interface Served {
   /** The Schedules by what letters call them, and the layout it was last sent. */
   readonly scheduleNames: string[];
   layout: Optional<Float64Array>;
-  /** Where a message has it go on, once the thread did what else there was. */
-  readonly rest: MessagePort;
+  /** Has it go on once the thread did what else there was. */
+  readonly rest: () => void;
+  /** It rests, so `rest` is not for now. */
+  resting: boolean;
   /** Set once the thread is ending. */
   dead?: true;
 }
@@ -98,10 +100,12 @@ export function serveTaskWorker(
     } else {
       const s = served as Served;
       if (m.type === "run") {
+        // It may have rested with a letter unread that was given before this.
+        while (s.ran !== m.task && !s.dead) runLetter(s);
         s.scheduleNames[m.scheduleNumber] = m.schedule;
         if (m.layout) s.layout = m.layout;
         s.ran = (s.ran + 1) | 0;
-        run(s, m);
+        run(s, m.lane, () => m);
       }
       serveLetters(s);
     }
@@ -127,18 +131,16 @@ const LONG_STINT = 64;
 function serveLetters(s: Served): void {
   const { mail } = s;
   let rests = false;
-  for (let stay = true; stay; ) {
+  for (let stay = true; stay && !s.dead; ) {
     Atomics.store(mail, WAITS, 1);
-    for (let tasks = 0; ; ) {
+    for (let tasks = 0; !s.dead; ) {
       const given = Atomics.load(mail, GIVEN);
       if (given !== s.ran) {
-        const letter = s.letters[s.ran & (LANES - 1)] as Float64Array;
-        if (letter[KIND] === IN_MESSAGE) break;
+        if (nextLetter(s)[KIND] === IN_MESSAGE) break;
         rests = tasks === LONG_STINT;
         if (rests) break;
         tasks++;
-        s.ran = (s.ran + 1) | 0;
-        run(s, opened(s, letter));
+        runLetter(s);
         continue;
       }
       if (spin(mail, GIVEN, given)) continue;
@@ -147,17 +149,29 @@ function serveLetters(s: Served): void {
     }
     Atomics.store(mail, WAITS, 0);
     if (rests) {
-      s.rest.postMessage(0);
+      if (!s.resting) s.rest();
+      s.resting = true;
       return;
     }
     // One may have been given meanwhile, by a thread that took this one to wait still.
     const given = Atomics.load(mail, GIVEN);
-    stay = given !== s.ran && s.letters[s.ran & (LANES - 1)]?.[KIND] === IN_LETTER;
+    stay = given !== s.ran && nextLetter(s)[KIND] === IN_LETTER;
   }
 }
 
+const nextLetter = (s: Served) => s.letters[s.ran & (LANES - 1)] as Float64Array;
+
+/** Runs the task in the next letter. */
+function runLetter(s: Served): void {
+  const letter = nextLetter(s);
+  s.ran = (s.ran + 1) | 0;
+  run(s, letter[LANE] as number, () => opened(s, letter));
+}
+
+type TaskOrder = Omit<RunMessage, "scheduleNumber" | "task">;
+
 /** The task in a letter. */
-function opened(s: Served, letter: Float64Array): Omit<RunMessage, "scheduleNumber"> {
+function opened(s: Served, letter: Float64Array): TaskOrder {
   const schedule = s.scheduleNames[letter[SCHEDULE] as number] as string;
   const position = letter[POSITION] as number;
   const params = boundFor(s, schedule, position).params;
@@ -245,7 +259,18 @@ async function rebuild(
       // Not allowed here: this Worker does it in TypeScript.
     }
   }
-  const { port1: rest, port2: rested } = new MessageChannel();
+  const rested = () => {
+    s.resting = false;
+    if (!s.dead) serveLetters(s);
+  };
+  // Node takes very many messages before it does anything else, such as firing a timer.
+  const { setImmediate } = globalThis as { setImmediate?: (f: () => void) => void };
+  let rest = () => setImmediate?.(rested);
+  if (!setImmediate) {
+    const { port1, port2 } = new MessageChannel();
+    port2.onmessage = rested;
+    rest = () => port1.postMessage(0);
+  }
   const s: Served = {
     schedules,
     world,
@@ -264,9 +289,7 @@ async function rebuild(
     scheduleNames: [],
     layout: undefined,
     rest,
-  };
-  rested.onmessage = () => {
-    if (!s.dead) serveLetters(s);
+    resting: false,
   };
   return s;
 }
@@ -295,7 +318,8 @@ function fits(result: SharedArrayBuffer, size: number): boolean {
   }
 }
 
-function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
+/** Runs the task that `order` gives, and writes the result to the lane. */
+function run(s: Served, lane: number, order: () => TaskOrder): void {
   let status = OK;
   let text: string;
   /** This task's log records by Slice, the one that threw included. */
@@ -303,6 +327,7 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
   /** The words of Commands, after the result. */
   const tail: Uint32Array[] = [];
   try {
+    const m = order();
     if (m.pages) s.pages.push(...m.pages);
     if (m.layout) s.world.adopt(m.layout, s.pages);
     s.world.tick = m.tick;
@@ -320,7 +345,7 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
       out.push(some ? { messages: [...written], read, logs } : 0);
     };
     const { now } = s;
-    const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
+    const times = now && new Float64Array(s.results[lane] as SharedArrayBuffer, 8, 2);
     if (times && now) times[0] = now();
     if (system.parallel === undefined) runOne();
     else if (system.runSlices) system.runSlices(params.values(), slices);
@@ -341,7 +366,7 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
     // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.
     text = failed(e instanceof Error ? e.message : String(e), logs);
   }
-  const result = s.results[m.lane] as SharedArrayBuffer;
+  const result = s.results[lane] as SharedArrayBuffer;
   let bytes = encoder.encode(text);
   if (status === FAILED) tail.length = 0;
   const tailBytes = tail.reduce((n, t) => n + t.byteLength, 0);
