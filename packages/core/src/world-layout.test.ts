@@ -34,9 +34,10 @@ function view(world: WorldData, main: WorldData, entities: readonly Entity[]) {
       chunks: chunks.map((c) => ({
         entities: [...c.entities.subarray(0, c.length)],
         ticks: [...c.ticks],
-        columns: c.columns.map((column) => [
-          ...(column?.u32.subarray(0, column.stride * c.length) ?? []),
-        ]),
+        columns: [...c.slots.values()].map((slot) => {
+          const column = c.columnAt(slot);
+          return [...(column?.u32.subarray(0, column.stride * c.length) ?? [])];
+        }),
       })),
     })),
     entities: entities.map((e) =>

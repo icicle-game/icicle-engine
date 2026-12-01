@@ -12,17 +12,21 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import {
+  A,
+  ARCHETYPE,
+  ARCHETYPES,
+  CHUNKS,
   createKernels,
   DESPAWN,
   DONE,
-  EMPTIED,
   H,
   HAS,
   HEADER,
   HEAP,
   INSERT,
   type Kernels,
-  NEED_CHUNK,
+  LIST,
+  LISTS,
   NEED_LIST,
   NEED_LOCATION,
   NEED_TRANSITION,
@@ -52,6 +56,8 @@ export interface WorldOptions {
   readonly shared?: boolean;
   /** The Pages are in this memory instead, where native/ecs.cpp reads them. */
   readonly memory?: Optional<WebAssembly.Memory>;
+  /** Another thread's World made what is there, whose layouts this one adopts. */
+  readonly attached?: boolean;
 }
 
 /** One Component's column in a Chunk: views over its words, row 0 first. */
@@ -188,19 +194,106 @@ interface Page {
   readonly free: Map<number, number[]>;
 }
 
-export interface ChunkData extends Chunk {
-  length: number;
+/** A Chunk's words: its first byte, its length, its Archetype, and another number each time it gets one. */
+const CHUNK = 4;
+const LENGTH = 1;
+const STAMP = 3;
+const noObjects: readonly Optional<unknown[]>[] = [];
+
+/** A Chunk, whose views are made as they are asked for. */
+export class ChunkData implements Chunk {
   /** Its slot in the location table's Chunk column. */
   readonly id: number;
+  readonly archetype: ArchetypeData;
   /** The slot of each Component of its Archetype. */
   readonly slots: ReadonlyMap<AnyComponent, number>;
-  readonly page: Page;
+  /** The Page it is in, unless native/ecs.cpp keeps it. */
+  readonly page: Optional<Page>;
   readonly offset: number;
   /** By Archetype slot. */
-  readonly columns: readonly Optional<Column>[];
   readonly held: readonly Optional<unknown[]>[];
+  private readonly buffer: ArrayBufferLike;
+  private readonly rows: number;
+  private readonly words: Uint32Array;
+  private readonly at: number;
+  private readonly stamp: number;
+  private readonly columns: Optional<Column>[] = [];
+  private rowEntities: Optional<Float64Array>;
+  private slotTicks: Optional<Uint32Array>;
+  constructor(
+    archetype: ArchetypeData,
+    buffer: ArrayBufferLike,
+    page: Optional<Page>,
+    offset: number,
+    rows: number,
+    id: number,
+    words: Uint32Array,
+    at: number,
+  ) {
+    this.archetype = archetype;
+    this.slots = archetype.slots;
+    this.buffer = buffer;
+    this.page = page;
+    this.offset = offset;
+    this.rows = rows;
+    this.id = id;
+    this.words = words;
+    this.at = at;
+    this.stamp = words[at + STAMP] as number;
+    this.held = archetype.objects
+      ? archetype.infos.map((info) => (info.c.object ? new Array<unknown>(rows) : undefined))
+      : noObjects;
+  }
+  get length(): number {
+    return this.words[this.at + LENGTH] as number;
+  }
+  set length(n: number) {
+    this.words[this.at + LENGTH] = n;
+  }
+  /** Whether it is still the Archetype's. */
+  get current(): boolean {
+    return this.words[this.at + STAMP] === this.stamp;
+  }
+  get entities(): Float64Array {
+    this.rowEntities ??= new Float64Array(this.buffer, this.offset, this.rows);
+    return this.rowEntities;
+  }
   /** By Archetype slot: the change tick of the last write access to that column. */
-  readonly ticks: Uint32Array;
+  get ticks(): Uint32Array {
+    this.slotTicks ??= new Uint32Array(
+      this.buffer,
+      this.offset + this.rows * 8,
+      this.archetype.infos.length,
+    );
+    return this.slotTicks;
+  }
+  /** The column at an Archetype slot; undefined for a Tag or an Object Component. */
+  columnAt(slot: number): Optional<Column> {
+    const known = this.columns[slot];
+    if (known) return known;
+    const info = this.archetype.infos[slot] as Info;
+    if (info.stride === 0) return undefined;
+    const start = this.offset + (this.archetype.offsets[slot] as number);
+    const words = this.rows * info.stride;
+    const { buffer } = this;
+    const column = {
+      f32: new Float32Array(buffer, start, words),
+      u32: new Uint32Array(buffer, start, words),
+      i32: new Int32Array(buffer, start, words),
+      stride: info.stride,
+      at: info.at,
+    };
+    this.columns[slot] = column;
+    return column;
+  }
+  column(c: AnyComponent): Optional<Column> {
+    const slot = this.slots.get(c);
+    return slot === undefined ? undefined : this.columnAt(slot);
+  }
+  objects<T>(c: ObjectComponent<T>): Optional<T[]> {
+    const slot = this.slots.get(c);
+    return slot === undefined ? undefined : (this.held[slot] as Optional<T[]>);
+  }
 }
 
 export interface ArchetypeData extends Archetype {
@@ -209,6 +302,8 @@ export interface ArchetypeData extends Archetype {
   readonly slots: ReadonlyMap<AnyComponent, number>;
   /** Byte offset of each slot's column within a Chunk. */
   readonly offsets: readonly number[];
+  /** Whether a slot is an Object Component's. */
+  readonly objects: boolean;
   readonly bytes: number;
   readonly chunks: ChunkData[];
   /** What `structure` was once its Chunks or their rows last changed. */
@@ -357,6 +452,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return [...all];
   };
 
+  /** Counters that native/ecs.cpp shares. */
+  const st = options.memory
+    ? new Uint32Array(options.memory.buffer, HEADER, H.words)
+    : new Uint32Array(H.words);
+  const attached = options.attached ?? false;
+  if (options.memory && !attached) st[H.heap] = HEAP;
   let structure = 0;
   const pages: Page[] = [];
   /** A zeroed Page whose first `used` bytes are handed out. */
@@ -377,52 +478,57 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     pages.push(page);
     return page;
   };
-  let heap = HEAP;
   /** Zeroed bytes for good, and where they are. */
   const reserve = (memory: WebAssembly.Memory, bytes: number): [ArrayBufferLike, number] => {
-    const base = heap;
-    heap = roundUp(16, heap + bytes);
-    const missing = heap - memory.buffer.byteLength;
+    const base = st[H.heap] as number;
+    const end = roundUp(64, base + bytes);
+    if (end > 2 ** 32) throw new RangeError("The World's Pages are over 4 GiB.");
+    st[H.heap] = end;
+    const missing = end - memory.buffer.byteLength;
     // Growing leaves the buffers handed out before as they are.
     if (missing > 0) memory.grow(Math.ceil(missing / 65536));
     return [memory.buffer as ArrayBufferLike, base];
   };
-  /** What native/ecs.cpp finds its way by; each grows by moving, as no thread runs it meanwhile. */
-  const table = (words: number) => {
-    let room = 0;
-    let view: Uint32Array = new Uint32Array();
-    return {
-      /** The words of entry `i`, and the address of the first. */
-      at(i: number, header: number): Uint32Array {
-        if (i >= room) {
-          room = Math.max(64, room * 2, i + 1);
-          const [buffer, base] = reserve(options.memory as WebAssembly.Memory, room * words * 4);
-          const grown = new Uint32Array(buffer, base, room * words);
-          grown.set(view);
-          view = grown;
-          new Uint32Array(buffer, HEADER, H.words)[header] = base;
-        }
-        return view.subarray(i * words, i * words + words);
-      },
-      /** Word `k` of entry `i`, which there is. */
-      get: (i: number, k: number): number => view[i * words + k] as number,
-      set(i: number, k: number, value: number): void {
-        view[i * words + k] = value;
-      },
-    };
-  };
-  const locationTable = table(1);
-  const chunkWords = table(2);
-  const archetypeTable = table(16);
-  /** Counters that native/ecs.cpp shares. */
-  const st = options.memory
-    ? new Uint32Array(options.memory.buffer, HEADER, H.words)
-    : new Uint32Array(H.words);
   /** Words of memory for native/ecs.cpp, and their address; kept for good. */
   const wordsFor = (n: number): [Uint32Array, number] => {
     const [buffer, base] = reserve(options.memory as WebAssembly.Memory, n * 4);
     return [new Uint32Array(buffer, base, n), base];
   };
+  /** All of the memory's words, as far as byte `end` at least. */
+  let memoryWords = new Uint32Array();
+  const wordsTo = (end: number): Uint32Array => {
+    if (end > memoryWords.byteLength) {
+      const memory = options.memory as WebAssembly.Memory;
+      // A thread that another grew it for may not know yet.
+      if (end > memory.buffer.byteLength) memory.grow(0);
+      memoryWords = new Uint32Array(memory.buffer);
+    }
+    return memoryWords;
+  };
+  if (options.memory && !attached) {
+    st[H.rows] = rows;
+    st[H.pageBytes] = pageBytes;
+    st[H.chunkLimit] = CHUNKS;
+    st[H.chunks] = wordsFor(CHUNKS * CHUNK)[1];
+    st[H.archetypes] = wordsFor(ARCHETYPES * ARCHETYPE)[1];
+    st[H.sizes] = wordsFor(ARCHETYPES * 2)[1];
+    const [strides, at] = wordsFor(Math.max(1, entries.length));
+    for (const i of infos.values()) {
+      strides[i.dense] = i.stride + (i.c.track || i.c.object ? HAS : 0);
+    }
+    st[H.strides] = at;
+    st[H.lists] = wordsFor(LISTS * LIST)[1];
+    st[H.transitions] = wordsFor(4096 * 8)[1];
+  }
+  /** What native/ecs.cpp knows of Chunks and Archetypes, if it is used. */
+  const tables = options.memory && {
+    chunks: new Uint32Array(options.memory.buffer, st[H.chunks], CHUNKS * CHUNK),
+    archetypes: new Uint32Array(options.memory.buffer, st[H.archetypes], ARCHETYPES * ARCHETYPE),
+  };
+  const kernels =
+    options.memory && !attached
+      ? createKernels(options.memory, reserve(options.memory, THREAD_BYTES)[1])
+      : undefined;
   // shortcut: only a returned Chunk of the same byte size is reused; coalesce free space if Pages fragment.
   const allocate = (bytes: number): [Page, number] => {
     for (const page of pages) {
@@ -436,7 +542,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     for (const archetype of spares.get(bytes) ?? []) {
       const { id, page, offset } = takeSpare(archetype) as ChunkData;
       freeChunkIds.push(id);
-      return [page, offset];
+      return [page as Page, offset];
     }
     const page = newPage(Math.max(pageBytes, bytes), bytes);
     return [page, page.base];
@@ -455,6 +561,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   // Location Pages start zeroed: every index's first generation is 0.
   const locPages: Uint32Array[] = [];
   const locations: number[] = [];
+  /** Where each is, for native/ecs.cpp. */
+  let pageBases: Uint32Array = new Uint32Array();
   // A power of two, so an index splits into its place by bits.
   const locShift = Math.max(0, Math.floor(Math.log2(pageBytes / 4 / LOC)));
   const locMask = 2 ** locShift - 1;
@@ -466,10 +574,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       locations.push(index, base);
       if (options.memory) {
         // Room for the next too, so that one that is missing reads as 0.
-        locationTable.at(locPages.length + 1, 0);
-        locationTable.at(locPages.length, 0)[0] = base;
-        st[1] = locShift;
-        st[2] = locMask;
+        if (locPages.length + 1 >= pageBases.length) {
+          const [grown, address] = wordsFor(Math.max(64, pageBases.length * 2));
+          grown.set(pageBases);
+          pageBases = grown;
+          st[H.locations] = address;
+        }
+        pageBases[locPages.length] = base;
+        st[H.shift] = locShift;
+        st[H.mask] = locMask;
       }
       locPages.push(new Uint32Array(buffer, base, pageBytes / 4));
     }
@@ -530,24 +643,30 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       end += rows * info.stride * 4;
     }
     const slots = new Map(sorted.map((info, slot) => [info.c, slot]));
+    const id = archetypes.length;
+    const bytes = roundUp(16, end);
+    const chunks = tables && chunksOf(id, tables.archetypes);
     const archetype: ArchetypeData = {
-      id: archetypes.length,
+      id,
       infos: sorted,
       slots,
       offsets,
-      bytes: roundUp(16, end),
+      objects: sorted.some((i) => i.c.object),
+      bytes,
       components: sorted.map((i) => i.c),
-      has: (c) => slots.has(c),
-      chunks: [],
+      has: (c: AnyComponent) => slots.has(c),
+      ...(chunks ? {} : { chunks: [] }),
       changed: ++structure,
       tracked: sorted.filter((i) => i.c.track),
       spare: undefined,
       inserting: new Map(),
       removing: new Map(),
-    };
+    } as unknown as ArchetypeData;
+    if (chunks) Object.defineProperty(archetype, "chunks", { get: chunks, enumerable: true });
     archetypes.push(archetype);
     byKey.set(key, archetype);
-    if (options.memory) {
+    if (tables && !attached) {
+      if (id >= ARCHETYPES) throw new RangeError(`A World has at most ${ARCHETYPES} Archetypes.`);
       const of = (id: string) => sorted.findIndex((i) => i.c.id === id);
       const column = (id: string) => (of(id) < 0 ? 0 : (offsets[of(id)] as number));
       const tickOf = (id: string) => (of(id) < 0 ? 0 : rows * 8 + of(id) * 4);
@@ -558,22 +677,62 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         own[slot * 2 + 1] = info.stride;
         own[sorted.length * 2 + info.dense] = slot + 1;
       });
-      const slow = sorted.some((i) => i.c.track || i.c.object);
-      archetypeTable
-        .at(archetype.id, 4)
-        .set([
+      let size = sizes.get(bytes);
+      if (size === undefined) {
+        size = sizes.size;
+        sizes.set(bytes, size);
+      }
+      const at = id * ARCHETYPE;
+      tables.archetypes.set(
+        [
           column(t),
           column(g),
           tickOf(t),
           tickOf(g),
           tickOf("icicle.ChildOf"),
-          slow ? 1 : 0,
+          sorted.some((i) => i.c.track || i.c.object) ? 1 : 0,
           sorted.length,
           address,
           address + sorted.length * 8,
-        ]);
+        ],
+        at,
+      );
+      tables.archetypes.set([bytes, size], at + A.bytes);
+      tables.archetypes[at + A.childOf] = column("icicle.ChildOf");
     }
     return archetype;
+  };
+  /** By a Chunk's bytes, the number native/ecs.cpp gives them. */
+  const sizes = new Map<number, number>();
+  /** Reads an Archetype's Chunks from the table, again when there are others. */
+  const chunksOf = (id: number, table: Uint32Array): (() => ChunkData[]) => {
+    const list: ChunkData[] = [];
+    let seen = 0;
+    const at = id * ARCHETYPE;
+    return () => {
+      const version = table[at + A.version] as number;
+      if (version === seen) return list;
+      seen = version;
+      const n = table[at + A.chunkCount] as number;
+      const from = table[at + A.chunks] as number;
+      const words = wordsTo(from + n * 4);
+      list.length = n;
+      for (let i = 0; i < n; i++) list[i] = chunkOf(words[from / 4 + i] as number);
+      return list;
+    };
+  };
+  /** The Chunk with that id, which some Archetype has. */
+  const chunkOf = (id: number): ChunkData => {
+    const known = chunkTable[id];
+    if (known?.current) return known;
+    const words = (tables as NonNullable<typeof tables>).chunks;
+    const at = id * CHUNK;
+    const offset = words[at] as number;
+    const archetype = archetypes[words[at + 2] as number] as ArchetypeData;
+    const { buffer } = wordsTo(offset + archetype.bytes);
+    const chunk = new ChunkData(archetype, buffer, undefined, offset, rows, id, words, at);
+    chunkTable[id] = chunk;
+    return chunk;
   };
 
   const transition = (from: ArchetypeData, members: readonly Info[]): Transition => {
@@ -648,68 +807,22 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return archetype;
   };
 
-  /** Tells native/ecs.cpp which Chunk is an Archetype's last. */
-  const noteTail = (archetype: ArchetypeData): void => {
-    archetypeTable.set(archetype.id, 9, (archetype.chunks.at(-1)?.id ?? -1) + 1);
-  };
-  const noteLength = (chunk: ChunkData): void => {
-    if (options.memory) chunkWords.set(chunk.id, 1, chunk.length);
-  };
   const newChunk = (archetype: ArchetypeData): ChunkData => {
+    if (kernels) return chunkOf(kernels.addChunk(archetype.id) >>> 0);
     const spare = takeSpare(archetype);
     if (spare) {
       archetype.chunks.push(spare);
-      if (options.memory) noteTail(archetype);
       return spare;
     }
     const [page, offset] = allocate(archetype.bytes);
     const chunk = chunkAt(archetype, page, offset, freeChunkIds.pop() ?? chunkTable.length);
     chunkTable[chunk.id] = chunk;
     archetype.chunks.push(chunk);
-    if (options.memory) {
-      chunkWords.at(chunk.id, 3).set([offset, 0]);
-      noteTail(archetype);
-    }
     return chunk;
   };
   /** Views of an empty Chunk at `offset` in the Page. */
-  const chunkAt = (archetype: ArchetypeData, page: Page, offset: number, id: number): ChunkData => {
-    const { buffer } = page;
-    const columns = archetype.infos.map((info, slot) => {
-      if (info.stride === 0) return undefined;
-      const start = offset + (archetype.offsets[slot] as number);
-      const words = rows * info.stride;
-      return {
-        f32: new Float32Array(buffer, start, words),
-        u32: new Uint32Array(buffer, start, words),
-        i32: new Int32Array(buffer, start, words),
-        stride: info.stride,
-        at: info.at,
-      };
-    });
-    const held = archetype.infos.map((info) =>
-      info.c.object ? new Array<unknown>(rows) : undefined,
-    );
-    return {
-      length: 0,
-      id,
-      slots: archetype.slots,
-      page,
-      offset,
-      entities: new Float64Array(buffer, offset, rows),
-      ticks: new Uint32Array(buffer, offset + rows * 8, archetype.infos.length),
-      columns,
-      held,
-      column: (c) => {
-        const slot = archetype.slots.get(c);
-        return slot === undefined ? undefined : columns[slot];
-      },
-      objects: <T>(c: ObjectComponent<T>) => {
-        const slot = archetype.slots.get(c);
-        return slot === undefined ? undefined : (held[slot] as T[]);
-      },
-    };
-  };
+  const chunkAt = (archetype: ArchetypeData, page: Page, offset: number, id: number): ChunkData =>
+    new ChunkData(archetype, page.buffer, page, offset, rows, id, new Uint32Array(CHUNK), 0);
 
   const holders = new Map<string, Set<Entity>>();
   /** Takes note that the Entity's Scene Id goes from `old` to `id`. */
@@ -754,7 +867,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       rename(e, objects?.[row] as Optional<string>, value as Optional<string>);
     }
     if (objects) objects[row] = value;
-    const column = chunk.columns[slot];
+    const column = chunk.columnAt(slot);
     if (!column || c.object) return;
     const { stride, u32 } = column;
     const base = row * stride;
@@ -769,7 +882,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const clear = (chunk: ChunkData, row: number, slot: number): void => {
     chunk.ticks[slot] = tick;
     revision++;
-    const column = chunk.columns[slot];
+    const column = chunk.columnAt(slot);
     if (!column) return;
     const { stride, u32 } = column;
     const base = row * stride;
@@ -782,7 +895,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const objects = chunk.held[slot];
     if (objects) return objects[row];
     const value: Record<string, unknown> = {};
-    const column = chunk.columns[slot];
+    const column = chunk.columnAt(slot);
     if (!column || c.object) return value;
     const base = row * column.stride;
     for (const [name, at, field] of (archetype.infos[slot] as Info).fields) {
@@ -801,7 +914,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     // As `alive` does, here because every lookup comes by.
     if (words[at] !== (e - index) / INDEX) return false;
     found.archetype = archetypes[words[at + 1] as number] as ArchetypeData;
-    found.chunk = chunkTable[words[at + 2] as number] as ChunkData;
+    const chunk = chunkTable[words[at + 2] as number];
+    found.chunk = chunk?.current ? chunk : chunkOf(words[at + 2] as number);
     found.row = words[at + 3] as number;
     return true;
   };
@@ -815,7 +929,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const last = archetype.chunks.at(-1);
     const chunk = last && last.length < rows ? last : newChunk(archetype);
     const row = chunk.length++;
-    noteLength(chunk);
     revision++;
     archetype.changed = ++structure;
     chunk.entities[row] = e;
@@ -840,11 +953,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     dst.ticks[d] = tick;
     const objects = src.held[s];
     if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
-    const column = src.columns[s];
+    const column = src.columnAt(s);
     if (!column) return;
     const n = column.stride;
     const from = column.u32;
-    const to = (dst.columns[d] as Column).u32;
+    const to = (dst.columnAt(d) as Column).u32;
     for (let i = 0; i < n; i++) to[dstRow * n + i] = from[srcRow * n + i] as number;
   };
 
@@ -853,7 +966,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [archetype, chunk, row] = hole;
     const tail = archetype.chunks.at(-1) as ChunkData;
     const tailRow = --tail.length;
-    noteLength(tail);
     revision++;
     archetype.changed = ++structure;
     if (tail !== chunk || tailRow !== row) {
@@ -870,8 +982,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (tail.length === 0) dropTail(archetype);
   };
   const dropTail = (archetype: ArchetypeData): void => {
+    if (kernels) {
+      kernels.dropChunk(archetype.id);
+      return;
+    }
     const tail = archetype.chunks.pop() as ChunkData;
-    if (options.memory) noteTail(archetype);
     if (!archetype.spare) {
       archetype.spare = tail;
       const others = spares.get(archetype.bytes);
@@ -880,7 +995,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       return;
     }
     freeChunkIds.push(tail.id);
-    const { free } = tail.page;
+    const { free } = tail.page as Page;
     if (!free.get(archetype.bytes)?.push(tail.offset)) free.set(archetype.bytes, [tail.offset]);
   };
 
@@ -1014,7 +1129,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [archetype, chunk, row] = locate(e);
     const slot = archetype.slots.get(ChildOf);
     if (slot === undefined) return undefined;
-    const column = chunk.columns[slot] as Column;
+    const column = chunk.columnAt(slot) as Column;
     return ChildOf.fields.parent.read(column, row * column.stride + (column.at.parent as number));
   };
   /** One link word of the Entity index whose link is `link`. */
@@ -1095,9 +1210,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   /** Where Commands are while native/ecs.cpp replays them, and the real Entities of temporary ones. */
   let code: [Uint32Array, number] = [new Uint32Array(), 0];
   let reals: [Uint32Array, number] = [new Uint32Array(), 0];
-  let dirty: [Uint32Array, number] = [new Uint32Array(), 0];
   const replayWords = ({ words, used, side, spawned }: WordBuffer): void => {
     const kernels = world.kernels as Kernels;
+    structure++;
     if (code[0].length < used) code = wordsFor(used * 2);
     code[0].set(words.u32.subarray(0, used));
     if (reals[0].length < spawned * 2) reals = wordsFor(spawned * 4);
@@ -1150,37 +1265,18 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       return ["remove", e, (dense[words.u32[at + 4] as number] as Info).c];
     };
     for (;;) {
-      if (dirty[0].length < archetypes.length) {
-        dirty = wordsFor(archetypes.length * 2);
-        st[H.dirty] = dirty[1];
-      }
       const at = st[H.position] as number;
       if (at >= used) break;
       const status = world.observe ? -1 : kernels.replay(code[1], used, tick);
       revision++;
-      for (let i = st[H.dirtyCount] as number; i > 0; i--) {
-        const archetype = archetypes[dirty[0][i - 1] as number] as ArchetypeData;
-        archetypeTable.set(archetype.id, 10, 0);
-        archetype.changed = ++structure;
-        const tail = archetype.chunks.at(-1);
-        if (tail) tail.length = chunkWords.get(tail.id, 1);
-      }
-      st[H.dirtyCount] = 0;
       if (status === DONE) break;
       const here = st[H.position] as number;
       const argument = st[H.argument] as number;
-      if (status === NEED_CHUNK) newChunk(archetypes[argument] as ArchetypeData);
-      else if (status === EMPTIED) dropTail(archetypes[argument] as ArchetypeData);
-      else if (status === NEED_LOCATION) loc(argument);
+      if (status === NEED_LOCATION) loc(argument);
       else if (status === NEED_LIST) {
         const pairs = recordAt(here)[1] as readonly Pair[];
-        const list = new Uint32Array((options.memory as WebAssembly.Memory).buffer, argument, 32);
         const archetype = spawnedWith(pairs);
-        list.set([archetype.id + 1, pairs.length]);
-        list.set(
-          pairs.map(([c]) => infoOf(c).dense),
-          2,
-        );
+        kernels.learnList(argument, st[H.listKey] as number, pairs.length, archetype.id);
       } else if (status === NEED_TRANSITION) {
         const record = recordAt(here) as readonly ["insert" | "remove", Entity, never];
         const { archetype } = locateReal(real(record[1]));
@@ -1362,10 +1458,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         ...locations,
       ];
       out.push(...resourceAts, archetypes.length);
-      for (const { changed, infos, chunks } of archetypes) {
+      // The other threads find them in the tables.
+      for (const { changed, infos, chunks } of tables ? [] : archetypes) {
         out.push(changed, infos.length, chunks.length);
         for (const { dense } of infos) out.push(dense);
-        for (const c of chunks) out.push(c.id, c.page.index, c.offset, c.length);
+        for (const c of chunks) out.push(c.id, (c.page as Page).index, c.offset, c.length);
       }
       messages.layout(out);
       // Last, so a thread that has them stops here.
@@ -1399,7 +1496,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         // This thread hands out none of it, so where it starts does not matter.
         pages.push({ index: i, buffer, base: 0, end, top: end, free: new Map() });
       }
-      st[H.indices] = next();
+      const indices = next();
+      if (!tables) st[H.indices] = indices;
       for (let i = 0, n = next(); i < n; i += 2) {
         const page = next();
         const base = next();
@@ -1414,7 +1512,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         if (first) resourceWordsAt(r, (pages[page] as Page).buffer, offset);
       }
       const dense = [...infos.values()];
-      for (let a = 0, n = next(); a < n; a++) {
+      const count = next();
+      for (let a = archetypes.length; tables && a < count; a++) {
+        const slots = (tables.archetypes[a * ARCHETYPE + A.slots] as number) / 4;
+        const words = wordsTo((slots + dense.length) * 4);
+        archetypeOf(dense.filter((i) => words[slots + i.dense] !== 0));
+      }
+      for (let a = 0; !tables && a < count; a++) {
         const changed = next();
         const from = at + 2;
         const chunksFrom = from + next();
@@ -1430,7 +1534,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
           const chunk =
             known &&
             known.slots === archetype.slots &&
-            known.page.index === p &&
+            known.page?.index === p &&
             known.offset === offset
               ? known
               : chunkAt(archetype, pages[p] as Page, offset, id);
@@ -1459,21 +1563,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     assetData,
     infoFor: (c: AnyComponent) => infos.get(c),
     replay: (buffer: WordBuffer) => replayWords(buffer),
-    kernels: undefined,
+    kernels,
     threadMemory: () => {
       return reserve(options.memory as WebAssembly.Memory, THREAD_BYTES)[1];
     },
   } as WorldData;
-  if (options.memory) {
-    st[H.rows] = rows;
-    const [strides, at] = wordsFor(Math.max(1, entries.length));
-    for (const i of infos.values()) {
-      strides[i.dense] = i.stride + (i.c.track || i.c.object ? HAS : 0);
-    }
-    st[H.strides] = at;
-    st[H.lists] = wordsFor(2048 * 32)[1];
-    st[H.transitions] = wordsFor(4096 * 8)[1];
-  }
-  if (options.memory) world.kernels = createKernels(options.memory, world.threadMemory());
   return world;
 }

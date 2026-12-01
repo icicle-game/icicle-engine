@@ -267,7 +267,7 @@ function readerOf({ component: c, access }: Term): Reader {
   const shared = new Cursor();
   return (chunk, slot, row, fresh) => {
     const cursor = fresh ? new Cursor() : shared;
-    cursor.column = chunk.columns[slot] as Column;
+    cursor.column = chunk.columnAt(slot) as Column;
     cursor.base = row * (cursor.column?.stride ?? 0);
     return cursor;
   };

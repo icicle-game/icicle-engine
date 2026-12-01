@@ -21,11 +21,21 @@ export interface Kernels {
     depth: number,
   ): number;
   replay(code: number, end: number, tick: number): number;
+  learnList(list: number, code: number, count: number, archetype: number): void;
+  /** Gives an Archetype another Chunk, its last; its id. */
+  addChunk(archetype: number): number;
+  /** Takes an Archetype's last Chunk, which is empty. */
+  dropChunk(archetype: number): void;
 }
 
 /** Words of the Header in native/ecs.cpp. */
 export const H: Readonly<
   Record<
+    | "locations"
+    | "shift"
+    | "mask"
+    | "chunks"
+    | "archetypes"
     | "masks"
     | "firstRoot"
     | "lastRoot"
@@ -40,14 +50,22 @@ export const H: Readonly<
     | "transitions"
     | "position"
     | "argument"
-    | "dirtyCount"
-    | "dirty"
+    | "listKey"
     | "reals"
     | "realCount"
+    | "heap"
+    | "pageBytes"
+    | "sizes"
+    | "chunkLimit"
     | "words",
     number
   >
 > = {
+  locations: 0,
+  shift: 1,
+  mask: 2,
+  chunks: 3,
+  archetypes: 4,
   masks: 5,
   firstRoot: 9,
   lastRoot: 10,
@@ -62,19 +80,31 @@ export const H: Readonly<
   transitions: 19,
   position: 20,
   argument: 21,
-  dirtyCount: 22,
-  dirty: 23,
+  listKey: 23,
   reals: 24,
   realCount: 25,
+  heap: 26,
+  pageBytes: 29,
+  sizes: 30,
+  chunkLimit: 32,
   words: 64,
 };
+/** Words of an Archetype in native/ecs.cpp, how many, and of how many there is room for. */
+export const A: Readonly<
+  Record<"slots" | "version" | "chunks" | "chunkCount" | "bytes" | "childOf", number>
+> = { slots: 8, version: 10, chunks: 11, chunkCount: 12, bytes: 15, childOf: 19 };
+export const ARCHETYPE = 32;
+export const ARCHETYPES: number = 2 ** 16;
+/** Of how many Chunks there is room for. */
+export const CHUNKS: number = 2 ** 18;
+/** Words of a SpawnList in native/ecs.cpp, and how many of them there are. */
+export const LIST = 96;
+export const LISTS = 1024;
 /** What `replay` returns. */
 export const DONE = 0;
-export const EMPTIED = 3;
-export const NEED_CHUNK = 2;
-export const NEED_LIST = 4;
-export const NEED_TRANSITION = 5;
-export const NEED_LOCATION = 6;
+export const NEED_LIST = 2;
+export const NEED_TRANSITION = 3;
+export const NEED_LOCATION = 4;
 /** Commands as words: an operation and its count, then how many words it takes. */
 export const SPAWN = 1;
 export const DESPAWN = 2;
@@ -86,7 +116,7 @@ export const HAS: number = 2 ** 31;
 /** The generation that marks a temporary Entity. */
 export const TEMPORARY = 0xffffffff;
 
-const MAX_PAGES = 2 ** 14;
+const MAX_PAGES = 2 ** 16;
 /** Bytes of each thread's own memory: 8 KiB for C++, the rest for traversals. */
 export const THREAD_BYTES: number = 2 ** 16;
 const CPP_BYTES = 2 ** 13;
@@ -123,5 +153,8 @@ export function createKernels(memory: WebAssembly.Memory, thread: number): Kerne
     depth: Math.floor((THREAD_BYTES - CPP_BYTES) / 12),
     propagate: exports.propagate as Kernels["propagate"],
     replay: exports.replay as Kernels["replay"],
+    learnList: exports.learnList as Kernels["learnList"],
+    addChunk: exports.addChunk as Kernels["addChunk"],
+    dropChunk: exports.dropChunk as Kernels["dropChunk"],
   };
 }

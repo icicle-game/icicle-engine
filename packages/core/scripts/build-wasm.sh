@@ -5,8 +5,7 @@ core="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$(mktemp)"
 "$WASI_SDK/bin/clang++" --target=wasm32-unknown-unknown -O3 -msimd128 -mnontrapping-fptoint -mbulk-memory -matomics -std=c++20 \
   -fno-exceptions -fno-rtti -ffp-contract=off -nostdlib -ffreestanding -Wall -Wextra "$core/native/ecs.cpp" -o "$out" \
-  -Wl,--no-entry,--import-memory,--shared-memory,--max-memory=1073741824,--strip-all,--export=__stack_pointer \
-  -Wl,--export-dynamic
+  -Wl,--no-entry,--import-memory,--shared-memory,--max-memory=4294967296,--strip-all,--export=__stack_pointer
 {
   echo '/** native/ecs.cpp as WebAssembly, in base64; built by scripts/build-wasm.sh. */'
   echo "export const ecsWasm: string ="

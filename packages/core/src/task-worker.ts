@@ -100,7 +100,10 @@ async function rebuild(
   } else if (init.profileTimeOrigin !== undefined) {
     for (const result of init.results) new Float64Array(result, 8, 2)[0] = NaN;
   }
-  const world = createWorld(registry) as WorldData;
+  const world = createWorld(registry, {
+    memory: init.memory,
+    attached: init.memory !== undefined,
+  }) as WorldData;
   if (init.memory && init.thread !== undefined) {
     try {
       world.kernels = createKernels(init.memory, init.thread);
