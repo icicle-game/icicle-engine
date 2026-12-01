@@ -858,6 +858,10 @@ function onLost(
   listener: (info: GPUDeviceLostInfo) => void,
 ): void {
   const known = lossListeners.get(device);
+  if (lostDevices.has(device)) {
+    void device.lost.then(listener);
+    return;
+  }
   if (known) {
     known.set(world, listener);
     return;
