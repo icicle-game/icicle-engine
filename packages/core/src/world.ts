@@ -727,6 +727,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       throw new RangeError(`A World has at most ${ARCHETYPES} Archetypes.`);
     }
     const bytes = roundUp(16, end);
+    // First, as there may be no room for it.
+    const [own, address] =
+      tables && !attached ? wordsFor(sorted.length * 2 + entries.length) : [new Uint32Array(), 0];
     const archetype = new ArchetypeOf(
       id,
       sorted,
@@ -744,7 +747,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const column = (id: string) => (of(id) < 0 ? 0 : (offsets[of(id)] as number));
       const tickOf = (id: string) => (of(id) < 0 ? 0 : rows * 8 + of(id) * 4);
       const [t, g] = ["icicle.Transform", "icicle.GlobalTransform"] as const;
-      const [own, address] = wordsFor(sorted.length * 2 + entries.length);
       sorted.forEach((info, slot) => {
         own[slot * 2] = offsets[slot] as number;
         own[slot * 2 + 1] = info.stride;
@@ -1227,8 +1229,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (list > 0) relink(list, word, to);
     else st[word === FIRST ? H.firstRoot : H.lastRoot] = to;
   };
-  const detach = (e: Entity): void => {
-    const list = listOf(e);
+  const detach = (e: Entity, list = listOf(e)): void => {
     if (list === undefined) return;
     const index = e >>> 0;
     const words = locWords(index);
@@ -1262,7 +1263,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (list === undefined) world.despawn(e);
     else link(e, list, 0);
   };
-  /** Frees one Entity's row and index, leaving its children alone. */
+  /** Frees one Entity's row and index, which there is room to keep, leaving its children alone. */
   const destroy = (e: Entity): void => {
     const row = locate(e);
     lifecycle(removed, e, row[0].tracked);
@@ -1277,7 +1278,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     words.fill(0, at + FIRST, at + LOC);
     // A generation past 21 bits would leave the safe integers, so the index retires.
     if (generation < 2 ** 21) {
-      roomForFree(1);
       const tail = st[H.freeTail] as number;
       free[tail & (free.length - 1)] = index;
       st[H.freeTail] = tail + 1;
@@ -1485,12 +1485,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
             );
           }
         }
-        detach(e);
       }
       let row = locate(e);
       const [from] = row;
+      const list = moves ? listOf(e) : undefined;
       const change = inserting(from, c);
+      // First, as there may be no room for it.
       if (change.to !== from) row = move(e, row, change);
+      if (moves) detach(e, list);
       for (const slot of change.gainedSlots) clear(row[1], row[2], slot);
       write(row, c, value);
       lifecycle(added, e, change.gainedTracked);
@@ -1501,9 +1503,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const row = locate(e);
       const [archetype] = row;
       if (!archetype.slots.has(c)) return;
-      if (c === ChildOf) detach(e);
-      if (c === SceneId) rename(e, read(row, SceneId) as Optional<string>, undefined);
+      const list = c === ChildOf ? listOf(e) : undefined;
+      const name = c === SceneId ? (read(row, SceneId) as Optional<string>) : undefined;
+      // First, as there may be no room for it.
       move(e, row, removing(archetype, c));
+      if (c === ChildOf) detach(e, list);
+      if (c === SceneId) rename(e, name, undefined);
       if (c.track) lifecycle(removed, e, [infoOf(c)]);
       world.observe?.("remove", e, [c]);
       if (c === ChildOf) attach(e);
@@ -1537,11 +1542,16 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       return found;
     },
     despawn(e) {
-      detach(e);
-      if (!hasChildren(e)) return destroy(e);
+      if (!hasChildren(e)) {
+        roomForFree(1);
+        detach(e);
+        return destroy(e);
+      }
       // Breadth first: the Entity, its children, then theirs.
       const doomed = [e];
       for (let i = 0; i < doomed.length; i++) doomed.push(...children(doomed[i] as Entity));
+      roomForFree(doomed.length);
+      detach(e);
       for (const d of doomed) destroy(d);
     },
     alive,

@@ -352,7 +352,7 @@ static bool addChunk(Header &h, u32 archetype) {
     if (size.free) {
       id = size.free - 1;
       size.free = h.chunks[id].archetype;
-    } else if (!fits && size.spares)
+    } else if (size.spares && (!fits || h.chunkCount == h.chunkLimit))
       id = unspare(h, h.archetypes[size.spares - 1]);
     else {
       if (h.chunkCount == h.chunkLimit) return false;

@@ -120,8 +120,8 @@ export interface Encoder {
   readonly stride: number;
   readonly fields: readonly EncodedField[];
   readonly entities: readonly EncodedField[];
-  /** Memory for a value whose fields' writers need more than the alignment of a word. */
-  readonly aligned: Optional<Words>;
+  /** Whether its fields' writers need more than the alignment of a word. */
+  readonly aligned: boolean;
 }
 interface EncodedField {
   readonly name: string;
@@ -149,9 +149,7 @@ export const encoderOf = (info: Info): Encoder => {
       stride: info.stride,
       fields,
       entities: fields.filter((f) => f.entity),
-      aligned: fields.some((f) => f.floats === 0 && !f.entity && f.field.align > 4)
-        ? wordsOf(info.stride)
-        : undefined,
+      aligned: fields.some((f) => f.floats === 0 && !f.entity && f.field.align > 4),
     };
     encoders.set(info, found);
   }
@@ -183,9 +181,10 @@ const countsAsTemporary = (e: unknown): boolean =>
 /** Writes a value's words, all of them; whether it has temporary Entities in it. */
 function encode(words: Words, base: number, value: unknown, encoder: Encoder): boolean {
   const { stride, fields, aligned } = encoder;
-  if (aligned && words !== aligned) {
-    const temporaries = encode(aligned, 0, value, encoder);
-    words.u32.set(aligned.u32, base);
+  if (aligned && base !== 0) {
+    const own = wordsOf(stride);
+    const temporaries = encode(own, 0, value, encoder);
+    words.u32.set(own.u32, base);
     return temporaries;
   }
   const { u32, f32 } = words;
@@ -241,8 +240,11 @@ class WordCommandsOf implements WordBuffer {
   private readonly world: WorldData;
   private readonly known = new Map<AnyComponent, Optional<Encoder>>();
   /** The Components last spawned with, by place in the list, as the next is often alike. */
-  private readonly lastListed: AnyComponent[] = [];
-  private readonly lastEncoders: Optional<Encoder>[] = [];
+  private lastListed: AnyComponent[] = [];
+  private lastEncoders: Optional<Encoder>[] = [];
+  /** Whether a value is being recorded, and the Commands that its getters recorded. */
+  private busy = false;
+  private before: Uint32Array[] = [];
   constructor(world: WorldData, from?: WordBuffer) {
     this.world = world;
     this.words = from?.words ?? noWords;
@@ -265,6 +267,37 @@ class WordCommandsOf implements WordBuffer {
     const grown = wordsOf(Math.max(256, end * 2));
     grown.u32.set(this.words.u32);
     this.words = grown;
+  }
+  /** Has a Command that a value's getter records come before the one with that value. */
+  private nested<T>(record: () => T): T {
+    const { words, used, temporaries, lastListed, lastEncoders, before } = this;
+    this.words = noWords;
+    this.used = 0;
+    this.lastListed = [];
+    this.lastEncoders = [];
+    this.before = [];
+    this.busy = false;
+    try {
+      return record();
+    } finally {
+      if (this.used > 0) before.push(this.words.u32.subarray(0, this.used));
+      Object.assign(this, { words, used, temporaries, lastListed, lastEncoders, before });
+      this.busy = true;
+    }
+  }
+  /** Puts them before the words from `used` to `end`; how many words they are. */
+  private putBefore(end: number): number {
+    const { before } = this;
+    this.before = [];
+    const n = before.reduce((n, b) => n + b.length, 0);
+    this.room(end + n);
+    const { u32 } = this.words;
+    u32.copyWithin(this.used + n, this.used, end);
+    for (const b of before) {
+      u32.set(b, this.used);
+      this.used += b.length;
+    }
+    return n;
   }
   private record(record: CommandRecord): void {
     this.room(this.used + 3);
@@ -321,32 +354,47 @@ class WordCommandsOf implements WordBuffer {
     return Number.isSafeInteger(e) && (e >= 0 || countsAsTemporary(e));
   }
   readonly spawn = (...inits: never[]): Entity => {
+    if (this.busy) return this.nested(() => this.spawn(...inits));
     const pairs = inits as unknown as Pair[];
-    const from = this.used;
-    let at = from + 2;
-    this.temporaries = false;
+    const { lastListed, lastEncoders } = this;
     for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i] as Pair;
-      if (this.lastListed[i] !== pair[0]) {
-        this.lastListed[i] = pair[0];
-        this.lastEncoders[i] = this.encoder(pair[0]);
+      const [c] = pairs[i] as Pair;
+      if (lastListed[i] !== c) {
+        lastListed[i] = c;
+        lastEncoders[i] = this.encoder(c);
       }
-      const encoder = this.lastEncoders[i];
-      if (!encoder) {
+      if (!lastEncoders[i]) {
         this.record(["spawn", pairs.map((p) => this.own(p))]);
         this.spawned++;
         return -++this.since;
       }
-      at = this.value(at, pair[1], encoder);
     }
+    let at = this.used + 2;
+    this.temporaries = false;
+    this.busy = true;
+    try {
+      for (let i = 0; i < pairs.length; i++)
+        at = this.value(at, (pairs[i] as Pair)[1], lastEncoders[i] as Encoder);
+    } catch (error) {
+      this.busy = false;
+      if (this.before.length > 0) this.putBefore(this.used);
+      throw error;
+    }
+    this.busy = false;
+    if (this.before.length > 0) at += this.putBefore(at);
     this.room(at);
-    this.words.u32[from] = SPAWN + (this.temporaries ? TEMPORARIES : 0) + pairs.length * 256;
-    this.words.u32[from + 1] = at - from;
+    const { u32 } = this.words;
+    u32[this.used] = SPAWN + (this.temporaries ? TEMPORARIES : 0) + pairs.length * 256;
+    u32[this.used + 1] = at - this.used;
     this.used = at;
     this.spawned++;
     return -++this.since;
   };
   readonly insert = (e: Entity, ...init: never[]): void => {
+    if (this.busy) {
+      this.nested(() => this.insert(e, ...init));
+      return;
+    }
     const pair = init as unknown as Pair;
     const encoder = this.encoder(pair[0]);
     if (!encoder || !this.aims(e)) {
@@ -354,11 +402,25 @@ class WordCommandsOf implements WordBuffer {
       return;
     }
     this.temporaries = false;
-    const end = this.value(this.used + 4, pair[1], encoder);
+    this.busy = true;
+    let end: number;
+    try {
+      end = this.value(this.used + 4, pair[1], encoder);
+    } catch (error) {
+      this.busy = false;
+      if (this.before.length > 0) this.putBefore(this.used);
+      throw error;
+    }
+    this.busy = false;
+    if (this.before.length > 0) end += this.putBefore(end);
     this.head(INSERT + (this.temporaries ? TEMPORARIES : 0), e, end - this.used);
     this.used = end;
   };
   readonly remove = (e: Entity, c: AnyComponent): void => {
+    if (this.busy) {
+      this.nested(() => this.remove(e, c));
+      return;
+    }
     const info = this.world.infoFor(c);
     if (!info || !this.aims(e)) {
       this.record(["remove", e, c]);
@@ -369,6 +431,10 @@ class WordCommandsOf implements WordBuffer {
     this.used += 5;
   };
   readonly despawn = (e: Entity): void => {
+    if (this.busy) {
+      this.nested(() => this.despawn(e));
+      return;
+    }
     if (!this.aims(e)) {
       this.record(["despawn", e]);
       return;
