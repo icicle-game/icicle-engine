@@ -52,6 +52,34 @@ test("arrays stride by their padded element; entity is two u32 like a vec2u; enu
   });
 });
 
+test("an f32 written as NaN, or as what JS makes NaN of, has the same bits whichever NaN it was, in a scalar, a vector, a matrix, an array and a field with a default", () => {
+  const bits = new Uint32Array(1);
+  const nan = new Float32Array(bits.buffer);
+  const write = <V>(field: Field<V>, value: V) => {
+    const buffer = new ArrayBuffer(field.size);
+    const words = {
+      f32: new Float32Array(buffer),
+      u32: new Uint32Array(buffer),
+      i32: new Int32Array(buffer),
+    };
+    field.write(words, 0, value);
+    return words.u32;
+  };
+  for (bits[0] of [0x7fc00000, 0xffc00000, 0x7fe00000, 0xffffffff]) {
+    const v = nan[0] as number;
+    expect([...write(f32, v)]).toEqual([0x7fc00000]);
+    expect([...write(vec2f, [v, 1])]).toEqual([0x7fc00000, 0x3f800000]);
+    expect([...write(mat2x2f, [v, 0, v, 0])]).toEqual([0x7fc00000, 0, 0x7fc00000, 0]);
+    expect([...write(array(f32, 2), [0, v])]).toEqual([0, 0x7fc00000]);
+    expect([...write(f32.default(1), v)]).toEqual([0x7fc00000 ^ 0x3f800000]);
+    expect([...write(f32.default(v), Number.NaN)]).toEqual([0]);
+  }
+  expect([...write(vec2f, [0] as unknown as [number, number])]).toEqual([0, 0x7fc00000]);
+  expect([...write(vec4f, [Infinity, -Infinity, -0, 1e39])]).toEqual([
+    0x7f800000, 0xff800000, 0x80000000, 0x7f800000,
+  ]);
+});
+
 test("a Component's JSON Schema describes each field, marks Entity fields and carries its version in x-icicle", () => {
   const Path = defineComponent(
     "game.Path",

@@ -4,6 +4,7 @@ import { createApp } from "./app.ts";
 import { NotFoundError } from "./asset.ts";
 import {
   type AnyComponent,
+  array,
   ComponentKind,
   createField,
   defineComponent,
@@ -15,19 +16,22 @@ import {
   f32,
   fixedString,
   u32,
+  vec2f,
   vec3f,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
-import { createInspectionClient } from "./protocol-client.ts";
+import { createInspectionClient, type JsonObject } from "./protocol-client.ts";
+import { query, read } from "./query.ts";
 import { defineResource } from "./resource.ts";
-import { loadScene, saveScene, worldHash } from "./scene.ts";
+import { loadScene, type Scene, saveScene, worldHash } from "./scene.ts";
 import { SceneId } from "./scene-id.ts";
 import { Rng } from "./time.ts";
-import { parseToml } from "./toml.ts";
+import { parseToml, tomlText } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { SceneError } from "./value-codec.ts";
+import type { Column, WorldData } from "./world.ts";
 
 const Health = defineComponent("game.Health", { hp: f32, max: u32 });
 const Target = defineComponent("game.Target", { of: entity });
@@ -272,6 +276,50 @@ test("loading a saved Scene into an empty World gives the same World Hash", () =
   expect(world.get(sword as Entity, SceneId)).toBeUndefined();
   expect(world.get(sword as Entity, Velocity)).toEqual({ v: [0, 0, 0] });
   expect(world.resource(Rng)).toEqual({ state: 7 });
+});
+
+/** The NaN bits that differ between JIT tiers, math functions and Hosts; the first is the one kept. */
+const nans = [0x7fc00000, 0xffc00000, 0x7fe00000, 0xffffffff, 0xfff7ffff];
+const Spin = defineComponent("game.Spin", {
+  rate: f32,
+  axis: vec3f,
+  turns: array(f32, 2),
+  zoom: f32.default(1),
+});
+const Wind = defineResource("game.Wind", { force: vec2f, gust: f32.default(0.5) });
+
+/** A World with NaN in every f32 of `Spin` and `Wind`, left in the Pages with the bits `nan`. */
+function nanWorld(nan: number) {
+  const game = definePlugin({ name: "game", register: [Spin, Wind] });
+  const { world } = createApp({ plugins: [game] });
+  const e = world.spawn([Spin]);
+  const w = world as WorldData;
+  const [, chunk] = w.locate(e);
+  const column = chunk.column(Spin) as Column;
+  const { rate, axis, turns, zoom } = column.at as Record<keyof typeof Spin.fields, number>;
+  for (const at of [rate, axis, axis + 1, axis + 2, turns, turns + 1]) column.u32[at] = nan;
+  // A field with a default is stored XORed with it.
+  column.u32[zoom] = nan ^ 0x3f800000;
+  const wind = w.resourceWords(Wind).u32;
+  wind.set([nan, nan, nan ^ 0x3f000000]);
+  return world;
+}
+
+test("NaN counts as one value in the World Hash and in a Scene saved and loaded again, whichever bits a System left in the Pages", () => {
+  const hash = worldHash(nanWorld(nans[0] as number)).hash;
+  for (const nan of nans) {
+    const world = nanWorld(nan);
+    expect(worldHash(world).hash).toBe(hash);
+    const loaded = createApp({
+      plugins: [definePlugin({ name: "game", register: [Spin, Wind] })],
+    }).world;
+    const text = tomlText(saveScene(world).scene as unknown as JsonObject);
+    loadScene(loaded, parseToml(text) as unknown as Scene);
+    expect(loaded.query(query([read(Spin)])).any()).toBe(true);
+    expect(worldHash(loaded).hash).toBe(hash);
+    loadScene(loaded, saveScene(world).scene, "replace");
+    expect(worldHash(loaded).hash).toBe(hash);
+  }
 });
 
 test("a Scene gives one World Hash loaded into an empty World, replacing a used World's Entities, or saved and loaded again", () => {

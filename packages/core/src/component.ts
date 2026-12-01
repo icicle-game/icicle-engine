@@ -311,7 +311,14 @@ const vec = <V>(item: Field<number>, n: number): Field<V> =>
 /** An index plus a generation packed in one safe integer. */
 export type Entity = number;
 
-export const f32: Field<number> = scalar({ type: "number" }, "f32");
+export const f32: Field<number> = createField({
+  ...scalar({ type: "number" }, "f32"),
+  write: (words, at, value) => {
+    words.f32[at] = value;
+    // Every NaN as one: JIT tiers, math functions and JSON give different bits. What JS makes NaN of fails this too.
+    if (!(value <= Infinity)) words.u32[at] = 0x7fc00000;
+  },
+});
 export const i32: Field<number> = scalar(
   { type: "integer", minimum: -(2 ** 31), maximum: 2 ** 31 - 1 },
   "i32",
