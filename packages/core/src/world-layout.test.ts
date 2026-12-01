@@ -247,7 +247,7 @@ test("a layout goes into the memory it is given when that has room, and into new
   const grown = main.layout(first);
   expect(grown).not.toBe(first);
   expect([...first]).toEqual(before);
-  main.despawn(entityAt(1000, 0));
+  main.despawn(entityAt(1, 0));
   expect(main.layout(grown)).toBe(grown);
 });
 

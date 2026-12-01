@@ -9,15 +9,8 @@ export interface Kernels {
   /** The first byte of this thread's stack for traversals, and how many nodes deep it goes. */
   readonly stack: number;
   readonly depth: number;
-  /** Places the pieces from `at` on; how far it got. */
-  place(
-    pieces: number,
-    at: number,
-    count: number,
-    runs: number,
-    stack: number,
-    depth: number,
-  ): number;
+  /** Places all the pieces; 0 when the stack is too short. */
+  place(pieces: number, count: number, runs: number, stack: number, depth: number): number;
   replay(code: number, end: number, tick: number): number;
   learnList(list: number, code: number, count: number, archetype: number): void;
   /** Gives an Archetype another Chunk, its last; its id + 1, or 0 when there is no room for it. */
@@ -126,7 +119,7 @@ const MAX_PAGES = 2 ** 16;
 /** Room for the tables. */
 const FIRST_PAGES = 2 ** 8;
 /** Bytes of each thread's own memory: 8 KiB for C++, as much for `scratch`, the rest for traversals. */
-export const THREAD_BYTES: number = 2 ** 16;
+export const THREAD_BYTES: number = 2 ** 20;
 const CPP_BYTES = 2 ** 13;
 const SCRATCH = 2 ** 11;
 /** Where native/ecs.cpp finds its tables, and the first byte after them. */

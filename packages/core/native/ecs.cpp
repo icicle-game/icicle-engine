@@ -200,119 +200,122 @@ static inline bool changed(u32 chunk, u32 tickAt, u32 ran, u32 lastRun) {
   return !ran || (i32)(*at_<u32>(chunk + tickAt) - lastRun) > 0;
 }
 
-// Places rows [from, to) of a Chunk of roots, if dirty, and the dirty nodes below them, marking what
-// it wrote with `tick`. Returns how many nodes below it placed, or -1 when `stack` is too short: then
-// it may be called again with a longer one.
-static i32 propagate(u32 chunk, u32 archetype, u32 from, u32 to, u32 dirty, u32 tick, u32 movedRan, u32 movedLast,
-              u32 reparentedRan, u32 reparentedLast, u32 stackAt, u32 depthMax) {
-  const Header &h = header();
-  Visit *const stack = at_<Visit>(stackAt);
-  P<Location> *const locations = h.locations;
-  Archetype *const archetypes = h.archetypes;
-  Chunk *const chunks = h.chunks;
-  const u32 shift = h.shift, mask = h.mask;
-  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
-  const Archetype &own = archetypes[archetype];
-  const f64 *entities = at_<f64>(chunk);
-  const f32 *ts = at_<f32>(chunk + own.transform);
-  f32 *gs = at_<f32>(chunk + own.global);
-  if (dirty) {
-    u32 i = from;
-    for (; i + 4 <= to; i += 4) placeRoots4(ts + i * 12, gs + i * 12, h.masks);
-    for (; i < to; i++) placeRoot(ts + i * 12, gs + i * 12, m);
-  }
-  i32 placed = 0;
-  for (u32 i = from; i < to; i++) {
-    const u32 index = (u32)(uint64_t)entities[i];
-    u32 link = locations[index >> shift][index & mask].first;
-    const f32 *parent = gs + i * 12;
-    u32 below = dirty, depth = 0;
-    for (;;) {
-      if (link == 0) {
-        if (depth == 0) break;
-        const Visit &v = stack[--depth];
-        link = v.link, parent = v.parent, below = v.dirty;
-      }
-      const Location &at = locations[(link - 1) >> shift][(link - 1) & mask];
-      const Archetype &a = archetypes[at.archetype];
-      u32 first = 0, moved = below;
-      f32 *g = 0;
-      if (a.transform && a.global) {
-        const u32 c = chunks[at.chunk].base;
-        if (!moved && a.childOfTick)
-          moved = changed(c, a.transformTick, movedRan, movedLast) ||
-                  changed(c, a.childOfTick, reparentedRan, reparentedLast);
-        g = at_<f32>(c + a.global) + at.row * 12;
-        if (moved) {
-          placeChild(parent, at_<f32>(c + a.transform) + at.row * 12, g, m);
-          u32 &mark = *at_<u32>(c + a.globalTick);
-          if (mark != tick) mark = tick;
-          placed++;
-        }
-        first = at.first;
-      }
-      const u32 next = at.next;
-      if (first) {
-        if (next) {
-          if (depth == depthMax) return -1;
-          stack[depth++] = {next, {addressOf(parent)}, below};
-        }
-        link = first, parent = g, below = moved;
-      } else
-        link = next;
-    }
-  }
-  return placed;
-}
-
 /** Rows [from, to) of a Chunk of an Archetype. */
 struct Piece {
   u32 chunk, archetype, from, to;
 };
 struct Runs {
   u32 tick;
-  u32 rootsRan, rootsLast, movedRan, movedLast, reparentedRan, reparentedLast;
+  u32 rootsRan, rootsLast, movedRan, movedLast, reparentedRan, reparentedLast, orphanedRan, orphanedLast;
   u32 any;     // whether a child may be dirty
   u32 placed;  // set when anything was
 };
-// Places the Pieces whose Chunks are of roots from `at` on, up to the first that JavaScript has to do:
-// one so deep that `stack` is too short, or of children, one of which has a parent that is no node.
+static inline void marked(u32 chunk, u32 tickAt, u32 tick) {
+  u32 &mark = *at_<u32>(chunk + tickAt);
+  // Threads that share its cache line need not write it again.
+  if (mark != tick) mark = tick;
+}
+
+// Places the dirty nodes below row `row` of a Chunk, whose GlobalTransform is `parent`, all of them if
+// `below`. False when `stack` is too short.
+static inline bool placeBelow(const Header &h, Runs &r, f64 entity, const f32 *parent, u32 below, Visit *stack, u32 depthMax) {
+  P<Location> *const locations = h.locations;
+  Archetype *const archetypes = h.archetypes;
+  Chunk *const chunks = h.chunks;
+  const u32 shift = h.shift, mask = h.mask;
+  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
+  const u32 index = (u32)(uint64_t)entity;
+  u32 link = locations[index >> shift][index & mask].first, depth = 0;
+  for (;;) {
+    if (link == 0) {
+      if (depth == 0) return true;
+      const Visit &v = stack[--depth];
+      link = v.link, parent = v.parent, below = v.dirty;
+    }
+    const Location &at = locations[(link - 1) >> shift][(link - 1) & mask];
+    const Archetype &a = archetypes[at.archetype];
+    u32 first = 0, moved = below;
+    f32 *g = 0;
+    if (a.transform && a.global) {
+      const u32 c = chunks[at.chunk].base;
+      if (!moved && a.childOfTick)
+        moved = changed(c, a.transformTick, r.movedRan, r.movedLast) ||
+                changed(c, a.childOfTick, r.reparentedRan, r.reparentedLast);
+      g = at_<f32>(c + a.global) + at.row * 12;
+      if (moved) {
+        placeChild(parent, at_<f32>(c + a.transform) + at.row * 12, g, m);
+        marked(c, a.globalTick, r.tick);
+        r.placed = 1;
+      }
+      first = at.first;
+    }
+    const u32 next = at.next;
+    if (first) {
+      if (next) {
+        if (depth == depthMax) return false;
+        stack[depth++] = {next, {addressOf(parent)}, below};
+      }
+      link = first, parent = g, below = moved;
+    } else
+      link = next;
+  }
+}
+
+// Places the Pieces' rows that have no parent with a Transform, if dirty, and the dirty nodes below them,
+// marking what it wrote. False when `stack` is too short.
 EXPORT("place")
-u32 placePieces(u32 piecesAt, u32 at, u32 n, u32 runsAt, u32 stack, u32 depthMax) {
+u32 placePieces(u32 piecesAt, u32 n, u32 runsAt, u32 stackAt, u32 depthMax) {
   const Header &h = header();
   const Piece *pieces = at_<Piece>(piecesAt);
   Runs &r = *at_<Runs>(runsAt);
-  for (; at < n; at++) {
+  Visit *const stack = at_<Visit>(stackAt);
+  const u32x4 m = {h.masks[0], h.masks[1], h.masks[2], h.masks[3]};
+  for (u32 at = 0; at < n; at++) {
     const Piece &p = pieces[at];
     const Archetype &a = h.archetypes[p.archetype];
     if (p.from >= p.to) continue;
     const u32 base = h.chunks[p.chunk].base;
+    const f64 *entities = at_<f64>(base);
+    const f32 *ts = at_<f32>(base + a.transform);
+    f32 *gs = at_<f32>(base + a.global);
     if (a.childOf) {
       if (!r.any) continue;
       const u32 *parents = at_<u32>(base + a.childOf);
-      u32 i = p.from;
-      for (; i < p.to; i++) {
+      for (u32 i = p.from; i < p.to; i++) {
         const u32 index = parents[i * 2];
-        if (index >= h.indices) break;
-        const Location &parent = h.locations[index >> h.shift][index & h.mask];
-        const Archetype &of = h.archetypes[parent.archetype];
-        if (parent.generation != parents[i * 2 + 1] || !of.transform || !of.global) break;
+        u32 orphaned = 0;
+        if (index < h.indices) {
+          const Location &parent = h.locations[index >> h.shift][index & h.mask];
+          const Archetype &of = h.archetypes[parent.archetype];
+          if (parent.generation == parents[i * 2 + 1] && of.global) {
+            if (of.transform) continue;
+            orphaned = changed(h.chunks[parent.chunk].base, of.globalTick, r.orphanedRan, r.orphanedLast);
+          }
+        }
+        const u32 dirty = orphaned || changed(base, a.transformTick, r.movedRan, r.movedLast) ||
+                          changed(base, a.childOfTick, r.reparentedRan, r.reparentedLast);
+        if (dirty) {
+          placeRoot(ts + i * 12, gs + i * 12, m);
+          marked(base, a.globalTick, r.tick);
+          r.placed = 1;
+        }
+        if (!placeBelow(h, r, entities[i], gs + i * 12, dirty, stack, depthMax)) return 0;
       }
-      if (i < p.to) return at;
       continue;
     }
     const u32 dirty = changed(base, a.transformTick, r.rootsRan, r.rootsLast);
     if (!dirty && !r.any) continue;
     if (dirty) {
-      u32 &mark = *at_<u32>(base + a.globalTick);
-      if (mark != r.tick) mark = r.tick;
+      marked(base, a.globalTick, r.tick);
+      r.placed = 1;
+      u32 i = p.from;
+      for (; i + 4 <= p.to; i += 4) placeRoots4(ts + i * 12, gs + i * 12, h.masks);
+      for (; i < p.to; i++) placeRoot(ts + i * 12, gs + i * 12, m);
     }
-    const i32 placed = propagate(base, p.archetype, p.from, p.to, dirty, r.tick, r.movedRan, r.movedLast,
-                                 r.reparentedRan, r.reparentedLast, stack, depthMax);
-    if (placed < 0) return at;
-    if (dirty || placed > 0) r.placed = 1;
+    for (u32 i = p.from; i < p.to; i++)
+      if (!placeBelow(h, r, entities[i], gs + i * 12, dirty, stack, depthMax)) return 0;
   }
-  return n;
+  return 1;
 }
 
 // ---- Chunks
