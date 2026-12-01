@@ -763,19 +763,66 @@ test("Commands put a child last among its siblings, take it from any place, and 
   expect(children.get(children.get(0)?.[0] as Entity)?.length).toBe(2);
 });
 
-test("a Tag listed after ChildOf leaves its parent alone", async () => {
+test("more tracked Entities come and go at once than C++ tells of at a time", async () => {
+  const { said, roots } = await bothWays((cmd, es) => {
+    const made = Array.from({ length: 700 }, (_, i) => cmd.spawn([Price, { of: i }]));
+    for (const e of made) cmd.despawn(e);
+    cmd.despawn(es[2] as Entity);
+  });
+  expect([said[0]?.length, said[1]?.length]).toEqual([704, 701]);
+  expect(roots).toEqual([0]);
+});
+
+test("Commands whose Lifecycle Messages there is no room for change nothing", async () => {
+  const { w } = await small([A, Price]);
+  const e = w.spawn([Price, { of: 1 }]);
+  Object.assign(w.messages, {
+    makeRoom: () => {
+      throw new Error("full");
+    },
+  });
+  for (const despawns of [false, true]) {
+    const cmd = createWordCommands(w);
+    if (despawns) cmd.despawn(e);
+    else cmd.spawn([Price, { of: 2 }]);
+    expect(() => cmd.replay()).toThrow("full");
+    expect(w.roots()).toEqual([e]);
+  }
+});
+
+test("ChildOf's last value is what counts, next to Tags and where Entity 0 is gone", async () => {
   const tags = [1, 2, 3].map((i) => defineTag(`core.Aa${i}`));
-  const { w } = await small([ChildOf, ...tags]);
-  const parents = [w.spawn(), w.spawn()] as const;
-  const cmd = createWordCommands(w);
-  const rest = tags.map((t) => [t] as const);
-  const children = [0, 1].map(() =>
-    cmd.spawn([ChildOf, { parent: parents[1] }], ...(rest as never[])),
-  );
+  const { w } = await small([ChildOf, A, ...tags]);
+  const [zero, gone, parent] = [w.spawn(), w.spawn(), w.spawn()] as const;
+  w.despawn(zero);
+  w.despawn(gone);
+  const some = tags.map((t) => [t, {}]);
+  const cmd = createWordCommands(w) as unknown as {
+    spawn(...inits: unknown[]): Entity;
+    replay(): void;
+  };
+  const lists = [
+    [...some, [ChildOf, { parent }]],
+    [[ChildOf, { parent }], ...some],
+    [...some, [ChildOf, { parent: gone }]],
+    [[ChildOf, { parent: gone }], ...some],
+    [[ChildOf, { parent }], [ChildOf]],
+    [
+      [ChildOf, { parent: gone }],
+      [ChildOf, { parent }],
+    ],
+    [
+      [ChildOf, { parent }],
+      [ChildOf, { parent: gone }],
+    ],
+  ];
+  // Twice, as the first of each list is replayed as it is learnt.
+  for (const list of [...lists, ...lists]) cmd.spawn(...list, [A, { x: 1 }]);
   cmd.replay();
-  expect(children.length).toBe(2);
-  expect(w.children(parents[0])).toEqual([]);
-  expect(w.children(parents[1]).length).toBe(2);
+  expect(w.children(parent).length).toBe(6);
+  expect(w.roots()).toEqual([parent]);
+  const { rows, linked } = known(w);
+  expect(linked).toEqual(rows);
 });
 
 test("more Archetypes than a World has room for throw each time", async () => {
