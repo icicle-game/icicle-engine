@@ -765,11 +765,11 @@ test("Commands put a child last among its siblings, take it from any place, and 
 
 test("more tracked Entities come and go at once than C++ tells of at a time", async () => {
   const { said, roots } = await bothWays((cmd, es) => {
-    const made = Array.from({ length: 700 }, (_, i) => cmd.spawn([Price, { of: i }]));
+    const made = Array.from({ length: 3000 }, (_, i) => cmd.spawn([Price, { of: i }]));
     for (const e of made) cmd.despawn(e);
     cmd.despawn(es[2] as Entity);
   });
-  expect([said[0]?.length, said[1]?.length]).toEqual([704, 701]);
+  expect([said[0]?.length, said[1]?.length]).toEqual([3004, 3001]);
   expect(roots).toEqual([0]);
 });
 
@@ -823,6 +823,7 @@ test("ChildOf's last value is what counts, next to Tags and where Entity 0 is go
   expect(w.roots()).toEqual([parent]);
   const { rows, linked } = known(w);
   expect(linked).toEqual(rows);
+  expect(rows.length).toBe(7);
 });
 
 test("more Archetypes than a World has room for throw each time", async () => {
