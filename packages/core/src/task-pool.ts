@@ -24,8 +24,8 @@ export interface TaskPoolInit {
   readonly scheduleHash: string;
   readonly profileTimeOrigin?: number;
   /** What the Pages are in, and each Worker's own part of it. */
-  readonly memory?: WebAssembly.Memory;
-  readonly threads?: readonly number[];
+  readonly memory: WebAssembly.Memory;
+  readonly threads: readonly number[];
 }
 
 /** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
@@ -40,7 +40,7 @@ export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
   readonly type: "init";
   /** Where the Worker writes each task's result, by the lane the task names. */
   readonly results: readonly SharedArrayBuffer[];
-  readonly thread?: Optional<number>;
+  readonly thread: number;
   /** Where tasks are written that need no message of their own. */
   readonly mail: SharedArrayBuffer;
 }
@@ -83,8 +83,6 @@ export function spin(words: Int32Array, at: number, seen: number): boolean {
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
 export interface RunMessage {
   readonly type: "run";
-  /** Pages this Worker has not got yet, in allocation order. */
-  readonly pages?: readonly ArrayBufferLike[];
   /** Only when it changed since this Worker's last task; it stays as it is until this task ended. */
   readonly layout?: Float64Array;
   readonly schedule: string;
@@ -289,7 +287,7 @@ export function createTaskPool(
       control: control.buffer,
       results,
       death,
-      thread: init.threads?.[i],
+      thread: init.threads[i] as number,
       mail,
     };
     worker.postMessage(message);
@@ -315,7 +313,7 @@ export function createTaskPool(
     /** Tasks given and not yet harvested, in the order the Worker runs them. */
     const out: { task: Task; lane: (typeof lanes)[number] }[] = [];
     const sent = undefined as Optional<Float64Array>;
-    return { ...fixed, pages: 0, structure: -1, sent, out };
+    return { ...fixed, structure: -1, sent, out };
   });
   type Slot = (typeof workers)[number];
   // Neither delivered the result of its oldest task nor died.
@@ -353,7 +351,6 @@ export function createTaskPool(
       const unread = workers.every(({ out }) => out.length === 0);
       layout = { structure, words: on.layout(unread ? layout?.words : undefined) };
     }
-    const pages = fresh ? on.pageBuffers(w.pages) : [];
     const free = w.lanes.findIndex((l) => !w.out.some((o) => o.lane === l));
     const lane = w.lanes[free] as Slot["lanes"][number];
     const { params } = task;
@@ -370,7 +367,6 @@ export function createTaskPool(
     const runs = Object.values(lastRuns);
     const ends = Object.values(windows);
     const lettered =
-      pages.length === 0 &&
       w.schedules.has(task.schedule) &&
       !(relaid && w.sent !== relaid.words) &&
       LISTS + runs.length + ends.length * 2 <= LETTER;
@@ -390,7 +386,6 @@ export function createTaskPool(
         letter[at++] = to;
       }
     }
-    w.pages += pages.length;
     w.structure = structure;
     w.out.push({ task, lane });
     Atomics.store(lane.head, 0, 0);
@@ -400,7 +395,6 @@ export function createTaskPool(
       if (relaid) w.sent = relaid.words;
       const message: RunMessage = {
         type: "run",
-        ...(pages.length > 0 && { pages }),
         ...(relaid && { layout: relaid.words }),
         schedule: task.schedule,
         position: task.position,

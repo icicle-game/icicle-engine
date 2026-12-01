@@ -635,11 +635,14 @@ test("any of a Query that takes every Entity sees one without Components", () =>
 
 test("any sees what another thread wrote to the Pages in a later run, even one resumed as the earlier was", () => {
   const registry = registryOf(Position);
-  const main = createWorld(registry, { shared: true }) as WorldData;
+  const main = createWorld(registry) as WorldData;
   main.tick = 1;
   main.spawn([Position]);
-  const copy = createWorld(registry) as WorldData;
-  copy.adopt(main.layout(), main.pageBuffers(0));
+  const copy = createWorld(registry, {
+    memory: main.kernels.memory,
+    thread: main.threadMemory(),
+  }) as WorldData;
+  copy.adopt(main.layout());
   const spec = query([], { changed: [Position] });
   const q = copy.query(spec) as QueryData<typeof spec.terms>;
   copy.tick = 5;
@@ -654,16 +657,19 @@ test("any sees what another thread wrote to the Pages in a later run, even one r
 
 test("any follows the structure of a World it adopts within one World tick", () => {
   const registry = registryOf(Position);
-  const main = createWorld(registry, { shared: true }) as WorldData;
-  const copy = createWorld(registry) as WorldData;
+  const main = createWorld(registry) as WorldData;
+  const copy = createWorld(registry, {
+    memory: main.kernels.memory,
+    thread: main.threadMemory(),
+  }) as WorldData;
   const q = copy.query(query([read(Position)]));
-  copy.adopt(main.layout(), main.pageBuffers(0));
+  copy.adopt(main.layout());
   expect(q.any()).toBe(false);
   const e = main.spawn([Position]);
-  copy.adopt(main.layout(), main.pageBuffers(0));
+  copy.adopt(main.layout());
   expect(q.any()).toBe(true);
   main.despawn(e);
-  copy.adopt(main.layout(), main.pageBuffers(0));
+  copy.adopt(main.layout());
   expect(q.any()).toBe(false);
 });
 

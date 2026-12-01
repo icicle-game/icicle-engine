@@ -1,7 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { assemble, makeRegistryReport } from "./app.ts";
 import type { WordCommands } from "./commands.ts";
-import { createKernels } from "./kernels.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
@@ -47,7 +46,6 @@ import { createWorld, type WorldData } from "./world.ts";
 interface Served {
   readonly schedules: readonly FrozenSchedule[];
   readonly world: WorldData;
-  readonly pages: ArrayBufferLike[];
   readonly bound: Map<
     string,
     { system: System; params: BoundParams; written: [string, unknown][] }
@@ -248,17 +246,7 @@ async function rebuild(
   } else if (init.profileTimeOrigin !== undefined) {
     for (const result of init.results) new Float64Array(result, 8, 2)[0] = NaN;
   }
-  const world = createWorld(registry, {
-    memory: init.memory,
-    attached: init.memory !== undefined,
-  }) as WorldData;
-  if (init.memory && init.thread !== undefined) {
-    try {
-      world.kernels = createKernels(init.memory, init.thread);
-    } catch {
-      // Not allowed here: this Worker does it in TypeScript.
-    }
-  }
+  const world = createWorld(registry, { memory: init.memory, thread: init.thread }) as WorldData;
   const rested = () => {
     s.resting = false;
     if (!s.dead) serveLetters(s);
@@ -274,7 +262,6 @@ async function rebuild(
   const s: Served = {
     schedules,
     world,
-    pages: [],
     bound: new Map(),
     control: new Int32Array(init.control),
     results: init.results,
@@ -328,8 +315,7 @@ function run(s: Served, lane: number, order: () => TaskOrder): void {
   const tail: Uint32Array[] = [];
   try {
     const m = order();
-    if (m.pages) s.pages.push(...m.pages);
-    if (m.layout) s.world.adopt(m.layout, s.pages);
+    if (m.layout) s.world.adopt(m.layout);
     s.world.tick = m.tick;
     const { system, params, written } = boundFor(s, m.schedule, m.position);
     params.resume(m.lastRuns, m.windows);

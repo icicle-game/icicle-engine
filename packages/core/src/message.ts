@@ -59,9 +59,9 @@ export const removed = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[1];
 /** Page memory that Message logs take Segments from and return them to. */
 export interface SegmentSource {
   /** Bytes at a 16-byte aligned offset, as [Page, byte offset]. */
-  allocate(bytes: number): readonly [number, number];
-  release(page: number, offset: number, bytes: number): void;
-  buffer(page: number): ArrayBufferLike;
+  allocate(bytes: number): number;
+  release(at: number, bytes: number): void;
+  views(at: number, words: number): Words;
 }
 
 /** Every Message type's log; each value has a sequence number, counting writes of its type. */
@@ -95,7 +95,7 @@ interface Log {
   /** Values per Segment. */
   readonly per: number;
   readonly bytes: number;
-  segments: { readonly at: readonly [number, number]; readonly words: Words }[];
+  segments: { readonly at: number; readonly words: Words }[];
   /** Sequence number of the first Segment's first value. */
   base: number;
   first: number;
@@ -135,18 +135,10 @@ export function createMessageStore(
     if (!found) throw new Error(`Message "${m.id}" is not registered.`);
     return found;
   };
-  const segment = (log: Log, at: readonly [number, number]) => {
-    const buffer = source.buffer(at[0]);
-    const words = log.per * log.stride;
-    return {
-      at,
-      words: {
-        f32: new Float32Array(buffer, at[1], words),
-        u32: new Uint32Array(buffer, at[1], words),
-        i32: new Int32Array(buffer, at[1], words),
-      },
-    };
-  };
+  const segment = (log: Log, at: number) => ({
+    at,
+    words: source.views(at, log.per * log.stride),
+  });
   return {
     write(m, value) {
       const log = logOf(m);
@@ -183,8 +175,8 @@ export function createMessageStore(
         log.first = log.mark;
         log.mark = log.end;
         while (log.segments.length > 0 && log.base + log.per <= log.first) {
-          const [page, offset] = (log.segments.shift() as Log["segments"][number]).at;
-          source.release(page, offset, log.bytes);
+          const { at } = log.segments.shift() as Log["segments"][number];
+          source.release(at, log.bytes);
           log.base += log.per;
         }
       }
@@ -192,7 +184,7 @@ export function createMessageStore(
     layout(out) {
       for (const { base, segments } of logs.values()) {
         out.push(base, segments.length);
-        for (const { at } of segments) out.push(at[0], at[1]);
+        for (const { at } of segments) out.push(at);
       }
     },
     adopt(layout, at) {
@@ -202,7 +194,7 @@ export function createMessageStore(
         const known = log.segments.slice((base - log.base) / log.per);
         log.base = base;
         log.segments = Array.from({ length: layout[at++] as number }, (_, i) => {
-          const place = [layout[at++] as number, layout[at++] as number] as const;
+          const place = layout[at++] as number;
           return known[i] ?? segment(log, place);
         });
       }

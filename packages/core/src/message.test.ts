@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { ComponentKind, defineComponent, entity, f32, u32 } from "./component.ts";
+import { H, HEADER } from "./kernels.ts";
 import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { parallelQuery, write } from "./query.ts";
@@ -188,12 +189,13 @@ test("thousands of Messages a Step read back as written, and the memory of expir
     },
   });
   const app = await appWith({ [Update]: [writer], [PostUpdate]: [reader] });
-  const pages = () => (app.world as WorldData).pageBuffers(0).length;
+  const { memory } = (app.world as WorldData).kernels;
+  const heap = () => new Uint32Array(memory.buffer, HEADER)[H.heap];
   for (step = 1; step <= 2; step++) app.step(0);
-  const early = pages();
+  const early = heap();
   for (; step <= 30; step++) app.step(0);
   expect(seen).toEqual(Array.from({ length: 30 }, () => [5000, 0]));
-  expect(pages()).toBe(early);
+  expect(heap()).toBe(early);
 });
 
 test("spreading a reader gives each Message as an object of its own", async () => {

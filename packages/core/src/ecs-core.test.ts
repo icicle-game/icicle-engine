@@ -54,12 +54,7 @@ const wide = createField<number>({
 });
 const Wide = defineComponent("core.Wide", { n: u32, d: wide });
 
-const flag = globalThis as { ICICLE_NO_WASM?: boolean };
-
-describe.each([
-  ["C++", false],
-  ["TypeScript", true],
-])("the core in %s", (_name, noWasm) => {
+describe("the core", () => {
   let app: App;
   let act: (cmd: Commands, w?: World) => void = () => {};
   let alone: (w: World) => void = () => {};
@@ -91,14 +86,11 @@ describe.each([
     ],
   });
   beforeEach(async () => {
-    flag.ICICLE_NO_WASM = noWasm;
     act = alone = () => {};
     app = createApp({ plugins: [game], executor: "single" });
     await app.start();
-    expect((app.world as WorldData).kernels === undefined).toBe(noWasm);
   });
   afterEach(async () => {
-    flag.ICICLE_NO_WASM = false;
     await app.dispose();
   });
   const step = (fn: typeof act) => {
@@ -369,8 +361,7 @@ describe.each([
 });
 
 test("where memory is short, making more throws and leaves the World as it was", async () => {
-  const memory = pageMemory() as WebAssembly.Memory;
-  expect(memory).toBeDefined();
+  const memory = pageMemory();
   const { createWorld } = await import("./world.ts");
   const { createRegistryBuilder } = await import("./registry.ts");
   const { ComponentKind } = await import("./component.ts");
@@ -462,7 +453,7 @@ test("at the limit a spare Chunk of another Archetype is used while there is roo
 });
 
 test("more Archetypes than a World has room for throw each time", async () => {
-  const memory = pageMemory() as WebAssembly.Memory;
+  const memory = pageMemory();
   const { createWorld } = await import("./world.ts");
   const { createRegistryBuilder } = await import("./registry.ts");
   const { ComponentKind } = await import("./component.ts");

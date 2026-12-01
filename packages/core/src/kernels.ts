@@ -123,7 +123,7 @@ export const HAS: number = 2 ** 31;
 export const TEMPORARY = 0xffffffff;
 
 const MAX_PAGES = 2 ** 16;
-/** Room for the tables, so that where there is none TypeScript does it all. */
+/** Room for the tables. */
 const FIRST_PAGES = 2 ** 8;
 /** Bytes of each thread's own memory: 8 KiB for C++, as much for `scratch`, the rest for traversals. */
 export const THREAD_BYTES: number = 2 ** 16;
@@ -133,18 +133,12 @@ const SCRATCH = 2 ** 11;
 export const HEADER: number = 1024;
 export const HEAP: number = 2 ** 16;
 
-/** Shared memory for a World's Pages; undefined where there is none. */
-export function pageMemory(): WebAssembly.Memory | undefined {
-  if (typeof SharedArrayBuffer === "undefined" || typeof WebAssembly === "undefined") return;
-  if ((globalThis as { ICICLE_NO_WASM?: boolean }).ICICLE_NO_WASM) return;
-  // A Content Security Policy may forbid compiling, and memory may be short: then TypeScript does it all.
-  try {
-    compile();
-    return new WebAssembly.Memory({ initial: FIRST_PAGES, maximum: MAX_PAGES, shared: true });
-  } catch {
-    return;
-  }
-}
+/**
+ * Shared memory for a World's Pages; every thread's views stay as they are when it grows. Pages that
+ * are not cross-origin isolated have it too, only not as a SharedArrayBuffer to make or to send.
+ */
+export const pageMemory = (): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: FIRST_PAGES, maximum: MAX_PAGES, shared: true });
 
 let compiled: WebAssembly.Module | undefined;
 function compile(): WebAssembly.Module {
