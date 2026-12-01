@@ -790,43 +790,47 @@ test("Commands whose Lifecycle Messages there is no room for change nothing", as
   }
 });
 
-test("ChildOf's last value is what counts, next to Tags and where Entity 0 is gone", async () => {
-  const tags = [1, 2, 3].map((i) => defineTag(`core.Aa${i}`));
-  const { w } = await small([ChildOf, A, ...tags]);
-  const [zero, gone, parent] = [w.spawn(), w.spawn(), w.spawn()] as const;
-  w.despawn(zero);
-  w.despawn(gone);
-  const some = tags.map((t) => [t, {}]);
-  const cmd = createWordCommands(w) as unknown as {
-    spawn(...inits: unknown[]): Entity;
-    replay(): void;
-  };
-  const lists = [
-    [...some, [ChildOf, { parent }]],
-    [[ChildOf, { parent }], ...some],
-    [...some, [ChildOf, { parent: gone }]],
-    [[ChildOf, { parent: gone }], ...some],
-    [[ChildOf, { parent }], [ChildOf]],
-    [
-      [ChildOf, { parent: gone }],
-      [ChildOf, { parent }],
-    ],
-    [
-      [ChildOf, { parent }],
-      [ChildOf, { parent: gone }],
-    ],
-  ];
-  // One by one, as those after one that C++ leaves are left too.
-  for (const list of [...lists, ...lists]) {
-    cmd.spawn(...list, [A, { x: 1 }]);
-    cmd.replay();
-  }
-  expect(w.children(parent).length).toBe(6);
-  expect(w.roots()).toEqual([parent]);
-  const { rows, linked } = known(w);
-  expect(linked).toEqual(rows);
-  expect(rows.length).toBe(7);
-});
+test.each([true, false])(
+  "ChildOf's last value is what counts, next to Tags, Entity 0 alive: %s",
+  async (alive) => {
+    const tags = [1, 2, 3].map((i) => defineTag(`core.Aa${i}`));
+    const { w } = await small([ChildOf, A, ...tags]);
+    const [zero, gone, parent] = [w.spawn(), w.spawn(), w.spawn()] as const;
+    if (!alive) w.despawn(zero);
+    w.despawn(gone);
+    const some = tags.map((t) => [t, {}]);
+    const cmd = createWordCommands(w) as unknown as {
+      spawn(...inits: unknown[]): Entity;
+      replay(): void;
+    };
+    const lists = [
+      [...some, [ChildOf, { parent }]],
+      [[ChildOf, { parent }], ...some],
+      [...some, [ChildOf, { parent: gone }]],
+      [[ChildOf, { parent: gone }], ...some],
+      [[ChildOf, { parent }], [ChildOf]],
+      [
+        [ChildOf, { parent: gone }],
+        [ChildOf, { parent }],
+      ],
+      [
+        [ChildOf, { parent }],
+        [ChildOf, { parent: gone }],
+      ],
+    ];
+    // One by one, as those after one that C++ leaves are left too.
+    for (const list of [...lists, ...lists]) {
+      cmd.spawn(...list, [A, { x: 1 }]);
+      cmd.replay();
+    }
+    expect(w.children(parent).length).toBe(6);
+    expect(w.roots()).toEqual(alive ? [zero, parent] : [parent]);
+    expect(alive ? w.children(zero).length : 0).toBe(alive ? 2 : 0);
+    const { rows, linked } = known(w);
+    expect(linked).toEqual(rows);
+    expect(rows.length).toBe(alive ? 10 : 7);
+  },
+);
 
 test("more Archetypes than a World has room for throw each time", async () => {
   const memory = pageMemory();
