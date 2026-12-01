@@ -135,7 +135,14 @@ export const pageMemory = (): WebAssembly.Memory =>
 
 let compiled: WebAssembly.Module | undefined;
 function compile(): WebAssembly.Module {
-  compiled ??= new WebAssembly.Module(Uint8Array.from(atob(ecsWasm), (c) => c.charCodeAt(0)));
+  try {
+    compiled ??= new WebAssembly.Module(Uint8Array.from(atob(ecsWasm), (c) => c.charCodeAt(0)));
+  } catch (cause) {
+    throw new Error(
+      "The engine's WebAssembly cannot compile here; a Content Security Policy must have 'wasm-unsafe-eval' in its script-src.",
+      { cause },
+    );
+  }
   return compiled;
 }
 

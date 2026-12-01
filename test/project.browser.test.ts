@@ -24,12 +24,15 @@ test("a production build of a Project starts its Edit App from its Project Manif
   expect(built.warnings).toEqual([]);
 });
 
-test("when the page's Content Security Policy forbids data: imports and compiling Wasm, the App still starts and its log warns of each", {
+test("when the page's Content Security Policy forbids data: imports, the App still starts and its log warns of it; when it forbids compiling Wasm, the error says what it lacks", {
   timeout,
 }, async () => {
-  const { warnings } = await commands.runProjectPage("build", "script-src 'self'");
-  expect(warnings).toEqual([
-    expect.stringContaining("data:"),
-    expect.stringContaining("'wasm-unsafe-eval'"),
-  ]);
+  const { warnings } = await commands.runProjectPage(
+    "build",
+    "script-src 'self' 'wasm-unsafe-eval'",
+  );
+  expect(warnings).toEqual([expect.stringContaining("data:")]);
+  await expect(commands.runProjectPage("build", "script-src 'self'")).rejects.toThrow(
+    "must have 'wasm-unsafe-eval' in its script-src",
+  );
 });
