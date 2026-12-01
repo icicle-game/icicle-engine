@@ -32,7 +32,7 @@
 - **Cluster DAG 也写成 C++**：拒绝。meshoptimizer 已是 WASM，慢在每组拷贝整个网格；TypeScript 里按组压实之后，C++ 只再快 1.2 倍，体积却多 109 KB，还要跟着 meshoptimizer 升级。
 - **文字引擎改 `-O2`/`-O3`**：拒绝。shape 只快 1.0–1.2 倍，体积多 390–510 KB。
 - **World Hash、Scene 与 TOML、WESL、Import Cache 命中、Editor 帧**：拒绝。时间不在能换语言的内核里。
-- **把 ECS 的 Page 放进 `WebAssembly.Memory`**：拒绝。动 ADR-0007 与 ADR-0011 的地基，省下的是内存带宽以外的一小部分。
+- **把 ECS 的 Page 放进 `WebAssembly.Memory`**：当时拒绝，后来由 ADR-0073 采用。
 - **每帧动画 apply 进 WASM**：已重测并拒绝。100 个角色整帧还能从 6.1 ms 到 3.9 ms，但省下的 87% 已由 TypeScript 的修改拿到；每个用动画的游戏包要多 22 KB，每个 Worker 多 0.4–3 MB 与一段异步加载，采样与混合要有两份逐位对齐的实现。
 - **SDF 给近重合的三角形按面、边、顶点各建一棵树**：拒绝。能把边与顶点附近也变成对数，但要三套遍历与并列规则。
 - **用有种子的哈希防碰撞**：拒绝。种子固定就仍可构造，随机就不确定；排序两者都不是。

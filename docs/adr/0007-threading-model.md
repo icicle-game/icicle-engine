@@ -4,9 +4,9 @@ WebGPU 的设备不能跨线程，共享内存要求页面 cross-origin isolated
 
 渲染和物理不另开线程。渲染是 Step 末尾的 **Extract** 阶段加上 Render Graph 的 build/compile/execute，都在 App Thread 上：渲染侧只在 Extract 里读 World：把本帧变脏的 GPU 可见数据上传进 Instance Pool 等 GPU 存储（`writeBuffer` 接受 Page 视图，并在调用时复制，所以不需要跨帧保留的 CPU 快照；行到 Instance Pool 槽位不是一一对应，按槽位重排可以在 CPU 上收集，也可以交给 compute 散射），把相机、灯光、设置等少量状态复制进渲染自己的对象；Extract 之后渲染侧不再持有任何指向 World 的引用。物理步进是 App Thread 上的一个 Pinned System，运行时独占（不和 Task Pool 任务重叠），由物理后端用它自己的线程做内部并行。
 
-组件数据放在固定大小的 **Page** 里：Host 报告共享内存可用时是 `SharedArrayBuffer`，否则是普通 `ArrayBuffer`，布局和代码完全相同。Page 从不增长，因为 growable SAB 不能直接交给 `writeBuffer`；需要更多空间就分配新 Page，并保证 Task Pool 在处理用到它的任务之前已经拿到它。
+组件数据放在固定大小的 **Page** 里，Page 在每个 World 一块的共享 `WebAssembly.Memory` 里（ADR-0073），不论 Host 是否报告共享内存可用：报告的是能不能把它发给 Worker。Page 从不移动；需要更多空间就增长那块内存，各线程已有的视图照样有效。
 
-没有共享内存时（非 cross-origin isolated），拓扑退化为「页面主线程 + 一个 App Worker」：Single-Thread Executor、`ArrayBuffer` Page、没有 Task Pool；App Thread 的位置、渲染与物理的位置都不变，物理换用单线程构建。嵌入方也可以把 App 直接放在浏览器主线程上，这时当前线程不能阻塞，同样只能用 Single-Thread Executor。Executor 是可替换部件，Single-Thread Executor 是参照实现：任何 Executor 跑出的 World hash 都必须与它相同。
+没有共享内存时（非 cross-origin isolated），拓扑退化为「页面主线程 + 一个 App Worker」：Single-Thread Executor、没有 Task Pool；App Thread 的位置、渲染与物理的位置都不变，物理换用单线程构建。嵌入方也可以把 App 直接放在浏览器主线程上，这时当前线程不能阻塞，同样只能用 Single-Thread Executor。Executor 是可替换部件，Single-Thread Executor 是参照实现：任何 Executor 跑出的 World hash 都必须与它相同。
 
 ## Considered Options
 
