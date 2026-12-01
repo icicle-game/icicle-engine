@@ -322,25 +322,28 @@ test("a key of the wrong length, or of a PNG with alpha, is ignored", async () =
   }
 });
 
-test("a key after the pixels, or after another key, is ignored", async () => {
-  for (const [type, key] of [
+test("transparency after the pixels, or after other transparency, is ignored", async () => {
+  for (const [type, transparency] of [
     [0, [0, 0]],
     [2, [0, 0, 0, 0, 0, 0]],
+    [3, [0, 9]],
   ] as const) {
-    const image = { width: 8, height: 8, type, rows: new Uint8Array(8 * 33) };
+    const palette = type === 3 ? [1, 2, 3, 4, 5, 6] : undefined;
+    const image = { width: 8, height: 8, type, palette, rows: new Uint8Array(8 * 33) };
     const opaque = await rawPng(image);
-    const keyed = await rawPng({ ...image, transparency: key });
+    const keyed = await rawPng({ ...image, transparency });
     const find = (bytes: Uint8Array, name: string) =>
       new TextDecoder("latin1").decode(bytes).indexOf(name) - 4;
     const keyAt = find(keyed, "tRNS");
-    const chunk = keyed.subarray(keyAt, keyAt + 12 + key.length);
+    const chunk = keyed.subarray(keyAt, keyAt + 12 + transparency.length);
     const insert = (bytes: Uint8Array, at: number, more: Uint8Array) =>
       Uint8Array.of(...bytes.subarray(0, at), ...more, ...bytes.subarray(at));
     const late = insert(opaque, find(opaque, "IEND"), chunk);
     expect(await pixelsOf(late)).toEqual(await pixelsOf(opaque));
-    const other = await rawPng({ ...image, transparency: key.map(() => 1) });
+    const other = await rawPng({ ...image, transparency: transparency.map(() => 1) });
     const twice = insert(keyed, find(keyed, "IDAT"), other.subarray(keyAt, keyAt + chunk.length));
     expect(await pixelsOf(twice)).toEqual(await pixelsOf(keyed));
+    expect(await pixelsOf(keyed)).not.toEqual(await pixelsOf(opaque));
   }
 });
 

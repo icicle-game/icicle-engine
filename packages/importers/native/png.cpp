@@ -212,7 +212,7 @@ void decodePng(const u8 *bytes, size_t length, Image &image) {
         memcpy(png.palette + i * 4, data + i * 3, 3);
         png.palette[i * 4 + 3] = 255;
       }
-    } else if (!memcmp(type, "tRNS", 4) && png.type == 3) {
+    } else if (!memcmp(type, "tRNS", 4) && png.type == 3 && !compressed && !alphas) {
       alphas = size;
       if (alphas > png.colors) fail("its palette has alpha for % colors, more than it has", alphas);
       for (u32 i = 0; i < alphas; i++) png.palette[i * 4 + 3] = data[i];
