@@ -299,6 +299,10 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   resume(lastRun: Optional<number>): void;
   /** Every matched row range in iteration order, `changed` aside. */
   slices(partitions?: number): readonly Slice[];
+  /** How many those are, which costs less than to list them. */
+  sliceCount(partitions?: number): number;
+  /** Those from `from` to `to`, that one excluded. */
+  slicesIn(from: number, to: number, partitions?: number): readonly Slice[];
   /** Limits `forEach`, `chunks`, `forEachChunk`, `get`, `has`, `locate` and `any` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
   readonly world: WorldData;
@@ -465,6 +469,41 @@ export function bindQuery<T extends readonly Term[]>(
   /** The Slices last asked for, and for what. */
   let sliced = { structure: -1, partitions: 0, slices: [] as readonly Slice[] };
 
+  /** The Slices of the range last asked for, and for what. */
+  let ranged = { structure: -1, partitions: 0, from: 0, to: 0, slices: [] as readonly Slice[] };
+  /** How many Archetypes that match have Chunks, and how many of those, and for what. */
+  let counted = { structure: -1, archetypes: 0, chunks: 0 };
+  /** Whether each Slice is a Chunk. */
+  const wholeChunks = (partitions: number): boolean => {
+    if (counted.structure !== world.structure) {
+      counted = { structure: world.structure, archetypes: 0, chunks: 0 };
+      for (const { archetype } of archetypes()) {
+        const n = archetype.chunkCount;
+        if (n > 0) counted.archetypes++;
+        counted.chunks += n;
+      }
+    }
+    return partitions === 1 || counted.archetypes >= ENOUGH_SLICES;
+  };
+  /** The Chunks from `from` to `to` in iteration order, as Slices. */
+  const chunksIn = (from: number, to: number): Slice[] => {
+    const slices: Slice[] = [];
+    let at = 0;
+    for (const { archetype } of archetypes()) {
+      if (at >= to) break;
+      const n = archetype.chunkCount;
+      if (at + n > from) {
+        const { chunks } = archetype;
+        for (let i = Math.max(0, from - at); i < n && at + i < to; i++) {
+          const chunk = chunks[i] as ChunkData;
+          slices.push([archetype, chunk, 0, chunk.length]);
+        }
+      }
+      at += n;
+    }
+    return slices;
+  };
+
   const rows = new Map<AnyComponent, RowCopy>();
   const q: QueryData<T> = {
     world,
@@ -479,16 +518,9 @@ export function bindQuery<T extends readonly Term[]>(
     slices(partitions = 1) {
       const { structure } = world;
       if (sliced.structure === structure && sliced.partitions === partitions) return sliced.slices;
-      if (partitions === 1) {
-        const slices: Slice[] = [];
-        for (const { archetype } of archetypes()) {
-          for (const chunk of archetype.chunks) {
-            const { length } = chunk;
-            if (length > 0) slices.push([archetype, chunk, 0, length]);
-          }
-        }
-        sliced = { structure, partitions, slices };
-        return slices;
+      if (wholeChunks(partitions)) {
+        sliced = { structure, partitions, slices: chunksIn(0, counted.chunks) };
+        return sliced.slices;
       }
       const matches = archetypes().flatMap(({ archetype: a }) => (a.chunks.length > 0 ? [a] : []));
       // Each Archetype has its share of the Slices, so one of many Chunks leaves another's few split.
@@ -516,6 +548,26 @@ export function bindQuery<T extends readonly Term[]>(
       });
       sliced = { structure, partitions, slices: rounds.flat() };
       return sliced.slices;
+    },
+    sliceCount(partitions = 1) {
+      return wholeChunks(partitions) ? counted.chunks : q.slices(partitions).length;
+    },
+    slicesIn(from, to, partitions = 1) {
+      const { structure } = world;
+      const last = ranged;
+      if (
+        last.structure === structure &&
+        last.partitions === partitions &&
+        last.from === from &&
+        last.to === to
+      ) {
+        return last.slices;
+      }
+      const slices = wholeChunks(partitions)
+        ? chunksIn(from, to)
+        : q.slices(partitions).slice(from, to);
+      ranged = { structure, partitions, from, to, slices };
+      return slices;
     },
     only: undefined,
     *chunks() {

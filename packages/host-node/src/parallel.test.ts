@@ -1229,7 +1229,7 @@ test("a Task Pool Worker gets a message with its first task only, then letters, 
   const host = nodeHost();
   const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
   const sent = { messages: 0, layouts: 0 };
-  let mail = new Int32Array(1);
+  let mail: Int32Array = new Int32Array(1);
   const tasks = () => Atomics.load(mail, 0);
   host.spawnTaskWorker = (lifeline) => {
     const worker = spawn(lifeline);

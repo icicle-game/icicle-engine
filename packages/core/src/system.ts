@@ -193,8 +193,8 @@ export interface System<P extends Params = Params> {
   readonly parallel?: string;
   /** How many row ranges per Chunk to give its sliced Query, one by default. */
   readonly slicePartitions?: number;
-  /** Does what `run` would for each of the Slices [from, to), one after another. */
-  runSlices?(params: ParamValues<P>, slices: readonly Slice[], from: number, to: number): void;
+  /** Does what `run` would for each of the Slices, one after another. */
+  runSlices?(params: ParamValues<P>, slices: readonly Slice[]): void;
 }
 
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
@@ -341,9 +341,11 @@ export function resourceCursor<R extends Resource>(
 export interface BoundParams {
   /**
    * Starts a run: every Query compares `changed` against the System's previous run.
-   * Returns a sliced System's slices; none for any other System.
+   * Returns how many Slices a sliced System has; 0 for any other System.
    */
-  begin(): readonly Slice[];
+  begin(): number;
+  /** The Slices from `from` to `to` of the run, that one excluded. */
+  slicesIn(from: number, to: number): readonly Slice[];
   /**
    * Starts a run as another thread's copy decided: each Query's previous run and each Message
    * reader's window, by parameter name.
@@ -351,7 +353,7 @@ export interface BoundParams {
   resume(
     lastRuns: Readonly<Record<string, Optional<number>>>,
     windows: Readonly<Record<string, Window>>,
-  ): readonly Slice[];
+  ): void;
   /** Each Query's previous run by parameter name, once the run has begun. */
   lastRuns(): Record<string, Optional<number>>;
   /** Each Message reader's window by parameter name, fixed when the run began. */
@@ -436,10 +438,9 @@ export function bindParams(
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
   /** With kernels, the Slices of one thread record one after another. */
   const shared = w.kernels && commandParams.length === 1 ? createWordCommands(w) : undefined;
-  const slices = (): readonly Slice[] => {
+  const forget = (): void => {
     commands.length = logs.length = 0;
     shared?.empty();
-    return sliced ? sliced.slices(s.slicePartitions) : [];
   };
   return {
     begin() {
@@ -449,13 +450,15 @@ export function bindParams(
         r.from = Math.max(r.cursor, first);
         r.to = end;
       }
-      return slices();
+      forget();
+      return sliced ? sliced.sliceCount(s.slicePartitions) : 0;
     },
     resume(lastRuns, windows) {
       for (const [name, q] of queries) q.resume(lastRuns[name]);
       for (const [name, r] of readers) [r.from, r.to] = windows[name] as Window;
-      return slices();
+      forget();
     },
+    slicesIn: (from, to) => (sliced ? sliced.slicesIn(from, to, s.slicePartitions) : []),
     lastRuns: () => Object.fromEntries(queries.map(([name, q]) => [name, q.lastRun])),
     windows: () => Object.fromEntries([...readers].map(([name, r]) => [name, [r.from, r.to]])),
     queryNames: queries.map(([name]) => name),

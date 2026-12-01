@@ -35,7 +35,7 @@ import {
   type RunMessage,
   SCHEDULE,
   type SliceResult,
-  SPINS,
+  spin,
   TICK,
   TO,
   taskWorkerDied,
@@ -135,9 +135,8 @@ function serveLetters(s: Served): void {
         continue;
       }
       if (Date.now() > until) break;
-      let spins = 0;
-      while (spins < SPINS && Atomics.load(mail, GIVEN) === given) spins++;
-      if (spins === SPINS && Atomics.wait(mail, GIVEN, given, NAP) === "timed-out") break;
+      if (spin(mail, GIVEN, given)) continue;
+      if (Atomics.wait(mail, GIVEN, given, NAP) === "timed-out") break;
     }
     Atomics.store(mail, WAITS, 0);
     // One may have been given meanwhile, by a thread that took this one to wait still.
@@ -291,7 +290,8 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
     if (m.layout) s.world.adopt(m.layout, s.pages);
     s.world.tick = m.tick;
     const { system, params, written } = boundFor(s, m.schedule, m.position);
-    const slices = params.resume(m.lastRuns, m.windows);
+    params.resume(m.lastRuns, m.windows);
+    const slices = params.slicesIn(m.from, m.to);
     logs = params.logs;
     const out: (SliceResult | 0)[] = [];
     const runOne = (slice?: Slice) => {
@@ -312,8 +312,8 @@ function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
     const times = now && new Float64Array(s.results[m.lane] as SharedArrayBuffer, 8, 2);
     if (times && now) times[0] = now();
     if (system.parallel === undefined) runOne();
-    else if (system.runSlices) system.runSlices(params.values(), slices, m.from, m.to);
-    else for (let i = m.from; i < m.to; i++) runOne(slices[i]);
+    else if (system.runSlices) system.runSlices(params.values(), slices);
+    else for (const slice of slices) runOne(slice);
     if (s.world.kernels) {
       // All that the Slices recorded, in their order, goes with the first.
       const words: [number, number, EncodedRecord[]][] = [];

@@ -561,12 +561,7 @@ const PLACED = 8;
 const PIECE = 4;
 
 const propagate = Object.assign(propagation, {
-  runSlices(
-    params: Parameters<typeof propagation.run>[0],
-    slices: readonly Slice[],
-    from: number,
-    to: number,
-  ): void {
+  runSlices(params: Parameters<typeof propagation.run>[0], slices: readonly Slice[]): void {
     const { candidates, movedRoots, movedChildren, reparented, orphaning } = params;
     const any = movedChildren.any() || reparented.any() || orphaning.any();
     if (!any && !movedRoots.any()) return;
@@ -578,7 +573,7 @@ const propagate = Object.assign(propagation, {
       propagation.run(params);
     };
     if (!kernels) {
-      for (let i = from; i < to; i++) runOne(i);
+      for (let i = 0; i < slices.length; i++) runOne(i);
       return;
     }
     const { scratch } = kernels;
@@ -594,8 +589,8 @@ const propagate = Object.assign(propagation, {
     scratch[ANY] = any ? 1 : 0;
     scratch[PLACED] = 0;
     const room = Math.floor((scratch.length - RUNS) / PIECE);
-    for (let at = from; at < to; ) {
-      const count = Math.min(room, to - at);
+    for (let at = 0; at < slices.length; ) {
+      const count = Math.min(room, slices.length - at);
       for (let i = 0; i < count; i++) {
         const slice = slices[at + i] as Slice;
         const to = RUNS + i * PIECE;

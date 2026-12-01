@@ -68,7 +68,16 @@ export const LISTS = 8;
 export const IN_MESSAGE = 0;
 export const IN_LETTER = 1;
 /** How often a thread looks before it waits asleep, which takes longer to end. */
-export const SPINS = 20_000;
+const SPINS = 1000;
+const pause = (Atomics as { pause?: (n?: number) => void }).pause ?? (() => {});
+/** Looks for another value than `seen` for a while; whether there was one. */
+export function spin(words: Int32Array, at: number, seen: number): boolean {
+  for (let i = 0; i < SPINS; i++) {
+    if (Atomics.load(words, at) !== seen) return true;
+    pause();
+  }
+  return false;
+}
 
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
 export interface RunMessage {
@@ -532,9 +541,7 @@ export function createTaskPool(
     poll(wait) {
       for (let seen = Atomics.load(control, 0); ; seen = Atomics.load(control, 0)) {
         if (harvest() || failure || !wait || !workers.some((w) => w.out.length > 0)) break;
-        let spins = 0;
-        while (spins < SPINS && Atomics.load(control, 0) === seen) spins++;
-        if (spins === SPINS) Atomics.wait(control, 0, seen);
+        if (!spin(control, 0, seen)) Atomics.wait(control, 0, seen);
       }
       if (failure) throw failure;
     },

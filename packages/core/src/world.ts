@@ -307,6 +307,8 @@ export interface ArchetypeData extends Archetype {
   readonly objects: boolean;
   readonly bytes: number;
   readonly chunks: ChunkData[];
+  /** How many they are. */
+  readonly chunkCount: number;
   /** What `structure` was once its Chunks or their rows last changed. */
   changed: number;
   readonly tracked: readonly Info[];
@@ -358,6 +360,10 @@ class ArchetypeOf implements ArchetypeData {
   }
   has(c: AnyComponent): boolean {
     return this.slots.has(c);
+  }
+  get chunkCount(): number {
+    const { table } = this;
+    return table ? (table[this.version + A.chunkCount - A.version] as number) : this.list.length;
   }
   get chunks(): ChunkData[] {
     const { table } = this;

@@ -1,7 +1,7 @@
 import type { Optional } from "@icicle-engine/types";
 import type { Log } from "./log.ts";
 import type { StepProfile, StepProfileSpan } from "./protocol-client.ts";
-import { MAX_TICK_AGE, type Slice } from "./query.ts";
+import { MAX_TICK_AGE } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import type { ScreenPrinter } from "./screen.ts";
@@ -176,7 +176,7 @@ class Run implements SystemRun {
   readonly id: string;
   readonly sliced: boolean;
   tick = 0;
-  slices: readonly Slice[] = [];
+  slices = 0;
   started = 0;
   firstSpan = Infinity;
   lastSpan = -Infinity;
@@ -250,10 +250,10 @@ class Run implements SystemRun {
     this.slices = this.params.begin();
     const { now } = this.owner.options;
     if (now) this.started = now();
-    return this.slices.length;
+    return this.slices;
   }
   get count(): number {
-    return this.sliced ? this.slices.length : 1;
+    return this.sliced ? this.slices : 1;
   }
   runSlices(from: number, to: number): void {
     this.owner.assertOpen();
@@ -263,7 +263,7 @@ class Run implements SystemRun {
         `Executor "${this.owner.options.kind()}" ran Slices [${from}, ${to}) of System "${this.id}" on the App Thread after giving it to the Task Pool; its Slices run all on the App Thread or all on the Task Pool.`,
       );
     }
-    if (this.state !== "started" || from !== this.next || to < from || to > slices.length) {
+    if (this.state !== "started" || from !== this.next || to < from || to > slices) {
       throw new Error(
         `Executor "${this.owner.options.kind()}" ran Slices [${from}, ${to}) of System "${this.id}" out of order: on the App Thread Slice ${this.next} runs next.`,
       );
@@ -275,8 +275,11 @@ class Run implements SystemRun {
     const startMs = clock?.();
     if (!this.sliced) this.system.run(this.params.values());
     const { system, params } = this;
-    if (system.runSlices && from < to) system.runSlices(params.values(), slices, from, to);
-    else for (let i = from; i < to; i++) system.run(params.values(slices[i]));
+    if (from < to) {
+      const mine = params.slicesIn(from, to);
+      if (system.runSlices) system.runSlices(params.values(), mine);
+      else for (const slice of mine) system.run(params.values(slice));
+    }
     if (clock && startMs !== undefined) this.recordSpan("app", startMs, clock());
   }
   recordSpan(thread: StepProfileSpan["thread"], startMs: number, endMs: number): void {
@@ -539,7 +542,7 @@ export function createScheduleRuns(
         pending = pending.filter((r) => !r.handed);
         return found;
       };
-      const submit = (r: SystemRun, from = 0, to = r.sliced ? (r as Run).slices.length : 0) => {
+      const submit = (r: SystemRun, from = 0, to = r.sliced ? (r as Run).slices : 0) => {
         const run = r as Run;
         run.owner.assertOpen();
         const gave = `Executor "${options.kind()}" gave`;
@@ -564,7 +567,7 @@ export function createScheduleRuns(
             `${gave} System "${run.id}", which is not sliced, to the Task Pool other than once and whole.`,
           );
         }
-        const n = run.slices.length;
+        const n = run.slices;
         if (
           run.sliced &&
           !(Number.isInteger(from) && Number.isInteger(to) && 0 <= from && from <= to && to <= n)
@@ -620,7 +623,7 @@ export function createScheduleRuns(
           return handBack(pending.filter(complete));
         },
         run(r) {
-          const n = (r as Run).slices.length;
+          const n = (r as Run).slices;
           if (!r.sliced) submit(r);
           for (let k = 0; r.sliced && k < workers; k++) {
             submit(r, Math.floor((k * n) / workers), Math.floor(((k + 1) * n) / workers));

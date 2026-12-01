@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { ComponentKind, defineComponent, type Entity, entity, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
-import { query, read } from "./query.ts";
+import { parallelQuery, query, read } from "./query.ts";
 import { PostUpdate, Update } from "./schedule.ts";
 import { commands, defineSystem, type System, world } from "./system.ts";
 
@@ -204,4 +204,38 @@ test("an unknown temporary Entity fails replay", async () => {
   expect(() => app.step(0)).toThrow(
     "Entity -5 is not a temporary Entity spawned by these Commands.",
   );
+});
+
+test("each Slice has temporary Entities of its own, whose Commands replay in the order of the Slices", async () => {
+  const seed = defineSystem({
+    id: "game.seed",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      for (let x = 1; x <= 600; x++) cmd.spawn([Position, { x }]);
+    },
+  });
+  const twins = defineSystem({
+    id: "game.twins",
+    params: { q: parallelQuery([read(Position)], { without: [Target] }), cmd: commands() },
+    run: ({ q, cmd }) =>
+      q.forEach((p, of) => {
+        if (p.x % 200 !== 0) return;
+        const twin = cmd.spawn([Position, { x: -p.x }]);
+        cmd.insert(twin, Target, { of });
+        cmd.despawn(cmd.spawn([Position, { x: 7 }]));
+      }),
+  });
+  const app = await appWith({ [Update]: [seed], [PostUpdate]: [twins] });
+  app.step(0);
+  const pairs: number[][] = [];
+  app.world.query({ terms: [read(Position), read(Target)], filters: {} }).forEach((p, t) => {
+    pairs.push([p.x, app.world.get(t.of, Position)?.x as number]);
+  });
+  // 200, then 400, then 600: one in each of three Chunks.
+  expect(pairs).toEqual([
+    [-200, 200],
+    [-400, 400],
+    [-600, 600],
+  ]);
+  expect(positions(app.world.query(query([read(Position)]))).filter((x) => x === 7)).toEqual([]);
 });
