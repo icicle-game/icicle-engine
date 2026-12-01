@@ -40,6 +40,7 @@ import { type BakedMesh, encodeBakedMesh, type SamplerKind } from "@icicle-engin
 import { bakeMesh, buildStreamedBakedMesh } from "./bake-mesh.ts";
 import { bakeWrappedTexture } from "./image-importer.ts";
 import { rowFloat, rowIds } from "./row-ids.ts";
+import { cornerTangents, type GenerateTangents } from "./tangents.ts";
 
 /** Import Settings of a glTF, GLB or VRM file. */
 export interface GltfSettings {
@@ -433,12 +434,6 @@ function writeInfluences(
   }
 }
 
-type GenerateTangents = (
-  positions: Float32Array,
-  normals: Float32Array,
-  uvs: Float32Array,
-) => Float32Array;
-
 /** A normal-mapped primitive without usable tangents; without normals, provided tangents are ignored. */
 const needsTangents = (p: Primitive): boolean =>
   !!p.getMaterial()?.getNormalTexture() && !(p.getAttribute("NORMAL") && p.getAttribute("TANGENT"));
@@ -483,10 +478,11 @@ function splitByTangent(list: Uint32Array, tangents: Float32Array) {
 }
 
 /**
- * A primitive's vertices, with its Morph deltas appended to `deltas`, and its triangles as indices
+ * The vertices of a primitive, `what` in errors, with its Morph deltas appended to `deltas`, and its triangles as indices
  * of them; `generateTangents` computes MikkTSpace tangents where the primitive needs them.
  */
 function primitiveStreams(
+  what: string,
   p: Primitive,
   deltas: MorphDeltas,
   targetCount: number,
@@ -514,13 +510,18 @@ function primitiveStreams(
   const tangentUvs = read(`TEXCOORD_${texCoord}`, 2);
   let tangents: Optional<Float32Array>;
   if (generateTangents && tangentUvs && needsTangents(p)) {
-    tangents = generateTangents(
-      perCorner(position, 3),
+    const positions = perCorner(position, 3);
+    const invalid = positions.findIndex((v) => !Number.isFinite(v));
+    if (invalid >= 0) {
+      const vertex = list[Math.floor(invalid / 3)];
+      throw new Error(`${what}: the position of its vertex ${vertex} is not a finite number.`);
+    }
+    tangents = cornerTangents(
+      generateTangents,
+      positions,
       flat ?? perCorner(normal!, 3),
       perCorner(tangentUvs, 2),
     );
-    // MikkTSpace's v axis points up, glTF's down.
-    for (let i = 3; i < tangents.length; i += 4) tangents[i] = -tangents[i]!;
   }
   // Where corners split source vertices, the corner each Mesh vertex first came from: without
   // normals each corner gets its own vertex, carrying its triangle's flat normal; otherwise corners
@@ -604,7 +605,7 @@ function concatStreams(parts: readonly Streams[]): Streams {
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 12,
+  version: 13,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -774,6 +775,7 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
       const parts = primitives.map((p) => {
         const material = materialOf(p);
         const { streams, indices } = primitiveStreams(
+          `${meshNames[i]}: primitive ${mesh.listPrimitives().indexOf(p)}`,
           p,
           morphDeltas,
           targetCount,

@@ -53,6 +53,34 @@ function jpegWith(name: string, marker: number, offset: number, ...values: numbe
   return bytes;
 }
 
+/** A progressive JPEG of `side` by `side` gray pixels, of scans that each skip all of the coefficients. */
+function skippingScans(side: number, scans: number): Uint8Array {
+  const blocks = Math.ceil(side / 8) ** 2;
+  const size = [side >> 8, side & 255];
+  const bytes: number[] = [0xff, 0xd8];
+  const marker = (type: number, ...data: number[]) =>
+    bytes.push(0xff, type, (data.length + 2) >> 8, (data.length + 2) & 255, ...data);
+  marker(0xdb, 0, ...Array.from({ length: 64 }, () => 1));
+  marker(0xc2, 8, ...size, ...size, 1, 1, 0x11, 0);
+  // One code, of one bit: a difference of 0, and a run of blocks whose length is 14 bits.
+  const oneCode = [1, ...Array.from({ length: 15 }, () => 0)];
+  marker(0xc4, 0, ...oneCode, 0);
+  marker(0xc4, 0x10, ...oneCode, 0xe0);
+  marker(0xda, 1, 1, 0, 0, 0, 0);
+  for (let i = 0; i < blocks / 8; i++) bytes.push(0);
+  let bits = "";
+  for (let left = blocks; left > 0; left -= 0x7ffe) bits += `0${"1".repeat(13)}0`;
+  const run = (bits.padEnd(Math.ceil(bits.length / 8) * 8, "0").match(/.{8}/g) ?? []).flatMap(
+    (byte) => (byte === "11111111" ? [255, 0] : [Number.parseInt(byte, 2)]),
+  );
+  for (let i = 0; i < scans; i++) {
+    marker(0xda, 1, 1, 0, 1, 63, 0);
+    for (const byte of run) bytes.push(byte);
+  }
+  marker(0xd9);
+  return Uint8Array.from(bytes.slice(0, -2));
+}
+
 describe("an image that is not a valid one fails to import and says why", () => {
   test.each<[string, string, () => Uint8Array | Promise<Uint8Array>]>([
     ["an empty file", "it is neither a PNG nor a JPEG", () => new Uint8Array(0)],
@@ -257,12 +285,22 @@ describe("an image that is not a valid one fails to import and says why", () => 
         return Uint8Array.from([...bytes.subarray(0, start), ...scans, 0xff, 0xd9]);
       },
     ],
+    [
+      "a JPEG of 100 million pixels that visits its coefficients over and over",
+      "its scans visit too many coefficients",
+      () => skippingScans(10_000, 30),
+    ],
   ])("%s: %s", async (_, message, bytes) => {
     const data = await bytes();
     await expect(decode(data)).rejects.toThrow(`"a.png" cannot be decoded: `);
     await expect(decode(data)).rejects.toThrow(message);
     await expectWorking();
   });
+});
+
+test("a small JPEG may visit its coefficients a hundred times", async () => {
+  const { width, levels } = await decode(skippingScans(256, 99));
+  expect([width, levels[0]?.[0]]).toEqual([256, 128]);
 });
 
 test("an image with bytes changed imports as an image of its size or fails with a reason", async () => {

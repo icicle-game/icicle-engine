@@ -171,7 +171,7 @@ export async function bakeWrappedTexture(
 /** PNG and JPEG images, decoded by the engine's own code so every Host imports the same pixels. */
 export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
   id: "icicle.image",
-  version: 2,
+  version: 3,
   extensions: [".png", ".jpg", ".jpeg"],
   produces: ["icicle.texture"],
   settings: imageSettings,

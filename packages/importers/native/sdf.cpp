@@ -1,5 +1,5 @@
-// Bakes the signed distance field of a triangle list. Distances are f64; four triangles at a time are
-// ruled out by f32 bounds that rounding cannot make too large.
+// Bakes the signed distance field of a triangle list. Distances are f64, and so are the bounds that rule
+// triangles out, which rounding cannot make too large.
 #include "import.h"
 
 #include <initializer_list>
@@ -52,12 +52,59 @@ u64 mix(u64 h, u64 v) {
   h = (h ^ v) * 0x9e3779b97f4a7c15u;
   return h ^ h >> 32;
 }
-/** Gives `ids` a number per item: 0, 1, 2, … by first use of what `hash` and `same` tell apart. */
-template <class Hash, class Same> u32 number(Array<u32> &ids, u64 expected, Hash hash, Same same) {
-  u64 capacity = 16;
+template <class T> void exchange(T &a, T &b) {
+  const T t = a;
+  a = b;
+  b = t;
+}
+/** Sorts with a heap, which takes no more than n log n of any order; `before` compares indices. */
+template <class T, class Before> void sort(u32 start, u32 count, Array<T> &items, Before before) {
+  auto sift = [&](u32 at, u32 end) {
+    for (;;) {
+      u32 child = 2 * at + 1;
+      if (child >= end) return;
+      if (child + 1 < end && before(start + child, start + child + 1)) child++;
+      if (!before(start + at, start + child)) return;
+      exchange(items[start + at], items[start + child]);
+      at = child;
+    }
+  };
+  for (u32 i = count / 2; i-- > 0;) sift(i, count);
+  for (u32 i = count; i-- > 1;) {
+    exchange(items[start], items[start + i]);
+    sift(0, i);
+  }
+}
+
+/** Gives `ids` a number per item: 0, 1, 2, … by first use of what `compare` tells apart. */
+template <class Compare> u32 numberBySorting(Array<u32> &ids, Compare compare) {
+  Array<u32> sorted(ids.size);
+  for (u32 i = 0; i < sorted.size; i++) sorted[i] = i;
+  sort(0, (u32)sorted.size, sorted, [&](u32 a, u32 b) {
+    COUNT_WORK();
+    const int way = compare(sorted[a], sorted[b]);
+    return way ? way < 0 : sorted[a] < sorted[b];
+  });
+  // Each item's first, then each first's number.
+  for (u32 i = 0; i < sorted.size; i++) {
+    const bool same = i && !compare(sorted[i - 1], sorted[i]);
+    ids[sorted[i]] = same ? ids[sorted[i - 1]] : sorted[i];
+  }
+  u32 count = 0;
+  for (u32 item = 0; item < ids.size; item++) ids[item] = ids[item] == item ? count++ : ids[ids[item]];
+  return count;
+}
+/** The same with a hash, unless so many items have the same that sorting takes less. */
+template <class Hash, class Compare> u32 number(Array<u32> &ids, u64 expected, Hash hash, Compare compare) {
+  u64 capacity = 16, collisions = 0;
   while (capacity < expected * 2) capacity *= 2;
   Array<u32> slots(capacity);
   memset(slots.data, 0xff, slots.size * 4);
+  auto next = [&](size_t slot) {
+    COUNT_WORK();
+    collisions++;
+    return (slot + 1) & (slots.size - 1);
+  };
   u32 count = 0;
   for (u32 item = 0; item < ids.size; item++) {
     if ((u64)count * 2 >= slots.size) {
@@ -69,12 +116,13 @@ template <class Hash, class Same> u32 number(Array<u32> &ids, u64 expected, Hash
       for (size_t i = 0; i < old.size; i++) {
         if (old[i] == none) continue;
         size_t s = hash(old[i]) & (slots.size - 1);
-        while (slots[s] != none) s = (s + 1) & (slots.size - 1);
+        while (slots[s] != none) s = next(s);
         slots[s] = old[i];
       }
     }
     size_t s = hash(item) & (slots.size - 1);
-    while (slots[s] != none && !same(slots[s], item)) s = (s + 1) & (slots.size - 1);
+    while (slots[s] != none && compare(slots[s], item)) s = next(s);
+    if (collisions > (u64)ids.size * 8) return numberBySorting(ids, compare);
     if (slots[s] == none) {
       slots[s] = item;
       ids[item] = count++;
@@ -100,7 +148,7 @@ bool faceNormal(const f32 *a, const f32 *b, const f32 *c, f64 n[3]) {
 }
 
 struct Hit {
-  f64 squared = INFINITY, q[3], w[3];
+  f64 squared = INFINITY, q[3] = {}, w[3] = {};
   u32 triangle = none;
   /** 0 the face, 1 to 3 the edges ab, bc and ca, 4 to 6 the vertices. */
   u32 feature = 0;
@@ -203,240 +251,447 @@ bool wound(const f64 p[3], const Array<f32> &vertices) {
   return winding > 0.5;
 }
 
-/** Four children, each the index of a node or a leaf. */
+struct Box {
+  f32 min[3] = {INFINITY, INFINITY, INFINITY}, max[3] = {-INFINITY, -INFINITY, -INFINITY};
+  void add(u32 k, f32 low, f32 high) {
+    if (low < min[k]) min[k] = low;
+    if (high > max[k]) max[k] = high;
+  }
+  void addOutwards(u32 k, f64 low, f64 high) {
+    const f32 down = (f32)low, up = (f32)high;
+    add(k, down > low ? nextafterf(down, -INFINITY) : down, up < high ? nextafterf(up, INFINITY) : up);
+  }
+  f64 side(u32 k) const { return (f64)max[k] - min[k]; }
+  f64 volume() const { return side(0) * side(1) * side(2); }
+  f64 surface() const { return side(0) * side(1) + side(1) * side(2) + side(2) * side(0); }
+};
+/** Axes for boxes: along a triangle's longest side, along its normal and across both, from one of its corners. */
+struct Frame {
+  f64 side[3], normal[3];
+  f32 from[3];
+  u32 used = 0;
+  f64 height(const f32 *p) const {
+    return (p[0] - (f64)from[0]) * normal[0] + (p[1] - (f64)from[1]) * normal[1] + (p[2] - (f64)from[2]) * normal[2];
+  }
+  template <class T> void to(const T *p, f64 out[3]) const {
+    out[0] = out[1] = out[2] = 0;
+    for (u32 k = 0; k < 3; k++) {
+      const u32 i = (k + 1) % 3, j = (k + 2) % 3;
+      const f64 d = p[k] - (f64)from[k];
+      out[0] += d * side[k];
+      out[1] += d * normal[k];
+      out[2] += d * (normal[i] * side[j] - normal[j] * side[i]);
+    }
+  }
+};
+/** Four children, each the index of a node or a leaf, and their boxes: in the frame, when it is used. */
 struct Node {
   f32x4 min[3], max[3];
+  Frame frame;
   i32 child[4];
 };
 constexpr i32 noChild = INT32_MIN;
 /** A leaf is up to four triangles that follow each other in `order`. */
 inline i32 leafOf(u32 start, u32 count) { return ~(i32)(start << 2 | (count - 1)); }
 
-/** The triangles, in boxes of boxes, moved to the origin and scaled so that f32 tells them apart. */
+/** The triangles, in boxes of boxes. */
 struct Tree {
   const Array<f32> &vertices;
-  const f64 *center;
-  f64 scale;
+  /** How far rounding can put a distance from what it is. */
+  const f64 slack;
   Array<u32> order;
-  Array<f32> centroids;
+  /** By place in `order`: each coordinate of the triangle's corners. */
+  Array<f32> corners[9];
   Array<Node> nodes;
   u32 nodeCount = 0;
   i32 root = noChild;
-  // By place in `order`: each triangle's box and plane.
-  Array<f32> min[3], max[3], normal[3], offset;
+  /** While the tree grows: the triangles in order, or pieces of them. */
+  struct Entry {
+    Box box;
+    u32 triangle;
+  };
+  Array<Entry> entries;
 
+  /** So few are split so that leaves are full. */
+  static constexpr u32 fewTriangles = 16;
   static constexpr u32 maxHalvings = 48;
   /** Each level below `maxHalvings` halves a count below 2^32, and each takes at most 3 entries more. */
   static constexpr u32 maxStack = (maxHalvings + 32) * 3 + 4;
+  /** A frame is tried for nodes of few triangles, or whose boxes have this many times the surface of the node's. */
+  static constexpr f64 crowded = 4;
+  /** Triangles whose middles are this many times closer than they are large all but coincide. */
+  static constexpr f64 coincident = 16;
+  /** Pieces add at most this many entries per triangle, and no more than this many. */
+  static constexpr u32 piecesPerTriangle = 3, mostPieces = 4'000'000;
 
-  struct Box {
-    f32 min[3] = {INFINITY, INFINITY, INFINITY}, max[3] = {-INFINITY, -INFINITY, -INFINITY};
-    void add(const f32 *p) {
-      for (u32 k = 0; k < 3; k++) {
-        if (p[k] < min[k]) min[k] = p[k];
-        if (p[k] > max[k]) max[k] = p[k];
-      }
-    }
-  };
   struct Part {
     u32 start, count;
+    u32 end() const { return start + count; }
   };
 
-  f32 scaled(f64 v, u32 k) const { return (f32)((v - center[k]) * scale); }
-
-  Tree(const Array<f32> &vertices, const f64 center[3], f64 scale) : vertices(vertices), center(center), scale(scale) {
-    u32 count = (u32)(vertices.size / 9);
-    order.allocate(count);
-    centroids.allocate((u64)count * 3);
-    for (u32 t = 0; t < count; t++) {
-      order[t] = t;
-      const f32 *v = &vertices[(size_t)t * 9];
-      for (u32 k = 0; k < 3; k++) centroids[(size_t)t * 3 + k] = (f32)(((f64)v[k] + v[3 + k] + v[6 + k]) / 3);
+  /** `piece` is the length of the pieces that thin triangles are cut in, or more when that makes too many. */
+  Tree(const Array<f32> &vertices, f64 slack, f64 piece) : vertices(vertices), slack(slack) {
+    const u32 triangles = (u32)(vertices.size / 9);
+    const u64 most = triangles + (u64)smaller((f64)triangles * piecesPerTriangle + 1000, mostPieces);
+    u64 all = 0;
+    for (;; piece *= 1.5, all = 0) {
+      for (u32 t = 0; t < triangles; t++) all += piecesOf(corner(t, 0), piece);
+      if (all <= most) break;
     }
-    nodes.allocate(count / 8 + 4);
-    root = count <= 4 ? leafOf(0, count) : build({0, count}, 0);
-    centroids.clear();
-    for (Array<f32> *each : {min, max, normal})
-      for (u32 k = 0; k < 3; k++) each[k].allocate((u64)count + 3, true);
-    offset.allocate((u64)count + 3, true);
-    for (u32 i = 0; i < count; i++) {
-      const f32 *v = &vertices[(size_t)order[i] * 9];
-      Box box;
-      for (u32 c = 0; c < 3; c++) box.add(v + c * 3);
-      f64 n[3];
-      faceNormal(v, v + 3, v + 6, n);
-      f64 distance = 0, atB = 0, atC = 0;
-      for (u32 k = 0; k < 3; k++) {
-        min[k][i] = scaled(box.min[k], k);
-        max[k][i] = scaled(box.max[k], k);
-        distance += (f64)(f32)n[k] * (v[k] - center[k]);
-        atB += (f64)(f32)n[k] * (v[3 + k] - center[k]);
-        atC += (f64)(f32)n[k] * (v[6 + k] - center[k]);
-      }
-      // Rounding leaves a thin triangle no normal to speak of: it has no plane then, only a box.
-      const bool planar = larger(fabs(atB - distance), fabs(atC - distance)) * scale < 1e-6;
-      for (u32 k = 0; k < 3; k++) normal[k][i] = planar ? (f32)n[k] : 0;
-      if (!planar) distance = 0;
-      offset[i] = (f32)(distance * scale);
+    const u32 count = (u32)all;
+    entries.allocate(count);
+    u32 at = 0;
+    for (u32 t = 0; t < triangles; t++) {
+      const u32 pieces = piecesOf(corner(t, 0), piece);
+      for (u32 i = 0; i < pieces; i++) entries[at++] = {boxOf(corner(t, 0), i, pieces), t};
     }
-  }
-
-  bool before(u32 a, u32 b, u32 axis) const {
-    f32 x = centroids[(size_t)a * 3 + axis], y = centroids[(size_t)b * 3 + axis];
-    return x != y ? x < y : a < b;
-  }
-  void sift(u32 *heap, u32 at, u32 count, u32 axis) const {
-    for (;;) {
-      u32 child = 2 * at + 1;
-      if (child >= count) return;
-      if (child + 1 < count && before(heap[child], heap[child + 1], axis)) child++;
-      if (!before(heap[at], heap[child], axis)) return;
-      swap(heap[at], heap[child]);
-      at = child;
-    }
-  }
-  static void swap(u32 &a, u32 &b) {
-    u32 t = a;
-    a = b;
-    b = t;
-  }
-
-  /** Splits more than four triangles in two; returns how many come first. */
-  u32 split(Part part, u32 depth) {
+    nodes.allocate(count / 7 + 4);
     Box box;
-    for (u32 i = 0; i < part.count; i++) box.add(&centroids[(size_t)order[part.start + i] * 3]);
-    f64 e[3];
-    for (u32 k = 0; k < 3; k++) e[k] = (f64)box.max[k] - box.min[k];
-    u32 axis = e[0] >= e[1] && e[0] >= e[2] ? 0 : e[1] >= e[2] ? 1 : 2;
-    f64 middle = 0.5 * ((f64)box.min[axis] + box.max[axis]);
-    u32 *first = order.data + part.start, left = 0, right = part.count;
-    while (left < right) {
-      if (centroids[(size_t)first[left] * 3 + axis] < middle) left++;
-      else swap(first[left], first[--right]);
-    }
-    if (left > 0 && left < part.count && depth < maxHalvings) return left;
-    // Half of them, sorted: a heap takes no more than n log n of any order.
-    for (u32 i = part.count / 2; i-- > 0;) sift(first, i, part.count, axis);
-    for (u32 i = part.count; --i > 0;) {
-      swap(first[0], first[i]);
-      sift(first, 0, i, axis);
-    }
-    return part.count / 2;
+    f64 surface = 0;
+    root = build({0, count}, 0, box, surface);
+    order.allocate(count);
+    for (u32 i = 0; i < count; i++) order[i] = entries[i].triangle;
+    entries.clear();
+    for (Array<f32> &each : corners) each.allocate((u64)count + 3, true);
+    for (u32 i = 0; i < count; i++)
+      for (u32 c = 0; c < 9; c++) corners[c][i] = corner(order[i], 0)[c];
   }
 
-  i32 build(Part whole, u32 depth) {
+  const f32 *corner(u32 triangle, u32 c) const { return &vertices[((size_t)triangle * 3 + c) * 3]; }
+  /** One, unless the triangle is thinner than a piece and its box is not. */
+  static u32 piecesOf(const f32 *v, f64 piece) {
+    Box box;
+    for (u32 c = 0; c < 9; c++) box.add(c % 3, v[c], v[c]);
+    const f64 x = box.side(0), y = box.side(1), z = box.side(2), longest = larger(x, larger(y, z));
+    if (longest < 2 * piece || x + y + z - longest - smaller(x, smaller(y, z)) < piece) return 1;
+    f64 normal = 0;
+    for (u32 k = 0; k < 3; k++) {
+      const u32 i = (k + 1) % 3, j = (k + 2) % 3;
+      const f64 n = ((f64)v[3 + i] - v[i]) * ((f64)v[6 + j] - v[j]) - ((f64)v[3 + j] - v[j]) * ((f64)v[6 + i] - v[i]);
+      normal += n * n;
+    }
+    return sqrt(normal) > piece * longest ? 1 : (u32)smaller(longest / piece, 64);
+  }
+  /** The box of the piece `i`, between two planes across the longest axis of the triangle's. */
+  static Box boxOf(const f32 *v, u32 i, u32 pieces) {
+    Box whole, box;
+    for (u32 c = 0; c < 9; c++) whole.add(c % 3, v[c], v[c]);
+    if (pieces == 1) return whole;
+    u32 axis = whole.side(0) >= whole.side(1) ? 0 : 1;
+    if (whole.side(2) > whole.side(axis)) axis = 2;
+    const f64 step = whole.side(axis) / pieces, from = whole.min[axis] + i * step;
+    const f64 ends[2] = {from, i + 1 == pieces ? whole.max[axis] : whole.min[axis] + (i + 1) * step};
+    for (u32 c = 0; c < 3; c++) {
+      const f32 *a = v + c * 3, *b = v + (c + 1) % 3 * 3;
+      if (a[axis] >= ends[0] && a[axis] <= ends[1])
+        for (u32 k = 0; k < 3; k++) box.add(k, a[k], a[k]);
+      for (f64 end : ends) {
+        if ((a[axis] < end) == (b[axis] < end)) continue;
+        const f64 w = (end - a[axis]) / ((f64)b[axis] - a[axis]);
+        for (u32 k = 0; k < 3; k++) {
+          const f64 x = a[k] + w * ((f64)b[k] - a[k]);
+          box.addOutwards(k, x, x);
+        }
+      }
+    }
+    return box;
+  }
+  /** Twice the middle of an entry's box. */
+  f64 middle(u32 i, u32 k) const { return (f64)entries[i].box.min[k] + entries[i].box.max[k]; }
+
+  /** Keeps the first of the triangles of the same corners: the others are as near, but come after it. */
+  void distinct(Part &part) {
+    auto compare = [&](u32 a, u32 b) {
+      const int way = memcmp(corner(entries[a].triangle, 0), corner(entries[b].triangle, 0), 9 * sizeof(f32));
+      return way ? way : memcmp(&entries[a].box, &entries[b].box, sizeof(Box));
+    };
+    sort(part.start, part.count, entries, [&](u32 a, u32 b) {
+      const int way = compare(a, b);
+      return way ? way < 0 : entries[a].triangle < entries[b].triangle;
+    });
+    u32 last = part.start;
+    for (u32 i = part.start + 1; i < part.end(); i++)
+      if (compare(last, i)) exchange(entries[++last], entries[i]);
+    part.count = last + 1 - part.start;
+  }
+
+  /** Splits more than four triangles in two; returns how many come first, all of them when that leaves four. */
+  u32 split(Part &part, u32 depth) {
+    f64 least[3], e[3], widest = 0;
+    for (u32 k = 0; k < 3; k++) {
+      f64 low = INFINITY, high = -INFINITY;
+      Box all;
+      for (u32 i = part.start; i < part.end(); i++) {
+        low = smaller(low, middle(i, k));
+        high = larger(high, middle(i, k));
+        all.add(k, entries[i].box.min[k], entries[i].box.max[k]);
+      }
+      least[k] = low;
+      e[k] = high - low;
+      widest = larger(widest, all.side(k));
+    }
+    const u32 axis = e[0] >= e[1] && e[0] >= e[2] ? 0 : e[1] >= e[2] ? 1 : 2;
+    /** Puts those below first; 0 when that leaves either half empty. */
+    auto halve = [&](f64 half, auto value) {
+      u32 left = part.start, right = part.end();
+      while (left < right) {
+        if (value(left) < half) left++;
+        else exchange(entries[left], entries[--right]);
+      }
+      return left < part.end() ? left - part.start : 0;
+    };
+    if (e[axis] == 0) {
+      distinct(part);
+      if (part.count <= 4) return part.count;
+    } else if (depth < maxHalvings && part.count > fewTriangles) {
+      Frame frame;
+      if (e[axis] * coincident < widest && tilt(part.start + part.count / 2, frame)) {
+        // By how high above one of them their corners are, which tells planes apart.
+        f64 half = 0, most = 0;
+        u32 by = 0;
+        for (u32 c = 0; c < 3; c++) {
+          f64 low = INFINITY, high = -INFINITY;
+          for (u32 i = part.start; i < part.end(); i++) {
+            const f64 height = frame.height(corner(entries[i].triangle, c));
+            low = smaller(low, height);
+            high = larger(high, height);
+          }
+          if (high - low <= most) continue;
+          most = high - low;
+          half = 0.5 * (low + high);
+          by = c;
+        }
+        const u32 first = halve(half, [&](u32 i) { return frame.height(corner(entries[i].triangle, by)); });
+        if (first) return first;
+      }
+      const u32 first = halve(least[axis] + 0.5 * e[axis], [&](u32 i) { return middle(i, axis); });
+      if (first) return first;
+    }
+    sort(part.start, part.count, entries, [&](u32 a, u32 b) {
+      const f64 x = middle(a, axis), y = middle(b, axis);
+      return x != y ? x < y : entries[a].triangle < entries[b].triangle;
+    });
+    return part.count > fewTriangles ? part.count / 2 : (part.count / 2 + 3) / 4 * 4;
+  }
+  void divide(Part part, u32 depth, u32 halvings, Part *parts, u32 &count) {
+    const u32 first = halvings && part.count > 4 ? split(part, depth) : part.count;
+    if (first == part.count) {
+      parts[count++] = part;
+      return;
+    }
+    divide({part.start, first}, depth + 1, halvings - 1, parts, count);
+    divide({part.start + first, part.count - first}, depth + 1, halvings - 1, parts, count);
+  }
+
+  /** The frame of an entry's triangle; false when it is too thin for one. */
+  bool tilt(u32 entry, Frame &frame) const {
+    const f32 *v = corner(entries[entry].triangle, 0);
+    f64 sides[3][3], squared[3] = {};
+    for (u32 c = 0; c < 3; c++) {
+      for (u32 k = 0; k < 3; k++) {
+        sides[c][k] = (f64)v[(c + 1) % 3 * 3 + k] - v[c * 3 + k];
+        squared[c] += sides[c][k] * sides[c][k];
+      }
+    }
+    u32 longest = squared[0] >= squared[1] ? 0 : 1;
+    if (squared[2] > squared[longest]) longest = 2;
+    f64 *side = frame.side, *normal = frame.normal;
+    f64 off = 0, unit = 0;
+    for (u32 k = 0; k < 3; k++) {
+      const u32 i = (k + 1) % 3, j = (k + 2) % 3;
+      side[k] = sides[longest][k] / sqrt(squared[longest]);
+      normal[k] = sides[0][i] * sides[1][j] - sides[0][j] * sides[1][i];
+      unit += normal[k] * normal[k];
+      frame.from[k] = v[longest * 3 + k];
+    }
+    for (u32 k = 0; k < 3; k++) {
+      normal[k] /= sqrt(unit);
+      off += side[k] * normal[k];
+    }
+    // As axes these only need to be at right angles.
+    if (!(fabs(off) < 0.5)) return false;
+    unit = 0;
+    for (u32 k = 0; k < 3; k++) {
+      normal[k] -= off * side[k];
+      unit += normal[k] * normal[k];
+    }
+    for (u32 k = 0; k < 3; k++) normal[k] /= sqrt(unit);
+    frame.used = 1;
+    return true;
+  }
+  Box boxIn(const Frame &frame, Part part) const {
+    f64 low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY}, at[3];
+    for (u32 i = part.start; i < part.end(); i++) {
+      for (u32 c = 0; c < 3; c++) {
+        frame.to(corner(entries[i].triangle, c), at);
+        for (u32 k = 0; k < 3; k++) {
+          low[k] = smaller(low[k], at[k]);
+          high[k] = larger(high[k], at[k]);
+        }
+      }
+    }
+    Box box;
+    for (u32 k = 0; k < 3; k++) box.addOutwards(k, low[k], high[k]);
+    return box;
+  }
+
+  /** Returns the child a part is, its box and the surface that the boxes of its triangles have. */
+  i32 build(Part whole, u32 depth, Box &box, f64 &surface) {
+    if (whole.count <= 4) {
+      for (u32 i = whole.start; i < whole.end(); i++) {
+        for (u32 k = 0; k < 3; k++) box.add(k, entries[i].box.min[k], entries[i].box.max[k]);
+        surface += entries[i].box.surface();
+      }
+      return leafOf(whole.start, whole.count);
+    }
     Part parts[4];
     u32 count = 0;
-    auto halve = [&](Part part, u32 at) {
-      u32 first = split(part, at);
-      parts[count++] = {part.start, first};
-      parts[count++] = {part.start + first, part.count - first};
-    };
-    u32 first = split(whole, depth);
-    for (Part half : {Part{whole.start, first}, Part{whole.start + first, whole.count - first}}) {
-      if (half.count > 4) halve(half, depth + 1);
-      else parts[count++] = half;
-    }
+    divide(whole, depth, 2, parts, count);
     if (nodeCount == nodes.size) nodes.grow((u64)nodes.size + nodes.size / 2);
-    u32 me = nodeCount++;
-    f32 low[3][4], high[3][4];
-    i32 child[4];
-    for (u32 i = 0; i < 4; i++) {
-      Box box;
-      child[i] = noChild;
-      if (i < count) {
-        Part part = parts[i];
-        for (u32 k = 0; k < part.count; k++)
-          for (u32 c = 0; c < 3; c++) box.add(&vertices[(size_t)order[part.start + k] * 9 + c * 3]);
-        child[i] = part.count <= 4 ? leafOf(part.start, part.count) : build(part, depth + 2);
+    const u32 me = nodeCount++;
+    Box boxes[4], tilted[4];
+    i32 child[4] = {noChild, noChild, noChild, noChild};
+    f64 own = 0, volume = 0, tiltedVolume = 0;
+    for (u32 i = 0; i < count; i++) {
+      child[i] = build(parts[i], depth + 2, boxes[i], own);
+      for (u32 k = 0; k < 3; k++) box.add(k, boxes[i].min[k], boxes[i].max[k]);
+      volume += boxes[i].volume();
+    }
+    surface += own;
+    Frame frame;
+    if ((whole.count <= fewTriangles || own > crowded * box.surface()) && tilt(parts[count / 2].start, frame)) {
+      for (u32 i = 0; i < count; i++) {
+        tilted[i] = boxIn(frame, parts[i]);
+        tiltedVolume += tilted[i].volume();
       }
-      for (u32 k = 0; k < 3; k++) {
-        low[k][i] = scaled(box.min[k], k);
-        high[k][i] = scaled(box.max[k], k);
-      }
+      frame.used = tiltedVolume < volume;
     }
     Node &node = nodes[me];
-    for (u32 k = 0; k < 3; k++) {
-      node.min[k] = load<f32x4>(low[k]);
-      node.max[k] = load<f32x4>(high[k]);
+    node.frame = frame;
+    for (u32 i = 0; i < 4; i++) {
+      const Box &best = frame.used ? tilted[i] : boxes[i];
+      for (u32 k = 0; k < 3; k++) {
+        node.min[k][i] = best.min[k];
+        node.max[k][i] = best.max[k];
+      }
     }
     memcpy(node.child, child, sizeof child);
     return (i32)me;
   }
 
-  static f32x4 squaredToBoxes(const f32x4 p[3], const f32x4 min[3], const f32x4 max[3]) {
-    f32x4 sum = {};
-    for (u32 k = 0; k < 3; k++) {
-      f32x4 d = largest(largest(min[k] - p[k], p[k] - max[k]), (f32x4){});
-      sum += d * d;
+  /** The nearest point so far, and what a triangle must not be beyond to have a nearer one. */
+  struct Search {
+    Hit hit;
+    f64 most, behind;
+    f64x2 toPoint[3];
+    void narrow(const f64 p[3], f64 slack) {
+      const f64 distance = sqrt(hit.squared), reach = distance + slack;
+      most = reach * reach * (1 + 1e-12);
+      behind = -slack * distance;
+      for (u32 k = 0; k < 3; k++) toPoint[k] = (f64x2){} + (p[k] - hit.q[k]);
     }
-    return sum;
+  };
+
+  /** Which of the `count` triangles of a leaf may have a nearer point. */
+  u32 open(u32 start, u32 count, const f64x2 p[3], const Search &search) const {
+    u32 result = 0;
+    for (u32 pair = 0; pair < count; pair += 2) {
+      // Beyond are those whose box is, or whose corners are all behind the plane through the nearest
+      // point so far that faces the point.
+      f64x2 r[3][3], squared = {}, front[3] = {};
+      for (u32 k = 0; k < 3; k++) {
+        for (u32 c = 0; c < 3; c++) {
+          r[c][k] = widen(corners[c * 3 + k].data + start + pair) - p[k];
+          front[c] += r[c][k] * search.toPoint[k];
+        }
+        const f64x2 low = smallest(smallest(r[0][k], r[1][k]), r[2][k]), high = largest(largest(r[0][k], r[1][k]), r[2][k]);
+        const f64x2 d = largest(largest(low, -high), (f64x2){});
+        squared += d * d;
+      }
+      i64x2 beyond = squared > (f64x2){} + search.most;
+      beyond |= largest(largest(front[0], front[1]), front[2]) < (f64x2){} + (search.behind - search.hit.squared);
+      if (bits(beyond) == 3) continue;
+      // Or whose plane is, less what rounding can make of it.
+      f64x2 ab[3], ac[3], sides = {}, normal = {}, height = {};
+      for (u32 k = 0; k < 3; k++) {
+        ab[k] = r[1][k] - r[0][k];
+        ac[k] = r[2][k] - r[0][k];
+        sides += ab[k] * ab[k] + ac[k] * ac[k];
+      }
+      for (u32 k = 0; k < 3; k++) {
+        const u32 i = (k + 1) % 3, j = (k + 2) % 3;
+        const f64x2 n = ab[i] * ac[j] - ab[j] * ac[i];
+        normal += n * n;
+        height += n * r[0][k];
+      }
+      height = largest(largest(height, -height) - slack * sides, (f64x2){});
+      beyond |= height * height > normal * search.most;
+      result |= (~bits(beyond) & 3) << pair;
+    }
+    return result & ((1u << count) - 1);
   }
 
   /** The triangle nearest to `p`; `near` is any one, best one close by. */
   Hit nearest(const f64 p[3], u32 near) const {
-    // How far f32 rounding can put a bound past what it bounds: every coordinate is below 2.
-    constexpr f32 slack = 4e-6f;
-    Hit hit;
-    closest(p, &vertices[(size_t)near * 9], near, hit);
-    f32x4 q[3];
-    for (u32 k = 0; k < 3; k++) q[k] = (f32x4){} + scaled(p[k], k);
-    auto limit = [&] {
-      f64 reach = sqrt(hit.squared) * scale + slack;
-      return (f32)(reach * reach * 1.00001);
-    };
-    f32 most = limit();
+    Search search;
+    closest(p, corner(near, 0), near, search.hit);
+    search.narrow(p, slack);
+    f64x2 q[3];
+    for (u32 k = 0; k < 3; k++) q[k] = (f64x2){} + p[k];
     i32 stack[maxStack];
-    f32 bound[maxStack];
+    f64 bound[maxStack];
     u32 top = 0;
     stack[top] = root;
     bound[top++] = 0;
     while (top) {
       top--;
-      if (bound[top] > most) continue;
-      i32 at = stack[top];
+      if (bound[top] > search.most) continue;
+      COUNT_WORK();
+      const i32 at = stack[top];
       if (at >= 0) {
         const Node &node = nodes[at];
-        f32x4 d = squaredToBoxes(q, node.min, node.max);
+        f64 tilted[3];
+        if (node.frame.used) node.frame.to(p, tilted);
+        f64x2 squared[2] = {};
+        for (u32 k = 0; k < 3; k++) {
+          const f64x2 from = node.frame.used ? (f64x2){} + tilted[k] : q[k];
+          const f64x2 x = largest(largest(low(node.min[k]) - from, from - low(node.max[k])), (f64x2){});
+          const f64x2 y = largest(largest(high(node.min[k]) - from, from - high(node.max[k])), (f64x2){});
+          squared[0] += x * x;
+          squared[1] += y * y;
+        }
         // Not beyond, rather than within: a bound that is no number rules nothing out.
-        u32 open = ~bits(d > (f32x4){} + most) & 15;
-        u32 from = top;
+        u32 open = ~(bits(squared[0] > (f64x2){} + search.most) | bits(squared[1] > (f64x2){} + search.most) << 2) & 15;
+        const u32 from = top;
         if (top + 4 > maxStack) fail("its triangles nest too deeply");
         while (open) {
-          u32 i = (u32)__builtin_ctz(open);
+          const u32 i = (u32)__builtin_ctz(open);
           open &= open - 1;
           if (node.child[i] == noChild) continue;
           // The nearest comes off first.
+          const f64 d = squared[i / 2][i % 2];
           u32 k = top++;
-          for (; k > from && bound[k - 1] < d[i]; k--) {
+          for (; k > from && bound[k - 1] < d; k--) {
             bound[k] = bound[k - 1];
             stack[k] = stack[k - 1];
           }
-          bound[k] = d[i];
+          bound[k] = d;
           stack[k] = node.child[i];
         }
         continue;
       }
-      u32 start = (u32)~at >> 2, count = ((u32)~at & 3) + 1;
-      f32x4 low[3], high[3], plane = {};
-      for (u32 k = 0; k < 3; k++) {
-        low[k] = load<f32x4>(min[k].data + start);
-        high[k] = load<f32x4>(max[k].data + start);
-        plane += load<f32x4>(normal[k].data + start) * q[k];
+      const u32 start = (u32)~at >> 2, count = ((u32)~at & 3) + 1;
+      u32 some = open(start, count, q, search);
+      while (some) {
+        const u32 t = order[start + (u32)__builtin_ctz(some)];
+        some &= some - 1;
+        if (t == search.hit.triangle) continue;
+        COUNT_WORK();
+        closest(p, corner(t, 0), t, search.hit);
+        if (search.hit.triangle == t) search.narrow(p, slack);
       }
-      plane -= load<f32x4>(offset.data + start);
-      f32x4 above = largest(plane, -plane) - slack;
-      above = largest(above, (f32x4){});
-      f32x4 d = largest(squaredToBoxes(q, low, high), above * above);
-      u32 open = ~bits(d > (f32x4){} + most) & ((1u << count) - 1);
-      while (open) {
-        u32 t = order[start + (u32)__builtin_ctz(open)];
-        open &= open - 1;
-        closest(p, &vertices[(size_t)t * 9], t, hit);
-      }
-      most = limit();
     }
-    return hit;
+    return search.hit;
   }
 };
 
@@ -511,7 +766,9 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
         return h;
       },
       [&](u32 a, u32 b) {
-        return place(a, 0) == place(b, 0) && place(a, 1) == place(b, 1) && place(a, 2) == place(b, 2);
+        u32 k = 0;
+        while (k < 2 && place(a, k) == place(b, k)) k++;
+        return (place(a, k) > place(b, k)) - (place(a, k) < place(b, k));
       });
   auto ends = [&](u32 side) {
     u32 a = weld[side], b = weld[side % 3 == 2 ? side - 2 : side + 1];
@@ -519,7 +776,7 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
   };
   const u32 edgeCount = number(
       edge, (u64)count * 3 / 2, [&](u32 side) { return mix(0, ends(side)); },
-      [&](u32 a, u32 b) { return ends(a) == ends(b); });
+      [&](u32 a, u32 b) { return (ends(a) > ends(b)) - (ends(a) < ends(b)); });
   u32 open = 0;
   {
     Array<u32> uses(edgeCount, true);
@@ -558,7 +815,7 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
   }
 
   const f64 fewest = smaller(8, target), shell = smaller(0.5 * (longest / target), maxShell);
-  f64 reach = 0, span[3], center[3];
+  f64 farthest = 0, span[3];
   for (u32 k = 0; k < 3; k++) {
     result.size[k] = (u32)clamp(jsRound(e[k] / longest * target), fewest, target);
     // Two voxels beyond each face, per axis, so a thin axis keeps voxels inside the Mesh.
@@ -566,13 +823,12 @@ Result *sdf_bake(const f32 *positions, u32 positionCount, const u32 *indices, u3
     result.min[k] = low[k] - margin;
     result.max[k] = high[k] + margin;
     span[k] = result.max[k] - result.min[k];
-    center[k] = result.min[k] + 0.5 * span[k];
-    reach = larger(reach, span[k]);
+    farthest = larger(farthest, larger(fabs(result.min[k]), fabs(result.max[k])));
   }
   result.maxDistance = jsHypot(span[0], span[1], span[2]);
   result.flags = single;
 
-  const Tree tree(vertices, center, ldexp(1, -ilogb(reach)));
+  const Tree tree(vertices, farthest * 0x1p-46, longest / target);
   const u32 nx = result.size[0], ny = result.size[1], nz = result.size[2];
   Array<u32> voxels((u64)nx * ny * nz);
   u32 near = 0;

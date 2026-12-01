@@ -82,7 +82,7 @@ static void mutate(std::vector<u8> file) {
 
 static void bake(u32 seed) {
   state = seed * 2654435761u | 1;
-  u32 vertices = 3 + next() % 300, count = 3 + next() % 900, kind = next() % 8;
+  u32 vertices = 3 + next() % 300, count = 3 + next() % 900, kind = next() % 12;
   std::vector<f32> positions(vertices * 3), uvs(vertices * 2);
   for (f32 &p : positions) {
     p = unit() * 4 - 2;
@@ -92,10 +92,15 @@ static void bake(u32 seed) {
     if (kind == 4 && next() % 200 == 0) p = next() % 2 ? NAN : INFINITY;
     if (kind == 5) p = 1;
     if (kind == 6) p *= ldexpf(1, (int)(next() % 250) - 125);
+    if (kind == 8) p = roundf(p / 2) + unit() * 1e-6f;
+    if (kind == 9 && next() % 100 == 0) p *= 1e6f;
+    if (kind == 10) p = positions[(size_t)(&p - positions.data()) / 3 % 3] + p * 1e-4f;
   }
   for (f32 &u : uvs) u = next() % 50 ? unit() * 5 - 2 : next() % 2 ? NAN : 3e38f;
   std::vector<u32> indices(count);
   for (u32 &i : indices) i = next() % vertices;
+  if (kind == 11)
+    for (u32 i = 6; i < count; i++) indices[i] = indices[i % 6];
   if (kind == 7) indices[next() % count] = vertices + next() % 3 * 0x40000000u;
   ran++;
   alarm(60);

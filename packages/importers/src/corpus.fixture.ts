@@ -152,6 +152,9 @@ const jpegFiles = [
   "gray",
 ] as const;
 
+export const readJpeg = (name: string): Promise<Uint8Array> =>
+  readBytes(new URL(`../test/jpeg/${name}.jpg`, import.meta.url));
+
 /** A copy with the bytes at the first `find` at or after `from` replaced. */
 export function patch(
   bytes: Uint8Array,
@@ -242,13 +245,22 @@ export async function imageCorpus(): Promise<Record<string, Uint8Array>> {
     ...{ width: 9, height: 9, type: 2 },
     transparency: [0, 1, 0, 2, 0, 3],
   });
+  out["png-gray-key"] = await png({
+    ...{ width: 21, height: 13, type: 0, depth: 2, interlace: 1 },
+    transparency: [0, 1],
+  });
+  out["png-rgb-16-key"] = await png({
+    ...{ width: 3, height: 1, type: 2, depth: 16 },
+    rows: Uint8Array.of(0, ...[1, 2, 3, 4, 5, 6], ...[1, 2, 3, 4, 5, 7], ...[1, 2, 3, 4, 5, 6]),
+    transparency: [1, 2, 3, 4, 5, 6],
+  });
   out["png-1x1"] = await png({ width: 1, height: 1 });
   out["png-1x300"] = await png({ width: 1, height: 300, type: 2 });
   out["png-1x1-interlaced"] = await png({ width: 1, height: 1, interlace: 1 });
   out["png-3x5-interlaced"] = await png({ width: 3, height: 5, type: 4, interlace: 1 });
 
   for (const name of jpegFiles) {
-    out[`jpeg-${name}`] = await readBytes(new URL(`../test/jpeg/${name}.jpg`, import.meta.url));
+    out[`jpeg-${name}`] = await readJpeg(name);
   }
   const of = (name: (typeof jpegFiles)[number]) => out[`jpeg-${name}`] as Uint8Array;
   out["jpeg-411"] = resample(of("64-420"), 0x41, 0x11, 0x11);
@@ -260,6 +272,11 @@ export async function imageCorpus(): Promise<Record<string, Uint8Array>> {
   out["jpeg-adobe-rgb"] = concat(
     [0xff, 0xd8, 0xff, 0xee, 0, 14, ...ascii("Adobe"), 0, 100, 0, 0, 0, 0, 0],
     of("444").subarray(2),
+  );
+  const progressive = of("444-progressive");
+  out["jpeg-rgb"] = concat(
+    [0xff, 0xd8, 0xff, 0xee, 0, 14, ...ascii("Adobe"), 0, 100, 0, 0, 0, 0, 0],
+    progressive.subarray(segment(progressive, 0xe0)[1]),
   );
   out["jpeg-16-bit-table"] = wideTable(of("420"));
   out["jpeg-scan-per-component"] = scanPerComponent(of("gray"));
@@ -340,6 +357,16 @@ export function soup(count: number, size: number, seed: number = count): CorpusM
   };
 }
 
+const triangle = (at = 0): CorpusMesh => ({
+  positions: Float32Array.of(0, 0, 0, 1, 0.3, 0, 0, 1, 0.2).map((v) => v + at),
+  indices: Uint32Array.of(0, 1, 2),
+});
+
+const scaled = (m: CorpusMesh, by: number): CorpusMesh => ({
+  ...m,
+  positions: m.positions.map((v) => v * by),
+});
+
 /** Triangles so thin that rounding decides where their normals point. */
 function spokes(count: number, seed: number): CorpusMesh {
   const next = random(seed);
@@ -355,15 +382,67 @@ function spokes(count: number, seed: number): CorpusMesh {
   };
 }
 
+/** `count` triangles, or about as many, no two of which a box along the axes tells apart well. */
+export function hardMeshes(count: number): Record<string, CorpusMesh> {
+  const made = (mesh: CorpusMesh) => ({ ...mesh, resolution: 16 });
+  const triangles = (corners: (t: number, unit: () => number) => number[]) => {
+    const next = random(count);
+    const unit = () => next() / 2 ** 32;
+    const positions = Array.from({ length: count }, (_, t) => corners(t, unit));
+    return made({
+      positions: Float32Array.from(positions.flat()),
+      indices: Uint32Array.from({ length: count * 3 }, (_, i) => i),
+      uvs: Float32Array.from({ length: count * 6 }, unit),
+    });
+  };
+  const rings = Math.round(Math.sqrt(count / 4));
+  const ball = sphere(rings, rings * 2, bumps);
+  const and = (a: CorpusMesh, b: CorpusMesh) =>
+    made({
+      positions: Float32Array.of(...a.positions, ...b.positions),
+      indices: Uint32Array.of(...a.indices, ...b.indices.map((i) => i + a.positions.length / 3)),
+    });
+  const corners = [0, 0, 0, 1, 0, 0.1, 1, 1, 0.2, 0, 0, 0, 1, 1, 0.2, 0, 1, 0.1];
+  /** Copies of two triangles that make a quad. */
+  const quads = (move: (v: number, t: number, i: number, unit: () => number) => number) =>
+    triangles((t, unit) =>
+      corners.slice((t % 2) * 9, (t % 2) * 9 + 9).map((v, i) => move(v, t >> 1, i, unit)),
+    );
+  const on = (angle: number, y: number) => [Math.cos(angle), y, Math.sin(angle)];
+  return {
+    // A millionth of the Mesh: no two of the other triangles are apart in f32 of its size.
+    outlier: and(ball, triangle(1e6)),
+    "far-ball": made({
+      ...ball,
+      positions: ball.positions.map((v, i) => v * 20 + (i % 3 ? 0 : 5e6)),
+    }),
+    "same-quad": quads((v) => v),
+    "nearly-the-same-quad": quads((v, _, __, unit) => v + unit() * 1e-6),
+    "stacked-quads": quads((v, t, i) => v + (i % 3 === 2 ? t * 1e-6 : 0)),
+    fan: triangles((t) => {
+      const angle = (2 * Math.PI) / count;
+      return [0, 0, 0, ...on(t * angle, -1), ...on((t + 1) * angle, -1)];
+    }),
+    "twisted-strips": triangles((t) => {
+      const strip = t >> 1;
+      const [a, b] = [strip, strip + 1].map((n) => (n / (count / 2)) * 2 * Math.PI) as [
+        number,
+        number,
+      ];
+      return [...on(a, -5), ...on(b + 2, 5), ...(t % 2 ? on(b, -5) : on(a + 2, 5))];
+    }),
+    needles: triangles((_, unit) => {
+      const [a, b] = [0, 0].map(() => [unit() * 2, unit() * 2, unit() * 2]) as [number[], number[]];
+      return [...a, ...b, ...b.map((v) => v + (unit() - 0.5) * 1e-4)];
+    }),
+  };
+}
+
 /** Meshes of every kind a Mesh SDF is baked from. */
 export function meshCorpus(): Record<string, CorpusMesh> {
   const ball = sphere(10, 16);
   const blob = sphere(48, 96, bumps);
   const some = soup(400, 0.8);
-  const scaled = (m: CorpusMesh, by: number) => ({
-    ...m,
-    positions: m.positions.map((v) => v * by),
-  });
   return {
     box: { ...box(1, 1, 1), resolution: 16 },
     "box-of-fine-voxels": { ...box(1, 1, 1), resolution: 64 },
@@ -405,10 +484,7 @@ export function meshCorpus(): Record<string, CorpusMesh> {
       indices: Uint32Array.of(0, 2, 1, 0, 3, 2),
       uvs: Float32Array.of(0, 0, 1, 0, 1, 1, 0, 1),
     },
-    triangle: {
-      positions: Float32Array.of(0, 0, 0, 1, 0.3, 0, 0, 1, 0.2),
-      indices: Uint32Array.of(0, 1, 2),
-    },
+    triangle: triangle(),
     "degenerate-triangles": {
       positions: Float32Array.of(0, 0, 0, 1, 1, 1, 2, 2, 2, 5, 5, 5),
       indices: Uint32Array.of(0, 1, 2, 0, 0, 3),
@@ -434,6 +510,7 @@ export function meshCorpus(): Record<string, CorpusMesh> {
       indices: Uint32Array.from({ length: 900 }, (_, i) => i % 3),
     },
     empty: { ...some, indices: new Uint32Array(0) },
+    ...hardMeshes(300),
   };
 }
 

@@ -23,7 +23,7 @@ import {
   ToonPlugin,
 } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { gltfImporter } from "./gltf-importer.ts";
 import { ImportersPlugin } from "./importers-plugin.ts";
 import { gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper } from "./material-mappers.ts";
@@ -837,7 +837,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   ]);
   // The remapped Material is still imported, so what refers to it keeps working.
   expect(result.assets["material/Red"]).toBeDefined();
-  expect(gltfImporter.version).toBe(12);
+  expect(gltfImporter.version).toBe(13);
   expect(gltfImporter.remap?.("material/Red", "icicle.material:m.material")).toEqual({
     materials: { Red: "icicle.material:m.material" },
   });
@@ -1175,6 +1175,116 @@ test("a normal-mapped quad whose second triangle mirrors its UVs splits the vert
     ],
   ]);
   expect(mesh.positions.length / 3).toBe(6);
+});
+
+describe("a normal-mapped Mesh of which some corners have no tangent", () => {
+  interface Corners {
+    readonly positions: readonly number[];
+    readonly uvs: readonly number[];
+    readonly normals?: readonly number[];
+  }
+  const good: Corners = { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], uvs: [0, 0, 1, 0, 0, 1] };
+  const tilted = [0.6, 0, 0.8];
+
+  async function bumpy(corners: Corners, withNormals = true) {
+    const doc = new Document();
+    doc.createBuffer();
+    const count = corners.positions.length / 3;
+    const normals = corners.normals ?? Array.from({ length: count }, () => tilted).flat();
+    const floats = (type: "VEC2" | "VEC3", array: readonly number[]) =>
+      accessor(doc, type, new Float32Array(array));
+    const of = (positions: readonly number[]) => {
+      const p = doc
+        .createPrimitive()
+        .setMaterial(normalMapped(doc))
+        .setAttribute("POSITION", floats("VEC3", positions))
+        .setAttribute("TEXCOORD_0", floats("VEC2", corners.uvs))
+        .setIndices(
+          accessor(
+            doc,
+            "SCALAR",
+            Uint16Array.from({ length: count }, (_, i) => i),
+          ),
+        );
+      return withNormals ? p.setAttribute("NORMAL", floats("VEC3", normals)) : p;
+    };
+    const line = doc.createPrimitive().setMode(1).setAttribute("POSITION", floats("VEC3", []));
+    const mesh = doc.createMesh("Rock").addPrimitive(line).addPrimitive(of(corners.positions));
+    doc.createScene().addChild(doc.createNode("Rock").setMesh(mesh));
+    const { assets } = await run({ "rock.glb": await glb(doc) }, "rock.glb");
+    const { normals: rows } = decodeBakedMesh(assets["mesh/Rock"]!);
+    return Array.from({ length: rows.length / 7 }, (_, v) => rows.subarray(v * 7, v * 7 + 7));
+  }
+  const dot = (a: ArrayLike<number>, b: ArrayLike<number>) =>
+    a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+  function expectTangents(rows: readonly Float32Array[]) {
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const tangent = row.subarray(3, 6);
+      expect(dot(tangent, tangent)).toBeCloseTo(1, 5);
+      expect(dot(tangent, row)).toBeCloseTo(0, 5);
+      expect(Math.abs(row[6]!)).toBe(1);
+    }
+  }
+  const twice = (c: Corners, more: Corners): Corners => ({
+    positions: [...c.positions, ...more.positions],
+    uvs: [...c.uvs, ...more.uvs],
+  });
+  const point: Corners = { ...good, positions: Array.from({ length: 9 }, () => 2) };
+  const edge: Corners = { ...good, positions: [0, 0, 0, 0, 0, 0, 1, 2, 3] };
+  const line: Corners = { ...good, positions: [0, 0, 0, 1, 1, 1, 2, 2, 2] };
+  const flatUvs: Corners = { ...good, uvs: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5] };
+
+  test.each<[string, Corners]>([
+    ["all corners of which are one point", point],
+    ["whose triangle has two corners", edge],
+    ["whose triangle is a line", line],
+    ["whose triangles have no area, one a line", twice(twice(point, edge), line)],
+    ["whose uvs are one point", flatUvs],
+    ["whose uvs are a line", { ...good, uvs: [0, 0.5, 0.5, 0.5, 1, 0.5] }],
+    ["whose uvs are not finite", { ...good, uvs: [0, 0, Number.NaN, 0, 0, Infinity] }],
+    ["as large as numbers go", { ...good, positions: good.positions.map((v) => (v - 0.5) * 6e38) }],
+    ["as small as numbers go", { ...good, positions: good.positions.map((v) => v * 1e-44) }],
+    ["some of whose triangles have no area", twice(twice(good, point), edge)],
+  ])("imports when it is one %s", async (_, corners) => {
+    const rows = await bumpy(corners);
+    expectTangents(rows);
+    expect(await bumpy(corners)).toEqual(rows);
+  });
+
+  test("imports without normals when its triangles have no area", async () => {
+    for (const row of await bumpy(twice(point, edge), false)) {
+      expect([...row]).toEqual([0, 0, 0, 1, 0, 0, 1]);
+    }
+  });
+
+  test("imports with a tangent of 1 where its normal is not a number", async () => {
+    const rows = await bumpy({ ...good, normals: [...tilted, Number.NaN, 0, 0, ...tilted] });
+    for (const row of rows) expect(row.subarray(3).every(Number.isFinite)).toBe(true);
+    expectTangents(rows.filter((row) => !Number.isNaN(row[0]!)));
+  });
+
+  test("keeps the tangents of its other triangles", async () => {
+    const alone = await bumpy(good);
+    const bad = twice(good, { ...flatUvs, uvs: [Number.NaN, 0, 1, 0, 0, 1] });
+    const apart = { ...bad, positions: bad.positions.map((v, i) => (i < 9 ? v : v + 5)) };
+    expect((await bumpy(apart)).slice(0, 3)).toEqual(alone);
+  });
+
+  test.each([Number.NaN, Infinity, -Infinity])(
+    "fails, and says where, when a position is %s; the next imports as before",
+    async (value) => {
+      const before = await bumpy(good);
+      const positions = good.positions.map((v, i) => (i === 4 ? value : v));
+      await expect(bumpy({ ...good, positions })).rejects.toThrow(
+        "mesh/Rock: primitive 1: the position of its vertex 1 is not a finite number.",
+      );
+      await expect(bumpy({ ...good, positions: positions.map(() => value) })).rejects.toThrow(
+        "the position of its vertex 0 is not a finite number.",
+      );
+      expect(await bumpy(good)).toEqual(before);
+    },
+  );
 });
 
 /** A head with a strand of hair sticking out forward, two colliders on the head, and its springs. */

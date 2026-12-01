@@ -6,13 +6,23 @@ import { copyIn, withImportWasm } from "./import-wasm.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
 const wasm = read("../wasm/icicle-import.wasm");
+const exportsOf = (bytes: Buffer<ArrayBuffer>) =>
+  WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(({ name }) => name);
 
 test("the checked-in wasm is the one scripts/build-wasm.sh builds, imports nothing and stays under 96 KB", () => {
   expect(createHash("sha256").update(wasm).digest("hex")).toBe(
-    "e9f1b919b190f969472274f223e818e0fb6cb5db4d47d43424bff70c1f8a65f9",
+    "7dc5640cd7b91be0ad76527c768ee44999d3d93a25ee312467ad8b28bab5f4a1",
   );
   expect(WebAssembly.Module.imports(new WebAssembly.Module(wasm))).toEqual([]);
   expect(wasm.length).toBeLessThan(96 * 1024);
+});
+
+test("only the wasm for the tests counts its work; it is of the same build", () => {
+  const counted = read("../test/icicle-import-counted.wasm");
+  expect(createHash("sha256").update(counted).digest("hex")).toBe(
+    "401788ecce7fde5aaddebfe210ff74ff5515a57a02dcdca1622e10dc374c0378",
+  );
+  expect(exportsOf(counted).sort()).toEqual([...exportsOf(wasm), "work"].sort());
 });
 
 test("the license of libdeflate and the credit for jpeg-js's arithmetic ship with the wasm", () => {

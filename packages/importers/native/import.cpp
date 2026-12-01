@@ -15,6 +15,15 @@ void fail(const char *message, u32 value) {
 EXPORT(failed_message) const char *failed_message() { return failed; }
 EXPORT(failed_value) u32 failed_value() { return failedValue; }
 
+#ifdef ICICLE_COUNTED
+f64 workDone = 0;
+EXPORT(work) f64 work() {
+  const f64 done = workDone;
+  workDone = 0;
+  return done;
+}
+#endif
+
 EXPORT(alloc) u8 *alloc(size_t size) { return Array<u8>(size).release(); }
 EXPORT(release) void release(void *memory) { free(memory); }
 

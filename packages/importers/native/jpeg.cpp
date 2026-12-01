@@ -13,6 +13,10 @@ constexpr u8 zigzag[64] = {0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 1
 // A file can ask for every block to be visited again in a few bytes; no encoder writes this many.
 constexpr u32 maxScans = 100;
 constexpr u32 maxPixels = 100'000'000;
+// The coefficients that all scans together may visit, and as many again as take the time a block does:
+// twice what an encoder's scans of as many pixels as there may be visit.
+constexpr u64 maxVisits = 2'000'000'000;
+constexpr u32 visitsPerBlock = 8;
 
 struct Huffman {
   /** By the next 9 bits: the code's length << 8 | its value, or 0. */
@@ -190,8 +194,9 @@ struct Jpeg {
   const u8 *bytes;
   size_t length;
   u32 width = 0, height = 0, restart = 0, count = 0, scans = 0;
+  u64 visits = 0;
   u32 maxH = 1, maxV = 1, mcusAcross = 0, mcusDown = 0;
-  bool progressive = false, adobe = false, adobeTransform = false;
+  bool progressive = false, jfif = false, adobe = false, adobeTransform = false;
   Component components[4] = {};
   bool hasTable[16] = {};
   i32 tables[16][64] = {};
@@ -384,6 +389,11 @@ struct Jpeg {
     at += 3;
     if (progressive && (scan.first > 63 || scan.last > 63)) fail("it has a scan of coefficients past the last");
     u32 total = n == 1 ? of[0]->across * of[0]->down : mcusAcross * mcusDown;
+    u32 blocksPerMcu = 0;
+    for (u32 i = 0; i < n; i++) blocksPerMcu += of[i]->h * of[i]->v;
+    const u32 coefficients = !progressive ? 64 : !scan.first ? 1 : scan.last < scan.first ? 0 : scan.last - scan.first + 1;
+    visits += (u64)total * (n == 1 ? 1 : blocksPerMcu) * (coefficients + visitsPerBlock);
+    if (visits > maxVisits) fail("its scans visit too many coefficients");
     Bits b{bytes, at, length};
     for (u32 mcu = 0; mcu < total;) {
       for (u32 i = 0; i < n; i++) of[i]->predicted = 0;
@@ -457,6 +467,12 @@ struct Jpeg {
           restart = be16(at + 2);
           at = segmentEnd(at);
           continue;
+        case 0xffe0: {
+          size_t end = segmentEnd(at);
+          jfif |= end - at >= 16 && !memcmp(bytes + at + 2, "JFIF", 5);
+          at = end;
+          continue;
+        }
         case 0xffee: {
           size_t end = segmentEnd(at);
           if (end - at >= 14 && !memcmp(bytes + at + 2, "Adobe", 6)) {
@@ -499,7 +515,15 @@ struct Jpeg {
     c.coefficients.clear();
   }
 
+  /** Whether three components are red, green and blue rather than luma and chroma: told as libjpeg does. */
+  bool isRgb() const {
+    if (jfif) return false;
+    if (adobe) return !adobeTransform;
+    return components[0].id == 'R' && components[1].id == 'G' && components[2].id == 'B';
+  }
+
   void toRgba(u8 *out) {
+    const bool rgb = count == 3 && isRgb();
     // What chroma adds to red, green and blue, rounded down as a sum with the luma would be.
     Array<i16> green(count == 3 ? 65536 : 0);
     i16 red[256], blue[256];
@@ -529,6 +553,11 @@ struct Jpeg {
       if (count == 1) {
         for (u32 x = 0; x < width; x++, out += 4) {
           out[0] = out[1] = out[2] = line[0][column[0][x]];
+          out[3] = 255;
+        }
+      } else if (rgb) {
+        for (u32 x = 0; x < width; x++, out += 4) {
+          for (u32 i = 0; i < 3; i++) out[i] = line[i][column[i][x]];
           out[3] = 255;
         }
       } else if (count == 3) {

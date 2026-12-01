@@ -357,7 +357,7 @@ test("Sections of every triangle mode and attribute layout bake to the same byte
   source.primitive({ POSITION: [3, b.positions] }).setMode(5);
   source.primitive(full).setMode(6);
   source.normalMap(source.primitive({ ...full, TEXCOORD_0: [2, a.uvs] }).setMode(6));
-  expect(await source.digest(outlines)).toMatchInlineSnapshot(`"932bf543c83350d6"`);
+  expect(await source.digest(outlines)).toMatchInlineSnapshot(`"7ca23923505b3b4b"`);
 });
 
 test("quantized attributes bake to the same decoded bytes", async () => {
@@ -431,29 +431,29 @@ test("degenerate sources bake to the same bytes", async () => {
         },
         s.indices,
       );
-      // MikkTSpace traps on a Mesh with NaN or without any triangle area.
-      if (!["one point", "a line", "not a number"].includes(name)) source.normalMap(p);
+      // A position that is not a number is an error where tangents are made of it.
+      if (name !== "not a number") source.normalMap(p);
       digests[withNormals ? name : `${name}, flat`] = await source.digest(outlines);
     }
   }
   expect(digests).toMatchInlineSnapshot(`
     {
-      "a line": "f46ae2192583234d",
-      "a line, flat": "6a20dcb4a987a335",
+      "a line": "bc93b1a01e7b8f6c",
+      "a line, flat": "ac91e864eb8035ea",
       "huge and tiny": "cd1d2988c6655dbb",
-      "huge and tiny, flat": "cebf643cb0e4fe69",
-      "no uv extent": "f7766e25a55457aa",
-      "no uv extent, flat": "0bf47614274cea7d",
+      "huge and tiny, flat": "61dac647cd9d9361",
+      "no uv extent": "12e05ea4bf17ac01",
+      "no uv extent, flat": "0d295704c90241d5",
       "normals without length": "4fac53726906d450",
       "normals without length, flat": "b5e41754d91d4b6b",
       "not a number": "1de54127c17d26b2",
       "not a number, flat": "a5ec128e1ee19fd6",
-      "one point": "f3490c0197899d05",
-      "one point, flat": "dc2edabe1b7a492d",
-      "repeated corners": "65ca1c2c7d5a5390",
+      "one point": "6281f9487ef00546",
+      "one point, flat": "b07c9c7f44805437",
+      "repeated corners": "de08e9dd9e01f304",
       "repeated corners, flat": "a84040f91189e4ab",
-      "signed zeros": "4d0c93239a9936f0",
-      "signed zeros, flat": "d6ea25f9f007d04f",
+      "signed zeros": "cbf9d05f941c46d5",
+      "signed zeros, flat": "bea8af5bf08f3221",
       "triangles listed twice": "c0fc6031267d2909",
       "triangles listed twice, flat": "b7a3619990de5abe",
     }

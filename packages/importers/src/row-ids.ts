@@ -1,5 +1,30 @@
 // biome-ignore-all lint/style/noNonNullAssertion: typed arrays are indexed within their lengths.
 
+/** The same without hashes: rows made to have one hash take no longer than others. */
+function rowIdsBySorting(rows: Int32Array, width: number) {
+  const count = rows.length / width;
+  const compare = (a: number, b: number) => {
+    for (let k = 0; k < width; k++) {
+      const way = rows[a * width + k]! - rows[b * width + k]!;
+      if (way !== 0) return way;
+    }
+    return 0;
+  };
+  const sorted = Uint32Array.from({ length: count }, (_, row) => row);
+  sorted.sort((a, b) => compare(a, b) || a - b);
+  // Each row's first, then each first's number.
+  const ids = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    const same = i > 0 && compare(sorted[i - 1]!, sorted[i]!) === 0;
+    ids[sorted[i]!] = same ? ids[sorted[i - 1]!]! : sorted[i]!;
+  }
+  const first: number[] = [];
+  for (let row = 0; row < count; row++) {
+    ids[row] = ids[row] === row ? first.push(row) - 1 : ids[ids[row]!]!;
+  }
+  return { ids, first: Uint32Array.from(first) };
+}
+
 /**
  * Numbers the distinct rows of `width` integers each in order of first appearance: `ids` per row,
  * and in `first` the row each id first appeared at.
@@ -16,6 +41,7 @@ export function rowIds(
   while (size < count * 2) size *= 2;
   const slots = new Uint32Array(size);
   let next = 0;
+  let collisions = 0;
   for (let row = 0; row < count; row++) {
     const at = row * width;
     let hash = 0;
@@ -38,6 +64,7 @@ export function rowIds(
         ids[row] = id;
         break;
       }
+      if (++collisions > count * 8) return rowIdsBySorting(rows, width);
     }
   }
   return { ids, first: first.slice(0, next) };

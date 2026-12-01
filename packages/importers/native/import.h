@@ -26,6 +26,14 @@ using f64 = double;
 /** Ends the call with this message, in which `%` stands for `value`. */
 [[noreturn]] void fail(const char *message, u32 value = 0);
 
+#ifdef ICICLE_COUNTED
+/** What was done since the last call of `work`, in steps that take about as long as each other. */
+extern f64 workDone;
+#define COUNT_WORK() (workDone += 1)
+#else
+#define COUNT_WORK() ((void)0)
+#endif
+
 /** An owned array; fails when there is no memory for it. */
 template <class T> struct Array {
   T *data = nullptr;
@@ -110,6 +118,8 @@ inline f64x2 low(f32x4 v) {
 inline f64x2 high(f32x4 v) {
   return __builtin_convertvector(__builtin_shufflevector(v, v, 2, 3), f64x2);
 }
+/** Two of them. */
+inline f64x2 widen(const f32 *from) { return __builtin_convertvector(load<f32x2>(from), f64x2); }
 inline f32x4 narrow(f64x2 a, f64x2 b) {
   return __builtin_shufflevector(__builtin_convertvector(a, f32x2), __builtin_convertvector(b, f32x2),
                                  0, 1, 2, 3);
@@ -121,11 +131,25 @@ inline f32x4 largest(f32x4 a, f32x4 b) {
   return a < b ? b : a;
 #endif
 }
-/** A bit per lane that is true. */
-inline u32 bits(i32x4 v) {
+inline f64x2 largest(f64x2 a, f64x2 b) {
 #ifdef __wasm__
-  return wasm_i32x4_bitmask((v128_t)v);
+  return (f64x2)wasm_f64x2_pmax((v128_t)a, (v128_t)b);
 #else
-  return (v[0] & 1) | (v[1] & 2) | (v[2] & 4) | (v[3] & 8);
+  return a < b ? b : a;
+#endif
+}
+inline f64x2 smallest(f64x2 a, f64x2 b) {
+#ifdef __wasm__
+  return (f64x2)wasm_f64x2_pmin((v128_t)a, (v128_t)b);
+#else
+  return b < a ? b : a;
+#endif
+}
+/** A bit per lane that is true. */
+inline u32 bits(i64x2 v) {
+#ifdef __wasm__
+  return wasm_i64x2_bitmask((v128_t)v);
+#else
+  return (v[0] & 1) | (v[1] & 2);
 #endif
 }

@@ -1,4 +1,4 @@
-// PNG to RGBA8. Checksums and everything but the pixels, the palette and its alpha are ignored.
+// PNG to RGBA8. Checksums and everything but the pixels, the palette and transparency are ignored.
 #include "import.h"
 
 #include "libdeflate.h"
@@ -52,6 +52,9 @@ struct Png {
   u32 colors = 0;
   /** RGBA8 of each palette color. */
   u8 palette[256 * 4];
+  /** The samples of the transparent color of gray or RGB. */
+  bool keyed = false;
+  u32 key[3];
 
   size_t rowBytes(u32 pixels) const { return (size_t)(((u64)pixels * depth * channels + 7) / 8); }
 
@@ -78,8 +81,25 @@ struct Png {
     return (row[bit / 8] >> (8 - depth - bit % 8)) & ((1u << depth) - 1);
   }
 
+  /** Makes the pixels of the key transparent. */
+  void clearKey(const u8 *row, u32 count, u8 *out) const {
+    for (u32 x = 0; x < count; x++, out += 4) {
+      bool same = true;
+      for (u32 c = 0; c < channels; c++) {
+        const size_t at = (size_t)x * channels + c;
+        const u32 value = depth == 16 ? row[at * 2] << 8 | row[at * 2 + 1] : depth == 8 ? row[at] : sample(row, x);
+        same &= value == key[c];
+      }
+      if (same) out[3] = 0;
+    }
+  }
+
   /** The RGBA8 of an undone row of `count` pixels. */
   void expand(const u8 *row, u32 count, u8 *out) const {
+    expandOpaque(row, count, out);
+    if (keyed) clearKey(row, count, out);
+  }
+  void expandOpaque(const u8 *row, u32 count, u8 *out) const {
     if (type == 3) {
       u32 largest = 0;
       for (u32 x = 0; x < count; x++) {
@@ -196,6 +216,10 @@ void decodePng(const u8 *bytes, size_t length, Image &image) {
       alphas = size;
       if (alphas > png.colors) fail("its palette has alpha for % colors, more than it has", alphas);
       for (u32 i = 0; i < alphas; i++) png.palette[i * 4 + 3] = data[i];
+    } else if (!memcmp(type, "tRNS", 4) && (png.type == 0 || png.type == 2) && size == png.channels * 2) {
+      png.keyed = true;
+      // Only as many bits as the samples have.
+      for (u32 c = 0; c < png.channels; c++) png.key[c] = (data[c * 2] << 8 | data[c * 2 + 1]) & ((1u << png.depth) - 1);
     }
     at += (size_t)12 + size;
   }
