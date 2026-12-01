@@ -128,7 +128,7 @@ test("an index whose generation runs out is retired instead of reused", () => {
 const rowsOf = (world: World) =>
   world.archetypes.map((a) => a.chunks.map((c) => [...c.entities.subarray(0, c.length)]));
 
-test("the last row fills a hole, and a Chunk that empties goes back to its Page for the next Chunk", () => {
+test("the last row fills a hole, and the memory of a Chunk that empties serves the next Chunk", () => {
   const world = createWorld(registryOf(Velocity), { chunkRows: 4 });
   const [e0, e1, e2, e3, e4] = Array.from({ length: 5 }, () => world.spawn([Velocity])) as [
     Entity,

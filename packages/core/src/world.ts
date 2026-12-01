@@ -146,7 +146,7 @@ interface Transition {
 
 /** The Archetypes of spawns, by the Components they list, in order. */
 interface SpawnList {
-  archetype?: ArchetypeData;
+  archetype?: Optional<ArchetypeData>;
   readonly next: Map<AnyComponent, SpawnList>;
 }
 
@@ -461,19 +461,32 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     }
     return found;
   };
-  const spawnLists: SpawnList = { next: new Map() };
+  let spawnLists: SpawnList = { next: new Map() };
+  let spawnListCount = 0;
   const spawnedWith = (inits: readonly (readonly [AnyComponent, unknown?])[]): ArchetypeData => {
+    let known: Optional<SpawnList> = spawnLists;
+    for (let i = 0; known && i < inits.length; i++) {
+      known = known.next.get((inits[i] as readonly [AnyComponent])[0]);
+    }
+    if (known?.archetype) return known.archetype;
+    const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));
+    // Lists in orders that keep changing would fill memory for good.
+    if (spawnListCount > 4096) {
+      spawnLists = { next: new Map() };
+      spawnListCount = 0;
+    }
     let list = spawnLists;
     for (const [c] of inits) {
       let next = list.next.get(c);
       if (!next) {
         next = { next: new Map() };
         list.next.set(c, next);
+        spawnListCount++;
       }
       list = next;
     }
-    list.archetype ??= archetypeOf(withRequired(inits.map(([c]) => c)));
-    return list.archetype;
+    list.archetype = archetype;
+    return archetype;
   };
 
   const newChunk = (archetype: ArchetypeData): ChunkData => {

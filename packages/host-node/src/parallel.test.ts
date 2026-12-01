@@ -521,7 +521,6 @@ test("the NaNs that Slices on Task Pool Workers record in Commands and Messages 
   ).toEqual(single);
 });
 
-// Each Task Pool Worker imports the churn; the World Hash of some thousand Entities after every Step.
 test("a task on a Task Pool Worker that records more than 4 MiB of Commands gives the single-thread World Hash", async () => {
   const heap = await importPlugin({
     module: new URL("./fixtures/heap.ts", import.meta.url).href,
@@ -540,6 +539,7 @@ test("a task on a Task Pool Worker that records more than 4 MiB of Commands give
   expect(hashes[1]).toBe(hashes[0]);
 });
 
+// Each Task Pool Worker imports the churn; the World Hash of some thousand Entities after every Step.
 test("every change to the World's structure, between Systems, Steps and Redraws and around Steps that fail, gives the Pages the bits they have on 1 thread, under any legal order on Task Pools of 1 and 3 Workers", {
   timeout: 120_000,
 }, async () => {

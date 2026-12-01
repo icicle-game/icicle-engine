@@ -111,8 +111,8 @@ export interface RowLocation {
 
 /**
  * One row's words of one Component, decoded into a copy of its own: what a field holds is as laid
- * out in WGSL, an enum as its index, an Entity as two u32. The only way past the cursors to a
- * Component that has field defaults, as columns hold those encoded.
+ * out in WGSL, an enum as its index, an Entity as two u32. The only way past the cursors, for all but
+ * Transform propagation, to a Component that has field defaults, as columns hold those encoded.
  */
 export interface RowWords<C extends Component = Component> extends Words {
   /** Word offset of each field. */
@@ -370,9 +370,9 @@ export function bindQuery<T extends readonly Term[]>(
     if (!passesChanged(chunk, match)) return false;
     for (let i = 0; i < writeStamps.length; i++) {
       const slot = match.writes[i] as number;
-      // Once marked, it stays so for the run; Workers that share its cache line need not write it again.
-      if (chunk.ticks[slot] === tick) continue;
-      chunk.ticks[slot] = tick as number;
+      // Workers that share its cache line need not write it again.
+      if (chunk.ticks[slot] !== tick) chunk.ticks[slot] = tick as number;
+      // Even when another thread marked it, as this thread's `any` may have answered before that.
       (writeStamps[i] as Stamps).count++;
     }
     return true;

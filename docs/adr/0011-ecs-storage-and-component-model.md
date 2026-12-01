@@ -1,6 +1,6 @@
 # ECS 存储：archetype + 固定行数的 Chunk，每个 Component 一列、按 WGSL 布局放在 Page 里
 
-World 按 Archetype 存放组件数据：Component 集合相同的 Entity 放在同一个 Archetype 里。Archetype 由 Chunk 组成，每个 Chunk 的行数固定（默认 256，App 构建时可以配置成别的 2 的幂），里面每个 Component 占一列，另有一列存 Entity。Chunk 从 Page 里分配，Page 用完就再分配一个新 Page。删除一行时用末行填洞；Chunk 变空后还给所在 Page 的空闲表；Archetype 创建后不再回收。迭代顺序是 Archetype 的创建顺序，其次是 Chunk 的分配顺序，最后是行顺序。这几个顺序都由 Commands 的回放顺序决定，与 Worker 数无关。
+World 按 Archetype 存放组件数据：Component 集合相同的 Entity 放在同一个 Archetype 里。Archetype 由 Chunk 组成，每个 Chunk 的行数固定（默认 256，App 构建时可以配置成别的 2 的幂），里面每个 Component 占一列，另有一列存 Entity。Chunk 从 Page 里分配，Page 用完就再分配一个新 Page。删除一行时用末行填洞；Archetype 留着一个变空的 Chunk（连同视图）给自己下次用，再多的还给所在 Page 的空闲表，Page 都满了时别的同样大小的 Archetype 会取走它；Archetype 创建后不再回收。迭代顺序是 Archetype 的创建顺序，其次是 Chunk 的分配顺序，最后是行顺序。这几个顺序都由 Commands 的回放顺序决定，与 Worker 数无关。
 
 Component 由 Component Schema 定义。字段类型只有三种 4 字节标量 `f32`、`i32`、`u32`，以及由它们组成的 `vecN`、`matCxR`、定长数组；另外有 `entity`（存成两个 u32）、`enum`（存成 u32，带名字表）和定长字符串 `fixedString(N)`（最多 N 个 UTF-8 字节，N 是 4 的倍数，补零存放）。一个 Component 对应一列，列里每个元素按 WGSL storage（host-shareable）布局排布，例如 `vec3` 按 16 字节对齐。这条规则对所有 Component 都适用，不区分 GPU 是否可见。这样，同一份声明就能派生出字节布局、TS 类型和 JSON Schema 2020-12，GPU 可见的列也能原样交给 `writeBuffer`。没有字段的 Component 叫 Tag：它是 Archetype 的一部分，但不占列。Object Component 的值是任意 JS 对象，它也是 Archetype 里的一列，只不过这一列是只存在于 App Thread 上的 JS 数组。访问 Object Component 的 System 会自动成为 Pinned System。
 
@@ -26,4 +26,4 @@ Entity 是一个 JS number：低 32 位是 index，再往上 21 位是世代，�
 - 增删 Tag 会迁移 Archetype。不碎片化的 sparse 存储预留为 Component Schema 的一个存储选项，加入时不改 Query 的 API。
 - Instance Pool 的槽位不等于 Chunk 的行号。渲染侧把槽位写在自己的 Component 字段里（作为 Required Component 随可渲染组件一起插入），并自己维护槽位到 Entity 的映射。ECS 只负责提供 Lifecycle Message 和脏的 Chunk 列。
 - 可变长度的数据（骨骼姿态、路径点）不能放进 Component 字段，只能放进由 Resource 持有的缓冲区，用偏移字段引用；或者拆成多个 Entity；又或者放进 Object Component（这样会被钉在 App Thread 上）。
-- 有默认值的字段在列里存的是与默认值异或后的字（全零即默认值），所以列的原始字不等于字段的值。绕过行游标直接读写一行只有一个入口 `Query.row(C)`：`load` 把一行解码成自己的一份字，`store` 编码写回并标记变更；各包不自己拼异或掩码。没有默认值的 Component（如 GlobalTransform）的列仍可按原始字读取与上传。
+- 有默认值的字段在列里存的是与默认值异或后的字（全零即默认值），所以列的原始字不等于字段的值。绕过行游标直接读写一行只有一个入口 `Query.row(C)`：`load` 把一行解码成自己的一份字，`store` 编码写回并标记变更；各包不自己拼异或掩码。唯一的例外是 core 的 Transform 传播，它就地读 Transform 列，因为逐行解码比算矩阵还贵。没有默认值的 Component（如 GlobalTransform）的列仍可按原始字读取与上传。

@@ -231,7 +231,7 @@ const rowLoc: RowLocation = { chunk: undefined, row: 0 };
 /** The nodes still to visit, below `top`: their Entities, parents and whether they moved. */
 let top = 0;
 let stackEntities = new Float64Array(512);
-/** The parent's place in `parentMatrices`; -1 for a node placed as a root. */
+/** The parent's place in `parentMatrices`; -1 - `parentCount` then for a node placed as a root. */
 let stackParents = new Int32Array(512);
 let stackDirty = new Uint8Array(512);
 /** The GlobalTransforms of the parents of the nodes still to visit, the first `parentCount`. */
@@ -282,17 +282,18 @@ function pushChildrenOf(
   hierarchy.forEachChild(entity, pushChild);
 }
 
-/** Takes the next node off the stack; those left were pushed before it, so no later parent is theirs. */
+/** Takes the next node off the stack; those left were pushed before it, so no parent since added is theirs. */
 function pop(): number {
   top--;
-  parentCount = (stackParents[top] as number) + 1;
+  const parent = stackParents[top] as number;
+  parentCount = parent < 0 ? -1 - parent : parent + 1;
   return top;
 }
 
 /** Empties what a traversal filled. */
 function endTraversal(): void {
   top = parentCount = 0;
-  rowLoc.chunk = lastChunk = undefined;
+  rowLoc.chunk = lastChunk = lastTransforms = lastGlobals = undefined;
   if (stackEntities.length > 2 ** 14) {
     stackEntities = new Float64Array(512);
     stackParents = new Int32Array(512);
@@ -404,8 +405,8 @@ export type PlacedNodes = Pick<
 
 // The Chunk of the last node placed: a node's children are often in it too.
 let lastChunk: Optional<Chunk>;
-let lastTransforms = undefined as unknown as Column;
-let lastGlobals = undefined as unknown as Column;
+let lastTransforms: Optional<Column>;
+let lastGlobals: Optional<Column>;
 
 /** Places one node under its parent and pushes its children; does nothing unless `nodes` matches it. */
 function placeNode(
@@ -418,15 +419,17 @@ function placeNode(
   const chunk = rowLoc.chunk as Chunk;
   if (chunk !== lastChunk) {
     lastChunk = chunk;
-    lastTransforms = chunk.column(Transform) as Column;
-    lastGlobals = chunk.column(GlobalTransform) as Column;
+    lastTransforms = chunk.column(Transform);
+    lastGlobals = chunk.column(GlobalTransform);
   }
+  const transforms = lastTransforms as Column;
+  const globals = lastGlobals as Column;
   const { row } = rowLoc;
-  const out = lastGlobals.f32;
-  const at = row * lastGlobals.stride + (lastGlobals.at.matrix as number);
+  const out = globals.f32;
+  const at = row * globals.stride + (globals.at.matrix as number);
   if (parentSlot >= 0) {
-    placeChild(lastTransforms, row, parentMatrices, parentSlot * 12, out, at);
-  } else placeRoots(lastTransforms, lastGlobals, row, row + 1);
+    placeChild(transforms, row, parentMatrices, parentSlot * 12, out, at);
+  } else placeRoots(transforms, globals, row, row + 1);
   // Children compose with the stored f32 values, just as when only the children are dirty.
   if (hierarchy.hasChildren(entity)) pushChildrenOf(hierarchy, entity, out, at, true);
 }
@@ -444,7 +447,7 @@ export function placeSubtree(
   // What a traversal that threw left.
   top = parentCount = 0;
   if (parent) addParent(parent, 0);
-  push(e, parentCount - 1, true);
+  push(e, parent ? 0 : -1, true);
   while (top > 0) {
     const i = pop();
     placeNode(stackEntities[i] as Entity, stackParents[i] as number, nodes, hierarchy);
@@ -528,7 +531,7 @@ const propagate = defineSystem({
         for (let i = from; i < to; i++) {
           const parent = ChildOf.fields.parent.read(childCol, i * cStride + parentAt);
           if (nodes.has(parent)) continue;
-          push(entities[i] as Entity, -1, orphaning.has(parent));
+          push(entities[i] as Entity, -1 - parentCount, orphaning.has(parent));
         }
       }
     });

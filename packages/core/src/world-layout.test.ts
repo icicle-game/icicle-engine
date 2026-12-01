@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { ComponentKind, defineComponent, defineTag, type Entity, f32, u32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { added, defineMessage, MessageKind } from "./message.ts";
-import { type Query, type QueryData, type QuerySpec, query, read } from "./query.ts";
+import { type Query, type QueryData, type QuerySpec, query, read, write } from "./query.ts";
 import { createRegistryBuilder } from "./registry.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
 import { createWorld, type WorldData } from "./world.ts";
@@ -230,4 +230,21 @@ test("a layout goes into the memory it is given when that has room, and into new
   expect([...first]).toEqual(before);
   main.despawn(entityAt(1000, 0));
   expect(main.layout(grown)).toBe(grown);
+});
+
+test("after this thread wrote a Chunk that another thread marked as changed at the same tick, `any` is true", () => {
+  const { main } = mirrored();
+  main.tick = 1;
+  main.spawn([Speed]);
+  const other = createWorld(registry, { chunkRows: 4, pageBytes: 512 }) as WorldData;
+  other.adopt(main.layout(), main.pageBuffers(0));
+  const seen = other.query(query([], { changed: [Speed] })) as unknown as QueryData;
+  const written = other.query(query([write(Speed)])) as unknown as QueryData;
+  main.tick = other.tick = 5;
+  seen.resume(3);
+  written.resume(3);
+  expect(seen.any()).toBe(false);
+  main.query(query([write(Speed)])).forEach(() => {});
+  written.forEach(() => {});
+  expect(seen.any()).toBe(true);
 });

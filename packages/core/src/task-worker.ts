@@ -10,7 +10,6 @@ import {
   FAILED,
   type InitMessage,
   OK,
-  RESULT_BYTES,
   RESULT_HEADER_BYTES,
   type RunMessage,
   type SliceResult,
@@ -121,6 +120,19 @@ function failed(error: string, logs: readonly LogRecords[]): string {
   }
 }
 
+/** Grows the result buffer to `size` bytes if need be; false when it cannot. */
+function fits(result: SharedArrayBuffer, size: number): boolean {
+  if (size <= result.byteLength) return true;
+  if (size > result.maxByteLength) return false;
+  try {
+    result.grow(Math.min(size * 2, result.maxByteLength));
+    return true;
+  } catch {
+    // Out of memory: this task fails, and the Worker goes on.
+    return false;
+  }
+}
+
 function run(s: Served, m: RunMessage): void {
   let status = OK;
   let text: string;
@@ -171,21 +183,16 @@ function run(s: Served, m: RunMessage): void {
     // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.
     text = failed(e instanceof Error ? e.message : String(e), logs);
   }
+  const result = s.results[m.lane] as SharedArrayBuffer;
   let bytes = encoder.encode(text);
-  if (bytes.length > RESULT_BYTES) {
+  if (!fits(result, RESULT_HEADER_BYTES + bytes.length)) {
     status = FAILED;
     bytes = encoder.encode(
-      failed(
-        `its slices recorded ${bytes.length} bytes, over the ${RESULT_BYTES} a Worker can return.`,
-        [],
-      ),
+      failed(`its slices recorded ${bytes.length} bytes, over what a Worker can return.`, []),
     );
   }
   // A Worker that died during the task has already counted itself done.
   if (s.dead) return;
-  const result = s.results[m.lane] as SharedArrayBuffer;
-  const size = RESULT_HEADER_BYTES + bytes.length;
-  if (size > result.byteLength) result.grow(Math.min(size * 2, result.maxByteLength));
   const head = new Int32Array(result, 0, 2);
   head[1] = bytes.length;
   new Uint8Array(result, RESULT_HEADER_BYTES, bytes.length).set(bytes);

@@ -84,7 +84,7 @@ interface TaskFailure {
 /** Result header: status word, length word, then two Float64 timestamps when profiling. */
 export const RESULT_HEADER_BYTES = 24;
 /** Bytes the encoded Slice results may grow to; a result buffer reserves that much address space, not memory. */
-export const RESULT_BYTES: number = 2 ** 28;
+export const RESULT_BYTES: number = 2 ** 26;
 /** Bytes a result buffer starts with for them. */
 const FIRST_RESULT_BYTES = 2 ** 16;
 export const OK = 1;
