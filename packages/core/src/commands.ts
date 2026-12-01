@@ -207,6 +207,9 @@ class WordCommandsOf implements WordBuffer {
   private marked = 0;
   private readonly world: WorldData;
   private readonly known = new Map<AnyComponent, Optional<Encoder>>();
+  /** The Components last spawned with, by place in the list, as the next is often alike. */
+  private readonly lastListed: AnyComponent[] = [];
+  private readonly lastEncoders: Optional<Encoder>[] = [];
   constructor(world: WorldData, from?: WordBuffer) {
     this.world = world;
     this.words = from?.words ?? noWords;
@@ -253,8 +256,7 @@ class WordCommandsOf implements WordBuffer {
     return found;
   }
   /** Records a Component and its value at word `at`; where the next would be, or 0 without words for it. */
-  private value(at: number, c: AnyComponent, value: unknown): number {
-    const encoder = this.encoder(c);
+  private value(at: number, value: unknown, encoder: Optional<Encoder>): number {
     if (!encoder || value === null) return 0;
     const { dense, stride, fields } = encoder;
     this.room(at + 1 + stride);
@@ -310,7 +312,11 @@ class WordCommandsOf implements WordBuffer {
     let at = from + 2;
     for (let i = 0; i < pairs.length; i++) {
       const pair = pairs[i] as Pair;
-      at = this.value(at, pair[0], pair[1]);
+      if (this.lastListed[i] !== pair[0]) {
+        this.lastListed[i] = pair[0];
+        this.lastEncoders[i] = this.encoder(pair[0]);
+      }
+      at = this.value(at, pair[1], this.lastEncoders[i]);
       if (at === 0) {
         this.record(["spawn", pairs.map(own)]);
         this.spawned++;
@@ -326,7 +332,9 @@ class WordCommandsOf implements WordBuffer {
   }
   insert(e: Entity, ...init: never[]): void {
     const pair = init as unknown as Pair;
-    const end = Number.isSafeInteger(e) ? this.value(this.used + 4, pair[0], pair[1]) : 0;
+    const end = Number.isSafeInteger(e)
+      ? this.value(this.used + 4, pair[1], this.encoder(pair[0]))
+      : 0;
     if (end === 0) {
       this.record(["insert", e, own(pair)]);
       return;

@@ -356,6 +356,9 @@ export interface BoundParams {
   lastRuns(): Record<string, Optional<number>>;
   /** Each Message reader's window by parameter name, fixed when the run began. */
   windows(): Record<string, Window>;
+  /** The names that `lastRuns` and `windows` give, in their order. */
+  readonly queryNames: readonly string[];
+  readonly readerNames: readonly string[];
   /** The Message readers, by parameter name, iterated since `values` was last called. */
   iterated(): string[];
   /** Moves on the cursors of Message readers that another thread's copy iterated in this run. */
@@ -455,6 +458,8 @@ export function bindParams(
     },
     lastRuns: () => Object.fromEntries(queries.map(([name, q]) => [name, q.lastRun])),
     windows: () => Object.fromEntries([...readers].map(([name, r]) => [name, [r.from, r.to]])),
+    queryNames: queries.map(([name]) => name),
+    readerNames: [...readers.keys()],
     iterated: () => [...readers].filter(([, r]) => r.read).map(([name]) => name),
     iteratedElsewhere(names) {
       for (const name of names) {

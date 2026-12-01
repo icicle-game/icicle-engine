@@ -5,18 +5,42 @@ import { createKernels } from "./kernels.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
-import { type BoundParams, bindParams, type LogRecords } from "./system.ts";
+import {
+  type BoundParams,
+  bindParams,
+  type LogRecords,
+  type System,
+  type Window,
+} from "./system.ts";
 import {
   type EncodedRecord,
   encodeRecord,
   encodeResult,
   FAILED,
+  FROM,
+  GIVEN,
+  IN_LETTER,
+  IN_MESSAGE,
   type InitMessage,
+  KIND,
+  LANE,
+  LANES,
+  LETTER,
+  LISTS,
+  MAIL_HEADER_BYTES,
   OK,
+  POSITION,
+  RELAID,
   RESULT_HEADER_BYTES,
   type RunMessage,
+  SCHEDULE,
   type SliceResult,
+  SPINS,
+  TICK,
+  TO,
   taskWorkerDied,
+  WAITS,
+  type WakeMessage,
 } from "./task-pool.ts";
 import { createWorld, type WorldData } from "./world.ts";
 
@@ -24,11 +48,21 @@ interface Served {
   readonly schedules: readonly FrozenSchedule[];
   readonly world: WorldData;
   readonly pages: ArrayBufferLike[];
-  readonly bound: Map<string, { params: BoundParams; written: [string, unknown][] }>;
+  readonly bound: Map<
+    string,
+    { system: System; params: BoundParams; written: [string, unknown][] }
+  >;
   readonly control: Int32Array;
   readonly results: readonly SharedArrayBuffer[];
   readonly now?: () => number;
   readonly death: SharedArrayBuffer;
+  readonly mail: Int32Array;
+  readonly letters: readonly Float64Array[];
+  /** How many tasks it has run. */
+  ran: number;
+  /** The Schedules by what letters call them, and the layout it was last sent. */
+  readonly scheduleNames: string[];
+  layout: Optional<Float64Array>;
   /** Set once the thread is ending. */
   dead?: true;
 }
@@ -45,7 +79,7 @@ export function serveTaskWorker(
 ): (reason: string) => void {
   let served: Optional<Served>;
   port.onMessage((message) => {
-    const m = message as InitMessage | RunMessage;
+    const m = message as InitMessage | RunMessage | WakeMessage;
     if (m.type === "init") {
       rebuild(m, timer).then(
         (s) => {
@@ -59,7 +93,16 @@ export function serveTaskWorker(
             stack: (e as Error).stack,
           }),
       );
-    } else run(served as Served, m);
+    } else {
+      const s = served as Served;
+      if (m.type === "run") {
+        s.scheduleNames[m.scheduleNumber] = m.schedule;
+        if (m.layout) s.layout = m.layout;
+        s.ran = (s.ran + 1) | 0;
+        run(s, m);
+      }
+      serveLetters(s);
+    }
   });
   return (reason) => {
     if (!served || served.dead) return;
@@ -70,6 +113,87 @@ export function serveTaskWorker(
       reason,
     );
   };
+}
+
+/** How long it waits for a letter asleep, and until it lets the thread do what else there is, in milliseconds. */
+const NAP = 50;
+const STINT = 250;
+
+/** Runs the tasks in letters, until none came for a while or the next is in a message. */
+function serveLetters(s: Served): void {
+  const { mail } = s;
+  const until = Date.now() + STINT;
+  for (let stay = true; stay; ) {
+    Atomics.store(mail, WAITS, 1);
+    for (;;) {
+      const given = Atomics.load(mail, GIVEN);
+      if (given !== s.ran) {
+        const letter = s.letters[s.ran & (LANES - 1)] as Float64Array;
+        if (letter[KIND] === IN_MESSAGE) break;
+        s.ran = (s.ran + 1) | 0;
+        run(s, opened(s, letter));
+        continue;
+      }
+      if (Date.now() > until) break;
+      let spins = 0;
+      while (spins < SPINS && Atomics.load(mail, GIVEN) === given) spins++;
+      if (spins === SPINS && Atomics.wait(mail, GIVEN, given, NAP) === "timed-out") break;
+    }
+    Atomics.store(mail, WAITS, 0);
+    // One may have been given meanwhile, by a thread that took this one to wait still.
+    const given = Atomics.load(mail, GIVEN);
+    stay = given !== s.ran && s.letters[s.ran & (LANES - 1)]?.[KIND] === IN_LETTER;
+  }
+}
+
+/** The task in a letter. */
+function opened(s: Served, letter: Float64Array): Omit<RunMessage, "scheduleNumber"> {
+  const schedule = s.scheduleNames[letter[SCHEDULE] as number] as string;
+  const position = letter[POSITION] as number;
+  const params = boundFor(s, schedule, position).params;
+  let at = LISTS;
+  const lastRuns: Record<string, Optional<number>> = {};
+  for (const name of params.queryNames) {
+    const run = letter[at++] as number;
+    lastRuns[name] = Number.isNaN(run) ? undefined : run;
+  }
+  const windows: Record<string, Window> = {};
+  for (const name of params.readerNames) {
+    windows[name] = [letter[at++] as number, letter[at++] as number];
+  }
+  return {
+    type: "run",
+    ...(letter[RELAID] === 1 && s.layout && { layout: s.layout }),
+    schedule,
+    position,
+    tick: letter[TICK] as number,
+    lastRuns,
+    windows,
+    from: letter[FROM] as number,
+    to: letter[TO] as number,
+    lane: letter[LANE] as number,
+  };
+}
+
+function boundFor(
+  s: Served,
+  schedule: string,
+  position: number,
+): { system: System; params: BoundParams; written: [string, unknown][] } {
+  const key = `${schedule}#${position}`;
+  let bound = s.bound.get(key);
+  if (!bound) {
+    const system = s.schedules.find((f) => f.id === schedule)?.systems[position]?.entry.value;
+    if (!system) throw new Error(`No System at ${position} in Schedule "${schedule}".`);
+    const written: [string, unknown][] = [];
+    const sink = {
+      write: (msg: { id: string }, value: unknown) =>
+        written.push([msg.id, { ...(value as object) }]),
+    };
+    bound = { system, params: bindParams(system, s.world, sink), written };
+    s.bound.set(key, bound);
+  }
+  return bound;
 }
 
 async function rebuild(
@@ -120,6 +244,14 @@ async function rebuild(
     results: init.results,
     ...(now && { now }),
     death: init.death,
+    mail: new Int32Array(init.mail, 0, 2),
+    letters: Array.from(
+      { length: LANES },
+      (_, k) => new Float64Array(init.mail, MAIL_HEADER_BYTES + k * LETTER * 8, LETTER),
+    ),
+    ran: 0,
+    scheduleNames: [],
+    layout: undefined,
   };
 }
 
@@ -147,7 +279,7 @@ function fits(result: SharedArrayBuffer, size: number): boolean {
   }
 }
 
-function run(s: Served, m: RunMessage): void {
+function run(s: Served, m: Omit<RunMessage, "scheduleNumber">): void {
   let status = OK;
   let text: string;
   /** This task's log records by Slice, the one that threw included. */
@@ -158,20 +290,7 @@ function run(s: Served, m: RunMessage): void {
     if (m.pages) s.pages.push(...m.pages);
     if (m.layout) s.world.adopt(m.layout, s.pages);
     s.world.tick = m.tick;
-    const system = s.schedules.find((f) => f.id === m.schedule)?.systems[m.position]?.entry.value;
-    if (!system) throw new Error(`No System at ${m.position} in Schedule "${m.schedule}".`);
-    const key = `${m.schedule}#${m.position}`;
-    let bound = s.bound.get(key);
-    if (!bound) {
-      const written: [string, unknown][] = [];
-      const sink = {
-        write: (msg: { id: string }, value: unknown) =>
-          written.push([msg.id, { ...(value as object) }]),
-      };
-      bound = { params: bindParams(system, s.world, sink), written };
-      s.bound.set(key, bound);
-    }
-    const { params, written } = bound;
+    const { system, params, written } = boundFor(s, m.schedule, m.position);
     const slices = params.resume(m.lastRuns, m.windows);
     logs = params.logs;
     const out: (SliceResult | 0)[] = [];
