@@ -6,20 +6,52 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# WGPU_NATIVE_DIR: a wgpu-native checkout built with `cargo build --release` (headers in ffi/,
-# library in target/<triple>/release or target/release).
-if(NOT DEFINED WGPU_NATIVE_DIR)
-  message(FATAL_ERROR "Pass -DWGPU_NATIVE_DIR=<wgpu-native checkout>.")
+# wgpu-native from source at a fixed tag, with wgpu-native.patch applied: the patch turns paths that
+# abort the process into WebGPU errors. Set FETCHCONTENT_SOURCE_DIR_WGPU_NATIVE to an already
+# patched checkout to build without fetching.
+include(FetchContent)
+set(WGPU_NATIVE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/wgpu-native.patch")
+file(SHA256 "${WGPU_NATIVE_PATCH}" WGPU_NATIVE_PATCH_HASH)
+FetchContent_Declare(wgpu_native
+  GIT_REPOSITORY https://github.com/gfx-rs/wgpu-native.git
+  GIT_TAG v29.0.1.1
+  GIT_SHALLOW TRUE
+  GIT_SUBMODULES ffi/webgpu-headers
+  UPDATE_DISCONNECTED TRUE
+  # The hash in the command reapplies an edited patch to a clean tree.
+  PATCH_COMMAND git checkout -q -- src
+    COMMAND git apply "${WGPU_NATIVE_PATCH}"
+    COMMAND ${CMAKE_COMMAND} -E echo "applied wgpu-native.patch ${WGPU_NATIVE_PATCH_HASH}"
+  # Sources only: wgpu-native is built with cargo below.
+  SOURCE_SUBDIR cmake-none)
+FetchContent_MakeAvailable(wgpu_native)
+
+find_program(CARGO cargo REQUIRED)
+set(WGPU_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/wgpu-target")
+if(WIN32)
+  # The GNU build: an import library, with the DLL beside it.
+  set(WGPU_RUST_TARGET x86_64-pc-windows-gnu)
+  set(WGPU_RELEASE_DIR "${WGPU_TARGET_DIR}/${WGPU_RUST_TARGET}/release")
+  set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.dll.a")
+  set(WGPU_NATIVE_DLL "${WGPU_RELEASE_DIR}/wgpu_native.dll")
+  set(WGPU_CARGO_TARGET --target ${WGPU_RUST_TARGET})
+else()
+  set(WGPU_RELEASE_DIR "${WGPU_TARGET_DIR}/release")
+  set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.so")
 endif()
-if(NOT DEFINED WGPU_NATIVE_LIB)
-  if(WIN32)
-    # The GNU build (x86_64-pc-windows-gnu): import library, with the DLL beside it.
-    set(WGPU_NATIVE_LIB "${WGPU_NATIVE_DIR}/target/x86_64-pc-windows-gnu/release/libwgpu_native.dll.a")
-    set(WGPU_NATIVE_DLL "${WGPU_NATIVE_DIR}/target/x86_64-pc-windows-gnu/release/wgpu_native.dll")
-  else()
-    set(WGPU_NATIVE_LIB "${WGPU_NATIVE_DIR}/target/release/libwgpu_native.so")
-  endif()
+# The tag pins an older toolchain in rust-toolchain.toml; any recent stable builds it.
+if(DEFINED ENV{RUSTUP_TOOLCHAIN})
+  set(WGPU_RUSTUP_TOOLCHAIN "$ENV{RUSTUP_TOOLCHAIN}")
+else()
+  set(WGPU_RUSTUP_TOOLCHAIN stable)
 endif()
+# Always run: cargo itself knows when nothing changed.
+add_custom_target(wgpu_native_build
+  COMMAND ${CMAKE_COMMAND} -E env "RUSTUP_TOOLCHAIN=${WGPU_RUSTUP_TOOLCHAIN}" "CARGO_TARGET_DIR=${WGPU_TARGET_DIR}"
+    "${CARGO}" build --release --locked ${WGPU_CARGO_TARGET}
+  WORKING_DIRECTORY "${wgpu_native_SOURCE_DIR}"
+  BYPRODUCTS "${WGPU_NATIVE_LIB}"
+  USES_TERMINAL)
 
 if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
   execute_process(
@@ -36,8 +68,8 @@ file(GLOB WEBGPU_NODE_SOURCES
   src/icicle/*.cpp)
 
 # The C++ header includes <webgpu/webgpu.h>, the layout of wgpu-native's release zips.
-configure_file("${WGPU_NATIVE_DIR}/ffi/webgpu-headers/webgpu.h" wgpu-include/webgpu/webgpu.h COPYONLY)
-configure_file("${WGPU_NATIVE_DIR}/ffi/wgpu.h" wgpu-include/webgpu/wgpu.h COPYONLY)
+configure_file("${wgpu_native_SOURCE_DIR}/ffi/webgpu-headers/webgpu.h" wgpu-include/webgpu/webgpu.h COPYONLY)
+configure_file("${wgpu_native_SOURCE_DIR}/ffi/wgpu.h" wgpu-include/webgpu/wgpu.h COPYONLY)
 
 add_library(icicle_webgpu SHARED ${WEBGPU_NODE_SOURCES})
 
@@ -49,13 +81,14 @@ target_include_directories(icicle_webgpu SYSTEM PRIVATE
   "${NODE_INCLUDE_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}/wgpu-include")
 
-target_compile_definitions(icicle_webgpu PRIVATE NAPI_VERSION=9 NAPI_DISABLE_CPP_EXCEPTIONS)
+target_compile_definitions(icicle_webgpu PRIVATE NAPI_VERSION=9)
 
 set_target_properties(icicle_webgpu PROPERTIES
   OUTPUT_NAME "icicle-webgpu"
   PREFIX ""
   SUFFIX ".node")
 
+add_dependencies(icicle_webgpu wgpu_native_build)
 target_link_libraries(icicle_webgpu PRIVATE "${WGPU_NATIVE_LIB}")
 
 if(UNIX AND NOT APPLE)
