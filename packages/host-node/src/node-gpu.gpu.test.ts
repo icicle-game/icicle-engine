@@ -29,28 +29,24 @@ test("a device from the Node GPU round-trips buffer data using the WebGPU usage 
   device.destroy();
 });
 
-// Collecting a dropped Dawn instance while another one works crashes or hangs the process.
 test("each adapter has one Node GPU per process, which every Node Host shares", () => {
   const gpu = createNodeGpu({ adapter: "software" });
   expect(createNodeGpu({ adapter: "software" }) === gpu).toBe(true);
   expect(nodeHost().gpu === gpu).toBe(true);
 });
 
-test("unsafe APIs expose the experimental multi-draw and resource table features, on their own Node GPU", async () => {
-  const unsafe = createNodeGpu({ adapter: "software", unsafeApis: true });
-  const features = async (gpu: GPU) => {
-    const adapter = await gpu.requestAdapter();
-    const names = ["multi-draw-indirect", "chromium-experimental-sampling-resource-table"];
-    return names.filter((name) => adapter?.features.has(name));
-  };
+test("the software adapter offers multi-draw-indirect", async () => {
+  const adapter = await createNodeGpu({ adapter: "software" }).requestAdapter();
+  expect(adapter?.features.has("multi-draw-indirect")).toBe(true);
+});
 
-  expect(await features(unsafe)).toEqual([
-    "multi-draw-indirect",
-    "chromium-experimental-sampling-resource-table",
-  ]);
-  expect(await features(createNodeGpu({ adapter: "software" }))).toEqual([]);
-  expect(createNodeGpu({ adapter: "software", unsafeApis: true }) === unsafe).toBe(true);
-  expect(nodeHost({ unsafeApis: true }).gpu === unsafe).toBe(true);
+test("the queue reports how many ns a timestamp tick is", async () => {
+  const adapter = await createNodeGpu({ adapter: "software" }).requestAdapter();
+  if (!adapter) throw new Error("lavapipe adapter unavailable");
+  const device = await adapter.requestDevice();
+  const { timestampPeriod } = device.queue as GPUQueue & { timestampPeriod: number };
+  expect(timestampPeriod).toBeGreaterThan(0);
+  device.destroy();
 });
 
 test("the Node Host's GPU entry gives the software adapter by default", async () => {

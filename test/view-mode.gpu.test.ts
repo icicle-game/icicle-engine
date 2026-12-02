@@ -3,7 +3,7 @@ import type { CapabilityTier } from "@icicle-engine/gpu";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { Renderer } from "@icicle-engine/render";
 import { expect, test } from "vitest";
-import { needT2, unsafeGpu } from "./t2-gpu.ts";
+import { needT2 } from "./t2-gpu.ts";
 import { gpuAt } from "./tier-gpu.ts";
 import {
   gray,
@@ -62,7 +62,7 @@ for (const tier of ["T0", "T1"] as const) {
 
 test("Wireframe and Lit Wireframe draw every opaque triangle's edges at T2, in no more multi-draws than the prepass", async (context) => {
   await needT2(context);
-  const scene = await wireframes(unsafeGpu, "T2");
+  const scene = await wireframes(navigator.gpu, "T2");
   // The last screenshot left the View in Lit Wireframe.
   scene.app.step(1 / 60);
   const { passes } = await scene.client.call("render.graph_snapshot", {});

@@ -82,10 +82,10 @@ try {
 
 /**
  * What the Node Host can do: shared memory, blocking, and Task Pool Workers on `worker_threads`.
- * Dawn loads only when a Plugin first reads `gpu`.
+ * The WebGPU addon loads only when a Plugin first reads `gpu`.
  */
 export function nodeHost(options: NodeHostOptions = {}): Host {
-  const { adapter = "software", unsafeApis = false } = options;
+  const { adapter = "software" } = options;
   const { name = "node", gpuDevice, windowTextures, presentationTargets } = options;
   const { input, upscaler, fontFallback, assignIds = false } = options;
   const threads = options.threads ?? true;
@@ -115,12 +115,10 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
       await writeWhole(target, encodePng(image));
     },
     get gpu() {
-      return createNodeGpu({ adapter, unsafeApis });
+      return createNodeGpu({ adapter });
     },
-    // The API Dawn picks first on each platform, the software adapter's too.
-    gpuBackend: ({ linux: "vulkan", darwin: "metal", win32: "d3d12" } as Record<string, string>)[
-      process.platform
-    ],
+    // The WebGPU addon runs on Vulkan only, the software adapter too.
+    gpuBackend: "vulkan",
     ...(threads && {
       spawnTaskWorker(lifeline) {
         const n = ++spawned;

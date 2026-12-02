@@ -31,7 +31,7 @@ interface Addon {
 }
 
 const nativeDir = join(dirname(fileURLToPath(import.meta.url)), "../native");
-const addonPath = process.env.ICICLE_WEBGPU_ADDON ?? join(nativeDir, "build/icicle-webgpu.node");
+const addonPath = join(nativeDir, "build/icicle-webgpu.node");
 
 /** Loads the WebGPU addon (wgpu-native behind dawn.node's bindings). Throws when it cannot load. */
 export function loadWebGpu(): Addon {

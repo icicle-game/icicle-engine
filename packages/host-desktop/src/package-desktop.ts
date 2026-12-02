@@ -65,21 +65,11 @@ async function installed(name: string, dir: string): Promise<Optional<string>> {
   }
 }
 
-/** Copies an installed package, without the Dawn binaries of other platforms. */
+/** Copies an installed package, without its own `node_modules`. */
 async function copyPackage(from: string, to: string): Promise<void> {
-  const arch = process.platform === "darwin" ? "universal" : process.arch;
   await cp(from, to, {
     recursive: true,
-    filter(source) {
-      const [top, dawn] = relative(from, source).split(sep);
-      if (top === "node_modules") return false;
-      return !(
-        basename(from) === "webgpu" &&
-        top === "dist" &&
-        dawn !== undefined &&
-        dawn !== `${process.platform}-${arch}`
-      );
-    },
+    filter: (source) => relative(from, source).split(sep)[0] !== "node_modules",
   });
 }
 

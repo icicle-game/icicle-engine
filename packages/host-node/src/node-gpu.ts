@@ -2,27 +2,20 @@ import { IcicleError } from "@icicle-engine/core";
 import { loadWebGpu } from "@icicle-engine/webgpu-node";
 
 export interface NodeGpuOptions {
-  /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` lets Dawn pick the physical GPU. */
+  /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` picks the physical GPU. */
   adapter: "software" | "hardware";
-  /**
-   * Turns on Dawn's unsafe APIs, which offer experimental features such as multi-draw-indirect, so an
-   * adapter that has it reaches T2.
-   */
-  unsafeApis?: boolean;
 }
 
-// dawn.node crashes or deadlocks when the GC collects a Dawn instance while another one works, so
-// each instance lives as long as the process.
+// One instance per adapter for the process's lifetime, so every Node Host shares it.
 const gpus = new Map<string, GPU>();
 
 /**
- * Returns the process's WebGPU `GPU` for the adapter, backed by Dawn, and defines the WebGPU globals
- * (`GPUBufferUsage`, ...) that browsers provide. Throws an `icicle.gpu` IcicleError when Dawn cannot
- * load.
+ * Returns the process's WebGPU `GPU` for the adapter, backed by wgpu-native on Vulkan, and defines
+ * the WebGPU globals (`GPUBufferUsage`, ...) that browsers provide. Throws an `icicle.gpu`
+ * IcicleError when the WebGPU addon cannot load.
  */
-export function createNodeGpu({ adapter, unsafeApis = false }: NodeGpuOptions): GPU {
-  const key = `${adapter}/${unsafeApis}`;
-  const existing = gpus.get(key);
+export function createNodeGpu({ adapter }: NodeGpuOptions): GPU {
+  const existing = gpus.get(adapter);
   if (existing) return existing;
   // Loaded here rather than imported, so a missing Vulkan loader or a foreign platform is an error
   // of the run that needs a GPU instead of a crash of every importer.
@@ -30,12 +23,11 @@ export function createNodeGpu({ adapter, unsafeApis = false }: NodeGpuOptions): 
   try {
     webgpu = loadWebGpu();
   } catch (e) {
-    throw new IcicleError("icicle.gpu", `wgpu-native failed to load: ${(e as Error).message}`);
+    throw new IcicleError("icicle.gpu", `The WebGPU addon failed to load: ${(e as Error).message}`);
   }
   // Host-agnostic GPU code reads these constants as globals, exactly as in a browser.
   Object.assign(globalThis, webgpu.globals);
-  // shortcut: unsafeApis has no meaning on wgpu-native (no sampling resource table, so no T2).
-  const gpu = webgpu.create(adapter === "software" ? ["adapter=llvmpipe"] : []);
-  gpus.set(key, gpu);
+  const gpu = webgpu.create(adapter === "software" ? ["fallback=1"] : []);
+  gpus.set(adapter, gpu);
   return gpu;
 }

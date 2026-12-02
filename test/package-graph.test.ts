@@ -24,7 +24,14 @@ const allowedEdges: Record<string, readonly string[]> = {
   mcp: ["core", "host-node"],
   vite: ["core", "node-io"],
 };
-const examplesMayNotUseAtRuntime = ["host-node", "host-desktop", "node-io", "cli", "mcp"];
+const examplesMayNotUseAtRuntime = [
+  "host-node",
+  "host-desktop",
+  "node-io",
+  "cli",
+  "mcp",
+  "webgpu-node",
+];
 const scope = "@icicle-engine/";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -128,14 +135,6 @@ test("core's only third-party runtime dependency is its TOML parser", () => {
 test("node-io has no third-party runtime dependencies", () => {
   const nodeIo = packages.find((p) => p.dir === "node-io");
   expect(nodeIo?.runtime.filter((d) => !d.startsWith(scope))).toEqual([]);
-});
-
-test("webgpu is a dependency of host-node only", () => {
-  const problems = [...packages, ...examples]
-    .filter((w) => !(w.kind === "packages" && w.dir === "host-node"))
-    .filter((w) => [...w.runtime, ...w.dev].includes("webgpu"))
-    .map((w) => `${w.kind}/${w.dir} depends on webgpu; only host-node may`);
-  expect(problems).toEqual([]);
 });
 
 test("no workspace package depends on legacy Electron, SolidJS, or DOM docking libraries", () => {

@@ -26,7 +26,7 @@ import {
   unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
-import { needT2, unsafeGpu } from "./t2-gpu.ts";
+import { needT2 } from "./t2-gpu.ts";
 
 const size = 64;
 
@@ -237,8 +237,8 @@ test("Sprites of two Shading Models interleaved in draw order each shade by thei
 test("at T2 the transparent 2D pass keeps draw order over Draw Buckets that share a pipeline, the same as at T1", async (context) => {
   await needT2(context);
 
-  const t2 = await render2d("T2", interleavedScene, [mono], unsafeGpu);
-  const t1 = await render2d("T1", interleavedScene, [mono], unsafeGpu);
+  const t2 = await render2d("T2", interleavedScene, [mono], navigator.gpu);
+  const t1 = await render2d("T1", interleavedScene, [mono], navigator.gpu);
 
   expect(t2.draws).toBe(4);
   expect(compareImages(t2.image, t1.image, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);

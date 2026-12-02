@@ -42,7 +42,7 @@ import {
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { forwardPlusScene, square } from "../packages/render/src/test/forward-plus-scene.ts";
-import { needT2, unsafeGpu } from "./t2-gpu.ts";
+import { needT2 } from "./t2-gpu.ts";
 import { gpuAt } from "./tier-gpu.ts";
 
 type Vec3 = [number, number, number];
@@ -410,8 +410,8 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
 test("the PBR scene renders the same at T2 as at T1", async (context) => {
   await needT2(context);
 
-  const t2 = await renderScene("T2", "scaled", unsafeGpu);
-  const t1 = await renderScene("T1", "scaled", unsafeGpu);
+  const t2 = await renderScene("T2", "scaled", navigator.gpu);
+  const t1 = await renderScene("T1", "scaled", navigator.gpu);
 
   expect(compareImages(t2, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t2, golden)).status).toBe("match");
@@ -447,7 +447,7 @@ const cut = defineShadingModel({
 test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, still counted per Draw Bucket", async (context) => {
   await needT2(context);
   const opaque = async (tier: CapabilityTier) => {
-    const s = await forwardPlusScene(unsafeGpu, tier, [cut], 16);
+    const s = await forwardPlusScene(navigator.gpu, tier, [cut], 16);
     for (const [x, level, dither] of [
       [-1, 0.25, false],
       [1, 0.75, true],
@@ -492,7 +492,7 @@ test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, stil
 test("at T2 Draw Buckets on one pipeline go out as one multi-draw even with another Shading Model's Draw Bucket numbered between them", async (context) => {
   await needT2(context);
   const opaque = async (tier: CapabilityTier) => {
-    const s = await forwardPlusScene(unsafeGpu, tier, [cut, pbrShadingModel], 16);
+    const s = await forwardPlusScene(navigator.gpu, tier, [cut, pbrShadingModel], 16);
     // 0.8 m squares side by side; the middle one's Material brings its Draw Bucket second.
     const at = (x: number) => [0.4, 0, 0, x, 0, 0.4, 0, 0, 0, 0, 0.4, 0];
     const cutMaterial = (level: number, dither: boolean) =>
@@ -767,7 +767,7 @@ test("a Mesh hidden by Visibility or Render Hiding draws nothing, not its shadow
 test("the Destination 3D scene renders as its Golden Image at T2", async (context) => {
   await needT2(context);
 
-  const [t2, tier] = await destinationScene(unsafeGpu);
+  const [t2, tier] = await destinationScene(navigator.gpu);
   const golden = fileURLToPath(new URL("golden/destination-3d.png", import.meta.url));
 
   expect(tier).toBe("T2");

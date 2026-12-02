@@ -227,9 +227,6 @@ catalogs:
     vitest:
       specifier: ^5.1.1
       version: 5.1.1
-    webgpu:
-      specifier: ^0.6.2
-      version: 0.6.2
     wesl:
       specifier: 0.7.31
       version: 0.7.31
@@ -727,9 +724,6 @@ importers:
       '@icicle-engine/webgpu-node':
         specifier: workspace:^
         version: link:../webgpu-node
-      webgpu:
-        specifier: 'catalog:'
-        version: 0.6.2
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1351,15 +1345,6 @@ packages:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
 
-  debug@4.4.3:
-    resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
-    engines: {node: '>=6.0'}
-    peerDependencies:
-      supports-color: '*'
-    peerDependenciesMeta:
-      supports-color:
-        optional: true
-
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
@@ -1517,9 +1502,6 @@ packages:
   mrmime@2.0.1:
     resolution: {integrity: sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ==}
     engines: {node: '>=10'}
-
-  ms@2.1.3:
-    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
 
   nanoid@3.3.20:
     resolution: {integrity: sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==}
@@ -1711,9 +1693,6 @@ packages:
         optional: true
       jsdom:
         optional: true
-
-  webgpu@0.6.2:
-    resolution: {integrity: sha512-3L4GfmqJLvYUIEWJngEQY+2HQiUlAFkg8+P8NDDj3Xx5hHHIFO/r8JW+ynfqBj7kHN4mbnwO74uB+lrRtLhp4Q==}
 
   wesl@0.7.31:
     resolution: {integrity: sha512-raDIkgW3HkOMGLKm4M7RllKVW/1Zc/L2S0FijknKY7IKEagbc4nMyKIjCiVncgRDGAIbEswo6btcGvzOf7Cyvg==}
@@ -2079,10 +2058,6 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
-  debug@4.4.3:
-    dependencies:
-      ms: 2.1.3
-
   detect-libc@2.1.2: {}
 
   entities@7.0.1:
@@ -2202,8 +2177,6 @@ snapshots:
   mikktspace@1.1.1: {}
 
   mrmime@2.0.1: {}
-
-  ms@2.1.3: {}
 
   nanoid@3.3.20: {}
 
@@ -2350,13 +2323,6 @@ snapshots:
       happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw
-
-  webgpu@0.6.2:
-    dependencies:
-      '@webgpu/types': 0.1.74
-      debug: 4.4.3
-    transitivePeerDependencies:
-      - supports-color
 
   wesl@0.7.31: {}
 
