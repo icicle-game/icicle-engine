@@ -1,0 +1,28 @@
+adapter 0: Intel(R) Arc(tm) B580 Graphics (BMG G21)
+  usages=0x15 formats: 0x1c 0x1b
+  presentModes: 3 4 1 2
+  alphaModes: 1 4
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  reconfigured 480x360: getCurrentTexture status=SuccessOptimal texture=yes size=480x360 format=0x1c present=Success
+  window unmapped: getCurrentTexture status=SuccessOptimal texture=yes size=480x360 format=0x1c present=Success
+done
+rc=0
+adapter 1: llvmpipe (LLVM 21.1.8, 256 bits)
+  usages=0x15 formats: 0x1c 0x1b
+  presentModes: 3 4 1 2
+  alphaModes: 1 4
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  320x240: getCurrentTexture status=SuccessOptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  window now 480x360, not reconfigured: getCurrentTexture status=SuccessSuboptimal texture=yes size=320x240 format=0x1c present=Success
+  reconfigured 480x360: getCurrentTexture status=SuccessOptimal texture=yes size=480x360 format=0x1c present=Success
+  window unmapped: getCurrentTexture status=SuccessOptimal texture=yes size=480x360 format=0x1c present=Success
+done
+rc=0

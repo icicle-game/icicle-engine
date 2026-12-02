@@ -1,0 +1,57 @@
+=== probe abort setlabel
+thread '<unnamed>' (4013513) panicked at src/unimplemented.rs:31:5:
+not implemented
+thread '<unnamed>' (4013513) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort mapstate
+thread '<unnamed>' (4020141) panicked at src/unimplemented.rs:26:5:
+not implemented
+thread '<unnamed>' (4020141) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort popempty
+thread '<unnamed>' (4026997) panicked at src/lib.rs:2716:41:
+called `Option::unwrap()` on a `None` value
+fatal runtime error: failed to initiate panic, error 5, aborting
+exit=134
+=== probe abort waitany
+thread '<unnamed>' (4029429) panicked at src/unimplemented.rs:233:5:
+not implemented
+thread '<unnamed>' (4029429) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort nohandler
+[wgpu log 2] Handling wgpu uncaptured errors as fatal by default
+thread '<unnamed>' (4029501) panicked at src/lib.rs:422:5:
+wgpu uncaptured error:
+  In wgpuDeviceCreateBuffer
+thread '<unnamed>' (4029501) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort compilationinfo
+thread '<unnamed>' (4029665) panicked at src/unimplemented.rs:184:5:
+not implemented
+thread '<unnamed>' (4029665) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort asyncpipeline
+thread '<unnamed>' (4030504) panicked at src/unimplemented.rs:72:5:
+not implemented
+thread '<unnamed>' (4030504) panicked at library/core/src/panicking.rs:225:5:
+thread caused non-unwinding panic. aborting.
+exit=134
+=== probe abort badshader
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateShaderModule      Shader '' parsing error: expected identifier, found "{"   ┌─ wgsl:1:10   │ 1 │ fn main( {   │          ^ 
+bad shader: module=non-null uncaptured=1
+returned normally
+exit=0
+=== probe abort allfeatures
+  Some experimental features, EXPERIMENTAL_RAY_QUERY | EXPERIMENTAL_COOPERATIVE_MATRIX, were requested, but experimental features are not enabled
+device with all 60 adapter features: FAILED
+returned normally
+exit=0
+=== probe abort subgroups
+device requesting standard Subgroups: created, hasFeature(Subgroups)=0 hasFeature(native Subgroup)=0
+returned normally
+exit=0

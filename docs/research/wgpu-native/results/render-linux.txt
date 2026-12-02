@@ -1,0 +1,32 @@
+=== render adapter 0 
+    device="Intel(R) Arc(tm) B580 Graphics (BMG G21)" vendor="Intel open-source Mesa driver" arch="" driver="Mesa 26.0.8-1ubuntu0.3" backend=Vulkan type=DiscreteGPU vendorID=0x8086 deviceID=0xe20b subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    mapAsync callback: status=1 message="" thread=main
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    mapAsync callback: status=1 message="" thread=main
+    timestamps: period=52.0833 ns/tick, pass begin..end=283 ticks, inside-pass writes=222 ticks
+rc=0
+=== render adapter 0 count
+    device="Intel(R) Arc(tm) B580 Graphics (BMG G21)" vendor="Intel open-source Mesa driver" arch="" driver="Mesa 26.0.8-1ubuntu0.3" backend=Vulkan type=DiscreteGPU vendorID=0x8086 deviceID=0xe20b subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    mapAsync callback: status=1 message="" thread=main
+    multiDrawIndirectCount: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    mapAsync callback: status=1 message="" thread=main
+    timestamps: period=52.0833 ns/tick, pass begin..end=294 ticks, inside-pass writes=227 ticks
+rc=0
+=== render adapter 1 
+    device="llvmpipe (LLVM 21.1.8, 256 bits)" vendor="llvmpipe" arch="" driver="Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8)" backend=Vulkan type=CPU vendorID=0x10005 deviceID=0x0000 subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    mapAsync callback: status=1 message="" thread=main
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    mapAsync callback: status=1 message="" thread=main
+    timestamps: period=1 ns/tick, pass begin..end=7173827 ticks, inside-pass writes=4111799 ticks
+rc=0
+=== render adapter 1 count
+    device="llvmpipe (LLVM 21.1.8, 256 bits)" vendor="llvmpipe" arch="" driver="Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8)" backend=Vulkan type=CPU vendorID=0x10005 deviceID=0x0000 subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    mapAsync callback: status=1 message="" thread=main
+    multiDrawIndirectCount: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    mapAsync callback: status=1 message="" thread=main
+    timestamps: period=1 ns/tick, pass begin..end=8805100 ticks, inside-pass writes=5222790 ticks
+rc=0

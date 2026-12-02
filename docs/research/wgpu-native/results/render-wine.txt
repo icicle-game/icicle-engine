@@ -1,0 +1,57 @@
+=== wine gnu render 0
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=52.0833 ns/tick, pass begin..end=281 ticks, inside-pass writes=220 ticks
+=== wine gnu render 1
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=1 ns/tick, pass begin..end=5108172 ticks, inside-pass writes=4988364 ticks
+=== wine msvc render 0
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=52.0833 ns/tick, pass begin..end=283 ticks, inside-pass writes=221 ticks
+=== wine msvc render 1
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=1 ns/tick, pass begin..end=4690215 ticks, inside-pass writes=4563621 ticks
+=== wine static render 0
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=52.0833 ns/tick, pass begin..end=276 ticks, inside-pass writes=215 ticks
+=== wine static render 1
+[wgpu log 1] create_factory_media failed: 0x80004002
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=1 ns/tick, pass begin..end=5119005 ticks, inside-pass writes=4962207 ticks
+=== wine gnu async 1
+    onSubmittedWorkDone callback: status=1 thread=main
+    fired inside wgpuQueueSubmit=1
+    fired after 0 wgpuInstanceProcessEvents calls
+  4. popErrorScope around an invalid createBuffer (MapRead|MapWrite):
+    createBuffer returned a non-null (error object) handle
+    popErrorScope callback: status=1 type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_
+    fired inside popErrorScope=1
+  5. invalid createBuffer with no scope:
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_READ |
+    uncaptured callback fired inside the call=1
+  6. errors inside a command encoder (invalid copy) surface at Finish/Submit?
+    after the bad copy: uncaptured=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Source and destination cannot be the same buffer ..."
+    after Finish: uncaptured=1
+  7. device.destroy():
+    lost fired inside destroy=0
+    lost fired after ProcessEvents/Poll=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     Parent device is lost ..."
+    after createBuffer on destroyed device: lost=0 uncaptured=1
+    device-lost callback: reason=2 message="Device lost" thread=main
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Parent device is lost ..."
+
+thread '<unnamed>' (36) panicked at src\lib.rs:605:5:
+Error in wgpuQueueSubmit: Validation Error
+
+Caused by:
+  Parent device is lost
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+fatal runtime error: failed to initiate panic, error 5, aborting
+    multiDrawIndirect: pixel0=(255,0,0,255) pixel1=(0,255,0,255) -> OK (instance 0 sampled texs[0] red, instance 1 sampled texs[1] green)
+    timestamps: period=1 ns/tick, pass begin..end=4066952 ticks, inside-pass writes=3116301 ticks

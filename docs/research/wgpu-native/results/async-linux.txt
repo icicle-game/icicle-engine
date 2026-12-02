@@ -1,0 +1,90 @@
+=== async adapter 0
+    device="Intel(R) Arc(tm) B580 Graphics (BMG G21)" vendor="Intel open-source Mesa driver" arch="" driver="Mesa 26.0.8-1ubuntu0.3" backend=Vulkan type=DiscreteGPU vendorID=0x8086 deviceID=0xe20b subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    device (no requiredLimits) limits: maxTextureDimension1D=8192 maxTextureDimension2D=8192 maxTextureDimension3D=2048 maxTextureArrayLayers=256 maxBindGroups=4 maxBindGroupsPlusVertexBuffers=4294967295 maxBindingsPerBindGroup=1000 maxDynamicUniformBuffersPerPipelineLayout=8 maxDynamicStorageBuffersPerPipelineLayout=4 maxSampledTexturesPerShaderStage=16 maxSamplersPerShaderStage=16 maxStorageBuffersPerShaderStage=8 maxStorageTexturesPerShaderStage=4 maxUniformBuffersPerShaderStage=12 maxUniformBufferBindingSize=65536 maxStorageBufferBindingSize=134217728 minUniformBufferOffsetAlignment=256 minStorageBufferOffsetAlignment=256 maxVertexBuffers=8 maxBufferSize=268435456 maxVertexAttributes=16 maxVertexBufferArrayStride=2048 maxInterStageShaderVariables=16 maxColorAttachments=8 maxColorAttachmentBytesPerSample=32 maxComputeWorkgroupStorageSize=16384 maxComputeInvocationsPerWorkgroup=256 maxComputeWorkgroupSizeX=256 maxComputeWorkgroupSizeY=256 maxComputeWorkgroupSizeZ=64 maxComputeWorkgroupsPerDimension=65535 maxImmediateSize=0
+  1. mapAsync after writeBuffer, nothing submitted:
+    returned future id=0; fired inside mapAsync=0
+    mapAsync callback: status=1 message="" thread=main
+    fired after 1 wgpuInstanceProcessEvents calls
+    mapped data: 0 0 0 0
+  2. onSubmittedWorkDone, then an empty submit, no polling:
+    fired inside onSubmittedWorkDone=0
+    onSubmittedWorkDone callback: status=1 thread=main
+    fired inside wgpuQueueSubmit=1
+    fired after 0 wgpuInstanceProcessEvents calls
+  3. mapAsync, then wgpuDevicePoll(wait) on another thread:
+    mapAsync callback: status=1 message="" thread=other
+    fired=1 on the polling thread
+  4. popErrorScope around an invalid createBuffer (MapRead|MapWrite):
+    createBuffer returned a non-null (error object) handle
+    popErrorScope callback: status=1 type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_READ | MAP_W..."
+    fired inside popErrorScope=1
+  5. invalid createBuffer with no scope:
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_READ | MAP_WRITE) ..."
+    uncaptured callback fired inside the call=1
+  6. errors inside a command encoder (invalid copy) surface at Finish/Submit?
+    after the bad copy: uncaptured=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Source and destination cannot be the same buffer ..."
+    after Finish: uncaptured=1
+  7. device.destroy():
+    lost fired inside destroy=0
+    lost fired after ProcessEvents/Poll=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     Parent device is lost ..."
+    after createBuffer on destroyed device: lost=0 uncaptured=1
+    device-lost callback: reason=2 message="Device lost" thread=main
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Parent device is lost ..."
+
+thread '<unnamed>' (3945840) panicked at src/lib.rs:605:5:
+Error in wgpuQueueSubmit: Validation Error
+
+Caused by:
+  Parent device is lost
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+fatal runtime error: failed to initiate panic, error 5, aborting
+rc=134
+=== async adapter 1
+    device="llvmpipe (LLVM 21.1.8, 256 bits)" vendor="llvmpipe" arch="" driver="Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8)" backend=Vulkan type=CPU vendorID=0x10005 deviceID=0x0000 subgroup=0..0
+    requestDevice: callback fired inside the call=1
+    device (no requiredLimits) limits: maxTextureDimension1D=8192 maxTextureDimension2D=8192 maxTextureDimension3D=2048 maxTextureArrayLayers=256 maxBindGroups=4 maxBindGroupsPlusVertexBuffers=4294967295 maxBindingsPerBindGroup=1000 maxDynamicUniformBuffersPerPipelineLayout=8 maxDynamicStorageBuffersPerPipelineLayout=4 maxSampledTexturesPerShaderStage=16 maxSamplersPerShaderStage=16 maxStorageBuffersPerShaderStage=8 maxStorageTexturesPerShaderStage=4 maxUniformBuffersPerShaderStage=12 maxUniformBufferBindingSize=65536 maxStorageBufferBindingSize=134217728 minUniformBufferOffsetAlignment=256 minStorageBufferOffsetAlignment=256 maxVertexBuffers=8 maxBufferSize=268435456 maxVertexAttributes=16 maxVertexBufferArrayStride=2048 maxInterStageShaderVariables=16 maxColorAttachments=8 maxColorAttachmentBytesPerSample=32 maxComputeWorkgroupStorageSize=16384 maxComputeInvocationsPerWorkgroup=256 maxComputeWorkgroupSizeX=256 maxComputeWorkgroupSizeY=256 maxComputeWorkgroupSizeZ=64 maxComputeWorkgroupsPerDimension=65535 maxImmediateSize=0
+  1. mapAsync after writeBuffer, nothing submitted:
+    returned future id=0; fired inside mapAsync=0
+    mapAsync callback: status=1 message="" thread=main
+    fired after 1 wgpuInstanceProcessEvents calls
+    mapped data: 0 0 0 0
+  2. onSubmittedWorkDone, then an empty submit, no polling:
+    fired inside onSubmittedWorkDone=0
+    onSubmittedWorkDone callback: status=1 thread=main
+    fired inside wgpuQueueSubmit=1
+    fired after 0 wgpuInstanceProcessEvents calls
+  3. mapAsync, then wgpuDevicePoll(wait) on another thread:
+    mapAsync callback: status=1 message="" thread=other
+    fired=1 on the polling thread
+  4. popErrorScope around an invalid createBuffer (MapRead|MapWrite):
+    createBuffer returned a non-null (error object) handle
+    popErrorScope callback: status=1 type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_READ | MAP_W..."
+    fired inside popErrorScope=1
+  5. invalid createBuffer with no scope:
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     `MAP` usage can only be combined with the opposite `COPY`, requested BufferUsages(MAP_READ | MAP_WRITE) ..."
+    uncaptured callback fired inside the call=1
+  6. errors inside a command encoder (invalid copy) surface at Finish/Submit?
+    after the bad copy: uncaptured=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Source and destination cannot be the same buffer ..."
+    after Finish: uncaptured=1
+  7. device.destroy():
+    lost fired inside destroy=0
+    lost fired after ProcessEvents/Poll=0
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuDeviceCreateBuffer     Parent device is lost ..."
+    after createBuffer on destroyed device: lost=0 uncaptured=1
+    device-lost callback: reason=2 message="Device lost" thread=main
+    uncaptured-error callback: type=2 message="Validation Error  Caused by:   In wgpuCommandEncoderFinish     Parent device is lost ..."
+
+thread '<unnamed>' (3946024) panicked at src/lib.rs:605:5:
+Error in wgpuQueueSubmit: Validation Error
+
+Caused by:
+  Parent device is lost
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+fatal runtime error: failed to initiate panic, error 5, aborting
+rc=134
