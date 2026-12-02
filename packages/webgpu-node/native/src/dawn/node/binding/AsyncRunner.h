@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include <chrono>
 #include <memory>
 #include <utility>
 
@@ -47,10 +48,9 @@ class AsyncRunner {
     static std::shared_ptr<AsyncRunner> Create(wgpu::Instance instance);
 
     // Begin() should be called when a new asynchronous task is started.
-    // If the number of executing asynchronous tasks transitions from 0 to 1, then a function
-    // will be scheduled on the main JavaScript thread to call wgpu::Device::Tick() whenever the
-    // thread is idle. This will be repeatedly called until the number of executing asynchronous
-    // tasks reaches 0 again.
+    // While any task runs, wgpuInstanceProcessEvents is called on the main JavaScript thread: from
+    // setImmediate within 1 ms of a task beginning or ending, then from a 1 ms timer, so a long
+    // wait does not keep a core busy. It stops when no task runs.
     void Begin(Napi::Env env);
 
     // End() should be called once the asynchronous task has finished.
@@ -72,6 +72,8 @@ class AsyncRunner {
     std::weak_ptr<AsyncRunner> weak_this_;
     const wgpu::Instance instance_;
     uint64_t tasks_waiting_ = 0;
+    // When a task last began or ended.
+    std::chrono::steady_clock::time_point last_change_;
     bool process_events_queued_ = false;
 };
 

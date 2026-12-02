@@ -43,45 +43,38 @@ AsyncRunner::AsyncRunner(wgpu::Instance instance) : instance_(std::move(instance
 
 void AsyncRunner::Begin(Napi::Env env) {
     assert(tasks_waiting_ != std::numeric_limits<decltype(tasks_waiting_)>::max());
-    if (tasks_waiting_++ == 0) {
-        ScheduleProcessEvents(env);
-    }
+    tasks_waiting_++;
+    last_change_ = std::chrono::steady_clock::now();
+    ScheduleProcessEvents(env);
 }
 
 void AsyncRunner::End() {
     assert(tasks_waiting_ > 0);
     tasks_waiting_--;
+    last_change_ = std::chrono::steady_clock::now();
 }
 
 void AsyncRunner::ScheduleProcessEvents(Napi::Env env) {
-    // TODO(crbug.com/dawn/1127): We probably want to reduce the frequency at which this gets
-    // called.
-    if (process_events_queued_) {
-        return;
-    }
-    if (tasks_waiting_ == 0) {
+    if (process_events_queued_ || tasks_waiting_ == 0) {
         return;
     }
     process_events_queued_ = true;
 
     auto weak_self = weak_this_;
-    env.Global()
-        .Get("setImmediate")
-        .As<Napi::Function>()
-        .Call({
-            // TODO(crbug.com/dawn/1127): Create once, reuse.
-            Napi::Function::New(env,
-                                [weak_self, env](const Napi::CallbackInfo&) {
-                                    auto self = weak_self.lock();
-                                    if (self == nullptr) {
-                                        return;
-                                    }
-
-                                    self->process_events_queued_ = false;
-                                    wgpuInstanceProcessEvents(self->instance_.Get());
-                                    self->ScheduleProcessEvents(env);
-                                }),
-        });
+    auto poll = Napi::Function::New(env, [weak_self, env](const Napi::CallbackInfo&) {
+        auto self = weak_self.lock();
+        if (self == nullptr) {
+            return;
+        }
+        self->process_events_queued_ = false;
+        wgpuInstanceProcessEvents(self->instance_.Get());
+        self->ScheduleProcessEvents(env);
+    });
+    if (std::chrono::steady_clock::now() - last_change_ < std::chrono::milliseconds(1)) {
+        env.Global().Get("setImmediate").As<Napi::Function>().Call({poll});
+    } else {
+        env.Global().Get("setTimeout").As<Napi::Function>().Call({poll, Napi::Number::New(env, 1)});
+    }
 }
 
 void AsyncRunner::Reject(Napi::Env env, interop::Promise<void> promise, Napi::Error error) {
