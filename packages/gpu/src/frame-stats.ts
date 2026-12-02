@@ -190,6 +190,9 @@ export function createFrameStats(
   const { device } = session;
   const supported = device.features.has("timestamp-query");
   const window = createFrameWindow(now, supported);
+  // Nanoseconds per timestamp tick, which only a queue whose timestamps are not in ns reports.
+  const { timestampPeriod = 1 } = device.queue as { timestampPeriod?: Optional<number> };
+  const toMs = (ticks: bigint) => (Number(ticks) * timestampPeriod) / 1e6;
   let slots: Optional<Slot[]>;
 
   /** Makes the slot's query set and buffers hold `count` timestamps. */
@@ -285,13 +288,14 @@ export function createFrameStats(
               slot.busy = false;
             }
             const [begin = 0n, end = 0n] = stamps;
-            const ms = Number(end - begin) / 1e6;
+            const ms = toMs(end - begin);
             // Timestamps may reset or jump; a quantized short frame reads 0, which stays.
             if (end < begin || !window.recordGpuTime(ms)) return;
             if (step === undefined) return;
             const profile: GpuFrameProfile = { step, ms };
             const stamped = stamps.filter((t) => t !== 0n);
-            // A device that does not round has all low 16 bits zero once in 65536 timestamps.
+            // A device that does not round has all low 16 bits zero once in 65536 timestamps. Raw ticks
+            // suffice: only browsers round, and their ticks are ns.
             if (stamped.length > 0 && stamped.every((t) => (t & 0xffffn) === 0n)) {
               profile.quantized = true;
             }
@@ -300,7 +304,7 @@ export function createFrameStats(
                 const from = stamps[2 + 2 * k] ?? 0n;
                 const to = stamps[3 + 2 * k] ?? 0n;
                 if (to < from) return [];
-                return [{ ...p, startMs: Number(from - begin) / 1e6, ms: Number(to - from) / 1e6 }];
+                return [{ ...p, startMs: toMs(from - begin), ms: toMs(to - from) }];
               });
             }
             profiles.keep(profile);

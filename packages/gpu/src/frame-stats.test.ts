@@ -95,8 +95,11 @@ function timedGraph({
   passTiming = false,
   passCount = 0,
   onPass,
+  timestampPeriod,
 }: {
   timestamps?: boolean;
+  /** Nanoseconds per timestamp tick, as a queue that offers it reports; absent like a browser's. */
+  timestampPeriod?: number;
   passTiming?: boolean;
   passCount?: number;
   onPass?: (index: number) => void;
@@ -144,6 +147,7 @@ function timedGraph({
       queue: {
         submit() {},
         onSubmittedWorkDone: () => new Promise<void>((done) => works.push(done)),
+        ...(timestampPeriod === undefined ? {} : { timestampPeriod }),
       },
     },
     createBuffer({ size }: GPUBufferDescriptor) {
@@ -375,4 +379,26 @@ test("a frame is quantized when every timestamp it read has its low 16 bits zero
   graph.render(views, { stats, step: 2 });
   await settle([0x10000, 0x30000], [0x10000, 0x30001]);
   expect(kept.map((p) => p.quantized)).toEqual([true, undefined]);
+});
+
+test("timestamps are ticks of the queue's timestampPeriod in ns, while quantization reads the raw ticks", async () => {
+  const { graph, views, stats, settle, kept } = timedGraph({
+    timestampPeriod: 2.5,
+    passTiming: true,
+    passCount: 1,
+  });
+  graph.render(views, { stats, step: 1 });
+  await settle([0x10000, 0x10000 + 4e5, 0x10000 + 2e5, 0x10000 + 3e5]);
+  expect(kept).toEqual([
+    {
+      step: 1,
+      ms: 1,
+      passes: [{ id: "main/p0", feature: "test.feature", view: "main", startMs: 0.5, ms: 0.25 }],
+    },
+  ]);
+  expect(stats.read().gpuFrameMs).toBe(1);
+
+  graph.render(views, { stats, step: 2 });
+  await settle([0x10000, 0x30000, 0x20000, 0x20000]);
+  expect(kept[1]).toMatchObject({ step: 2, ms: 0.32768, quantized: true });
 });
