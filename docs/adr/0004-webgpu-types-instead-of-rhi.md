@@ -6,7 +6,7 @@ Capability Tier 在设备创建时确定，并且可以通过配置强制降级�
 
 - **T0**：核心 WebGPU，没有 `indirect-first-instance`。
 - **T1**（设计目标）：核心 WebGPU 加 `indirect-first-instance`，并且不超出规范的默认 limits。
-- **T2**：T1 加 multi-draw-indirect 和 bindless resource table。
+- **T2**：T1 加 multi-draw-indirect（`multi-draw-indirect`，或 Chrome 带前缀的 `chromium-experimental-multi-draw-indirect`）。bindless resource table 不是 T2 的条件。
 
 所有 T1 路径都必须在规范默认 limits 内成立；更高的 limits 只能当可选加速。不支持 WebGPU compatibility mode：它的顶点阶段没有 storage buffer，vertex pulling 就做不了。
 

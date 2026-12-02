@@ -2,7 +2,7 @@ import { createGpuSession } from "@icicle-engine/gpu";
 import { createNodeGpu } from "@icicle-engine/host-node";
 import type { TestContext } from "vitest";
 
-/** The test adapter with Dawn's unsafe APIs on, which reaches T2 where it has multi-draw and a resource table. */
+/** The test adapter with Dawn's unsafe APIs on, which reaches T2 where it has multi-draw. */
 export const unsafeGpu: GPU = createNodeGpu({
   adapter: process.env.ICICLE_GPU === "hardware" ? "hardware" : "software",
   unsafeApis: true,

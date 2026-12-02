@@ -4,13 +4,8 @@ const above: Record<"T0" | "T1", readonly string[]> = {
     "indirect-first-instance",
     "multi-draw-indirect",
     "chromium-experimental-multi-draw-indirect",
-    "chromium-experimental-sampling-resource-table",
   ],
-  T1: [
-    "multi-draw-indirect",
-    "chromium-experimental-multi-draw-indirect",
-    "chromium-experimental-sampling-resource-table",
-  ],
+  T1: ["multi-draw-indirect", "chromium-experimental-multi-draw-indirect"],
 };
 
 /** `navigator.gpu` with the adapter's features above `tier` hidden, so an App's GPU Session runs at `tier`. */

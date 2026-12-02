@@ -12,34 +12,32 @@ function fakeGpu(features: string[]): GPU {
   return { requestAdapter: async () => adapter } as unknown as GPU;
 }
 
-const table = "chromium-experimental-sampling-resource-table";
-
 test("an adapter without indirect-first-instance is T0", async () => {
   const session = await createGpuSession(fakeGpu(["shader-f16"]));
   expect(session.tier).toBe("T0");
 });
 
 test.each(["multi-draw-indirect", "chromium-experimental-multi-draw-indirect"])(
-  "indirect-first-instance, %s and a resource table make T2",
+  "indirect-first-instance and %s make T2",
   async (multiDraw) => {
     const session = await createGpuSession(
-      fakeGpu(["indirect-first-instance", multiDraw, table, "subgroups"]),
+      fakeGpu(["indirect-first-instance", multiDraw, "subgroups"]),
     );
     expect(session.tier).toBe("T2");
     expect([...session.device.features].sort()).toEqual(
-      [table, "indirect-first-instance", multiDraw, "subgroups"].sort(),
+      ["indirect-first-instance", multiDraw, "subgroups"].sort(),
     );
   },
 );
 
-test("multi-draw without a resource table stays T1", async () => {
-  const session = await createGpuSession(
-    fakeGpu(["indirect-first-instance", "multi-draw-indirect"]),
-  );
+test("indirect-first-instance without multi-draw is T1, and a resource table is an Optional Feature", async () => {
+  const table = "chromium-experimental-sampling-resource-table";
+  const session = await createGpuSession(fakeGpu(["indirect-first-instance", table]));
   expect(session.tier).toBe("T1");
+  expect([...session.device.features].sort()).toEqual([table, "indirect-first-instance"].sort());
 });
 
-const t2 = ["indirect-first-instance", "multi-draw-indirect", table, "subgroups"];
+const t2 = ["indirect-first-instance", "multi-draw-indirect", "subgroups"];
 
 test.each([
   ["T1", ["indirect-first-instance", "subgroups"]],

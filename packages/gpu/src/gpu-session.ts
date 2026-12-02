@@ -7,12 +7,11 @@ const tiers: readonly CapabilityTier[] = ["T0", "T1", "T2"];
 
 // Dawn reports multi-draw without a prefix; Chrome still prefixes it.
 const multiDrawNames = ["multi-draw-indirect", "chromium-experimental-multi-draw-indirect"];
-const resourceTable = "chromium-experimental-sampling-resource-table";
 // The features each tier adds; every other adapter feature is an Optional Feature.
 const tierFeatures: Record<CapabilityTier, readonly string[]> = {
   T0: [],
   T1: ["indirect-first-instance"],
-  T2: [...multiDrawNames, resourceTable],
+  T2: multiDrawNames,
 };
 
 // Multi-draw is not in the WebGPU spec yet, so its encoder method is missing from the types.
@@ -93,7 +92,7 @@ export async function createGpuSession(
   const has = (name: string): boolean => features.has(name);
   const supported: CapabilityTier = !has("indirect-first-instance")
     ? "T0"
-    : multiDrawNames.some(has) && has(resourceTable)
+    : multiDrawNames.some(has)
       ? "T2"
       : "T1";
   const tier = options.tier ?? supported;

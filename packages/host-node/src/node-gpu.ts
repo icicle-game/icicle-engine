@@ -7,8 +7,8 @@ export interface NodeGpuOptions {
   /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` lets Dawn pick the physical GPU. */
   adapter: "software" | "hardware";
   /**
-   * Turns on Dawn's unsafe APIs, which offer experimental features such as multi-draw-indirect and
-   * the sampling resource table, so an adapter that has them reaches T2.
+   * Turns on Dawn's unsafe APIs, which offer experimental features such as multi-draw-indirect, so an
+   * adapter that has it reaches T2.
    */
   unsafeApis?: boolean;
 }

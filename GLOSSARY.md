@@ -986,7 +986,7 @@ _Avoid_: Mip level, Texture size class, LOD
 
 **Texture Table**:
 GPU 上以 Texture Handle 为下标的表，每项记录 Texture 所在的 Texture Page Group、层、区域和 sampler 种类。
-_Avoid_: Descriptor table, Resource table（那是 T2 的 bindless 表）, Texture index
+_Avoid_: Descriptor table, Resource table（那是 WebGPU 的 bindless 表）, Texture index
 
 **Release**:
 显式放弃一个 Asset 的数据；与加载一样在下一次 Step 开头生效，Asset Handle 保留，仍引用它的地方表现为尚未加载。
