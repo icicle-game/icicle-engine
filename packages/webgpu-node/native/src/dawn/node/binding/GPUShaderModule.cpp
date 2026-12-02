@@ -70,8 +70,9 @@ GPUShaderModule::getCompilationInfo(Napi::Env env) {
               offset(0),
               length(0),
               message(std::move(msg)) {
-            // naga reports the place as "wgsl:<line>:<column>" (1-based, columns in characters).
-            static const std::regex kWhere("wgsl:(\\d+):(\\d+)");
+            // naga reports the place as "┌─ wgsl:<line>:<column>" or "┌─ :<line>:<column>"
+            // (1-based, columns in characters).
+            static const std::regex kWhere("\xE2\x94\x8C\xE2\x94\x80 [^:\\s]*:(\\d+):(\\d+)");
             std::smatch m;
             if (!std::regex_search(message, m, kWhere)) {
                 return;

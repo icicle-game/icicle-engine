@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index ba92673..6a5c15b 100644
+index ba92673..4d17068 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -189,7 +189,7 @@ impl Drop for WGPUDeviceImpl {
@@ -30,7 +30,33 @@ index ba92673..6a5c15b 100644
  }
  const DEFAULT_UNCAPTURED_ERROR_HANDLER: UncapturedErrorCallback = UncapturedErrorCallback {
      callback: Some(default_uncaptured_error_handler),
-@@ -2713,7 +2712,20 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+@@ -972,7 +971,11 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+         },
+     ) {
+         Ok((ptr, _)) => ptr,
+-        Err(err) => handle_error_fatal(err, "wgpuBufferGetConstMappedRange"),
++        Err(err) => {
++            // NULL, as webgpu.h specifies, rather than an abort.
++            log::warn!("wgpuBufferGetConstMappedRange: {err}");
++            return std::ptr::null_mut();
++        }
+     };
+ 
+     buf.as_ptr()
+@@ -998,7 +1001,11 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+         },
+     ) {
+         Ok((ptr, _)) => ptr,
+-        Err(err) => handle_error_fatal(err, "wgpuBufferGetMappedRange"),
++        Err(err) => {
++            // NULL, as webgpu.h specifies, rather than an abort.
++            log::warn!("wgpuBufferGetMappedRange: {err}");
++            return std::ptr::null_mut();
++        }
+     };
+ 
+     buf.as_ptr()
+@@ -2713,7 +2720,20 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
      let device = device.as_ref().expect("invalid device");
      let callback = callback_info.callback.expect("invalid callback");
      let mut error_sink = device.error_sink.lock();
@@ -52,7 +78,23 @@ index ba92673..6a5c15b 100644
  
      match scope.error {
          Some(error) => {
-@@ -3072,10 +3084,8 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -2999,13 +3019,8 @@ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPU
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuQuerySetDestroy(query_set: native::WGPUQuerySet) {
+-    let (query_set_id, context) = {
+-        let query_set = query_set.as_ref().expect("query set");
+-        (query_set.id, &query_set.context)
+-    };
+-
+-    // FIXME: we shouldn't be using drop to implement this!
+-    context.query_set_drop(query_set_id);
++    // wgpu-core has no query set destroy; dropping here as well as on release removed the id twice.
++    query_set.as_ref().expect("query set");
+ }
+ 
+ #[no_mangle]
+@@ -3072,10 +3087,8 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) {
@@ -65,7 +107,7 @@ index ba92673..6a5c15b 100644
  
      let command_buffers = make_slice(commands, command_count)
          .iter()
-@@ -3087,7 +3097,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3087,7 +3100,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
          .collect::<SmallVec<[_; 4]>>();
  
      if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
@@ -74,7 +116,7 @@ index ba92673..6a5c15b 100644
      }
  }
  
-@@ -4051,7 +4061,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+@@ -4051,7 +4064,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
      ));
  
      match context.surface_configure(surface.id, device.id, &surface_config) {
@@ -83,7 +125,7 @@ index ba92673..6a5c15b 100644
          None => {
              let mut surface_data_guard = surface.data.lock();
              *surface_data_guard = Some(SurfaceData {
-@@ -4169,10 +4179,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4169,10 +4182,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
      let surface_data_guard = surface.data.lock();
      let surface_data = match surface_data_guard.as_ref() {
          Some(surface_data) => surface_data,
@@ -99,7 +141,7 @@ index ba92673..6a5c15b 100644
      };
  
      match context.surface_get_current_texture(surface.id, None) {
-@@ -4208,7 +4219,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4208,7 +4222,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
                  None => std::ptr::null_mut(),
              };
          }

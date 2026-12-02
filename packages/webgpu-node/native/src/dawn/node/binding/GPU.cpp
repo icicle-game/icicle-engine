@@ -115,8 +115,10 @@ GPU::GPU(Flags flags) : flags_(std::move(flags)) {
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     extras.backends = WGPUInstanceBackend_Primary;
+    // Timestamps in nanoseconds, as WebGPU defines them, rather than raw GPU ticks.
+    extras.flags = WGPUInstanceFlag_AutomaticTimestampNormalization;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
-        extras.flags = WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
+        extras.flags |= WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
     }
     WGPUInstanceDescriptor desc = {};
     desc.nextInChain = &extras.chain;

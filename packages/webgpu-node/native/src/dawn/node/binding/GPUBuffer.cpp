@@ -73,11 +73,14 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
 
     auto ctx = std::make_unique<AsyncContext<void>>(env, PROMISE_INFO, async_);
     pending_map_.emplace(ctx->promise);
+    // wgpu-native calls back before MapAsync returns when the mapping fails at once.
+    auto promise = ctx->promise;
 
     buffer_.MapAsync(
         mode, dawn::checked_cast<size_t>(uint64_t{offset}), dawn::checked_cast<size_t>(rangeSize),
         wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx), this](wgpu::MapAsyncStatus status, wgpu::StringView) {
+        [ctx = std::move(ctx), this, offset = uint64_t{offset}, rangeSize](
+            wgpu::MapAsyncStatus status, wgpu::StringView) {
             // The promise may already have been resolved with an AbortError if there was an early
             // destroy() or early unmap().
             if (ctx->promise.GetState() != interop::PromiseState::Pending) {
@@ -87,6 +90,12 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
 
             switch (status) {
                 case wgpu::MapAsyncStatus::Success:
+                    // wgpu-native completes a mapping the device was destroyed under; WebGPU
+                    // aborts it.
+                    if (!buffer_.GetConstMappedRange(offset, rangeSize)) {
+                        async_->Reject(ctx->env, ctx->promise, Errors::AbortError(ctx->env));
+                        break;
+                    }
                     ctx->promise.Resolve();
                     mapped_ = true;
                     break;
@@ -106,7 +115,7 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
             pending_map_.reset();
         });
 
-    return pending_map_.value();
+    return promise;
 }
 
 interop::ArrayBuffer GPUBuffer::getMappedRange(Napi::Env env,

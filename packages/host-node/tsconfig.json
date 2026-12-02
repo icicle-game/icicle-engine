@@ -6,5 +6,5 @@
     "types": ["node", "@webgpu/types"]
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../node-io" }]
+  "references": [{ "path": "../core" }, { "path": "../node-io" }, { "path": "../webgpu-node" }]
 }
