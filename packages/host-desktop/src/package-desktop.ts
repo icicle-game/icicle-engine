@@ -46,6 +46,7 @@ const development = new Set([
 /** What a Project holds that the Editor, a package manager or a build left. */
 const leftovers = new Set([".git", ".icicle", "dist", "node_modules"]);
 const isEngine = (name: string) => name.startsWith("@icicle-engine/");
+const wgpuNativeLibrary = process.platform === "win32" ? "wgpu_native.dll" : "libwgpu_native.so";
 
 interface PackageJson {
   readonly dependencies?: Record<string, string>;
@@ -143,6 +144,16 @@ async function copyEngine(to: string): Promise<void> {
   const addon = join(to, relative(dirname(packages.slice(0, -1)), defaultNativeAddonPath));
   await mkdir(dirname(addon), { recursive: true });
   await copyFile(resolve(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath), addon);
+  // The WebGPU addon, the wgpu-native library it loads from beside it, and their licenses.
+  const webgpu = join(packages, "webgpu-node", "native");
+  const webgpuInto = join(to, "packages", "webgpu-node", "native");
+  await mkdir(join(webgpuInto, "build"), { recursive: true });
+  for (const file of ["icicle-webgpu.node", wgpuNativeLibrary]) {
+    await copyFile(join(webgpu, "build", file), join(webgpuInto, "build", file));
+  }
+  for (const file of await readdir(webgpu)) {
+    if (file.startsWith("LICENSE")) await copyFile(join(webgpu, file), join(webgpuInto, file));
+  }
 }
 
 /** Copies the Node running this, and its license, to `to`. */
@@ -169,6 +180,11 @@ export async function packageDesktop(options: PackageDesktopOptions): Promise<Pa
   if (!existsSync(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath)) {
     throw new IcicleError("icicle.bad_state", "The native addon is not built.", {
       hint: "Build it with: pnpm -C packages/host-desktop build:native",
+    });
+  }
+  if (!existsSync(join(packages, "webgpu-node", "native", "build", "icicle-webgpu.node"))) {
+    throw new IcicleError("icicle.bad_state", "The WebGPU addon is not built.", {
+      hint: "Build it with: pnpm -C packages/webgpu-node build:native",
     });
   }
   const name = options.name ?? basename(projectDir);
