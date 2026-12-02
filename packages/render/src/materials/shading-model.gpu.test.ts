@@ -1,7 +1,13 @@
 import { enumOf, type Fields, f32, i32, vec2f, vec3f, vec4u } from "@icicle-engine/core";
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
-import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
+import {
+  defineShadingModel,
+  materialTableLibrary,
+  param,
+  ShaderLibraries,
+  texture,
+} from "../index.ts";
 
 const model = defineShadingModel({
   id: "acme.hair",
@@ -35,16 +41,16 @@ test("load decodes every param from the Material Table words at its laid-out off
 
   const libraries = new ShaderLibraries();
   libraries.register(model.params);
+  libraries.register(materialTableLibrary);
   libraries.register({
     name: "acme_main",
     edition: "2026_pre",
     modules: {
       "./main.wesl": `
 import acme_hair_params::load;
-@group(0) @binding(0) var<storage, read> table: array<vec4u>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32, 14>;
 @compute @workgroup_size(1) fn main() {
-  let p = load(&table, ${record}u);
+  let p = load(${record}u);
   out[0] = p.shift;
   out[1] = p.base_color.x; out[2] = p.base_color.y; out[3] = p.base_color.z;
   out[4] = p.tiling.x; out[5] = p.tiling.y;
@@ -56,7 +62,11 @@ import acme_hair_params::load;
 `,
     },
   });
-  const { code } = libraries.link({ root: "acme_main::main", tier: "T1" });
+  const { code } = libraries.link({
+    root: "acme_main::main",
+    tier: "T1",
+    constants: { materials_group: 0, materials_binding: 0 },
+  });
 
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter?.requestDevice();
@@ -108,18 +118,22 @@ test("a Shading Model without params still gets a Params module that compiles", 
   const bare = defineShadingModel<Fields>({ ...model, id: "acme.bare", schema: {} });
   const libraries = new ShaderLibraries();
   libraries.register(bare.params);
+  libraries.register(materialTableLibrary);
   libraries.register({
     name: "acme_main",
     edition: "2026_pre",
     modules: {
       "./main.wesl": `
 import acme_bare_params::load;
-@group(0) @binding(0) var<storage, read> table: array<vec4u>;
-@compute @workgroup_size(1) fn main() { let p = load(&table, 0u); }
+@compute @workgroup_size(1) fn main() { let p = load(0u); }
 `,
     },
   });
-  const { code } = libraries.link({ root: "acme_main::main", tier: "T1" });
+  const { code } = libraries.link({
+    root: "acme_main::main",
+    tier: "T1",
+    constants: { materials_group: 0, materials_binding: 0 },
+  });
 
   const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter?.requestDevice();
@@ -152,8 +166,7 @@ fn surface(p: Params) -> f32 {
 `,
         "./solve.wesl": `import acme_hair_params::load;
 import acme::hair;
-@group(0) @binding(0) var<storage, read> table: array<vec4u>;
-@compute @workgroup_size(1) fn main() { _ = hair::surface(load(&table, 0u)); }
+@compute @workgroup_size(1) fn main() { _ = hair::surface(load(0u)); }
 `,
       },
     };
@@ -163,10 +176,16 @@ import acme::hair;
     });
     const libraries = new ShaderLibraries();
     libraries.register(hair.params);
+    libraries.register(materialTableLibrary);
     libraries.register(hair.shader.library);
 
     const solve = session.pipelines.compute("acme.solve", {
-      shader: () => libraries.link({ root: "acme::solve", tier: session.tier }),
+      shader: () =>
+        libraries.link({
+          root: "acme::solve",
+          tier: session.tier,
+          constants: { materials_group: 0, materials_binding: 0 },
+        }),
       descriptor: { layout: "auto" },
     });
     await session.pipelines.ready();

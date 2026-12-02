@@ -37,7 +37,7 @@ struct ShadingBin {
 `;
 
 const visRasterEntry = /* wgsl */ `
-import icicle_draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_draw::{view, vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 ${alphaTest}
@@ -52,6 +52,14 @@ ${alphaTest}
 }
 `;
 
+const classifyConstants = { materials_group: 0, materials_binding: 4 };
+const resolveConstants = {
+  geometry_group: 0,
+  geometry_binding: 2,
+  materials_group: 0,
+  materials_binding: 4,
+};
+
 const classifyTilesShader = /* wgsl */ `
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
@@ -62,7 +70,7 @@ ${shadingBin}
 @group(0) @binding(1) var vis_buffer: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read> visible: array<vec2u>;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
-@group(0) @binding(4) var<storage, read> materials: array<vec4u>;
+// Binding 4: materials, from classifyConstants.
 @group(0) @binding(5) var<storage, read_write> tile_lists: array<u32>;
 @group(0) @binding(6) var<storage, read_write> resolve_dispatch: array<atomic<u32>>;
 @group(0) @binding(7) var scene_id: texture_storage_2d<r32uint, write>;
@@ -95,7 +103,7 @@ fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
       let slot = visible[(vis - 1u) >> 7u].x;
       textureStore(scene_id, px, vec4u(slot + 1u, 0u, 0u, 0u));
       // Bins before this dispatch's wrap to large numbers.
-      let bin = header(&materials, instances[slot].material).shading_bin - cfg.bin;
+      let bin = header(instances[slot].material).shading_bin - cfg.bin;
       if (bin < ${CLASSIFY_BINS}u) { atomicOr(&tile_mask[bin >> 5u], 1u << (bin & 31u)); }
     }
   }
@@ -127,9 +135,8 @@ import icicle_draw::view_mode::{
 
 ${shadingBin}
 @group(0) @binding(1) var<uniform> bin_cfg: ShadingBin;
-@group(0) @binding(2) var<storage, read> geometry: array<u32>;
+// Bindings 2 (geometry) and 4 (materials) come from resolveConstants.
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
-@group(0) @binding(4) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(5) var<storage, read> visible: array<vec2u>;
 @group(0) @binding(6) var<storage, read> tile_lists: array<u32>;
 @group(0) @binding(7) var vis_buffer: texture_2d<u32>;
@@ -154,15 +161,15 @@ ${shade}
   let entry = visible[vis_idx];
   let slot = entry.x;
   let inst = instances[slot];
-  let mat_h = header(&materials, inst.material);
+  let mat_h = header(inst.material);
   if (mat_h.shading_bin != bin_cfg.bin) { return; }
 
-  let c = cluster(&geometry, entry.y);
-  let k0 = cluster_vertex(&geometry, c, tri * 3u);
-  let k1 = cluster_vertex(&geometry, c, tri * 3u + 1u);
-  let k2 = cluster_vertex(&geometry, c, tri * 3u + 2u);
+  let c = cluster(entry.y);
+  let k0 = cluster_vertex(c, tri * 3u);
+  let k1 = cluster_vertex(c, tri * 3u + 1u);
+  let k2 = cluster_vertex(c, tri * 3u + 2u);
 
-  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
   let d0 = vbases.x + k0;
   let d1 = vbases.x + k1;
   let d2 = vbases.x + k2;
@@ -170,9 +177,9 @@ ${shade}
   let s1 = vbases.y + k1;
   let s2 = vbases.y + k2;
 
-  let pw0 = vec4f(position(&geometry, d0), 1.0) * inst.world;
-  let pw1 = vec4f(position(&geometry, d1), 1.0) * inst.world;
-  let pw2 = vec4f(position(&geometry, d2), 1.0) * inst.world;
+  let pw0 = vec4f(position(d0), 1.0) * inst.world;
+  let pw1 = vec4f(position(d1), 1.0) * inst.world;
+  let pw2 = vec4f(position(d2), 1.0) * inst.world;
   let pc0 = view.clip_from_world * vec4f(pw0, 1.0);
   let pc1 = view.clip_from_world * vec4f(pw1, 1.0);
   let pc2 = view.clip_from_world * vec4f(pw2, 1.0);
@@ -184,38 +191,38 @@ ${shade}
   let l = b.lambda;
 
   let world_pos = pw0 * l.x + pw1 * l.y + pw2 * l.z;
-  let n0 = world_normal(normal(&geometry, d0), inst.world);
-  let n1 = world_normal(normal(&geometry, d1), inst.world);
-  let n2 = world_normal(normal(&geometry, d2), inst.world);
+  let n0 = world_normal(normal(d0), inst.world);
+  let n1 = world_normal(normal(d1), inst.world);
+  let n2 = world_normal(normal(d2), inst.world);
   let n_raw = n0 * l.x + n1 * l.y + n2 * l.z;
   let n = select(-n_raw, n_raw, b.front_facing);
 
-  let t0_raw = tangent(&geometry, d0);
-  let t1_raw = tangent(&geometry, d1);
-  let t2_raw = tangent(&geometry, d2);
+  let t0_raw = tangent(d0);
+  let t1_raw = tangent(d1);
+  let t2_raw = tangent(d2);
   let t0 = vec4f(vec4f(t0_raw.xyz, 0.0) * inst.world, t0_raw.w);
   let t1 = vec4f(vec4f(t1_raw.xyz, 0.0) * inst.world, t1_raw.w);
   let t2 = vec4f(vec4f(t2_raw.xyz, 0.0) * inst.world, t2_raw.w);
   let tan_interp = t0 * l.x + t1 * l.y + t2 * l.z;
 
   let grad_scale = view.frame.z;
-  let u0 = uv(&geometry, s0);
-  let u1 = uv(&geometry, s1);
-  let u2 = uv(&geometry, s2);
+  let u0 = uv(s0);
+  let u1 = uv(s1);
+  let u2 = uv(s2);
   let uv0_val = u0 * l.x + u1 * l.y + u2 * l.z;
   let uv0_ddx = (u0 * b.ddx.x + u1 * b.ddx.y + u2 * b.ddx.z) * grad_scale;
   let uv0_ddy = (u0 * b.ddy.x + u1 * b.ddy.y + u2 * b.ddy.z) * grad_scale;
 
-  let u1_0 = uv1(&geometry, s0);
-  let u1_1 = uv1(&geometry, s1);
-  let u1_2 = uv1(&geometry, s2);
+  let u1_0 = uv1(s0);
+  let u1_1 = uv1(s1);
+  let u1_2 = uv1(s2);
   let uv1_val = u1_0 * l.x + u1_1 * l.y + u1_2 * l.z;
   let uv1_ddx = (u1_0 * b.ddx.x + u1_1 * b.ddx.y + u1_2 * b.ddx.z) * grad_scale;
   let uv1_ddy = (u1_0 * b.ddy.x + u1_1 * b.ddy.y + u1_2 * b.ddy.z) * grad_scale;
 
-  let col0 = color(&geometry, s0);
-  let col1 = color(&geometry, s1);
-  let col2 = color(&geometry, s2);
+  let col0 = color(s0);
+  let col1 = color(s1);
+  let col2 = color(s2);
   let col_val = col0 * l.x + col1 * l.y + col2 * l.z;
 
   set_time(view.frame.x);
@@ -229,7 +236,7 @@ ${shade}
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
   textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
-  let s = model::surface(params::load(&materials, mat_h.params), input);
+  let s = model::surface(params::load(mat_h.params), input);
   let v = normalize(view.camera.xyz - world_pos);
   let mode = view.mode.x;
   var rgb: vec3f;
@@ -370,7 +377,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   });
 
   const resetDispatchPipe = session.pipelines.compute(`icicle.vis.resetDispatch/${tier}`, {
-    shader: () => link("icicle_vis::classify"),
+    shader: () => link("icicle_vis::classify", {}, classifyConstants),
     descriptor: {
       label: "icicle.vis.resetDispatch",
       layout: classifyPipeLayout,
@@ -378,7 +385,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     },
   });
   const classifyPipe = session.pipelines.compute(`icicle.vis.classify/${tier}`, {
-    shader: () => link("icicle_vis::classify"),
+    shader: () => link("icicle_vis::classify", {}, classifyConstants),
     descriptor: {
       label: "icicle.vis.classify",
       layout: classifyPipeLayout,
@@ -391,9 +398,16 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
   function resolvePipelineOf(bin: ShadingBinSpec): CachedPipeline<GPUComputePipeline> {
     let cached = resolvePipelines.get(bin.key);
     if (cached) return cached;
-    errorColor ??= linkModel("icicle_vis::resolve", positionOnlyShadingModel.id);
+    errorColor ??= linkModel(
+      "icicle_vis::resolve",
+      positionOnlyShadingModel.id,
+      [],
+      {},
+      resolveConstants,
+    );
     cached = session.pipelines.compute(`icicle.vis.resolve/${bin.key}/${tier}`, {
-      shader: () => linkModel("icicle_vis::resolve", bin.modelId, bin.switches),
+      shader: () =>
+        linkModel("icicle_vis::resolve", bin.modelId, bin.switches, {}, resolveConstants),
       // A Shading Bin that failed still resolves, in the error color.
       fallback: errorColor,
       descriptor: {

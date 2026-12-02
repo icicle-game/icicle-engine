@@ -197,8 +197,8 @@ export function ddgiBindResources(session: GpuSession): DdgiBindResources {
   return res;
 }
 
-/** Shared WGSL octahedral, toroidal and Chebyshev DDGI helpers (no fixed `@group` bindings). */
-export const ddgiCommonWesl: string = /* wgsl */ `
+// Reads `ddgi_probes`, which the module that holds this declares.
+const ddgiHelpers = /* wgsl */ `
 struct DdgiUniforms {
   /** x: cascade_count (0..4), y: rays_per_probe, z: frame_index, w: flags (bit 0 relocation, bit 1 reset). */
   info: vec4u,
@@ -345,7 +345,6 @@ fn ddgi_cage(
   cfg: DdgiUniforms,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
-  probes: ptr<storage, array<vec4f>, read>,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -371,7 +370,7 @@ fn ddgi_cage(
     let slot = ddgi_toroidal_slot(g_coord, dims);
     let col = u32(slot.x + slot.z * dims.x);
     let row = u32(slot.y);
-    let p_state = (*probes)[cascade * cfg.grid_dims.w + row * cols + col];
+    let p_state = ddgi_probes[cascade * cfg.grid_dims.w + row * cols + col];
 
     var sample_col = col;
     var sample_row = row;
@@ -384,7 +383,7 @@ fn ddgi_cage(
       use_cheb = p_state.z <= 1.01;
       let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
       let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
-      let fb_state = (*probes)[cascade * cfg.grid_dims.w + sample_row * cols + sample_col];
+      let fb_state = ddgi_probes[cascade * cfg.grid_dims.w + sample_row * cols + sample_col];
       probe_pos = vec3f(fb_grid) * spacing + fb_state.xyz;
     }
     cage.slots[k] = vec2u(sample_col, sample_row);
@@ -446,7 +445,6 @@ fn ddgi_sample_cascade_ex(
   irrad_tex: texture_2d_array<f32>,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
-  probes: ptr<storage, array<vec4f>, read>,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -454,7 +452,7 @@ fn ddgi_sample_cascade_ex(
   sample_dir: vec3f,
   use_prev: bool,
 ) -> vec4f {
-  let cage = ddgi_cage(cfg, dist_tex, samp, probes, cascade, world_pos, normal, view_dir, use_prev);
+  let cage = ddgi_cage(cfg, dist_tex, samp, cascade, world_pos, normal, view_dir, use_prev);
   if (cage.weight_sum <= 0.0) { return vec4f(0.0); }
   return vec4f(ddgi_cage_irradiance(cfg, irrad_tex, samp, cage, cascade, sample_dir), 1.0);
 }
@@ -464,7 +462,6 @@ fn ddgi_sample_cascade(
   irrad_tex: texture_2d_array<f32>,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
-  probes: ptr<storage, array<vec4f>, read>,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -472,9 +469,18 @@ fn ddgi_sample_cascade(
   sample_dir: vec3f,
 ) -> vec4f {
   return ddgi_sample_cascade_ex(
-    cfg, irrad_tex, dist_tex, samp, probes, cascade, world_pos, normal, view_dir, sample_dir, false,
+    cfg, irrad_tex, dist_tex, samp, cascade, world_pos, normal, view_dir, sample_dir, false,
   );
 }
+`;
+
+/**
+ * Shared WGSL octahedral, toroidal and Chebyshev DDGI helpers; `ddgi_probes` is at the group and
+ * binding of link constants `ddgi_probes_group` and `ddgi_probes_binding`.
+ */
+export const ddgiCommonWesl: string = /* wgsl */ `${ddgiHelpers}
+@group(constants::ddgi_probes_group) @binding(constants::ddgi_probes_binding)
+var<storage, read> ddgi_probes: array<vec4f>;
 `;
 
 /**
@@ -488,7 +494,7 @@ import package::global_sdf::{
   NearField,
   near_field,
 };
-${ddgiCommonWesl}
+${ddgiHelpers}
 
 @group(3) @binding(0) var<uniform> ddgi: DdgiUniforms;
 @group(3) @binding(1) var ddgi_irradiance: texture_2d_array<f32>;
@@ -548,12 +554,12 @@ fn prepare_gi() {
   gi_blend = 1.0;
   if (gi_cascade >= ddgi.info.x) { return; }
   gi_cage = ddgi_cage(
-    ddgi, ddgi_distance, ddgi_sampler, &ddgi_probes, gi_cascade, gi_world_pos, gi_normal, gi_view, false,
+    ddgi, ddgi_distance, ddgi_sampler, gi_cascade, gi_world_pos, gi_normal, gi_view, false,
   );
   gi_blend = ddgi_cascade_edge_blend(ddgi, gi_cascade, gi_world_pos);
   if (gi_blend > 0.0 && gi_cascade + 1u < ddgi.info.x) {
     gi_cage_outer = ddgi_cage(
-      ddgi, ddgi_distance, ddgi_sampler, &ddgi_probes, gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
+      ddgi, ddgi_distance, ddgi_sampler, gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
     );
   }
   if (!gi_near_wanted) { return; }

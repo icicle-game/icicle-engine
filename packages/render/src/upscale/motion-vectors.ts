@@ -39,7 +39,7 @@ struct MotionParams {
 @group(0) @binding(2) var scene_id: texture_2d<u32>;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> prev_worlds: array<mat3x4f>;
-@group(0) @binding(5) var<storage, read> materials: array<vec4u>;
+// Binding 5: materials, from link constants.
 
 struct MotionOut {
   @location(0) motion: vec4f,
@@ -77,7 +77,7 @@ fn invert_affine_point(world_pos: vec3f, w: mat3x4f) -> vec3f {
     slot = id - 1u;
     if (slot < arrayLength(&instances)) {
       let inst = instances[slot];
-      let mat_h = header(&materials, inst.material);
+      let mat_h = header(inst.material);
       if (mat_h.reactive) {
         reactive = 1.0;
       }
@@ -236,6 +236,7 @@ export function createMotionVectorsFeature(
             root: "icicle_motion_vectors::motion",
             tier,
             features: device.features,
+            constants: { materials_group: 0, materials_binding: 5 },
           }),
         fragment: {
           entryPoint: "fs",

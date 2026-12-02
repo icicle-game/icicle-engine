@@ -209,13 +209,12 @@ test("icicle.deform adds Morph Targets then skins into the exclusive region, and
     [geometryLibrary],
     /* wgsl */ `
 import icicle_geometry::{position, normal, tangent, outline_normal, outline_direction, no_outline_normal};
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
   let v = ${region}u + id.x;
-  let p = position(&geometry, v); let n = normal(&geometry, v); let t = tangent(&geometry, v);
-  let o = outline_direction(&geometry, v);
-  let none = f32(outline_normal(&geometry, v) == no_outline_normal);
+  let p = position(v); let n = normal(v); let t = tangent(v);
+  let o = outline_direction(v);
+  let none = f32(outline_normal(v) == no_outline_normal);
   let values = array<f32, 14>(p.x, p.y, p.z, n.x, n.y, n.z, t.x, t.y, t.z, t.w, o.x, o.y, o.z, none);
   for (var k = 0u; k < 14u; k++) { out[14u * id.x + k] = values[k]; }
 }

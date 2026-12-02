@@ -12,6 +12,7 @@ import { expect, expectTypeOf, test } from "vitest";
 import {
   defineShadingModel,
   type MaterialParams,
+  materialTableLibrary,
   param,
   ShaderLibraries,
   texture,
@@ -55,19 +56,23 @@ test("a vec4 param after a scalar starts on the next 16-byte row", () => {
 test("the Material Schema generates a Params struct that shaders import from <id>_params", () => {
   const libraries = new ShaderLibraries();
   libraries.register(hair.params);
+  libraries.register(materialTableLibrary);
   libraries.register({
     name: "acme_main",
     edition: "2026_pre",
     modules: {
       "./main.wesl": `
 import acme_hair_params::{Params, load};
-@group(0) @binding(0) var<storage, read> table: array<vec4u>;
-@compute @workgroup_size(1) fn main() { let p: Params = load(&table, 0u); }
+@compute @workgroup_size(1) fn main() { let p: Params = load(0u); }
 `,
     },
   });
 
-  const { code } = libraries.link({ root: "acme_main::main", tier: "T1" });
+  const { code } = libraries.link({
+    root: "acme_main::main",
+    tier: "T1",
+    constants: { materials_group: 0, materials_binding: 0 },
+  });
 
   expect(code).toContain(`struct Params {
   shift: f32,

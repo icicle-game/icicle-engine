@@ -86,7 +86,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
 
 @group(0) @binding(0) var<uniform> cfg: GlobalSdfUniforms;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
-@group(0) @binding(2) var<storage, read> mesh_sdf: array<u32>;
+// Binding 2: mesh_sdf, from link constants.
 @group(0) @binding(3) var<storage, read> gi_materials: array<GiMaterial>;
 @group(0) @binding(4) var global_sdf: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(5) var global_surface: texture_storage_3d<rgba8unorm, write>;
@@ -122,7 +122,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
     if (length(world_p - world_center) - world_r >= max(best_d, 0.0)) { continue; }
 
-    let hit = instance_sdf(inst, &mesh_sdf, world_p);
+    let hit = instance_sdf(inst, world_p);
     if (!hit.valid) { continue; }
     let world_d = hit.distance;
 
@@ -238,6 +238,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
         root: "icicle_global_sdf_local::inject",
         tier,
         features: device.features,
+        constants: { mesh_sdf_group: 0, mesh_sdf_binding: 2 },
       }),
     descriptor: {
       label: "icicle.gi.global_sdf",

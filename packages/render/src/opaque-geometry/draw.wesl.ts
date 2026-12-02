@@ -11,9 +11,8 @@ import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
 
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> geometry: array<u32>;
+// Bindings 1 (geometry) and 3 (materials) are declared by their libraries, from link constants.
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
-@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(4) var<storage, read> visible: array<vec2u>;
 @if(icicle_tier_t0) @group(0) @binding(5) var<uniform> bucket: vec4u;
 
@@ -57,22 +56,22 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   var out: Varyings;
   let index = first_visible() + instance_index;
   let entry = visible[index];
-  let c = cluster(&geometry, entry.y);
+  let c = cluster(entry.y);
   if (vertex_index / 3u >= c.triangle_count) { return out; }
   let inst = instances[entry.x];
-  let corner = cluster_vertex(&geometry, c, vertex_index);
-  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let corner = cluster_vertex(c, vertex_index);
+  let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
   let deformed = vbases.x + corner;
   let unchanged = vbases.y + corner;
-  let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
+  let world = vec4f(position(deformed), 1.0) * inst.world;
   out.clip = clip_from_world * vec4f(world, 1.0);
   out.world = world;
-  out.normal = world_normal(normal(&geometry, deformed), inst.world);
-  let t = tangent(&geometry, deformed);
+  out.normal = world_normal(normal(deformed), inst.world);
+  let t = tangent(deformed);
   out.tangent = vec4f(vec4f(t.xyz, 0.0) * inst.world, t.w);
-  out.uv = uv(&geometry, unchanged);
-  out.uv1 = uv1(&geometry, unchanged);
-  out.color = color(&geometry, unchanged);
+  out.uv = uv(unchanged);
+  out.uv1 = uv1(unchanged);
+  out.color = color(unchanged);
   out.slot = entry.x;
   out.material = inst.material;
   @if(icicle_vis_id) out.vis_id = ((index << 7u) | (vertex_index / 3u)) + 1u;
@@ -83,9 +82,9 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
 fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
   let entry = visible[first_visible() + instance_index];
   let inst = instances[entry.x];
-  let vbases = vertex_bases(&geometry, entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
-  let v = vbases.x + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
-  return world_normal(outline_direction(&geometry, v), inst.world);
+  let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let v = vbases.x + cluster_vertex(cluster(entry.y), vertex_index);
+  return world_normal(outline_direction(v), inst.world);
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
@@ -111,7 +110,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 
 /** How much sun reaches \`world\`. */
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return cascade_shadow(&view, shadow_map, shadow_sampler, world, n);
+  return cascade_shadow(view, shadow_map, shadow_sampler, world, n);
 }
 `;
 
@@ -146,14 +145,22 @@ fn neutral_lit(
 `;
 
 /** `entry` as the entry module of `model`, which it reaches as `model` and its params as `params`. */
+/** Where `icicle_draw` binds the Geometry Pool and the Material Table, as link constants. */
+export const drawConstants: Readonly<Record<string, number>> = {
+  geometry_group: 0,
+  geometry_binding: 1,
+  materials_group: 0,
+  materials_binding: 3,
+};
+
 export const modelEntry = (model: ShadingModel, entry: string): string =>
   `import ${model.shader.module} as model;\nimport ${model.params.name} as params;\n${entry}`;
 
 /** For an entry module: discards what a `mask` Material leaves out. */
 export const alphaTest: string = /* wgsl */ `
 @if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
-  let h = header(&materials, material);
-  if (model::coverage(params::load(&materials, h.params), input) < h.alpha_cutoff) { discard; }
+  let h = header(material);
+  if (model::coverage(params::load(h.params), input) < h.alpha_cutoff) { discard; }
 }
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 `;
@@ -174,7 +181,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 `;
 
 const shadow = /* wgsl */ `
-import icicle_draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_draw::{view, vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 ${alphaTest}
@@ -188,7 +195,7 @@ ${alphaTest}
 `;
 
 const outline = /* wgsl */ `
-import icicle_draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
 import icicle::gi::{set_hemisphere, set_gi_context};
@@ -199,7 +206,7 @@ ${shade}
   var out = vertex(v, i, view.clip_from_world);
   // Corners past a Cluster's triangles come back collapsed to zero.
   if (out.clip.w == 0.0) { return out; }
-  let p = params::load(&materials, header(&materials, out.material).params);
+  let p = params::load(header(out.material).params);
   let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);
   let extent = model::outline_extent(p, input);
   let n = outward(v, i);
@@ -227,7 +234,7 @@ struct Outline {
   // The hull shows its back faces; it is lit as the surface it wraps.
   let input = surface_input(in, true);
   alpha_test(input, in.material);
-  let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
+  let s = model::surface(params::load(header(in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
   var color: vec3f;

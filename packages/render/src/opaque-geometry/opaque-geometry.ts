@@ -37,7 +37,7 @@ import type { LinkedShader, ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable } from "../textures/texture-table.ts";
-import { drawLibrary } from "./draw.wesl.ts";
+import { drawConstants, drawLibrary } from "./draw.wesl.ts";
 import { createSunShadow } from "./sun-shadow.ts";
 import { packView, type ViewMatrices, viewLibrary, viewMatrices } from "./view-uniform.ts";
 
@@ -169,13 +169,19 @@ export interface OpaqueGeometry {
   readonly raster: ViewFeature;
   readonly outline: ViewFeature;
   viewMode(view: string): ViewMode;
-  link(root: string, conditions?: Readonly<Record<string, boolean>>): LinkedShader;
+  /** Links `root`; `constants` default to `icicle_draw`'s bindings. */
+  link(
+    root: string,
+    conditions?: Readonly<Record<string, boolean>>,
+    constants?: Readonly<Record<string, number>>,
+  ): LinkedShader;
   /** The entry module in `module` of a Shading Model, with `switches` of its own on. */
   linkModel(
     module: string,
     modelId: string,
     switches?: readonly string[],
     conditions?: Readonly<Record<string, boolean>>,
+    constants?: Readonly<Record<string, number>>,
   ): LinkedShader;
   /** What shades the Materials that the opaque Material Pass draws in a View. */
   shading(graph: GraphBuilder, context: ViewContext): Shading;
@@ -251,15 +257,19 @@ export function createOpaqueGeometry(
   ]) {
     libraries.register(library);
   }
-  const link: OpaqueGeometry["link"] = (root, conditions = {}) =>
-    libraries.link({ root, tier, features: device.features, conditions });
-  const linkModel: OpaqueGeometry["linkModel"] = (module, modelId, on = [], conditions = {}) => {
+  const link: OpaqueGeometry["link"] = (root, conditions = {}, constants = drawConstants) =>
+    libraries.link({ root, tier, features: device.features, conditions, constants });
+  const linkModel: OpaqueGeometry["linkModel"] = (
+    module,
+    modelId,
+    on = [],
+    conditions = {},
+    constants,
+  ) => {
     const { switches } = models.get(modelId) as ShadingModel;
     const id = snakeCase(modelId);
-    return link(`${module}::${id}`, {
-      ...conditions,
-      ...Object.fromEntries(switches.map((s) => [`${id}_${snakeCase(s)}`, on.includes(s)])),
-    });
+    const own = Object.fromEntries(switches.map((s) => [`${id}_${snakeCase(s)}`, on.includes(s)]));
+    return link(`${module}::${id}`, { ...conditions, ...own }, constants);
   };
 
   const stages = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;

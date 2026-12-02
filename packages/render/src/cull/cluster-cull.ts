@@ -201,16 +201,19 @@ const mask_inst_hzb_occluded = 4u;
 // [work_layout.x ..]: candidateChunks (4 words each: slot, firstCluster, count, mask)
 // [work_layout.y ..]: occludedClusters (2 words each: slot, clusterIndex)
 
-fn base_of(bases: ptr<storage, array<u32>, read>, idx: u32) -> u32 {
-  return (*bases)[base_stride * idx];
+@group(constants::bases_group) @binding(constants::bases_binding)
+var<storage, read> bases: array<u32>;
+
+fn base_of(idx: u32) -> u32 {
+  return bases[base_stride * idx];
 }
 
-fn draw_word_of(bases: ptr<storage, array<u32>, read>, idx: u32) -> u32 {
-  return 4u * (*bases)[base_stride * idx + 1u];
+fn draw_word_of(idx: u32) -> u32 {
+  return 4u * bases[base_stride * idx + 1u];
 }
 
-@if(icicle_tier_t0) fn first_instance_of(bases: ptr<storage, array<u32>, read>, idx: u32) -> u32 { return 0u; }
-@if(!icicle_tier_t0) fn first_instance_of(bases: ptr<storage, array<u32>, read>, idx: u32) -> u32 { return base_of(bases, idx); }
+@if(icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return 0u; }
+@if(!icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return base_of(idx); }
 
 fn sphere_inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
   var p = planes;
@@ -373,7 +376,7 @@ fn hzb_occluded(
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
-@group(0) @binding(2) var<storage, read> bases: array<u32>;
+// Binding 2: bases, from link constants.
 @group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> work: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> dispatch_args: array<atomic<u32>>;
@@ -400,11 +403,11 @@ fn hzb_occluded(
     atomicStore(&work[cull.work_layout.z + idx], 0u);
   }
   if (idx >= total_draws) { return; }
-  let d = draw_word_of(&bases, idx);
+  let d = draw_word_of(idx);
   atomicStore(&draws[d], vertices_per_cluster);
   atomicStore(&draws[d + 1u], 0u);
   atomicStore(&draws[d + 2u], 0u);
-  atomicStore(&draws[d + 3u], first_instance_of(&bases, idx));
+  atomicStore(&draws[d + 3u], first_instance_of(idx));
 }
 
 @compute @workgroup_size(64) fn cull_instances(@builtin(global_invocation_id) id: vec3u) {
@@ -485,11 +488,9 @@ import icicle_cluster_cull::{
 };
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
-@group(0) @binding(1) var<storage, read> geometry: array<u32>;
+// Bindings 1 (geometry), 4 (materials) and 5 (bases) come from link constants.
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
 @group(0) @binding(3) var<storage, read> prev_worlds: array<mat3x4f>;
-@group(0) @binding(4) var<storage, read> materials: array<vec4u>;
-@group(0) @binding(5) var<storage, read> bases: array<u32>;
 @group(0) @binding(6) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> visible: array<vec2u>;
 @group(0) @binding(8) var<storage, read_write> work: array<atomic<u32>>;
@@ -499,7 +500,7 @@ const feedback_used_bit = 0x80000000u;
 const feedback_priority_mask = 0x7fffffffu;
 
 fn append_bucket(b: u32, slot: u32, c: u32) {
-  let pos = base_of(&bases, b) + atomicAdd(&draws[draw_word_of(&bases, b) + 1u], 1u);
+  let pos = base_of(b) + atomicAdd(&draws[draw_word_of(b) + 1u], 1u);
   visible[pos] = vec2u(slot, c);
 }
 
@@ -538,7 +539,7 @@ fn streamed_cut(
   if (!self_wants_split) {
     return vec2u(1u, 0u);
   }
-  if (child_local != 0xffffu && !page_is_resident(&geometry, page_base + child_local)) {
+  if (child_local != 0xffffu && !page_is_resident(page_base + child_local)) {
     let raw_prio = u32(min(self_err_px * 16.0, f32(feedback_priority_mask)));
     let prio = select(feedback_priority_mask, max(1u, raw_prio), enable_lod);
     return vec2u(1u, prio);
@@ -569,8 +570,8 @@ fn streamed_cut(
   let enable_cone = (flags & flag_enable_cone) != 0u;
   let enable_occ = (flags & flag_enable_occlusion) != 0u && (flags & flag_hzb_valid) != 0u;
 
-  let cb = cluster_bounds(&geometry, c);
-  let lod = cluster_lod(&geometry, c);
+  let cb = cluster_bounds(c);
+  let lod = cluster_lod(c);
   let is_streamed = !is_deformed && inst.page_base != no_page_base;
   var self_page = 0u;
   var child_local = 0xffffu;
@@ -578,9 +579,9 @@ fn streamed_cut(
     let local_page = lod.packed_pages & 0xffffu;
     child_local = (lod.packed_pages >> 16u) & 0xffffu;
     self_page = inst.page_base + local_page;
-    if (!page_is_resident(&geometry, self_page)) { return; }
+    if (!page_is_resident(self_page)) { return; }
   }
-  let mat_h = header(&materials, inst.material);
+  let mat_h = header(inst.material);
 
   // Main camera view culling.
   if ((mask & mask_view) != 0u) {
@@ -626,7 +627,7 @@ fn streamed_cut(
         }
         // Hull Outline renders back faces, so enqueue outline before backface cone culling.
         if (cull.passes.w != 0xffffffffu) {
-          let ob = draw_bucket(&materials, inst.material, cull.passes.w);
+          let ob = draw_bucket(inst.material, cull.passes.w);
           if (ob != no_draw_bucket) { append_bucket(ob, slot, c); }
         }
         let view_fwd = -vec3f(cull.view_from_world[0].z, cull.view_from_world[1].z, cull.view_from_world[2].z);
@@ -661,11 +662,11 @@ fn streamed_cut(
             atomicAdd(&work[stat_pass1], 1u);
             let lvl = min(lod.packed_meta & 0xffu, 7u);
             atomicAdd(&work[stat_lod_base + lvl], 1u);
-            let pb = draw_bucket(&materials, inst.material, cull.passes.x);
+            let pb = draw_bucket(inst.material, cull.passes.x);
             if (pb != no_draw_bucket) { append_bucket(pb, slot, c); }
             for (var p = 0u; p < cull.limits.w; p++) {
               if (((cull.passes.z >> p) & 1u) != 0u) {
-                let sb = draw_bucket(&materials, inst.material, p);
+                let sb = draw_bucket(inst.material, p);
                 if (sb != no_draw_bucket) { append_bucket(sb, slot, c); }
               }
             }
@@ -677,7 +678,7 @@ fn streamed_cut(
 
   // Shadow cascade culling (orthographic error projection with coarser texel threshold, zero-hole clamp, no feedback).
   if ((mask & mask_shadow) != 0u && cull.passes.y != 0xffffffffu) {
-    let shb = draw_bucket(&materials, inst.material, cull.passes.y);
+    let shb = draw_bucket(inst.material, cull.passes.y);
     if (shb != no_draw_bucket) {
       var sh_cut = false;
       if (is_streamed) {
@@ -714,17 +715,15 @@ import icicle_cluster_cull::{
 };
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
-@group(0) @binding(1) var<storage, read> geometry: array<u32>;
+// Bindings 1 (geometry), 3 (materials) and 4 (bases) come from link constants.
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
-@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
-@group(0) @binding(4) var<storage, read> bases: array<u32>;
 @group(0) @binding(5) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> visible: array<vec2u>;
 @group(0) @binding(7) var<storage, read_write> work: array<atomic<u32>>;
 @group(0) @binding(8) var mid_hzb: texture_2d<f32>;
 
 fn append_bucket(b: u32, slot: u32, c: u32) {
-  let pos = base_of(&bases, b) + atomicAdd(&draws[draw_word_of(&bases, b) + 1u], 1u);
+  let pos = base_of(b) + atomicAdd(&draws[draw_word_of(b) + 1u], 1u);
   visible[pos] = vec2u(slot, c);
 }
 
@@ -739,7 +738,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
   let w = inst.world;
   let scale = max_world_scale(w);
   let is_deformed = (inst.flags & instance_deformed) != 0u;
-  let cb = cluster_bounds(&geometry, c);
+  let cb = cluster_bounds(c);
   let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
   let ws = select(
     vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale),
@@ -757,19 +756,19 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
   }
 
   atomicAdd(&work[stat_pass2], 1u);
-  let lod = cluster_lod(&geometry, c);
+  let lod = cluster_lod(c);
   let lvl = min(lod.packed_meta & 0xffu, 7u);
   atomicAdd(&work[stat_lod_base + lvl], 1u);
 
   // Write disoccluded cluster to Pass 2 primary bucket, secondary buckets, and (for wireframe) Pass 1 primary bucket.
-  let pb = draw_bucket(&materials, inst.material, cull.passes.x);
+  let pb = draw_bucket(inst.material, cull.passes.x);
   if (pb != no_draw_bucket) {
     append_bucket(cull.counts.y + pb, slot, c);
     if (cull.passes.z != 0u) { append_bucket(pb, slot, c); }
   }
   for (var p = 0u; p < cull.limits.w; p++) {
     if (((cull.passes.z >> p) & 1u) != 0u) {
-      let sb = draw_bucket(&materials, inst.material, p);
+      let sb = draw_bucket(inst.material, p);
       if (sb != no_draw_bucket) { append_bucket(sb, slot, c); }
     }
   }
@@ -897,10 +896,11 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     ],
   });
 
-  const link = (root: string) => libraries.link({ root, tier, features: device.features });
+  const link = (root: string, constants: Readonly<Record<string, number>>) =>
+    libraries.link({ root, tier, features: device.features, constants });
   const stageAPipeline = (entryPoint: string) =>
     session.pipelines.compute(`icicle.clusterCull.${entryPoint}/${tier}`, {
-      shader: () => link("icicle_cluster_cull::lib"),
+      shader: () => link("icicle_cluster_cull::lib", { bases_group: 0, bases_binding: 2 }),
       descriptor: {
         label: `icicle.clusterCull.${entryPoint}`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [stageALayout] }),
@@ -911,7 +911,15 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
   const instPipe = stageAPipeline("cull_instances");
   const prep2Pipe = stageAPipeline("prepare_pass2");
   const pass1Pipe = session.pipelines.compute(`icicle.clusterCull.pass1/${tier}`, {
-    shader: () => link("icicle_cluster_cull::pass1"),
+    shader: () =>
+      link("icicle_cluster_cull::pass1", {
+        geometry_group: 0,
+        geometry_binding: 1,
+        materials_group: 0,
+        materials_binding: 4,
+        bases_group: 0,
+        bases_binding: 5,
+      }),
     descriptor: {
       label: "icicle.clusterCull.pass1",
       layout: device.createPipelineLayout({ bindGroupLayouts: [pass1Layout] }),
@@ -919,7 +927,15 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
     },
   });
   const pass2Pipe = session.pipelines.compute(`icicle.clusterCull.pass2/${tier}`, {
-    shader: () => link("icicle_cluster_cull::pass2"),
+    shader: () =>
+      link("icicle_cluster_cull::pass2", {
+        geometry_group: 0,
+        geometry_binding: 1,
+        materials_group: 0,
+        materials_binding: 3,
+        bases_group: 0,
+        bases_binding: 4,
+      }),
     descriptor: {
       label: "icicle.clusterCull.pass2",
       layout: device.createPipelineLayout({ bindGroupLayouts: [pass2Layout] }),

@@ -142,7 +142,7 @@ export function paramsLibrary(id: string, schema: Fields, layout: Layout): Shade
     const row = offset >> 4;
     const lane = (offset & 15) >> 2;
     const lanes = "xyzw".slice(lane, lane + Math.ceil(field.size / 4));
-    const word = `(*table)[${row === 0 ? "base" : `base + ${row}u`}].${lanes}`;
+    const word = `materials[${row === 0 ? "base" : `base + ${row}u`}].${lanes}`;
     members.push(`  ${snakeCase(name)}: ${type},\n`);
     loads.push(`    ${/u(32)?$/.test(type) ? word : `bitcast<${type}>(${word})`},\n`);
   }
@@ -151,10 +151,12 @@ export function paramsLibrary(id: string, schema: Fields, layout: Layout): Shade
     members.push("  unused: u32,\n");
     loads.push("    0u,\n");
   }
-  const code = `struct Params {
+  const code = `import icicle_material_table::materials;
+
+struct Params {
 ${members.join("")}}
 
-fn load(table: ptr<storage, array<vec4u>, read>, base: u32) -> Params {
+fn load(base: u32) -> Params {
   return Params(
 ${loads.join("")}  );
 }

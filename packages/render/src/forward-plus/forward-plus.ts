@@ -75,7 +75,7 @@ struct Corner {
 
 const entries: Record<string, string> = {
   prepass: /* wgsl */ `
-import icicle_draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_draw::{view, vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 ${alphaTest}
@@ -96,7 +96,7 @@ struct Prepass {
 }
 `,
   opaque: /* wgsl */ `
-import icicle_draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, vertex, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
@@ -111,7 +111,7 @@ ${shade}
 
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let input = surface_input(in, front);
-  let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
+  let s = model::surface(params::load(header(in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
   // One View Mode for the whole draw, so the branches are uniform.
   let mode = view.mode.x;

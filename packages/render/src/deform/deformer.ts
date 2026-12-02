@@ -238,7 +238,7 @@ import icicle_geometry::position;
 import icicle_instance_pool::Instance;
 
 @group(0) @binding(0) var<storage, read> jobs: array<u32>;
-@group(0) @binding(1) var<storage, read> geometry: array<u32>;
+// Binding 1: geometry, from link constants.
 @group(0) @binding(2) var<storage, read_write> instances: array<Instance>;
 
 var<workgroup> lo: array<vec3f, 64>;
@@ -255,7 +255,7 @@ var<workgroup> hi: array<vec3f, 64>;
   var a = vec3f(3.4e38);
   var b = vec3f(-3.4e38);
   for (var v = i; v < count; v += 64u) {
-    let p = position(&geometry, base + v);
+    let p = position(base + v);
     a = min(a, p);
     b = max(b, p);
   }
@@ -308,7 +308,12 @@ export function createDeformer({ session, geometry, instances }: DeformerOptions
   const pipeline = (module: string, entryPoint: string) =>
     session.pipelines.compute(`icicle.deform/${entryPoint}/${tier}`, {
       shader: () =>
-        libraries.link({ root: `icicle_deform::${module}`, tier, features: device.features }),
+        libraries.link({
+          root: `icicle_deform::${module}`,
+          tier,
+          features: device.features,
+          constants: { geometry_group: 0, geometry_binding: 1 },
+        }),
       descriptor: { layout: "auto", compute: { entryPoint } },
     });
   const deformPipeline = pipeline("deform", "deform");

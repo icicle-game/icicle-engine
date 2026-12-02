@@ -18,7 +18,7 @@ struct InstanceSdf {
   valid: bool,
 }
 
-fn instance_sdf(inst: Instance, pool: ptr<storage, array<u32>, read>, world_p: vec3f) -> InstanceSdf {
+fn instance_sdf(inst: Instance, world_p: vec3f) -> InstanceSdf {
   let none = InstanceSdf(0.0, vec3f(0.0), vec2f(0.0), false);
   if (inst.cluster_count == 0u || inst.sdf_id == 0u) { return none; }
   let r0 = inst.world[0].xyz;
@@ -38,10 +38,10 @@ fn instance_sdf(inst: Instance, pool: ptr<storage, array<u32>, read>, world_p: v
 
   let q = world_p - vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w);
   let local_p = (c0 * q.x + c1 * q.y + c2 * q.z) / det;
-  let h = mesh_sdf_header(pool, inst.sdf_id);
+  let h = mesh_sdf_header(inst.sdf_id);
   let local_clamped = clamp(local_p, h.aabb_min, h.aabb_max);
   let beyond = world_p - vec4f(local_clamped, 1.0) * inst.world;
-  let s = sample_mesh_sdf(pool, inst.sdf_id, local_clamped);
+  let s = sample_mesh_sdf(inst.sdf_id, local_clamped);
   let len = length(s.gradient);
   // From the closest surface point, as the local field has it.
   var from_surface = vec3f(0.0);

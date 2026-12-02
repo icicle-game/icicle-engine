@@ -190,6 +190,7 @@ import icicle_ddgi_common::{
   ddgi_slot_to_grid,
   ddgi_select_cascade_ex,
   ddgi_sample_cascade_ex,
+  ddgi_probes,
 };
 import icicle_ddgi_sdf::{
   GlobalSdfUniforms,
@@ -208,11 +209,10 @@ import icicle_instance_sdf::instance_sdf;
 @group(0) @binding(5) var prev_irradiance: texture_2d_array<f32>;
 @group(0) @binding(6) var prev_distance: texture_2d_array<f32>;
 @group(0) @binding(7) var ddgi_sampler: sampler;
-@group(0) @binding(8) var<storage, read> probes: array<vec4f>;
+// Bindings 8 (ddgi_probes) and 12 (mesh_sdf) come from link constants.
 @group(0) @binding(9) var<storage, read_write> rays: array<vec4f>;
 @group(0) @binding(10) var global_nearest: texture_3d<u32>;
 @group(0) @binding(11) var<storage, read> instances: array<Instance>;
-@group(0) @binding(12) var<storage, read> mesh_sdf: array<u32>;
 
 const no_instance = 0u;
 
@@ -256,7 +256,7 @@ fn nearest_instance(cascade: u32, p: vec3f) -> Nearest {
     if (id == no_instance || id == last || id == first) { continue; }
     if (first == no_instance) { first = id; }
     last = id;
-    let s = instance_sdf(instances[id - 1u], &mesh_sdf, p);
+    let s = instance_sdf(instances[id - 1u], p);
     if (s.valid && s.distance < best.distance) { best = Nearest(s.distance, s.normal, id); }
   }
   return best;
@@ -349,7 +349,7 @@ ${ddgiRayDirWesl}
 
   let probe_global = idx / rays_per_probe;
   let ray_idx = idx - probe_global * rays_per_probe;
-  let p_state = probes[probe_global];
+  let p_state = ddgi_probes[probe_global];
   if (!ddgi_probe_is_active(p_state.w)) { return; }
 
   let cascade = probe_global / probes_per_cascade;
@@ -415,7 +415,6 @@ ${ddgiRayDirWesl}
       prev_irradiance,
       prev_distance,
       ddgi_sampler,
-      &probes,
       prev_c,
       hit_pos,
       n_hit,
@@ -1081,9 +1080,16 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     bindGroupLayouts: [fallbackLayout],
   });
 
-  const link = (root: string) => libraries.link({ root, tier, features: device.features });
+  const link = (root: string, constants: Readonly<Record<string, number>> = {}) =>
+    libraries.link({ root, tier, features: device.features, constants });
+  const traceConstants = {
+    ddgi_probes_group: 0,
+    ddgi_probes_binding: 8,
+    mesh_sdf_group: 0,
+    mesh_sdf_binding: 12,
+  };
   const tracePipe = session.pipelines.compute(`icicle.gi.ddgi_trace/${tier}`, {
-    shader: () => link("icicle_ddgi_passes::trace"),
+    shader: () => link("icicle_ddgi_passes::trace", traceConstants),
     descriptor: {
       label: "icicle.gi.ddgi_trace",
       layout: device.createPipelineLayout({ bindGroupLayouts: [traceLayout] }),

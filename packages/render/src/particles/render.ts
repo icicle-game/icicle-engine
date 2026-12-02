@@ -93,7 +93,7 @@ struct EmitterDrawUniform {
 @group(0) @binding(2) var<storage, read> lists: array<u32>;
 @group(0) @binding(3) var<storage, read> configs: array<EmitterGpuConfig>;
 @group(0) @binding(4) var<storage, read> counters: array<EmitterCountersRead>;
-@group(0) @binding(5) var<storage, read> geometry: array<u32>;
+// Binding 5: geometry, from link constants.
 @group(0) @binding(6) var scene_depth: texture_depth_2d;
 @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(8) var shadow_sampler: sampler_comparison;
@@ -169,7 +169,7 @@ fn soft_fade(frag_pos: vec4f, fade_dist: f32) -> f32 {
 
 fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
   if (view.flags.y < 0.5) { return 1.0; }
-  return cascade_shadow(&scene_view, shadow_map, shadow_sampler, world, n);
+  return cascade_shadow(scene_view, shadow_map, shadow_sampler, world, n);
 }
 
 fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
@@ -408,7 +408,7 @@ fn ribbon_side(tangent: vec3f, world_pos: vec3f) -> vec3f {
 
 const meshWesl = /* wgsl */ `
 import icicle_particles_render::{
-  view, particles, configs, geometry, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
+  view, particles, configs, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
   ParticleReactiveOut, particle_reactive_value
 };
 import icicle_particles_common::{
@@ -443,7 +443,7 @@ fn deterministic_axis(seed: u32) -> vec3f {
   let cfg = configs[e];
 
   let cluster_idx = draw_em.mesh_first_cluster + (inst % clusters);
-  let c = cluster(&geometry, cluster_idx);
+  let c = cluster(cluster_idx);
   if (v / 3u >= c.triangle_count) { return out; }
 
   let p = particles[slot];
@@ -456,10 +456,10 @@ fn deterministic_axis(seed: u32) -> vec3f {
   let sz = p.size * sample_size_curve(cfg, u);
   let col = p.color * sample_color_curve(cfg, u);
 
-  let corner = cluster_vertex(&geometry, c, v);
-  let l_pos = position(&geometry, draw_em.mesh_vertex_base + corner);
-  let l_norm = normal(&geometry, draw_em.mesh_vertex_base + corner);
-  let l_uv = uv(&geometry, draw_em.mesh_static_vertex_base + corner);
+  let corner = cluster_vertex(c, v);
+  let l_pos = position(draw_em.mesh_vertex_base + corner);
+  let l_norm = normal(draw_em.mesh_vertex_base + corner);
+  let l_uv = uv(draw_em.mesh_static_vertex_base + corner);
 
   var r_pos = l_pos;
   var r_norm = l_norm;
@@ -636,7 +636,9 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
   libraries.register(pages.library);
   libraries.register(particleSimLibrary);
   libraries.register(particleRenderLibrary);
-  const link = (root: string) => libraries.link({ root, tier, features: device.features });
+  const constants = { geometry_group: 0, geometry_binding: 5 };
+  const link = (root: string) =>
+    libraries.link({ root, tier, features: device.features, constants });
 
   const renderGroup0Layout = device.createBindGroupLayout({
     label: "icicle.particles.render.g0",

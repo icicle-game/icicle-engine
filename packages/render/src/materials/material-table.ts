@@ -38,9 +38,10 @@ const maxPasses = 4 * headerRows - firstBucketWord;
 const noDrawBucket = 0xffffffff;
 
 /**
- * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`,
- * alpha cutoff, additive/double-sided/reactive flags and shading bin; `draw_bucket(&table, slot, pass_index)`
- * the Draw Bucket number, or `no_draw_bucket`.
+ * Decodes Material Table headers: `header(slot)` gives the params row for `<id>_params::load`,
+ * alpha cutoff, additive/double-sided/reactive flags and shading bin; `draw_bucket(slot, pass_index)`
+ * the Draw Bucket number, or `no_draw_bucket`. The table, `materials`, is at the group and binding of
+ * link constants `materials_group` and `materials_binding`.
  */
 export const materialTableLibrary: ShaderLibrary = {
   name: "icicle_material_table",
@@ -48,6 +49,9 @@ export const materialTableLibrary: ShaderLibrary = {
   modules: {
     "./lib.wesl": /* wgsl */ `
 const no_draw_bucket = ${noDrawBucket}u;
+
+@group(constants::materials_group) @binding(constants::materials_binding)
+var<storage, read> materials: array<vec4u>;
 
 struct MaterialHeader {
   params: u32,
@@ -58,8 +62,8 @@ struct MaterialHeader {
   shading_bin: u32,
 }
 
-fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader {
-  let row = (*table)[${headerRows}u * slot];
+fn header(slot: u32) -> MaterialHeader {
+  let row = materials[${headerRows}u * slot];
   return MaterialHeader(
     row.x,
     bitcast<f32>(row.y),
@@ -70,9 +74,9 @@ fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader 
   );
 }
 
-fn draw_bucket(table: ptr<storage, array<vec4u>, read>, slot: u32, pass_index: u32) -> u32 {
+fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
   let word = ${4 * headerRows}u * slot + ${firstBucketWord}u + pass_index;
-  return (*table)[word / 4u][word % 4u];
+  return materials[word / 4u][word % 4u];
 }
 `,
   },

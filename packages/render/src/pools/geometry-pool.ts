@@ -211,8 +211,9 @@ const firstCapacity: Record<Counter, number> = {
 
 /**
  * Decodes the Geometry Pool, an `array<u32>`: `cluster` and `cluster_bounds` by Cluster index,
- * `cluster_vertex(&g, cluster, corner)` the Mesh vertex at corner `3 * triangle + k`, and the
- * vertex attributes by Mesh vertex plus the instance's vertex base.
+ * `cluster_vertex(cluster, corner)` the Mesh vertex at corner `3 * triangle + k`, and the
+ * vertex attributes by Mesh vertex plus the instance's vertex base. The pool, `geometry`, is at the
+ * group and binding of link constants `geometry_group` and `geometry_binding`.
  */
 export const geometryLibrary: ShaderLibrary = {
   name: "icicle_geometry",
@@ -246,6 +247,9 @@ const page_flag_resident = ${PAGE_FLAG_RESIDENT}u;
 const page_flag_pinned = ${PAGE_FLAG_PINNED}u;
 const no_page_base = ${NO_STREAMING_PAGE_BASE}u;
 
+@group(constants::geometry_group) @binding(constants::geometry_binding)
+var<storage, read> geometry: array<u32>;
+
 struct GeometryPage {
   vertex_base: u32,
   static_vertex_base: u32,
@@ -253,26 +257,25 @@ struct GeometryPage {
   reserved: u32,
 }
 
-fn word(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> u32 {
-  return (*g)[(*g)[stream] + i];
+fn word(stream: u32, i: u32) -> u32 {
+  return geometry[geometry[stream] + i];
 }
 
-fn float(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> f32 {
-  return bitcast<f32>(word(g, stream, i));
+fn float(stream: u32, i: u32) -> f32 {
+  return bitcast<f32>(word(stream, i));
 }
 
-fn geometry_page(g: ptr<storage, array<u32>, read>, p: u32) -> GeometryPage {
+fn geometry_page(p: u32) -> GeometryPage {
   let i = 4u * p;
-  return GeometryPage(word(g, 11u, i), word(g, 11u, i + 1u), word(g, 11u, i + 2u), word(g, 11u, i + 3u));
+  return GeometryPage(word(11u, i), word(11u, i + 1u), word(11u, i + 2u), word(11u, i + 3u));
 }
 
-fn page_is_resident(g: ptr<storage, array<u32>, read>, p: u32) -> bool {
-  return (word(g, 11u, 4u * p + 2u) & page_flag_resident) != 0u;
+fn page_is_resident(p: u32) -> bool {
+  return (word(11u, 4u * p + 2u) & page_flag_resident) != 0u;
 }
 
 /** Resolves (deform/position vertex base, static vertex base) for Cluster \`cluster_idx\`, supporting both non-streamed and paged Meshes. */
 fn vertex_bases(
-  g: ptr<storage, array<u32>, read>,
   cluster_idx: u32,
   page_base: u32,
   deform_base: u32,
@@ -281,67 +284,67 @@ fn vertex_bases(
   if (page_base == no_page_base) {
     return vec2u(deform_base, static_base);
   }
-  let local_page = word(g, 10u, 12u * cluster_idx + 11u) & 0xffffu;
-  let pg = geometry_page(g, page_base + local_page);
+  let local_page = word(10u, 12u * cluster_idx + 11u) & 0xffffu;
+  let pg = geometry_page(page_base + local_page);
   return vec2u(pg.vertex_base, pg.static_vertex_base);
 }
 
-fn cluster(g: ptr<storage, array<u32>, read>, c: u32) -> Cluster {
+fn cluster(c: u32) -> Cluster {
   let i = 4u * c;
-  return Cluster(word(g, 4u, i), word(g, 4u, i + 1u), word(g, 4u, i + 2u), word(g, 4u, i + 3u));
+  return Cluster(word(4u, i), word(4u, i + 1u), word(4u, i + 2u), word(4u, i + 3u));
 }
 
-fn cluster_bounds(g: ptr<storage, array<u32>, read>, c: u32) -> ClusterBounds {
+fn cluster_bounds(c: u32) -> ClusterBounds {
   let i = 8u * c;
   return ClusterBounds(
-    vec4f(float(g, 5u, i), float(g, 5u, i + 1u), float(g, 5u, i + 2u), float(g, 5u, i + 3u)),
-    vec4f(float(g, 5u, i + 4u), float(g, 5u, i + 5u), float(g, 5u, i + 6u), float(g, 5u, i + 7u)),
+    vec4f(float(5u, i), float(5u, i + 1u), float(5u, i + 2u), float(5u, i + 3u)),
+    vec4f(float(5u, i + 4u), float(5u, i + 5u), float(5u, i + 6u), float(5u, i + 7u)),
   );
 }
 
-fn cluster_lod(g: ptr<storage, array<u32>, read>, c: u32) -> ClusterLod {
+fn cluster_lod(c: u32) -> ClusterLod {
   let i = 12u * c;
   return ClusterLod(
-    vec4f(float(g, 10u, i), float(g, 10u, i + 1u), float(g, 10u, i + 2u), float(g, 10u, i + 3u)),
-    vec4f(float(g, 10u, i + 4u), float(g, 10u, i + 5u), float(g, 10u, i + 6u), float(g, 10u, i + 7u)),
-    float(g, 10u, i + 8u),
-    float(g, 10u, i + 9u),
-    word(g, 10u, i + 10u),
-    word(g, 10u, i + 11u),
+    vec4f(float(10u, i), float(10u, i + 1u), float(10u, i + 2u), float(10u, i + 3u)),
+    vec4f(float(10u, i + 4u), float(10u, i + 5u), float(10u, i + 6u), float(10u, i + 7u)),
+    float(10u, i + 8u),
+    float(10u, i + 9u),
+    word(10u, i + 10u),
+    word(10u, i + 11u),
   );
 }
 
-fn cluster_vertex(g: ptr<storage, array<u32>, read>, c: Cluster, corner: u32) -> u32 {
+fn cluster_vertex(c: Cluster, corner: u32) -> u32 {
   let byte = c.triangle_offset + corner;
-  let slot = (word(g, 7u, byte / 4u) >> (8u * (byte % 4u))) & 0xffu;
-  return word(g, 6u, c.vertex_offset + slot);
+  let slot = (word(7u, byte / 4u) >> (8u * (byte % 4u))) & 0xffu;
+  return word(6u, c.vertex_offset + slot);
 }
 
-fn position(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
-  return vec3f(float(g, 0u, 3u * v), float(g, 0u, 3u * v + 1u), float(g, 0u, 3u * v + 2u));
+fn position(v: u32) -> vec3f {
+  return vec3f(float(0u, 3u * v), float(0u, 3u * v + 1u), float(0u, 3u * v + 2u));
 }
 
-fn normal(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
-  return vec3f(float(g, 1u, 7u * v), float(g, 1u, 7u * v + 1u), float(g, 1u, 7u * v + 2u));
+fn normal(v: u32) -> vec3f {
+  return vec3f(float(1u, 7u * v), float(1u, 7u * v + 1u), float(1u, 7u * v + 2u));
 }
 
-fn tangent(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
+fn tangent(v: u32) -> vec4f {
   let i = 7u * v + 3u;
-  return vec4f(float(g, 1u, i), float(g, 1u, i + 1u), float(g, 1u, i + 2u), float(g, 1u, i + 3u));
+  return vec4f(float(1u, i), float(1u, i + 1u), float(1u, i + 2u), float(1u, i + 3u));
 }
 
 /** Octahedral snorm16x2, x in the low half: unpack with unpack2x16snorm; no_outline_normal where the Mesh has none. */
-fn outline_normal(g: ptr<storage, array<u32>, read>, v: u32) -> u32 {
-  return word(g, 2u, v);
+fn outline_normal(v: u32) -> u32 {
+  return word(2u, v);
 }
 
 // Both halves at -32768, which no direction encodes to.
 const no_outline_normal = ${noOutlineNormal}u;
 
 /** The unit direction a Hull Outline pushes vertex v out along: its Outline Normal, or its normal where the Mesh has none. */
-fn outline_direction(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
-  let packed = outline_normal(g, v);
-  if (packed == no_outline_normal) { return normalize(normal(g, v)); }
+fn outline_direction(v: u32) -> vec3f {
+  let packed = outline_normal(v);
+  if (packed == no_outline_normal) { return normalize(normal(v)); }
   let e = unpack2x16snorm(packed);
   let z = 1.0 - abs(e.x) - abs(e.y);
   let folded = (1.0 - abs(e.yx)) * select(vec2f(-1.0), vec2f(1.0), e >= vec2f(0.0));
@@ -349,17 +352,17 @@ fn outline_direction(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
 }
 
 /** v counts from the instance's static vertex base. */
-fn uv(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
-  return vec2f(float(g, 3u, 3u * v), float(g, 3u, 3u * v + 1u));
+fn uv(v: u32) -> vec2f {
+  return vec2f(float(3u, 3u * v), float(3u, 3u * v + 1u));
 }
 
-fn color(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
-  return unpack4x8unorm(word(g, 3u, 3u * v + 2u));
+fn color(v: u32) -> vec4f {
+  return unpack4x8unorm(word(3u, 3u * v + 2u));
 }
 
 /** The second UV set; v counts from the instance's static vertex base. */
-fn uv1(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
-  return vec2f(float(g, 9u, 2u * v), float(g, 9u, 2u * v + 1u));
+fn uv1(v: u32) -> vec2f {
+  return vec2f(float(9u, 2u * v), float(9u, 2u * v + 1u));
 }
 `,
   },

@@ -38,18 +38,17 @@ import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 import acme_hair_params;
 import acme_unlit_params;
 
-@group(0) @binding(0) var<storage, read> table: array<vec4u>;
 @group(0) @binding(1) var<storage, read> textures: array<vec4u>;
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;
 
 fn bucket(slot: u32, pass_index: u32) -> f32 {
-  let b = draw_bucket(&table, slot, pass_index);
+  let b = draw_bucket(slot, pass_index);
   return select(f32(b), -1.0, b == no_draw_bucket);
 }
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
   let slot = id.x;
-  let h = header(&table, slot);
+  let h = header(slot);
   let o = slot * ${outputs}u;
   out[o] = h.alpha_cutoff;
   out[o + 13u] = select(0.0, 1.0, h.additive);
@@ -57,11 +56,11 @@ fn bucket(slot: u32, pass_index: u32) -> f32 {
   out[o + 2u] = bucket(slot, 1u);
   if (slot == 3u) { return; }
   if (slot == 1u) {
-    let p = acme_unlit_params::load(&table, h.params);
+    let p = acme_unlit_params::load(h.params);
     out[o + 3u] = p.color.x; out[o + 4u] = p.color.y; out[o + 5u] = p.color.z;
     return;
   }
-  let p = acme_hair_params::load(&table, h.params);
+  let p = acme_hair_params::load(h.params);
   let t = textures[2u * p.base_color_texture];
   out[o + 3u] = p.shift;
   out[o + 4u] = p.base_color.x; out[o + 5u] = p.base_color.y;
@@ -108,7 +107,12 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
   libraries.register(materialTableLibrary);
   libraries.register({ name: "acme_test", edition: "2026_pre", modules: { "./main.wesl": main } });
   const cached = session.pipelines.compute("acme.decode", {
-    shader: () => libraries.link({ root: "acme_test::main", tier: session.tier }),
+    shader: () =>
+      libraries.link({
+        root: "acme_test::main",
+        tier: session.tier,
+        constants: { materials_group: 0, materials_binding: 0 },
+      }),
     descriptor: { layout: "auto" },
   });
   await session.pipelines.ready();

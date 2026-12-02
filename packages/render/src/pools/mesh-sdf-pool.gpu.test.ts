@@ -31,14 +31,13 @@ async function sampleOnGpu(
       "./main.wesl": /* wgsl */ `
 import icicle_mesh_sdf::sample_mesh_sdf;
 
-@group(0) @binding(0) var<storage, read> sdf_pool: array<u32>;
 @group(0) @binding(1) var<storage, read> queries: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> results: array<vec4f>;
 
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
   let q = queries[id.x];
   let sdf_id = bitcast<u32>(q.w);
-  let r = sample_mesh_sdf(&sdf_pool, sdf_id, q.xyz);
+  let r = sample_mesh_sdf(sdf_id, q.xyz);
   results[id.x] = vec4f(r.distance, r.uv, dot(r.gradient, normalize(q.xyz)));
 }
 `,
@@ -48,6 +47,7 @@ import icicle_mesh_sdf::sample_mesh_sdf;
     root: "test_mesh_sdf::main",
     tier: session.tier,
     features: session.device.features,
+    constants: { mesh_sdf_group: 0, mesh_sdf_binding: 0 },
   });
   const module = session.device.createShaderModule({ code: linked.code });
   const pipeline = await session.device.createComputePipelineAsync({

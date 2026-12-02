@@ -194,7 +194,7 @@ import icicle::shading::SurfaceInput;
 @group(0) @binding(0) var<storage, read> sprites: array<Sprite>;
 @group(0) @binding(1) var<storage, read> visible: array<u32>;
 @group(0) @binding(2) var<uniform> view: SpriteView;
-@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
+// Binding 3: materials, from link constants.
 @if(icicle_tier_t0) @group(2) @binding(0) var<uniform> segment_base: u32;
 
 // T1 and up start the instance index at the segment's base; T0 passes the base in a uniform.
@@ -234,14 +234,14 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 
 // Each entry module starts with `import <Shading Model module> as model;` and `import <params library> as params;`.
 const entry = /* wgsl */ `
-import icicle_sprite::draw::{sprites, materials, vertex, surface_input, Varyings};
+import icicle_sprite::draw::{sprites, vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 import icicle::gi::set_hemisphere;
 
 @if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
-  let h = header(&materials, material);
-  if (model::coverage(params::load(&materials, h.params), input) < h.alpha_cutoff) { discard; }
+  let h = header(material);
+  if (model::coverage(params::load(h.params), input) < h.alpha_cutoff) { discard; }
 }
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 
@@ -260,8 +260,8 @@ struct Out {
   let input = surface_input(in, front);
   let material = sprites[in.slot].material;
   alpha_test(input, material);
-  let h = header(&materials, material);
-  let s = model::surface(params::load(&materials, h.params), input);
+  let h = header(material);
+  let s = model::surface(params::load(h.params), input);
   // No light reaches 2D yet: an even white sky and ground light every Shading Model alike.
   set_hemisphere(vec3f(1.0), vec3f(1.0));
   let c = model::resolve(s, model::indirect(s, input.normal), input.normal);
@@ -408,8 +408,9 @@ export function createPath2d({
   ]) {
     libraries.register(library);
   }
+  const constants = { materials_group: 0, materials_binding: 3 };
   const link = (root: string, conditions: Record<string, boolean> = {}) =>
-    libraries.link({ root, tier, features: device.features, conditions });
+    libraries.link({ root, tier, features: device.features, conditions, constants });
 
   const storage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
     binding,

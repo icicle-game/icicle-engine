@@ -70,25 +70,24 @@ async function firstTriangles(
   const main = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_bounds, cluster_vertex, position, normal, tangent, outline_normal, uv, color};
 
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
 const draws = array(${draws.map(([c, v, s = v]) => `vec3u(${c}u, ${v}u, ${s}u)`).join(", ")});
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
   let draw = draws[id.x];
-  let c = cluster(&geometry, draw.x);
-  let b = cluster_bounds(&geometry, draw.x);
+  let c = cluster(draw.x);
+  let b = cluster_bounds(draw.x);
   var o = id.x * ${perDraw}u;
   for (var k = 0u; k < 4u; k++) { out[o + k] = b.sphere[k]; out[o + 4u + k] = b.cone[k]; }
   o += 8u;
   for (var corner = 0u; corner < 3u; corner++) {
-    let k = cluster_vertex(&geometry, c, corner);
+    let k = cluster_vertex(c, corner);
     let v = draw.y + k;
-    let p = position(&geometry, v); let n = normal(&geometry, v); let t = tangent(&geometry, v);
-    let tc = uv(&geometry, draw.z + k); let col = color(&geometry, draw.z + k) * 255.0;
+    let p = position(v); let n = normal(v); let t = tangent(v);
+    let tc = uv(draw.z + k); let col = color(draw.z + k) * 255.0;
     let values = array<f32, ${perCorner}>(p.x, p.y, p.z, n.x, n.y, n.z, t.x, t.y, t.z, t.w,
-      f32(outline_normal(&geometry, v)), tc.x, tc.y, round(col.x), round(col.y), round(col.z), round(col.w));
+      f32(outline_normal(v)), tc.x, tc.y, round(col.x), round(col.y), round(col.z), round(col.w));
     for (var k = 0u; k < ${perCorner}u; k++) { out[o + k] = values[k]; }
     o += ${perCorner}u;
   }
@@ -236,13 +235,12 @@ test("the outline direction is a vertex's Outline Normal, or its normal where th
   const main = /* wgsl */ `
 import icicle_geometry::outline_direction;
 
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
 const vertices = array(${outlined.vertexBase}u, ${outlined.vertexBase + 1}u, ${plain.vertexBase}u);
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  let d = outline_direction(&geometry, vertices[id.x]);
+  let d = outline_direction(vertices[id.x]);
   for (var k = 0u; k < 3u; k++) { out[3u * id.x + k] = d[k]; }
 }
 `;
@@ -265,13 +263,12 @@ test("the second UV set reads back per vertex, and zero where the Mesh has none"
   const main = /* wgsl */ `
 import icicle_geometry::uv1;
 
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
 const vertices = array(${second.staticVertexBase}u, ${second.staticVertexBase + 3}u, ${plain.staticVertexBase}u);
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  let uv = uv1(&geometry, vertices[id.x]);
+  let uv = uv1(vertices[id.x]);
   out[2u * id.x] = uv.x;
   out[2u * id.x + 1u] = uv.y;
 }
@@ -420,13 +417,12 @@ test("batch with reserve pre-allocates deformWords in one grow and coalesces def
   const main = /* wgsl */ `
 import icicle_geometry::word;
 
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
 const offsets = array(${firstDeform}u, ${firstDeform + wordsPerMesh - 1}u, ${lastDeform}u, ${lastDeform + wordsPerMesh - 1}u);
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  out[id.x] = f32(word(&geometry, 8u, offsets[id.x]));
+  out[id.x] = f32(word(8u, offsets[id.x]));
 }
 `;
   expect(await decode(session, [geometryLibrary], main, [pool.buffer], 4, 4)).toEqual([
@@ -494,13 +490,12 @@ test("cluster_lod reads explicit Stream 10 LOD records and backfills single-root
   const main = /* wgsl */ `
 import icicle_geometry::cluster_lod;
 
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
 const ids = array(${a.sections[0]?.firstCluster}u, ${b.sections[0]?.firstCluster}u, ${b.sections[1]?.firstCluster}u);
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  let l = cluster_lod(&geometry, ids[id.x]);
+  let l = cluster_lod(ids[id.x]);
   let o = 12u * id.x;
   for (var k = 0u; k < 4u; k++) {
     out[o + k] = l.lod_sphere[k];
@@ -580,14 +575,13 @@ test("add of a streamed Mesh, mountPage, unmountPage, releasePage, and vertex_ba
 
   const probeShader = (clusterIdx: number) => /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, position, page_is_resident, vertex_bases};
-@group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(1) fn main() {
-  out[0] = select(0.0, 1.0, page_is_resident(&geometry, ${resident.pageBase}u));
-  out[1] = select(0.0, 1.0, page_is_resident(&geometry, ${(resident.pageBase ?? 0) + 1}u));
-  let c = cluster(&geometry, ${clusterIdx}u);
-  let vb = vertex_bases(&geometry, ${clusterIdx}u, ${resident.pageBase}u, ${resident.vertexBase}u, ${resident.staticVertexBase}u);
-  let p = position(&geometry, vb.x + cluster_vertex(&geometry, c, 0u));
+  out[0] = select(0.0, 1.0, page_is_resident(${resident.pageBase}u));
+  out[1] = select(0.0, 1.0, page_is_resident(${(resident.pageBase ?? 0) + 1}u));
+  let c = cluster(${clusterIdx}u);
+  let vb = vertex_bases(${clusterIdx}u, ${resident.pageBase}u, ${resident.vertexBase}u, ${resident.staticVertexBase}u);
+  let p = position(vb.x + cluster_vertex(c, 0u));
   out[2] = p.x;
   out[3] = p.y;
   out[4] = p.z;

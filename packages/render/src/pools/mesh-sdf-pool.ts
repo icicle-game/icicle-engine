@@ -45,13 +45,17 @@ const bytesOf = (capacity: Capacity) => 4 * (voxelBaseOf(capacity) + capacity.vo
 
 /**
  * WGSL library `icicle_mesh_sdf` for reading `MeshSdfPool`:
- * `mesh_sdf_header(&pool, sdf_id)` and `sample_mesh_sdf(&pool, sdf_id, local_p) -> vec3f(dist, u, v)`.
+ * `mesh_sdf_header(sdf_id)` and `sample_mesh_sdf(sdf_id, local_p)`. The pool, `mesh_sdf`, is at the
+ * group and binding of link constants `mesh_sdf_group` and `mesh_sdf_binding`.
  */
 export const meshSdfLibrary: ShaderLibrary = {
   name: "icicle_mesh_sdf",
   edition: "2026_pre",
   modules: {
     "./lib.wesl": /* wgsl */ `
+@group(constants::mesh_sdf_group) @binding(constants::mesh_sdf_binding)
+var<storage, read> mesh_sdf: array<u32>;
+
 struct MeshSdfHeader {
   aabb_min: vec3f,
   max_dist: f32,
@@ -61,15 +65,15 @@ struct MeshSdfHeader {
   flags: u32,
 }
 
-fn mesh_sdf_header(pool: ptr<storage, array<u32>, read>, sdf_id: u32) -> MeshSdfHeader {
-  let base = (*pool)[0u] + sdf_id * ${DESCRIPTOR_WORDS}u;
+fn mesh_sdf_header(sdf_id: u32) -> MeshSdfHeader {
+  let base = mesh_sdf[0u] + sdf_id * ${DESCRIPTOR_WORDS}u;
   return MeshSdfHeader(
-    vec3f(bitcast<f32>((*pool)[base + 0u]), bitcast<f32>((*pool)[base + 1u]), bitcast<f32>((*pool)[base + 2u])),
-    bitcast<f32>((*pool)[base + 3u]),
-    vec3f(bitcast<f32>((*pool)[base + 4u]), bitcast<f32>((*pool)[base + 5u]), bitcast<f32>((*pool)[base + 6u])),
-    (*pool)[base + 7u],
-    vec3u((*pool)[base + 8u], (*pool)[base + 9u], (*pool)[base + 10u]),
-    (*pool)[base + 11u],
+    vec3f(bitcast<f32>(mesh_sdf[base + 0u]), bitcast<f32>(mesh_sdf[base + 1u]), bitcast<f32>(mesh_sdf[base + 2u])),
+    bitcast<f32>(mesh_sdf[base + 3u]),
+    vec3f(bitcast<f32>(mesh_sdf[base + 4u]), bitcast<f32>(mesh_sdf[base + 5u]), bitcast<f32>(mesh_sdf[base + 6u])),
+    mesh_sdf[base + 7u],
+    vec3u(mesh_sdf[base + 8u], mesh_sdf[base + 9u], mesh_sdf[base + 10u]),
+    mesh_sdf[base + 11u],
   );
 }
 
@@ -98,8 +102,8 @@ struct MeshSdfSample {
  * Evaluates a Mesh SDF at \`local_p\`.
  * Falls back to an analytic box distance field with triplanar UV when \`max_dist <= 0.0\`.
  */
-fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
-  let h = mesh_sdf_header(pool, sdf_id);
+fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
+  let h = mesh_sdf_header(sdf_id);
   let extent = max(h.aabb_max - h.aabb_min, vec3f(1e-4));
   if (h.max_dist <= 0.0 || h.dims.x == 0u || h.dims.y == 0u || h.dims.z == 0u) {
     let center = 0.5 * (h.aabb_min + h.aabb_max);
@@ -133,7 +137,7 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
   let i1 = min(i0 + vec3i(1), max_i);
   let t = clamp(f - vec3f(i0), vec3f(0.0), vec3f(1.0));
 
-  let voxel_base = (*pool)[1u] + h.voxel_offset;
+  let voxel_base = mesh_sdf[1u] + h.voxel_offset;
   let dx = h.dims.x;
   let dy = h.dims.y;
   let idx000 = voxel_base + (u32(i0.z) * dy + u32(i0.y)) * dx + u32(i0.x);
@@ -145,14 +149,14 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
   let idx011 = voxel_base + (u32(i1.z) * dy + u32(i1.y)) * dx + u32(i0.x);
   let idx111 = voxel_base + (u32(i1.z) * dy + u32(i1.y)) * dx + u32(i1.x);
 
-  let v000 = unpack_sdf_dist((*pool)[idx000], h.max_dist);
-  let v100 = unpack_sdf_dist((*pool)[idx100], h.max_dist);
-  let v010 = unpack_sdf_dist((*pool)[idx010], h.max_dist);
-  let v110 = unpack_sdf_dist((*pool)[idx110], h.max_dist);
-  let v001 = unpack_sdf_dist((*pool)[idx001], h.max_dist);
-  let v101 = unpack_sdf_dist((*pool)[idx101], h.max_dist);
-  let v011 = unpack_sdf_dist((*pool)[idx011], h.max_dist);
-  let v111 = unpack_sdf_dist((*pool)[idx111], h.max_dist);
+  let v000 = unpack_sdf_dist(mesh_sdf[idx000], h.max_dist);
+  let v100 = unpack_sdf_dist(mesh_sdf[idx100], h.max_dist);
+  let v010 = unpack_sdf_dist(mesh_sdf[idx010], h.max_dist);
+  let v110 = unpack_sdf_dist(mesh_sdf[idx110], h.max_dist);
+  let v001 = unpack_sdf_dist(mesh_sdf[idx001], h.max_dist);
+  let v101 = unpack_sdf_dist(mesh_sdf[idx101], h.max_dist);
+  let v011 = unpack_sdf_dist(mesh_sdf[idx011], h.max_dist);
+  let v111 = unpack_sdf_dist(mesh_sdf[idx111], h.max_dist);
   let c00 = mix(v000, v100, t.x);
   let c10 = mix(v010, v110, t.x);
   let c01 = mix(v001, v101, t.x);
@@ -172,7 +176,7 @@ fn sample_mesh_sdf(pool: ptr<storage, array<u32>, read>, sdf_id: u32, local_p: v
 
   let near_i = clamp(vec3i(round(f)), vec3i(0), max_i);
   let near_idx = voxel_base + (u32(near_i.z) * dy + u32(near_i.y)) * dx + u32(near_i.x);
-  let uv = unpack_sdf_uv((*pool)[near_idx]);
+  let uv = unpack_sdf_uv(mesh_sdf[near_idx]);
   return MeshSdfSample(dist, grad, uv);
 }
 `,

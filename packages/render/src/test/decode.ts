@@ -6,6 +6,7 @@ import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 /**
  * Runs `main` (a compute entry point `main`) with `inputs` bound read-only at bindings 0..n-1 of
  * group 0 and `out: array<f32>` at binding n, over `workgroups` workgroups; returns `out`.
+ * `icicle_geometry`'s `geometry` is the first input.
  */
 export async function decode(
   session: GpuSession,
@@ -21,7 +22,12 @@ export async function decode(
   registry.register({ name: "decode_test", edition: "2026_pre", modules: { "./main.wesl": main } });
   // The pipeline cache is keyed by name, and each call may bring a different shader.
   const cached = session.pipelines.compute(`decode_test/${main}`, {
-    shader: () => registry.link({ root: "decode_test::main", tier: session.tier }),
+    shader: () =>
+      registry.link({
+        root: "decode_test::main",
+        tier: session.tier,
+        constants: { geometry_group: 0, geometry_binding: 0 },
+      }),
     descriptor: { layout: "auto" },
   });
   await session.pipelines.ready();
