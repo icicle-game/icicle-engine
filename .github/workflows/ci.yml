@@ -27,7 +27,10 @@ jobs:
           require-lockfile: true
 
       # lavapipe: the software Vulkan driver the gpu-node tests run on.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ninja-build
+
+      # The WebGPU addon, with wgpu-native built from source by cargo.
+      - run: pnpm -C packages/webgpu-node build:native
 
       - run: pnpm exec playwright install --with-deps --only-shell chromium
 
