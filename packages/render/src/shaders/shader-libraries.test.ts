@@ -192,3 +192,30 @@ test("a condition without a namespace, or one that claims the tier or a feature,
   expect(link({ icicle_tier_t2: true })).toThrow(/icicle_tier_t2.*tier/);
   expect(link({ icicle_feature_subgroups: true })).toThrow(/icicle_feature_subgroups.*feature/);
 });
+
+test("a library declares a global at the group and binding its link constants give", () => {
+  const libraries = new ShaderLibraries();
+  libraries.register({
+    name: "icicle",
+    edition: "2026_pre",
+    modules: {
+      "./pool.wesl": `
+@group(constants::pool_group) @binding(constants::pool_binding) var<storage, read> pool: array<u32>;
+fn first() -> u32 { return pool[0]; }
+`,
+      "./main.wesl": `
+import icicle::pool::first;
+@compute @workgroup_size(1) fn main() { _ = first(); }
+`,
+    },
+  });
+  const link = (group: number, binding: number) =>
+    libraries.link({
+      root: "icicle::main",
+      tier: "T1",
+      constants: { pool_group: group, pool_binding: binding },
+    }).code;
+
+  expect(link(1, 3)).toContain("@group(1) @binding(3) var<storage, read> pool: array<u32>;");
+  expect(link(0, 5)).toContain("@group(0) @binding(5) var<storage, read> pool: array<u32>;");
+});

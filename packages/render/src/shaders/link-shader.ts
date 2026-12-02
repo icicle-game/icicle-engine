@@ -19,6 +19,8 @@ export interface ShaderVariant {
   readonly features?: Iterable<string>;
   /** Material Pass, Render State and Shading Model switch conditions, each `<namespace>_<name>`. */
   readonly conditions?: Readonly<Record<string, boolean>>;
+  /** Values a module reads as `constants::<name>`, such as the group and binding of a global it declares. */
+  readonly constants?: Readonly<Record<string, number>>;
 }
 
 export interface LinkedShader {
@@ -37,14 +39,31 @@ export interface ShaderSourceLocation {
   readonly column: number;
 }
 
-// A resolver caches its parsed modules, so every variant linked from a library reuses one parse.
-const resolvers = new WeakMap<ShaderLibrary, BundleResolver>();
+// A resolver caches its parsed modules, so every variant linked from a library with the same
+// constants reuses one parse.
+const resolvers = new WeakMap<ShaderLibrary, Map<string, BundleResolver>>();
 
-function resolverOf(library: ShaderLibrary): BundleResolver {
-  let resolver = resolvers.get(library);
+// wesl leaves names in an imported module's `@group`/`@binding` unbound, so constants are written
+// into the source before parsing instead of resolved from a `constants` module.
+function resolverOf(library: ShaderLibrary, constants: Readonly<Record<string, number>>) {
+  let byConstants = resolvers.get(library);
+  if (!byConstants) {
+    byConstants = new Map();
+    resolvers.set(library, byConstants);
+  }
+  const modules = Object.entries(library.modules);
+  const uses = modules.some(([, src]) => src.includes("constants::"));
+  const key = uses ? JSON.stringify(Object.entries(constants).sort()) : "";
+  let resolver = byConstants.get(key);
   if (!resolver) {
-    resolver = new BundleResolver(library);
-    resolvers.set(library, resolver);
+    const substitute = (src: string) =>
+      src.replace(/\bconstants::(\w+)/g, (ref, name: string) => String(constants[name] ?? ref));
+    resolver = new BundleResolver(
+      uses
+        ? { ...library, modules: Object.fromEntries(modules.map(([p, s]) => [p, substitute(s)])) }
+        : library,
+    );
+    byConstants.set(key, resolver);
   }
   return resolver;
 }
@@ -53,7 +72,9 @@ export function linkShaderVariant(
   libraries: Iterable<ShaderLibrary>,
   variant: ShaderVariant,
 ): LinkedShader {
-  const resolver = composeResolvers(...Array.from(libraries, resolverOf));
+  const resolver = composeResolvers(
+    ...Array.from(libraries, (library) => resolverOf(library, variant.constants ?? {})),
+  );
   for (const name of Object.keys(variant.conditions ?? {})) {
     if (name.startsWith("icicle_tier_")) {
       throw new Error(`Condition ${name} is set from the variant's tier, not passed directly.`);
