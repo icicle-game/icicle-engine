@@ -5,7 +5,7 @@ export type CapabilityTier = "T0" | "T1" | "T2";
 
 const tiers: readonly CapabilityTier[] = ["T0", "T1", "T2"];
 
-// Dawn reports multi-draw without a prefix; Chrome still prefixes it.
+// The Node GPU reports multi-draw without a prefix; Chrome still prefixes it.
 const multiDrawNames = ["multi-draw-indirect", "chromium-experimental-multi-draw-indirect"];
 // The features each tier adds; every other adapter feature is an Optional Feature.
 const tierFeatures: Record<CapabilityTier, readonly string[]> = {

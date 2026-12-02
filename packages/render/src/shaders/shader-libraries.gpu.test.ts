@@ -63,7 +63,7 @@ async function compile(code: string): Promise<readonly GPUCompilationMessage[]> 
 }
 
 test.each(["T0", "T1", "T2"] as const)(
-  "the linked %s variant compiles on Dawn without diagnostics",
+  "the linked %s variant compiles without diagnostics",
   async (tier) => {
     const libraries = new ShaderLibraries();
     libraries.register(icicle);
@@ -80,7 +80,7 @@ test.each(["T0", "T1", "T2"] as const)(
   },
 );
 
-test("a Dawn compile error locates the WESL line it came from", async () => {
+test("a compile error locates the WESL line it came from", async () => {
   const libraries = new ShaderLibraries();
   libraries.register({
     name: "acme_toon",

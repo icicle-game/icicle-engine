@@ -39,7 +39,7 @@ const SPELLINGS: Readonly<Record<string, string>> = Object.fromEntries(
 );
 
 /**
- * A short name for the adapter. Dawn gives the device as a slug (`intel-r-arc-tm-b580-graphics-bmg-g21-`),
+ * A short name for the adapter. The Node GPU gives the device as a slug (`intel-r-arc-tm-b580-graphics-bmg-g21-`),
  * read here as `Intel Arc B580`; a software adapter is named by its driver (`llvmpipe: Mesa 26.0.8`).
  */
 function adapterName({ adapter }: DeviceInfo): string {
