@@ -64,6 +64,7 @@ class GPUQueue final : public interop::GPUQueue {
                                     interop::GPUCopyExternalImageSourceInfo source,
                                     interop::GPUCopyExternalImageDestInfo destination,
                                     interop::GPUExtent3D copySize) override;
+    double getTimestampPeriod(Napi::Env) override;
     std::string getLabel(Napi::Env) override;
     void setLabel(Napi::Env, std::string value) override;
 

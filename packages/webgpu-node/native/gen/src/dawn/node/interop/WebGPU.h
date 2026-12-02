@@ -893,6 +893,7 @@ public:
   virtual void writeBuffer(Napi::Env, Interface<GPUBuffer> buffer, GPUSize64 bufferOffset, AllowSharedBufferSource data, GPUSize64 dataOffset, std::optional<GPUSize64> size) = 0;
   virtual void writeTexture(Napi::Env, GPUTexelCopyTextureInfo destination, AllowSharedBufferSource data, GPUTexelCopyBufferLayout dataLayout, GPUExtent3D size) = 0;
   virtual void copyExternalImageToTexture(Napi::Env, GPUCopyExternalImageSourceInfo source, GPUCopyExternalImageDestInfo destination, GPUExtent3D copySize) = 0;
+  virtual double getTimestampPeriod(Napi::Env) = 0;
   virtual std::string getLabel(Napi::Env) = 0;
   virtual void setLabel(Napi::Env, std::string value) = 0;
 };

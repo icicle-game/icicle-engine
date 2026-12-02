@@ -27,6 +27,8 @@
 
 #include "src/dawn/node/binding/GPUQueue.h"
 
+#include <webgpu/wgpu.h>
+
 #include <cassert>
 #include <limits>
 #include <memory>
@@ -122,6 +124,10 @@ void GPUQueue::copyExternalImageToTexture(Napi::Env env,
                                           interop::GPUCopyExternalImageDestInfo destination,
                                           interop::GPUExtent3D copySize) {
     UNIMPLEMENTED(env);
+}
+
+double GPUQueue::getTimestampPeriod(Napi::Env) {
+    return wgpuQueueGetTimestampPeriod(queue_.Get());
 }
 
 std::string GPUQueue::getLabel(Napi::Env) {

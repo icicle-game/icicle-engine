@@ -883,6 +883,7 @@ public:
         InstanceMethod("writeBuffer", &WGPUQueue::writeBuffer, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("writeTexture", &WGPUQueue::writeTexture, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("copyExternalImageToTexture", &WGPUQueue::copyExternalImageToTexture, static_cast<napi_property_attributes>(napi_default_jsproperty)),
+        InstanceAccessor("timestampPeriod", &WGPUQueue::getTimestampPeriod, nullptr,napi_default_jsproperty),
         InstanceAccessor("label", &WGPUQueue::getLabel, &WGPUQueue::setLabel,napi_default_jsproperty),
       });
       return func;
@@ -978,6 +979,9 @@ public:
       }
       Napi::TypeError::New(info.Env(), "no overload matched for copyExternalImageToTexture:\n" + error).ThrowAsJavaScriptException();
       return {};
+    }
+    Napi::Value getTimestampPeriod(const Napi::CallbackInfo& info) {
+      return ToJS(info.Env(), impl->getTimestampPeriod(info.Env()));
     }
     Napi::Value getLabel(const Napi::CallbackInfo& info) {
       return ToJS(info.Env(), impl->getLabel(info.Env()));

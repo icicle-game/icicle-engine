@@ -43,66 +43,6 @@
 #include <webgpu/wgpu.h>
 #include "src/utils/compiler.h"
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
-namespace {
-std::string GetEnvVar(const char* varName) {
-#if defined(_WIN32)
-    // Use _dupenv_s to avoid unsafe warnings about std::getenv
-    char* value = nullptr;
-    _dupenv_s(&value, nullptr, varName);
-    if (value) {
-        std::string result = value;
-        free(value);
-        return result;
-    }
-    return "";
-#else
-    if (auto* val = std::getenv(varName)) {
-        return val;
-    }
-    return "";
-#endif
-}
-
-struct BackendInfo {
-    const char* const name;
-    const char* const alias;  // may be nullptr
-    wgpu::BackendType const backend;
-};
-
-constexpr BackendInfo kBackends[] = {
-    {"null", nullptr, wgpu::BackendType::Null},         //
-    {"webgpu", nullptr, wgpu::BackendType::WebGPU},     //
-    {"d3d11", nullptr, wgpu::BackendType::D3D11},       //
-    {"d3d12", "d3d", wgpu::BackendType::D3D12},         //
-    {"metal", nullptr, wgpu::BackendType::Metal},       //
-    {"vulkan", "vk", wgpu::BackendType::Vulkan},        //
-    {"opengl", "gl", wgpu::BackendType::OpenGL},        //
-    {"opengles", "gles", wgpu::BackendType::OpenGLES},  //
-};
-
-std::optional<wgpu::BackendType> ParseBackend(std::string_view name) {
-    for (auto& info : kBackends) {
-        if (info.name == name || (info.alias && info.alias == name)) {
-            return info.backend;
-        }
-    }
-    return std::nullopt;
-}
-
-const char* BackendName(wgpu::BackendType backend) {
-    for (auto& info : kBackends) {
-        if (info.backend == backend) {
-            return info.name;
-        }
-    }
-    return "<unknown>";
-}
-
-}  // namespace
 
 namespace wgpu::binding {
 
@@ -110,13 +50,11 @@ namespace wgpu::binding {
 // wgpu::bindings::GPU
 ////////////////////////////////////////////////////////////////////////////////
 GPU::GPU(Flags flags) : flags_(std::move(flags)) {
-    // Primary backends only: the GL backend lacks binding arrays and subgroups, and "low-power"
-    // would otherwise pick it.
+    // Vulkan only: the GL backend lacks binding arrays and subgroups, and DX12 under Wine fails
+    // to compile wgpu's own shaders.
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
-    extras.backends = WGPUInstanceBackend_Primary;
-    // Timestamps in nanoseconds, as WebGPU defines them, rather than raw GPU ticks.
-    extras.flags = WGPUInstanceFlag_AutomaticTimestampNormalization;
+    extras.backends = WGPUInstanceBackend_Vulkan;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
         extras.flags |= WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
     }
@@ -159,62 +97,25 @@ interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> GPU::re
         }
     }
 
-    // Choose the backend to use.
-#if defined(_WIN32)
-    constexpr auto kDefaultBackendType = wgpu::BackendType::D3D12;
-#elif defined(__linux__)
-    constexpr auto kDefaultBackendType = wgpu::BackendType::Vulkan;
-#elif defined(__APPLE__)
-    constexpr auto kDefaultBackendType = wgpu::BackendType::Metal;
-#else
-#error "Unsupported platform"
-#endif
-    nativeOptions.backendType = kDefaultBackendType;
-
-    // Check for backend override from env var / flag.
-    std::string forceBackend;
-    if (auto f = flags_.Get("backend")) {
-        forceBackend = *f;
-    } else if (std::string envVar = GetEnvVar("DAWNNODE_BACKEND"); !envVar.empty()) {
-        forceBackend = envVar;
-    }
-    std::transform(forceBackend.begin(), forceBackend.end(), forceBackend.begin(),
-                   [](char c) { return std::tolower(c); });
-
-    if (!forceBackend.empty()) {
-        if (auto parsed = ParseBackend(forceBackend)) {
-            nativeOptions.backendType = parsed.value();
-        } else {
-            std::stringstream msg;
-            msg << "unrecognised backend '" << forceBackend << "'\nPossible backends : ";
-            for (auto& info : kBackends) {
-                if (&info != &kBackends[0]) {
-                    msg << ", ";
-                }
-                msg << "'" << info.name << "'";
-            }
-            promise.Reject(msg.str());
-            return promise;
-        }
-    }
-
+    // Vulkan only, on every platform; "fallback" picks the CPU adapter (lavapipe), as
+    // forceFallbackAdapter does.
+    bool fallback = nativeOptions.forceFallbackAdapter || flags_.Get("fallback") == "1";
     std::vector<wgpu::Adapter> adapters;
+    size_t vulkanAdapters = 0;
     {
         WGPUInstanceEnumerateAdapterOptions enumOptions = {};
-        enumOptions.backends = WGPUInstanceBackend_Primary;
+        enumOptions.backends = WGPUInstanceBackend_Vulkan;
         size_t count = wgpuInstanceEnumerateAdapters(instance_.Get(), &enumOptions, nullptr);
         std::vector<WGPUAdapter> raw(count);
         wgpuInstanceEnumerateAdapters(instance_.Get(), &enumOptions, raw.data());
+        vulkanAdapters = count;
         for (WGPUAdapter a : raw) {
             wgpu::Adapter adapter = wgpu::Adapter::Acquire(a);
             wgpu::AdapterInfo info;
             adapter.GetInfo(&info);
-            // forceFallbackAdapter picks the CPU adapter (lavapipe); otherwise CPU adapters go last.
+            // CPU adapters go last.
             bool isCpu = info.adapterType == wgpu::AdapterType::CPU;
-            if (nativeOptions.forceFallbackAdapter && !isCpu) {
-                continue;
-            }
-            if (!forceBackend.empty() && info.backendType != nativeOptions.backendType) {
+            if (fallback && !isCpu) {
                 continue;
             }
             if (isCpu) {
@@ -224,58 +125,19 @@ interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> GPU::re
             }
         }
     }
+    if (vulkanAdapters == 0) {
+        promise.Reject(
+            "no Vulkan adapter: install a Vulkan driver, such as Mesa's lavapipe "
+            "(mesa-vulkan-drivers) for the software adapter");
+        return promise;
+    }
     if (adapters.empty()) {
         promise.Resolve({});
         return promise;
     }
-
-    // Check for specific adapter device name.
-    // This was AdapterProperties.name, now it is AdapterInfo.device.
-    std::string deviceName;
-    if (auto f = flags_.Get("adapter")) {
-        deviceName = *f;
-    }
-
-    wgpu::Adapter* adapter = nullptr;
+    wgpu::Adapter* adapter = &adapters[0];
     wgpu::AdapterInfo adapterInfo;
-    for (auto& a : adapters) {
-        a.GetInfo(&adapterInfo);
-
-        if (!deviceName.empty() &&
-            std::string_view(adapterInfo.device).find(deviceName) == std::string::npos) {
-            continue;
-        }
-
-        adapter = &a;
-        break;
-    }
-
-    if (!adapter) {
-        std::stringstream msg;
-        if (!forceBackend.empty() || deviceName.empty()) {
-            msg << "no adapter ";
-            if (!forceBackend.empty()) {
-                msg << "with backend '" << forceBackend << "'";
-                if (!deviceName.empty()) {
-                    msg << " and name '" << deviceName << "'";
-                }
-            } else {
-                msg << " with name '" << deviceName << "'";
-            }
-            msg << " found";
-        } else {
-            msg << "no suitable backends found";
-        }
-        msg << "\nAvailable adapters:";
-        for (auto& a : adapters) {
-            wgpu::AdapterInfo info;
-            a.GetInfo(&info);
-            msg << "\n * backend: '" << BackendName(info.backendType) << "', name: '" << info.device
-                << "'";
-        }
-        promise.Reject(msg.str());
-        return promise;
-    }
+    adapter->GetInfo(&adapterInfo);
 
     if (flags_.Get("verbose")) {
         std::cout << "using GPU adapter: " << adapterInfo.device << "\n";

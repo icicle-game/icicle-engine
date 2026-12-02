@@ -73,7 +73,11 @@ GPUAdapterInfo::GPUAdapterInfo(const wgpu::AdapterInfo& info)
     : vendor_(NormalizeIdentifierString(info.vendor)),
       architecture_(NormalizeIdentifierString(info.architecture)),
       device_(NormalizeIdentifierString(info.device)),
-      description_(info.description),
+      // "<device>: <driver>", as Dawn describes an adapter; wgpu describes only the driver.
+      description_(std::string(std::string_view(info.device)) +
+                   (std::string_view(info.description).empty()
+                        ? ""
+                        : ": " + std::string(std::string_view(info.description)))),
       subgroup_min_size_(info.subgroupMinSize),
       subgroup_max_size_(info.subgroupMaxSize),
       is_fallback_adapter_(info.adapterType == wgpu::AdapterType::CPU) {

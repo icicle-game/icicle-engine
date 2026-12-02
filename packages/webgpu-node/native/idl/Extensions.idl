@@ -75,6 +75,11 @@ interface GPU {
     GPUCanvasContext createCanvasContext(GPUNativeWindow window);
 };
 
+// Timestamps are raw ticks of this many ns, rather than ns.
+interface GPUQueue {
+    readonly attribute double timestampPeriod;
+};
+
 interface GPUCanvasContext {
     undefined present();
 };
