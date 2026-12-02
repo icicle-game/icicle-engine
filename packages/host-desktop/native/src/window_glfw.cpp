@@ -762,7 +762,8 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
   glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
 
-  const bool useGlPresenter = (!opts.hidden && g_activePlatform != GLFW_PLATFORM_NULL);
+  const bool useGlPresenter =
+      (!opts.hidden && !opts.noApi && g_activePlatform != GLFW_PLATFORM_NULL);
   if (useGlPresenter) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);

@@ -32,7 +32,6 @@
 
 #include <memory>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/binding/AsyncRunner.h"
 #include "src/dawn/node/binding/Flags.h"
 #include "src/dawn/node/interop/NodeAPI.h"
@@ -50,10 +49,13 @@ class GPU final : public interop::GPU {
         interop::GPURequestAdapterOptions options) override;
     interop::GPUTextureFormat getPreferredCanvasFormat(Napi::Env) override;
     interop::Interface<interop::WGSLLanguageFeatures> getWgslLanguageFeatures(Napi::Env) override;
+    interop::Interface<interop::GPUCanvasContext> createCanvasContext(
+        Napi::Env,
+        interop::GPUNativeWindow window) override;
 
   private:
     const Flags flags_;
-    std::unique_ptr<dawn::native::Instance> instance_;
+    wgpu::Instance instance_;
     std::shared_ptr<AsyncRunner> async_;
 };
 

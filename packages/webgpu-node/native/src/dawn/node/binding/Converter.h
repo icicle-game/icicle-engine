@@ -40,7 +40,6 @@
 #include <variant>
 #include <vector>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/binding/Errors.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
@@ -84,7 +83,6 @@ DECLARE_IMPL(GPUPipelineLayout);
 DECLARE_IMPL(GPUQuerySet);
 DECLARE_IMPL(GPURenderBundle);
 DECLARE_IMPL(GPURenderPipeline);
-DECLARE_IMPL(GPUResourceTable);
 DECLARE_IMPL(GPUSampler);
 DECLARE_IMPL(GPUShaderModule);
 DECLARE_IMPL(GPUTexture);
@@ -256,8 +254,6 @@ class Converter {
     [[nodiscard]] bool Convert(wgpu::StoreOp& out, const interop::GPUStoreOp& in);
 
     [[nodiscard]] bool Convert(wgpu::BindGroupEntry& out, const interop::GPUBindGroupEntry& in);
-
-    [[nodiscard]] bool Convert(wgpu::BindingResource& out, const interop::GPUBindingResource& in);
 
     [[nodiscard]] bool Convert(wgpu::BindGroupLayoutEntry& out,
                                const interop::GPUBindGroupLayoutEntry& in);

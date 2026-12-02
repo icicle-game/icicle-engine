@@ -59,8 +59,11 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
               const wgpu::DeviceDescriptor& desc,
               wgpu::Device device,
               interop::Promise<interop::Interface<interop::GPUDeviceLostInfo>> lost_promise,
-              std::shared_ptr<AsyncRunner> async);
+              std::shared_ptr<AsyncRunner> async,
+              wgpu::Adapter adapter);
     ~GPUDevice() override;
+
+    inline operator const wgpu::Device&() const { return device_; }
 
     void ForceLoss(wgpu::DeviceLostReason reason, const char* message);
 
@@ -112,9 +115,6 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     interop::Interface<interop::GPURenderBundleEncoder> createRenderBundleEncoder(
         Napi::Env,
         interop::GPURenderBundleEncoderDescriptor descriptor) override;
-    interop::Interface<interop::GPUResourceTable> createResourceTable(
-        Napi::Env,
-        interop::GPUResourceTableDescriptor descriptor) override;
     interop::Interface<interop::GPUQuerySet> createQuerySet(
         Napi::Env,
         interop::GPUQuerySetDescriptor descriptor) override;
@@ -136,6 +136,7 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
   private:
     Napi::Env env_;
     wgpu::Device device_;
+    wgpu::Adapter adapter_;  // wgpu-native has no Device::GetAdapterInfo
     std::shared_ptr<AsyncRunner> async_;
 
     // This promise's JS object lives as long as the device because it is stored in .lost

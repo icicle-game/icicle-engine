@@ -32,7 +32,6 @@
 
 #include <string>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
 
@@ -82,9 +81,6 @@ class GPUCommandEncoder final : public interop::GPUCommandEncoder {
     void pushDebugGroup(Napi::Env, std::string groupLabel) override;
     void popDebugGroup(Napi::Env) override;
     void insertDebugMarker(Napi::Env, std::string markerLabel) override;
-    void writeTimestamp(Napi::Env,
-                        interop::Interface<interop::GPUQuerySet> querySet,
-                        interop::GPUSize32 queryIndex) override;
     void resolveQuerySet(Napi::Env,
                          interop::Interface<interop::GPUQuerySet> querySet,
                          interop::GPUSize32 firstQuery,

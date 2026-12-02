@@ -27,6 +27,8 @@
 
 #include "src/dawn/node/binding/GPURenderPassEncoder.h"
 
+#include <webgpu/wgpu.h>
+
 #include <utility>
 
 #include "src/dawn/node/binding/Converter.h"
@@ -280,7 +282,12 @@ void GPURenderPassEncoder::multiDrawIndirect(
         return;
     }
 
-    enc_.MultiDrawIndirect(ib, io, maxDrawCount, cb, co);
+    if (cb) {
+        wgpuRenderPassEncoderMultiDrawIndirectCount(enc_.Get(), ib.Get(), io, cb.Get(), co,
+                                                    maxDrawCount);
+    } else {
+        wgpuRenderPassEncoderMultiDrawIndirect(enc_.Get(), ib.Get(), io, maxDrawCount);
+    }
 }
 
 void GPURenderPassEncoder::multiDrawIndexedIndirect(
@@ -304,7 +311,12 @@ void GPURenderPassEncoder::multiDrawIndexedIndirect(
         return;
     }
 
-    enc_.MultiDrawIndexedIndirect(ib, io, maxDrawCount, cb, co);
+    if (cb) {
+        wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(enc_.Get(), ib.Get(), io, cb.Get(), co,
+                                                           maxDrawCount);
+    } else {
+        wgpuRenderPassEncoderMultiDrawIndexedIndirect(enc_.Get(), ib.Get(), io, maxDrawCount);
+    }
 }
 
 std::string GPURenderPassEncoder::getLabel(Napi::Env) {

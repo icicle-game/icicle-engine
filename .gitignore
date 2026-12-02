@@ -10,5 +10,6 @@ test/golden/*.actual.png
 test/golden/*.diff.png
 benchmarks/output/
 packages/host-desktop/native/build/
+packages/webgpu-node/native/build/
 __pycache__/
 *.pyc

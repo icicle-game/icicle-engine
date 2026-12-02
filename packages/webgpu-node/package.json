@@ -1,0 +1,16 @@
+{
+  "name": "@icicle-engine/webgpu-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build:native": "node scripts/build-native.ts"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@webgpu/types": "catalog:"
+  }
+}

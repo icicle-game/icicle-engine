@@ -36,7 +36,7 @@
 #include <variant>
 #include <vector>
 
-#include "dawn/webgpu_cpp_print.h"
+#include "webgpu/webgpu_cpp_print.h"
 
 namespace wgpu::utils {
 

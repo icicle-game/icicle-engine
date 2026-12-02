@@ -44,51 +44,6 @@ namespace wgpu::binding {
 
 namespace {
 
-interop::GPUSubgroupMatrixComponentType SubgroupMatrixComponentType(
-    wgpu::SubgroupMatrixComponentType c) {
-    switch (c) {
-        case SubgroupMatrixComponentType::F32:
-            return interop::GPUSubgroupMatrixComponentType::kF32;
-        case SubgroupMatrixComponentType::F16:
-            return interop::GPUSubgroupMatrixComponentType::kF16;
-        case SubgroupMatrixComponentType::U32:
-            return interop::GPUSubgroupMatrixComponentType::kU32;
-        case SubgroupMatrixComponentType::I32:
-            return interop::GPUSubgroupMatrixComponentType::kI32;
-        case SubgroupMatrixComponentType::U8:
-            return interop::GPUSubgroupMatrixComponentType::kU8;
-        case SubgroupMatrixComponentType::I8:
-            return interop::GPUSubgroupMatrixComponentType::kI8;
-    }
-    assert(false);
-    return interop::GPUSubgroupMatrixComponentType::kF32;
-}
-
-struct GPUSubgroupMatrixConfig : public interop::GPUSubgroupMatrixConfig {
-    interop::GPUSubgroupMatrixComponentType componentType;
-    interop::GPUSubgroupMatrixComponentType resultComponentType;
-    uint32_t M;
-    uint32_t N;
-    uint32_t K;
-
-    explicit GPUSubgroupMatrixConfig(const wgpu::SubgroupMatrixConfig& config)
-        : componentType(SubgroupMatrixComponentType(config.componentType)),
-          resultComponentType(SubgroupMatrixComponentType(config.resultComponentType)),
-          M(config.M),
-          N(config.N),
-          K(config.K) {}
-
-    interop::GPUSubgroupMatrixComponentType getComponentType(Napi::Env) override {
-        return componentType;
-    }
-    interop::GPUSubgroupMatrixComponentType getResultComponentType(Napi::Env) override {
-        return resultComponentType;
-    }
-    uint32_t getM(Napi::Env) override { return M; }
-    uint32_t getN(Napi::Env) override { return N; }
-    uint32_t getK(Napi::Env) override { return K; }
-};
-
 // Normalize according to https://gpuweb.github.io/gpuweb/#normalized-identifier-string
 std::string NormalizeIdentifierString(wgpu::StringView s) {
     std::ostringstream o;
@@ -122,18 +77,6 @@ GPUAdapterInfo::GPUAdapterInfo(const wgpu::AdapterInfo& info)
       subgroup_min_size_(info.subgroupMinSize),
       subgroup_max_size_(info.subgroupMaxSize),
       is_fallback_adapter_(info.adapterType == wgpu::AdapterType::CPU) {
-    auto* next = info.nextInChain;
-    while (next) {
-        if (next->sType == SType::AdapterPropertiesSubgroupMatrixConfigs) {
-            auto* configs = static_cast<wgpu::AdapterPropertiesSubgroupMatrixConfigs*>(next);
-            auto matrix_configs = WGPU_SPAN(configs->config);
-            subgroup_matrix_configs_.reserve(matrix_configs.size());
-            for (const auto& config : matrix_configs) {
-                subgroup_matrix_configs_.push_back(config);
-            }
-        }
-        next = next->nextInChain;
-    }
 }
 
 std::string GPUAdapterInfo::getVendor(Napi::Env) {
@@ -162,16 +105,6 @@ uint32_t GPUAdapterInfo::getSubgroupMaxSize(Napi::Env) {
 
 bool GPUAdapterInfo::getIsFallbackAdapter(Napi::Env) {
     return is_fallback_adapter_;
-}
-
-GPUAdapterInfo::SubgroupMatrixConfigs GPUAdapterInfo::getSubgroupMatrixConfigs(Napi::Env env) {
-    SubgroupMatrixConfigs out;
-    out.reserve(subgroup_matrix_configs_.size());
-    for (auto& config : subgroup_matrix_configs_) {
-        out.emplace_back(
-            interop::GPUSubgroupMatrixConfig::Create<GPUSubgroupMatrixConfig>(env, config));
-    }
-    return out;
 }
 
 }  // namespace wgpu::binding

@@ -35,11 +35,12 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/webgpu_cpp_print.h"
+#include "webgpu/webgpu_cpp_print.h"
 #include "src/dawn/node/binding/Converter.h"
 #include "src/dawn/node/binding/GPUAdapter.h"
 #include "src/dawn/node/binding/IteratorHelper.h"
-#include "src/dawn/node/binding/TogglesLoader.h"
+#include "src/dawn/node/binding/GPUCanvasContext.h"
+#include <webgpu/wgpu.h>
 #include "src/utils/compiler.h"
 
 #if defined(_WIN32)
@@ -109,21 +110,18 @@ namespace wgpu::binding {
 // wgpu::bindings::GPU
 ////////////////////////////////////////////////////////////////////////////////
 GPU::GPU(Flags flags) : flags_(std::move(flags)) {
-    // Set up the chained descriptor for the various instance extensions.
-    dawn::native::DawnInstanceDescriptor dawnDesc;
+    // Primary backends only: the GL backend lacks binding arrays and subgroups, and "low-power"
+    // would otherwise pick it.
+    WGPUInstanceExtras extras = {};
+    extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
+    extras.backends = WGPUInstanceBackend_Primary;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
-        dawnDesc.backendValidationLevel = dawn::native::BackendValidationLevel::Full;
+        extras.flags = WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
     }
-
-    TogglesLoader togglesLoader(flags_);
-    DawnTogglesDescriptor togglesDesc = togglesLoader.GetDescriptor();
-    togglesDesc.nextInChain = &dawnDesc;
-
-    wgpu::InstanceDescriptor desc;
-    desc.nextInChain = &togglesDesc;
-    instance_ = std::make_unique<dawn::native::Instance>(
-        reinterpret_cast<const WGPUInstanceDescriptor*>(&desc));
-    async_ = AsyncRunner::Create(instance_.get());
+    WGPUInstanceDescriptor desc = {};
+    desc.nextInChain = &extras.chain;
+    instance_ = wgpu::Instance::Acquire(wgpuCreateInstance(&desc));
+    async_ = AsyncRunner::Create(instance_);
 }
 
 interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> GPU::requestAdapter(
@@ -198,20 +196,35 @@ interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> GPU::re
         }
     }
 
-    // Propagate toggles.
-    TogglesLoader togglesLoader(flags_);
-    DawnTogglesDescriptor togglesDescriptor = togglesLoader.GetDescriptor();
-    nativeOptions.nextInChain = &togglesDescriptor;
-
-    auto nativeAdapters = instance_->EnumerateAdapters(&nativeOptions);
-    if (nativeAdapters.empty()) {
+    std::vector<wgpu::Adapter> adapters;
+    {
+        WGPUInstanceEnumerateAdapterOptions enumOptions = {};
+        enumOptions.backends = WGPUInstanceBackend_Primary;
+        size_t count = wgpuInstanceEnumerateAdapters(instance_.Get(), &enumOptions, nullptr);
+        std::vector<WGPUAdapter> raw(count);
+        wgpuInstanceEnumerateAdapters(instance_.Get(), &enumOptions, raw.data());
+        for (WGPUAdapter a : raw) {
+            wgpu::Adapter adapter = wgpu::Adapter::Acquire(a);
+            wgpu::AdapterInfo info;
+            adapter.GetInfo(&info);
+            // forceFallbackAdapter picks the CPU adapter (lavapipe); otherwise CPU adapters go last.
+            bool isCpu = info.adapterType == wgpu::AdapterType::CPU;
+            if (nativeOptions.forceFallbackAdapter && !isCpu) {
+                continue;
+            }
+            if (!forceBackend.empty() && info.backendType != nativeOptions.backendType) {
+                continue;
+            }
+            if (isCpu) {
+                adapters.push_back(adapter);
+            } else {
+                adapters.insert(adapters.begin(), adapter);
+            }
+        }
+    }
+    if (adapters.empty()) {
         promise.Resolve({});
         return promise;
-    }
-
-    std::vector<wgpu::Adapter> adapters(nativeAdapters.size());
-    for (uint32_t i = 0; i < nativeAdapters.size(); ++i) {
-        adapters[i] = wgpu::Adapter(nativeAdapters[i].Get());
     }
 
     // Check for specific adapter device name.
@@ -310,24 +323,16 @@ interop::Interface<interop::WGSLLanguageFeatures> GPU::getWgslLanguageFeatures(N
         InteropWGSLFeatureSet features_;
     };
 
-    wgpu::Instance instance = instance_->Get();
-    wgpu::SupportedWGSLLanguageFeatures supportedFeatures = {};
-    instance.GetWGSLLanguageFeatures(&supportedFeatures);
-
-    // Add all known WGSLLangaugeFeatures known by dawn.node but warn loudly when there are unknown
-    // ones.
+    // wgpu-native does not implement GetWGSLLanguageFeatures; report none.
     InteropWGSLFeatureSet featureSet;
-    Converter conv(env);
-    for (wgpu::WGSLLanguageFeatureName feature : WGPU_SPAN(supportedFeatures.feature)) {
-        interop::WGSLLanguageFeatureName wgslFeature;
-        if (conv(wgslFeature, feature)) {
-            featureSet.emplace(wgslFeature);
-        } else {
-            LOG("Unknown WGSLLanguageFeatureName ", feature);
-        }
-    }
 
     return interop::WGSLLanguageFeatures::Create<Features>(env, std::move(featureSet));
+}
+
+interop::Interface<interop::GPUCanvasContext> GPU::createCanvasContext(
+    Napi::Env env,
+    interop::GPUNativeWindow window) {
+    return GPUCanvasContext::FromNativeWindow(env, instance_, window);
 }
 
 }  // namespace wgpu::binding
