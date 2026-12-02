@@ -30,8 +30,6 @@
 
 #include <webgpu/webgpu_cpp.h>
 
-#include "dawn/native/DawnNative.h"
-#include "dawn/utils/ComboLimits.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
 
@@ -40,7 +38,7 @@ namespace wgpu::binding {
 // GPUSupportedLimits is an implementation of interop::GPUSupportedLimits.
 class GPUSupportedLimits final : public interop::GPUSupportedLimits {
   public:
-    explicit GPUSupportedLimits(const dawn::utils::ComboLimits& limits);
+    explicit GPUSupportedLimits(const wgpu::Limits& limits);
 
     // interop::GPUSupportedLimits interface compliance
     uint32_t getMaxTextureDimension1D(Napi::Env) override;
@@ -81,7 +79,7 @@ class GPUSupportedLimits final : public interop::GPUSupportedLimits {
     uint32_t getMaxImmediateSize(Napi::Env) override;
 
   private:
-    dawn::utils::ComboLimits limits_;
+    wgpu::Limits limits_;
 };
 
 }  // namespace wgpu::binding

@@ -51,6 +51,9 @@ GPUSupportedFeatures::GPUSupportedFeatures(Napi::Env env,
             enabled_.emplace(gpuFeature);
         }
     }
+    // wgpu has no multi-draw-indirect feature: it always allows it where indirect draws work, and
+    // loops over the draws where the driver cannot.
+    enabled_.emplace(interop::GPUFeatureName::kMultiDrawIndirect);
 }
 
 bool GPUSupportedFeatures::has(Napi::Env, std::string name) {

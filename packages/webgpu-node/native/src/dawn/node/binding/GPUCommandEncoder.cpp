@@ -36,7 +36,6 @@
 #include "src/dawn/node/binding/GPUComputePassEncoder.h"
 #include "src/dawn/node/binding/GPUQuerySet.h"
 #include "src/dawn/node/binding/GPURenderPassEncoder.h"
-#include "src/dawn/node/binding/GPUResourceTable.h"
 #include "src/dawn/node/binding/GPUTexture.h"
 
 namespace wgpu::binding {
@@ -55,27 +54,16 @@ interop::Interface<interop::GPURenderPassEncoder> GPUCommandEncoder::beginRender
     Converter conv(env, device_);
 
     wgpu::RenderPassDescriptor desc{};
-    wgpu::RenderPassMaxDrawCount maxDrawCountDesc{};
-    wgpu::ResourceTable resourceTable;
-    desc.nextInChain = &maxDrawCountDesc;
 
     if (!conv(desc.colorAttachments, desc.colorAttachmentCount, descriptor.colorAttachments) ||
         !conv(desc.depthStencilAttachment, descriptor.depthStencilAttachment) ||
         !conv(desc.label, descriptor.label) ||
         !conv(desc.occlusionQuerySet, descriptor.occlusionQuerySet) ||
-        !conv(desc.timestampWrites, descriptor.timestampWrites) ||
-        !conv(maxDrawCountDesc.maxDrawCount, descriptor.maxDrawCount) ||
-        !conv(resourceTable, descriptor.resourceTable)) {
+        !conv(desc.timestampWrites, descriptor.timestampWrites)) {
         return {};
     }
 
     wgpu::RenderPassEncoder dawnPassEncoder = enc_.BeginRenderPass(&desc);
-
-    // TODO(https://crbug.com/435317394): The extension struct exposed by webgpu.h if/when it is
-    // added instead of wgpu::RenderPassEncoder::SetResourceTable.
-    if (resourceTable) {
-        dawnPassEncoder.SetResourceTable(resourceTable);
-    }
 
     return interop::GPURenderPassEncoder::Create<GPURenderPassEncoder>(env, desc,
                                                                        std::move(dawnPassEncoder));
@@ -210,15 +198,6 @@ void GPUCommandEncoder::popDebugGroup(Napi::Env) {
 
 void GPUCommandEncoder::insertDebugMarker(Napi::Env, std::string markerLabel) {
     enc_.InsertDebugMarker(markerLabel.c_str());
-}
-
-void GPUCommandEncoder::writeTimestamp(Napi::Env env,
-                                       interop::Interface<interop::GPUQuerySet> querySet,
-                                       interop::GPUSize32 queryIndex) {
-    Napi::TypeError::New(
-        env, "writeTimestamp is no longer supported with the 'timestamp-query' feature.")
-        .ThrowAsJavaScriptException();
-    return;
 }
 
 void GPUCommandEncoder::resolveQuerySet(Napi::Env env,

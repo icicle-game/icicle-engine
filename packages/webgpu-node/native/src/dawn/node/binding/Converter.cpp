@@ -27,6 +27,8 @@
 
 #include "src/dawn/node/binding/Converter.h"
 
+#include <webgpu/wgpu.h>
+
 #include <algorithm>
 #include <cassert>
 #include <limits>
@@ -698,14 +700,6 @@ bool Converter::Convert(interop::GPUTextureFormat& out, wgpu::TextureFormat in) 
         CASE(RGBA16Unorm, kRgba16Unorm);
 #undef CASE
 
-        case wgpu::TextureFormat::R8BG8Biplanar420Unorm:
-        case wgpu::TextureFormat::R8BG8Biplanar422Unorm:
-        case wgpu::TextureFormat::R8BG8Biplanar444Unorm:
-        case wgpu::TextureFormat::R8BG8A8Triplanar420Unorm:
-        case wgpu::TextureFormat::R10X6BG10X6Biplanar420Unorm:
-        case wgpu::TextureFormat::R10X6BG10X6Biplanar422Unorm:
-        case wgpu::TextureFormat::R10X6BG10X6Biplanar444Unorm:
-        case wgpu::TextureFormat::OpaqueYCbCrAndroid:
 
         case wgpu::TextureFormat::Undefined:
             return false;
@@ -1351,9 +1345,6 @@ bool Converter::Convert(wgpu::VertexFormat& out, const interop::GPUVertexFormat&
         case interop::GPUVertexFormat::kUnorm1010102:
             out = wgpu::VertexFormat::Unorm10_10_10_2;
             return true;
-        case interop::GPUVertexFormat::kSnorm1010102:
-            out = wgpu::VertexFormat::Snorm10_10_10_2;
-            return true;
         case interop::GPUVertexFormat::kUnorm8X4Bgra:
             out = wgpu::VertexFormat::Unorm8x4BGRA;
             return true;
@@ -1494,38 +1485,6 @@ bool Converter::Convert(wgpu::BindGroupEntry& out, const interop::GPUBindGroupEn
     return Throw("invalid value for GPUBindGroupEntry.resource");
 }
 
-bool Converter::Convert(wgpu::BindingResource& out, const interop::GPUBindingResource& in) {
-    out = {};
-
-    if (auto* res = std::get_if<interop::Interface<interop::GPUSampler>>(&in)) {
-        return Convert(out.sampler, *res);
-    }
-    if (auto* res = std::get_if<interop::Interface<interop::GPUTexture>>(&in)) {
-        wgpu::Texture texture;
-        if (!Convert(texture, *res)) {
-            return false;
-        }
-        out.textureView = texture.CreateView();
-        return true;
-    }
-    if (auto* res = std::get_if<interop::Interface<interop::GPUTextureView>>(&in)) {
-        return Convert(out.textureView, *res);
-    }
-    if (auto* res = std::get_if<interop::Interface<interop::GPUBuffer>>(&in)) {
-        return Convert(out.buffer, *res);
-    }
-    if (auto* res = std::get_if<interop::GPUBufferBinding>(&in)) {
-        auto buffer = res->buffer.As<GPUBuffer>();
-        out.size = wgpu::kWholeSize;
-        if (!buffer || !Convert(out.offset, res->offset) || !Convert(out.size, res->size)) {
-            return false;
-        }
-        out.buffer = *buffer;
-        return true;
-    }
-    return Throw("invalid value for GPUBindGroupEntry.resource");
-}
-
 bool Converter::Convert(wgpu::BindGroupLayoutEntry& out,
                         const interop::GPUBindGroupLayoutEntry& in) {
     // Chain the external texture binding layout if present in the dictionary.
@@ -1536,7 +1495,7 @@ bool Converter::Convert(wgpu::BindGroupLayoutEntry& out,
     }
 
     return Convert(out.binding, in.binding) && Convert(out.visibility, in.visibility) &&
-           Convert(out.bindingArraySize, in.bindingArraySize) && Convert(out.buffer, in.buffer) &&
+             Convert(out.buffer, in.buffer) &&
            Convert(out.sampler, in.sampler) && Convert(out.texture, in.texture) &&
            Convert(out.storageTexture, in.storageTexture);
 }
@@ -1696,22 +1655,17 @@ bool Converter::Convert(wgpu::FeatureName& out, interop::GPUFeatureName in) {
             out = wgpu::FeatureName::Float32Blendable;
             return true;
         case interop::GPUFeatureName::kSubgroups:
-            out = wgpu::FeatureName::Subgroups;
+            // wgpu-native reports and enables subgroups only under its native feature.
+            out = static_cast<wgpu::FeatureName>(WGPUNativeFeature_Subgroup);
             return true;
         case interop::GPUFeatureName::kCoreFeaturesAndLimits:
             out = wgpu::FeatureName::CoreFeaturesAndLimits;
-            return true;
-        case interop::GPUFeatureName::kMultiDrawIndirect:
-            out = wgpu::FeatureName::MultiDrawIndirect;
             return true;
         case interop::GPUFeatureName::kDualSourceBlending:
             out = wgpu::FeatureName::DualSourceBlending;
             return true;
         case interop::GPUFeatureName::kClipDistances:
             out = wgpu::FeatureName::ClipDistances;
-            return true;
-        case interop::GPUFeatureName::kChromiumExperimentalSubgroupMatrix:
-            out = wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix;
             return true;
         case interop::GPUFeatureName::kTextureFormatsTier1:
             out = wgpu::FeatureName::TextureFormatsTier1;
@@ -1724,18 +1678,6 @@ bool Converter::Convert(wgpu::FeatureName& out, interop::GPUFeatureName in) {
             return true;
         case interop::GPUFeatureName::kPrimitiveIndex:
             out = wgpu::FeatureName::PrimitiveIndex;
-            return true;
-        case interop::GPUFeatureName::kChromiumExperimentalSamplingResourceTable:
-            out = wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable;
-            return true;
-        case interop::GPUFeatureName::kAtomicVec2UMinMax:
-            out = wgpu::FeatureName::AtomicVec2uMinMax;
-            return true;
-        case interop::GPUFeatureName::kSubgroupSizeControl:
-            out = wgpu::FeatureName::SubgroupSizeControl;
-            return true;
-        case interop::GPUFeatureName::kTextureCompressionUnaligned:
-            out = wgpu::FeatureName::TextureCompressionUnaligned;
             return true;
     }
     return false;
@@ -1763,85 +1705,19 @@ bool Converter::Convert(interop::GPUFeatureName& out, wgpu::FeatureName in) {
         CASE(TextureCompressionETC2, kTextureCompressionEtc2);
         CASE(TimestampQuery, kTimestampQuery);
         CASE(Subgroups, kSubgroups);
+        case static_cast<wgpu::FeatureName>(WGPUNativeFeature_Subgroup):
+            out = interop::GPUFeatureName::kSubgroups;
+            return true;
         CASE(CoreFeaturesAndLimits, kCoreFeaturesAndLimits);
-        CASE(MultiDrawIndirect, kMultiDrawIndirect);
         CASE(DualSourceBlending, kDualSourceBlending);
         CASE(ClipDistances, kClipDistances);
-        CASE(ChromiumExperimentalSubgroupMatrix, kChromiumExperimentalSubgroupMatrix);
-        CASE(SubgroupSizeControl, kSubgroupSizeControl);
         CASE(TextureFormatsTier1, kTextureFormatsTier1);
         CASE(TextureFormatsTier2, kTextureFormatsTier2);
         CASE(TextureComponentSwizzle, kTextureComponentSwizzle);
         CASE(PrimitiveIndex, kPrimitiveIndex);
-        CASE(ChromiumExperimentalSamplingResourceTable, kChromiumExperimentalSamplingResourceTable);
-        CASE(AtomicVec2uMinMax, kAtomicVec2UMinMax);
-        CASE(TextureCompressionUnaligned, kTextureCompressionUnaligned);
 
 #undef CASE
 
-        case wgpu::FeatureName::AdapterPropertiesD3D:
-        case wgpu::FeatureName::AdapterPropertiesMemoryHeaps:
-        case wgpu::FeatureName::AdapterPropertiesVk:
-        case wgpu::FeatureName::AdapterPropertiesDrm:
-        case wgpu::FeatureName::ANGLETextureSharing:
-        case wgpu::FeatureName::BufferMapExtendedUsages:
-        case wgpu::FeatureName::BufferMapWriteExtendedUsages:
-        case wgpu::FeatureName::ChromiumExperimentalTimestampQueryInsidePasses:
-        case wgpu::FeatureName::D3D11MultithreadProtected:
-        case wgpu::FeatureName::DawnDeviceAllocatorControl:
-        case wgpu::FeatureName::DawnInternalUsages:
-        case wgpu::FeatureName::DawnMultiPlanarFormats:
-        case wgpu::FeatureName::DawnNative:
-        case wgpu::FeatureName::DawnDrmFormatCapabilities:
-        case wgpu::FeatureName::DawnFormatCapabilities:
-        case wgpu::FeatureName::FramebufferFetch:
-        case wgpu::FeatureName::HostMappedPointer:
-        case wgpu::FeatureName::ImplicitDeviceSynchronization:
-        case wgpu::FeatureName::MSAARenderToSingleSampled:
-        case wgpu::FeatureName::MultiPlanarFormatExtendedUsages:
-        case wgpu::FeatureName::MultiPlanarFormatP010:
-        case wgpu::FeatureName::MultiPlanarFormatP210:
-        case wgpu::FeatureName::MultiPlanarFormatP410:
-        case wgpu::FeatureName::MultiPlanarFormatNv16:
-        case wgpu::FeatureName::MultiPlanarFormatNv24:
-        case wgpu::FeatureName::MultiPlanarFormatNv12a:
-        case wgpu::FeatureName::MultiPlanarRenderTargets:
-        case wgpu::FeatureName::Unorm16TextureFormats:
-        case wgpu::FeatureName::PixelLocalStorageCoherent:
-        case wgpu::FeatureName::PixelLocalStorageNonCoherent:
-        case wgpu::FeatureName::ShaderModuleCompilationOptions:
-        case wgpu::FeatureName::SharedBufferMemoryD3D12Resource:
-        case wgpu::FeatureName::SharedFenceDXGISharedHandle:
-        case wgpu::FeatureName::SharedFenceMTLSharedEvent:
-        case wgpu::FeatureName::SharedFenceVkSemaphoreOpaqueFD:
-        case wgpu::FeatureName::SharedFenceSyncFD:
-        case wgpu::FeatureName::SharedFenceEGLSync:
-        case wgpu::FeatureName::SharedFenceVkSemaphoreZirconHandle:
-        case wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer:
-        case wgpu::FeatureName::SharedTextureMemoryD3D11Texture2D:
-        case wgpu::FeatureName::SharedTextureMemoryDmaBuf:
-        case wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle:
-        case wgpu::FeatureName::SharedTextureMemoryEGLImage:
-        case wgpu::FeatureName::SharedTextureMemoryIOSurface:
-        case wgpu::FeatureName::SharedTextureMemoryOpaqueFD:
-        case wgpu::FeatureName::SharedTextureMemoryVkDedicatedAllocation:
-        case wgpu::FeatureName::SharedTextureMemoryZirconHandle:
-        case wgpu::FeatureName::StaticSamplers:
-        case wgpu::FeatureName::TransientAttachments:
-        case wgpu::FeatureName::YCbCrVulkanSamplers:
-        case wgpu::FeatureName::DawnLoadResolveTexture:
-        case wgpu::FeatureName::DawnPartialLoadResolveTexture:
-        case wgpu::FeatureName::DawnTexelCopyBufferRowAlignment:
-        case wgpu::FeatureName::FlexibleTextureViews:
-        case wgpu::FeatureName::AdapterPropertiesWGPU:
-        case wgpu::FeatureName::SharedBufferMemoryFromWindowsHandle:
-        case wgpu::FeatureName::SharedBufferMemoryHostPointer:
-        case wgpu::FeatureName::SharedTextureMemoryD3D12Resource:
-        case wgpu::FeatureName::Unorm16FormatsForExternalTexture:
-        case wgpu::FeatureName::OpaqueYCbCrAndroidForExternalTexture:
-        case wgpu::FeatureName::Unorm16Filterable:
-        case wgpu::FeatureName::RenderPassRenderArea:
-        case wgpu::FeatureName::DawnAllowUndefinedLoadStoreOp:
             return false;
     }
     return false;
@@ -1861,21 +1737,6 @@ bool Converter::Convert(wgpu::WGSLLanguageFeatureName& out, interop::WGSLLanguag
         case interop::WGSLLanguageFeatureName::kPointerCompositeAccess:
             out = wgpu::WGSLLanguageFeatureName::PointerCompositeAccess;
             return true;
-        case interop::WGSLLanguageFeatureName::kSizedBindingArray:
-            out = wgpu::WGSLLanguageFeatureName::SizedBindingArray;
-            return true;
-        case interop::WGSLLanguageFeatureName::kTexelBuffers:
-            out = wgpu::WGSLLanguageFeatureName::TexelBuffers;
-            return true;
-        case interop::WGSLLanguageFeatureName::kFragmentDepth:
-            out = wgpu::WGSLLanguageFeatureName::FragmentDepth;
-            return true;
-        case interop::WGSLLanguageFeatureName::kImmediateAddressSpace:
-            out = wgpu::WGSLLanguageFeatureName::ImmediateAddressSpace;
-            return true;
-        case interop::WGSLLanguageFeatureName::kChromiumPrint:
-            out = wgpu::WGSLLanguageFeatureName::ChromiumPrint;
-            return true;
         case interop::WGSLLanguageFeatureName::kUniformBufferStandardLayout:
             out = wgpu::WGSLLanguageFeatureName::UniformBufferStandardLayout;
             return true;
@@ -1888,20 +1749,11 @@ bool Converter::Convert(wgpu::WGSLLanguageFeatureName& out, interop::WGSLLanguag
         case interop::WGSLLanguageFeatureName::kTextureAndSamplerLet:
             out = wgpu::WGSLLanguageFeatureName::TextureAndSamplerLet;
             return true;
-        case interop::WGSLLanguageFeatureName::kBufferView:
-            out = wgpu::WGSLLanguageFeatureName::BufferView;
-            return true;
-        case interop::WGSLLanguageFeatureName::kSwizzleAssignment:
-            out = wgpu::WGSLLanguageFeatureName::SwizzleAssignment;
-            return true;
         case interop::WGSLLanguageFeatureName::kLinearIndexing:
             out = wgpu::WGSLLanguageFeatureName::LinearIndexing;
             return true;
         case interop::WGSLLanguageFeatureName::kTextureFormatsTier1:
             out = wgpu::WGSLLanguageFeatureName::TextureFormatsTier1;
-            return true;
-        case interop::WGSLLanguageFeatureName::kMultisampledArrayTextures:
-            out = wgpu::WGSLLanguageFeatureName::MultisampledArrayTextures;
             return true;
     }
     return false;
@@ -1921,21 +1773,6 @@ bool Converter::Convert(interop::WGSLLanguageFeatureName& out, wgpu::WGSLLanguag
         case wgpu::WGSLLanguageFeatureName::PointerCompositeAccess:
             out = interop::WGSLLanguageFeatureName::kPointerCompositeAccess;
             return true;
-        case wgpu::WGSLLanguageFeatureName::SizedBindingArray:
-            out = interop::WGSLLanguageFeatureName::kSizedBindingArray;
-            return true;
-        case wgpu::WGSLLanguageFeatureName::TexelBuffers:
-            out = interop::WGSLLanguageFeatureName::kTexelBuffers;
-            return true;
-        case wgpu::WGSLLanguageFeatureName::FragmentDepth:
-            out = interop::WGSLLanguageFeatureName::kFragmentDepth;
-            return true;
-        case wgpu::WGSLLanguageFeatureName::ImmediateAddressSpace:
-            out = interop::WGSLLanguageFeatureName::kImmediateAddressSpace;
-            return true;
-        case wgpu::WGSLLanguageFeatureName::ChromiumPrint:
-            out = interop::WGSLLanguageFeatureName::kChromiumPrint;
-            return true;
         case wgpu::WGSLLanguageFeatureName::UniformBufferStandardLayout:
             out = interop::WGSLLanguageFeatureName::kUniformBufferStandardLayout;
             return true;
@@ -1948,27 +1785,13 @@ bool Converter::Convert(interop::WGSLLanguageFeatureName& out, wgpu::WGSLLanguag
         case wgpu::WGSLLanguageFeatureName::TextureAndSamplerLet:
             out = interop::WGSLLanguageFeatureName::kTextureAndSamplerLet;
             return true;
-        case wgpu::WGSLLanguageFeatureName::BufferView:
-            out = interop::WGSLLanguageFeatureName::kBufferView;
-            return true;
-        case wgpu::WGSLLanguageFeatureName::SwizzleAssignment:
-            out = interop::WGSLLanguageFeatureName::kSwizzleAssignment;
-            return true;
         case wgpu::WGSLLanguageFeatureName::LinearIndexing:
             out = interop::WGSLLanguageFeatureName::kLinearIndexing;
             return true;
         case wgpu::WGSLLanguageFeatureName::TextureFormatsTier1:
             out = interop::WGSLLanguageFeatureName::kTextureFormatsTier1;
             return true;
-        case wgpu::WGSLLanguageFeatureName::MultisampledArrayTextures:
-            out = interop::WGSLLanguageFeatureName::kMultisampledArrayTextures;
-            return true;
 
-        case wgpu::WGSLLanguageFeatureName::ChromiumTestingUnimplemented:
-        case wgpu::WGSLLanguageFeatureName::ChromiumTestingUnsafeExperimental:
-        case wgpu::WGSLLanguageFeatureName::ChromiumTestingExperimental:
-        case wgpu::WGSLLanguageFeatureName::ChromiumTestingShippedWithKillswitch:
-        case wgpu::WGSLLanguageFeatureName::ChromiumTestingShipped:
             return false;
     }
     return false;

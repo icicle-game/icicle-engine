@@ -33,7 +33,6 @@
 #include <string>
 #include <vector>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
 
@@ -53,10 +52,6 @@ class GPUAdapterInfo final : public interop::GPUAdapterInfo {
     uint32_t getSubgroupMaxSize(Napi::Env) override;
     bool getIsFallbackAdapter(Napi::Env) override;
 
-    using SubgroupMatrixConfigs =
-        interop::FrozenArray<interop::Interface<interop::GPUSubgroupMatrixConfig>>;
-    SubgroupMatrixConfigs getSubgroupMatrixConfigs(Napi::Env) override;
-
   private:
     std::string vendor_;
     std::string architecture_;
@@ -65,7 +60,6 @@ class GPUAdapterInfo final : public interop::GPUAdapterInfo {
     uint32_t subgroup_min_size_;
     uint32_t subgroup_max_size_;
     bool is_fallback_adapter_;
-    std::vector<wgpu::SubgroupMatrixConfig> subgroup_matrix_configs_;
 };
 
 }  // namespace wgpu::binding

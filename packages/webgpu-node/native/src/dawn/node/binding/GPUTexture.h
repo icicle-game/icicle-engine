@@ -32,7 +32,6 @@
 
 #include <string>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
 
@@ -46,6 +45,10 @@ class GPUTexture final : public interop::GPUTexture {
     // Implicit cast operator to Dawn GPU object
     // NOLINTNEXTLINE(google-explicit-constructor)
     inline operator const wgpu::Texture&() const { return texture_; }
+
+    // Drops the handle now rather than at GC: a surface texture must be released right after
+    // present, before the surface hands out the next one.
+    void ReleaseHandle() { texture_ = nullptr; }
 
     // interop::GPUTexture interface compliance
     interop::Interface<interop::GPUTextureView> createView(

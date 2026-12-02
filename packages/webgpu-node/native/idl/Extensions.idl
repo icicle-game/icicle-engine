@@ -52,44 +52,6 @@ enum WGSLLanguageFeatureName {
     "multisampled_array_textures",
 };
 
-// ============================================================================
-// Other extensions not in their own block below.
-// ============================================================================
-
-enum GPUFeatureName {
-}
-
-// ============================================================================
-// Subgroup matrices
-// ============================================================================
-enum GPUFeatureName {
-    "chromium-experimental-subgroup-matrix",
-}
-
-enum GPUSubgroupMatrixComponentType {
-  "f32",
-  "f16",
-  "u32",
-  "i32",
-  "u8",
-  "i8",
-};
-
-interface GPUSubgroupMatrixConfig {
-  readonly attribute GPUSubgroupMatrixComponentType componentType;
-  readonly attribute GPUSubgroupMatrixComponentType resultComponentType;
-  readonly attribute unsigned long M;
-  readonly attribute unsigned long N;
-  readonly attribute unsigned long K;
-};
-
-interface GPUAdapterInfo {
-    [SameObject] readonly attribute FrozenArray<GPUSubgroupMatrixConfig> subgroupMatrixConfigs;
-};
-
-// ============================================================================
-// MultiDrawIndirect
-// ============================================================================
 enum GPUFeatureName {
     "multi-draw-indirect",
 };
@@ -102,55 +64,31 @@ interface GPURenderPassEncoder {
                                 optional GPUSize64 drawCountBufferOffset = 0);
 };
 
-// ============================================================================
-// Write timestamp
-// ============================================================================
-interface GPUCommandEncoder {
-    undefined writeTimestamp(GPUQuerySet querySet, GPUSize32 queryIndex);
+// A native window to present to: GLFW's X11 Display* and Window, or Win32 HWND, as hex strings.
+dictionary GPUNativeWindow {
+    required DOMString kind;
+    DOMString displayHandle = "";
+    required DOMString windowHandle;
 };
 
-// ============================================================================
-// Fixed-size binding arrays
-// ============================================================================
-dictionary GPUBindGroupLayoutEntry {
-    GPUSize32 bindingArraySize = 1;
+interface GPU {
+    GPUCanvasContext createCanvasContext(GPUNativeWindow window);
 };
 
-// ============================================================================
-// Resource table
-// ============================================================================
-enum GPUFeatureName {
-    "chromium-experimental-sampling-resource-table",
+interface GPUCanvasContext {
+    undefined present();
 };
 
-dictionary GPUResourceTableDescriptor : GPUObjectDescriptorBase {
-    required GPUSize32 size;
-};
-interface GPUDevice {
-    GPUResourceTable createResourceTable(GPUResourceTableDescriptor descriptor);
-};
-
-interface GPUResourceTable {
-    undefined destroy();
-
-    undefined update(GPUIndex32 slot, GPUBindingResource resource);
-    GPUIndex32 insert(GPUBindingResource resource);
-    undefined remove(GPUIndex32 slot);
-
-    readonly attribute GPUSize32Out size;
-};
-GPUResourceTable includes GPUObjectBase;
-
-dictionary GPUPipelineLayoutDescriptor {
-    bool usesResourceTable = false;
+enum GPUPresentMode {
+    "fifo",
+    "fifo-relaxed",
+    "immediate",
+    "mailbox",
 };
 
-interface GPUComputePassEncoder {
-    undefined setResourceTable(GPUResourceTable? table);
-};
-dictionary GPURenderPassDescriptor {
-    GPUResourceTable resourceTable;
-}
-dictionary GPURenderBundleEncoderDescriptor {
-    bool usesResourceTable = false;
+// A native window has no canvas to take its size from.
+dictionary GPUCanvasConfiguration {
+    GPUIntegerCoordinate width = 0;
+    GPUIntegerCoordinate height = 0;
+    GPUPresentMode presentMode = "fifo";
 };

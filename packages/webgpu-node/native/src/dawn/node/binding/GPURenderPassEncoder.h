@@ -33,7 +33,6 @@
 #include <string>
 #include <vector>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
 

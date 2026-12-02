@@ -35,6 +35,8 @@
 #include "src/dawn/node/binding/Converter.h"
 #include "src/utils/compiler.h"
 
+#include <regex>
+
 namespace wgpu::binding {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -42,8 +44,14 @@ namespace wgpu::binding {
 ////////////////////////////////////////////////////////////////////////////////
 GPUShaderModule::GPUShaderModule(const wgpu::ShaderModuleDescriptor& desc,
                                  wgpu::ShaderModule shader,
-                                 std::shared_ptr<AsyncRunner> async)
-    : shader_(std::move(shader)), async_(std::move(async)), label_(CopyLabel(desc.label)) {}
+                                 std::shared_ptr<AsyncRunner> async,
+                                 std::string error,
+                                 std::string code)
+    : shader_(std::move(shader)),
+      async_(std::move(async)),
+      label_(CopyLabel(desc.label)),
+      error_(std::move(error)),
+      code_(std::move(code)) {}
 
 interop::Promise<interop::Interface<interop::GPUCompilationInfo>>
 GPUShaderModule::getCompilationInfo(Napi::Env env) {
@@ -55,35 +63,40 @@ GPUShaderModule::getCompilationInfo(Napi::Env env) {
         uint64_t length;
         std::string message;
 
-        explicit GPUCompilationMessage(const wgpu::CompilationMessage& m)
-            : lineNum(m.lineNum), message(m.message) {
-            [[maybe_unused]] bool foundUtf16 = false;
-            for (const auto* chain = m.nextInChain; chain != nullptr; chain = chain->nextInChain) {
-                if (chain->sType == wgpu::SType::DawnCompilationMessageUtf16) {
-                    assert(!foundUtf16);
-                    foundUtf16 = true;
-                    const auto* utf16 =
-                        reinterpret_cast<const wgpu::DawnCompilationMessageUtf16*>(chain);
-                    linePos = utf16->linePos;
-                    offset = utf16->offset;
-                    length = utf16->length;
+        GPUCompilationMessage(std::string msg, const std::string& code)
+            : type(interop::GPUCompilationMessageType::kError),
+              lineNum(0),
+              linePos(0),
+              offset(0),
+              length(0),
+              message(std::move(msg)) {
+            // naga reports the place as "wgsl:<line>:<column>" (1-based, columns in characters).
+            static const std::regex kWhere("wgsl:(\\d+):(\\d+)");
+            std::smatch m;
+            if (!std::regex_search(message, m, kWhere)) {
+                return;
+            }
+            lineNum = std::stoull(m[1]);
+            linePos = std::stoull(m[2]);
+            // Offsets and positions are in UTF-16 code units, as in the browser.
+            uint64_t line = 1, col = 1, utf16 = 0;
+            for (size_t i = 0; i < code.size(); i++) {
+                unsigned char c = static_cast<unsigned char>(code[i]);
+                if ((c & 0xC0) == 0x80) {
+                    continue;
                 }
+                if (line == lineNum && col == linePos) {
+                    break;
+                }
+                if (c == '\n') {
+                    line++;
+                    col = 1;
+                } else {
+                    col++;
+                }
+                utf16 += c >= 0xF0 ? 2 : 1;
             }
-            assert(foundUtf16);
-
-            switch (m.type) {
-                case wgpu::CompilationMessageType::Error:
-                    type = interop::GPUCompilationMessageType::kError;
-                    break;
-                case wgpu::CompilationMessageType::Warning:
-                    type = interop::GPUCompilationMessageType::kWarning;
-                    break;
-                case wgpu::CompilationMessageType::Info:
-                    type = interop::GPUCompilationMessageType::kInfo;
-                    break;
-                default:
-                    UNREACHABLE("unrecognized handled compilation message type", m.type);
-            }
+            offset = utf16;
         }
 
         std::string getMessage(Napi::Env) override { return message; }
@@ -115,26 +128,15 @@ GPUShaderModule::getCompilationInfo(Napi::Env env) {
         }
     };
 
-    auto ctx = std::make_unique<AsyncContext<interop::Interface<interop::GPUCompilationInfo>>>(
-        env, PROMISE_INFO, async_);
-    auto promise = ctx->promise;
-
-    shader_.GetCompilationInfo(
-        wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx)](wgpu::CompilationInfoRequestStatus status,
-                               wgpu::CompilationInfo const* compilationInfo) {
-            auto msg_span = WGPU_SPAN(compilationInfo->message);
-            Messages messages;
-            messages.reserve(msg_span.size());
-            for (const auto& msg : msg_span) {
-                messages.push_back(
-                    interop::GPUCompilationMessage::Create<GPUCompilationMessage>(ctx->env, msg));
-            }
-
-            ctx->promise.Resolve(interop::GPUCompilationInfo::Create<GPUCompilationInfo>(
-                ctx->env, ctx->env, std::move(messages)));
-        });
-
+    // wgpu-native does not implement GetCompilationInfo: report the error kept at creation.
+    interop::Promise<interop::Interface<interop::GPUCompilationInfo>> promise(env, PROMISE_INFO);
+    Messages messages;
+    if (!error_.empty()) {
+        messages.push_back(
+            interop::GPUCompilationMessage::Create<GPUCompilationMessage>(env, error_, code_));
+    }
+    promise.Resolve(
+        interop::GPUCompilationInfo::Create<GPUCompilationInfo>(env, env, std::move(messages)));
     return promise;
 }
 

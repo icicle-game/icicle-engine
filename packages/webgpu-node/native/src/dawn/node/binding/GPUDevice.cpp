@@ -48,7 +48,6 @@
 #include "src/dawn/node/binding/GPUQueue.h"
 #include "src/dawn/node/binding/GPURenderBundleEncoder.h"
 #include "src/dawn/node/binding/GPURenderPipeline.h"
-#include "src/dawn/node/binding/GPUResourceTable.h"
 #include "src/dawn/node/binding/GPUSampler.h"
 #include "src/dawn/node/binding/GPUShaderModule.h"
 #include "src/dawn/node/binding/GPUSupportedFeatures.h"
@@ -61,22 +60,6 @@
 namespace wgpu::binding {
 
 namespace {
-
-// Returns a string representation of the WGPULoggingType
-constexpr std::string_view str(wgpu::LoggingType ty) {
-    switch (ty) {
-        case wgpu::LoggingType::Verbose:
-            return "verbose";
-        case wgpu::LoggingType::Info:
-            return "info";
-        case wgpu::LoggingType::Warning:
-            return "warning";
-        case wgpu::LoggingType::Error:
-            return "error";
-        default:
-            return "unknown";
-    }
-}
 
 // Returns a string representation of the wgpu::ErrorType
 constexpr std::string_view str(wgpu::ErrorType ty) {
@@ -196,18 +179,15 @@ GPUDevice::GPUDevice(Napi::Env env,
                      const wgpu::DeviceDescriptor& desc,
                      wgpu::Device device,
                      interop::Promise<interop::Interface<interop::GPUDeviceLostInfo>> lost_promise,
-                     std::shared_ptr<AsyncRunner> async)
+                     std::shared_ptr<AsyncRunner> async,
+                     wgpu::Adapter adapter)
     : EventTarget(env),
       env_(env),
       device_(device),
+      adapter_(std::move(adapter)),
       async_(async),
       lost_promise_(lost_promise),
       label_(CopyLabel(desc.label)) {
-    device_.SetLoggingCallback([](wgpu::LoggingType type, wgpu::StringView message) {
-        std::string_view type_str = str(type);
-        printf("%.*s:\n", static_cast<int>(type_str.size()), type_str.data());
-        chunkedWrite(message);
-    });
     {
         std::lock_guard<std::mutex> lock(s_device_to_js_map_mutex_);
         s_device_to_js_map_.insert({device_.Get(), this});
@@ -262,8 +242,20 @@ void GPUDevice::handleUncapturedError(ErrorType type, wgpu::StringView message) 
 void GPUDevice::handleUncapturedErrorCallback(const wgpu::Device& device,
                                               ErrorType type,
                                               wgpu::StringView message) {
+    // wgpu-native calls this while it holds the device's error lock, and from inside whichever
+    // call failed: dispatch to JS later, outside of any WebGPU call.
     auto gpuDevice = lookupGPUDeviceFromWGPUDevice(device.Get());
-    gpuDevice->handleUncapturedError(type, message);
+    if (!gpuDevice) {
+        return;
+    }
+    Napi::Env env = gpuDevice->env_;
+    env.Global().Get("setImmediate").As<Napi::Function>().Call(
+        {Napi::Function::New(env, [device, type, msg = std::string(std::string_view(message))](
+                                      const Napi::CallbackInfo&) {
+            if (auto* d = lookupGPUDeviceFromWGPUDevice(device.Get())) {
+                d->handleUncapturedError(type, wgpu::StringView(msg));
+            }
+        })});
 }
 
 void GPUDevice::ForceLoss(wgpu::DeviceLostReason reason, const char* message) {
@@ -271,7 +263,7 @@ void GPUDevice::ForceLoss(wgpu::DeviceLostReason reason, const char* message) {
         lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
             env_, interop::GPUDeviceLostReason::kUnknown, std::string(message)));
     }
-    device_.ForceLoss(reason, message);
+    device_.Destroy();
 }
 
 interop::Interface<interop::GPUSupportedFeatures> GPUDevice::getFeatures(Napi::Env env) {
@@ -281,8 +273,8 @@ interop::Interface<interop::GPUSupportedFeatures> GPUDevice::getFeatures(Napi::E
 }
 
 interop::Interface<interop::GPUSupportedLimits> GPUDevice::getLimits(Napi::Env env) {
-    dawn::utils::ComboLimits limits;
-    if (device_.GetLimits(limits.GetLinked()) != wgpu::Status::Success) {
+    wgpu::Limits limits;
+    if (device_.GetLimits(&limits) != wgpu::Status::Success) {
         Napi::Error::New(env, "failed to get device limits").ThrowAsJavaScriptException();
     }
 
@@ -291,7 +283,7 @@ interop::Interface<interop::GPUSupportedLimits> GPUDevice::getLimits(Napi::Env e
 
 interop::Interface<interop::GPUAdapterInfo> GPUDevice::getAdapterInfo(Napi::Env env) {
     wgpu::AdapterInfo adapterInfo = {};
-    device_.GetAdapterInfo(&adapterInfo);
+    adapter_.GetInfo(&adapterInfo);
 
     return interop::GPUAdapterInfo::Create<GPUAdapterInfo>(env, adapterInfo);
 }
@@ -426,13 +418,6 @@ interop::Interface<interop::GPUPipelineLayout> GPUDevice::createPipelineLayout(
         return {};
     }
 
-    wgpu::PipelineLayoutResourceTable resourceTable{};
-    if (descriptor.usesResourceTable) {
-        resourceTable.usesResourceTable = true;
-        resourceTable.nextInChain = desc.nextInChain;
-        desc.nextInChain = &resourceTable;
-    }
-
     return interop::GPUPipelineLayout::Create<GPUPipelineLayout>(
         env, desc, device_.CreatePipelineLayout(&desc));
 }
@@ -451,6 +436,31 @@ interop::Interface<interop::GPUBindGroup> GPUDevice::createBindGroup(
     return interop::GPUBindGroup::Create<GPUBindGroup>(env, desc, device_.CreateBindGroup(&desc));
 }
 
+namespace {
+
+// Runs `create` inside a validation error scope and returns the error message, if any.
+// wgpu-native calls the popErrorScope callback before returning.
+template <typename F>
+std::string CaptureValidationError(const wgpu::Device& device, F&& create) {
+    device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    create();
+    std::string message;
+    device.PopErrorScope(wgpu::CallbackMode::AllowSpontaneous,
+                         [&](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type,
+                             wgpu::StringView msg) {
+                             if (status == wgpu::PopErrorScopeStatus::Success &&
+                                 type != wgpu::ErrorType::NoError) {
+                                 message = std::string(std::string_view(msg));
+                                 if (message.empty()) {
+                                     message = "validation error";
+                                 }
+                             }
+                         });
+    return message;
+}
+
+}  // namespace
+
 interop::Interface<interop::GPUShaderModule> GPUDevice::createShaderModule(
     Napi::Env env,
     interop::GPUShaderModuleDescriptor descriptor) {
@@ -466,15 +476,22 @@ interop::Interface<interop::GPUShaderModule> GPUDevice::createShaderModule(
     // Special case for a source containing a \0. This should be an error instead of just truncating
     // the source.
     if (descriptor.code.find('\0') != std::string::npos) {
+        // wgpu-native has no error shader module; an empty module stands in and the error is
+        // reported through the compilation info only.
+        wgsl_desc.code = "";
         return interop::GPUShaderModule::Create<GPUShaderModule>(
-            env, sm_desc,
-            device_.CreateErrorShaderModule(&sm_desc,
-                                            "The WGSL shader contains an illegal character '\\0'"),
-            async_);
+            env, sm_desc, device_.CreateShaderModule(&sm_desc), async_,
+            "The WGSL shader contains an illegal character '\\0'", descriptor.code);
     }
 
-    return interop::GPUShaderModule::Create<GPUShaderModule>(
-        env, sm_desc, device_.CreateShaderModule(&sm_desc), async_);
+    // wgpu-native does not implement GetCompilationInfo: keep the creation error instead.
+    // shortcut: an error scope the caller opened around this call no longer sees the error.
+    wgpu::ShaderModule module;
+    std::string error =
+        CaptureValidationError(device_, [&] { module = device_.CreateShaderModule(&sm_desc); });
+    return interop::GPUShaderModule::Create<GPUShaderModule>(env, sm_desc, std::move(module),
+                                                             async_, std::move(error),
+                                                             descriptor.code);
 }
 
 interop::Interface<interop::GPUComputePipeline> GPUDevice::createComputePipeline(
@@ -515,26 +532,18 @@ GPUDevice::createComputePipelineAsync(Napi::Env env,
         return {env, interop::kUnusedPromise};
     }
 
-    auto ctx = std::make_unique<AsyncContext<interop::Interface<interop::GPUComputePipeline>>>(
-        env, PROMISE_INFO, async_);
-    auto promise = ctx->promise;
-
-    device_.CreateComputePipelineAsync(
-        &desc, wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx), label = CopyLabel(desc.label)](
-            wgpu::CreatePipelineAsyncStatus status, wgpu::ComputePipeline pipeline,
-            wgpu::StringView message) {
-            switch (status) {
-                case wgpu::CreatePipelineAsyncStatus::Success:
-                    ctx->promise.Resolve(interop::GPUComputePipeline::Create<GPUComputePipeline>(
-                        ctx->env, pipeline, label));
-                    break;
-                default:
-                    ctx->promise.Reject(createGPUPipelineError(ctx->env, status, message));
-                    break;
-            }
-        });
-
+    // wgpu-native does not implement CreateComputePipelineAsync: create synchronously.
+    interop::Promise<interop::Interface<interop::GPUComputePipeline>> promise(env, PROMISE_INFO);
+    wgpu::ComputePipeline pipeline;
+    std::string error =
+        CaptureValidationError(device_, [&] { pipeline = device_.CreateComputePipeline(&desc); });
+    if (error.empty()) {
+        promise.Resolve(interop::GPUComputePipeline::Create<GPUComputePipeline>(
+            env, pipeline, CopyLabel(desc.label)));
+    } else {
+        promise.Reject(createGPUPipelineError(env, wgpu::CreatePipelineAsyncStatus::ValidationError,
+                                              std::string_view(error)));
+    }
     return promise;
 }
 
@@ -548,26 +557,18 @@ GPUDevice::createRenderPipelineAsync(Napi::Env env,
         return {env, interop::kUnusedPromise};
     }
 
-    auto ctx = std::make_unique<AsyncContext<interop::Interface<interop::GPURenderPipeline>>>(
-        env, PROMISE_INFO, async_);
-    auto promise = ctx->promise;
-
-    device_.CreateRenderPipelineAsync(
-        &desc, wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx), label = CopyLabel(desc.label)](
-            wgpu::CreatePipelineAsyncStatus status, wgpu::RenderPipeline pipeline,
-            wgpu::StringView message) {
-            switch (status) {
-                case wgpu::CreatePipelineAsyncStatus::Success:
-                    ctx->promise.Resolve(interop::GPURenderPipeline::Create<GPURenderPipeline>(
-                        ctx->env, pipeline, label));
-                    break;
-                default:
-                    ctx->promise.Reject(createGPUPipelineError(ctx->env, status, message));
-                    break;
-            }
-        });
-
+    // wgpu-native does not implement CreateRenderPipelineAsync: create synchronously.
+    interop::Promise<interop::Interface<interop::GPURenderPipeline>> promise(env, PROMISE_INFO);
+    wgpu::RenderPipeline pipeline;
+    std::string error =
+        CaptureValidationError(device_, [&] { pipeline = device_.CreateRenderPipeline(&desc); });
+    if (error.empty()) {
+        promise.Resolve(interop::GPURenderPipeline::Create<GPURenderPipeline>(
+            env, pipeline, CopyLabel(desc.label)));
+    } else {
+        promise.Reject(createGPUPipelineError(env, wgpu::CreatePipelineAsyncStatus::ValidationError,
+                                              std::string_view(error)));
+    }
     return promise;
 }
 
@@ -598,36 +599,8 @@ interop::Interface<interop::GPURenderBundleEncoder> GPUDevice::createRenderBundl
         return {};
     }
 
-    wgpu::RenderBundleEncoderResourceTable resourceTable{};
-    if (descriptor.usesResourceTable) {
-        resourceTable.usesResourceTable = true;
-        resourceTable.nextInChain = desc.nextInChain;
-        desc.nextInChain = &resourceTable;
-    }
-
     return interop::GPURenderBundleEncoder::Create<GPURenderBundleEncoder>(
         env, desc, device_.CreateRenderBundleEncoder(&desc));
-}
-
-interop::Interface<interop::GPUResourceTable> GPUDevice::createResourceTable(
-    Napi::Env env,
-    interop::GPUResourceTableDescriptor descriptor) {
-    Converter conv(env, device_);
-
-    wgpu::ResourceTableDescriptor desc{};
-    if (!conv(desc.label, descriptor.label) || !conv(desc.size, descriptor.size)) {
-        return {};
-    }
-
-    static constexpr uint32_t kMaxResourceTableSizeInSpec = 65536;
-    if (desc.size > kMaxResourceTableSizeInSpec) {
-        Napi::RangeError::New(env, "GPUResourceTableDescriptor.size is too large.")
-            .ThrowAsJavaScriptException();
-        return {};
-    }
-
-    return interop::GPUResourceTable::Create<GPUResourceTable>(env, desc,
-                                                               device_.CreateResourceTable(&desc));
 }
 
 interop::Interface<interop::GPUQuerySet> GPUDevice::createQuerySet(

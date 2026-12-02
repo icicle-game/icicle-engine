@@ -27,6 +27,7 @@
 
 #include "src/dawn/node/binding/GPUSupportedLimits.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace wgpu::binding {
@@ -35,8 +36,9 @@ namespace wgpu::binding {
 // wgpu::bindings::GPUSupportedLimits
 ////////////////////////////////////////////////////////////////////////////////
 
-GPUSupportedLimits::GPUSupportedLimits(const dawn::utils::ComboLimits& limits) {
-    limits.UnlinkedCopyTo(&limits_);
+GPUSupportedLimits::GPUSupportedLimits(const wgpu::Limits& limits) {
+    limits_ = limits;
+    limits_.nextInChain = nullptr;
 }
 
 uint32_t GPUSupportedLimits::getMaxTextureDimension1D(Napi::Env) {
@@ -60,7 +62,9 @@ uint32_t GPUSupportedLimits::getMaxBindGroups(Napi::Env) {
 }
 
 uint32_t GPUSupportedLimits::getMaxBindGroupsPlusVertexBuffers(Napi::Env) {
-    return limits_.maxBindGroupsPlusVertexBuffers;
+    // wgpu does not implement this limit and reports "undefined".
+    return std::min(limits_.maxBindGroupsPlusVertexBuffers,
+                    limits_.maxBindGroups + limits_.maxVertexBuffers);
 }
 
 uint32_t GPUSupportedLimits::getMaxBindingsPerBindGroup(Napi::Env) {
@@ -164,19 +168,19 @@ uint32_t GPUSupportedLimits::getMaxComputeWorkgroupsPerDimension(Napi::Env) {
 }
 
 uint32_t GPUSupportedLimits::getMaxStorageBuffersInFragmentStage(Napi::Env) {
-    return limits_.maxStorageBuffersInFragmentStage;
+    return limits_.maxStorageBuffersPerShaderStage;  // the compatibility-mode limit is not reported
 }
 
 uint32_t GPUSupportedLimits::getMaxStorageTexturesInFragmentStage(Napi::Env) {
-    return limits_.maxStorageTexturesInFragmentStage;
+    return limits_.maxStorageTexturesPerShaderStage;  // the compatibility-mode limit is not reported
 }
 
 uint32_t GPUSupportedLimits::getMaxStorageBuffersInVertexStage(Napi::Env) {
-    return limits_.maxStorageBuffersInVertexStage;
+    return limits_.maxStorageBuffersPerShaderStage;  // the compatibility-mode limit is not reported
 }
 
 uint32_t GPUSupportedLimits::getMaxStorageTexturesInVertexStage(Napi::Env) {
-    return limits_.maxStorageTexturesInVertexStage;
+    return limits_.maxStorageTexturesPerShaderStage;  // the compatibility-mode limit is not reported
 }
 
 uint32_t GPUSupportedLimits::getMaxImmediateSize(Napi::Env) {

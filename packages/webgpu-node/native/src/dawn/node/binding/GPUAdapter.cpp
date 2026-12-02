@@ -34,7 +34,6 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/utils/ComboLimits.h"
 #include "src/dawn/node/binding/Converter.h"
 #include "src/dawn/node/binding/Errors.h"
 #include "src/dawn/node/binding/Flags.h"
@@ -42,7 +41,6 @@
 #include "src/dawn/node/binding/GPUDevice.h"
 #include "src/dawn/node/binding/GPUSupportedFeatures.h"
 #include "src/dawn/node/binding/GPUSupportedLimits.h"
-#include "src/dawn/node/binding/TogglesLoader.h"
 
 #define FOR_EACH_LIMIT(X)                        \
     X(maxTextureDimension1D)                     \
@@ -56,10 +54,6 @@
     X(maxDynamicStorageBuffersPerPipelineLayout) \
     X(maxSampledTexturesPerShaderStage)          \
     X(maxSamplersPerShaderStage)                 \
-    X(maxStorageBuffersInFragmentStage)          \
-    X(maxStorageTexturesInFragmentStage)         \
-    X(maxStorageBuffersInVertexStage)            \
-    X(maxStorageTexturesInVertexStage)           \
     X(maxStorageBuffersPerShaderStage)           \
     X(maxStorageTexturesPerShaderStage)          \
     X(maxUniformBuffersPerShaderStage)           \
@@ -100,8 +94,8 @@ interop::Interface<interop::GPUSupportedFeatures> GPUAdapter::getFeatures(Napi::
 }
 
 interop::Interface<interop::GPUSupportedLimits> GPUAdapter::getLimits(Napi::Env env) {
-    dawn::utils::ComboLimits limits;
-    if (adapter_.GetLimits(limits.GetLinked()) != wgpu::Status::Success) {
+    wgpu::Limits limits;
+    if (adapter_.GetLimits(&limits) != wgpu::Status::Success) {
         Napi::Error::New(env, "failed to get adapter limits").ThrowAsJavaScriptException();
     }
 
@@ -110,11 +104,6 @@ interop::Interface<interop::GPUSupportedLimits> GPUAdapter::getLimits(Napi::Env 
 
 interop::Interface<interop::GPUAdapterInfo> GPUAdapter::getInfo(Napi::Env env) {
     wgpu::AdapterInfo info = {};
-
-    wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
-    if (adapter_.HasFeature(FeatureName::ChromiumExperimentalSubgroupMatrix)) {
-        info.nextInChain = &subgroupMatrixConfigs;
-    }
 
     adapter_.GetInfo(&info);
 
@@ -130,6 +119,9 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
     std::vector<wgpu::FeatureName> requiredFeatures;
     for (auto required : descriptor.requiredFeatures) {
         wgpu::FeatureName feature;
+        if (required == interop::GPUFeatureName::kMultiDrawIndirect) {
+            continue;  // always on in wgpu
+        }
 
         // requiredFeatures is a "sequence<GPUFeatureName>" so a Javascript exception should be
         // thrown if one of the strings isn't one of the known features.
@@ -148,12 +140,13 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
         env, PROMISE_INFO, async_);
     auto promise = ctx->promise;
 
-    dawn::utils::ComboLimits limits;
+    wgpu::Limits limits;
+    bool anyLimit = false;
 #define COPY_LIMIT(LIMIT)                                                                        \
     if (descriptor.requiredLimits.count(#LIMIT)) {                                               \
         auto jsLimitVariant = descriptor.requiredLimits[#LIMIT];                                 \
         if (!std::holds_alternative<interop::UndefinedType>(jsLimitVariant)) {                   \
-            using DawnLimitType = decltype(dawn::utils::ComboLimits::LIMIT);                     \
+            using DawnLimitType = decltype(wgpu::Limits::LIMIT);                                                      \
             DawnLimitType* dawnLimit = &limits.LIMIT;                                            \
             uint64_t jsLimit = std::get<interop::GPUSize64>(jsLimitVariant);                     \
             if (jsLimit > std::numeric_limits<DawnLimitType>::max() - 1) {                       \
@@ -162,6 +155,7 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
                 return promise;                                                                  \
             }                                                                                    \
             *dawnLimit = static_cast<DawnLimitType>(jsLimit);                                    \
+            anyLimit = true;                                                                     \
         }                                                                                        \
         descriptor.requiredLimits.erase(#LIMIT);                                                 \
     }
@@ -187,7 +181,7 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
 
     desc.requiredFeatureCount = requiredFeatures.size();
     desc.requiredFeatures = requiredFeatures.data();
-    desc.requiredLimits = limits.GetLinked();
+    desc.requiredLimits = anyLimit ? &limits : nullptr;
 
     // Set the device callbacks.
     using DeviceLostContext = AsyncContext<interop::Interface<interop::GPUDeviceLostInfo>>;
@@ -220,11 +214,6 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
         device_lost_ctx);
     desc.SetUncapturedErrorCallback(GPUDevice::handleUncapturedErrorCallback);
 
-    // Propagate enabled/disabled dawn features
-    TogglesLoader togglesLoader(flags_);
-    DawnTogglesDescriptor deviceTogglesDesc = togglesLoader.GetDescriptor();
-    desc.nextInChain = &deviceTogglesDesc;
-
     std::unique_ptr<GPUDevice> gpu_device;
     adapter_.RequestDevice(
         &desc, wgpu::CallbackMode::AllowSpontaneous,
@@ -233,7 +222,7 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
             switch (status) {
                 case wgpu::RequestDeviceStatus::Success:
                     gpu_device = std::make_unique<GPUDevice>(ctx->env, desc, wgpu_device,
-                                                             device_lost_promise, async_);
+                                                             device_lost_promise, async_, adapter_);
                     if (!valid_) {
                         gpu_device->ForceLoss(wgpu::DeviceLostReason::Unknown,
                                               "Device was marked as lost due to a stale adapter.");

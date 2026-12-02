@@ -14,6 +14,8 @@ struct WindowCreateOptions {
   int height = 720;
   bool decorated = true;
   bool hidden = false;
+  // No OpenGL context: WebGPU presents to the window through a surface.
+  bool noApi = false;
 };
 
 struct NativeWindowHandle {

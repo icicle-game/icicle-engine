@@ -1,4 +1,4 @@
-// Copyright 2026 The Dawn & Tint Authors
+// Copyright 2023 The Dawn & Tint Authors
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions are met:
@@ -25,42 +25,30 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef SRC_DAWN_NODE_BINDING_GPURESOURCETABLE_H_
-#define SRC_DAWN_NODE_BINDING_GPURESOURCETABLE_H_
 
-#include <webgpu/webgpu_cpp.h>
+#ifndef WEBGPU_CPP_CHAINED_STRUCT_H_
+#define WEBGPU_CPP_CHAINED_STRUCT_H_
 
-#include <string>
+#include <cstddef>
+#include <cstdint>
 
-#include "src/dawn/node/interop/WebGPU.h"
+// This header file declares the ChainedStruct structures separately from the WebGPU
+// headers so that dependencies can directly extend structures without including the larger header
+// which exposes capabilities that may require correctly set proc tables.
+namespace wgpu {
 
-namespace wgpu::binding {
-// GPUResourceTable is an implementation of interop::GPUResourceTable that wraps a
-// wgpu::ResourceTable.
-class GPUResourceTable final : public interop::GPUResourceTable {
-  public:
-    GPUResourceTable(const wgpu::ResourceTableDescriptor& desc, wgpu::ResourceTable table);
+    enum class SType : uint32_t;
 
-    // Implicit cast operator to Dawn GPU object
-    // NOLINTNEXTLINE(google-explicit-constructor)
-    inline operator const wgpu::ResourceTable&() const { return table_; }
+    struct ChainedStruct {
+        ChainedStruct const * nextInChain = nullptr;
+        SType sType = SType(0u);
+    };
 
-    // interop::GPUResourceTable interface compliance
-    std::string getLabel(Napi::Env) override;
-    void setLabel(Napi::Env, std::string value) override;
+    struct ChainedStructOut {
+        ChainedStructOut * nextInChain = nullptr;
+        SType sType = SType(0u);
+    };
 
-    void destroy(Napi::Env) override;
-    interop::GPUSize32Out getSize(Napi::Env) override;
+}  // namespace wgpu}
 
-    void update(Napi::Env, interop::GPUIndex32 slot, interop::GPUBindingResource resource) override;
-    interop::GPUIndex32 insert(Napi::Env, interop::GPUBindingResource resource) override;
-    void remove(Napi::Env, interop::GPUIndex32 slot) override;
-
-  private:
-    wgpu::ResourceTable table_;
-    std::string label_;
-};
-
-}  // namespace wgpu::binding
-
-#endif  // SRC_DAWN_NODE_BINDING_GPURESOURCETABLE_H_
+#endif // WEBGPU_CPP_CHAINED_STRUCT_H_

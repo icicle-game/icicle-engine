@@ -33,7 +33,6 @@
 #include <memory>
 #include <string>
 
-#include "dawn/native/DawnNative.h"
 #include "src/dawn/node/binding/AsyncRunner.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
@@ -46,7 +45,9 @@ class GPUShaderModule final : public interop::GPUShaderModule {
   public:
     GPUShaderModule(const wgpu::ShaderModuleDescriptor& desc,
                     wgpu::ShaderModule shader,
-                    std::shared_ptr<AsyncRunner> async);
+                    std::shared_ptr<AsyncRunner> async,
+                    std::string error,
+                    std::string code);
 
     // Implicit cast operator to Dawn GPU object
     // NOLINTNEXTLINE(google-explicit-constructor)
@@ -62,6 +63,8 @@ class GPUShaderModule final : public interop::GPUShaderModule {
     wgpu::ShaderModule shader_;
     std::shared_ptr<AsyncRunner> async_;
     std::string label_;
+    std::string error_;  // the validation error at creation, empty when the module is valid
+    std::string code_;
 };
 
 }  // namespace wgpu::binding

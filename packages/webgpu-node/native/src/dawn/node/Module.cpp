@@ -31,17 +31,8 @@
 #include <utility>
 #include <vector>
 
-#include "dawn/dawn_proc.h"
 #include "src/dawn/node/binding/Flags.h"
 #include "src/dawn/node/binding/GPU.h"
-
-#ifdef DAWN_EMIT_COVERAGE
-extern "C" {
-void __llvm_profile_reset_counters(void);
-void __llvm_profile_set_filename(const char*);
-int __llvm_profile_write_file(void);
-}
-#endif  // DAWN_EMIT_COVERAGE
 
 namespace {
 
@@ -71,55 +62,17 @@ Napi::Value CreateGPU(const Napi::CallbackInfo& info) {
     return wgpu::interop::GPU::Create<wgpu::binding::GPU>(env, std::move(flags));
 }
 
-#ifdef DAWN_EMIT_COVERAGE
-struct Coverage {
-    Coverage() : output_path_{GetOutputPath()} {
-        __llvm_profile_set_filename(output_path_.string().c_str());
-    }
-    ~Coverage() { std::filesystem::remove(output_path_); }
-
-    static void Begin(const Napi::CallbackInfo& info) {
-        auto* coverage = static_cast<Coverage*>(info.Data());
-        std::filesystem::remove(coverage->output_path_);
-        __llvm_profile_reset_counters();
-    }
-
-    static Napi::Value End(const Napi::CallbackInfo& info) {
-        __llvm_profile_write_file();
-        auto* coverage = static_cast<Coverage*>(info.Data());
-        return Napi::String::New(info.Env(), coverage->output_path_.string().c_str());
-    }
-
-  private:
-    static std::filesystem::path GetOutputPath() { return std::tmpnam(nullptr); }
-
-    std::filesystem::path output_path_;
-};
-#endif  // DAWN_EMIT_COVERAGE
-
 }  // namespace
 
 // Initialize() initializes the Dawn node module, registering all the WebGPU
 // types into the global object, and adding the 'create' function on the exported
 // object.
 NAPI_MODULE_EXPORT Napi::Object Initialize(Napi::Env env, Napi::Object exports) {
-    // Set all the Dawn procedure function pointers.
-    dawnProcSetProcs(&dawn::native::GetProcs());
-
     // Register all the interop types
     exports.Set(Napi::String::New(env, "globals"), wgpu::interop::Initialize(env));
 
     // Export function that creates and returns the wgpu::interop::GPU interface
     exports.Set(Napi::String::New(env, "create"), Napi::Function::New<CreateGPU>(env));
-
-#ifdef DAWN_EMIT_COVERAGE
-    Coverage* coverage = new Coverage();
-    auto coverage_provider = Napi::Object::New(env);
-    coverage_provider.Set("begin", Napi::Function::New(env, &Coverage::Begin, nullptr, coverage));
-    coverage_provider.Set("end", Napi::Function::New(env, &Coverage::End, nullptr, coverage));
-    coverage_provider.AddFinalizer([](const Napi::Env&, Coverage* c) { delete c; }, coverage);
-    exports.Set(Napi::String::New(env, "coverage"), coverage_provider);
-#endif  // DAWN_EMIT_COVERAGE
 
     return exports;
 }

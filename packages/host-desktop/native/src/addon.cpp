@@ -318,6 +318,7 @@ napi_value fnCreateWindow(napi_env env, napi_callback_info info) {
       opts.height = readIntProp(env, args[0], "height", opts.height);
       opts.decorated = readBoolProp(env, args[0], "decorated", opts.decorated);
       opts.hidden = readBoolProp(env, args[0], "hidden", opts.hidden);
+      opts.noApi = readBoolProp(env, args[0], "noApi", opts.noApi);
     }
   }
 
