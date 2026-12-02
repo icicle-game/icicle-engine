@@ -709,7 +709,8 @@ bool Converter::Convert(interop::GPUTextureFormat& out, wgpu::TextureFormat in) 
 }
 
 bool Converter::Convert(wgpu::TextureUsage& out, const interop::GPUTextureUsageFlags& in) {
-    out = static_cast<wgpu::TextureUsage>(in.value);
+    // TRANSIENT_ATTACHMENT is only a hint and wgpu-native aborts on usage bits it does not know.
+    out = static_cast<wgpu::TextureUsage>(in.value & ~uint32_t(WGPUTextureUsage_TransientAttachment));
     return true;
 }
 

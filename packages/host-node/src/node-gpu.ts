@@ -1,7 +1,5 @@
-import { createRequire } from "node:module";
 import { IcicleError } from "@icicle-engine/core";
-
-const require = createRequire(import.meta.url);
+import { loadWebGpu } from "@icicle-engine/webgpu-node";
 
 export interface NodeGpuOptions {
   /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` lets Dawn pick the physical GPU. */
@@ -28,20 +26,16 @@ export function createNodeGpu({ adapter, unsafeApis = false }: NodeGpuOptions): 
   if (existing) return existing;
   // Loaded here rather than imported, so a missing Vulkan loader or a foreign platform is an error
   // of the run that needs a GPU instead of a crash of every importer.
-  let webgpu: typeof import("webgpu");
+  let webgpu: ReturnType<typeof loadWebGpu>;
   try {
-    webgpu = require("webgpu");
+    webgpu = loadWebGpu();
   } catch (e) {
-    throw new IcicleError("icicle.gpu", `Dawn failed to load: ${(e as Error).message}`);
+    throw new IcicleError("icicle.gpu", `wgpu-native failed to load: ${(e as Error).message}`);
   }
   // Host-agnostic GPU code reads these constants as globals, exactly as in a browser.
   Object.assign(globalThis, webgpu.globals);
-  const gpu = webgpu.create([
-    // Pass timing needs whole-nanosecond timestamps; Dawn in Node runs no web content, so coarse timers protect nothing.
-    "disable-dawn-features=timestamp_quantization",
-    ...(adapter === "software" ? ["adapter=llvmpipe"] : []),
-    ...(unsafeApis ? ["enable-dawn-features=allow_unsafe_apis"] : []),
-  ]);
+  // shortcut: unsafeApis has no meaning on wgpu-native (no sampling resource table, so no T2).
+  const gpu = webgpu.create(adapter === "software" ? ["adapter=llvmpipe"] : []);
   gpus.set(key, gpu);
   return gpu;
 }

@@ -724,6 +724,9 @@ importers:
       '@icicle-engine/node-io':
         specifier: workspace:^
         version: link:../node-io
+      '@icicle-engine/webgpu-node':
+        specifier: workspace:^
+        version: link:../webgpu-node
       webgpu:
         specifier: 'catalog:'
         version: 0.6.2
@@ -911,6 +914,15 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
+
+  packages/webgpu-node:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      '@webgpu/types':
+        specifier: 'catalog:'
+        version: 0.1.74
 
 packages:
 
