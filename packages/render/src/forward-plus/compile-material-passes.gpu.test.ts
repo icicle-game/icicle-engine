@@ -48,7 +48,7 @@ test("every Shading Model compiles in every Material Pass, Render State and swit
   ]);
 
   expect(results.filter((r) => r.status !== "ready")).toEqual([]);
-  expect(new Set(results.map((r) => r.tier))).toEqual(new Set(["T0", "T1"]));
+  expect(new Set(results.map((r) => r.tier))).toEqual(new Set(["T0", "T1", "T2"]));
   const t0 = results.filter((r) => r.tier === "T0").map((r) => r.drawBucket);
   expect(t0).toEqual(
     expect.arrayContaining([
