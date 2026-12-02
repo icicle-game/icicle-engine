@@ -9,7 +9,7 @@ const { values: o, positionals } = parseArgs({
 });
 const root = new URL("../../", import.meta.url).pathname;
 const m = require(process.env.ADDON ?? `${root}webgpu-node/native/build/icicle-webgpu.node`);
-const desk = require(`${root}host-desktop/native/build/icicle-desktop.node`);
+const desk = require(process.env.DESKTOP_ADDON ?? `${root}host-desktop/native/build/icicle-desktop.node`);
 Object.assign(globalThis, m.globals);
 const gpu = m.create([]);
 const adapter = await gpu.requestAdapter({ forceFallbackAdapter: positionals[0] === "fallback" });
