@@ -51,6 +51,7 @@
         "examples/*/src/**",
         "!packages/host-*/**",
         "!packages/node-io/**",
+        "!packages/webgpu-node/**",
         "!packages/cli/**",
         "!packages/mcp/**",
         "!packages/vite/**",

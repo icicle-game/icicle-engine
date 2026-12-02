@@ -17,7 +17,16 @@ execFileSync("cargo", ["build", "--release"], {
 });
 execFileSync(
   "cmake",
-  ["-S", nativeDir, "-B", buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", `-DWGPU_NATIVE_DIR=${wgpuDir}`],
+  [
+    "-S",
+    nativeDir,
+    "-B",
+    buildDir,
+    "-G",
+    "Ninja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    `-DWGPU_NATIVE_DIR=${wgpuDir}`,
+  ],
   { stdio: "inherit" },
 );
 execFileSync("cmake", ["--build", buildDir], { stdio: "inherit" });
