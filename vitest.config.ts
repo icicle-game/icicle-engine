@@ -107,7 +107,13 @@ const config: ViteUserConfig = defineConfig({
           // A native Dawn crash takes down one child process, not the runner.
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
-          setupFiles: ["test/setup/temp-dir.ts", "test/setup/gpu-node.ts"],
+          globalSetup: ["test/setup/naga.ts"],
+          // Before temp-dir.ts, whose afterAll then still runs when the naga check fails.
+          setupFiles: [
+            "test/setup/gpu-node.ts",
+            "test/setup/naga-shaders.ts",
+            "test/setup/temp-dir.ts",
+          ],
           // The first requestAdapter on a cold CI runner spends seconds initializing lavapipe.
           testTimeout: 30_000,
         },
