@@ -2980,6 +2980,7 @@ public:
   virtual std::optional<GPUCanvasConfiguration> getConfiguration(Napi::Env) = 0;
   virtual Interface<GPUTexture> getCurrentTexture(Napi::Env) = 0;
   virtual void present(Napi::Env) = 0;
+  virtual void destroy(Napi::Env) = 0;
   virtual std::variant<Interface<HTMLCanvasElement>, Interface<OffscreenCanvas>> getCanvas(Napi::Env) = 0;
 };
 

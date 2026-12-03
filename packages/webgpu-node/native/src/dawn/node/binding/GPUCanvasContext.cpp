@@ -3,6 +3,8 @@
 #include "src/dawn/node/binding/GPUCanvasContext.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <string>
 #include <utility>
 
@@ -19,8 +21,20 @@ namespace wgpu::binding {
 
 namespace {
 
-uint64_t ParseHandle(const std::string& hex) {
-    return hex.empty() ? 0 : std::stoull(hex, nullptr, 16);
+bool ParseHandle(const std::string& hex, uint64_t* out) {
+    if (hex.empty()) {
+        *out = 0;
+        return false;
+    }
+    char* end = nullptr;
+    errno = 0;
+    unsigned long long val = std::strtoull(hex.c_str(), &end, 16);
+    if (errno != 0 || end != hex.c_str() + hex.size() || val == 0) {
+        *out = 0;
+        return false;
+    }
+    *out = static_cast<uint64_t>(val);
+    return true;
 }
 
 wgpu::PresentMode ToPresentMode(interop::GPUPresentMode mode) {
@@ -49,30 +63,59 @@ interop::Interface<interop::GPUCanvasContext> GPUCanvasContext::FromNativeWindow
     const interop::GPUNativeWindow& window) {
     wgpu::SurfaceDescriptor desc;
 #if defined(_WIN32)
+    uint64_t hwnd = 0;
+    if (window.kind != "win32" || !ParseHandle(window.windowHandle, &hwnd)) {
+        Napi::Error::New(env, "createCanvasContext: expected a win32 window with a non-zero hex handle")
+            .ThrowAsJavaScriptException();
+        return {};
+    }
     wgpu::SurfaceSourceWindowsHWND source;
     source.hinstance = GetModuleHandleW(nullptr);
-    source.hwnd = reinterpret_cast<void*>(ParseHandle(window.windowHandle));
-    if (window.kind != "win32") {
-        Napi::Error::New(env, "createCanvasContext: expected a win32 window").ThrowAsJavaScriptException();
-        return {};
-    }
+    source.hwnd = reinterpret_cast<void*>(hwnd);
 #else
-    wgpu::SurfaceSourceXlibWindow source;
-    source.display = reinterpret_cast<void*>(ParseHandle(window.displayHandle));
-    source.window = ParseHandle(window.windowHandle);
-    if (window.kind != "x11" || !source.display) {
-        Napi::Error::New(env, "createCanvasContext: expected an x11 window").ThrowAsJavaScriptException();
+    uint64_t display = 0;
+    uint64_t xwindow = 0;
+    if (window.kind != "x11" || !ParseHandle(window.displayHandle, &display) ||
+        !ParseHandle(window.windowHandle, &xwindow)) {
+        Napi::Error::New(env, "createCanvasContext: expected an x11 window with non-zero hex handles")
+            .ThrowAsJavaScriptException();
         return {};
     }
+    wgpu::SurfaceSourceXlibWindow source;
+    source.display = reinterpret_cast<void*>(display);
+    source.window = xwindow;
 #endif
     desc.nextInChain = &source;
     wgpu::Surface surface = instance.CreateSurface(&desc);
+    if (!surface) {
+        Napi::Error::New(env, "createCanvasContext: failed to create Vulkan surface")
+            .ThrowAsJavaScriptException();
+        return {};
+    }
     return interop::GPUCanvasContext::Create<GPUCanvasContext>(env, std::move(surface));
 }
 
 GPUCanvasContext::GPUCanvasContext(wgpu::Surface surface) : surface_(std::move(surface)) {}
 
+GPUCanvasContext::~GPUCanvasContext() {
+    if (current_handle_) {
+        *current_handle_ = nullptr;
+        current_handle_.reset();
+    }
+    if (device_ && surface_) {
+        surface_.Unconfigure();
+    }
+    config_ = {};
+    view_formats_.clear();
+    device_ = nullptr;
+    surface_ = nullptr;
+}
+
 void GPUCanvasContext::configure(Napi::Env env, interop::GPUCanvasConfiguration configuration) {
+    if (!surface_) {
+        Napi::Error::New(env, "configure: surface has been destroyed").ThrowAsJavaScriptException();
+        return;
+    }
     Converter conv(env);
     auto* device = configuration.device.As<GPUDevice>();
     wgpu::TextureFormat format;
@@ -95,7 +138,11 @@ void GPUCanvasContext::configure(Napi::Env env, interop::GPUCanvasConfiguration 
     }
 
     wgpu::SurfaceCapabilities caps{};
-    surface_.GetCapabilities(device->Adapter(), &caps);
+    if (surface_.GetCapabilities(device->Adapter(), &caps) != wgpu::Status::Success) {
+        Napi::Error::New(env, "configure: failed to query surface capabilities")
+            .ThrowAsJavaScriptException();
+        return;
+    }
 
     wgpu::PresentMode requestedMode = ToPresentMode(configuration.presentMode);
     wgpu::PresentMode presentMode = wgpu::PresentMode::Fifo;
@@ -138,8 +185,11 @@ void GPUCanvasContext::configure(Napi::Env env, interop::GPUCanvasConfiguration 
 }
 
 void GPUCanvasContext::ReleaseCurrent() {
+    if (current_handle_) {
+        *current_handle_ = nullptr;
+        current_handle_.reset();
+    }
     if (!current_.IsEmpty()) {
-        interop::Interface<interop::GPUTexture>(current_.Value()).As<GPUTexture>()->ReleaseHandle();
         current_.Reset();
     }
 }
@@ -147,8 +197,17 @@ void GPUCanvasContext::ReleaseCurrent() {
 void GPUCanvasContext::unconfigure(Napi::Env) {
     ReleaseCurrent();
     needs_reconfigure_ = false;
+    if (device_ && surface_) {
+        surface_.Unconfigure();
+    }
+    config_ = {};
+    view_formats_.clear();
     device_ = nullptr;
-    surface_.Unconfigure();
+}
+
+void GPUCanvasContext::destroy(Napi::Env env) {
+    unconfigure(env);
+    surface_ = nullptr;
 }
 
 // shortcut: the configuration is not kept as JS objects, so this reports none; keep a persistent
@@ -158,6 +217,11 @@ std::optional<interop::GPUCanvasConfiguration> GPUCanvasContext::getConfiguratio
 }
 
 interop::Interface<interop::GPUTexture> GPUCanvasContext::getCurrentTexture(Napi::Env env) {
+    if (!surface_) {
+        Napi::Error::New(env, "getCurrentTexture: surface has been destroyed")
+            .ThrowAsJavaScriptException();
+        return {};
+    }
     if (!current_.IsEmpty()) {
         return interop::Interface<interop::GPUTexture>(current_.Value());
     }
@@ -181,9 +245,14 @@ interop::Interface<interop::GPUTexture> GPUCanvasContext::getCurrentTexture(Napi
         }
         // Outdated or lost: configure again with the same size and retry once.
         st.texture = nullptr;
-        surface_.Configure(&config_);
+        if (attempt == 0) {
+            surface_.Configure(&config_);
+        }
     }
-    if (!st.texture) {
+    if (!st.texture ||
+        (st.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
+         st.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal)) {
+        st.texture = nullptr;
         Napi::Error::New(env, "getCurrentTexture: the surface has no texture").ThrowAsJavaScriptException();
         return {};
     }
@@ -191,7 +260,8 @@ interop::Interface<interop::GPUTexture> GPUCanvasContext::getCurrentTexture(Napi
     desc.size = {config_.width, config_.height, 1};
     desc.format = config_.format;
     desc.usage = config_.usage;
-    auto texture = interop::GPUTexture::Create<GPUTexture>(env, device_, desc, std::move(st.texture));
+    current_handle_ = std::make_shared<wgpu::Texture>(std::move(st.texture));
+    auto texture = interop::GPUTexture::Create<GPUTexture>(env, device_, desc, current_handle_);
     current_ = Napi::Persistent(static_cast<Napi::Object>(texture));
     return texture;
 }
@@ -204,7 +274,7 @@ GPUCanvasContext::getCanvas(Napi::Env env) {
 }
 
 void GPUCanvasContext::present(Napi::Env) {
-    if (current_.IsEmpty()) {
+    if (!surface_ || current_.IsEmpty()) {
         return;
     }
     surface_.Present();

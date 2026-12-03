@@ -52,7 +52,7 @@ GPUBuffer::GPUBuffer(wgpu::Buffer buffer,
       device_state_(std::move(device_state)),
       mapped_(desc.mappedAtCreation),
       label_(CopyLabel(desc.label)) {
-    if (device_state_) {
+    if (device_state_ && !device_state_->destroyed) {
         device_state_->buffers.insert(this);
     }
 }
@@ -62,6 +62,12 @@ GPUBuffer::~GPUBuffer() {
     if (device_state_) {
         device_state_->buffers.erase(this);
     }
+    if (pending_map_) {
+        pending_map_->Discard();
+        pending_map_.reset();
+    }
+    AsyncRunner::ScopedFinalizer guard(*async_);
+    buffer_ = nullptr;
 }
 
 void GPUBuffer::OnDeviceLost(Napi::Env env) {
@@ -79,6 +85,12 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
         return {env, interop::kUnusedPromise};
     }
 
+    if (mode != wgpu::MapMode::Read && mode != wgpu::MapMode::Write) {
+        auto promise = interop::Promise<void>(env, PROMISE_INFO);
+        promise.Reject(Errors::OperationError(env, "Invalid map mode."));
+        return promise;
+    }
+
     // Early rejection when there is already a mapping pending.
     if (pending_map_) {
         auto promise = interop::Promise<void>(env, PROMISE_INFO);
@@ -92,7 +104,9 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
         return promise;
     }
 
-    uint64_t rangeSize = size.has_value() ? size.value().value : (desc_.size - offset);
+    uint64_t off = offset;
+    uint64_t rangeSize = size.has_value() ? size.value().value
+                                          : (off <= desc_.size ? desc_.size - off : 0);
 
     auto ctx = std::make_unique<AsyncContext<void>>(env, PROMISE_INFO, async_);
     pending_map_.emplace(ctx->promise);
@@ -105,16 +119,20 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
     // Hold the AsyncContext in a movable slot so it is destroyed (calling AsyncRunner::End) as
     // soon as settle runs, rather than waiting for V8 to GC a deferred setImmediate closure.
     auto ctx_slot = std::make_shared<std::unique_ptr<AsyncContext<void>>>(std::move(ctx));
-    auto settle = [ctx_slot, alive, device_state, this, offset = uint64_t{offset},
+    auto settle = [ctx_slot, alive, async, device_state, this, offset = off,
                    rangeSize](wgpu::MapAsyncStatus status) {
         auto local_ctx = std::move(*ctx_slot);
         if (!local_ctx) {
             return;
         }
+        if (!async->CanCallJS()) {
+            local_ctx->promise.Discard();
+            return;
+        }
+        Napi::HandleScope scope(local_ctx->env);
         // The promise may already have been rejected with an AbortError if there was an early
         // destroy() or early unmap().
         if (local_ctx->promise.GetState() != interop::PromiseState::Pending) {
-            assert(local_ctx->promise.GetState() == interop::PromiseState::Rejected);
             return;
         }
         if (!*alive || (device_state && device_state->destroyed)) {
@@ -138,7 +156,6 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
                 break;
             case wgpu::MapAsyncStatus::CallbackCancelled:
             case wgpu::MapAsyncStatus::Aborted:
-                assert(status != wgpu::MapAsyncStatus::CallbackCancelled);
                 async_->Reject(local_ctx->env, local_ctx->promise,
                                Errors::AbortError(local_ctx->env));
                 break;
@@ -150,15 +167,23 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
 
         // This captured promise is the currently pending mapping, reset it so we can start new
         // mappings.
-        assert(*pending_map_ == local_ctx->promise);
-        pending_map_.reset();
+        if (pending_map_ && *pending_map_ == local_ctx->promise) {
+            pending_map_.reset();
+        }
     };
 
     buffer_.MapAsync(
-        mode, dawn::checked_cast<size_t>(uint64_t{offset}), dawn::checked_cast<size_t>(rangeSize),
+        mode, dawn::checked_cast<size_t>(off), dawn::checked_cast<size_t>(rangeSize),
         wgpu::CallbackMode::AllowProcessEvents,
         [settle = std::move(settle), ctx_slot, async, env](wgpu::MapAsyncStatus status,
                                                            wgpu::StringView) {
+            if (!async->CanCallJS()) {
+                if (*ctx_slot) {
+                    (*ctx_slot)->promise.Discard();
+                    ctx_slot->reset();
+                }
+                return;
+            }
             if (!*ctx_slot || (*ctx_slot)->promise.GetState() != interop::PromiseState::Pending) {
                 ctx_slot->reset();
                 return;
@@ -178,7 +203,7 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
 interop::ArrayBuffer GPUBuffer::getMappedRange(Napi::Env env,
                                                interop::GPUSize64 offset,
                                                std::optional<interop::GPUSize64> size) {
-    uint64_t s = size.has_value() ? size.value().value : (desc_.size - offset);
+    uint64_t s = size.has_value() ? size.value().value : (offset <= desc_.size ? desc_.size - offset : 0);
 
     uint64_t start = offset;
     uint64_t end = offset + s;

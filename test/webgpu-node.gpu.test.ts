@@ -1,0 +1,128 @@
+import type { NativeGpu } from "@icicle-engine/host-node";
+import { describe, expect, test } from "vitest";
+
+const gpu = navigator.gpu as NativeGpu;
+
+describe("webgpu-node bindings", () => {
+  test("accepts per-stage storage limits advertised by adapter.limits", async () => {
+    const adapter = await gpu.requestAdapter();
+    expect(adapter).not.toBeNull();
+    if (!adapter) return;
+    const device = await adapter.requestDevice({
+      requiredLimits: {
+        maxStorageBuffersInVertexStage: adapter.limits.maxStorageBuffersInVertexStage,
+        maxStorageTexturesInVertexStage: adapter.limits.maxStorageTexturesInVertexStage,
+        maxStorageBuffersInFragmentStage: adapter.limits.maxStorageBuffersInFragmentStage,
+        maxStorageTexturesInFragmentStage: adapter.limits.maxStorageTexturesInFragmentStage,
+      },
+    });
+    expect(device.limits.maxStorageBuffersInVertexStage).toBeGreaterThan(0);
+    device.destroy();
+  });
+
+  test("handles internal error scope and textureBindingViewDimension without aborting", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    const device = await adapter.requestDevice();
+    try {
+      device.pushErrorScope("internal");
+      expect(await device.popErrorScope()).toBeNull();
+
+      const texture = device.createTexture({
+        size: [4, 4],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      expect(texture.textureBindingViewDimension).toBeUndefined();
+      texture.destroy();
+    } finally {
+      device.destroy();
+    }
+  });
+
+  test("rejects invalid mapAsync mode instead of aborting", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    const device = await adapter.requestDevice();
+    try {
+      const buffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      await expect(buffer.mapAsync(0)).rejects.toMatchObject({ name: "OperationError" });
+      await expect(buffer.mapAsync(GPUMapMode.READ | GPUMapMode.WRITE)).rejects.toMatchObject({
+        name: "OperationError",
+      });
+      buffer.destroy();
+    } finally {
+      device.destroy();
+    }
+  });
+
+  test("rejects malformed native window handles with a JS error", () => {
+    expect(() =>
+      gpu.createCanvasContext({ kind: "x11", displayHandle: "not-hex", windowHandle: "1" }),
+    ).toThrow();
+    expect(() =>
+      gpu.createCanvasContext({ kind: "x11", displayHandle: "0", windowHandle: "0" }),
+    ).toThrow();
+    expect(() =>
+      gpu.createCanvasContext({ kind: "wayland", displayHandle: "1", windowHandle: "1" }),
+    ).toThrow();
+  });
+
+  test("recovers from failed requestDevice and aborts pending buffer maps on device.destroy", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    await expect(
+      adapter.requestDevice({ requiredLimits: { maxBindGroups: 999_999 } }),
+    ).rejects.toThrow();
+
+    const device = await adapter.requestDevice();
+    const buffers = [0, 1, 2].map(() =>
+      device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      }),
+    );
+    const encoder = device.createCommandEncoder();
+    device.queue.submit([encoder.finish()]);
+    const maps = buffers.map((b) => b.mapAsync(GPUMapMode.READ));
+    device.destroy();
+    for (const p of maps) {
+      await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    }
+    await expect(device.queue.onSubmittedWorkDone()).resolves.toBeUndefined();
+    const lost = await device.lost;
+    expect(lost.reason).toBe("destroyed");
+  });
+
+  test("dispatches uncapturederror without deadlocking on error sink", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    const device = await adapter.requestDevice();
+    try {
+      const seen = new Promise<string>((resolve) => {
+        device.addEventListener("uncapturederror", (ev) => {
+          ev.preventDefault();
+          const error = (ev as unknown as { error: GPUError }).error;
+          // Re-entering error scope inside the listener verifies error_sink lock was released.
+          device.pushErrorScope("validation");
+          void device.popErrorScope();
+          resolve(error.message);
+        });
+      });
+      // Trigger an uncaptured validation error by creating a buffer with invalid usage (0).
+      device.createBuffer({ size: 16, usage: 0 });
+      const message = await Promise.race([
+        seen,
+        new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error("uncapturederror timed out")), 3000),
+        ),
+      ]);
+      expect(message.length).toBeGreaterThan(0);
+    } finally {
+      device.destroy();
+    }
+  });
+});

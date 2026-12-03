@@ -41,7 +41,7 @@ namespace wgpu::binding {
 // GPU is an implementation of interop::GPU that wraps a dawn::native::Instance.
 class GPU final : public interop::GPU {
   public:
-    explicit GPU(Flags flags);
+    GPU(Napi::Env env, Flags flags);
 
     // interop::GPU interface compliance
     interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> requestAdapter(

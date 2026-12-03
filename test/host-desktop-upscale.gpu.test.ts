@@ -101,10 +101,11 @@ test("the desktop App Host drives RenderPlugins with upscaling enabled, dispatch
       sharpness: 0.2,
     });
     // The Driver passes frames without a Step while the GPU is behind.
-    for (let i = 0; desktop.window.presentation.presentedFrames < 6; i++) {
+    for (let i = 0; i < 300 && desktop.window.presentation.presentedFrames < 6; i++) {
       desktop.frame((i * 1000) / 60);
       await new Promise((r) => setTimeout(r, 10));
     }
+    expect(desktop.window.presentation.mode).toBe("headless");
     await client.call("render.ready", {});
 
     const snap = await client.call("render.graph_snapshot", {});

@@ -19,6 +19,7 @@ export interface NativeCanvasContext extends GPUCanvasContext {
     },
   ): undefined;
   present(): undefined;
+  destroy(): undefined;
 }
 
 export interface NativeGpu extends GPU {

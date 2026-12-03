@@ -44,6 +44,18 @@ test("a packaged Project renders, without the repository, an installed Node or t
     createRequire(join(outputDir, "project", from))("core/package.json").version;
   expect(version("src/game.ts")).toBe("1.0.0");
   expect(version("node_modules/pad/package.json")).toBe("2.0.0");
+  const webgpuNative = join(outputDir, "engine", "packages", "webgpu-node", "native");
+  expect((await readdir(webgpuNative)).filter((f) => f.startsWith("LICENSE")).sort()).toEqual([
+    "LICENSE.dawn",
+    "LICENSE.node-addon-api",
+    "LICENSE.webgpu-idl",
+    "LICENSE.wgpu-native-APACHE",
+    "LICENSE.wgpu-native-MIT",
+  ]);
+  const expectedLib = process.platform === "win32" ? "wgpu_native.dll" : "libwgpu_native.so";
+  expect((await readdir(join(webgpuNative, "build"))).sort()).toEqual(
+    ["icicle-webgpu.node", expectedLib].sort(),
+  );
 
   const moved = join(dir, "elsewhere");
   await rename(outputDir, moved);

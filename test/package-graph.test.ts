@@ -137,7 +137,12 @@ test("node-io has no third-party runtime dependencies", () => {
   expect(nodeIo?.runtime.filter((d) => !d.startsWith(scope))).toEqual([]);
 });
 
-test("no workspace package depends on legacy Electron, SolidJS, or DOM docking libraries", () => {
+test("webgpu-node has no runtime dependencies", () => {
+  const webgpuNode = packages.find((p) => p.dir === "webgpu-node");
+  expect(webgpuNode?.runtime).toEqual([]);
+});
+
+test("no workspace package depends on legacy Electron, SolidJS, DOM docking, or npm webgpu libraries", () => {
   const retired = new Set([
     "solid-js",
     "@solidjs/web",
@@ -145,12 +150,23 @@ test("no workspace package depends on legacy Electron, SolidJS, or DOM docking l
     "@solidjs/vite-plugin",
     "electron",
     "dockview-core",
+    "webgpu",
   ]);
-  const problems = [...packages, ...examples].flatMap((w) =>
-    [...w.runtime, ...w.dev]
+  const rootPkg = readJson(resolve(root, "package.json"));
+  const rootDeps = [
+    ...Object.keys((rootPkg.dependencies as Record<string, string> | undefined) ?? {}),
+    ...Object.keys((rootPkg.devDependencies as Record<string, string> | undefined) ?? {}),
+  ];
+  const problems = [
+    ...rootDeps
       .filter((dep) => retired.has(dep))
-      .map((dep) => `${w.kind}/${w.dir} depends on retired package ${dep}`),
-  );
+      .map((dep) => `root depends on retired package ${dep}`),
+    ...[...packages, ...examples].flatMap((w) =>
+      [...w.runtime, ...w.dev]
+        .filter((dep) => retired.has(dep))
+        .map((dep) => `${w.kind}/${w.dir} depends on retired package ${dep}`),
+    ),
+  ];
   expect(problems).toEqual([]);
 });
 

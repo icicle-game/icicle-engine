@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { fakeAddon, pointer } from "./fake-addon.fixture.ts";
 import { createNativeWindow } from "./native-window.ts";
@@ -141,8 +142,8 @@ test("a surface-backed window wraps GPUCanvasContext: configures mailbox/opaque,
       width: number;
       height: number;
       format: string;
-      alphaMode?: string;
-      presentMode?: string;
+      alphaMode?: Optional<string>;
+      presentMode?: Optional<string>;
     }) {
       log.push(
         `configure ${cfg.width}x${cfg.height} ${cfg.format} ${cfg.alphaMode ?? ""} ${cfg.presentMode ?? ""}`,
@@ -152,6 +153,9 @@ test("a surface-backed window wraps GPUCanvasContext: configures mailbox/opaque,
     },
     unconfigure() {
       log.push("unconfigure");
+    },
+    destroy() {
+      log.push("destroySurface");
     },
     getCurrentTexture() {
       log.push("getCurrentTexture");
@@ -212,12 +216,13 @@ test("a surface-backed window wraps GPUCanvasContext: configures mailbox/opaque,
   window.target.present?.();
   expect(window.presentation.presentedFrames).toBe(2);
 
+  // Restore to the exact same 800x600 size it had before minimizing: must still reconfigure.
   resized.push({
     window: "main",
-    width: 800,
-    height: 600,
-    pixelWidth: 1600,
-    pixelHeight: 1200,
+    width: 400,
+    height: 300,
+    pixelWidth: 800,
+    pixelHeight: 600,
     scaleFactor: 2,
   });
   window.input.drain();
@@ -234,10 +239,99 @@ test("a surface-backed window wraps GPUCanvasContext: configures mailbox/opaque,
     "configure 800x600 bgra8unorm opaque mailbox",
     "getCurrentTexture",
     "present",
-    "configure 1600x1200 bgra8unorm opaque mailbox",
+    "unconfigure",
+    "configure 800x600 bgra8unorm opaque mailbox",
     "getCurrentTexture",
     "present",
     "unconfigure",
+    "destroySurface",
+    "destroyWindow main",
+  ]);
+});
+
+test("createNativeWindow cleans up GLFW window on createSurface error, disposes replaced surface, and retries live resize", () => {
+  const log: string[] = [];
+  let metrics = { width: 400, height: 300, pixelWidth: 800, pixelHeight: 600, scaleFactor: 2 };
+  const addon = fakeAddon({
+    createWindow: () => ({
+      id: "main",
+      windowId: 1,
+      ...metrics,
+      nativeHandle: {
+        kind: "x11",
+        displayHandle: "0x1",
+        windowHandle: "0x2",
+        metalLayerHandle: "",
+      },
+    }),
+    getWindowMetrics: () => ({ ...metrics }),
+  });
+  const origDestroy = addon.destroyWindow;
+  addon.destroyWindow = (id) => {
+    log.push(`destroyWindow ${id}`);
+    return origDestroy(id);
+  };
+
+  expect(() =>
+    createNativeWindow(addon, {
+      createSurface: () => {
+        throw new Error("surface failed");
+      },
+    }),
+  ).toThrow("surface failed");
+  expect(log).toEqual(["destroyWindow main"]);
+  log.length = 0;
+
+  let failOnce = true;
+  const fakeTexture = { width: 800, height: 600, format: "bgra8unorm" } as unknown as GPUTexture;
+  const makeSurface = (tag: string) =>
+    ({
+      canvas: {} as HTMLCanvasElement,
+      configure(cfg: { width: number; height: number }) {
+        log.push(`${tag}:configure ${cfg.width}x${cfg.height}`);
+        (fakeTexture as { width: number }).width = cfg.width;
+        (fakeTexture as { height: number }).height = cfg.height;
+      },
+      unconfigure() {
+        log.push(`${tag}:unconfigure`);
+      },
+      destroy() {
+        log.push(`${tag}:destroy`);
+      },
+      getCurrentTexture() {
+        if (failOnce) {
+          failOnce = false;
+          metrics = { width: 500, height: 400, pixelWidth: 1000, pixelHeight: 800, scaleFactor: 2 };
+          throw new Error("outdated");
+        }
+        return fakeTexture;
+      },
+      present() {},
+    }) as unknown as Parameters<typeof createNativeWindow>[1] extends infer O
+      ? O extends { createSurface?: Optional<(h: never) => infer R> }
+        ? R
+        : never
+      : never;
+
+  const first = createNativeWindow(addon, { createSurface: () => makeSurface("s1") });
+  const device = { queue: { onSubmittedWorkDone: async () => {} } } as unknown as GPUDevice;
+  first.target.configure({ device, format: "bgra8unorm" });
+  expect(first.target.getCurrentTexture()).toBe(fakeTexture);
+  expect([first.target.canvas.width, first.target.canvas.height]).toEqual([1000, 800]);
+  // Surface canvas ignores external overwrites (GLFW owns OS window pixel size).
+  first.target.canvas.width = 123;
+  expect(first.target.canvas.width).toBe(1000);
+
+  // Creating a replacement window disposes the first surface before destroying the old window.
+  const second = createNativeWindow(addon, { createSurface: () => makeSurface("s2") });
+  second.dispose();
+  expect(log).toEqual([
+    "s1:configure 800x600",
+    "s1:configure 1000x800",
+    "s1:unconfigure",
+    "s1:destroy",
+    "destroyWindow main",
+    "s2:destroy",
     "destroyWindow main",
   ]);
 });

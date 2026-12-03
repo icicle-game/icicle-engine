@@ -204,6 +204,11 @@ export interface AppHostOptions extends LaunchInputs {
    * native window's input. Presentation targets given here replace its Window Textures.
    */
   readonly lend?: Optional<(appId: string) => LentHostFields>;
+  /**
+   * Runs during close(), after Apps are disposed and before the Shared Device is destroyed, so
+   * native swapchains can unconfigure and release their Surface before vkDestroyDevice.
+   */
+  readonly beforeDeviceDestroy?: Optional<() => void>;
   /** The Host Methods of a Host with a native window, answered on every App's endpoint. */
   readonly nativeWindow?: Optional<
     Pick<HostHandlers, "window" | "windowControl" | "setInputFocus">
@@ -325,6 +330,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     onAppsChanged,
     requestFrame = nextFrame,
     lend,
+    beforeDeviceDestroy,
     nativeWindow,
     systemFiles,
     ...inputs
@@ -862,6 +868,7 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
       listeners.clear();
       await Promise.allSettled([...table.keys()].map(dispose));
       await endBuilds();
+      beforeDeviceDestroy?.();
       (await lent?.catch(() => undefined))?.destroy();
     },
   };

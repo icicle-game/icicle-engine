@@ -59,7 +59,7 @@ Napi::Value CreateGPU(const Napi::CallbackInfo& info) {
     }
 
     // Construct a wgpu::interop::GPU interface, implemented by wgpu::bindings::GPU.
-    return wgpu::interop::GPU::Create<wgpu::binding::GPU>(env, std::move(flags));
+    return wgpu::interop::GPU::Create<wgpu::binding::GPU>(env, env, std::move(flags));
 }
 
 }  // namespace

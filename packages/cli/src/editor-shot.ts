@@ -700,13 +700,21 @@ export async function shootEditor(options: EditorShotOptions): Promise<EditorSho
             }
           };
           const settle = async () => {
+            const deadline = performance.now() + 30_000;
             for (;;) {
               if (!hasMain()) break;
-              const [{ importing, baking }, { project, scene }] = await Promise.all([
+              const [{ importing, baking }, { scene }] = await Promise.all([
                 main.call("asset.jobs", {}),
                 editor.call("editor.state", {}),
               ]);
-              if (importing + baking === 0 && (project === null || scene !== null)) break;
+              if (importing + baking === 0 && (appHost.project === undefined || scene !== null)) {
+                break;
+              }
+              if (performance.now() > deadline) {
+                throw new Error(
+                  "Timed out waiting for editor-shot scene and asset jobs to settle.",
+                );
+              }
               await delay(10);
             }
             // Frames for the Editor to read what it draws from main, such as the selected

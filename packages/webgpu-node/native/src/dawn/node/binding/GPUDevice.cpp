@@ -145,9 +145,9 @@ Napi::Value createGPUPipelineError(Napi::Env env,
 static std::mutex s_device_to_js_map_mutex_;
 static std::unordered_map<WGPUDevice, GPUDevice*> s_device_to_js_map_;
 
-GPUDevice* lookupGPUDeviceFromWGPUDevice(wgpu::Device device) {
+GPUDevice* lookupGPUDeviceFromWGPUDevice(WGPUDevice device) {
     std::lock_guard<std::mutex> lock(s_device_to_js_map_mutex_);
-    auto it = s_device_to_js_map_.find(device.Get());
+    auto it = s_device_to_js_map_.find(device);
     if (it != s_device_to_js_map_.end()) {
         return it->second;
     }
@@ -195,23 +195,36 @@ GPUDevice::GPUDevice(Napi::Env env,
 }
 
 GPUDevice::~GPUDevice() {
-    // A bit of a fudge to work around the fact that the CTS doesn't destroy GPU devices.
-    // Without this, we'll get a 'Promise not resolved or rejected' fatal message as the
-    // lost_promise_ is left hanging. We'll also not clean up any GPU objects before terminating the
-    // process, which is not a good idea.
-    buffer_state_->destroyed = true;
-    if (!destroyed_) {
-        lost_promise_.Discard();
-        device_.Destroy();
-        destroyed_ = true;
-    }
+    *alive_ = false;
     {
         std::lock_guard<std::mutex> lock(s_device_to_js_map_mutex_);
         s_device_to_js_map_.erase(device_.Get());
     }
+    buffer_state_->destroyed = true;
+    lost_promise_.Discard();
+    // Dropping wgpu::Device calls device_poll; guard against callbacks calling JS inside GC.
+    AsyncRunner::ScopedFinalizer guard(*async_);
+    if (!destroyed_) {
+        device_.Destroy();
+        destroyed_ = true;
+    }
+    device_ = nullptr;
+}
+
+void GPUDevice::DetachBuffers(Napi::Env env) {
+    buffer_state_->destroyed = true;
+    while (!buffer_state_->buffers.empty()) {
+        auto it = buffer_state_->buffers.begin();
+        GPUBuffer* buf = *it;
+        buffer_state_->buffers.erase(it);
+        buf->OnDeviceLost(env);
+    }
 }
 
 void GPUDevice::handleUncapturedError(ErrorType type, wgpu::StringView message) {
+    if (!async_->CanCallJS() || env_.IsExceptionPending()) {
+        return;
+    }
     Napi::HandleScope scope(env_);
 
     std::string_view type_str = str(type);
@@ -240,31 +253,67 @@ void GPUDevice::handleUncapturedError(ErrorType type, wgpu::StringView message) 
     }
 }
 
+void GPUDevice::handleDeviceLost(wgpu::DeviceLostReason reason, std::string message) {
+    if (!async_->CanCallJS() || env_.IsExceptionPending()) {
+        return;
+    }
+    Napi::HandleScope scope(env_);
+    DetachBuffers(env_);
+    if (lost_promise_.GetState() == interop::PromiseState::Pending) {
+        auto r = interop::GPUDeviceLostReason::kDestroyed;
+        switch (reason) {
+            case wgpu::DeviceLostReason::Destroyed:
+            case wgpu::DeviceLostReason::CallbackCancelled:
+                r = interop::GPUDeviceLostReason::kDestroyed;
+                break;
+            case wgpu::DeviceLostReason::FailedCreation:
+            case wgpu::DeviceLostReason::Unknown:
+                r = interop::GPUDeviceLostReason::kUnknown;
+                break;
+        }
+        lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
+            env_, r, std::move(message)));
+    }
+}
+
 void GPUDevice::handleUncapturedErrorCallback(const wgpu::Device& device,
                                               ErrorType type,
                                               wgpu::StringView message) {
-    // wgpu-native calls this while it holds the device's error lock, and from inside whichever
-    // call failed: dispatch to JS later, outside of any WebGPU call.
-    auto gpuDevice = lookupGPUDeviceFromWGPUDevice(device.Get());
-    if (!gpuDevice) {
+    auto* gpuDevice = lookupGPUDeviceFromWGPUDevice(device.Get());
+    if (!gpuDevice || !gpuDevice->async_->CanCallJS()) {
         return;
     }
-    Napi::Env env = gpuDevice->env_;
-    env.Global().Get("setImmediate").As<Napi::Function>().Call(
-        {Napi::Function::New(env, [device, type, msg = std::string(std::string_view(message))](
-                                      const Napi::CallbackInfo&) {
-            if (auto* d = lookupGPUDeviceFromWGPUDevice(device.Get())) {
-                d->handleUncapturedError(type, wgpu::StringView(msg));
+    auto alive = gpuDevice->alive_;
+    gpuDevice->async_->Defer(
+        gpuDevice->env_,
+        [gpuDevice, alive, type, msg = std::string(std::string_view(message))]() {
+            if (!*alive) {
+                return;
             }
-        })});
+            gpuDevice->handleUncapturedError(type, wgpu::StringView(msg));
+        });
+}
+
+void GPUDevice::handleDeviceLostCallback(const wgpu::Device& device,
+                                         wgpu::DeviceLostReason reason,
+                                         wgpu::StringView message) {
+    auto* gpuDevice = lookupGPUDeviceFromWGPUDevice(device.Get());
+    if (!gpuDevice || !gpuDevice->async_->CanCallJS()) {
+        return;
+    }
+    auto alive = gpuDevice->alive_;
+    gpuDevice->async_->Defer(
+        gpuDevice->env_,
+        [gpuDevice, alive, reason, msg = std::string(std::string_view(message))]() mutable {
+            if (!*alive) {
+                return;
+            }
+            gpuDevice->handleDeviceLost(reason, std::move(msg));
+        });
 }
 
 void GPUDevice::ForceLoss(wgpu::DeviceLostReason reason, const char* message) {
-    buffer_state_->destroyed = true;
-    std::vector<GPUBuffer*> buffers(buffer_state_->buffers.begin(), buffer_state_->buffers.end());
-    for (auto* buf : buffers) {
-        buf->OnDeviceLost(env_);
-    }
+    DetachBuffers(env_);
     if (lost_promise_.GetState() == interop::PromiseState::Pending) {
         lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
             env_, interop::GPUDeviceLostReason::kUnknown, std::string(message)));
@@ -300,11 +349,7 @@ interop::Interface<interop::GPUQueue> GPUDevice::getQueue(Napi::Env env) {
 }
 
 void GPUDevice::destroy(Napi::Env env) {
-    buffer_state_->destroyed = true;
-    std::vector<GPUBuffer*> buffers(buffer_state_->buffers.begin(), buffer_state_->buffers.end());
-    for (auto* buf : buffers) {
-        buf->OnDeviceLost(env);
-    }
+    DetachBuffers(env);
     if (lost_promise_.GetState() == interop::PromiseState::Pending) {
         lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
             env_, interop::GPUDeviceLostReason::kDestroyed, "device was destroyed"));
@@ -502,9 +547,9 @@ interop::Interface<interop::GPUShaderModule> GPUDevice::createShaderModule(
     wgpu::ShaderModule module;
     std::string error =
         CaptureValidationError(device_, [&] { module = device_.CreateShaderModule(&sm_desc); });
-    return interop::GPUShaderModule::Create<GPUShaderModule>(env, sm_desc, std::move(module),
-                                                             async_, std::move(error),
-                                                             descriptor.code);
+    std::string code = error.empty() ? std::string{} : std::move(descriptor.code);
+    return interop::GPUShaderModule::Create<GPUShaderModule>(
+        env, sm_desc, std::move(module), async_, std::move(error), std::move(code));
 }
 
 interop::Interface<interop::GPUComputePipeline> GPUDevice::createComputePipeline(
@@ -659,10 +704,15 @@ interop::Promise<std::optional<interop::Interface<interop::GPUError>>> GPUDevice
         env, PROMISE_INFO, async_);
     auto promise = ctx->promise;
 
+    auto async = async_;
     device_.PopErrorScope(
         wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx)](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type,
-                               wgpu::StringView message) {
+        [ctx = std::move(ctx), async](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type,
+                                      wgpu::StringView message) {
+            if (!async->CanCallJS()) {
+                ctx->promise.Discard();
+                return;
+            }
             auto env = ctx->env;
             switch (status) {
                 case wgpu::PopErrorScopeStatus::Error:

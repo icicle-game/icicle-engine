@@ -202,6 +202,8 @@ struct PromiseInfo {
     int line = 0;
 };
 
+std::shared_ptr<bool> GetEnvTearingDown(Napi::Env env);
+
 enum class PromiseState {
     Pending,
     Resolved,
@@ -227,13 +229,31 @@ class PromiseBase {
     }
     friend bool operator!=(const PromiseBase& lhs, const PromiseBase& rhs) { return !(lhs == rhs); }
 
+    bool CanSettle() const {
+        return !state_->finalized && state_->state == PromiseState::Pending &&
+               !*state_->env_tearing_down;
+    }
+
     // Reject() rejects the promise with the given failure value.
     void Reject(Napi::Value value) const {
+        if (!CanSettle()) {
+            return;
+        }
         state_->deferred.Reject(value);
         state_->state = PromiseState::Rejected;
     }
-    void Reject(Napi::Error err) const { Reject(err.Value()); }
-    void Reject(std::string err) const { Reject(Napi::Error::New(state_->deferred.Env(), err)); }
+    void Reject(Napi::Error err) const {
+        if (!CanSettle()) {
+            return;
+        }
+        Reject(err.Value());
+    }
+    void Reject(std::string err) const {
+        if (!CanSettle()) {
+            return;
+        }
+        Reject(Napi::Error::New(state_->deferred.Env(), err));
+    }
 
     PromiseState GetState() const { return state_->state; }
 
@@ -245,6 +265,9 @@ class PromiseBase {
 
   protected:
     void Resolve(Napi::Value value) const {
+        if (!CanSettle()) {
+            return;
+        }
         state_->deferred.Resolve(value);
         state_->state = PromiseState::Resolved;
     }
@@ -253,13 +276,18 @@ class PromiseBase {
         Napi::Promise::Deferred deferred;
         PromiseInfo info;
         PromiseState state = PromiseState::Pending;
+        bool finalized = false;
+        std::shared_ptr<bool> env_tearing_down;
     };
 
     PromiseBase(Napi::Env env, const PromiseInfo& info)
-        : state_(std::make_shared<State>(State{Napi::Promise::Deferred::New(env), info})) {
+        : state_(std::make_shared<State>(State{Napi::Promise::Deferred::New(env), info,
+                                               PromiseState::Pending, false,
+                                               GetEnvTearingDown(env)})) {
         state_->deferred.Promise().AddFinalizer(
             [](Napi::Env, std::shared_ptr<State>* holder) {
-                if ((*holder)->state == PromiseState::Pending) {
+                (*holder)->finalized = true;
+                if ((*holder)->state == PromiseState::Pending && !*(*holder)->env_tearing_down) {
                     ::wgpu::utils::Fatal("Promise not resolved or rejected", (*holder)->info.file,
                                          (*holder)->info.line, (*holder)->info.function);
                 }
@@ -289,6 +317,9 @@ class Promise : public detail::PromiseBase {
 
     // Resolve() fulfills the promise with the given value.
     void Resolve(T&& value) const {
+        if (!CanSettle()) {
+            return;
+        }
         PromiseBase::Resolve(ToJS(state_->deferred.Env(), std::forward<T>(value)));
     }
 };
@@ -304,7 +335,12 @@ class Promise<void> : public detail::PromiseBase {
     }
 
     // Resolve() fulfills the promise.
-    void Resolve() const { PromiseBase::Resolve(state_->deferred.Env().Undefined()); }
+    void Resolve() const {
+        if (!CanSettle()) {
+            return;
+        }
+        PromiseBase::Resolve(state_->deferred.Env().Undefined());
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

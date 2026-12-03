@@ -64,14 +64,37 @@ void GPUQueue::submit(Napi::Env env,
 interop::Promise<void> GPUQueue::onSubmittedWorkDone(Napi::Env env) {
     auto ctx = std::make_unique<AsyncContext<void>>(env, PROMISE_INFO, async_);
     auto promise = ctx->promise;
+    auto async = async_;
+    auto ctx_slot = std::make_shared<std::unique_ptr<AsyncContext<void>>>(std::move(ctx));
+    auto settle = [ctx_slot, async](wgpu::QueueWorkDoneStatus status) {
+        auto local_ctx = std::move(*ctx_slot);
+        if (!local_ctx) {
+            return;
+        }
+        if (!async->CanCallJS() || status == wgpu::QueueWorkDoneStatus::CallbackCancelled) {
+            local_ctx->promise.Discard();
+            return;
+        }
+        Napi::HandleScope scope(local_ctx->env);
+        local_ctx->promise.Resolve();
+    };
 
     queue_.OnSubmittedWorkDone(
         wgpu::CallbackMode::AllowProcessEvents,
-        [ctx = std::move(ctx)](wgpu::QueueWorkDoneStatus status, wgpu::StringView message) {
-            if (status != wgpu::QueueWorkDoneStatus::Success) {
-                Napi::Error::New(ctx->env, std::string(message)).ThrowAsJavaScriptException();
+        [settle = std::move(settle), ctx_slot, async, env](wgpu::QueueWorkDoneStatus status,
+                                                           wgpu::StringView) {
+            if (!async->CanCallJS()) {
+                if (*ctx_slot) {
+                    (*ctx_slot)->promise.Discard();
+                    ctx_slot->reset();
+                }
+                return;
             }
-            ctx->promise.Resolve();
+            if (!async->InProcessEvents()) {
+                async->Defer(env, [settle, status]() { settle(status); });
+                return;
+            }
+            settle(status);
         });
 
     return promise;

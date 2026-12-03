@@ -182,7 +182,7 @@ class XeSSContext final : public INativeUpscalerContext {
 
   UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
     // Canonical jitter sign for XeSS is +1, MV scale is (1, 1) in render pixels.
-    // External Vulkan/D3D12 texture handles are attached when Dawn shared-texture interop is active.
+    // External Vulkan/D3D12 texture handles are attached when native WebGPU shared-texture interop is active.
     if (!ctx_) {
       (void)params;
       (void)initFlags_;

@@ -41,23 +41,29 @@ namespace wgpu::binding {
 GPUTexture::GPUTexture(wgpu::Device device,
                        const wgpu::TextureDescriptor& desc,
                        wgpu::Texture texture)
+    : GPUTexture(std::move(device), desc, std::make_shared<wgpu::Texture>(std::move(texture))) {}
+
+GPUTexture::GPUTexture(wgpu::Device device,
+                       const wgpu::TextureDescriptor& desc,
+                       std::shared_ptr<wgpu::Texture> texture)
     : device_(std::move(device)),
       texture_(std::move(texture)),
       label_(CopyLabel(desc.label)),
-      width_(texture_ ? texture_.GetWidth() : desc.size.width),
-      height_(texture_ ? texture_.GetHeight() : desc.size.height),
-      depth_(texture_ ? texture_.GetDepthOrArrayLayers() : desc.size.depthOrArrayLayers),
-      mip_level_count_(texture_ ? texture_.GetMipLevelCount() : desc.mipLevelCount),
-      sample_count_(texture_ ? texture_.GetSampleCount() : desc.sampleCount),
-      dimension_(texture_ ? texture_.GetDimension() : desc.dimension),
-      format_(texture_ ? texture_.GetFormat() : desc.format),
-      usage_(texture_ ? texture_.GetUsage() : desc.usage) {}
+      width_(*texture_ ? texture_->GetWidth() : desc.size.width),
+      height_(*texture_ ? texture_->GetHeight() : desc.size.height),
+      depth_(*texture_ ? texture_->GetDepthOrArrayLayers() : desc.size.depthOrArrayLayers),
+      mip_level_count_(*texture_ ? texture_->GetMipLevelCount() : desc.mipLevelCount),
+      sample_count_(*texture_ ? texture_->GetSampleCount() : desc.sampleCount),
+      dimension_(*texture_ ? texture_->GetDimension() : desc.dimension),
+      format_(*texture_ ? texture_->GetFormat() : desc.format),
+      usage_(*texture_ ? texture_->GetUsage() : desc.usage) {}
 
 interop::Interface<interop::GPUTextureView> GPUTexture::createView(
     Napi::Env env,
     interop::GPUTextureViewDescriptor descriptor) {
-    if (!texture_) {
-        Errors::OperationError(env).ThrowAsJavaScriptException();
+    if (!*texture_) {
+        Errors::OperationError(env, "the surface texture has been presented")
+            .ThrowAsJavaScriptException();
         return {};
     }
 
@@ -86,12 +92,12 @@ interop::Interface<interop::GPUTextureView> GPUTexture::createView(
         desc.nextInChain = reinterpret_cast<wgpu::ChainedStruct*>(&swizzle_desc);
     }
 
-    return interop::GPUTextureView::Create<GPUTextureView>(env, desc, texture_.CreateView(&desc));
+    return interop::GPUTextureView::Create<GPUTextureView>(env, desc, texture_->CreateView(&desc));
 }
 
 void GPUTexture::destroy(Napi::Env) {
-    if (texture_) {
-        texture_.Destroy();
+    if (*texture_) {
+        texture_->Destroy();
     }
 }
 
@@ -155,25 +161,9 @@ interop::GPUFlagsConstant GPUTexture::getUsage(Napi::Env env) {
 }
 
 std::variant<interop::GPUTextureViewDimension, interop::UndefinedType>
-GPUTexture::getTextureBindingViewDimension(Napi::Env env) {
-    if (!texture_) {
-        return interop::UndefinedType{};
-    }
-    wgpu::TextureViewDimension viewDimension = texture_.GetTextureBindingViewDimension();
-
-    if (viewDimension == wgpu::TextureViewDimension::Undefined) {
-        return interop::UndefinedType{};
-    }
-
-    interop::GPUTextureViewDimension result;
-    Converter conv(env);
-    if (!conv(result, texture_.GetTextureBindingViewDimension())) {
-        Napi::Error::New(env, "Couldn't convert usage to a JavaScript value.")
-            .ThrowAsJavaScriptException();
-        return interop::UndefinedType{};
-    }
-
-    return result;
+GPUTexture::getTextureBindingViewDimension(Napi::Env) {
+    // wgpu-native does not implement wgpuTextureGetTextureBindingViewDimension.
+    return interop::UndefinedType{};
 }
 
 std::string GPUTexture::getLabel(Napi::Env) {
@@ -181,8 +171,8 @@ std::string GPUTexture::getLabel(Napi::Env) {
 }
 
 void GPUTexture::setLabel(Napi::Env, std::string value) {
-    if (texture_) {
-        texture_.SetLabel(std::string_view(value));
+    if (*texture_) {
+        texture_->SetLabel(std::string_view(value));
     }
     label_ = value;
 }

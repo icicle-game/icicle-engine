@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index ba92673..4d17068 100644
+index ba92673..600f9ce 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -189,7 +189,7 @@ impl Drop for WGPUDeviceImpl {
@@ -30,7 +30,212 @@ index ba92673..4d17068 100644
  }
  const DEFAULT_UNCAPTURED_ERROR_HANDLER: UncapturedErrorCallback = UncapturedErrorCallback {
      callback: Some(default_uncaptured_error_handler),
-@@ -972,7 +971,11 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+@@ -482,10 +481,43 @@ pub enum ErrorFilter {
+     OutOfMemory,
+     /// Catch only validation errors.
+     Validation,
++    /// Catch only internal errors.
++    Internal,
+ }
+ 
+ type ErrorSink = Arc<Mutex<ErrorSinkRaw>>;
+ 
++enum SinkCallback {
++    None,
++    DeviceLost {
++        callback: unsafe extern "C" fn(
++            *const native::WGPUDevice,
++            native::WGPUDeviceLostReason,
++            native::WGPUStringView,
++            *mut ::std::os::raw::c_void,
++            *mut ::std::os::raw::c_void,
++        ),
++        device: *const WGPUDeviceImpl,
++        msg: String,
++        userdata1: *mut ::std::os::raw::c_void,
++        userdata2: *mut ::std::os::raw::c_void,
++    },
++    Uncaptured {
++        callback: unsafe extern "C" fn(
++            *const native::WGPUDevice,
++            native::WGPUErrorType,
++            native::WGPUStringView,
++            *mut ::std::os::raw::c_void,
++            *mut ::std::os::raw::c_void,
++        ),
++        device: *const WGPUDeviceImpl,
++        typ: native::WGPUErrorType,
++        msg: String,
++        userdata1: *mut ::std::os::raw::c_void,
++        userdata2: *mut ::std::os::raw::c_void,
++    },
++}
++
+ struct ErrorScope {
+     error: Option<crate::Error>,
+     filter: crate::ErrorFilter,
+@@ -508,25 +540,21 @@ impl ErrorSinkRaw {
+         }
+     }
+ 
+-    fn handle_error(&mut self, err: crate::Error) {
++    fn handle_error(&mut self, err: crate::Error) -> SinkCallback {
+         let (typ, filter) = match err {
+             crate::Error::DeviceLost { .. } => {
+-                // handle device lost error early
+-                if let Some(callback) = self.device_lost_handler.callback {
++                // handle device lost error early, and only once
++                if let Some(callback) = self.device_lost_handler.callback.take() {
+                     let userdata = &self.device_lost_handler.userdata;
+-                    let msg = err.to_string();
+-                    let device = self.device.as_ptr();
+-                    unsafe {
+-                        callback(
+-                            &device,
+-                            native::WGPUDeviceLostReason_Destroyed,
+-                            str_into_string_view(&msg),
+-                            userdata.get_1(),
+-                            userdata.get_2(),
+-                        );
++                    return SinkCallback::DeviceLost {
++                        callback,
++                        device: self.device.as_ptr(),
++                        msg: err.to_string(),
++                        userdata1: userdata.get_1(),
++                        userdata2: userdata.get_2(),
+                     };
+                 }
+-                return;
++                return SinkCallback::None;
+             }
+             crate::Error::OutOfMemory { .. } => (
+                 native::WGPUErrorType_OutOfMemory,
+@@ -548,22 +576,21 @@ impl ErrorSinkRaw {
+                 if scope.error.is_none() {
+                     scope.error = Some(err);
+                 }
++                SinkCallback::None
+             }
+             None => {
+                 if let Some(callback) = self.uncaptured_handler.callback {
+                     let userdata = &self.uncaptured_handler.userdata;
+-                    let msg = err.to_string();
+-                    let device = self.device.as_ptr();
+-                    unsafe {
+-                        callback(
+-                            &device,
+-                            typ,
+-                            str_into_string_view(&msg),
+-                            userdata.get_1(),
+-                            userdata.get_2(),
+-                        )
++                    return SinkCallback::Uncaptured {
++                        callback,
++                        device: self.device.as_ptr(),
++                        typ,
++                        msg: err.to_string(),
++                        userdata1: userdata.get_1(),
++                        userdata2: userdata.get_2(),
+                     };
+                 }
++                SinkCallback::None
+             }
+         }
+     }
+@@ -616,30 +643,71 @@ fn handle_error(
+         source: Box::new(source),
+         label: label.unwrap_or_default().to_string(),
+     };
+-    let mut sink = sink_mutex.lock();
+-    let mut source_opt: Option<&(dyn error::Error + 'static)> = Some(&error);
+-    while let Some(source) = source_opt {
+-        match source.downcast_ref::<wgc::device::DeviceError>() {
+-            Some(wgc::device::DeviceError::Lost) => {
+-                return sink.handle_error(crate::Error::DeviceLost {
+-                    source: Box::new(error),
+-                });
+-            }
+-            Some(wgc::device::DeviceError::OutOfMemory) => {
+-                return sink.handle_error(crate::Error::OutOfMemory {
+-                    source: Box::new(error),
+-                });
++    let action = {
++        let mut sink = sink_mutex.lock();
++        let mut classified = None;
++        let mut source_opt: Option<&(dyn error::Error + 'static)> = Some(&error);
++        while let Some(source) = source_opt {
++            match source.downcast_ref::<wgc::device::DeviceError>() {
++                Some(wgc::device::DeviceError::Lost) => {
++                    classified = Some(true);
++                    break;
++                }
++                Some(wgc::device::DeviceError::OutOfMemory) => {
++                    classified = Some(false);
++                    break;
++                }
++                _ => (),
+             }
+-            _ => (),
++            source_opt = source.source();
++        }
++        match classified {
++            Some(true) => sink.handle_error(crate::Error::DeviceLost {
++                source: Box::new(error),
++            }),
++            Some(false) => sink.handle_error(crate::Error::OutOfMemory {
++                source: Box::new(error),
++            }),
++            None => sink.handle_error(crate::Error::Validation {
++                description: format_error(&error),
++                source: Box::new(error),
++            }),
+         }
+-        source_opt = source.source();
++    };
++    match action {
++        SinkCallback::None => {}
++        SinkCallback::DeviceLost {
++            callback,
++            device,
++            msg,
++            userdata1,
++            userdata2,
++        } => unsafe {
++            callback(
++                &device,
++                native::WGPUDeviceLostReason_Destroyed,
++                str_into_string_view(&msg),
++                userdata1,
++                userdata2,
++            );
++        },
++        SinkCallback::Uncaptured {
++            callback,
++            device,
++            typ,
++            msg,
++            userdata1,
++            userdata2,
++        } => unsafe {
++            callback(
++                &device,
++                typ,
++                str_into_string_view(&msg),
++                userdata1,
++                userdata2,
++            );
++        },
+     }
+-
+-    // Otherwise, it is a validation error
+-    sink.handle_error(crate::Error::Validation {
+-        description: format_error(&error),
+-        source: Box::new(error),
+-    });
+ }
+ 
+ // webgpu.h functions
+@@ -972,7 +1040,11 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
          },
      ) {
          Ok((ptr, _)) => ptr,
@@ -43,7 +248,7 @@ index ba92673..4d17068 100644
      };
  
      buf.as_ptr()
-@@ -998,7 +1001,11 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+@@ -998,7 +1070,11 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
          },
      ) {
          Ok((ptr, _)) => ptr,
@@ -56,13 +261,41 @@ index ba92673..4d17068 100644
      };
  
      buf.as_ptr()
-@@ -2713,7 +2720,20 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+@@ -1031,12 +1107,21 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+     let callback = callback_info.callback.expect("invalid callback");
+     let userdata = new_userdata!(callback_info);
+ 
++    let host = match mode as native::WGPUMapMode {
++        native::WGPUMapMode_Write => wgc::device::HostMap::Write,
++        native::WGPUMapMode_Read => wgc::device::HostMap::Read,
++        _ => {
++            callback(
++                native::WGPUMapAsyncStatus_Error,
++                str_into_string_view("invalid map mode"),
++                userdata.get_1(),
++                userdata.get_2(),
++            );
++            return NULL_FUTURE;
++        }
++    };
+     let operation = wgc::resource::BufferMapOperation {
+-        host: match mode as native::WGPUMapMode {
+-            native::WGPUMapMode_Write => wgc::device::HostMap::Write,
+-            native::WGPUMapMode_Read => wgc::device::HostMap::Read,
+-            _ => panic!("invalid map mode"),
+-        },
++        host,
+         callback: Some(Box::new(move |result: resource::BufferAccessResult| {
+             let (status, message) = match result {
+                 Ok(()) => (native::WGPUMapAsyncStatus_Success, String::default()),
+@@ -2712,8 +2797,20 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+ ) -> native::WGPUFuture {
      let device = device.as_ref().expect("invalid device");
      let callback = callback_info.callback.expect("invalid callback");
-     let mut error_sink = device.error_sink.lock();
+-    let mut error_sink = device.error_sink.lock();
 -    let scope = error_sink.scopes.pop().unwrap();
-+    let Some(scope) = error_sink.scopes.pop() else {
-+        drop(error_sink);
++    let popped = device.error_sink.lock().scopes.pop();
++    let Some(scope) = popped else {
 +        let msg = "popErrorScope on an empty error scope stack";
 +        unsafe {
 +            callback(
@@ -78,7 +311,74 @@ index ba92673..4d17068 100644
  
      match scope.error {
          Some(error) => {
-@@ -2999,13 +3019,8 @@ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPU
+@@ -2759,13 +2856,18 @@ pub unsafe extern "C" fn wgpuDevicePushErrorScope(
+ ) {
+     let device = device.as_ref().expect("invalid device");
+     let mut error_sink = device.error_sink.lock();
++    let filter = match filter {
++        native::WGPUErrorFilter_Validation => ErrorFilter::Validation,
++        native::WGPUErrorFilter_OutOfMemory => ErrorFilter::OutOfMemory,
++        native::WGPUErrorFilter_Internal => ErrorFilter::Internal,
++        other => {
++            log::warn!("wgpuDevicePushErrorScope: invalid error filter {other}");
++            return;
++        }
++    };
+     error_sink.scopes.push(ErrorScope {
+         error: None,
+-        filter: match filter {
+-            native::WGPUErrorFilter_Validation => ErrorFilter::Validation,
+-            native::WGPUErrorFilter_OutOfMemory => ErrorFilter::OutOfMemory,
+-            _ => panic!("invalid error filter"),
+-        },
++        filter,
+     });
+ }
+ 
+@@ -2805,21 +2907,30 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+         CreateSurfaceParams::Raw((rdh, rwh)) => {
+             match context.instance_create_surface(Some(rdh), rwh, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+         #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "metal"))]
+         CreateSurfaceParams::Metal(layer) => {
+             match context.instance_create_surface_metal(layer, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+         #[cfg(all(target_os = "windows", feature = "dx12"))]
+         CreateSurfaceParams::SwapChainPanel(panel) => {
+             match context.instance_create_surface_from_swap_chain_panel(panel, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+     };
+@@ -2840,7 +2951,7 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
+     match context.poll_all_devices(false) {
+         Ok(_queue_empty) => (),
+         Err(cause) => {
+-            handle_error_fatal(cause, "wgpuInstanceProcessEvents");
++            log::warn!("wgpuInstanceProcessEvents: {cause}");
+         }
+     }
+ }
+@@ -2999,13 +3110,8 @@ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPU
  
  #[no_mangle]
  pub unsafe extern "C" fn wgpuQuerySetDestroy(query_set: native::WGPUQuerySet) {
@@ -94,7 +394,7 @@ index ba92673..4d17068 100644
  }
  
  #[no_mangle]
-@@ -3072,10 +3087,8 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3072,10 +3178,8 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) {
@@ -107,7 +407,7 @@ index ba92673..4d17068 100644
  
      let command_buffers = make_slice(commands, command_count)
          .iter()
-@@ -3087,7 +3100,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3087,7 +3191,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
          .collect::<SmallVec<[_; 4]>>();
  
      if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
@@ -116,7 +416,7 @@ index ba92673..4d17068 100644
      }
  }
  
-@@ -4051,7 +4064,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+@@ -4051,7 +4155,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
      ));
  
      match context.surface_configure(surface.id, device.id, &surface_config) {
@@ -125,7 +425,7 @@ index ba92673..4d17068 100644
          None => {
              let mut surface_data_guard = surface.data.lock();
              *surface_data_guard = Some(SurfaceData {
-@@ -4169,10 +4182,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4169,10 +4273,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
      let surface_data_guard = surface.data.lock();
      let surface_data = match surface_data_guard.as_ref() {
          Some(surface_data) => surface_data,
@@ -141,7 +441,7 @@ index ba92673..4d17068 100644
      };
  
      match context.surface_get_current_texture(surface.id, None) {
-@@ -4208,7 +4222,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4208,7 +4313,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
                  None => std::ptr::null_mut(),
              };
          }

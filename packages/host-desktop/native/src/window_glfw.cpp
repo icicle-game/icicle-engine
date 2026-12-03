@@ -83,12 +83,14 @@ std::string ptrHex(const void* p) {
   return os.str();
 }
 
+#if defined(__linux__)
 std::string uint64Hex(uint64_t v) {
   if (v == 0) return "";
   std::ostringstream os;
   os << "0x" << std::hex << v;
   return os.str();
 }
+#endif
 
 std::string encodeUtf8(uint32_t cp) {
   std::string out;
@@ -219,8 +221,7 @@ WindowMetrics queryMetricsFor(GLFWwindow* win) {
   glfwGetWindowSize(win, &m.width, &m.height);
   glfwGetFramebufferSize(win, &m.pixelWidth, &m.pixelHeight);
   float sx = 1.0f;
-  float sy = 1.0f;
-  glfwGetWindowContentScale(win, &sx, &sy);
+  glfwGetWindowContentScale(win, &sx, nullptr);
   if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE) {
     m.pixelWidth = 0;
     m.pixelHeight = 0;
@@ -228,11 +229,11 @@ WindowMetrics queryMetricsFor(GLFWwindow* win) {
     if (m.pixelWidth <= 0) m.pixelWidth = m.width;
     if (m.pixelHeight <= 0) m.pixelHeight = m.height;
   }
-  if (m.width > 0 && m.pixelWidth > 0) {
-    m.scaleFactor = static_cast<float>(m.pixelWidth) / static_cast<float>(m.width);
-  } else {
-    m.scaleFactor = sx > 0.0f ? sx : 1.0f;
-  }
+  const float fbScale =
+      (m.width > 0 && m.pixelWidth > 0)
+          ? (static_cast<float>(m.pixelWidth) / static_cast<float>(m.width))
+          : 0.0f;
+  m.scaleFactor = std::max(fbScale, sx > 0.0f ? sx : 1.0f);
   return m;
 }
 
@@ -274,9 +275,13 @@ void cbFramebufferSize(GLFWwindow* win, int /*fbW*/, int /*fbH*/) {
   }
 }
 
-void cbIconify(GLFWwindow* win, int /*iconified*/) {
+void cbIconify(GLFWwindow* win, int iconified) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
+    if (iconified == GLFW_TRUE) {
+      m.pixelWidth = 0;
+      m.pixelHeight = 0;
+    }
     g_pendingPoll.resized.push_back(
         WindowResizeEvent{rec->id, m.width, m.height, m.pixelWidth, m.pixelHeight, m.scaleFactor});
   }
@@ -948,10 +953,16 @@ bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state)
       if (rec.xic) {
         if (state.active) {
           WindowMetrics m = queryMetricsFor(rec.handle);
-          const float invScale = (m.scaleFactor > 0.0f) ? (1.0f / m.scaleFactor) : 1.0f;
+          const float xScale = (m.pixelWidth > 0 && m.width > 0)
+                                   ? (static_cast<float>(m.width) / static_cast<float>(m.pixelWidth))
+                                   : 1.0f;
+          const float yScale =
+              (m.pixelHeight > 0 && m.height > 0)
+                  ? (static_cast<float>(m.height) / static_cast<float>(m.pixelHeight))
+                  : 1.0f;
           XPoint spot{};
-          spot.x = static_cast<short>(std::lround(state.x * invScale));
-          spot.y = static_cast<short>(std::lround((state.y + state.h) * invScale));
+          spot.x = static_cast<short>(std::lround(state.x * xScale));
+          spot.y = static_cast<short>(std::lround((state.y + state.h) * yScale));
           XVaNestedList preeditAttr = XVaCreateNestedList(0, XNSpotLocation, &spot, nullptr);
           if (preeditAttr) {
             XSetICValues(rec.xic, XNPreeditAttributes, preeditAttr, nullptr);

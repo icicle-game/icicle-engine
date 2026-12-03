@@ -3239,6 +3239,7 @@ public:
         InstanceMethod("getConfiguration", &WGPUCanvasContext::getConfiguration, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("getCurrentTexture", &WGPUCanvasContext::getCurrentTexture, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("present", &WGPUCanvasContext::present, static_cast<napi_property_attributes>(napi_default_jsproperty)),
+        InstanceMethod("destroy", &WGPUCanvasContext::destroy, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceAccessor("canvas", &WGPUCanvasContext::getCanvas, nullptr,napi_default_jsproperty),
       });
       return func;
@@ -3329,6 +3330,22 @@ public:
         error = res.error;
       }
       Napi::TypeError::New(info.Env(), "no overload matched for present:\n" + error).ThrowAsJavaScriptException();
+      return {};
+    }
+    Napi::Value destroy(const Napi::CallbackInfo& info) {
+      std::string error;
+      { 
+        
+        std::tuple<> args;
+        auto res = FromJS(info, args);
+        if (res) {
+          INTEROP_LOG();
+          impl->destroy(info.Env());
+          return info.Env().Undefined();
+        }
+        error = res.error;
+      }
+      Napi::TypeError::New(info.Env(), "no overload matched for destroy:\n" + error).ThrowAsJavaScriptException();
       return {};
     }
     Napi::Value getCanvas(const Napi::CallbackInfo& info) {

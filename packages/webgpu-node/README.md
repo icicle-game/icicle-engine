@@ -19,7 +19,10 @@ CMake fetches `wgpu-native` at the `GIT_TAG` pinned in `native/CMakeLists.txt`, 
 `native/build/icicle-webgpu.node` with `libwgpu_native.so` (Linux) or `wgpu_native.dll` (Windows)
 beside it.
 
-To build offline or reuse an already-fetched checkout without hitting the network:
+To build offline or reuse an already-fetched checkout without hitting the network, pass a
+checkout that already has its `ffi/webgpu-headers` submodule initialized and `native/wgpu-native.patch`
+applied (`FETCHCONTENT_SOURCE_DIR_WGPU_NATIVE` skips FetchContent's download, submodule init, and
+`PATCH_COMMAND`), with Cargo's crate cache already populated:
 
 ```sh
 cmake -S packages/webgpu-node/native -B packages/webgpu-node/native/build -G Ninja \
@@ -30,9 +33,10 @@ cmake --build packages/webgpu-node/native/build
 
 ## Windows x64 Cross-Compilation (from Linux with llvm-mingw)
 
-1. Install the Rust `x86_64-pc-windows-gnullvm` target for your active toolchain:
+1. Install the Rust `x86_64-pc-windows-gnullvm` target for the toolchain CMake invokes (`stable`
+   by default, or whatever `RUSTUP_TOOLCHAIN` names):
    ```sh
-   rustup target add x86_64-pc-windows-gnullvm
+   rustup target add --toolchain stable x86_64-pc-windows-gnullvm
    ```
 2. Configure and build with `llvm-mingw` (UCRT + Clang/LLD) and the matching Windows `node.lib` and
    Node N-API headers:
@@ -53,9 +57,10 @@ cmake --build packages/webgpu-node/native/build
 
 When `MINGW` + `Clang` is detected, `native/CMakeLists.txt` automatically selects
 `x86_64-pc-windows-gnullvm`, sets `BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-w64-windows-gnu`, and
-passes `-C target-feature=+crt-static` so `wgpu_native.dll` links `libunwind` statically and
-depends only on standard Windows / UCRT DLLs. Set `-DWGPU_RUST_TARGET=x86_64-pc-windows-gnu` if
-building with GCC MinGW instead of `llvm-mingw`.
+passes `-C target-feature=+crt-static` so `wgpu_native.dll` links `libunwind` statically; for all
+`MINGW` builds it also passes `-static -static-libgcc -static-libstdc++` to `icicle-webgpu.node`,
+so both binaries depend only on standard Windows / UCRT DLLs. Set
+`-DWGPU_RUST_TARGET=x86_64-pc-windows-gnu` if building with GCC MinGW instead of `llvm-mingw`.
 
 ## Regenerating the N-API Glue (`native/gen/`)
 
@@ -83,10 +88,10 @@ You only need to regenerate them when editing `native/idl/*.idl` or
 3. Rebase `native/wgpu-native.patch` onto the new tag and regenerate the patch file from
    `git diff > packages/webgpu-node/native/wgpu-native.patch`. Verify each patched path still
    converts aborts on bad input into WebGPU errors rather than terminating the process:
-   - uncaptured error default handler & drop paths (`WGPUDeviceImpl`, `WGPUTextureImpl`),
-   - `wgpuBufferGetMappedRange` / `wgpuBufferGetConstMappedRange` returning `NULL`,
-   - `wgpuDevicePopErrorScope` on an empty stack,
-   - `wgpuQueueSubmit` and `wgpuSurfaceGetCurrentTexture` error paths,
+   - uncaptured error default handler, dropping `error_sink` mutex before callbacks and firing `device_lost_handler` at most once (`.take()`), plus drop paths (`WGPUDeviceImpl`, `WGPUTextureImpl`),
+   - `wgpuBufferGetMappedRange` / `wgpuBufferGetConstMappedRange` returning `NULL` and `wgpuBufferMapAsync` rejecting invalid map modes without panicking,
+   - `wgpuDevicePushErrorScope` supporting `ErrorFilter_Internal` and `wgpuDevicePopErrorScope` handling an empty stack (and releasing `error_sink` lock before invoking the callback),
+   - `wgpuQueueSubmit`, `wgpuSurfaceConfigure`, `wgpuSurfaceGetCurrentTexture`, `wgpuInstanceCreateSurface`, and `wgpuInstanceProcessEvents` error paths,
    - `wgpuQuerySetDestroy` avoiding double release,
    - `setLabel` stubs in `src/unimplemented.rs`.
 4. Diff `ffi/webgpu-headers/webgpu.h` and `ffi/wgpu.h` against `native/include/webgpu/webgpu_cpp.h`

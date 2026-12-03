@@ -27,6 +27,9 @@
 
 #include "src/dawn/node/interop/Core.h"
 
+#include <mutex>
+#include <unordered_map>
+
 #include "src/utils/numeric.h"
 
 namespace wgpu::interop {
@@ -209,6 +212,47 @@ std::ostream& operator<<(std::ostream& o, const UndefinedType&) {
 
 // Chain the prototype of derivedClassConstructor to the prototype of baseClassValue
 // by calling the JavaScript function Object.setPrototypeOf
+namespace {
+
+struct EnvTeardownHook {
+    napi_env env;
+    std::shared_ptr<bool> flag;
+};
+
+std::mutex s_env_teardown_mutex;
+std::unordered_map<napi_env, std::shared_ptr<bool>> s_env_teardown_flags;
+
+void OnEnvTeardown(void* arg) {
+    auto* hook = static_cast<EnvTeardownHook*>(arg);
+    *hook->flag = true;
+    {
+        std::lock_guard<std::mutex> lock(s_env_teardown_mutex);
+        auto it = s_env_teardown_flags.find(hook->env);
+        if (it != s_env_teardown_flags.end() && it->second == hook->flag) {
+            s_env_teardown_flags.erase(it);
+        }
+    }
+    delete hook;
+}
+
+}  // namespace
+
+std::shared_ptr<bool> GetEnvTearingDown(Napi::Env env) {
+    napi_env raw = env;
+    std::lock_guard<std::mutex> lock(s_env_teardown_mutex);
+    auto it = s_env_teardown_flags.find(raw);
+    if (it != s_env_teardown_flags.end()) {
+        return it->second;
+    }
+    auto flag = std::make_shared<bool>(false);
+    s_env_teardown_flags.emplace(raw, flag);
+    auto* hook = new EnvTeardownHook{raw, flag};
+    if (napi_add_env_cleanup_hook(raw, OnEnvTeardown, hook) != napi_ok) {
+        delete hook;
+    }
+    return flag;
+}
+
 void ChainPrototype(Napi::Value baseClassValue, Napi::Function derivedClassConstructor) {
     // Look up our base constructor
     Napi::Function baseClassConstructor = baseClassValue.As<Napi::Function>();

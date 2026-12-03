@@ -182,10 +182,16 @@ export async function packageDesktop(options: PackageDesktopOptions): Promise<Pa
       hint: "Build it with: pnpm -C packages/host-desktop build:native",
     });
   }
-  if (!existsSync(join(packages, "webgpu-node", "native", "build", "icicle-webgpu.node"))) {
-    throw new IcicleError("icicle.bad_state", "The WebGPU addon is not built.", {
-      hint: "Build it with: pnpm -C packages/webgpu-node build:native",
-    });
+  for (const file of ["icicle-webgpu.node", wgpuNativeLibrary]) {
+    if (!existsSync(join(packages, "webgpu-node", "native", "build", file))) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `The WebGPU addon artifact "${file}" is not built.`,
+        {
+          hint: "Build it with: pnpm -C packages/webgpu-node build:native",
+        },
+      );
+    }
   }
   const name = options.name ?? basename(projectDir);
   const outputDir = resolve(options.outDir, `${name}-${process.platform}-${process.arch}`);

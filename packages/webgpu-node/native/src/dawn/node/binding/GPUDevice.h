@@ -131,11 +131,17 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     void setOnuncapturederror(Napi::Env, interop::EventHandler value) override;
 
     void handleUncapturedError(ErrorType type, wgpu::StringView message);
+    void handleDeviceLost(wgpu::DeviceLostReason reason, std::string message);
     static void handleUncapturedErrorCallback(const wgpu::Device& device,
                                               ErrorType type,
                                               wgpu::StringView message);
+    static void handleDeviceLostCallback(const wgpu::Device& device,
+                                         wgpu::DeviceLostReason reason,
+                                         wgpu::StringView message);
 
   private:
+    void DetachBuffers(Napi::Env env);
+
     Napi::Env env_;
     wgpu::Device device_;
     wgpu::Adapter adapter_;  // wgpu-native has no Device::GetAdapterInfo
@@ -147,6 +153,7 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     std::string label_;
 
     std::shared_ptr<DeviceBufferState> buffer_state_ = std::make_shared<DeviceBufferState>();
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     bool destroyed_ = false;
 };
 

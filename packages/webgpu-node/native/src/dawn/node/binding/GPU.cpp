@@ -49,7 +49,7 @@ namespace wgpu::binding {
 ////////////////////////////////////////////////////////////////////////////////
 // wgpu::bindings::GPU
 ////////////////////////////////////////////////////////////////////////////////
-GPU::GPU(Flags flags) : flags_(std::move(flags)) {
+GPU::GPU(Napi::Env env, Flags flags) : flags_(std::move(flags)) {
     // Vulkan only: the GL backend lacks binding arrays and subgroups, and DX12 under Wine fails
     // to compile wgpu's own shaders.
     WGPUInstanceExtras extras = {};
@@ -64,7 +64,7 @@ GPU::GPU(Flags flags) : flags_(std::move(flags)) {
     WGPUInstanceDescriptor desc = {};
     desc.nextInChain = &extras.chain;
     instance_ = wgpu::Instance::Acquire(wgpuCreateInstance(&desc));
-    async_ = AsyncRunner::Create(instance_);
+    async_ = AsyncRunner::Create(env, instance_);
 }
 
 interop::Promise<std::optional<interop::Interface<interop::GPUAdapter>>> GPU::requestAdapter(

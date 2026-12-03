@@ -5,6 +5,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -22,6 +23,7 @@ class GPUCanvasContext final : public interop::GPUCanvasContext {
         const interop::GPUNativeWindow& window);
 
     explicit GPUCanvasContext(wgpu::Surface surface);
+    ~GPUCanvasContext() override;
 
     void configure(Napi::Env, interop::GPUCanvasConfiguration configuration) override;
     void unconfigure(Napi::Env) override;
@@ -31,6 +33,7 @@ class GPUCanvasContext final : public interop::GPUCanvasContext {
                  interop::Interface<interop::OffscreenCanvas>>
         getCanvas(Napi::Env) override;
     void present(Napi::Env) override;
+    void destroy(Napi::Env) override;
 
   private:
     void ReleaseCurrent();
@@ -40,6 +43,7 @@ class GPUCanvasContext final : public interop::GPUCanvasContext {
     wgpu::SurfaceConfiguration config_;
     std::vector<wgpu::TextureFormat> view_formats_;
     bool needs_reconfigure_ = false;
+    std::shared_ptr<wgpu::Texture> current_handle_;
     Napi::ObjectReference current_;  // the texture handed out this frame, until present()
 };
 

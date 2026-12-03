@@ -30,6 +30,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 
+#include <memory>
 #include <string>
 
 #include "src/dawn/node/interop/NodeAPI.h"
@@ -41,14 +42,17 @@ namespace wgpu::binding {
 class GPUTexture final : public interop::GPUTexture {
   public:
     GPUTexture(wgpu::Device device, const wgpu::TextureDescriptor& desc, wgpu::Texture texture);
+    GPUTexture(wgpu::Device device,
+               const wgpu::TextureDescriptor& desc,
+               std::shared_ptr<wgpu::Texture> texture);
 
     // Implicit cast operator to Dawn GPU object
     // NOLINTNEXTLINE(google-explicit-constructor)
-    inline operator const wgpu::Texture&() const { return texture_; }
+    inline operator const wgpu::Texture&() const { return *texture_; }
 
     // Drops the handle now rather than at GC: a surface texture must be released right after
     // present, before the surface hands out the next one.
-    void ReleaseHandle() { texture_ = nullptr; }
+    void ReleaseHandle() { *texture_ = nullptr; }
 
     // interop::GPUTexture interface compliance
     interop::Interface<interop::GPUTextureView> createView(
@@ -70,7 +74,7 @@ class GPUTexture final : public interop::GPUTexture {
 
   private:
     wgpu::Device device_;
-    wgpu::Texture texture_;
+    std::shared_ptr<wgpu::Texture> texture_;
     std::string label_;
     uint32_t width_ = 0;
     uint32_t height_ = 0;

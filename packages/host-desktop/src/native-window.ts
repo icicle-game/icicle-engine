@@ -77,11 +77,15 @@ const supportsSurface = (handle: NativeWindowHandleInfo): boolean =>
 /** The addon's id of the process's one native window, the Window Id its input names too. */
 const id = "main";
 
+/** Active window per addon, so opening a replacement disposes the prior Surface first. */
+const activeWindows = new WeakMap<DesktopNativeAddon, NativeWindow>();
+
 /** Opens the native GLFW window of `addon`, in place of the one it opened before. */
 export function createNativeWindow(
   addon: DesktopNativeAddon,
   options: NativeWindowOptions = {},
 ): NativeWindow {
+  activeWindows.get(addon)?.dispose();
   const {
     title,
     width,
@@ -92,23 +96,53 @@ export function createNativeWindow(
     onCloseRequest,
   } = options;
   const created = addon.createWindow({ id, title, width, height, decorated, hidden });
-  const surface =
-    !hidden && createSurface && supportsSurface(created.nativeHandle)
-      ? createSurface(created.nativeHandle)
-      : undefined;
+  let surface: Optional<NativeCanvasContext>;
+  if (!hidden && createSurface && supportsSurface(created.nativeHandle)) {
+    try {
+      surface = createSurface(created.nativeHandle);
+    } catch (e) {
+      addon.destroyWindow(id);
+      throw e;
+    }
+  }
 
+  let pixelWidth = Math.max(0, created.pixelWidth);
+  let pixelHeight = Math.max(0, created.pixelHeight);
+  // In surface mode, GLFW owns the OS window's pixel dimensions; headless tests may resize canvas.
   const canvas = {
-    width: Math.max(0, created.pixelWidth),
-    height: Math.max(0, created.pixelHeight),
+    get width(): number {
+      return pixelWidth;
+    },
+    set width(value: number) {
+      if (!surface) pixelWidth = Math.max(0, value);
+    },
+    get height(): number {
+      return pixelHeight;
+    },
+    set height(value: number) {
+      if (!surface) pixelHeight = Math.max(0, value);
+    },
   };
   let scaleFactor = created.scaleFactor > 0 ? created.scaleFactor : 1;
   let presentedFrames = 0;
   let closeRequested = false;
   let disposed = false;
+  let surfaceConfigured = false;
   let configured: Optional<ConfiguredTarget>;
   const queue: HostInputEvent[] = [];
   const held = createHeldInputTracker();
   let pointer = { x: 0, y: 0, buttons: 0 };
+
+  const unconfigureSurface = (): void => {
+    if (surface && surfaceConfigured) {
+      surface.unconfigure();
+      surfaceConfigured = false;
+    }
+    if (configured) {
+      configured.width = 0;
+      configured.height = 0;
+    }
+  };
 
   const configureSurface = (state: ConfiguredTarget, w: number, h: number): void => {
     if (!surface || w <= 0 || h <= 0) return;
@@ -122,6 +156,7 @@ export function createNativeWindow(
       width: w,
       height: h,
     });
+    surfaceConfigured = true;
     state.width = w;
     state.height = h;
   };
@@ -132,6 +167,7 @@ export function createNativeWindow(
       return scaleFactor;
     },
     configure(config: GPUCanvasConfiguration): undefined {
+      if (disposed) return undefined;
       configured?.offscreen?.destroy();
       const usage =
         config.usage ??
@@ -147,32 +183,49 @@ export function createNativeWindow(
         height: 0,
         offscreen: undefined,
       };
-      if (surface && canvas.width > 0 && canvas.height > 0) {
-        configureSurface(configured, canvas.width, canvas.height);
+      if (surface) {
+        if (pixelWidth > 0 && pixelHeight > 0) {
+          configureSurface(configured, pixelWidth, pixelHeight);
+        } else {
+          unconfigureSurface();
+        }
       }
       return undefined;
     },
     unconfigure(): undefined {
-      if (surface && configured) {
-        surface.unconfigure();
-      }
+      unconfigureSurface();
       configured?.offscreen?.destroy();
       configured = undefined;
       return undefined;
     },
     getCurrentTexture(): GPUTexture {
-      if (!configured) {
+      if (disposed || !configured) {
         throw new Error("Desktop PresentationTarget has not been configured with a GPUDevice.");
       }
-      const { width: w, height: h } = canvas;
+      const w = pixelWidth;
+      const h = pixelHeight;
       if (w <= 0 || h <= 0) {
         throw new Error("Desktop PresentationTarget cannot acquire a texture while minimized.");
       }
       if (surface) {
-        if (configured.width !== w || configured.height !== h) {
+        if (!surfaceConfigured || configured.width !== w || configured.height !== h) {
           configureSurface(configured, w, h);
         }
-        return surface.getCurrentTexture();
+        try {
+          return surface.getCurrentTexture();
+        } catch (err) {
+          // A live resize or minimize may have raced between poll() and acquire; resync once.
+          const m = addon.getWindowMetrics(id);
+          pixelWidth = Math.max(0, m.pixelWidth);
+          pixelHeight = Math.max(0, m.pixelHeight);
+          if (m.scaleFactor > 0) scaleFactor = m.scaleFactor;
+          if (pixelWidth <= 0 || pixelHeight <= 0) {
+            unconfigureSurface();
+            throw err;
+          }
+          configureSurface(configured, pixelWidth, pixelHeight);
+          return surface.getCurrentTexture();
+        }
       }
       if (!configured.offscreen || configured.width !== w || configured.height !== h) {
         configured.offscreen?.destroy();
@@ -181,6 +234,7 @@ export function createNativeWindow(
           size: [w, h],
           format: configured.format,
           usage: configured.usage,
+          ...(configured.viewFormats !== undefined && { viewFormats: configured.viewFormats }),
         });
         configured.width = w;
         configured.height = h;
@@ -188,7 +242,7 @@ export function createNativeWindow(
       return configured.offscreen;
     },
     present(): void {
-      if (disposed || !configured || canvas.width <= 0 || canvas.height <= 0) return;
+      if (disposed || !configured || pixelWidth <= 0 || pixelHeight <= 0) return;
       if (surface) surface.present();
       presentedFrames++;
     },
@@ -196,16 +250,21 @@ export function createNativeWindow(
 
   const poll = () => {
     const polled = addon.pollEvents();
-    if (!closeRequested && polled.closeRequested.length > 0) {
+    if (!closeRequested && polled.closeRequested.includes(id)) {
       if (onCloseRequest) onCloseRequest();
       else closeRequested = true;
     }
     for (const r of polled.resized) {
-      canvas.width = Math.max(0, r.pixelWidth);
-      canvas.height = Math.max(0, r.pixelHeight);
+      if (r.window !== id) continue;
+      pixelWidth = Math.max(0, r.pixelWidth);
+      pixelHeight = Math.max(0, r.pixelHeight);
       if (r.scaleFactor > 0) scaleFactor = r.scaleFactor;
+      if (pixelWidth === 0 || pixelHeight === 0) {
+        unconfigureSurface();
+      }
     }
     for (const e of polled.events) {
+      if (e.window !== id) continue;
       if (e.kind === "focus" && !e.focused) {
         queue.push(...held.release(id));
         pointer = { ...pointer, buttons: 0 };
@@ -214,8 +273,9 @@ export function createNativeWindow(
       if (held.track(e)) queue.push(e);
     }
     // GLFW gives a drop no position; the pointer was last seen where the files landed.
-    for (const { paths } of polled.droppedFiles) {
-      queue.push({ kind: "drop", window: id, x: pointer.x, y: pointer.y, paths });
+    for (const drop of polled.droppedFiles) {
+      if (drop.window !== id) continue;
+      queue.push({ kind: "drop", window: id, x: pointer.x, y: pointer.y, paths: drop.paths });
     }
   };
 
@@ -241,7 +301,7 @@ export function createNativeWindow(
     },
   };
 
-  return {
+  const self: NativeWindow = {
     target,
     input,
     get closeRequested() {
@@ -282,13 +342,21 @@ export function createNativeWindow(
     },
     async flush() {
       if (disposed || !configured) return;
-      await configured.device.queue.onSubmittedWorkDone();
+      try {
+        await configured.device.queue.onSubmittedWorkDone();
+      } catch {
+        // Ignore lost-device queue errors during shutdown or device rebuild.
+      }
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (activeWindows.get(addon) === self) activeWindows.delete(addon);
       target.unconfigure();
+      surface?.destroy?.();
       addon.destroyWindow(id);
     },
   };
+  activeWindows.set(addon, self);
+  return self;
 }

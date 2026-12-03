@@ -10,7 +10,7 @@
    - **AMD FSR 4.1.2 / 3.1.6**：Windows `amd_fidelityfx_loader_dx12.dll` / `_vk.dll`（支持驱动自动升级 FSR 4，非 AMD 自动回退 FSR 3.1.6）；
    - **Apple MetalFX**：macOS Objective-C++ `MetalFX.framework`（`MTLFXTemporalScaler` / `MTLFXSpatialScaler`）。
 
-桌面游戏发行采用便携目录，完全不打包 Electron/Chromium：`node packages/host-desktop/scripts/package-desktop.ts <projectDir>` 为运行它的系统产出一个目录，内含 Project（不含 `.icicle`、`dist` 等残留）与它自己的第三方依赖、自带引擎源码（ADR-0045 的做法：`.ts` 源码放在路径不含 `node_modules` 的 `engine/packages/`，`@icicle-engine/*` 由解析 hooks 指向它，第三方依赖是没有链接的 `node_modules/`）、`icicle-desktop.node`、`icicle-webgpu.node`、`libwgpu_native.so`/`wgpu_native.dll` 及对应许可证（见 ADR-0074）、打包时所用的 Node，以及一个相当于 `icicle desktop project` 的启动脚本，接受同样的标志。目录可以移到任何位置，不依赖仓库和已安装的 Node，由冒烟测试在仓库外启动验证。Windows 便携包亦支持在 Linux 上通过 llvm-mingw 与 Rust 交叉构建。厂商超分库不随包附带，由玩家的系统或驱动提供，缺失时按上文回退。
+桌面游戏发行采用便携目录，完全不打包 Electron/Chromium：`node packages/host-desktop/scripts/package-desktop.ts <projectDir>` 为运行它的系统产出一个目录，内含 Project（不含 `.icicle`、`dist` 等残留）与它自己的第三方依赖、自带引擎源码（ADR-0045 的做法：`.ts` 源码放在路径不含 `node_modules` 的 `engine/packages/`，`@icicle-engine/*` 由解析 hooks 指向它，第三方依赖是没有链接的 `node_modules/`）、`icicle-desktop.node`、`icicle-webgpu.node`、`libwgpu_native.so`/`wgpu_native.dll` 及对应许可证（见 ADR-0074）、打包时所用的 Node，以及一个相当于 `icicle desktop project` 的启动脚本，接受同样的标志。目录可以移到任何位置，不依赖仓库和已安装的 Node，由冒烟测试在仓库外启动验证。原生插件本身支持在 Linux 上通过 llvm-mingw 与 Rust 交叉编译 Windows x64 产物；`package-desktop.ts` 始终使用当前宿主的 Node 运行时为本机系统打包，Windows 便携包由发行打包流程组装 Windows Node 与交叉编译产物。厂商超分库不随包附带，由玩家的系统或驱动提供，缺失时按上文回退。
 
 ## Considered Options
 

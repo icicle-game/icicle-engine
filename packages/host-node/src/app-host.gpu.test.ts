@@ -186,15 +186,29 @@ test("an App that takes the appId of one still disposing keeps its own Window Te
   }
 });
 
-test("an App Host whose Editor App fails to start destroys the Shared Device its Apps borrowed", async () => {
+test("an App Host whose Editor App fails to start runs beforeDeviceDestroy and destroys the Shared Device", async () => {
   let device: Optional<GPUDevice>;
+  const order: string[] = [];
   const editor = definePlugin({
     name: "studio",
     async start({ host }) {
       device = await host.gpuDevice?.();
+      if (device) {
+        const origDestroy = device.destroy.bind(device);
+        device.destroy = () => {
+          order.push("device.destroy");
+          origDestroy();
+        };
+      }
       throw new Error("no Editor today");
     },
   });
-  await expect(createAppHost({ editor: () => editor })).rejects.toThrow("no Editor today");
+  await expect(
+    createAppHost({
+      editor: () => editor,
+      beforeDeviceDestroy: () => order.push("beforeDeviceDestroy"),
+    }),
+  ).rejects.toThrow("no Editor today");
+  expect(order).toEqual(["beforeDeviceDestroy", "device.destroy"]);
   expect((await device?.lost)?.reason).toBe("destroyed");
 });

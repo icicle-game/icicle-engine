@@ -40,7 +40,7 @@ const shader = /* wgsl */ `
 
 /** The color Extract last handed the render side, from the number of the Step it ends. */
 let tint = [0, 0, 0, 0];
-const pipelines = new WeakMap<GPUDevice, GPURenderPipeline>();
+const pipelines = new WeakMap<GPUDevice, Map<GPUTextureFormat, GPURenderPipeline>>();
 const constant: GPUBlendComponent = { srcFactor: "constant", dstFactor: "zero" };
 
 /** Fills the left half of the View target with the tint of the frame it is set up in. */
@@ -48,17 +48,23 @@ const fill: RenderFeature = {
   id: "acme.fill",
   setup(graph, view) {
     const color = [...tint];
-    graph.rasterPass("fill", { color: [view.target] }, (pass, { device }) => {
-      let pipeline = pipelines.get(device);
+    graph.rasterPass("fill", { color: [view.target] }, (pass, { device, texture }) => {
+      const { format } = texture(view.target);
+      let byFormat = pipelines.get(device);
+      if (!byFormat) {
+        byFormat = new Map();
+        pipelines.set(device, byFormat);
+      }
+      let pipeline = byFormat.get(format);
       if (!pipeline) {
         const module = device.createShaderModule({ code: shader });
         const blend = { color: constant, alpha: constant };
         pipeline = device.createRenderPipeline({
           layout: "auto",
           vertex: { module },
-          fragment: { module, targets: [{ format: "rgba8unorm", blend }] },
+          fragment: { module, targets: [{ format, blend }] },
         });
-        pipelines.set(device, pipeline);
+        byFormat.set(format, pipeline);
       }
       pass.setPipeline(pipeline);
       pass.setBlendConstant(color);
@@ -974,4 +980,111 @@ test("a Host target of no size yet takes its Window's size: main's configured on
   const { path } = await client.call("render.screenshot", {});
   expect(written.get(path)).toMatchObject({ width: 4, height: 2 });
   await app.dispose();
+});
+
+test("a desktop surface target (bgra8unorm, no COPY_SRC, expired after present, 0x0 minimize) supports screenshot, pick, and restore", async () => {
+  const canvas = { width: 4, height: 2 };
+  let device: Optional<GPUDevice>;
+  let configuredFormat: Optional<GPUTextureFormat>;
+  let activeTexture: Optional<GPUTexture>;
+  let expired = false;
+  let presents = 0;
+
+  const surfaceTarget: PresentationTarget = {
+    canvas: canvas as unknown as HTMLCanvasElement,
+    configure(config) {
+      device = config.device;
+      configuredFormat = config.format;
+      activeTexture?.destroy();
+      activeTexture = undefined;
+      expired = false;
+      return undefined;
+    },
+    unconfigure() {
+      activeTexture?.destroy();
+      activeTexture = undefined;
+      device = undefined;
+      return undefined;
+    },
+    getCurrentTexture() {
+      if (!device || !configuredFormat) throw new Error("not configured");
+      if (canvas.width <= 0 || canvas.height <= 0) throw new Error("minimized");
+      if (!activeTexture || expired) {
+        activeTexture?.destroy();
+        // Surface swapchain texture has only RENDER_ATTACHMENT (no COPY_SRC) and expires at present().
+        const backing = device.createTexture({
+          label: "desktop.surface.sim",
+          size: [canvas.width, canvas.height],
+          format: configuredFormat,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        expired = false;
+        activeTexture = new Proxy(backing, {
+          get(target, prop) {
+            if (prop === "createView") {
+              return (desc?: GPUTextureViewDescriptor) => {
+                if (expired) throw new Error("surface texture expired after present");
+                return target.createView(desc);
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      }
+      return activeTexture;
+    },
+    present() {
+      if (canvas.width <= 0 || canvas.height <= 0) return;
+      presents++;
+      expired = true;
+    },
+  };
+
+  const { app, written, client } = await start(undefined, navigator.gpu, {
+    name: "desktop",
+    presentationTargets: new Map([["main", surfaceTarget]]),
+  });
+  expect(configuredFormat).toBe("bgra8unorm");
+  const camera = app.world.spawn(...camera3d({ path: "acme.path" }));
+  const crate = app.world.spawn([SceneId, "crate"]);
+  const instances = new InstancePool();
+  instances.allocate(crate, 1);
+  app.world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  ids.set(`camera-${camera}`, 1);
+  app.step(1 / 60);
+  expect(presents).toBe(1);
+  // After present(), the presented texture handle is expired, yet screenshot/pick still succeed.
+  const shot = await client.call("render.screenshot", { path: "out/surface.png" });
+  const img = written.get(shot.path);
+  expect(img).toMatchObject({ width: 4, height: 2 });
+  // Left pixel has R > 0, G ~ 128, B === 0 (proving no R/B channel swap on bgra8unorm).
+  expect(img?.data[0]).toBeGreaterThan(20);
+  expect(img?.data[1]).toBeGreaterThan(120);
+  expect(img?.data[2]).toBe(0);
+  expect(img?.data[3]).toBe(255);
+
+  expect(await client.call("render.pick", { x: 1, y: 1 })).toEqual({
+    entity: crate,
+    sceneId: "crate",
+  });
+  expect(await client.call("render.pick_rect", { x: 0, y: 0, width: 4, height: 2 })).toEqual({
+    entities: [{ entity: crate, sceneId: "crate" }],
+  });
+
+  // Minimize to 0x0: stepping skips acquiring/presenting cleanly, then restore resumes presenting.
+  canvas.width = 0;
+  canvas.height = 0;
+  app.step(1 / 60);
+  expect(presents).toBe(1);
+
+  canvas.width = 4;
+  canvas.height = 2;
+  app.step(1 / 60);
+  expect(presents).toBe(2);
+  await client.call("render.screenshot", { path: "out/restored.png" });
+  expect(written.get("out/restored.png")).toMatchObject({ width: 4, height: 2 });
+
+  await app.dispose();
+  activeTexture?.destroy();
 });

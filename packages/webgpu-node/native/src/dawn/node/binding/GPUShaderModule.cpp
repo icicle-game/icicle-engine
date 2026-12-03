@@ -27,6 +27,7 @@
 
 #include "src/dawn/node/binding/GPUShaderModule.h"
 
+#include <cstdlib>
 #include <memory>
 #include <span>
 #include <utility>
@@ -77,8 +78,8 @@ GPUShaderModule::getCompilationInfo(Napi::Env env) {
             if (!std::regex_search(message, m, kWhere)) {
                 return;
             }
-            lineNum = std::stoull(m[1]);
-            linePos = std::stoull(m[2]);
+            lineNum = std::strtoull(m[1].str().c_str(), nullptr, 10);
+            linePos = std::strtoull(m[2].str().c_str(), nullptr, 10);
             // Offsets and positions are in UTF-16 code units, as in the browser.
             uint64_t line = 1, col = 1, utf16 = 0;
             for (size_t i = 0; i < code.size(); i++) {

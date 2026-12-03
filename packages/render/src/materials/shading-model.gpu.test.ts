@@ -198,6 +198,55 @@ import acme::hair;
       expect(solve.diagnostics).toContainEqual(
         expect.objectContaining({ module: "acme::hair", line: 3 }),
       );
+    } else {
+      for (const d of solve.diagnostics) {
+        expect(d.module).toBeUndefined();
+        expect(d.column).toBeUndefined();
+      }
     }
   },
 );
+
+test("a Shading Model with a WGSL compile error maps the diagnostic back to its WESL module and line", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const shading = {
+    name: "acme",
+    edition: "2026_pre",
+    modules: {
+      "./hair.wesl": `import acme_hair_params::Params;
+fn surface(p: Params) -> f32 {
+  let bad: f32 = p.base_color; return bad;
+}
+`,
+      "./solve.wesl": `import acme_hair_params::load;
+import acme::hair;
+@compute @workgroup_size(1) fn main() { _ = hair::surface(load(0u)); }
+`,
+    },
+  };
+  const hair = defineShadingModel({
+    ...model,
+    shader: { library: shading, module: "acme::hair" },
+  });
+  const libraries = new ShaderLibraries();
+  libraries.register(hair.params);
+  libraries.register(materialTableLibrary);
+  libraries.register(hair.shader.library);
+
+  const solve = session.pipelines.compute("acme.solve.loc", {
+    shader: () =>
+      libraries.link({
+        root: "acme::solve",
+        tier: session.tier,
+        constants: { materials_group: 0, materials_binding: 0 },
+      }),
+    descriptor: { layout: "auto" },
+  });
+  await session.pipelines.ready();
+  session.device.destroy();
+
+  expect(solve.status).toBe("failed");
+  expect(solve.diagnostics).toContainEqual(
+    expect.objectContaining({ module: "acme::hair", line: 3 }),
+  );
+});

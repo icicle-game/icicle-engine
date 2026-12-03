@@ -65,3 +65,38 @@ test("a compiler error with no source line keeps its message without fabricating
   expect(entry.status).toBe("failed");
   expect(entry.diagnostics).toEqual([{ message: "Uses operations forbidden at this stage" }]);
 });
+
+test("a compiler error at line 1 offset 0 still locates to line 1 column 1", async () => {
+  const device = {
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    createShaderModule: () => ({
+      getCompilationInfo: async () => ({
+        messages: [
+          {
+            type: "error",
+            message: "Expected token",
+            lineNum: 1,
+            linePos: 1,
+            offset: 0,
+            length: 1,
+          },
+        ],
+      }),
+    }),
+    createComputePipelineAsync: async () => {
+      throw new Error("should not reach pipeline creation");
+    },
+  } as unknown as GPUDevice;
+  const cache = createPipelineCache(device);
+  const entry = cache.compute("k", {
+    shader: () => rawShader("acme::solve", "bad"),
+    descriptor: { layout: "auto" },
+  });
+  await cache.ready();
+
+  expect(entry.status).toBe("failed");
+  expect(entry.diagnostics).toEqual([
+    { message: "Expected token", module: "acme::solve", line: 1, column: 1 },
+  ]);
+});

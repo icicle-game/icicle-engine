@@ -27,6 +27,7 @@
 
 #include "src/dawn/node/binding/GPUAdapter.h"
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <string>
@@ -162,6 +163,43 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
     FOR_EACH_LIMIT(COPY_LIMIT)
 #undef COPY_LIMIT
 
+    // Compatibility per-stage storage limits map onto the per-shader-stage limits in wgpu.
+    wgpu::Limits adapterLimits{};
+    adapter_.GetLimits(&adapterLimits);
+    auto acceptStageStorageLimit = [&](const char* name, uint32_t& target, uint32_t supported) {
+        auto it = descriptor.requiredLimits.find(name);
+        if (it == descriptor.requiredLimits.end()) {
+            return true;
+        }
+        if (!std::holds_alternative<interop::UndefinedType>(it->second)) {
+            uint64_t jsLimit = std::get<interop::GPUSize64>(it->second);
+            if (jsLimit > std::numeric_limits<uint32_t>::max() - 1 || jsLimit > supported) {
+                promise.Reject(binding::Errors::OperationError(
+                    env, std::string("Limit \"") + name + "\" out of range."));
+                return false;
+            }
+            uint32_t v = static_cast<uint32_t>(jsLimit);
+            target = target == wgpu::kLimitU32Undefined ? v : std::max(target, v);
+            anyLimit = true;
+        }
+        descriptor.requiredLimits.erase(it);
+        return true;
+    };
+    if (!acceptStageStorageLimit("maxStorageBuffersInVertexStage",
+                                 limits.maxStorageBuffersPerShaderStage,
+                                 adapterLimits.maxStorageBuffersPerShaderStage) ||
+        !acceptStageStorageLimit("maxStorageBuffersInFragmentStage",
+                                 limits.maxStorageBuffersPerShaderStage,
+                                 adapterLimits.maxStorageBuffersPerShaderStage) ||
+        !acceptStageStorageLimit("maxStorageTexturesInVertexStage",
+                                 limits.maxStorageTexturesPerShaderStage,
+                                 adapterLimits.maxStorageTexturesPerShaderStage) ||
+        !acceptStageStorageLimit("maxStorageTexturesInFragmentStage",
+                                 limits.maxStorageTexturesPerShaderStage,
+                                 adapterLimits.maxStorageTexturesPerShaderStage)) {
+        return promise;
+    }
+
     // Must throw a OperationError if the required limit is not supported by the adapter
     for (auto [key, limit] : descriptor.requiredLimits) {
         if (!std::holds_alternative<interop::UndefinedType>(limit)) {
@@ -183,44 +221,19 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
     desc.requiredFeatures = requiredFeatures.data();
     desc.requiredLimits = anyLimit ? &limits : nullptr;
 
-    // Set the device callbacks.
-    using DeviceLostContext = AsyncContext<interop::Interface<interop::GPUDeviceLostInfo>>;
-    // The device lost promise stays pending for the whole lifetime of the device, and its callback
-    // is spontaneous, so it does not need (and must not keep alive) the process-events pump.
-    auto device_lost_ctx =
-        new DeviceLostContext(env, PROMISE_INFO, async_, AsyncPolling::kNotRequired);
-    auto device_lost_promise = device_lost_ctx->promise;
-    desc.SetDeviceLostCallback(
-        wgpu::CallbackMode::AllowSpontaneous,
-        [](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message,
-           DeviceLostContext* device_lost_ctx) {
-            std::unique_ptr<DeviceLostContext> ctx(device_lost_ctx);
-            auto r = interop::GPUDeviceLostReason::kDestroyed;
-            switch (reason) {
-                case wgpu::DeviceLostReason::Destroyed:
-                case wgpu::DeviceLostReason::CallbackCancelled:
-                    r = interop::GPUDeviceLostReason::kDestroyed;
-                    break;
-                case wgpu::DeviceLostReason::FailedCreation:
-                case wgpu::DeviceLostReason::Unknown:
-                    r = interop::GPUDeviceLostReason::kUnknown;
-                    break;
-            }
-            if (ctx->promise.GetState() == interop::PromiseState::Pending) {
-                ctx->promise.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
-                    ctx->env, r, std::string(message)));
-            }
-        },
-        device_lost_ctx);
+    desc.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous,
+                               GPUDevice::handleDeviceLostCallback);
     desc.SetUncapturedErrorCallback(GPUDevice::handleUncapturedErrorCallback);
 
     std::unique_ptr<GPUDevice> gpu_device;
     adapter_.RequestDevice(
         &desc, wgpu::CallbackMode::AllowSpontaneous,
-        [ctx = std::move(ctx), desc, device_lost_promise, this, &gpu_device](
+        [ctx = std::move(ctx), desc, this, &gpu_device](
             wgpu::RequestDeviceStatus status, wgpu::Device wgpu_device, wgpu::StringView message) {
             switch (status) {
-                case wgpu::RequestDeviceStatus::Success:
+                case wgpu::RequestDeviceStatus::Success: {
+                    interop::Promise<interop::Interface<interop::GPUDeviceLostInfo>>
+                        device_lost_promise(ctx->env, PROMISE_INFO);
                     gpu_device = std::make_unique<GPUDevice>(ctx->env, desc, wgpu_device,
                                                              device_lost_promise, async_, adapter_);
                     if (!valid_) {
@@ -231,6 +244,7 @@ interop::Promise<interop::Interface<interop::GPUDevice>> GPUAdapter::requestDevi
 
                     ctx->promise.Resolve(interop::GPUDevice::Bind(ctx->env, std::move(gpu_device)));
                     break;
+                }
                 default:
                     ctx->promise.Reject(Errors::OperationError(ctx->env, std::string(message)));
                     break;

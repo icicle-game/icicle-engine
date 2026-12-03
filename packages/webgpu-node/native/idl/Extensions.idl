@@ -82,6 +82,7 @@ interface GPUQueue {
 
 interface GPUCanvasContext {
     undefined present();
+    undefined destroy();
 };
 
 enum GPUPresentMode {

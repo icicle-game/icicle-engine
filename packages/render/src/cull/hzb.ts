@@ -153,24 +153,24 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
     let entry = hzbCache.get(dstHzb);
     if (!entry) {
       const mips = dstHzb.mipLevelCount;
-      const views: GPUTextureView[] = [];
-      for (let m = 0; m < mips; m++) {
-        views.push(dstHzb.createView({ baseMipLevel: m, mipLevelCount: 1 }));
-      }
+      const mip0View = dstHzb.createView({ baseMipLevel: 0, mipLevelCount: 1 });
       const reduceGroups: GPUBindGroup[] = [];
+      let prevView = mip0View;
       for (let m = 1; m < mips; m++) {
+        const nextView = dstHzb.createView({ baseMipLevel: m, mipLevelCount: 1 });
         reduceGroups.push(
           device.createBindGroup({
             layout: reduceLayout,
             entries: [
-              { binding: 0, resource: views[m - 1] as GPUTextureView },
-              { binding: 1, resource: views[m] as GPUTextureView },
+              { binding: 0, resource: prevView },
+              { binding: 1, resource: nextView },
             ],
           }),
         );
+        prevView = nextView;
       }
       entry = {
-        mip0View: views[0] as GPUTextureView,
+        mip0View,
         mip0Groups: new WeakMap(),
         reduceGroups,
       };
@@ -184,7 +184,6 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
       if (!mip0Pipeline.pipeline || !reducePipeline.pipeline) return;
       const w0 = dstHzb.width;
       const h0 = dstHzb.height;
-      const mips = dstHzb.mipLevelCount;
       const cached = entryOf(dstHzb);
       let mip0Group = cached.mip0Groups.get(srcDepth);
       if (!mip0Group) {
@@ -202,12 +201,13 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
       pass.setBindGroup(0, mip0Group);
       pass.dispatchWorkgroups(Math.ceil(w0 / 8), Math.ceil(h0 / 8));
 
-      if (mips <= 1) return;
+      if (cached.reduceGroups.length === 0) return;
       pass.setPipeline(reducePipeline.pipeline);
-      for (let m = 1; m < mips; m++) {
+      for (const [idx, group] of cached.reduceGroups.entries()) {
+        const m = idx + 1;
         const mw = Math.max(1, w0 >> m);
         const mh = Math.max(1, h0 >> m);
-        pass.setBindGroup(0, cached.reduceGroups[m - 1] as GPUBindGroup);
+        pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(mw / 8), Math.ceil(mh / 8));
       }
     },

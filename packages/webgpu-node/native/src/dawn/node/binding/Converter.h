@@ -416,7 +416,8 @@ class Converter {
         using Impl = ImplOf<IN>;
         out = *in.template As<Impl>();
         if (!out) {
-            LOG("Dawn object has been destroyed. This should not happen");
+            Errors::OperationError(env, "WebGPU object handle has been released.")
+                .ThrowAsJavaScriptException();
             return false;
         }
         return true;

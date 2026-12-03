@@ -95,7 +95,9 @@ export async function createDesktopAppHost(
       : createDesktopNativeUpscaler({ preference, addon });
   const window = createNativeWindow(addon, {
     ...options,
-    createSurface: (handle) => createNodeGpu({ adapter: gpu }).createCanvasContext(handle),
+    createSurface:
+      options.createSurface ??
+      ((handle) => createNodeGpu({ adapter: gpu }).createCanvasContext(handle)),
     onCloseRequest: editor && (() => void quit().catch(() => window.control({ action: "close" }))),
   });
   const presenter = editor === undefined ? "main" : "editor";
@@ -133,6 +135,7 @@ export async function createDesktopAppHost(
         ...(upscaler && { upscaler }),
         ...(appId === presenter && { presentationTargets }),
       }),
+      beforeDeviceDestroy: () => window.dispose(),
       nativeWindow: {
         window() {
           const { appId, window: id } = input.focus;

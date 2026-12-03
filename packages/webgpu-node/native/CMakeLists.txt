@@ -11,6 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # patched checkout to build without fetching.
 include(FetchContent)
 set(WGPU_NATIVE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/wgpu-native.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WGPU_NATIVE_PATCH}")
 file(SHA256 "${WGPU_NATIVE_PATCH}" WGPU_NATIVE_PATCH_HASH)
 FetchContent_Declare(wgpu_native
   GIT_REPOSITORY https://github.com/gfx-rs/wgpu-native.git
@@ -29,16 +30,21 @@ FetchContent_MakeAvailable(wgpu_native)
 find_program(CARGO cargo REQUIRED)
 set(WGPU_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/wgpu-target")
 if(WIN32)
-  # The GNU/LLVM-MinGW build: an import library, with the DLL beside it.
   if(NOT DEFINED WGPU_RUST_TARGET OR "${WGPU_RUST_TARGET}" STREQUAL "")
-    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(MSVC)
+      set(WGPU_RUST_TARGET x86_64-pc-windows-msvc)
+    elseif(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
       set(WGPU_RUST_TARGET x86_64-pc-windows-gnullvm)
     else()
       set(WGPU_RUST_TARGET x86_64-pc-windows-gnu)
     endif()
   endif()
   set(WGPU_RELEASE_DIR "${WGPU_TARGET_DIR}/${WGPU_RUST_TARGET}/release")
-  set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.dll.a")
+  if(MSVC)
+    set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/wgpu_native.dll.lib")
+  else()
+    set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.dll.a")
+  endif()
   set(WGPU_NATIVE_DLL "${WGPU_RELEASE_DIR}/wgpu_native.dll")
   set(WGPU_CARGO_TARGET --target ${WGPU_RUST_TARGET})
   if(WGPU_RUST_TARGET STREQUAL "x86_64-pc-windows-gnullvm")
@@ -68,15 +74,18 @@ if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
   execute_process(
     COMMAND node -p "require('path').resolve(process.execPath, '../../include/node')"
     OUTPUT_VARIABLE NODE_INCLUDE_DIR
-    OUTPUT_STRIP_TRAILING_WHITESPACE)
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE NODE_INC_RES)
+  if(NOT NODE_INC_RES EQUAL 0)
+    message(FATAL_ERROR "Failed to locate Node.js N-API headers; pass -DNODE_INCLUDE_DIR=<path>.")
+  endif()
 endif()
 
-file(GLOB WEBGPU_NODE_SOURCES
+file(GLOB WEBGPU_NODE_SOURCES CONFIGURE_DEPENDS
   src/dawn/node/*.cpp
   src/dawn/node/binding/*.cpp
   src/dawn/node/interop/*.cpp
-  gen/src/dawn/node/interop/WebGPU.cpp
-  src/icicle/*.cpp)
+  gen/src/dawn/node/interop/WebGPU.cpp)
 
 # The C++ header includes <webgpu/webgpu.h>, the layout of wgpu-native's release zips.
 configure_file("${wgpu_native_SOURCE_DIR}/ffi/webgpu-headers/webgpu.h" wgpu-include/webgpu/webgpu.h COPYONLY)
@@ -104,14 +113,21 @@ target_link_libraries(icicle_webgpu PRIVATE "${WGPU_NATIVE_LIB}")
 
 if(UNIX AND NOT APPLE)
   # Find libwgpu_native.so next to the addon.
-  set_target_properties(icicle_webgpu PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+  set_target_properties(icicle_webgpu PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH ON)
   add_custom_command(TARGET icicle_webgpu POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WGPU_NATIVE_LIB}" "$<TARGET_FILE_DIR:icicle_webgpu>/")
 elseif(WIN32)
   target_compile_definitions(icicle_webgpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  if(DEFINED NODE_LIB_PATH)
-    target_link_libraries(icicle_webgpu PRIVATE "${NODE_LIB_PATH}")
+  if(MINGW)
+    target_link_options(icicle_webgpu PRIVATE -static -static-libgcc -static-libstdc++)
   endif()
+  if(NOT DEFINED NODE_LIB_PATH OR "${NODE_LIB_PATH}" STREQUAL "")
+    message(FATAL_ERROR "NODE_LIB_PATH must be set on Windows to link against node.lib.")
+  endif()
+  target_link_libraries(icicle_webgpu PRIVATE "${NODE_LIB_PATH}")
   add_custom_command(TARGET icicle_webgpu POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WGPU_NATIVE_DLL}" "$<TARGET_FILE_DIR:icicle_webgpu>/")
 endif()

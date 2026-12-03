@@ -46,8 +46,19 @@ namespace wgpu::binding {
 // tasks in flight.
 class AsyncRunner {
   public:
+    class ScopedFinalizer {
+      public:
+        explicit ScopedFinalizer(AsyncRunner& runner) : runner_(runner) {
+            runner_.in_finalizer_depth_++;
+        }
+        ~ScopedFinalizer() { runner_.in_finalizer_depth_--; }
+
+      private:
+        AsyncRunner& runner_;
+    };
+
     // Creates an AsyncRunner to use to process events on the instance.
-    static std::shared_ptr<AsyncRunner> Create(wgpu::Instance instance);
+    static std::shared_ptr<AsyncRunner> Create(Napi::Env env, wgpu::Instance instance);
 
     // Begin() should be called when a new asynchronous task is started.
     // While any task runs, wgpuInstanceProcessEvents is called on the main JavaScript thread: from
@@ -66,15 +77,17 @@ class AsyncRunner {
     void Reject(Napi::Env env, interop::Promise<void> promise, Napi::Error error);
 
     bool InProcessEvents() const { return in_process_events_; }
+    bool CanCallJS() const { return !tearing_down_ && in_finalizer_depth_ == 0; }
 
-    // Runs `fn` on the next setImmediate turn after draining wgpuInstanceProcessEvents(), so
-    // synchronous completions never overtake earlier pending operations on the same queue.
+    // Runs `fn` on the next setImmediate turn before draining wgpuInstanceProcessEvents(), so
+    // synchronous completions from earlier submits resolve before later pending operations.
     void Defer(Napi::Env env, std::function<void()> fn);
 
     // Use AsyncRunner::Create instead of this constructor.
     explicit AsyncRunner(wgpu::Instance instance);
 
   private:
+    void OnEnvCleanup();
     void ScheduleProcessEvents(Napi::Env env);
     void Drain(Napi::Env env);
 
@@ -86,6 +99,8 @@ class AsyncRunner {
     bool process_events_queued_ = false;
     bool immediate_queued_ = false;
     bool in_process_events_ = false;
+    bool tearing_down_ = false;
+    uint32_t in_finalizer_depth_ = 0;
     std::vector<std::function<void()>> deferred_;
 };
 
