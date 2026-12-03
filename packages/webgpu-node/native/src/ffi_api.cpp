@@ -95,6 +95,13 @@ struct DeviceState {
   std::string lostMessage;
   bool destroyed = false;
   WGPUAdapter adapter = nullptr;
+
+  ~DeviceState() {
+    if (adapter) {
+      wgpuAdapterRelease(adapter);
+      adapter = nullptr;
+    }
+  }
 };
 
 struct AsyncOp {
@@ -108,7 +115,6 @@ struct AsyncOp {
 struct SurfaceState {
   WGPUSurface surface = nullptr;
   WGPUDevice device = nullptr;
-  WGPUAdapter adapter = nullptr;
   WGPUSurfaceConfiguration config{};
   std::vector<WGPUTextureFormat> viewFormats;
   WGPUTexture currentTex = nullptr;
@@ -478,6 +484,8 @@ ICICLE_API const char* icicle_wgpu_adapter_request_device(
   }
 
   auto* state = new DeviceState();
+  // Retain the adapter for the lifetime of DeviceState so surface reconfiguration after GC is safe.
+  wgpuAdapterAddRef(adapter);
   state->adapter = adapter;
 
   WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
@@ -1852,8 +1860,12 @@ ICICLE_API int32_t icicle_wgpu_surface_configure(
     wgpuTextureRelease(st->currentTex);
     st->currentTex = nullptr;
   }
-  st->device = asHandle<WGPUDevice>(deviceHandle);
-  st->adapter = devState->adapter;
+  auto newDevice = asHandle<WGPUDevice>(deviceHandle);
+  if (newDevice != st->device) {
+    if (newDevice) wgpuDeviceAddRef(newDevice);
+    if (st->device) wgpuDeviceRelease(st->device);
+    st->device = newDevice;
+  }
   st->config = WGPU_SURFACE_CONFIGURATION_INIT;
   st->config.device = st->device;
   st->config.format = parseTextureFormat(formatStr ? formatStr : "bgra8unorm");
@@ -1941,7 +1953,11 @@ ICICLE_API void icicle_wgpu_surface_unconfigure(uint64_t surfStateHandle) {
   }
   st->configured = false;
   st->needsReconfigure = false;
-  st->device = nullptr;
+  if (st->device) {
+    wgpuDeviceRelease(st->device);
+    st->device = nullptr;
+  }
+  st->config.device = nullptr;
 }
 
 ICICLE_API void icicle_wgpu_surface_destroy(uint64_t surfStateHandle) {

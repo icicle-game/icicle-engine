@@ -397,6 +397,15 @@ class GPUTextureViewImpl implements NativeGpuTextureView {
     const v = this._syms.icicle_wgpu_texture_view_get_vulkan_image_view(this._handle);
     return v === 0n ? "" : hex(v);
   }
+
+  _release(): void {
+    if (this._handle !== 0n) {
+      finalizer.unregister(this);
+      const h = this._handle;
+      this._handle = 0n;
+      this._syms.icicle_wgpu_texture_view_release(h);
+    }
+  }
 }
 
 class GPUTextureImpl implements NativeGpuTexture {
@@ -415,6 +424,7 @@ class GPUTextureImpl implements NativeGpuTexture {
   _destroyed = false;
   private readonly _syms: WebGpuSymbols;
   private readonly _device: GPUDeviceImpl;
+  private readonly _ephemeralViews: GPUTextureViewImpl[] | undefined;
 
   constructor(
     syms: WebGpuSymbols,
@@ -431,11 +441,13 @@ class GPUTextureImpl implements NativeGpuTexture {
       usage: number;
       label: string;
       owned: boolean;
+      ephemeralViews?: GPUTextureViewImpl[];
     },
   ) {
     this._syms = syms;
     this._device = device;
     this._handle = handle;
+    this._ephemeralViews = props.ephemeralViews;
     this.width = props.width;
     this.height = props.height;
     this.depthOrArrayLayers = props.depthOrArrayLayers;
@@ -469,7 +481,9 @@ class GPUTextureImpl implements NativeGpuTexture {
       );
     }
     this._device._scheduleErrorDrain();
-    return new GPUTextureViewImpl(this._syms, this, h, descriptor?.label ?? "");
+    const view = new GPUTextureViewImpl(this._syms, this, h, descriptor?.label ?? "");
+    this._ephemeralViews?.push(view);
+    return view;
   }
 
   destroy(): undefined {
@@ -1685,6 +1699,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   _stateHandle: bigint;
   _destroyed = false;
   private readonly _syms: WebGpuSymbols;
+  readonly _adapter: GPUAdapterImpl;
   private _resolveLost!: (info: GPUDeviceLostInfo) => void;
   private _lostResolved = false;
   private _drainScheduled = false;
@@ -1692,6 +1707,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
 
   constructor(
     syms: WebGpuSymbols,
+    adapter: GPUAdapterImpl,
     info: {
       handle: bigint;
       stateHandle: bigint;
@@ -1705,6 +1721,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   ) {
     super();
     this._syms = syms;
+    this._adapter = adapter;
     this._handle = info.handle;
     this._stateHandle = info.stateHandle;
     this.label = info.label;
@@ -2270,7 +2287,7 @@ class GPUAdapterImpl implements GPUAdapter {
       limits: Record<string, number>;
       info: GPUAdapterInfo;
     };
-    return new GPUDeviceImpl(this._syms, {
+    return new GPUDeviceImpl(this._syms, this, {
       handle: parseHandle(parsed.handle),
       stateHandle: parseHandle(parsed.state),
       queueHandle: parseHandle(parsed.queue),
@@ -2290,11 +2307,19 @@ class GPUCanvasContextImpl implements NativeCanvasContext {
   private readonly _syms: WebGpuSymbols;
   private _device: GPUDeviceImpl | null = null;
   private _config: GPUCanvasConfigurationOut | null = null;
+  private readonly _frameViews: GPUTextureViewImpl[] = [];
 
   constructor(syms: WebGpuSymbols, handle: bigint) {
     this._syms = syms;
     this._handle = handle;
     finalizer.register(this, { release: () => syms.icicle_wgpu_surface_destroy(handle) }, this);
+  }
+
+  private _releaseFrameViews(): void {
+    for (let i = 0; i < this._frameViews.length; i++) {
+      this._frameViews[i]?._release();
+    }
+    this._frameViews.length = 0;
   }
 
   configure(
@@ -2304,6 +2329,7 @@ class GPUCanvasContextImpl implements NativeCanvasContext {
       presentMode?: "fifo" | "fifo-relaxed" | "immediate" | "mailbox";
     },
   ): undefined {
+    this._releaseFrameViews();
     const dev = configuration.device as GPUDeviceImpl;
     const viewFormats = configuration.viewFormats
       ? JSON.stringify(Array.from(configuration.viewFormats))
@@ -2338,6 +2364,7 @@ class GPUCanvasContextImpl implements NativeCanvasContext {
   }
 
   unconfigure(): undefined {
+    this._releaseFrameViews();
     if (this._handle !== 0n) {
       this._syms.icicle_wgpu_surface_unconfigure(this._handle);
     }
@@ -2377,6 +2404,7 @@ class GPUCanvasContextImpl implements NativeCanvasContext {
       usage: info.usage,
       label: "surface-current-texture",
       owned: false,
+      ephemeralViews: this._frameViews,
     });
   }
 
@@ -2384,10 +2412,12 @@ class GPUCanvasContextImpl implements NativeCanvasContext {
     if (this._handle !== 0n) {
       this._syms.icicle_wgpu_surface_present(this._handle);
     }
+    this._releaseFrameViews();
     return undefined;
   }
 
   destroy(): undefined {
+    this._releaseFrameViews();
     if (this._handle !== 0n) {
       finalizer.unregister(this);
       this._syms.icicle_wgpu_surface_destroy(this._handle);

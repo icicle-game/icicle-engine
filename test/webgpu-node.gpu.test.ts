@@ -270,4 +270,23 @@ describe("webgpu-node bindings", () => {
       device.destroy();
     }
   });
+
+  test("retains the originating adapter while the device is alive across GC", async () => {
+    let adapterRef: WeakRef<GPUAdapter> | undefined;
+    const device = await (async () => {
+      const adapter = await gpu.requestAdapter();
+      if (!adapter) throw new Error("expected a WebGPU adapter");
+      adapterRef = new WeakRef(adapter);
+      return adapter.requestDevice();
+    })();
+    try {
+      for (let i = 0; i < 4; i++) {
+        Bun.gc(true);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(adapterRef?.deref()).toBeDefined();
+    } finally {
+      device.destroy();
+    }
+  });
 });
