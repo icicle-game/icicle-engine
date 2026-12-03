@@ -1,4 +1,5 @@
 import type { Optional } from "@icicle-engine/types";
+import type { HostAudio } from "./audio.ts";
 import type { JsonObject } from "./component.ts";
 import type { HostInput } from "./input.ts";
 import {
@@ -103,6 +104,8 @@ export interface Host {
   readonly upscaler?: Optional<NativeUpscaler>;
   /** Optional Host Input and IME bridge for interactive 2D/3D GPU UI and gameplay. */
   readonly input?: Optional<HostInput>;
+  /** Optional Host Audio playback backend; omitted on headless Hosts. */
+  readonly audio?: Optional<HostAudio>;
   /**
    * A system font that has a glyph for the code point, for text no Bundled Font covers; undefined
    * when there is none. Absent on Hosts whose output must not depend on the machine's fonts.

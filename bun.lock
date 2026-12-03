@@ -7,6 +7,7 @@
       "devDependencies": {
         "@biomejs/biome": "catalog:",
         "@gltf-transform/core": "catalog:",
+        "@icicle-engine/audio": "workspace:^",
         "@icicle-engine/cli": "workspace:^",
         "@icicle-engine/core": "workspace:^",
         "@icicle-engine/gpu": "workspace:^",
@@ -196,6 +197,16 @@
         "@icicle-engine/vite": "workspace:^",
         "@types/node": "catalog:",
         "vite": "catalog:",
+      },
+    },
+    "packages/audio": {
+      "name": "@icicle-engine/audio",
+      "version": "0.0.0",
+      "dependencies": {
+        "@icicle-engine/core": "workspace:^",
+      },
+      "devDependencies": {
+        "vitest": "catalog:",
       },
     },
     "packages/cli": {
@@ -478,6 +489,8 @@
     "@gltf-transform/core": ["@gltf-transform/core@4.5.1", "https://mirrors.tencent.com/npm/@gltf-transform/core/-/core-4.5.1.tgz", { "dependencies": { "property-graph": "^4.1.0" } }, "sha512-OWgBYssKHKoXMIrMb2N20jXqWRnMP9HdtcTFQBEAJtz4P+OOxx5fozl5eAeK7nktIs5uDE/lu4NbkE5VCZaR9g=="],
 
     "@gltf-transform/extensions": ["@gltf-transform/extensions@4.5.1", "https://mirrors.tencent.com/npm/@gltf-transform/extensions/-/extensions-4.5.1.tgz", { "dependencies": { "@gltf-transform/core": "^4.5.1", "ktx-parse": "^1.1.0" } }, "sha512-3jTe+GWRy4fj1TU790LPsO+rpO/4byUWPTpNkjy6M6h8RvrUivRf12Mptc0770K4ZczibpJDNHXZFkFsFMRDLA=="],
+
+    "@icicle-engine/audio": ["@icicle-engine/audio@workspace:packages/audio"],
 
     "@icicle-engine/cli": ["@icicle-engine/cli@workspace:packages/cli"],
 

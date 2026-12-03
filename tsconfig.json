@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/core" },
+    { "path": "packages/audio" },
     { "path": "packages/webgpu-node" },
     { "path": "packages/gpu" },
     { "path": "packages/render" },

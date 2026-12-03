@@ -22,6 +22,7 @@ import {
   workerFiles,
 } from "./files.ts";
 import { browserHost } from "./host.ts";
+import { workerAudio } from "./worker-audio.ts";
 import { workerInput } from "./worker-input.ts";
 import type {
   PageToPort,
@@ -53,6 +54,7 @@ let targets: Optional<Map<string, PresentationTarget>>;
 /** How wide the page shows each Window, in CSS pixels. */
 const shownWidths = new Map<string, number>();
 const input = workerInput(scope);
+const audio = workerAudio(scope);
 let inspect = false;
 let startRequested = false;
 
@@ -106,7 +108,7 @@ async function handleStart(data: StartMessage): Promise<void> {
         game,
       ],
       host: {
-        ...browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input),
+        ...browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input, audio),
         // Known once the App says which files it authors.
         get assignIds() {
           return writable && data.assignIds === true;
@@ -202,6 +204,7 @@ scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
     case "files-changed":
     case "input-events":
     case "pasted":
+    case "audio-state":
       break;
   }
 });

@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 const allowedEdges: Record<string, readonly string[]> = {
   types: [],
   core: ["types"],
+  audio: ["core"],
   gpu: ["types"],
   render: ["core", "gpu", "text"],
   ui: ["core", "gpu", "render", "text"],

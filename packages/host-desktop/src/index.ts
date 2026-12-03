@@ -7,6 +7,7 @@ export {
   runDesktopApp,
 } from "./desktop-driver.ts";
 export type { DesktopNativeAddon } from "./native-addon.ts";
+export { createNativeAudio, type NativeAudioOptions } from "./native-audio.ts";
 export {
   type DesktopUpscalerDiagnostic,
   type DesktopUpscalerProbeSummary,

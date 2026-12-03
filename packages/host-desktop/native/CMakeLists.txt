@@ -30,6 +30,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(glfw)
 
+FetchContent_Declare(
+  miniaudio
+  GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+  GIT_TAG 0.11.22
+  GIT_SHALLOW TRUE
+)
+FetchContent_Populate(miniaudio)
+
 # GLFW 3.4 on X11 reports a key press even when the input method consumed it (XFilterEvent
 # returned True), so Enter or Backspace pressed while composing would also reach the App. Report
 # only unfiltered presses; an input method that does not consume a key forwards it back unfiltered.
@@ -55,6 +63,7 @@ endif()
 
 set(ICICLE_DESKTOP_SOURCES
   src/ffi_api.cpp
+  src/audio_miniaudio.cpp
   src/window_glfw.cpp
   src/vulkan_probe.cpp
   src/vulkan_compute_upscaler.cpp
@@ -74,6 +83,7 @@ add_library(icicle_desktop SHARED ${ICICLE_DESKTOP_SOURCES})
 
 target_include_directories(icicle_desktop PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${miniaudio_SOURCE_DIR}"
 )
 
 target_compile_definitions(icicle_desktop PRIVATE
@@ -92,23 +102,27 @@ if(MSVC)
   target_compile_options(icicle_desktop PRIVATE /W4 /EHsc)
 else()
   target_compile_options(icicle_desktop PRIVATE -Wall -Wextra -Wpedantic)
+  set_source_files_properties(src/audio_miniaudio.cpp PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-Wno-pedantic;-Wno-missing-field-initializers")
 endif()
 
 target_link_libraries(icicle_desktop PRIVATE glfw)
 
 if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)
-  target_link_libraries(icicle_desktop PRIVATE dl ${X11_LIBRARIES})
+  find_package(Threads REQUIRED)
+  target_link_libraries(icicle_desktop PRIVATE dl m Threads::Threads ${X11_LIBRARIES})
 elseif(APPLE)
   target_link_libraries(icicle_desktop PRIVATE
     "-framework Metal"
     "-framework MetalFX"
     "-framework Foundation"
+    "-framework CoreAudio"
+    "-framework AudioToolbox"
   )
 elseif(WIN32)
   target_compile_definitions(icicle_desktop PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   if(MINGW)
     target_link_options(icicle_desktop PRIVATE -static -static-libgcc -static-libstdc++)
   endif()
-  target_link_libraries(icicle_desktop PRIVATE d3d12 dxgi)
+  target_link_libraries(icicle_desktop PRIVATE d3d12 dxgi ole32)
 endif()

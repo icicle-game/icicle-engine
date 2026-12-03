@@ -4,6 +4,8 @@ import type { IconName } from "@icicle-engine/ui";
 const ENTITY_ICONS: readonly (readonly [string, IconName])[] = [
   ["icicle.Camera", "camera"],
   ["icicle.ToonLight", "light-directional"],
+  ["icicle.AudioSource", "audio"],
+  ["icicle.AudioListener", "audio"],
   ["icicle.ParticleSystem", "vfx"],
   ["icicle.vrm.Model", "avatar"],
   ["icicle.Skeleton", "skeleton"],

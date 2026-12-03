@@ -100,6 +100,14 @@ export {
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
+export type {
+  AudioBackendState,
+  AudioFormat,
+  AudioListenerPose,
+  AudioVoiceParams,
+  AudioVoiceUpdate,
+  HostAudio,
+} from "./audio.ts";
 export { changeFeed } from "./change-feed.ts";
 export {
   ScriptAssetKind,

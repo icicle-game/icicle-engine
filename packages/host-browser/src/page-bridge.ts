@@ -17,6 +17,7 @@ import {
   serveHost,
   unknownName,
 } from "@icicle-engine/core";
+import { attachAudioBridge } from "./audio-bridge.ts";
 import { located } from "./errors.ts";
 import { fetchFile } from "./fetch-file.ts";
 import { toBase64 } from "./files.ts";
@@ -421,6 +422,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     worker.addEventListener("message", onFileRequest);
     stops(worker).add(() => worker.removeEventListener("message", onFileRequest));
     stops(worker).add(serveClipboard(worker, env.clipboard));
+    stops(worker).add(attachAudioBridge(worker));
     const root = project?.opened.root ?? new URL("/", env.baseUrl).href;
     type StartReply = Extract<WorkerToPage, { kind: "started" | "start-failed" }>;
     const reply = await new Promise<StartReply>((resolve) => {

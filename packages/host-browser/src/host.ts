@@ -1,5 +1,6 @@
 import type {
   Host,
+  HostAudio,
   HostFiles,
   HostInput,
   Optional,
@@ -26,6 +27,7 @@ export function browserHost(
   files?: HostFiles,
   onUncaught?: (message: string) => void,
   input?: HostInput,
+  audio?: HostAudio,
 ): Host {
   const isolated = scope.crossOriginIsolated;
   const { gpu } = scope.navigator;
@@ -94,6 +96,7 @@ export function browserHost(
     ...(gpu && { gpu }),
     ...(presentationTargets && { presentationTargets }),
     ...(input && { input }),
+    ...(audio && { audio }),
     ...(threads && { spawnTaskWorker }),
     ...(files && {
       files,

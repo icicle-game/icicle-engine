@@ -32,6 +32,7 @@
   "devDependencies": {
     "@biomejs/biome": "catalog:",
     "@gltf-transform/core": "catalog:",
+    "@icicle-engine/audio": "workspace:^",
     "@icicle-engine/cli": "workspace:^",
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/gpu": "workspace:^",

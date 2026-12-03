@@ -8,6 +8,9 @@
   "include": ["**/*.ts", "../vitest.config.ts"],
   "references": [
     {
+      "path": "../packages/audio"
+    },
+    {
       "path": "../packages/cli"
     },
     {

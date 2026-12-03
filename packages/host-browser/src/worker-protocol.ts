@@ -1,12 +1,33 @@
 /** The discriminated message protocol between the Page Bridge and each App Worker. */
 import type {
   AppMode,
+  AudioBackendState,
+  AudioFormat,
+  AudioListenerPose,
+  AudioVoiceParams,
+  AudioVoiceUpdate,
   ExecutorAddress,
   HostImeState,
   HostInputEvent,
   Nullable,
   Optional,
 } from "@icicle-engine/core";
+
+/** Commands an App Worker sends to the Page Bridge's Web Audio host. */
+export type AudioCommand =
+  | {
+      readonly op: "load-clip";
+      readonly clipId: number;
+      readonly bytes: Uint8Array;
+      readonly format: AudioFormat;
+    }
+  | { readonly op: "unload-clip"; readonly clipId: number }
+  | { readonly op: "play"; readonly voiceId: number; readonly params: AudioVoiceParams }
+  | { readonly op: "update"; readonly voiceId: number; readonly params: AudioVoiceUpdate }
+  | { readonly op: "stop"; readonly voiceId: number }
+  | { readonly op: "listener"; readonly pose: AudioListenerPose }
+  | { readonly op: "resume" }
+  | { readonly op: "dispose" };
 
 export type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
@@ -76,7 +97,12 @@ export type PageToWorker =
   /** A paste by the keyboard, whose key comes in `input-events`. */
   | { readonly kind: "pasted"; readonly text: string }
   /** How wide the page shows the Window's canvas, in CSS pixels. */
-  | { readonly kind: "window-shown"; readonly window: string; readonly width: number };
+  | { readonly kind: "window-shown"; readonly window: string; readonly width: number }
+  | {
+      readonly kind: "audio-state";
+      readonly state: AudioBackendState;
+      readonly sampleRate: number;
+    };
 
 /** Every message the Page Bridge sends on a port it opened with `open-port`; `end` is the last. */
 export type PageToPort =
@@ -110,4 +136,5 @@ export type WorkerToPage =
   /** Reads the system clipboard, or writes `write` to it. */
   | { readonly kind: "clipboard"; readonly write?: Optional<string> }
   | { readonly kind: "cursor"; readonly window: string; readonly cursor: string }
-  | { readonly kind: "pointer-lock"; readonly window: string; readonly locked: boolean };
+  | { readonly kind: "pointer-lock"; readonly window: string; readonly locked: boolean }
+  | { readonly kind: "audio"; readonly command: AudioCommand };

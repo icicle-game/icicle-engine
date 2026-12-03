@@ -21,6 +21,7 @@ import {
 import { systemFontFallback } from "./font-fallback.ts";
 import { createInputRouter } from "./input-focus.ts";
 import { type DesktopNativeAddon, loadDesktopNativeAddon } from "./native-addon.ts";
+import { createNativeAudio } from "./native-audio.ts";
 import {
   createDesktopNativeUpscaler,
   type DesktopUpscalerDiagnostic,
@@ -103,6 +104,7 @@ export async function createDesktopAppHost(
   const presenter = editor === undefined ? "main" : "editor";
   const presentationTargets = new Map<string, PresentationTarget>([["main", window.target]]);
   const fontFallback = systemFontFallback();
+  const nativeAudio = createNativeAudio(addon, { headlessNull: options.headless === true });
   const input = createInputRouter(presenter, window.input, (appId, window) =>
     appHost?.windowTextures.get(appId, window),
   );
@@ -132,6 +134,7 @@ export async function createDesktopAppHost(
         name: "desktop",
         input: input.input(appId),
         fontFallback,
+        ...(nativeAudio && { audio: nativeAudio }),
         ...(upscaler && { upscaler }),
         ...(appId === presenter && { presentationTargets }),
       }),
@@ -156,6 +159,7 @@ export async function createDesktopAppHost(
       },
     });
   } catch (e) {
+    nativeAudio?.dispose();
     window.dispose();
     throw e;
   }
@@ -176,6 +180,7 @@ export async function createDesktopAppHost(
       try {
         await host.close();
       } finally {
+        nativeAudio?.dispose();
         window.dispose();
       }
     },

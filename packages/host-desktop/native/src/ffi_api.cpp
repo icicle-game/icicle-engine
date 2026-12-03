@@ -1,3 +1,4 @@
+#include "audio_miniaudio.h"
 #include "upscaler_common.h"
 #include "vulkan_probe.h"
 #include "window_glfw.h"
@@ -545,6 +546,89 @@ ICICLE_API int32_t icicle_desktop_evaluate_upscaler(
 
 ICICLE_API int32_t icicle_desktop_destroy_upscaler_context(uint64_t contextId) {
   return destroyNativeUpscalerContext(contextId) ? 1 : 0;
+}
+
+ICICLE_API uint64_t icicle_desktop_audio_create(int32_t headlessNull) {
+  return createNativeAudioEngine(headlessNull);
+}
+
+ICICLE_API void icicle_desktop_audio_destroy(uint64_t handle) {
+  destroyNativeAudioEngine(handle);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_get_state(uint64_t handle) {
+  return nativeAudioGetState(handle);
+}
+
+ICICLE_API uint32_t icicle_desktop_audio_get_sample_rate(uint64_t handle) {
+  return nativeAudioGetSampleRate(handle);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_load_clip(
+    uint64_t handle, uint32_t clipId, const uint8_t* data, uint32_t size) {
+  return nativeAudioLoadClip(handle, clipId, data, static_cast<size_t>(size));
+}
+
+ICICLE_API void icicle_desktop_audio_unload_clip(uint64_t handle, uint32_t clipId) {
+  nativeAudioUnloadClip(handle, clipId);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_play_voice(
+    uint64_t handle,
+    uint32_t voiceId,
+    uint32_t clipId,
+    float gain,
+    float pitch,
+    int32_t loop,
+    float offsetSeconds,
+    int32_t spatial,
+    float posX,
+    float posY,
+    float posZ,
+    float refDistance,
+    float maxDistance,
+    float rolloff) {
+  NativeAudioVoiceParams p{
+      clipId, gain, pitch, loop, offsetSeconds, spatial,
+      posX, posY, posZ, refDistance, maxDistance, rolloff};
+  return nativeAudioPlayVoice(handle, voiceId, p);
+}
+
+ICICLE_API void icicle_desktop_audio_update_voice(
+    uint64_t handle,
+    uint32_t voiceId,
+    float gain,
+    float pitch,
+    int32_t loop,
+    int32_t spatial,
+    float posX,
+    float posY,
+    float posZ,
+    float refDistance,
+    float maxDistance,
+    float rolloff) {
+  NativeAudioVoiceParams p{
+      0, gain, pitch, loop, 0.0f, spatial,
+      posX, posY, posZ, refDistance, maxDistance, rolloff};
+  nativeAudioUpdateVoice(handle, voiceId, p);
+}
+
+ICICLE_API void icicle_desktop_audio_stop_voice(uint64_t handle, uint32_t voiceId) {
+  nativeAudioStopVoice(handle, voiceId);
+}
+
+ICICLE_API void icicle_desktop_audio_set_listener(
+    uint64_t handle,
+    float px, float py, float pz,
+    float fx, float fy, float fz,
+    float ux, float uy, float uz,
+    float gain) {
+  nativeAudioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+}
+
+ICICLE_API uint32_t icicle_desktop_poll_gamepads(
+    int32_t* outIds, uint32_t* outButtons, float* outAxes, uint32_t maxSlots) {
+  return pollDesktopGamepads(outIds, outButtons, outAxes, maxSlots);
 }
 
 }  // extern "C"

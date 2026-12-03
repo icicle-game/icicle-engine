@@ -118,5 +118,8 @@ PollEventsResult pollDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
 bool setDesktopPointerLock(const std::string& windowId, bool locked);
+/** Writes connected standard gamepads into caller-provided buffers (up to maxSlots, 6 axes/slot). */
+uint32_t pollDesktopGamepads(
+    int32_t* outIds, uint32_t* outButtons, float* outAxes, uint32_t maxSlots);
 
 }  // namespace icicle::desktop

@@ -1011,4 +1011,31 @@ bool setDesktopPointerLock(const std::string& windowId, bool locked) {
   return true;
 }
 
+uint32_t pollDesktopGamepads(
+    int32_t* outIds, uint32_t* outButtons, float* outAxes, uint32_t maxSlots) {
+  if (!g_glfwInitialized || !outIds || !outButtons || !outAxes || maxSlots == 0) return 0;
+  uint32_t count = 0;
+  for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST && count < maxSlots; ++jid) {
+    if (!glfwJoystickIsGamepad(jid)) continue;
+    GLFWgamepadstate state{};
+    if (!glfwGetGamepadState(jid, &state)) continue;
+    outIds[count] = jid - GLFW_JOYSTICK_1;
+    uint32_t mask = 0;
+    for (int b = 0; b <= GLFW_GAMEPAD_BUTTON_LAST && b < 32; ++b) {
+      if (state.buttons[b] == GLFW_PRESS) mask |= (1u << static_cast<uint32_t>(b));
+    }
+    outButtons[count] = mask;
+    float* axes = outAxes + static_cast<size_t>(count) * 6;
+    axes[0] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
+    axes[1] = state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
+    axes[2] = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X];
+    axes[3] = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y];
+    // Normalize triggers from [-1, 1] to [0, 1] to match the W3C Gamepad API.
+    axes[4] = (state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0f) * 0.5f;
+    axes[5] = (state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0f) * 0.5f;
+    ++count;
+  }
+  return count;
+}
+
 }  // namespace icicle::desktop

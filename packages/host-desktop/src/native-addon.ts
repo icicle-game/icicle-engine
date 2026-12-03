@@ -250,6 +250,62 @@ export interface DesktopNativeAddon {
     params: NativeUpscalerEvaluateParams,
   ): NativeUpscalerEvaluateResult;
   destroyUpscalerContext(contextId: number): boolean;
+  audioCreate?(headlessNull: boolean): bigint;
+  audioDestroy?(handle: bigint): void;
+  audioGetState?(handle: bigint): number;
+  audioGetSampleRate?(handle: bigint): number;
+  audioLoadClip?(handle: bigint, clipId: number, data: Uint8Array): boolean;
+  audioUnloadClip?(handle: bigint, clipId: number): void;
+  audioPlayVoice?(
+    handle: bigint,
+    voiceId: number,
+    clipId: number,
+    gain: number,
+    pitch: number,
+    loop: boolean,
+    offsetSeconds: number,
+    spatial: boolean,
+    posX: number,
+    posY: number,
+    posZ: number,
+    refDistance: number,
+    maxDistance: number,
+    rolloff: number,
+  ): boolean;
+  audioUpdateVoice?(
+    handle: bigint,
+    voiceId: number,
+    gain: number,
+    pitch: number,
+    loop: boolean,
+    spatial: boolean,
+    posX: number,
+    posY: number,
+    posZ: number,
+    refDistance: number,
+    maxDistance: number,
+    rolloff: number,
+  ): void;
+  audioStopVoice?(handle: bigint, voiceId: number): void;
+  audioSetListener?(
+    handle: bigint,
+    px: number,
+    py: number,
+    pz: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    ux: number,
+    uy: number,
+    uz: number,
+    gain: number,
+  ): void;
+  pollGamepads?(
+    outIds: Int32Array,
+    outButtons: Uint32Array,
+    outAxes: Float32Array,
+    maxSlots: number,
+  ): number;
 }
 
 const libFileName =
@@ -414,6 +470,78 @@ export function loadDesktopNativeAddon(): DesktopNativeAddon {
         returns: FFIType.i32,
       },
       icicle_desktop_destroy_upscaler_context: { args: [FFIType.u64], returns: FFIType.i32 },
+      icicle_desktop_audio_create: { args: [FFIType.i32], returns: FFIType.u64 },
+      icicle_desktop_audio_destroy: { args: [FFIType.u64], returns: FFIType.void },
+      icicle_desktop_audio_get_state: { args: [FFIType.u64], returns: FFIType.i32 },
+      icicle_desktop_audio_get_sample_rate: { args: [FFIType.u64], returns: FFIType.u32 },
+      icicle_desktop_audio_load_clip: {
+        args: [FFIType.u64, FFIType.u32, FFIType.ptr, FFIType.u32],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_audio_unload_clip: {
+        args: [FFIType.u64, FFIType.u32],
+        returns: FFIType.void,
+      },
+      icicle_desktop_audio_play_voice: {
+        args: [
+          FFIType.u64,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.i32,
+          FFIType.f32,
+          FFIType.i32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+        ],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_audio_update_voice: {
+        args: [
+          FFIType.u64,
+          FFIType.u32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+        ],
+        returns: FFIType.void,
+      },
+      icicle_desktop_audio_stop_voice: {
+        args: [FFIType.u64, FFIType.u32],
+        returns: FFIType.void,
+      },
+      icicle_desktop_audio_set_listener: {
+        args: [
+          FFIType.u64,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+        ],
+        returns: FFIType.void,
+      },
+      icicle_desktop_poll_gamepads: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32],
+        returns: FFIType.u32,
+      },
     });
 
     const s = lib.symbols;
@@ -639,6 +767,110 @@ export function loadDesktopNativeAddon(): DesktopNativeAddon {
       destroyUpscalerContext(contextId) {
         const id = assertNonNegativeHandle(contextId, "destroyUpscalerContext contextId");
         return s.icicle_desktop_destroy_upscaler_context(id) !== 0;
+      },
+      audioCreate(headlessNull) {
+        return s.icicle_desktop_audio_create(headlessNull ? 1 : 0);
+      },
+      audioDestroy(handle) {
+        s.icicle_desktop_audio_destroy(handle);
+      },
+      audioGetState(handle) {
+        return s.icicle_desktop_audio_get_state(handle);
+      },
+      audioGetSampleRate(handle) {
+        return s.icicle_desktop_audio_get_sample_rate(handle);
+      },
+      audioLoadClip(handle, clipId, data) {
+        if (data.byteLength === 0) return false;
+        return (
+          s.icicle_desktop_audio_load_clip(
+            handle,
+            clipId >>> 0,
+            ptr(data),
+            data.byteLength >>> 0,
+          ) !== 0
+        );
+      },
+      audioUnloadClip(handle, clipId) {
+        s.icicle_desktop_audio_unload_clip(handle, clipId >>> 0);
+      },
+      audioPlayVoice(
+        handle,
+        voiceId,
+        clipId,
+        gain,
+        pitch,
+        loop,
+        offsetSeconds,
+        spatial,
+        posX,
+        posY,
+        posZ,
+        refDistance,
+        maxDistance,
+        rolloff,
+      ) {
+        return (
+          s.icicle_desktop_audio_play_voice(
+            handle,
+            voiceId >>> 0,
+            clipId >>> 0,
+            gain,
+            pitch,
+            loop ? 1 : 0,
+            offsetSeconds,
+            spatial ? 1 : 0,
+            posX,
+            posY,
+            posZ,
+            refDistance,
+            maxDistance,
+            rolloff,
+          ) !== 0
+        );
+      },
+      audioUpdateVoice(
+        handle,
+        voiceId,
+        gain,
+        pitch,
+        loop,
+        spatial,
+        posX,
+        posY,
+        posZ,
+        refDistance,
+        maxDistance,
+        rolloff,
+      ) {
+        s.icicle_desktop_audio_update_voice(
+          handle,
+          voiceId >>> 0,
+          gain,
+          pitch,
+          loop ? 1 : 0,
+          spatial ? 1 : 0,
+          posX,
+          posY,
+          posZ,
+          refDistance,
+          maxDistance,
+          rolloff,
+        );
+      },
+      audioStopVoice(handle, voiceId) {
+        s.icicle_desktop_audio_stop_voice(handle, voiceId >>> 0);
+      },
+      audioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain) {
+        s.icicle_desktop_audio_set_listener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+      },
+      pollGamepads(outIds, outButtons, outAxes, maxSlots) {
+        return s.icicle_desktop_poll_gamepads(
+          ptr(outIds),
+          ptr(outButtons),
+          ptr(outAxes),
+          maxSlots >>> 0,
+        );
       },
     };
 
