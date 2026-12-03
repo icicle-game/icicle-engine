@@ -58,6 +58,8 @@ GPU::GPU(Flags flags) : flags_(std::move(flags)) {
     extras.flags = WGPUInstanceFlag_ValidationIndirectCall;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
         extras.flags |= WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
+    } else {
+        extras.flags |= WGPUInstanceFlag_DiscardHalLabels;
     }
     WGPUInstanceDescriptor desc = {};
     desc.nextInChain = &extras.chain;

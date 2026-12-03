@@ -32,7 +32,9 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <vector>
 #include <utility>
 
 #include "src/dawn/node/interop/Core.h"
@@ -65,11 +67,16 @@ class AsyncRunner {
 
     bool InProcessEvents() const { return in_process_events_; }
 
+    // Runs `fn` on the next setImmediate turn after draining wgpuInstanceProcessEvents(), so
+    // synchronous completions never overtake earlier pending operations on the same queue.
+    void Defer(Napi::Env env, std::function<void()> fn);
+
     // Use AsyncRunner::Create instead of this constructor.
     explicit AsyncRunner(wgpu::Instance instance);
 
   private:
     void ScheduleProcessEvents(Napi::Env env);
+    void Drain(Napi::Env env);
 
     std::weak_ptr<AsyncRunner> weak_this_;
     const wgpu::Instance instance_;
@@ -77,7 +84,9 @@ class AsyncRunner {
     // When a task last began or ended.
     std::chrono::steady_clock::time_point last_change_;
     bool process_events_queued_ = false;
+    bool immediate_queued_ = false;
     bool in_process_events_ = false;
+    std::vector<std::function<void()>> deferred_;
 };
 
 // Whether an asynchronous task needs wgpuInstanceProcessEvents() to be called in order to make

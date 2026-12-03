@@ -165,11 +165,8 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
             }
             if (!async->InProcessEvents()) {
                 // Defer callbacks fired synchronously inside MapAsync or QueueSubmit so same-turn
-                // destroy/unmap aborts the pending map.
-                env.Global().Get("setImmediate").As<Napi::Function>().Call(
-                    {Napi::Function::New(env, [settle, status](const Napi::CallbackInfo&) {
-                        settle(status);
-                    })});
+                // destroy/unmap aborts the pending map and earlier pending operations resolve first.
+                async->Defer(env, [settle, status]() { settle(status); });
                 return;
             }
             settle(status);

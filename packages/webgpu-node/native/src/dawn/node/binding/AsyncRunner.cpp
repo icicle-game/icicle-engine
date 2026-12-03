@@ -54,8 +54,44 @@ void AsyncRunner::End() {
     last_change_ = std::chrono::steady_clock::now();
 }
 
+void AsyncRunner::Drain(Napi::Env env) {
+    // Synchronous completions fired inside earlier submits finished before anything still
+    // waiting in wgpuInstanceProcessEvents, so drain them first to preserve submission order.
+    while (!deferred_.empty()) {
+        auto batch = std::move(deferred_);
+        deferred_.clear();
+        for (auto& fn : batch) {
+            fn();
+        }
+    }
+
+    in_process_events_ = true;
+    wgpuInstanceProcessEvents(instance_.Get());
+    in_process_events_ = false;
+}
+
+void AsyncRunner::Defer(Napi::Env env, std::function<void()> fn) {
+    deferred_.push_back(std::move(fn));
+    last_change_ = std::chrono::steady_clock::now();
+    if (immediate_queued_) {
+        return;
+    }
+    immediate_queued_ = true;
+    auto weak_self = weak_this_;
+    auto run = Napi::Function::New(env, [weak_self, env](const Napi::CallbackInfo&) {
+        auto self = weak_self.lock();
+        if (self == nullptr) {
+            return;
+        }
+        self->immediate_queued_ = false;
+        self->Drain(env);
+        self->ScheduleProcessEvents(env);
+    });
+    env.Global().Get("setImmediate").As<Napi::Function>().Call({run});
+}
+
 void AsyncRunner::ScheduleProcessEvents(Napi::Env env) {
-    if (process_events_queued_ || tasks_waiting_ == 0) {
+    if (process_events_queued_ || immediate_queued_ || (tasks_waiting_ == 0 && deferred_.empty())) {
         return;
     }
     process_events_queued_ = true;
@@ -67,9 +103,7 @@ void AsyncRunner::ScheduleProcessEvents(Napi::Env env) {
             return;
         }
         self->process_events_queued_ = false;
-        self->in_process_events_ = true;
-        wgpuInstanceProcessEvents(self->instance_.Get());
-        self->in_process_events_ = false;
+        self->Drain(env);
         self->ScheduleProcessEvents(env);
     });
     if (std::chrono::steady_clock::now() - last_change_ < std::chrono::milliseconds(1)) {
