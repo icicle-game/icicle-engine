@@ -265,7 +265,7 @@ test("HTTP lists its one App, with its Instance Id, at GET /__icicle/apps and se
   const url = serving.url as string;
   const apps = await fetch(url.replace("/rpc", "/apps"));
   const { instance } = JSON.parse((await post(url, info)).body).result;
-  expect(await apps.json()).toEqual([{ appId: "main", instance }]);
+  expect(await apps.json()).toEqual([{ appId: "main", instance, role: "game" }]);
   const { status, body } = await post(`${url}/main`, discover);
   expect(status).toBe(200);
   expect(JSON.parse(body).result.methods.map((m: { name: string }) => m.name)).toContain(

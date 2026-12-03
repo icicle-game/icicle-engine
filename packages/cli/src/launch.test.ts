@@ -70,7 +70,8 @@ test("--http names a port of this machine; alone it is the default one, which ed
   expect(parseServe(["--http", "g"]).app.game).toBe("g");
   expect(parseDesktop(["g", "--http", "localhost:80"]).http).toEqual({ port: 80 });
   expect((await parseEditor(["--serve"])).http).toEqual({ port: 15710 });
-  expect((await parseEditor([])).http).toBeUndefined();
+  expect((await parseEditor([])).http).toEqual({ port: 0 });
+  expect((await parseEditor(["--no-http"])).http).toBeUndefined();
   expect(() => parseServe(["g", "--http", "0.0.0.0:80"])).toThrow(/only this machine/);
   expect(() => parseDesktop(["g", "--http", "example.com:80"])).toThrow(/only this machine/);
 });

@@ -94,7 +94,7 @@ test("the contract registers read-only physics methods", async () => {
       .filter((m) => m.name.startsWith("physics."))
       .map((m) => [m.name, m["x-icicle-effect"], m["x-icicle-plugin"]]),
   ).toEqual(
-    ["body", "overlap", "raycast", "shape_cast", "stats"].map((n) => [
+    ["body", "overlap", "point_query", "raycast", "shape_cast", "stats"].map((n) => [
       `physics.${n}`,
       "read",
       "icicle.physics",
