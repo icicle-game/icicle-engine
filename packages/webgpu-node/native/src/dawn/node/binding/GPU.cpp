@@ -55,6 +55,7 @@ GPU::GPU(Flags flags) : flags_(std::move(flags)) {
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     extras.backends = WGPUInstanceBackend_Vulkan;
+    extras.flags = WGPUInstanceFlag_ValidationIndirectCall;
     if (auto validate = flags_.Get("validate"); validate == "1" || validate == "true") {
         extras.flags |= WGPUInstanceFlag_Validation | WGPUInstanceFlag_Debug;
     }

@@ -63,6 +63,8 @@ class AsyncRunner {
     // once.
     void Reject(Napi::Env env, interop::Promise<void> promise, Napi::Error error);
 
+    bool InProcessEvents() const { return in_process_events_; }
+
     // Use AsyncRunner::Create instead of this constructor.
     explicit AsyncRunner(wgpu::Instance instance);
 
@@ -75,6 +77,7 @@ class AsyncRunner {
     // When a task last began or ended.
     std::chrono::steady_clock::time_point last_change_;
     bool process_events_queued_ = false;
+    bool in_process_events_ = false;
 };
 
 // Whether an asynchronous task needs wgpuInstanceProcessEvents() to be called in order to make

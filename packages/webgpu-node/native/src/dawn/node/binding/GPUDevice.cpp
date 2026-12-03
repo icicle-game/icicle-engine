@@ -199,6 +199,7 @@ GPUDevice::~GPUDevice() {
     // Without this, we'll get a 'Promise not resolved or rejected' fatal message as the
     // lost_promise_ is left hanging. We'll also not clean up any GPU objects before terminating the
     // process, which is not a good idea.
+    buffer_state_->destroyed = true;
     if (!destroyed_) {
         lost_promise_.Discard();
         device_.Destroy();
@@ -259,11 +260,17 @@ void GPUDevice::handleUncapturedErrorCallback(const wgpu::Device& device,
 }
 
 void GPUDevice::ForceLoss(wgpu::DeviceLostReason reason, const char* message) {
+    buffer_state_->destroyed = true;
+    std::vector<GPUBuffer*> buffers(buffer_state_->buffers.begin(), buffer_state_->buffers.end());
+    for (auto* buf : buffers) {
+        buf->OnDeviceLost(env_);
+    }
     if (lost_promise_.GetState() == interop::PromiseState::Pending) {
         lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
             env_, interop::GPUDeviceLostReason::kUnknown, std::string(message)));
     }
     device_.Destroy();
+    destroyed_ = true;
 }
 
 interop::Interface<interop::GPUSupportedFeatures> GPUDevice::getFeatures(Napi::Env env) {
@@ -293,6 +300,11 @@ interop::Interface<interop::GPUQueue> GPUDevice::getQueue(Napi::Env env) {
 }
 
 void GPUDevice::destroy(Napi::Env env) {
+    buffer_state_->destroyed = true;
+    std::vector<GPUBuffer*> buffers(buffer_state_->buffers.begin(), buffer_state_->buffers.end());
+    for (auto* buf : buffers) {
+        buf->OnDeviceLost(env);
+    }
     if (lost_promise_.GetState() == interop::PromiseState::Pending) {
         lost_promise_.Resolve(interop::GPUDeviceLostInfo::Create<GPUDeviceLostInfo>(
             env_, interop::GPUDeviceLostReason::kDestroyed, "device was destroyed"));
@@ -330,7 +342,8 @@ interop::Interface<interop::GPUBuffer> GPUDevice::createBuffer(
         return {};
     }
 
-    return interop::GPUBuffer::Create<GPUBuffer>(env, dawnBuffer, desc, device_, async_);
+    return interop::GPUBuffer::Create<GPUBuffer>(env, dawnBuffer, desc, device_, async_,
+                                                 buffer_state_);
 }
 
 interop::Interface<interop::GPUTexture> GPUDevice::createTexture(

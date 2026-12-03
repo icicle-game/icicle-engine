@@ -67,7 +67,9 @@ void AsyncRunner::ScheduleProcessEvents(Napi::Env env) {
             return;
         }
         self->process_events_queued_ = false;
+        self->in_process_events_ = true;
         wgpuInstanceProcessEvents(self->instance_.Get());
+        self->in_process_events_ = false;
         self->ScheduleProcessEvents(env);
     });
     if (std::chrono::steady_clock::now() - last_change_ < std::chrono::milliseconds(1)) {

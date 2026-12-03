@@ -34,6 +34,7 @@
 #include <string>
 
 #include "src/dawn/node/binding/AsyncRunner.h"
+#include "src/dawn/node/binding/GPUBuffer.h"
 #include "src/dawn/node/binding/EventTarget.h"
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
@@ -144,6 +145,7 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     interop::Promise<interop::Interface<interop::GPUDeviceLostInfo>> lost_promise_;
     std::string label_;
 
+    std::shared_ptr<DeviceBufferState> buffer_state_ = std::make_shared<DeviceBufferState>();
     bool destroyed_ = false;
 };
 

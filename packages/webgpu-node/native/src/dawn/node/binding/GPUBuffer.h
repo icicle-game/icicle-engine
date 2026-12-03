@@ -32,6 +32,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "src/dawn/node/binding/AsyncRunner.h"
@@ -40,13 +41,25 @@
 
 namespace wgpu::binding {
 
+class GPUBuffer;
+
+// Shared between a GPUDevice and its GPUBuffers so destroying the device aborts pending maps.
+struct DeviceBufferState {
+    bool destroyed = false;
+    std::unordered_set<GPUBuffer*> buffers;
+};
+
 // GPUBuffer is an implementation of interop::GPUBuffer that wraps a wgpu::Buffer.
 class GPUBuffer final : public interop::GPUBuffer {
   public:
     GPUBuffer(wgpu::Buffer buffer,
               wgpu::BufferDescriptor desc,
               wgpu::Device device,
-              std::shared_ptr<AsyncRunner> async);
+              std::shared_ptr<AsyncRunner> async,
+              std::shared_ptr<DeviceBufferState> device_state);
+    ~GPUBuffer() override;
+
+    void OnDeviceLost(Napi::Env env);
 
     // Desc() returns the wgpu::BufferDescriptor used to construct the buffer
     const wgpu::BufferDescriptor& Desc() const { return desc_; }
@@ -94,6 +107,8 @@ class GPUBuffer final : public interop::GPUBuffer {
     wgpu::BufferDescriptor const desc_;
     wgpu::Device const device_;
     std::shared_ptr<AsyncRunner> async_;
+    std::shared_ptr<DeviceBufferState> device_state_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::vector<Mapping> mappings_;
     bool mapped_;
     std::optional<interop::Promise<void>> pending_map_;
