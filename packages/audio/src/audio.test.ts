@@ -158,7 +158,8 @@ test("AudioSource advances deterministically, emits AudioFinished, syncs spatial
     spatial: true,
     position: [4, 2, 3],
   });
-  expect(fake.played[0]?.params.gain).toBeCloseTo(0.4, 5);
+  // Voice gain carries source * bus only (listener.gain is applied once by HostAudio.setListener).
+  expect(fake.played[0]?.params.gain).toBeCloseTo(0.5, 5);
   expect(fake.listeners.at(-1)?.position).toEqual([1, 2, 3]);
   expect(fake.listeners.at(-1)?.gain).toBeCloseTo(0.8, 5);
   expect(fake.stopped).toHaveLength(1);
@@ -205,6 +206,89 @@ test("audio Inspection Protocol methods inspect status, adjust mixer buses, play
   const stop = await client.call("audio.stop", { bus: "music" });
   expect(stop.stopped).toBe(1);
   expect((await client.call("audio.status", {})).activeVoices).toHaveLength(0);
+
+  await app.dispose();
+});
+
+test("deterministic listener selection calls setListener once per Step and audio.stop({ entity: 0 }) spares transient voices", async () => {
+  const wav = makeWav(48_000, 1, 48_000);
+  const fake = fakeAudioBackend();
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "test.audioFiles",
+        register: [memoryAssetSource("test.mem", { "sfx/hit.wav": wav })],
+      }),
+      AudioPlugin,
+    ],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: true,
+      coreBudget: 1,
+      audio: fake.backend,
+    },
+  });
+  await app.start();
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  const clip = store.load("icicle.audio:sfx/hit.wav");
+  const client = createInspectionClient(serveInspection(app));
+
+  // Spawn Entity 0 with an AudioSource so entity === 0 is a real Entity.
+  const entityZero = app.world.spawn();
+  expect(entityZero).toBe(0);
+  app.world.insert(entityZero, AudioSource, {
+    clip,
+    bus: "sfx",
+    state: "playing",
+    time: 0,
+    gain: 1,
+    pitch: 1,
+    flags: AudioSourceFlags.loop,
+    refDistance: 1,
+    maxDistance: 50,
+    rolloff: 1,
+  });
+
+  // Two equal-priority listeners and one higher-priority listener: lowest Entity id wins ties,
+  // and backend.setListener is invoked at most once per Step.
+  const lLow = app.world.spawn();
+  app.world.insert(lLow, AudioListener, { gain: 0.6, active: "active", priority: 5 });
+  app.world.insert(lLow, Transform, {
+    translation: [10, 0, 0],
+    rotation: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+  });
+  const lTie = app.world.spawn();
+  app.world.insert(lTie, AudioListener, { gain: 0.3, active: "active", priority: 5 });
+  app.world.insert(lTie, Transform, {
+    translation: [20, 0, 0],
+    rotation: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  await client.call("audio.play", { clip: "sfx/hit.wav", bus: "sfx", gain: 0.7, loop: true });
+  fake.listeners.length = 0;
+
+  app.step(0.1);
+  expect(fake.listeners).toHaveLength(1);
+  expect(fake.listeners[0]?.position).toEqual([10, 0, 0]);
+  expect(fake.listeners[0]?.gain).toBeCloseTo(0.6, 5);
+  expect((await client.call("audio.status", {})).listener?.entity).toBe(lLow);
+
+  // Transient voice gain stays consistent across playVoice (Step 1) and updateVoice (Step 2).
+  app.step(0.1);
+  expect(fake.played.at(-1)?.params.gain).toBeCloseTo(0.7, 5);
+  expect(fake.updated.at(-1)?.params.gain).toBeCloseTo(0.7, 5);
+
+  // Stopping entity 0 stops ONLY entity 0, leaving the transient voice alive!
+  const stoppedZero = await client.call("audio.stop", { entity: 0 });
+  expect(stoppedZero.stopped).toBe(1);
+  const remaining = (await client.call("audio.status", {})).activeVoices;
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.entity).toBeNull();
 
   await app.dispose();
 });

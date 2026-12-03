@@ -3,7 +3,10 @@ import type { Optional } from "@icicle-engine/types";
 export type AudioFormat = "wav" | "ogg" | "mp3";
 export type AudioBackendState = "headless" | "suspended" | "running" | "closed";
 
-/** World-space listener pose delivered to the Host audio backend. */
+/**
+ * World-space listener pose delivered to the Host audio backend.
+ * `gain` is the master listener attenuation applied once by the Host backend to the final mix.
+ */
 export interface AudioListenerPose {
   readonly position: readonly [number, number, number];
   readonly forward: readonly [number, number, number];
@@ -11,7 +14,10 @@ export interface AudioListenerPose {
   readonly gain: number;
 }
 
-/** Parameters to start a voice on the Host audio backend. */
+/**
+ * Parameters to start a voice on the Host audio backend.
+ * `gain` is `sourceGain * busGain` (or `0` when muted) and must not be pre-multiplied by listener gain.
+ */
 export interface AudioVoiceParams {
   readonly clipId: number;
   readonly gain: number;

@@ -3,32 +3,21 @@ import {
   type AssetStore,
   AssetsResource,
   defineMethod,
-  GlobalTransform,
   IcicleError,
   invalidParams,
   type MethodOf,
   type Optional,
   parseAssetRef,
-  query,
-  read,
   schema,
 } from "@icicle-engine/core";
-import type { AudioClip } from "./assets.ts";
-import type {
-  AudioBusName,
-  AudioBusStatus,
-  AudioStatusResult,
-  AudioVoiceInfo,
-} from "./protocol.ts";
+import type { AudioBusName, AudioBusStatus, AudioStatusResult } from "./protocol.ts";
 import {
   AUDIO_BUSES,
   AudioBusMask,
-  AudioListener,
   AudioMixer,
   AudioRuntime,
   AudioSource,
   AudioSourceFlags,
-  type AudioSourceValue,
   busGainOf,
 } from "./runtime.ts";
 import "./protocol.ts";
@@ -57,64 +46,11 @@ export const audioStatusMethod: MethodOf<"audio.status"> = defineMethod({
     const { world } = app;
     const runtime = world.resource(AudioRuntime);
     if (!runtime) throw new IcicleError("icicle.bad_state", "AudioRuntime is not initialized.");
-    const mixer = world.resource(AudioMixer);
-    const store = world.resource(AssetsResource) as AssetStore;
-    const buses: AudioBusStatus[] = AUDIO_BUSES.map((bus) => {
-      const gain = mixer[bus];
-      const muted = (mixer.muted & AudioBusMask[bus]) !== 0;
-      return { bus, gain, muted, effectiveGain: busGainOf(mixer, bus) };
-    });
-    let listener: AudioStatusResult["listener"] = null;
-    let bestPriority = Number.NEGATIVE_INFINITY;
-    world.query(query([read(AudioListener), read(GlobalTransform)])).forEach((l, gt, e) => {
-      if (l.active !== "active") return;
-      if (listener === null || l.priority > bestPriority) {
-        bestPriority = l.priority;
-        const m = gt.matrix;
-        listener = { entity: e, position: [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0], gain: l.gain };
-      }
-    });
-    const activeVoices: AudioVoiceInfo[] = [];
-    world.query(query([read(AudioSource)])).forEach((src, e) => {
-      if (src.state === "stopped") return;
-      const voice = runtime.entityVoices.get(e);
-      const clipRef = src.clip === 0 ? "" : store.info(src.clip).ref;
-      activeVoices.push({
-        voiceId: voice?.voiceId ?? 0,
-        entity: e,
-        clip: clipRef,
-        bus: src.bus,
-        state: src.state,
-        time: src.time,
-        gain: src.gain,
-        pitch: src.pitch,
-        loop: (src.flags & AudioSourceFlags.loop) !== 0,
-        spatial: (src.flags & AudioSourceFlags.spatial) !== 0,
-      });
-    });
-    for (const v of runtime.transientVoices.values()) {
-      activeVoices.push({
-        voiceId: v.voiceId,
-        entity: null,
-        clip: v.clipRef,
-        bus: v.bus,
-        state: "playing",
-        time: v.time,
-        gain: v.gain,
-        pitch: v.pitch,
-        loop: v.loop,
-        spatial: false,
-      });
-    }
-    return {
-      backend: runtime.backend.backend,
-      state: runtime.backend.state,
-      sampleRate: runtime.backend.sampleRate,
-      buses,
-      listener,
-      activeVoices,
-      loadedClips: runtime.uploadedClips.size,
-    };
+    return runtime.status(
+      world,
+      world.resource(AssetsResource) as AssetStore,
+      world.resource(AudioMixer),
+    );
   },
 });
 
@@ -204,47 +140,30 @@ export const audioPlayMethod: MethodOf<"audio.play"> = defineMethod({
         pitch: params.pitch ?? prev.pitch,
         flags,
       });
-      const voice = runtime.ensureEntityVoice(e);
       return {
-        voiceId: voice.voiceId,
+        voiceId: runtime.voiceIdForEntity(e),
         entity: e,
         clip: nextClip === 0 ? "" : store.info(nextClip).ref,
         state: "playing" as const,
       };
     }
 
-    const handle = clipHandle as AssetHandle;
-    const bus = (params.bus as Optional<AudioBusName>) ?? "sfx";
-    const gain = params.gain ?? 1;
-    const pitch = Math.max(0.01, params.pitch ?? 1);
-    const loop = params.loop ?? false;
-    const offset = Math.max(0, params.offset ?? 0);
-    const voiceId = runtime.nextVoiceId++;
-    const clipRef = store.info(handle).ref;
-    const clipData = store.get(handle) as Optional<AudioClip>;
-    if (clipData) {
-      runtime.uploadClip(handle, clipData, store.info(handle).generation);
-      runtime.backend.playVoice(voiceId, {
-        clipId: handle,
-        gain: gain * busGainOf(mixer, bus),
-        pitch,
-        loop,
-        offset,
-        spatial: false,
-      });
-    }
-    runtime.transientVoices.set(voiceId, {
-      voiceId,
-      clipHandle: handle,
-      clipRef,
-      bus,
-      gain,
-      pitch,
-      loop,
-      time: offset,
-      startedOnBackend: clipData !== undefined,
+    const played = runtime.playTransient({
+      store,
+      mixer,
+      clipHandle: clipHandle as AssetHandle,
+      bus: (params.bus as Optional<AudioBusName>) ?? "sfx",
+      gain: params.gain ?? 1,
+      pitch: Math.max(0.01, params.pitch ?? 1),
+      loop: params.loop ?? false,
+      offset: Math.max(0, params.offset ?? 0),
     });
-    return { voiceId, entity: null, clip: clipRef, state: "playing" as const };
+    return {
+      voiceId: played.voiceId,
+      entity: null,
+      clip: played.clipRef,
+      state: "playing" as const,
+    };
   },
 });
 
@@ -262,37 +181,11 @@ export const audioStopMethod: MethodOf<"audio.stop"> = defineMethod({
     const { world } = app;
     const runtime = world.resource(AudioRuntime);
     if (!runtime) throw new IcicleError("icicle.bad_state", "AudioRuntime is not initialized.");
-    let stopped = 0;
-    const busFilter = params.bus as Optional<AudioBusName>;
-
-    const toStop: { e: number; src: AudioSourceValue }[] = [];
-    world.query(query([read(AudioSource)])).forEach((src, e) => {
-      if (src.state === "stopped") return;
-      if (params.entity !== undefined && e !== params.entity) return;
-      const existing = runtime.entityVoices.get(e);
-      if (params.voiceId !== undefined && existing?.voiceId !== params.voiceId) return;
-      if (busFilter !== undefined && src.bus !== busFilter) return;
-      toStop.push({ e, src: { ...src } });
+    const stopped = runtime.stopMatching(world, {
+      entity: params.entity,
+      voiceId: params.voiceId,
+      bus: params.bus as Optional<AudioBusName>,
     });
-    for (const { e, src } of toStop) {
-      world.insert(e, AudioSource, { ...src, state: "stopped", time: 0 });
-      const existing = runtime.entityVoices.get(e);
-      if (existing) {
-        runtime.backend.stopVoice(existing.voiceId);
-        runtime.entityVoices.delete(e);
-      }
-      stopped++;
-    }
-
-    if (params.entity === undefined || params.entity === 0) {
-      for (const [id, v] of [...runtime.transientVoices]) {
-        if (params.voiceId !== undefined && id !== params.voiceId) continue;
-        if (busFilter !== undefined && v.bus !== busFilter) continue;
-        if (v.startedOnBackend) runtime.backend.stopVoice(id);
-        runtime.transientVoices.delete(id);
-        stopped++;
-      }
-    }
     return { stopped };
   },
 });
