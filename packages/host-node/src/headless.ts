@@ -281,6 +281,26 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
   return (await openInputs(inputs)).inputs;
 }
 
+async function projectAppInputs<T extends AppInputs>(
+  project: OpenedProject,
+  game: T["game"],
+  inputs: T,
+): Promise<T> {
+  const { root, manifest, baked } = project;
+  const scene = inputs.scene ?? (await project.startScene());
+  return {
+    ...inputs,
+    game,
+    assets: undefined,
+    mounts: baked
+      ? bakedMounts(root, manifest)
+      : projectMounts(root, manifest, inputs.assets && resolve(inputs.assets)),
+    ...(baked && { baked }),
+    root: inputs.root ?? root,
+    ...(scene && { scene: typeof scene === "string" ? sceneFileOf(project, scene) : scene }),
+  };
+}
+
 /** `projectInputs` and the Project they open, if any. */
 export async function openInputs<T extends AppInputs>(
   inputs: T,
@@ -292,20 +312,28 @@ export async function openInputs<T extends AppInputs>(
     if (typeof given !== "string") return { inputs, project };
     return { inputs: { ...inputs, scene: resolve(inputs.root ?? ".", given) }, project };
   }
-  const { root, manifest, baked } = project;
-  const scene = given ?? (await project.startScene());
-  const swapped = {
-    ...inputs,
-    game: join(root, await project.game()),
-    assets: undefined,
-    mounts: baked
-      ? bakedMounts(root, manifest)
-      : projectMounts(root, manifest, assets && resolve(assets)),
-    ...(baked && { baked }),
-    root: inputs.root ?? root,
-    ...(scene && { scene: typeof scene === "string" ? sceneFileOf(project, scene) : scene }),
-  };
+  const swapped = await projectAppInputs(
+    project,
+    join(project.root, await project.game()) as T["game"],
+    inputs,
+  );
   return { inputs: swapped, project };
+}
+
+/**
+ * Opens a packaged Project directory with its statically bundled `game` Plugin, preserving its
+ * Asset mounts, Baked Data, root, and start Scene without loading its Game module from disk.
+ */
+export async function openBundledProject(
+  dir: string,
+  game: AnyPlugin,
+  inputs: Omit<AppInputs, "game"> = {},
+): Promise<AppInputs> {
+  const project = await openProject(dir, { baked: inputs.assets === undefined });
+  if (!project) {
+    throw new IcicleError("icicle.invalid_input", `"${resolve(dir)}" is not a Project.`);
+  }
+  return projectAppInputs(project, game, { ...inputs, game });
 }
 
 /** What an App is built and started from. */

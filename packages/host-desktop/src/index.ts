@@ -1,4 +1,11 @@
 export {
+  type CompiledDesktopIo,
+  type CompiledDesktopLaunch,
+  type CompiledWindowLaunch,
+  parseCompiledDesktopArgs,
+  runCompiledDesktop,
+} from "./compiled-runner.ts";
+export {
   createDesktopAppHost,
   type DesktopAppHost,
   type DesktopAppHostOptions,

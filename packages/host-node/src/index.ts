@@ -43,6 +43,7 @@ export {
   exitCodeOf,
   type LaunchInputs,
   loadGame,
+  openBundledProject,
   openProject,
   projectInputs,
   type RunDivergence,

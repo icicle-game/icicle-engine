@@ -34,6 +34,12 @@ export interface ImportWasm {
 /** The bytes a URL next to this code names, on every Host. */
 export async function readBytes(url: URL): Promise<Uint8Array<ArrayBuffer>> {
   if (url.protocol === "file:") {
+    const embedded = (
+      globalThis as { Bun?: { embeddedFiles?: readonly (Blob & { name?: string })[] } }
+    ).Bun?.embeddedFiles;
+    const base = url.pathname.split("/").pop();
+    const hit = base && embedded ? embedded.find((f) => f.name === base) : undefined;
+    if (hit) return new Uint8Array(await hit.arrayBuffer());
     // biome-ignore lint/correctness/noNodejsModules: only a file: URL gets here, which means Node.
     const { readFile } = await import("node:fs/promises");
     return (await readFile(url)) as Uint8Array<ArrayBuffer>;

@@ -1,6 +1,6 @@
 import { CString, dlopen, FFIType, type Pointer, ptr, suffix } from "bun:ffi";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type HostImeState,
@@ -315,6 +315,30 @@ export const defaultNativeAddonPath: string = resolve(
   fileURLToPath(new URL(`../native/build/${libFileName}`, import.meta.url)),
 );
 
+/** Resolves the desktop native shared library for repo, portable bundle, or compiled executable runs. */
+export function resolveNativeAddonPath(
+  options: {
+    readonly override?: Optional<string>;
+    readonly repoPath?: string;
+    readonly execPath?: string;
+    readonly libName?: string;
+    readonly exists?: (path: string) => boolean;
+  } = {},
+): string {
+  const {
+    override = process.env.ICICLE_DESKTOP_ADDON,
+    repoPath = defaultNativeAddonPath,
+    execPath = process.execPath,
+    libName = libFileName,
+    exists = existsSync,
+  } = options;
+  if (override) return resolve(override);
+  if (exists(repoPath)) return resolve(repoPath);
+  const sibling = resolve(join(dirname(execPath), libName));
+  if (exists(sibling)) return sibling;
+  return resolve(repoPath);
+}
+
 const encoder = new TextEncoder();
 const cstr = (s: string): Uint8Array => encoder.encode(`${s}\0`);
 const readCString = (p: Pointer | bigint | null): string =>
@@ -355,7 +379,7 @@ const loadedAddons = new Map<string, DesktopNativeAddon>();
 
 /** Loads the compiled desktop FFI shared library (`ICICLE_DESKTOP_ADDON` if set), caching per path. */
 export function loadDesktopNativeAddon(): DesktopNativeAddon {
-  const addonPath = resolve(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath);
+  const addonPath = resolveNativeAddonPath();
   const cached = loadedAddons.get(addonPath);
   if (cached) return cached;
   if (!existsSync(addonPath)) {

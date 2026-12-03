@@ -1,4 +1,5 @@
 import { CString, dlopen, FFIType, type Pointer, suffix } from "bun:ffi";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +9,30 @@ const libFileName =
 export const defaultWebGpuLibPath: string = resolve(
   join(dirname(fileURLToPath(import.meta.url)), "../native/build", libFileName),
 );
+
+/** Resolves the WebGPU native shared library for repo, portable bundle, or compiled executable runs. */
+export function resolveWebGpuLibPath(
+  options: {
+    readonly override?: string | undefined;
+    readonly repoPath?: string;
+    readonly execPath?: string;
+    readonly libName?: string;
+    readonly exists?: (path: string) => boolean;
+  } = {},
+): string {
+  const {
+    override = process.env.ICICLE_WEBGPU_LIB,
+    repoPath = defaultWebGpuLibPath,
+    execPath = process.execPath,
+    libName = libFileName,
+    exists = existsSync,
+  } = options;
+  if (override) return resolve(override);
+  if (exists(repoPath)) return resolve(repoPath);
+  const sibling = resolve(join(dirname(execPath), libName));
+  if (exists(sibling)) return sibling;
+  return resolve(repoPath);
+}
 
 const encoder = new TextEncoder();
 const emptyCstr = new Uint8Array([0]);
@@ -844,7 +869,7 @@ export interface WebGpuSymbols {
 const cache = new Map<string, WebGpuSymbols>();
 
 export function loadWebGpuSymbols(): WebGpuSymbols {
-  const libPath = resolve(process.env.ICICLE_WEBGPU_LIB || defaultWebGpuLibPath);
+  const libPath = resolveWebGpuLibPath();
   const existing = cache.get(libPath);
   if (existing) return existing;
   const syms = dlopen(libPath, SYMBOLS).symbols as unknown as WebGpuSymbols;
