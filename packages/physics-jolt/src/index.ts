@@ -28,6 +28,12 @@ import {
   writeMessages,
 } from "@icicle-engine/core";
 import {
+  CharacterController,
+  CharacterController2D,
+  CharacterMove,
+  CharacterMove2D,
+  CharacterState,
+  CharacterState2D,
   Collider,
   Collider2D,
   ColliderFlags,
@@ -40,6 +46,7 @@ import {
   Gravity,
   type PhysicsBody,
   PhysicsHandle,
+  PhysicsJoint,
   PhysicsPlugin,
   PhysicsQueries,
   PhysicsSettings,
@@ -51,7 +58,14 @@ import {
   Velocity2D,
 } from "@icicle-engine/physics";
 import type Jolt from "jolt-physics/wasm";
+import {
+  type CharacterInputRow,
+  type CharacterStepResult,
+  createJoltCharacters,
+  type JoltCharacters,
+} from "./characters.ts";
 import { type ContactChannel, createContactChannel } from "./collector.ts";
+import { createJoltJoints, type JointRow, type JoltJoints } from "./joints.ts";
 import { aboutZ, joltQueries, shape2dOf, shapeOf } from "./queries.ts";
 
 type JoltModule = typeof Jolt;
@@ -119,6 +133,10 @@ interface State extends JoltPhysics {
   readonly w: Jolt.Vec3;
   readonly channel: ContactChannel;
   readonly disposeQueries: () => void;
+  characters: JoltCharacters;
+  joints: JoltJoints;
+  characterInputs: CharacterInputRow[];
+  characterResults: CharacterStepResult[];
 }
 
 const Backend: ObjectResource<State> = defineObjectResource<State>("icicle.jolt.Jolt", {
@@ -322,7 +340,29 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       w: new J.Vec3(),
       channel,
       disposeQueries,
+      characters: undefined as unknown as JoltCharacters,
+      joints: undefined as unknown as JoltJoints,
+      characterInputs: [],
+      characterResults: [],
     };
+    state.characters = createJoltCharacters({
+      jolt: J,
+      joltInterface,
+      physicsSystem,
+      objectLayer: (pl, moving, layers, mask) => objectLayer(state, pl, moving, layers, mask),
+    });
+    state.joints = createJoltJoints({
+      jolt: J,
+      joltInterface,
+      physicsSystem,
+      bodyOf(entity) {
+        const h = handles.get(entity);
+        if (h === undefined) return undefined;
+        const id = state.ids[h & INDEX];
+        if (!id) return undefined;
+        return physicsSystem.GetBodyLockInterfaceNoLock().TryGetBody(id);
+      },
+    });
     world.insertResource(Backend, state);
     world.insertResource(PhysicsQueries, {
       ...queries,
@@ -334,6 +374,8 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     const s = world.resource(Backend);
     if (!s) return;
     const J = s.jolt;
+    s.joints.dispose();
+    s.characters.dispose();
     for (const id of s.ids) if (id) J.destroy(id);
     s.disposeQueries();
     for (const o of [s.active, s.created, s.r, s.q, s.v, s.w, s.joltInterface]) J.destroy(o);
@@ -451,6 +493,9 @@ const prepare = defineSystem({
     impulses2d: query([read(RigidBody2D), write(ExternalImpulse2D)], {
       changed: [ExternalImpulse2D],
     }),
+    chars: query([read(CharacterController), read(CharacterMove), read(Transform)]),
+    chars2d: query([read(CharacterController2D), read(CharacterMove2D), read(Transform)]),
+    jointRows: query([read(PhysicsJoint)]),
     fixed: res(FixedTime),
   },
   run({ s, log, gravity, handles, poses, fixed, ...q }) {
@@ -492,6 +537,8 @@ const prepare = defineSystem({
         continue;
       }
       const id = s.ids[index] as Jolt.BodyID;
+      // Remove any joint attached to this body BEFORE destroying the body to prevent dangling pointers.
+      s.joints.onBodyRemoving(entity);
       bi.RemoveBody(id);
       bi.DestroyBody(id);
       J.destroy(id);
@@ -666,6 +713,77 @@ const prepare = defineSystem({
       poseOf(s, row[0], s.planar[h & INDEX] as boolean);
       bi.MoveKinematic(ids[h & INDEX] as Jolt.BodyID, s.r, s.q, fixed.step);
     }
+
+    // Reconcile joints after all new/rebuilt bodies exist in Jolt.
+    const jointList: JointRow[] = [];
+    q.jointRows.forEach((j, e) => {
+      jointList.push({
+        entity: e,
+        joint: {
+          kind: j.kind,
+          bodyA: j.bodyA,
+          bodyB: j.bodyB,
+          anchorA: [j.anchorA[0], j.anchorA[1], j.anchorA[2]],
+          anchorB: [j.anchorB[0], j.anchorB[1], j.anchorB[2]],
+          axisA: [j.axisA[0], j.axisA[1], j.axisA[2]],
+          axisB: [j.axisB[0], j.axisB[1], j.axisB[2]],
+          minLimit: j.minLimit,
+          maxLimit: j.maxLimit,
+          motorTarget: j.motorTarget,
+          motorMaxForce: j.motorMaxForce,
+          springFrequency: j.springFrequency,
+          springDamping: j.springDamping,
+          flags: j.flags,
+        },
+      });
+    });
+    s.joints.sync(jointList);
+
+    // Snapshot character inputs for stepping before Jolt's main Step.
+    const charInputs: CharacterInputRow[] = [];
+    q.chars.forEach((c, m, t, e) => {
+      charInputs.push({
+        entity: e,
+        planar: false,
+        config: {
+          radius: c.radius,
+          halfHeight: c.halfHeight,
+          maxSlopeAngle: c.maxSlopeAngle,
+          stepUpHeight: c.stepUpHeight,
+          stickToFloorDistance: c.stickToFloorDistance,
+          mass: c.mass,
+          maxStrength: c.maxStrength,
+          gravityScale: c.gravityScale,
+          layers: c.layers,
+          mask: c.mask,
+        },
+        position: [t.translation[0], t.translation[1], t.translation[2]],
+        moveVelocity: [m.velocity[0], m.velocity[1], m.velocity[2]],
+        moveFlags: m.flags,
+      });
+    });
+    q.chars2d.forEach((c, m, t, e) => {
+      charInputs.push({
+        entity: e,
+        planar: true,
+        config: {
+          radius: c.radius,
+          halfHeight: c.halfHeight,
+          maxSlopeAngle: c.maxSlopeAngle,
+          stepUpHeight: c.stepUpHeight,
+          stickToFloorDistance: c.stickToFloorDistance,
+          mass: c.mass,
+          maxStrength: c.maxStrength,
+          gravityScale: c.gravityScale,
+          layers: c.layers,
+          mask: c.mask,
+        },
+        position: [t.translation[0], t.translation[1], t.translation[2]],
+        moveVelocity: [m.velocity[0], m.velocity[1], 0],
+        moveFlags: m.flags,
+      });
+    });
+    s.characterInputs = charInputs;
   },
 });
 
@@ -674,7 +792,14 @@ const step = defineSystem({
   params: { w: world() },
   run({ w }) {
     const s = w.resource(Backend) as State;
-    s.joltInterface.Step(w.resource(FixedTime).step, w.resource(PhysicsSettings).collisionSteps);
+    const dt = w.resource(FixedTime).step;
+    const grav = w.resource(Gravity).value;
+    s.characterResults = s.characters.syncAndStep(s.characterInputs, dt, [
+      grav[0],
+      grav[1],
+      grav[2],
+    ]);
+    s.joltInterface.Step(dt, w.resource(PhysicsSettings).collisionSteps);
   },
 });
 
@@ -684,10 +809,45 @@ const writeback = defineSystem({
     s: res(Backend),
     bodies: query([read(RigidBody), write(Transform), write(Velocity)]),
     bodies2d: query([read(RigidBody2D), write(Transform), write(Velocity2D)]),
+    chars: query([
+      read(CharacterController),
+      write(Transform),
+      write(CharacterState),
+      write(CharacterMove),
+    ]),
+    chars2d: query([
+      read(CharacterController2D),
+      write(Transform),
+      write(CharacterState2D),
+      write(CharacterMove2D),
+    ]),
     started: writeMessages(CollisionStarted),
     ended: writeMessages(CollisionEnded),
   },
-  run({ s, bodies, bodies2d, started, ended }) {
+  run({ s, bodies, bodies2d, chars, chars2d, started, ended }) {
+    for (const resChar of s.characterResults) {
+      if (resChar.planar) {
+        const row = chars2d.get(resChar.entity);
+        if (!row) continue;
+        const [, t, st, mv] = row;
+        t.translation = resChar.position;
+        st.groundState = resChar.groundState;
+        st.groundNormal = [resChar.groundNormal[0], resChar.groundNormal[1]];
+        st.groundVelocity = [resChar.groundVelocity[0], resChar.groundVelocity[1]];
+        st.velocity = [resChar.velocity[0], resChar.velocity[1]];
+        if (mv.flags !== 0) mv.flags = 0;
+      } else {
+        const row = chars.get(resChar.entity);
+        if (!row) continue;
+        const [, t, st, mv] = row;
+        t.translation = resChar.position;
+        st.groundState = resChar.groundState;
+        st.groundNormal = resChar.groundNormal;
+        st.groundVelocity = resChar.groundVelocity;
+        st.velocity = resChar.velocity;
+        if (mv.flags !== 0) mv.flags = 0;
+      }
+    }
     const { started: starts, ended: ends, asleep } = s.channel.drain(s.entityOf);
     for (const m of starts) started.write(m);
     for (const m of ends) ended.write(m);

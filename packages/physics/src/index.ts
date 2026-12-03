@@ -8,11 +8,9 @@ import {
   definePlugin,
   defineResource,
   defineSystem,
-  defineSystemSet,
   type Entity,
   entity,
   enumOf,
-  type FieldsFor,
   FixedTime,
   FixedUpdate,
   f32,
@@ -30,20 +28,81 @@ import {
   type RowWords,
   read,
   res,
-  type SystemSet,
   Transform,
   TransformPlugin,
   type Tuple,
   u32,
   vec2f,
   vec3f,
-  vec4f,
   write,
 } from "@icicle-engine/core";
+import {
+  Collider,
+  PhysicsHandle,
+  PhysicsSet,
+  RigidBody,
+  rigidBodyFields,
+  type Surface,
+  surfaceFields,
+  Velocity,
+} from "./bodies.ts";
 
+import {
+  CharacterController,
+  CharacterController2D,
+  CharacterMove,
+  CharacterMove2D,
+  CharacterState,
+  CharacterState2D,
+} from "./character.ts";
+import { PhysicsJoint } from "./joints.ts";
 import { physicsMethods } from "./methods.ts";
 import { PhysicsQueries } from "./queries.ts";
+import { StepPoses } from "./step-poses.ts";
 
+export {
+  Collider,
+  ColliderFlags,
+  PhysicsHandle,
+  PhysicsSet,
+  RigidBody,
+  RigidBodyFlags,
+  Velocity,
+} from "./bodies.ts";
+export {
+  CharacterController,
+  CharacterController2D,
+  type CharacterGroundState,
+  CharacterMove,
+  CharacterMove2D,
+  CharacterMoveFlags,
+  CharacterState,
+  CharacterState2D,
+} from "./character.ts";
+export { PhysicsJoint, PhysicsJointFlags, type PhysicsJointKind } from "./joints.ts";
+export {
+  bakeNavMeshFromWorld,
+  collectStaticColliderTriangles,
+  NavAgent,
+  NavAgentState,
+  type NavAgentStatus,
+  NavMesh,
+  type NavMeshStore,
+  NavPlugin,
+  navBakeMethod,
+  navFindPathMethod,
+  navNearestPointMethod,
+  navStatsMethod,
+  stepNavAgents,
+} from "./nav/nav.ts";
+export {
+  type BakedNavMesh,
+  bakeNavMesh,
+  type NavMeshBakeSettings,
+  type NavMeshPoly,
+  type NavMeshStats,
+  type NavNearestPoint,
+} from "./nav/nav-wasm.ts";
 export type { PhysicsBody, PhysicsStats } from "./protocol.ts";
 export {
   PhysicsQueries,
@@ -55,122 +114,6 @@ export {
   type QueryShape,
   type QueryShape2D,
 } from "./queries.ts";
-
-/** Bits of `RigidBody.flags` and `RigidBody2D.flags`. */
-export const RigidBodyFlags = { canSleep: 1, ccd: 2 } as const;
-/** Bits of `Collider.flags` and `Collider2D.flags`. */
-export const ColliderFlags = { sensor: 1, events: 2 } as const;
-
-/** Every Collision Layer bit. */
-const allLayers = 2 ** 32 - 1;
-
-/** A 3D Rigid Body; its Entity must be a root, and its Transform is its pose. */
-export interface RigidBody {
-  /** static never moves; dynamic is moved by the simulation; kinematic is moved by gameplay. */
-  kind: "static" | "dynamic" | "kinematic";
-  /** Kilograms; zero computes it from the Colliders' density. */
-  mass: number;
-  linearDamping: number;
-  angularDamping: number;
-  gravityScale: number;
-  /** `RigidBodyFlags` bits. */
-  flags: number;
-}
-
-const rigidBodyFields = (): FieldsFor<RigidBody> => ({
-  kind: enumOf("static", "dynamic", "kinematic"),
-  mass: f32.bounds({ min: 0 }),
-  linearDamping: f32.default(0.05).bounds({ min: 0 }),
-  angularDamping: f32.default(0.05).bounds({ min: 0 }),
-  gravityScale: f32.default(1),
-  flags: u32.default(RigidBodyFlags.canSleep),
-});
-
-/** Surface and filtering shared by 2D and 3D Colliders. */
-interface Surface {
-  friction: number;
-  restitution: number;
-  /** kg/m³, for Rigid Bodies whose mass is computed. */
-  density: number;
-  /** Collision Layers: two Colliders interact when each one's `layers` meets the other's `mask`. */
-  layers: number;
-  mask: number;
-  /** `ColliderFlags` bits. */
-  flags: number;
-}
-
-const surfaceFields = (): FieldsFor<Surface> => ({
-  friction: f32.default(0.2).bounds({ min: 0 }).slider({ min: 0, max: 1 }),
-  restitution: f32.bounds({ min: 0, max: 1 }).slider({ min: 0, max: 1 }),
-  density: f32.default(1000).bounds({ min: 0 }),
-  layers: u32.default(1),
-  mask: u32.default(allLayers),
-  flags: u32,
-});
-
-/** The Backend's id of the body it built for this Entity; all bits set until it has built one. */
-export interface PhysicsHandle {
-  handle: number;
-}
-
-export const PhysicsHandle: ComponentOf<PhysicsHandle> = defineComponent(
-  "icicle.PhysicsHandle",
-  { handle: u32.default(allLayers) },
-  { derived: true },
-);
-
-/** A moving Rigid Body's poses after the latest two Physics Steps; a zero rotation means none yet. */
-interface StepPoses {
-  previousTranslation: Tuple<number, 3>;
-  previousRotation: Tuple<number, 4>;
-  translation: Tuple<number, 3>;
-  rotation: Tuple<number, 4>;
-}
-
-const StepPoses: ComponentOf<StepPoses> = defineComponent(
-  "icicle.StepPoses",
-  { previousTranslation: vec3f, previousRotation: vec4f, translation: vec3f, rotation: vec4f },
-  { derived: true },
-);
-
-/** Linear velocity in m/s and angular velocity in rad/s, both in world space. */
-export interface Velocity {
-  linear: Tuple<number, 3>;
-  angular: Tuple<number, 3>;
-}
-
-export const Velocity: ComponentOf<Velocity> = defineComponent("icicle.Velocity", {
-  linear: vec3f,
-  angular: vec3f,
-});
-
-export const RigidBody: ComponentOf<RigidBody> = defineComponent(
-  "icicle.RigidBody",
-  rigidBodyFields(),
-  { requires: [Velocity, PhysicsHandle, StepPoses], track: true },
-);
-
-/** A 3D Collider of a Rigid Body on the same Entity; changing the shape rebuilds it. */
-export interface Collider extends Surface {
-  shape: "box" | "sphere" | "capsule" | "cylinder";
-  halfExtents: Tuple<number, 3>;
-  /** Of a sphere, or of a capsule's or cylinder's cross-section. */
-  radius: number;
-  /** Half the length of a capsule's or cylinder's straight part, along Y. */
-  halfHeight: number;
-}
-
-export const Collider: ComponentOf<Collider> = defineComponent(
-  "icicle.Collider",
-  {
-    shape: enumOf("box", "sphere", "capsule", "cylinder"),
-    halfExtents: vec3f.default([0.5, 0.5, 0.5]).bounds({ min: 0 }),
-    radius: f32.default(0.5).bounds({ min: 0 }),
-    halfHeight: f32.default(0.5).bounds({ min: 0 }),
-    ...surfaceFields(),
-  },
-  { track: true },
-);
 
 /** Applied at every Physics Step until changed: force in N, torque in N·m, in world space. */
 export interface ExternalForce {
@@ -318,9 +261,6 @@ export const CollisionEnded: MessageOf<CollisionEnded> = defineMessage("icicle.C
   flags: u32,
 });
 
-/** The System Set in fixedUpdate that writes to the Physics World, runs the Physics Step, then writes back. */
-export const PhysicsSet: SystemSet = defineSystemSet("icicle.physics");
-
 // Empty slots the Backend replaces by id; replacing keeps their place in the Set and their order.
 const prepare = defineSystem({
   id: "icicle.physics.prepare",
@@ -373,21 +313,25 @@ const record = defineSystem({
   params: {
     bodies: query([read(RigidBody), read(Transform), read(StepPoses)]),
     bodies2d: query([read(RigidBody2D), read(Transform), read(StepPoses)]),
+    characters: query([read(CharacterController), read(Transform), read(StepPoses)]),
+    characters2d: query([read(CharacterController2D), read(Transform), read(StepPoses)]),
     // Only stores reach this write Query, so resting bodies leave their Chunks unchanged.
     poses: query([write(StepPoses)]),
   },
-  run({ bodies, bodies2d, poses }) {
+  run({ bodies, bodies2d, characters, characters2d, poses }) {
     const p = poses.row(StepPoses);
     const { previousTranslation, previousRotation, translation, rotation } = p.at;
     const remember = (
       q: Pick<Query, "forEachChunk">,
-      body: RowWords<ComponentOf<{ kind: string }>>,
+      body: RowWords<ComponentOf<{ kind: string }>> | undefined,
       t: TransformRow,
     ) =>
       q.forEachChunk((chunk, from, to) => {
         for (let i = from; i < to; i++) {
-          body.load(chunk, i);
-          if (body.u32[body.at.kind] === STATIC) continue;
+          if (body) {
+            body.load(chunk, i);
+            if (body.u32[body.at.kind] === STATIC) continue;
+          }
           t.load(chunk, i);
           p.load(chunk, i);
           if (atRest(p) && atStep(t, p)) continue;
@@ -408,6 +352,8 @@ const record = defineSystem({
       });
     remember(bodies, bodies.row(RigidBody), bodies.row(Transform));
     remember(bodies2d, bodies2d.row(RigidBody2D), bodies2d.row(Transform));
+    remember(characters, undefined, characters.row(Transform));
+    remember(characters2d, undefined, characters2d.row(Transform));
   },
 });
 
@@ -512,6 +458,13 @@ export const PhysicsPlugin: Plugin = definePlugin({
     Collider2D,
     ExternalForce2D,
     ExternalImpulse2D,
+    CharacterMove,
+    CharacterState,
+    CharacterController,
+    CharacterMove2D,
+    CharacterState2D,
+    CharacterController2D,
+    PhysicsJoint,
     physicsMethods,
     Gravity,
     PhysicsSettings,
