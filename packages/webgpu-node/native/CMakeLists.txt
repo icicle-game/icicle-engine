@@ -29,12 +29,23 @@ FetchContent_MakeAvailable(wgpu_native)
 find_program(CARGO cargo REQUIRED)
 set(WGPU_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/wgpu-target")
 if(WIN32)
-  # The GNU build: an import library, with the DLL beside it.
-  set(WGPU_RUST_TARGET x86_64-pc-windows-gnu)
+  # The GNU/LLVM-MinGW build: an import library, with the DLL beside it.
+  if(NOT DEFINED WGPU_RUST_TARGET OR "${WGPU_RUST_TARGET}" STREQUAL "")
+    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      set(WGPU_RUST_TARGET x86_64-pc-windows-gnullvm)
+    else()
+      set(WGPU_RUST_TARGET x86_64-pc-windows-gnu)
+    endif()
+  endif()
   set(WGPU_RELEASE_DIR "${WGPU_TARGET_DIR}/${WGPU_RUST_TARGET}/release")
   set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.dll.a")
   set(WGPU_NATIVE_DLL "${WGPU_RELEASE_DIR}/wgpu_native.dll")
   set(WGPU_CARGO_TARGET --target ${WGPU_RUST_TARGET})
+  if(WGPU_RUST_TARGET STREQUAL "x86_64-pc-windows-gnullvm")
+    set(WGPU_CARGO_EXTRA_ENV
+      "BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-w64-windows-gnu"
+      "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS=-C target-feature=+crt-static")
+  endif()
 else()
   set(WGPU_RELEASE_DIR "${WGPU_TARGET_DIR}/release")
   set(WGPU_NATIVE_LIB "${WGPU_RELEASE_DIR}/libwgpu_native.so")
@@ -47,7 +58,7 @@ else()
 endif()
 # Always run: cargo itself knows when nothing changed.
 add_custom_target(wgpu_native_build
-  COMMAND ${CMAKE_COMMAND} -E env "RUSTUP_TOOLCHAIN=${WGPU_RUSTUP_TOOLCHAIN}" "CARGO_TARGET_DIR=${WGPU_TARGET_DIR}"
+  COMMAND ${CMAKE_COMMAND} -E env "RUSTUP_TOOLCHAIN=${WGPU_RUSTUP_TOOLCHAIN}" "CARGO_TARGET_DIR=${WGPU_TARGET_DIR}" ${WGPU_CARGO_EXTRA_ENV}
     "${CARGO}" build --release --locked ${WGPU_CARGO_TARGET}
   WORKING_DIRECTORY "${wgpu_native_SOURCE_DIR}"
   BYPRODUCTS "${WGPU_NATIVE_LIB}"
