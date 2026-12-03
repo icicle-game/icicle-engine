@@ -22,18 +22,21 @@ interface CharacterEntry {
   readonly objFilter: Jolt.DefaultObjectLayerFilter;
   readonly builtKey: string;
   readonly layer: number;
+  /** Last position applied to or written back from Jolt (f32-rounded to match Transform storage). */
   lastX: number;
   lastY: number;
   lastZ: number;
-}
-
-export interface CharacterInputRow {
-  readonly entity: Entity;
-  readonly planar: boolean;
-  readonly config: Readonly<CharacterController>;
-  readonly position: readonly [number, number, number];
-  readonly moveVelocity: readonly [number, number, number];
-  readonly moveFlags: number;
+  /** Current FixedUpdate input latched during prepare. */
+  posX: number;
+  posY: number;
+  posZ: number;
+  velX: number;
+  velY: number;
+  velZ: number;
+  moveFlags: number;
+  stepUpHeight: number;
+  stickToFloorDistance: number;
+  gravityScale: number;
 }
 
 export interface CharacterStepResult {
@@ -47,11 +50,21 @@ export interface CharacterStepResult {
 }
 
 export interface JoltCharacters {
-  syncAndStep(
-    rows: readonly CharacterInputRow[],
-    dt: number,
-    gravity: readonly [number, number, number],
-  ): CharacterStepResult[];
+  /** Removes a character's Jolt `CharacterVirtual` if present. */
+  remove(entity: Entity): void;
+  /** Ensures the character exists for `entity` and latches its current-step Transform & move input. */
+  prepare(
+    entity: Entity,
+    planar: boolean,
+    config: Readonly<CharacterController>,
+    position: readonly [number, number, number],
+    moveX: number,
+    moveY: number,
+    moveZ: number,
+    moveFlags: number,
+  ): void;
+  /** Advances all prepared characters in deterministic ascending-Entity order. */
+  step(dt: number, gravity: readonly [number, number, number]): CharacterStepResult[];
   dispose(): void;
 }
 
@@ -68,7 +81,7 @@ function configKey(planar: boolean, c: Readonly<CharacterController>): string {
 
 /**
  * Manages native Jolt `CharacterVirtual` instances for both 3D `CharacterController` and 2D
- * `CharacterController2D` entities with deterministic ascending-entity stepping.
+ * `CharacterController2D` entities with bitwise Teleport detection and deterministic stepping.
  */
 export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
   const { jolt: J, joltInterface, physicsSystem } = ctx;
@@ -94,8 +107,12 @@ export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
     J.destroy(entry.objFilter);
   }
 
-  function createEntry(row: CharacterInputRow): Optional<CharacterEntry> {
-    const { planar, config, position } = row;
+  function createEntry(
+    entity: Entity,
+    planar: boolean,
+    config: Readonly<CharacterController>,
+    position: readonly [number, number, number],
+  ): Optional<CharacterEntry> {
     const layer = ctx.objectLayer(planar, true, config.layers, config.mask);
     if (layer === undefined) return undefined;
 
@@ -139,49 +156,68 @@ export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
       objFilter,
       builtKey: configKey(planar, config),
       layer,
-      lastX: position[0],
-      lastY: position[1],
-      lastZ: planar ? 0 : position[2],
+      lastX: Math.fround(position[0]),
+      lastY: Math.fround(position[1]),
+      lastZ: planar ? 0 : Math.fround(position[2]),
+      posX: position[0],
+      posY: position[1],
+      posZ: position[2],
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      moveFlags: 0,
+      stepUpHeight: config.stepUpHeight,
+      stickToFloorDistance: config.stickToFloorDistance,
+      gravityScale: config.gravityScale,
     };
-    entries.set(row.entity, entry);
+    entries.set(entity, entry);
     return entry;
   }
 
   return {
-    syncAndStep(rows, dt, gravity) {
-      // Remove characters that despawned or lost their component.
-      const alive = new Set<Entity>();
-      for (const r of rows) alive.add(r.entity);
-      for (const e of [...entries.keys()]) {
-        if (!alive.has(e)) destroyEntry(e);
+    remove: destroyEntry,
+    prepare(entity, planar, config, position, moveX, moveY, moveZ, moveFlags) {
+      const key = configKey(planar, config);
+      let entry = entries.get(entity);
+      if (entry && entry.builtKey !== key) {
+        destroyEntry(entity);
+        entry = undefined;
       }
-
-      // Deterministic ascending Entity order.
-      const ordered = [...rows].sort((a, b) => a.entity - b.entity);
+      if (!entry) {
+        entry = createEntry(entity, planar, config, position);
+        if (!entry) return;
+      }
+      entry.posX = position[0];
+      entry.posY = position[1];
+      entry.posZ = position[2];
+      entry.velX = moveX;
+      entry.velY = moveY;
+      entry.velZ = planar ? 0 : moveZ;
+      entry.moveFlags = moveFlags;
+      entry.stepUpHeight = config.stepUpHeight;
+      entry.stickToFloorDistance = config.stickToFloorDistance;
+      entry.gravityScale = config.gravityScale;
+    },
+    step(dt, gravity) {
+      if (entries.size === 0) return [];
+      const ordered = [...entries.keys()].sort((a, b) => a - b);
       const results: CharacterStepResult[] = [];
       const tempAlloc = joltInterface.GetTempAllocator();
 
-      for (const row of ordered) {
-        const key = configKey(row.planar, row.config);
-        let entry = entries.get(row.entity);
-        if (entry && entry.builtKey !== key) {
-          destroyEntry(row.entity);
-          entry = undefined;
-        }
-        if (!entry) {
-          entry = createEntry(row);
-          if (!entry) continue;
-        }
-
+      for (const entity of ordered) {
+        const entry = entries.get(entity);
+        if (!entry) continue;
         const { cv, planar } = entry;
-        const [px, py, pz] = row.position;
+        const px = entry.posX;
+        const py = entry.posY;
+        const pz = entry.posZ;
         const effZ = planar ? 0 : pz;
-        const teleport = (row.moveFlags & CharacterMoveFlags.teleport) !== 0;
+        const teleport = (entry.moveFlags & CharacterMoveFlags.teleport) !== 0;
         const movedExternally =
           teleport ||
-          Math.abs(px - entry.lastX) > 1e-4 ||
-          Math.abs(py - entry.lastY) > 1e-4 ||
-          (!planar && Math.abs(effZ - entry.lastZ) > 1e-4);
+          !Object.is(Math.fround(px), entry.lastX) ||
+          !Object.is(Math.fround(py), entry.lastY) ||
+          (!planar && !Object.is(Math.fround(effZ), entry.lastZ));
         if (movedExternally) {
           tmpPos.Set(px, py, effZ);
           cv.SetPosition(tmpPos);
@@ -193,29 +229,28 @@ export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
         const curVel = cv.GetLinearVelocity();
         const gVel = cv.GetGroundVelocity();
 
-        const jumping = (row.moveFlags & CharacterMoveFlags.jump) !== 0;
-        const gx = gravity[0] * row.config.gravityScale;
-        const gy = gravity[1] * row.config.gravityScale;
-        const gz = planar ? 0 : gravity[2] * row.config.gravityScale;
+        const jumping = (entry.moveFlags & CharacterMoveFlags.jump) !== 0;
+        const gx = gravity[0] * entry.gravityScale;
+        const gy = gravity[1] * entry.gravityScale;
+        const gz = planar ? 0 : gravity[2] * entry.gravityScale;
 
         let vy: number;
         if (jumping) {
-          vy = row.moveVelocity[1];
-        } else if (isGrounded && curVel.GetY() <= gVel.GetY() + 0.01 && row.moveVelocity[1] <= 0) {
+          vy = entry.velY;
+        } else if (isGrounded && curVel.GetY() <= gVel.GetY() + 0.01 && entry.velY <= 0) {
           vy = gVel.GetY();
         } else {
           vy = curVel.GetY() + gy * dt;
         }
 
-        const vx = row.moveVelocity[0] + (isGrounded ? gVel.GetX() : 0);
-        const vz = planar ? 0 : row.moveVelocity[2] + (isGrounded ? gVel.GetZ() : 0);
+        const vx = entry.velX + (isGrounded ? gVel.GetX() : 0);
+        const vz = planar ? 0 : entry.velZ + (isGrounded ? gVel.GetZ() : 0);
         tmpVel.Set(vx, vy, vz);
         cv.SetLinearVelocity(tmpVel);
 
         tmpGrav.Set(gx, gy, gz);
-        tmpStepUp.Set(0, row.config.stepUpHeight, 0);
-        // Disable floor snapping while jumping upward so jumps leave the ground cleanly.
-        const stickDist = jumping || vy > 0.05 ? 0 : row.config.stickToFloorDistance;
+        tmpStepUp.Set(0, entry.stepUpHeight, 0);
+        const stickDist = jumping || vy > 0.05 ? 0 : entry.stickToFloorDistance;
         tmpStick.Set(0, -stickDist, 0);
         extSettings.mWalkStairsStepUp = tmpStepUp;
         extSettings.mStickToFloorStepDown = tmpStick;
@@ -240,12 +275,12 @@ export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
         const nx = outPos.GetX();
         const ny = outPos.GetY();
         const nz = planar ? pz : outPos.GetZ();
-        entry.lastX = nx;
-        entry.lastY = ny;
-        entry.lastZ = planar ? 0 : nz;
+        entry.lastX = Math.fround(nx);
+        entry.lastY = Math.fround(ny);
+        entry.lastZ = planar ? 0 : Math.fround(nz);
 
         results.push({
-          entity: row.entity,
+          entity,
           planar,
           position: [nx, ny, nz],
           velocity: [outVel.GetX(), outVel.GetY(), planar ? 0 : outVel.GetZ()],

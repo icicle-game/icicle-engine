@@ -21,12 +21,13 @@ export const PhysicsJointFlags = {
 } as const;
 
 /**
- * Constraint linking `bodyA` (or the static world when `bodyA` is 0) to `bodyB`.
- * Anchors and axes are in each body's local COM space (or world space for `bodyA` when 0).
+ * Constraint linking `bodyA` (or the fixed world when `PhysicsJointFlags.fixedToWorld` is set)
+ * to `bodyB`. Anchors and axes are in each body's local COM space (or world space for `anchorA`
+ * when `fixedToWorld` is set).
  */
 export interface PhysicsJoint {
   kind: PhysicsJointKind;
-  /** First RigidBody Entity, or 0 to attach `bodyB` directly to the fixed world. */
+  /** First RigidBody Entity (ignored when `PhysicsJointFlags.fixedToWorld` is set). */
   bodyA: Entity;
   /** Second RigidBody Entity. */
   bodyB: Entity;

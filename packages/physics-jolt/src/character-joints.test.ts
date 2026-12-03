@@ -1,4 +1,4 @@
-import { createApp, Transform, worldHash } from "@icicle-engine/core";
+import { ChildOf, createApp, Transform, worldHash } from "@icicle-engine/core";
 import {
   CharacterController,
   CharacterController2D,
@@ -16,7 +16,7 @@ import {
   RigidBody2D,
 } from "@icicle-engine/physics";
 import { describe, expect, test } from "vitest";
-import { JoltPhysicsPlugin } from "./index.ts";
+import { JoltPhysicsPlugin, JoltWorld } from "./index.ts";
 
 describe("Jolt CharacterController (3D & 2D) and PhysicsJoint", () => {
   test("3D CharacterController lands on floor, walks, climbs a step, jumps, and stops at walls", async () => {
@@ -192,11 +192,91 @@ describe("Jolt CharacterController (3D & 2D) and PhysicsJoint", () => {
     // Motorized hinge rotated spinner away from identity quaternion.
     const sq = world.get(spinner, Transform)?.rotation ?? [0, 0, 0, 1];
     expect(Math.abs(sq[2])).toBeGreaterThan(0.1);
+    const initialZ = sq[2];
+
+    // Changing motorTarget updates the Jolt HingeConstraint in place without rebuilding it.
+    const buildsBefore = world.resource(JoltWorld)?.jointBuildCount ?? -1;
+    expect(buildsBefore).toBe(2);
+    world.insert(hinge, PhysicsJoint, {
+      kind: "hinge",
+      bodyA: 0,
+      bodyB: spinner,
+      anchorA: [5, 5, 0],
+      anchorB: [0, 0, 0],
+      axisA: [0, 0, 1],
+      axisB: [0, 0, 1],
+      motorTarget: -4.0,
+      motorMaxForce: 50,
+      flags: PhysicsJointFlags.fixedToWorld,
+    });
+    for (let i = 0; i < 60; i++) app.step(1 / 60);
+    expect(world.resource(JoltWorld)?.jointBuildCount).toBe(buildsBefore);
+    const reversedZ = world.get(spinner, Transform)?.rotation[2] ?? 0;
+    expect(reversedZ).not.toBeCloseTo(initialZ, 1);
 
     // Despawning a jointed body must cleanly tear down the constraint without crashing Jolt!
     world.despawn(bob);
     for (let i = 0; i < 10; i++) app.step(1 / 60);
     expect(worldHash(world)).toBeTruthy();
+
+    await app.dispose();
+  });
+
+  test("CharacterController rejects non-root ChildOf entities and honors bitwise Teleport", async () => {
+    const app = createApp({ plugins: [PhysicsPlugin, JoltPhysicsPlugin] });
+    await app.start();
+    const { world } = app;
+
+    const floor = world.spawn();
+    world.insert(floor, Transform, {
+      translation: [0, -0.5, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    world.insert(floor, RigidBody, { kind: "static" });
+    world.insert(floor, Collider, { shape: "box", halfExtents: [20, 0.5, 20] });
+
+    const parent = world.spawn();
+    world.insert(parent, Transform, {
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+
+    const childChar = world.spawn();
+    world.insert(childChar, ChildOf, { parent });
+    world.insert(childChar, Transform, {
+      translation: [0, 2, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    world.insert(childChar, CharacterController, { radius: 0.35, halfHeight: 0.55 });
+
+    const rootChar = world.spawn();
+    world.insert(rootChar, Transform, {
+      translation: [0, 2, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    world.insert(rootChar, CharacterController, { radius: 0.35, halfHeight: 0.55 });
+
+    for (let i = 0; i < 30; i++) app.step(1 / 60);
+    // Child character was ignored cleanly (stays at initial y = 2 without crashing).
+    expect(world.get(childChar, Transform)?.translation[1]).toBe(2);
+    // Root character settled under gravity.
+    expect(world.get(rootChar, Transform)?.translation[1]).toBeLessThan(1.5);
+
+    // Bitwise Teleport moves root character directly to the new Transform.translation.
+    world.insert(rootChar, Transform, {
+      translation: [8, 3, -4],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    app.step(1 / 60);
+    const afterTeleport = world.get(rootChar, Transform)?.translation ?? [0, 0, 0];
+    expect(afterTeleport[0]).toBeCloseTo(8, 2);
+    expect(afterTeleport[2]).toBeCloseTo(-4, 2);
+    expect(afterTeleport[1]).toBeGreaterThan(2.5);
 
     await app.dispose();
   });

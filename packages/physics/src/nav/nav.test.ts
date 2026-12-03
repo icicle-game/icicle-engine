@@ -1,14 +1,19 @@
 import {
+  ChildOf,
   createApp,
   createInspectionClient,
   definePlugin,
+  defineSystem,
+  FixedUpdate,
   InspectionPlugin,
+  query,
+  read,
   serveInspection,
   Transform,
   worldHash,
 } from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
-import { Collider, PhysicsPlugin, RigidBody } from "../index.ts";
+import { CharacterMove, Collider, PhysicsPlugin, PhysicsSet, RigidBody } from "../index.ts";
 import { bakeNavMeshFromWorld, NavAgent, NavAgentState, NavPlugin } from "./nav.ts";
 import { bakeNavMesh } from "./nav-wasm.ts";
 
@@ -153,5 +158,98 @@ describe("Native Rust/Wasm NavMesh & NavPlugin", () => {
     expect(Math.hypot(a.finalPos[0] - 4, a.finalPos[2] - 0)).toBeLessThan(0.4);
     expect(a.hash).toEqual(b.hash);
     expect(typeof bakeNavMeshFromWorld).toBe("function");
+  });
+
+  test("collectStaticColliderTriangles respects Transform scale and ChildOf hierarchy", async () => {
+    const StubPhysicsBackend = definePlugin({ name: "test.physics", provides: "icicle.physics" });
+    const app = createApp({
+      plugins: [StubPhysicsBackend, PhysicsPlugin, NavPlugin],
+    });
+    await app.start();
+    const { world } = app;
+
+    // Parent shifts the whole platform to x = 10; child scales a 1x1x1 box to 8x1x8.
+    const parent = world.spawn();
+    world.insert(parent, Transform, {
+      translation: [10, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    const floor = world.spawn();
+    world.insert(floor, ChildOf, { parent });
+    world.insert(floor, Transform, {
+      translation: [0, -0.5, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [8, 1, 8],
+    });
+    world.insert(floor, RigidBody, { kind: "static" });
+    world.insert(floor, Collider, { shape: "box", halfExtents: [0.5, 0.5, 0.5] });
+
+    const mesh = bakeNavMeshFromWorld(world, { cellSize: 0.25, agentRadius: 0.25 });
+    const path = mesh.findPath([7, 0, 0], [13, 0, 0]);
+    expect(path.length).toBeGreaterThanOrEqual(2);
+    expect(path[0]?.[0]).toBeCloseTo(7, 1);
+    expect(path[path.length - 1]?.[0]).toBeCloseTo(13, 1);
+
+    await app.dispose();
+  });
+
+  test("stepNavAgents runs before PhysicsSet under ambiguity:error and writes CharacterMove on the same step", async () => {
+    const seenVelocities: number[][] = [];
+    const StubPhysicsBackend = definePlugin({
+      name: "test.physics",
+      provides: "icicle.physics",
+      register: [
+        defineSystem({
+          id: "test.physics.observe",
+          on: FixedUpdate,
+          in: [PhysicsSet],
+          params: { moves: query([read(CharacterMove)]) },
+          run({ moves }) {
+            moves.forEach((m) => {
+              seenVelocities.push([m.velocity[0], m.velocity[1], m.velocity[2]]);
+            });
+          },
+        }),
+      ],
+    });
+    const app = createApp({
+      ambiguity: "error",
+      plugins: [StubPhysicsBackend, PhysicsPlugin, NavPlugin],
+    });
+    await app.start();
+    const { world } = app;
+
+    const floor = world.spawn();
+    world.insert(floor, Transform, {
+      translation: [0, -0.5, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    world.insert(floor, RigidBody, { kind: "static" });
+    world.insert(floor, Collider, { shape: "box", halfExtents: [6, 0.5, 6] });
+    bakeNavMeshFromWorld(world, { cellSize: 0.25, agentRadius: 0.25 });
+
+    const agent = world.spawn();
+    world.insert(agent, Transform, {
+      translation: [-3, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+    });
+    world.insert(agent, CharacterMove, { velocity: [0, -2, 0], flags: 0 });
+    world.insert(agent, NavAgent, {
+      target: [3, 0, 0],
+      speed: 5,
+      stoppingDistance: 0.3,
+      active: 1,
+    });
+
+    // On the very first FixedUpdate step, PhysicsSet observes the velocity written by NavPlugin.
+    app.step(1 / 60);
+    expect(seenVelocities.length).toBe(1);
+    expect(seenVelocities[0]?.[0]).toBeGreaterThan(4.5);
+    expect(seenVelocities[0]?.[1]).toBe(-2);
+
+    await app.dispose();
   });
 });

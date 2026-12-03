@@ -59,13 +59,12 @@ import {
 } from "@icicle-engine/physics";
 import type Jolt from "jolt-physics/wasm";
 import {
-  type CharacterInputRow,
   type CharacterStepResult,
   createJoltCharacters,
   type JoltCharacters,
 } from "./characters.ts";
 import { type ContactChannel, createContactChannel } from "./collector.ts";
-import { createJoltJoints, type JointRow, type JoltJoints } from "./joints.ts";
+import { createJoltJoints, type JoltJoints } from "./joints.ts";
 import { aboutZ, joltQueries, shape2dOf, shapeOf } from "./queries.ts";
 
 type JoltModule = typeof Jolt;
@@ -81,6 +80,8 @@ export interface JoltPhysics {
   readonly workerThreads: number;
   /** The Entity whose body has this PhysicsHandle; undefined for any other handle. */
   entityOf(handle: number): Optional<Entity>;
+  /** Number of Jolt constraints built over this Physics World's lifetime. */
+  readonly jointBuildCount: number;
 }
 
 export type JoltConfig = {
@@ -116,8 +117,14 @@ interface State extends JoltPhysics {
   readonly kinematic: Set<Entity>;
   /** Entities that gained or lost a Rigid Body since the latest prepare; bodies are built in this order. */
   readonly touched: Set<Entity>;
+  /** Entities that gained, lost, or modified a PhysicsJoint since the latest prepare. */
+  readonly touchedJoints: Set<Entity>;
+  /** Entities that gained or lost a CharacterController(2D) since the latest prepare. */
+  readonly touchedChars: Set<Entity>;
   /** Why the Physics World holds no body for a Rigid Body that is otherwise complete. */
   readonly refused: Map<Entity, string>;
+  /** Why a CharacterController(2D) could not be created (logged once per Entity). */
+  readonly refusedChars: Map<Entity, string>;
   /** Index of each `layers mask` combination. */
   readonly combos: Map<string, number>;
   /** By combination index. */
@@ -135,7 +142,6 @@ interface State extends JoltPhysics {
   readonly disposeQueries: () => void;
   characters: JoltCharacters;
   joints: JoltJoints;
-  characterInputs: CharacterInputRow[];
   characterResults: CharacterStepResult[];
 }
 
@@ -318,6 +324,9 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       build,
       workerThreads,
       entityOf,
+      get jointBuildCount() {
+        return state.joints?.buildCount ?? 0;
+      },
       joltInterface,
       ids: [],
       entities,
@@ -327,7 +336,10 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       last: new Float32Array(config.maxBodies * LAST),
       kinematic: new Set(),
       touched: new Set(),
+      touchedJoints: new Set(),
+      touchedChars: new Set(),
       refused: new Map(),
+      refusedChars: new Map(),
       combos: new Map(),
       collisionLayers,
       maxCombos: config.maxLayerCombos,
@@ -342,7 +354,6 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       disposeQueries,
       characters: undefined as unknown as JoltCharacters,
       joints: undefined as unknown as JoltJoints,
-      characterInputs: [],
       characterResults: [],
     };
     state.characters = createJoltCharacters({
@@ -445,12 +456,54 @@ const collect = defineSystem({
     added2d: readMessages(added(RigidBody2D)),
     removed3d: readMessages(removed(RigidBody)),
     removed2d: readMessages(removed(RigidBody2D)),
+    addedJoints: readMessages(added(PhysicsJoint)),
+    removedJoints: readMessages(removed(PhysicsJoint)),
+    addedChars: readMessages(added(CharacterController)),
+    removedChars: readMessages(removed(CharacterController)),
+    addedChars2d: readMessages(added(CharacterController2D)),
+    removedChars2d: readMessages(removed(CharacterController2D)),
   },
-  run({ s, added3d, added2d, removed3d, removed2d }) {
+  run({
+    s,
+    added3d,
+    added2d,
+    removed3d,
+    removed2d,
+    addedJoints,
+    removedJoints,
+    addedChars,
+    removedChars,
+    addedChars2d,
+    removedChars2d,
+  }) {
     for (const messages of [added3d, added2d, removed3d, removed2d])
       for (const { entity } of messages) s.touched.add(entity);
+    for (const messages of [addedJoints, removedJoints])
+      for (const { entity } of messages) s.touchedJoints.add(entity);
+    for (const messages of [addedChars, removedChars, addedChars2d, removedChars2d])
+      for (const { entity } of messages) s.touchedChars.add(entity);
   },
 });
+
+/** Tears down a Jolt body after detaching any dependent joints so no dangling body pointer remains. */
+function removeBody(
+  s: State,
+  entity: Entity,
+  handle: number,
+  resetHandle: (entity: Entity) => void,
+): void {
+  const index = handle & INDEX;
+  const id = s.ids[index] as Jolt.BodyID;
+  s.joints.onBodyRemoving(entity);
+  s.bodyInterface.RemoveBody(id);
+  s.bodyInterface.DestroyBody(id);
+  s.jolt.destroy(id);
+  s.ids[index] = s.entities[index] = s.built[index] = undefined;
+  s.handles.delete(entity);
+  s.kinematic.delete(entity);
+  s.channel.removeBody(handle);
+  resetHandle(entity);
+}
 
 type XYZ = [number, number, number];
 type RigidBodyValue = { readonly kind: string };
@@ -493,9 +546,15 @@ const prepare = defineSystem({
     impulses2d: query([read(RigidBody2D), write(ExternalImpulse2D)], {
       changed: [ExternalImpulse2D],
     }),
-    chars: query([read(CharacterController), read(CharacterMove), read(Transform)]),
-    chars2d: query([read(CharacterController2D), read(CharacterMove2D), read(Transform)]),
+    chars: query([read(CharacterController), read(CharacterMove), read(Transform), opt(ChildOf)]),
+    chars2d: query([
+      read(CharacterController2D),
+      read(CharacterMove2D),
+      read(Transform),
+      opt(ChildOf),
+    ]),
     jointRows: query([read(PhysicsJoint)]),
+    changedJoints: query([], { changed: [PhysicsJoint] }),
     fixed: res(FixedTime),
   },
   run({ s, log, gravity, handles, poses, fixed, ...q }) {
@@ -526,6 +585,7 @@ const prepare = defineSystem({
     };
 
     // A body goes when its Components no longer make it up, or make up another one.
+    let removedAnyBody = false;
     for (const entity of touched) {
       const handle = s.handles.get(entity);
       if (handle === undefined) continue;
@@ -536,18 +596,11 @@ const prepare = defineSystem({
         if (now.handle !== handle) (handles.get(entity) as [PhysicsHandle])[0].handle = handle;
         continue;
       }
-      const id = s.ids[index] as Jolt.BodyID;
-      // Remove any joint attached to this body BEFORE destroying the body to prevent dangling pointers.
-      s.joints.onBodyRemoving(entity);
-      bi.RemoveBody(id);
-      bi.DestroyBody(id);
-      J.destroy(id);
-      s.ids[index] = s.entities[index] = s.built[index] = undefined;
-      s.handles.delete(entity);
-      s.kinematic.delete(entity);
-      s.channel.removeBody(handle);
-      const row = handles.get(entity);
-      if (row) row[0].handle = NO_BODY;
+      removeBody(s, entity, handle, (e) => {
+        const row = handles.get(e);
+        if (row) row[0].handle = NO_BODY;
+      });
+      removedAnyBody = true;
     }
 
     created.clear();
@@ -715,75 +768,55 @@ const prepare = defineSystem({
     }
 
     // Reconcile joints after all new/rebuilt bodies exist in Jolt.
-    const jointList: JointRow[] = [];
-    q.jointRows.forEach((j, e) => {
-      jointList.push({
-        entity: e,
-        joint: {
-          kind: j.kind,
-          bodyA: j.bodyA,
-          bodyB: j.bodyB,
-          anchorA: [j.anchorA[0], j.anchorA[1], j.anchorA[2]],
-          anchorB: [j.anchorB[0], j.anchorB[1], j.anchorB[2]],
-          axisA: [j.axisA[0], j.axisA[1], j.axisA[2]],
-          axisB: [j.axisB[0], j.axisB[1], j.axisB[2]],
-          minLimit: j.minLimit,
-          maxLimit: j.maxLimit,
-          motorTarget: j.motorTarget,
-          motorMaxForce: j.motorMaxForce,
-          springFrequency: j.springFrequency,
-          springDamping: j.springDamping,
-          flags: j.flags,
-        },
-      });
-    });
-    s.joints.sync(jointList);
+    q.changedJoints.forEach((e) => void s.touchedJoints.add(e));
+    const bodiesChanged = removedAnyBody || !created.empty();
+    s.joints.sync(s.touchedJoints, (e) => q.jointRows.get(e)?.[0], bodiesChanged);
+    s.touchedJoints.clear();
 
-    // Snapshot character inputs for stepping before Jolt's main Step.
-    const charInputs: CharacterInputRow[] = [];
-    q.chars.forEach((c, m, t, e) => {
-      charInputs.push({
-        entity: e,
-        planar: false,
-        config: {
-          radius: c.radius,
-          halfHeight: c.halfHeight,
-          maxSlopeAngle: c.maxSlopeAngle,
-          stepUpHeight: c.stepUpHeight,
-          stickToFloorDistance: c.stickToFloorDistance,
-          mass: c.mass,
-          maxStrength: c.maxStrength,
-          gravityScale: c.gravityScale,
-          layers: c.layers,
-          mask: c.mask,
-        },
-        position: [t.translation[0], t.translation[1], t.translation[2]],
-        moveVelocity: [m.velocity[0], m.velocity[1], m.velocity[2]],
-        moveFlags: m.flags,
-      });
+    // Remove characters that despawned or lost their component, then latch live root characters.
+    for (const e of s.touchedChars) {
+      if (!q.chars.get(e) && !q.chars2d.get(e)) {
+        s.characters.remove(e);
+        s.refusedChars.delete(e);
+      }
+    }
+    s.touchedChars.clear();
+
+    const childCharWarning =
+      "A CharacterController must be a root Entity; it gets no character in the Physics World.";
+    q.chars.forEach((c, m, t, parent, e) => {
+      if (parent) {
+        s.characters.remove(e);
+        if (s.refusedChars.get(e) !== childCharWarning) {
+          s.refusedChars.set(e, childCharWarning);
+          log.warn(childCharWarning, { entity: e });
+        }
+        return;
+      }
+      s.refusedChars.delete(e);
+      s.characters.prepare(
+        e,
+        false,
+        c,
+        t.translation,
+        m.velocity[0],
+        m.velocity[1],
+        m.velocity[2],
+        m.flags,
+      );
     });
-    q.chars2d.forEach((c, m, t, e) => {
-      charInputs.push({
-        entity: e,
-        planar: true,
-        config: {
-          radius: c.radius,
-          halfHeight: c.halfHeight,
-          maxSlopeAngle: c.maxSlopeAngle,
-          stepUpHeight: c.stepUpHeight,
-          stickToFloorDistance: c.stickToFloorDistance,
-          mass: c.mass,
-          maxStrength: c.maxStrength,
-          gravityScale: c.gravityScale,
-          layers: c.layers,
-          mask: c.mask,
-        },
-        position: [t.translation[0], t.translation[1], t.translation[2]],
-        moveVelocity: [m.velocity[0], m.velocity[1], 0],
-        moveFlags: m.flags,
-      });
+    q.chars2d.forEach((c, m, t, parent, e) => {
+      if (parent) {
+        s.characters.remove(e);
+        if (s.refusedChars.get(e) !== childCharWarning) {
+          s.refusedChars.set(e, childCharWarning);
+          log.warn(childCharWarning, { entity: e });
+        }
+        return;
+      }
+      s.refusedChars.delete(e);
+      s.characters.prepare(e, true, c, t.translation, m.velocity[0], m.velocity[1], 0, m.flags);
     });
-    s.characterInputs = charInputs;
   },
 });
 
@@ -794,11 +827,7 @@ const step = defineSystem({
     const s = w.resource(Backend) as State;
     const dt = w.resource(FixedTime).step;
     const grav = w.resource(Gravity).value;
-    s.characterResults = s.characters.syncAndStep(s.characterInputs, dt, [
-      grav[0],
-      grav[1],
-      grav[2],
-    ]);
+    s.characterResults = s.characters.step(dt, [grav[0], grav[1], grav[2]]);
     s.joltInterface.Step(dt, w.resource(PhysicsSettings).collisionSteps);
   },
 });

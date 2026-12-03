@@ -1,10 +1,12 @@
 import {
+  ChildOf,
   type ComponentOf,
   defineComponent,
   defineMethod,
   defineObjectResource,
   definePlugin,
   defineSystem,
+  type Entity,
   enumOf,
   FixedTime,
   FixedUpdate,
@@ -16,6 +18,7 @@ import {
   type Plugin,
   query,
   read,
+  res,
   schema,
   Transform,
   TransformPlugin,
@@ -23,9 +26,9 @@ import {
   u32,
   vec3f,
   type World,
-  world as worldParam,
+  write,
 } from "@icicle-engine/core";
-import { Collider, ColliderFlags, RigidBody } from "../bodies.ts";
+import { Collider, ColliderFlags, PhysicsSet, RigidBody } from "../bodies.ts";
 import { CharacterMove } from "../character.ts";
 import {
   type BakedNavMesh,
@@ -108,24 +111,40 @@ function createNavMeshStore(): NavMeshStore {
   };
 }
 
-/** Rotates local point `(x, y, z)` by quaternion `(qx, qy, qz, qw)` and translates by `(tx, ty, tz)`. */
-function xform(
-  x: number,
-  y: number,
-  z: number,
-  q: readonly [number, number, number, number],
-  t: readonly [number, number, number],
+/** Composes local point `(x, y, z)` through `Transform` (scale → rotation → translation). */
+function applyLocalTransform(
+  p: readonly [number, number, number],
+  tf: Readonly<Transform>,
 ): [number, number, number] {
-  const [qx, qy, qz, qw] = q;
-  const ix = qw * x + qy * z - qz * y;
-  const iy = qw * y + qz * x - qx * z;
-  const iz = qw * z + qx * y - qy * x;
-  const iw = -qx * x - qy * y - qz * z;
+  const sx = p[0] * tf.scale[0];
+  const sy = p[1] * tf.scale[1];
+  const sz = p[2] * tf.scale[2];
+  const [qx, qy, qz, qw] = tf.rotation;
+  const ix = qw * sx + qy * sz - qz * sy;
+  const iy = qw * sy + qz * sx - qx * sz;
+  const iz = qw * sz + qx * sy - qy * sx;
+  const iw = -qx * sx - qy * sy - qz * sz;
   return [
-    ix * qw + iw * -qx + iy * -qz - iz * -qy + t[0],
-    iy * qw + iw * -qy + iz * -qx - ix * -qz + t[1],
-    iz * qw + iw * -qz + ix * -qy - iy * -qx + t[2],
+    ix * qw + iw * -qx + iy * -qz - iz * -qy + tf.translation[0],
+    iy * qw + iw * -qy + iz * -qx - ix * -qz + tf.translation[1],
+    iz * qw + iw * -qz + ix * -qy - iy * -qx + tf.translation[2],
   ];
+}
+
+/** Transforms local point `p` to world space along the Entity's `ChildOf` hierarchy (works pre-Step too). */
+function toWorldPoint(
+  world: World,
+  entity: Entity,
+  p: readonly [number, number, number],
+): [number, number, number] {
+  let out: [number, number, number] = [p[0], p[1], p[2]];
+  let cur: Optional<Entity> = entity;
+  while (cur !== undefined) {
+    const tf = world.get(cur, Transform);
+    if (tf) out = applyLocalTransform(out, tf);
+    cur = world.get(cur, ChildOf)?.parent;
+  }
+  return out;
 }
 
 function pushQuad(
@@ -140,55 +159,50 @@ function pushQuad(
   out.push(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
 }
 
-/** Collects world-space triangles from all static non-sensor `RigidBody` + `Collider` entities in `world`. */
+/** Collects world-space triangles (respecting Hierarchy & scale) from all static non-sensor Colliders. */
 export function collectStaticColliderTriangles(world: World): Float32Array {
   const tris: number[] = [];
-  world.query(query([read(RigidBody), read(Collider), read(Transform)])).forEach((rb, col, tf) => {
-    if (rb.kind !== "static") return;
-    if ((col.flags & ColliderFlags.sensor) !== 0) return;
-    const t: [number, number, number] = [tf.translation[0], tf.translation[1], tf.translation[2]];
-    const q: [number, number, number, number] = [
-      tf.rotation[0],
-      tf.rotation[1],
-      tf.rotation[2],
-      tf.rotation[3],
-    ];
-    let hx: number;
-    let hy: number;
-    let hz: number;
-    if (col.shape === "box") {
-      hx = col.halfExtents[0];
-      hy = col.halfExtents[1];
-      hz = col.halfExtents[2];
-    } else if (col.shape === "sphere") {
-      hx = hy = hz = col.radius;
-    } else {
-      hx = hz = col.radius;
-      hy = col.halfHeight + (col.shape === "capsule" ? col.radius : 0);
-    }
+  world
+    .query(query([read(RigidBody), read(Collider), read(Transform)]))
+    .forEach((rb, col, _tf, entity) => {
+      if (rb.kind !== "static") return;
+      if ((col.flags & ColliderFlags.sensor) !== 0) return;
+      let hx: number;
+      let hy: number;
+      let hz: number;
+      if (col.shape === "box") {
+        hx = col.halfExtents[0];
+        hy = col.halfExtents[1];
+        hz = col.halfExtents[2];
+      } else if (col.shape === "sphere") {
+        hx = hy = hz = col.radius;
+      } else {
+        hx = hz = col.radius;
+        hy = col.halfHeight + (col.shape === "capsule" ? col.radius : 0);
+      }
 
-    const v000 = xform(-hx, -hy, -hz, q, t);
-    const v100 = xform(hx, -hy, -hz, q, t);
-    const v110 = xform(hx, hy, -hz, q, t);
-    const v010 = xform(-hx, hy, -hz, q, t);
-    const v001 = xform(-hx, -hy, hz, q, t);
-    const v101 = xform(hx, -hy, hz, q, t);
-    const v111 = xform(hx, hy, hz, q, t);
-    const v011 = xform(-hx, hy, hz, q, t);
+      const v000 = toWorldPoint(world, entity, [-hx, -hy, -hz]);
+      const v100 = toWorldPoint(world, entity, [hx, -hy, -hz]);
+      const v110 = toWorldPoint(world, entity, [hx, hy, -hz]);
+      const v010 = toWorldPoint(world, entity, [-hx, hy, -hz]);
+      const v001 = toWorldPoint(world, entity, [-hx, -hy, hz]);
+      const v101 = toWorldPoint(world, entity, [hx, -hy, hz]);
+      const v111 = toWorldPoint(world, entity, [hx, hy, hz]);
+      const v011 = toWorldPoint(world, entity, [-hx, hy, hz]);
 
-    // +Y top (CCW looking from +Y -> normal = +Y)
-    pushQuad(tris, v010, v011, v111, v110);
-    // -Y bottom
-    pushQuad(tris, v000, v100, v101, v001);
-    // +X right
-    pushQuad(tris, v100, v110, v111, v101);
-    // -X left
-    pushQuad(tris, v000, v001, v011, v010);
-    // +Z front
-    pushQuad(tris, v001, v101, v111, v011);
-    // -Z back
-    pushQuad(tris, v000, v010, v110, v100);
-  });
+      // +Y top (CCW looking from +Y -> normal = +Y)
+      pushQuad(tris, v010, v011, v111, v110);
+      // -Y bottom
+      pushQuad(tris, v000, v100, v101, v001);
+      // +X right
+      pushQuad(tris, v100, v110, v111, v101);
+      // -X left
+      pushQuad(tris, v000, v001, v011, v010);
+      // +Z front
+      pushQuad(tris, v001, v101, v111, v011);
+      // -Z back
+      pushQuad(tris, v000, v010, v110, v100);
+    });
   return new Float32Array(tris);
 }
 
@@ -204,134 +218,107 @@ export function bakeNavMeshFromWorld(
   return baked;
 }
 
+/**
+ * Steers `NavAgent` entities along the active `NavMesh` in `FixedUpdate`, running before
+ * `PhysicsSet` so `CharacterMove` velocities apply on the very same Physics Step with no lag.
+ */
 export const stepNavAgents: PlacedSystem = defineSystem({
   id: "icicle.nav.step",
   on: FixedUpdate,
+  before: [PhysicsSet],
   edit: "skip",
   pinned: true,
-  params: { world: worldParam() },
-  run({ world }) {
-    const store = world.resource(NavMesh);
-    const mesh = store?.mesh;
-    const dt = world.resource(FixedTime).step;
-
-    const agents: Array<{
-      readonly entity: number;
-      readonly target: Tuple<number, 3>;
-      readonly speed: number;
-      readonly stoppingDistance: number;
-      readonly active: number;
-      readonly pos: Tuple<number, 3>;
-    }> = [];
-
-    world.query(query([read(NavAgent), read(Transform)])).forEach((agent, tf, entity) => {
-      agents.push({
-        entity,
-        target: [agent.target[0], agent.target[1], agent.target[2]],
-        speed: agent.speed,
-        stoppingDistance: agent.stoppingDistance,
-        active: agent.active,
-        pos: [tf.translation[0], tf.translation[1], tf.translation[2]],
-      });
+  params: {
+    store: res(NavMesh),
+    fixed: res(FixedTime),
+    agents: query([read(NavAgent), write(NavAgentState), write(Transform)]),
+    moves: query([write(CharacterMove)]),
+  },
+  run({ store, fixed, agents, moves }) {
+    const dt = fixed.step;
+    const entities: Entity[] = [];
+    agents.forEach((_agent, _state, _tf, entity) => {
+      entities.push(entity);
     });
+    entities.sort((a, b) => a - b);
 
-    agents.sort((a, b) => a.entity - b.entity);
+    for (const entity of entities) {
+      const row = agents.get(entity);
+      if (!row) continue;
+      const [agent, state, tf] = row;
+      const pos: Tuple<number, 3> = [tf.translation[0], tf.translation[1], tf.translation[2]];
+      const target: Tuple<number, 3> = [agent.target[0], agent.target[1], agent.target[2]];
+      const moveRow = moves.get(entity);
+      const move = moveRow?.[0];
 
-    for (const a of agents) {
-      const hasCharMove = world.get(a.entity, CharacterMove) !== undefined;
-      if (a.active === 0) {
-        world.insert(a.entity, NavAgentState, {
-          status: "idle",
-          remainingDistance: 0,
-          nextWaypoint: a.pos,
-        });
+      if (agent.active === 0) {
+        state.status = "idle";
+        state.remainingDistance = 0;
+        state.nextWaypoint = pos;
         continue;
       }
 
-      const distToGoal = Math.hypot(a.target[0] - a.pos[0], a.target[2] - a.pos[2]);
-      if (distToGoal <= a.stoppingDistance) {
-        world.insert(a.entity, NavAgentState, {
-          status: "arrived",
-          remainingDistance: distToGoal,
-          nextWaypoint: a.target,
-        });
-        if (hasCharMove) {
-          const cur = world.get(a.entity, CharacterMove);
-          world.insert(a.entity, CharacterMove, {
-            velocity: [0, cur?.velocity[1] ?? 0, 0],
-            flags: cur?.flags ?? 0,
-          });
+      const distToGoal = Math.hypot(target[0] - pos[0], target[2] - pos[2]);
+      if (distToGoal <= agent.stoppingDistance) {
+        state.status = "arrived";
+        state.remainingDistance = distToGoal;
+        state.nextWaypoint = target;
+        if (move) {
+          move.velocity = [0, move.velocity[1], 0];
         }
         continue;
       }
 
+      const mesh = store.mesh;
       if (!mesh) {
-        world.insert(a.entity, NavAgentState, {
-          status: "unreachable",
-          remainingDistance: 0,
-          nextWaypoint: a.pos,
-        });
+        state.status = "unreachable";
+        state.remainingDistance = 0;
+        state.nextWaypoint = pos;
         continue;
       }
 
-      const path = mesh.findPath(a.pos, a.target);
+      const path = mesh.findPath(pos, target);
       if (path.length < 2) {
-        world.insert(a.entity, NavAgentState, {
-          status: "unreachable",
-          remainingDistance: 0,
-          nextWaypoint: a.pos,
-        });
+        state.status = "unreachable";
+        state.remainingDistance = 0;
+        state.nextWaypoint = pos;
         continue;
       }
 
-      // Pick first waypoint past a tiny epsilon from current XZ position.
-      let wp = path[1] as Tuple<number, 3>;
       let wpIdx = 1;
+      let wp = path[1] as Tuple<number, 3>;
       while (wpIdx + 1 < path.length) {
-        const d = Math.hypot(wp[0] - a.pos[0], wp[2] - a.pos[2]);
+        const d = Math.hypot(wp[0] - pos[0], wp[2] - pos[2]);
         if (d > 0.05) break;
         wpIdx++;
         wp = path[wpIdx] as Tuple<number, 3>;
       }
 
-      let remaining = Math.hypot(wp[0] - a.pos[0], wp[2] - a.pos[2]);
+      let remaining = Math.hypot(wp[0] - pos[0], wp[2] - pos[2]);
       for (let i = wpIdx; i + 1 < path.length; i++) {
         const p0 = path[i] as Tuple<number, 3>;
         const p1 = path[i + 1] as Tuple<number, 3>;
         remaining += Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
       }
 
-      const dx = wp[0] - a.pos[0];
-      const dz = wp[2] - a.pos[2];
+      const dx = wp[0] - pos[0];
+      const dz = wp[2] - pos[2];
       const len = Math.hypot(dx, dz);
-      const vx = len > 1e-5 ? (dx / len) * a.speed : 0;
-      const vz = len > 1e-5 ? (dz / len) * a.speed : 0;
+      const vx = len > 1e-5 ? (dx / len) * agent.speed : 0;
+      const vz = len > 1e-5 ? (dz / len) * agent.speed : 0;
 
-      if (hasCharMove) {
-        const cur = world.get(a.entity, CharacterMove);
-        world.insert(a.entity, CharacterMove, {
-          velocity: [vx, cur?.velocity[1] ?? 0, vz],
-          flags: cur?.flags ?? 0,
-        });
+      if (move) {
+        move.velocity = [vx, move.velocity[1], vz];
       } else {
-        const stepDist = Math.min(len, a.speed * dt);
-        const nx = len > 1e-5 ? a.pos[0] + (dx / len) * stepDist : a.pos[0];
-        const nz = len > 1e-5 ? a.pos[2] + (dz / len) * stepDist : a.pos[2];
-        const tf = world.get(a.entity, Transform);
-        if (tf) {
-          world.insert(a.entity, Transform, {
-            translation: [nx, wp[1], nz],
-            rotation: [tf.rotation[0], tf.rotation[1], tf.rotation[2], tf.rotation[3]],
-            scale: [tf.scale[0], tf.scale[1], tf.scale[2]],
-          });
-        }
+        const stepDist = Math.min(len, agent.speed * dt);
+        const nx = len > 1e-5 ? pos[0] + (dx / len) * stepDist : pos[0];
+        const nz = len > 1e-5 ? pos[2] + (dz / len) * stepDist : pos[2];
+        tf.translation = [nx, wp[1], nz];
       }
 
-      world.insert(a.entity, NavAgentState, {
-        status: "moving",
-        remainingDistance: remaining,
-        nextWaypoint: wp,
-      });
+      state.status = "moving";
+      state.remainingDistance = remaining;
+      state.nextWaypoint = wp;
     }
   },
 });

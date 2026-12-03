@@ -12,41 +12,57 @@ export interface JointContext {
 }
 
 interface JointEntry {
+  readonly kind: PhysicsJoint["kind"];
   readonly constraint: Jolt.Constraint;
   readonly bodyA: Entity;
   readonly bodyB: Entity;
-  readonly builtKey: string;
-}
-
-export interface JointRow {
-  readonly entity: Entity;
-  readonly joint: Readonly<PhysicsJoint>;
+  readonly structuralKey: string;
+  motorTarget: number;
+  motorPosition: boolean;
 }
 
 export interface JoltJoints {
-  /** Must be called BEFORE removing/destroying a body so no Jolt constraint holds a dangling pointer. */
+  /** Number of Jolt constraints constructed over this store's lifetime (monotonic, for diagnostics/tests). */
+  readonly buildCount: number;
+  /** Must be called before destroying a Jolt body so no constraint retains a dangling body reference. */
   onBodyRemoving(bodyEntity: Entity): void;
-  /** Reconciles all active `PhysicsJoint` components against Jolt's `PhysicsSystem`. */
-  sync(rows: readonly JointRow[]): void;
+  /**
+   * Reconciles `touched` joint entities (plus any previously pending joints whose bodies may now
+   * exist when `retryPending` is true). Live motor targets update in place without rebuilding.
+   */
+  sync(
+    touched: Iterable<Entity>,
+    lookup: (entity: Entity) => Optional<Readonly<PhysicsJoint>>,
+    retryPending: boolean,
+  ): void;
   dispose(): void;
 }
 
-function jointKey(j: Readonly<PhysicsJoint>): string {
+/** Structural key excluding live motorTarget and motorPosition mode (which update in place). */
+function structuralKey(j: Readonly<PhysicsJoint>): string {
+  const fixedToWorld = (j.flags & PhysicsJointFlags.fixedToWorld) !== 0 ? 1 : 0;
   return [
     j.kind,
     j.bodyA,
     j.bodyB,
-    ...j.anchorA,
-    ...j.anchorB,
-    ...j.axisA,
-    ...j.axisB,
+    j.anchorA[0],
+    j.anchorA[1],
+    j.anchorA[2],
+    j.anchorB[0],
+    j.anchorB[1],
+    j.anchorB[2],
+    j.axisA[0],
+    j.axisA[1],
+    j.axisA[2],
+    j.axisB[0],
+    j.axisB[1],
+    j.axisB[2],
     j.minLimit,
     j.maxLimit,
-    j.motorTarget,
     j.motorMaxForce,
     j.springFrequency,
     j.springDamping,
-    j.flags,
+    fixedToWorld,
   ].join("|");
 }
 
@@ -59,7 +75,6 @@ function normalizeAxis(a: readonly [number, number, number]): [number, number, n
 function perpendicularAxis(a: readonly [number, number, number]): [number, number, number] {
   const [ax, ay, az] = normalizeAxis(a);
   const ref: [number, number, number] = Math.abs(ay) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  // cross(a, ref)
   const cx = ay * ref[2] - az * ref[1];
   const cy = az * ref[0] - ax * ref[2];
   const cz = ax * ref[1] - ay * ref[0];
@@ -68,18 +83,42 @@ function perpendicularAxis(a: readonly [number, number, number]): [number, numbe
 
 /**
  * Manages native Jolt `TwoBodyConstraint` instances (`fixed`, `point`, `distance`, `hinge`, `slider`)
- * with safe pre-body-destruction cleanup.
+ * with in-place motor updates and safe pre-body-destruction cleanup.
  */
 export function createJoltJoints(ctx: JointContext): JoltJoints {
   const { jolt: J, joltInterface, physicsSystem } = ctx;
   const entries = new Map<Entity, JointEntry>();
+  /** Joint entities waiting for one or both attached bodies to exist in Jolt. */
+  const pending = new Set<Entity>();
+  let builds = 0;
 
   function removeJoint(entity: Entity): void {
+    pending.delete(entity);
     const entry = entries.get(entity);
     if (!entry) return;
     entries.delete(entity);
     physicsSystem.RemoveConstraint(entry.constraint);
     entry.constraint.Release();
+  }
+
+  function applyMotor(
+    kind: PhysicsJoint["kind"],
+    constraint: Jolt.Constraint,
+    j: Readonly<PhysicsJoint>,
+  ): void {
+    if (j.motorMaxForce <= 0) return;
+    const posMode = (j.flags & PhysicsJointFlags.motorPosition) !== 0;
+    if (kind === "hinge") {
+      const hinge = J.castObject(constraint, J.HingeConstraint);
+      hinge.SetMotorState(posMode ? J.EMotorState_Position : J.EMotorState_Velocity);
+      if (posMode) hinge.SetTargetAngle(j.motorTarget);
+      else hinge.SetTargetAngularVelocity(j.motorTarget);
+    } else if (kind === "slider") {
+      const slider = J.castObject(constraint, J.SliderConstraint);
+      slider.SetMotorState(posMode ? J.EMotorState_Position : J.EMotorState_Velocity);
+      if (posMode) slider.SetTargetPosition(j.motorTarget);
+      else slider.SetTargetVelocity(j.motorTarget);
+    }
   }
 
   function buildConstraint(j: Readonly<PhysicsJoint>): Optional<Jolt.Constraint> {
@@ -164,13 +203,7 @@ export function createJoltJoints(ctx: JointContext): JoltJoints {
           s.mMotorSettings.mMaxTorqueLimit = j.motorMaxForce;
         }
         constraint = s.Create(bodyA, bodyB);
-        if (j.motorMaxForce > 0) {
-          const hinge = J.castObject(constraint, J.HingeConstraint);
-          const posMode = (j.flags & PhysicsJointFlags.motorPosition) !== 0;
-          hinge.SetMotorState(posMode ? J.EMotorState_Position : J.EMotorState_Velocity);
-          if (posMode) hinge.SetTargetAngle(j.motorTarget);
-          else hinge.SetTargetAngularVelocity(j.motorTarget);
-        }
+        applyMotor("hinge", constraint, j);
         for (const o of [s, vAxA, vAxB, vNA, vNB]) J.destroy(o);
         break;
       }
@@ -206,13 +239,7 @@ export function createJoltJoints(ctx: JointContext): JoltJoints {
           s.mMotorSettings.mMaxForceLimit = j.motorMaxForce;
         }
         constraint = s.Create(bodyA, bodyB);
-        if (j.motorMaxForce > 0) {
-          const slider = J.castObject(constraint, J.SliderConstraint);
-          const posMode = (j.flags & PhysicsJointFlags.motorPosition) !== 0;
-          slider.SetMotorState(posMode ? J.EMotorState_Position : J.EMotorState_Velocity);
-          if (posMode) slider.SetTargetPosition(j.motorTarget);
-          else slider.SetTargetVelocity(j.motorTarget);
-        }
+        applyMotor("slider", constraint, j);
         for (const o of [s, vAxA, vAxB, vNA, vNB]) J.destroy(o);
         break;
       }
@@ -223,45 +250,75 @@ export function createJoltJoints(ctx: JointContext): JoltJoints {
     if (constraint) {
       constraint.AddRef();
       physicsSystem.AddConstraint(constraint);
+      builds++;
     }
     return constraint;
   }
 
   return {
+    get buildCount() {
+      return builds;
+    },
     onBodyRemoving(bodyEntity) {
       for (const [e, entry] of [...entries]) {
         if (entry.bodyA === bodyEntity || entry.bodyB === bodyEntity) {
           removeJoint(e);
+          // Body may be rebuilt on the same prepare; retry attaching after new bodies are created.
+          pending.add(e);
         }
       }
     },
-    sync(rows) {
-      const alive = new Set<Entity>();
-      for (const r of rows) alive.add(r.entity);
-      for (const e of [...entries.keys()]) {
-        if (!alive.has(e)) removeJoint(e);
+    sync(touched, lookup, retryPending) {
+      const work = new Set<Entity>();
+      for (const e of touched) work.add(e);
+      if (retryPending) {
+        for (const e of pending) work.add(e);
       }
+      if (work.size === 0) return;
 
-      const ordered = [...rows].sort((a, b) => a.entity - b.entity);
-      for (const row of ordered) {
-        const key = jointKey(row.joint);
-        const existing = entries.get(row.entity);
-        if (existing && existing.builtKey === key) continue;
-        if (existing) removeJoint(row.entity);
-        const constraint = buildConstraint(row.joint);
+      const ordered = [...work].sort((a, b) => a - b);
+      for (const entity of ordered) {
+        const j = lookup(entity);
+        if (!j) {
+          removeJoint(entity);
+          continue;
+        }
+        const key = structuralKey(j);
+        const existing = entries.get(entity);
+        if (existing && existing.structuralKey === key) {
+          const posMode = (j.flags & PhysicsJointFlags.motorPosition) !== 0;
+          if (
+            !Object.is(existing.motorTarget, j.motorTarget) ||
+            existing.motorPosition !== posMode
+          ) {
+            applyMotor(existing.kind, existing.constraint, j);
+            existing.motorTarget = j.motorTarget;
+            existing.motorPosition = posMode;
+          }
+          continue;
+        }
+        if (existing) removeJoint(entity);
+        const constraint = buildConstraint(j);
         if (constraint) {
-          const toWorld = (row.joint.flags & PhysicsJointFlags.fixedToWorld) !== 0;
-          entries.set(row.entity, {
+          pending.delete(entity);
+          const toWorld = (j.flags & PhysicsJointFlags.fixedToWorld) !== 0;
+          entries.set(entity, {
+            kind: j.kind,
             constraint,
-            bodyA: toWorld ? -1 : row.joint.bodyA,
-            bodyB: row.joint.bodyB,
-            builtKey: key,
+            bodyA: toWorld ? -1 : j.bodyA,
+            bodyB: j.bodyB,
+            structuralKey: key,
+            motorTarget: j.motorTarget,
+            motorPosition: (j.flags & PhysicsJointFlags.motorPosition) !== 0,
           });
+        } else {
+          pending.add(entity);
         }
       }
     },
     dispose() {
       for (const e of [...entries.keys()]) removeJoint(e);
+      pending.clear();
     },
   };
 }
