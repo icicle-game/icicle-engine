@@ -1,25 +1,49 @@
 import type { Optional } from "@icicle-engine/types";
 
+/** Canonical upscaler backend identifiers shared across WGSL and native desktop backends. */
+export const UPSCALE_KINDS: readonly [
+  "none",
+  "wgsl-fsr1",
+  "wgsl-fsr",
+  "dlss",
+  "fsr3",
+  "fsr4",
+  "xess",
+  "directsr",
+  "metalfx",
+] = [
+  "none",
+  "wgsl-fsr1",
+  "wgsl-fsr",
+  "dlss",
+  "fsr3",
+  "fsr4",
+  "xess",
+  "directsr",
+  "metalfx",
+] as const;
+
 /** Canonical upscaler backend identifier shared across WGSL and native desktop backends. */
-export type UpscalerKind =
-  | "none"
-  | "wgsl-fsr1"
-  | "wgsl-fsr"
-  | "dlss"
-  | "fsr3"
-  | "fsr4"
-  | "xess"
-  | "directsr"
-  | "metalfx";
+export type UpscalerKind = (typeof UPSCALE_KINDS)[number];
+
+/** Allowed upscaler preference values (`"auto"` plus every concrete `UpscalerKind`). */
+export const UPSCALE_PREFERENCES: readonly ["auto", ...typeof UPSCALE_KINDS] = [
+  "auto",
+  ...UPSCALE_KINDS,
+] as const;
+
+/** Cross-vendor upscaling quality presets ordered from highest internal resolution to lowest. */
+export const UPSCALE_QUALITIES: readonly [
+  "nativeAA",
+  "ultraQuality",
+  "quality",
+  "balanced",
+  "performance",
+  "ultraPerformance",
+] = ["nativeAA", "ultraQuality", "quality", "balanced", "performance", "ultraPerformance"] as const;
 
 /** Cross-vendor upscaling quality preset ordered from highest internal resolution to lowest. */
-export type UpscaleQuality =
-  | "nativeAA"
-  | "ultraQuality"
-  | "quality"
-  | "balanced"
-  | "performance"
-  | "ultraPerformance";
+export type UpscaleQuality = (typeof UPSCALE_QUALITIES)[number];
 
 /** Requested upscaling configuration for a 3D View. */
 export interface UpscalingOptions {

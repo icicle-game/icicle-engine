@@ -1,19 +1,31 @@
 // Run Script files are read where the Host reads files; the MCP server reaches core only through the protocol.
 export { readRunScript } from "@icicle-engine/core";
 export {
+  type NativeArtifactFile,
+  type WebGpuNativeArtifacts,
+  webGpuNativeArtifacts,
+} from "@icicle-engine/webgpu-node";
+export {
   type AppFlagValues,
   appFlags,
   type BooleanFlag,
+  defined,
   type Flag,
   flagsUsage,
+  formatCliError,
+  httpFlags,
   httpPort,
   type ListFlag,
+  numberIn,
   oneOf,
   parseAppInputs,
+  parseHttpFlags,
   type StringFlag,
+  seconds,
   startFlags,
   usageError,
   wholeNumber,
+  withHttpDefault,
 } from "./app-flags.ts";
 export {
   type AppConnectOptions,
@@ -28,7 +40,11 @@ export {
 } from "./app-host.ts";
 export { type BakeResult, bake } from "./bake.ts";
 export { type ConnectHttpOptions, connectHttp } from "./endpoint.ts";
-export { engineTsconfig } from "./engine-resolve.ts";
+export {
+  type BundledEngineExport,
+  bundledEngineExports,
+  engineTsconfig,
+} from "./engine-resolve.ts";
 export {
   type Comparison,
   compareImages,
@@ -73,6 +89,12 @@ export {
   listAssetIds,
   type ProjectIdsResult,
 } from "./project-ids.ts";
+export {
+  containsPath,
+  type PublishStage,
+  type PublishStageOptions,
+  withPublishTarget,
+} from "./publish-stage.ts";
 export {
   type HttpServeOptions,
   type HttpServing,

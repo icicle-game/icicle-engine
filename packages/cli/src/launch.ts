@@ -1,26 +1,35 @@
 import { parseArgs } from "node:util";
-import type { Optional, UpscaleQuality, UpscalerKind } from "@icicle-engine/core";
+import type { Optional } from "@icicle-engine/core";
 import { type EditorPluginOptions, LOCALES } from "@icicle-engine/editor";
-import type { RunDesktopAppOptions } from "@icicle-engine/host-desktop";
+import {
+  desktopFlags,
+  parseDesktopFlags,
+  parseWindowFlags,
+  type WindowLaunch,
+  windowFlags,
+} from "@icicle-engine/host-desktop";
 import {
   type BooleanFlag,
-  httpPort,
+  defined,
+  httpFlags,
   type LaunchInputs,
   type ListFlag,
+  numberIn,
   oneOf,
   parseAppInputs,
+  parseHttpFlags,
   type RunOptions,
   type StringFlag,
+  seconds,
   startFlags,
   type Tolerance,
   usageError,
   wholeNumber,
+  withHttpDefault,
 } from "@icicle-engine/host-node";
 import { themeIds } from "./theme.ts";
 
-/** Leaves out the keys whose value is undefined. */
-export const defined = <T extends object>(o: { [K in keyof T]: Optional<T[K]> }): T =>
-  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+export { defined, desktopFlags, type WindowLaunch };
 
 /** The Project directory, if one is given. */
 export function projectDir(positionals: readonly string[]): Optional<string> {
@@ -57,23 +66,6 @@ function tolerance(text: string): Tolerance {
   )
     throw usageError(`--tolerance takes <threshold>,<ratio>, not "${text}".`);
   return { threshold, ratio };
-}
-
-/** A positive number of seconds, such as `0.02` or `1/60`. */
-function seconds(flag: string, text: Optional<string>): Optional<number> {
-  if (text === undefined) return undefined;
-  const [, a, b = "1"] = /^(\d*\.?\d+)(?:\/(\d*\.?\d+))?$/.exec(text) ?? [];
-  const value = Number(a) / Number(b);
-  if (!(value > 0 && Number.isFinite(value)))
-    throw usageError(`--${flag} must be a positive number or fraction, not "${text}".`);
-  return value;
-}
-
-function numberIn(flag: string, text: string, min: number, max: number): number {
-  const value = Number(text);
-  if (text.trim() === "" || !(value >= min && value <= max))
-    throw usageError(`--${flag} must be a number in [${min}, ${max}], not "${text}".`);
-  return value;
 }
 
 /** A UI scale: any factor between the Editor's smallest and largest. */
@@ -165,39 +157,6 @@ export function parseRun(args: readonly string[]): {
   return { options, log: values.log, report: values.report };
 }
 
-const httpFlags: Record<"http", StringFlag> & Record<"read-only", BooleanFlag> = {
-  http: {
-    type: "string",
-    value: "[[host:]port]",
-    help: "Serves the Inspection Protocol on this machine; port 15710 by default, 0 picks a free one",
-  },
-  "read-only": { type: "boolean", help: "Refuses write and control methods over the protocol" },
-};
-
-const windowFlags: Record<
-  "upscaler" | "quality" | "sharpness" | "frames" | "dt" | "width" | "height" | "title",
-  StringFlag
-> &
-  Record<"headless", BooleanFlag> = {
-  headless: { type: "boolean", help: "Hides the native window" },
-  upscaler: {
-    type: "string",
-    value: "<upscaler>",
-    help: "auto, none, wgsl-fsr1, wgsl-fsr, dlss, fsr3, fsr4, xess, directsr or metalfx",
-  },
-  quality: {
-    type: "string",
-    value: "<preset>",
-    help: "nativeAA, ultraQuality, quality, balanced, performance or ultraPerformance",
-  },
-  sharpness: { type: "string", value: "<0..1>", help: "The upscaler's sharpening" },
-  frames: { type: "string", value: "<n>", help: "Closes after n frames" },
-  dt: { type: "string", value: "<seconds>", help: "Seconds per frame; real time by default" },
-  width: { type: "string", value: "<pixels>", help: "The window's width" },
-  height: { type: "string", value: "<pixels>", help: "The window's height" },
-  title: { type: "string", value: "<text>", help: "The window's title" },
-};
-
 const studioFlags: Record<"theme" | "density" | "locale" | "ui-scale", StringFlag> = {
   theme: { type: "string", value: "<id>", help: "The Editor's Theme, for this session" },
   density: {
@@ -221,11 +180,6 @@ export const serveFlags: typeof startFlags & typeof httpFlags & Record<"stdio", 
   ...startFlags,
   ...httpFlags,
   stdio: { type: "boolean", help: "Serves over stdio, as without --http" },
-};
-export const desktopFlags: typeof startFlags & typeof windowFlags & typeof httpFlags = {
-  ...startFlags,
-  ...windowFlags,
-  ...httpFlags,
 };
 const headlessEditorFlags: typeof startFlags &
   typeof httpFlags &
@@ -254,67 +208,9 @@ export interface Launch<App extends LaunchInputs = LaunchInputs> {
   readonly readOnly: Optional<boolean>;
 }
 
-/** The native window's part of `runDesktopApp`'s options. */
-export type WindowLaunch = Pick<
-  RunDesktopAppOptions,
-  | "headless"
-  | "upscaler"
-  | "upscaleQuality"
-  | "upscaleSharpness"
-  | "maxFrames"
-  | "fixedDt"
-  | "width"
-  | "height"
-  | "title"
->;
-
-/** `--http` alone serves on the default port; it may name `[host:]port`. */
-const withHttpDefault = (args: readonly string[]): string[] =>
-  args.map((arg, i) =>
-    arg === "--http" && !/^(\S*:)?\d+$/.test(args[i + 1] ?? "") ? "--http=15710" : arg,
-  );
-
 type Values<F> = {
   readonly [K in keyof F]?: Optional<F[K] extends BooleanFlag ? boolean : string>;
 };
-
-const server = (values: Values<typeof httpFlags>): Omit<Launch, "app"> => ({
-  http: httpPort(values.http),
-  readOnly: values["read-only"],
-});
-
-function windowOf(values: Values<typeof windowFlags>): WindowLaunch {
-  const { sharpness } = values;
-  return defined<WindowLaunch>({
-    headless: values.headless,
-    upscaler: oneOf<"auto" | UpscalerKind>("upscaler", values.upscaler, [
-      "auto",
-      "none",
-      "wgsl-fsr1",
-      "wgsl-fsr",
-      "dlss",
-      "fsr3",
-      "fsr4",
-      "xess",
-      "directsr",
-      "metalfx",
-    ]),
-    upscaleQuality: oneOf<UpscaleQuality>("quality", values.quality, [
-      "nativeAA",
-      "ultraQuality",
-      "quality",
-      "balanced",
-      "performance",
-      "ultraPerformance",
-    ]),
-    upscaleSharpness: sharpness === undefined ? undefined : numberIn("sharpness", sharpness, 0, 1),
-    maxFrames: wholeNumber("frames", values.frames),
-    fixedDt: seconds("dt", values.dt),
-    width: wholeNumber("width", values.width),
-    height: wholeNumber("height", values.height),
-    title: values.title,
-  });
-}
 
 async function studioOf(values: Values<typeof studioFlags>): Promise<StudioLaunch> {
   const { theme, "ui-scale": uiScale } = values;
@@ -337,20 +233,17 @@ export function parseServe(
   });
   if (values.stdio && values.http !== undefined)
     throw usageError("Pick one of --stdio and --http.");
-  return { app: parseAppInputs(values, gameOf(positionals)), ...server(values) };
+  return { app: parseAppInputs(values, gameOf(positionals)), ...parseHttpFlags(values) };
 }
 
 /** `icicle desktop`. */
 export function parseDesktop(args: readonly string[]): Launch & { readonly window: WindowLaunch } {
-  const { values, positionals } = parseArgs({
-    args: withHttpDefault(args),
-    allowPositionals: true,
-    options: desktopFlags,
-  });
+  const { positionals, app, window, http, readOnly } = parseDesktopFlags(args);
   return {
-    app: parseAppInputs(values, gameOf(positionals)),
-    window: windowOf(values),
-    ...server(values),
+    app: { ...app, game: gameOf(positionals) },
+    window,
+    http,
+    readOnly,
   };
 }
 
@@ -368,12 +261,12 @@ export async function parseEditor(args: readonly string[]): Promise<
     // Without a window its flags are unknown, so each of their values is absent.
     options: serve ? (headlessEditorFlags as typeof editorFlags) : editorFlags,
   });
-  const { http, readOnly } = server(values);
+  const { http, readOnly } = parseHttpFlags(values);
   return {
     app: { mode: "edit", ...parseAppInputs(values, projectDir(positionals)) },
     http: http ?? (serve ? { port: 15710 } : undefined),
     readOnly,
     studio: await studioOf(values),
-    window: serve ? undefined : windowOf(values),
+    window: serve ? undefined : parseWindowFlags(values),
   };
 }

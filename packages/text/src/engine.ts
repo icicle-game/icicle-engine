@@ -295,9 +295,16 @@ const bundled = [
   { name: "icicle-icons.ttf", family: "Icicle Icons", hinting: "none" },
 ] as const;
 
+const textWasmUrl = new URL("../wasm/icicle-text.wasm", import.meta.url);
+
+/** URLs of the Text Engine's Wasm module and every Bundled Font it loads at startup. */
+export function bundledTextAssetUrls(): readonly URL[] {
+  return [textWasmUrl, ...bundled.map((b) => new URL(`../fonts/${b.name}`, import.meta.url))];
+}
+
 async function load(): Promise<TextEngine> {
   const [wasm, ...fonts] = await Promise.all([
-    readBytes(new URL("../wasm/icicle-text.wasm", import.meta.url)),
+    readBytes(textWasmUrl),
     ...bundled.map((b) => readBytes(new URL(`../fonts/${b.name}`, import.meta.url))),
   ]);
   const wasmSha256 = sha256(wasm);

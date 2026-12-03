@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { IcicleError, type JsonObject, type Optional } from "@icicle-engine/core";
-import type { AppInputs } from "./headless.ts";
+import { type AppInputs, exitCodeOf, toRunError } from "./headless.ts";
 
 /** One flag, as parseArgs takes it, with the `value` it takes and what it does for `--help`. */
 export interface Flag {
@@ -41,6 +41,71 @@ export function oneOf<T extends string>(
 ): Optional<T> {
   if (text === undefined || choices.includes(text as T)) return text as Optional<T>;
   throw usageError(`--${flag} must be one of ${choices.join(", ")}, not "${text}".`);
+}
+
+/** Leaves out keys whose value is undefined. */
+export const defined = <T extends object>(o: { [K in keyof T]: Optional<T[K]> }): T =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
+/** A positive number of seconds, such as `0.02` or `1/60`. */
+export function seconds(flag: string, text: Optional<string>): Optional<number> {
+  if (text === undefined) return undefined;
+  const [, a, b = "1"] = /^(\d*\.?\d+)(?:\/(\d*\.?\d+))?$/.exec(text) ?? [];
+  const value = Number(a) / Number(b);
+  if (!(value > 0 && Number.isFinite(value))) {
+    throw usageError(`--${flag} must be a positive number or fraction, not "${text}".`);
+  }
+  return value;
+}
+
+export function numberIn(flag: string, text: string, min: number, max: number): number {
+  const value = Number(text);
+  if (text.trim() === "" || !(value >= min && value <= max)) {
+    throw usageError(`--${flag} must be a number in [${min}, ${max}], not "${text}".`);
+  }
+  return value;
+}
+
+/** `--http` alone serves on the default port; it may name `[host:]port`. */
+export function withHttpDefault(args: readonly string[]): string[] {
+  return args.map((arg, i) =>
+    arg === "--http" && !/^(\S*:)?\d+$/.test(args[i + 1] ?? "") ? "--http=15710" : arg,
+  );
+}
+
+/** Shared HTTP Inspection Protocol server flags (`--http`, `--read-only`). */
+export const httpFlags: Record<"http", StringFlag> & Record<"read-only", BooleanFlag> = {
+  http: {
+    type: "string",
+    value: "[[host:]port]",
+    help: "Serves the Inspection Protocol on this machine; port 15710 by default, 0 picks a free one",
+  },
+  "read-only": { type: "boolean", help: "Refuses write and control methods over the protocol" },
+};
+
+/** Parses `--http` and `--read-only` flag values into server options. */
+export function parseHttpFlags(values: {
+  readonly http?: Optional<string>;
+  readonly "read-only"?: Optional<boolean>;
+}): {
+  readonly http: Optional<{ readonly port: number }>;
+  readonly readOnly: Optional<boolean>;
+} {
+  return {
+    http: httpPort(values.http),
+    readOnly: values["read-only"],
+  };
+}
+
+/** Formats any CLI or `parseArgs` failure into the standard JSON error envelope and exit code. */
+export function formatCliError(e: unknown): { readonly exitCode: number; readonly json: string } {
+  const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
+  const error = toRunError(parseFailed ? usageError((e as Error).message) : e);
+  const exitCode = exitCodeOf(error.kind);
+  return {
+    exitCode,
+    json: `${JSON.stringify({ ok: false, exitCode, errors: [error] })}\n`,
+  };
 }
 
 /** `--http [host:]port`; the server only ever binds 127.0.0.1. */

@@ -12,12 +12,18 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { IcicleError, type Optional, projectManifestFile } from "@icicle-engine/core";
-import { bake, engineTsconfig, openProject } from "@icicle-engine/host-node";
-import { resolveNativeAddonPath } from "./native-addon.ts";
+import {
+  containsPath,
+  engineTsconfig,
+  webGpuNativeArtifacts,
+  withPublishTarget,
+} from "@icicle-engine/host-node";
+import { bundledTextAssetUrls } from "@icicle-engine/text";
+import { desktopNativeArtifacts } from "./native-addon.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -52,27 +58,6 @@ const leftovers = new Set([
   "tsconfig.json",
 ]);
 
-const desktopAddonLibrary =
-  process.platform === "win32"
-    ? "icicle_desktop.dll"
-    : process.platform === "darwin"
-      ? "libicicle_desktop.dylib"
-      : "libicicle_desktop.so";
-
-const webgpuAddonLibrary =
-  process.platform === "win32"
-    ? "icicle_webgpu.dll"
-    : process.platform === "darwin"
-      ? "libicicle_webgpu.dylib"
-      : "libicicle_webgpu.so";
-
-const wgpuNativeLibrary =
-  process.platform === "win32"
-    ? "wgpu_native.dll"
-    : process.platform === "darwin"
-      ? "libwgpu_native.dylib"
-      : "libwgpu_native.so";
-
 /** The directory the package in `dir` imports `name` from; undefined when it is not installed. */
 async function installed(name: string, dir: string): Promise<Optional<string>> {
   for (let at = dir; ; at = dirname(at)) {
@@ -82,19 +67,20 @@ async function installed(name: string, dir: string): Promise<Optional<string>> {
   }
 }
 
-/** Collects runtime WASM modules and bundled fonts to embed into the compiled executable. */
-async function collectEmbeddedAssets(): Promise<string[]> {
+/**
+ * Collects runtime WASM modules and Bundled Fonts to embed into the compiled executable.
+ * Raw-asset import (`icicle-import.wasm`) is embedded only when `--no-bake` is requested.
+ */
+async function collectEmbeddedAssets(includeImporters: boolean): Promise<string[]> {
   const files: string[] = [];
   const addIfPresent = (file: string) => {
     if (existsSync(file)) files.push(file);
   };
-  addIfPresent(join(packages, "importers", "wasm", "icicle-import.wasm"));
-  addIfPresent(join(packages, "text", "wasm", "icicle-text.wasm"));
-  const fontsDir = join(packages, "text", "fonts");
-  if (existsSync(fontsDir)) {
-    for (const entry of (await readdir(fontsDir)).sort()) {
-      if (/\.(ttf|otf)$/i.test(entry)) files.push(join(fontsDir, entry));
-    }
+  if (includeImporters) {
+    addIfPresent(join(packages, "importers", "wasm", "icicle-import.wasm"));
+  }
+  for (const url of bundledTextAssetUrls()) {
+    addIfPresent(fileURLToPath(url));
   }
   const joltDir = await installed("jolt-physics", join(packages, "physics-jolt"));
   if (joltDir) addIfPresent(join(joltDir, "dist", "jolt-physics.wasm.wasm"));
@@ -102,17 +88,13 @@ async function collectEmbeddedAssets(): Promise<string[]> {
 }
 
 /** Copies third-party native library and runtime licenses into `<outputDir>/LICENSES`. */
-async function copyLicenses(to: string): Promise<void> {
+async function copyLicenses(
+  to: string,
+  licenses: readonly { readonly name: string; readonly path: string }[],
+): Promise<void> {
   await mkdir(to, { recursive: true });
-  const webgpuNative = join(packages, "webgpu-node", "native");
-  for (const file of await readdir(webgpuNative)) {
-    if (file.startsWith("LICENSE")) await copyFile(join(webgpuNative, file), join(to, file));
-  }
-  const desktopLicenses = join(packages, "host-desktop", "LICENSES");
-  if (existsSync(desktopLicenses)) {
-    for (const file of await readdir(desktopLicenses)) {
-      await copyFile(join(desktopLicenses, file), join(to, file));
-    }
+  for (const { name, path } of licenses) {
+    await copyFile(path, join(to, name));
   }
   const runtimeHome = dirname(process.execPath);
   const bunLicense = [runtimeHome, dirname(runtimeHome)]
@@ -122,7 +104,11 @@ async function copyLicenses(to: string): Promise<void> {
 }
 
 /** Compiles the Project's Game entry and engine runtime into a single standalone executable. */
-async function compileExecutable(gameEntry: string, outfile: string): Promise<void> {
+async function compileExecutable(
+  gameEntry: string,
+  outfile: string,
+  includeImporters: boolean,
+): Promise<void> {
   const compileDir = await mkdtemp(join(tmpdir(), "icicle-compile-desktop-"));
   try {
     const tsconfigPath = join(compileDir, "tsconfig.json");
@@ -142,7 +128,10 @@ process.exitCode = await runCompiledDesktop(
 );
 `,
     );
-    const assetFlags = (await collectEmbeddedAssets()).flatMap((file) => ["--asset", file]);
+    const assetFlags = (await collectEmbeddedAssets(includeImporters)).flatMap((file) => [
+      "--asset",
+      file,
+    ]);
     const args = [
       "build",
       "--compile",
@@ -172,9 +161,6 @@ process.exitCode = await runCompiledDesktop(
   }
 }
 
-const containsPath = (parent: string, child: string) =>
-  child === parent || child.startsWith(`${parent}${sep}`);
-
 /**
  * Packages the Project for the system this runs on into a self-contained folder with a single
  * compiled standalone executable, its sibling native shared libraries, licenses, and `project/`
@@ -182,87 +168,78 @@ const containsPath = (parent: string, child: string) =>
  * `node_modules`.
  */
 export async function packageDesktop(options: PackageDesktopOptions): Promise<PackagedDesktop> {
-  const projectDir = resolve(options.projectDir);
-  const opened = await openProject(projectDir, { baked: false });
-  if (!opened) {
-    throw new IcicleError("icicle.invalid_input", `"${projectDir}" is not a Project.`);
-  }
-  const gameEntry = resolve(projectDir, await opened.game());
-  if (!existsSync(gameEntry)) {
-    throw new IcicleError("icicle.invalid_input", `Game entry "${gameEntry}" does not exist.`);
-  }
-  const desktopLib = resolveNativeAddonPath();
-  if (!existsSync(desktopLib)) {
+  const desktopArtifacts = desktopNativeArtifacts();
+  if (!desktopArtifacts.library) {
     throw new IcicleError("icicle.bad_state", "The native addon is not built.", {
       hint: "Build it with: bun run --cwd packages/host-desktop build:native",
     });
   }
-  const webgpuBuild = join(packages, "webgpu-node", "native", "build");
-  for (const file of [webgpuAddonLibrary, wgpuNativeLibrary]) {
-    if (!existsSync(join(webgpuBuild, file))) {
-      throw new IcicleError(
-        "icicle.bad_state",
-        `The WebGPU addon artifact "${file}" is not built.`,
-        {
-          hint: "Build it with: bun run --cwd packages/webgpu-node build:native",
-        },
-      );
-    }
-  }
-
-  const name = options.name ?? basename(projectDir);
-  const outRoot = resolve(options.outDir);
-  const outputDir = resolve(outRoot, `${name}-${process.platform}-${process.arch}`);
-  if (containsPath(outputDir, projectDir)) {
+  const webgpuArtifacts = webGpuNativeArtifacts();
+  if (webgpuArtifacts.missing.length > 0) {
     throw new IcicleError(
-      "icicle.invalid_input",
-      `Output directory "${outputDir}" cannot contain the Project directory.`,
+      "icicle.bad_state",
+      `The WebGPU addon artifact "${webgpuArtifacts.missing[0]}" is not built.`,
+      {
+        hint: "Build it with: bun run --cwd packages/webgpu-node build:native",
+      },
     );
   }
-  const projectOut = join(outputDir, "project");
-  const launcher = join(outputDir, process.platform === "win32" ? `${name}.exe` : name);
-  const hadOutRoot = existsSync(outRoot);
-  const shouldBake = options.bake ?? true;
-  let bakedAssets = 0;
 
-  try {
-    // What an earlier run left there could be in the new package's way.
-    await rm(outputDir, { recursive: true, force: true });
-    await mkdir(projectOut, { recursive: true });
-
-    if (shouldBake) {
-      const result = await bake(projectDir, { out: projectOut });
-      if (result.problems.length > 0) {
-        throw new IcicleError("icicle.invalid_input", result.problems.join("\n"));
+  return withPublishTarget(
+    {
+      projectDir: options.projectDir,
+      outDir: options.outDir,
+      suffix: `${process.platform}-${process.arch}`,
+      name: options.name,
+      bake: options.bake,
+    },
+    async (stage) => {
+      const gameEntry = resolve(stage.projectDir, await stage.opened.game());
+      if (!existsSync(gameEntry)) {
+        throw new IcicleError("icicle.invalid_input", `Game entry "${gameEntry}" does not exist.`);
       }
-      bakedAssets = result.assets;
-      await copyFile(join(projectDir, projectManifestFile), join(projectOut, projectManifestFile));
-    } else {
-      for (const entry of await readdir(projectDir)) {
-        if (leftovers.has(entry)) continue;
-        const source = join(projectDir, entry);
-        // Skip an output root inside the Project (such as <projectDir>/release) to avoid recursion.
-        if (containsPath(source, outputDir)) continue;
-        await cp(source, join(projectOut, entry), { recursive: true });
-      }
-    }
+      const projectOut = join(stage.outputDir, "project");
+      const launcher = join(
+        stage.outputDir,
+        process.platform === "win32" ? `${stage.name}.exe` : stage.name,
+      );
+      let bakedAssets = 0;
 
-    await copyFile(desktopLib, join(outputDir, desktopAddonLibrary));
-    await copyFile(join(webgpuBuild, webgpuAddonLibrary), join(outputDir, webgpuAddonLibrary));
-    await copyFile(join(webgpuBuild, wgpuNativeLibrary), join(outputDir, wgpuNativeLibrary));
-    await copyLicenses(join(outputDir, "LICENSES"));
-    await compileExecutable(gameEntry, launcher);
-    if (process.platform !== "win32") await chmod(launcher, 0o755);
+      // What an earlier run left there could be in the new package's way.
+      await rm(stage.outputDir, { recursive: true, force: true });
+      await mkdir(projectOut, { recursive: true });
 
-    return { outputDir, launcher, bakedAssets };
-  } catch (e) {
-    await rm(outputDir, { recursive: true, force: true }).catch(() => {});
-    if (!hadOutRoot) {
-      const remaining = await readdir(outRoot).catch(() => undefined);
-      if (remaining?.length === 0) {
-        await rm(outRoot, { recursive: true, force: true }).catch(() => {});
+      if (stage.shouldBake) {
+        bakedAssets = await stage.bakeInto(projectOut);
+        await copyFile(
+          join(stage.projectDir, projectManifestFile),
+          join(projectOut, projectManifestFile),
+        );
+      } else {
+        for (const entry of await readdir(stage.projectDir)) {
+          if (leftovers.has(entry)) continue;
+          const source = join(stage.projectDir, entry);
+          // Skip an output root inside the Project (such as <projectDir>/release) to avoid recursion.
+          if (containsPath(source, stage.outputDir)) continue;
+          await cp(source, join(projectOut, entry), { recursive: true });
+        }
       }
-    }
-    throw e;
-  }
+
+      const desktopLib = desktopArtifacts.library;
+      if (desktopLib) {
+        await copyFile(desktopLib.path, join(stage.outputDir, desktopLib.name));
+      }
+      for (const lib of webgpuArtifacts.libraries) {
+        await copyFile(lib.path, join(stage.outputDir, lib.name));
+      }
+      await copyLicenses(join(stage.outputDir, "LICENSES"), [
+        ...webgpuArtifacts.licenses,
+        ...desktopArtifacts.licenses,
+      ]);
+      await compileExecutable(gameEntry, launcher, !stage.shouldBake);
+      if (process.platform !== "win32") await chmod(launcher, 0o755);
+
+      return { outputDir: stage.outputDir, launcher, bakedAssets };
+    },
+  );
 }

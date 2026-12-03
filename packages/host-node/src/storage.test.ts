@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { createNodeStorage } from "./storage.ts";
+import { createNodeStorage, defaultStorageDir } from "./storage.ts";
 
 describe("createNodeStorage", () => {
   test("persists, reads, lists, and deletes keys atomically on disk", async () => {
@@ -22,5 +22,20 @@ describe("createNodeStorage", () => {
     await store.remove("game:slot/1");
     expect(await store.get("game:slot/1")).toBeUndefined();
     expect(await store.keys("game:")).toEqual(["game:slot/2"]);
+  });
+
+  test("defaultStorageDir resolves platform user-data paths from injected env/platform/home", () => {
+    expect(defaultStorageDir("my game", { XDG_DATA_HOME: "/xdg" }, "linux", "/home/u")).toBe(
+      join("/xdg", "icicle", "my_game"),
+    );
+    expect(defaultStorageDir("my.game", {}, "linux", "/home/u")).toBe(
+      join("/home/u", ".local", "share", "icicle", "my.game"),
+    );
+    expect(defaultStorageDir("my-game", {}, "darwin", "/Users/u")).toBe(
+      join("/Users/u", "Library", "Application Support", "icicle", "my-game"),
+    );
+    expect(defaultStorageDir("my-game", { APPDATA: "C:\\Roaming" }, "win32", "C:\\Users\\u")).toBe(
+      join("C:\\Roaming", "icicle", "my-game"),
+    );
   });
 });

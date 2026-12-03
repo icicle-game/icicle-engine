@@ -1,11 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { IcicleError, type Optional } from "@icicle-engine/core";
+import { join } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 import { packageDesktop } from "@icicle-engine/host-desktop";
-import { bake, openProject } from "@icicle-engine/host-node";
+import { bundledEngineExports, withPublishTarget } from "@icicle-engine/host-node";
 import type { ViteAlias, VitePlugin } from "@icicle-engine/vite";
 import { writeProjectTsconfig } from "./project-tsconfig.ts";
 
@@ -29,7 +28,6 @@ export interface PublishProjectResult {
   readonly bakedAssets: number;
 }
 
-const packagesDir = fileURLToPath(new URL("../../", import.meta.url));
 const VIRTUAL_ENTRY_ID = "/__icicle_publish_entry.ts";
 const VIRTUAL_ENTRY_RESOLVED = "\0icicle-publish-entry.ts";
 
@@ -42,30 +40,11 @@ const escapeHtml = (text: string): string =>
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const containsPath = (parent: string, child: string): boolean =>
-  child === parent || child.startsWith(`${parent}${sep}`);
-
 /** Maps every `@icicle-engine/*` export specifier to its file inside the Bundled Engine. */
 function engineAliases(): ViteAlias[] {
-  const aliases: { spec: string; replacement: string }[] = [];
-  for (const name of readdirSync(packagesDir)) {
-    const dir = join(packagesDir, name);
-    let pkg: { exports?: Record<string, unknown> };
-    try {
-      pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    } catch {
-      continue;
-    }
-    for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
-      if (typeof target !== "string") continue;
-      const spec = `@icicle-engine/${name}${subpath.slice(1)}`;
-      aliases.push({ spec, replacement: resolve(dir, target) });
-    }
-  }
-  aliases.sort((a, b) => b.spec.length - a.spec.length);
-  return aliases.map(({ spec, replacement }) => ({
-    find: new RegExp(`^${escapeRegex(spec)}$`),
-    replacement,
+  return bundledEngineExports().map(({ specifier, path }) => ({
+    find: new RegExp(`^${escapeRegex(specifier)}$`),
+    replacement: path,
   }));
 }
 
@@ -190,72 +169,51 @@ function virtualEntryPlugin(indexPath: string, title: string): VitePlugin {
 export async function publishWeb(
   options: Omit<PublishProjectOptions, "target">,
 ): Promise<PublishProjectResult> {
-  const projectDir = resolve(options.projectDir);
-  if (!(await openProject(projectDir, { baked: false }))) {
-    throw new IcicleError("icicle.invalid_input", `"${projectDir}" is not a Project.`);
-  }
-  await writeProjectTsconfig(projectDir);
-  const name = options.name ?? basename(projectDir);
-  const outRoot = resolve(options.outDir);
-  const outputDir = resolve(outRoot, `${name}-web`);
-  if (containsPath(outputDir, projectDir)) {
-    throw new IcicleError(
-      "icicle.invalid_input",
-      `Output directory "${outputDir}" cannot contain the Project directory.`,
-    );
-  }
+  return withPublishTarget(
+    {
+      projectDir: options.projectDir,
+      outDir: options.outDir,
+      suffix: "web",
+      name: options.name,
+      bake: options.bake,
+    },
+    async (stage) => {
+      await writeProjectTsconfig(stage.projectDir);
+      const cacheDir = await mkdtemp(join(tmpdir(), "icicle-publish-vite-"));
+      try {
+        const { icicle, viteBuild: build } = await import("@icicle-engine/vite");
+        const indexPath = join(stage.projectDir, "index.html");
+        const hasCustomIndex = existsSync(indexPath);
+        const plugins: VitePlugin[] = hasCustomIndex
+          ? [icicle()]
+          : [virtualEntryPlugin(indexPath, stage.name), icicle()];
+        await build({
+          root: stage.projectDir,
+          base: "./",
+          cacheDir,
+          configFile: false,
+          logLevel: "silent",
+          resolve: { alias: engineAliases() },
+          plugins,
+          build: {
+            outDir: stage.outputDir,
+            emptyOutDir: true,
+            ...(hasCustomIndex ? {} : { rolldownOptions: { input: indexPath } }),
+          },
+        });
 
-  const hadOutRoot = existsSync(outRoot);
-  const shouldBake = options.bake ?? true;
-  const cacheDir = await mkdtemp(join(tmpdir(), "icicle-publish-vite-"));
-  try {
-    const { icicle, viteBuild: build } = await import("@icicle-engine/vite");
-    const indexPath = join(projectDir, "index.html");
-    const hasCustomIndex = existsSync(indexPath);
-    const plugins: VitePlugin[] = hasCustomIndex
-      ? [icicle()]
-      : [virtualEntryPlugin(indexPath, name), icicle()];
-    await build({
-      root: projectDir,
-      base: "./",
-      cacheDir,
-      configFile: false,
-      logLevel: "silent",
-      resolve: { alias: engineAliases() },
-      plugins,
-      build: {
-        outDir: outputDir,
-        emptyOutDir: true,
-        ...(hasCustomIndex ? {} : { rolldownOptions: { input: indexPath } }),
-      },
-    });
-
-    let bakedAssets = 0;
-    if (shouldBake) {
-      const result = await bake(projectDir, { out: outputDir });
-      if (result.problems.length > 0) {
-        throw new IcicleError("icicle.invalid_input", result.problems.join("\n"));
+        const bakedAssets = stage.shouldBake ? await stage.bakeInto(stage.outputDir) : 0;
+        return {
+          target: "web",
+          outputDir: stage.outputDir,
+          entry: join(stage.outputDir, "index.html"),
+          bakedAssets,
+        };
+      } finally {
+        await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
       }
-      bakedAssets = result.assets;
-    }
-    return {
-      target: "web",
-      outputDir,
-      entry: join(outputDir, "index.html"),
-      bakedAssets,
-    };
-  } catch (e) {
-    await rm(outputDir, { recursive: true, force: true }).catch(() => {});
-    if (!hadOutRoot) {
-      const remaining = await readdir(outRoot).catch(() => undefined);
-      if (remaining?.length === 0) {
-        await rm(outRoot, { recursive: true, force: true }).catch(() => {});
-      }
-    }
-    throw e;
-  } finally {
-    await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
-  }
+    },
+  );
 }
 
 /** Publishes a Project for Desktop or Web. */

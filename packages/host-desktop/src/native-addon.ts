@@ -1,6 +1,6 @@
 import { CString, dlopen, FFIType, type Pointer, ptr, suffix } from "bun:ffi";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type HostImeState,
@@ -311,11 +311,13 @@ export interface DesktopNativeAddon {
 const libFileName =
   process.platform === "win32" ? `icicle_desktop.${suffix}` : `libicicle_desktop.${suffix}`;
 
+const packageRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
+
 export const defaultNativeAddonPath: string = resolve(
-  fileURLToPath(new URL(`../native/build/${libFileName}`, import.meta.url)),
+  join(packageRoot, "native/build", libFileName),
 );
 
-/** Resolves the desktop native shared library for repo, portable bundle, or compiled executable runs. */
+/** Resolves the desktop native shared library for repo, multi-config MSVC, portable bundle, or compiled runs. */
 export function resolveNativeAddonPath(
   options: {
     readonly override?: Optional<string>;
@@ -333,10 +335,51 @@ export function resolveNativeAddonPath(
     exists = existsSync,
   } = options;
   if (override) return resolve(override);
-  if (exists(repoPath)) return resolve(repoPath);
+  const direct = resolve(repoPath);
+  if (exists(direct)) return direct;
+  const release = resolve(join(dirname(direct), "Release", basename(direct)));
+  if (exists(release)) return release;
   const sibling = resolve(join(dirname(execPath), libName));
   if (exists(sibling)) return sibling;
-  return resolve(repoPath);
+  return direct;
+}
+
+/** Built native desktop addon library and third-party license notices owned by `@icicle-engine/host-desktop`. */
+export interface DesktopNativeArtifacts {
+  readonly library: Optional<{ readonly name: string; readonly path: string }>;
+  readonly licenses: readonly { readonly name: string; readonly path: string }[];
+  readonly missing: readonly string[];
+}
+
+/** Locates `icicle_desktop` and its bundled third-party license files for desktop packaging. */
+export function desktopNativeArtifacts(
+  options: {
+    readonly repoPath?: string;
+    readonly licenseDir?: string;
+    readonly execPath?: string;
+    readonly libName?: string;
+    readonly exists?: (path: string) => boolean;
+    readonly listDir?: (dir: string) => readonly string[];
+  } = {},
+): DesktopNativeArtifacts {
+  const {
+    repoPath = defaultNativeAddonPath,
+    licenseDir = join(packageRoot, "LICENSES"),
+    execPath = process.execPath,
+    libName = libFileName,
+    exists = existsSync,
+    listDir = (dir: string) => (exists(dir) ? readdirSync(dir) : []),
+  } = options;
+  const candidate = resolveNativeAddonPath({ repoPath, execPath, libName, exists });
+  const library = exists(candidate) ? { name: libName, path: candidate } : undefined;
+  const licenses = [...listDir(licenseDir)]
+    .sort()
+    .map((name) => ({ name, path: resolve(join(licenseDir, name)) }));
+  return {
+    library,
+    licenses,
+    missing: library ? [] : [libName],
+  };
 }
 
 const encoder = new TextEncoder();

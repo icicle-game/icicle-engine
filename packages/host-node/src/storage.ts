@@ -5,16 +5,21 @@ import type { HostStorage, Optional } from "@icicle-engine/core";
 import { writeWhole } from "@icicle-engine/node-io";
 
 /** Resolves the OS user-data directory for `appName`. */
-export function defaultStorageDir(appName = "icicle"): string {
+export function defaultStorageDir(
+  appName = "icicle",
+  env: Readonly<Record<string, Optional<string>>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
   const safe = appName.replace(/[^a-zA-Z0-9._-]/g, "_") || "icicle";
-  if (process.platform === "win32") {
-    const base = process.env.APPDATA || join(homedir(), "AppData", "Roaming");
+  if (platform === "win32") {
+    const base = env.APPDATA || join(home, "AppData", "Roaming");
     return join(base, "icicle", safe);
   }
-  if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Application Support", "icicle", safe);
+  if (platform === "darwin") {
+    return join(home, "Library", "Application Support", "icicle", safe);
   }
-  const base = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  const base = env.XDG_DATA_HOME || join(home, ".local", "share");
   return join(base, "icicle", safe);
 }
 

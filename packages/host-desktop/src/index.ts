@@ -9,11 +9,27 @@ export {
   createDesktopAppHost,
   type DesktopAppHost,
   type DesktopAppHostOptions,
+  defaultDesktopAppName,
   type RunDesktopAppOptions,
   type RunDesktopAppResult,
   runDesktopApp,
 } from "./desktop-driver.ts";
-export type { DesktopNativeAddon } from "./native-addon.ts";
+export {
+  type DesktopSessionIo,
+  desktopFlags,
+  type ParsedDesktopFlags,
+  parseDesktopFlags,
+  parseWindowFlags,
+  runDesktopSession,
+  type WindowFlagValues,
+  type WindowLaunch,
+  windowFlags,
+} from "./desktop-flags.ts";
+export {
+  type DesktopNativeAddon,
+  type DesktopNativeArtifacts,
+  desktopNativeArtifacts,
+} from "./native-addon.ts";
 export { createNativeAudio, type NativeAudioOptions } from "./native-audio.ts";
 export {
   type DesktopUpscalerDiagnostic,

@@ -20,7 +20,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import { type EditorPluginOptions, editorPlugin } from "@icicle-engine/editor";
-import { type RunDesktopAppOptions, runDesktopApp } from "@icicle-engine/host-desktop";
+import { type RunDesktopAppOptions, runDesktopSession } from "@icicle-engine/host-desktop";
 import {
   type AppHost,
   appFlags,
@@ -29,9 +29,9 @@ import {
   checkProjectIds,
   connectHttp,
   diffRuns,
-  exitCodeOf,
   type Flag,
   flagsUsage,
+  formatCliError,
   listAssetIds,
   loadGame,
   parseAppInputs,
@@ -39,7 +39,6 @@ import {
   runHeadless,
   type Serving,
   serve,
-  toRunError,
   untilSignal,
   usageError,
   wholeNumber,
@@ -290,10 +289,8 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     }
     return await command.run(rest, io);
   } catch (e) {
-    const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
-    const error = toRunError(parseFailed ? usageError((e as Error).message) : e);
-    const exitCode = exitCodeOf(error.kind);
-    io.stdout.write(`${JSON.stringify({ ok: false, exitCode, errors: [error] })}\n`);
+    const { exitCode, json } = formatCliError(e);
+    io.stdout.write(json);
     return exitCode;
   }
 }
@@ -568,19 +565,7 @@ async function inWindow(
   io: Io,
   extra: Pick<RunDesktopAppOptions, "editor" | "decorated"> = {},
 ): Promise<number> {
-  const controller = new AbortController();
-  const result = await untilSignal(
-    runDesktopApp({
-      app,
-      ...window,
-      ...extra,
-      http,
-      readOnly,
-      signal: controller.signal,
-      onListening: (url) => void serving(io, "Desktop inspection at", url),
-    }),
-    () => controller.abort(),
-  );
-  io.stdout.write(`${JSON.stringify(result)}\n`);
-  return 0;
+  return runDesktopSession({ app, ...window, ...extra, http, readOnly }, io, {
+    onListening: (url) => void serving(io, "Desktop inspection at", url),
+  });
 }

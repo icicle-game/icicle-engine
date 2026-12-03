@@ -1,6 +1,12 @@
 import { loadWebGpuSymbols } from "./ffi.ts";
 import { createNativeGpu, webGpuGlobals } from "./webgpu-classes.ts";
 
+export {
+  type NativeArtifactFile,
+  type WebGpuNativeArtifacts,
+  webGpuNativeArtifacts,
+} from "./ffi.ts";
+
 /** A native window to present to, as the Desktop Host's addon reports it. */
 export interface NativeWindow {
   kind: string;

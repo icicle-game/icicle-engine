@@ -1,3 +1,4 @@
+import { basename, extname, resolve } from "node:path";
 import {
   createInspectionClient,
   IcicleError,
@@ -64,6 +65,24 @@ export interface DesktopAppHost {
   close(): Promise<void>;
 }
 
+/** Derives a stable per-game storage namespace so separate Desktop games do not collide. */
+export function defaultDesktopAppName(
+  options: Pick<DesktopAppHostOptions, "title" | "app">,
+): string {
+  if (options.title) return options.title;
+  const { game, root } = options.app;
+  if (typeof game === "object" && game !== null && "name" in game && game.name) {
+    return game.name;
+  }
+  if (typeof game === "string" && game.length > 0) {
+    const resolved = resolve(game);
+    const ext = extname(resolved);
+    return basename(resolved, ext) || "icicle";
+  }
+  if (root) return basename(resolve(root)) || "icicle";
+  return "icicle";
+}
+
 /**
  * Opens the Game or Project of `options` on an App Host with a native window. The window belongs
  * to the App that presents: `editor` when there is an Editor App, else `main`. Its input goes to
@@ -106,7 +125,7 @@ export async function createDesktopAppHost(
   const presentationTargets = new Map<string, PresentationTarget>([["main", window.target]]);
   const fontFallback = systemFontFallback();
   const nativeAudio = createNativeAudio(addon, { headlessNull: options.headless === true });
-  const storage = createNodeStorage({ appName: options.title ?? "icicle" });
+  const storage = createNodeStorage({ appName: defaultDesktopAppName(options) });
   const input = createInputRouter(presenter, window.input, (appId, window) =>
     appHost?.windowTextures.get(appId, window),
   );

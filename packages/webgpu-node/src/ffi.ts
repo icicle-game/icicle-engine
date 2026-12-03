@@ -1,14 +1,33 @@
 import { CString, dlopen, FFIType, type Pointer, suffix } from "bun:ffi";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const libFileName =
   process.platform === "win32" ? `icicle_webgpu.${suffix}` : `libicicle_webgpu.${suffix}`;
 
-export const defaultWebGpuLibPath: string = resolve(
-  join(dirname(fileURLToPath(import.meta.url)), "../native/build", libFileName),
-);
+const wgpuFileName =
+  process.platform === "win32" ? `wgpu_native.${suffix}` : `libwgpu_native.${suffix}`;
+
+const nativeDir = resolve(join(dirname(fileURLToPath(import.meta.url)), "../native"));
+
+export const defaultWebGpuLibPath: string = resolve(join(nativeDir, "build", libFileName));
+
+/** Resolves a native library across direct build output, multi-config `Release/`, and executable sibling. */
+function findBuiltLibrary(
+  repoPath: string,
+  execPath: string,
+  libName: string,
+  exists: (path: string) => boolean,
+): string | undefined {
+  const direct = resolve(repoPath);
+  if (exists(direct)) return direct;
+  const release = resolve(join(dirname(direct), "Release", basename(direct)));
+  if (exists(release)) return release;
+  const sibling = resolve(join(dirname(execPath), libName));
+  if (exists(sibling)) return sibling;
+  return undefined;
+}
 
 /** Resolves the WebGPU native shared library for repo, portable bundle, or compiled executable runs. */
 export function resolveWebGpuLibPath(
@@ -28,10 +47,52 @@ export function resolveWebGpuLibPath(
     exists = existsSync,
   } = options;
   if (override) return resolve(override);
-  if (exists(repoPath)) return resolve(repoPath);
-  const sibling = resolve(join(dirname(execPath), libName));
-  if (exists(sibling)) return sibling;
-  return resolve(repoPath);
+  return findBuiltLibrary(repoPath, execPath, libName, exists) ?? resolve(repoPath);
+}
+
+/** A native shared library or license file packaged beside a standalone desktop executable. */
+export interface NativeArtifactFile {
+  readonly name: string;
+  readonly path: string;
+}
+
+/** Built native libraries and license notices owned by `@icicle-engine/webgpu-node`. */
+export interface WebGpuNativeArtifacts {
+  readonly libraries: readonly NativeArtifactFile[];
+  readonly licenses: readonly NativeArtifactFile[];
+  readonly missing: readonly string[];
+}
+
+/** Locates `icicle_webgpu`, `wgpu_native`, and their third-party license files for packaging. */
+export function webGpuNativeArtifacts(
+  options: {
+    readonly buildDir?: string;
+    readonly licenseDir?: string;
+    readonly execPath?: string;
+    readonly exists?: (path: string) => boolean;
+    readonly listDir?: (dir: string) => readonly string[];
+  } = {},
+): WebGpuNativeArtifacts {
+  const {
+    buildDir = join(nativeDir, "build"),
+    licenseDir = nativeDir,
+    execPath = process.execPath,
+    exists = existsSync,
+    listDir = (dir: string) => (exists(dir) ? readdirSync(dir) : []),
+  } = options;
+
+  const libraries: NativeArtifactFile[] = [];
+  const missing: string[] = [];
+  for (const name of [libFileName, wgpuFileName]) {
+    const found = findBuiltLibrary(join(buildDir, name), execPath, name, exists);
+    if (found) libraries.push({ name, path: found });
+    else missing.push(name);
+  }
+  const licenses: NativeArtifactFile[] = [...listDir(licenseDir)]
+    .filter((name) => name.startsWith("LICENSE"))
+    .sort()
+    .map((name) => ({ name, path: resolve(join(licenseDir, name)) }));
+  return { libraries, licenses, missing };
 }
 
 const encoder = new TextEncoder();

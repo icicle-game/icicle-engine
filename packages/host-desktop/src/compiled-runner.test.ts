@@ -6,7 +6,8 @@ import { definePlugin } from "@icicle-engine/core";
 import { openBundledProject } from "@icicle-engine/host-node";
 import { describe, expect, test } from "vitest";
 import { parseCompiledDesktopArgs, runCompiledDesktop } from "./compiled-runner.ts";
-import { resolveNativeAddonPath } from "./native-addon.ts";
+import { defaultDesktopAppName } from "./desktop-driver.ts";
+import { desktopNativeArtifacts, resolveNativeAddonPath } from "./native-addon.ts";
 
 const template3d = fileURLToPath(new URL("../../../templates/3d", import.meta.url));
 
@@ -28,12 +29,65 @@ describe("resolveNativeAddonPath", () => {
 
     expect(
       resolveNativeAddonPath({
+        repoPath: `/repo/native/build/${libName}`,
+        execPath,
+        libName,
+        exists: (p) => p === `/repo/native/build/Release/${libName}`,
+      }),
+    ).toBe(`/repo/native/build/Release/${libName}`);
+
+    expect(
+      resolveNativeAddonPath({
         repoPath: `/$bunfs/native/build/${libName}`,
         execPath,
         libName,
         exists: (p) => p === sibling,
       }),
     ).toBe(sibling);
+  });
+
+  test("desktopNativeArtifacts locates library and licenses and reports missing build", () => {
+    const libName = "libicicle_desktop.so";
+    const found = desktopNativeArtifacts({
+      repoPath: `/repo/native/build/${libName}`,
+      licenseDir: "/repo/LICENSES",
+      execPath: "/opt/app/app",
+      libName,
+      exists: (p) => p === `/repo/native/build/Release/${libName}`,
+      listDir: () => ["miniaudio-MIT-0.txt", "GLFW-Zlib.txt"],
+    });
+    expect(found.missing).toEqual([]);
+    expect(found.library).toEqual({ name: libName, path: `/repo/native/build/Release/${libName}` });
+    expect(found.licenses.map((l) => l.name)).toEqual(["GLFW-Zlib.txt", "miniaudio-MIT-0.txt"]);
+
+    const missing = desktopNativeArtifacts({
+      repoPath: `/repo/native/build/${libName}`,
+      licenseDir: "/repo/LICENSES",
+      execPath: "/opt/app/app",
+      libName,
+      exists: () => false,
+      listDir: () => [],
+    });
+    expect(missing.library).toBeUndefined();
+    expect(missing.missing).toEqual([libName]);
+  });
+});
+
+describe("defaultDesktopAppName", () => {
+  test("isolates desktop storage per game instead of collapsing into one shared directory", () => {
+    const pluginA = definePlugin({ name: "studio.gameA", build() {} });
+    const pluginB = definePlugin({ name: "studio.gameB", build() {} });
+    expect(defaultDesktopAppName({ title: "Custom Title", app: { game: pluginA } })).toBe(
+      "Custom Title",
+    );
+    expect(defaultDesktopAppName({ app: { game: pluginA } })).toBe("studio.gameA");
+    expect(defaultDesktopAppName({ app: { game: pluginB } })).toBe("studio.gameB");
+    expect(defaultDesktopAppName({ app: { game: "/projects/space-shooter" } })).toBe(
+      "space-shooter",
+    );
+    expect(defaultDesktopAppName({ app: { game: "/projects/demo/game.ts" } })).toBe("game");
+    expect(defaultDesktopAppName({ app: { root: "/projects/my-world" } })).toBe("my-world");
+    expect(defaultDesktopAppName({ app: {} })).toBe("icicle");
   });
 });
 
