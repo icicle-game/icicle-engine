@@ -111,7 +111,7 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
     const errors = messages.filter((m) => m.type === "error");
     if (errors.length > 0) {
       throw new ShaderError(
-        errors.map((m) => ({ message: m.message, ...shader.locate(m.offset) })),
+        errors.map((m) => ({ message: m.message, ...(m.lineNum > 0 && shader.locate(m.offset)) })),
       );
     }
     return module;

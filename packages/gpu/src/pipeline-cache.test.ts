@@ -32,3 +32,36 @@ test("a raw shader locates an offset by its 1-based line and column in the code"
     { module: "acme.grid", line: 3, column: 2 },
   ]);
 });
+
+test("a compiler error with no source line keeps its message without fabricating a location", async () => {
+  const device = {
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    createShaderModule: () => ({
+      getCompilationInfo: async () => ({
+        messages: [
+          {
+            type: "error",
+            message: "Uses operations forbidden at this stage",
+            lineNum: 0,
+            linePos: 0,
+            offset: 0,
+            length: 0,
+          },
+        ],
+      }),
+    }),
+    createComputePipelineAsync: async () => {
+      throw new Error("should not reach pipeline creation");
+    },
+  } as unknown as GPUDevice;
+  const cache = createPipelineCache(device);
+  const entry = cache.compute("k", {
+    shader: () => rawShader("acme::solve", "@compute @workgroup_size(1) fn main() {}"),
+    descriptor: { layout: "auto" },
+  });
+  await cache.ready();
+
+  expect(entry.status).toBe("failed");
+  expect(entry.diagnostics).toEqual([{ message: "Uses operations forbidden at this stage" }]);
+});

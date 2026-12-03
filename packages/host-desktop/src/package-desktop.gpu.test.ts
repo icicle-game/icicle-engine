@@ -51,7 +51,18 @@ test("a packaged Project renders, without the repository, an installed Node or t
   const { stdout } = await promisify(execFile)(
     join(moved, launcher.slice(outputDir.length + 1)),
     ["--headless", "--adapter", "software", "--frames", "3", "--dt", "0.1"],
-    { cwd: dir, env: { PATH: "/usr/bin:/bin", SystemRoot: process.env.SystemRoot } },
+    {
+      cwd: dir,
+      env: {
+        PATH: "/usr/bin:/bin",
+        SystemRoot: process.env.SystemRoot,
+        ...(process.env.VK_ADD_DRIVER_FILES && {
+          VK_ADD_DRIVER_FILES: process.env.VK_ADD_DRIVER_FILES,
+        }),
+        ...(process.env.VK_DRIVER_FILES && { VK_DRIVER_FILES: process.env.VK_DRIVER_FILES }),
+        ...(process.env.VK_ICD_FILENAMES && { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES }),
+      },
+    },
   );
   const result = JSON.parse(stdout);
   expect(result).toMatchObject({ ok: true, host: "desktop", adapter: "software", frames: 3 });

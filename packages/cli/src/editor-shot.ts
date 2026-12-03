@@ -702,8 +702,11 @@ export async function shootEditor(options: EditorShotOptions): Promise<EditorSho
           const settle = async () => {
             for (;;) {
               if (!hasMain()) break;
-              const { importing, baking } = await main.call("asset.jobs", {});
-              if (importing + baking === 0) break;
+              const [{ importing, baking }, { project, scene }] = await Promise.all([
+                main.call("asset.jobs", {}),
+                editor.call("editor.state", {}),
+              ]);
+              if (importing + baking === 0 && (project === null || scene !== null)) break;
               await delay(10);
             }
             // Frames for the Editor to read what it draws from main, such as the selected
