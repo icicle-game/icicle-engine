@@ -1,5 +1,5 @@
 import { type Pointer, ptr, toArrayBuffer } from "bun:ffi";
-import { cstr, readCString, type WebGpuSymbols } from "./ffi.ts";
+import { cstr, internCstr, readCString, type WebGpuSymbols } from "./ffi.ts";
 import type {
   NativeCanvasContext,
   NativeGpu,
@@ -13,6 +13,62 @@ import type {
 
 const WGPU_WHOLE_SIZE = 0xffffffffffffffffn;
 const WGPU_QUERY_SET_INDEX_UNDEFINED = 0xffffffff;
+
+// Reusable scratch buffers for zero-allocation per-frame FFI calls (single-threaded JS).
+let u64ScratchA = new BigUint64Array(64);
+let u64ScratchB = new BigUint64Array(64);
+let u32Scratch = new Uint32Array(64);
+let bgScratch = new BigUint64Array(128);
+let rpBuf = new ArrayBuffer(64 + 8 * 64);
+let rpView = new DataView(rpBuf);
+let rpBytes = new Uint8Array(rpBuf);
+
+function ensureU64A(n: number): BigUint64Array<ArrayBuffer> {
+  if (n > u64ScratchA.length) u64ScratchA = new BigUint64Array(Math.max(n, u64ScratchA.length * 2));
+  return u64ScratchA;
+}
+
+function ensureU64B(n: number): BigUint64Array<ArrayBuffer> {
+  if (n > u64ScratchB.length) u64ScratchB = new BigUint64Array(Math.max(n, u64ScratchB.length * 2));
+  return u64ScratchB;
+}
+
+function ensureU32(n: number): Uint32Array<ArrayBuffer> {
+  if (n > u32Scratch.length) u32Scratch = new Uint32Array(Math.max(n, u32Scratch.length * 2));
+  return u32Scratch;
+}
+
+function ensureBgScratch(n: number): BigUint64Array<ArrayBuffer> {
+  if (n > bgScratch.length) bgScratch = new BigUint64Array(Math.max(n, bgScratch.length * 2));
+  return bgScratch;
+}
+
+function ensureRpBuf(colorCount: number): void {
+  const needed = 64 + colorCount * 64;
+  if (needed > rpBuf.byteLength) {
+    rpBuf = new ArrayBuffer(needed);
+    rpView = new DataView(rpBuf);
+    rpBytes = new Uint8Array(rpBuf);
+  }
+}
+
+function encodeLoadOp(op: GPULoadOp | undefined): number {
+  if (op === "clear") return 1;
+  if (op === "load") return 2;
+  return 0;
+}
+
+function encodeStoreOp(op: GPUStoreOp | undefined): number {
+  if (op === "store") return 1;
+  if (op === "discard") return 2;
+  return 0;
+}
+
+function encodeAspectCode(aspect: GPUTextureAspect | undefined): number {
+  if (aspect === "stencil-only") return 1;
+  if (aspect === "depth-only") return 2;
+  return 0;
+}
 
 function hex(h: bigint): string {
   return `0x${h.toString(16)}`;
@@ -53,18 +109,30 @@ function normalizeDynamicOffsets(
   dynamicOffsets?: Iterable<number> | Uint32Array,
   start?: number,
   length?: number,
-): Uint32Array | null {
+): { buf: Uint32Array<ArrayBufferLike>; len: number } | null {
   if (!dynamicOffsets) return null;
   if (dynamicOffsets instanceof Uint32Array) {
     if (start !== undefined || length !== undefined) {
       const s = start ?? 0;
       const len = length ?? dynamicOffsets.length - s;
-      return len > 0 ? dynamicOffsets.subarray(s, s + len) : null;
+      return len > 0 ? { buf: dynamicOffsets.subarray(s, s + len), len } : null;
     }
-    return dynamicOffsets.length > 0 ? dynamicOffsets : null;
+    return dynamicOffsets.length > 0 ? { buf: dynamicOffsets, len: dynamicOffsets.length } : null;
   }
-  const arr = Array.from(dynamicOffsets);
-  return arr.length > 0 ? new Uint32Array(arr) : null;
+  if (Array.isArray(dynamicOffsets)) {
+    const len = dynamicOffsets.length;
+    if (len === 0) return null;
+    const scratch = ensureU32(len);
+    for (let i = 0; i < len; i++) scratch[i] = dynamicOffsets[i] as number;
+    return { buf: scratch, len };
+  }
+  let len = 0;
+  let scratch = u32Scratch;
+  for (const v of dynamicOffsets) {
+    if (len >= scratch.length) scratch = ensureU32(len + 16);
+    scratch[len++] = v;
+  }
+  return len > 0 ? { buf: scratch, len } : null;
 }
 
 function toByteSlice(data: BufferSource): Uint8Array {
@@ -383,8 +451,23 @@ class GPUTextureImpl implements NativeGpuTexture {
   }
 
   createView(descriptor?: GPUTextureViewDescriptor): NativeGpuTextureView {
-    const json = descriptor ? JSON.stringify(descriptor) : "{}";
-    const h = this._syms.icicle_wgpu_texture_create_view(this._handle, cstr(json));
+    let h: bigint;
+    if (!descriptor) {
+      h = this._syms.icicle_wgpu_texture_create_view_default(this._handle);
+    } else {
+      h = this._syms.icicle_wgpu_texture_create_view_bin(
+        this._handle,
+        internCstr(descriptor.format),
+        internCstr(descriptor.dimension),
+        (descriptor.baseMipLevel ?? 0) >>> 0,
+        descriptor.mipLevelCount === undefined ? 0xffffffff : descriptor.mipLevelCount >>> 0,
+        (descriptor.baseArrayLayer ?? 0) >>> 0,
+        descriptor.arrayLayerCount === undefined ? 0xffffffff : descriptor.arrayLayerCount >>> 0,
+        encodeAspectCode(descriptor.aspect),
+        BigInt(descriptor.usage ?? 0),
+        internCstr(descriptor.label),
+      );
+    }
     this._device._scheduleErrorDrain();
     return new GPUTextureViewImpl(this._syms, this, h, descriptor?.label ?? "");
   }
@@ -688,8 +771,8 @@ class GPURenderBundleEncoderImpl implements GPURenderBundleEncoder {
       this._handle,
       index >>> 0,
       bg,
-      dyn ? dyn.length : 0,
-      dyn ? ptr(dyn) : null,
+      dyn ? dyn.len : 0,
+      dyn ? ptr(dyn.buf) : null,
     );
     return undefined;
   }
@@ -720,7 +803,7 @@ class GPURenderBundleEncoderImpl implements GPURenderBundleEncoder {
     this._syms.icicle_wgpu_rbe_set_index_buffer(
       this._handle,
       (buffer as GPUBufferImpl)._handle,
-      cstr(indexFormat),
+      internCstr(indexFormat),
       BigInt(offset),
       size === undefined ? WGPU_WHOLE_SIZE : BigInt(size),
     );
@@ -787,7 +870,7 @@ class GPURenderBundleEncoderImpl implements GPURenderBundleEncoder {
 
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle {
     const label = descriptor?.label ?? "";
-    const h = this._syms.icicle_wgpu_rbe_finish(this._handle, cstr(label));
+    const h = this._syms.icicle_wgpu_rbe_finish(this._handle, internCstr(label));
     return new GPURenderBundleImpl(this._syms, h, label);
   }
 }
@@ -832,8 +915,8 @@ class GPUComputePassEncoderImpl implements GPUComputePassEncoder {
       this._handle,
       index >>> 0,
       bg,
-      dyn ? dyn.length : 0,
-      dyn ? ptr(dyn) : null,
+      dyn ? dyn.len : 0,
+      dyn ? ptr(dyn.buf) : null,
     );
     return undefined;
   }
@@ -924,8 +1007,8 @@ class GPURenderPassEncoderImpl implements GPURenderPassEncoder {
       this._handle,
       index >>> 0,
       bg,
-      dyn ? dyn.length : 0,
-      dyn ? ptr(dyn) : null,
+      dyn ? dyn.len : 0,
+      dyn ? ptr(dyn.buf) : null,
     );
     return undefined;
   }
@@ -956,7 +1039,7 @@ class GPURenderPassEncoderImpl implements GPURenderPassEncoder {
     this._syms.icicle_wgpu_render_pass_set_index_buffer(
       this._handle,
       (buffer as GPUBufferImpl)._handle,
-      cstr(indexFormat),
+      internCstr(indexFormat),
       BigInt(offset),
       size === undefined ? WGPU_WHOLE_SIZE : BigInt(size),
     );
@@ -1089,13 +1172,14 @@ class GPURenderPassEncoderImpl implements GPURenderPassEncoder {
   }
 
   executeBundles(bundles: Iterable<GPURenderBundle>): undefined {
-    const arr = Array.from(bundles);
-    if (arr.length === 0) return undefined;
-    const handles = new BigUint64Array(arr.length);
-    for (let i = 0; i < arr.length; i++) {
+    const arr = Array.isArray(bundles) ? bundles : Array.from(bundles);
+    const len = arr.length;
+    if (len === 0) return undefined;
+    const handles = ensureU64A(len);
+    for (let i = 0; i < len; i++) {
       handles[i] = (arr[i] as GPURenderBundleImpl)._handle;
     }
-    this._syms.icicle_wgpu_render_pass_execute_bundles(this._handle, arr.length, ptr(handles));
+    this._syms.icicle_wgpu_render_pass_execute_bundles(this._handle, len, ptr(handles));
     return undefined;
   }
 
@@ -1167,51 +1251,89 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
   }
 
   beginRenderPass(descriptor: GPURenderPassDescriptor): GPURenderPassEncoder {
-    const colorAttachments = Array.from(descriptor.colorAttachments).map((c) => {
-      if (!c) return null;
-      return {
-        view: hex(resolveViewHandle(c.view)),
-        resolveTarget: c.resolveTarget ? hex(resolveViewHandle(c.resolveTarget)) : undefined,
-        depthSlice: c.depthSlice,
-        loadOp: c.loadOp,
-        storeOp: c.storeOp,
-        clearValue: c.clearValue !== undefined ? normalizeColor(c.clearValue) : undefined,
-      };
-    });
+    const rawColors = descriptor.colorAttachments;
+    const colors = Array.isArray(rawColors) ? rawColors : Array.from(rawColors);
+    const colorCount = colors.length;
+    ensureRpBuf(colorCount);
+    const dv = rpView;
+
+    let flags = 0;
     const d = descriptor.depthStencilAttachment;
-    const depthStencilAttachment = d
-      ? {
-          view: hex(resolveViewHandle(d.view)),
-          depthLoadOp: d.depthLoadOp,
-          depthStoreOp: d.depthStoreOp,
-          depthClearValue: d.depthClearValue,
-          depthReadOnly: d.depthReadOnly,
-          stencilLoadOp: d.stencilLoadOp,
-          stencilStoreOp: d.stencilStoreOp,
-          stencilClearValue: d.stencilClearValue,
-          stencilReadOnly: d.stencilReadOnly,
-        }
-      : undefined;
+    if (d) flags |= 1;
     const ts = descriptor.timestampWrites;
-    const timestampWrites = ts
-      ? {
-          querySet: hex((ts.querySet as GPUQuerySetImpl)._handle),
-          beginningOfPassWriteIndex: ts.beginningOfPassWriteIndex,
-          endOfPassWriteIndex: ts.endOfPassWriteIndex,
+    if (ts) flags |= 2;
+
+    dv.setUint32(0, colorCount >>> 0, true);
+    dv.setUint32(4, flags >>> 0, true);
+    dv.setBigUint64(
+      8,
+      descriptor.occlusionQuerySet ? (descriptor.occlusionQuerySet as GPUQuerySetImpl)._handle : 0n,
+      true,
+    );
+    if (ts) {
+      dv.setBigUint64(16, (ts.querySet as GPUQuerySetImpl)._handle, true);
+      dv.setUint32(
+        24,
+        (ts.beginningOfPassWriteIndex ?? WGPU_QUERY_SET_INDEX_UNDEFINED) >>> 0,
+        true,
+      );
+      dv.setUint32(28, (ts.endOfPassWriteIndex ?? WGPU_QUERY_SET_INDEX_UNDEFINED) >>> 0, true);
+    }
+    if (d) {
+      dv.setBigUint64(32, resolveViewHandle(d.view), true);
+      dv.setFloat32(40, d.depthClearValue ?? Number.NaN, true);
+      dv.setUint32(44, (d.stencilClearValue ?? 0) >>> 0, true);
+      const ops =
+        encodeLoadOp(d.depthLoadOp) |
+        (encodeStoreOp(d.depthStoreOp) << 8) |
+        (encodeLoadOp(d.stencilLoadOp) << 16) |
+        (encodeStoreOp(d.stencilStoreOp) << 24);
+      dv.setUint32(48, ops >>> 0, true);
+      const ro = (d.depthReadOnly ? 1 : 0) | (d.stencilReadOnly ? 2 : 0);
+      dv.setUint32(52, ro >>> 0, true);
+    }
+
+    for (let i = 0; i < colorCount; i++) {
+      const base = 64 + i * 64;
+      const c = colors[i] as GPURenderPassColorAttachment | null | undefined;
+      if (!c) {
+        dv.setBigUint64(base, 0n, true);
+        continue;
+      }
+      dv.setBigUint64(base, resolveViewHandle(c.view), true);
+      dv.setBigUint64(base + 8, c.resolveTarget ? resolveViewHandle(c.resolveTarget) : 0n, true);
+      dv.setUint32(base + 16, (c.depthSlice ?? 0xffffffff) >>> 0, true);
+      const hasClear = c.clearValue !== undefined;
+      const packedOps =
+        encodeLoadOp(c.loadOp) | (encodeStoreOp(c.storeOp) << 8) | (hasClear ? 1 << 16 : 0);
+      dv.setUint32(base + 20, packedOps >>> 0, true);
+      if (hasClear) {
+        const cv = c.clearValue;
+        if (Array.isArray(cv)) {
+          dv.setFloat64(base + 24, cv[0] ?? 0, true);
+          dv.setFloat64(base + 32, cv[1] ?? 0, true);
+          dv.setFloat64(base + 40, cv[2] ?? 0, true);
+          dv.setFloat64(base + 48, cv[3] ?? 0, true);
+        } else if (Symbol.iterator in (cv as object)) {
+          const arr = Array.from(cv as unknown as Iterable<number>);
+          dv.setFloat64(base + 24, arr[0] ?? 0, true);
+          dv.setFloat64(base + 32, arr[1] ?? 0, true);
+          dv.setFloat64(base + 40, arr[2] ?? 0, true);
+          dv.setFloat64(base + 48, arr[3] ?? 0, true);
+        } else {
+          const cd = cv as GPUColorDict;
+          dv.setFloat64(base + 24, cd.r, true);
+          dv.setFloat64(base + 32, cd.g, true);
+          dv.setFloat64(base + 40, cd.b, true);
+          dv.setFloat64(base + 48, cd.a, true);
         }
-      : undefined;
-    const payload = {
-      label: descriptor.label ?? "",
-      colorAttachments,
-      depthStencilAttachment,
-      occlusionQuerySet: descriptor.occlusionQuerySet
-        ? hex((descriptor.occlusionQuerySet as GPUQuerySetImpl)._handle)
-        : undefined,
-      timestampWrites,
-    };
-    const h = this._syms.icicle_wgpu_encoder_begin_render_pass(
+      }
+    }
+
+    const h = this._syms.icicle_wgpu_encoder_begin_render_pass_bin(
       this._handle,
-      cstr(JSON.stringify(payload)),
+      ptr(rpBytes),
+      internCstr(descriptor.label),
     );
     return new GPURenderPassEncoderImpl(this._syms, h, descriptor.label ?? "");
   }
@@ -1223,7 +1345,7 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
     const endIdx = ts?.endOfPassWriteIndex ?? WGPU_QUERY_SET_INDEX_UNDEFINED;
     const h = this._syms.icicle_wgpu_encoder_begin_compute_pass(
       this._handle,
-      cstr(descriptor?.label ?? ""),
+      internCstr(descriptor?.label ?? ""),
       qsHandle,
       beginIdx >>> 0,
       endIdx >>> 0,
@@ -1286,7 +1408,7 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
       ox >>> 0,
       oy >>> 0,
       oz >>> 0,
-      cstr(destination.aspect ?? "all"),
+      internCstr(destination.aspect ?? "all"),
       w >>> 0,
       h >>> 0,
       d >>> 0,
@@ -1308,7 +1430,7 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
       ox >>> 0,
       oy >>> 0,
       oz >>> 0,
-      cstr(source.aspect ?? "all"),
+      internCstr(source.aspect ?? "all"),
       (destination.buffer as GPUBufferImpl)._handle,
       BigInt(destination.offset ?? 0),
       (destination.bytesPerRow ?? 0) >>> 0,
@@ -1335,13 +1457,13 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
       sx >>> 0,
       sy >>> 0,
       sz >>> 0,
-      cstr(source.aspect ?? "all"),
+      internCstr(source.aspect ?? "all"),
       (destination.texture as GPUTextureImpl)._handle,
       (destination.mipLevel ?? 0) >>> 0,
       dx >>> 0,
       dy >>> 0,
       dz >>> 0,
-      cstr(destination.aspect ?? "all"),
+      internCstr(destination.aspect ?? "all"),
       w >>> 0,
       h >>> 0,
       d >>> 0,
@@ -1383,26 +1505,28 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
     readTextures: readonly GPUTexture[],
     writeTextures: readonly GPUTexture[],
   ): undefined {
-    const readArr =
-      readTextures.length > 0
-        ? new BigUint64Array(readTextures.map((t) => (t as GPUTextureImpl)._handle))
-        : null;
-    const writeArr =
-      writeTextures.length > 0
-        ? new BigUint64Array(writeTextures.map((t) => (t as GPUTextureImpl)._handle))
-        : null;
+    const rLen = readTextures.length;
+    const wLen = writeTextures.length;
+    const readArr = rLen > 0 ? ensureU64A(rLen) : null;
+    const writeArr = wLen > 0 ? ensureU64B(wLen) : null;
+    for (let i = 0; i < rLen; i++) {
+      (readArr as BigUint64Array)[i] = (readTextures[i] as GPUTextureImpl)._handle;
+    }
+    for (let i = 0; i < wLen; i++) {
+      (writeArr as BigUint64Array)[i] = (writeTextures[i] as GPUTextureImpl)._handle;
+    }
     this._syms.icicle_wgpu_encoder_transition_textures(
       this._handle,
-      readArr ? readArr.length : 0,
+      rLen,
       readArr ? ptr(readArr) : null,
-      writeArr ? writeArr.length : 0,
+      wLen,
       writeArr ? ptr(writeArr) : null,
     );
     return undefined;
   }
 
   pushDebugGroup(groupLabel: string): undefined {
-    this._syms.icicle_wgpu_encoder_push_debug_group(this._handle, cstr(groupLabel));
+    this._syms.icicle_wgpu_encoder_push_debug_group(this._handle, internCstr(groupLabel));
     return undefined;
   }
 
@@ -1412,13 +1536,13 @@ class GPUCommandEncoderImpl implements NativeGpuCommandEncoder {
   }
 
   insertDebugMarker(markerLabel: string): undefined {
-    this._syms.icicle_wgpu_encoder_insert_debug_marker(this._handle, cstr(markerLabel));
+    this._syms.icicle_wgpu_encoder_insert_debug_marker(this._handle, internCstr(markerLabel));
     return undefined;
   }
 
   finish(descriptor?: GPUCommandBufferDescriptor): GPUCommandBuffer {
     const label = descriptor?.label ?? "";
-    const cbHandle = this._syms.icicle_wgpu_encoder_finish(this._handle, cstr(label));
+    const cbHandle = this._syms.icicle_wgpu_encoder_finish(this._handle, internCstr(label));
     if (this._handle !== 0n) {
       finalizer.unregister(this);
       this._syms.icicle_wgpu_encoder_release(this._handle);
@@ -1448,12 +1572,15 @@ class GPUQueueImpl implements GPUQueue {
   }
 
   submit(commandBuffers: Iterable<GPUCommandBuffer>): undefined {
-    const arr = Array.from(commandBuffers);
-    const handles =
-      arr.length > 0
-        ? new BigUint64Array(arr.map((cb) => (cb as GPUCommandBufferImpl)._handle))
-        : null;
-    this._syms.icicle_wgpu_queue_submit(this._handle, arr.length, handles ? ptr(handles) : null);
+    const arr = Array.isArray(commandBuffers) ? commandBuffers : Array.from(commandBuffers);
+    const len = arr.length;
+    if (len > 0) {
+      const handles = ensureU64A(len);
+      for (let i = 0; i < len; i++) handles[i] = (arr[i] as GPUCommandBufferImpl)._handle;
+      this._syms.icicle_wgpu_queue_submit(this._handle, len, ptr(handles));
+    } else {
+      this._syms.icicle_wgpu_queue_submit(this._handle, 0, null);
+    }
     this._device._scheduleErrorDrain();
     return undefined;
   }
@@ -1515,7 +1642,7 @@ class GPUQueueImpl implements GPUQueue {
       ox >>> 0,
       oy >>> 0,
       oz >>> 0,
-      cstr(destination.aspect ?? "all"),
+      internCstr(destination.aspect ?? "all"),
       bytes.byteLength > 0 ? ptr(bytes) : null,
       BigInt(bytes.byteLength),
       BigInt(dataLayout.offset ?? 0),
@@ -1612,19 +1739,31 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
 
   _drainErrors(): void {
     if (this._stateHandle === 0n) return;
-    const raw = readCString(this._syms.icicle_wgpu_device_drain_errors(this._stateHandle));
-    if (raw && raw !== "[]") {
-      const items = JSON.parse(raw) as Array<{ type: number; message: string }>;
-      for (const item of items) {
-        const err = makeGpuError(item.type, item.message);
-        const ev = new GPUUncapturedErrorEventImpl("uncapturederror", { error: err });
-        this.dispatchEvent(ev);
-        if (this._onuncapturederror) {
-          this._onuncapturederror.call(this, ev as unknown as GPUUncapturedErrorEvent);
+    const pending = this._syms.icicle_wgpu_device_has_pending_events(this._stateHandle);
+    if (pending === 0) return;
+    if (pending & 1) {
+      const raw = readCString(this._syms.icicle_wgpu_device_drain_errors(this._stateHandle));
+      if (raw && raw !== "[]") {
+        const items = JSON.parse(raw) as Array<{ type: number | string; message: string }>;
+        for (const item of items) {
+          const typeCode =
+            typeof item.type === "number"
+              ? item.type
+              : item.type === "out-of-memory"
+                ? 3
+                : item.type === "internal"
+                  ? 4
+                  : 2;
+          const err = makeGpuError(typeCode, item.message);
+          const ev = new GPUUncapturedErrorEventImpl("uncapturederror", { error: err });
+          this.dispatchEvent(ev);
+          if (this._onuncapturederror) {
+            this._onuncapturederror.call(this, ev as unknown as GPUUncapturedErrorEvent);
+          }
         }
       }
     }
-    if (!this._lostResolved) {
+    if (pending & 2 && !this._lostResolved) {
       const lostRaw = readCString(this._syms.icicle_wgpu_device_poll_lost(this._stateHandle));
       if (lostRaw) {
         const lostObj = JSON.parse(lostRaw) as {
@@ -1677,10 +1816,20 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
       // (such as device.destroy() right after buffer.mapAsync()) can abort pending ops cleanly.
       queueMicrotask(() => {
         if (settled) return;
+        const okResult: AsyncPollResult = {
+          done: true,
+          ok: true,
+          status: 0,
+          errorType: 1,
+          message: "",
+        };
         const pollOnce = (wait: number): AsyncPollResult | null => {
           if (this._handle !== 0n && !this._destroyed) {
             this._syms.icicle_wgpu_device_poll(this._handle, wait);
           }
+          const st = this._syms.icicle_wgpu_async_status(opHandle);
+          if (st === 0) return null;
+          if (st === 1) return okResult;
           const json = readCString(this._syms.icicle_wgpu_async_poll(opHandle));
           const parsed = JSON.parse(json) as AsyncPollResult;
           return parsed.done ? parsed : null;
@@ -1751,7 +1900,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   }
 
   pushErrorScope(filter: GPUErrorFilter): undefined {
-    this._syms.icicle_wgpu_device_push_error_scope(this._handle, cstr(filter));
+    this._syms.icicle_wgpu_device_push_error_scope(this._handle, internCstr(filter));
     return undefined;
   }
 
@@ -1769,7 +1918,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
       BigInt(descriptor.size),
       BigInt(descriptor.usage),
       mapped,
-      cstr(descriptor.label ?? ""),
+      internCstr(descriptor.label ?? ""),
     );
     this._scheduleErrorDrain();
     return new GPUBufferImpl(
@@ -1848,44 +1997,57 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
       this._handle,
       bgls.length,
       arr ? ptr(arr) : null,
-      cstr(descriptor.label ?? ""),
+      internCstr(descriptor.label ?? ""),
     );
     this._scheduleErrorDrain();
     return new GPUPipelineLayoutImpl(this._syms, h, descriptor.label ?? "");
   }
 
   createBindGroup(descriptor: GPUBindGroupDescriptor): GPUBindGroup {
-    const entries = Array.from(descriptor.entries).map((e) => {
+    const rawEntries = descriptor.entries;
+    const entries = Array.isArray(rawEntries) ? rawEntries : Array.from(rawEntries);
+    const count = entries.length;
+    const packed = ensureBgScratch(count * 4);
+    for (let i = 0; i < count; i++) {
+      const e = entries[i] as GPUBindGroupEntry;
       const res = e.resource as unknown;
+      const base = i * 4;
+      const binding = BigInt(e.binding >>> 0);
       if (res instanceof GPUSamplerImpl) {
-        return { binding: e.binding, sampler: hex(res._handle) };
-      }
-      if (res instanceof GPUTextureViewImpl) {
-        return { binding: e.binding, textureView: hex(res._handle) };
-      }
-      if (res instanceof GPUTextureImpl) {
+        packed[base] = binding | (2n << 32n);
+        packed[base + 1] = res._handle;
+        packed[base + 2] = 0n;
+        packed[base + 3] = 0n;
+      } else if (res instanceof GPUTextureViewImpl) {
+        packed[base] = binding | (3n << 32n);
+        packed[base + 1] = res._handle;
+        packed[base + 2] = 0n;
+        packed[base + 3] = 0n;
+      } else if (res instanceof GPUTextureImpl) {
         const view = res.createView() as GPUTextureViewImpl;
-        return { binding: e.binding, textureView: hex(view._handle) };
+        packed[base] = binding | (3n << 32n);
+        packed[base + 1] = view._handle;
+        packed[base + 2] = 0n;
+        packed[base + 3] = 0n;
+      } else if (res instanceof GPUBufferImpl) {
+        packed[base] = binding | (1n << 32n);
+        packed[base + 1] = res._handle;
+        packed[base + 2] = 0n;
+        packed[base + 3] = WGPU_WHOLE_SIZE;
+      } else {
+        const bb = res as GPUBufferBinding;
+        packed[base] = binding | (1n << 32n);
+        packed[base + 1] = (bb.buffer as GPUBufferImpl)._handle;
+        packed[base + 2] = BigInt(bb.offset ?? 0);
+        packed[base + 3] = bb.size === undefined ? WGPU_WHOLE_SIZE : BigInt(bb.size);
       }
-      if (res instanceof GPUBufferImpl) {
-        return { binding: e.binding, buffer: hex(res._handle), offset: 0 };
-      }
-      const bb = res as GPUBufferBinding;
-      return {
-        binding: e.binding,
-        buffer: hex((bb.buffer as GPUBufferImpl)._handle),
-        offset: bb.offset ?? 0,
-        size: bb.size,
-      };
-    });
-    const payload = {
-      label: descriptor.label ?? "",
-      layout: hex((descriptor.layout as GPUBindGroupLayoutImpl)._handle),
-      entries,
-    };
-    const h = this._syms.icicle_wgpu_device_create_bind_group(
+    }
+    const h = this._syms.icicle_wgpu_device_create_bind_group_bin(
       this._handle,
-      cstr(JSON.stringify(payload)),
+      (descriptor.layout as GPUBindGroupLayoutImpl)._handle,
+      count >>> 0,
+      count > 0 ? ptr(packed) : null,
+      internCstr(descriptor.label),
     );
     this._scheduleErrorDrain();
     return new GPUBindGroupImpl(this._syms, h, descriptor.label ?? "");
@@ -1896,7 +2058,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     const h = this._syms.icicle_wgpu_device_create_shader_module(
       this._handle,
       cstr(descriptor.code),
-      cstr(descriptor.label ?? ""),
+      internCstr(descriptor.label ?? ""),
     );
     const errPromise = this.popErrorScope();
     this._scheduleErrorDrain();
@@ -2003,7 +2165,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
 
   createCommandEncoder(descriptor?: GPUCommandEncoderDescriptor): NativeGpuCommandEncoder {
     const label = descriptor?.label ?? "";
-    const h = this._syms.icicle_wgpu_device_create_command_encoder(this._handle, cstr(label));
+    const h = this._syms.icicle_wgpu_device_create_command_encoder(this._handle, internCstr(label));
     return new GPUCommandEncoderImpl(this._syms, this, h, label);
   }
 
@@ -2026,9 +2188,9 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   createQuerySet(descriptor: GPUQuerySetDescriptor): GPUQuerySet {
     const h = this._syms.icicle_wgpu_device_create_query_set(
       this._handle,
-      cstr(descriptor.type),
+      internCstr(descriptor.type),
       descriptor.count >>> 0,
-      cstr(descriptor.label ?? ""),
+      internCstr(descriptor.label ?? ""),
     );
     this._scheduleErrorDrain();
     return new GPUQuerySetImpl(

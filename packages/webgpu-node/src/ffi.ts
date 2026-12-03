@@ -12,9 +12,22 @@ export const defaultWebGpuLibPath: string = resolve(
 const encoder = new TextEncoder();
 const emptyCstr = new Uint8Array([0]);
 
+const cstrCache = new Map<string, Uint8Array>();
+
 export function cstr(s: string | undefined | null): Uint8Array {
   if (!s) return emptyCstr;
   return encoder.encode(`${s}\0`);
+}
+
+export function internCstr(s: string | undefined | null): Uint8Array {
+  if (!s) return emptyCstr;
+  const cached = cstrCache.get(s);
+  if (cached) return cached;
+  const encoded = encoder.encode(`${s}\0`);
+  if (cstrCache.size < 256) {
+    cstrCache.set(s, encoded);
+  }
+  return encoded;
 }
 
 export function readCString(p: Pointer | bigint | null): string {
@@ -35,6 +48,7 @@ const SYMBOLS = {
     returns: FFIType.ptr,
   },
   icicle_wgpu_device_poll: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i32 },
+  icicle_wgpu_device_has_pending_events: { args: [FFIType.u64], returns: FFIType.i32 },
   icicle_wgpu_device_drain_errors: { args: [FFIType.u64], returns: FFIType.ptr },
   icicle_wgpu_device_poll_lost: { args: [FFIType.u64], returns: FFIType.ptr },
   icicle_wgpu_device_destroy: { args: [FFIType.u64, FFIType.u64], returns: FFIType.void },
@@ -48,6 +62,7 @@ const SYMBOLS = {
     returns: FFIType.void,
   },
   icicle_wgpu_device_pop_error_scope: { args: [FFIType.u64], returns: FFIType.u64 },
+  icicle_wgpu_async_status: { args: [FFIType.u64], returns: FFIType.i32 },
   icicle_wgpu_async_poll: { args: [FFIType.u64], returns: FFIType.ptr },
   icicle_wgpu_device_create_buffer: {
     args: [FFIType.u64, FFIType.u64, FFIType.u64, FFIType.i32, FFIType.ptr],
@@ -68,8 +83,23 @@ const SYMBOLS = {
     args: [FFIType.u64, FFIType.ptr],
     returns: FFIType.u64,
   },
-  icicle_wgpu_texture_create_view: {
-    args: [FFIType.u64, FFIType.ptr],
+  icicle_wgpu_texture_create_view_default: {
+    args: [FFIType.u64],
+    returns: FFIType.u64,
+  },
+  icicle_wgpu_texture_create_view_bin: {
+    args: [
+      FFIType.u64,
+      FFIType.ptr,
+      FFIType.ptr,
+      FFIType.u32,
+      FFIType.u32,
+      FFIType.u32,
+      FFIType.u32,
+      FFIType.u32,
+      FFIType.u64,
+      FFIType.ptr,
+    ],
     returns: FFIType.u64,
   },
   icicle_wgpu_texture_get_vulkan_image: { args: [FFIType.u64], returns: FFIType.u64 },
@@ -92,8 +122,8 @@ const SYMBOLS = {
     returns: FFIType.u64,
   },
   icicle_wgpu_pipeline_layout_release: { args: [FFIType.u64], returns: FFIType.void },
-  icicle_wgpu_device_create_bind_group: {
-    args: [FFIType.u64, FFIType.ptr],
+  icicle_wgpu_device_create_bind_group_bin: {
+    args: [FFIType.u64, FFIType.u64, FFIType.u32, FFIType.ptr, FFIType.ptr],
     returns: FFIType.u64,
   },
   icicle_wgpu_bg_release: { args: [FFIType.u64], returns: FFIType.void },
@@ -160,8 +190,8 @@ const SYMBOLS = {
     args: [FFIType.u64, FFIType.ptr],
     returns: FFIType.u64,
   },
-  icicle_wgpu_encoder_begin_render_pass: {
-    args: [FFIType.u64, FFIType.ptr],
+  icicle_wgpu_encoder_begin_render_pass_bin: {
+    args: [FFIType.u64, FFIType.ptr, FFIType.ptr],
     returns: FFIType.u64,
   },
   icicle_wgpu_encoder_begin_compute_pass: {
@@ -414,6 +444,7 @@ export interface WebGpuSymbols {
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): Pointer | bigint | null;
   icicle_wgpu_device_poll(a0: bigint, a1: number): number;
+  icicle_wgpu_device_has_pending_events(a0: bigint): number;
   icicle_wgpu_device_drain_errors(a0: bigint): Pointer | bigint | null;
   icicle_wgpu_device_poll_lost(a0: bigint): Pointer | bigint | null;
   icicle_wgpu_device_destroy(a0: bigint, a1: bigint): void;
@@ -424,6 +455,7 @@ export interface WebGpuSymbols {
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): void;
   icicle_wgpu_device_pop_error_scope(a0: bigint): bigint;
+  icicle_wgpu_async_status(a0: bigint): number;
   icicle_wgpu_async_poll(a0: bigint): Pointer | bigint | null;
   icicle_wgpu_device_create_buffer(
     a0: bigint,
@@ -446,9 +478,18 @@ export interface WebGpuSymbols {
     a0: bigint,
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
-  icicle_wgpu_texture_create_view(
+  icicle_wgpu_texture_create_view_default(a0: bigint): bigint;
+  icicle_wgpu_texture_create_view_bin(
     a0: bigint,
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
+    a2: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
+    a3: number,
+    a4: number,
+    a5: number,
+    a6: number,
+    a7: number,
+    a8: bigint,
+    a9: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
   icicle_wgpu_texture_get_vulkan_image(a0: bigint): bigint;
   icicle_wgpu_texture_view_get_vulkan_image_view(a0: bigint): bigint;
@@ -472,9 +513,12 @@ export interface WebGpuSymbols {
     a3: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
   icicle_wgpu_pipeline_layout_release(a0: bigint): void;
-  icicle_wgpu_device_create_bind_group(
+  icicle_wgpu_device_create_bind_group_bin(
     a0: bigint,
-    a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
+    a1: bigint,
+    a2: number,
+    a3: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
+    a4: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
   icicle_wgpu_bg_release(a0: bigint): void;
   icicle_wgpu_device_create_shader_module(
@@ -538,9 +582,10 @@ export interface WebGpuSymbols {
     a0: bigint,
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
-  icicle_wgpu_encoder_begin_render_pass(
+  icicle_wgpu_encoder_begin_render_pass_bin(
     a0: bigint,
     a1: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
+    a2: Pointer | Uint8Array | BigUint64Array | Uint32Array | null,
   ): bigint;
   icicle_wgpu_encoder_begin_compute_pass(
     a0: bigint,

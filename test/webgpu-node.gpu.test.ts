@@ -191,4 +191,83 @@ describe("webgpu-node bindings", () => {
     }
     expect(device.getNativeVulkanHandles()).toBeNull();
   });
+
+  test("per-frame render pass, bind group, view creation, and queue sync avoid JSON serialization", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    const device = await adapter.requestDevice();
+    try {
+      const tex = device.createTexture({
+        size: [8, 8],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const depth = device.createTexture({
+        size: [8, 8],
+        format: "depth24plus",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const ubo = device.createBuffer({
+        size: 64,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const bgl = device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
+      });
+
+      let jsonCalls = 0;
+      const origStringify = JSON.stringify;
+      const origParse = JSON.parse;
+      JSON.stringify = ((...a: Parameters<typeof JSON.stringify>) => {
+        jsonCalls++;
+        return origStringify(...a);
+      }) as typeof JSON.stringify;
+      JSON.parse = ((...a: Parameters<typeof JSON.parse>) => {
+        jsonCalls++;
+        return origParse(...a);
+      }) as typeof JSON.parse;
+
+      try {
+        const view = tex.createView();
+        const subView = tex.createView({ format: "rgba8unorm", dimension: "2d", mipLevelCount: 1 });
+        const depthView = depth.createView();
+        const bg = device.createBindGroup({
+          layout: bgl,
+          entries: [{ binding: 0, resource: { buffer: ubo, offset: 0, size: 64 } }],
+        });
+        expect(subView).toBeDefined();
+        expect(bg).toBeDefined();
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [
+            {
+              view,
+              loadOp: "clear",
+              storeOp: "store",
+              clearValue: { r: 0.1, g: 0.2, b: 0.3, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthView,
+            depthLoadOp: "clear",
+            depthStoreOp: "store",
+            depthClearValue: 1,
+          },
+        });
+        pass.end();
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+      } finally {
+        JSON.stringify = origStringify;
+        JSON.parse = origParse;
+      }
+
+      expect(jsonCalls).toBe(0);
+      ubo.destroy();
+      depth.destroy();
+      tex.destroy();
+    } finally {
+      device.destroy();
+    }
+  });
 });

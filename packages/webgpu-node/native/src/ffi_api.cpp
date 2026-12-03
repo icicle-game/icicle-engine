@@ -87,6 +87,7 @@ struct UncapturedErrorItem {
 };
 
 struct DeviceState {
+  std::atomic<uint32_t> pendingFlags{0};
   std::mutex mu;
   std::vector<UncapturedErrorItem> errors;
   bool lost = false;
@@ -128,6 +129,7 @@ void onDeviceLost(
     st->lost = true;
     st->lostReason = static_cast<uint32_t>(reason);
     st->lostMessage = fromSv(message);
+    st->pendingFlags.fetch_or(2u, std::memory_order_release);
   }
 }
 
@@ -141,6 +143,7 @@ void onUncapturedError(
   if (!st) return;
   std::lock_guard<std::mutex> lock(st->mu);
   st->errors.push_back({static_cast<uint32_t>(type), fromSv(message)});
+  st->pendingFlags.fetch_or(1u, std::memory_order_release);
 }
 
 std::string serializeLimits(const WGPULimits& l) {
@@ -540,6 +543,12 @@ ICICLE_API int32_t icicle_wgpu_device_poll(uint64_t deviceHandle, int32_t wait) 
   return wgpuDevicePoll(asHandle<WGPUDevice>(deviceHandle), wait != 0, nullptr) ? 1 : 0;
 }
 
+ICICLE_API int32_t icicle_wgpu_device_has_pending_events(uint64_t stateHandle) {
+  auto* st = asHandle<DeviceState*>(stateHandle);
+  if (!st) return 0;
+  return static_cast<int32_t>(st->pendingFlags.load(std::memory_order_acquire));
+}
+
 ICICLE_API const char* icicle_wgpu_device_drain_errors(uint64_t stateHandle) {
   auto* st = asHandle<DeviceState*>(stateHandle);
   if (!st) return retJson("[]");
@@ -547,6 +556,7 @@ ICICLE_API const char* icicle_wgpu_device_drain_errors(uint64_t stateHandle) {
   {
     std::lock_guard<std::mutex> lock(st->mu);
     batch.swap(st->errors);
+    st->pendingFlags.fetch_and(~1u, std::memory_order_acq_rel);
   }
   if (batch.empty()) return retJson("[]");
   std::ostringstream os;
@@ -566,6 +576,7 @@ ICICLE_API const char* icicle_wgpu_device_poll_lost(uint64_t stateHandle) {
   auto* st = asHandle<DeviceState*>(stateHandle);
   if (!st) return retJson("{\"lost\":false}");
   std::lock_guard<std::mutex> lock(st->mu);
+  st->pendingFlags.fetch_and(~2u, std::memory_order_acq_rel);
   if (!st->lost) return retJson("{\"lost\":false}");
   const char* reason = st->lostReason == WGPUDeviceLostReason_Destroyed ? "destroyed" : "unknown";
   std::ostringstream os;
@@ -647,6 +658,17 @@ ICICLE_API uint64_t icicle_wgpu_device_pop_error_scope(uint64_t deviceHandle) {
   cb.userdata1 = op;
   wgpuDevicePopErrorScope(asHandle<WGPUDevice>(deviceHandle), cb);
   return toHandle(op);
+}
+
+ICICLE_API int32_t icicle_wgpu_async_status(uint64_t opHandle) {
+  auto* op = asHandle<AsyncOp*>(opHandle);
+  if (!op) return 2;
+  if (!op->done.load(std::memory_order_acquire)) return 0;
+  if (op->ok && op->errorType <= WGPUErrorType_NoError && op->message.empty()) {
+    delete op;
+    return 1;
+  }
+  return 2;
 }
 
 ICICLE_API const char* icicle_wgpu_async_poll(uint64_t opHandle) {
@@ -749,24 +771,36 @@ ICICLE_API uint64_t icicle_wgpu_device_create_texture(uint64_t deviceHandle, con
   return toHandle(wgpuDeviceCreateTexture(asHandle<WGPUDevice>(deviceHandle), &desc));
 }
 
-ICICLE_API uint64_t icicle_wgpu_texture_create_view(uint64_t texHandle, const char* descJson) {
-  if (!texHandle) return 0;
-  if (!descJson || descJson[0] == '\0') {
-    return toHandle(wgpuTextureCreateView(asHandle<WGPUTexture>(texHandle), nullptr));
-  }
-  Json j;
-  if (!parseJson(descJson, j)) return 0;
-  std::string lbl = j.getStr("label");
+ICICLE_API uint64_t icicle_wgpu_texture_create_view_default(uint64_t texHandle) {
+  return toHandle(wgpuTextureCreateView(asHandle<WGPUTexture>(texHandle), nullptr));
+}
+
+ICICLE_API uint64_t icicle_wgpu_texture_create_view_bin(
+    uint64_t texHandle,
+    const char* fmtStr,
+    const char* dimStr,
+    uint32_t baseMip,
+    uint32_t mipCount,
+    uint32_t baseLayer,
+    uint32_t layerCount,
+    uint32_t aspectCode,
+    uint64_t usage,
+    const char* label) {
   WGPUTextureViewDescriptor desc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
-  desc.label = sv(lbl);
-  if (auto* f = j.get("format"); f && f->isString()) desc.format = parseTextureFormat(f->str);
-  if (auto* d = j.get("dimension"); d && d->isString()) desc.dimension = parseTextureViewDimension(d->str);
-  desc.baseMipLevel = j.getU32("baseMipLevel", 0);
-  if (auto* mlc = j.get("mipLevelCount"); mlc && mlc->isNumber()) desc.mipLevelCount = static_cast<uint32_t>(mlc->num);
-  desc.baseArrayLayer = j.getU32("baseArrayLayer", 0);
-  if (auto* alc = j.get("arrayLayerCount"); alc && alc->isNumber()) desc.arrayLayerCount = static_cast<uint32_t>(alc->num);
-  if (auto* a = j.get("aspect"); a && a->isString()) desc.aspect = parseTextureAspect(a->str);
-  if (auto* u = j.get("usage"); u && u->isNumber()) desc.usage = static_cast<WGPUTextureUsage>(static_cast<uint64_t>(u->num) & ~WGPUTextureUsage_TransientAttachment);
+  std::string lbl = label ? label : "";
+  if (!lbl.empty()) desc.label = sv(lbl);
+  if (fmtStr && fmtStr[0] != '\0') desc.format = parseTextureFormat(fmtStr);
+  if (dimStr && dimStr[0] != '\0') desc.dimension = parseTextureViewDimension(dimStr);
+  desc.baseMipLevel = baseMip;
+  if (mipCount != 0xffffffffu) desc.mipLevelCount = mipCount;
+  desc.baseArrayLayer = baseLayer;
+  if (layerCount != 0xffffffffu) desc.arrayLayerCount = layerCount;
+  if (aspectCode == 1u) desc.aspect = WGPUTextureAspect_StencilOnly;
+  else if (aspectCode == 2u) desc.aspect = WGPUTextureAspect_DepthOnly;
+  else desc.aspect = WGPUTextureAspect_All;
+  if (usage != 0) {
+    desc.usage = static_cast<WGPUTextureUsage>(usage & ~WGPUTextureUsage_TransientAttachment);
+  }
   return toHandle(wgpuTextureCreateView(asHandle<WGPUTexture>(texHandle), &desc));
 }
 
@@ -875,39 +909,44 @@ ICICLE_API void icicle_wgpu_pipeline_layout_release(uint64_t pl) {
   if (pl) wgpuPipelineLayoutRelease(asHandle<WGPUPipelineLayout>(pl));
 }
 
-ICICLE_API uint64_t icicle_wgpu_device_create_bind_group(
-    uint64_t deviceHandle, const char* descJson) {
-  Json j;
-  if (!parseJson(descJson, j)) return 0;
-  std::string lbl = j.getStr("label");
-  std::vector<WGPUBindGroupEntry> entries;
-  if (auto* arr = j.get("entries"); arr && arr->isArray()) {
-    entries.reserve(arr->arr.size());
-    for (const auto& ej : arr->arr) {
-      WGPUBindGroupEntry e = WGPU_BIND_GROUP_ENTRY_INIT;
-      e.binding = ej.getU32("binding", 0);
-      uint64_t buf = ej.getU64("buffer", 0);
-      if (buf) {
-        e.buffer = asHandle<WGPUBuffer>(buf);
-        e.offset = ej.getU64("offset", 0);
-        if (ej.get("size") && !ej.get("size")->isNull()) {
-          e.size = ej.getU64("size", WGPU_WHOLE_SIZE);
-        } else {
-          e.size = WGPU_WHOLE_SIZE;
-        }
-      }
-      uint64_t sm = ej.getU64("sampler", 0);
-      if (sm) e.sampler = asHandle<WGPUSampler>(sm);
-      uint64_t tv = ej.getU64("textureView", 0);
-      if (tv) e.textureView = asHandle<WGPUTextureView>(tv);
-      entries.push_back(e);
-    }
-  }
+ICICLE_API uint64_t icicle_wgpu_device_create_bind_group_bin(
+    uint64_t deviceHandle,
+    uint64_t layoutHandle,
+    uint32_t entryCount,
+    const uint64_t* packed,
+    const char* label) {
   WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-  desc.label = sv(lbl);
-  desc.layout = asHandle<WGPUBindGroupLayout>(j.getU64("layout", 0));
-  desc.entryCount = entries.size();
-  desc.entries = entries.empty() ? nullptr : entries.data();
+  std::string lbl = label ? label : "";
+  if (!lbl.empty()) desc.label = sv(lbl);
+  desc.layout = asHandle<WGPUBindGroupLayout>(layoutHandle);
+
+  WGPUBindGroupEntry stackEntries[32];
+  std::vector<WGPUBindGroupEntry> heapEntries;
+  WGPUBindGroupEntry* entries = stackEntries;
+  if (entryCount > 32) {
+    heapEntries.resize(entryCount);
+    entries = heapEntries.data();
+  }
+  for (uint32_t i = 0; i < entryCount; ++i) {
+    WGPUBindGroupEntry e = WGPU_BIND_GROUP_ENTRY_INIT;
+    uint64_t meta = packed[i * 4 + 0];
+    uint32_t binding = static_cast<uint32_t>(meta & 0xffffffffull);
+    uint32_t kind = static_cast<uint32_t>(meta >> 32);
+    uint64_t handle = packed[i * 4 + 1];
+    e.binding = binding;
+    if (kind == 1u) {
+      e.buffer = asHandle<WGPUBuffer>(handle);
+      e.offset = packed[i * 4 + 2];
+      e.size = packed[i * 4 + 3];
+    } else if (kind == 2u) {
+      e.sampler = asHandle<WGPUSampler>(handle);
+    } else if (kind == 3u) {
+      e.textureView = asHandle<WGPUTextureView>(handle);
+    }
+    entries[i] = e;
+  }
+  desc.entryCount = entryCount;
+  desc.entries = entryCount > 0 ? entries : nullptr;
   return toHandle(wgpuDeviceCreateBindGroup(asHandle<WGPUDevice>(deviceHandle), &desc));
 }
 
@@ -1242,64 +1281,108 @@ ICICLE_API uint64_t icicle_wgpu_device_create_command_encoder(
   return toHandle(wgpuDeviceCreateCommandEncoder(asHandle<WGPUDevice>(deviceHandle), &desc));
 }
 
-ICICLE_API uint64_t icicle_wgpu_encoder_begin_render_pass(
-    uint64_t encHandle, const char* descJson) {
-  Json j;
-  if (!parseJson(descJson, j)) return 0;
-  std::string lbl = j.getStr("label");
-  WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-  desc.label = sv(lbl);
+static WGPULoadOp decodeLoadOpCode(uint32_t code) {
+  if (code == 1u) return WGPULoadOp_Clear;
+  if (code == 2u) return WGPULoadOp_Load;
+  return WGPULoadOp_Undefined;
+}
 
-  std::vector<WGPURenderPassColorAttachment> colors;
-  if (auto* ca = j.get("colorAttachments"); ca && ca->isArray()) {
-    colors.reserve(ca->arr.size());
-    for (const auto& c : ca->arr) {
-      WGPURenderPassColorAttachment att = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-      if (c.isObject()) {
-        att.view = asHandle<WGPUTextureView>(c.getU64("view", 0));
-        att.resolveTarget = asHandle<WGPUTextureView>(c.getU64("resolveTarget", 0));
-        if (auto* ds = c.get("depthSlice"); ds && ds->isNumber()) {
-          att.depthSlice = static_cast<uint32_t>(ds->num);
-        }
-        att.loadOp = parseLoadOp(c.getStr("loadOp", "load"));
-        att.storeOp = parseStoreOp(c.getStr("storeOp", "store"));
-        if (auto* cv = c.get("clearValue"); cv && cv->isArray() && cv->arr.size() >= 4) {
-          att.clearValue = {cv->arr[0].num, cv->arr[1].num, cv->arr[2].num, cv->arr[3].num};
-        }
-      }
-      colors.push_back(att);
-    }
-    desc.colorAttachmentCount = colors.size();
-    desc.colorAttachments = colors.data();
+static WGPUStoreOp decodeStoreOpCode(uint32_t code) {
+  if (code == 1u) return WGPUStoreOp_Store;
+  if (code == 2u) return WGPUStoreOp_Discard;
+  return WGPUStoreOp_Undefined;
+}
+
+ICICLE_API uint64_t icicle_wgpu_encoder_begin_render_pass_bin(
+    uint64_t encHandle, const uint8_t* buf, const char* label) {
+  auto readU32 = [buf](size_t off) -> uint32_t {
+    uint32_t v;
+    std::memcpy(&v, buf + off, sizeof(v));
+    return v;
+  };
+  auto readU64 = [buf](size_t off) -> uint64_t {
+    uint64_t v;
+    std::memcpy(&v, buf + off, sizeof(v));
+    return v;
+  };
+  auto readF32 = [buf](size_t off) -> float {
+    float v;
+    std::memcpy(&v, buf + off, sizeof(v));
+    return v;
+  };
+  auto readF64 = [buf](size_t off) -> double {
+    double v;
+    std::memcpy(&v, buf + off, sizeof(v));
+    return v;
+  };
+
+  WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+  std::string lbl = label ? label : "";
+  if (!lbl.empty()) desc.label = sv(lbl);
+
+  uint32_t colorCount = readU32(0);
+  uint32_t flags = readU32(4);
+  desc.occlusionQuerySet = asHandle<WGPUQuerySet>(readU64(8));
+
+  WGPUPassTimestampWrites ts = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+  if (flags & 2u) {
+    ts.querySet = asHandle<WGPUQuerySet>(readU64(16));
+    uint32_t b = readU32(24);
+    uint32_t e = readU32(28);
+    if (b != 0xffffffffu) ts.beginningOfPassWriteIndex = b;
+    if (e != 0xffffffffu) ts.endOfPassWriteIndex = e;
+    desc.timestampWrites = &ts;
   }
 
   WGPURenderPassDepthStencilAttachment depthAtt = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-  if (auto* d = j.get("depthStencilAttachment"); d && d->isObject()) {
-    depthAtt.view = asHandle<WGPUTextureView>(d->getU64("view", 0));
-    if (auto* lo = d->get("depthLoadOp"); lo && lo->isString()) depthAtt.depthLoadOp = parseLoadOp(lo->str);
-    if (auto* so = d->get("depthStoreOp"); so && so->isString()) depthAtt.depthStoreOp = parseStoreOp(so->str);
-    if (auto* cv = d->get("depthClearValue"); cv && cv->isNumber()) depthAtt.depthClearValue = static_cast<float>(cv->num);
-    depthAtt.depthReadOnly = d->getBool("depthReadOnly", false);
-    if (auto* slo = d->get("stencilLoadOp"); slo && slo->isString()) depthAtt.stencilLoadOp = parseLoadOp(slo->str);
-    if (auto* sso = d->get("stencilStoreOp"); sso && sso->isString()) depthAtt.stencilStoreOp = parseStoreOp(sso->str);
-    depthAtt.stencilClearValue = d->getU32("stencilClearValue", 0);
-    depthAtt.stencilReadOnly = d->getBool("stencilReadOnly", false);
+  if (flags & 1u) {
+    depthAtt.view = asHandle<WGPUTextureView>(readU64(32));
+    float dcv = readF32(40);
+    if (!std::isnan(dcv)) depthAtt.depthClearValue = dcv;
+    depthAtt.stencilClearValue = readU32(44);
+    uint32_t ops = readU32(48);
+    depthAtt.depthLoadOp = decodeLoadOpCode(ops & 0xffu);
+    depthAtt.depthStoreOp = decodeStoreOpCode((ops >> 8) & 0xffu);
+    depthAtt.stencilLoadOp = decodeLoadOpCode((ops >> 16) & 0xffu);
+    depthAtt.stencilStoreOp = decodeStoreOpCode((ops >> 24) & 0xffu);
+    uint32_t ro = readU32(52);
+    depthAtt.depthReadOnly = (ro & 1u) != 0;
+    depthAtt.stencilReadOnly = (ro & 2u) != 0;
     desc.depthStencilAttachment = &depthAtt;
   }
 
-  desc.occlusionQuerySet = asHandle<WGPUQuerySet>(j.getU64("occlusionQuerySet", 0));
-
-  WGPUPassTimestampWrites ts = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-  if (auto* tj = j.get("timestampWrites"); tj && tj->isObject()) {
-    ts.querySet = asHandle<WGPUQuerySet>(tj->getU64("querySet", 0));
-    if (auto* b = tj->get("beginningOfPassWriteIndex"); b && b->isNumber()) {
-      ts.beginningOfPassWriteIndex = static_cast<uint32_t>(b->num);
-    }
-    if (auto* e = tj->get("endOfPassWriteIndex"); e && e->isNumber()) {
-      ts.endOfPassWriteIndex = static_cast<uint32_t>(e->num);
-    }
-    desc.timestampWrites = &ts;
+  WGPURenderPassColorAttachment stackColors[8];
+  std::vector<WGPURenderPassColorAttachment> heapColors;
+  WGPURenderPassColorAttachment* colors = stackColors;
+  if (colorCount > 8) {
+    heapColors.resize(colorCount);
+    colors = heapColors.data();
   }
+  for (uint32_t i = 0; i < colorCount; ++i) {
+    size_t base = 64u + static_cast<size_t>(i) * 64u;
+    WGPURenderPassColorAttachment att = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    uint64_t viewH = readU64(base + 0);
+    if (viewH != 0) {
+      att.view = asHandle<WGPUTextureView>(viewH);
+      att.resolveTarget = asHandle<WGPUTextureView>(readU64(base + 8));
+      uint32_t depthSlice = readU32(base + 16);
+      if (depthSlice != 0xffffffffu) att.depthSlice = depthSlice;
+      uint32_t packedOps = readU32(base + 20);
+      att.loadOp = decodeLoadOpCode(packedOps & 0xffu);
+      att.storeOp = decodeStoreOpCode((packedOps >> 8) & 0xffu);
+      if (packedOps & (1u << 16)) {
+        att.clearValue = {
+            readF64(base + 24),
+            readF64(base + 32),
+            readF64(base + 40),
+            readF64(base + 48),
+        };
+      }
+    }
+    colors[i] = att;
+  }
+  desc.colorAttachmentCount = colorCount;
+  desc.colorAttachments = colorCount > 0 ? colors : nullptr;
 
   return toHandle(wgpuCommandEncoderBeginRenderPass(asHandle<WGPUCommandEncoder>(encHandle), &desc));
 }
