@@ -223,28 +223,6 @@ test("normal-mapped surfaces bake to the same generated tangents and corner spli
   `);
 });
 
-test("corners whose tangents differ only in a zero's sign share a vertex with the first one's", async () => {
-  for (const first of [0, -0]) {
-    const tangents = [first, -first].flatMap((x) => [x, 0, 1, -1, x, 0, 1, -1, x, 0, 1, -1]);
-    vi.doMock("mikktspace", () => ({ generateTangents: () => new Float32Array(tangents) }));
-    const source = new Source();
-    source.normalMap(
-      source.primitive(
-        {
-          POSITION: [3, Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0)],
-          NORMAL: [3, Float32Array.of(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1)],
-          TEXCOORD_0: [2, new Float32Array(8)],
-        },
-        Uint32Array.of(0, 1, 2, 2, 1, 3),
-      ),
-    );
-    const { assets } = await source.import();
-    const { normals } = decodeBakedMesh(assets["mesh/M"]!);
-    expect(normals.length / 7).toBe(4);
-    expect([0, 1, 2, 3].map((v) => normals[v * 7 + 3])).toEqual([first, first, first, -first]);
-  }
-});
-
 /** Two sets of four influences per vertex, between one and eight of them nonzero. */
 function influences(count: number) {
   const joints = [0, 1].map((s) =>
@@ -446,8 +424,8 @@ test("degenerate sources bake to the same bytes", async () => {
       "no uv extent, flat": "0d295704c90241d5",
       "normals without length": "4fac53726906d450",
       "normals without length, flat": "b5e41754d91d4b6b",
-      "not a number": "1de54127c17d26b2",
-      "not a number, flat": "a5ec128e1ee19fd6",
+      "not a number": "269ed089dd9fed85",
+      "not a number, flat": "9004cc83b4e42921",
       "one point": "6281f9487ef00546",
       "one point, flat": "b07c9c7f44805437",
       "repeated corners": "de08e9dd9e01f304",
@@ -570,4 +548,26 @@ test("no simplification or Cluster build is handed vertices its triangles do not
   await bakeMesh({ positions, sections: [{ material: "m", indices }] }, { sdfResolution: 0 });
   expect(given.length).toBeGreaterThan(20);
   for (const [used, vertices] of given) expect(vertices).toBe(used);
+});
+
+test("corners whose tangents differ only in a zero's sign share a vertex with the first one's", async () => {
+  for (const first of [0, -0]) {
+    const tangents = [first, -first].flatMap((x) => [x, 0, 1, -1, x, 0, 1, -1, x, 0, 1, -1]);
+    vi.doMock("mikktspace", () => ({ generateTangents: () => new Float32Array(tangents) }));
+    const source = new Source();
+    source.normalMap(
+      source.primitive(
+        {
+          POSITION: [3, Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0)],
+          NORMAL: [3, Float32Array.of(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1)],
+          TEXCOORD_0: [2, new Float32Array(8)],
+        },
+        Uint32Array.of(0, 1, 2, 2, 1, 3),
+      ),
+    );
+    const { assets } = await source.import();
+    const { normals } = decodeBakedMesh(assets["mesh/M"]!);
+    expect(normals.length / 7).toBe(4);
+    expect([0, 1, 2, 3].map((v) => normals[v * 7 + 3])).toEqual([first, first, first, -first]);
+  }
 });

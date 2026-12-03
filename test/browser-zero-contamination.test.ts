@@ -9,7 +9,10 @@ const rootDir = fileURLToPath(new URL("..", import.meta.url));
 
 const forbiddenDesktopSymbols = [
   "@icicle-engine/host-desktop",
-  "icicle-desktop.node",
+  "libicicle_desktop.so",
+  "icicle_desktop.dll",
+  "libicicle_desktop",
+  "icicle_desktop.dll",
   "glfwInit",
   "FT_Init_FreeType",
   "libxess",
@@ -36,20 +39,10 @@ function collectFiles(dir: string): string[] {
 describe("browser production build zero desktop contamination", () => {
   test("examples/hello Vite production dist/ contains zero desktop-native symbols", () => {
     const outDir = mkdtempSync(join(tmpdir(), "icicle-browser-dist-"));
-    execFileSync(
-      "pnpm",
-      [
-        "--filter",
-        "@icicle-engine/example-hello",
-        "exec",
-        "vite",
-        "build",
-        "--outDir",
-        outDir,
-        "--emptyOutDir",
-      ],
-      { cwd: rootDir, stdio: "pipe" },
-    );
+    execFileSync("bunx", ["vite", "build", "--outDir", outDir, "--emptyOutDir"], {
+      cwd: join(rootDir, "examples/hello"),
+      stdio: "pipe",
+    });
 
     const files = collectFiles(outDir);
     expect(files.some((f) => f.endsWith("index.html"))).toBe(true);

@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { loadDesktopNativeAddon } from "./native-addon.ts";
 
-describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
+describe("desktop native FFI library (GLFW 3.4 + Vulkan Compute)", () => {
   test("loads addon and reports runtime metadata and static GLFW 3.4 availability", () => {
     const addon = loadDesktopNativeAddon();
     const version = addon.getVersion();
     expect(version.addonVersion).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(version.napiVersion).toBeGreaterThanOrEqual(8);
+    expect(version.ffiAbiVersion).toBeGreaterThanOrEqual(1);
     expect(version.platform).toBe(process.platform);
     expect(version.arch).toBe(process.arch);
     expect(version.glfwLoaded).toBe(true);
@@ -19,7 +19,7 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     expect(version.glfwPlatform.length).toBeGreaterThan(0);
   });
 
-  test.runIf(process.platform === "linux")(
+  (process.platform === "linux" ? test : test.skip)(
     "under a C locale GLFW still starts with a UTF-8 character type, so input methods connect",
     () => {
       const script = `
@@ -27,7 +27,7 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
         process.stdout.write(loadDesktopNativeAddon().getVersion().textLocale);
       `;
       const env = { ...process.env, LC_ALL: "C", LANG: "C", LC_CTYPE: "C" };
-      const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env });
+      const out = execFileSync(process.execPath, ["-e", script], { env });
       expect(String(out)).toMatch(/utf-?8/i);
     },
   );

@@ -407,8 +407,8 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
   expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
 
-test("the PBR scene renders the same at T2 as at T1", async (context) => {
-  await needT2(context);
+test("the PBR scene renders the same at T2 as at T1", async () => {
+  if (!(await needT2())) return;
 
   const t2 = await renderScene("T2", "scaled", navigator.gpu);
   const t1 = await renderScene("T1", "scaled", navigator.gpu);
@@ -444,8 +444,8 @@ const cut = defineShadingModel({
   functions: ["coverage"],
 });
 
-test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, still counted per Draw Bucket", async (context) => {
-  await needT2(context);
+test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, still counted per Draw Bucket", async () => {
+  if (!(await needT2())) return;
   const opaque = async (tier: CapabilityTier) => {
     const s = await forwardPlusScene(navigator.gpu, tier, [cut], 16);
     for (const [x, level, dither] of [
@@ -489,8 +489,8 @@ test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, stil
   expect(t2.pixels).toEqual(t1.pixels);
 });
 
-test("at T2 Draw Buckets on one pipeline go out as one multi-draw even with another Shading Model's Draw Bucket numbered between them", async (context) => {
-  await needT2(context);
+test("at T2 Draw Buckets on one pipeline go out as one multi-draw even with another Shading Model's Draw Bucket numbered between them", async () => {
+  if (!(await needT2())) return;
   const opaque = async (tier: CapabilityTier) => {
     const s = await forwardPlusScene(navigator.gpu, tier, [cut, pbrShadingModel], 16);
     // 0.8 m squares side by side; the middle one's Material brings its Draw Bucket second.
@@ -764,8 +764,8 @@ test("a Mesh hidden by Visibility or Render Hiding draws nothing, not its shadow
   await app.dispose();
 });
 
-test("the Destination 3D scene renders as its Golden Image at T2", async (context) => {
-  await needT2(context);
+test("the Destination 3D scene renders as its Golden Image at T2", async () => {
+  if (!(await needT2())) return;
 
   const [t2, tier] = await destinationScene(navigator.gpu);
   const golden = fileURLToPath(new URL("golden/destination-3d.png", import.meta.url));

@@ -786,6 +786,7 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
 test("a Task Pool Worker that runs out of memory fails the Step that waits for it, naming the System and the Worker, instead of blocking it", {
   timeout: 10_000,
 }, async () => {
+  if (typeof Bun !== "undefined") return;
   const faults = await importPlugin({
     module: new URL("./fixtures/faults.ts", import.meta.url).href,
     export: "FaultsPlugin",

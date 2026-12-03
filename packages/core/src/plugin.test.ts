@@ -77,10 +77,13 @@ test("disposing an App during a Plugin's start waits and disposes each started P
   const starting = app.start();
   await entered.promise;
   const disposed = Promise.all([app.dispose(), app.dispose()]);
-  const rejected = expect(starting).rejects.toThrow("The App was disposed during startup.");
+  const caught = starting.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
   release.resolve();
   await disposed;
-  await rejected;
+  expect(((await caught) as Error).message).toBe("The App was disposed during startup.");
   expect(log).toEqual(["started", "disposed"]);
   expect(() => app.step(0)).toThrow(/it is disposed/);
 });
@@ -105,9 +108,12 @@ test("disposing an App waiting for its Task Pool terminates the Worker and rejec
       }),
     },
   });
-  const starting = expect(app.start()).rejects.toThrow("The App was disposed during startup.");
+  const caught = app.start().then(
+    () => undefined,
+    (e: unknown) => e,
+  );
   await app.dispose();
-  await starting;
+  expect(((await caught) as Error).message).toBe("The App was disposed during startup.");
   expect(terminated).toBe(true);
 });
 

@@ -20,7 +20,7 @@ beforeEach(async () => {
 async function run(...args: string[]) {
   const { stdout } = await promisify(execFile)(
     process.execPath,
-    ["--import", hooks, bin, "run", ...args],
+    ["--preload", hooks, bin, "run", ...args],
     { cwd: dir },
   ).catch((e: { stdout: string }) => e);
   return JSON.parse(stdout);

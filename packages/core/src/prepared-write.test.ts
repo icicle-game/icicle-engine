@@ -461,7 +461,7 @@ test("a null in an array of Entities patched item by item is no Entity", async (
   });
 });
 
-test.each([true, -1.5, -1, 0.5, 2 ** 60, {}, [0]])(
+test.each([[true], [-1.5], [-1], [0.5], [2 ** 60], [{}], [[0]]])(
   "an Entity field of %j fails at its path",
   async (target) => {
     const { fail } = await connect();

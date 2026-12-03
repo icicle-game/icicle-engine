@@ -52,14 +52,13 @@ type ParentRequest =
 /** The thread that starts every Node Host's Task Pool Workers; a new one replaces it if it ends. */
 let parent: Optional<Worker>;
 /** How to fail each running Task Pool Worker, by its number across all Node Hosts. */
-const engineHooks = new URL("./engine-hooks.ts", import.meta.url).href;
 const failures = new Map<number, (message: string) => void>();
 let parented = 0;
 const startParent = () => {
   // Task Pool Workers import the Game's modules too, so they resolve @icicle-engine/* the same way;
   // the Workers task-parent starts inherit its execArgv.
   const started = new Worker(new URL("./task-parent.js", import.meta.url), {
-    execArgv: [...process.execArgv, "--import", engineHooks],
+    execArgv: [...process.execArgv],
   });
   started.on("message", ({ n, message }) => failures.get(n)?.(message));
   started.on("error", (e) => {

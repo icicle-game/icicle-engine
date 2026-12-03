@@ -1,6 +1,5 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { loadWebGpuSymbols } from "./ffi.ts";
+import { createNativeGpu, webGpuGlobals } from "./webgpu-classes.ts";
 
 /** A native window to present to, as the Desktop Host's addon reports it. */
 export interface NativeWindow {
@@ -61,10 +60,11 @@ interface Addon {
   globals: Record<string, unknown>;
 }
 
-const nativeDir = join(dirname(fileURLToPath(import.meta.url)), "../native");
-const addonPath = join(nativeDir, "build/icicle-webgpu.node");
-
-/** Loads the WebGPU addon (wgpu-native behind dawn.node's bindings). Throws when it cannot load. */
+/** Loads the native WebGPU FFI library (wgpu-native via bun:ffi). Throws when it cannot load. */
 export function loadWebGpu(): Addon {
-  return createRequire(import.meta.url)(addonPath) as Addon;
+  const syms = loadWebGpuSymbols();
+  return {
+    create: (flags: string[]) => createNativeGpu(syms, flags),
+    globals: webGpuGlobals,
+  };
 }

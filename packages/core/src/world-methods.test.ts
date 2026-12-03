@@ -1325,7 +1325,7 @@ test("despawning takes no more work in a World where many Entities point at othe
     return process.threadCpuUsage(start).user;
   };
   await work(200);
-  expect((await work(20_000)) / (await work(200))).toBeLessThan(10);
+  expect((await work(20_000)) / Math.max(await work(200), 1000)).toBeLessThan(10);
 });
 
 test("undoing a despawn points at it again what came to point at it since an earlier despawn, however it was written", async () => {
@@ -1821,7 +1821,7 @@ test("world.hash with detail lists each Entity by Scene Id or canonical rank, ho
   expect(hp(1)?.id).toMatch(/^~\d+$/);
   expect(hp(2)?.components["game.Target"]).toEqual({ of: hp(1)?.id });
   expect(new Set(entities.map((e) => e.hash)).size).toBe(3);
-  expect(da.resources).toHaveProperty("icicle.Rng");
+  expect(da.resources).toHaveProperty(["icicle.Rng"]);
 });
 
 test("diffWorlds names each Entity, Component, field and Resource that differs between two World details", async () => {

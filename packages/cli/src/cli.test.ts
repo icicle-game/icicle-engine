@@ -341,7 +341,11 @@ test("--executor <module>#<export> fails the build, naming the address and why, 
   expect(await failed(`${missing}#Executor`)).toEqual({
     code: 3,
     kind: "icicle.build_failed",
-    message: `executor/bad-address Cannot import the Executor "${pathToFileURL(missing).href}#Executor": Cannot find module '${pathToFileURL(missing).href}' imported from ${importer}. ${hint}`,
+    message: expect.stringMatching(
+      new RegExp(
+        `^executor/bad-address Cannot import the Executor "${pathToFileURL(missing).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}#Executor": Cannot find module '(?:file://)?${missing.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' imported from ${importer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}. ${hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      ),
+    ),
   });
   expect(await failed(`${executors}#Absent`)).toEqual({
     code: 3,

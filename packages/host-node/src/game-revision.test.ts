@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
 
@@ -103,7 +104,7 @@ test.each(["single", "parallel"])(
     await writeFile(main, script);
     const { stdout } = await promisify(execFile)(
       process.execPath,
-      ["--import", here("./engine-hooks.ts"), main, root, executor],
+      ["--preload", fileURLToPath(here("./engine-hooks.ts")), main, root, executor],
       { timeout: 60_000 },
     );
     expect(JSON.parse(stdout)).toEqual([

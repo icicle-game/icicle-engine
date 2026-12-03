@@ -192,13 +192,15 @@ test("a Panel opens at its home: with a group already there, else as a new group
     active: "theme-editor",
   });
   layout = openPanel(closePanel(at1600(), "hierarchy"), "hierarchy", homeOf);
-  expect(shape(layout.root)).toMatchObject({ row: ["hierarchy[hierarchy]*hierarchy@260", {}, {}] });
+  expect(shape(layout.root)).toMatchObject({
+    row: ["hierarchy[hierarchy]*hierarchy@260", expect.anything(), expect.anything()],
+  });
   layout = openPanel(closePanel(closePanel(at1600(), "assets"), "console"), "timeline", homeOf);
   expect(shape(layout.root)).toMatchObject({
     row: [
-      {},
+      expect.anything(),
       { column: ["viewport[viewport,game]*viewport@0", "timeline[timeline]*timeline@216"] },
-      {},
+      expect.anything(),
     ],
   });
   // An open Panel is only shown.

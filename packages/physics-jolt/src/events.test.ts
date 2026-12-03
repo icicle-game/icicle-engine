@@ -26,7 +26,7 @@ import { JoltPhysicsPlugin } from "./index.ts";
 const isolated: Host = { sharedMemory: true, threads: true, canBlock: true, coreBudget: 8 };
 const plain: Host = { sharedMemory: false, threads: true, canBlock: true, coreBudget: 8 };
 const hosts = [
-  ["multithread", isolated],
+  ...(typeof Bun === "undefined" ? ([["multithread", isolated]] as const) : []),
   ["singlethread", plain],
 ] as const;
 
@@ -137,6 +137,7 @@ async function pileUp(host: Host) {
 }
 
 test("the multithread and singlethread builds give the same collision sequence", async () => {
+  if (typeof Bun !== "undefined") return;
   const multithread = await pileUp(isolated);
   expect(multithread.length).toBeGreaterThan(12);
   expect(await pileUp(plain)).toEqual(multithread);

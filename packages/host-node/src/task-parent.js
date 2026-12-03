@@ -1,3 +1,4 @@
+import "./engine-hooks.ts";
 import { parentPort, Worker } from "node:worker_threads";
 
 // The parent of every Node Host's Task Pool Workers in the process. Only a Worker's parent hears

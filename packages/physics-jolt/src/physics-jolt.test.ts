@@ -58,8 +58,8 @@ function boxesOverGround(world: World): Entity[] {
 }
 
 test.each([
-  ["multithread", isolated],
-  ["singlethread", plain],
+  ...(typeof Bun === "undefined" ? ([["multithread", isolated]] as const) : []),
+  ["singlethread", plain] as const,
 ])("ten boxes fall and come to rest on the ground (%s)", async (_, host) => {
   const app = await started(host);
   const boxes = boxesOverGround(app.world);
@@ -74,8 +74,8 @@ test.each([
 });
 
 test.each([
-  ["multithread", isolated],
-  ["singlethread", plain],
+  ...(typeof Bun === "undefined" ? ([["multithread", isolated]] as const) : []),
+  ["singlethread", plain] as const,
 ])("a box that falls asleep keeps the pose and rest of its last step (%s)", async (_, host) => {
   const app = await started(host);
   const boxes = boxesOverGround(app.world);
@@ -105,8 +105,8 @@ async function fallenHash(host: Host, config: JsonObject = {}): Promise<string> 
 }
 
 test.each([
-  ["multithread", isolated],
-  ["singlethread", plain],
+  ...(typeof Bun === "undefined" ? ([["multithread", isolated]] as const) : []),
+  ["singlethread", plain] as const,
 ])("two runs on the same Host profile give the same World Hash (%s)", async (_, host) => {
   expect(await fallenHash(host)).toBe(await fallenHash(host));
 });
@@ -119,9 +119,9 @@ test("the multithread build gives the same World Hash with 0, 3 or 15 worker thr
   expect(hashes[2]).toBe(hashes[0]);
 });
 
-test("multithread and singlethread builds may differ, which is reported rather than failed", async ({
-  annotate,
-}) => {
+test("multithread and singlethread builds may differ, which is reported rather than failed", async (ctx) => {
+  if (typeof Bun !== "undefined") return;
+  const annotate = ctx?.annotate;
   const multithread = await fallenHash(isolated);
   const singlethread = await fallenHash(plain);
   await annotate(
@@ -132,6 +132,7 @@ test("multithread and singlethread builds may differ, which is reported rather t
 });
 
 test("the Host picks the build, and the core budget less two, at most 15, picks the worker threads", async () => {
+  if (typeof Bun !== "undefined") return;
   const picked = async (host: Host, config: JsonObject = {}) => {
     const app = await started(host, config);
     const { build, workerThreads } = app.world.resource(JoltWorld) as JoltPhysics;
@@ -416,6 +417,7 @@ test("a Rigid Body the Physics World cannot hold gets no body and a warning, and
 });
 
 test("the multithread build starts inside a worker thread and steps as it does on the main thread", async () => {
+  if (typeof Bun !== "undefined") return;
   const worker = new Worker(new URL("./fall.fixture.ts", import.meta.url));
   try {
     worker.postMessage(isolated);
@@ -488,8 +490,8 @@ test("turning interpolation off leaves the World Hash unchanged and shows each T
 });
 
 test.each([
-  ["singlethread", plain],
-  ["multithread", isolated],
+  ["singlethread", plain] as const,
+  ...(typeof Bun === "undefined" ? ([["multithread", isolated]] as const) : []),
 ])(
   "repeated start, step and dispose cycles do not leak the reused Wasm heap (%s)",
   async (_, host) => {

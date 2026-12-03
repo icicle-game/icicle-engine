@@ -366,7 +366,7 @@ async function localPort(taken: boolean): Promise<number> {
 test.each([
   ["Editor's making", /no Editor today/, ["game"]],
   ["Editor App's start", /no Editor today/, ["game"]],
-  ["port", /EADDRINUSE/, ["game", "studio"]],
+  ["port", /EADDRINUSE|in use/, ["game", "studio"]],
   ["Endpoint File", /ENOTDIR|EEXIST/, ["studio"]],
 ])(
   "serve that fails at the %s disposes the Apps it had started and frees its port",

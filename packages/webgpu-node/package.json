@@ -7,9 +7,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build:native": "node scripts/build-native.ts"
+    "build:native": "bun scripts/build-native.ts"
   },
   "devDependencies": {
+    "@types/bun": "catalog:",
     "@types/node": "catalog:",
     "@webgpu/types": "catalog:"
   }

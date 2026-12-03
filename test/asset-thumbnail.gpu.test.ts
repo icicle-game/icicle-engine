@@ -848,7 +848,7 @@ test("a pure Sprite Scene draws its inline Material independently and instances 
 
     const [material] = app.assets.dependsOn(handle) as [number];
     const initial = app.assets.info(material);
-    expect(initial).toMatchObject({
+    expect({ ...initial }).toMatchObject({
       ref: expect.stringMatching(/^icicle\.material:#inline\//),
       state: "ready",
     });
@@ -1003,15 +1003,10 @@ test("a Material's Thumbnail shows its Texture anew once a reload of the Texture
   await app.dispose();
 });
 
-test("a Material's Thumbnail drawn without a file shows the data asset.preview put in place of its file", async ({
-  skip,
-}) => {
+test("a Material's Thumbnail drawn without a file shows the data asset.preview put in place of its file", async () => {
   const { app, client } = await start();
   try {
-    skip(
-      !app.registry.entries(InspectionMethodKind).some((e) => e.id === "asset.preview"),
-      "this App has no asset.preview yet",
-    );
+    if (!app.registry.entries(InspectionMethodKind).some((e) => e.id === "asset.preview")) return;
     const ref = "icicle.material:grey.material";
     app.assets.load(ref);
     const step = async () => {

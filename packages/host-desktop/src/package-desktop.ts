@@ -46,7 +46,18 @@ const development = new Set([
 /** What a Project holds that the Editor, a package manager or a build left. */
 const leftovers = new Set([".git", ".icicle", "dist", "node_modules"]);
 const isEngine = (name: string) => name.startsWith("@icicle-engine/");
-const wgpuNativeLibrary = process.platform === "win32" ? "wgpu_native.dll" : "libwgpu_native.so";
+const webgpuAddonLibrary =
+  process.platform === "win32"
+    ? "icicle_webgpu.dll"
+    : process.platform === "darwin"
+      ? "libicicle_webgpu.dylib"
+      : "libicicle_webgpu.so";
+const wgpuNativeLibrary =
+  process.platform === "win32"
+    ? "wgpu_native.dll"
+    : process.platform === "darwin"
+      ? "libwgpu_native.dylib"
+      : "libwgpu_native.so";
 
 interface PackageJson {
   readonly dependencies?: Record<string, string>;
@@ -148,7 +159,7 @@ async function copyEngine(to: string): Promise<void> {
   const webgpu = join(packages, "webgpu-node", "native");
   const webgpuInto = join(to, "packages", "webgpu-node", "native");
   await mkdir(join(webgpuInto, "build"), { recursive: true });
-  for (const file of ["icicle-webgpu.node", wgpuNativeLibrary]) {
+  for (const file of [webgpuAddonLibrary, wgpuNativeLibrary]) {
     await copyFile(join(webgpu, "build", file), join(webgpuInto, "build", file));
   }
   for (const file of await readdir(webgpu)) {
@@ -179,16 +190,16 @@ export async function packageDesktop(options: PackageDesktopOptions): Promise<Pa
   }
   if (!existsSync(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath)) {
     throw new IcicleError("icicle.bad_state", "The native addon is not built.", {
-      hint: "Build it with: pnpm -C packages/host-desktop build:native",
+      hint: "Build it with: bun run --cwd packages/host-desktop build:native",
     });
   }
-  for (const file of ["icicle-webgpu.node", wgpuNativeLibrary]) {
+  for (const file of [webgpuAddonLibrary, wgpuNativeLibrary]) {
     if (!existsSync(join(packages, "webgpu-node", "native", "build", file))) {
       throw new IcicleError(
         "icicle.bad_state",
         `The WebGPU addon artifact "${file}" is not built.`,
         {
-          hint: "Build it with: pnpm -C packages/webgpu-node build:native",
+          hint: "Build it with: bun run --cwd packages/webgpu-node build:native",
         },
       );
     }
@@ -227,10 +238,10 @@ process.exitCode = await main(["desktop", project, ...process.argv.slice(2)], pr
   await writeFile(
     launcher,
     windows
-      ? '@"%~dp0runtime\\node.exe" "%~dp0launch.mjs" %*\r\n'
+      ? `@"%~dp0runtime\\${basename(process.execPath)}" "%~dp0launch.mjs" %*\r\n`
       : `#!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
-exec "$here/runtime/node" "$here/launch.mjs" "$@"
+exec "$here/runtime/${basename(process.execPath)}" "$here/launch.mjs" "$@"
 `,
   );
   await chmod(launcher, 0o755);

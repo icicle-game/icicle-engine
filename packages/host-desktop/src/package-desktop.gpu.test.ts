@@ -39,22 +39,33 @@ test("a packaged Project renders, without the repository, an installed Node or t
   });
   expect(await readdir(join(outputDir, "project"))).not.toContain(".icicle");
   expect(await readdir(join(outputDir, "project"))).not.toContain("dist");
-  expect(await readdir(join(outputDir, "project", "node_modules"))).toEqual(["core", "pad"]);
+  expect((await readdir(join(outputDir, "project", "node_modules"))).sort()).toEqual([
+    "core",
+    "pad",
+  ]);
   const version = (from: string) =>
     createRequire(join(outputDir, "project", from))("core/package.json").version;
   expect(version("src/game.ts")).toBe("1.0.0");
   expect(version("node_modules/pad/package.json")).toBe("2.0.0");
   const webgpuNative = join(outputDir, "engine", "packages", "webgpu-node", "native");
   expect((await readdir(webgpuNative)).filter((f) => f.startsWith("LICENSE")).sort()).toEqual([
-    "LICENSE.dawn",
-    "LICENSE.node-addon-api",
-    "LICENSE.webgpu-idl",
     "LICENSE.wgpu-native-APACHE",
     "LICENSE.wgpu-native-MIT",
   ]);
-  const expectedLib = process.platform === "win32" ? "wgpu_native.dll" : "libwgpu_native.so";
+  const expectedAddon =
+    process.platform === "win32"
+      ? "icicle_webgpu.dll"
+      : process.platform === "darwin"
+        ? "libicicle_webgpu.dylib"
+        : "libicicle_webgpu.so";
+  const expectedLib =
+    process.platform === "win32"
+      ? "wgpu_native.dll"
+      : process.platform === "darwin"
+        ? "libwgpu_native.dylib"
+        : "libwgpu_native.so";
   expect((await readdir(join(webgpuNative, "build"))).sort()).toEqual(
-    ["icicle-webgpu.node", expectedLib].sort(),
+    [expectedAddon, expectedLib].sort(),
   );
 
   const moved = join(dir, "elsewhere");

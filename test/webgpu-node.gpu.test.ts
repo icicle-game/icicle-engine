@@ -93,10 +93,15 @@ describe("webgpu-node bindings", () => {
     );
     const encoder = device.createCommandEncoder();
     device.queue.submit([encoder.finish()]);
-    const maps = buffers.map((b) => b.mapAsync(GPUMapMode.READ));
+    const maps = buffers.map((b) =>
+      b.mapAsync(GPUMapMode.READ).then(
+        () => undefined,
+        (e: unknown) => e,
+      ),
+    );
     device.destroy();
     for (const p of maps) {
-      await expect(p).rejects.toMatchObject({ name: "AbortError" });
+      expect(await p).toMatchObject({ name: "AbortError" });
     }
     await expect(device.queue.onSubmittedWorkDone()).resolves.toBeUndefined();
     const lost = await device.lost;

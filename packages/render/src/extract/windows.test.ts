@@ -113,10 +113,10 @@ test("a camera with a Window other than main, or a Window that does not exist, i
     path: "camera",
   });
   for (const call of [
-    client.call("render.set_view_override", { window: "c", override: pose }),
-    client.call("render.set_view_mode", { window: "c", mode: "depth" }),
+    () => client.call("render.set_view_override", { window: "c", override: pose }),
+    () => client.call("render.set_view_mode", { window: "c", mode: "depth" }),
   ]) {
-    await expect(call).rejects.toMatchObject({
+    await expect(call()).rejects.toMatchObject({
       kind: "icicle.unknown_name",
       path: "window",
       candidates: ["b"],

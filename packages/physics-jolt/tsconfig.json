@@ -1,6 +1,17 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": ".tsbuild", "types": ["node"] },
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "types": ["bun", "node"]
+  },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../physics" }]
+  "references": [
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../physics"
+    }
+  ]
 }

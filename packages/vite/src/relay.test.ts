@@ -421,7 +421,7 @@ test("a page moves a file under the Project root through the Relay, which remove
     error: '"assets/chars/a.png" already exists.',
   });
   expect(await move("assets/models/b.png", "assets/b.png")).toEqual({ id: 3 });
-  expect(await readdir(join(root, "assets"))).toEqual(["b.png", "chars"]);
+  expect((await readdir(join(root, "assets"))).sort()).toEqual(["b.png", "chars"]);
 });
 
 test("a move from or to outside the Project root is refused and moves nothing", async () => {

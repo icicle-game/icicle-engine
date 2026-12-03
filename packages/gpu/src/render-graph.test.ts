@@ -666,17 +666,19 @@ test("tryPublished finds what an earlier feature of the View, or of the frame, p
   expect(tried([inFrame])).toMatchObject({ type: "texture" });
 });
 
-test.each<[string, RenderFeature[], string[]?]>([
-  ["no feature publishes", []],
+test.each<[string, RenderFeature[], (string[] | undefined)?]>([
+  ["no feature publishes", [], undefined],
   ["only a disabled feature publishes", [publisher], ["icicle.prepass"]],
   ["only a later, disabled feature publishes", [readsHere, publisher], ["icicle.prepass"]],
   [
     "only a feature outside the View's Render Path publishes",
     [readsHere, { ...publisher, id: "acme.unlisted" }],
+    undefined,
   ],
   [
     "an enabled feature ran without publishing",
     [drawing("icicle.prepass", { publishes: ["icicle.sceneDepth"] })],
+    undefined,
   ],
 ])("tryPublished finds nothing where %s", (_, features, disable) => {
   expect(tried(features, disable ? { disable } : {})).toBeUndefined();

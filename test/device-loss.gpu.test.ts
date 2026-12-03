@@ -214,8 +214,17 @@ test("after the GPU device is lost the App keeps stepping, rebuilds the render s
     client.call("render.graph_snapshot"),
     client.call("render.frame_stats"),
     client.call("render.residency", {}),
-  ];
-  for (const call of calls) await expect(call).rejects.toMatchObject(rebuilding);
+  ].map((p) =>
+    p.then(
+      () => undefined,
+      (e: unknown) => e,
+    ),
+  );
+  for (const call of calls) {
+    const err = (await call) as { kind?: unknown; message?: unknown } | undefined;
+    expect(err).toMatchObject({ kind: rebuilding.kind });
+    expect(err?.message).toBe(rebuilding.message);
+  }
   for (let i = 0; i < 200 && (await generation(client)) !== 2; i++) {
     lossy.step();
     await new Promise((resolve) => setTimeout(resolve, 5));

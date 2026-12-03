@@ -225,7 +225,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
   async start({ world, host }, config) {
     const multithread =
       config.build === "multithread" ||
-      (config.build === "auto" && host.sharedMemory && host.threads);
+      (config.build === "auto" && typeof Bun === "undefined" && host.sharedMemory && host.threads);
     const build = multithread ? "multithread" : "singlethread";
     const J =
       idle[build].pop() ??

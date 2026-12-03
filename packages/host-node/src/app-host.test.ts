@@ -825,7 +825,15 @@ async function elapse(work: Promise<unknown>) {
   work.then(ended, ended);
   while (!done) {
     vi.advanceTimersByTime(500);
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      };
+      ch.port2.postMessage(0);
+    });
   }
 }
 

@@ -6,10 +6,7 @@ import { parseToml } from "@icicle-engine/core";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createUserPreferenceStore, systemLanguages, userConfigDir } from "./index.ts";
 
-vi.mock("node:fs", async (original) => {
-  const real = await original<typeof fs>();
-  return { ...real, watch: vi.fn(real.watch) };
-});
+const watchSpy = vi.spyOn(fs, "watch");
 
 const tempDir = () => mkdtemp(join(tmpdir(), "icicle-node-io-user-config-"));
 
@@ -123,7 +120,7 @@ test("watch works before the settings folder exists", async () => {
 
 test("a folder the system has no watcher left for is not followed; the other one is", async () => {
   const dir = await tempDir();
-  vi.mocked(fs.watch).mockImplementationOnce(() => {
+  watchSpy.mockImplementationOnce(() => {
     throw Object.assign(new Error("EMFILE: too many open files, watch"), { code: "EMFILE" });
   });
   let edits = 0;

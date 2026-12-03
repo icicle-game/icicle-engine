@@ -3,7 +3,7 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": ".tsbuild",
-    "types": ["node", "@webgpu/types"]
+    "types": ["bun", "node", "@webgpu/types"]
   },
   "include": ["src"]
 }

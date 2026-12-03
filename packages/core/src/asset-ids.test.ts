@@ -210,7 +210,7 @@ test("the Asset Kind and the Importer never see the id line, and every other lin
     title: "a",
   });
   await write("a.note", `id = "${X}"\ntitle = \n`);
-  expect(await fail("asset.read", { path: X })).toMatchObject({ message: /line 2/ });
+  expect((await fail("asset.read", { path: X })).message).toMatch(/line 2/);
 });
 
 test("an import is the same with an Import Settings file of only an id as without one", async () => {

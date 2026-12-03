@@ -175,10 +175,9 @@ test("asset.move fails, changing no file, when replacing a file's references wou
     "m.mat": 'a = "game.text:a.vrm"\nb = """\nsee "game.text:a.vrm"\n"""\n',
   });
   const before = await snapshot();
-  expect(await fail("asset.move", { from: "a.vrm", to: "b.vrm" })).toMatchObject({
-    kind: "icicle.bad_state",
-    message: /m\.mat.*would change other values/,
-  });
+  const moveErr = await fail("asset.move", { from: "a.vrm", to: "b.vrm" });
+  expect(moveErr.kind).toBe("icicle.bad_state");
+  expect(moveErr.message).toMatch(/m\.mat.*would change other values/);
   expect(await snapshot()).toEqual(before);
 });
 
@@ -435,7 +434,8 @@ test("asset.move writes the rewritten files, the moved ones included, before it 
     },
   );
   const error = await fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" });
-  expect(error).toMatchObject({ kind: "icicle.bad_state", message: /part way: disk full/ });
+  expect(error.kind).toBe("icicle.bad_state");
+  expect(error.message).toMatch(/part way: disk full/);
   const done = ((error as IcicleError).details as { done: object[] }).done;
   expect(done).toContainEqual({ write: "materials/m.mat" });
   expect(done.some((d) => "move" in d)).toBe(false);
@@ -472,9 +472,9 @@ test("asset.move changes nothing when the file cannot get an id", async () => {
     { ...source, write: () => Promise.reject(new Error("disk full")) },
   );
   const before = await snapshot();
-  expect(await fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" })).toMatchObject(
-    { kind: "icicle.bad_state", message: /disk full/ },
-  );
+  const idErr = await fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" });
+  expect(idErr.kind).toBe("icicle.bad_state");
+  expect(idErr.message).toMatch(/disk full/);
   expect(await snapshot()).toEqual(before);
 });
 
@@ -490,14 +490,17 @@ test("asset.move fails, changing no file, when a file that may hold references c
     },
   );
   expect(
-    await first.fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" }),
-  ).toMatchObject({ message: /EACCES/ });
+    (await first.fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" })).message,
+  ).toMatch(/EACCES/);
   expect(await first.read("models/hero.vrm")).toBe("hero");
 
   const second = await connect({ ...heroFiles, "scenes/bad.scene": "entities = [" });
   const before = await second.snapshot();
-  expect(
-    await second.fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" }),
-  ).toMatchObject({ kind: "icicle.bad_state", message: /scenes\/bad\.scene/ });
+  const badSceneErr = await second.fail("asset.move", {
+    from: "models/hero.vrm",
+    to: "chars/hero.vrm",
+  });
+  expect(badSceneErr.kind).toBe("icicle.bad_state");
+  expect(badSceneErr.message).toMatch(/scenes\/bad\.scene/);
   expect(await second.snapshot()).toEqual(before);
 });

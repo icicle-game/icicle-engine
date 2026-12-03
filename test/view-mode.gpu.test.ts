@@ -60,8 +60,8 @@ for (const tier of ["T0", "T1"] as const) {
   });
 }
 
-test("Wireframe and Lit Wireframe draw every opaque triangle's edges at T2, in no more multi-draws than the prepass", async (context) => {
-  await needT2(context);
+test("Wireframe and Lit Wireframe draw every opaque triangle's edges at T2, in no more multi-draws than the prepass", async () => {
+  if (!(await needT2())) return;
   const scene = await wireframes(navigator.gpu, "T2");
   // The last screenshot left the View in Lit Wireframe.
   scene.app.step(1 / 60);

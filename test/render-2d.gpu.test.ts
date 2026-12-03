@@ -234,8 +234,8 @@ test("Sprites of two Shading Models interleaved in draw order each shade by thei
   expect(draws).toBe(4);
 });
 
-test("at T2 the transparent 2D pass keeps draw order over Draw Buckets that share a pipeline, the same as at T1", async (context) => {
-  await needT2(context);
+test("at T2 the transparent 2D pass keeps draw order over Draw Buckets that share a pipeline, the same as at T1", async () => {
+  if (!(await needT2())) return;
 
   const t2 = await render2d("T2", interleavedScene, [mono], navigator.gpu);
   const t1 = await render2d("T1", interleavedScene, [mono], navigator.gpu);

@@ -53,20 +53,8 @@ if(NOT _glfw_x11_src MATCHES "icicle: drop XIM-filtered key presses")
   file(WRITE "${_glfw_x11_window}" "${_glfw_x11_patched}")
 endif()
 
-if(NOT DEFINED NODE_INCLUDE_DIR OR "${NODE_INCLUDE_DIR}" STREQUAL "")
-  execute_process(
-    COMMAND node -p "require('path').resolve(process.execPath, '../../include/node')"
-    OUTPUT_VARIABLE NODE_INCLUDE_DIR
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE NODE_INC_RES
-  )
-  if(NOT NODE_INC_RES EQUAL 0)
-    message(FATAL_ERROR "Failed to locate Node.js N-API headers; pass -DNODE_INCLUDE_DIR=<path>.")
-  endif()
-endif()
-
 set(ICICLE_DESKTOP_SOURCES
-  src/addon.cpp
+  src/ffi_api.cpp
   src/window_glfw.cpp
   src/vulkan_probe.cpp
   src/vulkan_compute_upscaler.cpp
@@ -85,21 +73,20 @@ endif()
 add_library(icicle_desktop SHARED ${ICICLE_DESKTOP_SOURCES})
 
 target_include_directories(icicle_desktop PRIVATE
-  "${NODE_INCLUDE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
 target_compile_definitions(icicle_desktop PRIVATE
-  NAPI_VERSION=9
   VK_NO_PROTOTYPES
 )
 
 set_target_properties(icicle_desktop PROPERTIES
-  OUTPUT_NAME "icicle-desktop"
-  PREFIX ""
-  SUFFIX ".node"
+  OUTPUT_NAME "icicle_desktop"
   POSITION_INDEPENDENT_CODE ON
 )
+if(WIN32)
+  set_target_properties(icicle_desktop PROPERTIES PREFIX "")
+endif()
 
 if(MSVC)
   target_compile_options(icicle_desktop PRIVATE /W4 /EHsc)
@@ -113,7 +100,6 @@ if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)
   target_link_libraries(icicle_desktop PRIVATE dl ${X11_LIBRARIES})
 elseif(APPLE)
-  target_link_options(icicle_desktop PRIVATE "-undefined" "dynamic_lookup")
   target_link_libraries(icicle_desktop PRIVATE
     "-framework Metal"
     "-framework MetalFX"
@@ -125,8 +111,4 @@ elseif(WIN32)
     target_link_options(icicle_desktop PRIVATE -static -static-libgcc -static-libstdc++)
   endif()
   target_link_libraries(icicle_desktop PRIVATE d3d12 dxgi)
-  if(NOT DEFINED NODE_LIB_PATH OR "${NODE_LIB_PATH}" STREQUAL "")
-    message(FATAL_ERROR "NODE_LIB_PATH must be set on Windows to link against node.lib.")
-  endif()
-  target_link_libraries(icicle_desktop PRIVATE "${NODE_LIB_PATH}")
 endif()

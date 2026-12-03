@@ -1,5 +1,5 @@
+import { CString, dlopen, FFIType, type Pointer, ptr, suffix } from "bun:ffi";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -15,7 +15,7 @@ import {
 
 export interface NativeAddonVersion {
   readonly addonVersion: string;
-  readonly napiVersion: number;
+  readonly ffiAbiVersion: number;
   readonly platform: string;
   readonly arch: string;
   readonly glfwLoaded: boolean;
@@ -252,15 +252,52 @@ export interface DesktopNativeAddon {
   destroyUpscalerContext(contextId: number): boolean;
 }
 
-const require = createRequire(import.meta.url);
+const libFileName =
+  process.platform === "win32" ? `icicle_desktop.${suffix}` : `libicicle_desktop.${suffix}`;
 
 export const defaultNativeAddonPath: string = resolve(
-  fileURLToPath(new URL("../native/build/icicle-desktop.node", import.meta.url)),
+  fileURLToPath(new URL(`../native/build/${libFileName}`, import.meta.url)),
 );
+
+const encoder = new TextEncoder();
+const cstr = (s: string): Uint8Array => encoder.encode(`${s}\0`);
+const readCString = (p: Pointer | bigint | null): string =>
+  p ? new CString(Number(p) as Pointer).toString() : "";
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function assertNonNegativeUint32(val: unknown, name: string): number {
+  if (val === undefined) return 0;
+  if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > 0xffffffff) {
+    throw new RangeError(`${name} must be a non-negative 32-bit integer`);
+  }
+  return Math.trunc(val);
+}
+
+function assertNonNegativeHandle(val: unknown, name: string): bigint {
+  if (typeof val !== "number") {
+    throw new TypeError(`${name} must be a number`);
+  }
+  if (!Number.isFinite(val) || !Number.isInteger(val) || val < 0) {
+    throw new RangeError(`${name} must be a non-negative integer`);
+  }
+  return BigInt(val);
+}
+
+function parseHexU64(s: Optional<string>): bigint {
+  if (!s) return 0n;
+  try {
+    return BigInt(s);
+  } catch {
+    return 0n;
+  }
+}
 
 const loadedAddons = new Map<string, DesktopNativeAddon>();
 
-/** Loads the compiled N-API addon, `ICICLE_DESKTOP_ADDON` if set, caching per path. */
+/** Loads the compiled desktop FFI shared library (`ICICLE_DESKTOP_ADDON` if set), caching per path. */
 export function loadDesktopNativeAddon(): DesktopNativeAddon {
   const addonPath = resolve(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath);
   const cached = loadedAddons.get(addonPath);
@@ -268,17 +305,349 @@ export function loadDesktopNativeAddon(): DesktopNativeAddon {
   if (!existsSync(addonPath)) {
     throw new IcicleError(
       "icicle.gpu",
-      `Desktop native addon not found at "${addonPath}". Run "node packages/host-desktop/scripts/build-native.ts" to build it.`,
+      `Desktop native library not found at "${addonPath}". Run "bun packages/host-desktop/scripts/build-native.ts" to build it.`,
     );
   }
   try {
-    const addon = require(addonPath) as DesktopNativeAddon;
+    const lib = dlopen(addonPath, {
+      icicle_desktop_set_env: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
+      icicle_desktop_last_error: { args: [], returns: FFIType.ptr },
+      icicle_desktop_last_reason: { args: [], returns: FFIType.ptr },
+      icicle_desktop_get_version: { args: [], returns: FFIType.ptr },
+      icicle_desktop_probe_vulkan: { args: [], returns: FFIType.ptr },
+      icicle_desktop_probe_upscalers: { args: [], returns: FFIType.ptr },
+      icicle_desktop_create_window: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i32],
+        returns: FFIType.ptr,
+      },
+      icicle_desktop_destroy_window: { args: [FFIType.ptr], returns: FFIType.i32 },
+      icicle_desktop_get_window_metrics: { args: [FFIType.ptr], returns: FFIType.ptr },
+      icicle_desktop_set_window_size: {
+        args: [FFIType.ptr, FFIType.i32, FFIType.i32],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_minimize_window: { args: [FFIType.ptr], returns: FFIType.i32 },
+      icicle_desktop_toggle_maximize_window: { args: [FFIType.ptr], returns: FFIType.i32 },
+      icicle_desktop_restore_window: { args: [FFIType.ptr], returns: FFIType.i32 },
+      icicle_desktop_set_window_fullscreen: {
+        args: [FFIType.ptr, FFIType.i32],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_get_window_state: { args: [FFIType.ptr], returns: FFIType.ptr },
+      icicle_desktop_start_window_drag: {
+        args: [FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_get_clipboard_text: { args: [FFIType.ptr], returns: FFIType.ptr },
+      icicle_desktop_set_clipboard_text: {
+        args: [FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_poll_events: { args: [], returns: FFIType.ptr },
+      icicle_desktop_set_ime_state: {
+        args: [
+          FFIType.ptr,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.i32,
+        ],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_set_cursor: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      icicle_desktop_set_pointer_lock: {
+        args: [FFIType.ptr, FFIType.i32],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_create_upscaler_context: {
+        args: [
+          FFIType.ptr,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.ptr,
+          FFIType.i32,
+          FFIType.i32,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u32,
+          FFIType.u64,
+          FFIType.u64,
+        ],
+        returns: FFIType.u64,
+      },
+      icicle_desktop_evaluate_upscaler: {
+        args: [
+          FFIType.u64,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.u32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.i32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.f32,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+          FFIType.u64,
+        ],
+        returns: FFIType.i32,
+      },
+      icicle_desktop_destroy_upscaler_context: { args: [FFIType.u64], returns: FFIType.i32 },
+    });
+
+    const s = lib.symbols;
+    const lastError = () => readCString(s.icicle_desktop_last_error());
+    const lastReason = () => readCString(s.icicle_desktop_last_reason());
+    const upscalerEnvKeys = [
+      "ICICLE_FSR3_SO",
+      "ICICLE_FSR3_DLL",
+      "ICICLE_FSR3_SHA256",
+      "ICICLE_FSR4_SO",
+      "ICICLE_FSR4_DLL",
+      "ICICLE_FSR4_SHA256",
+      "ICICLE_XESS_DLL",
+      "ICICLE_DLSS_SO",
+      "ICICLE_DLSS_DLL",
+      "ICICLE_DIRECTSR_DLL",
+    ] as const;
+    const syncUpscalerEnv = () => {
+      for (const key of upscalerEnvKeys) {
+        const val = process.env[key];
+        const kBuf = cstr(key);
+        if (val === undefined) {
+          s.icicle_desktop_set_env(ptr(kBuf), null);
+        } else {
+          const vBuf = cstr(val);
+          s.icicle_desktop_set_env(ptr(kBuf), ptr(vBuf));
+        }
+      }
+    };
+
+    const addon: DesktopNativeAddon = {
+      getVersion() {
+        return JSON.parse(readCString(s.icicle_desktop_get_version())) as NativeAddonVersion;
+      },
+      probeVulkan() {
+        return JSON.parse(readCString(s.icicle_desktop_probe_vulkan())) as VulkanProbeResult;
+      },
+      probeUpscalers() {
+        syncUpscalerEnv();
+        return JSON.parse(readCString(s.icicle_desktop_probe_upscalers())) as UpscalerProbeReport;
+      },
+      createWindow(config) {
+        const idBuf = cstr(config?.id ?? "main");
+        const titleBuf = cstr(config?.title ?? "Icicle Desktop");
+        const p = s.icicle_desktop_create_window(
+          ptr(idBuf),
+          ptr(titleBuf),
+          config?.width ?? 1280,
+          config?.height ?? 720,
+          config?.decorated === false ? 0 : 1,
+          config?.hidden ? 1 : 0,
+        );
+        if (!p) throw new Error(lastError() || "createWindow failed");
+        return JSON.parse(readCString(p)) as NativeWindowInfo;
+      },
+      destroyWindow(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_destroy_window(ptr(idBuf)) !== 0;
+      },
+      getWindowMetrics(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        const p = s.icicle_desktop_get_window_metrics(ptr(idBuf));
+        if (!p) throw new Error(lastError() || "getWindowMetrics failed");
+        return JSON.parse(readCString(p)) as NativeWindowMetrics;
+      },
+      setWindowSize(windowId, width, height) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_set_window_size(ptr(idBuf), width | 0, height | 0) !== 0;
+      },
+      minimizeWindow(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_minimize_window(ptr(idBuf)) !== 0;
+      },
+      toggleMaximizeWindow(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_toggle_maximize_window(ptr(idBuf)) !== 0;
+      },
+      restoreWindow(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_restore_window(ptr(idBuf)) !== 0;
+      },
+      setWindowFullscreen(windowId, fullscreen) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_set_window_fullscreen(ptr(idBuf), fullscreen ? 1 : 0) !== 0;
+      },
+      getWindowState(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        const p = s.icicle_desktop_get_window_state(ptr(idBuf));
+        if (!p) throw new Error(lastError() || "getWindowState failed");
+        return JSON.parse(readCString(p)) as NativeWindowState;
+      },
+      startWindowDrag(windowId, mode) {
+        const idBuf = cstr(windowId ?? "main");
+        const modeBuf = cstr(mode ?? "move");
+        return s.icicle_desktop_start_window_drag(ptr(idBuf), ptr(modeBuf)) !== 0;
+      },
+      getClipboardText(windowId) {
+        const idBuf = cstr(windowId ?? "main");
+        return readCString(s.icicle_desktop_get_clipboard_text(ptr(idBuf)));
+      },
+      setClipboardText(windowId, text) {
+        const idBuf = cstr(windowId ?? "main");
+        const textBuf = cstr(text ?? "");
+        return s.icicle_desktop_set_clipboard_text(ptr(idBuf), ptr(textBuf)) !== 0;
+      },
+      pollEvents() {
+        return JSON.parse(readCString(s.icicle_desktop_poll_events())) as NativePollResult;
+      },
+      setImeState(windowId, state) {
+        const idBuf = cstr(windowId ?? "main");
+        if (!state) {
+          return s.icicle_desktop_set_ime_state(ptr(idBuf), 0, 0, 0, 0, 0, 0) !== 0;
+        }
+        const [x = 0, y = 0, w = 0, h = 0] = state.rect ?? [];
+        const cursor = state.selection?.[1] ?? 0;
+        return (
+          s.icicle_desktop_set_ime_state(
+            ptr(idBuf),
+            1,
+            Math.trunc(x),
+            Math.trunc(y),
+            Math.trunc(w),
+            Math.trunc(h),
+            Math.trunc(cursor),
+          ) !== 0
+        );
+      },
+      setCursor(windowId, cursor) {
+        const idBuf = cstr(windowId ?? "main");
+        const curBuf = cstr(cursor ?? "default");
+        return s.icicle_desktop_set_cursor(ptr(idBuf), ptr(curBuf)) !== 0;
+      },
+      setPointerLock(windowId, locked) {
+        const idBuf = cstr(windowId ?? "main");
+        return s.icicle_desktop_set_pointer_lock(ptr(idBuf), locked ? 1 : 0) !== 0;
+      },
+      createUpscalerContext(config) {
+        if (!isPlainObject(config)) {
+          throw new TypeError("createUpscalerContext requires a config object");
+        }
+        const rw = assertNonNegativeUint32(config.renderWidth, "renderWidth");
+        const rh = assertNonNegativeUint32(config.renderHeight, "renderHeight");
+        const dw = assertNonNegativeUint32(config.displayWidth, "displayWidth");
+        const dh = assertNonNegativeUint32(config.displayHeight, "displayHeight");
+        const vk = config.vulkan;
+        if (vk !== undefined && vk !== null && !isPlainObject(vk)) {
+          throw new TypeError("vulkan handles must be an object");
+        }
+        const qfi = vk ? assertNonNegativeUint32(vk.queueFamilyIndex, "queueFamilyIndex") : 0;
+        const kindBuf = cstr(typeof config.kind === "string" ? config.kind : "");
+        const qualBuf = cstr(typeof config.quality === "string" ? config.quality : "quality");
+        syncUpscalerEnv();
+        const id = s.icicle_desktop_create_upscaler_context(
+          ptr(kindBuf),
+          rw,
+          rh,
+          dw,
+          dh,
+          ptr(qualBuf),
+          config.hdr === false ? 0 : 1,
+          config.depthInverted === false ? 0 : 1,
+          parseHexU64(vk?.instance),
+          parseHexU64(vk?.physicalDevice),
+          parseHexU64(vk?.device),
+          parseHexU64(vk?.queue),
+          qfi,
+          parseHexU64(vk?.getInstanceProcAddr),
+          parseHexU64(vk?.getDeviceProcAddr),
+        );
+        if (id === 0n) {
+          throw new Error(lastError() || "createUpscalerContext failed");
+        }
+        return Number(id);
+      },
+      evaluateUpscaler(contextId, params) {
+        if (!isPlainObject(params)) {
+          throw new TypeError("evaluateUpscaler requires (contextId, params)");
+        }
+        const id = assertNonNegativeHandle(contextId, "evaluateUpscaler contextId");
+        const rw = assertNonNegativeUint32(params.renderWidth, "renderWidth");
+        const rh = assertNonNegativeUint32(params.renderHeight, "renderHeight");
+        const dw = assertNonNegativeUint32(params.displayWidth, "displayWidth");
+        const dh = assertNonNegativeUint32(params.displayHeight, "displayHeight");
+        const vk = params.vulkan;
+        if (vk !== undefined && vk !== null && !isPlainObject(vk)) {
+          throw new TypeError("vulkan image handles must be an object");
+        }
+        const status = s.icicle_desktop_evaluate_upscaler(
+          id,
+          rw,
+          rh,
+          dw,
+          dh,
+          params.jitterX ?? 0,
+          params.jitterY ?? 0,
+          params.motionScaleX ?? 1,
+          params.motionScaleY ?? 1,
+          params.deltaTimeMs ?? 16.6667,
+          params.preExposure ?? 1,
+          params.exposureScale ?? 1,
+          params.resetHistory ? 1 : 0,
+          params.cameraNear ?? 0.1,
+          params.cameraFar ?? 1000,
+          params.cameraFovY ?? 0.785398,
+          params.sharpness ?? 0,
+          parseHexU64(vk?.colorImage),
+          parseHexU64(vk?.colorView),
+          parseHexU64(vk?.depthImage),
+          parseHexU64(vk?.depthView),
+          parseHexU64(vk?.motionImage),
+          parseHexU64(vk?.motionView),
+          parseHexU64(vk?.reactiveImage),
+          parseHexU64(vk?.reactiveView),
+          parseHexU64(vk?.outputImage),
+          parseHexU64(vk?.outputView),
+        );
+        return {
+          ok: status >= 0,
+          executed: status === 1,
+          reason: lastReason(),
+        };
+      },
+      destroyUpscalerContext(contextId) {
+        const id = assertNonNegativeHandle(contextId, "destroyUpscalerContext contextId");
+        return s.icicle_desktop_destroy_upscaler_context(id) !== 0;
+      },
+    };
+
     loadedAddons.set(addonPath, addon);
     return addon;
   } catch (e) {
     throw new IcicleError(
       "icicle.gpu",
-      `Desktop native addon failed to load from "${addonPath}": ${(e as Error).message}`,
+      `Desktop native library failed to load from "${addonPath}": ${(e as Error).message}`,
     );
   }
 }
