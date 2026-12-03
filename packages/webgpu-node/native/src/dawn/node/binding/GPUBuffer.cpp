@@ -102,18 +102,24 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
     auto alive = alive_;
     auto async = async_;
     auto device_state = device_state_;
-    auto shared_ctx = std::shared_ptr<AsyncContext<void>>(std::move(ctx));
-    auto settle = [shared_ctx, alive, device_state, this, offset = uint64_t{offset},
+    // Hold the AsyncContext in a movable slot so it is destroyed (calling AsyncRunner::End) as
+    // soon as settle runs, rather than waiting for V8 to GC a deferred setImmediate closure.
+    auto ctx_slot = std::make_shared<std::unique_ptr<AsyncContext<void>>>(std::move(ctx));
+    auto settle = [ctx_slot, alive, device_state, this, offset = uint64_t{offset},
                    rangeSize](wgpu::MapAsyncStatus status) {
+        auto local_ctx = std::move(*ctx_slot);
+        if (!local_ctx) {
+            return;
+        }
         // The promise may already have been rejected with an AbortError if there was an early
         // destroy() or early unmap().
-        if (shared_ctx->promise.GetState() != interop::PromiseState::Pending) {
-            assert(shared_ctx->promise.GetState() == interop::PromiseState::Rejected);
+        if (local_ctx->promise.GetState() != interop::PromiseState::Pending) {
+            assert(local_ctx->promise.GetState() == interop::PromiseState::Rejected);
             return;
         }
         if (!*alive || (device_state && device_state->destroyed)) {
-            shared_ctx->promise.Reject(Errors::AbortError(shared_ctx->env));
-            if (*alive && pending_map_ && *pending_map_ == shared_ctx->promise) {
+            local_ctx->promise.Reject(Errors::AbortError(local_ctx->env));
+            if (*alive && pending_map_ && *pending_map_ == local_ctx->promise) {
                 pending_map_.reset();
             }
             return;
@@ -123,38 +129,43 @@ interop::Promise<void> GPUBuffer::mapAsync(Napi::Env env,
             case wgpu::MapAsyncStatus::Success:
                 // wgpu-native completes a mapping the device was destroyed under; WebGPU aborts it.
                 if (!buffer_.GetConstMappedRange(offset, rangeSize)) {
-                    async_->Reject(shared_ctx->env, shared_ctx->promise,
-                                   Errors::AbortError(shared_ctx->env));
+                    async_->Reject(local_ctx->env, local_ctx->promise,
+                                   Errors::AbortError(local_ctx->env));
                     break;
                 }
-                shared_ctx->promise.Resolve();
+                local_ctx->promise.Resolve();
                 mapped_ = true;
                 break;
             case wgpu::MapAsyncStatus::CallbackCancelled:
             case wgpu::MapAsyncStatus::Aborted:
                 assert(status != wgpu::MapAsyncStatus::CallbackCancelled);
-                async_->Reject(shared_ctx->env, shared_ctx->promise,
-                               Errors::AbortError(shared_ctx->env));
+                async_->Reject(local_ctx->env, local_ctx->promise,
+                               Errors::AbortError(local_ctx->env));
                 break;
             case wgpu::MapAsyncStatus::Error:
-                async_->Reject(shared_ctx->env, shared_ctx->promise,
-                               Errors::OperationError(shared_ctx->env));
+                async_->Reject(local_ctx->env, local_ctx->promise,
+                               Errors::OperationError(local_ctx->env));
                 break;
         }
 
         // This captured promise is the currently pending mapping, reset it so we can start new
         // mappings.
-        assert(*pending_map_ == shared_ctx->promise);
+        assert(*pending_map_ == local_ctx->promise);
         pending_map_.reset();
     };
 
     buffer_.MapAsync(
         mode, dawn::checked_cast<size_t>(uint64_t{offset}), dawn::checked_cast<size_t>(rangeSize),
         wgpu::CallbackMode::AllowProcessEvents,
-        [settle = std::move(settle), async, env](wgpu::MapAsyncStatus status, wgpu::StringView) {
+        [settle = std::move(settle), ctx_slot, async, env](wgpu::MapAsyncStatus status,
+                                                           wgpu::StringView) {
+            if (!*ctx_slot || (*ctx_slot)->promise.GetState() != interop::PromiseState::Pending) {
+                ctx_slot->reset();
+                return;
+            }
             if (!async->InProcessEvents()) {
                 // Defer callbacks fired synchronously inside MapAsync or QueueSubmit so same-turn
-                // destroy/unmap aborts the pending map per the WebGPU spec.
+                // destroy/unmap aborts the pending map.
                 env.Global().Get("setImmediate").As<Napi::Function>().Call(
                     {Napi::Function::New(env, [settle, status](const Napi::CallbackInfo&) {
                         settle(status);

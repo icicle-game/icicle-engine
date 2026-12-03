@@ -35,6 +35,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstdint>
+#include <memory>
 #include <limits>
 #include <optional>
 #include <string>
@@ -255,19 +256,19 @@ class PromiseBase {
     };
 
     PromiseBase(Napi::Env env, const PromiseInfo& info)
-        : state_(new State{Napi::Promise::Deferred::New(env), info}) {
+        : state_(std::make_shared<State>(State{Napi::Promise::Deferred::New(env), info})) {
         state_->deferred.Promise().AddFinalizer(
-            [](Napi::Env, State* state) {
-                if (state->state == PromiseState::Pending) {
-                    ::wgpu::utils::Fatal("Promise not resolved or rejected", state->info.file,
-                                         state->info.line, state->info.function);
+            [](Napi::Env, std::shared_ptr<State>* holder) {
+                if ((*holder)->state == PromiseState::Pending) {
+                    ::wgpu::utils::Fatal("Promise not resolved or rejected", (*holder)->info.file,
+                                         (*holder)->info.line, (*holder)->info.function);
                 }
-                delete state;
+                delete holder;
             },
-            state_);
+            new std::shared_ptr<State>(state_));
     }
 
-    State* const state_;
+    std::shared_ptr<State> state_;
 };
 }  // namespace detail
 
