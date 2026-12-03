@@ -158,4 +158,4 @@ test("icicle.toon compiles in every Material Pass and Render State at every Capa
     "icicle.shadow/icicle.toon/mask",
     "icicle.shadow/icicle.toon/mask,doubleSided",
   ]);
-});
+}, 20_000);

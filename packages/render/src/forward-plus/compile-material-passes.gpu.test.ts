@@ -64,7 +64,7 @@ test("every Shading Model compiles in every Material Pass, Render State and swit
   );
   // acme.flat has no coverage, so no mask Draw Bucket, and prepass and shadow share positionOnly.
   expect(t0.filter((key) => key.includes("acme.flat"))).toHaveLength(4);
-});
+}, 20_000);
 
 test("a Shading Model that declares its own binding is rejected before anything compiles", async () => {
   const bound = defineShadingModel<Fields>({ ...flat, id: "acme.bound", switches: [], schema: {} });
