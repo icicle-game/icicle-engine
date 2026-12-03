@@ -89,6 +89,8 @@ export const descriptions = {
   "project.new": "Make a Project from a template in a new folder",
   "project.browse-location": "Choose the folder a new Project goes in",
   "project.close": "Leave the Project and go back to the Start Screen",
+  "project.publish": "Publish the project for desktop or the web",
+  "project.reveal-published": "Show the last published output folder in the system's file manager",
   "project.remove-recent": "Take a Project off the recent list, leaving its files",
   "project.rebuild": "Build the Game from its code as it is now, keeping the Scene's changes",
   "project.reveal": "Show the Project's folder in the system's file manager",

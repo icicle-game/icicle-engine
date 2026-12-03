@@ -23,7 +23,7 @@ export function mainMenu(
         ...commands("scene.new", "scene.open", "scene.save", "scene.save-as", "scene.revert", "-"),
         ...commands("project.new", "project.open"),
         { submenu: "recent-projects", title: (m) => m.menus.recentProjects, items: recent },
-        ...commands("project.close", "-", "app.quit"),
+        ...commands("project.publish", "project.close", "-", "app.quit"),
       ],
     },
     {

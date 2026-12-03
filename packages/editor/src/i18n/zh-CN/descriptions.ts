@@ -90,6 +90,8 @@ export const descriptions: Messages["descriptions"] = {
   "project.new": "在新文件夹中从模板创建项目",
   "project.browse-location": "选择新项目所在的文件夹",
   "project.close": "离开项目并回到起始界面",
+  "project.publish": "将项目发布为独立桌面应用或静态网页包",
+  "project.reveal-published": "在系统文件管理器中显示最近一次发布的输出目录",
   "project.remove-recent": "从最近列表中移除项目，保留其文件",
   "project.rebuild": "用当前的代码重建游戏，保留场景的改动",
   "project.reveal": "在系统文件管理器中显示项目文件夹",

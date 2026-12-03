@@ -77,6 +77,7 @@ import {
   startTemplates,
   writeProjectTsconfig,
 } from "./project-session.ts";
+import { type PublishTarget, publishProject } from "./publish.ts";
 import { themeCommand, themeFlags } from "./theme.ts";
 
 export interface Io {
@@ -86,6 +87,28 @@ export interface Io {
 
 const bakeFlags = {
   out: { type: "string", value: "<dir>", help: "Where to bake into; <dir>/dist by default" },
+} as const;
+const publishFlags = {
+  target: {
+    type: "string",
+    default: "desktop",
+    value: "<desktop|web>",
+    help: "desktop or web; desktop by default",
+  },
+  out: {
+    type: "string",
+    value: "<dir>",
+    help: "Where to write the published bundle; <projectDir>/release by default",
+  },
+  name: {
+    type: "string",
+    value: "<name>",
+    help: "Name of the published bundle; the Project folder name by default",
+  },
+  "no-bake": {
+    type: "boolean",
+    help: "Skip baking Assets before publishing",
+  },
 } as const;
 const idsFlags = {
   list: { type: "boolean", help: "Print the Asset Id of each file instead" },
@@ -164,6 +187,14 @@ const commands: Readonly<Record<string, Command>> = {
   bake: {
     usage: ["[projectDir] [flags]", "Bakes a Project for release, after vite build.", bakeFlags],
     run: bakeCommand,
+  },
+  publish: {
+    usage: [
+      "[projectDir] [flags]",
+      "Publishes a Project as a standalone desktop bundle or a static web bundle.",
+      publishFlags,
+    ],
+    run: publishCommand,
   },
   ids: {
     usage: [
@@ -299,6 +330,30 @@ async function bakeCommand(args: string[], io: Io): Promise<number> {
     return 1;
   }
   io.stdout.write(`Baked ${assets} Assets into ${join(out, "baked")}.\n`);
+  return 0;
+}
+
+/** Publishes a Project as a standalone Desktop bundle or static Web bundle. */
+async function publishCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: publishFlags,
+  });
+  const target = values.target;
+  if (target !== "desktop" && target !== "web") {
+    throw usageError(`Unknown publish target "${target}"; use desktop or web.`);
+  }
+  const dir = projectDir(positionals) ?? ".";
+  const outDir = values.out ?? join(dir, "release");
+  const result = await publishProject({
+    projectDir: dir,
+    target: target as PublishTarget,
+    outDir,
+    name: values.name,
+    bake: !values["no-bake"],
+  });
+  io.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
   return 0;
 }
 

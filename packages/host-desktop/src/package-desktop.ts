@@ -13,7 +13,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IcicleError, type Optional } from "@icicle-engine/core";
-import { openProject } from "@icicle-engine/host-node";
+import { bake, openProject } from "@icicle-engine/host-node";
 import { defaultNativeAddonPath } from "./native-addon.ts";
 
 export interface PackageDesktopOptions {
@@ -21,6 +21,8 @@ export interface PackageDesktopOptions {
   readonly outDir: string;
   /** The Project directory's name by default. */
   readonly name?: Optional<string>;
+  /** Bakes Assets into the packaged Project's `baked/` directory; true by default. */
+  readonly bake?: Optional<boolean>;
 }
 
 export interface PackagedDesktop {
@@ -28,6 +30,8 @@ export interface PackagedDesktop {
   readonly outputDir: string;
   /** Starts the Project in its native window; takes the flags of `icicle desktop`. */
   readonly launcher: string;
+  /** Baked Assets written into the packaged Project; 0 when baking was skipped. */
+  readonly bakedAssets: number;
 }
 
 const packages = fileURLToPath(new URL("../../", import.meta.url));
@@ -44,7 +48,7 @@ const development = new Set([
   "tsconfig.json",
 ]);
 /** What a Project holds that the Editor, a package manager or a build left. */
-const leftovers = new Set([".git", ".icicle", "dist", "node_modules"]);
+const leftovers = new Set([".git", ".icicle", "baked", "dist", "node_modules"]);
 const isEngine = (name: string) => name.startsWith("@icicle-engine/");
 const webgpuAddonLibrary =
   process.platform === "win32"
@@ -117,7 +121,7 @@ async function copyDependencies(
     for (let at = into; ; at = dirname(at)) {
       found = placed.get(join(at, "node_modules", name));
       if (found !== undefined) break;
-      // Node looks up no node_modules in another.
+      // The module resolver looks up no node_modules in another.
       if (basename(at) !== "node_modules") free = at;
       if (at === root) break;
     }
@@ -136,7 +140,7 @@ async function copyDependencies(
   for (const [source, target] of copied) await copyDependencies(source, target, root, placed);
 }
 
-/** Copies the engine's packages and the native addon to `to`. */
+/** Copies the engine's packages and the native libraries to `to`. */
 async function copyEngine(to: string): Promise<void> {
   const placed = new Map<string, string>();
   for (const name of await readdir(packages)) {
@@ -167,25 +171,28 @@ async function copyEngine(to: string): Promise<void> {
   }
 }
 
-/** Copies the Node running this, and its license, to `to`. */
+/** Copies the Bun runtime running this, and its license, to `to`. */
 async function copyRuntime(to: string): Promise<void> {
-  // shortcut: a Node that loads libnode from elsewhere is not portable; take an official build's then.
   await mkdir(to, { recursive: true });
-  const node = join(to, basename(process.execPath));
-  await copyFile(process.execPath, node);
-  await chmod(node, 0o755);
+  const runtime = join(to, basename(process.execPath));
+  await copyFile(process.execPath, runtime);
+  await chmod(runtime, 0o755);
   const home = dirname(process.execPath);
   const license = [home, dirname(home)].map((dir) => join(dir, "LICENSE")).find(existsSync);
   if (license) await copyFile(license, join(to, "LICENSE"));
 }
 
+const containsPath = (parent: string, child: string) =>
+  child === parent || child.startsWith(`${parent}${sep}`);
+
 /**
  * Packages the Project for the system this runs on, into a folder that needs nothing outside it:
- * the Project and its own dependencies, the engine's source, the native addon, Node and a launcher.
+ * the Project (with Baked Data by default) and its own dependencies, the engine's source, the
+ * native libraries, the runtime and a launcher.
  */
 export async function packageDesktop(options: PackageDesktopOptions): Promise<PackagedDesktop> {
   const projectDir = resolve(options.projectDir);
-  if (!(await openProject(projectDir))) {
+  if (!(await openProject(projectDir, { baked: false }))) {
     throw new IcicleError("icicle.invalid_input", `"${projectDir}" is not a Project.`);
   }
   if (!existsSync(process.env.ICICLE_DESKTOP_ADDON || defaultNativeAddonPath)) {
@@ -205,45 +212,77 @@ export async function packageDesktop(options: PackageDesktopOptions): Promise<Pa
     }
   }
   const name = options.name ?? basename(projectDir);
-  const outputDir = resolve(options.outDir, `${name}-${process.platform}-${process.arch}`);
+  const outRoot = resolve(options.outDir);
+  const outputDir = resolve(outRoot, `${name}-${process.platform}-${process.arch}`);
+  if (containsPath(outputDir, projectDir)) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Output directory "${outputDir}" cannot contain the Project directory.`,
+    );
+  }
   const [project, engine, runtime] = ["project", "engine", "runtime"].map((dir) =>
     join(outputDir, dir),
   ) as [string, string, string];
-  // What an earlier run left there could be in the new package's way.
-  for (const dir of [project, engine, runtime]) await rm(dir, { recursive: true, force: true });
+  const hadOutRoot = existsSync(outRoot);
+  const shouldBake = options.bake ?? true;
+  let bakedAssets = 0;
 
-  for (const entry of await readdir(projectDir)) {
-    if (leftovers.has(entry)) continue;
-    await cp(join(projectDir, entry), join(project, entry), { recursive: true });
-  }
-  if (existsSync(join(projectDir, "package.json"))) {
-    await copyDependencies(projectDir, project, project, new Map());
-  }
-  await copyEngine(engine);
-  await copyRuntime(runtime);
+  try {
+    // What an earlier run left there could be in the new package's way.
+    for (const dir of [project, engine, runtime]) await rm(dir, { recursive: true, force: true });
 
-  // The hooks come first: they resolve the engine's own imports too.
-  await writeFile(
-    join(outputDir, "launch.mjs"),
-    `import { fileURLToPath } from "node:url";
+    if (shouldBake) {
+      const result = await bake(projectDir, { out: project });
+      if (result.problems.length > 0) {
+        throw new IcicleError("icicle.invalid_input", result.problems.join("\n"));
+      }
+      bakedAssets = result.assets;
+    }
+
+    for (const entry of await readdir(projectDir)) {
+      if (leftovers.has(entry)) continue;
+      const source = join(projectDir, entry);
+      // Skip an output root inside the Project (such as <projectDir>/release) to avoid recursion.
+      if (containsPath(source, outputDir)) continue;
+      await cp(source, join(project, entry), { recursive: true });
+    }
+    if (existsSync(join(projectDir, "package.json"))) {
+      await copyDependencies(projectDir, project, project, new Map());
+    }
+    await copyEngine(engine);
+    await copyRuntime(runtime);
+
+    // The hooks come first: they resolve the engine's own imports too.
+    await writeFile(
+      join(outputDir, "launch.mjs"),
+      `import { fileURLToPath } from "node:url";
 
 await import("./engine/packages/host-node/src/engine-hooks.ts");
 const { main } = await import("./engine/packages/cli/src/cli.ts");
 const project = fileURLToPath(new URL("./project", import.meta.url));
 process.exitCode = await main(["desktop", project, ...process.argv.slice(2)], process);
 `,
-  );
-  const windows = process.platform === "win32";
-  const launcher = join(outputDir, `${name}.${windows ? "cmd" : "sh"}`);
-  await writeFile(
-    launcher,
-    windows
-      ? `@"%~dp0runtime\\${basename(process.execPath)}" "%~dp0launch.mjs" %*\r\n`
-      : `#!/bin/sh
+    );
+    const windows = process.platform === "win32";
+    const launcher = join(outputDir, `${name}.${windows ? "cmd" : "sh"}`);
+    await writeFile(
+      launcher,
+      windows
+        ? `@"%~dp0runtime\\${basename(process.execPath)}" "%~dp0launch.mjs" %*\r\n`
+        : `#!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
 exec "$here/runtime/${basename(process.execPath)}" "$here/launch.mjs" "$@"
 `,
-  );
-  await chmod(launcher, 0o755);
-  return { outputDir, launcher };
+    );
+    await chmod(launcher, 0o755);
+    return { outputDir, launcher, bakedAssets };
+  } catch (e) {
+    await rm(outputDir, { recursive: true, force: true }).catch(() => {});
+    if (!hadOutRoot) {
+      const remaining = await readdir(outRoot).catch(() => undefined);
+      if (remaining?.length === 0)
+        await rm(outRoot, { recursive: true, force: true }).catch(() => {});
+    }
+    throw e;
+  }
 }

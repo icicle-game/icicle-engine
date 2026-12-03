@@ -30,7 +30,14 @@ export {
 } from "./i18n/locale.ts";
 export { clipped, pseudoLocalize, untranslated, verbatim } from "./i18n/pseudo.ts";
 export type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferences.ts";
-export type { NewProject, OpenedProject, ProjectSession } from "./project.ts";
+export type {
+  NewProject,
+  OpenedProject,
+  ProjectSession,
+  PublishProjectRequest,
+  PublishProjectResult,
+  PublishTarget,
+} from "./project.ts";
 export type {
   EditorCommandInfo,
   EditorInputEvent,

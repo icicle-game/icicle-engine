@@ -20,7 +20,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   "webgpu-node": [],
   "host-desktop": ["core", "host-node", "text"],
   "node-io": ["core"],
-  cli: ["core", "editor", "host-node", "host-desktop", "node-io", "ui"],
+  cli: ["core", "editor", "host-browser", "host-desktop", "host-node", "node-io", "ui", "vite"],
   mcp: ["core", "host-node"],
   vite: ["core", "node-io"],
 };

@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { type Optional, parseToml } from "@icicle-engine/core";
 import { expect, onTestFinished, test } from "vitest";
 
@@ -66,6 +67,53 @@ test("icicle editor without a Project starts on the Start Screen, makes a Projec
   });
   const recent = parseToml(await readFile(join(dir, "config", "editor", "recent.toml"), "utf8"));
   expect(recent).toMatchObject({ projects: [{ path: made }] });
+
+  const publishedOut = join(dir, "published");
+  const webPublished = await rpc<{
+    result: { target: string; outputDir: string; entry: string; bakedAssets: number };
+  }>(editor, "editor.run_command", {
+    id: "project.publish",
+    args: { target: "web", outDir: publishedOut, name: "made-web" },
+  });
+  expect(webPublished.result).toMatchObject({
+    target: "web",
+    outputDir: join(publishedOut, "made-web-web"),
+    entry: join(publishedOut, "made-web-web", "index.html"),
+  });
+  expect(webPublished.result.bakedAssets).toBeGreaterThan(0);
+  expect(await readFile(webPublished.result.entry, "utf8")).toContain("<title>made-web</title>");
+
+  const desktopPublished = await rpc<{
+    result: { target: string; outputDir: string; entry: string; bakedAssets: number };
+  }>(editor, "editor.run_command", {
+    id: "project.publish",
+    args: { target: "desktop", outDir: publishedOut, name: "made-app" },
+  });
+  expect(desktopPublished.result.target).toBe("desktop");
+  expect(desktopPublished.result.bakedAssets).toBeGreaterThan(0);
+  const { stdout: runOut } = await promisify(execFile)(
+    desktopPublished.result.entry,
+    ["--headless", "--adapter", "software", "--frames", "2", "--dt", "0.1"],
+    {
+      cwd: dir,
+      env: {
+        PATH: "/usr/bin:/bin",
+        SystemRoot: process.env.SystemRoot,
+        ...(process.env.VK_ADD_DRIVER_FILES && {
+          VK_ADD_DRIVER_FILES: process.env.VK_ADD_DRIVER_FILES,
+        }),
+        ...(process.env.VK_DRIVER_FILES && { VK_DRIVER_FILES: process.env.VK_DRIVER_FILES }),
+        ...(process.env.VK_ICD_FILENAMES && { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES }),
+      },
+    },
+  );
+  expect(JSON.parse(runOut)).toMatchObject({
+    ok: true,
+    host: "desktop",
+    adapter: "software",
+    frames: 2,
+    presentedFrames: 2,
+  });
 
   await rpc(editor, "editor.run_command", { id: "project.close" });
   expect(await apps()).toEqual(["editor"]);

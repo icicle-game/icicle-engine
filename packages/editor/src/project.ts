@@ -38,9 +38,29 @@ export interface NewProject {
   readonly location: string;
 }
 
+/** Where a Project can be published. */
+export type PublishTarget = "desktop" | "web";
+
+/** What `ProjectSession.publish` publishes the open Project into. */
+export interface PublishProjectRequest {
+  readonly target: PublishTarget;
+  readonly outDir: string;
+  readonly name?: Optional<string>;
+  readonly bake?: Optional<boolean>;
+}
+
+/** What `ProjectSession.publish` wrote. */
+export interface PublishProjectResult {
+  readonly target: PublishTarget;
+  readonly outputDir: string;
+  readonly entry: string;
+  readonly bakedAssets: number;
+}
+
 /**
- * Opens, makes and closes Projects for the Editor. Opening is not a Host Method: the `cli` that
- * runs the Editor drops the Game Apps, points the Host at the new directory and starts its `main`.
+ * Opens, makes, publishes and closes Projects for the Editor. Opening is not a Host Method: the
+ * `cli` that runs the Editor drops the Game Apps, points the Host at the new directory and starts
+ * its `main`.
  */
 export interface ProjectSession {
   /** The Project Templates `create` copies, as `icicle new` does, in the order they show. */
@@ -57,6 +77,10 @@ export interface ProjectSession {
   exists(paths: readonly string[]): Promise<readonly boolean[]>;
   /** The folder above `dir`, and the folders in it by path, for choosing one without a dialog. */
   browse(dir: string): Promise<{ readonly parent: Optional<string>; readonly folders: string[] }>;
+  /** Publishes the open Project for `request.target` into `request.outDir`. */
+  publish?(request: PublishProjectRequest): Promise<PublishProjectResult>;
+  /** Shows a directory outside the Project, such as a published output folder, in the file manager. */
+  revealPath?(path: string): Promise<void>;
 }
 
 /** A line of `recent.toml`: a Project's path and when it was last opened, as an ISO time. */
@@ -146,6 +170,8 @@ export function createProjects(host: ProjectsHost): Projects {
   /** What the last open or create from the Start Screen failed on. */
   let problem: Optional<{ readonly text: (m: Messages) => string; readonly at: "form" | "list" }>;
   let hovered: Optional<string>;
+  let publishing = false;
+  let lastPublishedDir: Optional<string>;
 
   /** Where a new Project goes: as given, else beside the last one opened, else home. */
   const location = () => form.location ?? (recent[0] ? parentOf(recent[0].path) : session.home);
@@ -420,6 +446,127 @@ export function createProjects(host: ProjectsHost): Projects {
           if (at !== undefined) form.location = at;
           host.rebuild();
           return undefined;
+        },
+      });
+      registry.register({
+        id: "project.publish",
+        title: (m) => m.commands.projectPublish,
+        icon: "open-external",
+        enabled() {
+          const missing = needsProject();
+          if (missing !== undefined) return missing;
+          if (!session.publish) return (m) => m.commands.requiresPublish;
+          if (publishing) return (m) => m.commands.publishInProgress;
+          return undefined;
+        },
+        params: schema.object({
+          target: schema.optional(schema.enum("desktop", "web")),
+          outDir: schema.optional(schema.string()),
+          name: schema.optional(
+            schema.raw<string>({ type: "string" }, (value, at) =>
+              typeof value === "string" && PROJECT_NAME.test(value)
+                ? undefined
+                : { path: at, message: NOT_A_NAME },
+            ),
+          ),
+          bake: schema.optional(schema.boolean()),
+        }),
+        async ask(ctx) {
+          const openPath = host.current();
+          if (openPath === undefined || !(await host.goOn(ctx))) return undefined;
+          const target = await ctx.quickPick<PublishTarget>({
+            placeholder: (m) => m.commands.pickPublishTarget,
+            items: [
+              {
+                id: "desktop",
+                label: (m) => m.commands.publishTargetDesktop,
+                keys: (m) => m.commands.publishTargetDesktopHint,
+                icon: "game",
+                value: "desktop",
+              },
+              {
+                id: "web",
+                label: (m) => m.commands.publishTargetWeb,
+                keys: (m) => m.commands.publishTargetWebHint,
+                icon: "space-world",
+                value: "web",
+              },
+            ],
+          });
+          if (target === undefined) return undefined;
+          const defaultName = baseName(openPath) || DEFAULT_NAME;
+          const name = await ctx.inputBox({
+            placeholder: (m) => m.commands.publishName,
+            value: defaultName,
+            validate: (text) =>
+              PROJECT_NAME.test(text) ? undefined : (m) => m.commands.projectNameInvalid,
+          });
+          if (name === undefined) return undefined;
+          const outDir = await pickFolder(ctx, parentOf(openPath) || openPath, (m, dir) =>
+            m.commands.publishIn({ path: dir }),
+          );
+          if (outDir === undefined) return undefined;
+          return { target, outDir, name };
+        },
+        async run(
+          ctx,
+          args: {
+            target?: Optional<PublishTarget>;
+            outDir?: Optional<string>;
+            name?: Optional<string>;
+            bake?: Optional<boolean>;
+          } = {},
+        ) {
+          const openPath = host.current();
+          if (openPath === undefined || !session.publish) return undefined;
+          const target: PublishTarget = args.target ?? "desktop";
+          const name = args.name ?? (baseName(openPath) || DEFAULT_NAME);
+          const outDir = args.outDir ?? `${openPath}/release`;
+          publishing = true;
+          ctx.status((m) => m.commands.publishing({ name }));
+          host.rebuild();
+          try {
+            const result = await session.publish({ target, outDir, name, bake: args.bake });
+            lastPublishedDir = result.outputDir;
+            ctx.status((m) => m.commands.published({ name }));
+            ctx.toast({
+              kind: "info",
+              text: (m) => m.commands.publishedProject({ name }),
+              detail: result.outputDir,
+              ...(session.revealPath && { actions: ["project.reveal-published"] }),
+            });
+            return {
+              target: result.target,
+              outputDir: result.outputDir,
+              entry: result.entry,
+              bakedAssets: result.bakedAssets,
+            };
+          } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            throw new CommandError(message, {
+              kind: "error",
+              text: (m) => m.commands.publishFailed({ name }),
+              detail: message,
+            });
+          } finally {
+            publishing = false;
+            host.rebuild();
+          }
+        },
+      });
+      registry.register({
+        id: "project.reveal-published",
+        title: (m) => m.commands.projectRevealPublished,
+        icon: "reveal",
+        palette: false,
+        enabled: () =>
+          lastPublishedDir === undefined || !session.revealPath
+            ? (m) => m.commands.requiresFileManager
+            : undefined,
+        async run() {
+          if (lastPublishedDir !== undefined && session.revealPath) {
+            await session.revealPath(lastPublishedDir);
+          }
         },
       });
       registry.register({

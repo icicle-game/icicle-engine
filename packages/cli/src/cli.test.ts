@@ -684,7 +684,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, ids, new, desktop, editor, editor-shot or theme.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, publish, ids, new, desktop, editor, editor-shot or theme.',
     },
   ]);
 });
@@ -1296,6 +1296,7 @@ test.each([
   ["schema", "--without <plugin> ..."],
   ["diff"],
   ["bake", "--out <dir>"],
+  ["publish", "--target <desktop|web>", "--out <dir>", "--name <name>", "--no-bake"],
   ["new", "--template <name>"],
   ["desktop", "--adapter software|hardware", "--threads <n>", "--upscaler <upscaler>"],
   ["editor", "--adapter software|hardware", "--theme <id>", "--serve", "Wayland"],
@@ -1493,4 +1494,38 @@ describe("theme", () => {
     expect(unknown.code).toBe(2);
     expect(JSON.parse(unknown.stdout).errors[0].message).toMatch(/^No Theme "neon"/);
   });
+});
+
+test("publish builds a Web bundle via CLI and prints structured JSON", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-cli-publish-"));
+  const project = join(dir, "demo");
+  const out = join(dir, "out");
+  expect((await icicle("new", project, "--template", "3d")).code).toBe(0);
+
+  const { code, stdout } = await icicle(
+    "publish",
+    project,
+    "--target",
+    "web",
+    "--out",
+    out,
+    "--name",
+    "demo-web-app",
+  );
+  expect(code).toBe(0);
+  const result = JSON.parse(stdout);
+  expect(result).toMatchObject({
+    ok: true,
+    target: "web",
+    outputDir: join(out, "demo-web-app-web"),
+    entry: join(out, "demo-web-app-web", "index.html"),
+  });
+  expect(result.bakedAssets).toBeGreaterThan(0);
+  expect(await readFile(result.entry, "utf8")).toContain("<title>demo-web-app</title>");
+}, 120_000);
+
+test("publish rejects an unknown target with usage error", async () => {
+  const { code, stdout } = await icicle("publish", ".", "--target", "mobile");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors[0].message).toContain("use desktop or web");
 });

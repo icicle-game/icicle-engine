@@ -8,9 +8,7 @@
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
-    "@icicle-engine/node-io": "workspace:^"
-  },
-  "peerDependencies": {
+    "@icicle-engine/node-io": "workspace:^",
     "vite": "catalog:"
   },
   "devDependencies": {

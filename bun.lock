@@ -207,10 +207,12 @@
       "dependencies": {
         "@icicle-engine/core": "workspace:^",
         "@icicle-engine/editor": "workspace:^",
+        "@icicle-engine/host-browser": "workspace:^",
         "@icicle-engine/host-desktop": "workspace:^",
         "@icicle-engine/host-node": "workspace:^",
         "@icicle-engine/node-io": "workspace:^",
         "@icicle-engine/ui": "workspace:^",
+        "@icicle-engine/vite": "workspace:^",
       },
       "devDependencies": {
         "@types/node": "catalog:",
@@ -408,20 +410,19 @@
       "dependencies": {
         "@icicle-engine/core": "workspace:^",
         "@icicle-engine/node-io": "workspace:^",
+        "vite": "catalog:",
       },
       "devDependencies": {
         "@types/node": "catalog:",
         "vite": "catalog:",
         "vitest": "catalog:",
       },
-      "peerDependencies": {
-        "vite": "catalog:",
-      },
     },
     "packages/webgpu-node": {
       "name": "@icicle-engine/webgpu-node",
       "version": "0.0.0",
       "devDependencies": {
+        "@types/bun": "catalog:",
         "@types/node": "catalog:",
         "@webgpu/types": "catalog:",
       },

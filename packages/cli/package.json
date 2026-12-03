@@ -12,10 +12,12 @@
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/editor": "workspace:^",
+    "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/host-desktop": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
     "@icicle-engine/node-io": "workspace:^",
-    "@icicle-engine/ui": "workspace:^"
+    "@icicle-engine/ui": "workspace:^",
+    "@icicle-engine/vite": "workspace:^"
   },
   "devDependencies": {
     "@types/node": "catalog:",

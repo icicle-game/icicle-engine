@@ -400,6 +400,7 @@ test("the header's Project button lists Recent Projects, Open Project…, New Pr
     "Recent Projects",
     "Open Project…",
     "New Project…",
+    "Publish Project…",
     "Reveal in File Manager",
     "Close Project",
   ]);
@@ -614,4 +615,107 @@ test("a Project closed while its game has the input leaves the Shortcuts to the 
   await h.run("project.close");
   await h.frames(4);
   expect(await inputToGame()).toBe(false);
+});
+
+test("project.publish asks for unsaved changes, target, name and folder, publishes and offers Reveal Output in its Toast", async () => {
+  const { run, agent, state, frames, key, type, find, click, published, revealed } =
+    await projectsEditor({ open: "/work/my-game" });
+  await run("entity.create-empty");
+  await agent.call("editor.run_command", { id: "project.publish", interactive: true });
+  await frames();
+  // Unsaved changes prompt: pick Don't Save (second option).
+  await key("ArrowDown");
+  await key("Enter");
+  await frames();
+  // Target Quick Pick: pick Web (second option).
+  await key("ArrowDown");
+  await key("Enter");
+  await frames();
+  // Name InputBox: append -release to default name my-game.
+  await key("End");
+  await type("-release");
+  await key("Enter");
+  await frames();
+  // Folder Quick Pick: accept default parent folder (/work).
+  await key("Enter");
+  await frames(4);
+
+  expect(published).toEqual([
+    { target: "web", outDir: "/work", name: "my-game-release", bake: undefined },
+  ]);
+  const s = await state();
+  expect(s.toasts).toContainEqual(
+    expect.objectContaining({
+      kind: "info",
+      text: "Published “my-game-release”.",
+      detail: "/work/my-game-release-web",
+      actions: ["project.reveal-published"],
+    }),
+  );
+  await click(await find("button", "Reveal Output"));
+  expect(revealed).toEqual(["/work/my-game-release-web"]);
+});
+
+test("project.publish accepts direct protocol args, blocks concurrent runs, and reports errors in a Toast", async () => {
+  const gate = Promise.withResolvers<void>();
+  let failNext = false;
+  const h = await projectsEditor({
+    open: "/work/my-game",
+    async publish(request) {
+      await gate.promise;
+      if (failNext) throw new Error("Missing mesh asset");
+      return {
+        target: request.target,
+        outputDir: `${request.outDir}/${request.name}-web`,
+        entry: `${request.outDir}/${request.name}-web/index.html`,
+        bakedAssets: 3,
+      };
+    },
+  });
+
+  const pending = h.agent.call("editor.run_command", {
+    id: "project.publish",
+    args: { target: "web", outDir: "/work/out", name: "demo" },
+  });
+  await h.frames();
+  await expect(
+    h.agent.call("editor.run_command", {
+      id: "project.publish",
+      args: { target: "desktop", outDir: "/work/out" },
+    }),
+  ).rejects.toMatchObject({ kind: "editor.command_disabled" });
+
+  gate.resolve();
+  expect(await pending).toEqual({
+    result: {
+      target: "web",
+      outputDir: "/work/out/demo-web",
+      entry: "/work/out/demo-web/index.html",
+      bakedAssets: 3,
+    },
+  });
+
+  failNext = true;
+  await expect(
+    h.run("project.publish", { target: "desktop", outDir: "/work/out", name: "broken" }),
+  ).rejects.toMatchObject({ kind: "editor.command_failed" });
+  expect((await h.state()).toasts).toContainEqual(
+    expect.objectContaining({
+      kind: "error",
+      text: "Couldn't publish “broken”.",
+      detail: "Missing mesh asset",
+    }),
+  );
+});
+
+test("project.publish is disabled when no Project is open or the host cannot publish", async () => {
+  const closed = await projectsEditor();
+  await expect(closed.run("project.publish")).rejects.toMatchObject({
+    kind: "editor.command_disabled",
+  });
+
+  const noPublish = await projectsEditor({ open: "/work/my-game", publish: null });
+  await expect(noPublish.run("project.publish")).rejects.toMatchObject({
+    kind: "editor.command_disabled",
+  });
 });

@@ -13,3 +13,8 @@ export {
   probeDesktopUpscalers,
 } from "./native-upscaler.ts";
 export type { NativeWindow, NativeWindowOptions } from "./native-window.ts";
+export {
+  type PackageDesktopOptions,
+  type PackagedDesktop,
+  packageDesktop,
+} from "./package-desktop.ts";

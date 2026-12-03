@@ -124,3 +124,23 @@ test("exists tells which paths are folders still; browse lists a folder's folder
     join(home, "games", "c"),
   );
 });
+
+test("projectSession.publish publishes the open Project for Web and fails when no Project is open", async () => {
+  const location = await scratch();
+  host = await createAppHost({ mode: "edit" });
+  const session = projectSession(host, shippedTemplates, ["3d"]);
+  await expect(
+    session.publish?.({ target: "web", outDir: join(location, "out") }),
+  ).rejects.toMatchObject({ kind: "icicle.bad_state" });
+
+  const path = (await session.create({ template: "3d", name: "pub", location })) as string;
+  await session.open(path);
+  const out = join(location, "release");
+  const result = await session.publish?.({ target: "web", outDir: out, name: "pub-game" });
+  expect(result).toMatchObject({
+    target: "web",
+    outputDir: join(out, "pub-game-web"),
+    entry: join(out, "pub-game-web", "index.html"),
+  });
+  expect(result?.bakedAssets).toBeGreaterThan(0);
+}, 120_000);

@@ -141,7 +141,13 @@ type UpscalingRequest = InspectionMethods["render.set_upscaling"]["params"];
 /** The header's Main Menu button, which the Main Menu opens below. */
 const MAIN_MENU_BUTTON = "shell/header/main-menu";
 /** The Project button's menu, after Recent Projects ▸. */
-const PROJECT_MENU = ["project.open", "project.new", "project.reveal", "project.close"];
+const PROJECT_MENU = [
+  "project.open",
+  "project.new",
+  "project.publish",
+  "project.reveal",
+  "project.close",
+];
 
 /**
  * The window: the header, the Dock and the status bar, and over them a drag's drop preview; or the

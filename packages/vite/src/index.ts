@@ -551,3 +551,5 @@ const failure = (e: unknown) => ({
   error: (e as Error).message,
   ...(e instanceof NotFoundError && { name: "NotFoundError" }),
 });
+
+export { type Alias as ViteAlias, build as viteBuild, type Plugin as VitePlugin } from "vite";

@@ -16,7 +16,13 @@ import { onTestFinished } from "vitest";
 import type { LayoutStore } from "./dock/dock.ts";
 import { type EditorPluginOptions, editorPlugin } from "./editor-plugin.ts";
 import type { UserPreferenceStore } from "./preferences.ts";
-import type { NewProject, OpenedProject, ProjectSession } from "./project.ts";
+import type {
+  NewProject,
+  OpenedProject,
+  ProjectSession,
+  PublishProjectRequest,
+  PublishProjectResult,
+} from "./project.ts";
 import { memoryRecovery } from "./project-editor.fixture.ts";
 import type { EditorInputEvent, EditorState, EditorUiNode } from "./protocol.ts";
 
@@ -94,6 +100,10 @@ export interface ProjectsEditor {
   readonly preferences: ReturnType<typeof memoryPreferences>;
   /** The paths `ProjectSession.open` was asked for, and how many times `close`. */
   readonly calls: string[];
+  /** The publish requests `ProjectSession.publish` received. */
+  readonly published: PublishProjectRequest[];
+  /** The output paths `ProjectSession.revealPath` received. */
+  readonly revealed: string[];
   /** A client of `main` as it is now; none on the Start Screen. */
   main(): Optional<InspectionClient>;
   frames(n?: number, dt?: number): Promise<void>;
@@ -118,6 +128,10 @@ export async function projectsEditor(
     readonly open?: Optional<string>;
     /** Awaited once `ProjectSession.open` started the Project's main, before it answers. */
     readonly started?: Optional<() => Promise<void>>;
+    /** Overrides `ProjectSession.publish`; `null` omits it to simulate a host without publish. */
+    readonly publish?: Optional<
+      ((request: PublishProjectRequest) => Promise<PublishProjectResult>) | null
+    >;
   } = {},
   host: Readonly<Record<string, (params: JsonObject) => unknown>> = {},
   stored: Record<string, JsonObject> = {},
@@ -133,6 +147,8 @@ export async function projectsEditor(
   disk.set("/work/other", project());
   const folders = new Set(["/work", "/work/notes", "/home/me"]);
   const calls: string[] = [];
+  const published: PublishProjectRequest[] = [];
+  const revealed: string[] = [];
   let main: Optional<{ app: App; send: Send; client: InspectionClient }>;
   const start = async (dir: string) => {
     const app = await mainApp();
@@ -185,6 +201,27 @@ export async function projectsEditor(
       const parent = dir === "/" ? undefined : dir.slice(0, dir.lastIndexOf("/")) || "/";
       return { parent, folders: inside };
     },
+    ...(options.publish === null
+      ? {}
+      : {
+          async publish(request: PublishProjectRequest): Promise<PublishProjectResult> {
+            published.push(request);
+            if (options.publish) return options.publish(request);
+            const name = request.name ?? "game";
+            const suffix = request.target === "web" ? "web" : "linux-x64";
+            const outputDir = `${request.outDir}/${name}-${suffix}`;
+            return {
+              target: request.target,
+              outputDir,
+              entry:
+                request.target === "web" ? `${outputDir}/index.html` : `${outputDir}/${name}.sh`,
+              bakedAssets: request.bake === false ? 0 : 2,
+            };
+          },
+        }),
+    async revealPath(path: string) {
+      revealed.push(path);
+    },
   };
   const manifest = {
     format: "icicle.project@2",
@@ -217,7 +254,7 @@ export async function projectsEditor(
     });
   };
   const preferences = memoryPreferences(stored);
-  const { open, started: _, ...rest } = options;
+  const { open, started: _, publish: __, ...rest } = options;
   if (open !== undefined) await start(open);
   const editor = createApp({
     plugins: [
@@ -258,6 +295,8 @@ export async function projectsEditor(
     folders,
     preferences,
     calls,
+    published,
+    revealed,
     main: () => main?.client,
     frames,
     async run(id, args) {

@@ -1,16 +1,20 @@
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IcicleError } from "@icicle-engine/core";
 import type { OpenedProject, ProjectSession } from "@icicle-engine/editor";
-import { type AppHost, engineTsconfig } from "@icicle-engine/host-node";
+import { type AppHost, systemFiles } from "@icicle-engine/host-node";
 import {
   copyProjectTemplate,
   listProjectTemplates,
   projectEditorFile,
   type TemplateRoots,
 } from "@icicle-engine/node-io";
+import { writeProjectTsconfig } from "./project-tsconfig.ts";
+import { publishProject } from "./publish.ts";
+
+export { writeProjectTsconfig } from "./project-tsconfig.ts";
 
 /**
  * The Project Template roots the engine ships, beside its packages as in the release bundle:
@@ -44,23 +48,6 @@ export const projectFiles = (root: string): OpenedProject => ({
   assets: projectEditorFile(root, "assets.toml"),
   recovery: projectEditorFile(root, "recovery.json"),
 });
-
-/**
- * Writes the `.icicle/tsconfig.json` the Project's own `tsconfig.json` extends, which types its Game
- * against this engine, unless the same text is there; a failure only warns, as typing is no reason
- * to keep a Project from opening.
- */
-export async function writeProjectTsconfig(root: string): Promise<void> {
-  const file = join(root, ".icicle", "tsconfig.json");
-  try {
-    const tsconfig = engineTsconfig();
-    if ((await readFile(file, "utf8").catch(() => undefined)) === tsconfig) return;
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, tsconfig);
-  } catch (e) {
-    console.warn(`Could not write ${file}: ${(e as Error).message}`);
-  }
-}
 
 /** The templates of `offered` found under `roots`, in the order of `offered`. */
 export async function startTemplates(
@@ -121,5 +108,19 @@ export function projectSession(
         .sort();
       return { parent: dirname(at) === at ? undefined : dirname(at), folders };
     },
+    async publish(request) {
+      const root = host.project?.root;
+      if (root === undefined) {
+        throw new IcicleError("icicle.bad_state", "No Project is open to publish.");
+      }
+      return publishProject({
+        projectDir: root,
+        target: request.target,
+        outDir: resolve(expand(request.outDir)),
+        name: request.name,
+        bake: request.bake,
+      });
+    },
+    revealPath: (path) => systemFiles(process.platform).reveal(resolve(expand(path)), true),
   };
 }
