@@ -119,8 +119,7 @@ test("the desktop App Host drives RenderPlugins with upscaling enabled, dispatch
     expect(activeView?.upscaling?.backend).toBe(expectedBackend);
     expect(activeView?.renderSize?.[0]).toBeLessThan(320);
     await desktop.window.flush();
-    expect(desktop.window.presentation.uploadedFrames).toBeGreaterThanOrEqual(1);
-    expect(desktop.window.presentation.rendererName.length).toBeGreaterThan(0);
+    expect(desktop.window.presentation.presentedFrames).toBeGreaterThanOrEqual(6);
 
     // Screenshot confirms the rendered quad survived upscaling + tonemapping without blank frames.
     const shot = await client.call("render.screenshot", {});

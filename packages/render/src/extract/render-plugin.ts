@@ -139,9 +139,13 @@ const maxWindows = 4;
 const windowId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** Configures a Window's canvas for the frames of `session`. */
-function present(presented: Optional<PresentationTarget>, { device }: GpuSession): void {
+function present(
+  presented: Optional<PresentationTarget>,
+  { device }: GpuSession,
+  format: GPUTextureFormat,
+): void {
   const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
-  presented?.configure({ device, format: "rgba8unorm", usage });
+  presented?.configure({ device, format, usage, alphaMode: "opaque" });
 }
 
 const cameras = query([read(Camera)]);
@@ -168,6 +172,9 @@ const extractTargets = defineSystem({
     const windows = new Map<string, GPUTexture>();
     for (const w of state.windows.values()) {
       if (w.enabled && (w.id === "main" || views.hasOverride(w.id))) {
+        if (w.presented && (w.presented.canvas.width === 0 || w.presented.canvas.height === 0)) {
+          continue;
+        }
         windows.set(w.id, state.texture(w));
       }
     }
@@ -319,7 +326,13 @@ const addWindow = defineMethod({
       presented.canvas.width = size.width;
       presented.canvas.height = size.height;
     }
-    present(presented, state.session);
+    present(
+      presented,
+      state.session,
+      host.name === "desktop"
+        ? (host.gpu?.getPreferredCanvasFormat?.() ?? "bgra8unorm")
+        : "rgba8unorm",
+    );
     windows.set(id, newWindow(id, size, presented));
     return {};
   },
@@ -669,8 +682,12 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         bindGroup: 1,
       });
       const textures = new TextureTable(pages.white);
+      const presentFormat: GPUTextureFormat =
+        host.name === "desktop"
+          ? (host.gpu?.getPreferredCanvasFormat?.() ?? "bgra8unorm")
+          : "rgba8unorm";
       for (const w of windows.values()) {
-        present(w.presented, session);
+        present(w.presented, session, presentFormat);
         Object.assign(w, { own: undefined, target: undefined });
       }
       const texture = (label: string, { width, height }: WindowSize) =>

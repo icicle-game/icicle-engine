@@ -318,7 +318,6 @@ napi_value fnCreateWindow(napi_env env, napi_callback_info info) {
       opts.height = readIntProp(env, args[0], "height", opts.height);
       opts.decorated = readBoolProp(env, args[0], "decorated", opts.decorated);
       opts.hidden = readBoolProp(env, args[0], "hidden", opts.hidden);
-      opts.noApi = readBoolProp(env, args[0], "noApi", opts.noApi);
     }
   }
 
@@ -620,40 +619,6 @@ napi_value fnSetClipboardText(napi_env env, napi_callback_info info) {
   return makeBool(env, setDesktopClipboardText(winId, text));
 }
 
-napi_value fnPresentFrame(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value args[2] = {nullptr, nullptr};
-  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  std::string winId = argc >= 1 ? readString(env, args[0], "main") : "main";
-  PresentFrameInput frame{};
-  if (argc >= 2) {
-    napi_valuetype t = napi_undefined;
-    napi_typeof(env, args[1], &t);
-    if (t == napi_object) {
-      frame.width = readIntProp(env, args[1], "width", 0);
-      frame.height = readIntProp(env, args[1], "height", 0);
-      double rawFrame = readDoubleProp(env, args[1], "frameIndex", 0.0);
-      frame.frameIndex =
-          (std::isfinite(rawFrame) && rawFrame >= 0.0) ? static_cast<uint64_t>(rawFrame) : 0;
-      const int defaultStride = (frame.width > 0 && frame.width <= 16384) ? frame.width * 4 : 0;
-      frame.bytesPerRow = readIntProp(env, args[1], "bytesPerRow", defaultStride);
-      std::string format = readStringProp(env, args[1], "format", "rgba8unorm");
-      frame.isBgra = format.rfind("bgra", 0) == 0;
-      readTypedArrayProp<const uint8_t>(
-          env, args[1], "pixels", napi_uint8_array, frame.pixels, frame.byteLength);
-    }
-  }
-  PresentResult res = presentDesktopFrame(winId, frame);
-  napi_value obj = nullptr;
-  napi_create_object(env, &obj);
-  setProp(env, obj, "presented", makeBool(env, res.presented));
-  setProp(env, obj, "frameCount", makeDouble(env, static_cast<double>(res.frameCount)));
-  setProp(env, obj, "uploadedPixels", makeBool(env, res.uploadedPixels));
-  setProp(env, obj, "uploadedFrames", makeDouble(env, static_cast<double>(res.uploadedFrames)));
-  setProp(env, obj, "rendererName", makeString(env, res.rendererName));
-  return obj;
-}
-
 napi_value fnCreateUpscalerContext(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
@@ -785,7 +750,6 @@ napi_value initModule(napi_env env, napi_value exports) {
   exportFn(env, exports, "setImeState", fnSetImeState);
   exportFn(env, exports, "setCursor", fnSetCursor);
   exportFn(env, exports, "setPointerLock", fnSetPointerLock);
-  exportFn(env, exports, "presentFrame", fnPresentFrame);
   exportFn(env, exports, "createUpscalerContext", fnCreateUpscalerContext);
   exportFn(env, exports, "evaluateUpscaler", fnEvaluateUpscaler);
   exportFn(env, exports, "destroyUpscalerContext", fnDestroyUpscalerContext);

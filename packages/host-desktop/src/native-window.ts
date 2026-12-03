@@ -8,7 +8,8 @@ import {
   type Optional,
   type PresentationTarget,
 } from "@icicle-engine/core";
-import type { DesktopNativeAddon } from "./native-addon.ts";
+import type { NativeCanvasContext } from "@icicle-engine/host-node";
+import type { DesktopNativeAddon, NativeWindowHandleInfo } from "./native-addon.ts";
 
 export interface NativeWindowOptions {
   readonly title?: Optional<string>;
@@ -18,6 +19,11 @@ export interface NativeWindowOptions {
   readonly decorated?: Optional<boolean>;
   /** When true, runs GLFW on its built-in null platform and hides the native window. */
   readonly headless?: Optional<boolean>;
+  /**
+   * Creates the wgpu Surface context for a visible OS window; omitted in headless runs and unit
+   * tests, which render into an offscreen texture instead.
+   */
+  readonly createSurface?: Optional<(handle: NativeWindowHandleInfo) => NativeCanvasContext>;
   /**
    * Hears the OS ask to close the window, such as Alt+F4; the window then stays open until
    * `control` closes it. Without it the request closes the window.
@@ -35,62 +41,38 @@ export interface NativeWindow {
   readonly input: HostInput;
   /** Whether the window is to close. */
   readonly closeRequested: boolean;
-  /** How many frames an App presented, and how many of them reached the screen, drawn by what. */
+  /** How many frames an App presented, and whether they went to a native Surface or headless. */
   readonly presentation: {
     readonly presentedFrames: number;
-    readonly uploadedFrames: number;
-    readonly rendererName: string;
+    readonly mode: "surface" | "headless";
   };
   state(): Omit<HostWindowState, "inputFocus">;
   /** Acts on the window as host.window_control does; whether it was done. */
   control(action: InspectionMethods["host.window_control"]["params"]): boolean;
-  /** Waits for the frames still being read back from the GPU and shows the latest. */
+  /** Waits for work already submitted on the configured device's queue. */
   flush(): Promise<void>;
   dispose(): void;
 }
 
-interface StagingSlot {
-  buffer: GPUBuffer;
-  width: number;
-  height: number;
-  bytesPerRow: number;
-  pending: boolean;
-  inFlight: Optional<Promise<void>>;
-}
-
-interface UploadedFrameBuffer {
-  readonly pixels: Uint8Array;
-  readonly width: number;
-  readonly height: number;
-  readonly bytesPerRow: number;
+interface ConfiguredTarget {
+  readonly device: GPUDevice;
   readonly format: GPUTextureFormat;
-}
-
-interface BackingTextureState {
-  device: GPUDevice;
-  format: GPUTextureFormat;
-  usage: GPUTextureUsageFlags;
-  texture: Optional<GPUTexture>;
+  readonly usage: GPUTextureUsageFlags;
+  readonly viewFormats?: Optional<GPUTextureFormat[]>;
   width: number;
   height: number;
-  slots: StagingSlot[];
-  latest: Optional<UploadedFrameBuffer>;
-  latestSeq: number;
-  uploadedSeq: number;
+  /** Allocated only in headless mode, when there is no OS window Surface. */
+  offscreen: Optional<GPUTexture>;
 }
-
-const align256 = (bytes: number): number => Math.ceil(bytes / 256) * 256;
-
-const isFourByteColorFormat = (format: GPUTextureFormat): boolean =>
-  format === "rgba8unorm" ||
-  format === "rgba8unorm-srgb" ||
-  format === "bgra8unorm" ||
-  format === "bgra8unorm-srgb";
 
 const positive = (path: string, value: Optional<number>): number => {
   if (value !== undefined && value > 0) return value;
   throw invalidParams(path, "must be positive");
 };
+
+const supportsSurface = (handle: NativeWindowHandleInfo): boolean =>
+  (handle.kind === "x11" && handle.displayHandle.length > 0 && handle.windowHandle.length > 0) ||
+  (handle.kind === "win32" && handle.windowHandle.length > 0);
 
 /** The addon's id of the process's one native window, the Window Id its input names too. */
 const id = "main";
@@ -100,122 +82,48 @@ export function createNativeWindow(
   addon: DesktopNativeAddon,
   options: NativeWindowOptions = {},
 ): NativeWindow {
-  const { title, width, height, decorated, headless: hidden, onCloseRequest } = options;
+  const {
+    title,
+    width,
+    height,
+    decorated,
+    headless: hidden,
+    createSurface,
+    onCloseRequest,
+  } = options;
   const created = addon.createWindow({ id, title, width, height, decorated, hidden });
+  const surface =
+    !hidden && createSurface && supportsSurface(created.nativeHandle)
+      ? createSurface(created.nativeHandle)
+      : undefined;
 
   const canvas = {
-    width: Math.max(1, created.pixelWidth),
-    height: Math.max(1, created.pixelHeight),
+    width: Math.max(0, created.pixelWidth),
+    height: Math.max(0, created.pixelHeight),
   };
   let scaleFactor = created.scaleFactor > 0 ? created.scaleFactor : 1;
   let presentedFrames = 0;
-  let uploadedFrames = 0;
-  let rendererName = "";
   let closeRequested = false;
   let disposed = false;
-  let backing: Optional<BackingTextureState>;
+  let configured: Optional<ConfiguredTarget>;
   const queue: HostInputEvent[] = [];
   const held = createHeldInputTracker();
   let pointer = { x: 0, y: 0, buttons: 0 };
 
-  const destroyBacking = (state: Optional<BackingTextureState>): void => {
-    if (!state) return;
-    state.texture?.destroy();
-    for (const slot of state.slots) {
-      slot.buffer.destroy();
-    }
-    state.slots = [];
-    state.latest = undefined;
-  };
-
-  const enqueueReadback = (state: BackingTextureState): void => {
-    const tex = state.texture;
-    if (!tex || !isFourByteColorFormat(state.format)) return;
-    const w = state.width;
-    const h = state.height;
-    if (w <= 0 || h <= 0) return;
-    const bytesPerRow = align256(w * 4);
-    const byteLength = bytesPerRow * h;
-
-    let slot = state.slots.find((s) => !s.pending);
-    if (!slot) {
-      if (state.slots.length >= 2) return;
-      slot = {
-        buffer: state.device.createBuffer({
-          label: `desktop.present.staging.${state.slots.length}`,
-          size: byteLength,
-          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-        }),
-        width: w,
-        height: h,
-        bytesPerRow,
-        pending: false,
-        inFlight: undefined,
-      };
-      state.slots.push(slot);
-    } else if (slot.width !== w || slot.height !== h || slot.bytesPerRow !== bytesPerRow) {
-      slot.buffer.destroy();
-      slot.buffer = state.device.createBuffer({
-        label: "desktop.present.staging",
-        size: byteLength,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-      });
-      slot.width = w;
-      slot.height = h;
-      slot.bytesPerRow = bytesPerRow;
-    }
-
-    const enc = state.device.createCommandEncoder({ label: "desktop.present.readback" });
-    enc.copyTextureToBuffer(
-      { texture: tex },
-      { buffer: slot.buffer, bytesPerRow, rowsPerImage: h },
-      { width: w, height: h },
-    );
-    state.device.queue.submit([enc.finish()]);
-
-    const activeSlot = slot;
-    activeSlot.pending = true;
-    activeSlot.inFlight = activeSlot.buffer.mapAsync(GPUMapMode.READ).then(
-      () => {
-        if (!disposed && backing === state) {
-          const pixels = new Uint8Array(activeSlot.buffer.getMappedRange()).slice();
-          state.latest = { pixels, width: w, height: h, bytesPerRow, format: state.format };
-          state.latestSeq += 1;
-        }
-        try {
-          activeSlot.buffer.unmap();
-        } catch {
-          // Buffer may already be destroyed on dispose or resize.
-        }
-        activeSlot.pending = false;
-        activeSlot.inFlight = undefined;
-      },
-      () => {
-        activeSlot.pending = false;
-        activeSlot.inFlight = undefined;
-      },
-    );
-  };
-
-  const upload = (incrementFrame: boolean): void => {
-    const latest = backing?.latest;
-    const hasPixels =
-      latest !== undefined && latest.width === canvas.width && latest.height === canvas.height;
-    if (!incrementFrame && (!hasPixels || !backing || backing.uploadedSeq >= backing.latestSeq)) {
-      return;
-    }
-    const res = addon.presentFrame(id, {
-      width: canvas.width,
-      height: canvas.height,
-      frameIndex: incrementFrame ? presentedFrames + 1 : Math.max(1, presentedFrames),
-      ...(hasPixels
-        ? { pixels: latest.pixels, bytesPerRow: latest.bytesPerRow, format: latest.format }
-        : {}),
+  const configureSurface = (state: ConfiguredTarget, w: number, h: number): void => {
+    if (!surface || w <= 0 || h <= 0) return;
+    surface.configure({
+      device: state.device,
+      format: state.format,
+      usage: state.usage,
+      ...(state.viewFormats !== undefined && { viewFormats: state.viewFormats }),
+      alphaMode: "opaque",
+      presentMode: "mailbox",
+      width: w,
+      height: h,
     });
-    if (res.presented && incrementFrame) presentedFrames++;
-    uploadedFrames = res.uploadedFrames;
-    if (res.uploadedPixels && backing) backing.uploadedSeq = backing.latestSeq;
-    if (res.rendererName) rendererName = res.rendererName;
+    state.width = w;
+    state.height = h;
   };
 
   const target: PresentationTarget = {
@@ -224,50 +132,65 @@ export function createNativeWindow(
       return scaleFactor;
     },
     configure(config: GPUCanvasConfiguration): undefined {
-      destroyBacking(backing);
-      backing = {
+      configured?.offscreen?.destroy();
+      const usage =
+        config.usage ??
+        (typeof GPUTextureUsage !== "undefined"
+          ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+          : 0x11);
+      configured = {
         device: config.device,
         format: config.format,
-        usage:
-          (config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC) |
-          GPUTextureUsage.COPY_SRC,
-        texture: undefined,
+        usage,
+        viewFormats: config.viewFormats ? [...config.viewFormats] : undefined,
         width: 0,
         height: 0,
-        slots: [],
-        latest: undefined,
-        latestSeq: 0,
-        uploadedSeq: 0,
+        offscreen: undefined,
       };
+      if (surface && canvas.width > 0 && canvas.height > 0) {
+        configureSurface(configured, canvas.width, canvas.height);
+      }
       return undefined;
     },
     unconfigure(): undefined {
-      destroyBacking(backing);
-      backing = undefined;
+      if (surface && configured) {
+        surface.unconfigure();
+      }
+      configured?.offscreen?.destroy();
+      configured = undefined;
       return undefined;
     },
     getCurrentTexture(): GPUTexture {
-      if (!backing) {
+      if (!configured) {
         throw new Error("Desktop PresentationTarget has not been configured with a GPUDevice.");
       }
-      const { width, height } = canvas;
-      if (!backing.texture || backing.width !== width || backing.height !== height) {
-        backing.texture?.destroy();
-        backing.texture = backing.device.createTexture({
-          label: "desktop.present",
-          size: [width, height],
-          format: backing.format,
-          usage: backing.usage,
-        });
-        backing.width = width;
-        backing.height = height;
+      const { width: w, height: h } = canvas;
+      if (w <= 0 || h <= 0) {
+        throw new Error("Desktop PresentationTarget cannot acquire a texture while minimized.");
       }
-      return backing.texture;
+      if (surface) {
+        if (configured.width !== w || configured.height !== h) {
+          configureSurface(configured, w, h);
+        }
+        return surface.getCurrentTexture();
+      }
+      if (!configured.offscreen || configured.width !== w || configured.height !== h) {
+        configured.offscreen?.destroy();
+        configured.offscreen = configured.device.createTexture({
+          label: "desktop.present.headless",
+          size: [w, h],
+          format: configured.format,
+          usage: configured.usage,
+        });
+        configured.width = w;
+        configured.height = h;
+      }
+      return configured.offscreen;
     },
     present(): void {
-      if (disposed) return;
-      if (backing) enqueueReadback(backing);
-      upload(true);
+      if (disposed || !configured || canvas.width <= 0 || canvas.height <= 0) return;
+      if (surface) surface.present();
+      presentedFrames++;
     },
   };
 
@@ -278,8 +201,8 @@ export function createNativeWindow(
       else closeRequested = true;
     }
     for (const r of polled.resized) {
-      canvas.width = Math.max(1, r.pixelWidth);
-      canvas.height = Math.max(1, r.pixelHeight);
+      canvas.width = Math.max(0, r.pixelWidth);
+      canvas.height = Math.max(0, r.pixelHeight);
       if (r.scaleFactor > 0) scaleFactor = r.scaleFactor;
     }
     for (const e of polled.events) {
@@ -325,7 +248,7 @@ export function createNativeWindow(
       return closeRequested;
     },
     get presentation() {
-      return { presentedFrames, uploadedFrames, rendererName };
+      return { presentedFrames, mode: surface ? "surface" : "headless" } as const;
     },
     state() {
       const { width, height, scaleFactor } = addon.getWindowMetrics(id);
@@ -358,8 +281,8 @@ export function createNativeWindow(
       }
     },
     async flush() {
-      await Promise.allSettled(backing?.slots.map((s) => s.inFlight) ?? []);
-      if (!disposed) upload(false);
+      if (disposed || !configured) return;
+      await configured.device.queue.onSubmittedWorkDone();
     },
     dispose() {
       if (disposed) return;

@@ -2,6 +2,7 @@
 
 #include "src/dawn/node/binding/GPUCanvasContext.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -33,6 +34,11 @@ wgpu::PresentMode ToPresentMode(interop::GPUPresentMode mode) {
         default:
             return wgpu::PresentMode::Fifo;
     }
+}
+
+template <typename T>
+bool Contains(const T* items, size_t count, T value) {
+    return items != nullptr && std::find(items, items + count, value) != items + count;
 }
 
 }  // namespace
@@ -78,8 +84,7 @@ void GPUCanvasContext::configure(Napi::Env env, interop::GPUCanvasConfiguration 
         Napi::Error::New(env, "configure: width and height must be non-zero").ThrowAsJavaScriptException();
         return;
     }
-    // wgpu surfaces offer bgra8unorm and bgra8unorm-srgb; an sRGB view of a non-sRGB format is
-    // allowed through viewFormats.
+
     std::vector<wgpu::TextureFormat> viewFormats;
     for (auto f : configuration.viewFormats) {
         wgpu::TextureFormat vf;
@@ -88,15 +93,46 @@ void GPUCanvasContext::configure(Napi::Env env, interop::GPUCanvasConfiguration 
         }
         viewFormats.push_back(vf);
     }
+
+    wgpu::SurfaceCapabilities caps{};
+    surface_.GetCapabilities(device->Adapter(), &caps);
+
+    wgpu::PresentMode requestedMode = ToPresentMode(configuration.presentMode);
+    wgpu::PresentMode presentMode = wgpu::PresentMode::Fifo;
+    if (Contains(caps.presentModes, caps.presentModeCount, requestedMode)) {
+        presentMode = requestedMode;
+    } else if (Contains(caps.presentModes, caps.presentModeCount, wgpu::PresentMode::Fifo)) {
+        presentMode = wgpu::PresentMode::Fifo;
+    } else if (caps.presentModeCount > 0) {
+        presentMode = caps.presentModes[0];
+    }
+
+    wgpu::CompositeAlphaMode alphaMode = wgpu::CompositeAlphaMode::Auto;
+    if (Contains(caps.alphaModes, caps.alphaModeCount, wgpu::CompositeAlphaMode::Opaque)) {
+        alphaMode = wgpu::CompositeAlphaMode::Opaque;
+    } else if (caps.alphaModeCount > 0) {
+        alphaMode = caps.alphaModes[0];
+    }
+
+    // Drop usage bits the swapchain cannot support (e.g. COPY_SRC on some drivers); screenshots
+    // render to an offscreen texture instead.
+    if (caps.usages != wgpu::TextureUsage::None) {
+        usage = usage & caps.usages;
+    }
+
     device_ = *device;
+    view_formats_ = std::move(viewFormats);
     config_ = {};
     config_.device = device_;
     config_.format = format;
     config_.usage = usage;
     config_.width = configuration.width;
     config_.height = configuration.height;
-    config_.presentMode = ToPresentMode(configuration.presentMode);
-    config_.alphaMode = wgpu::CompositeAlphaMode::Auto;
+    config_.presentMode = presentMode;
+    config_.alphaMode = alphaMode;
+    config_.viewFormatCount = view_formats_.size();
+    config_.viewFormats = view_formats_.empty() ? nullptr : view_formats_.data();
+    needs_reconfigure_ = false;
     ReleaseCurrent();
     surface_.Configure(&config_);
 }
@@ -110,6 +146,7 @@ void GPUCanvasContext::ReleaseCurrent() {
 
 void GPUCanvasContext::unconfigure(Napi::Env) {
     ReleaseCurrent();
+    needs_reconfigure_ = false;
     device_ = nullptr;
     surface_.Unconfigure();
 }
@@ -128,11 +165,18 @@ interop::Interface<interop::GPUTexture> GPUCanvasContext::getCurrentTexture(Napi
         Napi::Error::New(env, "getCurrentTexture: context is not configured").ThrowAsJavaScriptException();
         return {};
     }
+    if (needs_reconfigure_) {
+        surface_.Configure(&config_);
+        needs_reconfigure_ = false;
+    }
     wgpu::SurfaceTexture st;
     for (int attempt = 0; attempt < 2; attempt++) {
         surface_.GetCurrentTexture(&st);
-        if (st.status == wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal ||
-            st.status == wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) {
+        if (st.status == wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal) {
+            break;
+        }
+        if (st.status == wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) {
+            needs_reconfigure_ = true;
             break;
         }
         // Outdated or lost: configure again with the same size and retry once.

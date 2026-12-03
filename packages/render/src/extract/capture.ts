@@ -193,8 +193,8 @@ async function captured<T>(
       const copy = session.createTexture({
         label: "capture",
         size: [target.width, target.height],
-        format: target.format,
-        usage: target.usage,
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
       texture = copy;
       const again = views

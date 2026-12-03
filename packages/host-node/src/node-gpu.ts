@@ -1,5 +1,5 @@
 import { IcicleError } from "@icicle-engine/core";
-import { loadWebGpu } from "@icicle-engine/webgpu-node";
+import { loadWebGpu, type NativeCanvasContext, type NativeGpu } from "@icicle-engine/webgpu-node";
 
 export interface NodeGpuOptions {
   /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` picks the physical GPU. */
@@ -7,14 +7,14 @@ export interface NodeGpuOptions {
 }
 
 // One instance per adapter for the process's lifetime, so every Node Host shares it.
-const gpus = new Map<string, GPU>();
+const gpus = new Map<string, NativeGpu>();
 
 /**
  * Returns the process's WebGPU `GPU` for the adapter, backed by wgpu-native on Vulkan, and defines
  * the WebGPU globals (`GPUBufferUsage`, ...) that browsers provide. Throws an `icicle.gpu`
  * IcicleError when the WebGPU addon cannot load.
  */
-export function createNodeGpu({ adapter }: NodeGpuOptions): GPU {
+export function createNodeGpu({ adapter }: NodeGpuOptions): NativeGpu {
   const existing = gpus.get(adapter);
   if (existing) return existing;
   // Loaded here rather than imported, so a missing Vulkan loader or a foreign platform is an error
@@ -31,3 +31,5 @@ export function createNodeGpu({ adapter }: NodeGpuOptions): GPU {
   gpus.set(adapter, gpu);
   return gpu;
 }
+
+export type { NativeCanvasContext, NativeGpu };

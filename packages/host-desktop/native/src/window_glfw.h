@@ -14,8 +14,6 @@ struct WindowCreateOptions {
   int height = 720;
   bool decorated = true;
   bool hidden = false;
-  // No OpenGL context: WebGPU presents to the window through a surface.
-  bool noApi = false;
 };
 
 struct NativeWindowHandle {
@@ -96,24 +94,6 @@ struct ImeStateInput {
   int cursor = 0;
 };
 
-struct PresentFrameInput {
-  int width = 0;
-  int height = 0;
-  uint64_t frameIndex = 0;
-  const uint8_t* pixels = nullptr;
-  size_t byteLength = 0;
-  int bytesPerRow = 0;
-  bool isBgra = false;
-};
-
-struct PresentResult {
-  bool presented = false;
-  uint64_t frameCount = 0;
-  bool uploadedPixels = false;
-  uint64_t uploadedFrames = 0;
-  std::string rendererName;
-};
-
 bool ensureGlfwReady(
     bool preferHeadless, std::string& versionOut, std::string& platformOut, std::string& errorOut);
 bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::string& errorOut);
@@ -138,6 +118,5 @@ PollEventsResult pollDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
 bool setDesktopPointerLock(const std::string& windowId, bool locked);
-PresentResult presentDesktopFrame(const std::string& windowId, const PresentFrameInput& frame);
 
 }  // namespace icicle::desktop

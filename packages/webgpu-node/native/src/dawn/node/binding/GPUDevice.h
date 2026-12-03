@@ -65,6 +65,7 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     ~GPUDevice() override;
 
     inline operator const wgpu::Device&() const { return device_; }
+    const wgpu::Adapter& Adapter() const { return adapter_; }
 
     void ForceLoss(wgpu::DeviceLostReason reason, const char* message);
 

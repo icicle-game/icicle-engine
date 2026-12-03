@@ -99,3 +99,145 @@ test("a disposed window leaves the input of the next one alone", () => {
   expect(addon.calls).toEqual(["destroy main"]);
   expect(next.input.drain()).toEqual([pointer("move", 1, 2)]);
 });
+
+test("a surface-backed window wraps GPUCanvasContext: configures mailbox/opaque, reconfigures on resize, skips minimized frames, and unconfigures before destroy", () => {
+  const resized: {
+    window: string;
+    width: number;
+    height: number;
+    pixelWidth: number;
+    pixelHeight: number;
+    scaleFactor: number;
+  }[] = [];
+  const base = fakeAddon();
+  const addon = fakeAddon({
+    createWindow: () => ({
+      id: "main",
+      windowId: 1,
+      width: 800,
+      height: 600,
+      pixelWidth: 1600,
+      pixelHeight: 1200,
+      scaleFactor: 2,
+      nativeHandle: {
+        kind: "x11",
+        displayHandle: "0x1",
+        windowHandle: "0x2",
+        metalLayerHandle: "",
+      },
+    }),
+    pollEvents: () => ({
+      events: base.queue.splice(0),
+      droppedFiles: base.dropped.splice(0),
+      resized: resized.splice(0),
+      closeRequested: base.closing.splice(0),
+    }),
+  });
+  const log: string[] = [];
+  const fakeTexture = { width: 1600, height: 1200, format: "bgra8unorm" } as unknown as GPUTexture;
+  const surface = {
+    canvas: {} as HTMLCanvasElement,
+    configure(cfg: {
+      width: number;
+      height: number;
+      format: string;
+      alphaMode?: string;
+      presentMode?: string;
+    }) {
+      log.push(
+        `configure ${cfg.width}x${cfg.height} ${cfg.format} ${cfg.alphaMode ?? ""} ${cfg.presentMode ?? ""}`,
+      );
+      (fakeTexture as { width: number }).width = cfg.width;
+      (fakeTexture as { height: number }).height = cfg.height;
+    },
+    unconfigure() {
+      log.push("unconfigure");
+    },
+    getCurrentTexture() {
+      log.push("getCurrentTexture");
+      return fakeTexture;
+    },
+    present() {
+      log.push("present");
+    },
+  };
+  const origDestroy = addon.destroyWindow;
+  addon.destroyWindow = (id) => {
+    log.push(`destroyWindow ${id}`);
+    return origDestroy(id);
+  };
+
+  const window = createNativeWindow(addon, {
+    createSurface: (h) => {
+      log.push(`createSurface ${h.kind}`);
+      return surface as unknown as Parameters<typeof createNativeWindow>[1] extends infer O
+        ? O extends { createSurface?: (h: never) => infer R }
+          ? R
+          : never
+        : never;
+    },
+  });
+  const device = { queue: { onSubmittedWorkDone: async () => {} } } as unknown as GPUDevice;
+  window.target.configure({ device, format: "bgra8unorm" });
+  expect(window.target.getCurrentTexture()).toBe(fakeTexture);
+  window.target.present?.();
+  expect(window.presentation).toEqual({ presentedFrames: 1, mode: "surface" });
+
+  // Resize triggers reconfigure on the next frame.
+  resized.push({
+    window: "main",
+    width: 400,
+    height: 300,
+    pixelWidth: 800,
+    pixelHeight: 600,
+    scaleFactor: 2,
+  });
+  window.input.drain();
+  expect([window.target.canvas.width, window.target.canvas.height]).toEqual([800, 600]);
+  window.target.getCurrentTexture();
+  window.target.present?.();
+  expect(window.presentation.presentedFrames).toBe(2);
+
+  // Minimized (0x0) skips present; restore reconfigures on next frame.
+  resized.push({
+    window: "main",
+    width: 400,
+    height: 300,
+    pixelWidth: 0,
+    pixelHeight: 0,
+    scaleFactor: 2,
+  });
+  window.input.drain();
+  expect([window.target.canvas.width, window.target.canvas.height]).toEqual([0, 0]);
+  window.target.present?.();
+  expect(window.presentation.presentedFrames).toBe(2);
+
+  resized.push({
+    window: "main",
+    width: 800,
+    height: 600,
+    pixelWidth: 1600,
+    pixelHeight: 1200,
+    scaleFactor: 2,
+  });
+  window.input.drain();
+  window.target.getCurrentTexture();
+  window.target.present?.();
+  expect(window.presentation.presentedFrames).toBe(3);
+
+  window.dispose();
+  expect(log).toEqual([
+    "createSurface x11",
+    "configure 1600x1200 bgra8unorm opaque mailbox",
+    "getCurrentTexture",
+    "present",
+    "configure 800x600 bgra8unorm opaque mailbox",
+    "getCurrentTexture",
+    "present",
+    "configure 1600x1200 bgra8unorm opaque mailbox",
+    "getCurrentTexture",
+    "present",
+    "unconfigure",
+    "destroyWindow main",
+  ]);
+});

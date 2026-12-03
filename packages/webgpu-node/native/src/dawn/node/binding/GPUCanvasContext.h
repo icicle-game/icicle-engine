@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <variant>
+#include <vector>
 
 #include "src/dawn/node/interop/NodeAPI.h"
 #include "src/dawn/node/interop/WebGPU.h"
@@ -37,6 +38,8 @@ class GPUCanvasContext final : public interop::GPUCanvasContext {
     wgpu::Surface surface_;
     wgpu::Device device_;
     wgpu::SurfaceConfiguration config_;
+    std::vector<wgpu::TextureFormat> view_formats_;
+    bool needs_reconfigure_ = false;
     Napi::ObjectReference current_;  // the texture handed out this frame, until present()
 };
 

@@ -30,162 +30,10 @@
 namespace icicle::desktop {
 namespace {
 
-// Minimal OpenGL 3.3 Core types/constants loaded via glfwGetProcAddress (zero system GL headers).
-using GLenum = unsigned int;
-using GLuint = unsigned int;
-using GLint = int;
-using GLsizei = int;
-using GLfloat = float;
-using GLchar = char;
-
-constexpr GLenum kGlTexture2D = 0x0DE1u;
-constexpr GLenum kGlRgba = 0x1908u;
-constexpr GLenum kGlRgba8 = 0x8058u;
-constexpr GLenum kGlUnsignedByte = 0x1401u;
-constexpr GLenum kGlLinear = 0x2601u;
-constexpr GLenum kGlClampToEdge = 0x812Fu;
-constexpr GLenum kGlTextureMinFilter = 0x2801u;
-constexpr GLenum kGlTextureMagFilter = 0x2800u;
-constexpr GLenum kGlTextureWrapS = 0x2802u;
-constexpr GLenum kGlTextureWrapT = 0x2803u;
-constexpr GLenum kGlUnpackAlignment = 0x0CF5u;
-constexpr GLenum kGlUnpackRowLength = 0x0CF2u;
-constexpr GLenum kGlVertexShader = 0x8B31u;
-constexpr GLenum kGlFragmentShader = 0x8B30u;
-constexpr GLenum kGlCompileStatus = 0x8B81u;
-constexpr GLenum kGlLinkStatus = 0x8B82u;
-constexpr GLenum kGlTriangles = 0x0004u;
-constexpr GLenum kGlTexture0 = 0x84C0u;
-constexpr GLenum kGlColorBufferBit = 0x00004000u;
-
-using PFN_glViewport = void (*)(GLint, GLint, GLsizei, GLsizei);
-using PFN_glClearColor = void (*)(GLfloat, GLfloat, GLfloat, GLfloat);
-using PFN_glClear = void (*)(GLenum);
-using PFN_glGenTextures = void (*)(GLsizei, GLuint*);
-using PFN_glDeleteTextures = void (*)(GLsizei, const GLuint*);
-using PFN_glActiveTexture = void (*)(GLenum);
-using PFN_glBindTexture = void (*)(GLenum, GLuint);
-using PFN_glTexParameteri = void (*)(GLenum, GLenum, GLint);
-using PFN_glPixelStorei = void (*)(GLenum, GLint);
-using PFN_glTexImage2D =
-    void (*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
-using PFN_glTexSubImage2D =
-    void (*)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*);
-using PFN_glCreateShader = GLuint (*)(GLenum);
-using PFN_glShaderSource = void (*)(GLuint, GLsizei, const GLchar* const*, const GLint*);
-using PFN_glCompileShader = void (*)(GLuint);
-using PFN_glGetShaderiv = void (*)(GLuint, GLenum, GLint*);
-using PFN_glDeleteShader = void (*)(GLuint);
-using PFN_glCreateProgram = GLuint (*)();
-using PFN_glAttachShader = void (*)(GLuint, GLuint);
-using PFN_glLinkProgram = void (*)(GLuint);
-using PFN_glGetProgramiv = void (*)(GLuint, GLenum, GLint*);
-using PFN_glDeleteProgram = void (*)(GLuint);
-using PFN_glUseProgram = void (*)(GLuint);
-using PFN_glGetUniformLocation = GLint (*)(GLuint, const GLchar*);
-using PFN_glUniform1i = void (*)(GLint, GLint);
-using PFN_glGenVertexArrays = void (*)(GLsizei, GLuint*);
-using PFN_glDeleteVertexArrays = void (*)(GLsizei, const GLuint*);
-using PFN_glBindVertexArray = void (*)(GLuint);
-using PFN_glDrawArrays = void (*)(GLenum, GLint, GLsizei);
-
-struct GlBlitApi {
-  bool loaded = false;
-  PFN_glViewport Viewport = nullptr;
-  PFN_glClearColor ClearColor = nullptr;
-  PFN_glClear Clear = nullptr;
-  PFN_glGenTextures GenTextures = nullptr;
-  PFN_glDeleteTextures DeleteTextures = nullptr;
-  PFN_glActiveTexture ActiveTexture = nullptr;
-  PFN_glBindTexture BindTexture = nullptr;
-  PFN_glTexParameteri TexParameteri = nullptr;
-  PFN_glPixelStorei PixelStorei = nullptr;
-  PFN_glTexImage2D TexImage2D = nullptr;
-  PFN_glTexSubImage2D TexSubImage2D = nullptr;
-  PFN_glCreateShader CreateShader = nullptr;
-  PFN_glShaderSource ShaderSource = nullptr;
-  PFN_glCompileShader CompileShader = nullptr;
-  PFN_glGetShaderiv GetShaderiv = nullptr;
-  PFN_glDeleteShader DeleteShader = nullptr;
-  PFN_glCreateProgram CreateProgram = nullptr;
-  PFN_glAttachShader AttachShader = nullptr;
-  PFN_glLinkProgram LinkProgram = nullptr;
-  PFN_glGetProgramiv GetProgramiv = nullptr;
-  PFN_glDeleteProgram DeleteProgram = nullptr;
-  PFN_glUseProgram UseProgram = nullptr;
-  PFN_glGetUniformLocation GetUniformLocation = nullptr;
-  PFN_glUniform1i Uniform1i = nullptr;
-  PFN_glGenVertexArrays GenVertexArrays = nullptr;
-  PFN_glDeleteVertexArrays DeleteVertexArrays = nullptr;
-  PFN_glBindVertexArray BindVertexArray = nullptr;
-  PFN_glDrawArrays DrawArrays = nullptr;
-};
-
-template <typename Fn>
-Fn loadGl(const char* name) {
-  return reinterpret_cast<Fn>(glfwGetProcAddress(name));
-}
-
-bool ensureGlBlitApi(GlBlitApi& gl) {
-  if (gl.loaded) return true;
-  gl.Viewport = loadGl<PFN_glViewport>("glViewport");
-  gl.ClearColor = loadGl<PFN_glClearColor>("glClearColor");
-  gl.Clear = loadGl<PFN_glClear>("glClear");
-  gl.GenTextures = loadGl<PFN_glGenTextures>("glGenTextures");
-  gl.DeleteTextures = loadGl<PFN_glDeleteTextures>("glDeleteTextures");
-  gl.ActiveTexture = loadGl<PFN_glActiveTexture>("glActiveTexture");
-  gl.BindTexture = loadGl<PFN_glBindTexture>("glBindTexture");
-  gl.TexParameteri = loadGl<PFN_glTexParameteri>("glTexParameteri");
-  gl.PixelStorei = loadGl<PFN_glPixelStorei>("glPixelStorei");
-  gl.TexImage2D = loadGl<PFN_glTexImage2D>("glTexImage2D");
-  gl.TexSubImage2D = loadGl<PFN_glTexSubImage2D>("glTexSubImage2D");
-  gl.CreateShader = loadGl<PFN_glCreateShader>("glCreateShader");
-  gl.ShaderSource = loadGl<PFN_glShaderSource>("glShaderSource");
-  gl.CompileShader = loadGl<PFN_glCompileShader>("glCompileShader");
-  gl.GetShaderiv = loadGl<PFN_glGetShaderiv>("glGetShaderiv");
-  gl.DeleteShader = loadGl<PFN_glDeleteShader>("glDeleteShader");
-  gl.CreateProgram = loadGl<PFN_glCreateProgram>("glCreateProgram");
-  gl.AttachShader = loadGl<PFN_glAttachShader>("glAttachShader");
-  gl.LinkProgram = loadGl<PFN_glLinkProgram>("glLinkProgram");
-  gl.GetProgramiv = loadGl<PFN_glGetProgramiv>("glGetProgramiv");
-  gl.DeleteProgram = loadGl<PFN_glDeleteProgram>("glDeleteProgram");
-  gl.UseProgram = loadGl<PFN_glUseProgram>("glUseProgram");
-  gl.GetUniformLocation = loadGl<PFN_glGetUniformLocation>("glGetUniformLocation");
-  gl.Uniform1i = loadGl<PFN_glUniform1i>("glUniform1i");
-  gl.GenVertexArrays = loadGl<PFN_glGenVertexArrays>("glGenVertexArrays");
-  gl.DeleteVertexArrays = loadGl<PFN_glDeleteVertexArrays>("glDeleteVertexArrays");
-  gl.BindVertexArray = loadGl<PFN_glBindVertexArray>("glBindVertexArray");
-  gl.DrawArrays = loadGl<PFN_glDrawArrays>("glDrawArrays");
-  gl.loaded = gl.Viewport && gl.ClearColor && gl.Clear && gl.GenTextures && gl.DeleteTextures &&
-              gl.ActiveTexture && gl.BindTexture && gl.TexParameteri && gl.PixelStorei &&
-              gl.TexImage2D && gl.TexSubImage2D && gl.CreateShader && gl.ShaderSource &&
-              gl.CompileShader && gl.GetShaderiv && gl.DeleteShader && gl.CreateProgram &&
-              gl.AttachShader && gl.LinkProgram && gl.GetProgramiv && gl.DeleteProgram &&
-              gl.UseProgram && gl.GetUniformLocation && gl.Uniform1i && gl.GenVertexArrays &&
-              gl.DeleteVertexArrays && gl.BindVertexArray && gl.DrawArrays;
-  return gl.loaded;
-}
-
-struct GlPresenter {
-  bool ready = false;
-  GLuint program = 0;
-  GLuint vao = 0;
-  GLuint texture = 0;
-  GLint locTex = -1;
-  GLint locSwapRb = -1;
-  int texWidth = 0;
-  int texHeight = 0;
-};
-
 struct GlfwWindowRecord {
   std::string id;
   uint32_t numericId = 0;
   GLFWwindow* handle = nullptr;
-  bool hasGlContext = false;
-  GlPresenter gl{};
-  uint64_t frameCount = 0;
-  uint64_t uploadedFrames = 0;
-  std::string rendererName;
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   int buttonMask = 0;
@@ -208,7 +56,6 @@ bool g_glfwInitialized = false;
 int g_activePlatform = GLFW_ANY_PLATFORM;
 std::string g_lastGlfwError;
 uint32_t g_nextWindowId = 1;
-GlBlitApi g_gl{};
 std::unordered_map<std::string, GlfwWindowRecord> g_windowsById;
 std::unordered_map<int, GLFWcursor*> g_cursors;
 PollEventsResult g_pendingPoll{};
@@ -374,8 +221,13 @@ WindowMetrics queryMetricsFor(GLFWwindow* win) {
   float sx = 1.0f;
   float sy = 1.0f;
   glfwGetWindowContentScale(win, &sx, &sy);
-  if (m.pixelWidth <= 0) m.pixelWidth = m.width;
-  if (m.pixelHeight <= 0) m.pixelHeight = m.height;
+  if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE) {
+    m.pixelWidth = 0;
+    m.pixelHeight = 0;
+  } else {
+    if (m.pixelWidth <= 0) m.pixelWidth = m.width;
+    if (m.pixelHeight <= 0) m.pixelHeight = m.height;
+  }
   if (m.width > 0 && m.pixelWidth > 0) {
     m.scaleFactor = static_cast<float>(m.pixelWidth) / static_cast<float>(m.width);
   } else {
@@ -404,96 +256,6 @@ NativeWindowHandle extractNativeHandle(GLFWwindow* win) {
   return out;
 }
 
-bool initGlPresenter(GlPresenter& p) {
-  if (!ensureGlBlitApi(g_gl)) return false;
-
-  static const char* kVertSrc =
-      "#version 330 core\n"
-      "out vec2 vUv;\n"
-      "void main() {\n"
-      "  vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
-      "  vUv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);\n"
-      "  gl_Position = vec4(pos, 0.0, 1.0);\n"
-      "}\n";
-  static const char* kFragSrc =
-      "#version 330 core\n"
-      "in vec2 vUv;\n"
-      "out vec4 oColor;\n"
-      "uniform sampler2D uTex;\n"
-      "uniform int uSwapRb;\n"
-      "void main() {\n"
-      "  vec4 c = texture(uTex, vUv);\n"
-      "  oColor = (uSwapRb != 0) ? vec4(c.b, c.g, c.r, 1.0) : vec4(c.rgb, 1.0);\n"
-      "}\n";
-
-  auto compile = [](GLenum type, const char* src) -> GLuint {
-    GLuint s = g_gl.CreateShader(type);
-    g_gl.ShaderSource(s, 1, &src, nullptr);
-    g_gl.CompileShader(s);
-    GLint ok = 0;
-    g_gl.GetShaderiv(s, kGlCompileStatus, &ok);
-    if (!ok) {
-      g_gl.DeleteShader(s);
-      return 0;
-    }
-    return s;
-  };
-
-  GLuint vs = compile(kGlVertexShader, kVertSrc);
-  GLuint fs = compile(kGlFragmentShader, kFragSrc);
-  if (!vs || !fs) {
-    if (vs) g_gl.DeleteShader(vs);
-    if (fs) g_gl.DeleteShader(fs);
-    return false;
-  }
-
-  p.program = g_gl.CreateProgram();
-  g_gl.AttachShader(p.program, vs);
-  g_gl.AttachShader(p.program, fs);
-  g_gl.LinkProgram(p.program);
-  g_gl.DeleteShader(vs);
-  g_gl.DeleteShader(fs);
-
-  GLint linked = 0;
-  g_gl.GetProgramiv(p.program, kGlLinkStatus, &linked);
-  if (!linked) {
-    g_gl.DeleteProgram(p.program);
-    p.program = 0;
-    return false;
-  }
-
-  p.locTex = g_gl.GetUniformLocation(p.program, "uTex");
-  p.locSwapRb = g_gl.GetUniformLocation(p.program, "uSwapRb");
-  g_gl.GenVertexArrays(1, &p.vao);
-  g_gl.GenTextures(1, &p.texture);
-  g_gl.BindTexture(kGlTexture2D, p.texture);
-  g_gl.TexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<GLint>(kGlLinear));
-  g_gl.TexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<GLint>(kGlLinear));
-  g_gl.TexParameteri(kGlTexture2D, kGlTextureWrapS, static_cast<GLint>(kGlClampToEdge));
-  g_gl.TexParameteri(kGlTexture2D, kGlTextureWrapT, static_cast<GLint>(kGlClampToEdge));
-  p.ready = true;
-  return true;
-}
-
-void destroyGlPresenter(GlPresenter& p) {
-  if (!p.ready || !g_gl.loaded) return;
-  if (p.texture) {
-    g_gl.DeleteTextures(1, &p.texture);
-    p.texture = 0;
-  }
-  if (p.vao) {
-    g_gl.DeleteVertexArrays(1, &p.vao);
-    p.vao = 0;
-  }
-  if (p.program) {
-    g_gl.DeleteProgram(p.program);
-    p.program = 0;
-  }
-  p.texWidth = 0;
-  p.texHeight = 0;
-  p.ready = false;
-}
-
 GlfwWindowRecord* recordFrom(GLFWwindow* win) {
   return static_cast<GlfwWindowRecord*>(glfwGetWindowUserPointer(win));
 }
@@ -505,6 +267,14 @@ void cbClose(GLFWwindow* win) {
 }
 
 void cbFramebufferSize(GLFWwindow* win, int /*fbW*/, int /*fbH*/) {
+  if (auto* rec = recordFrom(win)) {
+    WindowMetrics m = queryMetricsFor(win);
+    g_pendingPoll.resized.push_back(
+        WindowResizeEvent{rec->id, m.width, m.height, m.pixelWidth, m.pixelHeight, m.scaleFactor});
+  }
+}
+
+void cbIconify(GLFWwindow* win, int /*iconified*/) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
     g_pendingPoll.resized.push_back(
@@ -762,35 +532,12 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
   glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
 
-  const bool useGlPresenter =
-      (!opts.hidden && !opts.noApi && g_activePlatform != GLFW_PLATFORM_NULL);
-  if (useGlPresenter) {
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-#if defined(__APPLE__)
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-#endif
-  } else {
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-  }
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 
   g_lastGlfwError.clear();
   GLFWwindow* win = glfwCreateWindow(
       opts.width > 0 ? opts.width : 1280, opts.height > 0 ? opts.height : 720, opts.title.c_str(),
       nullptr, nullptr);
-  if (!win && useGlPresenter) {
-    // Retry with GLFW_NO_API if OpenGL 3.3 Core context creation fails on exotic headless setups.
-    glfwDefaultWindowHints();
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-    glfwWindowHint(GLFW_DECORATED, opts.decorated ? GLFW_TRUE : GLFW_FALSE);
-    glfwWindowHint(GLFW_VISIBLE, opts.hidden ? GLFW_FALSE : GLFW_TRUE);
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    win = glfwCreateWindow(
-        opts.width > 0 ? opts.width : 1280, opts.height > 0 ? opts.height : 720, opts.title.c_str(),
-        nullptr, nullptr);
-  }
   if (!win) {
     errorOut = g_lastGlfwError.empty() ? "glfwCreateWindow() failed" : g_lastGlfwError;
     return false;
@@ -800,24 +547,13 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   rec.id = opts.id;
   rec.numericId = g_nextWindowId++;
   rec.handle = win;
-  rec.hasGlContext = (glfwGetWindowAttrib(win, GLFW_CLIENT_API) == GLFW_OPENGL_API);
-  if (rec.hasGlContext) {
-    glfwMakeContextCurrent(win);
-    glfwSwapInterval(0);
-    if (initGlPresenter(rec.gl)) {
-      rec.rendererName = "glfw-gl3";
-    } else {
-      rec.rendererName = "glfw-gl3-fallback";
-    }
-  } else {
-    rec.rendererName = "glfw-" + plat;
-  }
 
   auto [it, _] = g_windowsById.emplace(opts.id, std::move(rec));
   GlfwWindowRecord* stored = &it->second;
   glfwSetWindowUserPointer(win, stored);
   glfwSetWindowCloseCallback(win, cbClose);
   glfwSetFramebufferSizeCallback(win, cbFramebufferSize);
+  glfwSetWindowIconifyCallback(win, cbIconify);
   glfwSetWindowContentScaleCallback(win, cbContentScale);
   glfwSetWindowFocusCallback(win, cbFocus);
   glfwSetCursorPosCallback(win, cbCursorPos);
@@ -919,10 +655,6 @@ bool destroyDesktopWindow(const std::string& windowId) {
   }
 #endif
   if (it->second.handle) {
-    if (it->second.hasGlContext && it->second.gl.ready) {
-      glfwMakeContextCurrent(it->second.handle);
-      destroyGlPresenter(it->second.gl);
-    }
     glfwDestroyWindow(it->second.handle);
     it->second.handle = nullptr;
   }
@@ -1266,69 +998,6 @@ bool setDesktopPointerLock(const std::string& windowId, bool locked) {
   if (locked) glfwGetCursorPos(rec.handle, &rec.lockPrevX, &rec.lockPrevY);
   rec.pointerLocked = locked;
   return true;
-}
-
-PresentResult presentDesktopFrame(const std::string& windowId, const PresentFrameInput& frame) {
-  auto it = g_windowsById.find(windowId);
-  if (it == g_windowsById.end() || !it->second.handle) {
-    return PresentResult{false, 0, false, 0, ""};
-  }
-  auto& rec = it->second;
-  rec.frameCount += 1;
-
-  bool uploaded = false;
-  const bool validDims = frame.width > 0 && frame.height > 0 && frame.width <= 16384 &&
-                         frame.height <= 16384 && frame.bytesPerRow > 0 &&
-                         (frame.bytesPerRow % 4) == 0 &&
-                         static_cast<size_t>(frame.bytesPerRow) >=
-                             static_cast<size_t>(frame.width) * 4u &&
-                         frame.byteLength >= static_cast<size_t>(frame.bytesPerRow) *
-                                                 static_cast<size_t>(frame.height);
-
-  if (frame.pixels != nullptr && validDims) {
-    if (rec.hasGlContext && rec.gl.ready && g_gl.loaded) {
-      glfwMakeContextCurrent(rec.handle);
-      int fbW = 0;
-      int fbH = 0;
-      glfwGetFramebufferSize(rec.handle, &fbW, &fbH);
-      g_gl.Viewport(0, 0, fbW > 0 ? fbW : frame.width, fbH > 0 ? fbH : frame.height);
-      g_gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-      g_gl.Clear(kGlColorBufferBit);
-
-      g_gl.ActiveTexture(kGlTexture0);
-      g_gl.BindTexture(kGlTexture2D, rec.gl.texture);
-      g_gl.PixelStorei(kGlUnpackAlignment, 4);
-      g_gl.PixelStorei(kGlUnpackRowLength, frame.bytesPerRow / 4);
-      if (rec.gl.texWidth != frame.width || rec.gl.texHeight != frame.height) {
-        g_gl.TexImage2D(
-            kGlTexture2D, 0, static_cast<GLint>(kGlRgba8), frame.width, frame.height, 0, kGlRgba,
-            kGlUnsignedByte, frame.pixels);
-        rec.gl.texWidth = frame.width;
-        rec.gl.texHeight = frame.height;
-      } else {
-        g_gl.TexSubImage2D(
-            kGlTexture2D, 0, 0, 0, frame.width, frame.height, kGlRgba, kGlUnsignedByte,
-            frame.pixels);
-      }
-      g_gl.PixelStorei(kGlUnpackRowLength, 0);
-
-      g_gl.UseProgram(rec.gl.program);
-      g_gl.Uniform1i(rec.gl.locTex, 0);
-      g_gl.Uniform1i(rec.gl.locSwapRb, frame.isBgra ? 1 : 0);
-      g_gl.BindVertexArray(rec.gl.vao);
-      g_gl.DrawArrays(kGlTriangles, 0, 3);
-      glfwSwapBuffers(rec.handle);
-
-      rec.uploadedFrames += 1;
-      uploaded = true;
-    } else if (g_activePlatform == GLFW_PLATFORM_NULL) {
-      // Headless GLFW null platform validates the pixel upload contract without a display server.
-      rec.uploadedFrames += 1;
-      uploaded = true;
-    }
-  }
-
-  return PresentResult{true, rec.frameCount, uploaded, rec.uploadedFrames, rec.rendererName};
 }
 
 }  // namespace icicle::desktop

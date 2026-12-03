@@ -47,13 +47,9 @@ describe("native window on the GPU and multi-frame driver", () => {
       pass.end();
       device.queue.submit([encoder.finish()]);
       target.present?.();
-      expect(window.presentation).toMatchObject({ presentedFrames: 1, uploadedFrames: 0 });
+      expect(window.presentation).toEqual({ presentedFrames: 1, mode: "headless" });
       await window.flush();
-      expect(window.presentation).toMatchObject({
-        presentedFrames: 1,
-        uploadedFrames: 1,
-        rendererName: expect.stringContaining("glfw"),
-      });
+      expect(window.presentation).toEqual({ presentedFrames: 1, mode: "headless" });
 
       input.setImeState?.("main", { rect: [8, 8, 120, 24] });
       input.setImeState?.("main", null);
@@ -98,10 +94,9 @@ describe("native window on the GPU and multi-frame driver", () => {
     }
   });
 
-  test("the Apps and the native window are gone when the last frame cannot be shown", async () => {
+  test("the Apps and the native window are gone when the window loop fails", async () => {
     const addon = loadDesktopNativeAddon();
     const gone: string[] = [];
-    let stepping = false;
     const running = runDesktopApp({
       app: {
         gpu: activeAdapter,
@@ -113,9 +108,7 @@ describe("native window on the GPU and multi-frame driver", () => {
             target.configure({ device, format: "rgba8unorm" });
             onStep(() => {
               target.getCurrentTexture();
-              stepping = true;
               target.present?.();
-              stepping = false;
             });
           },
           dispose: () => void gone.push("app"),
@@ -123,9 +116,8 @@ describe("native window on the GPU and multi-frame driver", () => {
       },
       addon: {
         ...addon,
-        presentFrame(id, frame) {
-          if (!stepping) throw new Error("no display");
-          return addon.presentFrame(id, frame);
+        pollEvents() {
+          throw new Error("no display");
         },
         destroyWindow: (id) => gone.push(`window ${id}`) > 0 && addon.destroyWindow(id),
       },

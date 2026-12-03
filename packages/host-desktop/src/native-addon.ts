@@ -156,26 +156,6 @@ export interface NativePollResult {
   readonly closeRequested: readonly string[];
 }
 
-export interface NativePresentInfo {
-  readonly width: number;
-  readonly height: number;
-  readonly frameIndex: number;
-  /** Optional RGBA8/BGRA8 pixel buffer copied from the WebGPU presentation texture. */
-  readonly pixels?: Optional<Uint8Array>;
-  /** Row stride in bytes (must be >= width * 4 when `pixels` is supplied). */
-  readonly bytesPerRow?: Optional<number>;
-  /** WebGPU texture format (`rgba8unorm`, `bgra8unorm`, etc.). */
-  readonly format?: Optional<string>;
-}
-
-export interface NativePresentResult {
-  readonly presented: boolean;
-  readonly frameCount: number;
-  readonly uploadedPixels: boolean;
-  readonly uploadedFrames: number;
-  readonly rendererName: string;
-}
-
 export interface NativeUpscalerContextConfig {
   readonly kind: UpscalerKind;
   readonly renderWidth: number;
@@ -241,7 +221,6 @@ export interface DesktopNativeAddon {
   setImeState(windowId: string, state: Nullable<HostImeState>): boolean;
   setCursor(windowId: string, cursor: string): boolean;
   setPointerLock(windowId: string, locked: boolean): boolean;
-  presentFrame(windowId: string, info: NativePresentInfo): NativePresentResult;
   createUpscalerContext(config: NativeUpscalerContextConfig): number;
   evaluateUpscaler(
     contextId: number,

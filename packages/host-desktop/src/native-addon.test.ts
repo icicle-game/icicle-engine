@@ -32,7 +32,7 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
     },
   );
 
-  test("manages a headless GLFW window lifecycle, resize, clipboard, IME, cursor, pointer lock, polling and presentation", () => {
+  test("manages a headless GLFW window lifecycle, resize, clipboard, IME, cursor, pointer lock and polling", () => {
     const addon = loadDesktopNativeAddon();
     const win = addon.createWindow({
       id: "test-main",
@@ -100,43 +100,6 @@ describe("desktop native N-API addon (GLFW 3.4 + Vulkan Compute)", () => {
       expect(Array.isArray(poll.resized)).toBe(true);
       expect(Array.isArray(poll.droppedFiles)).toBe(true);
       expect(Array.isArray(poll.closeRequested)).toBe(true);
-
-      const presented = addon.presentFrame("test-main", {
-        width: metrics.pixelWidth,
-        height: metrics.pixelHeight,
-        frameIndex: 1,
-      });
-      expect(presented.presented).toBe(true);
-      expect(presented.frameCount).toBe(1);
-      expect(presented.uploadedPixels).toBe(false);
-
-      // Upload a real RGBA8 pixel frame to GLFW presenter (including resize & BGRA).
-      const rgba = new Uint8Array(metrics.pixelWidth * metrics.pixelHeight * 4);
-      rgba.fill(180);
-      const uploaded = addon.presentFrame("test-main", {
-        width: metrics.pixelWidth,
-        height: metrics.pixelHeight,
-        frameIndex: 2,
-        pixels: rgba,
-        bytesPerRow: metrics.pixelWidth * 4,
-        format: "rgba8unorm",
-      });
-      expect(uploaded.presented).toBe(true);
-      expect(uploaded.uploadedPixels).toBe(true);
-      expect(uploaded.uploadedFrames).toBe(1);
-      expect(uploaded.rendererName).toMatch(/^glfw-/);
-
-      const bgra = new Uint8Array(64 * 48 * 4);
-      const resized = addon.presentFrame("test-main", {
-        width: 64,
-        height: 48,
-        frameIndex: 3,
-        pixels: bgra,
-        bytesPerRow: 64 * 4,
-        format: "bgra8unorm",
-      });
-      expect(resized.uploadedPixels).toBe(true);
-      expect(resized.uploadedFrames).toBe(2);
     } finally {
       expect(addon.destroyWindow("test-main")).toBe(true);
       expect(addon.destroyWindow("test-main")).toBe(false);

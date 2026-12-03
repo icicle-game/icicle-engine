@@ -67,7 +67,6 @@ test("a packaged Project renders, without the repository, an installed Node or t
   const result = JSON.parse(stdout);
   expect(result).toMatchObject({ ok: true, host: "desktop", adapter: "software", frames: 3 });
   expect(result.presentedFrames).toBe(3);
-  expect(result.uploadedFrames).toBeGreaterThan(0);
 }, 120_000);
 
 test("a directory that is no Project is not packaged", async () => {

@@ -72,6 +72,14 @@ class GPUTexture final : public interop::GPUTexture {
     wgpu::Device device_;
     wgpu::Texture texture_;
     std::string label_;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    uint32_t depth_ = 1;
+    uint32_t mip_level_count_ = 1;
+    uint32_t sample_count_ = 1;
+    wgpu::TextureDimension dimension_ = wgpu::TextureDimension::e2D;
+    wgpu::TextureFormat format_ = wgpu::TextureFormat::Undefined;
+    wgpu::TextureUsage usage_ = wgpu::TextureUsage::None;
 };
 
 }  // namespace wgpu::binding

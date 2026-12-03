@@ -41,7 +41,17 @@ namespace wgpu::binding {
 GPUTexture::GPUTexture(wgpu::Device device,
                        const wgpu::TextureDescriptor& desc,
                        wgpu::Texture texture)
-    : device_(std::move(device)), texture_(std::move(texture)), label_(CopyLabel(desc.label)) {}
+    : device_(std::move(device)),
+      texture_(std::move(texture)),
+      label_(CopyLabel(desc.label)),
+      width_(texture_ ? texture_.GetWidth() : desc.size.width),
+      height_(texture_ ? texture_.GetHeight() : desc.size.height),
+      depth_(texture_ ? texture_.GetDepthOrArrayLayers() : desc.size.depthOrArrayLayers),
+      mip_level_count_(texture_ ? texture_.GetMipLevelCount() : desc.mipLevelCount),
+      sample_count_(texture_ ? texture_.GetSampleCount() : desc.sampleCount),
+      dimension_(texture_ ? texture_.GetDimension() : desc.dimension),
+      format_(texture_ ? texture_.GetFormat() : desc.format),
+      usage_(texture_ ? texture_.GetUsage() : desc.usage) {}
 
 interop::Interface<interop::GPUTextureView> GPUTexture::createView(
     Napi::Env env,
@@ -80,34 +90,36 @@ interop::Interface<interop::GPUTextureView> GPUTexture::createView(
 }
 
 void GPUTexture::destroy(Napi::Env) {
-    texture_.Destroy();
+    if (texture_) {
+        texture_.Destroy();
+    }
 }
 
 interop::GPUIntegerCoordinateOut GPUTexture::getWidth(Napi::Env) {
-    return texture_.GetWidth();
+    return width_;
 }
 
 interop::GPUIntegerCoordinateOut GPUTexture::getHeight(Napi::Env) {
-    return texture_.GetHeight();
+    return height_;
 }
 
 interop::GPUIntegerCoordinateOut GPUTexture::getDepthOrArrayLayers(Napi::Env) {
-    return texture_.GetDepthOrArrayLayers();
+    return depth_;
 }
 
 interop::GPUIntegerCoordinateOut GPUTexture::getMipLevelCount(Napi::Env) {
-    return texture_.GetMipLevelCount();
+    return mip_level_count_;
 }
 
 interop::GPUSize32Out GPUTexture::getSampleCount(Napi::Env) {
-    return texture_.GetSampleCount();
+    return sample_count_;
 }
 
 interop::GPUTextureDimension GPUTexture::getDimension(Napi::Env env) {
     interop::GPUTextureDimension result;
 
     Converter conv(env);
-    if (!conv(result, texture_.GetDimension())) {
+    if (!conv(result, dimension_)) {
         Napi::Error::New(env, "Couldn't convert dimension to a JavaScript value.")
             .ThrowAsJavaScriptException();
         return interop::GPUTextureDimension::k1D;  // Doesn't get used.
@@ -120,7 +132,7 @@ interop::GPUTextureFormat GPUTexture::getFormat(Napi::Env env) {
     interop::GPUTextureFormat result;
 
     Converter conv(env);
-    if (!conv(result, texture_.GetFormat())) {
+    if (!conv(result, format_)) {
         Napi::Error::New(env, "Couldn't convert format to a JavaScript value.")
             .ThrowAsJavaScriptException();
         return interop::GPUTextureFormat::kR32Float;  // Doesn't get used.
@@ -133,7 +145,7 @@ interop::GPUFlagsConstant GPUTexture::getUsage(Napi::Env env) {
     interop::GPUTextureUsageFlags result;
 
     Converter conv(env);
-    if (!conv(result, texture_.GetUsage())) {
+    if (!conv(result, usage_)) {
         Napi::Error::New(env, "Couldn't convert usage to a JavaScript value.")
             .ThrowAsJavaScriptException();
         return 0u;  // Doesn't get used.
@@ -144,6 +156,9 @@ interop::GPUFlagsConstant GPUTexture::getUsage(Napi::Env env) {
 
 std::variant<interop::GPUTextureViewDimension, interop::UndefinedType>
 GPUTexture::getTextureBindingViewDimension(Napi::Env env) {
+    if (!texture_) {
+        return interop::UndefinedType{};
+    }
     wgpu::TextureViewDimension viewDimension = texture_.GetTextureBindingViewDimension();
 
     if (viewDimension == wgpu::TextureViewDimension::Undefined) {
@@ -166,7 +181,9 @@ std::string GPUTexture::getLabel(Napi::Env) {
 }
 
 void GPUTexture::setLabel(Napi::Env, std::string value) {
-    texture_.SetLabel(std::string_view(value));
+    if (texture_) {
+        texture_.SetLabel(std::string_view(value));
+    }
     label_ = value;
 }
 
