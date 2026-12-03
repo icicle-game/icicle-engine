@@ -40,7 +40,14 @@ import { compositeFeature } from "../features/composite.ts";
 import { skyFeature } from "../features/sky.ts";
 import { materialJsonSchema } from "../materials/material.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
-import type { DeviceInfo, GpuProfiles, RenderFrameStats, RenderPathData } from "../protocol.ts";
+import type {
+  DeviceInfo,
+  GpuProfiles,
+  RenderFrameStats,
+  RenderLightingInfo,
+  RenderPathData,
+  RenderPathsInfo,
+} from "../protocol.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { createMotionVectorsFeature } from "../upscale/motion-vectors.ts";
@@ -542,6 +549,71 @@ const setPath = defineMethod({
   },
 });
 
+const listPaths = defineMethod({
+  id: "render.paths",
+  summary:
+    "Lists every registered Render Path with its active Render Features and options, and every registered Render Feature id. Answers without a GPU.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.raw<RenderPathsInfo>({ type: "object" }),
+  handle(_, app): RenderPathsInfo {
+    const renderer = app.world.resource(Renderer);
+    if (renderer) {
+      const state = stateOf(renderer);
+      return {
+        paths: [...state.paths.keys()].map((id) => pathOf(state, id)),
+        features: [...state.features],
+      };
+    }
+    return {
+      paths: app.registry
+        .entries(RenderPathKind)
+        .filter((e) => e.enabled)
+        .map(({ id, value: { features, options } }) => ({
+          id,
+          features: [...features],
+          ...(options && { options }),
+        })),
+      features: app.registry
+        .entries(RenderFeatureKind)
+        .filter((e) => e.enabled)
+        .map((e) => e.id),
+    };
+  },
+});
+
+const lightingInfo = defineMethod({
+  id: "render.lighting_info",
+  summary:
+    "Returns the active lighting (sun direction/color, sky/ground hemisphere), dynamic light count, shadow settings, sky environment, and post-process state.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.raw<RenderLightingInfo>({ type: "object" }),
+  handle(_, app): RenderLightingInfo {
+    const extracted = app.world.resource(ExtractedLighting);
+    const scene = app.world.resource(SceneLighting) ?? defaultLighting;
+    const lighting = extracted?.overridesLighting ? extracted.lighting : scene;
+    return {
+      lighting: {
+        sunDirection: [...lighting.sunDirection],
+        sunColor: [...lighting.sunColor],
+        sky: [...lighting.sky],
+        ground: [...lighting.ground],
+      },
+      overridesLighting: extracted?.overridesLighting ?? false,
+      lightCount: extracted?.lightCount ?? 0,
+      castShadows: extracted?.castShadows ?? true,
+      ...(extracted?.shadowDistance !== undefined
+        ? { shadowDistance: extracted.shadowDistance }
+        : {}),
+      ...(extracted?.sky !== undefined ? { sky: { ...extracted.sky } } : {}),
+      ...(extracted?.postProcess !== undefined
+        ? { postProcess: { ...extracted.postProcess } }
+        : {}),
+    };
+  },
+});
+
 /** The size of the window when the Host presents nowhere, as in a Headless run. */
 export type RenderConfig = { readonly width: number; readonly height: number };
 
@@ -597,6 +669,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       shadingModels,
       getPath,
       setPath,
+      listPaths,
+      lightingInfo,
       defineRenderFeature({
         id: "icicle.image",
         create: ({ world }) => imageCopyFeature(() => (world.resource(Renderer) as Renderer).pages),

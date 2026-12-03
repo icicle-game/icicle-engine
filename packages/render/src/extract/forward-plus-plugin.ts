@@ -1,10 +1,14 @@
 import {
+  defineMethod,
   defineObjectResource,
   definePlugin,
+  IcicleError,
   type ObjectResource,
   order,
   type Plugin,
+  ResourceKind,
   SystemKind,
+  schema,
 } from "@icicle-engine/core";
 import { createDeformer } from "../deform/deformer.ts";
 import {
@@ -17,6 +21,7 @@ import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import { materialPasses } from "../opaque-geometry/opaque-geometry.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
+import type { RenderClusterStats } from "../protocol.ts";
 import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
 import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
@@ -40,6 +45,63 @@ export const ForwardPlus: ObjectResource<ForwardPlus> = defineObjectResource<For
   { state: false },
 );
 
+const clusterStats = defineMethod({
+  id: "render.cluster_stats",
+  summary:
+    "Reads GPU Virtual Geometry cluster culling and LOD distribution counters for a View (defaults to the first active 3D View).",
+  effect: "read",
+  params: schema.object({ view: schema.optional(schema.string()) }),
+  result: schema.raw<RenderClusterStats>({ type: "object" }),
+  async handle({ view: requested }, app): Promise<RenderClusterStats> {
+    const views = app.world.resource(RenderViews);
+    const chosen =
+      requested !== undefined
+        ? views?.views.find((v) => v.id === requested)
+        : views?.views.find(
+            (v) => v.path.id === forwardPlusPath.id || v.path.id === "icicle.visibilityBuffer",
+          );
+    if (!chosen) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        requested !== undefined
+          ? `No active rendered View with id "${requested}".`
+          : "No active 3D View has rendered yet.",
+      );
+    }
+    const vbEntry = app.registry.entry(ResourceKind, "icicle.VisibilityBuffer");
+    const vb = vbEntry
+      ? (app.world.resource(vbEntry.value as never) as
+          | { readClusterStats(viewId: string): Promise<Omit<RenderClusterStats, "view" | "path">> }
+          | undefined)
+      : undefined;
+    const fp = app.world.resource(ForwardPlus);
+    const reader =
+      chosen.path.id === "icicle.visibilityBuffer"
+        ? vb
+        : chosen.path.id === forwardPlusPath.id
+          ? fp
+          : undefined;
+    if (!reader) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `View "${chosen.id}" renders with path "${chosen.path.id}", which has no GPU cluster culler.`,
+      );
+    }
+    const stats = await reader.readClusterStats(chosen.id);
+    return {
+      view: chosen.id,
+      path: chosen.path.id,
+      candidateClusters: stats.candidateClusters,
+      visiblePass1: stats.visiblePass1,
+      visiblePass2: stats.visiblePass2,
+      culledFrustum: stats.culledFrustum,
+      culledCone: stats.culledCone,
+      culledHzb: stats.culledHzb,
+      lodDistribution: [...stats.lodDistribution],
+    };
+  },
+});
+
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
  * Features, the Deformer's once-a-frame `icicle.deform` and `icicle.deform.bounds`, and the
@@ -60,6 +122,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     positionOnlyShadingModel,
     ...materialPasses.map((pass) => MaterialPassKind.define(pass)),
     ForwardPlus,
+    clusterStats,
     RenderPathKind.define(forwardPlusPath),
     meshThumbnailer,
     defineRenderFeaturesFrom(ForwardPlus, [

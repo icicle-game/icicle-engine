@@ -3,11 +3,13 @@ import {
   type AssetStore,
   AssetsResource,
   defineMethod,
+  entityRef,
   IcicleError,
   invalidParams,
   type MethodOf,
   type Optional,
   parseAssetRef,
+  resolveEntity,
   schema,
 } from "@icicle-engine/core";
 import type { AudioBusName, AudioBusStatus, AudioStatusResult } from "./protocol.ts";
@@ -95,7 +97,7 @@ export const audioPlayMethod: MethodOf<"audio.play"> = defineMethod({
   summary: "Plays an Entity's AudioSource or auditions a clip as a transient one-shot voice.",
   effect: "write",
   params: schema.object({
-    entity: schema.optional(schema.integer()),
+    entity: schema.optional(entityRef),
     clip: schema.optional(schema.string()),
     bus: schema.optional(busEnum),
     gain: schema.optional(schema.number()),
@@ -120,8 +122,8 @@ export const audioPlayMethod: MethodOf<"audio.play"> = defineMethod({
     }
     const clipHandle = params.clip === undefined ? undefined : loadAudioHandle(store, params.clip);
     if (params.entity !== undefined) {
-      const e = params.entity;
-      const prev = world.alive(e) ? world.get(e, AudioSource) : undefined;
+      const e = resolveEntity(world, params.entity, "entity");
+      const prev = world.get(e, AudioSource);
       if (!prev) {
         throw new IcicleError("icicle.unknown_name", `Entity ${e} has no AudioSource.`);
       }
@@ -167,12 +169,57 @@ export const audioPlayMethod: MethodOf<"audio.play"> = defineMethod({
   },
 });
 
+export const audioPauseMethod: MethodOf<"audio.pause"> = defineMethod({
+  id: "audio.pause",
+  summary: "Pauses an Entity's AudioSource, preserving its playback position.",
+  effect: "write",
+  params: schema.object({ entity: entityRef }),
+  result: schema.object({ entity: schema.integer(), state: schema.literal("paused") }),
+  handle(params, app) {
+    const { world } = app;
+    const runtime = world.resource(AudioRuntime);
+    if (!runtime) throw new IcicleError("icicle.bad_state", "AudioRuntime is not initialized.");
+    const e = resolveEntity(world, params.entity, "entity");
+    const prev = world.get(e, AudioSource);
+    if (!prev) throw new IcicleError("icicle.unknown_name", `Entity ${e} has no AudioSource.`);
+    world.insert(e, AudioSource, { ...prev, state: "paused" });
+    runtime.pauseEntityVoice(e);
+    return { entity: e, state: "paused" as const };
+  },
+});
+
+export const audioResumeMethod: MethodOf<"audio.resume"> = defineMethod({
+  id: "audio.resume",
+  summary:
+    "Resumes the Host audio backend and, when `entity` is given, resumes its paused AudioSource.",
+  effect: "write",
+  params: schema.object({ entity: schema.optional(entityRef) }),
+  result: schema.object({
+    state: schema.enum("headless", "suspended", "running", "closed"),
+    entity: schema.optional(schema.integer()),
+  }),
+  async handle(params, app) {
+    const { world } = app;
+    const runtime = world.resource(AudioRuntime);
+    if (!runtime) throw new IcicleError("icicle.bad_state", "AudioRuntime is not initialized.");
+    const state = await runtime.resumeBackend();
+    if (params.entity === undefined) return { state };
+    const e = resolveEntity(world, params.entity, "entity");
+    const prev = world.get(e, AudioSource);
+    if (!prev) throw new IcicleError("icicle.unknown_name", `Entity ${e} has no AudioSource.`);
+    if (prev.state === "paused") {
+      world.insert(e, AudioSource, { ...prev, state: "playing" });
+    }
+    return { state, entity: e };
+  },
+});
+
 export const audioStopMethod: MethodOf<"audio.stop"> = defineMethod({
   id: "audio.stop",
   summary: "Stops active Entity AudioSources and/or transient voices matching the filter.",
   effect: "write",
   params: schema.object({
-    entity: schema.optional(schema.integer()),
+    entity: schema.optional(entityRef),
     voiceId: schema.optional(schema.integer()),
     bus: schema.optional(busEnum),
   }),
@@ -181,8 +228,10 @@ export const audioStopMethod: MethodOf<"audio.stop"> = defineMethod({
     const { world } = app;
     const runtime = world.resource(AudioRuntime);
     if (!runtime) throw new IcicleError("icicle.bad_state", "AudioRuntime is not initialized.");
+    const entity =
+      params.entity === undefined ? undefined : resolveEntity(world, params.entity, "entity");
     const stopped = runtime.stopMatching(world, {
-      entity: params.entity,
+      entity,
       voiceId: params.voiceId,
       bus: params.bus as Optional<AudioBusName>,
     });

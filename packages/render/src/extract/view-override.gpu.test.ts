@@ -76,6 +76,7 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         upscaling: { enabled: false, backend: "auto", quality: "quality", sharpness: 0 },
       },
     ],
+    enabled: true,
   });
   await app.dispose();
 });
@@ -109,12 +110,14 @@ test("render.set_view_override replaces the lowest-order window View's matrices 
   expect(await client.call("render.view_info", {})).toEqual({
     views: [overridden, before.views[1]],
     windows: before.windows,
+    enabled: true,
   });
   expect(worldHash(app.world).hash).toBe(hash);
   app.step(1 / 60);
   expect(await client.call("render.view_info", {})).toEqual({
     views: [overridden, before.views[1]],
     windows: before.windows,
+    enabled: true,
   });
 
   await client.call("render.set_view_override", { override: null });

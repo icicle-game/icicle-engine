@@ -50,6 +50,8 @@ export interface CharacterStepResult {
 }
 
 export interface JoltCharacters {
+  /** Active virtual characters managed by this store. */
+  readonly count: number;
   /** Removes a character's Jolt `CharacterVirtual` if present. */
   remove(entity: Entity): void;
   /** Ensures the character exists for `entity` and latches its current-step Transform & move input. */
@@ -291,6 +293,9 @@ export function createJoltCharacters(ctx: CharacterContext): JoltCharacters {
       }
 
       return results;
+    },
+    get count() {
+      return entries.size;
     },
     dispose() {
       for (const e of [...entries.keys()]) destroyEntry(e);

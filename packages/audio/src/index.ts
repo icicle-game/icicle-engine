@@ -22,7 +22,9 @@ import {
 } from "@icicle-engine/core";
 import { AudioAssetKind, audioImporter } from "./assets.ts";
 import {
+  audioPauseMethod,
   audioPlayMethod,
+  audioResumeMethod,
   audioSetBusMethod,
   audioStatusMethod,
   audioStopMethod,
@@ -132,6 +134,8 @@ export const AudioPlugin: Plugin = definePlugin({
     audioStatusMethod,
     audioSetBusMethod,
     audioPlayMethod,
+    audioPauseMethod,
+    audioResumeMethod,
     audioStopMethod,
   ],
   start({ world: w, host }) {

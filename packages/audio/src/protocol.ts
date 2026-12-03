@@ -1,4 +1,4 @@
-import type { AudioBackendState, Nullable, Optional } from "@icicle-engine/core";
+import type { AudioBackendState, EntityRef, Nullable, Optional } from "@icicle-engine/core";
 
 export type AudioBusName = "master" | "music" | "sfx" | "voice" | "ui";
 
@@ -30,6 +30,9 @@ export interface AudioStatusResult {
   readonly listener: Nullable<{
     readonly entity: number;
     readonly position: readonly [number, number, number];
+    readonly forward: readonly [number, number, number];
+    readonly up: readonly [number, number, number];
+    readonly priority: number;
     readonly gain: number;
   }>;
   readonly activeVoices: readonly AudioVoiceInfo[];
@@ -52,7 +55,7 @@ declare module "@icicle-engine/core/protocol-client" {
     };
     "audio.play": {
       readonly params: {
-        readonly entity?: Optional<number>;
+        readonly entity?: Optional<EntityRef>;
         readonly clip?: Optional<string>;
         readonly bus?: Optional<AudioBusName>;
         readonly gain?: Optional<number>;
@@ -67,9 +70,27 @@ declare module "@icicle-engine/core/protocol-client" {
         readonly state: "playing";
       };
     };
+    "audio.pause": {
+      readonly params: {
+        readonly entity: EntityRef;
+      };
+      readonly result: {
+        readonly entity: number;
+        readonly state: "paused";
+      };
+    };
+    "audio.resume": {
+      readonly params: {
+        readonly entity?: Optional<EntityRef>;
+      };
+      readonly result: {
+        readonly state: AudioBackendState;
+        readonly entity?: Optional<number>;
+      };
+    };
     "audio.stop": {
       readonly params: {
-        readonly entity?: Optional<number>;
+        readonly entity?: Optional<EntityRef>;
         readonly voiceId?: Optional<number>;
         readonly bus?: Optional<AudioBusName>;
       };

@@ -142,12 +142,26 @@ describe("Native Rust/Wasm NavMesh & NavPlugin", () => {
       expect(navStats.baked).toBe(true);
       const queried = await client.call("nav.find_path", { start: [-4, 0, 0], goal: [4, 0, 0] });
       expect(queried.points.length).toBeGreaterThanOrEqual(3);
+      const capped = await client.call("nav.find_path", {
+        start: [-4, 0, 0],
+        goal: [4, 0, 0],
+        maxPoints: 2,
+      });
+      expect(capped.points).toHaveLength(2);
+      const polys = await client.call("nav.polygons", {});
+      expect(polys.polygons.length).toBe(baked.polygons);
+      expect(polys.polygons[0]?.maxX).toBeGreaterThan(
+        polys.polygons[0]?.minX ?? Number.POSITIVE_INFINITY,
+      );
 
       for (let i = 0; i < 180; i++) app.step(1 / 60);
 
       const finalPos = world.get(agent, Transform)?.translation ?? [0, 0, 0];
       const finalState = world.get(agent, NavAgentState);
       const hash = worldHash(world);
+      expect(await client.call("nav.clear", {})).toEqual({ cleared: true });
+      expect((await client.call("nav.stats", {})).baked).toBe(false);
+      expect(await client.call("nav.polygons", {})).toEqual({ polygons: [] });
       await app.dispose();
       return { finalPos, finalState, hash };
     };

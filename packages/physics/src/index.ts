@@ -90,8 +90,10 @@ export {
   type NavMeshStore,
   NavPlugin,
   navBakeMethod,
+  navClearMethod,
   navFindPathMethod,
   navNearestPointMethod,
+  navPolygonsMethod,
   navStatsMethod,
   stepNavAgents,
 } from "./nav/nav.ts";

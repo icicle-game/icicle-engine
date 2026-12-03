@@ -1,4 +1,13 @@
-import { ChildOf, createApp, GlobalTransform, Transform } from "@icicle-engine/core";
+import {
+  ChildOf,
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  GlobalTransform,
+  InspectionPlugin,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
 import {
   DirectionalLight,
@@ -13,8 +22,10 @@ import {
   SkyEnvironment,
   SpotLight,
 } from "./lighting.ts";
+import { RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { defaultLighting, ExtractedLighting, SceneLighting } from "./scene-lighting.ts";
-import { RenderHidden, Visibility } from "./visibility.ts";
+import { createRenderViews, RenderViews } from "./views.ts";
+import { RenderHidden, Visibility, VisibilityPlugin } from "./visibility.ts";
 
 describe("LightingPlugin extraction and GPU light packing", () => {
   test("preserves SceneLighting verbatim when no lighting entities exist", async () => {
@@ -193,5 +204,54 @@ describe("LightingPlugin extraction and GPU light packing", () => {
     const f = new Float32Array(buf, 16);
     expect(Array.from(f.slice(0, 4))).toEqual([1, 2, 3, 12]);
     expect(Array.from(f.slice(8, 11))).toEqual([5, 10, 15]);
+  });
+
+  test("render.lighting_info, render.paths, and render.view_info hidden work without GPU", async () => {
+    const app = createApp({
+      plugins: [
+        InspectionPlugin,
+        RenderPlugin,
+        LightingPlugin,
+        VisibilityPlugin,
+        definePlugin({
+          name: "test.path",
+          register: [RenderPathKind.define({ id: "test.custom", features: ["icicle.sky"] })],
+        }),
+      ],
+    });
+    await app.start();
+    const client = createInspectionClient(serveInspection(app));
+
+    const sun = app.world.spawn(
+      [Transform, { translation: [0, 5, 0] }],
+      [
+        DirectionalLight,
+        { color: [1, 0.5, 0.25], intensity: 2, castShadows: false, shadowDistance: 42 },
+      ],
+    );
+    app.step(1 / 60);
+
+    const info = await client.call("render.lighting_info", {});
+    expect(info.overridesLighting).toBe(true);
+    expect(info.castShadows).toBe(false);
+    expect(info.shadowDistance).toBe(42);
+    expect(info.lighting.sunColor[0]).toBeCloseTo(2, 4);
+
+    const paths = await client.call("render.paths", {});
+    expect(paths.paths.some((p) => p.id === "test.custom")).toBe(true);
+    expect(paths.features).toContain("icicle.sky");
+
+    // Initially no hidden entities reported.
+    app.world.insertResource(RenderViews, createRenderViews({ windows: new Map(), paths: [] }));
+    expect((await client.call("render.view_info", {})).hidden).toBeUndefined();
+    await client.call("render.set_hidden", { entities: [sun], only: true });
+    expect((await client.call("render.view_info", {})).hidden).toEqual({
+      entities: [sun],
+      only: true,
+    });
+    await client.call("render.set_hidden", { entities: [] });
+    expect((await client.call("render.view_info", {})).hidden).toBeUndefined();
+
+    await app.dispose();
   });
 });

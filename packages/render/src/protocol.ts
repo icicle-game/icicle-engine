@@ -409,6 +409,41 @@ export interface ParticlesStats {
   readonly details: readonly ParticleSystemStats[];
 }
 
+/** Summary of active lighting, sky, shadows, and post-process state returned by `render.lighting_info`. */
+export interface RenderLightingInfo {
+  readonly lighting: {
+    readonly sunDirection: readonly number[];
+    readonly sunColor: readonly number[];
+    readonly sky: readonly number[];
+    readonly ground: readonly number[];
+  };
+  readonly overridesLighting: boolean;
+  readonly lightCount: number;
+  readonly castShadows: boolean;
+  readonly shadowDistance?: Optional<number>;
+  readonly sky?: Optional<Record<string, unknown>>;
+  readonly postProcess?: Optional<Record<string, unknown>>;
+}
+
+/** Registered Render Paths and Render Features returned by `render.paths`. */
+export interface RenderPathsInfo {
+  readonly paths: readonly RenderPathData[];
+  readonly features: readonly string[];
+}
+
+/** Per-view Virtual Geometry cluster culling & LOD counters returned by `render.cluster_stats`. */
+export interface RenderClusterStats {
+  readonly view: string;
+  readonly path: string;
+  readonly candidateClusters: number;
+  readonly visiblePass1: number;
+  readonly visiblePass2: number;
+  readonly culledFrustum: number;
+  readonly culledCone: number;
+  readonly culledHzb: number;
+  readonly lodDistribution: readonly number[];
+}
+
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "gi.stats": { params: Record<never, never>; result: GiStats };
@@ -481,6 +516,12 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.set_pass_timing": { params: { enabled: boolean }; result: Record<never, never> };
     "render.get_path": { params: { id: string }; result: RenderPathData };
     "render.set_path": { params: RenderPathData; result: RenderPathData };
+    "render.paths": { params: Record<never, never>; result: RenderPathsInfo };
+    "render.lighting_info": { params: Record<never, never>; result: RenderLightingInfo };
+    "render.cluster_stats": {
+      params: { readonly view?: Optional<string> };
+      result: RenderClusterStats;
+    };
     "render.set_window_size": {
       params: { width: number; height: number; window?: Optional<string> };
       result: Record<never, never>;
@@ -546,7 +587,12 @@ declare module "@icicle-engine/core/protocol-client" {
     };
     "render.view_info": {
       params: Record<never, never>;
-      result: { views: ViewInfo[]; windows: WindowInfo[] };
+      result: {
+        views: ViewInfo[];
+        windows: WindowInfo[];
+        enabled?: Optional<boolean>;
+        hidden?: Optional<{ readonly entities: number[]; readonly only: boolean }>;
+      };
     };
     "render.set_view_override": {
       params: { window?: Optional<string>; override: Nullable<ViewOverride> };

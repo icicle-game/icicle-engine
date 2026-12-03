@@ -21,6 +21,7 @@ import {
   type Optional,
   type Plugin,
   queryDefaultUpscaleResolution,
+  ResourceKind,
   recommendedMipBias,
   resolveEntity,
   type Schema,
@@ -54,6 +55,7 @@ import {
   type ResolvedUpscaling,
   type ViewTargets,
 } from "./camera.ts";
+import type { RenderHidden } from "./visibility.ts";
 
 export {
   type GridSettings,
@@ -747,9 +749,27 @@ const viewInfo = defineMethod({
         }),
       }),
     ),
+    enabled: schema.optional(schema.boolean()),
+    hidden: schema.optional(
+      schema.object({
+        entities: schema.array(schema.integer()),
+        only: schema.boolean(),
+      }),
+    ),
   }),
   handle(_, app) {
     const rendered = viewsOf(app);
+    const rendererEntry = app.registry.entry(ResourceKind, "icicle.Renderer");
+    const renderer = rendererEntry
+      ? (app.world.resource(rendererEntry.value as never) as Optional<{
+          readonly enabled: boolean;
+        }>)
+      : undefined;
+    const hiddenEntry = app.registry.entry(ResourceKind, "icicle.RenderHidden");
+    const hidden = hiddenEntry
+      ? (app.world.resource(hiddenEntry.value as never) as Optional<RenderHidden>)
+      : undefined;
+    const hasHidden = hidden !== undefined && (hidden.only || hidden.entities.size > 0);
     return {
       views: rendered.views.map((v) => ({
         id: v.id,
@@ -786,6 +806,8 @@ const viewInfo = defineMethod({
         grid: rendered.grids.get(id) ?? null,
         upscaling: requestedUpscaling(rendered.upscalingSetting(id)),
       })),
+      ...(renderer ? { enabled: renderer.enabled } : {}),
+      ...(hasHidden ? { hidden: { entities: [...hidden.entities], only: hidden.only } } : {}),
     };
   },
 });

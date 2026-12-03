@@ -22,6 +22,8 @@ interface JointEntry {
 }
 
 export interface JoltJoints {
+  /** Active Jolt constraints currently attached to the PhysicsSystem. */
+  readonly count: number;
   /** Number of Jolt constraints constructed over this store's lifetime (monotonic, for diagnostics/tests). */
   readonly buildCount: number;
   /** Must be called before destroying a Jolt body so no constraint retains a dangling body reference. */
@@ -315,6 +317,9 @@ export function createJoltJoints(ctx: JointContext): JoltJoints {
           pending.add(entity);
         }
       }
+    },
+    get count() {
+      return entries.size;
     },
     dispose() {
       for (const e of [...entries.keys()]) removeJoint(e);

@@ -382,6 +382,9 @@ export type {
   ParticleEmitterStats,
   ParticleSystemStats,
   ParticlesStats,
+  RenderClusterStats,
+  RenderLightingInfo,
+  RenderPathsInfo,
 } from "./protocol.ts";
 export type {
   LinkedShader,

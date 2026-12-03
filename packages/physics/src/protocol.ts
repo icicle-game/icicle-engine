@@ -27,6 +27,10 @@ export interface PhysicsStats {
   readonly build: string;
   /** The Backend's worker threads that are running, besides the App Thread. */
   readonly workerThreads: number;
+  /** Active virtual character controllers (`CharacterController` + `CharacterController2D`). */
+  readonly characters?: Optional<number>;
+  /** Active Jolt constraints built from `PhysicsJoint` entities. */
+  readonly joints?: Optional<number>;
 }
 
 /** One hit returned by `physics.raycast` or `physics.shape_cast`. */
@@ -84,6 +88,12 @@ declare module "@icicle-engine/core/protocol-client" {
       params: PhysicsQueryFilterParams & {
         readonly shape: PhysicsQueryShape;
         readonly pose: PhysicsQueryPose;
+      };
+      result: { readonly entities: readonly Entity[] };
+    };
+    "physics.point_query": {
+      params: PhysicsQueryFilterParams & {
+        readonly point: readonly number[];
       };
       result: { readonly entities: readonly Entity[] };
     };

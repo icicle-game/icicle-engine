@@ -575,3 +575,23 @@ test("a paused, driven App redraws after render.set_view_override: render.view_i
   stopDriver(app);
   await app.dispose();
 });
+
+test("render.cluster_stats, render.paths, and render.view_info enabled report live GPU state", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  app.step(1 / 60);
+
+  const stats = await client.call("render.cluster_stats", {});
+  expect(stats.path).toBe("icicle.forwardPlus");
+  expect(stats.candidateClusters).toBeGreaterThanOrEqual(0);
+  expect(Array.isArray(stats.lodDistribution)).toBe(true);
+
+  const paths = await client.call("render.paths", {});
+  expect(paths.paths.some((p) => p.id === "icicle.forwardPlus")).toBe(true);
+  expect(paths.features.length).toBeGreaterThan(0);
+
+  expect((await client.call("render.view_info", {})).enabled).toBe(true);
+  await client.call("render.set_enabled", { enabled: false });
+  expect((await client.call("render.view_info", {})).enabled).toBe(false);
+  await app.dispose();
+});

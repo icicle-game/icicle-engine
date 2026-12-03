@@ -226,6 +226,24 @@ const overlap = defineMethod({
   },
 });
 
+const pointQuery = defineMethod({
+  id: "physics.point_query",
+  summary: "Gives the Entities whose Colliders contain a point, in ascending order.",
+  effect: "read",
+  params: schema.object({ dim, point: numbers, ...filterParams }),
+  result: schema.object({ entities: schema.array(schema.integer()) }),
+  handle: ({ dim: d, point, ...filter }, app) => {
+    const pq = queriesOf(app);
+    const f = filterOf(filter, app);
+    return {
+      entities:
+        d === "2d"
+          ? pq.pointQuery2d(vec2(point, "point"), f)
+          : pq.pointQuery(vec3(point, "point"), f),
+    };
+  },
+});
+
 const xyz = schema.array(schema.number());
 
 const body = defineMethod({
@@ -274,8 +292,17 @@ const stats = defineMethod({
     heapBytes: schema.integer(),
     build: schema.string(),
     workerThreads: schema.integer(),
+    characters: schema.optional(schema.integer()),
+    joints: schema.optional(schema.integer()),
   }),
   handle: (_, app) => queriesOf(app).stats(),
 });
 
-export const physicsMethods: readonly Registrable[] = [raycast, shapeCast, overlap, body, stats];
+export const physicsMethods: readonly Registrable[] = [
+  raycast,
+  shapeCast,
+  overlap,
+  pointQuery,
+  body,
+  stats,
+];

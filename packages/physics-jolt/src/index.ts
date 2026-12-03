@@ -426,6 +426,8 @@ function statsOf(s: State): PhysicsStats {
     heapBytes: ji.sGetTotalMemory() - ji.sGetFreeMemory(),
     build: s.build,
     workerThreads: channel.workerThreads,
+    characters: s.characters.count,
+    joints: s.joints.count,
   };
 }
 

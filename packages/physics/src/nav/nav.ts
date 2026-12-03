@@ -323,7 +323,7 @@ export const stepNavAgents: PlacedSystem = defineSystem({
   },
 });
 
-declare module "@icicle-engine/core" {
+declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "nav.bake": {
       readonly params: {
@@ -340,7 +340,11 @@ declare module "@icicle-engine/core" {
       };
     };
     "nav.find_path": {
-      readonly params: { readonly start: number[]; readonly goal: number[] };
+      readonly params: {
+        readonly start: number[];
+        readonly goal: number[];
+        readonly maxPoints?: Optional<number>;
+      };
       readonly result: { readonly points: number[][] };
     };
     "nav.nearest_point": {
@@ -359,6 +363,22 @@ declare module "@icicle-engine/core" {
         readonly portals: number;
         readonly backend: string;
       };
+    };
+    "nav.polygons": {
+      readonly params: Record<string, never>;
+      readonly result: {
+        readonly polygons: {
+          readonly minX: number;
+          readonly maxX: number;
+          readonly minZ: number;
+          readonly maxZ: number;
+          readonly y: number;
+        }[];
+      };
+    };
+    "nav.clear": {
+      readonly params: Record<string, never>;
+      readonly result: { readonly cleared: boolean };
     };
   }
 }
@@ -392,6 +412,7 @@ export const navFindPathMethod: MethodOf<"nav.find_path"> = defineMethod({
   params: schema.object({
     start: schema.array(schema.number()),
     goal: schema.array(schema.number()),
+    maxPoints: schema.optional(schema.integer(1)),
   }),
   result: schema.object({ points: schema.array(schema.array(schema.number())) }),
   handle(params, app) {
@@ -407,7 +428,7 @@ export const navFindPathMethod: MethodOf<"nav.find_path"> = defineMethod({
       params.goal[1] ?? 0,
       params.goal[2] ?? 0,
     ];
-    return { points: mesh.findPath(s, g).map((p) => [p[0], p[1], p[2]]) };
+    return { points: mesh.findPath(s, g, params.maxPoints).map((p) => [p[0], p[1], p[2]]) };
   },
 });
 
@@ -456,6 +477,43 @@ export const navStatsMethod: MethodOf<"nav.stats"> = defineMethod({
   },
 });
 
+export const navPolygonsMethod: MethodOf<"nav.polygons"> = defineMethod({
+  id: "nav.polygons",
+  summary: "Returns the walkable polygon rectangles of the active baked NavMesh.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    polygons: schema.array(
+      schema.object({
+        minX: schema.number(),
+        maxX: schema.number(),
+        minZ: schema.number(),
+        maxZ: schema.number(),
+        y: schema.number(),
+      }),
+    ),
+  }),
+  handle(_params, app) {
+    const mesh = app.world.resource(NavMesh)?.mesh;
+    if (!mesh) return { polygons: [] };
+    return { polygons: [...mesh.polygons()] };
+  },
+});
+
+export const navClearMethod: MethodOf<"nav.clear"> = defineMethod({
+  id: "nav.clear",
+  summary: "Disposes and clears the active baked NavMesh.",
+  effect: "write",
+  params: schema.object({}),
+  result: schema.object({ cleared: schema.boolean() }),
+  handle(_params, app) {
+    const store = app.world.resource(NavMesh);
+    const had = store?.mesh !== undefined;
+    store?.set(undefined);
+    return { cleared: had };
+  },
+});
+
 /** Registers native Rust/Wasm `NavMesh`, `NavAgent`, `NavAgentState`, steering, and `nav.*` methods. */
 export const NavPlugin: Plugin = definePlugin({
   name: "icicle.nav",
@@ -469,6 +527,8 @@ export const NavPlugin: Plugin = definePlugin({
     navFindPathMethod,
     navNearestPointMethod,
     navStatsMethod,
+    navPolygonsMethod,
+    navClearMethod,
   ],
   async start({ world }) {
     await initNavWasm();

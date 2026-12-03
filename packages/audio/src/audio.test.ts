@@ -13,6 +13,7 @@ import {
   memoryAssetSource,
   PostUpdate,
   readMessages,
+  SceneId,
   serveInspection,
   Transform,
   worldHash,
@@ -289,6 +290,103 @@ test("deterministic listener selection calls setListener once per Step and audio
   const remaining = (await client.call("audio.status", {})).activeVoices;
   expect(remaining).toHaveLength(1);
   expect(remaining[0]?.entity).toBeNull();
+
+  await app.dispose();
+});
+
+test("audio.pause, audio.resume, EntityRef by SceneId, and audio.status listener orientation", async () => {
+  const wav = makeWav(48_000, 1, 48_000);
+  let state: "suspended" | "running" = "suspended";
+  const fake = fakeAudioBackend();
+  const backend: HostAudio = {
+    ...fake.backend,
+    get state() {
+      return state;
+    },
+    async resume() {
+      state = "running";
+    },
+  };
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "test.audioFiles",
+        register: [memoryAssetSource("test.mem", { "sfx/beep.wav": wav })],
+      }),
+      AudioPlugin,
+    ],
+    host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, audio: backend },
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+
+  const speaker = app.world.spawn(
+    [SceneId, "speaker-1"],
+    [
+      AudioSource,
+      {
+        clip: 0 as never,
+        bus: "sfx",
+        state: "stopped",
+        time: 0,
+        gain: 1,
+        pitch: 1,
+        flags: 0,
+        refDistance: 1,
+        maxDistance: 20,
+        rolloff: 1,
+      },
+    ],
+  );
+  const listener = app.world.spawn(
+    [Transform, { translation: [1, 2, 3], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }],
+    [AudioListener, { gain: 0.75, active: "active", priority: 3 }],
+  );
+
+  // Resume suspended backend via audio.resume.
+  expect(await client.call("audio.resume", {})).toEqual({ state: "running" });
+
+  // Play on entity referenced by SceneId string.
+  const played = await client.call("audio.play", {
+    clip: "sfx/beep.wav",
+    entity: "speaker-1",
+    loop: true,
+  });
+  expect(played.entity).toBe(speaker);
+  await new Promise((r) => setTimeout(r, 20));
+  app.step(0.2);
+
+  const status = await client.call("audio.status", {});
+  expect(status.listener).toEqual({
+    entity: listener,
+    position: [1, 2, 3],
+    forward: [0, 0, -1],
+    up: [0, 1, 0],
+    priority: 3,
+    gain: expect.closeTo(0.75, 5),
+  });
+
+  // Pause preserves playback position; stepping does not advance time.
+  expect(await client.call("audio.pause", { entity: "speaker-1" })).toEqual({
+    entity: speaker,
+    state: "paused",
+  });
+  const pausedTime = app.world.get(speaker, AudioSource)?.time ?? 0;
+  app.step(0.2);
+  expect(app.world.get(speaker, AudioSource)?.time).toBeCloseTo(pausedTime, 5);
+
+  // Resume restores playing state and advances time again.
+  expect(await client.call("audio.resume", { entity: "speaker-1" })).toEqual({
+    state: "running",
+    entity: speaker,
+  });
+  app.step(0.2);
+  expect(app.world.get(speaker, AudioSource)?.time).toBeGreaterThan(pausedTime + 0.1);
+
+  // Stop by SceneId string.
+  expect(await client.call("audio.stop", { entity: "speaker-1" })).toEqual({ stopped: 1 });
+  expect(app.world.get(speaker, AudioSource)?.state).toBe("stopped");
 
   await app.dispose();
 });

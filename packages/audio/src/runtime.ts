@@ -513,6 +513,21 @@ export class AudioRuntimeStore {
     return stopped;
   }
 
+  /** Resumes the underlying Host audio backend (e.g. suspended Web Audio context) and returns its state. */
+  async resumeBackend(): Promise<AudioStatusResult["state"]> {
+    await this.#backend.resume?.();
+    return this.#backend.state;
+  }
+
+  /** Stops the backend voice for `entity` immediately when paused via Inspection Protocol. */
+  pauseEntityVoice(entity: Entity): void {
+    const existing = this.#entityVoices.get(entity);
+    if (existing?.playingOnBackend) {
+      this.#backend.stopVoice(existing.voiceId);
+      existing.playingOnBackend = false;
+    }
+  }
+
   /** Produces the deterministic `audio.status` snapshot for Inspection Protocol clients. */
   status(world: World, store: AssetStore, mixer: Readonly<AudioMixerValue>): AudioStatusResult {
     const buses: AudioBusStatus[] = AUDIO_BUSES.map((bus) => {
@@ -527,6 +542,19 @@ export class AudioRuntimeStore {
       ? {
           entity: picked.entity,
           position: [picked.matrix[3] ?? 0, picked.matrix[7] ?? 0, picked.matrix[11] ?? 0],
+          forward: normalize3(
+            -(picked.matrix[2] ?? 0),
+            -(picked.matrix[6] ?? 0),
+            -(picked.matrix[10] ?? -1),
+            [0, 0, -1],
+          ),
+          up: normalize3(
+            picked.matrix[1] ?? 0,
+            picked.matrix[5] ?? 1,
+            picked.matrix[9] ?? 0,
+            [0, 1, 0],
+          ),
+          priority: picked.priority,
           gain: picked.gain,
         }
       : null;
