@@ -51,12 +51,12 @@ bun packages/cli/src/bin.ts editor my-game
 # Run a project directly in a native desktop window
 bun packages/cli/src/bin.ts desktop my-game
 
-# Publish a standalone Desktop bundle or static Web bundle
+# Publish a standalone Desktop bundle (single compiled executable + native libs + Baked Data) or static Web bundle
 bun packages/cli/src/bin.ts publish my-game --target desktop
 bun packages/cli/src/bin.ts publish my-game --target web
 
 # Preview a published Web bundle locally with COOP/COEP headers (for SharedArrayBuffer)
-bun packages/cli/src/bin.ts preview my-game/release/web
+bun packages/cli/src/bin.ts preview my-game/release/my-game-web
 ```
 
 ### Connect an AI Agent via MCP
