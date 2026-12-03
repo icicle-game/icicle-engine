@@ -772,6 +772,7 @@ ICICLE_API uint64_t icicle_wgpu_device_create_texture(uint64_t deviceHandle, con
 }
 
 ICICLE_API uint64_t icicle_wgpu_texture_create_view_default(uint64_t texHandle) {
+  if (!texHandle) return 0;
   return toHandle(wgpuTextureCreateView(asHandle<WGPUTexture>(texHandle), nullptr));
 }
 
@@ -786,6 +787,7 @@ ICICLE_API uint64_t icicle_wgpu_texture_create_view_bin(
     uint32_t aspectCode,
     uint64_t usage,
     const char* label) {
+  if (!texHandle) return 0;
   WGPUTextureViewDescriptor desc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
   std::string lbl = label ? label : "";
   if (!lbl.empty()) desc.label = sv(lbl);
@@ -915,6 +917,7 @@ ICICLE_API uint64_t icicle_wgpu_device_create_bind_group_bin(
     uint32_t entryCount,
     const uint64_t* packed,
     const char* label) {
+  if (!deviceHandle || (entryCount > 0 && !packed)) return 0;
   WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
   std::string lbl = label ? label : "";
   if (!lbl.empty()) desc.label = sv(lbl);
@@ -1295,6 +1298,7 @@ static WGPUStoreOp decodeStoreOpCode(uint32_t code) {
 
 ICICLE_API uint64_t icicle_wgpu_encoder_begin_render_pass_bin(
     uint64_t encHandle, const uint8_t* buf, const char* label) {
+  if (!encHandle || !buf) return 0;
   auto readU32 = [buf](size_t off) -> uint32_t {
     uint32_t v;
     std::memcpy(&v, buf + off, sizeof(v));
