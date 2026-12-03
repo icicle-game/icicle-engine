@@ -213,8 +213,7 @@ export async function projectsEditor(
             return {
               target: request.target,
               outputDir,
-              entry:
-                request.target === "web" ? `${outputDir}/index.html` : `${outputDir}/${name}.sh`,
+              entry: request.target === "web" ? `${outputDir}/index.html` : `${outputDir}/${name}`,
               bakedAssets: request.bake === false ? 0 : 2,
             };
           },
