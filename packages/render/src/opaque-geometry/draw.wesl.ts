@@ -7,8 +7,27 @@ const draw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_view::{View, cascade_shadow};
-import icicle::shading::SurfaceInput;
+import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point, light_spot};
 import icicle::frame::set_time;
+
+struct GpuLight {
+  /** xyz: world position (point/spot), w: range in meters. */
+  pos_range: vec4f,
+  /** xyz: normalized direction (toward light for directional, emission dir for spot), w: kind (0/1/2). */
+  dir_kind: vec4f,
+  /** rgb: linear color * intensity, w: cos(innerAngle). */
+  color_inner: vec4f,
+  /** x: cos(outerAngle), yzw: unused. */
+  spot_outer: vec4f,
+}
+
+struct LightBuffer {
+  count: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+  lights: array<GpuLight>,
+}
 
 @group(0) @binding(0) var<uniform> view: View;
 // Bindings 1 (geometry) and 3 (materials) are declared by their libraries, from link constants.
@@ -18,6 +37,7 @@ import icicle::frame::set_time;
 
 @group(2) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
+@group(2) @binding(2) var<storage, read> scene_lights: LightBuffer;
 
 // T0 has no firstInstance, so the Draw Bucket's first visible Cluster comes by dynamic offset.
 @if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
@@ -112,6 +132,41 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
   return cascade_shadow(view, shadow_map, shadow_sampler, world, n);
 }
+
+/** Evaluates dynamic light \`idx\` at \`world_pos\`, returning zero color when out of range/cone. */
+fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
+  let gl = scene_lights.lights[idx];
+  let kind = u32(gl.dir_kind.w + 0.5);
+  if (kind == light_directional) {
+    return LightSample(normalize(gl.dir_kind.xyz), gl.color_inner.rgb, 1.0, light_directional);
+  }
+  let to_light = gl.pos_range.xyz - world_pos;
+  let dist_sq = dot(to_light, to_light);
+  let range = max(gl.pos_range.w, 1e-4);
+  if (dist_sq >= range * range) {
+    return LightSample(vec3f(0.0, 1.0, 0.0), vec3f(0.0), 1.0, kind);
+  }
+  let dist = sqrt(dist_sq);
+  let dir = to_light / max(dist, 1e-5);
+  // Smooth range-windowed inverse-square attenuation.
+  let ratio = dist / range;
+  let ratio2 = ratio * ratio;
+  let win = max(0.0, 1.0 - ratio2 * ratio2);
+  var atten = (win * win) / (dist_sq + 0.01);
+  if (kind == light_spot) {
+    let cos_theta = dot(-dir, normalize(gl.dir_kind.xyz));
+    let cos_outer = gl.spot_outer.x;
+    let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
+    let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
+    atten *= cone * cone;
+  }
+  return LightSample(dir, gl.color_inner.rgb * atten, 1.0, kind);
+}
+
+/** Number of dynamic lights in \`scene_lights\`. */
+fn dynamic_light_count() -> u32 {
+  return scene_lights.count;
+}
 `;
 
 /** View Mode numbers as `mode.x` holds them, and the surfaces the modes other than lit shade. */
@@ -119,13 +174,14 @@ const viewMode = /* wgsl */ `
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle::pbr::{Surface, direct, indirect};
+import icicle_draw::{dynamic_light_count, eval_dynamic_light};
 
 ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
 
 /** The Wireframe mode's dark base color, linear. */
 const wireframe_base = vec3f(0.05);
 
-/** A neutral surface's lit color: matte gray PBR under GI and the shadowed sun. */
+/** A neutral surface's lit color: matte gray PBR under GI, shadowed sun, and dynamic lights. */
 fn neutral_lit(
   input: SurfaceInput,
   v: vec3f,
@@ -140,7 +196,14 @@ fn neutral_lit(
   set_hemisphere(sky, ground);
   set_gi_context(input.position, n, v);
   let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);
-  return indirect(s, v) + direct(s, sun, v);
+  var lit = indirect(s, v) + direct(s, sun, v);
+  let count = dynamic_light_count();
+  for (var li = 0u; li < count; li++) {
+    let dl = eval_dynamic_light(li, input.position);
+    let ndl = saturate(dot(n, dl.direction));
+    lit += (s.albedo / 3.14159265) * dl.color * ndl;
+  }
+  return lit;
 }
 `;
 
@@ -165,18 +228,33 @@ export const alphaTest: string = /* wgsl */ `
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 `;
 
-/** For an entry module: the model's lit color at a surface point: GI plus the sun with its shadow. */
+/** For an entry module: the model's lit color at a surface point: GI plus the sun and dynamic lights. */
 export const shade: string = /* wgsl */ `
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  let sun = LightSample(
-    normalize(view.sun_direction.xyz),
-    view.sun_color.rgb,
-    sun_shadow(input.position, input.normal),
-    light_directional,
-  );
-  return model::indirect(s, v) + model::direct(s, sun, v);
+  let light_count = icicle_draw::dynamic_light_count();
+  var lit = model::indirect(s, v);
+  var li = 0u;
+  loop {
+    var l: LightSample;
+    if (li == 0u) {
+      l = LightSample(
+        normalize(view.sun_direction.xyz),
+        view.sun_color.rgb,
+        sun_shadow(input.position, input.normal),
+        light_directional,
+      );
+    } else {
+      l = icicle_draw::eval_dynamic_light(li - 1u, input.position);
+    }
+    if (li == 0u || any(l.color > vec3f(0.0))) {
+      lit += model::direct(s, l, v);
+    }
+    if (li >= light_count) { break; }
+    li += 1u;
+  }
+  return lit;
 }
 `;
 

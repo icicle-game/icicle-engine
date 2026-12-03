@@ -3,6 +3,11 @@ import type { IconName } from "@icicle-engine/ui";
 /** The icon each Component gives its Entity, the most telling first. */
 const ENTITY_ICONS: readonly (readonly [string, IconName])[] = [
   ["icicle.Camera", "camera"],
+  ["icicle.DirectionalLight", "light-directional"],
+  ["icicle.PointLight", "light-point"],
+  ["icicle.SpotLight", "light-spot"],
+  ["icicle.SkyEnvironment", "light-directional"],
+  ["icicle.PostProcess", "vfx"],
   ["icicle.ToonLight", "light-directional"],
   ["icicle.AudioSource", "audio"],
   ["icicle.AudioListener", "audio"],

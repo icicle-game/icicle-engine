@@ -77,7 +77,7 @@ import {
   type WindowSize,
   windowOf,
 } from "./renderer.ts";
-import { defaultLighting, SceneLighting } from "./scene-lighting.ts";
+import { defaultLighting, frameInputs, SceneLighting } from "./scene-lighting.ts";
 import {
   createScreenOverlay,
   createScreenText,
@@ -596,7 +596,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       }),
       defineRenderFeature({
         id: "icicle.tonemap",
-        create: ({ session }) => compositeFeature(session),
+        create: ({ session, world }) => compositeFeature(session, frameInputs(world)),
       }),
       setWindowSize,
       setScreenLayout,

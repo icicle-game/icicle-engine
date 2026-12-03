@@ -25,7 +25,7 @@ const layout = {
   sun_color: "vec4f",
   sky: "vec4f",
   ground: "vec4f",
-  /** x: normal offset in meters, y: depth bias. */
+  /** x: normal offset in meters, y: depth bias, z: 1 when shadow sampling is disabled. */
   shadow: "vec4f",
   /** x: View Mode. */
   mode: "vec4u",
@@ -58,6 +58,7 @@ fn cascade_shadow(
   world: vec3f,
   n: vec3f,
 ) -> f32 {
+  if (view.shadow.z > 0.5) { return 1.0; }
   let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
   let at = p.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
@@ -104,6 +105,7 @@ export function packView(
   { sunDirection, sunColor, sky, ground }: Lighting,
   mode: ViewMode,
   time: number,
+  skipShadow = false,
 ): Float32Array<ArrayBuffer> {
   const values: Record<keyof typeof layout, readonly number[]> = {
     clip_from_world: clipFromWorld,
@@ -114,7 +116,7 @@ export function packView(
     sun_color: sunColor,
     sky,
     ground,
-    shadow: [1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter],
+    shadow: [1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, skipShadow ? 1 : 0],
     mode: [viewModes.indexOf(mode)],
     frame: [
       time,

@@ -16,6 +16,8 @@ export const icicleLibrary: ShaderLibrary = {
   modules: {
     "./shading.wesl": /* wgsl */ `
 const light_directional = 0u;
+const light_point = 1u;
+const light_spot = 2u;
 
 /** What a Material Pass knows about the surface point it shades. */
 struct SurfaceInput {
@@ -207,7 +209,7 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
 `,
     "./toon.wesl": /* wgsl */ `
 import icicle_toon_params::Params;
-import icicle::shading::{SurfaceInput, LightSample, VertexInput, OutlineExtent};
+import icicle::shading::{SurfaceInput, LightSample, VertexInput, OutlineExtent, light_directional};
 import icicle::gi::irradiance;
 import icicle_texture::sample;
 
@@ -256,6 +258,9 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   // MToon's linearstep, kept finite when a toony of 1 closes the band.
   let width = max(1.0 - s.toony - lo, 1e-5);
   let lit = saturate((dot(s.n, l.direction) + s.shading_shift - lo) / width);
+  if (l.kind != light_directional) {
+    return s.base * (lit * l.shadow) * l.color;
+  }
   return mix(s.shade, s.base, lit * mix(1.0, l.shadow, s.receive_shadow)) * l.color;
 }
 

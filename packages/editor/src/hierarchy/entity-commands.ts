@@ -53,6 +53,19 @@ const KINDS: Readonly<
     value: { path: "icicle.forwardPlus" },
   },
   "icicle.MeshRenderer": { label: (m) => m.hierarchy.mesh, stem: "mesh", value: {} },
+  "icicle.DirectionalLight": {
+    label: (m) => m.hierarchy.directionalLight,
+    stem: "directional-light",
+    value: {},
+  },
+  "icicle.PointLight": { label: (m) => m.hierarchy.pointLight, stem: "point-light", value: {} },
+  "icicle.SpotLight": { label: (m) => m.hierarchy.spotLight, stem: "spot-light", value: {} },
+  "icicle.SkyEnvironment": { label: (m) => m.hierarchy.sky, stem: "sky", value: {} },
+  "icicle.PostProcess": {
+    label: (m) => m.hierarchy.postProcess,
+    stem: "post-process",
+    value: {},
+  },
   "icicle.ParticleSystem": { label: (m) => m.hierarchy.particles, stem: "particles", value: {} },
 };
 

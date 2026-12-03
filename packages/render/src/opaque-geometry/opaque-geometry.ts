@@ -22,7 +22,7 @@ import {
 } from "../cull/cluster-cull.ts";
 import { type CameraView, cameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
-import type { FrameInputs } from "../extract/scene-lighting.ts";
+import { EMPTY_LIGHTS_BUFFER, type FrameInputs } from "../extract/scene-lighting.ts";
 import { icicleLibrary, positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
 import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
@@ -45,6 +45,8 @@ declare module "@icicle-engine/gpu" {
   interface PublishedResources {
     /** A View's uniforms: matrices, Camera, lighting, View Mode and time. */
     "icicle.view": GraphBuffer;
+    /** Dynamic directional, point and spot lights for the current frame. */
+    "icicle.lights": GraphBuffer;
     "icicle.geometryPool": GraphBuffer;
     "icicle.instancePool": GraphBuffer;
     /** The Material Table. */
@@ -321,7 +323,7 @@ export function createOpaqueGeometry(
   const culled = new WeakMap<ViewContext, CulledView>();
   const matricesOf = (view: CameraView): ViewMatrices =>
     viewMatrices(view, frame.lighting.sunDirection, {
-      distance: shadowDistance,
+      distance: frame.shadowDistance ?? shadowDistance,
       size: shadowMapSize,
     });
 
@@ -456,6 +458,7 @@ export function createOpaqueGeometry(
     id: path.features.cull,
     publishes: [
       "icicle.view",
+      "icicle.lights",
       "icicle.geometryPool",
       "icicle.instancePool",
       "icicle.prevWorlds",
@@ -471,7 +474,18 @@ export function createOpaqueGeometry(
       const matrices = matricesOf(view);
       const uniforms = graph.uploadBuffer(
         "icicle.view",
-        packView(view, matrices, lighting, viewMode(view.id), frame.time),
+        packView(
+          view,
+          matrices,
+          lighting,
+          viewMode(view.id),
+          frame.time,
+          frame.castShadows === false,
+        ),
+      );
+      const lightsBuffer = graph.uploadBuffer(
+        "icicle.lights",
+        new Uint8Array(frame.lights ?? EMPTY_LIGHTS_BUFFER),
       );
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
@@ -499,6 +513,7 @@ export function createOpaqueGeometry(
       culled.set(context, { frame: cullFrame, state });
 
       graph.publish("icicle.view", uniforms);
+      graph.publish("icicle.lights", lightsBuffer);
       graph.publish("icicle.geometryPool", geometryBuffer);
       graph.publish("icicle.instancePool", instanceBuffer);
       graph.publish("icicle.prevWorlds", state.prevWorlds);
@@ -544,12 +559,18 @@ export function createOpaqueGeometry(
     };
     if (!isShaded(pass.id)) return sampled;
     const map = graph.published("icicle.shadowMap");
+    const lights = graph.tryPublished("icicle.lights");
     const probes = ddgiGraphBinding(graph, device, gi, `${path.name}.ddgi`);
     return {
-      reads: [...sampled.reads, [map, "sampled"], ...probes.reads],
+      reads: [
+        ...sampled.reads,
+        [map, "sampled"],
+        ...(lights ? ([[lights, "storage"]] as Access[]) : []),
+        ...probes.reads,
+      ],
       bind(encoder, r) {
         sampled.bind(encoder, r);
-        encoder.setBindGroup(2, sunShadow.group(r, map));
+        encoder.setBindGroup(2, sunShadow.group(r, map, lights));
         encoder.setBindGroup(3, probes.bindGroup(r));
       },
     };
@@ -628,7 +649,11 @@ export function createOpaqueGeometry(
         clear: 0,
       });
       const name = passName(path.features.shadow);
-      drawBucketsOf(graph, context, { name, draws: shadowMaterialPass, depth });
+      if (frame.castShadows === false) {
+        graph.rasterPass(name, { depth }, () => {});
+      } else {
+        drawBucketsOf(graph, context, { name, draws: shadowMaterialPass, depth });
+      }
       graph.publish("icicle.shadowMap", depth);
     },
   };

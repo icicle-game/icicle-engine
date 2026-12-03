@@ -54,6 +54,23 @@ export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export { GiPlugin, GiRuntime, GlobalIllumination } from "./extract/gi-plugin.ts";
 export {
+  DirectionalLight,
+  EMPTY_LIGHTS_BUFFER,
+  extractLighting,
+  extractLightingFromWorld,
+  GPU_LIGHT_DIRECTIONAL,
+  GPU_LIGHT_POINT,
+  GPU_LIGHT_SPOT,
+  LightingPlugin,
+  MAX_DYNAMIC_LIGHTS,
+  type PackedLight,
+  PointLight,
+  PostProcess,
+  packLightBuffer,
+  SkyEnvironment,
+  SpotLight,
+} from "./extract/lighting.ts";
+export {
   Deformed,
   MaterialOverrides,
   MeshExtract,
@@ -99,9 +116,16 @@ export { RenderPlugins } from "./extract/render-plugins.ts";
 export { Renderer } from "./extract/renderer.ts";
 export {
   defaultLighting,
+  ExtractedLighting,
+  type ExtractedLightingData,
+  type FogMode,
   type FrameInputs,
   type Lighting,
+  type PostProcessSettings,
   SceneLighting,
+  type SkyMode,
+  type SkySettings,
+  type TonemapOperator,
 } from "./extract/scene-lighting.ts";
 export {
   Sorting,
@@ -155,6 +179,7 @@ export {
   path2d,
   transparent2dMaterialPass,
 } from "./features/path-2d.ts";
+export { skyFeature } from "./features/sky.ts";
 export {
   createForwardPlus,
   type ForwardPlusOptions,
