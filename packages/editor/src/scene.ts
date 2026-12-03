@@ -46,6 +46,8 @@ export interface SceneSessionOptions {
 export interface SceneSession {
   /** What `editor.state` says of the Project and the Scene. */
   state(): Pick<EditorState, "project" | "scene">;
+  /** Whether unsaved changes from a prior session wait to be restored or discarded. */
+  recoveryPending(): boolean;
   /**
    * What the header shows: the Project's name, the Scene's with its folder when another has its name,
    * and its path and Asset Id; none without a Project.
@@ -201,6 +203,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
           : null,
       scene: assets !== undefined && scene ? { path: scene.path, dirty: dirty() } : null,
     }),
+    recoveryPending: () => pending !== undefined,
     /** What the header shows. */
     view: () =>
       options.project !== undefined && assets !== undefined
@@ -315,6 +318,7 @@ export function createSceneSession(options: SceneSessionOptions): SceneSession {
         title: (m) => m.commands.sceneSave,
         icon: "save",
         enabled: needsProject,
+        params: schema.object({ path: schema.optional(path) }),
         async ask(ctx) {
           if (scene?.path) return {};
           const given = await askPath(ctx);

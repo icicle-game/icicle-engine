@@ -1543,3 +1543,47 @@ test("Delete names the Scripts that import a Script", async () => {
   const names = (await nodes()).map((n) => n.name);
   expect(names).toContain("Breaks references in “door (Script)”");
 });
+
+test("assets.import works non-interactively without host.pick_files, and new-material, duplicate, delete accept explicit args", async () => {
+  const imports: unknown[] = [];
+  const { run, agent, files } = await assetsEditor(await projectMain(CODED), {
+    ...codedProject,
+    // Headless --serve: has host.import_files, NO host.pick_files!
+    ...discover("host.import_files"),
+    "host.import_files": (params) => {
+      imports.push(params);
+      const { paths, folder } = params as { paths: string[]; folder: string };
+      return {
+        imported: paths.map((source) => ({
+          source,
+          path: `${folder}/${source.split("/").at(-1)}`,
+        })),
+        failed: [],
+      };
+    },
+  });
+
+  // Enabled for non-interactive agent calls even without host.pick_files.
+  const importCmd = (await agent.call("editor.commands")).find((c) => c.id === "assets.import");
+  expect(importCmd?.enabled).toBe(true);
+  await run("assets.import", { paths: ["/tmp/hero.glb"], folder: "assets" });
+  expect(imports).toEqual([{ paths: ["/tmp/hero.glb"], folder: "assets" }]);
+
+  // Explicit name/folder on assets.new-material, explicit paths on duplicate and delete.
+  const created = (await run("assets.new-material", {
+    name: "copper",
+    folder: "assets",
+  })) as { result: { path: string } };
+  expect(created.result.path).toBe("assets/copper.material");
+  expect(await files()).toContain("assets/copper.material");
+
+  const dup = (await run("assets.duplicate", {
+    paths: ["assets/copper.material"],
+  })) as { result: { paths: string[] } };
+  expect(dup.result.paths).toEqual(["assets/copper-2.material"]);
+
+  await run("assets.delete", { paths: ["assets/copper.material", "assets/copper-2.material"] });
+  const after = await files();
+  expect(after).not.toContain("assets/copper.material");
+  expect(after).not.toContain("assets/copper-2.material");
+});

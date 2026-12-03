@@ -2,12 +2,13 @@ import {
   defineMethod,
   definePlugin,
   defineSystem,
-  type HostInputEvent,
+  hostInputEventSchema,
   IcicleError,
   type InspectionMethods,
   type JsonObject,
   type JsonValue,
   logger,
+  normalizeHostInputEvent,
   type Optional,
   type Plugin,
   RedrawRequest,
@@ -50,7 +51,7 @@ import { createDrops } from "./dnd/drops.ts";
 import { dragPreview } from "./dnd/preview.ts";
 import { createDock, type LayoutStore } from "./dock/dock.ts";
 import { createLayouts } from "./dock/layouts.ts";
-import { groupOf } from "./dock/model.ts";
+import { groupOf, groupsOf } from "./dock/model.ts";
 import { createFeedback, toastStack } from "./feedback.ts";
 import { createFields } from "./fields/fields.ts";
 import { createFieldGallery } from "./fields/gallery.ts";
@@ -170,116 +171,6 @@ function shell(
     },
     children: [top, dock.dock, ...(status ? [status] : []), ...dock.overlay],
   };
-}
-
-const win = schema.optional(schema.string());
-const modifiers = schema.optional(schema.integer());
-const at = { x: schema.number(), y: schema.number() };
-/** One event of `editor.input`: a Host Input Event with defaults for what an agent leaves out. */
-const inputEvent = schema.union(
-  schema.object({
-    kind: schema.literal("pointer"),
-    window: win,
-    phase: schema.enum("down", "move", "up", "cancel"),
-    ...at,
-    button: schema.optional(schema.integer()),
-    buttons: schema.optional(schema.integer()),
-    pointerId: schema.optional(schema.integer()),
-    modifiers,
-    dx: schema.optional(schema.number()),
-    dy: schema.optional(schema.number()),
-  }),
-  schema.object({
-    kind: schema.literal("wheel"),
-    window: win,
-    ...at,
-    dx: schema.optional(schema.number()),
-    dy: schema.optional(schema.number()),
-    modifiers,
-  }),
-  schema.object({
-    kind: schema.literal("key"),
-    window: win,
-    phase: schema.optional(schema.enum("down", "up")),
-    key: schema.string(),
-    code: schema.optional(schema.string()),
-    repeat: schema.optional(schema.boolean()),
-    modifiers,
-  }),
-  schema.object({ kind: schema.literal("text"), window: win, text: schema.string() }),
-  schema.object({
-    kind: schema.literal("ime"),
-    window: win,
-    phase: schema.enum("start", "update", "commit", "cancel"),
-    text: schema.string(),
-    cursor: schema.optional(schema.integer()),
-  }),
-  schema.object({
-    kind: schema.literal("drop"),
-    window: win,
-    ...at,
-    paths: schema.array(schema.string()),
-  }),
-  schema.object({ kind: schema.literal("focus"), window: win, focused: schema.boolean() }),
-);
-
-/** The `buttons` bit of each `button`: primary, middle, secondary. */
-const BUTTON_BITS: Readonly<Record<number, number>> = { 0: 1, 1: 4, 2: 2 };
-
-function hostEvent(e: SchemaValue<typeof inputEvent>): HostInputEvent {
-  const window = e.window ?? "main";
-  switch (e.kind) {
-    case "pointer": {
-      const button = e.button ?? (e.phase === "move" ? -1 : 0);
-      return {
-        kind: "pointer",
-        window,
-        phase: e.phase,
-        pointerId: e.pointerId ?? 0,
-        x: e.x,
-        y: e.y,
-        button,
-        buttons: e.buttons ?? (e.phase === "down" ? (BUTTON_BITS[button] ?? 1) : 0),
-        modifiers: e.modifiers ?? 0,
-        ...(e.dx !== undefined && { dx: e.dx }),
-        ...(e.dy !== undefined && { dy: e.dy }),
-      };
-    }
-    case "wheel":
-      return {
-        kind: "wheel",
-        window,
-        x: e.x,
-        y: e.y,
-        dx: e.dx ?? 0,
-        dy: e.dy ?? 0,
-        modifiers: e.modifiers ?? 0,
-      };
-    case "key":
-      return {
-        kind: "key",
-        window,
-        phase: e.phase ?? "down",
-        key: e.key,
-        code: e.code ?? (e.key.length > 1 ? e.key : ""),
-        repeat: e.repeat ?? false,
-        modifiers: e.modifiers ?? 0,
-      };
-    case "text":
-      return { kind: "text", window, text: e.text };
-    case "ime":
-      return {
-        kind: "ime",
-        window,
-        phase: e.phase,
-        text: e.text,
-        ...(e.cursor !== undefined && { cursor: e.cursor }),
-      };
-    case "drop":
-      return { kind: "drop", window, x: e.x, y: e.y, paths: e.paths };
-    case "focus":
-      return { kind: "focus", window, focused: e.focused };
-  }
 }
 
 /**
@@ -1234,9 +1125,12 @@ export function editorPlugin({
     if (upscaling) void main.call("render.set_upscaling", upscaling).catch(() => {});
   });
   const upscalingArgs = schema.object({
+    window: schema.optional(schema.string()),
     enabled: schema.optional(schema.boolean()),
     backend: schema.optional(schema.enum(...UPSCALER_CHOICES)),
     quality: schema.optional(schema.enum(...UPSCALE_QUALITIES)),
+    renderScale: schema.optional(schema.number()),
+    sharpness: schema.optional(schema.number()),
   });
   registry.register({
     id: "viewport.upscaling",
@@ -1246,10 +1140,12 @@ export function editorPlugin({
     async run(ctx, args: SchemaValue<typeof upscalingArgs>) {
       const now = feed.upscaling;
       const asked: UpscalingRequest = {
-        window: "main",
+        window: args.window ?? "main",
         enabled: args.enabled ?? now?.enabled ?? true,
         backend: args.backend ?? now?.backend ?? "auto",
         quality: args.quality ?? now?.quality ?? "quality",
+        ...(args.renderScale !== undefined ? { renderScale: args.renderScale } : {}),
+        ...(args.sharpness !== undefined ? { sharpness: args.sharpness } : {}),
       };
       try {
         await ctx.call(edited, "render.set_upscaling", asked);
@@ -1270,6 +1166,12 @@ export function editorPlugin({
     icon: "settings",
     params: schema.object({ page: schema.optional(schema.enum(...SETTINGS_PAGES)) }),
     run: (_ctx, { page }: { page?: Optional<SettingsPage> }) => settings.open(page),
+  });
+  registry.register({
+    id: "settings.close",
+    title: (m) => m.commands.settingsClose,
+    palette: false,
+    run: () => settings.close(),
   });
   registry.register({
     id: "keymap.open",
@@ -1314,6 +1216,20 @@ export function editorPlugin({
       actions,
       ...(count > 1 && { count }),
     })),
+    dockGroups: dock.layout
+      ? groupsOf(dock.layout.root).map(({ id, panels: tabs, active }) => ({
+          id,
+          panels: tabs,
+          active,
+        }))
+      : [],
+    inspectorLocked: inspector.isLocked(),
+    recoveryPending: sceneSession.recoveryPending(),
+    profiler: profiler.state(),
+    timeline: timeline.state(),
+    vfx: vfxGraph.state(),
+    assets: assetBrowser.state(),
+    gameView: gameView.state(),
   });
 
   const commands = (): EditorCommandInfo[] => {
@@ -1476,13 +1392,13 @@ export function editorPlugin({
       defineMethod({
         id: "editor.input",
         summary:
-          "Queues pointer, wheel, key, text, IME, file drop and focus events for the Editor's next frame, which dispatches them along the same path as the Host's: pointer coordinates are Window pixels (editor.ui_tree's rect times its scale), dx and dy a locked pointer's relative motion, window defaults to main, a press's buttons to its button. Returns how many events wait.",
+          "Queues pointer, wheel, key, text, IME, file drop, focus, gamepad and touch events for the Editor's next frame, which dispatches them along the same path as the Host's: pointer coordinates are Window pixels (editor.ui_tree's rect times its scale), dx and dy a locked pointer's relative motion, window defaults to main, a press's buttons to its button. Returns how many events wait.",
         effect: "control",
-        params: schema.object({ events: schema.array(inputEvent) }),
+        params: schema.object({ events: schema.array(hostInputEventSchema) }),
         result: schema.object({ queued: schema.integer() }),
         handle({ events }) {
           if (!runtime) throw new IcicleError("icicle.bad_state", "The Editor has not started.");
-          return { queued: runtime.queueInput(events.map(hostEvent)) };
+          return { queued: runtime.queueInput(events.map(normalizeHostInputEvent)) };
         },
       }),
       defineMethod({

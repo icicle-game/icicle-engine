@@ -75,6 +75,7 @@ export const viewport = {
   showStats: "显示统计",
   searchCommands: "搜索视口命令",
   cells: "拆分视口…",
+  focusCell: "聚焦视口格",
   cellCount: ({ count }: { count: number }): string => f.plural(count, { other: "# 格" }),
   cellLabel: ({ view, mode }: { view: string; mode: string }): string => `${view} · ${mode}`,
   more: "更多",

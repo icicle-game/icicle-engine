@@ -1,6 +1,8 @@
 /** The Profiler Panel: recording controls, frame bar graph, and CPU/GPU breakdown. */
 export const profiler = {
   record: "Record",
+  toggleRecord: "Toggle Recording",
+  selectStep: "Select Step",
   pause: "Pause",
   passTiming: "GPU Pass Timing",
   clear: "Clear",

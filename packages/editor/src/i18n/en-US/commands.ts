@@ -52,6 +52,7 @@ export const commands = {
   paletteOpen: "Show All Commands",
   menuOpen: "Open Main Menu",
   settingsOpen: "Settings",
+  settingsClose: "Close Settings",
   keymapOpen: "Open Keymap",
   viewportUpscaling: "Set Upscaling",
   keymapSet: "Set Shortcut",
@@ -178,5 +179,6 @@ export const commands = {
   timelineMakeEditable: "Make Clip Editable",
   timelineAddPlayer: "Add Animation Player",
   timelineAssignClip: "Assign Clip…",
+  timelineSeek: "Seek Timeline",
   searchClips: "Search Animation Clips",
 };

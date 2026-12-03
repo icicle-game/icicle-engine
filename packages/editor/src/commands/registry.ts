@@ -236,6 +236,7 @@ const categories: Readonly<Record<string, string>> = {
   console: "console",
   timeline: "timeline",
   vfx: "vfx-graph",
+  profiler: "profiler",
 };
 
 /** The category of an Editor Command, from its Namespace; nothing for an unknown Namespace. */

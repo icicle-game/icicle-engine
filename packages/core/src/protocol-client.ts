@@ -79,6 +79,10 @@ export interface InspectionMethods {
     result: HostApp;
   };
   "host.project": { params: Record<never, never>; result: ProjectInfo };
+  /** Opens the Project at `path` and starts its `main` App; fails without closing the current Project if `path` is not a Project. */
+  "host.open_project": { params: { path: string }; result: ProjectInfo };
+  /** Closes the open Project and disposes its Game Apps. */
+  "host.close_project": { params: Record<never, never>; result: null };
   /**
    * Copies files at absolute `paths` into `folder`, a directory of the Project's assets or code by
    * its path from the Project root; `path` is each copy's Asset Path.

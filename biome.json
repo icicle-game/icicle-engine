@@ -118,10 +118,19 @@
                     "message": "The Editor reaches other Apps only through the endpoint connect(appId) gives it; it never builds, loads, saves or serves an App itself.",
                     "importNames": [
                       "createApp",
+                      "createWorld",
                       "loadScene",
                       "saveScene",
                       "serveInspection",
-                      "serveHost"
+                      "serveHost",
+                      "AssetStore",
+                      "AssetsResource",
+                      "writeAssetFile",
+                      "moveAsset",
+                      "copyAsset",
+                      "deleteAsset",
+                      "extractAsset",
+                      "applyWorldOps"
                     ]
                   }
                 },

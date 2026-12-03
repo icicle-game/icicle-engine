@@ -3,6 +3,8 @@ import type { Messages } from "../en-US/index.ts";
 /** The Profiler Panel: recording controls, frame bar graph, and CPU/GPU breakdown. */
 export const profiler: Messages["profiler"] = {
   record: "录制",
+  toggleRecord: "切换录制",
+  selectStep: "选择步数",
   pause: "暂停",
   passTiming: "GPU 通道计时",
   clear: "清除",

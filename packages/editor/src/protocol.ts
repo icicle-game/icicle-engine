@@ -1,4 +1,4 @@
-import type { HostInputEvent } from "@icicle-engine/core";
+import type { HostInputEventInput } from "@icicle-engine/core";
 import type {
   JsonObject,
   JsonValue,
@@ -135,6 +135,47 @@ export interface EditorState {
     /** How many times it came, each within 10 s of the last; left out for once. */
     readonly count?: Optional<number>;
   }[];
+  /** Open Dock groups with their ids (used by `panel.move-to`), tabs, and active tab. */
+  readonly dockGroups: readonly {
+    readonly id: string;
+    readonly panels: readonly string[];
+    readonly active: string;
+  }[];
+  /** Whether the Inspector is locked to a fixed target. */
+  readonly inspectorLocked: boolean;
+  /** Whether unsaved changes from a previous session await restore or discard. */
+  readonly recoveryPending: boolean;
+  /** Live state of the Profiler Panel. */
+  readonly profiler: {
+    readonly recording: boolean;
+    readonly passTiming: boolean;
+    readonly frames: number;
+    readonly selectedStep: Nullable<number>;
+  };
+  /** Live state of the Timeline Panel. */
+  readonly timeline: {
+    readonly clip: Nullable<string>;
+    readonly time: number;
+    readonly playing: boolean;
+    readonly loop: boolean;
+  };
+  /** Live state of the VFX Graph Panel. */
+  readonly vfx: {
+    readonly path: Nullable<string>;
+    readonly nodes: readonly string[];
+  };
+  /** Live state of the Assets Panel. */
+  readonly assets: {
+    readonly folder: string;
+    readonly view: "grid" | "list";
+    readonly sort: "name" | "type";
+  };
+  /** Live state of the Game Panel. */
+  readonly gameView: {
+    readonly size: string;
+    readonly scale: number;
+    readonly showStats: boolean;
+  };
 }
 
 /** What is wrong in a user Theme file, at a TOML key path such as `colors."surface.panel"` (empty for the whole file). */
@@ -237,18 +278,8 @@ export interface EditorUiTree {
   readonly nodes: readonly EditorUiNode[];
 }
 
-type HostEvent<K extends HostInputEvent["kind"]> = Extract<HostInputEvent, { kind: K }>;
-/** Each of the events `E` with the properties `D` optional. */
-type Defaulted<E, D extends string> = E extends unknown
-  ? Omit<E, D> & { readonly [P in keyof E & D]?: Optional<E[P]> }
-  : never;
-
 /** One event of `editor.input`: a Host Input Event with defaults for what is left out; `window` is `main`. */
-export type EditorInputEvent =
-  | Defaulted<HostEvent<"pointer">, "window" | "button" | "buttons" | "pointerId" | "modifiers">
-  | Defaulted<HostEvent<"wheel">, "window" | "dx" | "dy" | "modifiers">
-  | Defaulted<HostEvent<"key">, "window" | "phase" | "code" | "repeat" | "modifiers">
-  | Defaulted<HostEvent<"text" | "ime" | "drop" | "focus">, "window">;
+export type EditorInputEvent = HostInputEventInput;
 
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {

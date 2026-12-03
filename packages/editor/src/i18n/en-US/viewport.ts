@@ -75,6 +75,7 @@ export const viewport = {
   showStats: "Show Stats",
   searchCommands: "Search viewport commands",
   cells: "Split Viewport…",
+  focusCell: "Focus Cell",
   cellCount: ({ count }: { count: number }): string =>
     f.plural(count, { one: "# cell", other: "# cells" }),
   cellLabel: ({ view, mode }: { view: string; mode: string }): string => `${view} · ${mode}`,

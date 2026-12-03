@@ -1406,6 +1406,11 @@ export function createInspector(options: InspectorOptions) {
       rebuild();
     },
 
+    /** Whether the Inspector is currently locked onto a target. */
+    isLocked(): boolean {
+      return locked !== undefined;
+    },
+
     register(commands: CommandRegistry): void {
       registry = commands;
       commands.register({
@@ -1517,10 +1522,16 @@ export function createInspector(options: InspectorOptions) {
         id: "inspector.toggle-lock",
         title: (m) => m.commands.inspectorToggleLock,
         icon: "lock",
+        params: schema.object({ locked: schema.optional(schema.boolean()) }),
         checked: () => locked !== undefined,
-        run() {
-          const asset = options.asset();
-          locked = locked ? undefined : asset !== undefined ? { asset } : options.selection();
+        run(_ctx, args: { locked?: Optional<boolean> } = {}) {
+          const want = args.locked ?? locked === undefined;
+          if (!want) {
+            locked = undefined;
+          } else if (locked === undefined) {
+            const asset = options.asset();
+            locked = asset !== undefined ? { asset } : options.selection();
+          }
           mainLock = undefined;
           stale = true;
           rebuild();

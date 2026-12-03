@@ -286,6 +286,16 @@ export function createGameView({ play, main, game, surface, rebuild }: GameViewO
         .catch(() => {});
     },
 
+    state: (): {
+      readonly size: GameSize;
+      readonly scale: number;
+      readonly showStats: boolean;
+    } => ({
+      size,
+      scale,
+      showStats,
+    }),
+
     register(commands: CommandRegistry): void {
       registry = commands;
       commands.register({

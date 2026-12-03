@@ -27,4 +27,5 @@ export const categories = {
   console: "Console",
   timeline: "Timeline",
   "vfx-graph": "VFX Graph",
+  profiler: "Profiler",
 };

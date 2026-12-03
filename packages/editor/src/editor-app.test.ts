@@ -681,3 +681,62 @@ test("view.new-theme writes a Theme's seeds to a new file and switches to it; vi
   expect(state.theme.available.map((t) => t.id)).not.toContain("fjord-2");
   expect(prefs.settings()).toEqual({ appearance: { theme: "glacier" } });
 });
+
+test("T3 Agent parity: editor.state exposes dock/panel state and non-interactive commands control profiler, viewport, inspector, settings, and gamepad input", async () => {
+  const { agent } = await editorOf(await editApp());
+  const initial = await agent.call("editor.state");
+  expect(initial.dockGroups.length).toBeGreaterThan(0);
+  expect(initial.inspectorLocked).toBe(false);
+  expect(initial.recoveryPending).toBe(false);
+  expect(initial.profiler).toEqual({
+    recording: true,
+    passTiming: false,
+    frames: 0,
+    selectedStep: null,
+  });
+  expect(initial.timeline).toEqual({ clip: null, time: 0, playing: false, loop: true });
+  expect(initial.vfx).toEqual({ path: null, nodes: [] });
+  expect(initial.assets).toEqual({ folder: "", view: "grid", sort: "name" });
+  expect(initial.gameView).toEqual({ size: "free", scale: 1, showStats: false });
+
+  // scene.save declares its params schema in editor.commands.
+  const cmds = await agent.call("editor.commands");
+  const saveCmd = cmds.find((c) => c.id === "scene.save");
+  expect(saveCmd?.params).toBeDefined();
+
+  // Profiler commands mutate profiler state.
+  await agent.call("editor.run_command", {
+    id: "profiler.toggle-record",
+    args: { recording: false },
+  });
+  expect((await agent.call("editor.state")).profiler.recording).toBe(false);
+  await agent.call("editor.run_command", { id: "profiler.clear" });
+
+  // Viewport focus-cell and toggle-space with explicit args.
+  await agent.call("editor.run_command", { id: "viewport.cells", args: { count: 2 } });
+  await agent.call("editor.run_command", { id: "viewport.focus-cell", args: { cell: 1 } });
+  await agent.call("editor.run_command", { id: "viewport.toggle-space", args: { space: "local" } });
+  const afterVp = await agent.call("editor.state");
+  expect(afterVp.focusedCell).toBe(1);
+  expect(afterVp.space).toBe("local");
+
+  // Inspector lock with explicit boolean & Settings open/close.
+  await agent.call("editor.run_command", { id: "inspector.toggle-lock", args: { locked: true } });
+  expect((await agent.call("editor.state")).inspectorLocked).toBe(true);
+  await agent.call("editor.run_command", { id: "inspector.toggle-lock", args: { locked: false } });
+  expect((await agent.call("editor.state")).inspectorLocked).toBe(false);
+
+  await agent.call("editor.run_command", { id: "settings.open" });
+  expect((await agent.call("editor.state")).focus.popup).toBe("modal");
+  await agent.call("editor.run_command", { id: "settings.close" });
+  expect((await agent.call("editor.state")).focus.popup).toBeNull();
+
+  // editor.input shares core's hostInputEventSchema and accepts gamepad & touch events.
+  const queued = await agent.call("editor.input", {
+    events: [
+      { kind: "gamepad", gamepadId: 0, connected: true },
+      { kind: "touch", phase: "start", touchId: 1, x: 10, y: 20 },
+    ],
+  });
+  expect(queued.queued).toBe(2);
+});

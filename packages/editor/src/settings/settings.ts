@@ -95,6 +95,8 @@ const upscalerName = (m: Messages, backend: string) =>
 export interface Settings {
   /** Opens Settings on `page`, Appearance by default, or moves an open one there. */
   open(page?: Optional<SettingsPage>): undefined;
+  /** Closes Settings if open. */
+  close(): undefined;
   readonly isOpen: boolean;
   /** Its modal, nothing while it is closed. */
   node(ctx: BuildContext): Optional<UiNode>;
@@ -1166,6 +1168,15 @@ export function createSettings(host: SettingsHost): Settings {
       open = true;
       page = next;
       focusSearch = next === "keymap";
+      recording = undefined;
+      pending = undefined;
+      host.rebuild();
+      return undefined;
+    },
+    close() {
+      if (!open) return undefined;
+      open = false;
+      focusSearch = false;
       recording = undefined;
       pending = undefined;
       host.rebuild();

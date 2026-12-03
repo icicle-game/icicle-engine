@@ -44,6 +44,8 @@ export interface HostHandlers {
   readonly apps: Call<"host.apps">;
   /** Throws `icicle.bad_state` when the Host has no Project open. */
   readonly project: Call<"host.project">;
+  readonly openProject?: Call<"host.open_project">;
+  readonly closeProject?: Call<"host.close_project">;
   readonly createApp?: Call<"host.create_app">;
   readonly disposeApp?: Call<"host.dispose_app">;
   readonly rebuildApp?: Call<"host.rebuild_app">;
@@ -86,9 +88,9 @@ const executor = schema.optional(
 
 /** The standard Host Methods, with the Host's `handlers`. */
 export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
-  const { apps, project, createApp, disposeApp, rebuildApp, addWindow, removeWindow } = handlers;
-  const { window, windowControl, setInputFocus, importFiles, reveal, openCode, pickFiles } =
-    handlers;
+  const { apps, project, openProject, closeProject, createApp, disposeApp, rebuildApp } = handlers;
+  const { addWindow, removeWindow, window, windowControl, setInputFocus } = handlers;
+  const { importFiles, reveal, openCode, pickFiles } = handlers;
   const methods: AnyHostMethod[] = [
     hostMethod({
       id: "host.apps",
@@ -108,6 +110,31 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       handle: project,
     }),
   ];
+  if (openProject) {
+    methods.push(
+      hostMethod({
+        id: "host.open_project",
+        summary:
+          "Opens the Project at `path` on the Host and starts its `main` App; restores the prior Project if opening fails.",
+        effect: "control",
+        params: schema.object({ path: schema.string() }),
+        result: schema.raw<ProjectInfo>({ type: "object" }),
+        handle: openProject,
+      }),
+    );
+  }
+  if (closeProject) {
+    methods.push(
+      hostMethod({
+        id: "host.close_project",
+        summary: "Closes the currently open Project and disposes its Game Apps.",
+        effect: "control",
+        params: schema.object({}),
+        result: none,
+        handle: closeProject,
+      }),
+    );
+  }
   if (createApp) {
     methods.push(
       hostMethod({

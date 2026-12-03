@@ -1,12 +1,15 @@
-import type {
-  InspectionMethods,
-  Optional,
-  ScheduleProfile,
-  StepProfileEntry,
+import {
+  type InspectionMethods,
+  type Nullable,
+  type Optional,
+  type ScheduleProfile,
+  type StepProfileEntry,
+  schema,
 } from "@icicle-engine/core";
 import type { UiColor, UiNode } from "@icicle-engine/ui";
 import type { AppSession } from "../app-session.ts";
 import type { BuildContext } from "../build-context.ts";
+import type { CommandRegistry } from "../commands/registry.ts";
 import { emptyState, iconButton, textStyle } from "../controls/controls.ts";
 import { verbatim } from "../i18n/pseudo.ts";
 import type { Panel } from "../panels.ts";
@@ -32,12 +35,27 @@ export interface ProfilerOptions {
   readonly rebuild: () => void;
 }
 
+export interface ProfilerPanel extends Panel {
+  /** Profiler state exposed via `editor.state`. */
+  state(): {
+    readonly recording: boolean;
+    readonly passTiming: boolean;
+    readonly frames: number;
+    readonly selectedStep: Nullable<number>;
+  };
+}
+
 /**
  * The Profiler Panel: records CPU Step Profiles (`perf.profiles`) and GPU Frame Profiles
  * (`render.gpu_profiles`), renders a live frame-time bar chart, and breaks down the selected
  * frame by CPU Schedule and GPU Render Pass.
  */
-export function createProfiler({ world, sessions, isOpen, rebuild }: ProfilerOptions): Panel {
+export function createProfiler({
+  world,
+  sessions,
+  isOpen,
+  rebuild,
+}: ProfilerOptions): ProfilerPanel {
   let recording = true;
   let passTiming = false;
   let gpuUnavailable = false;
@@ -195,18 +213,23 @@ export function createProfiler({ world, sessions, isOpen, rebuild }: ProfilerOpt
     }
   }
 
-  function togglePassTiming(): void {
+  function setPassTiming(next: boolean): Promise<void> {
     const at = era;
-    const next = !passTiming;
+    const prev = passTiming;
     passTiming = next;
     rebuild();
-    void world()
+    return world()
       .call("render.set_pass_timing", { enabled: next })
+      .then(() => undefined)
       .catch(() => {
         if (at !== era) return;
-        passTiming = !next;
+        passTiming = prev;
         rebuild();
       });
+  }
+
+  function togglePassTiming(): void {
+    void setPassTiming(!passTiming);
   }
 
   function barColor(ms: number, ctx: BuildContext): UiColor {
@@ -439,6 +462,59 @@ export function createProfiler({ world, sessions, isOpen, rebuild }: ProfilerOpt
           },
         ],
       };
+    },
+    state() {
+      return {
+        recording,
+        passTiming,
+        frames: frames.length,
+        selectedStep: selectedStep ?? null,
+      };
+    },
+    register(commands: CommandRegistry) {
+      commands.register({
+        id: "profiler.toggle-record",
+        title: (m) => m.profiler.toggleRecord,
+        icon: "play",
+        params: schema.object({ recording: schema.optional(schema.boolean()) }),
+        checked: () => recording,
+        run(_ctx, args: { recording?: Optional<boolean> } = {}) {
+          recording = args.recording ?? !recording;
+          rebuild();
+        },
+      });
+      commands.register({
+        id: "profiler.toggle-pass-timing",
+        title: (m) => m.profiler.passTiming,
+        icon: "profiler",
+        params: schema.object({ enabled: schema.optional(schema.boolean()) }),
+        checked: () => passTiming,
+        async run(_ctx, args: { enabled?: Optional<boolean> } = {}) {
+          await setPassTiming(args.enabled ?? !passTiming);
+        },
+      });
+      commands.register({
+        id: "profiler.clear",
+        title: (m) => m.profiler.clear,
+        icon: "delete",
+        run() {
+          reset();
+          rebuild();
+        },
+      });
+      commands.register({
+        id: "profiler.select-step",
+        title: (m) => m.profiler.selectStep,
+        palette: false,
+        params: schema.object({ step: schema.optional(schema.integer(0)) }),
+        run(_ctx, args: { step?: Optional<number> } = {}) {
+          if (args.step !== undefined && !byStep.has(args.step)) {
+            throw new Error(`No recorded profiler frame for step ${args.step}.`);
+          }
+          selectedStep = args.step;
+          rebuild();
+        },
+      });
     },
   };
 }

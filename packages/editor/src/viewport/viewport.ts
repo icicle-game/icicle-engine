@@ -1786,9 +1786,10 @@ export function createViewport(options: ViewportOptions) {
       commands.register({
         id: "viewport.toggle-space",
         title: (m) => m.viewport.useLocalSpace,
+        params: schema.object({ space: schema.optional(schema.enum("world", "local")) }),
         checked: () => space === "local",
-        run() {
-          space = space === "local" ? "world" : "local";
+        run(_ctx, args: { space?: Optional<"world" | "local"> } = {}) {
+          space = args.space ?? (space === "local" ? "world" : "local");
           options.rebuild();
         },
       });
@@ -2022,6 +2023,17 @@ export function createViewport(options: ViewportOptions) {
           }),
         run(_ctx, { count: next }: { count: CellCount }) {
           setCells(next);
+        },
+      });
+      commands.register({
+        id: "viewport.focus-cell",
+        title: (m) => m.viewport.focusCell,
+        palette: false,
+        params: schema.object({ cell: schema.integer(0) }),
+        run(_ctx, { cell }: { cell: number }) {
+          if (cell < 0 || cell >= count) throw new Error(`The Viewport has no cell ${cell}.`);
+          focused = cell;
+          options.rebuild();
         },
       });
     },

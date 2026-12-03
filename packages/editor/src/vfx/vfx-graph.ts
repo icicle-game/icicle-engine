@@ -1510,6 +1510,13 @@ export function createVfxGraph(options: VfxGraphOptions) {
 
     opened: (): Promise<void> => opened(),
 
+    state(): { readonly path: Nullable<string>; readonly nodes: readonly string[] } {
+      return {
+        path: open?.path ?? null,
+        nodes: open?.file ? graphOf(open.file).nodes.map((n) => n.id) : [],
+      };
+    },
+
     register(commands: CommandRegistry): void {
       registry = commands;
       commands.register({
@@ -1579,25 +1586,34 @@ export function createVfxGraph(options: VfxGraphOptions) {
           return undefined;
         },
       });
+      const deleteArgs = schema.object({
+        nodes: schema.optional(schema.array(schema.string())),
+      });
       commands.register({
         id: "vfx.delete",
         title: (m) => m.vfx.delete,
         icon: "delete",
-        enabled: () =>
+        params: deleteArgs,
+        enabled: (ctx) =>
           needsDoc() ??
-          (selectedWire?.endsWith(":spawn.trigger") || selection.ids.some(deletable)
+          (!ctx.interactive ||
+          selectedWire?.endsWith(":spawn.trigger") ||
+          selection.ids.some(deletable)
             ? undefined
             : (m: Messages) => m.vfx.requiresDeletable),
-        async run(ctx) {
+        async run(ctx, args: SchemaValue<typeof deleteArgs> = {}) {
           const doc = open?.file;
           if (!doc || !open) return undefined;
-          if (selectedWire?.endsWith(":spawn.trigger")) {
+          if (args.nodes === undefined && selectedWire?.endsWith(":spawn.trigger")) {
             const wire = selectedWire;
             selectedWire = undefined;
             await open.commit(disconnected(doc, emitterOf(wire)), ctx.group, { rejects: true });
             return undefined;
           }
-          const ids = selection.ids;
+          const ids = args.nodes ?? selection.ids;
+          if (!ids.some(deletable)) {
+            throw new Error("Requires at least one deletable spawn or collision node.");
+          }
           const removed = removedEmitters(doc, ids);
           const shown = placesOf(open.path);
           const moved: Record<string, Vec> = {};
@@ -1609,6 +1625,70 @@ export function createVfxGraph(options: VfxGraphOptions) {
           }
           selection = NO_SELECTION;
           await commitMoved(withoutNodes(doc, ids), moved, ctx.group);
+          return undefined;
+        },
+      });
+      const moveNodeArgs = schema.object({
+        node: schema.string(),
+        x: schema.number(),
+        y: schema.number(),
+      });
+      commands.register({
+        id: "vfx.move-node",
+        title: (m) => m.vfx.moveNodes,
+        palette: false,
+        params: moveNodeArgs,
+        enabled: needsDoc,
+        run(_ctx, { node, x, y }: SchemaValue<typeof moveNodeArgs>) {
+          const doc = open?.file;
+          if (!doc || !open) return undefined;
+          const exists = graphOf(doc).nodes.some((n) => n.id === node);
+          if (!exists) throw new Error(`The VFX graph has no node "${node}".`);
+          const next = { ...placesOf(open.path), [node]: [Math.round(x), Math.round(y)] as Vec };
+          show(open.path, next);
+          return undefined;
+        },
+      });
+      const connectArgs = schema.object({
+        from: schema.string(),
+        to: schema.string(),
+      });
+      commands.register({
+        id: "vfx.connect",
+        title: (m) => m.vfx.connect,
+        palette: false,
+        params: connectArgs,
+        enabled: needsDoc,
+        async run(ctx, { from, to }: SchemaValue<typeof connectArgs>) {
+          const doc = open?.file;
+          if (!doc || !open) return undefined;
+          const pins = new Map<string, PinInfo>(
+            graphOf(doc).nodes.flatMap((n) =>
+              n.pins.map((p) => [`${p.node}.${p.pin}`, p] as const),
+            ),
+          );
+          const a = pins.get(from);
+          const b = pins.get(to);
+          if (!a) throw new Error(`Unknown VFX pin "${from}".`);
+          if (!b) throw new Error(`Unknown VFX pin "${to}".`);
+          const problem = connectProblem(doc, a, b);
+          if (problem) throw new Error(`Cannot connect "${from}" to "${to}": ${problem}.`);
+          await open.commit(connected(doc, a, b), ctx.group, { rejects: true });
+          return undefined;
+        },
+      });
+      const disconnectArgs = schema.object({ emitter: schema.integer(0) });
+      commands.register({
+        id: "vfx.disconnect",
+        title: (m) => m.vfx.disconnect,
+        palette: false,
+        params: disconnectArgs,
+        enabled: needsDoc,
+        async run(ctx, { emitter }: SchemaValue<typeof disconnectArgs>) {
+          const doc = open?.file;
+          if (!doc || !open) return undefined;
+          if (!emittersOf(doc)[emitter]) throw new Error(`The asset has no emitter ${emitter}.`);
+          await open.commit(disconnected(doc, emitter), ctx.group, { rejects: true });
           return undefined;
         },
       });

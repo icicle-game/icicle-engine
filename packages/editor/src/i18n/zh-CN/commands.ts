@@ -51,6 +51,7 @@ export const commands = {
   paletteOpen: "显示所有命令",
   menuOpen: "打开主菜单",
   settingsOpen: "设置",
+  settingsClose: "关闭设置",
   keymapOpen: "打开键位映射",
   viewportUpscaling: "设置超分辨率",
   keymapSet: "设置快捷键",
@@ -175,5 +176,6 @@ export const commands = {
   timelineMakeEditable: "将 Animation Clip 设为可编辑",
   timelineAddPlayer: "添加 Animation Player",
   timelineAssignClip: "指定 Animation Clip…",
+  timelineSeek: "定位时间轴",
   searchClips: "搜索 Animation Clip",
 };

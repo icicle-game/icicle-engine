@@ -1,4 +1,4 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -728,6 +728,23 @@ export async function createAppHost(options: AppHostOptions): Promise<AppHost> {
     project: async () => {
       const known = opened();
       return ((await current.reopened?.()) ?? known).info();
+    },
+    async openProject({ path: dir }) {
+      const before = current.project?.root;
+      const root = await realpath(dir).catch(() => resolve(dir));
+      try {
+        await open(root);
+      } catch (e) {
+        if (current.project?.root !== before) {
+          await open(before).catch(() => open(undefined));
+        }
+        throw e;
+      }
+      return opened().info();
+    },
+    async closeProject() {
+      await open(undefined);
+      return null;
     },
     async importFiles(params) {
       const { root: projectRoot, manifest } = opened();

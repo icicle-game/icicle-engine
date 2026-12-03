@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Optional } from "@icicle-engine/core";
+import { createInspectionClient, type Optional } from "@icicle-engine/core";
 import { type AppHost, createAppHost } from "@icicle-engine/host-node";
 import { afterEach, expect, onTestFinished, test } from "vitest";
 import { projectSession, shippedTemplates, startTemplates } from "./project-session.ts";
@@ -144,3 +144,31 @@ test("projectSession.publish publishes the open Project for Web and fails when n
   });
   expect(result?.bakedAssets).toBeGreaterThan(0);
 }, 120_000);
+
+test("host.open_project and host.close_project manage the Host's Project over JSON-RPC", async () => {
+  const roots = await templateRoot();
+  const location = await scratch();
+  host = await createAppHost({ mode: "edit" });
+  const session = projectSession(host, roots, ["plain"], undefined, { reveal: false });
+  expect(session.revealPath).toBeUndefined();
+
+  const restricted = projectSession(host, roots, ["plain"]);
+  await expect(restricted.revealPath?.("/tmp")).rejects.toMatchObject({ kind: "icicle.forbidden" });
+
+  const path = (await session.create({ template: "plain", name: "rpc-proj", location })) as string;
+  const client = createInspectionClient(host.connect("main"));
+
+  const info = await client.call("host.open_project", { path });
+  expect(info.game).toBe("icicle.script:game.js");
+  expect(host.apps().map((a) => a.appId)).toEqual(["main"]);
+
+  // Opening a non-project fails and keeps the existing Project open.
+  await expect(client.call("host.open_project", { path: location })).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+  });
+  expect(host.project?.root).toBe(path);
+
+  expect(await client.call("host.close_project", {})).toBeNull();
+  expect(host.apps()).toEqual([]);
+  expect(host.project).toBeUndefined();
+});

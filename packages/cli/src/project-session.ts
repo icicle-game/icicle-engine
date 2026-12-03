@@ -70,8 +70,10 @@ export function projectSession(
   roots: TemplateRoots,
   templates: readonly string[],
   home: string = homedir(),
+  options?: { readonly reveal?: boolean },
 ): ProjectSession {
   const expand = (path: string) => (/^~(?=$|[\\/])/.test(path) ? home + path.slice(1) : path);
+  let lastPublishedDir: string | undefined;
   return {
     templates,
     home,
@@ -113,14 +115,27 @@ export function projectSession(
       if (root === undefined) {
         throw new IcicleError("icicle.bad_state", "No Project is open to publish.");
       }
-      return publishProject({
+      const result = await publishProject({
         projectDir: root,
         target: request.target,
         outDir: resolve(expand(request.outDir)),
         name: request.name,
         bake: request.bake,
       });
+      lastPublishedDir = resolve(result.outputDir);
+      return result;
     },
-    revealPath: (path) => systemFiles(process.platform).reveal(resolve(expand(path)), true),
+    ...(options?.reveal !== false && {
+      async revealPath(path: string) {
+        const at = resolve(expand(path));
+        if (lastPublishedDir === undefined || at !== lastPublishedDir) {
+          throw new IcicleError(
+            "icicle.forbidden",
+            "Only the most recently published output directory can be revealed.",
+          );
+        }
+        await systemFiles(process.platform).reveal(at, true);
+      },
+    }),
   };
 }

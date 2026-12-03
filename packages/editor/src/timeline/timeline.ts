@@ -4,6 +4,7 @@ import {
   IcicleError,
   type JsonObject,
   type JsonValue,
+  type Nullable,
   type Optional,
   type SchemaValue,
   schema,
@@ -79,6 +80,13 @@ export interface TimelineOptions {
 export interface Timeline extends Panel {
   /** The edited App wrote these Components, or nothing for a fresh read of all of it. */
   changed(components: Optional<ReadonlySet<string>>): void;
+  /** Timeline state exposed via `editor.state`. */
+  state(): {
+    readonly clip: Nullable<string>;
+    readonly time: number;
+    readonly playing: boolean;
+    readonly loop: boolean;
+  };
 }
 
 /** What the Active Entity animates with: the Animation Player above it and its clips. */
@@ -1122,6 +1130,18 @@ export function createTimeline(options: TimelineOptions): Timeline {
       },
     });
     commands.register({
+      id: "timeline.seek",
+      title: (m) => m.commands.timelineSeek,
+      palette: false,
+      params: schema.object({ time: schema.number() }),
+      enabled: needsClip,
+      run(_ctx, { time: to }: { time: number }) {
+        if (!Number.isFinite(to) || to < 0) throw new Error(`Invalid timeline time: ${to}.`);
+        playing = false;
+        seek(to);
+      },
+    });
+    commands.register({
       id: "timeline.assign-clip",
       title: (m) => m.commands.timelineAssignClip,
       params: clipArgs,
@@ -1201,6 +1221,13 @@ export function createTimeline(options: TimelineOptions): Timeline {
       if (!components || [PLAYER, INSTANCE, "icicle.ChildOf"].some((c) => components.has(c)))
         followed = "";
     },
+
+    state: () => ({
+      clip: clip ?? null,
+      time,
+      playing,
+      loop,
+    }),
 
     frame(dt: number): void {
       const active = options.selection().active ?? undefined;

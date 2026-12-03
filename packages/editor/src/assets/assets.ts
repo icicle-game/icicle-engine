@@ -83,10 +83,17 @@ export interface AssetBrowser extends Panel {
   folder(): string;
   /** The Asset Selection: the Asset Paths of the selected files and folders. */
   selected(): readonly string[];
+  /** Browser state exposed via `editor.state`. */
+  state(): {
+    readonly folder: string;
+    readonly view: "grid" | "list";
+    readonly sort: AssetOrder;
+  };
 }
 
 const pathArgs = schema.object({ path: schema.optional(schema.string()) });
 const pathsArgs = schema.object({ paths: schema.array(schema.string()) });
+const optionalPathsArgs = schema.object({ paths: schema.optional(schema.array(schema.string())) });
 const renameArgs = schema.object({ path: schema.string(), name: schema.string() });
 const filterArgs = schema.object({
   text: schema.optional(schema.string()),
@@ -94,11 +101,18 @@ const filterArgs = schema.object({
 });
 const refArgs = schema.object({ ref: schema.optional(schema.string()) });
 const nameArgs = schema.object({ name: schema.optional(schema.string()) });
+const createAssetArgs = schema.object({
+  name: schema.optional(schema.string()),
+  folder: schema.optional(schema.string()),
+});
 const scriptArgs = schema.object({ name: schema.string() });
 /** A Script's name, which the Component in it has too. */
 const SCRIPT_NAME = /^[A-Za-z][\w-]*$/;
 const moveArgs = schema.object({ paths: schema.array(schema.string()), folder: schema.string() });
-const importArgs = schema.object({ paths: schema.array(schema.string()) });
+const importArgs = schema.object({
+  paths: schema.array(schema.string()),
+  folder: schema.optional(schema.string()),
+});
 /** The smallest and largest Thumbnail sizes Ctrl+wheel steps between. */
 const THUMB = { min: 64, max: 160, step: 16 };
 
@@ -828,6 +842,7 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
 
     folder: home,
     selected: () => selection.ids,
+    state: () => ({ folder, view, sort }),
 
     async opened(): Promise<void> {
       made = [];
@@ -1050,10 +1065,14 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         id: "assets.duplicate",
         title: (m) => m.assets.duplicate,
         icon: "duplicate",
-        enabled: needsAsset,
-        async run(ctx) {
+        params: optionalPathsArgs,
+        enabled: (ctx) => (ctx.interactive ? needsAsset() : undefined),
+        async run(ctx, args: SchemaValue<typeof optionalPathsArgs> = {}) {
+          const targets = (args.paths ?? selection.ids).filter((p) => !isFolder(p));
+          if (targets.length === 0)
+            throw new Error("Requires at least one asset path to duplicate.");
           const copies: string[] = [];
-          for (const from of selection.ids.filter((p) => !isFolder(p))) {
+          for (const from of targets) {
             const to = free(from);
             await ctx.call(EDITED_APP, "asset.copy", { from, to });
             // The next copy's name is free beside this one.
@@ -1068,7 +1087,13 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         id: "assets.delete",
         title: (m) => m.assets.delete,
         icon: "delete",
-        enabled: needsMovable,
+        params: optionalPathsArgs,
+        enabled: (ctx) =>
+          ctx.interactive
+            ? needsMovable()
+            : selection.ids.some(fixed)
+              ? (m) => m.assets.requiresMovable
+              : undefined,
         // Asking makes sure, as deleting cannot be undone.
         async ask(ctx) {
           const gone = selection.ids;
@@ -1122,8 +1147,10 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
           });
           return ok ? {} : undefined;
         },
-        async run(ctx) {
-          const gone = [...selection.ids];
+        async run(ctx, args: SchemaValue<typeof optionalPathsArgs> = {}) {
+          const gone = [...(args.paths ?? selection.ids)];
+          if (gone.length === 0) throw new Error("Requires at least one asset path to delete.");
+          if (gone.some(fixed)) throw new Error("Cannot delete a fixed Project directory.");
           const broken: { file: string; ref: string }[] = [];
           for (const path of gone) {
             if (made.includes(path)) made = made.filter((m) => m !== path);
@@ -1194,16 +1221,18 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         title: (m) => m.assets.import,
         icon: "add",
         params: importArgs,
-        enabled: () =>
-          can("host.import_files") && can("host.pick_files")
-            ? undefined
-            : (m) => m.commands.requiresFileDialog,
+        enabled: (ctx) => {
+          if (!can("host.import_files")) return (m) => m.commands.requiresFileDialog;
+          if (ctx.interactive && !can("host.pick_files"))
+            return (m) => m.commands.requiresFileDialog;
+          return undefined;
+        },
         async ask(ctx) {
           const picked = await ctx.call(EDITED_APP, "host.pick_files", { multiple: true });
           return picked.paths.length === 0 ? undefined : { paths: picked.paths };
         },
-        async run(_ctx, { paths: chosen }: SchemaValue<typeof importArgs>) {
-          await options.importFiles?.(chosen, home());
+        async run(_ctx, { paths: chosen, folder: to }: SchemaValue<typeof importArgs>) {
+          await options.importFiles?.(chosen, to ?? home());
         },
       });
       commands.register({
@@ -1277,23 +1306,34 @@ export function createAssetBrowser(options: AssetsOptions): AssetBrowser {
         select(selectionOf([path]));
         return path;
       };
-      /** Writes a new file of an authored kind and renames it in place. */
-      const create = (stem: string, json: JsonValue) => async (ctx: CommandContext) => {
-        const path = await write(ctx, join(home(), stem), { json });
-        if (ctx.interactive) startRename(path);
-        return { path };
-      };
+      /** Writes a new file of an authored kind and renames it in place when interactive without an explicit name. */
+      const create =
+        (defaultStem: string, suffix: string, json: JsonValue) =>
+        async (ctx: CommandContext, args: SchemaValue<typeof createAssetArgs> = {}) => {
+          const name = args.name?.trim();
+          const stem =
+            name && name.length > 0
+              ? endsIn(name, suffix)
+                ? name
+                : `${name}${suffix}`
+              : `${defaultStem}${suffix}`;
+          const path = await write(ctx, join(args.folder ?? home(), stem), { json });
+          if (ctx.interactive && !name) startRename(path);
+          return { path };
+        };
       commands.register({
         id: "assets.new-material",
         title: (m) => m.assets.newMaterial,
         icon: "material",
-        run: create(`new-material${materialSuffix}`, { shadingModel: "icicle.pbr@1", params: {} }),
+        params: createAssetArgs,
+        run: create("new-material", materialSuffix, { shadingModel: "icicle.pbr@1", params: {} }),
       });
       commands.register({
         id: "assets.new-scene",
         title: (m) => m.assets.newScene,
         icon: "scene",
-        run: create(`new-scene${sceneSuffix}`, { format: "icicle.scene@1", entities: [] }),
+        params: createAssetArgs,
+        run: create("new-scene", sceneSuffix, { format: "icicle.scene@1", entities: [] }),
       });
       commands.register({
         id: "assets.new-script",

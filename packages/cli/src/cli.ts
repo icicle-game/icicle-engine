@@ -418,6 +418,7 @@ async function editorOf(
   target: Awaited<ReturnType<typeof editorTarget>>,
   scene: Launch["app"]["scene"],
   studio: StudioLaunch,
+  reveal = true,
 ) {
   const project = "project" in target.options ? target.options.project : undefined;
   const templates = target.session ? await startTemplates(shippedTemplates) : [];
@@ -431,7 +432,9 @@ async function editorOf(
         scene:
           typeof scene === "string" && project !== undefined ? resolve(project, scene) : undefined,
         ...target.options,
-        projects: target.session ? projectSession(appHost, shippedTemplates, templates) : undefined,
+        projects: target.session
+          ? projectSession(appHost, shippedTemplates, templates, undefined, { reveal })
+          : undefined,
       }),
     );
 }
@@ -473,7 +476,7 @@ async function editorCommand(args: string[], io: Io): Promise<number> {
   const { app: given, http, readOnly, studio, window } = await parseEditor(args);
   const target = await editorTarget(given.game);
   const app = { ...given, game: target.game };
-  const editor = await editorOf(target, app.scene, studio);
+  const editor = await editorOf(target, app.scene, studio, window !== undefined);
   if (window === undefined) {
     return untilClosed(io, await serve({ ...app, http, readOnly, editor }));
   }
