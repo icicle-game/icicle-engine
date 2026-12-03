@@ -7,7 +7,6 @@ import {
 } from "@icicle-engine/gpu";
 import { cameraView } from "../extract/camera.ts";
 import type { FrameInputs, PostProcessSettings } from "../extract/scene-lighting.ts";
-import { invert } from "../forward-plus/view-math.ts";
 import { fullscreenPass, fullscreenVertex } from "./fullscreen.ts";
 
 declare module "@icicle-engine/gpu" {
@@ -17,14 +16,7 @@ declare module "@icicle-engine/gpu" {
   }
 }
 
-const basicShader = rawShader(
-  "icicle.tonemap",
-  /* wgsl */ `
-override encode_srgb: bool;
-override pbr_neutral: bool;
-
-@group(0) @binding(0) var scene: texture_2d<f32>;
-
+const tonemapCommonWgsl = /* wgsl */ `
 fn srgb(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
 }
@@ -41,7 +33,16 @@ fn neutral(color: vec3f) -> vec3f {
   c *= top / peak;
   return mix(c, vec3f(top), 1.0 - 1.0 / (0.15 * (peak - top) + 1.0));
 }
+`;
 
+const basicShader = rawShader(
+  "icicle.tonemap",
+  /* wgsl */ `
+override encode_srgb: bool;
+override pbr_neutral: bool;
+
+@group(0) @binding(0) var scene: texture_2d<f32>;
+${tonemapCommonWgsl}
 // The operator, then clamp and encode. Encoding the premultiplied color keeps additive light,
 // whose alpha is 0, visible.
 @fragment fn fs(in: Fullscreen) -> @location(0) vec4f {
@@ -129,40 +130,19 @@ const postCompositeShader = rawShader(
   /* wgsl */ `
 override encode_srgb: bool;
 override has_bloom: bool;
-override has_depth: bool;
 
 struct PostUniforms {
-  inv_proj: mat4x4f,
-  /** x: exposureScale (exp2(ev)), y: bloomIntensity, z: tonemapMode (0=none,1=pbrNeutral,2=aces,3=agx,4=reinhard), w: fogMode (0=none,1=linear,2=exp2) */
-  tone_fog: vec4f,
-  /** rgb: fogColor, w: fogStart */
-  fog_color_start: vec4f,
-  /** x: fogEnd, y: fogDensity, z: vignetteIntensity, w: vignetteSmoothness */
-  fog_vig: vec4f,
+  /** x: exposureScale (exp2(ev)), y: bloomIntensity, z: tonemapMode (0=none,1=pbrNeutral,2=aces,3=agx,4=reinhard), w: unused */
+  tone_params: vec4f,
+  /** x: vignetteIntensity, y: vignetteSmoothness, zw: unused */
+  vig_params: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> post: PostUniforms;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var bloom_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin_sampler: sampler;
-@group(0) @binding(4) var scene_depth: texture_depth_2d;
-
-fn srgb(c: vec3f) -> vec3f {
-  return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
-}
-
-fn neutral(color: vec3f) -> vec3f {
-  let x = min(color.r, min(color.g, color.b));
-  var c = color - select(0.04, x - 6.25 * x * x, x < 0.08);
-  let peak = max(c.r, max(c.g, c.b));
-  let start = 0.76;
-  if (peak < start) { return c; }
-  let d = 1.0 - start;
-  let top = 1.0 - d * d / (peak + d - start);
-  c *= top / peak;
-  return mix(c, vec3f(top), 1.0 - 1.0 / (0.15 * (peak - top) + 1.0));
-}
-
+${tonemapCommonWgsl}
 /** Narkowicz ACES Filmic approximation. */
 fn aces_filmic(x: vec3f) -> vec3f {
   let a = 2.51;
@@ -204,37 +184,16 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
   let s = textureLoad(scene, px, 0);
   var rgb = s.rgb;
 
-  // Distance fog on geometry pixels (depth > 0 in Reversed-Z).
-  let fog_mode = u32(post.tone_fog.w + 0.5);
-  if (has_depth && fog_mode > 0u) {
-    let d_dims = textureDimensions(scene_depth);
-    let d_px = min(vec2u(in.uv * vec2f(d_dims)), d_dims - vec2u(1u));
-    let depth = textureLoad(scene_depth, d_px, 0);
-    if (depth > 0.0) {
-      let ndc = vec2f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-      let vp = post.inv_proj * vec4f(ndc, depth, 1.0);
-      let dist = length(vp.xyz / vp.w);
-      var factor = 0.0;
-      if (fog_mode == 1u) {
-        factor = saturate((dist - post.fog_color_start.w) / max(post.fog_vig.x - post.fog_color_start.w, 1e-4));
-      } else {
-        let fd = dist * post.fog_vig.y;
-        factor = 1.0 - exp(-(fd * fd));
-      }
-      rgb = mix(rgb, post.fog_color_start.rgb, factor);
-    }
-  }
-
   // Additive bloom.
-  if (has_bloom && post.tone_fog.y > 0.0) {
-    rgb += textureSampleLevel(bloom_tex, lin_sampler, in.uv, 0.0).rgb * post.tone_fog.y;
+  if (has_bloom && post.tone_params.y > 0.0) {
+    rgb += textureSampleLevel(bloom_tex, lin_sampler, in.uv, 0.0).rgb * post.tone_params.y;
   }
 
   // Exposure EV.
-  rgb *= post.tone_fog.x;
+  rgb *= post.tone_params.x;
 
   // Tonemapping.
-  let tm = u32(post.tone_fog.z + 0.5);
+  let tm = u32(post.tone_params.z + 0.5);
   if (tm == 1u) {
     rgb = neutral(rgb);
   } else if (tm == 2u) {
@@ -246,11 +205,11 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
   }
 
   // Radial vignette.
-  let vig_intensity = post.fog_vig.z;
+  let vig_intensity = post.vig_params.x;
   if (vig_intensity > 0.0) {
     let centered = (in.uv - vec2f(0.5)) * 2.0;
     let dist = length(centered);
-    let smooth_v = max(post.fog_vig.w, 0.01);
+    let smooth_v = max(post.vig_params.y, 0.01);
     let vig = 1.0 - smoothstep(1.0 - smooth_v, 1.45, dist) * vig_intensity;
     rgb *= vig;
   }
@@ -280,21 +239,6 @@ function linearSampler(session: GpuSession): GPUSampler {
   return s;
 }
 
-const dummyDepthBySession = new WeakMap<GpuSession, GPUTexture>();
-function dummyDepthTexture(session: GpuSession): GPUTexture {
-  let t = dummyDepthBySession.get(session);
-  if (!t) {
-    t = session.createTexture({
-      label: "icicle.post.dummyDepth",
-      size: [1, 1],
-      format: "depth32float",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    dummyDepthBySession.set(session, t);
-  }
-  return t;
-}
-
 function tonemapIndex(op: PostProcessSettings["tonemap"]): number {
   switch (op) {
     case "pbrNeutral":
@@ -311,22 +255,22 @@ function tonemapIndex(op: PostProcessSettings["tonemap"]): number {
 }
 
 /**
- * `icicle.tonemap`: tonemaps a View's `icicle.sceneColor` and composites it, premultiplied, over the
- * View's target inside its viewport. When no `PostProcess` entity is active, runs the single-pass
- * tonemap fast-path (`none` or `pbrNeutral`); when `PostProcess` is active, runs Bloom, Distance
- * Fog, Exposure, ACES/AgX/Reinhard/pbrNeutral/none Tonemapping, and Vignette.
+ * `icicle.tonemap`: tonemaps a View's HDR color (`icicle.upscaledColor` or `icicle.sceneColor`)
+ * and composites it, premultiplied, over the View's target inside its viewport. Distance fog runs
+ * pre-upscale in `icicle.sky`; 2D Render Paths opt out of 3D `PostProcess` via
+ * `options.postProcess: false`.
  */
 export function compositeFeature(session: GpuSession, frame?: Optional<FrameInputs>): ViewFeature {
   return {
     id: "icicle.tonemap",
     setup(graph, context) {
       const view = cameraView(context);
-      const scene =
-        graph.tryPublished("icicle.upscaledColor") ?? graph.published("icicle.sceneColor");
+      const upscaled = graph.tryPublished("icicle.upscaledColor");
+      const scene = upscaled ?? graph.published("icicle.sceneColor");
       const { format } = view.target;
-      const post = frame?.postProcess;
+      const post = context.options.postProcess === false ? undefined : frame?.postProcess;
 
-      // Fast-path: identical to the baseline 1-pass tonemap when no PostProcess entity exists.
+      // Fast-path: identical to the baseline 1-pass tonemap when no 3D PostProcess is active.
       if (!post) {
         const neutral = context.options.tonemap === "pbrNeutral";
         fullscreenPass(graph, session, {
@@ -348,8 +292,9 @@ export function compositeFeature(session: GpuSession, frame?: Optional<FrameInpu
       }
 
       const sampler = linearSampler(session);
-      const vw = view.renderSize ? view.renderSize[0] : view.viewport[2];
-      const vh = view.renderSize ? view.renderSize[1] : view.viewport[3];
+      // Match the actual dimensions of `scene` (display viewport if upscaled, else renderSize).
+      const vw = upscaled ? view.viewport[2] : (view.renderSize?.[0] ?? view.viewport[2]);
+      const vh = upscaled ? view.viewport[3] : (view.renderSize?.[1] ?? view.viewport[3]);
       const wantBloom = post.bloomEnabled && post.bloomIntensity > 0 && vw >= 4 && vh >= 4;
       let bloomOutput: GraphTexture = scene;
 
@@ -430,44 +375,27 @@ export function compositeFeature(session: GpuSession, frame?: Optional<FrameInpu
         bloomOutput = mip0;
       }
 
-      const publishedDepth = graph.tryPublished("icicle.sceneDepth");
-      const hasDepth = publishedDepth !== undefined;
-      const depthTex =
-        publishedDepth ?? graph.importTexture("icicle.post.dummyDepth", dummyDepthTexture(session));
-
-      const invProj =
-        view.projection.length === 16
-          ? invert(view.projection)
-          : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-      const fogModeNum = post.fogMode === "linear" ? 1 : post.fogMode === "exp2" ? 2 : 0;
-      const postData = new Float32Array(28);
-      postData.set(invProj, 0);
-      postData.set(
-        [
-          2 ** post.exposure,
-          wantBloom ? post.bloomIntensity : 0,
-          tonemapIndex(post.tonemap),
-          fogModeNum,
-        ],
-        16,
-      );
-      postData.set([post.fogColor[0], post.fogColor[1], post.fogColor[2], post.fogStart], 20);
-      postData.set(
-        [post.fogEnd, post.fogDensity, post.vignetteIntensity, post.vignetteSmoothness],
-        24,
-      );
+      const postData = new Float32Array([
+        2 ** post.exposure,
+        wantBloom ? post.bloomIntensity : 0,
+        tonemapIndex(post.tonemap),
+        0,
+        post.vignetteIntensity,
+        post.vignetteSmoothness,
+        0,
+        0,
+      ]);
       const postUniforms = graph.uploadBuffer("icicle.post.uniforms", postData);
 
       fullscreenPass(graph, session, {
         name: "composite",
-        key: `icicle.tonemap.post/${format}/${wantBloom}/${hasDepth}`,
+        key: `icicle.tonemap.post/${format}/${wantBloom}`,
         shader: () => postCompositeShader,
         fragment: {
           targets: [{ format, blend: { color: over, alpha: over } }],
           constants: {
             encode_srgb: format.endsWith("-srgb") ? 0 : 1,
             has_bloom: Number(wantBloom),
-            has_depth: Number(hasDepth),
           },
         },
         color: [context.target],
@@ -477,7 +405,6 @@ export function compositeFeature(session: GpuSession, frame?: Optional<FrameInpu
           1: [scene, "sampled"],
           2: [bloomOutput, "sampled"],
           3: sampler,
-          4: [depthTex, "sampled"],
         },
       });
     },

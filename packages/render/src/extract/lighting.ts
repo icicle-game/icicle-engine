@@ -22,16 +22,13 @@ import {
   type World,
   world as worldParam,
 } from "@icicle-engine/core";
-import { skyFeature } from "../features/sky.ts";
-import { defineRenderFeature, RenderPlugin } from "./render-plugin.ts";
-import { enableFeatureOnPaths, Renderer } from "./renderer.ts";
+import { RenderPlugin } from "./render-plugin.ts";
 import {
   defaultLighting,
   EMPTY_LIGHTS_BUFFER,
   ExtractedLighting,
   type ExtractedLightingData,
   type FogMode,
-  frameInputs,
   type Lighting,
   type PostProcessSettings,
   SceneLighting,
@@ -39,7 +36,7 @@ import {
   type SkySettings,
   type TonemapOperator,
 } from "./scene-lighting.ts";
-import { InheritedVisibility, Visibility, VisibilityPlugin } from "./visibility.ts";
+import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 const boolField = (fallback: boolean): Field<boolean> =>
   createField<boolean>({
@@ -126,15 +123,19 @@ export const SkyEnvironment: Component<{
   readonly sunDiscSize: Field<number>;
   readonly sunDiscIntensity: Field<number>;
   readonly ambientIntensity: Field<number>;
-}> = defineComponent("icicle.SkyEnvironment", {
-  mode: enumOf("procedural", "gradient", "solid"),
-  zenithColor: vec3f.color().default([0.16, 0.34, 0.72]).animatable(),
-  horizonColor: vec3f.color().default([0.62, 0.76, 0.92]).animatable(),
-  groundColor: vec3f.color().default([0.14, 0.12, 0.1]).animatable(),
-  sunDiscSize: f32.default(0.02).bounds({ min: 0, max: 0.5 }).animatable(),
-  sunDiscIntensity: f32.default(20).bounds({ min: 0, max: 200 }).animatable(),
-  ambientIntensity: f32.default(1).bounds({ min: 0, max: 10 }).animatable(),
-});
+}> = defineComponent(
+  "icicle.SkyEnvironment",
+  {
+    mode: enumOf("procedural", "gradient", "solid"),
+    zenithColor: vec3f.color().default([0.16, 0.34, 0.72]).animatable(),
+    horizonColor: vec3f.color().default([0.62, 0.76, 0.92]).animatable(),
+    groundColor: vec3f.color().default([0.14, 0.12, 0.1]).animatable(),
+    sunDiscSize: f32.default(0.02).bounds({ min: 0, max: 0.5 }).animatable(),
+    sunDiscIntensity: f32.default(20).bounds({ min: 0, max: 200 }).animatable(),
+    ambientIntensity: f32.default(1).bounds({ min: 0, max: 10 }).animatable(),
+  },
+  { requires: [InheritedVisibility] },
+);
 export type SkyEnvironment = ComponentValue<typeof SkyEnvironment>;
 
 /** Scene HDR post-processing stack: Bloom, Distance Fog, Exposure, Tonemapping, and Vignette. */
@@ -152,21 +153,25 @@ export const PostProcess: Component<{
   readonly fogDensity: Field<number>;
   readonly vignetteIntensity: Field<number>;
   readonly vignetteSmoothness: Field<number>;
-}> = defineComponent("icicle.PostProcess", {
-  tonemap: enumOf("pbrNeutral", "aces", "agx", "reinhard", "none"),
-  exposure: f32.default(0).bounds({ min: -10, max: 10 }).animatable(),
-  bloomEnabled: boolField(false),
-  bloomThreshold: f32.default(1.0).bounds({ min: 0, max: 10 }).animatable(),
-  bloomIntensity: f32.default(0.35).bounds({ min: 0, max: 4 }).animatable(),
-  bloomKnee: f32.default(0.5).bounds({ min: 0, max: 1 }),
-  fogMode: enumOf("none", "linear", "exp2"),
-  fogColor: vec3f.color().default([0.62, 0.74, 0.88]).animatable(),
-  fogStart: f32.default(20).bounds({ min: 0, max: 5000 }),
-  fogEnd: f32.default(120).bounds({ min: 0.1, max: 10000 }),
-  fogDensity: f32.default(0.015).bounds({ min: 0, max: 1 }),
-  vignetteIntensity: f32.default(0).bounds({ min: 0, max: 1 }).animatable(),
-  vignetteSmoothness: f32.default(0.5).bounds({ min: 0.01, max: 1 }),
-});
+}> = defineComponent(
+  "icicle.PostProcess",
+  {
+    tonemap: enumOf("pbrNeutral", "aces", "agx", "reinhard", "none"),
+    exposure: f32.default(0).bounds({ min: -10, max: 10 }).animatable(),
+    bloomEnabled: boolField(false),
+    bloomThreshold: f32.default(1.0).bounds({ min: 0, max: 10 }).animatable(),
+    bloomIntensity: f32.default(0.35).bounds({ min: 0, max: 4 }).animatable(),
+    bloomKnee: f32.default(0.5).bounds({ min: 0, max: 1 }),
+    fogMode: enumOf("none", "linear", "exp2"),
+    fogColor: vec3f.color().default([0.62, 0.74, 0.88]).animatable(),
+    fogStart: f32.default(20).bounds({ min: 0, max: 5000 }),
+    fogEnd: f32.default(120).bounds({ min: 0.1, max: 10000 }),
+    fogDensity: f32.default(0.015).bounds({ min: 0, max: 1 }),
+    vignetteIntensity: f32.default(0).bounds({ min: 0, max: 1 }).animatable(),
+    vignetteSmoothness: f32.default(0.5).bounds({ min: 0.01, max: 1 }),
+  },
+  { requires: [InheritedVisibility] },
+);
 export type PostProcess = ComponentValue<typeof PostProcess>;
 
 /** A single packed dynamic light ready for GPU upload. */
@@ -224,16 +229,23 @@ function normalize3(x: number, y: number, z: number, fallback: Rgb): Rgb {
   return [x / len, y / len, z / len];
 }
 
-function isEntityVisible(world: World, entity: number): boolean {
-  const own = world.get(entity, Visibility);
-  if (own && own.mode === "hidden") return false;
-  const vis = world.get(entity, InheritedVisibility);
-  return vis === undefined || vis.state === "visible";
+function buffersEqual(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const ua = new Uint32Array(a);
+  const ub = new Uint32Array(b);
+  for (let i = 0; i < ua.length; i++) {
+    if (ua[i] !== ub[i]) return false;
+  }
+  return true;
 }
 
 /** Extracts scene lights, sky, and post-processing into `ExtractedLighting` deterministically. */
-export function extractLightingFromWorld(world: World): ExtractedLightingData {
+export function extractLightingFromWorld(
+  world: World,
+  previous?: Optional<ExtractedLightingData>,
+): ExtractedLightingData {
   const base: Lighting = world.resource(SceneLighting) ?? defaultLighting;
+  const hidden = world.resource(RenderHidden);
 
   // 1. Directional lights (sorted by ascending entity id for determinism).
   const dirEntries: Array<{
@@ -245,9 +257,9 @@ export function extractLightingFromWorld(world: World): ExtractedLightingData {
     readonly toward: Rgb;
   }> = [];
   world
-    .query(query([read(DirectionalLight), read(GlobalTransform)]))
-    .forEach((light, gt, entity) => {
-      if (!isEntityVisible(world, entity)) return;
+    .query(query([read(DirectionalLight), read(GlobalTransform), read(InheritedVisibility)]))
+    .forEach((light, gt, vis, entity) => {
+      if (!drawn(vis, hidden, entity)) return;
       const m = gt.matrix;
       // Local -Z is emission direction, so +Z column points toward the light.
       const toward = normalize3(m[2] ?? 0, m[6] ?? 1, m[10] ?? 0, [0, 1, 0]);
@@ -265,27 +277,29 @@ export function extractLightingFromWorld(world: World): ExtractedLightingData {
   // 2. Sky environment (first visible entity in ascending entity id order).
   let skyEntity = Number.POSITIVE_INFINITY;
   let sky: Optional<SkySettings>;
-  world.query(query([read(SkyEnvironment)])).forEach((s, entity) => {
-    if (!isEntityVisible(world, entity)) return;
-    if (entity < skyEntity) {
-      skyEntity = entity;
-      sky = {
-        mode: s.mode,
-        zenithColor: [s.zenithColor[0], s.zenithColor[1], s.zenithColor[2]],
-        horizonColor: [s.horizonColor[0], s.horizonColor[1], s.horizonColor[2]],
-        groundColor: [s.groundColor[0], s.groundColor[1], s.groundColor[2]],
-        sunDiscSize: s.sunDiscSize,
-        sunDiscIntensity: s.sunDiscIntensity,
-        ambientIntensity: s.ambientIntensity,
-      };
-    }
-  });
+  world
+    .query(query([read(SkyEnvironment), read(InheritedVisibility)]))
+    .forEach((s, vis, entity) => {
+      if (!drawn(vis, hidden, entity)) return;
+      if (entity < skyEntity) {
+        skyEntity = entity;
+        sky = {
+          mode: s.mode,
+          zenithColor: [s.zenithColor[0], s.zenithColor[1], s.zenithColor[2]],
+          horizonColor: [s.horizonColor[0], s.horizonColor[1], s.horizonColor[2]],
+          groundColor: [s.groundColor[0], s.groundColor[1], s.groundColor[2]],
+          sunDiscSize: s.sunDiscSize,
+          sunDiscIntensity: s.sunDiscIntensity,
+          ambientIntensity: s.ambientIntensity,
+        };
+      }
+    });
 
   // 3. Post-process settings (first visible entity in ascending entity id order).
   let postEntity = Number.POSITIVE_INFINITY;
   let postProcess: Optional<PostProcessSettings>;
-  world.query(query([read(PostProcess)])).forEach((p, entity) => {
-    if (!isEntityVisible(world, entity)) return;
+  world.query(query([read(PostProcess), read(InheritedVisibility)])).forEach((p, vis, entity) => {
+    if (!drawn(vis, hidden, entity)) return;
     if (entity < postEntity) {
       postEntity = entity;
       postProcess = {
@@ -355,57 +369,64 @@ export function extractLightingFromWorld(world: World): ExtractedLightingData {
     });
   }
 
-  world.query(query([read(PointLight), read(GlobalTransform)])).forEach((light, gt, entity) => {
-    if (!isEntityVisible(world, entity)) return;
-    if (light.intensity <= 0 || light.range <= 0) return;
-    const m = gt.matrix;
-    dynamicEntries.push({
-      entity,
-      packed: {
-        kind: GPU_LIGHT_POINT,
-        position: [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0],
-        range: light.range,
-        direction: [0, -1, 0],
-        color: [
-          light.color[0] * light.intensity,
-          light.color[1] * light.intensity,
-          light.color[2] * light.intensity,
-        ],
-        cosInner: 1,
-        cosOuter: 1,
-      },
+  world
+    .query(query([read(PointLight), read(GlobalTransform), read(InheritedVisibility)]))
+    .forEach((light, gt, vis, entity) => {
+      if (!drawn(vis, hidden, entity)) return;
+      if (light.intensity <= 0 || light.range <= 0) return;
+      const m = gt.matrix;
+      dynamicEntries.push({
+        entity,
+        packed: {
+          kind: GPU_LIGHT_POINT,
+          position: [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0],
+          range: light.range,
+          direction: [0, -1, 0],
+          color: [
+            light.color[0] * light.intensity,
+            light.color[1] * light.intensity,
+            light.color[2] * light.intensity,
+          ],
+          cosInner: 1,
+          cosOuter: 1,
+        },
+      });
     });
-  });
 
-  world.query(query([read(SpotLight), read(GlobalTransform)])).forEach((light, gt, entity) => {
-    if (!isEntityVisible(world, entity)) return;
-    if (light.intensity <= 0 || light.range <= 0) return;
-    const m = gt.matrix;
-    // Spot light emits along local -Z.
-    const emitDir = normalize3(-(m[2] ?? 0), -(m[6] ?? 0), -(m[10] ?? 1), [0, -1, 0]);
-    const inner = Math.min(light.innerAngle, light.outerAngle);
-    const outer = Math.max(light.outerAngle, inner + 1e-4);
-    dynamicEntries.push({
-      entity,
-      packed: {
-        kind: GPU_LIGHT_SPOT,
-        position: [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0],
-        range: light.range,
-        direction: emitDir,
-        color: [
-          light.color[0] * light.intensity,
-          light.color[1] * light.intensity,
-          light.color[2] * light.intensity,
-        ],
-        cosInner: Math.cos(inner),
-        cosOuter: Math.cos(outer),
-      },
+  world
+    .query(query([read(SpotLight), read(GlobalTransform), read(InheritedVisibility)]))
+    .forEach((light, gt, vis, entity) => {
+      if (!drawn(vis, hidden, entity)) return;
+      if (light.intensity <= 0 || light.range <= 0) return;
+      const m = gt.matrix;
+      // Spot light emits along local -Z.
+      const emitDir = normalize3(-(m[2] ?? 0), -(m[6] ?? 0), -(m[10] ?? 1), [0, -1, 0]);
+      const inner = Math.min(light.innerAngle, light.outerAngle);
+      const outer = Math.max(light.outerAngle, inner + 1e-4);
+      dynamicEntries.push({
+        entity,
+        packed: {
+          kind: GPU_LIGHT_SPOT,
+          position: [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0],
+          range: light.range,
+          direction: emitDir,
+          color: [
+            light.color[0] * light.intensity,
+            light.color[1] * light.intensity,
+            light.color[2] * light.intensity,
+          ],
+          cosInner: Math.cos(inner),
+          cosOuter: Math.cos(outer),
+        },
+      });
     });
-  });
 
   dynamicEntries.sort((a, b) => a.entity - b.entity);
   const packedLights = dynamicEntries.slice(0, MAX_DYNAMIC_LIGHTS).map((e) => e.packed);
-  const lightBuffer = packedLights.length > 0 ? packLightBuffer(packedLights) : EMPTY_LIGHTS_BUFFER;
+  let lightBuffer = packedLights.length > 0 ? packLightBuffer(packedLights) : EMPTY_LIGHTS_BUFFER;
+  if (previous && lightBuffer !== previous.lights && buffersEqual(lightBuffer, previous.lights)) {
+    lightBuffer = previous.lights;
+  }
 
   return {
     lighting: { sunDirection, sunColor, sky: skyAmbient, ground: groundAmbient },
@@ -425,34 +446,20 @@ export const extractLighting: PlacedSystem = defineSystem({
   pinned: true,
   params: { world: worldParam() },
   run({ world }) {
-    world.insertResource(ExtractedLighting, extractLightingFromWorld(world));
+    const previous = world.resource(ExtractedLighting);
+    world.insertResource(ExtractedLighting, extractLightingFromWorld(world, previous));
   },
 });
 
 /**
  * Registers multi-light Components (`DirectionalLight`, `PointLight`, `SpotLight`),
- * `SkyEnvironment`, `PostProcess`, the `icicle.sky` procedural sky Render Feature, and the
- * `extractLighting` System.
+ * `SkyEnvironment`, `PostProcess`, and the `extractLighting` System.
  */
 export const LightingPlugin: Plugin = definePlugin({
   name: "icicle.lighting",
   requires: [TransformPlugin, VisibilityPlugin, RenderPlugin],
-  register: [
-    DirectionalLight,
-    PointLight,
-    SpotLight,
-    SkyEnvironment,
-    PostProcess,
-    defineRenderFeature({
-      id: "icicle.sky",
-      create: ({ session, world }) => skyFeature(session, frameInputs(world)),
-    }),
-    extractLighting,
-  ],
+  register: [DirectionalLight, PointLight, SpotLight, SkyEnvironment, PostProcess, extractLighting],
   async start({ world }) {
     world.insertResource(ExtractedLighting, extractLightingFromWorld(world));
-    const renderer = world.resource(Renderer);
-    if (!renderer) return;
-    enableFeatureOnPaths(renderer, ["icicle.forwardPlus", "icicle.visibilityBuffer"], "icicle.sky");
   },
 });

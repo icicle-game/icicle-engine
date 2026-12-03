@@ -292,6 +292,7 @@ test.each(["T1", "T0"] as const)(
     const stubs = [
       compositeFeature(session),
       { id: "icicle.motion_vectors", setup() {} },
+      { id: "icicle.sky", setup() {} },
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },
@@ -690,6 +691,7 @@ test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occ
       ...vb.features,
       compositeFeature(session),
       { id: "icicle.motion_vectors", setup() {} },
+      { id: "icicle.sky", setup() {} },
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },

@@ -37,6 +37,7 @@ import {
   type RenderGraph,
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
+import { skyFeature } from "../features/sky.ts";
 import { materialJsonSchema } from "../materials/material.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import type { DeviceInfo, GpuProfiles, RenderFrameStats, RenderPathData } from "../protocol.ts";
@@ -599,6 +600,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       defineRenderFeature({
         id: "icicle.image",
         create: ({ world }) => imageCopyFeature(() => (world.resource(Renderer) as Renderer).pages),
+      }),
+      defineRenderFeature({
+        id: "icicle.sky",
+        create: ({ session, world }) => skyFeature(session, frameInputs(world)),
       }),
       defineRenderFeature({
         id: "icicle.tonemap",

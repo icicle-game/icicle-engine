@@ -1,4 +1,4 @@
-import { createApp, GlobalTransform, Transform } from "@icicle-engine/core";
+import { ChildOf, createApp, GlobalTransform, Transform } from "@icicle-engine/core";
 import { describe, expect, test } from "vitest";
 import {
   DirectionalLight,
@@ -14,7 +14,7 @@ import {
   SpotLight,
 } from "./lighting.ts";
 import { defaultLighting, ExtractedLighting, SceneLighting } from "./scene-lighting.ts";
-import { Visibility } from "./visibility.ts";
+import { RenderHidden, Visibility } from "./visibility.ts";
 
 describe("LightingPlugin extraction and GPU light packing", () => {
   test("preserves SceneLighting verbatim when no lighting entities exist", async () => {
@@ -149,10 +149,30 @@ describe("LightingPlugin extraction and GPU light packing", () => {
     expect(extracted.postProcess?.tonemap).toBe("aces");
     expect(extracted.postProcess?.bloomEnabled).toBe(true);
 
-    // Direct call produces deterministic output.
-    const again = extractLightingFromWorld(world);
+    // Direct call produces deterministic output and reuses the packed buffer when unchanged.
+    const again = extractLightingFromWorld(world, extracted);
     expect(again.lightCount).toBe(3);
+    expect(again.lights).toBe(extracted.lights);
     expect(world.get(pt, GlobalTransform)).toBeDefined();
+
+    // Parent Visibility: hidden hides child SkyEnvironment and PostProcess via InheritedVisibility.
+    const parent = world.spawn();
+    world.insert(parent, Visibility, { mode: "hidden" });
+    world.insert(skyEntity, ChildOf, { parent });
+    world.insert(postEntity, ChildOf, { parent });
+    app.step(1 / 60);
+    const hiddenByParent = app.world.resource(ExtractedLighting);
+    expect(hiddenByParent?.sky).toBeUndefined();
+    expect(hiddenByParent?.postProcess).toBeUndefined();
+
+    // RenderHidden hides lights too (ADR-0037 drawn() seam).
+    world.insertResource(RenderHidden, {
+      entities: new Set([pt, spot, fillDir]),
+      only: false,
+      version: 1,
+    });
+    app.step(1 / 60);
+    expect(app.world.resource(ExtractedLighting)?.lightCount).toBe(0);
     await app.dispose();
   });
 

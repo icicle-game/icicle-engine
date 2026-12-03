@@ -186,6 +186,7 @@ export async function forwardPlusScene(
       compositeFeature(session),
       // The Render Path includes upscaling and overlay features that RenderPlugin registers; here they draw nothing.
       { id: "icicle.motion_vectors", setup() {} },
+      { id: "icicle.sky", setup() {} },
       { id: "icicle.upscale", setup() {} },
       { id: "icicle.view_mode", setup() {} },
       { id: "icicle.grid", setup() {} },

@@ -232,6 +232,30 @@ interface CulledView {
   readonly state: ViewCullState;
 }
 
+const sharedLightsBySession = new WeakMap<
+  GpuSession,
+  { readonly buf: GrowableBuffer; lastRef: Optional<ArrayBuffer> }
+>();
+
+function sharedLightsFor(session: GpuSession): {
+  readonly buf: GrowableBuffer;
+  lastRef: Optional<ArrayBuffer>;
+} {
+  let entry = sharedLightsBySession.get(session);
+  if (!entry) {
+    const buf = new GrowableBuffer(
+      session,
+      "icicle.lights",
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    );
+    buf.grow(EMPTY_LIGHTS_BUFFER.byteLength);
+    session.device.queue.writeBuffer(buf.buffer, 0, EMPTY_LIGHTS_BUFFER);
+    entry = { buf, lastRef: EMPTY_LIGHTS_BUFFER };
+    sharedLightsBySession.set(session, entry);
+  }
+  return entry;
+}
+
 /** The opaque geometry that Render Path `path` draws. */
 export function createOpaqueGeometry(
   options: OpaqueGeometryOptions,
@@ -383,14 +407,7 @@ export function createOpaqueGeometry(
   );
   // Passes bind it even when nothing culls.
   bases.grow(2 * offsetAlignment);
-  const lightsBuf = new GrowableBuffer(
-    session,
-    `${path.name}.lights`,
-    GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  );
-  lightsBuf.grow(EMPTY_LIGHTS_BUFFER.byteLength);
-  device.queue.writeBuffer(lightsBuf.buffer, 0, EMPTY_LIGHTS_BUFFER);
-  let lastLightsRef: Optional<ArrayBuffer> = EMPTY_LIGHTS_BUFFER;
+  const sharedLights = sharedLightsFor(session);
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
   let cachedCapacities: number[] = [];
@@ -492,12 +509,14 @@ export function createOpaqueGeometry(
         ),
       );
       const lightsSrc = frame.lights ?? EMPTY_LIGHTS_BUFFER;
-      if (lightsSrc !== lastLightsRef) {
-        if (lightsBuf.size < lightsSrc.byteLength) lightsBuf.grow(lightsSrc.byteLength);
-        device.queue.writeBuffer(lightsBuf.buffer, 0, lightsSrc);
-        lastLightsRef = lightsSrc;
+      if (lightsSrc !== sharedLights.lastRef) {
+        if (sharedLights.buf.size < lightsSrc.byteLength) {
+          sharedLights.buf.grow(lightsSrc.byteLength);
+        }
+        device.queue.writeBuffer(sharedLights.buf.buffer, 0, lightsSrc);
+        sharedLights.lastRef = lightsSrc;
       }
-      const lightsBuffer = graph.importBuffer("icicle.lights", lightsBuf.buffer);
+      const lightsBuffer = graph.importBuffer("icicle.lights", sharedLights.buf.buffer);
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));

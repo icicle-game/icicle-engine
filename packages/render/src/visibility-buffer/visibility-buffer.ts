@@ -290,6 +290,7 @@ export const visibilityBufferPath: RenderPath = {
     "icicle.visRaster",
     "icicle.visResolve",
     "icicle.visOutline",
+    "icicle.sky",
     "icicle.motion_vectors",
     "icicle.upscale",
     "icicle.tonemap",

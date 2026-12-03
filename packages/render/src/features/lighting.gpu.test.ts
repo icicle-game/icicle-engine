@@ -242,4 +242,122 @@ describe("multi-light, procedural sky, and HDR post-processing (GPU)", () => {
     const corner = 0;
     expect(pixels[center] ?? 0).toBeGreaterThan((pixels[corner] ?? 0) + 20);
   });
+
+  test("pre-upscale distance fog blends over 3D geometry in icicle.sky and 2D paths ignore 3D PostProcess", async () => {
+    const session = await createGpuSession(navigator.gpu);
+    const { device } = session;
+    const width = 16;
+    const height = 16;
+    const target3d = device.createTexture({
+      size: [width, height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const target2d = device.createTexture({
+      size: [width, height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const proj = projectionMatrix(
+      {
+        kind: "perspective",
+        fovY: Math.PI / 3,
+        near: 0.1,
+        far: 100,
+        scaling: "pixelsPerUnit",
+        pixelsPerUnit: 100,
+        height: 10,
+        matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+      width,
+      height,
+    );
+    const frame: FrameInputs = {
+      lighting: defaultLighting,
+      time: 0,
+      postProcess: {
+        tonemap: "none",
+        exposure: -4, // Strongly darkens if applied!
+        bloomEnabled: false,
+        bloomThreshold: 1,
+        bloomIntensity: 0,
+        bloomKnee: 0.5,
+        fogMode: "linear",
+        fogColor: [0, 0, 1], // Pure blue fog
+        fogStart: 0.01,
+        fogEnd: 0.5,
+        fogDensity: 0.1,
+        vignetteIntensity: 0,
+        vignetteSmoothness: 0.5,
+      },
+    };
+    const sceneFeature: RenderFeature = {
+      id: "test.scene",
+      publishes: ["icicle.sceneColor", "icicle.sceneDepth"],
+      setup(graph) {
+        // Red geometry at non-zero Reversed-Z depth (0.1 -> ~1m away, well past fogEnd 0.5m).
+        const color = graph.createTexture("icicle.sceneColor", {
+          format: "rgba16float",
+          size: [width, height],
+          clear: [1, 0, 0, 1],
+        });
+        const depth = graph.createTexture("icicle.sceneDepth", {
+          format: "depth32float",
+          size: [width, height],
+          clear: 0.1,
+        });
+        graph.rasterPass("scene", { color: [color], depth }, () => {});
+        graph.publish("icicle.sceneColor", color);
+        graph.publish("icicle.sceneDepth", depth);
+      },
+    };
+    const view3d: CameraView = {
+      id: "v3d",
+      path: { id: "test.3d", features: ["test.scene", "icicle.sky", "icicle.tonemap"] },
+      target: target3d,
+      camera: 0,
+      window: "main",
+      order: 0,
+      viewport: [0, 0, width, height],
+      clearColor: undefined,
+      layers: 1,
+      projection: proj,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+    };
+    const view2d: CameraView = {
+      id: "v2d",
+      path: {
+        id: "icicle.2d",
+        options: { postProcess: false },
+        features: ["test.scene", "icicle.tonemap"],
+      },
+      target: target2d,
+      camera: 1,
+      window: "main",
+      order: 1,
+      viewport: [0, 0, width, height],
+      clearColor: undefined,
+      layers: 1,
+      projection: proj,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+    };
+    const graph = createRenderGraph(session, {
+      features: [sceneFeature, skyFeature(session, frame), compositeFeature(session, frame)],
+    });
+    graph.render([view3d, view2d]);
+    await session.pipelines.ready();
+    device.pushErrorScope("validation");
+    graph.render([view3d, view2d]);
+    expect(await device.popErrorScope()).toBeNull();
+
+    const p3d = await readRgba(device, target3d, width, height);
+    const p2d = await readRgba(device, target2d, width, height);
+    device.destroy();
+    const idx = (8 * width + 8) * 4;
+    // 3D view got blue fog (B > R).
+    expect(p3d[idx + 2] ?? 0).toBeGreaterThan((p3d[idx] ?? 0) + 10);
+    // 2D view bypassed 3D PostProcess exposure (-4 EV) and kept bright red!
+    expect(p2d[idx] ?? 0).toBeGreaterThan(220);
+    expect(p2d[idx + 2] ?? 0).toBeLessThan(10);
+  });
 });
