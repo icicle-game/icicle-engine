@@ -1,6 +1,7 @@
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
+#define MA_NO_FLAC
 #include "miniaudio.h"
 
 #include "audio_miniaudio.h"

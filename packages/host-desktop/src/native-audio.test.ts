@@ -79,6 +79,78 @@ describe("native miniaudio backend", () => {
     audio.dispose();
   });
 
+  it("rejects disabled FLAC input and safely handles WAV files with non-null-terminated BEXT chunks", () => {
+    const addon = loadDesktopNativeAddon();
+    const handle = addon.audioCreate?.(true) ?? 0n;
+    expect(handle).not.toBe(0n);
+    try {
+      // Minimal valid 44.1 kHz mono 16-bit FLAC stream with 1 silent frame; must be rejected when MA_NO_FLAC is set.
+      const flac = new Uint8Array([
+        0x66,
+        0x4c,
+        0x61,
+        0x43, // "fLaC"
+        0x80,
+        0x00,
+        0x00,
+        0x22, // last metadata block: STREAMINFO (34 bytes)
+        0x00,
+        0x10,
+        0x00,
+        0x10,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x0a,
+        0xc4,
+        0x40,
+        0xf0,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      expect(addon.audioLoadClip?.(handle, 99, flac)).toBe(false);
+
+      // Crafted WAV with a BEXT chunk whose codingHistory field has no trailing NUL byte.
+      const baseWav = makeWav(48000, 128);
+      const bextBodySize = 602 + 16; // fixed BEXT header (602 bytes) + 16 non-NUL codingHistory bytes
+      const bextChunkSize = 8 + bextBodySize;
+      const crafted = new Uint8Array(baseWav.byteLength + bextChunkSize);
+      crafted.set(baseWav.subarray(0, 12), 0);
+      const view = new DataView(crafted.buffer);
+      view.setUint32(4, crafted.byteLength - 8, true);
+      // Insert "bext" chunk right after "WAVE".
+      crafted.set([0x62, 0x65, 0x78, 0x74], 12);
+      view.setUint32(16, bextBodySize, true);
+      crafted.fill(0x41, 20, 20 + bextBodySize); // all 'A', zero NUL terminators
+      crafted.set(baseWav.subarray(12), 12 + bextChunkSize);
+      expect(addon.audioLoadClip?.(handle, 100, crafted)).toBe(true);
+      addon.audioUnloadClip?.(handle, 100);
+    } finally {
+      addon.audioDestroy?.(handle);
+    }
+  });
+
   it("polls gamepads without crashing when no controller is attached", () => {
     const addon = loadDesktopNativeAddon();
     expect(addon.pollGamepads).toBeDefined();

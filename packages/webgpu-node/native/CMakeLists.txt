@@ -12,8 +12,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WGPU_NATIVE_PA
 file(SHA256 "${WGPU_NATIVE_PATCH}" WGPU_NATIVE_PATCH_HASH)
 FetchContent_Declare(wgpu_native
   GIT_REPOSITORY https://github.com/gfx-rs/wgpu-native.git
-  GIT_TAG v29.0.1.1
-  GIT_SHALLOW TRUE
+  # v29.0.1.1
+  GIT_TAG 6aed50955d934ac36049ba8d002034841633ae02
   GIT_SUBMODULES ffi/webgpu-headers
   UPDATE_DISCONNECTED TRUE
   PATCH_COMMAND git checkout -q -- src

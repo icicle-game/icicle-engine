@@ -25,16 +25,16 @@ endif()
 FetchContent_Declare(
   glfw
   GIT_REPOSITORY https://github.com/glfw/glfw.git
-  GIT_TAG 3.4
-  GIT_SHALLOW TRUE
+  # v3.4
+  GIT_TAG 7b6aead9fb88b3623e3b3725ebb42670cbe4c579
 )
 FetchContent_MakeAvailable(glfw)
 
 FetchContent_Declare(
   miniaudio
   GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-  GIT_TAG 0.11.22
-  GIT_SHALLOW TRUE
+  # v0.11.26 (includes WAV BEXT metadata bounds fix)
+  GIT_TAG 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6
 )
 FetchContent_Populate(miniaudio)
 
