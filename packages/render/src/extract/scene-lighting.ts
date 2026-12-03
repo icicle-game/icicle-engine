@@ -73,6 +73,8 @@ export const SceneLighting: ObjectResource<Lighting> = defineObjectResource<Ligh
 /** Extracted dynamic lights, sky, and post-process state populated each Step by LightingPlugin. */
 export interface ExtractedLightingData {
   readonly lighting: Lighting;
+  /** True when at least one DirectionalLight or SkyEnvironment entity overrides SceneLighting. */
+  readonly overridesLighting: boolean;
   readonly lights: ArrayBuffer;
   readonly lightCount: number;
   readonly castShadows: boolean;
@@ -105,9 +107,10 @@ export interface FrameInputs {
 export function frameInputs(world: World): FrameInputs {
   return {
     get lighting() {
-      return (
-        world.resource(ExtractedLighting)?.lighting ?? (world.resource(SceneLighting) as Lighting)
-      );
+      const extracted = world.resource(ExtractedLighting);
+      return extracted?.overridesLighting
+        ? extracted.lighting
+        : (world.resource(SceneLighting) as Lighting);
     },
     get time() {
       return world.resource(Time).elapsed;

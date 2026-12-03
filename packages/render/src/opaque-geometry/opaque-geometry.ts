@@ -383,6 +383,14 @@ export function createOpaqueGeometry(
   );
   // Passes bind it even when nothing culls.
   bases.grow(2 * offsetAlignment);
+  const lightsBuf = new GrowableBuffer(
+    session,
+    `${path.name}.lights`,
+    GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  );
+  lightsBuf.grow(EMPTY_LIGHTS_BUFFER.byteLength);
+  device.queue.writeBuffer(lightsBuf.buffer, 0, EMPTY_LIGHTS_BUFFER);
+  let lastLightsRef: Optional<ArrayBuffer> = EMPTY_LIGHTS_BUFFER;
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
   let cachedCapacities: number[] = [];
@@ -483,10 +491,13 @@ export function createOpaqueGeometry(
           frame.castShadows === false,
         ),
       );
-      const lightsBuffer = graph.uploadBuffer(
-        "icicle.lights",
-        new Uint8Array(frame.lights ?? EMPTY_LIGHTS_BUFFER),
-      );
+      const lightsSrc = frame.lights ?? EMPTY_LIGHTS_BUFFER;
+      if (lightsSrc !== lastLightsRef) {
+        if (lightsBuf.size < lightsSrc.byteLength) lightsBuf.grow(lightsSrc.byteLength);
+        device.queue.writeBuffer(lightsBuf.buffer, 0, lightsSrc);
+        lastLightsRef = lightsSrc;
+      }
+      const lightsBuffer = graph.importBuffer("icicle.lights", lightsBuf.buffer);
       const geometryBuffer = graph.importBuffer("icicle.geometryPool", geometry.buffer);
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));

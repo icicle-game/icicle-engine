@@ -77,7 +77,12 @@ import {
   type WindowSize,
   windowOf,
 } from "./renderer.ts";
-import { defaultLighting, frameInputs, SceneLighting } from "./scene-lighting.ts";
+import {
+  defaultLighting,
+  ExtractedLighting,
+  frameInputs,
+  SceneLighting,
+} from "./scene-lighting.ts";
 import {
   createScreenOverlay,
   createScreenText,
@@ -553,6 +558,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     return [
       Renderer,
       SceneLighting,
+      ExtractedLighting,
       debug.feature,
       debug.method,
       outline.feature,

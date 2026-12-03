@@ -409,6 +409,7 @@ export function extractLightingFromWorld(world: World): ExtractedLightingData {
 
   return {
     lighting: { sunDirection, sunColor, sky: skyAmbient, ground: groundAmbient },
+    overridesLighting: primary !== undefined || sky !== undefined,
     lights: lightBuffer,
     lightCount: packedLights.length,
     castShadows,
@@ -442,7 +443,6 @@ export const LightingPlugin: Plugin = definePlugin({
     SpotLight,
     SkyEnvironment,
     PostProcess,
-    ExtractedLighting,
     defineRenderFeature({
       id: "icicle.sky",
       create: ({ session, world }) => skyFeature(session, frameInputs(world)),
