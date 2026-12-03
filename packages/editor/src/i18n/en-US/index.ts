@@ -11,6 +11,7 @@ import { inspector } from "./inspector.ts";
 import { menus } from "./menus.ts";
 import { categories, palette } from "./palette.ts";
 import { panels } from "./panels.ts";
+import { profiler } from "./profiler.ts";
 import { settings } from "./settings.ts";
 import { shell } from "./shell.ts";
 import { start } from "./start.ts";
@@ -25,6 +26,7 @@ export const enUS: {
   readonly shell: typeof shell;
   readonly start: typeof start;
   readonly panels: typeof panels;
+  readonly profiler: typeof profiler;
   readonly dock: typeof dock;
   readonly menus: typeof menus;
   readonly commands: typeof commands;
@@ -53,6 +55,7 @@ export const enUS: {
   shell,
   start,
   panels,
+  profiler,
   dock,
   menus,
   commands,

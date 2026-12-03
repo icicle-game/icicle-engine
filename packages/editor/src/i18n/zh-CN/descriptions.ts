@@ -22,6 +22,7 @@ export const descriptions: Messages["descriptions"] = {
   "panel.focus.console": "打开控制台并把焦点移到其中",
   "panel.focus.timeline": "打开时间轴并把焦点移到其中",
   "panel.focus.vfx-graph": "打开 VFX 节点图并把焦点移到其中",
+  "panel.focus.profiler": "打开性能分析面板并把焦点移到其中",
   "panel.focus.theme-editor": "打开主题编辑器并把焦点移到其中",
   "panel.focus.field-gallery": "打开检查器所有字段类型的展示页",
   "layout.apply": "按预设或已保存的布局排列面板",

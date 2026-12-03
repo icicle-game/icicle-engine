@@ -8,6 +8,7 @@ export const panels = {
   console: "Console",
   timeline: "Timeline",
   vfxGraph: "VFX Graph",
+  profiler: "Profiler",
   themeEditor: "Theme Editor",
   fieldGallery: "Field Gallery",
 };

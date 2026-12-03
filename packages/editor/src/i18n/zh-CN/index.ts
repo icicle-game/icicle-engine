@@ -41,6 +41,7 @@ import { inspector } from "./inspector.ts";
 import { menus } from "./menus.ts";
 import { categories, palette } from "./palette.ts";
 import { panels } from "./panels.ts";
+import { profiler } from "./profiler.ts";
 import { settings } from "./settings.ts";
 import { shell } from "./shell.ts";
 import { start } from "./start.ts";
@@ -55,6 +56,7 @@ export const zhCN: Messages = {
   shell,
   start,
   panels,
+  profiler,
   dock,
   menus,
   commands,

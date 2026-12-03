@@ -69,6 +69,7 @@ import { EDITED_APP, PANELS, type Panel, type PanelId } from "./panels.ts";
 import { baseName } from "./paths.ts";
 import { createPlay, PLAY_APP } from "./play.ts";
 import type { Appearance, PreferenceFile, UserPreferenceStore } from "./preferences.ts";
+import { createProfiler } from "./profiler/profiler.ts";
 import { createProjects, type OpenedProject, type ProjectSession } from "./project.ts";
 import type { EditorCommandInfo, EditorState, EditorThemeInfo, EditorUiTree } from "./protocol.ts";
 import { createSceneSession, type RecoveryStore } from "./scene.ts";
@@ -1053,12 +1054,18 @@ export function editorPlugin({
     now,
     store: projectVfxGraph,
   });
+  const profiler = createProfiler({
+    world,
+    isOpen: () => !dock.layout || groupOf(dock.layout, "profiler") !== undefined,
+    rebuild: panelRebuild("profiler"),
+  });
   const panels: Readonly<Record<PanelId, Panel>> = {
     console: logPanel,
     hierarchy,
     inspector,
     assets: assetBrowser,
     "vfx-graph": vfxGraph,
+    profiler,
     viewport,
     timeline,
     game: gameView,

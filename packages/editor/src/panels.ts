@@ -35,6 +35,7 @@ export type PanelId =
   | "console"
   | "timeline"
   | "vfx-graph"
+  | "profiler"
   | "theme-editor"
   | "field-gallery";
 
@@ -125,6 +126,15 @@ export const PANELS: readonly PanelSpec[] = [
     home: "bottom",
     closable: true,
     min: [480, 240],
+  },
+  {
+    id: "profiler",
+    title: (m) => m.panels.profiler,
+    icon: "profiler",
+    home: "bottom",
+    closable: true,
+    min: [360, 140],
+    followsPlay: true,
   },
   {
     id: "theme-editor",

@@ -371,6 +371,12 @@ export {
   meshSdfLibrary,
 } from "./pools/mesh-sdf-pool.ts";
 export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
+export {
+  createBoxMesh,
+  createCapsuleMesh,
+  createPlaneMesh,
+  createSphereMesh,
+} from "./primitives.ts";
 export type {
   GiStats,
   ParticleEmitterStats,

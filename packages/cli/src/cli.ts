@@ -69,6 +69,7 @@ import {
   serveFlags,
   type WindowLaunch,
 } from "./launch.ts";
+import { startPreviewServer } from "./preview.ts";
 import {
   projectFiles,
   projectSession,
@@ -108,6 +109,15 @@ const publishFlags = {
   "no-bake": {
     type: "boolean",
     help: "Skip baking Assets before publishing",
+  },
+} as const;
+const previewFlags = {
+  port: { type: "string", default: "4173", value: "<port>", help: "Port to bind; 4173 by default" },
+  host: {
+    type: "string",
+    default: "127.0.0.1",
+    value: "<host>",
+    help: "Host to bind; 127.0.0.1 by default",
   },
 } as const;
 const idsFlags = {
@@ -195,6 +205,14 @@ const commands: Readonly<Record<string, Command>> = {
       publishFlags,
     ],
     run: publishCommand,
+  },
+  preview: {
+    usage: [
+      "[dir] [flags]",
+      "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.",
+      previewFlags,
+    ],
+    run: previewCommand,
   },
   ids: {
     usage: [
@@ -431,6 +449,20 @@ const serving = (io: Io, msg: string, url: string) =>
 async function untilClosed(io: Io, served: Serving): Promise<number> {
   if (served.url) serving(io, "Serving at", served.url);
   await untilSignal(served.closed, served.close);
+  return 0;
+}
+
+async function previewCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: previewFlags,
+  });
+  const dir = positionals[0] ?? ".";
+  const port = wholeNumber("port", values.port) ?? 4173;
+  const server = await startPreviewServer({ dir, host: values.host, port });
+  serving(io, "Previewing at", server.url);
+  await untilSignal(server.closed, server.close);
   return 0;
 }
 

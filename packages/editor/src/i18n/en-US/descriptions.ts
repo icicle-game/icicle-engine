@@ -21,6 +21,7 @@ export const descriptions = {
   "panel.focus.console": "Open the Console and move the focus to it",
   "panel.focus.timeline": "Open the Timeline and move the focus to it",
   "panel.focus.vfx-graph": "Open the VFX Graph and move the focus to it",
+  "panel.focus.profiler": "Open the Profiler and move the focus to it",
   "panel.focus.theme-editor": "Open the Theme Editor and move the focus to it",
   "panel.focus.field-gallery": "Open the gallery of every field kind the Inspector draws",
   "layout.apply": "Arrange the Panels as a preset or a saved layout",
