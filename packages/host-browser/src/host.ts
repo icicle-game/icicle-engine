@@ -85,7 +85,8 @@ export function browserHost(
     threads,
     // Atomics.wait needs a SharedArrayBuffer.
     canBlock: isolated,
-    coreBudget: scope.navigator.hardwareConcurrency,
+    // Cap browser Worker count so rebuilding an App on 32+ thread CPUs stays inside Chromium's Wasm memory cage.
+    coreBudget: Math.min(scope.navigator.hardwareConcurrency, 10),
     ...(scope.performance && {
       now: scope.performance.now.bind(scope.performance),
       timeOrigin: scope.performance.timeOrigin,

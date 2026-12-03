@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build:native": "node scripts/build-native.ts"
+    "build:native": "bun scripts/build-native.ts"
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",

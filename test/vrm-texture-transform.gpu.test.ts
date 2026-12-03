@@ -144,7 +144,10 @@ test("of two instances of one VRM, only the one whose Expressions move its skin'
     vrm.setExpression(app.world, left, "sad", sadWeight);
     await steps(3);
     const moved = await shot();
-    expect((await expectGolden(moved, golden(name))).status).toMatch(/^(match|updated)$/);
+    // Allow ±4/255 per channel for cross-driver sRGB/filtering rounding while keeping 0.5% ratio.
+    expect((await expectGolden(moved, golden(name), { threshold: 4 / 255 })).status).toMatch(
+      /^(match|updated)$/,
+    );
     expect(compareImages(half(moved, false), half(calm, false)).match).toBe(false);
     const still = compareImages(half(moved, true), half(calm, true), { threshold: 0, ratio: 0 });
     expect(still.match).toBe(true);

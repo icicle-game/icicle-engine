@@ -15,9 +15,13 @@ const bin = join(root, "packages/cli/src/bin.ts");
 async function icicle(...args: string[]): Promise<{ code: Nullable<number>; out: any }> {
   const child = spawn(process.execPath, [bin, ...args], { cwd: root });
   let stdout = "";
+  let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.resume();
+  child.stderr.on("data", (chunk) => (stderr += chunk));
   const code = await new Promise<Nullable<number>>((resolve) => child.on("close", resolve));
+  if (!stdout.trim()) {
+    throw new Error(`icicle exited ${String(code)} with empty stdout. stderr:\n${stderr}`);
+  }
   return { code, out: JSON.parse(stdout) };
 }
 
@@ -26,6 +30,8 @@ const examples = [
     name: "swarm",
     components: ["swarm.School", "swarm.Creature", "icicle.Sprite", "icicle.Camera"],
     shots: ["60:gather", "90:scatter"],
+    // Many overlapping sprites accumulate up to 5/255 rounding across Mesa/LLVM versions.
+    tolerance: "0.02,0.005",
   },
   {
     name: "physics-pile",
@@ -34,7 +40,7 @@ const examples = [
   },
 ];
 
-for (const { name, components, shots } of examples) {
+for (const { name, components, shots, tolerance } of examples) {
   const project = `examples/${name}`;
   const run = (...flags: string[]) =>
     icicle(
@@ -50,6 +56,7 @@ for (const { name, components, shots } of examples) {
     const { code, out } = await run(
       ...shots.flatMap((shot) => ["--shot", shot]),
       ...["--golden", `${project}/__golden__`, "--executor", "parallel"],
+      ...(tolerance ? ["--tolerance", tolerance] : []),
     );
     expect(out.errors).toEqual([]);
     expect(out.expects.filter((e: { ok: boolean }) => !e.ok)).toEqual([]);

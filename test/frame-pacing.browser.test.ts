@@ -16,10 +16,11 @@ test("when the GPU is slower than the frames, the real-time Driver keeps at most
   const app = createInspectionClient(connect("play"));
   const stats = () => app.call("render.frame_stats") as Promise<FrameStats>;
 
-  // Doubles the fragment loop until a frame takes the GPU over 25 ms and it falls behind the frames
-  // asked of it: on a busy machine those may come slower than the display's.
-  for (let iterations = 64; ; iterations *= 2) {
-    expect(iterations).toBeLessThanOrEqual(64 * 2 ** 12);
+  // Scales the fragment loop until a frame takes the GPU over 25 ms and it falls behind the frames
+  // asked of it; adaptive jumps keep fast discrete GPUs within timeout without overshooting.
+  let iterations = 64;
+  for (;;) {
+    expect(iterations).toBeLessThanOrEqual(64 * 2 ** 18);
     await app.call("acme.set_iterations", { iterations });
     let s: FrameStats;
     do {
@@ -30,6 +31,8 @@ test("when the GPU is slower than the frames, the real-time Driver keeps at most
       expect(s.inFlight).toBeLessThanOrEqual(2);
     } while (s.gpuFrameMs === undefined);
     if (s.gpuFrameMs > 25 && (s.requestedFps ?? 0) > 1.2 * s.completedFps) break;
+    const factor = s.gpuFrameMs > 0.25 ? Math.min(8, Math.max(2, Math.ceil(35 / s.gpuFrameMs))) : 4;
+    iterations *= factor;
   }
 
   const perfFrame = async () => (await app.call("perf.read", { names: [] })).frame;

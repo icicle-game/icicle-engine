@@ -42,3 +42,12 @@ test("the Host exposes the provided HostInput bridge when supplied", () => {
   expect(host.input).toBe(input);
   expect(browserHost(scope)).not.toHaveProperty("input");
 });
+
+test("browserHost caps coreBudget on high-core-count machines to stay within browser Worker memory limits", () => {
+  const scope = {
+    crossOriginIsolated: true,
+    navigator: { hardwareConcurrency: 32 },
+    Worker: class {},
+  };
+  expect(browserHost(scope).coreBudget).toBe(10);
+});
