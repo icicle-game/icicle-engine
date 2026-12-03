@@ -433,6 +433,28 @@ export function attachCanvasInput(
     if (!wasOn || !active || active === body || active === canvas) el.focus();
   };
 
+  const touchEvent = (phase: "start" | "move" | "end" | "cancel", e: Record<string, unknown>) => {
+    const changed = e.changedTouches as Optional<ArrayLike<Record<string, unknown>>>;
+    if (!changed) return;
+    for (let i = 0; i < changed.length; i++) {
+      const t = changed[i];
+      if (!t) continue;
+      const [x, y] = pointOf(t);
+      enqueue({
+        kind: "touch",
+        window: windowId,
+        phase,
+        touchId: Number(t.identifier ?? i),
+        x,
+        y,
+      });
+    }
+  };
+  listen(canvas, "touchstart", (e) => touchEvent("start", e));
+  listen(canvas, "touchmove", (e) => touchEvent("move", e));
+  listen(canvas, "touchend", (e) => touchEvent("end", e));
+  listen(canvas, "touchcancel", (e) => touchEvent("cancel", e));
+
   const onWorkerMessage = ({ data }: MessageEvent<WorkerToPage>): void => {
     if (disposed || !data || typeof data !== "object") return;
     if (data.kind === "cursor" && data.window === windowId) {

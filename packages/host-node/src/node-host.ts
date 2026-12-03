@@ -32,6 +32,7 @@ export type SharedHostFields = Partial<
     | "presentationTargets"
     | "input"
     | "audio"
+    | "storage"
     | "upscaler"
     | "fontFallback"
     | "assignIds"
@@ -87,7 +88,7 @@ try {
 export function nodeHost(options: NodeHostOptions = {}): Host {
   const { adapter = "software" } = options;
   const { name = "node", gpuDevice, windowTextures, presentationTargets } = options;
-  const { input, audio, upscaler, fontFallback, assignIds = false } = options;
+  const { input, audio, storage, upscaler, fontFallback, assignIds = false } = options;
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
   let spawned = 0;
@@ -98,6 +99,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     ...(presentationTargets && { presentationTargets }),
     ...(input && { input }),
     ...(audio && { audio }),
+    ...(storage && { storage }),
     ...(upscaler && { upscaler }),
     ...(fontFallback && { fontFallback }),
     assignIds,

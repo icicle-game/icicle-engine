@@ -221,11 +221,30 @@ export {
 export {
   createHeldInputTracker,
   createHostInputQueue,
+  GamepadAxis,
+  GamepadButton,
   type HostImeState,
   type HostInput,
   type HostInputEvent,
   InputModifier,
 } from "./input.ts";
+export {
+  type ActionMapConfig,
+  type Axis2dBinding,
+  createInputActions,
+  createInputState,
+  type GamepadSnapshot,
+  InputActions,
+  type InputActionsStore,
+  type InputBinding,
+  InputPlugin,
+  InputState,
+  type InputStateStore,
+  inputBindMethod,
+  inputStateMethod,
+  stepInput,
+  type TouchPoint,
+} from "./input-actions.ts";
 export {
   addressedInspectionPlugin,
   type Connection,
@@ -434,6 +453,20 @@ export {
 export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.ts";
 export { ScreenMessages, type ScreenPrinter, type ScreenPrintOptions } from "./screen.ts";
 export { SpringChain, SpringCollider, SpringColliderWorld, SpringJoint } from "./spring-bone.ts";
+export {
+  createMemoryStorage,
+  createSaveStore,
+  type HostStorage,
+  type SaveSlot,
+  type SaveStore,
+  type SaveStoreOptions,
+  StoragePlugin,
+  StorageResource,
+  storageGetMethod,
+  storageListMethod,
+  storageRemoveMethod,
+  storageSetMethod,
+} from "./storage.ts";
 export {
   type Access,
   type AssetData,

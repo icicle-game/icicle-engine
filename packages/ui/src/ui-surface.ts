@@ -471,6 +471,9 @@ export class UiSurface {
       case "focus":
         if (!event.focused) this.#blurWindow();
         return false;
+      case "gamepad":
+      case "touch":
+        return false;
     }
   }
 

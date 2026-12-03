@@ -1,5 +1,34 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
 
+/** Standard gamepad button bitmask (matches W3C Standard Gamepad and GLFW Gamepad mapping). */
+export const GamepadButton = {
+  A: 1,
+  B: 2,
+  X: 4,
+  Y: 8,
+  LeftBumper: 16,
+  RightBumper: 32,
+  Back: 64,
+  Start: 128,
+  Guide: 256,
+  LeftStick: 512,
+  RightStick: 1024,
+  DpadUp: 2048,
+  DpadRight: 4096,
+  DpadDown: 8192,
+  DpadLeft: 16384,
+} as const;
+
+/** Standard gamepad axis indices: sticks in [-1, 1], triggers normalized in [0, 1]. */
+export const GamepadAxis = {
+  LeftX: 0,
+  LeftY: 1,
+  RightX: 2,
+  RightY: 3,
+  LeftTrigger: 4,
+  RightTrigger: 5,
+} as const;
+
 /** Modifier bitmask shared across pointer, wheel and keyboard Host Input events. */
 export const InputModifier = {
   Shift: 1,
@@ -86,6 +115,27 @@ export type HostInputEvent =
       readonly kind: "focus";
       readonly window: string;
       readonly focused: boolean;
+    }
+  | {
+      /**
+       * Normalized gamepad state snapshot delivered whenever a controller connects, disconnects,
+       * or changes buttons/axes. `axes`: `[leftX, leftY, rightX, rightY, leftTrigger, rightTrigger]`.
+       */
+      readonly kind: "gamepad";
+      readonly window: string;
+      readonly gamepadId: number;
+      readonly connected: boolean;
+      readonly buttons: number;
+      readonly axes: readonly [number, number, number, number, number, number];
+    }
+  | {
+      /** Multi-touch contact event in Window pixel coordinates. */
+      readonly kind: "touch";
+      readonly window: string;
+      readonly phase: "start" | "move" | "end" | "cancel";
+      readonly touchId: number;
+      readonly x: number;
+      readonly y: number;
     };
 
 /**

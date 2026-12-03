@@ -13,6 +13,7 @@ import {
   type AppHostOptions,
   createAppHost,
   createNodeGpu,
+  createNodeStorage,
   type HttpServing,
   type LaunchInputs,
   serveHttp,
@@ -105,6 +106,7 @@ export async function createDesktopAppHost(
   const presentationTargets = new Map<string, PresentationTarget>([["main", window.target]]);
   const fontFallback = systemFontFallback();
   const nativeAudio = createNativeAudio(addon, { headlessNull: options.headless === true });
+  const storage = createNodeStorage({ appName: options.title ?? "icicle" });
   const input = createInputRouter(presenter, window.input, (appId, window) =>
     appHost?.windowTextures.get(appId, window),
   );
@@ -135,6 +137,7 @@ export async function createDesktopAppHost(
         input: input.input(appId),
         fontFallback,
         ...(nativeAudio && { audio: nativeAudio }),
+        storage,
         ...(upscaler && { upscaler }),
         ...(appId === presenter && { presentationTargets }),
       }),

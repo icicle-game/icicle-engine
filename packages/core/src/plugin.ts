@@ -16,6 +16,7 @@ import {
   type Verb,
 } from "./registry.ts";
 import type { Schedule } from "./schedule.ts";
+import type { HostStorage } from "./storage.ts";
 import type { System, SystemSet } from "./system.ts";
 import type { TaskWorkerLifeline } from "./task-pool.ts";
 import type { NativeUpscaler } from "./upscale.ts";
@@ -106,6 +107,8 @@ export interface Host {
   readonly input?: Optional<HostInput>;
   /** Optional Host Audio playback backend; omitted on headless Hosts. */
   readonly audio?: Optional<HostAudio>;
+  /** Optional Host key-value persistence for runtime save data and player settings. */
+  readonly storage?: Optional<HostStorage>;
   /**
    * A system font that has a glyph for the code point, for text no Bundled Font covers; undefined
    * when there is none. Absent on Hosts whose output must not depend on the machine's fonts.

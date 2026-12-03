@@ -22,6 +22,7 @@ import {
   workerFiles,
 } from "./files.ts";
 import { browserHost } from "./host.ts";
+import { workerStorage } from "./storage-bridge.ts";
 import { workerAudio } from "./worker-audio.ts";
 import { workerInput } from "./worker-input.ts";
 import type {
@@ -55,6 +56,7 @@ let targets: Optional<Map<string, PresentationTarget>>;
 const shownWidths = new Map<string, number>();
 const input = workerInput(scope);
 const audio = workerAudio(scope);
+const storage = workerStorage(scope);
 let inspect = false;
 let startRequested = false;
 
@@ -108,7 +110,15 @@ async function handleStart(data: StartMessage): Promise<void> {
         game,
       ],
       host: {
-        ...browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught, input, audio),
+        ...browserHost(
+          globalThis,
+          appTargets,
+          workerFiles(root, scope),
+          uncaught,
+          input,
+          audio,
+          storage,
+        ),
         // Known once the App says which files it authors.
         get assignIds() {
           return writable && data.assignIds === true;

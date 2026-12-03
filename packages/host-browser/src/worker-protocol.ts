@@ -58,6 +58,19 @@ export interface FileReply {
   readonly name?: Optional<string>;
 }
 
+/** What an App Worker asks of the browser page's `localStorage`. */
+export type StorageRequest =
+  | { readonly op: "get"; readonly key: string }
+  | { readonly op: "set"; readonly key: string; readonly value: string }
+  | { readonly op: "remove"; readonly key: string }
+  | { readonly op: "keys"; readonly prefix: string };
+
+export interface StorageReply {
+  readonly value?: Optional<string>;
+  readonly keys?: Optional<readonly string[]>;
+  readonly error?: Optional<string>;
+}
+
 /** The page's answer, on the port of a `clipboard` message. */
 export interface ClipboardReply {
   readonly text?: Optional<string>;
@@ -137,4 +150,5 @@ export type WorkerToPage =
   | { readonly kind: "clipboard"; readonly write?: Optional<string> }
   | { readonly kind: "cursor"; readonly window: string; readonly cursor: string }
   | { readonly kind: "pointer-lock"; readonly window: string; readonly locked: boolean }
-  | { readonly kind: "audio"; readonly command: AudioCommand };
+  | { readonly kind: "audio"; readonly command: AudioCommand }
+  | { readonly kind: "storage"; readonly request: StorageRequest };

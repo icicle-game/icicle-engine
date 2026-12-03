@@ -22,6 +22,7 @@ import { located } from "./errors.ts";
 import { fetchFile } from "./fetch-file.ts";
 import { toBase64 } from "./files.ts";
 import { attachCanvasInput, type InputBridgeCanvas, serveClipboard } from "./input-bridge.ts";
+import { serveStorage } from "./storage-bridge.ts";
 import type {
   Executor,
   FileReply,
@@ -423,6 +424,7 @@ export function createPageBridge(env: PageBridgeEnv): PageBridge {
     stops(worker).add(() => worker.removeEventListener("message", onFileRequest));
     stops(worker).add(serveClipboard(worker, env.clipboard));
     stops(worker).add(attachAudioBridge(worker));
+    stops(worker).add(serveStorage(worker));
     const root = project?.opened.root ?? new URL("/", env.baseUrl).href;
     type StartReply = Extract<WorkerToPage, { kind: "started" | "start-failed" }>;
     const reply = await new Promise<StartReply>((resolve) => {

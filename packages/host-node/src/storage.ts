@@ -1,0 +1,81 @@
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import type { HostStorage, Optional } from "@icicle-engine/core";
+import { writeWhole } from "@icicle-engine/node-io";
+
+/** Resolves the OS user-data directory for `appName`. */
+export function defaultStorageDir(appName = "icicle"): string {
+  const safe = appName.replace(/[^a-zA-Z0-9._-]/g, "_") || "icicle";
+  if (process.platform === "win32") {
+    const base = process.env.APPDATA || join(homedir(), "AppData", "Roaming");
+    return join(base, "icicle", safe);
+  }
+  if (process.platform === "darwin") {
+    return join(homedir(), "Library", "Application Support", "icicle", safe);
+  }
+  const base = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  return join(base, "icicle", safe);
+}
+
+function encodeKey(key: string): string {
+  return `${Buffer.from(key, "utf8").toString("base64url")}.json`;
+}
+
+function decodeFilename(file: string): Optional<string> {
+  if (!file.endsWith(".json")) return undefined;
+  try {
+    return Buffer.from(file.slice(0, -5), "base64url").toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+export interface NodeStorageOptions {
+  /** Override storage directory (defaults to OS user-data directory for `appName`). */
+  readonly dir?: Optional<string>;
+  readonly appName?: Optional<string>;
+}
+
+/**
+ * Atomic disk-backed `HostStorage` storing each key as a UTF-8 file written atomically via
+ * `writeWhole` so abrupt process termination never leaves half-written save files.
+ */
+export function createNodeStorage(options: NodeStorageOptions = {}): HostStorage {
+  const root = resolve(options.dir ?? defaultStorageDir(options.appName ?? "icicle"));
+  const pathOf = (key: string) => join(root, encodeKey(key));
+
+  return {
+    backend: "node-fs",
+    async get(key) {
+      try {
+        return await readFile(pathOf(key), "utf8");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+        throw e;
+      }
+    },
+    async set(key, value) {
+      await mkdir(root, { recursive: true });
+      await writeWhole(pathOf(key), Buffer.from(value, "utf8"));
+    },
+    async remove(key) {
+      await rm(pathOf(key), { force: true });
+    },
+    async keys(prefix = "") {
+      try {
+        const files = await readdir(root);
+        const out: string[] = [];
+        for (const f of files) {
+          const decoded = decodeFilename(f);
+          if (decoded?.startsWith(prefix)) out.push(decoded);
+        }
+        out.sort();
+        return out;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+        throw e;
+      }
+    },
+  };
+}

@@ -84,4 +84,9 @@ export {
   serveInProcess,
   untilSignal,
 } from "./serve.ts";
+export {
+  createNodeStorage,
+  defaultStorageDir,
+  type NodeStorageOptions,
+} from "./storage.ts";
 export { type Launch, type SystemFiles, systemFiles } from "./system-files.ts";
