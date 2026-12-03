@@ -40,6 +40,20 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 let cachedExports: Optional<NavWasmExports>;
+let initPromise: Optional<Promise<NavWasmExports>>;
+
+/**
+ * Asynchronously compiles and instantiates the native Rust/Wasm NavMesh kernel so even browser
+ * main threads (which disallow synchronous Wasm compilation > 4 KB) work without error.
+ */
+export async function initNavWasm(): Promise<void> {
+  if (cachedExports) return;
+  initPromise ??= WebAssembly.instantiate(decodeBase64(navWasmBase64), {}).then(({ instance }) => {
+    cachedExports = instance.exports as unknown as NavWasmExports;
+    return cachedExports;
+  });
+  await initPromise;
+}
 
 function navWasm(): NavWasmExports {
   if (!cachedExports) {

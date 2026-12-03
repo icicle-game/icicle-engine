@@ -684,7 +684,7 @@ test("an unknown command's hint names every command, new included", async () => 
     {
       kind: "icicle.invalid_input",
       message:
-        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, publish, ids, new, desktop, editor, editor-shot or theme.',
+        'Unknown command "wat"; use run, serve, rpc, schema, diff, bake, publish, preview, ids, new, desktop, editor, editor-shot or theme.',
     },
   ]);
 });

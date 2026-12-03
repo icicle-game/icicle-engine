@@ -27,7 +27,12 @@ import {
 } from "@icicle-engine/core";
 import { Collider, ColliderFlags, RigidBody } from "../bodies.ts";
 import { CharacterMove } from "../character.ts";
-import { type BakedNavMesh, bakeNavMesh, type NavMeshBakeSettings } from "./nav-wasm.ts";
+import {
+  type BakedNavMesh,
+  bakeNavMesh,
+  initNavWasm,
+  type NavMeshBakeSettings,
+} from "./nav-wasm.ts";
 
 export type NavAgentStatus = "idle" | "moving" | "arrived" | "unreachable";
 
@@ -478,7 +483,8 @@ export const NavPlugin: Plugin = definePlugin({
     navNearestPointMethod,
     navStatsMethod,
   ],
-  start({ world }) {
+  async start({ world }) {
+    await initNavWasm();
     world.insertResource(NavMesh, createNavMeshStore());
   },
   dispose({ world }) {

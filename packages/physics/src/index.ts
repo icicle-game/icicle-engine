@@ -98,6 +98,7 @@ export {
 export {
   type BakedNavMesh,
   bakeNavMesh,
+  initNavWasm,
   type NavMeshBakeSettings,
   type NavMeshPoly,
   type NavMeshStats,
