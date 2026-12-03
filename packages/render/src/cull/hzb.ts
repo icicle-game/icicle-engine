@@ -128,24 +128,78 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
     },
   });
 
+  // Textures have immutable dimensions and mip counts; caching per-texture mip views and bind
+  // groups avoids recreating dozens of transient GPU objects on every frame.
+  const depthViews = new WeakMap<GPUTexture, GPUTextureView>();
+  const hzbCache = new WeakMap<
+    GPUTexture,
+    {
+      readonly mip0View: GPUTextureView;
+      readonly mip0Groups: WeakMap<GPUTexture, GPUBindGroup>;
+      readonly reduceGroups: readonly GPUBindGroup[];
+    }
+  >();
+
+  const depthViewOf = (srcDepth: GPUTexture): GPUTextureView => {
+    let view = depthViews.get(srcDepth);
+    if (!view) {
+      view = srcDepth.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+      depthViews.set(srcDepth, view);
+    }
+    return view;
+  };
+
+  const entryOf = (dstHzb: GPUTexture) => {
+    let entry = hzbCache.get(dstHzb);
+    if (!entry) {
+      const mips = dstHzb.mipLevelCount;
+      const views: GPUTextureView[] = [];
+      for (let m = 0; m < mips; m++) {
+        views.push(dstHzb.createView({ baseMipLevel: m, mipLevelCount: 1 }));
+      }
+      const reduceGroups: GPUBindGroup[] = [];
+      for (let m = 1; m < mips; m++) {
+        reduceGroups.push(
+          device.createBindGroup({
+            layout: reduceLayout,
+            entries: [
+              { binding: 0, resource: views[m - 1] as GPUTextureView },
+              { binding: 1, resource: views[m] as GPUTextureView },
+            ],
+          }),
+        );
+      }
+      entry = {
+        mip0View: views[0] as GPUTextureView,
+        mip0Groups: new WeakMap(),
+        reduceGroups,
+      };
+      hzbCache.set(dstHzb, entry);
+    }
+    return entry;
+  };
+
   return {
     encode(pass, srcDepth, dstHzb) {
       if (!mip0Pipeline.pipeline || !reducePipeline.pipeline) return;
       const w0 = dstHzb.width;
       const h0 = dstHzb.height;
       const mips = dstHzb.mipLevelCount;
-
-      pass.setPipeline(mip0Pipeline.pipeline);
-      pass.setBindGroup(
-        0,
-        device.createBindGroup({
+      const cached = entryOf(dstHzb);
+      let mip0Group = cached.mip0Groups.get(srcDepth);
+      if (!mip0Group) {
+        mip0Group = device.createBindGroup({
           layout: mip0Layout,
           entries: [
-            { binding: 0, resource: srcDepth.createView({ baseMipLevel: 0, mipLevelCount: 1 }) },
-            { binding: 1, resource: dstHzb.createView({ baseMipLevel: 0, mipLevelCount: 1 }) },
+            { binding: 0, resource: depthViewOf(srcDepth) },
+            { binding: 1, resource: cached.mip0View },
           ],
-        }),
-      );
+        });
+        cached.mip0Groups.set(srcDepth, mip0Group);
+      }
+
+      pass.setPipeline(mip0Pipeline.pipeline);
+      pass.setBindGroup(0, mip0Group);
       pass.dispatchWorkgroups(Math.ceil(w0 / 8), Math.ceil(h0 / 8));
 
       if (mips <= 1) return;
@@ -153,19 +207,7 @@ export function createHzbBuilder(session: GpuSession): HzbBuilder {
       for (let m = 1; m < mips; m++) {
         const mw = Math.max(1, w0 >> m);
         const mh = Math.max(1, h0 >> m);
-        pass.setBindGroup(
-          0,
-          device.createBindGroup({
-            layout: reduceLayout,
-            entries: [
-              {
-                binding: 0,
-                resource: dstHzb.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }),
-              },
-              { binding: 1, resource: dstHzb.createView({ baseMipLevel: m, mipLevelCount: 1 }) },
-            ],
-          }),
-        );
+        pass.setBindGroup(0, cached.reduceGroups[m - 1] as GPUBindGroup);
         pass.dispatchWorkgroups(Math.ceil(mw / 8), Math.ceil(mh / 8));
       }
     },
