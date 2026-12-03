@@ -53,6 +53,76 @@ describe("host-browser gamepad, touch, and localStorage bridge", () => {
     handle.dispose();
   });
 
+  test("continues polling connected gamepads on scheduled frames without mouse or keyboard events", () => {
+    const worker = new FakeBridgeWorker();
+    const viewListeners = new Map<string, Set<(e: unknown) => void>>();
+    const view = {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        let set = viewListeners.get(type);
+        if (!set) {
+          set = new Set();
+          viewListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        viewListeners.get(type)?.delete(fn);
+      },
+    };
+    const canvas = Object.assign(new FakeCanvas(), {
+      ownerDocument: { defaultView: view },
+    });
+    const scheduled: (() => void)[] = [];
+    let pressedA = false;
+    let connected = true;
+    const handle = attachCanvasInput(worker, "main", canvas, {
+      scheduleFlush: (fn) => {
+        scheduled.push(fn);
+      },
+      getGamepads: () =>
+        connected
+          ? [
+              {
+                index: 0,
+                connected: true,
+                buttons: Array.from({ length: 17 }, (_, i) => ({
+                  pressed: i === 0 && pressedA,
+                  value: i === 0 && pressedA ? 1 : 0,
+                })),
+                axes: [0, 0, 0, 0],
+              },
+            ]
+          : [],
+    });
+
+    // Browser fires gamepadconnected once; subsequent frames must reschedule automatically.
+    for (const fn of viewListeners.get("gamepadconnected") ?? []) fn({});
+    expect(scheduled.length).toBe(1);
+    scheduled.shift()?.();
+
+    // Next frame: button A pressed with zero DOM mouse/key events.
+    expect(scheduled.length).toBe(1);
+    pressedA = true;
+    scheduled.shift()?.();
+
+    const gamepadEvents = worker.sent
+      .filter(
+        (m): m is Extract<PageToWorker, { kind: "input-events" }> => m.kind === "input-events",
+      )
+      .flatMap((m) => m.events)
+      .filter((e) => e.kind === "gamepad");
+    expect(gamepadEvents).toHaveLength(2);
+    expect(gamepadEvents[0]?.buttons).toBe(0);
+    expect(gamepadEvents[1]?.buttons).toBe(GamepadButton.A);
+
+    // Once disconnected, polling stops rescheduling.
+    connected = false;
+    expect(scheduled.length).toBe(1);
+    scheduled.shift()?.();
+    expect(scheduled.length).toBe(0);
+    handle.dispose();
+  });
+
   test("bridges HostStorage between App Worker and page localStorage", async () => {
     const pageListeners = new Set<(e: MessageEvent<WorkerToPage>) => void>();
     const pageWorker: BridgeWorker = {

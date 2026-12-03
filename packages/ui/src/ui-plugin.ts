@@ -3,14 +3,19 @@ import {
   defineObjectResource,
   definePlugin,
   defineSystem,
+  drainHostInput,
   type Entity,
   First,
   GlobalTransform,
   type HostImeState,
   type HostInput,
   type HostInputEvent,
+  HostInputPlugin,
   IcicleError,
   type Init,
+  InputConsumeSet,
+  InputFrame,
+  type InputFrameStore,
   type Nullable,
   type ObjectResource,
   type Optional,
@@ -236,6 +241,7 @@ export class UiRuntimeState {
   /** Per Window, the world panel's UI the pointer is on, or whose gesture it holds. */
   readonly #worldPointers: Map<string, UiSurface> = new Map();
   readonly #hostInput: Optional<HostInput>;
+  readonly #inputFrame: Optional<InputFrameStore>;
   readonly #targets: Optional<ReadonlyMap<string, PresentationTarget>>;
   /** The Host Input each Surface is given, which notes its output. */
   readonly #inputs: Map<UiSurface, HostInput> = new Map();
@@ -258,6 +264,7 @@ export class UiRuntimeState {
   constructor(options: {
     readonly atlas: GlyphAtlas;
     readonly hostInput?: Optional<HostInput>;
+    readonly inputFrame?: Optional<InputFrameStore>;
     /** The Windows' presentation targets, whose scale their UI follows. */
     readonly presentationTargets?: Optional<ReadonlyMap<string, PresentationTarget>>;
     readonly world?: Optional<World>;
@@ -266,6 +273,7 @@ export class UiRuntimeState {
   }) {
     this.atlas = options.atlas;
     this.#hostInput = options.hostInput;
+    this.#inputFrame = options.inputFrame;
     this.#targets = options.presentationTargets;
     this.#world = options.world;
     this.#now = options.now;
@@ -484,35 +492,48 @@ export class UiRuntimeState {
     return undefined;
   }
 
-  /** Drains pending Host input events and dispatches them to the bound 2D HUD and 3D world UI Surfaces. */
-  drainHostInput(): void {
+  /** Dispatches the Step's Host input events to the bound 2D HUD and 3D world UI Surfaces. */
+  drainHostInput(frame?: Optional<InputFrameStore>): void {
     for (const [window, { tree }] of this.#windowSurfaces) {
       // A Window of fewer pixels than the system shows it at keeps its UI readable.
       tree.systemScale = Math.max(1, this.#targets?.get(window)?.scaleFactor ?? 1);
     }
-    const events = [...(this.#hostInput?.drain() ?? []), ...this.#queued.splice(0)];
-    for (const event of events) {
+    const activeFrame = frame ?? this.#inputFrame;
+    const events = activeFrame
+      ? [...activeFrame.events, ...this.#queued.splice(0)]
+      : [...(this.#hostInput?.drain() ?? []), ...this.#queued.splice(0)];
+    const frameCount = activeFrame?.events.length ?? 0;
+    for (let i = 0; i < events.length; i++) {
+      const event = events[i];
+      if (!event) continue;
       const windowSurface = this.#windowSurfaces.get(event.window);
       const scale = windowSurface?.tree.scale ?? 1;
       const hudEvent: HostInputEvent =
         scale !== 1 && (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop")
           ? { ...event, x: event.x / scale, y: event.y / scale }
           : event;
+      let consumed = false;
       if (event.kind === "key") {
-        this.#dispatchKey(event, windowSurface);
-        continue;
+        consumed = this.#dispatchKey(event, windowSurface);
+      } else {
+        const used = windowSurface?.dispatch(hudEvent, this.#inputOf(windowSurface)) ?? false;
+        consumed = used;
+        if (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop") {
+          const worldUsed = this.#dispatchWorld(event, used ? undefined : this.#worldHit(event));
+          consumed = consumed || worldUsed;
+        } else if (!used) {
+          const panel = this.#focusedPanel(event.window);
+          for (const surface of event.kind === "focus"
+            ? this.#panelsIn(event.window)
+            : panel
+              ? [panel]
+              : []) {
+            if (surface.dispatch(event, this.#inputOf(surface))) consumed = true;
+          }
+        }
       }
-      const used = windowSurface?.dispatch(hudEvent, this.#inputOf(windowSurface)) ?? false;
-      if (event.kind === "pointer" || event.kind === "wheel" || event.kind === "drop") {
-        this.#dispatchWorld(event, used ? undefined : this.#worldHit(event));
-      } else if (!used) {
-        const panel = this.#focusedPanel(event.window);
-        for (const surface of event.kind === "focus"
-          ? this.#panelsIn(event.window)
-          : panel
-            ? [panel]
-            : [])
-          surface.dispatch(event, this.#inputOf(surface));
+      if (consumed && event.kind !== "focus" && activeFrame && i < frameCount) {
+        activeFrame.consume(i);
       }
     }
     let waiting = false;
@@ -532,7 +553,7 @@ export class UiRuntimeState {
   #dispatchKey(
     event: Extract<HostInputEvent, { readonly kind: "key" }>,
     hud: Optional<UiSurface>,
-  ): void {
+  ): boolean {
     const all = this.#panelsIn(event.window);
     const panel = this.#focusedPanel(event.window);
     const focused = event.phase === "up" ? [...all] : panel ? [panel] : [];
@@ -543,6 +564,7 @@ export class UiRuntimeState {
       else used = surface.dispatch(event, this.#inputOf(surface));
     }
     for (const surface of all) if (!focused.includes(surface)) surface.followKey(event, true);
+    return used;
   }
 
   /**
@@ -550,6 +572,7 @@ export class UiRuntimeState {
    * returns how many are waiting.
    */
   queueInput(events: readonly HostInputEvent[]): number {
+    if (this.#inputFrame) return this.#inputFrame.queue(events);
     this.#queued.push(...events);
     return this.#queued.length;
   }
@@ -603,23 +626,23 @@ export class UiRuntimeState {
   #dispatchWorld(
     event: Extract<HostInputEvent, { readonly kind: "pointer" | "wheel" | "drop" }>,
     over: Optional<{ readonly hit: UiRayHit; readonly surface: UiSurface }>,
-  ): void {
+  ): boolean {
     if (event.kind === "pointer") {
       const on = this.#worldPointers.get(event.window);
       if (on && on !== over?.surface) {
         // A gesture waits off its panel until the buttons are let go.
-        if (on.holdsPointer && event.buttons !== 0 && event.phase !== "cancel") return;
+        if (on.holdsPointer && event.buttons !== 0 && event.phase !== "cancel") return true;
         this.#worldPointers.delete(event.window);
         const { pointerX: x, pointerY: y } = on.state;
         on.dispatch({ ...event, phase: "cancel", x, y }, this.#inputOf(on));
       }
       if (over) this.#worldPointers.set(event.window, over.surface);
     }
-    if (!over) return;
+    if (!over) return false;
     const { hit, surface } = over;
     if (surface.tree.paintList.length === 0) surface.tree.layout(this.atlas.engine);
     const [x, y] = hit.pixel;
-    surface.dispatch({ ...event, x, y }, this.#inputOf(surface));
+    return surface.dispatch({ ...event, x, y }, this.#inputOf(surface));
   }
 
   destroy(): void {
@@ -702,21 +725,23 @@ const fontsMethod = defineMethod({
 const drainUiInputSystem = defineSystem({
   id: "icicle.ui.input",
   on: First,
+  in: [InputConsumeSet],
+  after: [drainHostInput],
   params: { world: world() },
   run({ world: w }) {
     const runtime = w.resource(UiRuntime);
     runtime?.tick(w.resource(Time)?.elapsed ?? 0);
-    runtime?.drainHostInput();
+    runtime?.drainHostInput(w.resource(InputFrame));
   },
 });
 
 /**
  * Registers the GPU UI system: `icicle.ui` Render Path, `icicle.ui.render` Render Feature,
- * `UiRuntime` resource, and Host input draining for 2D HUD and 3D world-space UI.
+ * `UiRuntime` resource, and Host input dispatching for 2D HUD and 3D world-space UI.
  */
 export const UiPlugin: Plugin = definePlugin({
   name: "icicle.ui",
-  requires: [RenderPlugin],
+  requires: [RenderPlugin, HostInputPlugin],
   register: [
     UiRuntime,
     RenderPathKind.define(uiRenderPath),
@@ -741,6 +766,7 @@ export const UiPlugin: Plugin = definePlugin({
     const runtime = new UiRuntimeState({
       atlas,
       hostInput: host.input,
+      inputFrame: w.resource(InputFrame),
       presentationTargets: host.presentationTargets,
       world: w,
       ...(host.now && { now: () => host.now?.() ?? 0 }),

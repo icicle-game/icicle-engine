@@ -233,6 +233,98 @@ export function createHeldInputTracker(): {
   };
 }
 
+/** Raw polled gamepad state supplied by a Host adapter to `createGamepadTracker`. */
+export interface GamepadPollState {
+  readonly gamepadId: number;
+  readonly buttons: number;
+  readonly axes: readonly [number, number, number, number, number, number];
+}
+
+/** Tracks connected gamepads across polls and emits normalized change/disconnect events. */
+export interface GamepadTracker {
+  /** Compares `snapshots` against the previous poll for `window` and returns only changed or disconnected events. */
+  diff(window: string, snapshots: readonly GamepadPollState[]): HostInputEvent[];
+  /** True while at least one gamepad is currently connected. */
+  hasConnected(): boolean;
+  /** Disconnects every tracked gamepad and returns the resulting disconnect events for `window`. */
+  release(window: string): HostInputEvent[];
+}
+
+/**
+ * Diffs polled gamepad snapshots across frames so Desktop Host and Browser Host share one axis
+ * epsilon, button change detection, and disconnect-synthesis seam.
+ */
+export function createGamepadTracker(
+  options: { readonly axisEpsilon?: Optional<number> } = {},
+): GamepadTracker {
+  const epsilon = options.axisEpsilon ?? 1e-4;
+  const previous = new Map<
+    number,
+    {
+      readonly buttons: number;
+      readonly axes: readonly [number, number, number, number, number, number];
+    }
+  >();
+  return {
+    diff(window, snapshots) {
+      const events: HostInputEvent[] = [];
+      const seen = new Set<number>();
+      for (const snap of snapshots) {
+        const { gamepadId, buttons, axes } = snap;
+        seen.add(gamepadId);
+        const prev = previous.get(gamepadId);
+        const changed =
+          !prev ||
+          prev.buttons !== buttons ||
+          axes.some((v, idx) => Math.abs(v - (prev.axes[idx] ?? 0)) > epsilon);
+        if (changed) {
+          previous.set(gamepadId, { buttons, axes });
+          events.push({
+            kind: "gamepad",
+            window,
+            gamepadId,
+            connected: true,
+            buttons,
+            axes,
+          });
+        }
+      }
+      for (const oldId of [...previous.keys()]) {
+        if (!seen.has(oldId)) {
+          previous.delete(oldId);
+          events.push({
+            kind: "gamepad",
+            window,
+            gamepadId: oldId,
+            connected: false,
+            buttons: 0,
+            axes: [0, 0, 0, 0, 0, 0],
+          });
+        }
+      }
+      return events;
+    },
+    hasConnected() {
+      return previous.size > 0;
+    },
+    release(window) {
+      const events: HostInputEvent[] = [];
+      for (const oldId of [...previous.keys()]) {
+        previous.delete(oldId);
+        events.push({
+          kind: "gamepad",
+          window,
+          gamepadId: oldId,
+          connected: false,
+          buttons: 0,
+          axes: [0, 0, 0, 0, 0, 0],
+        });
+      }
+      return events;
+    },
+  };
+}
+
 /**
  * Deterministic in-memory `HostInput` queue for tests, replay and headless driving.
  */

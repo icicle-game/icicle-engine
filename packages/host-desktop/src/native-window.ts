@@ -1,5 +1,7 @@
 import {
+  createGamepadTracker,
   createHeldInputTracker,
+  type GamepadPollState,
   type HostInput,
   type HostInputEvent,
   type HostWindowState,
@@ -136,10 +138,7 @@ export function createNativeWindow(
   const gpIds = new Int32Array(MAX_GAMEPADS);
   const gpButtons = new Uint32Array(MAX_GAMEPADS);
   const gpAxes = new Float32Array(MAX_GAMEPADS * 6);
-  const prevGamepads = new Map<
-    number,
-    { buttons: number; axes: readonly [number, number, number, number, number, number] }
-  >();
+  const gamepads = createGamepadTracker();
 
   const unconfigureSurface = (): void => {
     if (surface && surfaceConfigured) {
@@ -287,50 +286,23 @@ export function createNativeWindow(
     }
     if (addon.pollGamepads) {
       const count = addon.pollGamepads(gpIds, gpButtons, gpAxes, MAX_GAMEPADS);
-      const seen = new Set<number>();
+      const snapshots: GamepadPollState[] = [];
       for (let i = 0; i < count; i++) {
-        const gpId = gpIds[i] ?? i;
-        seen.add(gpId);
-        const buttons = gpButtons[i] ?? 0;
         const base = i * 6;
-        const axes: readonly [number, number, number, number, number, number] = [
-          gpAxes[base] ?? 0,
-          gpAxes[base + 1] ?? 0,
-          gpAxes[base + 2] ?? 0,
-          gpAxes[base + 3] ?? 0,
-          gpAxes[base + 4] ?? 0,
-          gpAxes[base + 5] ?? 0,
-        ];
-        const prev = prevGamepads.get(gpId);
-        const changed =
-          !prev ||
-          prev.buttons !== buttons ||
-          axes.some((v, idx) => Math.abs(v - (prev.axes[idx] ?? 0)) > 1e-4);
-        if (changed) {
-          prevGamepads.set(gpId, { buttons, axes });
-          queue.push({
-            kind: "gamepad",
-            window: id,
-            gamepadId: gpId,
-            connected: true,
-            buttons,
-            axes,
-          });
-        }
+        snapshots.push({
+          gamepadId: gpIds[i] ?? i,
+          buttons: gpButtons[i] ?? 0,
+          axes: [
+            gpAxes[base] ?? 0,
+            gpAxes[base + 1] ?? 0,
+            gpAxes[base + 2] ?? 0,
+            gpAxes[base + 3] ?? 0,
+            gpAxes[base + 4] ?? 0,
+            gpAxes[base + 5] ?? 0,
+          ],
+        });
       }
-      for (const oldId of [...prevGamepads.keys()]) {
-        if (!seen.has(oldId)) {
-          prevGamepads.delete(oldId);
-          queue.push({
-            kind: "gamepad",
-            window: id,
-            gamepadId: oldId,
-            connected: false,
-            buttons: 0,
-            axes: [0, 0, 0, 0, 0, 0],
-          });
-        }
-      }
+      queue.push(...gamepads.diff(id, snapshots));
     }
   };
 

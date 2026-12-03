@@ -1,7 +1,12 @@
 import {
+  createApp,
   createHostInputQueue,
+  createInputActions,
+  createInputFrame,
+  createInputState,
   type HostInput,
   type HostInputEvent,
+  InputPlugin,
   type Nullable,
   type Optional,
   type PresentationTarget,
@@ -10,7 +15,7 @@ import {
 import { RenderViews } from "@icicle-engine/render";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
-import { UiRuntimeState } from "./ui-plugin.ts";
+import { UiPlugin, UiRuntimeState } from "./ui-plugin.ts";
 import type { UiSurface } from "./ui-surface.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
 
@@ -451,5 +456,99 @@ describe("UI on a world panel", () => {
     send(pointer("down", 100, 1));
     expect(runtime.imageSurface(0)?.holdsPointer).toBe(true);
     expect(send({ kind: "focus", window: "main", focused: false })).toEqual(["0 up"]);
+  });
+});
+
+describe("UiPlugin + InputPlugin coexistence via InputFrame", () => {
+  test("UiPlugin and InputPlugin share one HostInput drain with deterministic First order", () => {
+    const app = createApp({
+      plugins: [UiPlugin, InputPlugin],
+      ambiguity: "error",
+    });
+    const first = app.scheduleReport().schedules.find((s) => s.id === "icicle.first");
+    const ids = first?.systems.map((s) => s.id) ?? [];
+    expect(ids.indexOf("icicle.input.drain")).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf("icicle.input.drain")).toBeLessThan(ids.indexOf("icicle.ui.input"));
+    expect(ids.indexOf("icicle.ui.input")).toBeLessThan(ids.indexOf("icicle.input.step"));
+  });
+
+  test("HUD button clicks are consumed by UI while unconsumed keys reach InputState", () => {
+    const host = createHostInputQueue();
+    const frame = createInputFrame(host);
+    const runtime = new UiRuntimeState({ atlas, hostInput: host, inputFrame: frame });
+    let clicked = 0;
+    const tree = new UiTree(
+      {
+        key: "root",
+        style: { width: 200, height: 200 },
+        children: [
+          {
+            key: "btn",
+            interactive: true,
+            onClick: () => {
+              clicked++;
+            },
+            style: { position: "absolute", left: 10, top: 10, width: 60, height: 30 },
+          },
+        ],
+      },
+      200,
+      200,
+    );
+    tree.layout();
+    runtime.setWindowUi("main", tree);
+
+    const actions = createInputActions({
+      actions: {
+        fire: [{ kind: "mouseButton", button: 0 }],
+        jump: [{ kind: "key", code: "Space" }],
+      },
+    });
+    const input = createInputState();
+
+    // Push a click on the HUD button AND a Space keypress in the same Step.
+    host.push(
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "down",
+        pointerId: 1,
+        x: 20,
+        y: 20,
+        button: 0,
+        buttons: 1,
+        modifiers: 0,
+      },
+      {
+        kind: "pointer",
+        window: "main",
+        phase: "up",
+        pointerId: 1,
+        x: 20,
+        y: 20,
+        button: 0,
+        buttons: 0,
+        modifiers: 0,
+      },
+      {
+        kind: "key",
+        window: "main",
+        phase: "down",
+        code: "Space",
+        key: " ",
+        repeat: false,
+        modifiers: 0,
+      },
+    );
+
+    frame.step();
+    runtime.drainHostInput(frame);
+    input.step(frame, actions);
+
+    // HUD button received the click, gameplay fire was NOT triggered, and Space reached gameplay!
+    expect(clicked).toBe(1);
+    expect(input.isMouseJustPressed(0)).toBe(false);
+    expect(input.isPressed("fire")).toBe(false);
+    expect(input.isPressed("jump")).toBe(true);
   });
 });

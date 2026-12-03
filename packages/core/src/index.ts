@@ -108,6 +108,11 @@ export type {
   AudioVoiceUpdate,
   HostAudio,
 } from "./audio.ts";
+export {
+  type BundledBytesOptions,
+  type EmbeddedByteFile,
+  readBundledBytes,
+} from "./bundled-bytes.ts";
 export { changeFeed } from "./change-feed.ts";
 export {
   ScriptAssetKind,
@@ -219,10 +224,13 @@ export {
   MaterialMapperKind,
 } from "./importer.ts";
 export {
+  createGamepadTracker,
   createHeldInputTracker,
   createHostInputQueue,
   GamepadAxis,
   GamepadButton,
+  type GamepadPollState,
+  type GamepadTracker,
   type HostImeState,
   type HostInput,
   type HostInputEvent,
@@ -245,6 +253,14 @@ export {
   stepInput,
   type TouchPoint,
 } from "./input-actions.ts";
+export {
+  createInputFrame,
+  drainHostInput,
+  HostInputPlugin,
+  InputConsumeSet,
+  InputFrame,
+  type InputFrameStore,
+} from "./input-frame.ts";
 export {
   addressedInspectionPlugin,
   type Connection,

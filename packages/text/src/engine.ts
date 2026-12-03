@@ -1,4 +1,4 @@
-import type { HostFontFile, Optional } from "@icicle-engine/core";
+import { type HostFontFile, type Optional, readBundledBytes } from "@icicle-engine/core";
 import {
   layoutText,
   type TextLayout,
@@ -220,22 +220,7 @@ function featureList(family: Family, text: string, own: readonly string[]): stri
   return [...ranged, ...own].join(",");
 }
 
-async function readBytes(url: URL): Promise<Uint8Array<ArrayBuffer>> {
-  if (url.protocol === "file:") {
-    const embedded = (
-      globalThis as { Bun?: { embeddedFiles?: readonly (Blob & { name?: string })[] } }
-    ).Bun?.embeddedFiles;
-    const base = url.pathname.split("/").pop();
-    const hit = base && embedded ? embedded.find((f) => f.name === base) : undefined;
-    if (hit) return new Uint8Array(await hit.arrayBuffer());
-    // biome-ignore lint/correctness/noNodejsModules: only a file: URL gets here, which means Node.
-    const { readFile } = await import("node:fs/promises");
-    return (await readFile(url)) as Uint8Array<ArrayBuffer>;
-  }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Failed to load ${url.href}: HTTP ${response.status}.`);
-  return new Uint8Array(await response.arrayBuffer());
-}
+const readBytes = readBundledBytes;
 
 // The module imports a few WASI functions it never needs: no environment, every call fails.
 function wasiStubs(module: WebAssembly.Module, memory: () => WebAssembly.Memory) {

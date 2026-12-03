@@ -1,11 +1,18 @@
 import type { Optional } from "@icicle-engine/types";
 import type { HostInput, HostInputEvent } from "./input.ts";
+import {
+  drainHostInput,
+  HostInputPlugin,
+  InputConsumeSet,
+  InputFrame,
+  type InputFrameStore,
+} from "./input-frame.ts";
 import { defineMethod, type MethodOf } from "./inspection.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { First } from "./schedule.ts";
 import { schema } from "./schema.ts";
-import { defineSystem, type PlacedSystem, world as worldParam } from "./system.ts";
+import { defineSystem, type PlacedSystem, res } from "./system.ts";
 
 /** One hardware source mapped onto a semantic input action. */
 export type InputBinding =
@@ -70,8 +77,8 @@ export interface InputActionsStore {
 export interface InputStateStore {
   /** Feed raw events directly (useful in deterministic tests without a HostInput). */
   pushEvents(events: readonly HostInputEvent[]): void;
-  /** Advance one Step: drain `hostInput` + pushed events and evaluate all actions. */
-  step(hostInput: Optional<HostInput>, actions: InputActionsStore): void;
+  /** Advance one Step: consume an `InputFrameStore` (or drain a `HostInput`) + pushed events and evaluate all actions. */
+  step(source: Optional<HostInput | InputFrameStore>, actions: InputActionsStore): void;
 
   // Raw keyboard / mouse / touch / gamepad queries
   isKeyDown(code: string): boolean;
@@ -101,11 +108,6 @@ export const InputActions: ObjectResource<InputActionsStore> =
 
 export const InputState: ObjectResource<InputStateStore> = defineObjectResource<InputStateStore>(
   "icicle.InputState",
-  { state: false },
-);
-
-const InputHostRef: ObjectResource<{ readonly input?: Optional<HostInput> }> = defineObjectResource(
-  "icicle.InputHostRef",
   { state: false },
 );
 
@@ -235,7 +237,7 @@ export function createInputState(): InputStateStore {
     pushEvents(events) {
       queued.push(...events);
     },
-    step(hostInput, actions) {
+    step(source, actions) {
       lastActions = actions;
       keysJustPressed = new Set();
       keysJustReleased = new Set();
@@ -246,14 +248,25 @@ export function createInputState(): InputStateStore {
       wheelDx = 0;
       wheelDy = 0;
 
-      const batch: HostInputEvent[] = [];
-      if (hostInput) batch.push(...hostInput.drain());
-      if (queued.length > 0) batch.push(...queued.splice(0));
+      const batch: { readonly event: HostInputEvent; readonly consumed: boolean }[] = [];
+      if (source && "events" in source) {
+        const events = source.events;
+        for (let i = 0; i < events.length; i++) {
+          const event = events[i];
+          if (event) batch.push({ event, consumed: source.isConsumed(i) });
+        }
+      } else if (source) {
+        for (const event of source.drain()) batch.push({ event, consumed: false });
+      }
+      if (queued.length > 0) {
+        for (const event of queued.splice(0)) batch.push({ event, consumed: false });
+      }
 
-      for (const ev of batch) {
+      for (const { event: ev, consumed } of batch) {
         switch (ev.kind) {
           case "key":
             if (ev.phase === "down") {
+              if (consumed) break;
               if (!keysDown.has(ev.code)) keysJustPressed.add(ev.code);
               keysDown.add(ev.code);
             } else {
@@ -261,6 +274,15 @@ export function createInputState(): InputStateStore {
             }
             break;
           case "pointer":
+            if (consumed) {
+              if (ev.phase === "up" && ev.button >= 0) {
+                if (mouseDown.delete(ev.button)) mouseJustReleased.add(ev.button);
+              } else if (ev.phase === "cancel") {
+                for (const b of mouseDown) mouseJustReleased.add(b);
+                mouseDown.clear();
+              }
+              break;
+            }
             if (ev.dx !== undefined || ev.dy !== undefined) {
               mouseDx += ev.dx ?? 0;
               mouseDy += ev.dy ?? 0;
@@ -281,6 +303,7 @@ export function createInputState(): InputStateStore {
             }
             break;
           case "wheel":
+            if (consumed) break;
             wheelDx += ev.dx;
             wheelDy += ev.dy;
             break;
@@ -297,6 +320,7 @@ export function createInputState(): InputStateStore {
             break;
           case "touch":
             if (ev.phase === "start" || ev.phase === "move") {
+              if (consumed) break;
               activeTouches.set(ev.touchId, { touchId: ev.touchId, x: ev.x, y: ev.y });
             } else {
               activeTouches.delete(ev.touchId);
@@ -479,29 +503,25 @@ export const inputBindMethod: MethodOf<"input.bind"> = defineMethod({
 export const stepInput: PlacedSystem = defineSystem({
   id: "icicle.input.step",
   on: First,
+  after: [drainHostInput, InputConsumeSet],
   edit: "skip",
   pinned: true,
-  params: { world: worldParam() },
-  run({ world }) {
-    const state = world.resource(InputState);
-    const actions = world.resource(InputActions);
-    const ref = world.resource(InputHostRef);
-    if (state && actions) {
-      state.step(ref?.input, actions);
-    }
+  params: { frame: res(InputFrame), state: res(InputState), actions: res(InputActions) },
+  run({ frame, state, actions }) {
+    state.step(frame, actions);
   },
 });
 
 /**
- * Registers `InputActions`, `InputState`, per-step input draining (`stepInput` in `First`),
- * and the `input.state` / `input.bind` Inspection Methods.
+ * Registers `InputActions`, `InputState`, per-step input evaluation (`stepInput` in `First`
+ * reading from `InputFrame`), and the `input.state` / `input.bind` Inspection Methods.
  */
 export const InputPlugin: Plugin = definePlugin({
   name: "icicle.input",
-  register: [InputActions, InputState, InputHostRef, stepInput, inputStateMethod, inputBindMethod],
-  start({ world, host }) {
+  requires: [HostInputPlugin],
+  register: [InputActions, InputState, stepInput, inputStateMethod, inputBindMethod],
+  start({ world }) {
     world.insertResource(InputActions, createInputActions());
     world.insertResource(InputState, createInputState());
-    world.insertResource(InputHostRef, { input: host.input });
   },
 });

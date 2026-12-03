@@ -1,5 +1,8 @@
 import {
+  createGamepadTracker,
   createHeldInputTracker,
+  GamepadButton,
+  type GamepadPollState,
   type HostImeState,
   type HostInputEvent,
   InputModifier,
@@ -171,26 +174,25 @@ export function attachCanvasInput(
 
   // Standard W3C Gamepad button index -> GamepadButton bitmask bit (matches GLFW mapping).
   const W3C_BUTTON_MAP: readonly (readonly [number, number])[] = [
-    [0, 1], // A
-    [1, 2], // B
-    [2, 4], // X
-    [3, 8], // Y
-    [4, 16], // LeftBumper
-    [5, 32], // RightBumper
-    [8, 64], // Back
-    [9, 128], // Start
-    [16, 256], // Guide
-    [10, 512], // LeftStick
-    [11, 1024], // RightStick
-    [12, 2048], // DpadUp
-    [15, 4096], // DpadRight
-    [13, 8192], // DpadDown
-    [14, 16384], // DpadLeft
+    [0, GamepadButton.A],
+    [1, GamepadButton.B],
+    [2, GamepadButton.X],
+    [3, GamepadButton.Y],
+    [4, GamepadButton.LeftBumper],
+    [5, GamepadButton.RightBumper],
+    [8, GamepadButton.Back],
+    [9, GamepadButton.Start],
+    [16, GamepadButton.Guide],
+    [10, GamepadButton.LeftStick],
+    [11, GamepadButton.RightStick],
+    [12, GamepadButton.DpadUp],
+    [15, GamepadButton.DpadRight],
+    [13, GamepadButton.DpadDown],
+    [14, GamepadButton.DpadLeft],
   ];
-  const prevGamepads = new Map<
-    number,
-    { buttons: number; axes: readonly [number, number, number, number, number, number] }
-  >();
+  const gamepads = createGamepadTracker();
+  const canAutoSchedulePoll =
+    options.scheduleFlush !== undefined || typeof globalThis.requestAnimationFrame === "function";
   const readGamepads =
     options.getGamepads ??
     (typeof globalThis.navigator?.getGamepads === "function"
@@ -206,12 +208,11 @@ export function attachCanvasInput(
     } catch {
       return;
     }
-    const seen = new Set<number>();
+    const snapshots: GamepadPollState[] = [];
     for (let i = 0; i < list.length; i++) {
       const gp = list[i];
       if (!gp?.connected) continue;
       const id = gp.index ?? i;
-      seen.add(id);
       let buttons = 0;
       for (const [w3cIdx, bit] of W3C_BUTTON_MAP) {
         if (gp.buttons[w3cIdx]?.pressed) buttons |= bit;
@@ -224,54 +225,35 @@ export function attachCanvasInput(
         gp.buttons[6]?.value ?? 0,
         gp.buttons[7]?.value ?? 0,
       ];
-      const prev = prevGamepads.get(id);
-      const changed =
-        !prev ||
-        prev.buttons !== buttons ||
-        axes.some((v, idx) => Math.abs(v - (prev.axes[idx] ?? 0)) > 1e-4);
-      if (changed) {
-        prevGamepads.set(id, { buttons, axes });
-        pending.push({
-          kind: "gamepad",
-          window: windowId,
-          gamepadId: id,
-          connected: true,
-          buttons,
-          axes,
-        });
-      }
+      snapshots.push({ gamepadId: id, buttons, axes });
     }
-    for (const oldId of [...prevGamepads.keys()]) {
-      if (!seen.has(oldId)) {
-        prevGamepads.delete(oldId);
-        pending.push({
-          kind: "gamepad",
-          window: windowId,
-          gamepadId: oldId,
-          connected: false,
-          buttons: 0,
-          axes: [0, 0, 0, 0, 0, 0],
-        });
-      }
-    }
+    const changed = gamepads.diff(windowId, snapshots);
+    if (changed.length > 0) pending.push(...changed);
+  };
+
+  const ensureFlush = (): void => {
+    if (disposed || flushScheduled) return;
+    flushScheduled = true;
+    scheduleFlush(flush);
   };
 
   const flush = (): void => {
     flushScheduled = false;
     if (disposed) return;
     pollGamepads();
-    if (pending.length === 0) return;
-    const batch = pending.splice(0, pending.length);
-    worker.postMessage({ kind: "input-events", events: batch });
+    if (pending.length > 0) {
+      const batch = pending.splice(0, pending.length);
+      worker.postMessage({ kind: "input-events", events: batch });
+    }
+    if (!disposed && canAutoSchedulePoll && gamepads.hasConnected()) {
+      ensureFlush();
+    }
   };
 
   const send = (event: HostInputEvent): void => {
     if (disposed) return;
     pending.push(event);
-    if (!flushScheduled) {
-      flushScheduled = true;
-      scheduleFlush(flush);
-    }
+    ensureFlush();
   };
   const enqueue = (event: HostInputEvent): void => {
     if (held.track(event)) send(event);
@@ -554,17 +536,13 @@ export function attachCanvasInput(
   if (view) {
     listen(view, "gamepadconnected", () => {
       pollGamepads();
-      if (pending.length > 0 && !flushScheduled) {
-        flushScheduled = true;
-        scheduleFlush(flush);
+      if (pending.length > 0 || (canAutoSchedulePoll && gamepads.hasConnected())) {
+        ensureFlush();
       }
     });
     listen(view, "gamepaddisconnected", () => {
       pollGamepads();
-      if (pending.length > 0 && !flushScheduled) {
-        flushScheduled = true;
-        scheduleFlush(flush);
-      }
+      if (pending.length > 0) ensureFlush();
     });
   }
 
