@@ -269,6 +269,11 @@ export interface InspectionMethods {
     params: { message: string; values: readonly JsonObject[] };
     result: null;
   };
+  "world.read_messages": {
+    /** Reads unexpired Messages emitted in the current and previous Step, paginated by sequence cursor. */
+    params: { message: string; since?: Optional<number>; limit?: Optional<number> };
+    result: { values: JsonObject[]; cursor: number; dropped: number };
+  };
   "world.hierarchy": {
     params: Record<never, never>;
     /** Every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order. */

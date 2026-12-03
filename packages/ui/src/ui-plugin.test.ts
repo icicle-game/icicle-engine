@@ -4,18 +4,21 @@ import {
   createInputActions,
   createInputFrame,
   createInputState,
+  createInspectionClient,
   type HostInput,
   type HostInputEvent,
   InputPlugin,
+  InspectionPlugin,
   type Nullable,
   type Optional,
   type PresentationTarget,
+  serveInspection,
   type World,
 } from "@icicle-engine/core";
-import { RenderViews } from "@icicle-engine/render";
+import { RenderPlugin, RenderViews } from "@icicle-engine/render";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { GlyphAtlas } from "./text/glyph-atlas.ts";
-import { UiPlugin, UiRuntimeState } from "./ui-plugin.ts";
+import { UiPlugin, UiRuntime, UiRuntimeState } from "./ui-plugin.ts";
 import type { UiSurface } from "./ui-surface.ts";
 import { type UiNode, UiTree } from "./ui-tree.ts";
 
@@ -550,5 +553,78 @@ describe("UiPlugin + InputPlugin coexistence via InputFrame", () => {
     expect(input.isMouseJustPressed(0)).toBe(false);
     expect(input.isPressed("fire")).toBe(false);
     expect(input.isPressed("jump")).toBe(true);
+  });
+
+  test("ui.surfaces, ui.tree, and input.send let Agents inspect and drive Game App GPU UI", async () => {
+    const app = createApp({ plugins: [InspectionPlugin, RenderPlugin, UiPlugin] });
+    await app.start();
+    const runtime = app.world.resource(UiRuntime) as UiRuntime;
+    let clicks = 0;
+    const hudTree = new UiTree(
+      {
+        key: "hud",
+        style: { width: 320, height: 200 },
+        children: [
+          {
+            key: "start-btn",
+            role: "button",
+            name: "Start Game",
+            interactive: true,
+            style: { width: 120, height: 40 },
+            onClick: () => {
+              clicks++;
+            },
+          },
+        ],
+      },
+      320,
+      200,
+    );
+    const panelTree = new UiTree(
+      {
+        key: "terminal",
+        role: "group",
+        name: "Wall Console",
+        style: { width: 200, height: 100 },
+      },
+      200,
+      100,
+    );
+    runtime.setWindowUi("main", hudTree);
+    runtime.setImageUi(2, panelTree);
+    runtime.registerWorldSurface("wall", { image: 2, width: 2, height: 1 });
+
+    const client = createInspectionClient(serveInspection(app));
+    const surfaces = await client.call("ui.surfaces");
+    expect(surfaces.windows).toHaveLength(1);
+    expect(surfaces.windows[0]?.id).toBe("main");
+    expect(surfaces.images).toHaveLength(1);
+    expect(surfaces.images[0]?.image).toBe(2);
+    expect(surfaces.worldPanels).toEqual([
+      { id: "wall", image: 2, window: "main", width: 2, height: 1 },
+    ]);
+
+    const mainTree = await client.call("ui.tree", {});
+    expect(mainTree.surface).toBe("main");
+    const btn = mainTree.nodes[0];
+    expect(btn).toMatchObject({ id: "hud/start-btn", role: "button", name: "Start Game" });
+
+    const imageTree = await client.call("ui.tree", { image: 2 });
+    expect(imageTree.surface).toBe("image:2");
+    expect(imageTree.nodes[0]).toMatchObject({ id: "terminal", name: "Wall Console" });
+
+    // Agent clicks the discovered button rect via input.send!
+    const cx = (btn?.rect.x ?? 0) + (btn?.rect.width ?? 0) / 2;
+    const cy = (btn?.rect.y ?? 0) + (btn?.rect.height ?? 0) / 2;
+    await client.call("input.send", {
+      events: [
+        { kind: "pointer", phase: "down", x: cx, y: cy },
+        { kind: "pointer", phase: "up", x: cx, y: cy },
+      ],
+    });
+    app.step(1 / 60);
+    expect(clicks).toBe(1);
+
+    await app.dispose();
   });
 });

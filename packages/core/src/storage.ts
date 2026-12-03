@@ -1,6 +1,8 @@
 import type { Optional } from "@icicle-engine/types";
+import type { App } from "./app.ts";
 import { defineMethod, type MethodOf } from "./inspection.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
+import { IcicleError } from "./protocol-client.ts";
 import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { schema } from "./schema.ts";
 
@@ -144,7 +146,17 @@ declare module "./protocol-client.ts" {
       readonly params: { readonly key: string };
       readonly result: { readonly ok: boolean };
     };
+    "storage.clear": {
+      readonly params: { readonly prefix?: Optional<string> };
+      readonly result: { readonly removed: number };
+    };
   }
+}
+
+function storageOf(app: App): HostStorage {
+  const store = app.world.resource(StorageResource);
+  if (!store) throw new IcicleError("icicle.bad_state", "StoragePlugin has not started.");
+  return store;
 }
 
 export const storageListMethod: MethodOf<"storage.list"> = defineMethod({
@@ -154,7 +166,7 @@ export const storageListMethod: MethodOf<"storage.list"> = defineMethod({
   params: schema.object({ prefix: schema.optional(schema.string()) }),
   result: schema.object({ backend: schema.string(), keys: schema.array(schema.string()) }),
   async handle(params, app) {
-    const store = app.world.resource(StorageResource) ?? createMemoryStorage();
+    const store = storageOf(app);
     const keys = [...(await store.keys(params.prefix))];
     return { backend: store.backend, keys };
   },
@@ -167,7 +179,7 @@ export const storageGetMethod: MethodOf<"storage.get"> = defineMethod({
   params: schema.object({ key: schema.string() }),
   result: schema.object({ key: schema.string(), value: schema.optional(schema.string()) }),
   async handle(params, app) {
-    const store = app.world.resource(StorageResource) ?? createMemoryStorage();
+    const store = storageOf(app);
     const value = await store.get(params.key);
     return value === undefined ? { key: params.key } : { key: params.key, value };
   },
@@ -180,7 +192,7 @@ export const storageSetMethod: MethodOf<"storage.set"> = defineMethod({
   params: schema.object({ key: schema.string(), value: schema.string() }),
   result: schema.object({ ok: schema.boolean() }),
   async handle(params, app) {
-    const store = app.world.resource(StorageResource) ?? createMemoryStorage();
+    const store = storageOf(app);
     await store.set(params.key, params.value);
     return { ok: true };
   },
@@ -193,9 +205,23 @@ export const storageRemoveMethod: MethodOf<"storage.remove"> = defineMethod({
   params: schema.object({ key: schema.string() }),
   result: schema.object({ ok: schema.boolean() }),
   async handle(params, app) {
-    const store = app.world.resource(StorageResource) ?? createMemoryStorage();
+    const store = storageOf(app);
     await store.remove(params.key);
     return { ok: true };
+  },
+});
+
+export const storageClearMethod: MethodOf<"storage.clear"> = defineMethod({
+  id: "storage.clear",
+  summary: "Removes all persisted keys (or keys matching prefix) from HostStorage.",
+  effect: "write",
+  params: schema.object({ prefix: schema.optional(schema.string()) }),
+  result: schema.object({ removed: schema.integer() }),
+  async handle(params, app) {
+    const store = storageOf(app);
+    const keys = await store.keys(params.prefix);
+    for (const key of keys) await store.remove(key);
+    return { removed: keys.length };
   },
 });
 
@@ -208,6 +234,7 @@ export const StoragePlugin: Plugin = definePlugin({
     storageGetMethod,
     storageSetMethod,
     storageRemoveMethod,
+    storageClearMethod,
   ],
   start({ world, host }) {
     world.insertResource(StorageResource, host.storage ?? createMemoryStorage());

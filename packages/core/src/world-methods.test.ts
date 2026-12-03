@@ -1479,6 +1479,21 @@ test("messages written between Steps reach Systems in the next Step", async () =
   expect(bad).toMatchObject({ kind: "icicle.invalid_params", path: "values[0].damage" });
   app.step(1 / 60);
   expect(seen).toEqual([3, 0]);
+
+  // world.read_messages reads unexpired messages with cursor pagination and tracks dropped messages.
+  const firstRead = await client.call("world.read_messages", { message: "game.Hit", limit: 1 });
+  expect(firstRead).toEqual({ values: [{ damage: 3 }], cursor: 1, dropped: 0 });
+  const restRead = await client.call("world.read_messages", {
+    message: "game.Hit",
+    since: firstRead.cursor,
+  });
+  expect(restRead).toEqual({ values: [{ damage: 0 }], cursor: 2, dropped: 0 });
+
+  // After two Steps expire the old messages, reading from cursor 0 reports dropped count.
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const expired = await client.call("world.read_messages", { message: "game.Hit", since: 0 });
+  expect(expired).toEqual({ values: [], cursor: 2, dropped: 2 });
 });
 
 test("asset fields travel as reference strings, which load the Asset", async () => {

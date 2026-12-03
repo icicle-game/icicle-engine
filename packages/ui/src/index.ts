@@ -57,6 +57,7 @@ export type { RgbaImage, UiImage, UiImageSource } from "./ui-image.ts";
 export {
   UiPlugin,
   UiRuntime,
+  type UiSurfaceSummary,
   uiHudCamera,
   uiWorldCamera,
   type WorldUiSurfaceOptions,

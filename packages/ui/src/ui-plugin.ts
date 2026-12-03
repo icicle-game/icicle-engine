@@ -16,6 +16,7 @@ import {
   InputConsumeSet,
   InputFrame,
   type InputFrameStore,
+  type InspectionMethods,
   type Nullable,
   type ObjectResource,
   type Optional,
@@ -43,6 +44,7 @@ import { GlyphAtlas } from "./text/glyph-atlas.ts";
 import { createUiRenderer, type UiRenderer, uiRenderPath } from "./ui-renderer.ts";
 import { UiSurface, type UiSurfaceOptions } from "./ui-surface.ts";
 import type { UiTree } from "./ui-tree.ts";
+import { describeUiTree, type UiNodeInfo } from "./ui-tree-info.ts";
 
 /** Registration descriptor for an interactive 3D world-space UI quad panel. */
 export interface WorldUiSurfaceOptions {
@@ -645,6 +647,54 @@ export class UiRuntimeState {
     return surface.dispatch({ ...event, x, y }, this.#inputOf(surface));
   }
 
+  /** Summarizes every bound window HUD, offscreen image UI, and 3D world panel surface. */
+  describeSurfaces(): {
+    readonly windows: readonly UiSurfaceSummary[];
+    readonly images: readonly (UiSurfaceSummary & { readonly image: number })[];
+    readonly worldPanels: readonly {
+      readonly id: string;
+      readonly image: number;
+      readonly window: string;
+      readonly width: number;
+      readonly height: number;
+      readonly entity?: Optional<number>;
+    }[];
+  } {
+    const summarize = (id: string, surface: UiSurface): UiSurfaceSummary => ({
+      id,
+      width: surface.tree.width,
+      height: surface.tree.height,
+      scale: surface.tree.scale,
+      nodeCount: surface.tree.paintList.length,
+      hoveredId: surface.state.hoveredId,
+      activeId: surface.state.activeId,
+      focusedId: surface.state.focusedId,
+      focusVisible: surface.state.focusVisible,
+      modality: surface.state.modality,
+      pointer: Number.isFinite(surface.state.pointerX)
+        ? [surface.state.pointerX, surface.state.pointerY]
+        : null,
+      dragging: surface.state.drag !== null,
+    });
+    const windows = [...this.#windowSurfaces.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, surface]) => summarize(id, surface));
+    const images = [...this.#imageSurfaces.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([image, surface]) => ({ ...summarize(`image:${image}`, surface), image }));
+    const worldPanels = [...this.#worldSurfaces.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, reg]) => ({
+        id,
+        image: reg.image,
+        window: reg.window ?? "main",
+        width: reg.width,
+        height: reg.height,
+        ...(reg.entity !== undefined && { entity: reg.entity }),
+      }));
+    return { windows, images, worldPanels };
+  }
+
   destroy(): void {
     this.#stopFaces();
     this.#renderer?.destroy();
@@ -660,6 +710,21 @@ export const UiRuntime: ObjectResource<UiRuntime> = defineObjectResource<UiRunti
   { state: false },
 );
 
+export interface UiSurfaceSummary {
+  readonly id: string;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly nodeCount: number;
+  readonly hoveredId: Nullable<string>;
+  readonly activeId: Nullable<string>;
+  readonly focusedId: Nullable<string>;
+  readonly focusVisible: boolean;
+  readonly modality: "pointer" | "keyboard";
+  readonly pointer: Nullable<readonly [number, number]>;
+  readonly dragging: boolean;
+}
+
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "ui.fonts": {
@@ -670,6 +735,34 @@ declare module "@icicle-engine/core/protocol-client" {
           readonly glyphs: number;
           readonly evictions: number;
         };
+      };
+    };
+    "ui.surfaces": {
+      params: Record<never, never>;
+      result: {
+        readonly windows: readonly UiSurfaceSummary[];
+        readonly images: readonly (UiSurfaceSummary & { readonly image: number })[];
+        readonly worldPanels: readonly {
+          readonly id: string;
+          readonly image: number;
+          readonly window: string;
+          readonly width: number;
+          readonly height: number;
+          readonly entity?: Optional<number>;
+        }[];
+      };
+    };
+    "ui.tree": {
+      params: {
+        readonly window?: Optional<string>;
+        readonly image?: Optional<number>;
+        readonly root?: Optional<string>;
+        readonly depth?: Optional<number>;
+      };
+      result: {
+        readonly surface: string;
+        readonly scale: number;
+        readonly nodes: readonly UiNodeInfo[];
       };
     };
   }
@@ -722,6 +815,59 @@ const fontsMethod = defineMethod({
   },
 });
 
+const surfacesMethod = defineMethod({
+  id: "ui.surfaces",
+  summary:
+    "Lists bound GPU UI surfaces (2D window HUDs, offscreen image UIs, and 3D world-space panels) with viewport size, scale, and live focus/hover/drag state.",
+  effect: "read",
+  params: schema.empty(),
+  result: schema.raw<InspectionMethods["ui.surfaces"]["result"]>({ type: "object" }),
+  handle: (_, app) => {
+    const runtime = app.world.resource(UiRuntime);
+    if (!runtime) throw new IcicleError("icicle.bad_state", "UiPlugin has not started.");
+    return runtime.describeSurfaces();
+  },
+});
+
+const treeMethod = defineMethod({
+  id: "ui.tree",
+  summary:
+    'Returns the laid-out GPU UI node tree (ids, roles, names, rects, states, tooltips, layers) for a Window HUD (default "main") or offscreen image surface.',
+  effect: "read",
+  params: schema.object({
+    window: schema.optional(schema.string()),
+    image: schema.optional(schema.integer(0)),
+    root: schema.optional(schema.string()),
+    depth: schema.optional(schema.integer(0)),
+  }),
+  result: schema.object({
+    surface: schema.string(),
+    scale: schema.number(),
+    nodes: schema.array(schema.raw<UiNodeInfo>({ type: "object" })),
+  }),
+  handle: (params, app) => {
+    const runtime = app.world.resource(UiRuntime);
+    if (!runtime) throw new IcicleError("icicle.bad_state", "UiPlugin has not started.");
+    const label = params.image !== undefined ? `image:${params.image}` : (params.window ?? "main");
+    const surface =
+      params.image !== undefined
+        ? runtime.imageSurface(params.image)
+        : runtime.windowSurface(params.window ?? "main");
+    if (!surface) {
+      throw new IcicleError("icicle.unknown_name", `No GPU UI surface is bound to "${label}".`);
+    }
+    if (surface.tree.paintList.length === 0) surface.tree.layout(runtime.atlas.engine);
+    const nodes = describeUiTree(surface, { root: params.root, depth: params.depth });
+    if (nodes === null) {
+      throw new IcicleError(
+        "icicle.unknown_name",
+        `No UI node with id "${params.root}" exists in surface "${label}".`,
+      );
+    }
+    return { surface: label, scale: surface.tree.scale, nodes };
+  },
+});
+
 const drainUiInputSystem = defineSystem({
   id: "icicle.ui.input",
   on: First,
@@ -758,6 +904,8 @@ export const UiPlugin: Plugin = definePlugin({
     }),
     drainUiInputSystem,
     fontsMethod,
+    surfacesMethod,
+    treeMethod,
   ],
   async start({ world: w, host }) {
     const engine = await loadTextEngine();

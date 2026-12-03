@@ -32,23 +32,35 @@ describe("HostStorage & SaveStore", () => {
     expect(await v2.listSlots()).toEqual(["slot2"]);
   });
 
-  test("StoragePlugin exposes storage.* Inspection Methods", async () => {
+  test("StoragePlugin exposes storage.* Inspection Methods and fails cleanly before start", async () => {
     const app = createApp({ plugins: [InspectionPlugin, StoragePlugin] });
+    const client = createInspectionClient(serveInspection(app));
+
+    await expect(client.call("storage.set", { key: "early", value: "1" })).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+    });
+
     await app.start();
     expect(app.world.resource(StorageResource)?.backend).toBe("memory");
 
-    const client = createInspectionClient(serveInspection(app));
     await client.call("storage.set", { key: "cfg:volume", value: "0.75" });
+    await client.call("storage.set", { key: "cfg:lang", value: "zh-CN" });
+    await client.call("storage.set", { key: "save:slot1", value: "{}" });
     expect(await client.call("storage.get", { key: "cfg:volume" })).toEqual({
       key: "cfg:volume",
       value: "0.75",
     });
     expect(await client.call("storage.list", { prefix: "cfg:" })).toEqual({
       backend: "memory",
-      keys: ["cfg:volume"],
+      keys: ["cfg:lang", "cfg:volume"],
     });
     await client.call("storage.remove", { key: "cfg:volume" });
     expect(await client.call("storage.get", { key: "cfg:volume" })).toEqual({ key: "cfg:volume" });
+
+    expect(await client.call("storage.clear", { prefix: "cfg:" })).toEqual({ removed: 1 });
+    expect((await client.call("storage.list", {})).keys).toEqual(["save:slot1"]);
+    expect(await client.call("storage.clear", {})).toEqual({ removed: 1 });
+    expect((await client.call("storage.list", {})).keys).toEqual([]);
 
     await app.dispose();
   });

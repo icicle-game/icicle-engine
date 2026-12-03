@@ -248,6 +248,7 @@ export {
   InputPlugin,
   InputState,
   type InputStateStore,
+  inputBindingsMethod,
   inputBindMethod,
   inputStateMethod,
   stepInput,
@@ -256,10 +257,14 @@ export {
 export {
   createInputFrame,
   drainHostInput,
+  type HostInputEventInput,
   HostInputPlugin,
+  hostInputEventSchema,
   InputConsumeSet,
   InputFrame,
   type InputFrameStore,
+  inputSendMethod,
+  normalizeHostInputEvent,
 } from "./input-frame.ts";
 export {
   addressedInspectionPlugin,
@@ -478,6 +483,7 @@ export {
   type SaveStoreOptions,
   StoragePlugin,
   StorageResource,
+  storageClearMethod,
   storageGetMethod,
   storageListMethod,
   storageRemoveMethod,

@@ -12,6 +12,7 @@ import {
   type Words,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
+import type { Message } from "./message.ts";
 import type { EntityRef, IcicleError, WorldOp } from "./protocol-client.ts";
 import { invalidParams } from "./protocol-error.ts";
 import { closest, type Registry } from "./registry.ts";
@@ -174,14 +175,15 @@ const fieldJson = (
           : leaf,
   ) as JsonValue;
 
-/** A Component or Resource value as JSON; `ref` writes each Entity, Assets as reference strings. */
+/** A Component, Resource, or Message value as JSON; `ref` writes each Entity, Assets as reference strings. */
 export function encodeValue(
   w: WorldData,
-  x: AnyComponent | AnyResource,
+  x: AnyComponent | AnyResource | Message,
   value: unknown,
   ref: (e: Entity) => JsonValue,
 ): JsonValue {
-  if (x.object) return value === undefined ? null : (x.serialize?.save(value) ?? null);
+  if ("object" in x && x.object)
+    return value === undefined ? null : (x.serialize?.save(value) ?? null);
   const out: Record<string, JsonValue> = {};
   for (const [name, field] of Object.entries(x.fields)) {
     out[name] = fieldJson(w, field, (value as Record<string, unknown>)[name], ref);

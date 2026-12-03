@@ -1042,6 +1042,38 @@ const worldWriteMessages = defineMethod({
   },
 });
 
+const worldReadMessages = defineMethod({
+  id: "world.read_messages",
+  summary:
+    "Reads unexpired Messages of a type from the Message buffer since a sequence cursor (defaulting to the earliest live message).",
+  effect: "read",
+  params: schema.object({
+    message: schema.string(),
+    since: schema.optional(schema.integer(0)),
+    limit: schema.optional(schema.integer(0)),
+  }),
+  result: schema.object({
+    values: schema.array(values),
+    cursor: schema.integer(),
+    dropped: schema.integer(),
+  }),
+  handle(params, app) {
+    const w = app.world as WorldData;
+    const m = named(w, MessageKind, "Message", params.message, "message");
+    const [first, end] = w.messages.live(m);
+    const requested = params.since ?? first;
+    const dropped = Math.max(0, first - requested);
+    const from = Math.max(first, Math.min(requested, end));
+    const max = params.limit ?? end - from;
+    const to = Math.min(end, from + max);
+    const out: JsonObject[] = [];
+    for (const raw of w.messages.read(m, from, to)) {
+      out.push(encodeValue(w, m, raw, (x) => x) as JsonObject);
+    }
+    return { values: out, cursor: to, dropped };
+  },
+});
+
 const worldHierarchy = defineMethod({
   id: "world.hierarchy",
   summary:
@@ -1145,6 +1177,7 @@ export const worldMethods: readonly Registrable[] = [
   worldGetResources,
   worldInsertResources,
   worldWriteMessages,
+  worldReadMessages,
   worldChanges,
 ];
 

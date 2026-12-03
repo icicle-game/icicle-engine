@@ -321,4 +321,67 @@ describe("InputPlugin & Action Map", () => {
     expect(e2).toMatchObject([{ kind: "gamepad", gamepadId: 0, connected: false, buttons: 0 }]);
     expect(tracker.hasConnected()).toBe(false);
   });
+
+  test("input.send, input.state, input.bindings, and input.bind let Agents drive a Game App without HostInput", async () => {
+    const app = createApp({ plugins: [InspectionPlugin, InputPlugin] });
+    const client = createInspectionClient(serveInspection(app));
+
+    // Before app.start(), input.bind / input.bindings / input.send fail with icicle.bad_state.
+    await expect(client.call("input.bindings", {})).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+    });
+    await expect(client.call("input.send", { events: [] })).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+    });
+
+    await app.start();
+
+    await client.call("input.bind", {
+      action: "moveX",
+      bindings: [
+        { kind: "key", code: "KeyD", scale: 1 },
+        { kind: "key", code: "KeyA", scale: -1 },
+      ],
+    });
+    await client.call("input.bind", {
+      action: "moveY",
+      bindings: [{ kind: "key", code: "KeyW", scale: 1 }],
+    });
+    await client.call("input.bind", {
+      action: "move",
+      axis2d: { x: "moveX", y: "moveY", normalize: true },
+    });
+
+    const bindings = await client.call("input.bindings", {});
+    expect(bindings.actions?.moveX).toHaveLength(2);
+    expect(bindings.axes2d?.move).toEqual({ x: "moveX", y: "moveY", normalize: true });
+
+    const sent = await client.call("input.send", {
+      events: [
+        { kind: "key", key: "d", code: "KeyD" },
+        { kind: "pointer", phase: "move", x: 120, y: 80 },
+        { kind: "pointer", phase: "down", x: 125, y: 90, button: 0 },
+        { kind: "wheel", x: 125, y: 90, dy: 3 },
+        { kind: "gamepad", gamepadId: 0, buttons: GamepadButton.A, axes: [0.5, 0, 0, 0, 0, 0] },
+        { kind: "touch", phase: "start", touchId: 7, x: 40, y: 60 },
+      ],
+    });
+    expect(sent.queued).toBe(6);
+
+    app.step(1 / 60);
+    const state = await client.call("input.state", {});
+    expect(state.pressedKeys).toEqual(["KeyD"]);
+    expect(state.actions.moveX).toBe(1);
+    expect(state.axes2d.move).toEqual([1, 0]);
+    expect(state.mouse.position).toEqual([125, 90]);
+    expect(state.mouse.buttons).toEqual([0]);
+    expect(state.mouse.wheel).toEqual([0, 3]);
+    expect(state.gamepads[0]?.buttons).toBe(GamepadButton.A);
+    expect(state.touches).toEqual([{ touchId: 7, x: 40, y: 60 }]);
+
+    await client.call("input.bind", { action: "moveX", clear: true });
+    expect((await client.call("input.bindings", {})).actions?.moveX).toBeUndefined();
+
+    await app.dispose();
+  });
 });

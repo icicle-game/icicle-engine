@@ -9,6 +9,7 @@ import {
 } from "./input-frame.ts";
 import { defineMethod, type MethodOf } from "./inspection.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
+import { IcicleError } from "./protocol-client.ts";
 import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { First } from "./schedule.ts";
 import { schema } from "./schema.ts";
@@ -94,6 +95,7 @@ export interface InputStateStore {
   connectedGamepads(): readonly GamepadSnapshot[];
   touches(): readonly TouchPoint[];
   pressedKeys(): readonly string[];
+  pressedMouseButtons(): readonly number[];
 
   // Semantic action queries
   actionValue(action: string): number;
@@ -366,6 +368,7 @@ export function createInputState(): InputStateStore {
     connectedGamepads: () => [...gamepads.values()].sort((a, b) => a.gamepadId - b.gamepadId),
     touches: () => [...activeTouches.values()].sort((a, b) => a.touchId - b.touchId),
     pressedKeys: () => [...keysDown].sort(),
+    pressedMouseButtons: () => [...mouseDown].sort((a, b) => a - b),
     actionValue: (action) => actionValues.get(action) ?? 0,
     isPressed: (action) => currPressed.has(action),
     justPressed: (action) => currPressed.has(action) && !prevPressed.has(action),
@@ -390,7 +393,14 @@ declare module "./protocol-client.ts" {
       readonly params: Record<string, never>;
       readonly result: {
         readonly pressedKeys: string[];
+        readonly mouse: {
+          readonly position: number[];
+          readonly delta: number[];
+          readonly wheel: number[];
+          readonly buttons: number[];
+        };
         readonly actions: Record<string, number>;
+        readonly axes2d: Record<string, number[]>;
         readonly gamepads: {
           readonly gamepadId: number;
           readonly buttons: number;
@@ -403,19 +413,27 @@ declare module "./protocol-client.ts" {
         }[];
       };
     };
+    "input.bindings": {
+      readonly params: Record<string, never>;
+      readonly result: ActionMapConfig;
+    };
     "input.bind": {
       readonly params: {
         readonly action: string;
-        readonly bindings: {
-          readonly kind: "key" | "mouseButton" | "gamepadButton" | "gamepadAxis";
-          readonly code?: Optional<string>;
-          readonly button?: Optional<number>;
-          readonly axis?: Optional<number>;
-          readonly gamepad?: Optional<number>;
-          readonly deadzone?: Optional<number>;
-          readonly scale?: Optional<number>;
-          readonly invert?: Optional<boolean>;
-        }[];
+        readonly bindings?: Optional<
+          {
+            readonly kind: "key" | "mouseButton" | "gamepadButton" | "gamepadAxis";
+            readonly code?: Optional<string>;
+            readonly button?: Optional<number>;
+            readonly axis?: Optional<number>;
+            readonly gamepad?: Optional<number>;
+            readonly deadzone?: Optional<number>;
+            readonly scale?: Optional<number>;
+            readonly invert?: Optional<boolean>;
+          }[]
+        >;
+        readonly axis2d?: Optional<Axis2dBinding>;
+        readonly clear?: Optional<boolean>;
       };
       readonly result: { readonly action: string; readonly count: number };
     };
@@ -433,15 +451,28 @@ const bindingSchema = schema.object({
   invert: schema.optional(schema.boolean()),
 });
 
+const axis2dSchema = schema.object({
+  x: schema.string(),
+  y: schema.string(),
+  normalize: schema.optional(schema.boolean()),
+});
+
 export const inputStateMethod: MethodOf<"input.state"> = defineMethod({
   id: "input.state",
   summary:
-    "Returns currently pressed keys, evaluated action values, connected gamepads, and touches.",
+    "Returns currently pressed keys, mouse/wheel state, evaluated actions and 2D axes, connected gamepads, and touches.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
     pressedKeys: schema.array(schema.string()),
+    mouse: schema.object({
+      position: schema.array(schema.number()),
+      delta: schema.array(schema.number()),
+      wheel: schema.array(schema.number()),
+      buttons: schema.array(schema.integer()),
+    }),
     actions: schema.record(schema.number()),
+    axes2d: schema.record(schema.array(schema.number())),
     gamepads: schema.array(
       schema.object({
         gamepadId: schema.number(),
@@ -461,14 +492,29 @@ export const inputStateMethod: MethodOf<"input.state"> = defineMethod({
     const state = app.world.resource(InputState);
     const actions = app.world.resource(InputActions);
     const values: Record<string, number> = {};
+    const axes2d: Record<string, [number, number]> = {};
     if (state && actions) {
       for (const name of actions.actionNames()) {
         values[name] = state.actionValue(name);
       }
+      for (const name of Object.keys(actions.toJSON().axes2d ?? {})) {
+        const [x, y] = state.axis2d(name);
+        axes2d[name] = [x, y];
+      }
     }
+    const pos = state ? state.mousePosition() : ([0, 0] as const);
+    const delta = state ? state.mouseDelta() : ([0, 0] as const);
+    const wheel = state ? state.wheelDelta() : ([0, 0] as const);
     return {
       pressedKeys: state ? [...state.pressedKeys()] : [],
+      mouse: {
+        position: [pos[0], pos[1]],
+        delta: [delta[0], delta[1]],
+        wheel: [wheel[0], wheel[1]],
+        buttons: state ? [...state.pressedMouseButtons()] : [],
+      },
       actions: values,
+      axes2d,
       gamepads: state
         ? state.connectedGamepads().map((g) => ({
             gamepadId: g.gamepadId,
@@ -481,13 +527,29 @@ export const inputStateMethod: MethodOf<"input.state"> = defineMethod({
   },
 });
 
+export const inputBindingsMethod: MethodOf<"input.bindings"> = defineMethod({
+  id: "input.bindings",
+  summary: "Returns all configured semantic input action bindings and 2D composite axes.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.raw<ActionMapConfig>({ type: "object" }),
+  handle(_params, app) {
+    const actions = app.world.resource(InputActions);
+    if (!actions) throw new IcicleError("icicle.bad_state", "InputPlugin has not started.");
+    return actions.toJSON();
+  },
+});
+
 export const inputBindMethod: MethodOf<"input.bind"> = defineMethod({
   id: "input.bind",
-  summary: "Replaces the bindings of a named semantic input action at runtime.",
+  summary:
+    "Replaces or clears the bindings of a named semantic input action or 2D composite axis at runtime.",
   effect: "write",
   params: schema.object({
     action: schema.string(),
-    bindings: schema.array(bindingSchema),
+    bindings: schema.optional(schema.array(bindingSchema)),
+    axis2d: schema.optional(axis2dSchema),
+    clear: schema.optional(schema.boolean()),
   }),
   result: schema.object({
     action: schema.string(),
@@ -495,8 +557,18 @@ export const inputBindMethod: MethodOf<"input.bind"> = defineMethod({
   }),
   handle(params, app) {
     const actions = app.world.resource(InputActions);
-    if (actions) actions.bind(params.action, params.bindings as readonly InputBinding[]);
-    return { action: params.action, count: params.bindings.length };
+    if (!actions) throw new IcicleError("icicle.bad_state", "InputPlugin has not started.");
+    if (params.clear) {
+      actions.clear(params.action);
+      return { action: params.action, count: 0 };
+    }
+    if (params.axis2d) {
+      actions.bindAxis2d(params.action, params.axis2d);
+      return { action: params.action, count: 1 };
+    }
+    const list = params.bindings ?? [];
+    actions.bind(params.action, list as readonly InputBinding[]);
+    return { action: params.action, count: list.length };
   },
 });
 
@@ -514,12 +586,19 @@ export const stepInput: PlacedSystem = defineSystem({
 
 /**
  * Registers `InputActions`, `InputState`, per-step input evaluation (`stepInput` in `First`
- * reading from `InputFrame`), and the `input.state` / `input.bind` Inspection Methods.
+ * reading from `InputFrame`), and the `input.state` / `input.bindings` / `input.bind` Inspection Methods.
  */
 export const InputPlugin: Plugin = definePlugin({
   name: "icicle.input",
   requires: [HostInputPlugin],
-  register: [InputActions, InputState, stepInput, inputStateMethod, inputBindMethod],
+  register: [
+    InputActions,
+    InputState,
+    stepInput,
+    inputStateMethod,
+    inputBindingsMethod,
+    inputBindMethod,
+  ],
   start({ world }) {
     world.insertResource(InputActions, createInputActions());
     world.insertResource(InputState, createInputState());
