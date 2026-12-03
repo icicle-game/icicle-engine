@@ -31,6 +31,8 @@ const FakeRender = definePlugin({
         name: schema.optional(schema.string()),
         path: schema.optional(schema.string()),
         view: schema.optional(schema.string()),
+        window: schema.optional(schema.string()),
+        messages: schema.optional(schema.boolean()),
         inline: schema.optional(schema.literal("preview")),
       }),
       result: schema.raw<object>({}),
@@ -40,7 +42,16 @@ const FakeRender = definePlugin({
         const path = params.path ?? `.icicle/out/${name}.png`;
         const data = new Uint8Array(16).fill(128);
         await app.host.writeImage?.(path, { width: 2, height: 2, data });
-        const shot = { name, frame, path, width: 2, height: 2, likelyBlank: true };
+        const shot = {
+          name,
+          frame,
+          path,
+          width: 2,
+          height: 2,
+          likelyBlank: true,
+          ...(params.window !== undefined && { window: params.window }),
+          ...(params.messages !== undefined && { messages: params.messages }),
+        };
         const preview = { width: 2, height: 2, base64: "cHJldmlldw==" };
         return params.inline === "preview" ? { ...shot, preview } : shot;
       },
@@ -55,12 +66,24 @@ const FakeRender = definePlugin({
         size: schema.optional(schema.integer()),
         path: schema.optional(schema.string()),
         inline: schema.optional(schema.literal("preview")),
+        file: schema.optional(schema.literal(false)),
       }),
       result: schema.raw<object>({}),
       async handle(params, app) {
-        const path = params.path ?? `.icicle/thumbnails/${params.ref.replace(":", "/")}.png`;
-        await app.host.writeImage?.(path, { width: 1, height: 1, data: new Uint8Array(4) });
-        const thumbnail = { ref: params.ref, generation: 1, path, width: 1, height: 1 };
+        const writeFile = params.file !== false;
+        const path = writeFile
+          ? (params.path ?? `.icicle/thumbnails/${params.ref.replace(":", "/")}.png`)
+          : undefined;
+        if (path !== undefined) {
+          await app.host.writeImage?.(path, { width: 1, height: 1, data: new Uint8Array(4) });
+        }
+        const thumbnail = {
+          ref: params.ref,
+          generation: 1,
+          ...(path !== undefined && { path }),
+          width: 1,
+          height: 1,
+        };
         const preview = { width: 1, height: 1, base64: "dGh1bWI=" };
         return params.inline === "preview" ? { ...thumbnail, preview } : thumbnail;
       },

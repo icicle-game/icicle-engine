@@ -20,6 +20,7 @@ function isLocal(req: IncomingMessage): boolean {
 export interface ListedApp {
   readonly appId: string;
   readonly instance: string;
+  readonly role?: Optional<"game" | "editor">;
 }
 
 export type RpcDispatchResult =

@@ -60,6 +60,8 @@ export interface RunScriptReport {
 export interface RunScriptOptions {
   /** Seconds each Step advances; 1/60 by default. */
   readonly dt?: Optional<number>;
+  /** Refuses write and control calls (and writeParams on read calls) with `icicle.forbidden`. */
+  readonly readOnly?: Optional<boolean>;
 }
 
 /** Callbacks around each Step driven by a ScriptRunner. */
@@ -95,7 +97,7 @@ export interface ScriptRunner {
 export function createScriptRunner(
   app: App,
   script: RunScript,
-  { dt = 1 / 60 }: RunScriptOptions = {},
+  { dt = 1 / 60, readOnly = false }: RunScriptOptions = {},
 ): ScriptRunner {
   const mismatch = runScriptSchema.check(script, "");
   if (mismatch) {
@@ -103,7 +105,7 @@ export function createScriptRunner(
     const message = `Invalid Run Script: ${where} ${mismatch.message}.`;
     throw new IcicleError("icicle.invalid_script", message, { path: mismatch.path });
   }
-  const send = serveInspection(app);
+  const send = serveInspection(app, { readOnly });
   const order = script.steps.map((step, index) => ({ ...step, index }));
   order.sort((a, b) => a.frame - b.frame);
   // Counts Steps itself: in Edit Mode Time stands still.

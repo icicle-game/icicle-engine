@@ -111,6 +111,8 @@ export interface RunOptions {
   readonly hashEvery?: number;
   /** Where to write the end Scene. */
   readonly save?: string;
+  /** Refuses write and control Run Script calls (and `save`) with `icicle.forbidden`. */
+  readonly readOnly?: Optional<boolean>;
   /** Receives each log record as one JSON line; stderr by default. */
   readonly log?: { write(line: string): unknown };
 }
@@ -478,6 +480,9 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     const { root = "." } = inputs;
     app = await startApp(inputs);
 
+    if (options.readOnly && options.save) {
+      throw new IcicleError("icicle.forbidden", "save is not allowed in readOnly mode.");
+    }
     const shotSteps = (options.shots ?? []).map(({ frame, name = `frame-${frame}` }) => ({
       frame,
       call: "render.screenshot",
@@ -487,7 +492,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       ...script,
       steps: Array.isArray(script.steps) ? [...script.steps, ...shotSteps] : script.steps,
     };
-    runner = createScriptRunner(app, combined, { dt });
+    runner = createScriptRunner(app, combined, { dt, readOnly: options.readOnly });
     const lastStep =
       combined.steps.length > 0 ? Math.max(...combined.steps.map((s) => s.frame)) : 0;
     const frames = Math.max(options.frames ?? (combined.steps.length > 0 ? lastStep : 1), lastStep);

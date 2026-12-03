@@ -41,6 +41,8 @@ export interface Serving {
 export interface InProcessServing extends Serving {
   /** Direct in-process JSON-RPC dispatch to `main`, without stdio or HTTP framing. */
   readonly send: Send;
+  /** Direct in-process JSON-RPC dispatch to any App id on the App Host. */
+  connect(appId: string): Send;
 }
 
 /**
@@ -50,20 +52,32 @@ export interface InProcessServing extends Serving {
  */
 export async function serveInProcess(options: ServeInProcessOptions): Promise<InProcessServing> {
   const appHost = await createAppHost({ ...options, paused: true });
-  const dispatch = appHost.connect("main", { readOnly: options.readOnly });
+  const connected = new Map<string, Send>();
   let closePromise: Optional<Promise<void>>;
   let markClosed!: () => void;
   const closed = new Promise<void>((resolve) => {
     markClosed = resolve;
   });
-  const send: Send = (message, signal) => {
-    if (closePromise !== undefined) {
-      return Promise.reject(new IcicleError("icicle.disconnected", "The served App is closed."));
+  const connect = (appId: string): Send => {
+    let dispatch = connected.get(appId);
+    if (!dispatch) {
+      const raw = appHost.connect(appId, { readOnly: options.readOnly });
+      dispatch = (message, signal) => {
+        if (closePromise !== undefined) {
+          return Promise.reject(
+            new IcicleError("icicle.disconnected", "The served App is closed."),
+          );
+        }
+        return raw(message, signal);
+      };
+      connected.set(appId, dispatch);
     }
-    return dispatch(message, signal);
+    return dispatch;
   };
+  const send = connect("main");
   return {
     send,
+    connect,
     closed,
     close() {
       closePromise ??= appHost.close().finally(markClosed);
@@ -163,7 +177,7 @@ export async function serveHttp(
 ): Promise<HttpServing> {
   const sends = new Map<string, Send>();
   const middleware = localInspectionMiddleware({
-    apps: () => appHost.apps().map(({ appId, instance }) => ({ appId, instance })),
+    apps: () => appHost.apps().map(({ appId, instance, role }) => ({ appId, instance, role })),
     async rpc(appId, body) {
       const appIds = appHost.apps().map((a) => a.appId);
       // Without an appId it is main's endpoint, whose Host Methods answer even while main is gone.

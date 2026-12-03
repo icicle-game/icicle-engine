@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseToml, projectText, tomlText } from "@icicle-engine/core";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { main, newProject } from "./cli.ts";
+import { parseEditor } from "./launch.ts";
 
 const game = fileURLToPath(new URL("./test/game-counter.ts", import.meta.url));
 
@@ -533,7 +534,7 @@ async function template(name: string): Promise<Record<string, Buffer>> {
   );
 }
 
-test("new copies the Project Template into the new Project's directory, byte for byte", async () => {
+test("new copies the Project Template into the new Project's directory and writes .icicle/tsconfig.json", async () => {
   const target = join(dir, "a");
   const { code, stdout } = await icicle("new", target, "--template", "2d");
   expect(code).toBe(0);
@@ -541,11 +542,19 @@ test("new copies the Project Template into the new Project's directory, byte for
     ok: true,
     dir: target,
     template: "2d",
-    next: "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.",
+    next: "Ready to run with icicle run, serve, or editor (.icicle/tsconfig.json written for IDE typing).",
   });
   const copied = await tree(target);
   expect(Object.keys(copied)).toContain("project.icicle");
-  expect(copied).toEqual(await template("2d"));
+  expect(Object.keys(copied)).toContain(".icicle/tsconfig.json");
+  const { ".icicle/tsconfig.json": generatedTsconfig, ...rest } = copied;
+  expect(JSON.parse(generatedTsconfig?.toString("utf8") ?? "")).toMatchObject({
+    compilerOptions: {
+      noEmit: true,
+      paths: expect.objectContaining({ "@icicle-engine/core": expect.any(Array) }),
+    },
+  });
+  expect(rest).toEqual(await template("2d"));
 });
 
 test("a Project made by new runs in a plain CLI process outside the engine's workspace, on parallel Task Pool Workers too", {
@@ -613,7 +622,9 @@ test("new copies the 3D Project Template when none is named, into a directory th
   const { code, stdout } = await icicle("new", dir);
   expect(code).toBe(0);
   expect(JSON.parse(stdout)).toMatchObject({ ok: true, template: "3d" });
-  expect(await tree(dir)).toEqual(await template("3d"));
+  const { ".icicle/tsconfig.json": generatedTsconfig, ...rest } = await tree(dir);
+  expect(generatedTsconfig).toBeDefined();
+  expect(rest).toEqual(await template("3d"));
 });
 
 test("new refuses a directory that is not empty and leaves it as it was", async () => {
@@ -664,7 +675,9 @@ test("new leaves behind what the Editor or a release build left in a template", 
   await writeFile(join(from, "t", "project.icicle"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
   expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
-  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.icicle"]);
+  const files = await tree(join(dir, "a"));
+  expect(Object.keys(files).sort()).toEqual([".icicle/tsconfig.json", "project.icicle"]);
+  expect(files[".icicle/tsconfig.json"]?.toString("utf8")).not.toBe("left");
 });
 
 test("new copies a template even when the templates directory itself sits under node_modules", async () => {
@@ -674,7 +687,19 @@ test("new copies a template even when the templates directory itself sits under 
   await writeFile(join(from, "t", "project.icicle"), "format");
   const io = { stdout: { write: () => true }, stderr: { write: () => true } };
   expect(await newProject([join(dir, "a"), "--template", "t"], io, from, ["t"])).toBe(0);
-  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.icicle"]);
+  const files = await tree(join(dir, "a"));
+  expect(Object.keys(files).sort()).toEqual([".icicle/tsconfig.json", "project.icicle"]);
+  expect(files[".icicle/tsconfig.json"]?.toString("utf8")).not.toBe("left");
+});
+
+test("parseEditor enables a local ephemeral HTTP endpoint by default in windowed mode, and --no-http disables it", async () => {
+  expect((await parseEditor([])).http).toEqual({ port: 0 });
+  expect((await parseEditor(["--no-http"])).http).toBeUndefined();
+  expect((await parseEditor(["--headless"])).http).toBeUndefined();
+  expect((await parseEditor(["--serve"])).http).toEqual({ port: 15710 });
+  await expect(parseEditor(["--http", "127.0.0.1:0", "--no-http"])).rejects.toThrow(
+    "Pick one of --http and --no-http.",
+  );
 });
 
 test("an unknown command's hint names every command, new included", async () => {

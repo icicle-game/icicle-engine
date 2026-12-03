@@ -75,11 +75,12 @@ async function startBin(args: string[]): Promise<Client> {
 }
 
 test.each(["2026-07-28", "legacy"] as const)(
-  "on the %s protocol, tools/list has exactly the five meta-tools with expected schemas",
+  "on the %s protocol, tools/list has exactly the six meta-tools with expected schemas",
   async (era) => {
     const mcp = await connectProject({ era });
     const { tools } = await mcp.listTools();
     expect(tools.map((t) => [t.name, t.annotations])).toEqual([
+      ["icicle_apps", { readOnlyHint: true, destructiveHint: false }],
       ["icicle_discover", { readOnlyHint: true, destructiveHint: false }],
       ["icicle_call", { readOnlyHint: false, destructiveHint: true }],
       ["icicle_screenshot", { readOnlyHint: true, destructiveHint: false }],
@@ -88,10 +89,18 @@ test.each(["2026-07-28", "legacy"] as const)(
     ]);
     const schemas = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema]));
     expect(schemas).toMatchObject({
-      icicle_discover: { type: "object", properties: { method: { type: "string" } } },
+      icicle_apps: { type: "object", properties: {} },
+      icicle_discover: {
+        type: "object",
+        properties: { method: { type: "string" }, appId: { type: "string" } },
+      },
       icicle_call: {
         type: "object",
-        properties: { method: { type: "string" }, params: { type: "object" } },
+        properties: {
+          method: { type: "string" },
+          params: { type: "object" },
+          appId: { type: "string" },
+        },
         required: ["method"],
       },
       icicle_screenshot: {
@@ -99,6 +108,9 @@ test.each(["2026-07-28", "legacy"] as const)(
         properties: {
           name: { type: "string" },
           view: { type: "string" },
+          window: { type: "string" },
+          messages: { type: "boolean" },
+          appId: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -107,6 +119,8 @@ test.each(["2026-07-28", "legacy"] as const)(
         properties: {
           ref: { type: "string" },
           size: { type: "integer" },
+          file: { const: false },
+          appId: { type: "string" },
         },
         required: ["ref"],
         additionalProperties: false,
@@ -117,6 +131,9 @@ test.each(["2026-07-28", "legacy"] as const)(
           script: { type: ["object", "string"] },
           frames: { type: "integer" },
           seed: { type: "integer" },
+          dt: { type: "number" },
+          scene: { type: "string" },
+          mode: { type: "string", enum: ["edit", "play"] },
         },
         required: ["script"],
       },
@@ -129,6 +146,7 @@ test("without a Project, tools/list omits icicle_run", async () => {
     JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(msg).id, result: { methods: [] } });
   const mcp = await connectInMemory(send);
   expect((await mcp.listTools()).tools.map((t) => t.name)).toEqual([
+    "icicle_apps",
     "icicle_discover",
     "icicle_call",
     "icicle_screenshot",
@@ -265,6 +283,7 @@ test("readOnly rejects write and control methods before reaching the App, in cal
   });
   const { tools } = await mcp.listTools();
   expect(tools.map((t) => [t.name, t.annotations?.readOnlyHint])).toEqual([
+    ["icicle_apps", true],
     ["icicle_discover", true],
     ["icicle_call", true],
     ["icicle_screenshot", true],
@@ -410,4 +429,106 @@ test("bin.ts stdio smoke: --url auto --read-only connects via the Project's Endp
   const refused = await call("app.step");
   expect(refused.isError).toBe(true);
   expect(textOf(refused)).toMatchObject({ kind: "icicle.forbidden" });
+});
+
+test("icicle_apps lists Apps, appId routes across Apps, screenshot/thumbnail/run forward extended options, and readOnly cannot be bypassed via editor endpoint", async () => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const handle = await serveMcp({ project, transport: serverTransport });
+  onTestFinished(() => handle.close());
+  const mcp = new Client(
+    { name: "test", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  clients.push(mcp);
+  await mcp.connect(clientTransport);
+
+  // icicle_apps lists main; host.create_app adds a second App ("play") reachable via appId.
+  expect(textOf(await mcp.callTool({ name: "icicle_apps", arguments: {} }))).toMatchObject([
+    { appId: "main", role: "game" },
+  ]);
+  await mcp.callTool({
+    name: "icicle_call",
+    arguments: { method: "host.create_app", params: { appId: "play", mode: "play", paused: true } },
+  });
+  expect(
+    textOf(await mcp.callTool({ name: "icicle_apps", arguments: {} })).map(
+      (a: { appId: string }) => a.appId,
+    ),
+  ).toEqual(["main", "play"]);
+
+  // Spawn an entity ONLY on "play" via appId routing; "main" stays empty.
+  await mcp.callTool({
+    name: "icicle_call",
+    arguments: {
+      appId: "play",
+      method: "world.spawn_entity",
+      params: { sceneId: "only-in-play", components: { "game.Counter": { n: 42 } } },
+    },
+  });
+  const playQuery = textOf(
+    await mcp.callTool({
+      name: "icicle_call",
+      arguments: { appId: "play", method: "world.query", params: { with: ["game.Counter"] } },
+    }),
+  );
+  const mainQuery = textOf(
+    await mcp.callTool({
+      name: "icicle_call",
+      arguments: { appId: "main", method: "world.query", params: { with: ["game.Counter"] } },
+    }),
+  );
+  expect(playQuery.total).toBe(1);
+  expect(mainQuery.total).toBe(0);
+
+  // icicle_screenshot forwards window and messages.
+  const shot = await mcp.callTool({
+    name: "icicle_screenshot",
+    arguments: { name: "win-shot", window: "main", messages: false },
+  });
+  expect(shot.isError).toBeFalsy();
+  expect(shot.structuredContent).toMatchObject({ window: "main", messages: false });
+
+  // icicle_thumbnail with file: false returns image + text with NO resource_link and does not crash.
+  const thumb = await mcp.callTool({
+    name: "icicle_thumbnail",
+    arguments: { ref: "game.text:a.txt", file: false },
+  });
+  expect(thumb.isError).toBeFalsy();
+  expect((thumb.content as { type: string }[]).map((c) => c.type)).toEqual(["image", "text"]);
+  expect(thumb.structuredContent).not.toHaveProperty("path");
+
+  // icicle_run forwards dt, scene, and mode.
+  const ran = await mcp.callTool({
+    name: "icicle_run",
+    arguments: {
+      script: { format: "icicle.run@1", steps: [{ frame: 0, call: "app.info" }] },
+      dt: 0.05,
+      scene: "probe.scene",
+      mode: "edit",
+    },
+  });
+  expect(ran.isError).toBeFalsy();
+  expect(ran.structuredContent).toMatchObject({ ok: true, dt: 0.05 });
+
+  // Native readOnly in icicle_run blocks writes even when the remote endpoint only advertises editor methods!
+  const editorOnlySend: Send = async (msg) => {
+    const req = JSON.parse(msg);
+    const result =
+      req.method === "rpc.discover"
+        ? { methods: [{ name: "editor.state", "x-icicle-effect": "read" }] }
+        : {};
+    return JSON.stringify({ jsonrpc: "2.0", id: req.id, result });
+  };
+  const roMcp = await connectInMemory(editorOnlySend, { project, root: project, readOnly: true });
+  const bypass = await roMcp.callTool({
+    name: "icicle_run",
+    arguments: {
+      script: {
+        format: "icicle.run@1",
+        steps: [{ frame: 0, call: "world.spawn_entity", params: { components: {} } }],
+      },
+    },
+  });
+  expect(bypass.isError).toBe(true);
+  expect(textOf(bypass)).toMatchObject({ kind: "icicle.forbidden" });
 });

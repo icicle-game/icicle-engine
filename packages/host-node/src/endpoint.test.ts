@@ -204,3 +204,31 @@ test("connectHttp with pin fails with icicle.disconnected when no App is open, a
   instances.set("edit", "second");
   expect(await client.call("app.info")).toEqual({ appId: "edit", instance: "second" });
 });
+
+test("connectHttp with pin prefers non-editor Game Apps over role:editor Apps", async () => {
+  const url = await startServer(async (req, res) => {
+    const path = req.url ?? "";
+    if (path === "/__icicle/apps") {
+      res.end(
+        JSON.stringify([
+          { appId: "main", instance: "i-main", role: "game" },
+          { appId: "editor", instance: "i-editor", role: "editor" },
+        ]),
+      );
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const appId = /^\/__icicle\/rpc(?:\/(.+))?$/.exec(path)?.[1] ?? "main";
+    const msg = JSON.parse(body);
+    const answer = ({ id }: { id: unknown }) => ({
+      jsonrpc: "2.0",
+      id,
+      result: { appId, instance: `i-${appId}` },
+    });
+    res.end(JSON.stringify(Array.isArray(msg) ? msg.map(answer) : answer(msg)));
+  });
+
+  const client = createInspectionClient(connectHttp(url, { pin: true }));
+  expect(await client.call("app.info")).toEqual({ appId: "main", instance: "i-main" });
+});

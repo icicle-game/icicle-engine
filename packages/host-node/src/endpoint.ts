@@ -82,9 +82,10 @@ export function connectHttp(url: string, options: ConnectHttpOptions = {}): Send
     const apps = (await response.json().catch((e: Error) => {
       throw lost(listing, e);
     })) as unknown;
-    const appId = Array.isArray(apps)
-      ? (apps.at(-1) as Optional<{ readonly appId?: Optional<string> }>)?.appId
-      : undefined;
+    type Entry = { readonly appId?: Optional<string>; readonly role?: Optional<string> };
+    const list = Array.isArray(apps) ? (apps as readonly Entry[]) : [];
+    const games = list.filter((a) => a.role !== "editor");
+    const appId = (games.length > 0 ? games : list).at(-1)?.appId;
     if (appId === undefined) {
       throw new IcicleError("icicle.disconnected", `No App is open at ${resolved}.`, {
         hint: disconnectHint,

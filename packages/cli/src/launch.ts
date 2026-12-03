@@ -193,9 +193,15 @@ const headlessEditorFlags: typeof startFlags &
     help: "Serves the Editor over HTTP without a window, so it takes no window flags",
   },
 };
-export const editorFlags: typeof headlessEditorFlags & typeof windowFlags = {
+export const editorFlags: typeof headlessEditorFlags &
+  typeof windowFlags &
+  Record<"no-http", BooleanFlag> = {
   ...headlessEditorFlags,
   ...windowFlags,
+  "no-http": {
+    type: "boolean",
+    help: "Disables the local HTTP inspection endpoint in windowed mode",
+  },
 };
 
 /** The Editor's appearance for one session, as the flags give it. */
@@ -262,11 +268,19 @@ export async function parseEditor(args: readonly string[]): Promise<
     options: serve ? (headlessEditorFlags as typeof editorFlags) : editorFlags,
   });
   const { http, readOnly } = parseHttpFlags(values);
+  const window = serve ? undefined : parseWindowFlags(values);
+  const noHttp = !serve && Boolean((values as { "no-http"?: boolean })["no-http"]);
+  if (noHttp && http !== undefined) throw usageError("Pick one of --http and --no-http.");
+  const defaultHttp = serve
+    ? { port: 15710 }
+    : noHttp || window?.headless
+      ? undefined
+      : { port: 0 };
   return {
     app: { mode: "edit", ...parseAppInputs(values, projectDir(positionals)) },
-    http: http ?? (serve ? { port: 15710 } : undefined),
+    http: http ?? defaultHttp,
     readOnly,
     studio: await studioOf(values),
-    window: serve ? undefined : parseWindowFlags(values),
+    window,
   };
 }

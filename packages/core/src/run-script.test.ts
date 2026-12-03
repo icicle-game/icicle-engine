@@ -494,3 +494,32 @@ test("two ScriptRunners drive two Apps in lockstep to pinpoint the first divergi
   expect(runnerA.report().steps).toHaveLength(2);
   expect(runnerB.report().steps).toHaveLength(2);
 });
+
+test("createScriptRunner with readOnly refuses write and control calls with icicle.forbidden without mutating the World", async () => {
+  const Counter = defineComponent("game.RoCounter", { n: u32 });
+  const app = createApp({
+    plugins: [InspectionPlugin, definePlugin({ name: "game", register: [Counter] })],
+  });
+  await app.start();
+  const e = app.world.spawn([Counter, { n: 1 }]);
+  const runner = createScriptRunner(
+    app,
+    {
+      format: "icicle.run@1",
+      steps: [
+        {
+          frame: 0,
+          call: "world.mutate_components",
+          params: { entity: e, components: { "game.RoCounter": { n: 99 } } },
+        },
+        { frame: 0, call: "world.get_components", params: { entity: e } },
+      ],
+    },
+    { readOnly: true },
+  );
+  const report = await runner.runTo(0);
+  expect(report.ok).toBe(false);
+  expect(report.steps[0]?.error?.kind).toBe("icicle.forbidden");
+  expect(report.steps[1]?.error).toBeUndefined();
+  expect(app.world.get(e, Counter)?.n).toBe(1);
+});

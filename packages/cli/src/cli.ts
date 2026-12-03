@@ -553,7 +553,9 @@ export async function newProject(
     const choices = near.length > 0 ? near : copied.available;
     throw usageError(`Unknown template "${template}"; use ${orList(choices)}.`);
   }
-  const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
+  await writeProjectTsconfig(copied.dir);
+  const next =
+    "Ready to run with icicle run, serve, or editor (.icicle/tsconfig.json written for IDE typing).";
   io.stdout.write(`${JSON.stringify({ ok: true, dir: copied.dir, template, next })}\n`);
   return 0;
 }
