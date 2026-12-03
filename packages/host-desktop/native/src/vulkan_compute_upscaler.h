@@ -8,31 +8,30 @@
 
 namespace icicle::desktop {
 
-/**
- * Self-contained native Vulkan 1.1+ Compute temporal upscaler executing an embedded
- * SPIR-V 1.3 compute shader directly on the host's hardware Vulkan GPU.
- */
+// Zero-copy Vulkan Compute temporal upscaler operating directly on wgpu-native's shared VkDevice,
+// VkQueue, and VkImageView handles without CPU readback, staging buffers, or per-frame stalls.
 class VulkanComputeUpscaler {
  public:
+  static std::unique_ptr<VulkanComputeUpscaler> create(
+      const NativeVulkanDeviceHandles& handles,
+      uint32_t renderWidth,
+      uint32_t renderHeight,
+      uint32_t displayWidth,
+      uint32_t displayHeight,
+      std::string& errorOut);
+
   ~VulkanComputeUpscaler();
 
   VulkanComputeUpscaler(const VulkanComputeUpscaler&) = delete;
   VulkanComputeUpscaler& operator=(const VulkanComputeUpscaler&) = delete;
 
-  static std::unique_ptr<VulkanComputeUpscaler> create(
-      uint32_t renderWidth, uint32_t renderHeight, uint32_t displayWidth, uint32_t displayHeight,
-      std::string& errorOut);
-
   bool evaluate(const UpscalerEvaluateParams& params, std::string& errorOut);
-  const std::string& deviceName() const { return deviceName_; }
-  uint64_t dispatchCount() const { return dispatchCount_; }
+  const std::string& deviceName() const;
 
  private:
   struct Impl;
-  VulkanComputeUpscaler();
+  explicit VulkanComputeUpscaler(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
-  std::string deviceName_;
-  uint64_t dispatchCount_ = 0;
 };
 
 }  // namespace icicle::desktop

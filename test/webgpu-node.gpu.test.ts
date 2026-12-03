@@ -1,4 +1,10 @@
-import type { NativeGpu } from "@icicle-engine/host-node";
+import type {
+  NativeGpu,
+  NativeGpuCommandEncoder,
+  NativeGpuDevice,
+  NativeGpuTexture,
+  NativeGpuTextureView,
+} from "@icicle-engine/host-node";
 import { describe, expect, test } from "vitest";
 
 const gpu = navigator.gpu as NativeGpu;
@@ -124,5 +130,60 @@ describe("webgpu-node bindings", () => {
     } finally {
       device.destroy();
     }
+  });
+
+  test("exposes native Vulkan device, texture, view handles and layout transitions", async () => {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("expected a WebGPU adapter");
+    const device = (await adapter.requestDevice()) as NativeGpuDevice;
+    const isHexHandle = (h: string) => /^0x[0-9a-f]+$/i.test(h) && BigInt(h) !== 0n;
+    try {
+      const handles = device.getNativeVulkanHandles();
+      expect(handles).not.toBeNull();
+      if (!handles) throw new Error("expected Vulkan handles");
+      expect(isHexHandle(handles.instance)).toBe(true);
+      expect(isHexHandle(handles.physicalDevice)).toBe(true);
+      expect(isHexHandle(handles.device)).toBe(true);
+      expect(isHexHandle(handles.queue)).toBe(true);
+      expect(Number.isInteger(handles.queueFamilyIndex)).toBe(true);
+      expect(handles.queueFamilyIndex).toBeGreaterThanOrEqual(0);
+      expect(isHexHandle(handles.getInstanceProcAddr)).toBe(true);
+      expect(isHexHandle(handles.getDeviceProcAddr)).toBe(true);
+
+      const src = device.createTexture({
+        size: [8, 8],
+        format: "rgba16float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      }) as NativeGpuTexture;
+      const dst = device.createTexture({
+        size: [8, 8],
+        format: "rgba16float",
+        usage:
+          GPUTextureUsage.STORAGE_BINDING |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      }) as NativeGpuTexture;
+      const srcView = src.createView() as NativeGpuTextureView;
+      const dstView = dst.createView() as NativeGpuTextureView;
+      expect(isHexHandle(src.getNativeVulkanImage())).toBe(true);
+      expect(isHexHandle(dst.getNativeVulkanImage())).toBe(true);
+      expect(isHexHandle(srcView.getNativeVulkanImageView())).toBe(true);
+      expect(isHexHandle(dstView.getNativeVulkanImageView())).toBe(true);
+      expect(src.getNativeVulkanImage()).not.toBe(dst.getNativeVulkanImage());
+
+      device.pushErrorScope("validation");
+      const enc = device.createCommandEncoder() as NativeGpuCommandEncoder;
+      enc.transitionTextures([src], [dst]);
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      expect(await device.popErrorScope()).toBeNull();
+
+      src.destroy();
+      dst.destroy();
+      expect(src.getNativeVulkanImage()).toBe("");
+    } finally {
+      device.destroy();
+    }
+    expect(device.getNativeVulkanHandles()).toBeNull();
   });
 });

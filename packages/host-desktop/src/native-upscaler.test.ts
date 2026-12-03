@@ -313,4 +313,148 @@ describe("desktop native upscaler adapter", () => {
       expect(liveXess.reason).toContain("libxess.dll");
     }
   });
+
+  test("forwards shared Vulkan handles and transitions textures without copyTextureToBuffer or writeTexture", () => {
+    const createdConfigs: unknown[] = [];
+    const evaluated: NativeUpscalerEvaluateParams[] = [];
+    const transitions: Array<{ reads: unknown[]; writes: unknown[] }> = [];
+    let writeTextureCalls = 0;
+    let copyTextureToBufferCalls = 0;
+
+    const addon = fakeAddon({
+      probeUpscalers: () => ({
+        platform: "linux",
+        preferredNative: "fsr3",
+        backends: [
+          {
+            kind: "fsr3",
+            displayName: "AMD FSR 3.1 (Vulkan Compute)",
+            available: true,
+            reason: "Ready",
+            libraryName: "builtin-vulkan-compute",
+            libraryPath: "vulkan-compute-spirv",
+            hardwareMatch: true,
+            jitterSign: 1,
+            mipBiasOffset: -1,
+            mvScaleMode: "pixels",
+            temporal: true,
+            supportsDynamicResolution: true,
+            supportsReactiveMask: true,
+            supportsExposureTexture: false,
+            supportsAutoExposure: false,
+            supportsSharpness: true,
+            preservesAlpha: false,
+            requiresCameraParams: true,
+            hardwareDetails: "Mock GPU",
+          },
+        ],
+      }),
+      createUpscalerContext: (cfg) => {
+        createdConfigs.push(cfg);
+        return 7;
+      },
+      evaluateUpscaler: (_id, params) => {
+        evaluated.push(params);
+        return { ok: true, executed: true, reason: "Vulkan Compute zero-copy dispatched" };
+      },
+      destroyUpscalerContext: () => true,
+    });
+
+    const vkHandles = {
+      instance: "0x1001",
+      physicalDevice: "0x1002",
+      device: "0x1003",
+      queue: "0x1004",
+      queueFamilyIndex: 0,
+      getInstanceProcAddr: "0x1005",
+      getDeviceProcAddr: "0x1006",
+    };
+
+    const makeMockTex = (img: string, view: string, format: GPUTextureFormat) =>
+      ({
+        format,
+        usage: 0,
+        getNativeVulkanImage: () => img,
+        createView: () => ({ getNativeVulkanImageView: () => view }),
+      }) as unknown as GPUTexture;
+
+    const mockDevice = {
+      getNativeVulkanHandles: () => vkHandles,
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ end() {} }),
+        transitionTextures: (reads: unknown[], writes: unknown[]) => {
+          transitions.push({ reads, writes });
+        },
+        copyTextureToBuffer: () => {
+          copyTextureToBufferCalls += 1;
+        },
+        finish: () => ({}),
+      }),
+      queue: {
+        submit: () => {},
+        writeTexture: () => {
+          writeTextureCalls += 1;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const upscaler = createDesktopNativeUpscaler({ preference: "fsr3", addon });
+    const ctx = upscaler.createContext(mockDevice, {
+      renderSize: [64, 36],
+      displaySize: [128, 72],
+      colorFormat: "rgba16float",
+      depthFormat: "depth32float",
+      motionFormat: "rg16float",
+      quality: "performance",
+      hdr: true,
+      depthInverted: true,
+    });
+
+    const color = makeMockTex("0x2001", "0x3001", "rgba16float");
+    const depth = makeMockTex("0x2002", "0x3002", "depth32float");
+    const motion = makeMockTex("0x2003", "0x3003", "rg16float");
+    const reactive = makeMockTex("0x2004", "0x3004", "r8unorm");
+    const output = makeMockTex("0x2005", "0x3005", "rgba16float");
+
+    const ok = ctx.evaluate({
+      color,
+      depth,
+      motionVectors: motion,
+      reactiveMask: reactive,
+      output,
+      renderSize: [64, 36],
+      displaySize: [128, 72],
+      jitterPx: [0.25, -0.25],
+      motionVectorScale: [1, 1],
+      deltaTimeMs: 16.67,
+      preExposure: 1,
+      exposureScale: 1,
+      resetHistory: true,
+      cameraNear: 0.1,
+      cameraFar: 1000,
+      cameraFovY: Math.PI / 4,
+      sharpness: 0.2,
+    });
+    expect(ok).toBe(true);
+    expect(createdConfigs).toHaveLength(1);
+    expect((createdConfigs[0] as { vulkan?: unknown }).vulkan).toEqual(vkHandles);
+    expect(transitions).toHaveLength(1);
+    expect(transitions[0]?.reads).toEqual([color, depth, motion, reactive]);
+    expect(transitions[0]?.writes).toEqual([output]);
+    expect(evaluated[0]?.vulkan).toEqual({
+      colorImage: "0x2001",
+      colorView: "0x3001",
+      depthImage: "0x2002",
+      depthView: "0x3002",
+      motionImage: "0x2003",
+      motionView: "0x3003",
+      reactiveImage: "0x2004",
+      reactiveView: "0x3004",
+      outputImage: "0x2005",
+      outputView: "0x3005",
+    });
+    expect(writeTextureCalls).toBe(0);
+    expect(copyTextureToBufferCalls).toBe(0);
+    ctx.destroy();
+  });
 });

@@ -22,7 +22,7 @@ export type GraphResource = GraphTexture | GraphBuffer;
 // biome-ignore lint/suspicious/noEmptyInterface: filled in by declaration merging
 export interface PublishedResources {}
 
-export type TextureUsage = "sampled" | "storage" | "copy-src" | "copy-dst";
+export type TextureUsage = "sampled" | "storage" | "copy-src" | "copy-dst" | "attachment";
 export type BufferUsage =
   | "uniform"
   | "storage"

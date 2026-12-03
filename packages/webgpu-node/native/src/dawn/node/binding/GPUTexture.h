@@ -59,6 +59,7 @@ class GPUTexture final : public interop::GPUTexture {
         Napi::Env,
         interop::GPUTextureViewDescriptor descriptor) override;
     void destroy(Napi::Env) override;
+    std::string getNativeVulkanImage(Napi::Env) override;
     interop::GPUIntegerCoordinateOut getWidth(Napi::Env) override;
     interop::GPUIntegerCoordinateOut getHeight(Napi::Env) override;
     interop::GPUIntegerCoordinateOut getDepthOrArrayLayers(Napi::Env) override;

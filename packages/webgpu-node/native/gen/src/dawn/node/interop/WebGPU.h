@@ -358,6 +358,7 @@ public:
   }
   virtual ~GPUTextureView();
   GPUTextureView();
+  virtual std::string getNativeVulkanImageView(Napi::Env) = 0;
   virtual std::string getLabel(Napi::Env) = 0;
   virtual void setLabel(Napi::Env, std::string value) = 0;
 };
@@ -601,6 +602,7 @@ public:
   GPUTexture();
   virtual Interface<GPUTextureView> createView(Napi::Env, GPUTextureViewDescriptor descriptor) = 0;
   virtual void destroy(Napi::Env) = 0;
+  virtual std::string getNativeVulkanImage(Napi::Env) = 0;
   virtual GPUIntegerCoordinateOut getWidth(Napi::Env) = 0;
   virtual GPUIntegerCoordinateOut getHeight(Napi::Env) = 0;
   virtual GPUIntegerCoordinateOut getDepthOrArrayLayers(Napi::Env) = 0;
@@ -2488,6 +2490,7 @@ public:
   virtual void pushDebugGroup(Napi::Env, std::string groupLabel) = 0;
   virtual void popDebugGroup(Napi::Env) = 0;
   virtual void insertDebugMarker(Napi::Env, std::string markerLabel) = 0;
+  virtual void transitionTextures(Napi::Env, std::vector<Interface<GPUTexture>> readTextures, std::vector<Interface<GPUTexture>> writeTextures) = 0;
   virtual std::string getLabel(Napi::Env) = 0;
   virtual void setLabel(Napi::Env, std::string value) = 0;
 };
@@ -2674,6 +2677,27 @@ using EventListenerCallback = Napi::Function;
 
 using EventHandler = std::optional<EventListenerCallback>;
 
+// dictionary GPUNativeVulkanHandles
+class GPUNativeVulkanHandles {
+public:
+  std::string instance;
+  std::string physicalDevice;
+  std::string device;
+  std::string queue;
+  uint32_t queueFamilyIndex;
+  std::string getInstanceProcAddr;
+  std::string getDeviceProcAddr;
+};
+
+template<>
+class Converter<GPUNativeVulkanHandles> {
+public:
+  static Result FromJS(Napi::Env, Napi::Value, GPUNativeVulkanHandles&);
+  static Napi::Value ToJS(Napi::Env, GPUNativeVulkanHandles);
+};
+
+std::ostream& operator<<(std::ostream& o, const GPUNativeVulkanHandles& dict);
+
 // interface GPUDevice
 class GPUDevice : public virtual EventTarget {
 public:
@@ -2704,6 +2728,7 @@ public:
   virtual Interface<GPUQuerySet> createQuerySet(Napi::Env, GPUQuerySetDescriptor descriptor) = 0;
   virtual void pushErrorScope(Napi::Env, GPUErrorFilter filter) = 0;
   virtual Promise<std::optional<Interface<GPUError>>> popErrorScope(Napi::Env) = 0;
+  virtual std::optional<GPUNativeVulkanHandles> getNativeVulkanHandles(Napi::Env) = 0;
   virtual Interface<GPUSupportedFeatures> getFeatures(Napi::Env) = 0;
   virtual Interface<GPUSupportedLimits> getLimits(Napi::Env) = 0;
   virtual Interface<GPUAdapterInfo> getAdapterInfo(Napi::Env) = 0;

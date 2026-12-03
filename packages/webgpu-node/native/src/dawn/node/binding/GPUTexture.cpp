@@ -26,6 +26,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "src/dawn/node/binding/GPUTexture.h"
+#include "src/dawn/node/binding/NativeVulkanInterop.h"
 
 #include <utility>
 
@@ -93,6 +94,13 @@ interop::Interface<interop::GPUTextureView> GPUTexture::createView(
     }
 
     return interop::GPUTextureView::Create<GPUTextureView>(env, desc, texture_->CreateView(&desc));
+}
+
+std::string GPUTexture::getNativeVulkanImage(Napi::Env) {
+    if (!texture_ || !*texture_) {
+        return "";
+    }
+    return FormatHexHandle(wgpuTextureGetNativeVulkanImage(texture_->Get()));
 }
 
 void GPUTexture::destroy(Napi::Env) {

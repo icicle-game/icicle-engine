@@ -26,6 +26,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "src/dawn/node/binding/GPUCommandEncoder.h"
+#include "src/dawn/node/binding/GPUTexture.h"
+#include "src/dawn/node/binding/NativeVulkanInterop.h"
 
 #include <utility>
 
@@ -194,6 +196,37 @@ void GPUCommandEncoder::pushDebugGroup(Napi::Env, std::string groupLabel) {
 
 void GPUCommandEncoder::popDebugGroup(Napi::Env) {
     enc_.PopDebugGroup();
+}
+
+void GPUCommandEncoder::transitionTextures(
+    Napi::Env,
+    std::vector<interop::Interface<interop::GPUTexture>> readTextures,
+    std::vector<interop::Interface<interop::GPUTexture>> writeTextures) {
+    if (!enc_) {
+        return;
+    }
+    std::vector<WGPUTexture> reads;
+    reads.reserve(readTextures.size());
+    for (auto& t : readTextures) {
+        if (auto* tex = t.As<GPUTexture>()) {
+            const wgpu::Texture& raw = *tex;
+            if (raw) {
+                reads.push_back(raw.Get());
+            }
+        }
+    }
+    std::vector<WGPUTexture> writes;
+    writes.reserve(writeTextures.size());
+    for (auto& t : writeTextures) {
+        if (auto* tex = t.As<GPUTexture>()) {
+            const wgpu::Texture& raw = *tex;
+            if (raw) {
+                writes.push_back(raw.Get());
+            }
+        }
+    }
+    wgpuCommandEncoderTransitionTextures(
+        enc_.Get(), reads.size(), reads.data(), writes.size(), writes.data());
 }
 
 void GPUCommandEncoder::insertDebugMarker(Napi::Env, std::string markerLabel) {

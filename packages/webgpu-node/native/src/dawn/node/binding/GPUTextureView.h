@@ -48,6 +48,7 @@ class GPUTextureView final : public interop::GPUTextureView {
     inline operator const wgpu::TextureView&() const { return view_; }
 
     // interop::GPUTextureView interface compliance
+    std::string getNativeVulkanImageView(Napi::Env) override;
     std::string getLabel(Napi::Env) override;
     void setLabel(Napi::Env, std::string value) override;
 

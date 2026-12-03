@@ -1,5 +1,14 @@
 import { IcicleError } from "@icicle-engine/core";
-import { loadWebGpu, type NativeCanvasContext, type NativeGpu } from "@icicle-engine/webgpu-node";
+import {
+  loadWebGpu,
+  type NativeCanvasContext,
+  type NativeGpu,
+  type NativeGpuCommandEncoder,
+  type NativeGpuDevice,
+  type NativeGpuTexture,
+  type NativeGpuTextureView,
+  type NativeVulkanHandles,
+} from "@icicle-engine/webgpu-node";
 
 export interface NodeGpuOptions {
   /** `software` is lavapipe, so every machine rasterizes the same pixels; `hardware` picks the physical GPU. */
@@ -32,4 +41,12 @@ export function createNodeGpu({ adapter }: NodeGpuOptions): NativeGpu {
   return gpu;
 }
 
-export type { NativeCanvasContext, NativeGpu };
+export type {
+  NativeCanvasContext,
+  NativeGpu,
+  NativeGpuCommandEncoder,
+  NativeGpuDevice,
+  NativeGpuTexture,
+  NativeGpuTextureView,
+  NativeVulkanHandles,
+};

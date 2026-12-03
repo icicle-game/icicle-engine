@@ -590,6 +590,7 @@ public:
         // WebIDL spec section 3 defines the property for %Symbol.toStringTag%
         InstanceValue(Napi::Symbol::WellKnown(env, "toStringTag"), Napi::String::New(env, "GPUTextureView"), napi_configurable),
 
+        InstanceMethod("getNativeVulkanImageView", &WGPUTextureView::getNativeVulkanImageView, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceAccessor("label", &WGPUTextureView::getLabel, &WGPUTextureView::setLabel,napi_default_jsproperty),
       });
       return func;
@@ -601,6 +602,20 @@ public:
         if (info.Length() < 1 || !info[0].IsExternal() || info[0].As<Napi::External<void>>().Data() != &kInternalConstructionMarker) {
            Napi::TypeError::New(info.Env(), "Failed to construct 'GPUTextureView': Illegal constructor").ThrowAsJavaScriptException();
          }
+    }
+    Napi::Value getNativeVulkanImageView(const Napi::CallbackInfo& info) {
+      std::string error;
+      {
+        std::tuple<> args;
+        auto res = FromJS(info, args);
+        if (res) {
+          auto result = impl->getNativeVulkanImageView(info.Env());
+          return ToJS(info.Env(), result);
+        }
+        error = res.error;
+      }
+      Napi::TypeError::New(info.Env(), "no overload matched for getNativeVulkanImageView:\n" + error).ThrowAsJavaScriptException();
+      return {};
     }
     Napi::Value getLabel(const Napi::CallbackInfo& info) {
       return ToJS(info.Env(), impl->getLabel(info.Env()));
@@ -627,6 +642,7 @@ public:
 
         InstanceMethod("createView", &WGPUTexture::createView, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("destroy", &WGPUTexture::destroy, static_cast<napi_property_attributes>(napi_default_jsproperty)),
+        InstanceMethod("getNativeVulkanImage", &WGPUTexture::getNativeVulkanImage, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceAccessor("width", &WGPUTexture::getWidth, nullptr,napi_default_jsproperty),
         InstanceAccessor("height", &WGPUTexture::getHeight, nullptr,napi_default_jsproperty),
         InstanceAccessor("depthOrArrayLayers", &WGPUTexture::getDepthOrArrayLayers, nullptr,napi_default_jsproperty),
@@ -679,6 +695,20 @@ public:
         error = res.error;
       }
       Napi::TypeError::New(info.Env(), "no overload matched for destroy:\n" + error).ThrowAsJavaScriptException();
+      return {};
+    }
+    Napi::Value getNativeVulkanImage(const Napi::CallbackInfo& info) {
+      std::string error;
+      {
+        std::tuple<> args;
+        auto res = FromJS(info, args);
+        if (res) {
+          auto result = impl->getNativeVulkanImage(info.Env());
+          return ToJS(info.Env(), result);
+        }
+        error = res.error;
+      }
+      Napi::TypeError::New(info.Env(), "no overload matched for getNativeVulkanImage:\n" + error).ThrowAsJavaScriptException();
       return {};
     }
     Napi::Value getWidth(const Napi::CallbackInfo& info) {
@@ -2154,6 +2184,7 @@ public:
         InstanceMethod("pushDebugGroup", &WGPUCommandEncoder::pushDebugGroup, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("popDebugGroup", &WGPUCommandEncoder::popDebugGroup, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("insertDebugMarker", &WGPUCommandEncoder::insertDebugMarker, static_cast<napi_property_attributes>(napi_default_jsproperty)),
+        InstanceMethod("transitionTextures", &WGPUCommandEncoder::transitionTextures, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceAccessor("label", &WGPUCommandEncoder::getLabel, &WGPUCommandEncoder::setLabel,napi_default_jsproperty),
       });
       return func;
@@ -2370,6 +2401,20 @@ public:
         error = res.error;
       }
       Napi::TypeError::New(info.Env(), "no overload matched for insertDebugMarker:\n" + error).ThrowAsJavaScriptException();
+      return {};
+    }
+    Napi::Value transitionTextures(const Napi::CallbackInfo& info) {
+      std::string error;
+      {
+        std::tuple<std::vector<Interface<GPUTexture>>, std::vector<Interface<GPUTexture>>> args;
+        auto res = FromJS(info, args);
+        if (res) {
+          impl->transitionTextures(info.Env(), std::get<0>(args), std::get<1>(args));
+          return info.Env().Undefined();
+        }
+        error = res.error;
+      }
+      Napi::TypeError::New(info.Env(), "no overload matched for transitionTextures:\n" + error).ThrowAsJavaScriptException();
       return {};
     }
     Napi::Value getLabel(const Napi::CallbackInfo& info) {
@@ -2748,6 +2793,7 @@ public:
         InstanceMethod("createQuerySet", &WGPUDevice::createQuerySet, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("pushErrorScope", &WGPUDevice::pushErrorScope, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("popErrorScope", &WGPUDevice::popErrorScope, static_cast<napi_property_attributes>(napi_default_jsproperty)),
+        InstanceMethod("getNativeVulkanHandles", &WGPUDevice::getNativeVulkanHandles, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("addEventListener", &WGPUDevice::addEventListener, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("removeEventListener", &WGPUDevice::removeEventListener, static_cast<napi_property_attributes>(napi_default_jsproperty)),
         InstanceMethod("dispatchEvent", &WGPUDevice::dispatchEvent, static_cast<napi_property_attributes>(napi_default_jsproperty)),
@@ -3063,6 +3109,20 @@ public:
         error = res.error;
       }
       Napi::TypeError::New(info.Env(), "no overload matched for popErrorScope:\n" + error).ThrowAsJavaScriptException();
+      return {};
+    }
+    Napi::Value getNativeVulkanHandles(const Napi::CallbackInfo& info) {
+      std::string error;
+      {
+        std::tuple<> args;
+        auto res = FromJS(info, args);
+        if (res) {
+          auto result = impl->getNativeVulkanHandles(info.Env());
+          return ToJS(info.Env(), result);
+        }
+        error = res.error;
+      }
+      Napi::TypeError::New(info.Env(), "no overload matched for getNativeVulkanHandles:\n" + error).ThrowAsJavaScriptException();
       return {};
     }
     Napi::Value addEventListener(const Napi::CallbackInfo& info) {
@@ -10648,6 +10708,45 @@ Interface<GPUCanvasContext> GPUCanvasContext::Bind(Napi::Env env, std::unique_pt
 }
 
 GPUCanvasContext::~GPUCanvasContext() = default;
+
+Result Converter<GPUNativeVulkanHandles>::FromJS(Napi::Env env, Napi::Value value, GPUNativeVulkanHandles& out) {
+  auto object = value.ToObject();
+  Result res;
+  res = interop::FromJS(env, object.Get("instance"), out.instance);
+  if (!res) return res.Append("while converting member 'instance'");
+  res = interop::FromJS(env, object.Get("physicalDevice"), out.physicalDevice);
+  if (!res) return res.Append("while converting member 'physicalDevice'");
+  res = interop::FromJS(env, object.Get("device"), out.device);
+  if (!res) return res.Append("while converting member 'device'");
+  res = interop::FromJS(env, object.Get("queue"), out.queue);
+  if (!res) return res.Append("while converting member 'queue'");
+  res = interop::FromJS(env, object.Get("queueFamilyIndex"), out.queueFamilyIndex);
+  if (!res) return res.Append("while converting member 'queueFamilyIndex'");
+  res = interop::FromJS(env, object.Get("getInstanceProcAddr"), out.getInstanceProcAddr);
+  if (!res) return res.Append("while converting member 'getInstanceProcAddr'");
+  res = interop::FromJS(env, object.Get("getDeviceProcAddr"), out.getDeviceProcAddr);
+  if (!res) return res.Append("while converting member 'getDeviceProcAddr'");
+  return Success;
+}
+
+Napi::Value Converter<GPUNativeVulkanHandles>::ToJS(Napi::Env env, GPUNativeVulkanHandles value) {
+  auto object = Napi::Object::New(env);
+  object.Set(Napi::String::New(env, "instance"), interop::ToJS(env, value.instance));
+  object.Set(Napi::String::New(env, "physicalDevice"), interop::ToJS(env, value.physicalDevice));
+  object.Set(Napi::String::New(env, "device"), interop::ToJS(env, value.device));
+  object.Set(Napi::String::New(env, "queue"), interop::ToJS(env, value.queue));
+  object.Set(Napi::String::New(env, "queueFamilyIndex"), interop::ToJS(env, value.queueFamilyIndex));
+  object.Set(Napi::String::New(env, "getInstanceProcAddr"), interop::ToJS(env, value.getInstanceProcAddr));
+  object.Set(Napi::String::New(env, "getDeviceProcAddr"), interop::ToJS(env, value.getDeviceProcAddr));
+  return object;
+}
+
+std::ostream& operator<<(std::ostream& o, const GPUNativeVulkanHandles& dict) {
+  o << "GPUNativeVulkanHandles { instance: ";
+  utils::Write(o, dict.instance);
+  o << " }\n";
+  return o;
+}
 
 Result Converter<GPUNativeWindow>::FromJS(Napi::Env env, Napi::Value value, GPUNativeWindow& out) {
   auto object = value.ToObject();

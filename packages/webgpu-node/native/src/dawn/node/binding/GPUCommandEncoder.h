@@ -81,6 +81,10 @@ class GPUCommandEncoder final : public interop::GPUCommandEncoder {
     void pushDebugGroup(Napi::Env, std::string groupLabel) override;
     void popDebugGroup(Napi::Env) override;
     void insertDebugMarker(Napi::Env, std::string markerLabel) override;
+    void transitionTextures(
+        Napi::Env,
+        std::vector<interop::Interface<interop::GPUTexture>> readTextures,
+        std::vector<interop::Interface<interop::GPUTexture>> writeTextures) override;
     void resolveQuerySet(Napi::Env,
                          interop::Interface<interop::GPUQuerySet> querySet,
                          interop::GPUSize32 firstQuery,

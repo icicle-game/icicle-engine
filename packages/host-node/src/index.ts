@@ -57,6 +57,11 @@ export {
   createNodeGpu,
   type NativeCanvasContext,
   type NativeGpu,
+  type NativeGpuCommandEncoder,
+  type NativeGpuDevice,
+  type NativeGpuTexture,
+  type NativeGpuTextureView,
+  type NativeVulkanHandles,
   type NodeGpuOptions,
 } from "./node-gpu.ts";
 export { type NodeHostOptions, nodeHost } from "./node-host.ts";

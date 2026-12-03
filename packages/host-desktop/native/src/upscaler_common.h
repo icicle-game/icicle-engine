@@ -37,6 +37,34 @@ struct UpscalerProbeReport {
   std::vector<UpscalerProbeEntry> backends;
 };
 
+struct NativeVulkanDeviceHandles {
+  uint64_t instance = 0;
+  uint64_t physicalDevice = 0;
+  uint64_t device = 0;
+  uint64_t queue = 0;
+  uint32_t queueFamilyIndex = 0;
+  uint64_t getInstanceProcAddr = 0;
+  uint64_t getDeviceProcAddr = 0;
+
+  bool valid() const {
+    return instance != 0 && physicalDevice != 0 && device != 0 && queue != 0 &&
+           getInstanceProcAddr != 0 && getDeviceProcAddr != 0;
+  }
+};
+
+struct NativeVulkanImageHandles {
+  uint64_t colorImage = 0;
+  uint64_t colorView = 0;
+  uint64_t depthImage = 0;
+  uint64_t depthView = 0;
+  uint64_t motionImage = 0;
+  uint64_t motionView = 0;
+  uint64_t reactiveImage = 0;
+  uint64_t reactiveView = 0;
+  uint64_t outputImage = 0;
+  uint64_t outputView = 0;
+};
+
 struct UpscalerCreateParams {
   std::string kind;
   uint32_t renderWidth = 0;
@@ -46,6 +74,7 @@ struct UpscalerCreateParams {
   std::string quality = "quality";
   bool hdr = true;
   bool depthInverted = true;
+  NativeVulkanDeviceHandles vulkan;
 };
 
 struct UpscalerEvaluateParams {
@@ -65,10 +94,7 @@ struct UpscalerEvaluateParams {
   float cameraFar = 1000.0f;
   float cameraFovY = 0.785398f;
   float sharpness = 0.0f;
-  const float* colorData = nullptr;
-  size_t colorFloatCount = 0;
-  float* outputData = nullptr;
-  size_t outputFloatCount = 0;
+  NativeVulkanImageHandles vulkan;
 };
 
 struct UpscalerEvaluateResult {

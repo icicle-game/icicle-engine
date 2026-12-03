@@ -125,6 +125,8 @@ class GPUDevice final : public interop::GPUDevice, EventTarget {
     void pushErrorScope(Napi::Env, interop::GPUErrorFilter filter) override;
     interop::Promise<std::optional<interop::Interface<interop::GPUError>>> popErrorScope(
         Napi::Env env) override;
+    std::optional<interop::GPUNativeVulkanHandles> getNativeVulkanHandles(
+        Napi::Env env) override;
     std::string getLabel(Napi::Env) override;
     void setLabel(Napi::Env, std::string value) override;
     interop::EventHandler getOnuncapturederror(Napi::Env) override;

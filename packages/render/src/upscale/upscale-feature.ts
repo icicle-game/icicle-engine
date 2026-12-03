@@ -121,7 +121,6 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           });
           const reads: Access[] = [
             [sceneColor, "sampled"],
-            [sceneColor, "copy-src"],
             [sceneDepth, "sampled"],
             [motionVectors, "sampled"],
             ...(reactiveMask ? ([[reactiveMask, "sampled"]] as Access[]) : []),
@@ -136,7 +135,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
               reads,
               writes: [
                 [output, "storage"],
-                [output, "copy-dst"],
+                [output, "attachment"],
               ],
             },
             (r) => {

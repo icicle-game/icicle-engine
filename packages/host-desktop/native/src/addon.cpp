@@ -7,6 +7,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -619,6 +620,69 @@ napi_value fnSetClipboardText(napi_env env, napi_callback_info info) {
   return makeBool(env, setDesktopClipboardText(winId, text));
 }
 
+uint64_t parseHexHandleString(const std::string& s) {
+  if (s.empty()) return 0;
+  char* end = nullptr;
+  unsigned long long v = std::strtoull(s.c_str(), &end, 0);
+  if (end == s.c_str() || (end && *end != '\0')) return 0;
+  return static_cast<uint64_t>(v);
+}
+
+uint64_t readHexHandleProp(napi_env env, napi_value obj, const char* key) {
+  return parseHexHandleString(readStringProp(env, obj, key, ""));
+}
+
+bool readOptionalVulkanDeviceHandles(
+    napi_env env, napi_value parent, NativeVulkanDeviceHandles& out, std::string& errOut) {
+  bool has = false;
+  if (napi_has_named_property(env, parent, "vulkan", &has) != napi_ok || !has) return true;
+  napi_value v = nullptr;
+  if (napi_get_named_property(env, parent, "vulkan", &v) != napi_ok) return true;
+  napi_valuetype t = napi_undefined;
+  napi_typeof(env, v, &t);
+  if (t == napi_undefined || t == napi_null) return true;
+  if (!isPlainObject(env, v)) {
+    errOut = "vulkan handles must be an object";
+    return false;
+  }
+  out.instance = readHexHandleProp(env, v, "instance");
+  out.physicalDevice = readHexHandleProp(env, v, "physicalDevice");
+  out.device = readHexHandleProp(env, v, "device");
+  out.queue = readHexHandleProp(env, v, "queue");
+  if (!readNonNegativeUint32Prop(env, v, "queueFamilyIndex", 0, out.queueFamilyIndex, errOut)) {
+    return false;
+  }
+  out.getInstanceProcAddr = readHexHandleProp(env, v, "getInstanceProcAddr");
+  out.getDeviceProcAddr = readHexHandleProp(env, v, "getDeviceProcAddr");
+  return true;
+}
+
+bool readOptionalVulkanImageHandles(
+    napi_env env, napi_value parent, NativeVulkanImageHandles& out, std::string& errOut) {
+  bool has = false;
+  if (napi_has_named_property(env, parent, "vulkan", &has) != napi_ok || !has) return true;
+  napi_value v = nullptr;
+  if (napi_get_named_property(env, parent, "vulkan", &v) != napi_ok) return true;
+  napi_valuetype t = napi_undefined;
+  napi_typeof(env, v, &t);
+  if (t == napi_undefined || t == napi_null) return true;
+  if (!isPlainObject(env, v)) {
+    errOut = "vulkan image handles must be an object";
+    return false;
+  }
+  out.colorImage = readHexHandleProp(env, v, "colorImage");
+  out.colorView = readHexHandleProp(env, v, "colorView");
+  out.depthImage = readHexHandleProp(env, v, "depthImage");
+  out.depthView = readHexHandleProp(env, v, "depthView");
+  out.motionImage = readHexHandleProp(env, v, "motionImage");
+  out.motionView = readHexHandleProp(env, v, "motionView");
+  out.reactiveImage = readHexHandleProp(env, v, "reactiveImage");
+  out.reactiveView = readHexHandleProp(env, v, "reactiveView");
+  out.outputImage = readHexHandleProp(env, v, "outputImage");
+  out.outputView = readHexHandleProp(env, v, "outputView");
+  return true;
+}
+
 napi_value fnCreateUpscalerContext(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
@@ -640,6 +704,12 @@ napi_value fnCreateUpscalerContext(napi_env env, napi_callback_info info) {
   params.quality = readStringProp(env, args[0], "quality", "quality");
   params.hdr = readBoolProp(env, args[0], "hdr", true);
   params.depthInverted = readBoolProp(env, args[0], "depthInverted", true);
+
+  std::string vkErr;
+  if (!readOptionalVulkanDeviceHandles(env, args[0], params.vulkan, vkErr)) {
+    napi_throw_type_error(env, nullptr, vkErr.c_str());
+    return nullptr;
+  }
 
   std::string err;
   uint64_t id = createNativeUpscalerContext(params, err);
@@ -691,12 +761,13 @@ napi_value fnEvaluateUpscaler(napi_env env, napi_callback_info info) {
   params.cameraFovY = static_cast<float>(readDoubleProp(env, args[1], "cameraFovY", 0.785398));
   params.sharpness = static_cast<float>(readDoubleProp(env, args[1], "sharpness", 0.0));
 
-  readTypedArrayProp<const float>(
-      env, args[1], "colorData", napi_float32_array, params.colorData, params.colorFloatCount);
-  readTypedArrayProp<float>(
-      env, args[1], "outputData", napi_float32_array, params.outputData, params.outputFloatCount);
+  std::string vkErr;
+  if (!readOptionalVulkanImageHandles(env, args[1], params.vulkan, vkErr)) {
+    napi_throw_type_error(env, nullptr, vkErr.c_str());
+    return nullptr;
+  }
 
-  UpscalerEvaluateResult res = evaluateNativeUpscalerContext(id, params);
+  auto res = evaluateNativeUpscalerContext(id, params);
   napi_value obj = nullptr;
   napi_create_object(env, &obj);
   setProp(env, obj, "ok", makeBool(env, res.ok));

@@ -23,6 +23,9 @@ using VkQueue = VkQueue_T*;
 using VkCommandBuffer = VkCommandBuffer_T*;
 using VkDeviceMemory = uint64_t;
 using VkBuffer = uint64_t;
+using VkImage = uint64_t;
+using VkImageView = uint64_t;
+using VkSampler = uint64_t;
 using VkShaderModule = uint64_t;
 using VkDescriptorSetLayout = uint64_t;
 using VkPipelineLayout = uint64_t;
@@ -63,7 +66,13 @@ constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO 
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 35;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO = 39;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = 8;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO = 31;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45;
+constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 = 1000059000;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
 constexpr VkStructureType ICICLE_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES = 1000082000;
@@ -88,6 +97,39 @@ constexpr uint32_t ICICLE_VK_PIPELINE_BIND_POINT_COMPUTE = 1u;
 constexpr VkFlags ICICLE_VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x00000002u;
 constexpr uint32_t ICICLE_VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0u;
 constexpr VkFlags ICICLE_VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001u;
+constexpr VkFlags ICICLE_VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001u;
+constexpr uint32_t ICICLE_VK_DESCRIPTOR_TYPE_SAMPLER = 0u;
+constexpr uint32_t ICICLE_VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE = 2u;
+constexpr uint32_t ICICLE_VK_DESCRIPTOR_TYPE_STORAGE_IMAGE = 3u;
+constexpr uint32_t ICICLE_VK_FORMAT_R8G8B8A8_UNORM = 37u;
+constexpr uint32_t ICICLE_VK_FORMAT_R16G16B16A16_SFLOAT = 97u;
+constexpr uint32_t ICICLE_VK_IMAGE_TYPE_2D = 1u;
+constexpr uint32_t ICICLE_VK_IMAGE_TILING_OPTIMAL = 0u;
+constexpr VkFlags ICICLE_VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002u;
+constexpr VkFlags ICICLE_VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004u;
+constexpr VkFlags ICICLE_VK_IMAGE_USAGE_STORAGE_BIT = 0x00000008u;
+constexpr uint32_t ICICLE_VK_SAMPLE_COUNT_1_BIT = 0x00000001u;
+constexpr uint32_t ICICLE_VK_IMAGE_LAYOUT_UNDEFINED = 0u;
+constexpr uint32_t ICICLE_VK_IMAGE_LAYOUT_GENERAL = 1u;
+constexpr uint32_t ICICLE_VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5u;
+constexpr uint32_t ICICLE_VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7u;
+constexpr uint32_t ICICLE_VK_IMAGE_VIEW_TYPE_2D = 1u;
+constexpr VkFlags ICICLE_VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001u;
+constexpr uint32_t ICICLE_VK_FILTER_LINEAR = 1u;
+constexpr uint32_t ICICLE_VK_SAMPLER_MIPMAP_MODE_NEAREST = 0u;
+constexpr uint32_t ICICLE_VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE = 2u;
+constexpr uint32_t ICICLE_VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK = 0u;
+constexpr uint32_t ICICLE_VK_QUEUE_FAMILY_IGNORED = ~0u;
+constexpr VkFlags ICICLE_VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001u;
+constexpr VkFlags ICICLE_VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800u;
+constexpr VkFlags ICICLE_VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000u;
+constexpr VkFlags ICICLE_VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 0x00010000u;
+constexpr VkFlags ICICLE_VK_ACCESS_SHADER_READ_BIT = 0x00000020u;
+constexpr VkFlags ICICLE_VK_ACCESS_SHADER_WRITE_BIT = 0x00000040u;
+constexpr VkFlags ICICLE_VK_ACCESS_TRANSFER_READ_BIT = 0x00000800u;
+constexpr VkFlags ICICLE_VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000u;
+constexpr VkFlags ICICLE_VK_ACCESS_MEMORY_READ_BIT = 0x00008000u;
+constexpr VkFlags ICICLE_VK_ACCESS_MEMORY_WRITE_BIT = 0x00010000u;
 
 struct VkApplicationInfo {
   VkStructureType sType;
@@ -469,5 +511,144 @@ using PFN_vkCmdPushConstants =
 using PFN_vkCmdDispatch = void (*)(VkCommandBuffer, uint32_t, uint32_t, uint32_t);
 using PFN_vkQueueSubmit = VkResult (*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
 using PFN_vkQueueWaitIdle = VkResult (*)(VkQueue);
+
+
+struct VkExtent3D {
+  uint32_t width;
+  uint32_t height;
+  uint32_t depth;
+};
+
+struct VkImageCreateInfo {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t imageType;
+  uint32_t format;
+  VkExtent3D extent;
+  uint32_t mipLevels;
+  uint32_t arrayLayers;
+  uint32_t samples;
+  uint32_t tiling;
+  VkFlags usage;
+  uint32_t sharingMode;
+  uint32_t queueFamilyIndexCount;
+  const uint32_t* pQueueFamilyIndices;
+  uint32_t initialLayout;
+};
+
+struct VkComponentMapping {
+  uint32_t r;
+  uint32_t g;
+  uint32_t b;
+  uint32_t a;
+};
+
+struct VkImageSubresourceRange {
+  VkFlags aspectMask;
+  uint32_t baseMipLevel;
+  uint32_t levelCount;
+  uint32_t baseArrayLayer;
+  uint32_t layerCount;
+};
+
+struct VkImageViewCreateInfo {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags flags;
+  VkImage image;
+  uint32_t viewType;
+  uint32_t format;
+  VkComponentMapping components;
+  VkImageSubresourceRange subresourceRange;
+};
+
+struct VkSamplerCreateInfo {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags flags;
+  uint32_t magFilter;
+  uint32_t minFilter;
+  uint32_t mipmapMode;
+  uint32_t addressModeU;
+  uint32_t addressModeV;
+  uint32_t addressModeW;
+  float mipLodBias;
+  VkBool32 anisotropyEnable;
+  float maxAnisotropy;
+  VkBool32 compareEnable;
+  uint32_t compareOp;
+  float minLod;
+  float maxLod;
+  uint32_t borderColor;
+  VkBool32 unnormalizedCoordinates;
+};
+
+struct VkDescriptorImageInfo {
+  VkSampler sampler;
+  VkImageView imageView;
+  uint32_t imageLayout;
+};
+
+struct VkFenceCreateInfo {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags flags;
+};
+
+struct VkMemoryBarrier {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags srcAccessMask;
+  VkFlags dstAccessMask;
+};
+
+struct VkImageMemoryBarrier {
+  VkStructureType sType;
+  const void* pNext;
+  VkFlags srcAccessMask;
+  VkFlags dstAccessMask;
+  uint32_t oldLayout;
+  uint32_t newLayout;
+  uint32_t srcQueueFamilyIndex;
+  uint32_t dstQueueFamilyIndex;
+  VkImage image;
+  VkImageSubresourceRange subresourceRange;
+};
+
+union VkClearColorValue {
+  float float32[4];
+  int32_t int32[4];
+  uint32_t uint32[4];
+};
+
+using PFN_vkCreateImage =
+    VkResult (*)(VkDevice, const VkImageCreateInfo*, const void*, VkImage*);
+using PFN_vkDestroyImage = void (*)(VkDevice, VkImage, const void*);
+using PFN_vkGetImageMemoryRequirements =
+    void (*)(VkDevice, VkImage, VkMemoryRequirements*);
+using PFN_vkBindImageMemory =
+    VkResult (*)(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize);
+using PFN_vkCreateImageView =
+    VkResult (*)(VkDevice, const VkImageViewCreateInfo*, const void*, VkImageView*);
+using PFN_vkDestroyImageView = void (*)(VkDevice, VkImageView, const void*);
+using PFN_vkCreateSampler =
+    VkResult (*)(VkDevice, const VkSamplerCreateInfo*, const void*, VkSampler*);
+using PFN_vkDestroySampler = void (*)(VkDevice, VkSampler, const void*);
+using PFN_vkCreateFence =
+    VkResult (*)(VkDevice, const VkFenceCreateInfo*, const void*, VkFence*);
+using PFN_vkDestroyFence = void (*)(VkDevice, VkFence, const void*);
+using PFN_vkWaitForFences =
+    VkResult (*)(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t);
+using PFN_vkResetFences = VkResult (*)(VkDevice, uint32_t, const VkFence*);
+using PFN_vkResetCommandBuffer = VkResult (*)(VkCommandBuffer, VkFlags);
+using PFN_vkCmdClearColorImage = void (*)(
+    VkCommandBuffer, VkImage, uint32_t, const VkClearColorValue*, uint32_t,
+    const VkImageSubresourceRange*);
+using PFN_vkCmdPipelineBarrier = void (*)(
+    VkCommandBuffer, VkFlags, VkFlags, VkFlags,
+    uint32_t, const VkMemoryBarrier*,
+    uint32_t, const void*,
+    uint32_t, const VkImageMemoryBarrier*);
 
 }  // namespace icicle::desktop

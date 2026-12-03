@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index ba92673..600f9ce 100644
+index ba92673..a613576 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -189,7 +189,7 @@ impl Drop for WGPUDeviceImpl {
@@ -177,7 +177,8 @@ index ba92673..600f9ce 100644
              }
 -            _ => (),
 +            source_opt = source.source();
-+        }
+         }
+-        source_opt = source.source();
 +        match classified {
 +            Some(true) => sink.handle_error(crate::Error::DeviceLost {
 +                source: Box::new(error),
@@ -189,8 +190,7 @@ index ba92673..600f9ce 100644
 +                description: format_error(&error),
 +                source: Box::new(error),
 +            }),
-         }
--        source_opt = source.source();
++        }
 +    };
 +    match action {
 +        SinkCallback::None => {}
@@ -454,6 +454,177 @@ index ba92673..600f9ce 100644
      };
  }
  
+@@ -4870,3 +4979,170 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderWriteTimestamp(
+         ),
+     }
+ }
++
++
++#[repr(C)]
++pub struct WGPUNativeVulkanHandles {
++    pub instance: u64,
++    pub physical_device: u64,
++    pub device: u64,
++    pub queue: u64,
++    pub queue_family_index: u32,
++    pub _pad: u32,
++    pub get_instance_proc_addr: u64,
++    pub get_device_proc_addr: u64,
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceGetNativeVulkanHandles(
++    device: native::WGPUDevice,
++    out: Option<&mut WGPUNativeVulkanHandles>,
++) -> u32 {
++    let Some(out) = out else {
++        return 0;
++    };
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(device) = device.as_ref() else {
++            return 0;
++        };
++        let Some(hal_dev) = device.context.device_as_hal::<hal::api::Vulkan>(device.id) else {
++            return 0;
++        };
++        let shared = hal_dev.shared_instance();
++        let raw_instance = shared.raw_instance();
++        let entry = shared.entry();
++        out.instance = std::mem::transmute::<_, *mut u8>(raw_instance.handle()) as usize as u64;
++        out.physical_device =
++            std::mem::transmute::<_, *mut u8>(hal_dev.raw_physical_device()) as usize as u64;
++        out.device =
++            std::mem::transmute::<_, *mut u8>(hal_dev.raw_device().handle()) as usize as u64;
++        out.queue = std::mem::transmute::<_, *mut u8>(hal_dev.raw_queue()) as usize as u64;
++        out.queue_family_index = hal_dev.queue_family_index();
++        out._pad = 0;
++        out.get_instance_proc_addr = entry.static_fn().get_instance_proc_addr as usize as u64;
++        out.get_device_proc_addr = raw_instance.fp_v1_0().get_device_proc_addr as usize as u64;
++        1
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = (device, out);
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuTextureGetNativeVulkanImage(texture: native::WGPUTexture) -> u64 {
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(texture) = texture.as_ref() else {
++            return 0;
++        };
++        let Some(hal_tex) = texture
++            .context
++            .texture_as_hal::<hal::api::Vulkan>(texture.id)
++        else {
++            return 0;
++        };
++        std::mem::transmute::<_, u64>(hal_tex.raw_handle())
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = texture;
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuTextureViewGetNativeVulkanImageView(
++    view: native::WGPUTextureView,
++) -> u64 {
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(view) = view.as_ref() else {
++            return 0;
++        };
++        let Some(hal_view) = view
++            .context
++            .texture_view_as_hal::<hal::api::Vulkan>(view.id)
++        else {
++            return 0;
++        };
++        std::mem::transmute::<_, u64>(hal_view.raw_handle())
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = view;
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuCommandEncoderTransitionTextures(
++    encoder: native::WGPUCommandEncoder,
++    read_count: usize,
++    read_textures: *const native::WGPUTexture,
++    write_count: usize,
++    write_textures: *const native::WGPUTexture,
++) {
++    let Some(encoder) = encoder.as_ref() else {
++        return;
++    };
++    let mut transitions = Vec::with_capacity(read_count + write_count);
++    if read_count > 0 && !read_textures.is_null() {
++        for &tex_ptr in std::slice::from_raw_parts(read_textures, read_count) {
++            if let Some(tex) = tex_ptr.as_ref() {
++                transitions.push(wgt::TextureTransition {
++                    texture: tex.id,
++                    selector: None,
++                    state: wgt::TextureUses::RESOURCE,
++                });
++            }
++        }
++    }
++    if write_count > 0 && !write_textures.is_null() {
++        for &tex_ptr in std::slice::from_raw_parts(write_textures, write_count) {
++            if let Some(tex) = tex_ptr.as_ref() {
++                transitions.push(wgt::TextureTransition {
++                    texture: tex.id,
++                    selector: None,
++                    state: wgt::TextureUses::STORAGE_WRITE_ONLY,
++                });
++            }
++        }
++    }
++    if transitions.is_empty() {
++        return;
++    }
++    match encoder.context.command_encoder_transition_resources(
++        encoder.id,
++        std::iter::empty(),
++        transitions.into_iter(),
++    ) {
++        Ok(()) => (),
++        Err(cause) => handle_error(
++            &encoder.error_sink,
++            cause,
++            None,
++            "wgpuCommandEncoderTransitionTextures",
++        ),
++    }
++}
 diff --git a/src/unimplemented.rs b/src/unimplemented.rs
 index 33bf84c..ef0bd20 100644
 --- a/src/unimplemented.rs

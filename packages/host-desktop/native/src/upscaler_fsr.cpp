@@ -210,12 +210,12 @@ class VulkanComputeFsrContext final : public INativeUpscalerContext {
       : upscaler_(std::move(upscaler)) {}
 
   UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    if (!params.colorData || !params.outputData) {
+    if (params.vulkan.colorView == 0 || params.vulkan.outputView == 0) {
       return UpscalerEvaluateResult{
           true,
           false,
           "Vulkan Compute FSR 3 context ready on " + upscaler_->deviceName() +
-              "; pass RGBA32F colorData and outputData buffers to dispatch",
+              "; pass shared Vulkan image views to dispatch",
       };
     }
     std::string err;
@@ -225,7 +225,7 @@ class VulkanComputeFsrContext final : public INativeUpscalerContext {
     return UpscalerEvaluateResult{
         true,
         true,
-        "Vulkan Compute dispatched on " + upscaler_->deviceName(),
+        "Vulkan Compute zero-copy dispatched on " + upscaler_->deviceName(),
     };
   }
 
@@ -273,7 +273,7 @@ class FsrBackend final : public INativeUpscalerBackend {
     } else if (!fsr4_ && e.hardwareMatch && reason.rfind("Refused untrusted", 0) != 0) {
       e.libraryName = "builtin-vulkan-compute";
       e.libraryPath = "vulkan-compute-spirv";
-      e.supportsReactiveMask = false;
+      e.supportsReactiveMask = true;
       e.supportsExposureTexture = false;
       e.supportsAutoExposure = false;
       e.supportsSharpness = true;
@@ -299,8 +299,8 @@ class FsrBackend final : public INativeUpscalerBackend {
     }
     if (!fsr4_) {
       auto vkUpscaler = VulkanComputeUpscaler::create(
-          params.renderWidth, params.renderHeight, params.displayWidth, params.displayHeight,
-          errorOut);
+          params.vulkan, params.renderWidth, params.renderHeight, params.displayWidth,
+          params.displayHeight, errorOut);
       if (!vkUpscaler) return nullptr;
       return std::make_unique<VulkanComputeFsrContext>(std::move(vkUpscaler));
     }

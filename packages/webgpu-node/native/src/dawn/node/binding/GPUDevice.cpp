@@ -26,6 +26,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "src/dawn/node/binding/GPUDevice.h"
+#include "src/dawn/node/binding/NativeVulkanInterop.h"
 
 #include <cassert>
 #include <cstdio>
@@ -346,6 +347,25 @@ interop::Interface<interop::GPUAdapterInfo> GPUDevice::getAdapterInfo(Napi::Env 
 
 interop::Interface<interop::GPUQueue> GPUDevice::getQueue(Napi::Env env) {
     return interop::GPUQueue::Create<GPUQueue>(env, device_.GetQueue(), async_);
+}
+
+std::optional<interop::GPUNativeVulkanHandles> GPUDevice::getNativeVulkanHandles(Napi::Env) {
+    if (destroyed_ || !device_) {
+        return std::nullopt;
+    }
+    WGPUNativeVulkanHandles raw{};
+    if (!wgpuDeviceGetNativeVulkanHandles(device_.Get(), &raw)) {
+        return std::nullopt;
+    }
+    interop::GPUNativeVulkanHandles out{};
+    out.instance = FormatHexHandle(raw.instance);
+    out.physicalDevice = FormatHexHandle(raw.physical_device);
+    out.device = FormatHexHandle(raw.device);
+    out.queue = FormatHexHandle(raw.queue);
+    out.queueFamilyIndex = raw.queue_family_index;
+    out.getInstanceProcAddr = FormatHexHandle(raw.get_instance_proc_addr);
+    out.getDeviceProcAddr = FormatHexHandle(raw.get_device_proc_addr);
+    return out;
 }
 
 void GPUDevice::destroy(Napi::Env env) {

@@ -156,6 +156,29 @@ export interface NativePollResult {
   readonly closeRequested: readonly string[];
 }
 
+export interface NativeUpscalerVulkanDeviceHandles {
+  readonly instance: string;
+  readonly physicalDevice: string;
+  readonly device: string;
+  readonly queue: string;
+  readonly queueFamilyIndex: number;
+  readonly getInstanceProcAddr: string;
+  readonly getDeviceProcAddr: string;
+}
+
+export interface NativeUpscalerVulkanImageHandles {
+  readonly colorImage: string;
+  readonly colorView: string;
+  readonly depthImage?: Optional<string>;
+  readonly depthView?: Optional<string>;
+  readonly motionImage?: Optional<string>;
+  readonly motionView?: Optional<string>;
+  readonly reactiveImage?: Optional<string>;
+  readonly reactiveView?: Optional<string>;
+  readonly outputImage: string;
+  readonly outputView: string;
+}
+
 export interface NativeUpscalerContextConfig {
   readonly kind: UpscalerKind;
   readonly renderWidth: number;
@@ -165,6 +188,8 @@ export interface NativeUpscalerContextConfig {
   readonly quality: UpscaleQuality;
   readonly hdr: boolean;
   readonly depthInverted: boolean;
+  /** Shared Vulkan device/queue handles borrowed from wgpu-native for zero-copy compute interop. */
+  readonly vulkan?: Optional<NativeUpscalerVulkanDeviceHandles>;
 }
 
 export interface NativeUpscalerEvaluateParams {
@@ -184,10 +209,8 @@ export interface NativeUpscalerEvaluateParams {
   readonly cameraFar: number;
   readonly cameraFovY: number;
   readonly sharpness: number;
-  /** Optional RGBA32F render-resolution input pixels for native compute dispatch. */
-  readonly colorData?: Optional<Float32Array>;
-  /** Optional RGBA32F display-resolution output buffer filled by native compute dispatch. */
-  readonly outputData?: Optional<Float32Array>;
+  /** Shared Vulkan image/view handles borrowed from wgpu-native for zero-copy dispatch. */
+  readonly vulkan?: Optional<NativeUpscalerVulkanImageHandles>;
 }
 
 export interface NativeUpscalerEvaluateResult {

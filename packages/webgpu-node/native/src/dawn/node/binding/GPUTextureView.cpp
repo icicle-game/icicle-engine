@@ -26,6 +26,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "src/dawn/node/binding/GPUTextureView.h"
+#include "src/dawn/node/binding/NativeVulkanInterop.h"
 
 #include <utility>
 
@@ -38,6 +39,13 @@ namespace wgpu::binding {
 ////////////////////////////////////////////////////////////////////////////////
 GPUTextureView::GPUTextureView(const wgpu::TextureViewDescriptor& desc, wgpu::TextureView view)
     : view_(std::move(view)), label_(CopyLabel(desc.label)) {}
+
+std::string GPUTextureView::getNativeVulkanImageView(Napi::Env) {
+    if (!view_) {
+        return "";
+    }
+    return FormatHexHandle(wgpuTextureViewGetNativeVulkanImageView(view_.Get()));
+}
 
 std::string GPUTextureView::getLabel(Napi::Env) {
     return label_;
