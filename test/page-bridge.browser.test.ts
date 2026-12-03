@@ -39,7 +39,7 @@ test("the App Worker's Host reports shared memory and blocking on a cross-origin
     sharedMemory: true,
     threads: true,
     canBlock: true,
-    coreBudget: navigator.hardwareConcurrency,
+    coreBudget: Math.min(navigator.hardwareConcurrency, 10),
   });
 });
 
@@ -51,7 +51,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     seed: 0,
     host: "browser",
     executor: "parallel",
-    threads: Math.max(1, navigator.hardwareConcurrency - 2),
+    threads: Math.max(1, Math.min(navigator.hardwareConcurrency, 10) - 2),
     paused: false,
     frame: 0,
     time: 0,
@@ -63,7 +63,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     seed: 0,
     host: "browser",
     executor: "parallel",
-    threads: Math.max(1, navigator.hardwareConcurrency - 2),
+    threads: Math.max(1, Math.min(navigator.hardwareConcurrency, 10) - 2),
     paused: false,
     frame: expect.any(Number),
     time: expect.any(Number),
