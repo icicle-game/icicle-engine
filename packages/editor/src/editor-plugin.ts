@@ -1056,7 +1056,17 @@ export function editorPlugin({
   });
   const profiler = createProfiler({
     world,
-    isOpen: () => !dock.layout || groupOf(dock.layout, "profiler") !== undefined,
+    sessions: [main, game],
+    isOpen: () => {
+      const layout = dock.layout;
+      if (!layout) return false;
+      const g = groupOf(layout, "profiler");
+      return (
+        g !== undefined &&
+        g.active === "profiler" &&
+        (layout.maximized === null || layout.maximized === g.id)
+      );
+    },
     rebuild: panelRebuild("profiler"),
   });
   const panels: Readonly<Record<PanelId, Panel>> = {

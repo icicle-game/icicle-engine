@@ -26,6 +26,8 @@ export interface ProfilerFrame {
 
 export interface ProfilerOptions {
   readonly world: () => AppSession;
+  /** Sessions whose `onReplaced` events reset profiler history (defaults to `world()` as seen). */
+  readonly sessions?: readonly AppSession[];
   readonly isOpen: () => boolean;
   readonly rebuild: () => void;
 }
@@ -35,35 +37,59 @@ export interface ProfilerOptions {
  * (`render.gpu_profiles`), renders a live frame-time bar chart, and breaks down the selected
  * frame by CPU Schedule and GPU Render Pass.
  */
-export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Panel & {
-  /** Direct state access for deterministic unit tests. */
-  readonly snapshot: () => {
-    readonly recording: boolean;
-    readonly passTiming: boolean;
-    readonly frames: readonly ProfilerFrame[];
-    readonly selectedStep: Optional<number>;
-  };
-  poll(): Promise<void>;
-} {
+export function createProfiler({ world, sessions, isOpen, rebuild }: ProfilerOptions): Panel {
   let recording = true;
   let passTiming = false;
   let gpuUnavailable = false;
   let cpuCursor: Optional<number>;
   let gpuCursor: Optional<number>;
-  let lastAppId: Optional<string>;
+  let lastApp: Optional<AppSession>;
   let lastPollMs = -POLL_INTERVAL_MS;
   let inFlight = false;
   let selectedStep: Optional<number>;
+  /** Incremented on every Clear, App replacement, session switch, or `opened()` to drop stale replies. */
+  let era = 0;
 
   const frames: ProfilerFrame[] = [];
   const byStep = new Map<number, ProfilerFrame>();
+  const subscribed = new WeakSet<AppSession>();
 
   function reset(): void {
+    era++;
     frames.length = 0;
     byStep.clear();
     cpuCursor = undefined;
     gpuCursor = undefined;
     selectedStep = undefined;
+  }
+
+  function ensureSubscribed(session: AppSession): void {
+    if (subscribed.has(session)) return;
+    subscribed.add(session);
+    session.onReplaced(() => {
+      if (session === lastApp || session === world()) {
+        reset();
+        rebuild();
+      }
+    });
+  }
+
+  for (const session of sessions ?? []) ensureSubscribed(session);
+
+  function insertSorted(frame: ProfilerFrame): void {
+    const last = frames[frames.length - 1];
+    if (!last || frame.step > last.step) {
+      frames.push(frame);
+      return;
+    }
+    let lo = 0;
+    let hi = frames.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((frames[mid] as ProfilerFrame).step < frame.step) lo = mid + 1;
+      else hi = mid;
+    }
+    frames.splice(lo, 0, frame);
   }
 
   function mergeEntries(
@@ -91,7 +117,7 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
           gpuPasses: [],
         };
         byStep.set(c.step, created);
-        frames.push(created);
+        insertSorted(created);
       }
       changed = true;
     }
@@ -116,7 +142,7 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
           gpuPasses: passes,
         };
         byStep.set(g.step, created);
-        frames.push(created);
+        insertSorted(created);
       }
       changed = true;
     }
@@ -133,10 +159,12 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
   async function poll(): Promise<void> {
     if (inFlight || !recording) return;
     const app = world();
-    if (app.id !== lastAppId) {
-      lastAppId = app.id;
+    ensureSubscribed(app);
+    if (app !== lastApp) {
+      lastApp = app;
       reset();
     }
+    const at = era;
     inFlight = true;
     try {
       const [cpuRes, gpuRes] = await Promise.all([
@@ -153,6 +181,7 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
           })
           .catch(() => undefined),
       ]);
+      if (at !== era) return;
       if (cpuRes) cpuCursor = cpuRes.cursor;
       if (gpuRes) {
         gpuCursor = gpuRes.cursor;
@@ -167,12 +196,14 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
   }
 
   function togglePassTiming(): void {
+    const at = era;
     const next = !passTiming;
     passTiming = next;
     rebuild();
     void world()
       .call("render.set_pass_timing", { enabled: next })
       .catch(() => {
+        if (at !== era) return;
         passTiming = !next;
         rebuild();
       });
@@ -185,16 +216,10 @@ export function createProfiler({ world, isOpen, rebuild }: ProfilerOptions): Pan
   }
 
   return {
-    snapshot: () => ({
-      recording,
-      passTiming,
-      frames: [...frames],
-      selectedStep,
-    }),
-    poll,
     opened() {
       reset();
-      lastAppId = undefined;
+      lastApp = undefined;
+      lastPollMs = -POLL_INTERVAL_MS;
       rebuild();
     },
     frame(_dt, now) {
