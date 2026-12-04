@@ -240,12 +240,16 @@ public sealed class PipelineCache
         }
 
         var job = BuildAsync(bucket, entry, source, linkError, descriptor, fallback);
+        var added = false;
         lock (_sync)
         {
             if (!job.IsCompleted)
+            {
                 _pending.Add(job);
+                added = true;
+            }
         }
-        if (!job.IsCompleted)
+        if (added)
         {
             _ = job.ContinueWith(
                 t =>
