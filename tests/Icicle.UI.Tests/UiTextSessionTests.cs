@@ -1,0 +1,205 @@
+using Icicle.Core;
+using Icicle.Text;
+
+namespace Icicle.UI.Tests;
+
+public sealed class UiTextSessionTests
+{
+    private static readonly Lazy<TextEngine> SharedEngine =
+        new(() => TextEngine.LoadAsync().GetAwaiter().GetResult());
+
+    private static TextEngine Engine => SharedEngine.Value;
+
+    private static (UiTree Tree, UiSurface Surface, FakeHostInput Host, List<string> Changes, List<string> Submits, Func<double> GetClock, Action<double> SetClock)
+        CreateField(string initial, bool multiline = false, double width = 200, double height = 30, bool? selectOnFocus = null, Action? onEscape = null)
+    {
+        var clock = 0.0;
+        var changes = new List<string>();
+        var submits = new List<string>();
+        var host = new FakeHostInput();
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 400, Height = 200 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "field",
+                    Style = new UiStyle { Width = width, Height = height },
+                    TextInput = new UiTextInput
+                    {
+                        Value = initial,
+                        Style = new TextStyle("ui", 12, 16),
+                        Multiline = multiline,
+                        SelectOnFocus = selectOnFocus,
+                        OnChange = changes.Add,
+                        OnSubmit = submits.Add,
+                        OnEscape = onEscape,
+                    },
+                },
+            ],
+        }, 400, 200, scale: 2.0);
+        tree.Layout(Engine);
+        var surface = new UiSurface(tree, new UiSurfaceOptions(Now: () => clock));
+        return (tree, surface, host, changes, submits, () => clock, t => clock = t);
+    }
+
+    private static KeyInputEvent KeyDown(string key, string code = "", InputModifier mods = InputModifier.None) =>
+        new("main", KeyPhase.Down, code, key, Repeat: false, Modifiers: mods);
+
+    [Fact]
+    public void KeyboardFocusSelectsAllTypingReplacesAndUndoRedoMergesWithin1000Ms()
+    {
+        var (tree, surface, host, changes, _, _, setClock) = CreateField("hello");
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Keyboard);
+        Assert.Equal((0, 5), surface.State.Selection);
+        Assert.True(surface.State.FocusVisible);
+
+        // First burst replaces selection ("hello" -> "ab").
+        setClock(100);
+        Assert.True(surface.Dispatch(new TextInputEvent("main", "a"), host));
+        setClock(300);
+        Assert.True(surface.Dispatch(new TextInputEvent("main", "b"), host));
+        Assert.Equal("ab", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+
+        // Second burst after 1000 ms creates a distinct undo entry.
+        setClock(1500);
+        surface.Dispatch(new TextInputEvent("main", "!"), host);
+        Assert.Equal("ab!", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+
+        // Ctrl+Z undoes "!" first, then "ab" back to "hello".
+        surface.Dispatch(KeyDown("z", "KeyZ", InputModifier.Control), host);
+        Assert.Equal("ab", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+        surface.Dispatch(KeyDown("z", "KeyZ", InputModifier.Control), host);
+        Assert.Equal("hello", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+
+        // Ctrl+Shift+Z and Ctrl+Y both redo.
+        surface.Dispatch(KeyDown("z", "KeyZ", InputModifier.Control | InputModifier.Shift), host);
+        Assert.Equal("ab", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+        surface.Dispatch(KeyDown("y", "KeyY", InputModifier.Control), host);
+        Assert.Equal("ab!", surface.DisplayTextFor(tree.FindLayout("root/field")!));
+        Assert.NotEmpty(changes);
+    }
+
+    [Fact]
+    public void ImeCompositionBlocksPlainTypeDisplaysPreeditCancelsAndCommits()
+    {
+        var (tree, surface, host, _, _, _, _) = CreateField("hi");
+        var entry = tree.FindLayout("root/field")!;
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+        Assert.Equal(2, surface.State.Caret);
+
+        // Start & update preedit.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "n", 1), host));
+        Assert.True(surface.State.ImeComposing);
+        Assert.Equal("n", surface.State.ImePreedit);
+        Assert.Equal("hin", surface.DisplayTextFor(entry));
+
+        // Plain TextInputEvent is blocked during composition; Escape does not leave field.
+        Assert.False(surface.Dispatch(new TextInputEvent("main", "x"), host));
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Update, "ni", 2), host));
+        Assert.Equal("hini", surface.DisplayTextFor(entry));
+
+        // Cancel drops preedit without altering value.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Cancel, ""), host));
+        Assert.False(surface.State.ImeComposing);
+        Assert.Equal("hi", surface.DisplayTextFor(entry));
+
+        // Commit inserts finalized text.
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "zh", 2), host);
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Commit, "中"), host);
+        Assert.False(surface.State.ImeComposing);
+        Assert.Equal("hi中", surface.DisplayTextFor(entry));
+
+        // Host IME rectangle is reported in device pixels (scale = 2.0).
+        var lastIme = host.ImeHistory.Last().State;
+        Assert.NotNull(lastIme);
+        Assert.Equal("hi中", lastIme!.Text);
+        Assert.True(lastIme.Rect.Width >= 2f);
+        Assert.True(lastIme.Rect.Height > 0f);
+    }
+
+    [Fact]
+    public void ClipboardWordEditEscapeRevertBlinkAndHorizontalScrollWork()
+    {
+        var (tree, surface, host, _, submits, _, setClock) = CreateField("alpha beta gamma", width: 40);
+        var entry = tree.FindLayout("root/field")!;
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+
+        // Single-line long text scrolls horizontally to reveal caret with CaretRoom=2.
+        Assert.True(UiTree.TextScroll(tree, "root/field") > 0.0);
+
+        // Blink: 530 ms off, 1060 ms on, >= 5000 ms stays lit and returns false.
+        setClock(0);
+        Assert.True(surface.Update(host));
+        Assert.True(surface.State.CaretVisible);
+        setClock(530);
+        Assert.True(surface.Update(host));
+        Assert.False(surface.State.CaretVisible);
+        setClock(5000);
+        Assert.False(surface.Update(host));
+        Assert.True(surface.State.CaretVisible);
+
+        // Ctrl+Backspace deletes trailing word "gamma".
+        surface.Dispatch(KeyDown("Backspace", "Backspace", InputModifier.Control), host);
+        Assert.Equal("alpha beta ", surface.DisplayTextFor(entry));
+
+        // Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V roundtrip.
+        surface.Dispatch(KeyDown("a", "KeyA", InputModifier.Control), host);
+        surface.Dispatch(KeyDown("c", "KeyC", InputModifier.Control), host);
+        Assert.Equal("alpha beta ", host.ClipboardValue);
+        surface.Dispatch(KeyDown("x", "KeyX", InputModifier.Control), host);
+        Assert.Equal("", surface.DisplayTextFor(entry));
+        surface.Dispatch(KeyDown("v", "KeyV", InputModifier.Control), host);
+        Assert.Equal("alpha beta ", surface.DisplayTextFor(entry));
+
+        // Enter submits single-line field.
+        surface.Dispatch(KeyDown("Enter", "Enter"), host);
+        Assert.Equal(["alpha beta "], submits);
+
+        // Escape reverts to initial text and leaves focus.
+        surface.Dispatch(KeyDown("Escape", "Escape"), host);
+        Assert.Null(surface.State.FocusedId);
+        Assert.Equal("alpha beta gamma", UiTextSession.FieldText(tree, entry));
+    }
+
+    [Fact]
+    public void DoubleClickSelectsWordTripleClickSelectsAllAndMultilineHandlesLines()
+    {
+        var (tree, surface, host, _, _, _, setClock) = CreateField("one two three", width: 200);
+        var entry = tree.FindLayout("root/field")!;
+        surface.Update(host);
+
+        // Triple click sequence within 400 ms & 4 px.
+        setClock(10);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, 12, 12, 0, 1), host);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, 12, 12, 0, 0), host);
+        setClock(100);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, 12, 12, 0, 1), host);
+        Assert.Equal((0, 3), surface.State.Selection);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, 12, 12, 0, 0), host);
+        setClock(200);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, 12, 12, 0, 1), host);
+        Assert.Equal((0, 13), surface.State.Selection);
+
+        // Multiline Enter inserts newline and ArrowUp moves to previous line.
+        var (mtree, msurf, mhost, _, msubmits, _, _) = CreateField("ab", multiline: true, width: 200, height: 80);
+        var mentry = mtree.FindLayout("root/field")!;
+        msurf.Focus("root/field", UiInputModality.Pointer);
+        msurf.Dispatch(KeyDown("Enter", "Enter"), mhost);
+        msurf.Dispatch(new TextInputEvent("main", "cd"), mhost);
+        Assert.Equal("ab\ncd", msurf.DisplayTextFor(mentry));
+        Assert.Empty(msubmits);
+
+        msurf.Dispatch(KeyDown("ArrowUp", "ArrowUp"), mhost);
+        Assert.True(msurf.State.Caret <= 2);
+
+        // Ctrl+Enter submits multiline field.
+        msurf.Dispatch(KeyDown("Enter", "Enter", InputModifier.Control), mhost);
+        Assert.Equal(["ab\ncd"], msubmits);
+    }
+}

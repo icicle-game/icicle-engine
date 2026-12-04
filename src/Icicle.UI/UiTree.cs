@@ -1,0 +1,3029 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Gpu;
+using Icicle.Text;
+using Icicle.UI.Icons;
+
+namespace Icicle.UI;
+
+/// <summary>Semantic control roles; 11 are focusable by default.</summary>
+public enum UiRole : byte
+{
+    Button,
+    Checkbox,
+    Radio,
+    Switch,
+    Slider,
+    Textbox,
+    List,
+    ListItem,
+    Tree,
+    TreeItem,
+    Grid,
+    GridCell,
+    Menu,
+    MenuItem,
+    TabList,
+    Tab,
+    Toolbar,
+    RadioGroup,
+    Dialog,
+    Tooltip,
+    Separator,
+    Image,
+    Group,
+}
+
+/// <summary>Fixed UI paint layers from bottom to top; every layer above <see cref="Base"/> holds only Portals.</summary>
+public enum UiLayer : byte
+{
+    Base = 0,
+    Overlay = 1,
+    Toast = 2,
+    Tooltip = 3,
+    Drag = 4,
+}
+
+public enum UiStrokeCap : byte
+{
+    Round,
+    Butt,
+}
+
+public enum UiStrokeCurve : byte
+{
+    None,
+    Quadratic,
+}
+
+/// <summary>Anti-aliased GPU polyline or quadratic Bezier stroke in node-local logical coordinates.</summary>
+public sealed record UiVectorStroke(
+    IReadOnlyList<(double X, double Y)> Points,
+    double? Width = null,
+    UiColor? Color = null,
+    bool Closed = false,
+    UiStrokeCap Cap = UiStrokeCap.Round,
+    UiStrokeCurve Curve = UiStrokeCurve.None);
+
+/// <summary>Tri-state checkbox/toggle checked value.</summary>
+public enum UiCheckedState : byte
+{
+    Unchecked = 0,
+    Checked = 1,
+    Mixed = 2,
+}
+
+/// <summary>Paint-only visual style properties; state variants may only change these so they never relayout.</summary>
+public sealed record UiPaintStyle
+{
+    public UiFill? Background { get; init; }
+    public UiBorder? Border { get; init; }
+    public Radii? Radius { get; init; }
+    public UiOutline? Outline { get; init; }
+    public IReadOnlyList<UiShadow>? Shadows { get; init; }
+    public double? BackdropBlur { get; init; }
+    public double? Opacity { get; init; }
+    public UiColor? Color { get; init; }
+    public UiColor? ScrollbarColor { get; init; }
+}
+
+/// <summary>Combined layout, paint, and cursor style for a <see cref="UiNode"/>.</summary>
+public sealed record UiStyle
+{
+    public static readonly UiStyle Empty = new();
+
+    // Layout properties (mirror LayoutStyle, which is sealed).
+    public FlexDirection? FlexDirection { get; init; }
+    public DimensionValue? Width { get; init; }
+    public DimensionValue? Height { get; init; }
+    public DimensionValue? MinWidth { get; init; }
+    public DimensionValue? MaxWidth { get; init; }
+    public DimensionValue? MinHeight { get; init; }
+    public DimensionValue? MaxHeight { get; init; }
+    public double? FlexGrow { get; init; }
+    public double? FlexShrink { get; init; }
+    public DimensionValue? FlexBasis { get; init; }
+    public JustifyContent? JustifyContent { get; init; }
+    public AlignItems? AlignItems { get; init; }
+    public AlignSelf? AlignSelf { get; init; }
+    public FlexWrap? FlexWrap { get; init; }
+    public AlignContent? AlignContent { get; init; }
+    public Edges? Padding { get; init; }
+    public Edges? Margin { get; init; }
+    public Gap? Gap { get; init; }
+    public PositionMode? Position { get; init; }
+    public DimensionValue? Top { get; init; }
+    public DimensionValue? Right { get; init; }
+    public DimensionValue? Bottom { get; init; }
+    public DimensionValue? Left { get; init; }
+    public OverflowMode? Overflow { get; init; }
+    public ScrollAxis? ScrollAxis { get; init; }
+
+    // Paint properties.
+    public UiFill? Background { get; init; }
+    public UiBorder? Border { get; init; }
+    public Radii? Radius { get; init; }
+    public UiOutline? Outline { get; init; }
+    public IReadOnlyList<UiShadow>? Shadows { get; init; }
+    public double? BackdropBlur { get; init; }
+    public double? Opacity { get; init; }
+    public UiColor? Color { get; init; }
+    public UiColor? ScrollbarColor { get; init; }
+
+    public string? Cursor { get; init; }
+
+    public LayoutStyle ToLayoutStyle(bool forceNoShrink = false) => new()
+    {
+        FlexDirection = FlexDirection,
+        Width = Width,
+        Height = Height,
+        MinWidth = MinWidth,
+        MaxWidth = MaxWidth,
+        MinHeight = MinHeight,
+        MaxHeight = MaxHeight,
+        FlexGrow = FlexGrow,
+        FlexShrink = FlexShrink ?? (forceNoShrink ? 0.0 : null),
+        FlexBasis = FlexBasis,
+        JustifyContent = JustifyContent,
+        AlignItems = AlignItems,
+        AlignSelf = AlignSelf,
+        FlexWrap = FlexWrap,
+        AlignContent = AlignContent,
+        Padding = Padding,
+        Margin = Margin,
+        Gap = Gap,
+        Position = Position,
+        Top = Top,
+        Right = Right,
+        Bottom = Bottom,
+        Left = Left,
+        Overflow = Overflow,
+        ScrollAxis = ScrollAxis,
+    };
+
+    /// <summary>Overlays non-null paint properties of <paramref name="variant"/> without changing layout fields.</summary>
+    public UiStyle WithPaint(UiPaintStyle variant) => this with
+    {
+        Background = variant.Background ?? Background,
+        Border = variant.Border ?? Border,
+        Radius = variant.Radius ?? Radius,
+        Outline = variant.Outline ?? Outline,
+        Shadows = variant.Shadows ?? Shadows,
+        BackdropBlur = variant.BackdropBlur ?? BackdropBlur,
+        Opacity = variant.Opacity ?? Opacity,
+        Color = variant.Color ?? Color,
+        ScrollbarColor = variant.ScrollbarColor ?? ScrollbarColor,
+    };
+}
+
+/// <summary>Paint-only overrides applied in order: Hover → Press → DropTarget → FocusVisible.</summary>
+public sealed record UiVariants
+{
+    public UiPaintStyle? Hover { get; init; }
+    public UiPaintStyle? Press { get; init; }
+    public UiPaintStyle? DropTarget { get; init; }
+    public UiPaintStyle? FocusVisible { get; init; }
+}
+
+/// <summary>Semantic interaction states reflected by a node.</summary>
+public sealed record UiStates
+{
+    public bool? Selected { get; init; }
+    public UiCheckedState? Checked { get; init; }
+    public bool? Expanded { get; init; }
+    public bool? Disabled { get; init; }
+}
+
+/// <summary>Editable text field configuration; in-flight typed text lives in <see cref="UiTree.State"/>.</summary>
+public sealed record UiTextInput
+{
+    public required string Value { get; init; }
+    public TextStyle? Style { get; init; }
+    public string? Placeholder { get; init; }
+    public bool Multiline { get; init; }
+    public UiColor? SelectionColor { get; init; }
+    public bool? SelectOnFocus { get; init; }
+    public Action<string>? OnChange { get; init; }
+    public Action<string>? OnSubmit { get; init; }
+    public Action? OnEscape { get; init; }
+}
+
+public enum UiDropEffect : byte
+{
+    Move,
+    Copy,
+    Link,
+}
+
+/// <summary>JSON-compatible payload carried by a UI drag operation.</summary>
+public sealed record UiDragPayload(string Kind, JsonNode? Data, string Label);
+
+/// <summary>Drop target's acceptance response, including optional feedback data and preview suppression.</summary>
+public sealed record UiDropAcceptance(UiDropEffect Effect, JsonNode? Feedback = null, bool HidePreview = false)
+{
+    public static implicit operator UiDropAcceptance(UiDropEffect effect) => new(effect);
+}
+
+public sealed record UiDrag(Func<UiDragPayload> Payload, Func<UiNode>? Preview = null);
+
+public sealed record UiDrop(
+    Func<UiDragPayload, (double X, double Y), UiDropAcceptance?> Accept,
+    Action<UiDragPayload, (double X, double Y), UiDropEffect> OnDrop);
+
+/// <summary>Pointer dwell timer attached to a node.</summary>
+public sealed record UiHoverIntent(
+    double Delay,
+    Action OnIntent,
+    bool DuringDrag = false,
+    string? SafeTriangle = null);
+
+/// <summary>Reason an open Portal is asked to close.</summary>
+public enum UiDismissReason : byte
+{
+    Anchor,
+    Escape,
+    Outside,
+    Tab,
+    Blur,
+}
+
+/// <summary>Preferred side and alignment when placing an anchored Portal.</summary>
+public enum UiPlacement : byte
+{
+    BottomStart,
+    Bottom,
+    BottomEnd,
+    TopStart,
+    Top,
+    TopEnd,
+    RightStart,
+    Right,
+    LeftStart,
+    Left,
+}
+
+/// <summary>Anchor target for a Portal: either a mounted node id or a window logical point.</summary>
+public readonly record struct UiAnchorTarget
+{
+    public string? NodeId { get; }
+    public (double X, double Y) Point { get; }
+    public bool IsNode => NodeId is not null;
+
+    public UiAnchorTarget(string nodeId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(nodeId);
+        NodeId = nodeId;
+        Point = default;
+    }
+
+    public UiAnchorTarget(double x, double y)
+    {
+        NodeId = null;
+        Point = (x, y);
+    }
+
+    public static implicit operator UiAnchorTarget(string nodeId) => new(nodeId);
+    public static implicit operator UiAnchorTarget((double X, double Y) point) => new(point.X, point.Y);
+}
+
+public sealed record UiPortalAnchor(
+    UiAnchorTarget To,
+    UiPlacement Placement,
+    double Offset = 4.0,
+    bool Flip = true,
+    double Shift = 8.0,
+    bool MatchAnchorWidth = false);
+
+/// <summary>Lifts a node out of parent layout and clipping onto a higher <see cref="UiLayer"/>.</summary>
+public sealed record UiPortal
+{
+    public UiLayer Layer { get; }
+    public UiPortalAnchor? Anchor { get; init; }
+    public bool Modal { get; init; }
+    public Action<UiDismissReason>? OnDismiss { get; init; }
+
+    public UiPortal(
+        UiLayer layer,
+        UiPortalAnchor? Anchor = null,
+        bool Modal = false,
+        Action<UiDismissReason>? OnDismiss = null)
+    {
+        if (layer == UiLayer.Base)
+        {
+            throw new ArgumentException("Portal layer cannot be Base.", nameof(layer));
+        }
+        Layer = layer;
+        this.Anchor = Anchor;
+        this.Modal = Modal;
+        this.OnDismiss = OnDismiss;
+    }
+}
+
+public enum UiTransitionMode : byte
+{
+    Auto,
+    None,
+}
+
+public enum UiPresenceMode : byte
+{
+    Fade,
+    FadeSlide,
+}
+
+public enum UiPointerEvents : byte
+{
+    Auto,
+    None,
+}
+
+public enum UiScrollAlign : byte
+{
+    Nearest,
+    Center,
+}
+
+public sealed class UiPointerEvent
+{
+    private readonly Action _stop;
+    private readonly Action<bool> _capture;
+
+    public UiPointerEvent(
+        string nodeId,
+        string targetId,
+        string? pressedId,
+        double x,
+        double y,
+        int button,
+        InputModifier modifiers,
+        int clickCount,
+        Action stop,
+        Action<bool> capture,
+        bool keyboard = false)
+    {
+        NodeId = nodeId;
+        TargetId = targetId;
+        PressedId = pressedId;
+        X = x;
+        Y = y;
+        Button = button;
+        Modifiers = modifiers;
+        ClickCount = clickCount;
+        Keyboard = keyboard;
+        _stop = stop;
+        _capture = capture;
+    }
+
+    public string NodeId { get; }
+    public string TargetId { get; }
+    public string? PressedId { get; }
+    public double X { get; }
+    public double Y { get; }
+    public int Button { get; }
+    public InputModifier Modifiers { get; }
+    public int ClickCount { get; }
+    public bool Keyboard { get; }
+
+    public void Stop() => _stop();
+    public void Capture(bool pointerLock = false) => _capture(pointerLock);
+}
+
+public sealed class UiDragEvent
+{
+    private readonly UiPointerEvent _pointer;
+
+    public UiDragEvent(UiPointerEvent pointer, double dx, double dy, double startX, double startY)
+    {
+        _pointer = pointer;
+        Dx = dx;
+        Dy = dy;
+        StartX = startX;
+        StartY = startY;
+    }
+
+    public string NodeId => _pointer.NodeId;
+    public string TargetId => _pointer.TargetId;
+    public string? PressedId => _pointer.PressedId;
+    public double X => _pointer.X;
+    public double Y => _pointer.Y;
+    public int Button => _pointer.Button;
+    public InputModifier Modifiers => _pointer.Modifiers;
+    public int ClickCount => _pointer.ClickCount;
+    public double Dx { get; }
+    public double Dy { get; }
+    public double StartX { get; }
+    public double StartY { get; }
+    public void Stop() => _pointer.Stop();
+    public void Capture(bool pointerLock = false) => _pointer.Capture(pointerLock);
+}
+
+public sealed class UiKeyEvent(
+    string nodeId,
+    string key,
+    string code,
+    InputModifier modifiers,
+    bool repeat,
+    string chord,
+    Action stop)
+{
+    public string NodeId { get; } = nodeId;
+    public string Key { get; } = key;
+    public string Code { get; } = code;
+    public InputModifier Modifiers { get; } = modifiers;
+    public bool Repeat { get; } = repeat;
+    public string Chord { get; } = chord;
+    public void Stop() => stop();
+}
+
+public sealed class UiWheelEvent(
+    string nodeId,
+    double x,
+    double y,
+    double dx,
+    double dy,
+    InputModifier modifiers,
+    Action stop)
+{
+    public string NodeId { get; } = nodeId;
+    public double X { get; } = x;
+    public double Y { get; } = y;
+    public double Dx { get; } = dx;
+    public double Dy { get; } = dy;
+    public InputModifier Modifiers { get; } = modifiers;
+    public void Stop() => stop();
+}
+
+/// <summary>Hover explanation / documentation tooltip attached to a UI node.</summary>
+public sealed record UiTooltip(
+    string Title,
+    string? Description = null,
+    IReadOnlyList<string>? Data = null,
+    string? Shortcut = null,
+    string? Reason = null,
+    string? Doc = null,
+    UiPlacement? Placement = null);
+
+/// <summary>Virtualization descriptor for fixed-height lists or fixed-cell grids.</summary>
+public sealed record UiVirtual(
+    int Count,
+    double RowHeight,
+    Func<int, UiNode> Item,
+    double? CellWidth = null,
+    double? Gap = null,
+    int? Overscan = null);
+
+/// <summary>Immutable description of a UI node; mounted into a slash-separated path id during layout.</summary>
+public sealed record UiNode
+{
+    public string? Key { get; init; }
+    public UiRole? Role { get; init; }
+    public string? Name { get; init; }
+    public UiStyle? Style { get; init; }
+    public UiVariants? Variants { get; init; }
+    public UiStates? States { get; init; }
+    public UiText? Text { get; init; }
+    public UiTextInput? TextInput { get; init; }
+    public UiImage? Image { get; init; }
+    public UiIcon? Icon { get; init; }
+    public IReadOnlyList<UiVectorStroke>? VectorPaths { get; init; }
+    public UiPortal? Portal { get; init; }
+    public UiTransitionMode? Transition { get; init; }
+    public bool LayoutTransition { get; init; }
+    public UiPresenceMode? Presence { get; init; }
+    public UiTooltip? Tooltip { get; init; }
+    public bool? Visible { get; init; }
+    public IReadOnlyList<UiNode>? Children { get; init; }
+    public UiVirtual? Virtual { get; init; }
+    public bool? Interactive { get; init; }
+    public UiPointerEvents? PointerEvents { get; init; }
+    public double? HitSlop { get; init; }
+    public bool PrimaryButtonOnly { get; init; }
+    public bool? Focusable { get; init; }
+    public string? Panel { get; init; }
+    public bool DefaultFocus { get; init; }
+    public bool AutoFocus { get; init; }
+    public UiDrag? Drag { get; init; }
+    public UiDrop? Drop { get; init; }
+    public UiHoverIntent? HoverIntent { get; init; }
+
+    public Action<UiPointerEvent>? OnClick { get; init; }
+    public Action<UiPointerEvent>? OnRightClick { get; init; }
+    public Action<UiPointerEvent>? OnPointerDown { get; init; }
+    public Action<UiPointerEvent>? OnPointerUp { get; init; }
+    public Action<UiPointerEvent>? OnPointerMove { get; init; }
+    public Action? OnPointerCancel { get; init; }
+    public Action<UiPointerEvent>? OnCapturePress { get; init; }
+    public Action? OnPointerEnter { get; init; }
+    public Action? OnPointerLeave { get; init; }
+    public Action<UiDragEvent>? OnDrag { get; init; }
+    public Action<UiWheelEvent>? OnWheel { get; init; }
+    public Action<UiKeyEvent>? OnKeyDown { get; init; }
+    public Action? OnFocus { get; init; }
+    public Action? OnBlur { get; init; }
+}
+
+/// <summary>Laid-out UI node entry positioned in window logical pixels after scroll offsets.</summary>
+public sealed record LaidOutUiNode
+{
+    public required UiNode Node { get; init; }
+    public required string Id { get; init; }
+    public required string Key { get; init; }
+    public required LaidOutUiNode? Parent { get; init; }
+    public required UiLayer Layer { get; init; }
+    public required double X { get; init; }
+    public required double Y { get; init; }
+    public required double Width { get; init; }
+    public required double Height { get; init; }
+    public required double ContentX { get; init; }
+    public required double ContentY { get; init; }
+    public required double ContentWidth { get; init; }
+    public required double ContentHeight { get; init; }
+    public required double ScrollWidth { get; init; }
+    public required double ScrollHeight { get; init; }
+    public required LayoutRect? ClipRect { get; init; }
+    public required double EffectiveOpacity { get; init; }
+    public required int TreeOrder { get; init; }
+
+    internal ComputedLayout ScrollBox { get; init; } = null!;
+
+    public LayoutRect Rect => new(X, Y, Width, Height);
+}
+
+/// <summary>Build context supplying <see cref="Memo"/> build boundaries and persistent <see cref="State"/>.</summary>
+public interface IUiBuildContext
+{
+    UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build);
+    UiStateStore State { get; }
+}
+
+public delegate UiNode UiBuild(IUiBuildContext ctx);
+
+/// <summary>Target parameters for <see cref="UiTree.Paint"/> in device pixels.</summary>
+public readonly record struct UiPaintTarget(
+    double Width,
+    double Height,
+    double Scale,
+    GlyphAtlas Atlas,
+    UiSurface? Surface = null,
+    IUiImageResolver? Images = null,
+    UiColor? Clear = null,
+    double? Time = null);
+
+public readonly record struct UiPaintResult(bool Changed);
+
+/// <summary>Positioned <see cref="TextLayout"/> for an editable text field in window logical pixels.</summary>
+public readonly record struct UiTextFieldLayout(TextLayout Layout, double X, double Y);
+
+/// <summary>Node predicates and rounded-box hit geometry helpers.</summary>
+public static class UiNodeHelpers
+{
+    public static bool IsInteractive(UiNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (node.Visible == false || node.States?.Disabled == true)
+        {
+            return false;
+        }
+        if (node.Interactive.HasValue)
+        {
+            return node.Interactive.Value;
+        }
+        return node.Role == UiRole.Button
+            || node.TextInput is not null
+            || node.OnClick is not null
+            || node.OnRightClick is not null
+            || node.OnPointerDown is not null
+            || node.OnDrag is not null
+            || node.Drag is not null;
+    }
+
+    public static bool IsFocusableRole(UiRole? role) => role is
+        UiRole.Button or
+        UiRole.Checkbox or
+        UiRole.Radio or
+        UiRole.Switch or
+        UiRole.Slider or
+        UiRole.Textbox or
+        UiRole.ListItem or
+        UiRole.TreeItem or
+        UiRole.GridCell or
+        UiRole.MenuItem or
+        UiRole.Tab;
+
+    public static bool IsFocusable(UiNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (node.Visible == false || node.States?.Disabled == true)
+        {
+            return false;
+        }
+        if (node.Focusable.HasValue)
+        {
+            return node.Focusable.Value;
+        }
+        return node.TextInput is not null || IsFocusableRole(node.Role);
+    }
+
+    public static bool CatchesPointer(UiNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        var s = node.Style;
+        return IsInteractive(node)
+            || IsFocusable(node)
+            || node.States?.Disabled == true
+            || node.Tooltip is not null
+            || node.OnWheel is not null
+            || node.OnPointerMove is not null
+            || node.OnPointerEnter is not null
+            || node.Drag is not null
+            || node.Drop is not null
+            || node.HoverIntent is not null
+            || node.Panel is not null
+            || node.Text is not null
+            || node.Image is not null
+            || node.Icon is not null
+            || s?.Overflow == OverflowMode.Scroll
+            || (s?.Background is { } bg && (bg.IsGradient || bg.Color.A > 0.0))
+            || s?.Border is not null;
+    }
+
+    public static bool ShowsTooltip(UiNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.Tooltip is { } tip && (node.States?.Disabled != true || tip.Reason is not null);
+    }
+
+    public static bool PointInRect(double x, double y, LayoutRect rect) =>
+        x >= rect.X && x < rect.X + rect.Width && y >= rect.Y && y < rect.Y + rect.Height;
+
+    /// <summary>Whether <c>(px, py)</c> lies inside <paramref name="entry"/>'s box expanded by <paramref name="slop"/> and within rounded corners.</summary>
+    public static bool InRoundedBox(LaidOutUiNode entry, double px, double py, double slop)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var x = entry.X - slop;
+        var y = entry.Y - slop;
+        var w = entry.Width + slop * 2.0;
+        var h = entry.Height + slop * 2.0;
+        if (px < x || py < y || px >= x + w || py >= y + h)
+        {
+            return false;
+        }
+        if (entry.Node.Style?.Radius is not { } rad || rad.IsZero)
+        {
+            return true;
+        }
+        var grown = new Radii(
+            rad.TopLeft > 0.0 ? rad.TopLeft + slop : 0.0,
+            rad.TopRight > 0.0 ? rad.TopRight + slop : 0.0,
+            rad.BottomRight > 0.0 ? rad.BottomRight + slop : 0.0,
+            rad.BottomLeft > 0.0 ? rad.BottomLeft + slop : 0.0);
+        var (tl, tr, br, bl) = UiPaint.FitRadii(grown, w, h);
+
+        static bool Outside(double x0, double y0, double cx, double cy, double r)
+        {
+            var dx = x0 - cx;
+            var dy = y0 - cy;
+            return dx * dx + dy * dy > r * r;
+        }
+
+        if (px < x + tl && py < y + tl) return !Outside(px, py, x + tl, y + tl, tl);
+        if (px > x + w - tr && py < y + tr) return !Outside(px, py, x + w - tr, y + tr, tr);
+        if (px > x + w - br && py > y + h - br) return !Outside(px, py, x + w - br, y + h - br, br);
+        if (px < x + bl && py > y + h - bl) return !Outside(px, py, x + bl, y + h - bl, bl);
+        return true;
+    }
+}
+
+/// <summary>
+/// Declarative UI tree supporting memoized <c>BuildBoundary</c> subtrees, stale-boundary verification,
+/// 5-layer Portals, virtualized lists and grids, smooth scrolling, and incremental GPU instance emission.
+/// </summary>
+public sealed class UiTree
+{
+    public const string DragPreviewPortalId = "~drag";
+    public const string TooltipPortalId = "~tooltip";
+    public const double CaretRoom = 2.0;
+    public const double MinScale = 0.5;
+    public const double MaxScale = 2.5;
+
+    public static readonly UiLayer[] Layers =
+    [
+        UiLayer.Base,
+        UiLayer.Overlay,
+        UiLayer.Toast,
+        UiLayer.Tooltip,
+        UiLayer.Drag,
+    ];
+
+    private static readonly UiColor DefaultScrollbarColor = new(0.5, 0.52, 0.56, 0.5);
+    private static readonly UiColor DefaultSelectionColor = new(0.26, 0.48, 0.92, 0.4);
+    private static readonly TextStyle DefaultTextStyle = new("ui", 14.0, 19.0);
+
+    private enum PlacementSide : byte
+    {
+        Top,
+        Bottom,
+        Left,
+        Right,
+    }
+
+    private sealed record MemoEntry(object?[] Deps, UiNode Node, List<string> Nested);
+
+    private sealed class Mounted
+    {
+        public required UiNode Ui { get; init; }
+        public required string Id { get; init; }
+        public required string Key { get; init; }
+        public required LayoutNode LayoutNode { get; init; }
+        public required IReadOnlyList<Mounted> Children { get; init; }
+    }
+
+    private sealed record MountRecord(
+        string Id,
+        bool Hidden,
+        Mounted Mounted,
+        Mounted[] Portals,
+        bool Dynamic);
+
+    private sealed record VirtualRow(UiNode Item, UiNode Placed);
+
+    private sealed class VirtualCache(int columns)
+    {
+        public int Columns { get; } = columns;
+        public Dictionary<int, VirtualRow> Rows { get; set; } = [];
+    }
+
+    private sealed record DragPreviewRecord(UiNode Node, (double X, double Y) At);
+    private sealed record TooltipRecord(string Anchor, bool Closing, UiTooltip? Cut);
+    private sealed record ScrollbarDraw(LaidOutUiNode Entry, int Axis, double Opacity, bool Hovered);
+    private sealed record ClipState(int Index, UiClip? Clip);
+    private sealed record PaintCache(UiInstanceList List, object?[] Key);
+
+    private sealed class BuildContext(UiStateStore state, Func<string, IReadOnlyList<object?>, Func<UiNode>, UiNode> memo)
+        : IUiBuildContext
+    {
+        public UiStateStore State { get; } = state;
+        public UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build) => memo(key, deps, build);
+    }
+
+    private readonly UiBuild? _build;
+    private readonly Dictionary<string, int> _virtualIndex = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _portalOpened = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _dismissed = new(StringComparer.Ordinal);
+    private readonly ConditionalWeakTable<UiVirtual, VirtualCache> _virtualBuilt = new();
+    private ConditionalWeakTable<UiNode, MountRecord> _mounts = new();
+    private Dictionary<string, MemoEntry> _memo = new(StringComparer.Ordinal);
+    private List<LaidOutUiNode> _paintList = [];
+    private Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
+    private List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
+    private object?[] _mountsFor = [];
+    private object?[] _layoutKey = [];
+    private PaintCache? _painted;
+    private DragPreviewRecord? _dragPreview;
+    private TooltipRecord? _tooltip;
+    private TextEngine? _engine;
+    private UiNode _root;
+    private double _ownScale;
+    private bool? _checkBoundaries;
+    private bool _dirty;
+    private bool _clocked = true;
+    private bool _scrollAnimating;
+    private int _modalFloor;
+    private int _layoutGeneration;
+    private int _scrollGeneration;
+    private int _portalSeq;
+
+    public double Width { get; set; }
+    public double Height { get; set; }
+    public double SystemScale { get; set; } = 1.0;
+    public UiStateStore State { get; } = new();
+    public UiAnimationStore Motion { get; }
+    public Func<UiTooltip, UiNode>? TooltipView { get; set; }
+    public string? Locale { get; set; }
+    public double Time { get; set; }
+    public double WheelStep { get; set; } = 72.0;
+    public double ScrollT95 { get; set; } = 120.0;
+
+    /// <summary>
+    /// When <see langword="true"/> (or when <c>ICICLE_CHECK_BOUNDARIES</c> is set in the environment and this
+    /// property was not explicitly set), reused Build Boundaries are rebuilt and diffed against their cached output.
+    /// </summary>
+    public bool CheckBoundaries
+    {
+        get => _checkBoundaries ?? Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES") is not null;
+        set => _checkBoundaries = value;
+    }
+
+    public double Scale => SystemScale * _ownScale;
+    public IReadOnlyList<LaidOutUiNode> PaintList => _paintList;
+    public int ModalFloor => _modalFloor;
+    public TextEngine? TextEngine => _engine;
+
+    public UiTree(UiNode root, double width = 0.0, double height = 0.0, double scale = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        Width = width;
+        Height = height;
+        _ownScale = ClampScale(scale);
+        _root = root;
+        Motion = CreateMotion();
+    }
+
+    public UiTree(UiBuild build, double width = 0.0, double height = 0.0, double scale = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        Width = width;
+        Height = height;
+        _ownScale = ClampScale(scale);
+        _build = build;
+        _root = new UiNode();
+        _dirty = true;
+        Motion = CreateMotion();
+    }
+
+    private UiAnimationStore CreateMotion() => new(State, id =>
+    {
+        if (id == TooltipPortalId && _tooltip?.Closing == true)
+        {
+            _tooltip = null;
+        }
+    });
+
+    public UiNode Root
+    {
+        get
+        {
+            Build();
+            return _root;
+        }
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _root = value;
+        }
+    }
+
+    public void Invalidate() => _dirty = true;
+
+    public void SetViewport(double width, double height)
+    {
+        Width = width;
+        Height = height;
+    }
+
+    public void SetScale(double scale) => _ownScale = ClampScale(scale);
+
+    /// <summary>Creates a vertically scrolling virtual list (default overscan 6).</summary>
+    public static UiNode VirtualList(
+        string key,
+        int count,
+        double rowHeight,
+        Func<int, UiNode> row,
+        int? overscan = null,
+        UiStyle? style = null)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var baseStyle = style ?? UiStyle.Empty;
+        return new UiNode
+        {
+            Key = key,
+            Role = UiRole.List,
+            Style = baseStyle with
+            {
+                FlexDirection = baseStyle.FlexDirection ?? FlexDirection.Column,
+                Overflow = OverflowMode.Scroll,
+                ScrollAxis = ScrollAxis.Y,
+            },
+            Virtual = new UiVirtual(count, rowHeight, row, Overscan: overscan),
+        };
+    }
+
+    /// <summary>Creates a vertically scrolling virtual grid of fixed-size cells (default overscan 2).</summary>
+    public static UiNode VirtualGrid(
+        string key,
+        int count,
+        double cellWidth,
+        double cellHeight,
+        Func<int, UiNode> cell,
+        double gap = 0.0,
+        int? overscan = null,
+        UiStyle? style = null)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        var baseStyle = style ?? UiStyle.Empty;
+        return new UiNode
+        {
+            Key = key,
+            Role = UiRole.Grid,
+            Style = baseStyle with
+            {
+                FlexDirection = baseStyle.FlexDirection ?? FlexDirection.Column,
+                Overflow = OverflowMode.Scroll,
+                ScrollAxis = ScrollAxis.Y,
+            },
+            Virtual = new UiVirtual(count, cellHeight, cell, CellWidth: cellWidth, Gap: gap, Overscan: overscan),
+        };
+    }
+
+    /// <summary>Horizontal scroll offset kept by a focused single-line text box.</summary>
+    public static double TextScroll(UiTree tree, string id)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        return tree.State.TryGet<double>(id, "scrollX", out var s) ? s : 0.0;
+    }
+
+    /// <summary>Lays out a text field's contents in window logical coordinates.</summary>
+    public static UiTextFieldLayout? TextFieldLayout(
+        TextEngine engine,
+        LaidOutUiNode entry,
+        string content,
+        string? locale = null,
+        double scrollX = 0.0)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(entry);
+        var edit = entry.Node.TextInput;
+        if (edit is null)
+        {
+            return null;
+        }
+        var text = new UiText(
+            content,
+            edit.Style ?? DefaultTextStyle,
+            Wrap: edit.Multiline ? TextWrap.Word : null);
+        var layout = UiText.LayoutUiText(engine, text, edit.Multiline ? entry.ContentWidth : null, locale);
+        var y = layout.LineCount == 1
+            ? entry.ContentY + Math.Max(0.0, (entry.ContentHeight - layout.Height) * 0.5)
+            : entry.ContentY;
+        return new UiTextFieldLayout(layout, entry.ContentX - (edit.Multiline ? 0.0 : scrollX), y);
+    }
+
+    /// <summary>Places a Portal beside <paramref name="anchor"/>, flipping when space is tighter and shifting inside <paramref name="shift"/>.</summary>
+    public static (double X, double Y) PlacePortal(
+        LayoutRect anchor,
+        double width,
+        double height,
+        double viewportWidth,
+        double viewportHeight,
+        UiPlacement placement,
+        double offset = 4.0,
+        bool flip = true,
+        double shift = 8.0)
+    {
+        var side = SideOf(placement);
+        var align = placement is UiPlacement.BottomStart or UiPlacement.TopStart or UiPlacement.RightStart or UiPlacement.LeftStart
+            ? 0
+            : placement is UiPlacement.BottomEnd or UiPlacement.TopEnd
+                ? 2
+                : 1;
+        double Room(PlacementSide s) => s switch
+        {
+            PlacementSide.Bottom => viewportHeight - shift - (anchor.Y + anchor.Height + offset),
+            PlacementSide.Top => anchor.Y - offset - shift,
+            PlacementSide.Right => viewportWidth - shift - (anchor.X + anchor.Width + offset),
+            PlacementSide.Left => anchor.X - offset - shift,
+            _ => 0.0,
+        };
+        static PlacementSide Opposite(PlacementSide s) => s switch
+        {
+            PlacementSide.Bottom => PlacementSide.Top,
+            PlacementSide.Top => PlacementSide.Bottom,
+            PlacementSide.Right => PlacementSide.Left,
+            _ => PlacementSide.Right,
+        };
+
+        var need = side is PlacementSide.Top or PlacementSide.Bottom ? height : width;
+        var opp = Opposite(side);
+        if (flip && Room(side) < need && Room(opp) > Room(side))
+        {
+            side = opp;
+        }
+
+        double Along(double start, double length, double size) => align switch
+        {
+            0 => start,
+            2 => start + length - size,
+            _ => start + (length - size) * 0.5,
+        };
+
+        double x, y;
+        if (side is PlacementSide.Top or PlacementSide.Bottom)
+        {
+            x = Along(anchor.X, anchor.Width, width);
+            y = side == PlacementSide.Bottom ? anchor.Y + anchor.Height + offset : anchor.Y - offset - height;
+        }
+        else
+        {
+            y = Along(anchor.Y, anchor.Height, height);
+            x = side == PlacementSide.Right ? anchor.X + anchor.Width + offset : anchor.X - offset - width;
+        }
+
+        static double Clamp(double v, double size, double limit, double margin) =>
+            Math.Max(margin, Math.Min(v, limit - margin - size));
+
+        return (Clamp(x, width, viewportWidth, shift), Clamp(y, height, viewportHeight, shift));
+    }
+
+    /// <summary>Re-runs the build callback if invalidated; returns whether a build occurred.</summary>
+    public bool Build()
+    {
+        if (_build is null || !_dirty)
+        {
+            return false;
+        }
+        _dirty = false;
+        var previous = _memo;
+        var next = new Dictionary<string, MemoEntry>(StringComparer.Ordinal);
+        var nesting = new Stack<List<string>>();
+        var checkBoundaries = CheckBoundaries;
+        var checking = false;
+
+        void Claim(string key)
+        {
+            if (next.ContainsKey(key))
+            {
+                throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
+            }
+            if (nesting.Count > 0)
+            {
+                nesting.Peek().Add(key);
+            }
+        }
+
+        void Keep(string key, MemoEntry entry)
+        {
+            if (next.ContainsKey(key))
+            {
+                throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
+            }
+            next[key] = entry;
+            for (var i = 0; i < entry.Nested.Count; i++)
+            {
+                var inner = entry.Nested[i];
+                if (previous.TryGetValue(inner, out var kept))
+                {
+                    Keep(inner, kept);
+                }
+            }
+        }
+
+        void CheckStale(string key, UiNode kept, Func<UiNode> buildNode)
+        {
+            checking = true;
+            try
+            {
+                var fresh = buildNode();
+                var stale = FindNodeDifference(kept, fresh, string.Empty);
+                if (stale is not null)
+                {
+                    throw new InvalidOperationException($"Build Boundary \"{key}\" is stale at {stale}");
+                }
+            }
+            finally
+            {
+                checking = false;
+            }
+        }
+
+        var ctx = new BuildContext(State, (key, deps, buildNode) =>
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            ArgumentNullException.ThrowIfNull(deps);
+            ArgumentNullException.ThrowIfNull(buildNode);
+            if (checking)
+            {
+                return buildNode();
+            }
+            Claim(key);
+            if (previous.TryGetValue(key, out var last) && SameKeyList(last.Deps, deps))
+            {
+                if (checkBoundaries)
+                {
+                    CheckStale(key, last.Node, buildNode);
+                }
+                Keep(key, last);
+                return last.Node;
+            }
+            var nested = new List<string>();
+            nesting.Push(nested);
+            UiNode built;
+            try
+            {
+                built = buildNode();
+            }
+            finally
+            {
+                nesting.Pop();
+            }
+            var copy = new object?[deps.Count];
+            for (var i = 0; i < deps.Count; i++)
+            {
+                copy[i] = deps[i];
+            }
+            next[key] = new MemoEntry(copy, built, nested);
+            return built;
+        });
+
+        _root = _build(ctx);
+        _memo = next;
+        return true;
+    }
+
+    /// <summary>Builds when stale, mounts and lays out base tree and all Portals in layer/open order.</summary>
+    public IReadOnlyList<LaidOutUiNode> Layout(TextEngine? engine = null)
+    {
+        Build();
+        var (present, dismissals, resized) = LayoutPass(engine);
+        if (resized)
+        {
+            (present, dismissals, _) = LayoutPass(engine);
+        }
+        State.Sweep(present);
+        for (var i = 0; i < dismissals.Count; i++)
+        {
+            dismissals[i]();
+        }
+        return _paintList;
+    }
+
+    public (double X, double Y) ScrollPosition(string id)
+    {
+        var state = State.TryGet<UiScrollState>(id, "scroll", out var s) ? (UiScrollState?)s : null;
+        var (x, y) = UiScroll.ScrollAt(state, Time);
+        return _byId.TryGetValue(id, out var entry) ? UiScroll.ClampScroll(entry.ScrollBox, x, y) : (x, y);
+    }
+
+    public void ScrollTo(string id, double x, double y, bool smooth = false)
+    {
+        if (!_byId.TryGetValue(id, out var entry))
+        {
+            return;
+        }
+        var to = UiScroll.ClampScroll(entry.ScrollBox, x, y);
+        var t95 = smooth ? SmoothScrollT95() : 0.0;
+        var from = t95 > 0.0 ? ScrollPosition(id) : to;
+        State.Set(id, "scroll", new UiScrollState(from.X, from.Y, to.X, to.Y, Time, t95));
+        _scrollGeneration++;
+    }
+
+    public void ScrollBy(string id, double dx, double dy, bool smooth = false)
+    {
+        var has = State.TryGet<UiScrollState>(id, "scroll", out var state);
+        var (x, y) = smooth && has && state.T95 > 0.0 ? (state.ToX, state.ToY) : ScrollPosition(id);
+        ScrollTo(id, x + dx, y + dy, smooth);
+    }
+
+    public void ScrollIntoView(string id, UiScrollAlign align = UiScrollAlign.Nearest)
+    {
+        if (!_byId.TryGetValue(id, out var entry))
+        {
+            return;
+        }
+        var box = entry.Parent;
+        while (box is not null && box.Node.Style?.Overflow != OverflowMode.Scroll)
+        {
+            box = box.Parent;
+        }
+        if (box is null)
+        {
+            return;
+        }
+        var (sx, sy) = ScrollPosition(box.Id);
+        double Along(double offset, double size, double view)
+        {
+            if (align == UiScrollAlign.Center)
+            {
+                return offset + size * 0.5 - view * 0.5;
+            }
+            if (offset < 0.0)
+            {
+                return offset;
+            }
+            return Math.Max(0.0, Math.Min(offset, offset + size - view));
+        }
+        ScrollTo(
+            box.Id,
+            sx + Along(entry.X - box.X, entry.Width, box.Width),
+            sy + Along(entry.Y - box.Y, entry.Height, box.Height));
+    }
+
+    public bool Wheel(LaidOutUiNode? target, double x, double y, double dx, double dy, InputModifier modifiers)
+    {
+        var ctrl = (modifiers & InputModifier.Control) != 0;
+        var (wx, wy) = (modifiers & InputModifier.Shift) != 0 && dx == 0.0 ? (dy, 0.0) : (dx, dy);
+        var smooth = double.IsInteger(wx) && double.IsInteger(wy) && SmoothScrollT95() > 0.0;
+        var mx = -wx * WheelStep;
+        var my = -wy * WheelStep;
+        var handled = false;
+        var stopped = false;
+        void Stop() => stopped = true;
+
+        for (var e = target; e is not null; e = e.Parent)
+        {
+            if (e.Node.OnWheel is { } onWheel)
+            {
+                onWheel(new UiWheelEvent(e.Id, x, y, dx, dy, modifiers, Stop));
+                handled = true;
+                if (stopped)
+                {
+                    return true;
+                }
+            }
+            if (ctrl || e.Node.Style?.Overflow != OverflowMode.Scroll)
+            {
+                continue;
+            }
+            var has = State.TryGet<UiScrollState>(e.Id, "scroll", out var state);
+            var (bx, by) = smooth && has && state.T95 > 0.0 ? (state.ToX, state.ToY) : ScrollPosition(e.Id);
+            var (nx, ny) = UiScroll.ClampScroll(e.ScrollBox, bx + mx, by + my);
+            if (nx != bx || ny != by)
+            {
+                ScrollTo(e.Id, nx, ny, smooth);
+                return true;
+            }
+        }
+        return handled;
+    }
+
+    public void SetDragPreview(UiNode? node, (double X, double Y) at = default) =>
+        _dragPreview = node is null ? null : new DragPreviewRecord(node, at);
+
+    public void ShowTooltip(string? anchor, bool instant = false)
+    {
+        var was = _tooltip;
+        if (anchor is null)
+        {
+            if (was is null || was.Closing)
+            {
+                return;
+            }
+            var fades = _painted is not null && _clocked;
+            _tooltip = fades && Motion.Presence(TooltipPortalId, false).Mounted
+                ? was with { Closing = true }
+                : null;
+            return;
+        }
+        if (was is { Closing: false } && string.Equals(was.Anchor, anchor, StringComparison.Ordinal))
+        {
+            return;
+        }
+        var entry = FindLayout(anchor);
+        var cut = entry is not null && entry.Node.Tooltip is null ? CutText(entry) : null;
+        _tooltip = new TooltipRecord(anchor, Closing: false, cut);
+        if (instant)
+        {
+            Motion.Show(TooltipPortalId);
+        }
+        else
+        {
+            Motion.Presence(TooltipPortalId, true);
+        }
+    }
+
+    public UiTooltip? CutText(LaidOutUiNode entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var text = entry.Node.Text;
+        if (text is null || entry.Node.TextInput is not null || _engine is null)
+        {
+            return null;
+        }
+        var laid = UiText.LayoutUiText(_engine, text, entry.ContentWidth, Locale);
+        return laid.Truncated ? new UiTooltip(text.PlainText) : null;
+    }
+
+    public int? VirtualIndexOf(string id) =>
+        _virtualIndex.TryGetValue(id, out var idx) ? idx : null;
+
+    public void ScrollToIndex(string id, int index)
+    {
+        if (!_byId.TryGetValue(id, out var entry) || entry.Node.Virtual is not { } v)
+        {
+            return;
+        }
+        var gap = v.CellWidth.HasValue ? v.Gap ?? 0.0 : 0.0;
+        var columns = _virtualBuilt.TryGetValue(v, out var cache) ? cache.Columns : 1;
+        var top = Math.Floor((double)index / columns) * (v.RowHeight + gap);
+        var (sx, sy) = ScrollPosition(id);
+        var y = top < sy ? top : Math.Max(sy, top + v.RowHeight - entry.Height);
+        if (y != sy)
+        {
+            ScrollTo(id, sx, y);
+        }
+    }
+
+    /// <summary>Handles a primary press on an overlay scrollbar thumb or track; returns a drag handler when hit.</summary>
+    public Action<double, double>? PressScrollbar(double x, double y)
+    {
+        for (var i = _paintList.Count - 1; i >= _modalFloor; i--)
+        {
+            var box = _paintList[i];
+            if (box.Node.Style?.Overflow != OverflowMode.Scroll)
+            {
+                continue;
+            }
+            if (box.ClipRect is { } clip && !UiNodeHelpers.PointInRect(x, y, clip))
+            {
+                continue;
+            }
+            for (var axis = 1; axis >= 0; axis--)
+            {
+                if (!UiScroll.OnScrollbar(box.ScrollBox, axis, x, y))
+                {
+                    continue;
+                }
+                var start = ScrollPosition(box.Id);
+                var startAxis = axis == 1 ? start.Y : start.X;
+                var thumb = UiScroll.ScrollThumb(box.ScrollBox, axis, startAxis, ScrollbarMetrics.HoverThumb);
+                if (thumb is not { } th)
+                {
+                    continue;
+                }
+                var at = axis == 1 ? y : x;
+                var from = axis == 1 ? th.Rect.Y : th.Rect.X;
+                var length = axis == 1 ? th.Rect.Height : th.Rect.Width;
+                if (at >= from && at < from + length)
+                {
+                    var rangePair = UiScroll.ScrollRange(box.ScrollBox);
+                    var range = axis == 1 ? rangePair.Y : rangePair.X;
+                    var capturedAxis = axis;
+                    return (nx, ny) =>
+                    {
+                        var moved = ((capturedAxis == 1 ? ny : nx) - at) * (range / Math.Max(1.0, th.Travel));
+                        var (cx, cy) = ScrollPosition(box.Id);
+                        if (capturedAxis == 1)
+                        {
+                            ScrollTo(box.Id, cx, start.Y + moved);
+                        }
+                        else
+                        {
+                            ScrollTo(box.Id, start.X + moved, cy);
+                        }
+                    };
+                }
+                var page = (at < from ? -1.0 : 1.0) * (axis == 1 ? box.Height : box.Width);
+                ScrollBy(box.Id, axis == 0 ? page : 0.0, axis == 1 ? page : 0.0, ScrollT95 > 0.0);
+                return static (_, _) => { };
+            }
+        }
+        return null;
+    }
+
+    public LaidOutUiNode? FindLayout(string id) =>
+        _byId.TryGetValue(id, out var entry) ? entry : null;
+
+    public UiNode? FindNode(string id) =>
+        _byId.TryGetValue(id, out var entry) ? entry.Node : null;
+
+    public LaidOutUiNode? FindKey(string key)
+    {
+        for (var i = 0; i < _paintList.Count; i++)
+        {
+            if (string.Equals(_paintList[i].Key, key, StringComparison.Ordinal))
+            {
+                return _paintList[i];
+            }
+        }
+        return null;
+    }
+
+    public LaidOutUiNode? FindKey(int key) => FindKey(key.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Builds, lays out, and paints into <paramref name="list"/> in device pixels when inputs changed.</summary>
+    public UiPaintResult Paint(UiInstanceList list, UiPaintTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        ArgumentNullException.ThrowIfNull(target.Atlas);
+        var dw = target.Width;
+        var dh = target.Height;
+        var s = target.Scale;
+        var atlas = target.Atlas;
+        var surface = target.Surface;
+        var images = target.Images;
+
+        var animating = Motion.Active;
+        Motion.BeginFrame(target.Time);
+        _clocked = target.Time.HasValue;
+        if (target.Time.HasValue)
+        {
+            Time = target.Time.Value * 1000.0;
+        }
+        Build();
+        SetViewport(dw / s, dh / s);
+        var engine = atlas.Engine;
+        var layoutKey = new object?[]
+        {
+            _root,
+            Width,
+            Height,
+            engine,
+            Locale,
+            engine.Revision,
+            _scrollGeneration,
+            _dragPreview,
+            _tooltip,
+        };
+        if (_scrollAnimating || !SameKeyList(_layoutKey, layoutKey))
+        {
+            Layout(engine);
+        }
+
+        var input = surface?.State;
+        var focused = input?.FocusedId is { } fid && _byId.TryGetValue(fid, out var fe) ? fe : null;
+
+        // Resolve image sources every frame so cached uploads stay alive and replaced window textures invalidate paint.
+        var keyList = new List<object?>(16)
+        {
+            _layoutGeneration,
+            atlas.Generation,
+            dw,
+            dh,
+            s,
+            target.Clear ?? UiColor.Transparent,
+            surface?.Revision,
+            focused is not null && surface is not null ? surface.DisplayTextFor(focused) : null,
+        };
+        for (var i = 0; i < _paintList.Count; i++)
+        {
+            if (_paintList[i].Node.Image is { } img)
+            {
+                keyList.Add(images?.Resolve(img.Source));
+            }
+        }
+        var bars = CollectScrollbars(input);
+        for (var i = 0; i < bars.Count; i++)
+        {
+            var bar = bars[i];
+            keyList.Add(bar.Entry.Id);
+            keyList.Add(bar.Axis);
+            keyList.Add(bar.Opacity);
+            keyList.Add(bar.Hovered);
+        }
+        var key = keyList.ToArray();
+        if (!animating && _painted is { } last && ReferenceEquals(last.List, list) && SameKeyList(last.Key, key))
+        {
+            return new UiPaintResult(false);
+        }
+
+        list.Reset();
+        if (target.Clear is { A: > 0.0 } clear)
+        {
+            list.Rect(new DeviceRect(0.0, 0.0, dw, dh), Radii.Zero, clear);
+        }
+        PaintInto(list, s, atlas, surface, images, bars);
+        _painted = new PaintCache(list, key);
+        return new UiPaintResult(true);
+    }
+
+    private double SmoothScrollT95() =>
+        _clocked && Motion.Tokens.Hover.T95Ms > 0.0 ? ScrollT95 : 0.0;
+
+    private IReadOnlyList<UiNode> VirtualRows(UiNode node, UiVirtual v, string id)
+    {
+        _byId.TryGetValue(id, out var last);
+        var pad = Icicle.UI.Layout.ResolveEdges(node.Style?.Padding);
+        var padH = pad.Left + pad.Right;
+        var viewW = Math.Max(0.0, (last?.Width ?? 0.0) - padH);
+        var viewH = last?.Height ?? 0.0;
+        var gap = v.CellWidth.HasValue ? v.Gap ?? 0.0 : 0.0;
+        var columns = v.CellWidth.HasValue
+            ? Math.Max(1, (int)Math.Floor((viewW + gap) / (v.CellWidth.Value + gap)))
+            : 1;
+        var pitch = Math.Max(1e-6, v.RowHeight + gap);
+        var rowCount = (int)Math.Ceiling((double)v.Count / columns);
+        var overscan = v.Overscan ?? (v.CellWidth.HasValue ? 2 : 6);
+        var top = ScrollPosition(id).Y;
+        var first = Math.Max(0, (int)Math.Floor(top / pitch) - overscan);
+        var end = Math.Min(rowCount, (int)Math.Ceiling((top + viewH) / pitch) + overscan);
+
+        if (!_virtualBuilt.TryGetValue(v, out var built) || built.Columns != columns)
+        {
+            built = new VirtualCache(columns);
+            _virtualBuilt.AddOrUpdate(v, built);
+        }
+        var rows = new Dictionary<int, VirtualRow>();
+        var result = new List<UiNode>(1 + Math.Max(0, (end - first) * columns) + (node.Children?.Count ?? 0))
+        {
+            new()
+            {
+                Key = "virtual:extent",
+                Style = new UiStyle
+                {
+                    Width = v.CellWidth.HasValue ? columns * (v.CellWidth.Value + gap) - gap : 0.0,
+                    Height = Math.Max(0.0, rowCount * pitch - gap),
+                    FlexShrink = 0.0,
+                },
+            },
+        };
+
+        for (var row = first; row < end; row++)
+        {
+            for (var col = 0; col < columns; col++)
+            {
+                var index = row * columns + col;
+                if (index >= v.Count)
+                {
+                    break;
+                }
+                if (!built.Rows.TryGetValue(index, out var shown))
+                {
+                    var item = v.Item(index);
+                    var itemStyle = item.Style ?? UiStyle.Empty;
+                    var key = item.Key ?? index.ToString(CultureInfo.InvariantCulture);
+                    var placedStyle = v.CellWidth.HasValue
+                        ? itemStyle with
+                        {
+                            Position = PositionMode.Absolute,
+                            Top = pad.Top + row * pitch,
+                            Height = v.RowHeight,
+                            Left = pad.Left + col * (v.CellWidth.Value + gap),
+                            Width = v.CellWidth.Value,
+                        }
+                        : itemStyle with
+                        {
+                            Position = PositionMode.Absolute,
+                            Top = pad.Top + row * pitch,
+                            Height = v.RowHeight,
+                            Left = pad.Left,
+                            Right = pad.Right,
+                        };
+                    shown = new VirtualRow(item, item with { Key = key, Style = placedStyle });
+                }
+                rows[index] = shown;
+                _virtualIndex[$"{id}/{shown.Placed.Key}"] = index;
+                result.Add(shown.Placed);
+            }
+        }
+        built.Rows = rows;
+        _virtualSizes.Add((id, viewW, viewH, padH));
+        if (node.Children is not null)
+        {
+            for (var i = 0; i < node.Children.Count; i++)
+            {
+                result.Add(node.Children[i]);
+            }
+        }
+        return result;
+    }
+
+    private (HashSet<string> Present, List<Action> Dismissals, bool Resized) LayoutPass(TextEngine? engine)
+    {
+        _virtualSizes = [];
+        _virtualIndex.Clear();
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        var portals = new List<Mounted>();
+        var measuredBy = new object?[] { engine, engine?.Revision, Locale };
+        if (!SameKeyList(_mountsFor, measuredBy))
+        {
+            _mounts = new ConditionalWeakTable<UiNode, MountRecord>();
+            _mountsFor = measuredBy;
+        }
+        var mounts = _mounts;
+
+        void Visit(Mounted m)
+        {
+            present.Add(m.Id);
+            for (var i = 0; i < m.Children.Count; i++)
+            {
+                Visit(m.Children[i]);
+            }
+        }
+
+        var dynamic = 0;
+        Mounted Mount(UiNode node, string id, string key, bool hidden)
+        {
+            if (mounts.TryGetValue(node, out var last)
+                && string.Equals(last.Id, id, StringComparison.Ordinal)
+                && last.Hidden == hidden
+                && !last.Dynamic)
+            {
+                Visit(last.Mounted);
+                for (var i = 0; i < last.Portals.Length; i++)
+                {
+                    Visit(last.Portals[i]);
+                    portals.Add(last.Portals[i]);
+                }
+                return last.Mounted;
+            }
+            var firstPortal = portals.Count;
+            var dynamicBefore = dynamic;
+            present.Add(id);
+            var childrenHidden = hidden || node.Visible == false;
+            var children = new List<Mounted>();
+            var layoutChildren = new List<LayoutNode>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (node.Virtual is not null)
+            {
+                dynamic++;
+            }
+            var content = node.Virtual is not null
+                ? VirtualRows(node, node.Virtual, id)
+                : node.Children;
+            if (content is not null)
+            {
+                for (var i = 0; i < content.Count; i++)
+                {
+                    var child = content[i];
+                    var childKey = child.Key ?? i.ToString(CultureInfo.InvariantCulture);
+                    if (!seen.Add(childKey))
+                    {
+                        throw new InvalidOperationException($"Duplicate UI key \"{childKey}\" under \"{id}\"");
+                    }
+                    var childId = $"{id}/{childKey}";
+                    if (child.Portal is not null && !childrenHidden)
+                    {
+                        // Reserve slot so outer Portals stay ahead of inner ones in tree order.
+                        var slot = portals.Count;
+                        portals.Add(null!);
+                        portals[slot] = Mount(child, childId, childKey, hidden: false);
+                    }
+                    else
+                    {
+                        var mountedChild = Mount(child, childId, childKey, childrenHidden);
+                        children.Add(mountedChild);
+                        layoutChildren.Add(mountedChild.LayoutNode);
+                    }
+                }
+            }
+            var text = TextOf(node);
+            var iconSize = node.Icon?.Size;
+            LayoutMeasure? measure = null;
+            if (children.Count == 0)
+            {
+                if (text is not null)
+                {
+                    measure = engine is not null
+                        ? UiText.UiTextMeasure(engine, text, Locale)
+                        : (_, _) => EstimateText(text);
+                }
+                else if (iconSize.HasValue)
+                {
+                    var sz = (double)iconSize.Value;
+                    measure = (_, _) => (sz, sz);
+                }
+            }
+            var layoutStyle = iconSize.HasValue
+                ? (node.Style ?? UiStyle.Empty).ToLayoutStyle(forceNoShrink: true)
+                : node.Style?.ToLayoutStyle();
+            var layoutNode = new LayoutNode
+            {
+                Id = id,
+                Style = layoutStyle,
+                Measure = measure,
+                Children = layoutChildren,
+                Visible = node.Visible != false,
+            };
+            var mounted = new Mounted
+            {
+                Ui = node,
+                Id = id,
+                Key = key,
+                LayoutNode = layoutNode,
+                Children = children,
+            };
+            var sliceCount = portals.Count - firstPortal;
+            var slice = sliceCount == 0 ? [] : portals.GetRange(firstPortal, sliceCount).ToArray();
+            mounts.AddOrUpdate(node, new MountRecord(id, hidden, mounted, slice, dynamic != dynamicBefore));
+            return mounted;
+        }
+
+        var rootKey = _root.Key ?? "root";
+        var baseMounted = Mount(_root, rootKey, rootKey, hidden: false);
+
+        if (_dragPreview is { } preview)
+        {
+            var at = (preview.At.X + 12.0, preview.At.Y + 12.0);
+            var holder = new UiNode
+            {
+                Key = DragPreviewPortalId,
+                PointerEvents = UiPointerEvents.None,
+                Portal = new UiPortal(
+                    UiLayer.Drag,
+                    Anchor: new UiPortalAnchor(at, UiPlacement.BottomStart, Offset: 0.0, Flip: false)),
+                Children = [preview.Node],
+            };
+            portals.Add(Mount(holder, DragPreviewPortalId, DragPreviewPortalId, hidden: false));
+        }
+
+        if (_tooltip is { } tip && TooltipView is not null)
+        {
+            var targetMounted = MountedById(baseMounted, tip.Anchor) ?? MountedById(portals, tip.Anchor);
+            var anchored = targetMounted is not null ? targetMounted.Ui.Tooltip ?? tip.Cut : null;
+            if (anchored is not null)
+            {
+                var holder = new UiNode
+                {
+                    Key = TooltipPortalId,
+                    PointerEvents = UiPointerEvents.None,
+                    Presence = UiPresenceMode.Fade,
+                    Portal = new UiPortal(
+                        UiLayer.Tooltip,
+                        Anchor: new UiPortalAnchor(tip.Anchor, anchored.Placement ?? UiPlacement.Bottom, Offset: 8.0)),
+                    Children = [TooltipView(anchored)],
+                };
+                portals.Add(Mount(holder, TooltipPortalId, TooltipPortalId, hidden: false));
+            }
+        }
+
+        for (var i = 0; i < portals.Count; i++)
+        {
+            var pid = portals[i].Id;
+            if (!_portalOpened.ContainsKey(pid))
+            {
+                _portalOpened[pid] = _portalSeq++;
+            }
+        }
+        PruneMissing(_portalOpened, present);
+        PruneMissing(_dismissed, present);
+
+        portals.Sort((a, b) =>
+        {
+            var la = (int)(a.Ui.Portal?.Layer ?? UiLayer.Base);
+            var lb = (int)(b.Ui.Portal?.Layer ?? UiLayer.Base);
+            var cmp = la.CompareTo(lb);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+            return _portalOpened.GetValueOrDefault(a.Id).CompareTo(_portalOpened.GetValueOrDefault(b.Id));
+        });
+
+        var flat = new List<LaidOutUiNode>();
+        var byId = new Dictionary<string, LaidOutUiNode>(StringComparer.Ordinal);
+        var modalFloor = 0;
+        var animating = false;
+
+        void Collect(
+            Mounted m,
+            ComputedLayout box,
+            LaidOutUiNode? parent,
+            UiLayer layer,
+            double parentOpacity,
+            double dx = 0.0,
+            double dy = 0.0,
+            LayoutRect? clip = null)
+        {
+            if (m.Ui.Visible == false)
+            {
+                return;
+            }
+            var opacity = parentOpacity * (m.Ui.Style?.Opacity ?? 1.0);
+            var x = box.X - dx;
+            var y = box.Y - dy;
+            var overflow = m.Ui.Style?.Overflow ?? OverflowMode.Visible;
+            var ownClip = overflow == OverflowMode.Visible
+                ? clip
+                : Icicle.UI.Layout.IntersectRects(clip, new LayoutRect(x, y, box.Width, box.Height));
+            var scrollBox = dx == 0.0 && dy == 0.0
+                ? box
+                : new ComputedLayout
+                {
+                    Node = box.Node,
+                    X = x,
+                    Y = y,
+                    Width = box.Width,
+                    Height = box.Height,
+                    ContentX = box.ContentX - dx,
+                    ContentY = box.ContentY - dy,
+                    ContentWidth = box.ContentWidth,
+                    ContentHeight = box.ContentHeight,
+                    ScrollWidth = box.ScrollWidth,
+                    ScrollHeight = box.ScrollHeight,
+                    ClipRect = ownClip,
+                    Children = box.Children,
+                };
+            var entry = new LaidOutUiNode
+            {
+                Node = m.Ui,
+                Id = m.Id,
+                Key = m.Key,
+                Parent = parent,
+                Layer = layer,
+                X = x,
+                Y = y,
+                Width = box.Width,
+                Height = box.Height,
+                ContentX = box.ContentX - dx,
+                ContentY = box.ContentY - dy,
+                ContentWidth = box.ContentWidth,
+                ContentHeight = box.ContentHeight,
+                ScrollWidth = box.ScrollWidth,
+                ScrollHeight = box.ScrollHeight,
+                ClipRect = ownClip,
+                EffectiveOpacity = opacity,
+                TreeOrder = flat.Count,
+                ScrollBox = scrollBox,
+            };
+            flat.Add(entry);
+            byId[m.Id] = entry;
+            var sx = 0.0;
+            var sy = 0.0;
+            if (overflow == OverflowMode.Scroll)
+            {
+                var has = State.TryGet<UiScrollState>(m.Id, "scroll", out var st);
+                var at = UiScroll.ScrollAt(has ? st : null, Time);
+                if (has && (at.X != st.ToX || at.Y != st.ToY))
+                {
+                    animating = true;
+                }
+                (sx, sy) = UiScroll.ClampScroll(scrollBox, at.X, at.Y);
+            }
+            for (var i = 0; i < m.Children.Count && i < box.Children.Count; i++)
+            {
+                Collect(m.Children[i], box.Children[i], entry, layer, opacity, dx + sx, dy + sy, ownClip);
+            }
+        }
+
+        Collect(baseMounted, Icicle.UI.Layout.ComputeLayout(baseMounted.LayoutNode, Width, Height), null, UiLayer.Base, 1.0);
+
+        var dismissals = new List<Action>();
+        var vw = Width;
+        var vh = Height;
+
+        ComputedLayout InWindow(Mounted m, Func<LayoutStyle, LayoutStyle> overrideStyle)
+        {
+            var baseStyle = m.LayoutNode.Style ?? LayoutStyle.Empty;
+            var lifted = new LayoutNode
+            {
+                Id = m.Id,
+                Style = overrideStyle(baseStyle) with { Position = PositionMode.Absolute },
+                Measure = m.LayoutNode.Measure,
+                Children = m.LayoutNode.Children,
+                Visible = m.LayoutNode.Visible,
+            };
+            var frame = new LayoutNode
+            {
+                Style = new LayoutStyle { Width = vw, Height = vh },
+                Children = [lifted],
+            };
+            return Icicle.UI.Layout.ComputeLayout(frame, vw, vh).Children[0];
+        }
+
+        static DimensionValue CapDim(DimensionValue? own, double room) =>
+            own is { Kind: DimensionKind.Pixels } p ? Math.Min(p.Value, room) : room;
+
+        for (var i = 0; i < portals.Count; i++)
+        {
+            var portal = portals[i];
+            var spec = portal.Ui.Portal!;
+            ComputedLayout box;
+            if (spec.Anchor is { } anchor)
+            {
+                LayoutRect? anchorRect;
+                if (anchor.To.IsNode)
+                {
+                    anchorRect = byId.TryGetValue(anchor.To.NodeId!, out var found) ? found.Rect : null;
+                }
+                else
+                {
+                    anchorRect = new LayoutRect(anchor.To.Point.X, anchor.To.Point.Y, 0.0, 0.0);
+                }
+                if (anchorRect is not { } rect)
+                {
+                    if (_dismissed.Add(portal.Id) && spec.OnDismiss is { } onDismiss)
+                    {
+                        dismissals.Add(() => onDismiss(UiDismissReason.Anchor));
+                    }
+                    continue;
+                }
+                _dismissed.Remove(portal.Id);
+                var shift = anchor.Shift;
+                var maxW = Math.Max(0.0, vw - shift * 2.0);
+                var maxH = Math.Max(0.0, vh - shift * 2.0);
+                var measured = InWindow(portal, s => s with
+                {
+                    Left = 0.0,
+                    Top = 0.0,
+                    MaxWidth = CapDim(s.MaxWidth, maxW),
+                    MaxHeight = CapDim(s.MaxHeight, maxH),
+                    Width = anchor.MatchAnchorWidth ? rect.Width : s.Width,
+                });
+                var (left, top) = PlacePortal(
+                    rect,
+                    measured.Width,
+                    measured.Height,
+                    vw,
+                    vh,
+                    anchor.Placement,
+                    anchor.Offset,
+                    anchor.Flip,
+                    shift);
+                box = InWindow(portal, s => s with
+                {
+                    Left = left,
+                    Top = top,
+                    MaxWidth = CapDim(s.MaxWidth, maxW),
+                    MaxHeight = CapDim(s.MaxHeight, maxH),
+                    Width = measured.Width,
+                    Height = measured.Height,
+                });
+            }
+            else
+            {
+                box = InWindow(portal, static s => s);
+            }
+            if (spec.Modal && portal.Ui.Visible != false)
+            {
+                modalFloor = flat.Count;
+            }
+            Collect(portal, box, null, spec.Layer, 1.0);
+        }
+
+        _paintList = flat;
+        _byId = byId;
+        _modalFloor = modalFloor;
+        _layoutKey =
+        [
+            _root,
+            Width,
+            Height,
+            engine,
+            Locale,
+            engine?.Revision,
+            _scrollGeneration,
+            _dragPreview,
+            _tooltip,
+        ];
+        _engine = engine;
+        _scrollAnimating = animating;
+        _layoutGeneration++;
+
+        var resized = false;
+        for (var i = 0; i < _virtualSizes.Count; i++)
+        {
+            var (id, viewW, viewH, padH) = _virtualSizes[i];
+            if (byId.TryGetValue(id, out var box) && (Math.Max(0.0, box.Width - padH) != viewW || box.Height != viewH))
+            {
+                resized = true;
+                break;
+            }
+        }
+        return (present, dismissals, resized);
+    }
+
+    private List<ScrollbarDraw> CollectScrollbars(UiInputState? input)
+    {
+        var bars = new List<ScrollbarDraw>();
+        var now = Time;
+        var px = input?.PointerX ?? double.NaN;
+        var py = input?.PointerY ?? double.NaN;
+        var fade = Motion.Tokens.Exit.DurationMs;
+        for (var i = 0; i < _paintList.Count; i++)
+        {
+            var entry = _paintList[i];
+            if (entry.Node.Style?.Overflow != OverflowMode.Scroll)
+            {
+                continue;
+            }
+            var (rx, ry) = UiScroll.ScrollRange(entry.ScrollBox);
+            if (rx <= 0.0 && ry <= 0.0)
+            {
+                continue;
+            }
+            var over = UiNodeHelpers.PointInRect(px, py, entry.Rect)
+                && (entry.ClipRect is null || UiNodeHelpers.PointInRect(px, py, entry.ClipRect.Value));
+            if (over)
+            {
+                State.Set(entry.Id, "scrollbarSeen", now);
+            }
+            var seen = State.TryGet<double>(entry.Id, "scrollbarSeen", out var sv) ? sv : double.NegativeInfinity;
+            var scrolled = State.TryGet<UiScrollState>(entry.Id, "scroll", out var st) ? st.T0 : double.NegativeInfinity;
+            var age = now - Math.Max(seen, scrolled) - ScrollbarMetrics.Linger;
+            var opacity = age <= 0.0 ? 1.0 : fade > 0.0 ? Math.Max(0.0, 1.0 - age / fade) : 0.0;
+            if (opacity <= 0.0)
+            {
+                continue;
+            }
+            if (ry > 0.0)
+            {
+                bars.Add(new ScrollbarDraw(entry, 1, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 1, px, py)));
+            }
+            if (rx > 0.0)
+            {
+                bars.Add(new ScrollbarDraw(entry, 0, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 0, px, py)));
+            }
+        }
+        return bars;
+    }
+
+    private void PaintInto(
+        UiInstanceList list,
+        double s,
+        GlyphAtlas atlas,
+        UiSurface? surface,
+        IUiImageResolver? images,
+        List<ScrollbarDraw> bars)
+    {
+        var input = surface?.State;
+        var outlines = new List<Action>();
+        var opacities = new Dictionary<LaidOutUiNode, double>(ReferenceEqualityComparer.Instance);
+        var colors = new Dictionary<LaidOutUiNode, UiColor>(ReferenceEqualityComparer.Instance);
+        var resolved = new Dictionary<LaidOutUiNode, UiStyle>(ReferenceEqualityComparer.Instance);
+        var placed = new Dictionary<LaidOutUiNode, LaidOutUiNode>(ReferenceEqualityComparer.Instance);
+        var offsets = new Dictionary<LaidOutUiNode, (double Dx, double Dy)>(ReferenceEqualityComparer.Instance);
+        var childClips = new Dictionary<LaidOutUiNode, ClipState>(ReferenceEqualityComparer.Instance);
+        var hoverLambda = Motion.Tokens.Hover.Lambda;
+        var pressLambda = Motion.Tokens.Press.Lambda;
+        var layoutSpring = Motion.Tokens.Layout;
+
+        double? LambdaOf(LaidOutUiNode entry)
+        {
+            var mode = entry.Node.Transition ?? (UiNodeHelpers.IsInteractive(entry.Node) ? UiTransitionMode.Auto : UiTransitionMode.None);
+            if (mode == UiTransitionMode.None)
+            {
+                return null;
+            }
+            return string.Equals(input?.ActiveId, entry.Id, StringComparison.Ordinal) ? pressLambda : hoverLambda;
+        }
+
+        UiStyle StyleOf(LaidOutUiNode entry)
+        {
+            if (resolved.TryGetValue(entry, out var known))
+            {
+                return known;
+            }
+            var style = entry.Node.Style ?? UiStyle.Empty;
+            if (entry.Node.Variants is { } v && input is not null && entry.Node.States?.Disabled != true)
+            {
+                var id = entry.Id;
+                if (v.Hover is not null && input.Hovered.Contains(id)) style = style.WithPaint(v.Hover);
+                if (v.Press is not null && string.Equals(input.ActiveId, id, StringComparison.Ordinal)) style = style.WithPaint(v.Press);
+                if (v.DropTarget is not null && string.Equals(input.Drag?.TargetId, id, StringComparison.Ordinal)) style = style.WithPaint(v.DropTarget);
+                if (v.FocusVisible is not null && input.FocusVisible && string.Equals(input.FocusedId, id, StringComparison.Ordinal))
+                {
+                    style = style.WithPaint(v.FocusVisible);
+                }
+            }
+            if (LambdaOf(entry) is { } lambda)
+            {
+                var ring = Motion.DampColor(entry.Id, "outline", style.Outline?.Color, lambda);
+                UiFill? bg = style.Background is { IsGradient: false } solid
+                    ? Motion.DampColor(entry.Id, "background", solid.Color, lambda) is { } dampedBg ? dampedBg : null
+                    : style.Background;
+                UiBorder? border = style.Border is { } b
+                    ? b with { Color = Motion.DampColor(entry.Id, "border", b.Color, lambda) ?? b.Color }
+                    : null;
+                UiOutline? outline = style.Outline is { } o && ring is { } rc
+                    ? o with { Color = rc }
+                    : null;
+                style = style with
+                {
+                    Background = bg,
+                    Border = border,
+                    Opacity = Motion.Damp(entry.Id, "opacity", style.Opacity ?? 1.0, lambda),
+                    Outline = outline,
+                };
+            }
+            resolved[entry] = style;
+            return style;
+        }
+
+        ClipState ClipOf(LaidOutUiNode? entry)
+        {
+            if (entry is null)
+            {
+                return new ClipState(0, null);
+            }
+            if (childClips.TryGetValue(entry, out var known))
+            {
+                return known;
+            }
+            var outer = ClipOf(entry.Parent);
+            var own = outer;
+            var style = StyleOf(entry);
+            var field = entry.Node.TextInput;
+            if (style.Overflow is OverflowMode.Clip or OverflowMode.Scroll || (field is not null && !field.Multiline))
+            {
+                var at = placed.GetValueOrDefault(entry, entry);
+                var rect = UiPaint.SnapRect(at.X, at.Y, at.Width, at.Height, s);
+                var bw = SnapSides(style.Border?.Widths, s);
+                var radii = UiPaint.FitRadii(ScaleRadii(style.Radius, s), rect.Width, rect.Height);
+                var inner = new Radii(
+                    Math.Max(0.0, radii.TopLeft - Math.Max(bw.Top, bw.Left)),
+                    Math.Max(0.0, radii.TopRight - Math.Max(bw.Top, bw.Right)),
+                    Math.Max(0.0, radii.BottomRight - Math.Max(bw.Bottom, bw.Right)),
+                    Math.Max(0.0, radii.BottomLeft - Math.Max(bw.Bottom, bw.Left)));
+                var clip = UiPaint.IntersectClip(
+                    outer.Clip,
+                    new DeviceRect(rect.X + bw.Left, rect.Y + bw.Top, rect.Width - bw.Left - bw.Right, rect.Height - bw.Top - bw.Bottom),
+                    inner);
+                own = new ClipState(list.Clip(clip), clip);
+            }
+            childClips[entry] = own;
+            return own;
+        }
+
+        var barsOf = new Dictionary<LaidOutUiNode, List<ScrollbarDraw>>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < bars.Count; i++)
+        {
+            var bar = bars[i];
+            if (!barsOf.TryGetValue(bar.Entry, out var bucket))
+            {
+                bucket = [];
+                barsOf[bar.Entry] = bucket;
+            }
+            bucket.Add(bar);
+        }
+
+        void PaintBars(LaidOutUiNode box)
+        {
+            var opacity = opacities.GetValueOrDefault(box, 1.0);
+            if (opacity <= 0.0)
+            {
+                return;
+            }
+            var baseColor = StyleOf(box).ScrollbarColor ?? DefaultScrollbarColor;
+            var clip = ClipOf(box).Index;
+            var targetBox = placed.GetValueOrDefault(box, box);
+            foreach (var bar in barsOf[box])
+            {
+                var width = bar.Hovered ? ScrollbarMetrics.HoverThumb : ScrollbarMetrics.Thumb;
+                var posPair = ScrollPosition(box.Id);
+                var pos = bar.Axis == 1 ? posPair.Y : posPair.X;
+                var thumb = UiScroll.ScrollThumb(targetBox.ScrollBox, bar.Axis, pos, width);
+                if (thumb is not { } th)
+                {
+                    continue;
+                }
+                var r = width * s * 0.5;
+                list.Rect(
+                    UiPaint.SnapRect(th.Rect.X, th.Rect.Y, th.Rect.Width, th.Rect.Height, s),
+                    Radii.All(r),
+                    WithOpacity(baseColor, opacity * bar.Opacity),
+                    clip);
+            }
+        }
+
+        var open = new List<LaidOutUiNode>();
+        static bool Within(LaidOutUiNode item, LaidOutUiNode box)
+        {
+            for (var p = item.Parent; p is not null; p = p.Parent)
+            {
+                if (ReferenceEquals(p, box))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void CloseUntil(LaidOutUiNode? item)
+        {
+            while (open.Count > 0 && !(item is not null && Within(item, open[^1])))
+            {
+                var box = open[^1];
+                open.RemoveAt(open.Count - 1);
+                PaintBars(box);
+            }
+        }
+
+        var currentLayer = UiLayer.Base;
+        for (var i = 0; i < _paintList.Count; i++)
+        {
+            var item = _paintList[i];
+            CloseUntil(item);
+            if (item.Layer != currentLayer)
+            {
+                CloseUntil(null);
+                FlushOutlines(outlines);
+                currentLayer = item.Layer;
+            }
+            var own = StyleOf(item);
+            var opacity = (item.Parent is null ? 1.0 : opacities.GetValueOrDefault(item.Parent, 1.0)) * (own.Opacity ?? 1.0);
+            var (dx, dy) = item.Parent is not null ? offsets.GetValueOrDefault(item.Parent) : (0.0, 0.0);
+            var width = item.Width;
+            var height = item.Height;
+            var node = item.Node;
+            if (node.Presence is { } presenceMode)
+            {
+                var shown = Motion.Presence(item.Id).Value;
+                opacity *= shown;
+                if (presenceMode == UiPresenceMode.FadeSlide)
+                {
+                    var slide = (1.0 - shown) * 4.0;
+                    var side = SideOf(node.Portal?.Anchor?.Placement ?? UiPlacement.Bottom);
+                    if (side == PlacementSide.Bottom) dy -= slide;
+                    else if (side == PlacementSide.Top) dy += slide;
+                    else if (side == PlacementSide.Right) dx -= slide;
+                    else dx += slide;
+                }
+            }
+            if (node.LayoutTransition)
+            {
+                var eps = 0.01 / s;
+                dx += Motion.Spring(item.Id, "x", item.X, layoutSpring, eps) - item.X;
+                dy += Motion.Spring(item.Id, "y", item.Y, layoutSpring, eps) - item.Y;
+                width = Motion.Spring(item.Id, "width", width, layoutSpring, eps);
+                height = Motion.Spring(item.Id, "height", height, layoutSpring, eps);
+            }
+            offsets[item] = (dx, dy);
+            var moved = dx == 0.0 && dy == 0.0 && width == item.Width && height == item.Height
+                ? item
+                : item with
+                {
+                    X = item.X + dx,
+                    Y = item.Y + dy,
+                    Width = width,
+                    Height = height,
+                    ContentX = item.ContentX + dx,
+                    ContentY = item.ContentY + dy,
+                    ScrollBox = new ComputedLayout
+                    {
+                        Node = item.ScrollBox.Node,
+                        X = item.X + dx,
+                        Y = item.Y + dy,
+                        Width = width,
+                        Height = height,
+                        ContentX = item.ContentX + dx,
+                        ContentY = item.ContentY + dy,
+                        ContentWidth = item.ContentWidth,
+                        ContentHeight = item.ContentHeight,
+                        ScrollWidth = item.ScrollWidth,
+                        ScrollHeight = item.ScrollHeight,
+                        ClipRect = item.ClipRect,
+                        Children = item.ScrollBox.Children,
+                    },
+                };
+            placed[item] = moved;
+            opacities[item] = opacity;
+            var inherited = own.Color ?? (item.Parent is null ? UiColor.White : colors.GetValueOrDefault(item.Parent, UiColor.White));
+            var lambda = LambdaOf(item);
+            var color = lambda.HasValue
+                ? Motion.DampColor(item.Id, "color", inherited, lambda.Value) ?? inherited
+                : inherited;
+            colors[item] = color;
+            if (opacity > 0.0)
+            {
+                var styled = own.Color == color ? own : own with { Color = color };
+                PaintNode(list, atlas, surface, images, input, s, moved, styled, opacity, ClipOf(item.Parent).Index, () => ClipOf(item).Index, outlines);
+            }
+            if (barsOf.ContainsKey(item))
+            {
+                open.Add(item);
+            }
+        }
+        CloseUntil(null);
+        FlushOutlines(outlines);
+    }
+
+    private void PaintNode(
+        UiInstanceList list,
+        GlyphAtlas atlas,
+        UiSurface? surface,
+        IUiImageResolver? images,
+        UiInputState? input,
+        double s,
+        LaidOutUiNode item,
+        UiStyle style,
+        double opacity,
+        int clip,
+        Func<int> ownClip,
+        List<Action> outlines)
+    {
+        var node = item.Node;
+        var box = UiPaint.SnapRect(item.X, item.Y, item.Width, item.Height, s);
+        var radii = UiPaint.FitRadii(ScaleRadii(style.Radius, s), box.Width, box.Height);
+        var focused = string.Equals(input?.FocusedId, item.Id, StringComparison.Ordinal);
+
+        var background = style.Background;
+        var borderWidths = SnapSides(style.Border?.Widths, s);
+        UiBorder? border = borderWidths.HasAnyPositive
+            ? new UiBorder(borderWidths, WithOpacity(style.Border?.Color ?? UiColor.Transparent, opacity))
+            : null;
+
+        List<DeviceShadow>? insets = null;
+        if (style.Shadows is { Count: > 0 } shadowList)
+        {
+            for (var i = 0; i < shadowList.Count; i++)
+            {
+                var sh = UiPaint.SnapShadow(shadowList[i] with { Color = WithOpacity(shadowList[i].Color, opacity) }, s);
+                if (!sh.Inset)
+                {
+                    list.Shadow(box, radii, sh, clip);
+                }
+                else
+                {
+                    insets ??= [];
+                    insets.Add(sh);
+                }
+            }
+        }
+
+        var backdropBlur = (style.BackdropBlur ?? 0.0) * s;
+        if (backdropBlur > 0.0)
+        {
+            list.Backdrop(box, radii, backdropBlur, clip, opacity);
+        }
+        if (insets is not null)
+        {
+            if (background is { } bg)
+            {
+                list.Rect(box, radii, FillOpacity(bg, opacity), clip);
+            }
+            for (var i = 0; i < insets.Count; i++)
+            {
+                list.Shadow(box, radii, insets[i], clip);
+            }
+            if (border is not null)
+            {
+                list.Rect(box, radii, UiColor.Transparent, clip, border);
+            }
+        }
+        else if (background is not null || border is not null)
+        {
+            list.Rect(box, radii, FillOpacity(background ?? UiColor.Transparent, opacity), clip, border);
+        }
+
+        if (node.Image is { } image && images?.Resolve(image.Source) is { } texture)
+        {
+            var ns = image.NineSlice;
+            var fitted = ns.HasValue
+                ? new FittedImage(box, Sides.UnitUv, false)
+                : UiImageCache.FitImage(box, texture.Width, texture.Height, image.Fit);
+            var nearest = image.Sampling == UiImageSampling.Nearest
+                || (image.Sampling == UiImageSampling.Auto && fitted.TexelExact);
+            var opaque = image.Opaque || image.Source.WindowTexture.HasValue;
+            var flags = (nearest ? UiImageFlag.Nearest : UiImageFlag.None)
+                | (opaque ? UiImageFlag.Opaque : UiImageFlag.None)
+                | (ns.HasValue ? UiImageFlag.NineSlice : UiImageFlag.None);
+            list.Image(fitted.Rect, texture, new UiImageInstance(
+                Radii: UiPaint.FitRadii(radii, fitted.Rect.Width, fitted.Rect.Height),
+                Uv: fitted.Uv,
+                Tint: WithOpacity(image.Tint ?? UiColor.White, opacity),
+                Clip: clip,
+                Flags: flags,
+                NineSlice: ns is { } slice ? new Sides(slice.Top, slice.Right, slice.Bottom, slice.Left) : null,
+                Size: ns is { } sz ? (sz.TexWidth ?? texture.Width, sz.TexHeight ?? texture.Height) : null));
+        }
+
+        if (style.Outline is { } o)
+        {
+            var w = UiPaint.SnapStroke(o.Width, s);
+            var ring = UiPaint.OutlineRect(box, radii, w, UiPaint.JsRound(o.Offset * s));
+            var ringColor = WithOpacity(o.Color, opacity);
+            outlines.Add(() => list.Rect(ring.Rect, ring.Radii, UiColor.Transparent, clip, new UiBorder(Sides.All(w), ringColor)));
+        }
+
+        var strokeColor = WithOpacity(style.Color ?? UiColor.White, opacity);
+        if (node.VectorPaths is { Count: > 0 } strokes)
+        {
+            for (var k = 0; k < strokes.Count; k++)
+            {
+                var stroke = strokes[k];
+                var pts = stroke.Points;
+                if (pts.Count < 2)
+                {
+                    continue;
+                }
+                var width = UiPaint.SnapStroke(stroke.Width ?? 1.5, s);
+                var color = stroke.Color is { } sc ? WithOpacity(sc, opacity) : strokeColor;
+                if (stroke.Curve == UiStrokeCurve.Quadratic)
+                {
+                    for (var i = 0; i + 2 < pts.Count; i += 2)
+                    {
+                        list.Bezier(
+                            new DevicePoint((item.X + pts[i].X) * s, (item.Y + pts[i].Y) * s),
+                            new DevicePoint((item.X + pts[i + 1].X) * s, (item.Y + pts[i + 1].Y) * s),
+                            new DevicePoint((item.X + pts[i + 2].X) * s, (item.Y + pts[i + 2].Y) * s),
+                            width,
+                            color,
+                            clip);
+                    }
+                    continue;
+                }
+                var count = stroke.Closed ? pts.Count : pts.Count - 1;
+                for (var i = 0; i < count; i++)
+                {
+                    var a = pts[i];
+                    var b = pts[(i + 1) % pts.Count];
+                    var (p0, p1) = UiPaint.SnapLine(
+                        new DevicePoint(item.X + a.X, item.Y + a.Y),
+                        new DevicePoint(item.X + b.X, item.Y + b.Y),
+                        width,
+                        s);
+                    list.Segment(p0, p1, width, color, clip, stroke.Cap != UiStrokeCap.Butt);
+                }
+            }
+        }
+
+        if (node.Icon is { } icon)
+        {
+            var p = UiPaint.JsRound(icon.Size * s);
+            var inst = atlas.Engine.Primary(new ShapeStyle("icon", icon.Size));
+            var glyph = atlas.Engine.GlyphFor(inst, (uint)UiIcons.IconCodePoint(icon.Name, icon.Size));
+            if (atlas.Glyph(inst, glyph, (int)(p * 64.0), 0) is { Width: > 0 } entry)
+            {
+                var gx = box.X + Math.Floor((box.Width - p) * 0.5) + entry.Left;
+                var gy = box.Y + Math.Floor((box.Height - p) * 0.5) + p - entry.Top;
+                list.Glyph(
+                    new DeviceRect(gx, gy, entry.Width, entry.Height),
+                    new Sides(entry.X, entry.Y, entry.X + entry.Width, entry.Y + entry.Height),
+                    strokeColor,
+                    clip,
+                    entry.Page);
+            }
+        }
+
+        if (node.Text is not null || node.TextInput is not null)
+        {
+            PaintText(list, atlas, surface, input, s, item, style, node.TextInput is not null ? ownClip() : clip, opacity, focused);
+        }
+    }
+
+    private void PaintText(
+        UiInstanceList list,
+        GlyphAtlas atlas,
+        UiSurface? surface,
+        UiInputState? input,
+        double s,
+        LaidOutUiNode item,
+        UiStyle style,
+        int clip,
+        double opacity,
+        bool focused)
+    {
+        var node = item.Node;
+        var edit = node.TextInput;
+        var raw = edit is not null
+            ? surface is not null ? surface.DisplayTextFor(item) : edit.Value
+            : node.Text!.PlainText;
+        var shown = raw.Length > 0 ? raw : edit?.Placeholder ?? string.Empty;
+        var placeholder = raw.Length == 0 && shown.Length > 0;
+        var editStyle = edit?.Style ?? DefaultTextStyle;
+        var editWrap = edit?.Multiline == true ? (TextWrap?)TextWrap.Word : null;
+        UiText MakeText(string content) =>
+            edit is not null
+                ? new UiText(content, editStyle, Wrap: editWrap)
+                : node.Text!;
+
+        double? width = edit is not null && !edit.Multiline ? null : item.ContentWidth;
+        var left = item.ContentX - (edit is not null && focused ? TextScroll(this, item.Id) : 0.0);
+        var laid = UiText.LayoutUiText(atlas.Engine, MakeText(shown), width, Locale);
+        var top = laid.LineCount == 1
+            ? item.ContentY + Math.Max(0.0, (item.ContentHeight - laid.Height) * 0.5)
+            : item.ContentY;
+        var field = edit is not null && focused && input is not null
+            ? UiText.LayoutUiText(atlas.Engine, MakeText(raw), width, Locale)
+            : null;
+        var (from, to) = input?.Selection ?? (0, 0);
+        if (field is not null && from != to && !input!.ImeComposing)
+        {
+            var fill = WithOpacity(edit!.SelectionColor ?? DefaultSelectionColor, opacity);
+            var rects = field.SelectionRects(from, to);
+            for (var i = 0; i < rects.Count; i++)
+            {
+                var r = rects[i];
+                list.Rect(UiPaint.SnapRect(left + r.X, top + r.Y, r.Width, r.Height, s), Radii.Zero, fill, clip);
+            }
+        }
+        if (shown.Length > 0)
+        {
+            var baseColor = style.Color ?? UiColor.White;
+            var color = WithOpacity(
+                placeholder ? baseColor with { A = baseColor.A * 0.48 } : baseColor,
+                opacity);
+            TextRun.PaintTextLayout(list, atlas, laid, s, left, top, color, clip);
+        }
+        if (field is not null && input!.CaretVisible)
+        {
+            var caretAt = field.CaretRect(input.Caret + (input.ImeComposing ? input.ImeCursor : 0));
+            var caret = UiPaint.SnapRect(left + caretAt.X, top + caretAt.Y, 1.5, caretAt.Height, s);
+            list.Rect(caret, Radii.Zero, WithOpacity(style.Color ?? UiColor.White, opacity), clip);
+        }
+    }
+
+    // ---- BuildBoundary zero-reflection structural diff ----
+
+    private string? FindNodeDifference(UiNode? a, UiNode? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+
+        return DiffValue(a.Key, b.Key, At(path, "key"))
+            ?? DiffValue(a.Role, b.Role, At(path, "role"))
+            ?? DiffValue(a.Name, b.Name, At(path, "name"))
+            ?? DiffStyle(a.Style, b.Style, At(path, "style"))
+            ?? DiffVariants(a.Variants, b.Variants, At(path, "variants"))
+            ?? DiffValue(a.States, b.States, At(path, "states"))
+            ?? DiffUiText(a.Text, b.Text, At(path, "text"))
+            ?? DiffTextInput(a.TextInput, b.TextInput, At(path, "textInput"))
+            ?? DiffImage(a.Image, b.Image, At(path, "image"))
+            ?? DiffValue(a.Icon, b.Icon, At(path, "icon"))
+            ?? DiffVectorPaths(a.VectorPaths, b.VectorPaths, At(path, "vectorPaths"))
+            ?? DiffPortal(a.Portal, b.Portal, At(path, "portal"))
+            ?? DiffValue(a.Transition, b.Transition, At(path, "transition"))
+            ?? DiffValue(a.LayoutTransition, b.LayoutTransition, At(path, "layoutTransition"))
+            ?? DiffValue(a.Presence, b.Presence, At(path, "presence"))
+            ?? DiffTooltip(a.Tooltip, b.Tooltip, At(path, "tooltip"))
+            ?? DiffValue(a.Visible, b.Visible, At(path, "visible"))
+            ?? DiffChildren(a.Children, b.Children, At(path, "children"))
+            ?? DiffVirtual(a.Virtual, b.Virtual, At(path, "virtual"))
+            ?? DiffValue(a.Interactive, b.Interactive, At(path, "interactive"))
+            ?? DiffValue(a.PointerEvents, b.PointerEvents, At(path, "pointerEvents"))
+            ?? DiffValue(a.HitSlop, b.HitSlop, At(path, "hitSlop"))
+            ?? DiffValue(a.PrimaryButtonOnly, b.PrimaryButtonOnly, At(path, "primaryButtonOnly"))
+            ?? DiffValue(a.Focusable, b.Focusable, At(path, "focusable"))
+            ?? DiffValue(a.Panel, b.Panel, At(path, "panel"))
+            ?? DiffValue(a.DefaultFocus, b.DefaultFocus, At(path, "defaultFocus"))
+            ?? DiffValue(a.AutoFocus, b.AutoFocus, At(path, "autoFocus"))
+            ?? DiffDrag(a.Drag, b.Drag, At(path, "drag"))
+            ?? DiffDrop(a.Drop, b.Drop, At(path, "drop"))
+            ?? DiffHoverIntent(a.HoverIntent, b.HoverIntent, At(path, "hoverIntent"))
+            ?? DiffDelegate(a.OnClick, b.OnClick, At(path, "onClick"))
+            ?? DiffDelegate(a.OnRightClick, b.OnRightClick, At(path, "onRightClick"))
+            ?? DiffDelegate(a.OnPointerDown, b.OnPointerDown, At(path, "onPointerDown"))
+            ?? DiffDelegate(a.OnPointerUp, b.OnPointerUp, At(path, "onPointerUp"))
+            ?? DiffDelegate(a.OnPointerMove, b.OnPointerMove, At(path, "onPointerMove"))
+            ?? DiffDelegate(a.OnPointerCancel, b.OnPointerCancel, At(path, "onPointerCancel"))
+            ?? DiffDelegate(a.OnCapturePress, b.OnCapturePress, At(path, "onCapturePress"))
+            ?? DiffDelegate(a.OnPointerEnter, b.OnPointerEnter, At(path, "onPointerEnter"))
+            ?? DiffDelegate(a.OnPointerLeave, b.OnPointerLeave, At(path, "onPointerLeave"))
+            ?? DiffDelegate(a.OnDrag, b.OnDrag, At(path, "onDrag"))
+            ?? DiffDelegate(a.OnWheel, b.OnWheel, At(path, "onWheel"))
+            ?? DiffDelegate(a.OnKeyDown, b.OnKeyDown, At(path, "onKeyDown"))
+            ?? DiffDelegate(a.OnFocus, b.OnFocus, At(path, "onFocus"))
+            ?? DiffDelegate(a.OnBlur, b.OnBlur, At(path, "onBlur"));
+    }
+
+    private string? DiffChildren(IReadOnlyList<UiNode>? a, IReadOnlyList<UiNode>? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var max = Math.Max(a.Count, b.Count);
+        for (var i = 0; i < max; i++)
+        {
+            var ca = i < a.Count ? a[i] : null;
+            var cb = i < b.Count ? b[i] : null;
+            var found = FindNodeDifference(ca, cb, At(path, i.ToString(CultureInfo.InvariantCulture)));
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private string? DiffVirtual(UiVirtual? a, UiVirtual? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var basic = DiffValue(a.Count, b.Count, At(path, "count"))
+            ?? DiffValue(a.RowHeight, b.RowHeight, At(path, "rowHeight"))
+            ?? DiffValue(a.CellWidth, b.CellWidth, At(path, "cellWidth"))
+            ?? DiffValue(a.Gap, b.Gap, At(path, "gap"))
+            ?? DiffValue(a.Overscan, b.Overscan, At(path, "overscan"))
+            ?? DiffDelegate(a.Item, b.Item, At(path, "item"));
+        if (basic is not null) return basic;
+        if (_virtualBuilt.TryGetValue(a, out var cache))
+        {
+            foreach (var (index, row) in cache.Rows)
+            {
+                var found = FindNodeDifference(row.Item, b.Item(index), At(path, $"row {index}"));
+                if (found is not null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static string? DiffStyle(UiStyle? a, UiStyle? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.FlexDirection, b.FlexDirection, At(path, "flexDirection"))
+            ?? DiffValue(a.Width, b.Width, At(path, "width"))
+            ?? DiffValue(a.Height, b.Height, At(path, "height"))
+            ?? DiffValue(a.MinWidth, b.MinWidth, At(path, "minWidth"))
+            ?? DiffValue(a.MaxWidth, b.MaxWidth, At(path, "maxWidth"))
+            ?? DiffValue(a.MinHeight, b.MinHeight, At(path, "minHeight"))
+            ?? DiffValue(a.MaxHeight, b.MaxHeight, At(path, "maxHeight"))
+            ?? DiffValue(a.FlexGrow, b.FlexGrow, At(path, "flexGrow"))
+            ?? DiffValue(a.FlexShrink, b.FlexShrink, At(path, "flexShrink"))
+            ?? DiffValue(a.FlexBasis, b.FlexBasis, At(path, "flexBasis"))
+            ?? DiffValue(a.JustifyContent, b.JustifyContent, At(path, "justifyContent"))
+            ?? DiffValue(a.AlignItems, b.AlignItems, At(path, "alignItems"))
+            ?? DiffValue(a.AlignSelf, b.AlignSelf, At(path, "alignSelf"))
+            ?? DiffValue(a.FlexWrap, b.FlexWrap, At(path, "flexWrap"))
+            ?? DiffValue(a.AlignContent, b.AlignContent, At(path, "alignContent"))
+            ?? DiffValue(a.Padding, b.Padding, At(path, "padding"))
+            ?? DiffValue(a.Margin, b.Margin, At(path, "margin"))
+            ?? DiffValue(a.Gap, b.Gap, At(path, "gap"))
+            ?? DiffValue(a.Position, b.Position, At(path, "position"))
+            ?? DiffValue(a.Top, b.Top, At(path, "top"))
+            ?? DiffValue(a.Right, b.Right, At(path, "right"))
+            ?? DiffValue(a.Bottom, b.Bottom, At(path, "bottom"))
+            ?? DiffValue(a.Left, b.Left, At(path, "left"))
+            ?? DiffValue(a.Overflow, b.Overflow, At(path, "overflow"))
+            ?? DiffValue(a.ScrollAxis, b.ScrollAxis, At(path, "scrollAxis"))
+            ?? DiffFill(a.Background, b.Background, At(path, "background"))
+            ?? DiffValue(a.Border, b.Border, At(path, "border"))
+            ?? DiffValue(a.Radius, b.Radius, At(path, "radius"))
+            ?? DiffValue(a.Outline, b.Outline, At(path, "outline"))
+            ?? DiffList(a.Shadows, b.Shadows, At(path, "shadows"))
+            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, At(path, "backdropBlur"))
+            ?? DiffValue(a.Opacity, b.Opacity, At(path, "opacity"))
+            ?? DiffValue(a.Color, b.Color, At(path, "color"))
+            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, At(path, "scrollbarColor"))
+            ?? DiffValue(a.Cursor, b.Cursor, At(path, "cursor"));
+    }
+
+    private static string? DiffPaintStyle(UiPaintStyle? a, UiPaintStyle? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffFill(a.Background, b.Background, At(path, "background"))
+            ?? DiffValue(a.Border, b.Border, At(path, "border"))
+            ?? DiffValue(a.Radius, b.Radius, At(path, "radius"))
+            ?? DiffValue(a.Outline, b.Outline, At(path, "outline"))
+            ?? DiffList(a.Shadows, b.Shadows, At(path, "shadows"))
+            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, At(path, "backdropBlur"))
+            ?? DiffValue(a.Opacity, b.Opacity, At(path, "opacity"))
+            ?? DiffValue(a.Color, b.Color, At(path, "color"))
+            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, At(path, "scrollbarColor"));
+    }
+
+    private static string? DiffVariants(UiVariants? a, UiVariants? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffPaintStyle(a.Hover, b.Hover, At(path, "hover"))
+            ?? DiffPaintStyle(a.Press, b.Press, At(path, "press"))
+            ?? DiffPaintStyle(a.DropTarget, b.DropTarget, At(path, "dropTarget"))
+            ?? DiffPaintStyle(a.FocusVisible, b.FocusVisible, At(path, "focusVisible"));
+    }
+
+    private static string? DiffFill(UiFill? a, UiFill? b, string path)
+    {
+        if (a is null && b is null) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        if (a.Value.IsGradient != b.Value.IsGradient) return Diff(path, a, b);
+        if (!a.Value.IsGradient) return DiffValue(a.Value.Color, b.Value.Color, path);
+        var ga = a.Value.Gradient!;
+        var gb = b.Value.Gradient!;
+        return DiffValue(ga.Kind, gb.Kind, At(path, "kind"))
+            ?? DiffValue(ga.Angle, gb.Angle, At(path, "angle"))
+            ?? DiffValue(ga.Center, gb.Center, At(path, "center"))
+            ?? DiffValue(ga.Radius, gb.Radius, At(path, "radius"))
+            ?? DiffValue(ga.Space, gb.Space, At(path, "space"))
+            ?? DiffList(ga.Stops, gb.Stops, At(path, "stops"));
+    }
+
+    private static string? DiffTextStyle(TextStyle? a, TextStyle? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Family, b.Family, At(path, "family"))
+            ?? DiffValue(a.Size, b.Size, At(path, "size"))
+            ?? DiffValue(a.LineHeight, b.LineHeight, At(path, "lineHeight"))
+            ?? DiffValue(a.Weight, b.Weight, At(path, "weight"))
+            ?? DiffList(a.Features, b.Features, At(path, "features"))
+            ?? DiffValue(a.Lang, b.Lang, At(path, "lang"));
+    }
+
+    private static string? DiffTextStyleOverride(TextStyleOverride? a, TextStyleOverride? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Family, b.Family, At(path, "family"))
+            ?? DiffValue(a.Size, b.Size, At(path, "size"))
+            ?? DiffValue(a.LineHeight, b.LineHeight, At(path, "lineHeight"))
+            ?? DiffValue(a.Weight, b.Weight, At(path, "weight"))
+            ?? DiffList(a.Features, b.Features, At(path, "features"))
+            ?? DiffValue(a.Lang, b.Lang, At(path, "lang"));
+    }
+
+    private static string? DiffUiText(UiText? a, UiText? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var d = DiffValue(a.Text, b.Text, At(path, "content"))
+            ?? DiffTextStyle(a.Style, b.Style, At(path, "style"))
+            ?? DiffValue(a.Verbatim, b.Verbatim, At(path, "verbatim"))
+            ?? DiffValue(a.Wrap, b.Wrap, At(path, "wrap"))
+            ?? DiffValue(a.MaxLines, b.MaxLines, At(path, "maxLines"))
+            ?? DiffValue(a.Overflow, b.Overflow, At(path, "overflow"))
+            ?? DiffValue(a.Align, b.Align, At(path, "align"));
+        if (d is not null) return d;
+        if (ReferenceEquals(a.Spans, b.Spans)) return null;
+        if (a.Spans is null || b.Spans is null) return Diff(At(path, "spans"), a.Spans, b.Spans);
+        var max = Math.Max(a.Spans.Count, b.Spans.Count);
+        for (var i = 0; i < max; i++)
+        {
+            var sp = At(path, $"spans.{i}");
+            if (i >= a.Spans.Count || i >= b.Spans.Count) return Diff(sp, i < a.Spans.Count ? a.Spans[i] : null, i < b.Spans.Count ? b.Spans[i] : null);
+            var sa = a.Spans[i];
+            var sb = b.Spans[i];
+            var sd = DiffValue(sa.Text, sb.Text, At(sp, "text"))
+                ?? DiffTextStyleOverride(sa.Style, sb.Style, At(sp, "style"))
+                ?? DiffValue(sa.Decoration, sb.Decoration, At(sp, "decoration"));
+            if (sd is not null) return sd;
+        }
+        return null;
+    }
+
+    private static string? DiffTextInput(UiTextInput? a, UiTextInput? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Value, b.Value, At(path, "value"))
+            ?? DiffTextStyle(a.Style, b.Style, At(path, "style"))
+            ?? DiffValue(a.Placeholder, b.Placeholder, At(path, "placeholder"))
+            ?? DiffValue(a.Multiline, b.Multiline, At(path, "multiline"))
+            ?? DiffValue(a.SelectionColor, b.SelectionColor, At(path, "selectionColor"))
+            ?? DiffValue(a.SelectOnFocus, b.SelectOnFocus, At(path, "selectOnFocus"))
+            ?? DiffDelegate(a.OnChange, b.OnChange, At(path, "onChange"))
+            ?? DiffDelegate(a.OnSubmit, b.OnSubmit, At(path, "onSubmit"))
+            ?? DiffDelegate(a.OnEscape, b.OnEscape, At(path, "onEscape"));
+    }
+
+    private static string? DiffImage(UiImage? a, UiImage? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var sa = a.Source;
+        var sb = b.Source;
+        if (!ReferenceEquals(sa.Texture, sb.Texture)) return Diff(At(path, "source.texture"), sa.Texture, sb.Texture);
+        return DiffValue(sa.WindowTexture, sb.WindowTexture, At(path, "source.windowTexture"))
+            ?? DiffValue(sa.CacheKey, sb.CacheKey, At(path, "source.cacheKey"))
+            ?? DiffValue(sa.Pixels?.Width, sb.Pixels?.Width, At(path, "source.pixels.width"))
+            ?? DiffValue(sa.Pixels?.Height, sb.Pixels?.Height, At(path, "source.pixels.height"))
+            ?? (!ReferenceEquals(sa.Pixels?.Data, sb.Pixels?.Data) ? Diff(At(path, "source.pixels.data"), sa.Pixels?.Data, sb.Pixels?.Data) : null)
+            ?? DiffValue(a.Fit, b.Fit, At(path, "fit"))
+            ?? DiffValue(a.Sampling, b.Sampling, At(path, "sampling"))
+            ?? DiffValue(a.Opaque, b.Opaque, At(path, "opaque"))
+            ?? DiffValue(a.Tint, b.Tint, At(path, "tint"))
+            ?? DiffValue(a.NineSlice, b.NineSlice, At(path, "nineSlice"));
+    }
+
+    private static string? DiffVectorPaths(IReadOnlyList<UiVectorStroke>? a, IReadOnlyList<UiVectorStroke>? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var max = Math.Max(a.Count, b.Count);
+        for (var i = 0; i < max; i++)
+        {
+            var p = At(path, i.ToString(CultureInfo.InvariantCulture));
+            if (i >= a.Count || i >= b.Count) return Diff(p, i < a.Count ? a[i] : null, i < b.Count ? b[i] : null);
+            var va = a[i];
+            var vb = b[i];
+            var d = DiffList(va.Points, vb.Points, At(p, "points"))
+                ?? DiffValue(va.Width, vb.Width, At(p, "width"))
+                ?? DiffValue(va.Color, vb.Color, At(p, "color"))
+                ?? DiffValue(va.Closed, vb.Closed, At(p, "closed"))
+                ?? DiffValue(va.Cap, vb.Cap, At(p, "cap"))
+                ?? DiffValue(va.Curve, vb.Curve, At(p, "curve"));
+            if (d is not null) return d;
+        }
+        return null;
+    }
+
+    private static string? DiffPortal(UiPortal? a, UiPortal? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Layer, b.Layer, At(path, "layer"))
+            ?? DiffValue(a.Anchor, b.Anchor, At(path, "anchor"))
+            ?? DiffValue(a.Modal, b.Modal, At(path, "modal"))
+            ?? DiffDelegate(a.OnDismiss, b.OnDismiss, At(path, "onDismiss"));
+    }
+
+    private static string? DiffTooltip(UiTooltip? a, UiTooltip? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Title, b.Title, At(path, "title"))
+            ?? DiffValue(a.Description, b.Description, At(path, "description"))
+            ?? DiffList(a.Data, b.Data, At(path, "data"))
+            ?? DiffValue(a.Shortcut, b.Shortcut, At(path, "shortcut"))
+            ?? DiffValue(a.Reason, b.Reason, At(path, "reason"))
+            ?? DiffValue(a.Doc, b.Doc, At(path, "doc"))
+            ?? DiffValue(a.Placement, b.Placement, At(path, "placement"));
+    }
+
+    private static string? DiffDrag(UiDrag? a, UiDrag? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffDelegate(a.Payload, b.Payload, At(path, "payload"))
+            ?? DiffDelegate(a.Preview, b.Preview, At(path, "preview"));
+    }
+
+    private static string? DiffDrop(UiDrop? a, UiDrop? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffDelegate(a.Accept, b.Accept, At(path, "accept"))
+            ?? DiffDelegate(a.OnDrop, b.OnDrop, At(path, "onDrop"));
+    }
+
+    private static string? DiffHoverIntent(UiHoverIntent? a, UiHoverIntent? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        return DiffValue(a.Delay, b.Delay, At(path, "delay"))
+            ?? DiffValue(a.DuringDrag, b.DuringDrag, At(path, "duringDrag"))
+            ?? DiffValue(a.SafeTriangle, b.SafeTriangle, At(path, "safeTriangle"))
+            ?? DiffDelegate(a.OnIntent, b.OnIntent, At(path, "onIntent"));
+    }
+
+    private static string? DiffDelegate(Delegate? a, Delegate? b, string path) =>
+        (a is null) == (b is null) ? null : Diff(path, a is null ? null : "<delegate>", b is null ? null : "<delegate>");
+
+    private static string? DiffList<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b, string path)
+    {
+        if (ReferenceEquals(a, b)) return null;
+        if (a is null || b is null) return Diff(path, a, b);
+        var max = Math.Max(a.Count, b.Count);
+        for (var i = 0; i < max; i++)
+        {
+            var p = At(path, i.ToString(CultureInfo.InvariantCulture));
+            if (i >= a.Count || i >= b.Count) return Diff(p, i < a.Count ? a[i] : default, i < b.Count ? b[i] : default);
+            var d = DiffValue(a[i], b[i], p);
+            if (d is not null) return d;
+        }
+        return null;
+    }
+
+    private static string? DiffValue<T>(T a, T b, string path) =>
+        EqualityComparer<T>.Default.Equals(a, b) ? null : Diff(path, a, b);
+
+    private static string At(string path, string key) =>
+        path.Length == 0 ? key : $"{path}.{key}";
+
+    private static string Diff(string path, object? a, object? b) =>
+        $"{path}: {ShortText(a)}, not {ShortText(b)}";
+
+    private static string ShortText(object? value)
+    {
+        var text = value switch
+        {
+            null => "null",
+            string s => $"\"{s}\"",
+            _ => value.ToString() ?? string.Empty,
+        };
+        return text.Length > 80 ? text[..80] : text;
+    }
+
+    // ---- Helpers ----
+
+    private static double ClampScale(double scale) => Math.Clamp(scale, MinScale, MaxScale);
+
+    private static bool SameKeyList(IReadOnlyList<object?> a, IReadOnlyList<object?> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!SameKeyItem(a[i], b[i])) return false;
+        }
+        return true;
+    }
+
+    private static bool SameKeyItem(object? a, object? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a is double da && b is double db)
+        {
+            return (double.IsNaN(da) && double.IsNaN(db))
+                || BitConverter.DoubleToInt64Bits(da) == BitConverter.DoubleToInt64Bits(db);
+        }
+        if (a is float fa && b is float fb)
+        {
+            return (float.IsNaN(fa) && float.IsNaN(fb))
+                || BitConverter.SingleToInt32Bits(fa) == BitConverter.SingleToInt32Bits(fb);
+        }
+        if (a is string sa && b is string sb)
+        {
+            return string.Equals(sa, sb, StringComparison.Ordinal);
+        }
+        if (a is ValueType && a.GetType() == b.GetType())
+        {
+            return a.Equals(b);
+        }
+        return false;
+    }
+
+    private static PlacementSide SideOf(UiPlacement placement) => placement switch
+    {
+        UiPlacement.BottomStart or UiPlacement.Bottom or UiPlacement.BottomEnd => PlacementSide.Bottom,
+        UiPlacement.TopStart or UiPlacement.Top or UiPlacement.TopEnd => PlacementSide.Top,
+        UiPlacement.RightStart or UiPlacement.Right => PlacementSide.Right,
+        _ => PlacementSide.Left,
+    };
+
+    private static UiText? TextOf(UiNode node)
+    {
+        if (node.TextInput is not { } edit)
+        {
+            return node.Text;
+        }
+        return new UiText(
+            edit.Value.Length > 0 ? edit.Value : edit.Placeholder ?? string.Empty,
+            edit.Style ?? DefaultTextStyle,
+            Wrap: edit.Multiline ? TextWrap.Word : null);
+    }
+
+    private static (double Width, double Height) EstimateText(UiText text)
+    {
+        var size = text.Style.Size;
+        var lineHeight = text.Style.LineHeight;
+        var lines = text.PlainText.Split('\n');
+        var widest = 0.0;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var units = 0.0;
+            foreach (var rune in lines[i].EnumerateRunes())
+            {
+                units += rune.Value > 0xff ? 1.0 : 0.6;
+            }
+            if (units > widest)
+            {
+                widest = units;
+            }
+        }
+        return (widest * size, lines.Length * lineHeight);
+    }
+
+    private static Mounted? MountedById(Mounted root, string id)
+    {
+        if (string.Equals(root.Id, id, StringComparison.Ordinal))
+        {
+            return root;
+        }
+        if (id.StartsWith(root.Id, StringComparison.Ordinal) && id.Length > root.Id.Length && id[root.Id.Length] == '/')
+        {
+            return MountedById(root.Children, id);
+        }
+        return null;
+    }
+
+    private static Mounted? MountedById(IReadOnlyList<Mounted> list, string id)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            var found = MountedById(list[i], id);
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static void PruneMissing(Dictionary<string, int> map, HashSet<string> present)
+    {
+        List<string>? dead = null;
+        foreach (var id in map.Keys)
+        {
+            if (!present.Contains(id))
+            {
+                dead ??= [];
+                dead.Add(id);
+            }
+        }
+        if (dead is not null)
+        {
+            for (var i = 0; i < dead.Count; i++) map.Remove(dead[i]);
+        }
+    }
+
+    private static void PruneMissing(HashSet<string> set, HashSet<string> present) =>
+        set.RemoveWhere(id => !present.Contains(id));
+
+    private static UiColor WithOpacity(UiColor color, double opacity) =>
+        color with { A = color.A * opacity };
+
+    private static UiFill FillOpacity(UiFill fill, double opacity)
+    {
+        if (!fill.IsGradient)
+        {
+            return WithOpacity(fill.Color, opacity);
+        }
+        var g = fill.Gradient!;
+        var stops = new UiColorStop[g.Stops.Count];
+        for (var i = 0; i < stops.Length; i++)
+        {
+            stops[i] = new UiColorStop(g.Stops[i].Offset, WithOpacity(g.Stops[i].Color, opacity));
+        }
+        return g with { Stops = stops };
+    }
+
+    private static Sides SnapSides(Sides? sides, double scale) => sides is { } s
+        ? new Sides(
+            UiPaint.SnapStroke(s.Top, scale),
+            UiPaint.SnapStroke(s.Right, scale),
+            UiPaint.SnapStroke(s.Bottom, scale),
+            UiPaint.SnapStroke(s.Left, scale))
+        : Sides.Zero;
+
+    private static Radii ScaleRadii(Radii? radii, double scale) => radii is { } r
+        ? new Radii(r.TopLeft * scale, r.TopRight * scale, r.BottomRight * scale, r.BottomLeft * scale)
+        : Radii.Zero;
+
+    private static void FlushOutlines(List<Action> outlines)
+    {
+        for (var i = 0; i < outlines.Count; i++)
+        {
+            outlines[i]();
+        }
+        outlines.Clear();
+    }
+}

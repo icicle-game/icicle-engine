@@ -1,0 +1,561 @@
+using System.Text.Json.Nodes;
+using Icicle.Text;
+using Icicle.UI.Icons;
+
+namespace Icicle.UI.Tests;
+
+public sealed class UiTreeTests
+{
+    private static readonly Lazy<TextEngine> SharedEngine =
+        new(() => TextEngine.LoadAsync().GetAwaiter().GetResult());
+
+    private static TextEngine Engine => SharedEngine.Value;
+
+    // --- Roles & Focusability ---
+
+    [Fact]
+    public void RolesCoverAll23KindsWith11FocusableByDefault()
+    {
+        var allRoles = Enum.GetValues<UiRole>();
+        Assert.Equal(23, allRoles.Length);
+
+        var focusable = allRoles
+            .Where(r => UiNodeHelpers.IsFocusable(new UiNode { Role = r }))
+            .ToHashSet();
+        Assert.Equal(11, focusable.Count);
+        Assert.Contains(UiRole.Button, focusable);
+        Assert.Contains(UiRole.Checkbox, focusable);
+        Assert.Contains(UiRole.Radio, focusable);
+        Assert.Contains(UiRole.Switch, focusable);
+        Assert.Contains(UiRole.Slider, focusable);
+        Assert.Contains(UiRole.Textbox, focusable);
+        Assert.Contains(UiRole.ListItem, focusable);
+        Assert.Contains(UiRole.TreeItem, focusable);
+        Assert.Contains(UiRole.GridCell, focusable);
+        Assert.Contains(UiRole.MenuItem, focusable);
+        Assert.Contains(UiRole.Tab, focusable);
+
+        Assert.False(UiNodeHelpers.IsFocusable(new UiNode { Role = UiRole.Button, States = new UiStates { Disabled = true } }));
+        Assert.False(UiNodeHelpers.IsFocusable(new UiNode { Role = UiRole.Button, Visible = false }));
+        Assert.True(UiNodeHelpers.IsFocusable(new UiNode { Role = UiRole.Group, Focusable = true }));
+    }
+
+    // --- Scale & UiStateStore sweep ---
+
+    [Fact]
+    public void ScaleMultipliesSystemScaleByClampedOwnScale()
+    {
+        var tree = new UiTree(new UiNode(), 800, 600, scale: 10.0);
+        Assert.Equal(2.5, tree.Scale);
+        tree.SetScale(0.1);
+        Assert.Equal(0.5, tree.Scale);
+        tree.SystemScale = 2.0;
+        tree.SetScale(1.5);
+        Assert.Equal(3.0, tree.Scale);
+    }
+
+    [Fact]
+    public void StateStoreSweepsOnlyAfterTwoConsecutiveMissingLayouts()
+    {
+        var show = true;
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Children = show ? [new UiNode { Key = "a" }] : [],
+        }, 200, 200);
+        tree.Layout();
+        tree.State.Set("root/a", "draft", "hello");
+
+        // Missing once: still retained.
+        show = false;
+        tree.Invalidate();
+        tree.Layout();
+        Assert.Equal("hello", tree.State.Get<string>("root/a", "draft"));
+
+        // Re-appears: counter resets.
+        show = true;
+        tree.Invalidate();
+        tree.Layout();
+        show = false;
+        tree.Invalidate();
+        tree.Layout();
+        Assert.Equal("hello", tree.State.Get<string>("root/a", "draft"));
+
+        // Missing twice in a row: swept.
+        tree.Invalidate();
+        tree.Layout();
+        Assert.Null(tree.State.Get<string>("root/a", "draft"));
+    }
+
+    // --- BuildBoundary ---
+
+    [Fact]
+    public void BuildBoundaryReusesSubtreeAndNestedBoundariesWhenDepsMatch()
+    {
+        var outerRuns = 0;
+        var innerRuns = 0;
+        var outerDep = 1;
+        var innerDep = "a";
+        var objRef = new object();
+
+        var tree = new UiTree(ctx => ctx.Memo("outer", [outerDep, objRef], () =>
+        {
+            outerRuns++;
+            return new UiNode
+            {
+                Key = "root",
+                Name = $"o:{outerDep}",
+                Children =
+                [
+                    ctx.Memo("inner", [innerDep], () =>
+                    {
+                        innerRuns++;
+                        return new UiNode { Key = "child", Name = $"i:{innerDep}" };
+                    }),
+                ],
+            };
+        }));
+        tree.CheckBoundaries = false;
+
+        var first = tree.Root;
+        Assert.Equal((1, 1), (outerRuns, innerRuns));
+
+        // Unchanged deps reuse exact node instance and preserve nested cache.
+        tree.Invalidate();
+        var second = tree.Root;
+        Assert.Same(first, second);
+        Assert.Equal((1, 1), (outerRuns, innerRuns));
+
+        // Changing outer dep rebuilds outer, still reuses inner.
+        outerDep = 2;
+        tree.Invalidate();
+        var third = tree.Root;
+        Assert.NotSame(first, third);
+        Assert.Same(first.Children![0], third.Children![0]);
+        Assert.Equal((2, 1), (outerRuns, innerRuns));
+
+        // Different object reference invalidates outer.
+        objRef = new object();
+        tree.Invalidate();
+        _ = tree.Root;
+        Assert.Equal((3, 1), (outerRuns, innerRuns));
+    }
+
+    [Fact]
+    public void BuildBoundaryRejectsDuplicateKeyInSameBuild()
+    {
+        var tree = new UiTree(ctx => new UiNode
+        {
+            Key = "root",
+            Children =
+            [
+                ctx.Memo("dup", [1], () => new UiNode { Key = "a" }),
+                ctx.Memo("dup", [2], () => new UiNode { Key = "b" }),
+            ],
+        });
+
+        var ex = Assert.Throws<InvalidOperationException>(() => tree.Build());
+        Assert.Contains("Build Boundary key \"dup\" is used twice in one build", ex.Message);
+    }
+
+    [Fact]
+    public void BuildBoundaryCheckDetectsStaleOutputIgnoresHandlerDelegatesAndHonorsEnvVar()
+    {
+        var hidden = "v1";
+        var clickVersion = 0;
+        var tree = new UiTree(ctx => ctx.Memo("panel:inspector", [1], () => new UiNode
+        {
+            Key = "root",
+            Name = hidden,
+            OnClick = _ => clickVersion++,
+        }));
+        tree.CheckBoundaries = true;
+
+        _ = tree.Root;
+
+        // Fresh delegate instance with identical visible data does NOT throw.
+        tree.Invalidate();
+        _ = tree.Root;
+
+        // Changing hidden state without updating deps throws stale exception with exact prefix.
+        hidden = "v2";
+        tree.Invalidate();
+        var ex = Assert.Throws<InvalidOperationException>(() => tree.Build());
+        Assert.StartsWith("Build Boundary \"panel:inspector\" is stale at ", ex.Message);
+        Assert.Contains("name", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Also honors ICICLE_CHECK_BOUNDARIES environment variable automatically.
+        var prev = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
+        try
+        {
+            Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
+            var label = "before";
+            var envTree = new UiTree(ctx => ctx.Memo("panel:env", ["fixed"], () => new UiNode
+            {
+                Key = "root",
+                Text = new UiText(label, new TextStyle("ui", 12, 16)),
+            }));
+            _ = envTree.Root;
+            label = "after";
+            envTree.Invalidate();
+            var envEx = Assert.Throws<InvalidOperationException>(() => envTree.Build());
+            Assert.StartsWith("Build Boundary \"panel:env\" is stale at ", envEx.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", prev);
+        }
+    }
+
+    [Fact]
+    public void BuildBoundaryCheckDetectsStaleVirtualRow()
+    {
+        var rowLabel = "row-a";
+        var tree = new UiTree(ctx => ctx.Memo("panel:list", [1], () => UiTree.VirtualList(
+            key: "list",
+            count: 3,
+            rowHeight: 20,
+            row: i => new UiNode { Key = $"r{i}", Name = i == 0 ? rowLabel : $"r{i}" },
+            style: new UiStyle { Width = 100, Height = 60 })), 100, 60);
+        tree.CheckBoundaries = true;
+        tree.Layout();
+
+        rowLabel = "row-b";
+        tree.Invalidate();
+        var ex = Assert.Throws<InvalidOperationException>(() => tree.Build());
+        Assert.StartsWith("Build Boundary \"panel:list\" is stale at ", ex.Message);
+        Assert.Contains("row 0", ex.Message);
+    }
+
+    [Fact]
+    public void BuildBoundaryCheckCatchesStaleNestedBoundaryAndDuplicateSiblingKeyThrows()
+    {
+        var innerHidden = "x";
+        var tree = new UiTree(ctx => ctx.Memo("outer", [1], () => new UiNode
+        {
+            Key = "root",
+            Children =
+            [
+                ctx.Memo("inner", [1], () => new UiNode { Key = "k", Name = innerHidden }),
+            ],
+        }));
+        tree.CheckBoundaries = true;
+        _ = tree.Root;
+
+        innerHidden = "y";
+        tree.Invalidate();
+        var ex = Assert.Throws<InvalidOperationException>(() => tree.Build());
+        Assert.StartsWith("Build Boundary \"outer\" is stale at ", ex.Message);
+
+        var dupTree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Children = [new UiNode { Key = "same" }, new UiNode { Key = "same" }],
+        }, 100, 100);
+        Assert.Throws<InvalidOperationException>(() => dupTree.Layout());
+    }
+
+    [Fact]
+    public void WheelScrollsVerticallyShiftsHorizontallyAndSkipsScrollOnCtrl()
+    {
+        var wheelCount = 0;
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle
+            {
+                Width = 100,
+                Height = 100,
+                Overflow = OverflowMode.Scroll,
+                ScrollAxis = ScrollAxis.Both,
+            },
+            OnWheel = _ => wheelCount++,
+            Children = [new UiNode { Key = "big", Style = new UiStyle { Width = 400, Height = 400, FlexShrink = 0 } }],
+        }, 100, 100)
+        {
+            ScrollT95 = 0,
+        };
+        tree.Layout();
+        var root = tree.FindLayout("root")!;
+
+        Assert.True(tree.Wheel(root, 10, 10, 0, -1, Icicle.Core.InputModifier.None));
+        Assert.Equal(72.0, tree.ScrollPosition("root").Y);
+
+        Assert.True(tree.Wheel(root, 10, 10, 0, -1, Icicle.Core.InputModifier.Shift));
+        Assert.Equal(72.0, tree.ScrollPosition("root").X);
+
+        // Ctrl delivers OnWheel without moving scroll position.
+        Assert.True(tree.Wheel(root, 10, 10, 0, -1, Icicle.Core.InputModifier.Control));
+        Assert.Equal(72.0, tree.ScrollPosition("root").Y);
+        Assert.Equal(3, wheelCount);
+    }
+
+    // --- Layers & Portals ---
+
+    [Fact]
+    public void FiveUiLayersPaintInFixedOrderAndSameLayerOrdersByOpenSequence()
+    {
+        Assert.Equal(
+            [UiLayer.Base, UiLayer.Overlay, UiLayer.Toast, UiLayer.Tooltip, UiLayer.Drag],
+            UiTree.Layers);
+
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 400, Height = 300 },
+            Children =
+            [
+                new UiNode { Key = "drag", Portal = new UiPortal(UiLayer.Drag) },
+                new UiNode { Key = "tip", Portal = new UiPortal(UiLayer.Tooltip) },
+                new UiNode { Key = "toast", Portal = new UiPortal(UiLayer.Toast) },
+                new UiNode { Key = "ov1", Portal = new UiPortal(UiLayer.Overlay) },
+                new UiNode { Key = "ov2", Portal = new UiPortal(UiLayer.Overlay) },
+                new UiNode { Key = "baseChild" },
+            ],
+        }, 400, 300);
+
+        var list = tree.Layout();
+        Assert.Equal(
+            ["root", "root/baseChild", "root/ov1", "root/ov2", "root/toast", "root/tip", "root/drag"],
+            list.Select(e => e.Id).ToArray());
+    }
+
+    [Fact]
+    public void PlacePortalFlipsShiftsAndMatchesAnchorWidth()
+    {
+        // Fits below -> stays below.
+        var (bx, by) = UiTree.PlacePortal(new LayoutRect(100, 100, 80, 24), 100, 40, 400, 300, UiPlacement.BottomStart);
+        Assert.Equal((100.0, 128.0), (bx, by));
+
+        // Near bottom edge -> flips above.
+        var (fx, fy) = UiTree.PlacePortal(new LayoutRect(100, 260, 80, 24), 100, 40, 400, 300, UiPlacement.BottomStart);
+        Assert.Equal((100.0, 216.0), (fx, fy));
+
+        // Near right edge -> shifts inward by safe margin (8).
+        var (sx, _) = UiTree.PlacePortal(new LayoutRect(350, 100, 40, 24), 100, 40, 400, 300, UiPlacement.BottomStart);
+        Assert.Equal(292.0, sx);
+
+        // Modal sets ModalFloor and MatchAnchorWidth widens portal to anchor width.
+        var showAnchor = true;
+        var dismissed = new List<UiDismissReason>();
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 400, Height = 300 },
+            Children =
+            [
+                ..(showAnchor
+                    ? new[]
+                    {
+                        new UiNode
+                        {
+                            Key = "anchor",
+                            Style = new UiStyle { Position = PositionMode.Absolute, Left = 50, Top = 40, Width = 120, Height = 24 },
+                        },
+                    }
+                    : []),
+                new UiNode
+                {
+                    Key = "menu",
+                    Style = new UiStyle { Height = 60 },
+                    Portal = new UiPortal(
+                        UiLayer.Overlay,
+                        Anchor: new UiPortalAnchor("root/anchor", UiPlacement.BottomStart, MatchAnchorWidth: true),
+                        Modal: true,
+                        OnDismiss: r => dismissed.Add(r)),
+                },
+            ],
+        }, 400, 300);
+
+        tree.Layout();
+        var menu = tree.FindLayout("root/menu")!;
+        Assert.Equal(120, menu.Width);
+        Assert.Equal(50, menu.X);
+        Assert.Equal(68, menu.Y);
+        Assert.Equal(menu.TreeOrder, tree.ModalFloor);
+
+        // Removing anchor triggers Anchor dismissal once (not repeated on next layout).
+        showAnchor = false;
+        tree.Invalidate();
+        tree.Layout();
+        Assert.Null(tree.FindLayout("root/menu"));
+        Assert.Equal([UiDismissReason.Anchor], dismissed);
+        tree.Layout();
+        Assert.Single(dismissed);
+    }
+
+    // --- VirtualList & VirtualGrid ---
+
+    [Fact]
+    public void VirtualListAndGridBuildOnlyVisibleItemsPlusOverscanAndReLayoutOnce()
+    {
+        var builtRows = new List<int>();
+        var listTree = new UiTree(UiTree.VirtualList(
+            key: "list",
+            count: 1000,
+            rowHeight: 20,
+            row: i =>
+            {
+                builtRows.Add(i);
+                return new UiNode { Key = $"r{i}", Name = $"Row {i}" };
+            },
+            style: new UiStyle { Width = 200, Height = 100 }), 200, 100);
+
+        listTree.Layout();
+        // Visible 0..5 + default overscan 6 => rows 0..10 (11 rows), far fewer than 1000.
+        Assert.Equal(11, builtRows.Distinct().Count());
+        Assert.Equal(0, listTree.VirtualIndexOf("list/r0"));
+        Assert.Equal(20000, listTree.FindLayout("list")!.ScrollHeight);
+
+        listTree.ScrollTo("list", 0, 2000);
+        listTree.Layout();
+        Assert.Equal(100, listTree.VirtualIndexOf("list/r100"));
+        Assert.Null(listTree.FindLayout("list/r0"));
+
+        // VirtualGrid computes column count from width and gap, default overscan 2.
+        var builtCells = new HashSet<int>();
+        var gridTree = new UiTree(UiTree.VirtualGrid(
+            key: "grid",
+            count: 200,
+            cellWidth: 50,
+            cellHeight: 40,
+            gap: 10,
+            cell: i =>
+            {
+                builtCells.Add(i);
+                return new UiNode { Key = $"c{i}" };
+            },
+            style: new UiStyle { Width = 170, Height = 90 }), 170, 90);
+
+        gridTree.Layout();
+        // floor((170 + 10) / (50 + 10)) = 3 columns; visible 2 rows + overscan 2 => 4 rows = 12 cells.
+        Assert.Equal(12, builtCells.Count);
+        var c1 = gridTree.FindLayout("grid/c1")!;
+        Assert.Equal(60, c1.X);
+        Assert.Equal(0, c1.Y);
+        var c3 = gridTree.FindLayout("grid/c3")!;
+        Assert.Equal(0, c3.X);
+        Assert.Equal(50, c3.Y);
+    }
+
+    // --- Paint & Variants & DescribeUiTree ---
+
+    [Fact]
+    public void PaintSkipsWhenUnchangedAppliesVariantOrderAndRendersIconAndText()
+    {
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle
+            {
+                Width = 200,
+                Height = 60,
+                FlexDirection = FlexDirection.Row,
+                Background = new UiColor(0.1, 0.1, 0.1, 1),
+            },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "btn",
+                    Role = UiRole.Button,
+                    Transition = UiTransitionMode.None,
+                    Style = new UiStyle
+                    {
+                        Width = 80,
+                        Height = 30,
+                        Background = new UiColor(0.2, 0.2, 0.2, 1),
+                    },
+                    Variants = new UiVariants
+                    {
+                        Hover = new UiPaintStyle { Background = new UiColor(0.4, 0.4, 0.4, 1) },
+                        Press = new UiPaintStyle { Background = new UiColor(0.6, 0.6, 0.6, 1) },
+                    },
+                    Icon = UiIcons.Icon(IconName.Play, 16),
+                },
+                new UiNode
+                {
+                    Key = "lbl",
+                    Text = new UiText("Go", new TextStyle("ui", 12, 16)),
+                },
+            ],
+        }, 200, 60);
+
+        var surface = new UiSurface(tree);
+        using var atlas = new GlyphAtlas(Engine);
+        var list = new UiInstanceList();
+        var target = new UiPaintTarget(200, 60, 1.0, atlas, Surface: surface);
+
+        Assert.True(tree.Paint(list, target).Changed);
+        Assert.False(tree.Paint(list, target).Changed);
+
+        // Hover repaints with Hover color without relayout.
+        surface.Dispatch(new Icicle.Core.PointerInputEvent("main", Icicle.Core.PointerPhase.Move, 0, 10, 10, 0, 0));
+        Assert.True(tree.Paint(list, target).Changed);
+        // Instance 0 is root, instance 1 is btn.
+        Assert.Equal(0.4f, list.Instances[32 + 8], 4);
+    }
+
+    [Fact]
+    public void DescribeUiTreeFoldsPureLayoutNodesAndSerializesJsonObject()
+    {
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 300, Height = 200 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "wrapper",
+                    Style = new UiStyle { FlexDirection = FlexDirection.Column },
+                    Children =
+                    [
+                        new UiNode
+                        {
+                            Key = "ok",
+                            Role = UiRole.Button,
+                            Name = "Save",
+                            States = new UiStates { Selected = true },
+                            Tooltip = new UiTooltip("Save file", Shortcut: "Ctrl+S"),
+                            Style = new UiStyle { Width = 80, Height = 24 },
+                        },
+                    ],
+                },
+            ],
+        }, 300, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        surface.Focus("root/wrapper/ok", UiInputModality.Keyboard);
+
+        var described = UiTreeInfo.DescribeUiTree(surface);
+        Assert.NotNull(described);
+        Assert.Single(described);
+        var btn = described[0];
+        Assert.Equal("root/wrapper/ok", btn.Id);
+        Assert.Equal(UiRole.Button, btn.Role);
+        Assert.Equal("Save", btn.Name);
+        Assert.Contains(UiNodeState.Focused, btn.States);
+        Assert.Contains(UiNodeState.FocusVisible, btn.States);
+        Assert.Contains(UiNodeState.Selected, btn.States);
+
+        // Asking for a folded root keeps the asked id.
+        var foldedRoot = UiTreeInfo.DescribeUiTree(surface, root: "root/wrapper");
+        Assert.NotNull(foldedRoot);
+        Assert.Equal("root/wrapper", foldedRoot[0].Id);
+        Assert.Single(foldedRoot[0].Children!);
+
+        // Unknown root returns null.
+        Assert.Null(UiTreeInfo.DescribeUiTree(surface, root: "root/missing"));
+
+        // JsonObject output matches RPC contract with zero reflection.
+        var json = UiTreeInfo.DescribeUiTreeJson(surface);
+        Assert.NotNull(json);
+        Assert.Equal("main", json["surface"]!.GetValue<string>());
+        var nodes = Assert.IsType<JsonArray>(json["nodes"]);
+        var nodeObj = Assert.IsType<JsonObject>(nodes[0]);
+        Assert.Equal("button", nodeObj["role"]!.GetValue<string>());
+        Assert.Equal("base", nodeObj["layer"]!.GetValue<string>());
+        Assert.Equal("Ctrl+S", nodeObj["tooltip"]!["shortcut"]!.GetValue<string>());
+    }
+}
