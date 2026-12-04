@@ -1,0 +1,385 @@
+using Icicle.Gpu;
+
+namespace Icicle.Gpu.Tests;
+
+public sealed class RenderGraphAndFrameStatsTests
+{
+    private sealed class ViewFeatureStub(
+        string id,
+        Action<IGraphBuilder, ViewContext> setup,
+        IReadOnlyList<string>? before = null,
+        IReadOnlyList<string>? after = null,
+        IReadOnlyList<string>? publishes = null) : IViewFeature
+    {
+        public string Id => id;
+        public IReadOnlyList<string>? Before => before;
+        public IReadOnlyList<string>? After => after;
+        public IReadOnlyList<string>? Publishes => publishes;
+        public void Setup(IGraphBuilder graph, ViewContext view) => setup(graph, view);
+    }
+
+    private sealed class FrameFeatureStub(
+        string id,
+        Action<IGraphBuilder> setup,
+        IReadOnlyList<string>? before = null,
+        IReadOnlyList<string>? after = null,
+        IReadOnlyList<string>? publishes = null) : IFrameFeature
+    {
+        public string Id => id;
+        public IReadOnlyList<string>? Before => before;
+        public IReadOnlyList<string>? After => after;
+        public IReadOnlyList<string>? Publishes => publishes;
+        public void Setup(IGraphBuilder graph) => setup(graph);
+    }
+
+    private sealed class DisposableCounter : IDisposable
+    {
+        public int DisposedCount { get; private set; }
+        public void Dispose() => DisposedCount++;
+    }
+
+    [Fact]
+    public void FrameWindowTracksSlidingWindowBackpressureAndStuckFrames()
+    {
+        double now = 1000;
+        var win = new FrameWindow(() => now, timestampsSupported: true);
+
+        Assert.Equal(GpuUnavailableReason.NoSamples, win.Read().GpuUnavailable);
+        Assert.True(win.Ready());
+        var settle1 = win.Submitted();
+        Assert.True(win.Ready());
+        var settle2 = win.Submitted();
+        Assert.False(win.Ready()); // inFlight == 2 -> held back
+        Assert.Equal(2, win.Read().InFlight);
+
+        now = 1250;
+        settle1(true);
+        Assert.True(win.Ready()); // inFlight == 1
+        Assert.True(win.RecordGpuTime(4.0));
+        Assert.True(win.RecordGpuTime(6.0));
+        Assert.False(win.RecordGpuTime(-0.1));
+        Assert.False(win.RecordGpuTime(1000.1));
+        Assert.False(win.RecordGpuTime(double.NaN));
+
+        var mid = win.Read();
+        Assert.Equal(250, mid.SampleMs);
+        Assert.Equal(4.0, mid.CompletedFps, 3);
+        Assert.Equal(16.0, mid.RequestedFps!.Value, 3);
+        Assert.Equal(5.0, mid.GpuFrameMs!.Value, 3);
+        Assert.Equal(2, mid.GpuSamples);
+        Assert.Null(mid.GpuUnavailable);
+
+        // Advance past 1s window: pending frame 2 stops counting as in-flight and old samples prune out.
+        now = 2500;
+        var later = win.Read();
+        Assert.Equal(1000, later.SampleMs);
+        Assert.Equal(0, later.InFlight);
+        Assert.Equal(0, later.CompletedFps);
+        Assert.Equal(0, later.GpuSamples);
+        Assert.Equal(GpuUnavailableReason.NoSamples, later.GpuUnavailable);
+        settle2(false);
+
+        var unsupported = new FrameWindow(() => now, timestampsSupported: false);
+        Assert.Equal(GpuUnavailableReason.Unsupported, unsupported.Read().GpuUnavailable);
+    }
+
+    [Fact]
+    public void RenderGraphCullsUnusedPassesPoolsTransientsAndMarksSinglePassAttachment()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var ran = new List<string>();
+
+        var f = new ViewFeatureStub("draw", (g, v) =>
+        {
+            var dead = g.CreateTexture("dead", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("dead-pass", new RasterPassDeclaration { Color = [dead] }, (_, _) => ran.Add("dead"));
+
+            var scratch = g.CreateTexture("scratch", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("scratch-pass", new RasterPassDeclaration { Color = [scratch] }, (p, r) =>
+            {
+                ran.Add("scratch");
+                r.DrawBucket("bucket.a");
+                r.DrawBucket("bucket.b");
+                p.Draw(3);
+            });
+
+            var depth = g.CreateTexture("depth", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float, ClearDepth = 0f });
+            g.RasterPass("main", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Depth = depth,
+                Reads = [GraphAccess.Read(scratch, GraphTextureUsage.Sampled)],
+            }, (p, _) =>
+            {
+                ran.Add("main");
+                p.Draw(6);
+            });
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [f] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(16, 16),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        var path = new RenderPath("default", ["draw"]);
+        var view = new RenderView("main", path, target, Clear: new GpuColor(0, 0, 0, 1));
+
+        graph.Render([view]);
+        var snap1 = graph.Snapshot();
+        Assert.Equal(["scratch", "main"], ran);
+        Assert.Equal(8, snap1.Hash.Length);
+
+        var deadPass = snap1.Passes.Single(p => p.Id == "main/dead-pass");
+        Assert.Equal("no Graph Output depends on its writes", deadPass.Culled);
+
+        var scratchPass = snap1.Passes.Single(p => p.Id == "main/scratch-pass");
+        Assert.Null(scratchPass.Culled);
+        Assert.Equal(1, scratchPass.Draws);
+        Assert.Equal(1, scratchPass.DrawBuckets!["bucket.a"]);
+        Assert.Equal(1, scratchPass.DrawBuckets!["bucket.b"]);
+
+        var depthRes = snap1.Resources.Single(r => r.Name == "main/depth");
+        Assert.Contains("RENDER_ATTACHMENT", depthRes.Usage);
+        Assert.Contains("TRANSIENT_ATTACHMENT", depthRes.Usage);
+
+        var createdAfterFrame1 = device.CreatedTextures;
+
+        // Steady-state second frame reuses pooled textures and keeps hash identical.
+        ran.Clear();
+        graph.Render([view]);
+        var snap2 = graph.Snapshot();
+        Assert.Equal(snap1.Hash, snap2.Hash);
+        Assert.Equal(createdAfterFrame1, device.CreatedTextures);
+
+        // Resized target frees old pooled transients and produces a new hash.
+        var resized = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target2",
+            Size = new(32, 32),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        var prevScratch = device.AllTextures.First(t => t.Label == "main/scratch");
+        graph.Render([new RenderView("main", path, resized, Clear: new GpuColor(0, 0, 0, 1))]);
+        Assert.True(prevScratch.Destroyed);
+        Assert.NotEqual(snap1.Hash, graph.Snapshot().Hash);
+    }
+
+    [Fact]
+    public void RenderGraphHistorySwapsOnlyOnAdvancingFramesAndTransfersStateOnlyWhenRecorded()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var seenStates = new List<int?>();
+        var shouldDraw = false;
+        var extraSample = false;
+        var nextState = 10;
+        var currentHandles = new List<IGpuTexture>();
+        var previousHandles = new List<IGpuTexture>();
+
+        var f = new ViewFeatureStub("taa", (g, v) =>
+        {
+            var hist = g.History<int?>("accum", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm }, nextState);
+            seenStates.Add(hist.State);
+            var reads = extraSample
+                ? new[] { GraphAccess.Read(hist.Previous, GraphTextureUsage.Sampled), GraphAccess.Read(hist.Previous, GraphTextureUsage.CopySrc) }
+                : [GraphAccess.Read(hist.Previous, GraphTextureUsage.Sampled)];
+            g.RasterPass("accum", new RasterPassDeclaration
+            {
+                Color = [hist.Current],
+                Reads = reads,
+            }, (p, r) =>
+            {
+                previousHandles.Add(GpuUnwrap.Unwrap<FakeGpuTexture>(r.Texture(hist.Previous)));
+                currentHandles.Add(GpuUnwrap.Unwrap<FakeGpuTexture>(r.Texture(hist.Current)));
+                if (shouldDraw) p.Draw(3);
+            });
+            g.RasterPass("out", new RasterPassDeclaration { Color = [v.Target] }, (_, _) => { });
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [f] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "t",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        var view = new RenderView("v", new RenderPath("p", ["taa"]), target);
+
+        // Frame 1: does not record -> frame 2 must see null state.
+        shouldDraw = false;
+        nextState = 1;
+        graph.Render([view]);
+        Assert.Null(seenStates[^1]);
+
+        // Frame 2: records draw with state 2.
+        shouldDraw = true;
+        nextState = 2;
+        graph.Render([view]);
+        Assert.Null(seenStates[^1]);
+        var frame2Prev = previousHandles[^1];
+        var frame2Curr = currentHandles[^1];
+        Assert.NotSame(frame2Prev, frame2Curr);
+
+        // Redraw frame (advances = false): sees same previous as frame 2, writes to redraw transient, does not pollute history.
+        nextState = 999;
+        graph.Render([view], new RenderFrameOptions { Advances = false });
+        Assert.Null(seenStates[^1]);
+        Assert.Same(frame2Prev, previousHandles[^1]);
+        Assert.NotSame(frame2Curr, currentHandles[^1]);
+
+        // Frame 3 (advances = true): flips so previous == frame2Curr and state == 2.
+        nextState = 3;
+        graph.Render([view]);
+        Assert.Equal(2, seenStates[^1]);
+        Assert.Same(frame2Curr, previousHandles[^1]);
+        Assert.Same(frame2Prev, currentHandles[^1]);
+
+        // Frame 4: requests new usage bit on history -> grows pair via copyWhole without losing state.
+        extraSample = true;
+        nextState = 4;
+        graph.Render([view]);
+        Assert.Equal(3, seenStates[^1]);
+        Assert.True(GpuUnwrap.Unwrap<FakeGpuTexture>(frame2Curr).Destroyed);
+    }
+
+    [Fact]
+    public void RenderGraphValidatesPublishedResourcesCrossViewAndPerViewLifetime()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        DisposableCounter? kept = null;
+        var keepActive = true;
+
+        var frameFeat = new FrameFeatureStub("shared", g =>
+        {
+            var buf = g.CreateBuffer("globals", new GraphBufferDescriptor(64));
+            g.Publish("icicle.globals", buf);
+        }, publishes: ["icicle.globals"]);
+
+        var producer = new ViewFeatureStub("prod", (g, _) =>
+        {
+            if (keepActive) kept = g.PerView("state", () => new DisposableCounter());
+            var tex = g.CreateTexture("color", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.Publish("icicle.color", tex);
+            g.RasterPass("write", new RasterPassDeclaration { Color = [tex] }, (p, _) => p.Draw(3));
+        }, publishes: ["icicle.color"]);
+
+        var consumer = new ViewFeatureStub("cons", (g, v) =>
+        {
+            _ = g.Published<GraphBuffer>("icicle.globals");
+            var col = g.TryPublished<GraphTexture>("icicle.color") ?? g.Published<GraphTexture>("icicle.color", "v1");
+            g.RasterPass("blit", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(col, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        }, after: ["prod"]);
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [frameFeat, consumer, producer] });
+        var tex1 = session.CreateTexture(new GpuTextureDescriptor { Label = "t1", Size = new(8, 8), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment });
+        var tex2 = session.CreateTexture(new GpuTextureDescriptor { Label = "t2", Size = new(8, 8), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment });
+
+        var v1 = new RenderView("v1", new RenderPath("p1", ["prod"]), tex1);
+        var v2 = new RenderView("v2", new RenderPath("p2", ["cons"]), tex2);
+        graph.Render([v1, v2]);
+        Assert.NotNull(kept);
+        Assert.Equal(0, kept!.DisposedCount);
+
+        // Redraw frame not requesting perView must NOT destroy it.
+        keepActive = false;
+        graph.Render([v1, v2], new RenderFrameOptions { Advances = false });
+        Assert.Equal(0, kept.DisposedCount);
+
+        // First advancing frame not requesting perView destroys it.
+        graph.Render([v1, v2], new RenderFrameOptions { Advances = true });
+        Assert.Equal(1, kept.DisposedCount);
+
+        // Reading before publisher runs throws with anchor hint.
+        var badOrder = new ViewFeatureStub("early", (g, v) => { _ = v; g.Published("icicle.color"); }, before: ["prod"]);
+        using var badGraph = new RenderGraph(session, new RenderGraphOptions { Features = [badOrder, producer] });
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            badGraph.Render([new RenderView("v", new RenderPath("p", ["early", "prod"]), tex1)]));
+        Assert.Contains("anchor it after \"prod\"", ex.Message, StringComparison.Ordinal);
+
+        // Publishing undeclared resource throws.
+        var undeclared = new ViewFeatureStub("badpub", (g, v) => g.Publish("secret", v.Target));
+        using var badPubGraph = new RenderGraph(session, new RenderGraphOptions { Features = [undeclared] });
+        Assert.Throws<InvalidOperationException>(() =>
+            badPubGraph.Render([new RenderView("v", new RenderPath("p", ["badpub"]), tex1)]));
+    }
+
+    [Fact]
+    public void RenderGraphExternalPassFlushesAndUsageScopeRejectsReadWriteConflict()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var extFeat = new ViewFeatureStub("ext", (g, v) =>
+        {
+            var mid = g.CreateTexture("mid", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("before", new RasterPassDeclaration { Color = [mid] }, (p, _) => p.Draw(3));
+            g.ExternalPass("native", new PassDeclaration
+            {
+                Reads = [GraphAccess.Read(mid, GraphTextureUsage.Sampled)],
+                Writes = [GraphAccess.Write(v.Target, GraphTextureUsage.Storage)],
+            }, _ => device.EncodedEvents.Add("external:native"));
+        });
+
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "out",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.StorageBinding,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [extFeat] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["ext"]), target)]);
+        Assert.Equal(["raster:v/before", "submit:1", "external:native", "submit:2"], device.EncodedEvents);
+
+        // UsageScope conflict in raster pass throws.
+        var conflict = new ViewFeatureStub("conflict", (g, v) =>
+        {
+            g.RasterPass("bad", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(v.Target, GraphTextureUsage.Sampled)],
+            }, (_, _) => { });
+        });
+        var texSampled = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "t",
+            Size = new(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding,
+        });
+        using var conflictGraph = new RenderGraph(session, new RenderGraphOptions { Features = [conflict] });
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            conflictGraph.Render([new RenderView("v", new RenderPath("p", ["conflict"]), texSampled)]));
+        Assert.Contains("usage scope", ex.Message, StringComparison.Ordinal);
+
+        // Read-only depth attachment CAN be sampled in the same pass and omits load/store ops.
+        var depthRo = new ViewFeatureStub("dro", (g, v) =>
+        {
+            var depth = g.CreateTexture("d", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float });
+            g.RasterPass("pre", new RasterPassDeclaration { Depth = depth }, (p, _) => p.Draw(3));
+            g.RasterPass("shade", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Depth = depth,
+                DepthReadOnly = true,
+                Reads = [GraphAccess.Read(depth, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        });
+        using var droGraph = new RenderGraph(session, new RenderGraphOptions { Features = [depthRo] });
+        droGraph.Render([new RenderView("v", new RenderPath("p", ["dro"]), target)]);
+        var shadePass = droGraph.Snapshot().Passes.Single(p => p.Id == "v/shade");
+        var depthAtt = shadePass.Accesses.Single(a => a.Resource == "v/d" && a.Usage == "attachment");
+        Assert.Null(depthAtt.Load);
+        Assert.Null(depthAtt.Store);
+    }
+}

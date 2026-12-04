@@ -1,0 +1,163 @@
+using Icicle.Gpu;
+
+namespace Icicle.Gpu.Tests;
+
+public sealed class CoreGpuUnitTests
+{
+    private sealed record TestAnchor(string Id, IReadOnlyList<string>? Before = null, IReadOnlyList<string>? After = null)
+        : IAnchoredFeature;
+
+    [Fact]
+    public void CapabilityTierDetectsT0T1AndT2()
+    {
+        Assert.Equal(CapabilityTier.T0, GpuSession.DetectTier(new HashSet<string>()));
+        Assert.Equal(CapabilityTier.T0, GpuSession.DetectTier(new HashSet<string> { "multi-draw-indirect" }));
+        Assert.Equal(CapabilityTier.T1, GpuSession.DetectTier(new HashSet<string> { "indirect-first-instance" }));
+        Assert.Equal(CapabilityTier.T2, GpuSession.DetectTier(new HashSet<string> { "indirect-first-instance", "multi-draw-indirect" }));
+        Assert.Equal(CapabilityTier.T2, GpuSession.DetectTier(new HashSet<string> { "indirect-first-instance", "chromium-experimental-multi-draw-indirect" }));
+    }
+
+    [Fact]
+    public async Task GpuSessionForcedDowngradeStripsHigherTierFeaturesAndKeepsOptionalFeatures()
+    {
+        var adapter = new FakeGpuAdapter("indirect-first-instance", "multi-draw-indirect", "timestamp-query");
+        using var session = await GpuSession.CreateAsync(new FakeGpu(adapter), new GpuSessionOptions { Tier = CapabilityTier.T0, Generation = 3 });
+
+        Assert.Equal(CapabilityTier.T0, session.Tier);
+        Assert.Equal(3, session.Generation);
+        Assert.Contains("timestamp-query", session.Features);
+        Assert.DoesNotContain("indirect-first-instance", session.Features);
+        Assert.DoesNotContain("multi-draw-indirect", session.Features);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            GpuSession.CreateAsync(new FakeGpu(new FakeGpuAdapter()), new GpuSessionOptions { Tier = CapabilityTier.T1 }));
+    }
+
+    [Fact]
+    public async Task GpuSessionBorrowedDoesNotDestroyDeviceAndRejectsForcedTier()
+    {
+        var device = new FakeGpuDevice(["indirect-first-instance", "multi-draw-indirect"]);
+        Assert.Throws<InvalidOperationException>(() =>
+            GpuSession.CreateBorrowed(device, new GpuSessionOptions { Tier = CapabilityTier.T1 }));
+
+        var session = GpuSession.CreateBorrowed(device);
+        var buf = session.CreateBuffer(new GpuBufferDescriptor { Label = "b", Size = 64, Usage = GpuBufferUsage.CopyDst });
+        var tex = session.CreateTexture(new GpuTextureDescriptor { Label = "t", Size = new(4, 4), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.CopySrc });
+        Assert.Equal(new ResourceStats(1, 64, 1), session.Stats());
+
+        session.Dispose();
+
+        Assert.False(device.Destroyed);
+        Assert.True(GpuUnwrap.Unwrap<FakeGpuBuffer>(buf).Destroyed);
+        Assert.True(GpuUnwrap.Unwrap<FakeGpuTexture>(tex).Destroyed);
+        Assert.Equal(new ResourceStats(0, 0, 0), session.Stats());
+
+        var ownedAdapter = new FakeGpuAdapter();
+        var ownedSession = await GpuSession.CreateAsync(new FakeGpu(ownedAdapter));
+        ownedSession.Dispose();
+        Assert.True(ownedAdapter.LastDevice!.Destroyed);
+    }
+
+    [Fact]
+    public async Task GpuSessionReadTextureRemoves256ByteRowPaddingAndMapsLostError()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device, new GpuSessionOptions
+        {
+            LostError = () => new TimeoutException("custom lost"),
+        });
+        var tex = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "non-aligned",
+            Size = new(3, 2),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+        var pixels = new byte[3 * 2 * 4];
+        for (var i = 0; i < pixels.Length; i++) pixels[i] = (byte)(i + 1);
+        device.Queue.WriteTexture(new GpuTexelCopyTextureInfo { Texture = tex }, pixels, new GpuTexelCopyBufferLayout(), new(3, 2));
+
+        var read = await session.ReadTextureAsync(tex);
+        Assert.Equal(pixels, read);
+
+        var sub = await session.ReadTextureAsync(tex, new GpuTextureRegion(1, 1, 2, 1));
+        Assert.Equal(pixels.AsSpan((1 * 3 + 1) * 4, 2 * 4).ToArray(), sub);
+
+        device.AbortNextMap = true;
+        await Assert.ThrowsAsync<TimeoutException>(() => session.ReadTextureAsync(tex));
+    }
+
+    [Fact]
+    public void GpuSessionMultiDrawIndirectUsesNativeOnT2AndLoopsOnLowerTiers()
+    {
+        var devT2 = new FakeGpuDevice(["indirect-first-instance", "multi-draw-indirect"]);
+        using var s2 = GpuSession.CreateBorrowed(devT2);
+        var buf2 = s2.CreateBuffer(new GpuBufferDescriptor { Label = "ind", Size = 64, Usage = GpuBufferUsage.Indirect });
+        var pass2 = new FakeRenderPassEncoder("p2");
+        s2.MultiDrawIndirect(pass2, buf2, 16, 3);
+        Assert.Equal([(16UL, 3u)], pass2.IndirectCalls);
+
+        var devT1 = new FakeGpuDevice(["indirect-first-instance"]);
+        using var s1 = GpuSession.CreateBorrowed(devT1);
+        var buf1 = s1.CreateBuffer(new GpuBufferDescriptor { Label = "ind", Size = 64, Usage = GpuBufferUsage.Indirect });
+        var pass1 = new FakeRenderPassEncoder("p1");
+        s1.MultiDrawIndirect(pass1, buf1, 16, 3);
+        Assert.Equal([(16UL, (uint?)null), (32UL, null), (48UL, null)], pass1.IndirectCalls);
+    }
+
+    [Fact]
+    public void FeatureOrderSortsByAnchorsPreservesRegistrationOrderAndDetectsErrors()
+    {
+        var ordered = FeatureOrder.Sort<TestAnchor>([
+            new("c", After: ["a"]),
+            new("a", Before: ["missing"]),
+            new("b"),
+            new("d", Before: ["b"]),
+        ]);
+        Assert.Equal(["a", "c", "d", "b"], ordered.Select(f => f.Id).ToArray());
+
+        Assert.Throws<InvalidOperationException>(() =>
+            FeatureOrder.Sort<TestAnchor>([new("dup"), new("dup")]));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            FeatureOrder.Sort<TestAnchor>([new("x", After: ["y"]), new("y", After: ["x"])]));
+    }
+
+    [Fact]
+    public async Task PipelineCacheDeduplicatesMapsDiagnosticsAndUsesFallback()
+    {
+        var device = new FakeGpuDevice([]);
+        var code = "line1\nlet bad = 1;";
+        device.CompileHook = src => src.Contains("bad", StringComparison.Ordinal)
+            ? [new GpuCompilationMessage("syntax error", GpuCompilationMessageType.Error, LineNum: 2, LinePos: 5, Offset: 10)]
+            : [];
+        var cache = new PipelineCache(device);
+        var layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { Label = "L", BindGroupLayouts = [] });
+
+        var descA = new ComputePipelineState { Label = "label-a", Layout = layout, Compute = new ComputeStageState { EntryPoint = "main" } };
+        var descB = new ComputePipelineState { Label = "label-b", Layout = layout, Compute = new ComputeStageState { EntryPoint = "main" } };
+
+        var p1 = cache.Compute("k1", new ComputePipelineRequest(() => ShaderSource.RawShader("mod.ok", "ok"), descA));
+        var p2 = cache.Compute("k2", new ComputePipelineRequest(() => ShaderSource.RawShader("mod.ok", "ok"), descB));
+        Assert.Same(p1, p2);
+
+        var pFail = cache.Compute("k-fail", new ComputePipelineRequest(
+            () => ShaderSource.RawShader("mod.bad", code),
+            descA,
+            Fallback: ShaderSource.RawShader("mod.fb", "fallback-ok")));
+
+        await cache.ReadyAsync();
+
+        Assert.Equal(PipelineStatus.Ready, p1.Status);
+        Assert.NotNull(p1.Pipeline);
+        Assert.Equal(1, device.ComputePipelineCreates - 1); // 1 for k1/k2 + 1 for fallback
+
+        Assert.Equal(PipelineStatus.Failed, pFail.Status);
+        Assert.NotNull(pFail.Pipeline); // fallback built
+        var diag = Assert.Single(pFail.Diagnostics);
+        Assert.Equal("syntax error", diag.Message);
+        Assert.Equal("mod.bad", diag.Module);
+        Assert.Equal(2, diag.Line);
+        Assert.Equal(5, diag.Column);
+    }
+}

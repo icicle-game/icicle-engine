@@ -1,0 +1,360 @@
+namespace Icicle.Gpu;
+
+public enum CapabilityTier
+{
+    T0 = 0,
+    T1 = 1,
+    T2 = 2,
+}
+
+public sealed record GpuSessionOptions
+{
+    /// <summary>Forces a lower tier than the adapter supports so lower-tier paths run on capable hardware.</summary>
+    public CapabilityTier? Tier { get; init; }
+    /// <summary>1-based session generation counter, incremented on device loss recovery.</summary>
+    public int Generation { get; init; } = 1;
+    /// <summary>Exception thrown by readbacks when the device is lost before mapping completes.</summary>
+    public Func<Exception>? LostError { get; init; }
+    /// <summary>Optional adapter request options when creating an owned device.</summary>
+    public GpuRequestAdapterOptions? AdapterOptions { get; init; }
+}
+
+public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int Textures);
+
+/// <summary>
+/// Manages one WebGPU device lifecycle (either owned or borrowed), fixed capability tier,
+/// async pipeline cache, live buffer/texture accounting, and readback helpers.
+/// </summary>
+public sealed class GpuSession : IDisposable
+{
+    private const string IndirectFirstInstanceFeature = "indirect-first-instance";
+    private static readonly string[] MultiDrawFeatures =
+    [
+        "multi-draw-indirect",
+        "chromium-experimental-multi-draw-indirect",
+    ];
+
+    private readonly bool _borrowed;
+    private readonly Func<Exception>? _lostError;
+    private readonly Lock _trackLock = new();
+    private readonly HashSet<TrackedBuffer> _buffers = [];
+    private readonly HashSet<TrackedTexture> _textures = [];
+    private readonly IGpuAdapter? _ownedAdapter;
+    private bool _disposed;
+
+    public IGpuDevice Device { get; }
+    public CapabilityTier Tier { get; }
+    public int Generation { get; }
+    public IReadOnlySet<string> Features => Device.Features;
+    public GpuLimits Limits => Device.Limits;
+    public PipelineCache Pipelines { get; }
+
+    private GpuSession(
+        IGpuDevice device,
+        IGpuAdapter? ownedAdapter,
+        CapabilityTier tier,
+        int generation,
+        bool borrowed,
+        Func<Exception>? lostError)
+    {
+        Device = device;
+        _ownedAdapter = ownedAdapter;
+        Tier = tier;
+        Generation = generation;
+        _borrowed = borrowed;
+        _lostError = lostError;
+        Pipelines = new PipelineCache(device);
+    }
+
+    public static CapabilityTier DetectTier(IReadOnlySet<string> features)
+    {
+        if (!features.Contains(IndirectFirstInstanceFeature))
+            return CapabilityTier.T0;
+        for (var i = 0; i < MultiDrawFeatures.Length; i++)
+        {
+            if (features.Contains(MultiDrawFeatures[i]))
+                return CapabilityTier.T2;
+        }
+        return CapabilityTier.T1;
+    }
+
+    public static async Task<GpuSession> CreateAsync(IGpu gpu, GpuSessionOptions? options = null)
+    {
+        var opts = options ?? new GpuSessionOptions();
+        var adapter = await gpu.RequestAdapterAsync(opts.AdapterOptions).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("No WebGPU adapter is available");
+
+        try
+        {
+            var supported = DetectTier(adapter.Features);
+            var tier = opts.Tier ?? supported;
+            if (tier > supported)
+            {
+                throw new InvalidOperationException(
+                    $"The adapter supports at most {supported}, so {tier} cannot be forced");
+            }
+
+            var excluded = FeaturesAbove(tier);
+            var required = new List<string>(adapter.Features.Count);
+            foreach (var f in adapter.Features)
+            {
+                if (!excluded.Contains(f))
+                    required.Add(f);
+            }
+
+            var device = await adapter.RequestDeviceAsync(new GpuDeviceDescriptor
+            {
+                RequiredFeatures = required,
+            }).ConfigureAwait(false);
+            return new GpuSession(device, adapter, tier, opts.Generation, borrowed: false, opts.LostError);
+        }
+        catch
+        {
+            adapter.Dispose();
+            throw;
+        }
+    }
+
+    public static GpuSession CreateBorrowed(IGpuDevice device, GpuSessionOptions? options = null)
+    {
+        var opts = options ?? new GpuSessionOptions();
+        var supported = DetectTier(device.Features);
+        var tier = opts.Tier ?? supported;
+        if (tier != supported)
+        {
+            throw new InvalidOperationException(
+                $"A borrowed device's tier is the Host's to choose, so {tier} cannot be forced");
+        }
+        return new GpuSession(device, ownedAdapter: null, tier, opts.Generation, borrowed: true, opts.LostError);
+    }
+
+    public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) =>
+        Track(Device.CreateBuffer(descriptor));
+
+    public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) =>
+        Track(Device.CreateTexture(descriptor));
+
+    public IGpuBuffer Track(IGpuBuffer buffer)
+    {
+        var tracked = new TrackedBuffer(buffer, this);
+        lock (_trackLock) _buffers.Add(tracked);
+        return tracked;
+    }
+
+    public IGpuTexture Track(IGpuTexture texture)
+    {
+        var tracked = new TrackedTexture(texture, this);
+        lock (_trackLock) _textures.Add(tracked);
+        return tracked;
+    }
+
+    public ResourceStats Stats()
+    {
+        lock (_trackLock)
+        {
+            ulong bytes = 0;
+            foreach (var b in _buffers)
+                bytes += b.Size;
+            return new ResourceStats(_buffers.Count, bytes, _textures.Count);
+        }
+    }
+
+    public Task<byte[]> ReadBufferAsync(IGpuBuffer source, ulong offset = 0, ulong? size = null)
+    {
+        var byteCount = size ?? (source.Size - offset);
+        return ReadBackAsync(source.Label, byteCount, (encoder, staging) =>
+            encoder.CopyBufferToBuffer(source, offset, staging, 0, byteCount));
+    }
+
+    public async Task<byte[]> ReadTextureAsync(IGpuTexture source, GpuTextureRegion? region = null)
+    {
+        var texel = source.Format.TexelByteSize();
+        if (texel is null)
+        {
+            throw new InvalidOperationException(
+                $"Texture \"{source.Label}\" cannot be read back: no texel size is known for format {source.Format.ToWebGpuString()}.");
+        }
+
+        var rect = region ?? new GpuTextureRegion(0, 0, source.Width, source.Height);
+        var row = checked((int)rect.Width * texel.Value);
+        var bytesPerRow = (uint)((row + 255) / 256 * 256);
+        var paddedSize = (ulong)bytesPerRow * rect.Height;
+
+        var padded = await ReadBackAsync(source.Label, paddedSize, (encoder, staging) =>
+            encoder.CopyTextureToBuffer(
+                new GpuTexelCopyTextureInfo { Texture = source, Origin = new GpuOrigin3D(rect.X, rect.Y, 0) },
+                new GpuTexelCopyBufferInfo { Buffer = staging, BytesPerRow = bytesPerRow },
+                new GpuExtent3D(rect.Width, rect.Height, 1))).ConfigureAwait(false);
+
+        var texels = new byte[checked(row * (int)rect.Height)];
+        for (var y = 0; y < (int)rect.Height; y++)
+        {
+            padded.AsSpan(y * (int)bytesPerRow, row).CopyTo(texels.AsSpan(y * row, row));
+        }
+        return texels;
+    }
+
+    /// <summary>Issues <paramref name="drawCount"/> consecutive non-indexed indirect draws, each 16 bytes.</summary>
+    public void MultiDrawIndirect(
+        IGpuRenderPassEncoder pass,
+        IGpuBuffer indirectBuffer,
+        ulong offset,
+        uint drawCount)
+    {
+        if (Tier == CapabilityTier.T2)
+        {
+            pass.MultiDrawIndirect(indirectBuffer, offset, drawCount);
+            return;
+        }
+        for (uint i = 0; i < drawCount; i++)
+        {
+            pass.DrawIndirect(indirectBuffer, offset + (ulong)i * 16UL);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        TrackedBuffer[] liveBuffers;
+        TrackedTexture[] liveTextures;
+        lock (_trackLock)
+        {
+            liveBuffers = [.. _buffers];
+            liveTextures = [.. _textures];
+        }
+
+        if (_borrowed)
+        {
+            foreach (var b in liveBuffers) b.Destroy();
+            foreach (var t in liveTextures) t.Destroy();
+            return;
+        }
+
+        foreach (var b in liveBuffers) b.Untrack();
+        foreach (var t in liveTextures) t.Untrack();
+        Device.Destroy();
+        _ownedAdapter?.Dispose();
+    }
+
+    private async Task<byte[]> ReadBackAsync(
+        string label,
+        ulong size,
+        Action<IGpuCommandEncoder, IGpuBuffer> copy)
+    {
+        if (size == 0)
+            return [];
+
+        var staging = CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = $"{label} readback",
+            Size = size,
+            Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead,
+        });
+        try
+        {
+            using var encoder = Device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = staging.Label });
+            copy(encoder, staging);
+            using var cmd = encoder.Finish();
+            Device.Queue.Submit([cmd]);
+            await staging.MapAsync(GpuMapMode.Read).ConfigureAwait(false);
+            return staging.GetMappedRange(0, size).ToArray();
+        }
+        catch (GpuAbortException) when (_lostError is not null)
+        {
+            throw _lostError();
+        }
+        finally
+        {
+            staging.Destroy();
+            staging.Dispose();
+        }
+    }
+
+    private void RemoveBuffer(TrackedBuffer buffer)
+    {
+        lock (_trackLock) _buffers.Remove(buffer);
+    }
+
+    private void RemoveTexture(TrackedTexture texture)
+    {
+        lock (_trackLock) _textures.Remove(texture);
+    }
+
+    private static HashSet<string> FeaturesAbove(CapabilityTier tier)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (tier < CapabilityTier.T1) set.Add(IndirectFirstInstanceFeature);
+        if (tier < CapabilityTier.T2)
+        {
+            foreach (var name in MultiDrawFeatures) set.Add(name);
+        }
+        return set;
+    }
+
+    private sealed class TrackedBuffer(IGpuBuffer inner, GpuSession session) : IGpuBuffer, IGpuUnwrappable
+    {
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+        public ulong Size => inner.Size;
+        public GpuBufferUsage Usage => inner.Usage;
+        public GpuBufferMapState MapState => inner.MapState;
+
+        public Task MapAsync(GpuMapMode mode, ulong offset = 0, ulong? size = null) =>
+            inner.MapAsync(mode, offset, size);
+        public Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null) =>
+            inner.GetMappedRange(offset, size);
+        public Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null) =>
+            inner.GetMappedMemory(offset, size);
+        public void Unmap() => inner.Unmap();
+
+        public void Untrack() => session.RemoveBuffer(this);
+
+        public void Destroy()
+        {
+            session.RemoveBuffer(this);
+            inner.Destroy();
+        }
+
+        public void Dispose()
+        {
+            session.RemoveBuffer(this);
+            inner.Dispose();
+        }
+    }
+
+    private sealed class TrackedTexture(IGpuTexture inner, GpuSession session) : INativeGpuTexture, IGpuUnwrappable
+    {
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+        public uint Width => inner.Width;
+        public uint Height => inner.Height;
+        public uint DepthOrArrayLayers => inner.DepthOrArrayLayers;
+        public uint MipLevelCount => inner.MipLevelCount;
+        public uint SampleCount => inner.SampleCount;
+        public GpuTextureDimension Dimension => inner.Dimension;
+        public GpuTextureFormat Format => inner.Format;
+        public GpuTextureUsage Usage => inner.Usage;
+
+        public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) =>
+            inner.CreateView(descriptor);
+
+        public ulong GetVulkanImage() =>
+            inner is INativeGpuTexture native ? native.GetVulkanImage() : 0;
+
+        public void Untrack() => session.RemoveTexture(this);
+
+        public void Destroy()
+        {
+            session.RemoveTexture(this);
+            inner.Destroy();
+        }
+
+        public void Dispose()
+        {
+            session.RemoveTexture(this);
+            inner.Dispose();
+        }
+    }
+}
