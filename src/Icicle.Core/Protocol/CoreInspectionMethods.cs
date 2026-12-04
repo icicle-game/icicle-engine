@@ -1392,12 +1392,15 @@ public static class CoreInspectionMethods
                             }
                         }
 
-                        if (newParent.HasValue)
-                            world.Insert(e, CoreComponents.ChildOf.Init(("parent", newParent.Value)));
-                        else
-                            world.Remove(e, CoreComponents.ChildOf);
+                        if (newParent != oldParent)
+                        {
+                            if (newParent.HasValue)
+                                world.Insert(e, CoreComponents.ChildOf.Init(("parent", newParent.Value)));
+                            else
+                                world.Remove(e, CoreComponents.ChildOf);
+                        }
 
-                        if (opObj.ContainsKey("before") && (before.HasValue || newParent.HasValue))
+                        if (opObj.ContainsKey("before"))
                         {
                             try { world.Reorder(e, before); }
                             catch (InvalidOperationException ex) { throw IcicleError.InvalidParams($"{opPath}.before", ex.Message); }
@@ -1410,7 +1413,7 @@ public static class CoreInspectionMethods
                                 ["op"] = "reparent",
                                 ["entity"] = e.Raw,
                                 ["parent"] = oldParent.HasValue ? JsonValue.Create(oldParent.Value.Raw) : null,
-                                ["before"] = oldParent.HasValue && oldNext.HasValue ? JsonValue.Create(oldNext.Value.Raw) : null,
+                                ["before"] = oldNext.HasValue ? JsonValue.Create(oldNext.Value.Raw) : null,
                             },
                         };
                         if (oldTransformJson is not null)

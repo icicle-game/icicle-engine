@@ -474,4 +474,34 @@ public sealed class InspectionProtocolTests
         Assert.False(roReport.Ok);
         Assert.Equal(IcicleErrorCodes.Forbidden, roReport.Steps[1].Error?.Kind);
     }
+
+    [Fact]
+    public async Task ReparentReordersRootEntitiesAndUndoesToOriginalOrder()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var r1 = app.World.Spawn().Raw;
+        var r2 = app.World.Spawn().Raw;
+        var r3 = app.World.Spawn().Raw;
+        Assert.Equal(new[] { r1, r2, r3 }, app.World.Roots().Select(static e => e.Raw).ToArray());
+
+        // Move r1 to the end of roots (parent: null, before: null).
+        var toEnd = (JsonObject)(await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject { ["op"] = "reparent", ["entity"] = r1, ["parent"] = null, ["before"] = null })))!;
+        Assert.Equal(new[] { r2, r3, r1 }, app.World.Roots().Select(static e => e.Raw).ToArray());
+
+        // Undo puts r1 back before r2.
+        await client.ApplyWorldOpsAsync(toEnd["inverse"]!.AsArray().DeepClone().AsArray());
+        Assert.Equal(new[] { r1, r2, r3 }, app.World.Roots().Select(static e => e.Raw).ToArray());
+
+        // Move r3 before r2, then undo puts r3 back at the end.
+        var toMid = (JsonObject)(await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject { ["op"] = "reparent", ["entity"] = r3, ["parent"] = null, ["before"] = r2 })))!;
+        Assert.Equal(new[] { r1, r3, r2 }, app.World.Roots().Select(static e => e.Raw).ToArray());
+
+        await client.ApplyWorldOpsAsync(toMid["inverse"]!.AsArray().DeepClone().AsArray());
+        Assert.Equal(new[] { r1, r2, r3 }, app.World.Roots().Select(static e => e.Raw).ToArray());
+    }
 }
