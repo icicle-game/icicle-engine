@@ -74,7 +74,7 @@ public sealed class ImageImporterTests
     [Fact]
     public async Task ImportsJpegFixture()
     {
-        string jpgPath = Path.Combine(TestHelpers.FindRepoRoot(), "packages", "importers", "test", "jpeg", "24x48-420.jpg");
+        string jpgPath = Path.Combine(TestHelpers.FindRepoRoot(), "tests", "Icicle.Importers.Tests", "Fixtures", "jpeg", "24x48-420.jpg");
         byte[] jpg = await File.ReadAllBytesAsync(jpgPath);
         var source = new MemoryAssetSource("test", new Dictionary<string, byte[]> { ["photo.jpg"] = jpg });
 

@@ -220,7 +220,7 @@ public sealed class TextEngineTests
     [Fact]
     public void EverySampleGlyphMatchesOriginal384EntryGoldenSha256()
     {
-        var goldenPath = Path.Combine(FindRepoRoot(), "packages", "text", "test", "golden", "glyphs.json");
+        var goldenPath = Path.Combine(FindRepoRoot(), "tests", "Icicle.Text.Tests", "Fixtures", "glyphs.json");
         using var doc = JsonDocument.Parse(File.ReadAllBytes(goldenPath));
         var expected = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var prop in doc.RootElement.EnumerateObject())
