@@ -69,6 +69,29 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public void BrowserHostFallsBackToSingleExecutorWhenRuntimeCannotSpawnOrBlockThreads()
+    {
+        var bridge = new FakeBrowserBridge
+        {
+            Environment = new BrowserEnvironmentInfo(
+                CrossOriginIsolated: true,
+                HardwareConcurrency: 8,
+                HasWorker: true,
+                HasGpu: false,
+                TimeOrigin: 0,
+                DevicePixelRatio: 1),
+        };
+
+        using var noThreads = new BrowserHost(bridge, managedThreads: false, canBlockOnThread: false);
+        Assert.True(noThreads.SharedMemory);
+        Assert.False(noThreads.Threads);
+        Assert.False(noThreads.CanBlock);
+
+        var app = App.Create(new AppOptions([], Host: noThreads, ExecutorMode: ExecutorMode.Auto));
+        Assert.Equal("single", app.ExecutorKind);
+    }
+
+    [Fact]
     public async Task BrowserHostWritesPngViaBridgeAndAttachesWindows()
     {
         var bridge = new FakeBrowserBridge

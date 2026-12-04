@@ -13,8 +13,11 @@ public sealed class BrowserHost : IHost, IDisposable
 {
     public const int MaxCoreBudget = 10;
 
+    private static readonly bool s_managedThreadsSupported = DetectManagedThreads();
     private readonly IBrowserBridge _bridge;
     private readonly BrowserEnvironmentInfo _env;
+    private readonly bool _managedThreads;
+    private readonly bool _canBlockOnThread;
     private readonly Dictionary<string, BrowserPresentationTarget> _targets = new(StringComparer.Ordinal);
     private readonly bool _ownsInput;
     private readonly bool _ownsAudio;
@@ -27,11 +30,15 @@ public sealed class BrowserHost : IHost, IDisposable
         BrowserInput? input = null,
         BrowserAudio? audio = null,
         BrowserStorage? storage = null,
-        bool enableAudio = true)
+        bool enableAudio = true,
+        bool? managedThreads = null,
+        bool? canBlockOnThread = null)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
         _env = bridge.GetEnvironmentInfo();
+        _managedThreads = managedThreads ?? s_managedThreadsSupported;
+        _canBlockOnThread = canBlockOnThread ?? !OperatingSystem.IsBrowser();
         Files = files;
         AssignIds = assignIds;
 
@@ -75,8 +82,24 @@ public sealed class BrowserHost : IHost, IDisposable
 
     public string Name => "browser";
     public bool SharedMemory => _env.CrossOriginIsolated;
-    public bool Threads => _env.HasWorker;
-    public bool CanBlock => _env.CrossOriginIsolated;
+    public bool Threads => _env.HasWorker && _managedThreads;
+    public bool CanBlock => _env.CrossOriginIsolated && _canBlockOnThread;
+
+    private static bool DetectManagedThreads()
+    {
+        if (!OperatingSystem.IsBrowser())
+            return true;
+        try
+        {
+            var probe = new Thread(static () => { });
+            probe.Start();
+            return true;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            return false;
+        }
+    }
     public int CoreBudget => Math.Clamp(_env.HardwareConcurrency, 1, MaxCoreBudget);
     public double? TimeOrigin => _env.TimeOrigin;
     public IHostFiles? Files { get; }
