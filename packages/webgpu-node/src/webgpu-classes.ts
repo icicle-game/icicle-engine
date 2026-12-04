@@ -318,6 +318,13 @@ class GPUBufferImpl implements GPUBuffer {
         const name = res.aborted ? "AbortError" : "OperationError";
         throw new DOMException(res.message || "buffer.mapAsync failed", name);
       }
+      // As WebGPU has it: destroy() or unmap() while the map was pending aborts it.
+      if (this._destroyed || this.mapState !== "pending") {
+        throw new DOMException(
+          "Buffer was unmapped or destroyed before mapAsync resolved",
+          "AbortError",
+        );
+      }
       this.mapState = "mapped";
       this._mapMode = mode;
       this._mapOffset = offset;
@@ -1684,6 +1691,21 @@ interface AsyncPollResult {
   aborted?: boolean;
 }
 
+interface PendingAsyncOp {
+  readonly opHandle: bigint;
+  readonly onAbort?: () => void;
+  readonly resolveOnDestroy: boolean;
+  readonly resolve: (res: AsyncPollResult) => void;
+}
+
+const OK_ASYNC_RESULT: AsyncPollResult = {
+  done: true,
+  ok: true,
+  status: 0,
+  errorType: 1,
+  message: "",
+};
+
 class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   readonly __brand = "GPUDevice";
   label: string;
@@ -1703,7 +1725,9 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   private _resolveLost!: (info: GPUDeviceLostInfo) => void;
   private _lostResolved = false;
   private _drainScheduled = false;
-  private readonly _pendingAborts = new Set<() => void>();
+  private readonly _pendingOps = new Set<PendingAsyncOp>();
+  private _pollMicrotask = false;
+  private _pollTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     syms: WebGpuSymbols,
@@ -1800,99 +1824,117 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     }
   }
 
+  private _clearPollTimer(): void {
+    if (this._pollTimer !== null) {
+      clearTimeout(this._pollTimer);
+      this._pollTimer = null;
+    }
+  }
+
+  private _armPollTimer(): void {
+    if (this._pollTimer !== null || this._destroyed || this._pendingOps.size === 0) return;
+    this._pollTimer = setTimeout(() => {
+      this._pollTimer = null;
+      this.poll();
+    }, 1);
+  }
+
+  private _scheduleAsyncPoll(): void {
+    if (this._pollMicrotask || this._destroyed || this._pendingOps.size === 0) return;
+    this._pollMicrotask = true;
+    // Defer the first poll to a microtask so synchronous calls immediately following
+    // (such as device.destroy() right after buffer.mapAsync()) can abort pending ops cleanly.
+    queueMicrotask(() => {
+      this._pollMicrotask = false;
+      this.poll();
+    });
+  }
+
+  /** Never uses wait = 1 so CPU work overlaps submitted GPU commands across in-flight frames. */
+  poll(): boolean {
+    if (this._destroyed || this._handle === 0n || this._pendingOps.size === 0) return false;
+    this._syms.icicle_wgpu_device_poll(this._handle, 0);
+    let settledAny = false;
+    for (const op of Array.from(this._pendingOps)) {
+      const st = this._syms.icicle_wgpu_async_status(op.opHandle);
+      if (st === 0) continue;
+      let res: AsyncPollResult;
+      if (st === 1) {
+        res = OK_ASYNC_RESULT;
+      } else {
+        const json = readCString(this._syms.icicle_wgpu_async_poll(op.opHandle));
+        const parsed = JSON.parse(json) as AsyncPollResult;
+        if (!parsed.done) continue;
+        res = parsed;
+      }
+      this._pendingOps.delete(op);
+      op.resolve(res);
+      settledAny = true;
+    }
+    if (settledAny) this._scheduleErrorDrain();
+    if (this._pendingOps.size > 0) this._armPollTimer();
+    else this._clearPollTimer();
+    return settledAny;
+  }
+
   _waitAsyncOp(
     opHandle: bigint,
     onAbort?: () => void,
     resolveOnDestroy = false,
   ): Promise<AsyncPollResult> {
     return new Promise<AsyncPollResult>((resolve) => {
-      let settled = false;
-      const abort = () => {
-        if (settled) return;
-        settled = true;
-        this._pendingAborts.delete(abort);
+      const op: PendingAsyncOp = {
+        opHandle,
+        ...(onAbort !== undefined ? { onAbort } : {}),
+        resolveOnDestroy,
+        resolve,
+      };
+      if (this._destroyed) {
         onAbort?.();
         queueMicrotask(() => {
-          if (resolveOnDestroy) {
-            resolve({ done: true, ok: true, status: 0, errorType: 1, message: "" });
-          } else {
-            resolve({
-              done: true,
-              ok: false,
-              status: 0,
-              errorType: 0,
-              message: "Device destroyed",
-              aborted: true,
-            });
-          }
+          resolve(
+            resolveOnDestroy
+              ? OK_ASYNC_RESULT
+              : {
+                  done: true,
+                  ok: false,
+                  status: 0,
+                  errorType: 0,
+                  message: "Device destroyed",
+                  aborted: true,
+                },
+          );
         });
-      };
-      this._pendingAborts.add(abort);
-
-      // Defer the first blocking poll to a microtask so synchronous calls immediately following
-      // (such as device.destroy() right after buffer.mapAsync()) can abort pending ops cleanly.
-      queueMicrotask(() => {
-        if (settled) return;
-        const okResult: AsyncPollResult = {
-          done: true,
-          ok: true,
-          status: 0,
-          errorType: 1,
-          message: "",
-        };
-        const pollOnce = (wait: number): AsyncPollResult | null => {
-          if (this._handle !== 0n && !this._destroyed) {
-            this._syms.icicle_wgpu_device_poll(this._handle, wait);
-          }
-          const st = this._syms.icicle_wgpu_async_status(opHandle);
-          if (st === 0) return null;
-          if (st === 1) return okResult;
-          const json = readCString(this._syms.icicle_wgpu_async_poll(opHandle));
-          const parsed = JSON.parse(json) as AsyncPollResult;
-          return parsed.done ? parsed : null;
-        };
-
-        let res = pollOnce(0);
-        if (!res && !this._destroyed) {
-          res = pollOnce(1);
-        }
-        if (res) {
-          if (settled) return;
-          settled = true;
-          this._pendingAborts.delete(abort);
-          this._scheduleErrorDrain();
-          resolve(res);
-          return;
-        }
-        // Fallback polling loop if still not complete.
-        const step = () => {
-          if (settled) return;
-          if (this._destroyed) {
-            abort();
-            return;
-          }
-          const r = pollOnce(1);
-          if (r) {
-            settled = true;
-            this._pendingAborts.delete(abort);
-            this._scheduleErrorDrain();
-            resolve(r);
-          } else {
-            setTimeout(step, 1);
-          }
-        };
-        setTimeout(step, 0);
-      });
+        return;
+      }
+      this._pendingOps.add(op);
+      this._scheduleAsyncPoll();
     });
   }
 
   destroy(): undefined {
     if (this._destroyed) return undefined;
     this._destroyed = true;
-    for (const abort of Array.from(this._pendingAborts)) {
-      abort();
+    this._clearPollTimer();
+    const pending = Array.from(this._pendingOps);
+    this._pendingOps.clear();
+    for (const op of pending) {
+      op.onAbort?.();
+      queueMicrotask(() => {
+        op.resolve(
+          op.resolveOnDestroy
+            ? OK_ASYNC_RESULT
+            : {
+                done: true,
+                ok: false,
+                status: 0,
+                errorType: 0,
+                message: "Device destroyed",
+                aborted: true,
+              },
+        );
+      });
     }
-    this._pendingAborts.clear();
     if (this._handle !== 0n) {
       this._syms.icicle_wgpu_device_destroy(this._handle, this._stateHandle);
     }

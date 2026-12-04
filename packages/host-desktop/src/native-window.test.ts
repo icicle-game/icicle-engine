@@ -335,3 +335,25 @@ test("createNativeWindow cleans up GLFW window on createSurface error, disposes 
     "destroyWindow main",
   ]);
 });
+
+test("pollGpu returns false until configured with a pollable device, then forwards and stops after dispose", () => {
+  const window = createNativeWindow(fakeAddon());
+  expect(window.pollGpu()).toBe(false);
+  let calls = 0;
+  let result = true;
+  const device = {
+    poll: () => {
+      calls++;
+      return result;
+    },
+    queue: { onSubmittedWorkDone: async () => {} },
+  } as unknown as GPUDevice;
+  window.target.configure({ device, format: "bgra8unorm" });
+  expect(window.pollGpu()).toBe(true);
+  result = false;
+  expect(window.pollGpu()).toBe(false);
+  expect(calls).toBe(2);
+  window.dispose();
+  expect(window.pollGpu()).toBe(false);
+  expect(calls).toBe(2);
+});

@@ -27,6 +27,8 @@ export interface NativeVulkanHandles {
 
 export interface NativeGpuDevice extends GPUDevice {
   getNativeVulkanHandles(): NativeVulkanHandles | null;
+  /** Runs one non-blocking device poll across all pending async ops; returns whether any settled. */
+  poll(): boolean;
 }
 
 export interface NativeGpuTexture extends GPUTexture {

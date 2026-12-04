@@ -51,6 +51,8 @@ export interface NativeWindow {
   state(): Omit<HostWindowState, "inputFocus">;
   /** Acts on the window as host.window_control does; whether it was done. */
   control(action: InspectionMethods["host.window_control"]["params"]): boolean;
+  /** Advances pending native GPU completions without blocking; returns whether any settled. */
+  pollGpu(): boolean;
   /** Waits for work already submitted on the configured device's queue. */
   flush(): Promise<void>;
   dispose(): void;
@@ -366,6 +368,11 @@ export function createNativeWindow(
           }
           return pointer.buttons !== 0 && addon.startWindowDrag(id, edge);
       }
+    },
+    pollGpu() {
+      if (disposed || !configured) return false;
+      const dev = configured.device as GPUDevice & { poll?: () => boolean };
+      return dev.poll?.() === true;
     },
     async flush() {
       if (disposed || !configured) return;

@@ -326,12 +326,24 @@ export async function runDesktopApp(options: RunDesktopAppOptions): Promise<RunD
 
     while (!options.signal?.aborted && !window.closeRequested) {
       if (maxFrames !== undefined && frames >= maxFrames) break;
+      // Drain ready GPU completions before Frame Pacing checks in-flight count.
+      if (window.pollGpu()) {
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      const presented = window.presentation.presentedFrames;
       running.frame(performance.now());
       frames++;
       // Fixed Steps ask no Frame Pacing, so the loop waits for the GPU itself.
       if (fixedDt !== undefined) await window.flush();
-      // Lets protocol answers and HTTP requests in between frames.
-      await new Promise<void>((r) => setTimeout(r, 1));
+      // Lets protocol answers and HTTP requests in between frames. After a frame it goes on at
+      // once: a timer would wait at least 1 ms, every frame. While Frame Pacing holds the frame
+      // back for the GPU, it waits 1 ms instead of spinning; the GPU's progress is polled as often.
+      if (window.presentation.presentedFrames !== presented) {
+        await new Promise<void>((r) => setImmediate(r));
+      } else {
+        await new Promise<void>((r) => setTimeout(r, 1));
+      }
     }
     await window.flush();
 
