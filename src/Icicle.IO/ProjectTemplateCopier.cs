@@ -56,6 +56,7 @@ public static class ProjectTemplateCopier
         "node_modules",
         "bin",
         "obj",
+        "__golden__",
     };
 
     private static readonly HashSet<string> MonorepoOnlyTopLevel = new(StringComparer.Ordinal)

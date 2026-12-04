@@ -84,9 +84,9 @@ public sealed class CodeWatcher : IDisposable
     private readonly ConditionalWeakTable<LoadedCode, Dictionary<string, string>> _seen = new();
     private readonly HashSet<LoadedCode> _unsettled = new(ReferenceEqualityComparer.Instance);
     private readonly Lock _gate = new();
+    private readonly Lock _pollLock = new();
     private readonly Timer _timer;
     private bool _stopped;
-    private bool _polling;
 
     public CodeWatcher(
         CodeRevisionTracker tracker,
@@ -103,16 +103,34 @@ public sealed class CodeWatcher : IDisposable
         _onChanged = onChanged;
         _idleMs = idleMs;
         _settleMs = settleMs;
-        _timer = new Timer(_ => PollOnce(), null, _idleMs, Timeout.Infinite);
+        _timer = new Timer(OnTimerTick, null, _idleMs, Timeout.Infinite);
+    }
+
+    private void OnTimerTick(object? _)
+    {
+        if (!_pollLock.TryEnter()) return;
+        bool notify;
+        try { notify = PollCore(); }
+        finally { _pollLock.Exit(); }
+        if (notify) _onChanged();
     }
 
     /// <summary>Runs one poll iteration (also usable directly for deterministic tests).</summary>
     public void PollOnce()
     {
+        bool notify;
+        lock (_pollLock)
+        {
+            notify = PollCore();
+        }
+        if (notify) _onChanged();
+    }
+
+    private bool PollCore()
+    {
         lock (_gate)
         {
-            if (_stopped || _polling) return;
-            _polling = true;
+            if (_stopped) return false;
         }
 
         var notify = false;
@@ -136,7 +154,7 @@ public sealed class CodeWatcher : IDisposable
 
             lock (_gate)
             {
-                if (_stopped) return;
+                if (_stopped) return false;
                 var found = false;
                 foreach (var code in snapshot)
                 {
@@ -165,14 +183,12 @@ public sealed class CodeWatcher : IDisposable
         {
             lock (_gate)
             {
-                _polling = false;
                 if (!_stopped)
                     _timer.Change(nextDelay, Timeout.Infinite);
             }
         }
 
-        if (notify)
-            _onChanged();
+        return notify;
     }
 
     private bool Look(LoadedCode code, Dictionary<string, string> now)
