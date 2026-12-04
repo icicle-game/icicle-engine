@@ -1,0 +1,303 @@
+using System.Numerics;
+
+namespace Icicle.Importers.Tests;
+
+public sealed class MeshOptimizerTests
+{
+    private static (float[] Positions, uint[] Indices) BuildGrid(int nx, int ny, float bumpAmp = 0f)
+    {
+        var pos = new float[(nx + 1) * (ny + 1) * 3];
+        for (int y = 0; y <= ny; y++)
+        {
+            for (int x = 0; x <= nx; x++)
+            {
+                int i = y * (nx + 1) + x;
+                float fx = x / (float)nx;
+                float fy = y / (float)ny;
+                pos[i * 3] = fx * 10f;
+                pos[i * 3 + 1] = fy * 10f;
+                pos[i * 3 + 2] = bumpAmp * MathF.Sin(fx * MathF.PI * 3f) * MathF.Cos(fy * MathF.PI * 3f);
+            }
+        }
+        var idx = new uint[nx * ny * 6];
+        int at = 0;
+        for (int y = 0; y < ny; y++)
+        {
+            for (int x = 0; x < nx; x++)
+            {
+                uint a = (uint)(y * (nx + 1) + x);
+                uint b = a + 1;
+                uint c = a + (uint)(nx + 1);
+                uint d = c + 1;
+                idx[at++] = a; idx[at++] = b; idx[at++] = d;
+                idx[at++] = a; idx[at++] = d; idx[at++] = c;
+            }
+        }
+        return (pos, idx);
+    }
+
+    private static (float[] Positions, uint[] Indices) BuildSphere(int rings, int segments)
+    {
+        var pos = new List<float>();
+        var idx = new List<uint>();
+        for (int j = 0; j <= rings; j++)
+        {
+            for (int i = 0; i <= segments; i++)
+            {
+                double a = (i % segments) / (double)segments * 2.0 * Math.PI;
+                double b = j / (double)rings * Math.PI;
+                double s = j == 0 || j == rings ? 0.0 : Math.Sin(b);
+                pos.Add((float)(s * Math.Cos(a)));
+                pos.Add((float)Math.Cos(b));
+                pos.Add((float)(s * Math.Sin(a)));
+            }
+        }
+        for (int j = 0; j < rings; j++)
+        {
+            for (int i = 0; i < segments; i++)
+            {
+                uint a = (uint)(j * (segments + 1) + i);
+                uint c = a + (uint)(segments + 1);
+                if (j > 0) { idx.Add(a); idx.Add(a + 1); idx.Add(c); }
+                if (j < rings - 1) { idx.Add(a + 1); idx.Add(c + 1); idx.Add(c); }
+            }
+        }
+        return ([.. pos], [.. idx]);
+    }
+
+    private static HashSet<(uint, uint)> CollectBorderEdges(uint[] indices, uint[] remap)
+    {
+        var counts = new Dictionary<(uint, uint), int>();
+        for (int t = 0; t < indices.Length; t += 3)
+        {
+            uint a = remap[indices[t]], b = remap[indices[t + 1]], c = remap[indices[t + 2]];
+            if (a == b || b == c || c == a) continue;
+            void Add(uint u, uint v)
+            {
+                var k = u < v ? (u, v) : (v, u);
+                counts[k] = counts.TryGetValue(k, out int cur) ? cur + 1 : 1;
+            }
+            Add(a, b); Add(b, c); Add(c, a);
+        }
+        return counts.Where(kv => kv.Value == 1).Select(kv => kv.Key).ToHashSet();
+    }
+
+    private static HashSet<(uint, uint)> CollectAllEdges(uint[] indices, uint[] remap)
+    {
+        var edges = new HashSet<(uint, uint)>();
+        for (int t = 0; t < indices.Length; t += 3)
+        {
+            uint a = remap[indices[t]], b = remap[indices[t + 1]], c = remap[indices[t + 2]];
+            void Add(uint u, uint v) => edges.Add(u < v ? (u, v) : (v, u));
+            Add(a, b); Add(b, c); Add(c, a);
+        }
+        return edges;
+    }
+
+    [Fact]
+    public void GeneratePositionRemapMergesCoincidentAndSignedZeroVertices()
+    {
+        float[] pos =
+        [
+            0f, 0f, 0f,
+            1f, 2f, 3f,
+            -0f, 0f, -0f,
+            1f, 2f, 3f,
+            4f, 5f, 6f,
+        ];
+        uint[] remap = MeshOptimizer.GeneratePositionRemap(pos, 5);
+        Assert.Equal(new uint[] { 0, 1, 0, 1, 4 }, remap);
+        Assert.Empty(MeshOptimizer.GeneratePositionRemap([], 0));
+        Assert.Throws<ArgumentException>(() => MeshOptimizer.GeneratePositionRemap(pos[..5], 2));
+    }
+
+    [Fact]
+    public void BuildMeshletsFlexCoversAllTrianglesWithinLimitsAndProducesValidBounds()
+    {
+        (float[] pos, uint[] idx) = BuildSphere(16, 32);
+        int vCount = pos.Length / 3;
+        int maxVerts = 64, minTris = 32, maxTris = 64;
+
+        MeshletBuildResult res = MeshOptimizer.BuildMeshletsFlex(idx, pos, vCount, maxVerts, minTris, maxTris, 0.25f, 2.0f);
+        Assert.True(res.Meshlets.Length >= 8);
+
+        // Deterministic across runs.
+        MeshletBuildResult res2 = MeshOptimizer.BuildMeshletsFlex(idx, pos, vCount, maxVerts, minTris, maxTris, 0.25f, 2.0f);
+        Assert.Equal(res.Meshlets, res2.Meshlets);
+        Assert.Equal(res.Vertices, res2.Vertices);
+        Assert.Equal(res.Triangles, res2.Triangles);
+
+        var expectedTris = new Dictionary<(uint, uint, uint), int>();
+        for (int t = 0; t < idx.Length; t += 3)
+        {
+            var key = (idx[t], idx[t + 1], idx[t + 2]);
+            expectedTris[key] = expectedTris.TryGetValue(key, out int c) ? c + 1 : 1;
+        }
+
+        int totalTris = 0;
+        var seenTris = new Dictionary<(uint, uint, uint), int>();
+        foreach (Meshlet m in res.Meshlets)
+        {
+            Assert.InRange(m.VertexCount, 1u, (uint)maxVerts);
+            Assert.InRange(m.TriangleCount, 1u, (uint)maxTris);
+            totalTris += (int)m.TriangleCount;
+
+            ReadOnlySpan<uint> mv = res.Vertices.AsSpan((int)m.VertexOffset, (int)m.VertexCount);
+            ReadOnlySpan<byte> mt = res.Triangles.AsSpan((int)m.TriangleOffset, (int)m.TriangleCount * 3);
+            for (int t = 0; t < (int)m.TriangleCount; t++)
+            {
+                byte l0 = mt[t * 3], l1 = mt[t * 3 + 1], l2 = mt[t * 3 + 2];
+                Assert.True(l0 < m.VertexCount && l1 < m.VertexCount && l2 < m.VertexCount);
+                var key = (mv[l0], mv[l1], mv[l2]);
+                seenTris[key] = seenTris.TryGetValue(key, out int c) ? c + 1 : 1;
+            }
+
+            MeshletBounds b = MeshOptimizer.ComputeMeshletBounds(mv, mt, (int)m.TriangleCount, pos);
+            Assert.True(b.Radius > 0f && float.IsFinite(b.Radius));
+            for (int i = 0; i < mv.Length; i++)
+            {
+                int p = (int)mv[i] * 3;
+                var vp = new Vector3(pos[p], pos[p + 1], pos[p + 2]);
+                double dist = Math.Sqrt(
+                    Math.Pow((double)vp.X - b.Center.X, 2) +
+                    Math.Pow((double)vp.Y - b.Center.Y, 2) +
+                    Math.Pow((double)vp.Z - b.Center.Z, 2));
+                Assert.True(dist <= b.Radius, $"Vertex distance {dist} exceeded bounding sphere radius {b.Radius}.");
+            }
+            Assert.InRange(b.ConeCutoff, 0f, 1f);
+            if (b.ConeCutoff < 1f)
+                Assert.Equal(1f, b.ConeAxis.Length(), 4);
+        }
+
+        Assert.Equal(idx.Length / 3, totalTris);
+        Assert.Equal(expectedTris.Count, seenTris.Count);
+        foreach (var (k, v) in expectedTris)
+            Assert.Equal(v, seenTris[k]);
+    }
+
+    [Fact]
+    public void BuildMeshletsFlexHandlesDegenerateAndDisconnectedTriangles()
+    {
+        float[] pos = [0, 0, 0, 1, 0, 0, 0, 1, 0, 100, 0, 0, 101, 0, 0, 100, 1, 0];
+        uint[] idx = [0, 0, 1, 0, 1, 2, 3, 4, 5];
+        MeshletBuildResult res = MeshOptimizer.BuildMeshletsFlex(idx, pos, 6, 3, 1, 2, 0.25f, 2.0f);
+        Assert.Equal(3, res.Meshlets.Sum(m => (int)m.TriangleCount));
+        Assert.Empty(MeshOptimizer.BuildMeshletsFlex([], pos, 6, 16, 4, 16, 0f, 0f).Meshlets);
+        Assert.Throws<ArgumentOutOfRangeException>(() => MeshOptimizer.BuildMeshletsFlex(idx, pos, 6, 257, 1, 4, 0f, 0f));
+        Assert.Throws<InvalidDataException>(() => MeshOptimizer.BuildMeshletsFlex([0, 1, 99], pos, 6, 16, 1, 4, 0f, 0f));
+    }
+
+    [Fact]
+    public void ComputeSphereBoundsEnclosesEveryInputSphereTightly()
+    {
+        var next = TestHelpers.CreateRng(4242);
+        float Rand(float lo, float hi) => lo + (next() / 4294967296f) * (hi - lo);
+
+        const int count = 128;
+        var centers = new float[count * 3];
+        var radii = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            centers[i * 3] = Rand(-10f, 10f);
+            centers[i * 3 + 1] = Rand(-5f, 15f);
+            centers[i * 3 + 2] = Rand(-8f, 8f);
+            radii[i] = Rand(0.1f, 3f);
+        }
+
+        (float cx, float cy, float cz, float r) = MeshOptimizer.ComputeSphereBounds(centers, radii, count);
+        for (int i = 0; i < count; i++)
+        {
+            double dx = (double)centers[i * 3] - cx;
+            double dy = (double)centers[i * 3 + 1] - cy;
+            double dz = (double)centers[i * 3 + 2] - cz;
+            double need = Math.Sqrt(dx * dx + dy * dy + dz * dz) + radii[i];
+            Assert.True(need <= r, $"Sphere {i} needs radius {need}, got {r}.");
+        }
+        // Must be tighter than a trivial bounding box corner sphere (~21).
+        Assert.True(r < 22f);
+
+        Assert.Equal((0f, 0f, 0f, 0f), MeshOptimizer.ComputeSphereBounds([], [], 0));
+        Assert.Equal((1f, 2f, 3f, 4f), MeshOptimizer.ComputeSphereBounds([1f, 2f, 3f], [4f], 1));
+        Assert.Throws<InvalidDataException>(() => MeshOptimizer.ComputeSphereBounds([float.NaN, 0, 0], [1f], 1));
+    }
+
+    [Fact]
+    public void SimplifyWithAttributesReducesTrianglesWhilePreserving100PercentLockedVerticesAndBorders()
+    {
+        (float[] pos, uint[] idx) = BuildGrid(16, 16, bumpAmp: 0.4f);
+        int vCount = pos.Length / 3;
+        uint[] remap = MeshOptimizer.GeneratePositionRemap(pos, vCount);
+        HashSet<(uint, uint)> originalBorders = CollectBorderEdges(idx, remap);
+        Assert.Equal(64, originalBorders.Count);
+
+        // Also lock an interior cross seam (x == 8).
+        var vertexLock = new byte[vCount];
+        var lockedVerts = new HashSet<uint>();
+        for (int y = 0; y <= 16; y++)
+        {
+            uint v = (uint)(y * 17 + 8);
+            vertexLock[v] = 1;
+            lockedVerts.Add(v);
+        }
+
+        int targetIndices = idx.Length / 2;
+        (uint[] simp, float err) = MeshOptimizer.SimplifyWithAttributes(
+            idx, pos, vCount, vertexLock, targetIndices, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+
+        Assert.True(simp.Length % 3 == 0);
+        Assert.True(simp.Length < idx.Length * 0.7, $"Expected significant simplification: {simp.Length} vs {idx.Length}.");
+        Assert.True(float.IsFinite(err) && err >= 0f);
+
+        // Deterministic output.
+        (uint[] simp2, float err2) = MeshOptimizer.SimplifyWithAttributes(
+            idx, pos, vCount, vertexLock, targetIndices, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+        Assert.Equal(simp, simp2);
+        Assert.Equal(err, err2);
+
+        // 100% of locked original vertex indices remain present.
+        var usedVerts = simp.ToHashSet();
+        foreach (uint lv in lockedVerts)
+            Assert.Contains(lv, usedVerts);
+
+        // 100% of original border edges AND locked interior seam edges remain present.
+        HashSet<(uint, uint)> simpEdges = CollectAllEdges(simp, remap);
+        foreach (var edge in originalBorders)
+            Assert.Contains(edge, simpEdges);
+        for (int y = 0; y < 16; y++)
+        {
+            uint a = remap[y * 17 + 8], b = remap[(y + 1) * 17 + 8];
+            Assert.Contains(a < b ? (a, b) : (b, a), simpEdges);
+        }
+
+        // Exact same border edge set (no new holes opened).
+        HashSet<(uint, uint)> simpBorders = CollectBorderEdges(simp, remap);
+        Assert.Equal(originalBorders, simpBorders);
+    }
+
+    [Fact]
+    public void SimplifyWithAttributesRespectsFlatZeroErrorAndClosedSphereErrorBound()
+    {
+        (float[] flatPos, uint[] flatIdx) = BuildGrid(12, 12, bumpAmp: 0f);
+        (uint[] flatSimp, float flatErr) = MeshOptimizer.SimplifyWithAttributes(
+            flatIdx, flatPos, flatPos.Length / 3, [], flatIdx.Length / 2, 1e-4f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+        Assert.True(flatSimp.Length <= flatIdx.Length / 2 + 3);
+        Assert.True(flatErr < 1e-5f);
+
+        // Closed UV sphere simplification with tight relative error stops early.
+        (float[] sPos, uint[] sIdx) = BuildSphere(16, 24);
+        (uint[] tight, float tightErr) = MeshOptimizer.SimplifyWithAttributes(
+            sIdx, sPos, sPos.Length / 3, [], sIdx.Length / 4, 0.005f,
+            errorAbsolute: false, lockBorder: true, regularize: false);
+        Assert.True(tightErr <= 0.005f + 1e-6f);
+        Assert.True(tight.Length <= sIdx.Length);
+
+        (uint[] loose, float looseErr) = MeshOptimizer.SimplifyWithAttributes(
+            sIdx, sPos, sPos.Length / 3, [], sIdx.Length / 2, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+        Assert.True(loose.Length < sIdx.Length * 0.65);
+        Assert.True(float.IsFinite(looseErr) && looseErr > 0f);
+    }
+}
