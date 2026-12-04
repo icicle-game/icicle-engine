@@ -118,7 +118,7 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
   moving = a;
   app.step(0);
   moving = undefined;
-  expect(uploaded()).toBe(2 * 112);
+  expect(uploaded()).toBe(2 * 128);
 
   world.despawn(b);
   const e = spawn(1, 5, 5, Blue);
@@ -227,8 +227,8 @@ test("moving a placed MeshRenderer updates every Section's world matrix without 
 test("MeshRenderers the Instance Pool has no room for are not drawn, warning once, and are drawn when there is room again", async () => {
   const session = await createGpuSession(navigator.gpu);
   const one = new GeometryPool(session).add(mesh(1));
-  // Room for 2 records of 112 bytes.
-  const limits = { maxStorageBufferBindingSize: 2 * 112, maxBufferSize: 2 * 112 };
+  // Room for 2 records of 128 bytes.
+  const limits = { maxStorageBufferBindingSize: 2 * 128, maxBufferSize: 2 * 128 };
   const instances = new InstancePool({ device: { limits } } as typeof session);
   const app = createApp({ plugins: [TestPlugin] });
   await app.start();
@@ -246,7 +246,7 @@ test("MeshRenderers the Instance Pool has no room for are not drawn, warning onc
   app.step(0);
   expect(drawn()).toEqual([true, true, false, false]);
   const reason =
-    "The Instance Pool needs 336 bytes, more than the 224 the device allows a storage buffer.";
+    "The Instance Pool needs 384 bytes, more than the 256 the device allows a storage buffer.";
   const warnings = app.log.read({ since: cursor, level: "warn" }).records;
   expect(warnings.map((r) => [r.msg, r.data])).toEqual([
     [`2 MeshRenderers are not drawn: ${reason}`, { entities: [c, d], reason }],

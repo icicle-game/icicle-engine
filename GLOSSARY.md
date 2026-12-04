@@ -1065,3 +1065,27 @@ _Avoid_: Popup root, Overlay node, Floating element
 **Build Boundary**:
 UI 树里一棵按依赖复用的子树：依赖没变时重建整棵树也直接沿用上次构建的结果。
 _Avoid_: Memo, Component, Dirty region
+
+**Volume**:
+由实体挂载的共享三维空间区域（盒、球或沿 Y 轴的胶囊，亦可标记为无界），携带优先级、平滑过渡半径与通道掩码；不同子系统各自把领域组件组合到同一 Volume 上，按世界空间距离与优先级协同生效，而不再重复定义几何范围。
+_Avoid_: Zone, Region box, Bounding area
+
+**Trigger Volume**:
+基于 Volume 的纯 ECS 重叠检测区域：当带有目标标记的实体进入、停留或离开时发出确定性消息，支持单次触发与冷却时间；它不依赖物理引擎，与物理碰撞层的 Sensor 区分。
+_Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
+
+**Lightmap GI**:
+面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。
+_Avoid_: Baked shadow map, Static lighting only
+
+**Lightmap Importance Volume**:
+用于划定 Lightmap GI 高优先级区域的 Volume：提升落入其中静态物体的光照贴图纹素密度，并界定三维 Light Probe 网格的覆盖范围与间距。
+_Avoid_: Bake box, GI region
+
+**Light Probe**:
+分布于三维规则网格中的预计算漫反射辐照度采样点，供未烘焙光照贴图的动态物体按世界坐标三线性插值获取间接光照。
+_Avoid_: Reflection probe, Irradiance map
+
+**TSR**:
+引擎内置的跨平台时域超分辨率后端（Temporal Super Resolution），结合抖动重建、运动矢量重投影与防闪烁历史累积将较低内部分辨率画面重建至显示分辨率；在开启超分且选择 `auto` 时，若无外部厂商硬件 SDK 可用，则作为一般情况下的默认后端。
+_Avoid_: TAA（仅抗锯齿不做超分）, FSR（另一套独立后端）
