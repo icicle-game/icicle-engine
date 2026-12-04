@@ -2,6 +2,7 @@
 **/__golden__/*.diff.png
 .icicle/
 dist/
+node_modules/
 native/build/
 native/*/build/
 **/bin/

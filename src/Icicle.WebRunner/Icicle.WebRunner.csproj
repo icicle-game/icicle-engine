@@ -5,6 +5,10 @@
     <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../Icicle.Host.Browser/wwwroot/icicle-browser.js" Link="wwwroot/icicle-browser.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../native/wasm/icicle-text.wasm" Link="wwwroot/icicle-text.wasm" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />

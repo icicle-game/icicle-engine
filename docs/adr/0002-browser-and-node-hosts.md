@@ -1,5 +1,7 @@
 # 运行时目标：Browser Host 与 Node Host 并列为一等目标
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 引擎同时把浏览器和 Node 当作一等运行时目标。Browser Host 是游戏发行的形态；Node Host（GPU 用 Google 的 dawn.node，线程用 `worker_threads`）用于测试、CLI、CI 和 agent 的 Headless run，跑的是同一套渲染管线、同一套多 Worker 调度，不是 mock。引擎核心不碰任何 Host 专属的全局对象（`navigator.gpu`、`window`、DOM、`fs`），GPU 入口、线程生成、呈现目标、输入和文件 IO 全部由 Host 注入。之所以这样选，是因为 agent 和 CI 要在没有显示器、甚至没有 GPU 的机器上（lavapipe 软件 Vulkan）一条命令跑完「起 App → Step N 帧 → 截图 → hash」，而 dawn.node 已经实测能在 lavapipe 上完整跑 compute、indirect 和读回。
 
 ## Considered Options

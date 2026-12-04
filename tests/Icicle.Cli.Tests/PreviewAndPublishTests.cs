@@ -313,10 +313,22 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "HarfBuzz-MIT.txt")));
 
         Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", capturedCsproj);
         Assert.DoesNotContain("<RuntimeIdentifier>", capturedCsproj);
         Assert.False(Directory.Exists(seenTempDir));
+
+        var noBakeErr = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "web-nobake"),
+            Name = "web-demo",
+            Bake = false,
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, noBakeErr.Code);
     }
 
     [Fact]

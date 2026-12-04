@@ -1,5 +1,7 @@
 # 代码也是 Asset：Asset Path 相对 Project 根目录，Script 与 Shader 的 Asset Id 写在旁边的 `.uid` 里，移动文件改写相对 import
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 ADR-0068 让资产在任何地方移动都不断引用，代码却不在其中：Project Manifest 按路径指 Game，`src/` 里的文件在 Editor 里看不见，移动一个文件要手改所有 import。做法参照 Godot 4.4 之后的脚本：脚本是资源，id 存在 `<文件>.uid`，与其它资源同列。
 
 **一个路径空间。** Asset Path 从 Project 根目录算起（相当于 Godot 的 `res://`），由 Project Manifest 的两个必填目录挂载：`assets` 与 `code`。`--scene`、`scene.load` 的 `path` 与 Asset Path 从此是同一种路径。两个目录都写成规范的相对路径，互不包含（不分大小写），不能是根目录自己，也不能在点目录或 `node_modules` 里；里面的文件是 Asset，外面的（`package.json`、`vite.config.ts`、`project.icicle`）不是，资产方法读写不到。文件不能从一个目录移到另一个，两个目录本身不能移动、改名、删除。引用是 id，所以 Scene 里没有东西要改。

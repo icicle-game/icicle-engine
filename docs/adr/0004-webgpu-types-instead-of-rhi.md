@@ -1,5 +1,7 @@
 # GPU 抽象：直接用 WebGPU 类型，不做 RHI；能力按 Capability Tier 分层
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 引擎只有 WebGPU 一个后端（WebGL 回退和原生发行都不在目标内），而 WebGPU 本身已经是 Vulkan、Metal、D3D12 之上的可移植层。所以引擎不再包一层自己的 RHI：Pass、Render Feature 和第三方 Plugin 直接使用 `GPUDevice`、`GPUBuffer`、`GPUTexture` 和 WebGPU 描述符。旁边只放一个很薄的 GPU Session，只管 WebGPU 自己不提供的东西：用 Host 注入的 `GPU` 入口创建设备（浏览器是 `navigator.gpu`，Node Host 是自建的 `@icicle-engine/webgpu-node`，见 ADR-0074）；在创建时一次性判定 Capability Tier 和 Optional Feature；给资源打 label 并做统计，供检查协议读取；再加少数按 tier 变化的辅助函数，例如在没有 multi-draw-indirect 时循环调用 `drawIndirect` 的 multi-draw 辅助函数。
 
 Capability Tier 在设备创建时确定，并且可以通过配置强制降级，这样测试和 agent 在高端硬件上也能跑到降级路径：

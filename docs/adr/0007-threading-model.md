@@ -1,5 +1,7 @@
 # 线程模型：App Thread 独占结构与不可共享状态，Task Pool 只跑共享数据上的任务
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 WebGPU 的设备不能跨线程，共享内存要求页面 cross-origin isolated，浏览器主线程又不能阻塞等待。在这三条约束下，App 永远只活在一个 **App Thread** 上：浏览器里是页面主线程创建的一个专用 Worker（拿到转移过来的 OffscreenCanvas），Node 里默认就是调用方所在的线程。App Thread 持有 World 的结构（实体、archetype、chunk 列表），运行 Executor 的协调逻辑，在同步点按确定顺序回放 Commands，并独占一切不能跨线程共享的状态：GPU Session 与 Render Graph、物理世界、非 POD 的组件和资源数据。访问这些状态的 System 是 **Pinned System**，只在 App Thread 上运行。并行的部分交给 **Task Pool**：一组预先启动的 Worker，只在 Page 里的组件列上读写，结构变更只能记成 Commands，从不改 World 的结构。Step 仍然是同步调用。
 
 渲染和物理不另开线程。渲染是 Step 末尾的 **Extract** 阶段加上 Render Graph 的 build/compile/execute，都在 App Thread 上：渲染侧只在 Extract 里读 World：把本帧变脏的 GPU 可见数据上传进 Instance Pool 等 GPU 存储（`writeBuffer` 接受 Page 视图，并在调用时复制，所以不需要跨帧保留的 CPU 快照；行到 Instance Pool 槽位不是一一对应，按槽位重排可以在 CPU 上收集，也可以交给 compute 散射），把相机、灯光、设置等少量状态复制进渲染自己的对象；Extract 之后渲染侧不再持有任何指向 World 的引用。物理步进是 App Thread 上的一个 Pinned System，运行时独占（不和 Task Pool 任务重叠），由物理后端用它自己的线程做内部并行。

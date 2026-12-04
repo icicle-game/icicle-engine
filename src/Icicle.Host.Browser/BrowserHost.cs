@@ -6,8 +6,9 @@ namespace Icicle.Host.Browser;
 
 /// <summary>
 /// Browser <see cref="IHost"/> wired to <see cref="IBrowserBridge"/>.
-/// Caps <see cref="CoreBudget"/> at 10 to stay within browser WebAssembly memory limits and
-/// reports <see cref="SharedMemory"/>/<see cref="CanBlock"/> from <c>crossOriginIsolated</c>.
+/// Caps <see cref="CoreBudget"/> at 10 to stay within browser WebAssembly memory limits,
+/// reports <see cref="SharedMemory"/> from <c>crossOriginIsolated</c>, gates <see cref="Threads"/>
+/// on managed thread availability, and disables <see cref="CanBlock"/> on the browser main thread.
 /// </summary>
 public sealed class BrowserHost : IHost, IDisposable
 {

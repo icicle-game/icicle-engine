@@ -74,7 +74,7 @@ public sealed class Commands
             return reals[idx];
         }
 
-        // shortcut: resolves scalar EntityRef fields (matches TS WordCommands limit; arrays of EntityRef unchanged).
+        // shortcut: resolves scalar EntityRef fields only; arrays of EntityRef remain unchanged.
         object? ResolveValue(ComponentDefinition c, object? value)
         {
             if (c.IsObject || c.IsTag || value is not IReadOnlyDictionary<string, object?> dict)

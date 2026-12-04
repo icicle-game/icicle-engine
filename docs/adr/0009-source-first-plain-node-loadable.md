@@ -1,5 +1,7 @@
 # 源码直出：引擎包和 Game 模块不经构建、不依赖打包器插件即可加载
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 workspace 内各包的 `exports` 直接指向 `src/*.ts`，开发期没有构建步骤，TDD 循环里也没有 watch build，agent 改完源码就能直接测。约束还不止于此：任何引擎包和任何 Game 模块，都必须能被裸 Node 24（type stripping）、Vite 和 Vitest 原样加载。原因是 CLI 和 Node Host 要直接 import Game 模块（ADR-0001、ADR-0002），而 Task Pool 的每个 Worker 也要 import 同一组 Plugin 模块来重复注册（ADR-0007）。如果某条 import 只有打包器能理解，Headless run 和 Worker 里就加载不了它。已在本机验证：Node 24.20 能穿过 pnpm 的 workspace 符号链接，直接加载源码直出的包，在 `worker_threads` 里也一样。
 
 由此得出的硬性规则：

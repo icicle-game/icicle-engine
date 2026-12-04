@@ -3,10 +3,17 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
+using Icicle.Importers;
+using Icicle.Physics;
+using Icicle.Physics.Bepu;
+using Icicle.Render;
+using Icicle.Render.Extract;
+using Icicle.UI;
 
 namespace Icicle.Mcp;
 
@@ -26,6 +33,21 @@ public sealed record McpAppInputs
     public IPlugin? GamePlugin { get; init; }
     public IGpu? Gpu { get; init; }
 
+    private static readonly IReadOnlyList<PluginRef> DefaultEnginePlugins =
+    [
+        RenderPlugins.Default,
+        ImportersPlugin.Instance,
+        AudioPlugin.Instance,
+        PhysicsPlugin.Instance,
+        BepuPhysicsPlugin.Instance,
+        UiPlugin.Plugin,
+    ];
+
+    internal static IHost WrapRenderHost(NativeHost inner) => new McpRenderHost(inner);
+
+    internal static IReadOnlyList<PluginRef>? DefaultPluginsFor(IPlugin? explicitPlugin, string? gamePath) =>
+        explicitPlugin is null && !string.IsNullOrEmpty(gamePath) ? DefaultEnginePlugins : null;
+
     internal AppLaunchInputs ToLaunchInputs(string? gamePath) =>
         new()
         {
@@ -41,7 +63,32 @@ public sealed record McpAppInputs
             Seed = Seed ?? 0,
             GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = Gpu,
+            ExtraPlugins = DefaultPluginsFor(GamePlugin, gamePath),
+            WrapHost = WrapRenderHost,
         };
+
+    private sealed class McpRenderHost(NativeHost inner) : IRenderHost
+    {
+        public string? Name => inner.Name;
+        public bool SharedMemory => inner.SharedMemory;
+        public bool Threads => inner.Threads;
+        public bool CanBlock => inner.CanBlock;
+        public int CoreBudget => inner.CoreBudget;
+        public double? Now() => inner.Now();
+        public double? TimeOrigin => inner.TimeOrigin;
+        public IHostFiles? Files => inner.Files;
+        public bool AssignIds => inner.AssignIds;
+        public IHostInput? Input => inner.Input;
+        public IHostAudio? Audio => inner.Audio;
+        public IHostStorage? Storage => inner.Storage;
+        public Func<Task<IGpuDevice>>? SharedDeviceFactory => inner.GpuDevice;
+        public string GpuBackend => inner.GpuBackend;
+        public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => inner.PresentationTargets;
+        public Func<string, Icicle.Render.Extract.RgbaImage, Task>? WriteImageAsync =>
+            inner.Files is null
+                ? null
+                : (path, image) => inner.WriteImageAsync(path, new Icicle.Host.Native.RgbaImage(image.Width, image.Height, image.Pixels));
+    }
 }
 
 /// <summary>Options for constructing an <see cref="McpServer"/> over an existing <see cref="ProtocolClient"/>.</summary>
@@ -701,6 +748,8 @@ public sealed partial class McpServer
             Threads = app.Threads,
             GpuAdapter = app.GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = app.Gpu,
+            ExtraPlugins = McpAppInputs.DefaultPluginsFor(app.GamePlugin, _options.Project),
+            WrapHost = McpAppInputs.WrapRenderHost,
         };
 
         var result = await HeadlessRunner.RunHeadlessAsync(runOptions, ct).ConfigureAwait(false);

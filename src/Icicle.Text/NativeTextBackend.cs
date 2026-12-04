@@ -19,12 +19,12 @@ internal static unsafe partial class NativeTextBindings
     {
         if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal))
             return 0;
-        return NativeLibSearch.Load(LibraryName, "ICICLE_TEXT_LIB", "text");
+        return NativeLibSearch.Load(LibraryName, "ICICLE_TEXT_LIB");
     }
 
     internal static string ComputeLibrarySha256()
     {
-        var path = NativeLibSearch.ResolvePath(LibraryName, "ICICLE_TEXT_LIB", "text");
+        var path = NativeLibSearch.ResolvePath(LibraryName, "ICICLE_TEXT_LIB");
         if (path is null || !File.Exists(path))
             return string.Empty;
         return Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));

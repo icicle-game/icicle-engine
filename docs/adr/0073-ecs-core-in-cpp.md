@@ -1,5 +1,7 @@
 # ECS 的核心是 C++：Chunk、Commands 回放与 Transform 传播编成一个 WASM，System 仍是 TypeScript
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 ADR-0072 拒绝过把 Page 放进 `WebAssembly.Memory`。对照 Flecs 实测之后推翻它：结构变更与 Transform 传播的内核在 C++ 里快 4–10 倍，接进引擎后整帧比全 TypeScript 的实现快 1.7–8.5 倍（见 Consequences），而 ADR-0007、ADR-0011 的契约（Page、Chunk、迭代顺序、Commands 的顺序、World Hash）一条都不用改。
 
 **C++ 只换核心。** `packages/core/native/ecs.cpp` 里是：Chunk 的分配与回收、Commands 的回放、Transform 的传播。System、Query、调度、Executor、Message、Resource 仍是 TypeScript，Game 的写法不变。没有第二份 TypeScript 实现；旧实现在随机改动下的摘要固定在 `ecs-random.test.ts` 里作对照。`placeSubtree` 按调用者的 Query 过滤，仍是 TypeScript。

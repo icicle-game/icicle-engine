@@ -1,5 +1,7 @@
 # 导入期的热点写成 C++，编成一个 WASM；其余热点在 TypeScript 里改
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 测量（`research/wasm-hotspots` 分支的报告）表明，CPU 热点多半是算法和分配的问题，在 TypeScript 里改就拿到大头。只有两处在改完之后仍值得换语言，都在导入期：**图片解码加重采样加 mipmap**，与 **Mesh SDF 烘焙**。它们写成 C++，编成 `packages/importers/wasm/icicle-import.wasm`，随包提交。
 
 **构建与加载照文字引擎（ADR-0064）的做法**：源码在 `packages/importers/native/`，`scripts/build-wasm.sh` 固定 wasi-sdk 34 与 libdeflate 1.25 的 sha256，手工重建，产物可重复，测试固定产物的哈希与体积上限。同一份源码另编一个数工作量的 `test/icicle-import-counted.wasm`，只给测试用：发行产物里没有计数，测试也不靠时间。模块不引入任何 WASI 函数，没有启动代码。`import-wasm.ts` 在第一次用到时才读取并编译（ADR-0009：不用打包器才懂的写法，没有顶层 await），裸 Node、Vite、Vitest、Worker 都一样。便携 Editor 与 Bundled Engine 是 `packages/` 的源码，产物跟着走。

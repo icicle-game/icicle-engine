@@ -23,7 +23,11 @@ public sealed class PackageGraphTests
         ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.IO", "Icicle.Gpu", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Desktop"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Host.Native", "Icicle.Text", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Browser"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
-        ["Icicle.Mcp"] = ["Icicle.Core", "Icicle.Host.Native"],
+        ["Icicle.Mcp"] =
+        [
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Render",
+            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.UI", "Icicle.Host.Native",
+        ],
         ["Icicle.Cli"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
@@ -168,6 +172,48 @@ public sealed class PackageGraphTests
         var csproj = Path.Combine(FindRepoRoot(), "src", "Icicle.Editor", "Icicle.Editor.csproj");
         var (projRefs, _) = ReadRefs(csproj);
         Assert.DoesNotContain("Icicle.Render", projRefs);
+
+        var editorDir = Path.Combine(FindRepoRoot(), "src", "Icicle.Editor");
+        var problems = new List<string>();
+        foreach (var file in EnumerateCSharpFiles(editorDir))
+        {
+            if (File.ReadAllText(file).Contains("Icicle.Render", StringComparison.Ordinal))
+                problems.Add($"{Path.GetRelativePath(FindRepoRoot(), file)} references Icicle.Render");
+        }
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void CSharpSourcesUseLibraryImportAndZeroReflectionJson()
+    {
+        var root = FindRepoRoot();
+        var srcDir = Path.Combine(root, "src");
+        var problems = new List<string>();
+        foreach (var file in EnumerateCSharpFiles(srcDir))
+        {
+            var text = File.ReadAllText(file);
+            var rel = Path.GetRelativePath(root, file);
+            if (text.Contains("[DllImport", StringComparison.Ordinal))
+                problems.Add($"{rel} uses forbidden [DllImport] instead of [LibraryImport]");
+            if (text.Contains("JsonSerializer.", StringComparison.Ordinal))
+                problems.Add($"{rel} uses reflection JsonSerializer instead of Utf8JsonWriter/JsonNode");
+        }
+        Assert.Empty(problems);
+    }
+
+    private static IEnumerable<string> EnumerateCSharpFiles(string rootDir)
+    {
+        if (!Directory.Exists(rootDir)) yield break;
+        foreach (var file in Directory.EnumerateFiles(rootDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(rootDir, file);
+            if (rel.StartsWith($"bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                rel.StartsWith($"obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+                continue;
+            yield return file;
+        }
     }
 
     [Fact]
@@ -175,15 +221,13 @@ public sealed class PackageGraphTests
     {
         var root = FindRepoRoot();
         var problems = new List<string>();
-        foreach (var top in new[] { "src", "tests" })
+        foreach (var top in new[] { "src", "tests", "templates", "examples" })
         {
             var baseDir = Path.Combine(root, top);
-            foreach (var file in Directory.EnumerateFiles(baseDir, "*.cs", SearchOption.AllDirectories))
+            foreach (var file in EnumerateCSharpFiles(baseDir))
             {
                 var rel = Path.GetRelativePath(root, file);
-                if (rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
-                    rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
-                    rel.EndsWith("PackageGraphTests.cs", StringComparison.Ordinal))
+                if (rel.EndsWith("PackageGraphTests.cs", StringComparison.Ordinal))
                     continue;
                 var text = File.ReadAllText(file);
                 var m = DocRefInCommentRegex.Match(text);

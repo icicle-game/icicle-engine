@@ -1,5 +1,7 @@
 # Jolt 构建变体：共享内存可用时用官方多线程构建，否则用官方单线程构建；两者结果不保证一致，列为确定性契约的例外
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 `physics-jolt` 只用 npm 包 `jolt-physics` 的两个官方构建，不自编译。Host 报告共享内存可用、且能生成线程时，在 `start` 里加载 `jolt-physics/wasm-multithread`（pthreads + SIMD）；否则加载 `jolt-physics/wasm`（单线程，**不带 SIMD**）。Plugin 配置可以强制其中一个。都用独立 `.wasm` 文件的变体，不用把 Wasm 以 base64 内嵌在 JS 里的 `*-compat` 变体：内嵌的 Wasm 不能边下载边编译，要先整体解码，解码前后两份还同时占内存。物理步进运行时不与 Task Pool 并发（ADR-0007），所以 Jolt 的工作线程数和 Task Pool 用同一份核数预算：默认 `min(15, max(0, coreBudget − 2))`，可配置；单线程构建没有工作线程。
 
 ADR-0003 要求结果与是否启用多核无关，物理在这一点上做不到：两个构建是不同的二进制（一个开 SIMD、一个不开），Jolt 只保证"同一二进制、同样的调用顺序"时逐位一致。所以带物理的 App 在共享内存可用与不可用两种模式下，World Hash 可能不同，这是确定性契约的一个明确例外。在同一个构建内，契约照常成立：Jolt 的结果与它的工作线程数无关，Task Pool 的 Worker 数也不影响物理的调用顺序，因此"1 个线程与 N 个线程 hash 相同"的检查在多线程构建上仍然有效。

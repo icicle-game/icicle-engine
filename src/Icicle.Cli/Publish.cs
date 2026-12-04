@@ -862,6 +862,15 @@ public static partial class Publish
                         Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
                         Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
                         overwrite: true);
+
+                    var webLicDir = Path.Combine(repoRoot, "native", "text", "LICENSES");
+                    if (Directory.Exists(webLicDir))
+                    {
+                        var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        Directory.CreateDirectory(destLicDir);
+                        foreach (var licPath in Directory.EnumerateFiles(webLicDir))
+                            File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
+                    }
                 }
                 else
                 {
@@ -1021,24 +1030,13 @@ public static partial class Publish
                         ct).ConfigureAwait(false);
 
                     // Bake before calling dotnet publish so broken asset refs fail fast.
-                    var bakedAssets = 0;
-                    if (stage.ShouldBake)
+                    if (!stage.ShouldBake)
                     {
-                        bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
+                        throw new IcicleError(
+                            IcicleErrorCodes.InvalidInput,
+                            "Web publishing requires baked assets (omit --no-bake).");
                     }
-                    else
-                    {
-                        var emptyManifest = new JsonObject
-                        {
-                            ["format"] = AssetManifest.CurrentFormat,
-                            ["assets"] = new JsonObject(),
-                            ["ids"] = new JsonObject(),
-                        };
-                        await AtomicFile.WriteWholeAsync(
-                            Path.Combine(stage.OutputDir, "baked", "manifest.json"),
-                            Utf8NoBom.GetBytes(JsonUtil.ToCompactJson(emptyManifest) + "\n"),
-                            ct).ConfigureAwait(false);
-                    }
+                    var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
 
                     var artifactsDir = Path.Combine(tempDir, "artifacts");
                     var pubArgs = new[]
@@ -1066,6 +1064,15 @@ public static partial class Publish
                         Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
                         Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
                         overwrite: true);
+
+                    var webLicDir = Path.Combine(repoRoot, "native", "text", "LICENSES");
+                    if (Directory.Exists(webLicDir))
+                    {
+                        var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        Directory.CreateDirectory(destLicDir);
+                        foreach (var licPath in Directory.EnumerateFiles(webLicDir))
+                            File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
+                    }
 
                     var entryHtml = Path.Combine(stage.OutputDir, "index.html");
                     return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets);

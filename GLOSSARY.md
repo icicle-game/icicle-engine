@@ -42,12 +42,12 @@ _Avoid_: Platform, Environment, Target, Backend
 在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态。
 _Avoid_: Web build, Client
 
-**Node Host**:
-在 Node 进程里运行 App 的 Host，用于测试、CLI、CI 和 agent 驱动；没有窗口，渲染只输出到纹理与截图。
-_Avoid_: Server, Native, Desktop
+**Native Host**:
+在原生 .NET 进程里无头运行 App 的 Host（`Icicle.Host.Native`），用于测试、CLI、CI 和 agent 驱动；没有窗口，渲染只输出到纹理与截图。
+_Avoid_: Server, Node Host, Desktop
 
 **Headless run**:
-在 Node Host 上由固定步长 Driver 推进 App 的一次运行，不需要浏览器或显示器。
+在 Native Host 上由固定步长 Driver 推进 App 的一次运行，不需要浏览器或显示器。
 _Avoid_: Offline run, CI mode, Batch mode
 
 ### 扩展
@@ -121,7 +121,7 @@ _Avoid_: GameObject, Actor, Node, eid, Handle
 _Avoid_: Property, Attribute, Trait
 
 **Component Schema**:
-一个 Component 的字段声明，是它的内存布局、TS 类型和 JSON Schema 的唯一来源。
+一个 Component 的字段声明，是它的内存布局、C# 类型和 JSON Schema 的唯一来源。
 _Avoid_: Struct, Type definition, Descriptor
 
 **Tag**:
@@ -129,7 +129,7 @@ _Avoid_: Struct, Type definition, Descriptor
 _Avoid_: Marker, Flag（Flag 指字段里的标志位）
 
 **Object Component**:
-值为任意 JS 对象的 Component，只存在于 App Thread 上。
+值为任意 C# 托管对象的 Component，只存在于 App Thread 上。
 _Avoid_: Managed component, Non-POD component, Ref component
 
 **Required Component**:

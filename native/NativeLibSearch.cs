@@ -13,7 +13,7 @@ internal static class NativeLibSearch
         return $"lib{baseName}.so";
     }
 
-    public static string? ResolvePath(string baseName, string? envVar = null, string? legacyPackageDir = null)
+    public static string? ResolvePath(string baseName, string? envVar = null)
     {
         if (!string.IsNullOrEmpty(envVar))
         {
@@ -38,21 +38,14 @@ internal static class NativeLibSearch
             var nativeRelease = Path.Combine(dir.FullName, "native", "build", "Release", fileName);
             if (File.Exists(nativeRelease))
                 return nativeRelease;
-
-            if (!string.IsNullOrEmpty(legacyPackageDir))
-            {
-                var legacy = Path.Combine(dir.FullName, "packages", legacyPackageDir, "native", "build", fileName);
-                if (File.Exists(legacy))
-                    return legacy;
-            }
         }
 
         return null;
     }
 
-    public static nint Load(string baseName, string? envVar = null, string? legacyPackageDir = null)
+    public static nint Load(string baseName, string? envVar = null)
     {
-        var path = ResolvePath(baseName, envVar, legacyPackageDir);
+        var path = ResolvePath(baseName, envVar);
         if (path is not null && NativeLibrary.TryLoad(path, out var handle))
             return handle;
         if (NativeLibrary.TryLoad(PlatformFileName(baseName), out handle))

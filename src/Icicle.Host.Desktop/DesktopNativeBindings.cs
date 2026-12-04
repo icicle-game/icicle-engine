@@ -326,14 +326,14 @@ public static unsafe partial class DesktopNativeBindings
     }
 
     public static string? ResolveLibraryPath() =>
-        NativeLibSearch.ResolvePath(LibraryName, EnvVarName, "host-desktop");
+        NativeLibSearch.ResolvePath(LibraryName, EnvVarName);
 
     public static nint EnsureLoaded()
     {
         lock (LoadGate)
         {
             if (_loadedHandle == 0)
-                _loadedHandle = NativeLibSearch.Load(LibraryName, EnvVarName, "host-desktop");
+                _loadedHandle = NativeLibSearch.Load(LibraryName, EnvVarName);
             return _loadedHandle;
         }
     }

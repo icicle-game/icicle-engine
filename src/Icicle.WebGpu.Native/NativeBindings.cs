@@ -17,7 +17,7 @@ internal static unsafe partial class NativeBindings
     {
         if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal))
             return 0;
-        return NativeLibSearch.Load(LibraryName, "ICICLE_WEBGPU_LIB", "webgpu-node");
+        return NativeLibSearch.Load(LibraryName, "ICICLE_WEBGPU_LIB");
     }
 
     /// <summary>Copies a C++ thread_local UTF-8 string immediately without freeing the native buffer.</summary>

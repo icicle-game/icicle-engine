@@ -1,5 +1,7 @@
 # Editor 是自带引擎源码的 Electron 可执行程序：dev server 跑在 utilityProcess 里，`@icicle-engine/*` 由两处解析器指向自带引擎
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 Editor 以 Electron 官方 prebuilt 手工组装成可执行程序：Linux 出 tar.xz，Windows 出 zip，都由仓库内的 `pnpm package:editor` 产出，由 `pnpm test:artifact` 做无头验收。app 以普通目录 `resources/app/` 发布，不用 asar。里面有两部分：引擎包的 `.ts` 源码放在 `packages/<name>/`，路径里不含 `node_modules`，所以 Node 肯做 type stripping；第三方生产依赖是 hoisted 的 `node_modules/`，装的是目标平台的原生包，整个目录里没有一个链接。rolldown 是原生代码，读不了 asar 里的文件，所以不用 asar。Windows 上用户双击的 `icicle-editor.exe` 就是改了名、改了资源的 Electron。Linux 上用户双击的 `icicle-editor` 是一个静态链接的小启动器，它在参数最前面加上 `--no-sandbox`，再 exec 同目录的 Electron。原因是：在 AppArmor 限制非特权 user namespace 的发行版上，Chromium 沙箱会在主进程 JS 运行之前就终止进程，而 tar 解压出来的 `chrome-sandbox` 不可能属于 root。Editor 窗口只加载本机 dev server 的页面。
 
 开发期和制品用同一个主进程入口 `electron-main.ts`。ready 之后，它用 `utilityProcess.fork` 起 Project 的 dev server；utility 经 `parentPort` 报回 origin，主进程再载入 Editor 页面。换 Project 时，主进程先让旧 utility 关掉 dev server（Endpoint File 随之删除），再起新的。命令行没有给 Project 时，dev server 以用户配置目录下的一个空目录为根，页面带 `?start` 打开起始界面；给的目录不是 Project 时，也打开起始界面，并带上错误参数。是不是 Project 只在 dev server 一侧判定一处，utility 不在不是 Project 的目录上起 Vite 和文件监听。主进程仍然只做窗口、菜单、原生对话框和 Shell 通道，不读写 Project 文件，也不自己写文案。Shell 通道新增三个调用：`pickProject`（在按 `project.icicle` 过滤的对话框里选 Project Manifest，返回它所在的目录）、`pickFolder`（选择目录）和 `openProject`（换 Project；不给目录时回到起始界面）。
