@@ -1,0 +1,278 @@
+using System.Text;
+using Icicle.Core;
+
+namespace Icicle.IO;
+
+/// <summary>Failure reason returned by <see cref="ProjectTemplateCopier"/>.</summary>
+public enum CopyProjectTemplateFailureReason
+{
+    None,
+    BadTemplate,
+    NotEmpty,
+}
+
+/// <summary>Outcome of copying a Project Template into a target directory.</summary>
+public sealed record CopyProjectTemplateResult
+{
+    private CopyProjectTemplateResult(
+        bool isOk,
+        string? directory,
+        CopyProjectTemplateFailureReason failureReason,
+        IReadOnlyList<string> available)
+    {
+        IsOk = isOk;
+        Directory = directory;
+        FailureReason = failureReason;
+        Available = available;
+    }
+
+    public bool IsOk { get; }
+    public string? Directory { get; }
+    public CopyProjectTemplateFailureReason FailureReason { get; }
+    public IReadOnlyList<string> Available { get; }
+
+    public static CopyProjectTemplateResult Ok(string directory) =>
+        new(true, directory, CopyProjectTemplateFailureReason.None, []);
+
+    public static CopyProjectTemplateResult BadTemplate(IReadOnlyList<string> available) =>
+        new(false, null, CopyProjectTemplateFailureReason.BadTemplate, available);
+
+    public static CopyProjectTemplateResult NotEmpty() =>
+        new(false, null, CopyProjectTemplateFailureReason.NotEmpty, []);
+}
+
+/// <summary>
+/// Discovers and copies Project Templates across prioritized root directories, filtering build/tooling
+/// outputs and turning monorepo examples into standalone Projects.
+/// </summary>
+public static class ProjectTemplateCopier
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly HashSet<string> ExcludedDirectories = new(StringComparer.Ordinal)
+    {
+        ".icicle",
+        "dist",
+        "node_modules",
+        "bin",
+        "obj",
+    };
+
+    private static readonly HashSet<string> MonorepoOnlyTopLevel = new(StringComparer.Ordinal)
+    {
+        "package.json",
+        "vite.config.ts",
+        "tsconfig.json",
+        "tsconfig.workspace.json",
+        "scripts",
+        "__golden__",
+        ".tsbuild",
+    };
+
+    private const string GitAttributesContent =
+        "# The engine's files are TOML. Two branches that each give a file its id conflict instead of merging\n" +
+        "# to two ids in one file.\n" +
+        "project.icicle text eol=lf linguist-language=TOML\n" +
+        "*.scene text eol=lf linguist-language=TOML\n" +
+        "*.material text eol=lf linguist-language=TOML\n" +
+        "*.vfx text eol=lf linguist-language=TOML\n" +
+        "*.anim text eol=lf linguist-language=TOML\n" +
+        "*.run text eol=lf linguist-language=TOML\n" +
+        "*.import text eol=lf linguist-language=TOML -merge\n" +
+        "*.uid text eol=lf linguist-language=TOML -merge\n";
+
+    private const string GitIgnoreContent =
+        ".icicle/\n" +
+        "dist/\n" +
+        "node_modules/\n" +
+        "bin/\n" +
+        "obj/\n";
+
+    private const string VsCodeSettingsContent =
+        "{\n" +
+        "  \"files.associations\": {\n" +
+        "    \"project.icicle\": \"toml\",\n" +
+        "    \"*.scene\": \"toml\",\n" +
+        "    \"*.material\": \"toml\",\n" +
+        "    \"*.vfx\": \"toml\",\n" +
+        "    \"*.anim\": \"toml\",\n" +
+        "    \"*.run\": \"toml\",\n" +
+        "    \"*.import\": \"toml\",\n" +
+        "    \"*.uid\": \"toml\"\n" +
+        "  }\n" +
+        "}\n";
+
+    private const string StandaloneTsconfigContent =
+        "{\n" +
+        "  \"extends\": \"./.icicle/tsconfig.json\",\n" +
+        "  \"include\": [\n" +
+        "    \"src\"\n" +
+        "  ]\n" +
+        "}\n";
+
+    /// <summary>Lists sorted Project Template names under <paramref name="root"/>.</summary>
+    public static IReadOnlyList<string> ListProjectTemplates(string root)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        return ListProjectTemplates([root]);
+    }
+
+    /// <summary>
+    /// Lists sorted Project Template names across <paramref name="roots"/> (earlier roots take
+    /// precedence), skipping directories that contain <c>package.json</c> or a <c>*.csproj</c>
+    /// without <c>project.icicle</c>.
+    /// </summary>
+    public static IReadOnlyList<string> ListProjectTemplates(IReadOnlyList<string> roots)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        var sources = ResolveTemplateSources(roots);
+        return SortedKeys(sources);
+    }
+
+    /// <summary>Copies Project Template <paramref name="template"/> from <paramref name="root"/> into <paramref name="targetDir"/>.</summary>
+    public static Task<CopyProjectTemplateResult> CopyProjectTemplateAsync(
+        string root,
+        string template,
+        string targetDir,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        return CopyProjectTemplateAsync([root], template, targetDir, cancellationToken);
+    }
+
+    /// <summary>
+    /// Copies Project Template <paramref name="template"/> from prioritized <paramref name="roots"/>
+    /// into <paramref name="targetDir"/>, rejecting unknown/escaping names and non-empty destinations.
+    /// Monorepo examples (containing <c>package.json</c> or <c>*.csproj</c>) are stripped to standalone
+    /// Projects and populated with <c>.gitattributes</c>, <c>.gitignore</c>, and <c>.vscode/settings.json</c>.
+    /// </summary>
+    public static async Task<CopyProjectTemplateResult> CopyProjectTemplateAsync(
+        IReadOnlyList<string> roots,
+        string template,
+        string targetDir,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentException.ThrowIfNullOrEmpty(targetDir);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var sources = ResolveTemplateSources(roots);
+        if (!sources.TryGetValue(template, out var source))
+            return CopyProjectTemplateResult.BadTemplate(SortedKeys(sources));
+
+        var dest = Path.GetFullPath(targetDir);
+        if (File.Exists(dest) || (Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any()))
+            return CopyProjectTemplateResult.NotEmpty();
+
+        var hasPackageJson = File.Exists(Path.Combine(source, "package.json"));
+        var hasCsproj = HasTopLevelCsproj(source);
+        var stripMonorepo = hasPackageJson || hasCsproj;
+
+        Directory.CreateDirectory(dest);
+        CopyDirectoryFiltered(source, dest, isRootLevel: true, stripMonorepo, cancellationToken);
+
+        if (stripMonorepo)
+        {
+            await WriteStandaloneFileAsync(dest, ".gitattributes", GitAttributesContent, cancellationToken).ConfigureAwait(false);
+            await WriteStandaloneFileAsync(dest, ".gitignore", GitIgnoreContent, cancellationToken).ConfigureAwait(false);
+            await WriteStandaloneFileAsync(dest, Path.Combine(".vscode", "settings.json"), VsCodeSettingsContent, cancellationToken).ConfigureAwait(false);
+            if (hasPackageJson)
+                await WriteStandaloneFileAsync(dest, "tsconfig.json", StandaloneTsconfigContent, cancellationToken).ConfigureAwait(false);
+        }
+
+        return CopyProjectTemplateResult.Ok(dest);
+    }
+
+    private static Dictionary<string, string> ResolveTemplateSources(IReadOnlyList<string> roots)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+                continue;
+
+            IEnumerable<string> subdirs;
+            try
+            {
+                subdirs = Directory.EnumerateDirectories(root);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                continue;
+            }
+
+            foreach (var dir in subdirs)
+            {
+                var name = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(name) || found.ContainsKey(name))
+                    continue;
+                if (IsTemplateDir(dir))
+                    found.Add(name, dir);
+            }
+        }
+
+        return found;
+    }
+
+    private static bool IsTemplateDir(string dir) =>
+        (!File.Exists(Path.Combine(dir, "package.json")) && !HasTopLevelCsproj(dir)) ||
+        File.Exists(Path.Combine(dir, ProjectManifestCodec.FileName));
+
+    private static bool HasTopLevelCsproj(string dir) =>
+        Directory.EnumerateFiles(dir, "*.csproj", SearchOption.TopDirectoryOnly).Any();
+
+    private static string[] SortedKeys(Dictionary<string, string> map)
+    {
+        var keys = new string[map.Count];
+        map.Keys.CopyTo(keys, 0);
+        Array.Sort(keys, StringComparer.Ordinal);
+        return keys;
+    }
+
+    private static void CopyDirectoryFiltered(
+        string sourceDir,
+        string destDir,
+        bool isRootLevel,
+        bool stripMonorepo,
+        CancellationToken cancellationToken)
+    {
+        foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var name = entry.Name;
+            if (ExcludedDirectories.Contains(name))
+                continue;
+            if (isRootLevel && stripMonorepo && IsMonorepoOnlyEntry(name, entry is FileInfo))
+                continue;
+
+            var targetPath = Path.Combine(destDir, name);
+            if (entry is DirectoryInfo)
+            {
+                Directory.CreateDirectory(targetPath);
+                CopyDirectoryFiltered(entry.FullName, targetPath, isRootLevel: false, stripMonorepo, cancellationToken);
+            }
+            else if (entry is FileInfo)
+            {
+                File.Copy(entry.FullName, targetPath, overwrite: false);
+            }
+        }
+    }
+
+    private static bool IsMonorepoOnlyEntry(string name, bool isFile) =>
+        MonorepoOnlyTopLevel.Contains(name) ||
+        (isFile && name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase));
+
+    private static async Task WriteStandaloneFileAsync(
+        string destRoot,
+        string relativePath,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        var fullPath = Path.Combine(destRoot, relativePath);
+        var parent = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(parent))
+            Directory.CreateDirectory(parent);
+        await File.WriteAllTextAsync(fullPath, content, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+    }
+}
