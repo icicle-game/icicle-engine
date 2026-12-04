@@ -1,0 +1,741 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Editor.Commands;
+using Icicle.Editor.Dock;
+using Icicle.Editor.Fields;
+using Icicle.Editor.I18n;
+using Icicle.Editor.Menus;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
+using Icicle.Editor.Undo;
+using Icicle.Editor.Vfx;
+using Icicle.UI;
+using Icicle.UI.Icons;
+using Icicle.UI.Tokens;
+using Xunit;
+using UiThemes = Icicle.UI.Tokens.Themes;
+
+namespace Icicle.Editor.Tests;
+
+public sealed class TimelineAndVfxPanelTests
+{
+    private sealed class StubMenuController : IMenuController
+    {
+        public string? Popup => null;
+        public void Open(MenuSpec spec) { }
+        public void Close() { }
+        public void Context(IReadOnlyList<MenuEntry> entries, double x, double y, bool keyboard = false) { }
+        public MenuButtonHandlers Button(Func<IReadOnlyList<MenuEntry>> entries) =>
+            new(_ => { }, _ => { }, _ => { }, _ => { });
+        public void Frame() { }
+        public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
+    }
+
+    private sealed class MemoryLayoutStore : ILayoutStore
+    {
+        public string? Text { get; set; }
+        public Task<string?> ReadAsync() => Task.FromResult(Text);
+        public Task WriteAsync(string text)
+        {
+            Text = text;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeAssetCatalogue : IAssetCatalogue
+    {
+        private readonly Dictionary<string, string> _kindByPath = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _pathByRef = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _idByPath = new(StringComparer.Ordinal);
+        private readonly List<Action> _listeners = [];
+
+        public void Add(string kind, string path, string? id = null)
+        {
+            _kindByPath[path] = kind;
+            var reference = $"{kind}:{path}";
+            _pathByRef[reference] = path;
+            if (id is not null)
+            {
+                _idByPath[path] = id;
+                _pathByRef[$"{kind}:{id}"] = path;
+            }
+        }
+
+        public void Move(string kind, string oldPath, string newPath)
+        {
+            _kindByPath.Remove(oldPath);
+            _kindByPath[newPath] = kind;
+            if (_idByPath.Remove(oldPath, out var id))
+            {
+                _idByPath[newPath] = id;
+                _pathByRef[$"{kind}:{id}"] = newPath;
+            }
+            _pathByRef[$"{kind}:{oldPath}"] = newPath;
+            _pathByRef[$"{kind}:{newPath}"] = newPath;
+            NotifyChanged();
+        }
+
+        public void NotifyChanged()
+        {
+            foreach (var fn in _listeners) fn();
+        }
+
+        public Task PullAsync() => Task.CompletedTask;
+
+        public string? RefOf(string kind, string path) =>
+            _idByPath.TryGetValue(path, out var id) ? $"{kind}:{id}" : $"{kind}:{path}";
+
+        public string? PathOf(string reference)
+        {
+            if (_pathByRef.TryGetValue(reference, out var p)) return p;
+            var colon = reference.IndexOf(':', StringComparison.Ordinal);
+            return colon >= 0 ? reference[(colon + 1)..] : reference;
+        }
+
+        public string NameOf(string path) => Paths.BaseName(path);
+
+        public string? IdOf(string path) => _idByPath.TryGetValue(path, out var id) ? id : null;
+
+        public (string Stem, string Extension) Split(string path)
+        {
+            var dot = path.LastIndexOf('.');
+            return dot <= 0 ? (path, string.Empty) : (path[..dot], path[dot..]);
+        }
+
+        public ShownAsset Shown(string reference) => new(Paths.BaseName(PathOf(reference) ?? reference));
+
+        public AssetEntrySummary? AssetOf(string path) =>
+            _kindByPath.TryGetValue(path, out var kind) ? new AssetEntrySummary(path, kind) : null;
+
+        public AssetKindLook LookOf(string kind, DesignTokens? tokens = null) =>
+            kind == TimelinePanel.ClipKind
+                ? new AssetKindLook(IconName.Animation, UiColor.White, "Animation Clip")
+                : new AssetKindLook(IconName.Vfx, UiColor.White, "VFX Effect");
+
+        public IReadOnlyList<QuickPickItem<JsonObject>> Items(string kind) =>
+            _kindByPath.Where(kv => kv.Value == kind)
+                .Select(kv => new QuickPickItem<JsonObject>(
+                    kv.Key,
+                    new JsonObject { ["path"] = kv.Key },
+                    _ => Paths.BaseName(kv.Key)))
+                .ToArray();
+
+        public void OnChanged(Action listener) => _listeners.Add(listener);
+    }
+
+    private sealed class TestServices(ISelectionStore selection, AppSession main) : IEditorServices
+    {
+        public ISelectionStore Selection { get; } = selection;
+        public string World => main.Id;
+        public List<string> Statuses { get; } = [];
+        public List<EditorToast> Toasts { get; } = [];
+
+        public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
+            main.CallAsync(method, parameters);
+
+        public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec) =>
+            Task.FromResult((false, default(T?)));
+
+        public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
+        public void Status(Func<MessageCatalog, string> receipt) => Statuses.Add(receipt(MessageCatalog.EnUs));
+        public void Toast(EditorToast toast) => Toasts.Add(toast);
+    }
+
+    private static AppSession CreateSession(string id, ISelectionStore selection, Func<string, JsonObject?, Task<JsonNode?>> handler)
+    {
+        ProtocolSend connect(string _) => async (raw, _) =>
+        {
+            var req = JsonNode.Parse(raw)!.AsObject();
+            var reqId = req["id"]!.DeepClone();
+            var method = req["method"]!.GetValue<string>();
+            var parameters = req["params"] as JsonObject;
+            try
+            {
+                var result = await handler(method, parameters);
+                return (string?)new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = reqId,
+                    ["result"] = result ?? new JsonObject(),
+                }.ToJsonString();
+            }
+            catch (IcicleError ie)
+            {
+                return (string?)new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = reqId,
+                    ["error"] = new JsonObject
+                    {
+                        ["code"] = -32000,
+                        ["message"] = ie.Message,
+                        ["data"] = new JsonObject { ["kind"] = ie.Code },
+                    },
+                }.ToJsonString();
+            }
+            catch (Exception ex)
+            {
+                return (string?)new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = reqId,
+                    ["error"] = new JsonObject
+                    {
+                        ["code"] = -32000,
+                        ["message"] = ex.Message,
+                    },
+                }.ToJsonString();
+            }
+        };
+        return new AppSession(new AppSessionOptions(id, connect, selection, () => 0.0));
+    }
+
+    private static BuildContext CreateBuildContext(EditorCommandRegistry registry, IUiBuildContext? ui = null)
+    {
+        var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
+        return new BuildContext(
+            tokens,
+            MessageCatalog.EnUs,
+            id =>
+            {
+                var cmd = registry.Get(id);
+                var ctx = registry.CreateContext(CommandSource.Button, interactive: false);
+                var reason = cmd?.Enabled?.Invoke(ctx)?.Invoke(MessageCatalog.EnUs);
+                return new UiTooltip(cmd?.Title(MessageCatalog.EnUs) ?? id, Reason: reason);
+            },
+            Ui: ui);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline)
+                throw new TimeoutException("Condition was not met before timeout.");
+            await Task.Delay(5);
+        }
+    }
+
+    [Fact]
+    public void TimelineTimeAndKeysMathMatchesSpec()
+    {
+        var view = TimelineTime.FrameAll(2.0, 432.0);
+        Assert.Equal(200.0, view.Scale, 6);
+        Assert.Equal(16.0, TimelineTime.TimeToX(view, 0.0), 6);
+        Assert.Equal(416.0, TimelineTime.TimeToX(view, 2.0), 6);
+
+        var zoomed = TimelineTime.ZoomAt(view, 116.0, 2.0);
+        Assert.Equal(TimelineTime.XToTime(view, 116.0), TimelineTime.XToTime(zoomed, 116.0), 6);
+        Assert.Equal(0.0, TimelineTime.Snap(-0.5));
+        Assert.Equal(1.0 / 30.0, TimelineTime.Snap(0.03), 6);
+
+        var ticks = TimelineTime.RulerTicks(view, 432.0);
+        Assert.NotEmpty(ticks);
+        Assert.Contains(ticks, static tk => tk.Frame == 0 && tk.Major);
+
+        var clip = new ClipData(
+            Duration: 1.0,
+            TargetPaths: new Dictionary<string, string> { ["0"] = "Root/Arm" },
+            Channels:
+            [
+                new ClipChannel(0, "translation", "linear", [0.0, 0.5], [0, 0, 0, 1, 2, 3]),
+                new ClipChannel(0, "scale", "cubicSpline", [0.0], [0, 0, 0, 1, 1, 1, 0, 0, 0]),
+            ]);
+
+        // Move overwrites destination key and extends clip duration when moved past end.
+        var moved = TimelineKeys.MoveKeys(clip, [new KeyRef(0, 0)], 0.5);
+        Assert.Single(moved.Clip.Channels[0].Times);
+        Assert.Equal(0.5, moved.Clip.Channels[0].Times[0], 6);
+        Assert.Equal([0.0, 0.0, 0.0], moved.Clip.Channels[0].Values.ToArray());
+
+        var extended = TimelineKeys.MoveKeys(clip, [new KeyRef(0, 1)], 1.0);
+        Assert.Equal(1.5, extended.Clip.Duration, 6);
+
+        // Insert into cubicSpline pads flat in/out tangents.
+        var inserted = TimelineKeys.InsertKeys(clip, [1], 0.5, [[2.0, 3.0, 4.0]]);
+        Assert.Equal(2, inserted.Channels[1].Times.Length);
+        Assert.Equal([0.0, 0.0, 0.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0], inserted.Channels[1].Values.Skip(9).ToArray());
+
+        // Delete removes channel when its last key is deleted.
+        var deleted = TimelineKeys.DeleteKeys(clip, [new KeyRef(1, 0)]);
+        Assert.Single(deleted.Channels);
+    }
+
+    [Fact]
+    public async Task TimelineRegistersAll18CommandsLoadsClipControlsPlaybackAddsKeyAndMakesEditable()
+    {
+        var selection = new SelectionModel();
+        selection.Set(SelectionOps.Of(["hero"]));
+
+        var assets = new FakeAssetCatalogue();
+        assets.Add(TimelinePanel.ClipKind, "anims/walk.anim", "a123456789");
+        assets.Add(TimelinePanel.ClipKind, "models/hero.glb#run");
+
+        var files = new Dictionary<string, JsonObject>(StringComparer.Ordinal)
+        {
+            ["anims/walk.anim"] = new JsonObject
+            {
+                ["duration"] = 1.0,
+                ["targetPaths"] = new JsonObject { ["0"] = "Root/Hips" },
+                ["channels"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["target"] = 0,
+                        ["path"] = "translation",
+                        ["interpolation"] = "linear",
+                        ["times"] = new JsonArray(0.0, 0.5, 1.0),
+                        ["values"] = new JsonArray(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0),
+                    }),
+            },
+        };
+        var generation = 1L;
+        var playerClips = new JsonArray("icicle.animationClip:anims/walk.anim", "icicle.animationClip:models/hero.glb#run");
+        var previewCalls = new List<double>();
+        var clearedPreview = 0;
+
+        var main = CreateSession("main", selection, (method, p) =>
+        {
+            switch (method)
+            {
+                case "world.get_components":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["sceneId"] = "hero",
+                        ["entity"] = 1,
+                        ["components"] = new JsonObject
+                        {
+                            ["icicle.AnimationPlayer"] = new JsonObject
+                            {
+                                ["clip"] = playerClips.DeepClone(),
+                                ["weight"] = new JsonArray(1.0, 0.0),
+                            },
+                            ["icicle.SceneInstance"] = new JsonObject
+                            {
+                                ["scene"] = "icicle.scene:models/hero.glb",
+                            },
+                        },
+                    });
+                case "asset.file":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["assets"] = new JsonArray(
+                            new JsonObject
+                            {
+                                ["kind"] = TimelinePanel.ClipKind,
+                                ["ref"] = "icicle.animationClip:models/hero.glb#run",
+                            }),
+                    });
+                case "asset.load":
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                case "asset.info":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["ref"] = p!["ref"]!.DeepClone(),
+                        ["pending"] = false,
+                        ["generation"] = generation,
+                    });
+                case "asset.read":
+                    var path = p!["path"]!.GetValue<string>();
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["json"] = files[path].DeepClone() });
+                case "asset.write":
+                    var wPath = p!["path"]!.GetValue<string>();
+                    if (p["create"] is JsonValue cv && cv.TryGetValue<bool>(out var create) && create && files.ContainsKey(wPath))
+                        throw new IcicleError(IcicleErrorCodes.Conflict, "exists");
+                    files[wPath] = (JsonObject)p["json"]!.DeepClone();
+                    generation++;
+                    assets.Add(TimelinePanel.ClipKind, wPath);
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["reloaded"] = new JsonArray(
+                            new JsonObject { ["ref"] = $"{TimelinePanel.ClipKind}:{wPath}", ["generation"] = generation }),
+                    });
+                case "animation.clip_channels":
+                    var cRef = p!["clip"]!.GetValue<string>();
+                    if (cRef.Contains("hero.glb#run", StringComparison.Ordinal))
+                    {
+                        return Task.FromResult<JsonNode?>(new JsonObject
+                        {
+                            ["duration"] = 0.5,
+                            ["channels"] = new JsonArray(
+                                new JsonObject
+                                {
+                                    ["target"] = 0,
+                                    ["path"] = "rotation",
+                                    ["interpolation"] = "linear",
+                                    ["times"] = new JsonArray(0.0, 0.5),
+                                    ["values"] = new JsonArray(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+                                }),
+                        });
+                    }
+                    var doc = (JsonObject)files["anims/walk.anim"].DeepClone();
+                    if (p["at"] is not null && doc["channels"] is JsonArray ca && ca[0] is JsonObject ch0)
+                        ch0["value"] = new JsonArray(0.0, 0.5, 0.0);
+                    return Task.FromResult<JsonNode?>(doc);
+                case "animation.preview":
+                    previewCalls.Add(p!["time"]!.GetValue<double>());
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                case "animation.clear_preview":
+                    clearedPreview++;
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                case "world.mutate_components":
+                    var mutated = p!["components"]!["icicle.AnimationPlayer"]!["clip"] as JsonArray;
+                    if (mutated is not null) playerClips = (JsonArray)mutated.DeepClone();
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["inverse"] = new JsonArray() });
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        });
+        var game = CreateSession("play", selection, (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+
+        UiSurface? surface = null;
+        var panel = new TimelinePanel(new TimelineOptions(
+            Main: main,
+            Assets: assets,
+            Game: game,
+            Selection: () => selection.Current,
+            Playing: () => false,
+            Surface: () => surface,
+            Toast: _ => { },
+            Rebuild: () => { },
+            RequestFrame: () => { }));
+        panel.Register(registry);
+
+        var expectedCommands = new[]
+        {
+            "timeline.toggle-playback", "timeline.toggle-loop",
+            "timeline.previous-frame", "timeline.next-frame",
+            "timeline.back-ten-frames", "timeline.forward-ten-frames",
+            "timeline.first-frame", "timeline.last-frame",
+            "timeline.previous-key", "timeline.next-key",
+            "timeline.frame-all", "timeline.add-key", "timeline.delete-keys",
+            "timeline.pick-clip", "timeline.make-editable",
+            "timeline.add-player", "timeline.seek", "timeline.assign-clip",
+        };
+        foreach (var id in expectedCommands)
+            Assert.NotNull(registry.Get(id));
+
+        var tree = new UiTree(ui =>
+        {
+            var ctx = CreateBuildContext(registry, ui);
+            return ui.Memo("panel:timeline", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+        }, width: 640, height: 220);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
+
+        // Resolve target and load walk.anim.
+        panel.Frame(0.0);
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame(0.0);
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+            return tree.FindKey("timeline-tracks") is not null;
+        });
+
+        // Two consecutive unchanged frames must pass boundary checks.
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+
+        // Seek, key stepping, loop toggle, and playback advance.
+        Assert.True((await registry.RunAsync("timeline.next-key")).Ok);
+        Assert.Equal(0.5, panel.State().Time, 6);
+        Assert.True((await registry.RunAsync("timeline.previous-key")).Ok);
+        Assert.Equal(0.0, panel.State().Time, 6);
+        Assert.True((await registry.RunAsync("timeline.seek", new JsonObject { ["time"] = 0.25 })).Ok);
+        Assert.Equal(0.25, panel.State().Time, 6);
+        Assert.False((await registry.RunAsync("timeline.seek", new JsonObject { ["time"] = -1.0 })).Ok);
+
+        // Add key at 0.25 (snapped to nearest 30fps frame) commits through AssetDocument.
+        Assert.True((await registry.RunAsync("timeline.add-key")).Ok);
+        var savedTimes = files["anims/walk.anim"]["channels"]![0]!["times"]!.AsArray();
+        Assert.Equal(4, savedTimes.Count);
+
+        // Playback loops past duration.
+        Assert.True((await registry.RunAsync("timeline.toggle-playback")).Ok);
+        Assert.True(panel.State().Playing);
+        panel.Frame(0.9);
+        Assert.True(panel.State().Time is >= 0.0 and < 1.0);
+        Assert.True((await registry.RunAsync("timeline.toggle-loop")).Ok);
+        Assert.False(panel.State().Loop);
+
+        // Send pose preview invoked.
+        await WaitUntilAsync(() => previewCalls.Count > 0);
+
+        // Pick imported read-only clip and copy it with timeline.make-editable.
+        Assert.True((await registry.RunAsync("timeline.pick-clip", new JsonObject
+        {
+            ["clip"] = "icicle.animationClip:models/hero.glb#run",
+        })).Ok);
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame(0.0);
+            var ctx = registry.CreateContext(CommandSource.Button, interactive: false);
+            return registry.Get("timeline.make-editable")!.Enabled!(ctx) is null;
+        });
+
+        var made = await registry.RunAsync("timeline.make-editable");
+        Assert.True(made.Ok);
+        Assert.Equal("models/hero-run.anim", made.Result!.AsObject()["path"]!.GetValue<string>());
+        Assert.True(files.ContainsKey("models/hero-run.anim"));
+        Assert.True(clearedPreview > 0);
+    }
+
+    [Fact]
+    public async Task VfxGraphRegistersAll7CommandsEditsNodesWiresPersistsPlacesAndChecksBoundaries()
+    {
+        var selection = new SelectionModel();
+        var assets = new FakeAssetCatalogue();
+        assets.Add(VfxGraphPanel.VfxKind, "fx/sparks.vfx", "v123456789");
+
+        var doc = new JsonObject
+        {
+            ["emitters"] = new JsonArray(
+                new JsonObject
+                {
+                    ["name"] = "main_spark",
+                    ["spawn"] = new JsonObject { ["rate"] = 25.0 },
+                    ["shape"] = new JsonObject { ["kind"] = "cone", ["radius"] = 0.5 },
+                    ["update"] = new JsonObject
+                    {
+                        ["gravity"] = new JsonArray(0.0, -9.8, 0.0),
+                        ["localForce"] = new JsonObject { ["kind"] = "vortex" },
+                    },
+                    ["render"] = new JsonObject { ["mode"] = "ribbon", ["blend"] = "additive" },
+                }),
+        };
+        var generation = 1L;
+        var currentPath = "fx/sparks.vfx";
+
+        var main = CreateSession("main", selection, (method, p) =>
+        {
+            switch (method)
+            {
+                case "asset.load":
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                case "asset.info":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["ref"] = $"{VfxGraphPanel.VfxKind}:{currentPath}",
+                        ["state"] = "ready",
+                        ["pending"] = false,
+                        ["generation"] = generation,
+                        ["details"] = doc.DeepClone(),
+                    });
+                case "asset.read":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["json"] = doc.DeepClone() });
+                case "asset.write":
+                    doc = (JsonObject)p!["json"]!.DeepClone();
+                    generation++;
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["reloaded"] = new JsonArray(
+                            new JsonObject { ["ref"] = $"{VfxGraphPanel.VfxKind}:{currentPath}", ["generation"] = generation }),
+                    });
+                case "asset.preview":
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        });
+
+        var store = new MemoryLayoutStore();
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        registry.Register(new EditorCommand(
+            "panel.focus.vfx-graph",
+            static m => m.Get("panels", "vfxGraph"),
+            static (_, _) => Task.FromResult<JsonNode?>(null)));
+
+        UiSurface? surface = null;
+        VfxGraphPanel? panel = null;
+        var fields = new EditorFields(new FieldsOptions(() => panel?.Invalidate(), () => surface));
+        panel = new VfxGraphPanel(new VfxGraphOptions(
+            Main: main,
+            Assets: assets,
+            Fields: fields,
+            Menus: new StubMenuController(),
+            Surface: () => surface,
+            Run: (id, src) => { _ = registry.RunAsync(id, null, src, interactive: true); },
+            Status: fn => services.Status(fn),
+            Toast: t => services.Toast(t),
+            Rebuild: () => { },
+            Now: () => 0.0,
+            Store: store));
+        panel.Register(registry);
+
+        var expectedCommands = new[]
+        {
+            "vfx.open", "vfx.add-node", "vfx.delete",
+            "vfx.move-node", "vfx.connect", "vfx.disconnect", "vfx.frame-all",
+        };
+        foreach (var id in expectedCommands)
+            Assert.NotNull(registry.Get(id));
+
+        await panel.OpenedAsync();
+        Assert.True((await registry.RunAsync("vfx.open", new JsonObject { ["path"] = "fx/sparks.vfx" })).Ok);
+
+        var tree = new UiTree(ui =>
+        {
+            var ctx = CreateBuildContext(registry, ui);
+            return ui.Memo("panel:vfx-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+        }, width: 960, height: 480);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
+
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame();
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+            return panel.State().Nodes.Length == 4;
+        });
+
+        // Two consecutive unchanged frames pass boundary memoization check.
+        panel.Frame();
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+
+        Assert.Equal("fx/sparks.vfx", panel.State().Path);
+        Assert.NotNull(tree.FindKey("node:0:spawn"));
+
+        // Add collision to emitter 0 and a second emitter.
+        Assert.True((await registry.RunAsync("vfx.add-node", new JsonObject { ["node"] = "collision", ["emitter"] = 0 })).Ok);
+        Assert.Contains("0:collision", panel.State().Nodes);
+        Assert.True((await registry.RunAsync("vfx.add-node", new JsonObject { ["node"] = "emitter" })).Ok);
+        Assert.Contains("1:spawn", panel.State().Nodes);
+
+        // Connect 0:collision.collision -> 1:spawn.trigger; reverse connection rejected due to cycle.
+        Assert.True((await registry.RunAsync("vfx.connect", new JsonObject
+        {
+            ["from"] = "0:collision.collision",
+            ["to"] = "1:spawn.trigger",
+        })).Ok);
+        var cycleRes = await registry.RunAsync("vfx.connect", new JsonObject
+        {
+            ["from"] = "1:forces.death",
+            ["to"] = "0:spawn.trigger",
+        });
+        Assert.False(cycleRes.Ok);
+        Assert.Contains("cycle", cycleRes.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Disconnect emitter 1 removes subEmitter wire.
+        Assert.True((await registry.RunAsync("vfx.disconnect", new JsonObject { ["emitter"] = 1 })).Ok);
+        Assert.Null(VfxGraphModel.ValueAt(VfxGraphModel.EmittersOf(doc)[1], "spawn", "subEmitter"));
+
+        // Move node persists TOML to layout store and survives reload.
+        Assert.True((await registry.RunAsync("vfx.move-node", new JsonObject
+        {
+            ["node"] = "0:spawn",
+            ["x"] = 123.4,
+            ["y"] = 246.6,
+        })).Ok);
+        Assert.Equal(new VfxVec2(123.0, 247.0), panel.GetNodePosition("0:spawn"));
+        Assert.False(string.IsNullOrWhiteSpace(store.Text));
+
+        // Selecting a node via pointer down opens the parameter sidebar.
+        var canvasNode = tree.FindKey("vfx-canvas")!;
+        var screenPos = VfxGraphModel.ToScreen(
+            VfxGraphModel.Framed(VfxGraphModel.BuildGraph(doc).Nodes, panel.GetNodePosition, canvasNode.Width, canvasNode.Height),
+            panel.GetNodePosition("0:spawn"));
+        Assert.True((await registry.RunAsync("vfx.frame-all")).Ok);
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+        canvasNode = tree.FindKey("vfx-canvas")!;
+        canvasNode.Node.OnPointerDown!(new UiPointerEvent(
+            canvasNode.Id,
+            canvasNode.Id,
+            canvasNode.Id,
+            canvasNode.X + screenPos.X + 20.0,
+            canvasNode.Y + screenPos.Y + 12.0,
+            0,
+            InputModifier.None,
+            1,
+            static () => { },
+            static _ => { }));
+        canvasNode.Node.OnPointerUp!(new UiPointerEvent(
+            canvasNode.Id,
+            canvasNode.Id,
+            canvasNode.Id,
+            canvasNode.X + screenPos.X + 20.0,
+            canvasNode.Y + screenPos.Y + 12.0,
+            0,
+            InputModifier.None,
+            1,
+            static () => { },
+            static _ => { }));
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+        Assert.NotNull(tree.FindKey("vfx-node"));
+
+        // Delete emitter 1 and undo restores it.
+        Assert.True((await registry.RunAsync("vfx.delete", new JsonObject
+        {
+            ["nodes"] = JsonUtil.StringArray(["1:spawn"]),
+        })).Ok);
+        Assert.DoesNotContain("1:spawn", panel.State().Nodes);
+        Assert.True(main.Undo.CanUndo);
+        await main.Undo.UndoAsync();
+        Assert.Contains("1:spawn", panel.State().Nodes);
+
+        // Moving asset path migrates stored node places.
+        currentPath = "fx/moved.vfx";
+        assets.Move(VfxGraphPanel.VfxKind, "fx/sparks.vfx", currentPath);
+        Assert.Equal("fx/moved.vfx", panel.State().Path);
+        Assert.Equal(new VfxVec2(123.0, 247.0), panel.GetNodePosition("0:spawn"));
+
+        // Non-deletable shape node is rejected by vfx.delete.
+        var badDelete = await registry.RunAsync("vfx.delete", new JsonObject
+        {
+            ["nodes"] = JsonUtil.StringArray(["0:shape"]),
+        });
+        Assert.False(badDelete.Ok);
+    }
+
+    [Fact]
+    public void ToolPanelsRegisterEveryCommandDescribedInEnUsCatalog()
+    {
+        var selection = new SelectionModel();
+        var main = CreateSession("main", selection, (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        var game = CreateSession("play", selection, (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        var assets = new FakeAssetCatalogue();
+        var menus = new StubMenuController();
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
+
+        new Console.ConsolePanel(new Console.ConsoleOptions(_ => main.Cache, () => false, () => null, menus, () => { }, () => { })).Register(registry);
+        new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => false, () => { })).Register(registry);
+        new TimelinePanel(new TimelineOptions(main, assets, game, () => selection.Current, () => false, () => null, _ => { }, () => { }, () => { })).Register(registry);
+        new VfxGraphPanel(new VfxGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
+
+        var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
+        Assert.Equal(35, registered.Length);
+
+        var prefixes = new[] { "console.", "profiler.", "timeline.", "vfx." };
+        foreach (var id in registered)
+            Assert.True(MessageCatalog.EnUs.TryGet("descriptions", id, out var desc) && !string.IsNullOrWhiteSpace(desc), $"Missing description for {id}");
+
+        var described = MessageCatalog.EnUs.KeyOrder("descriptions")
+            .Where(k => prefixes.Any(p => k.StartsWith(p, StringComparison.Ordinal)))
+            .OrderBy(static id => id, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(described, registered);
+    }
+}
