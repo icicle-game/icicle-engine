@@ -43,9 +43,9 @@ test("the GPU reads back each record as written, and an upload writes only chang
   pool.write(2, record(7));
   pool.free(10);
   const buffer = pool.upload(session);
-  // Freed slots 0 and 1 are zeroed, then slot 2 is rewritten: 3 records of 112 bytes in one run.
+  // Freed slots 0 and 1 are zeroed, then slot 2 is rewritten: 3 records of 128 bytes in one run.
   expect(writes.mock.calls.map((c) => [c[1], (c[2] as Uint32Array).byteLength])).toEqual([
-    [0, 3 * 112],
+    [0, 3 * 128],
   ]);
   writes.mockClear();
   pool.upload(session);
@@ -60,8 +60,8 @@ test("an empty pool uploads a buffer that holds one record, the least a shader b
   const session = await createGpuSession(navigator.gpu);
   const { size } = new InstancePool().upload(session);
   session.device.destroy();
-  // A record is 28 words (112 bytes).
-  expect(size).toBeGreaterThanOrEqual(112);
+  // A record is 32 words (128 bytes).
+  expect(size).toBeGreaterThanOrEqual(128);
 });
 
 test("upload coalesces dirty runs across 32-slot bitset word boundaries without uploading clean gaps", async () => {
@@ -80,8 +80,8 @@ test("upload coalesces dirty runs across 32-slot bitset word boundaries without 
   const buffer = pool.upload(session);
 
   expect(writes.mock.calls.map((c) => [c[1], (c[2] as Uint32Array).byteLength])).toEqual([
-    [30 * 112, 36 * 112],
-    [75 * 112, 112],
+    [30 * 128, 36 * 128],
+    [75 * 128, 128],
   ]);
 
   const back = await readInstances(session, buffer, 80);

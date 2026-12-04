@@ -228,13 +228,63 @@ export const alphaTest: string = /* wgsl */ `
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 `;
 
+const lightmap = /* wgsl */ `
+import icicle_instance_pool::Instance;
+import icicle_texture::sample;
+import icicle::shading::SurfaceInput;
+import icicle::gi::set_lightmap_irradiance;
+
+const LIGHTMAP_RGBM_MAX = 16.0;
+
+/** Decodes an instance's baked RGBM lightmap or dynamic probe irradiance; alpha is 0 none, 1 atlas, 2 probe. */
+fn eval_instance_lightmap(inst: Instance, input: SurfaceInput) -> vec4f {
+  let intensity = f32(inst.lightmap_params >> 16u) * (1.0 / 4095.0);
+  if (inst.lightmap_texture != 0u) {
+    let lm_uv = input.uv1 * inst.lightmap_st.xy + inst.lightmap_st.zw;
+    let lm_ddx = input.uv1_ddx * inst.lightmap_st.xy;
+    let lm_ddy = input.uv1_ddy * inst.lightmap_st.xy;
+    let rgbm = sample(inst.lightmap_texture, lm_uv, lm_ddx, lm_ddy);
+    return vec4f(rgbm.rgb * (rgbm.a * LIGHTMAP_RGBM_MAX) * intensity, 1.0);
+  }
+  if ((inst.lightmap_params & 1u) != 0u) {
+    return vec4f(inst.lightmap_st.rgb * intensity, 2.0);
+  }
+  return vec4f(0.0);
+}
+
+/** Uploads baked lightmap or volumetric probe irradiance into icicle::gi for the current pixel. */
+fn apply_instance_lightmap(inst: Instance, input: SurfaceInput) {
+  let lm = eval_instance_lightmap(inst, input);
+  if (lm.a > 0.0) {
+    let hybrid = (inst.lightmap_params & 2u) != 0u;
+    let baked_direct = (inst.lightmap_texture != 0u) && ((inst.lightmap_params & 4u) != 0u);
+    set_lightmap_irradiance(lm.rgb, hybrid, baked_direct);
+  }
+}
+
+/** False-color UV1 checkerboard visualizing baked lightmap chart density and probe fallback. */
+fn lightmap_density_color(inst: Instance, input: SurfaceInput) -> vec3f {
+  if (inst.lightmap_texture != 0u) {
+    let uv = input.uv1 * inst.lightmap_st.xy * 64.0;
+    let checker = select(0.55, 1.0, ((i32(floor(uv.x)) + i32(floor(uv.y))) & 1) == 0);
+    return vec3f(0.18, 0.85, 0.35) * checker;
+  }
+  if ((inst.lightmap_params & 1u) != 0u) {
+    return vec3f(0.2, 0.65, 0.9);
+  }
+  return vec3f(0.18, 0.18, 0.22);
+}
+`;
+
 /** For an entry module: the model's lit color at a surface point: GI plus the sun and dynamic lights. */
 export const shade: string = /* wgsl */ `
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  let light_count = icicle_draw::dynamic_light_count();
+  apply_instance_lightmap(instances[input.instance], input);
   var lit = model::indirect(s, v);
+  if (lightmap_has_direct()) { return lit; }
+  let light_count = icicle_draw::dynamic_light_count();
   var li = 0u;
   loop {
     var l: LightSample;
@@ -273,10 +323,11 @@ ${alphaTest}
 `;
 
 const outline = /* wgsl */ `
-import icicle_draw::{view, vertex, outward, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, instances, vertex, outward, surface_input, sun_shadow, Varyings};
+import icicle_draw::lightmap::apply_instance_lightmap;
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::{set_hemisphere, set_gi_context};
+import icicle::gi::{set_hemisphere, set_gi_context, lightmap_has_direct};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 ${shade}
@@ -340,7 +391,11 @@ struct Outline {
  * modules of the shadow map and of outlines for each Shading Model.
  */
 export function drawLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
-  const modules: Record<string, string> = { "./lib.wesl": draw, "./view_mode.wesl": viewMode };
+  const modules: Record<string, string> = {
+    "./lib.wesl": draw,
+    "./view_mode.wesl": viewMode,
+    "./lightmap.wesl": lightmap,
+  };
   for (const model of models) {
     const id = snakeCase(model.id);
     modules[`./shadow/${id}.wesl`] = modelEntry(model, shadow);

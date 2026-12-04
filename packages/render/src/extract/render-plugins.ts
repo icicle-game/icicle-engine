@@ -2,6 +2,7 @@ import { definePluginGroup, type PluginGroup } from "@icicle-engine/core";
 import { ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { GiPlugin } from "./gi-plugin.ts";
 import { LightingPlugin } from "./lighting.ts";
+import { LightmapPlugin } from "./lightmap-plugin.ts";
 import { ParticlePlugin } from "./particles.ts";
 import { Path2dPlugin } from "./path-2d-plugin.ts";
 import { RenderPlugin } from "./render-plugin.ts";
@@ -14,6 +15,7 @@ export const RenderPlugins: PluginGroup = definePluginGroup("RenderPlugins", [
   VisibilityBufferPlugin,
   LightingPlugin,
   GiPlugin,
+  LightmapPlugin,
   Path2dPlugin,
   ParticlePlugin,
 ]);

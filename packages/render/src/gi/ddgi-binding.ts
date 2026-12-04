@@ -511,6 +511,10 @@ var<private> gi_world_pos: vec3f;
 var<private> gi_normal: vec3f;
 var<private> gi_view: vec3f;
 var<private> gi_force_hemisphere: bool;
+var<private> gi_has_lightmap: bool;
+var<private> gi_lightmap_rgb: vec3f;
+var<private> gi_lightmap_hybrid: bool;
+var<private> gi_lightmap_direct: bool;
 
 // Per-pixel lazily cached probe cage and near field so multi-direction callers (e.g. Toon) evaluate them once.
 var<private> gi_ready: bool;
@@ -526,7 +530,23 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_sky = sky_color;
   gi_ground = ground_color;
   gi_force_hemisphere = true;
+  gi_has_lightmap = false;
+  gi_lightmap_hybrid = false;
+  gi_lightmap_direct = false;
   gi_ready = false;
+}
+
+/** Sets baked lightmap or volumetric probe diffuse irradiance (E / pi) for the current pixel. */
+fn set_lightmap_irradiance(rgb: vec3f, hybrid: bool, baked_direct: bool) {
+  gi_lightmap_rgb = max(rgb, vec3f(0.0));
+  gi_has_lightmap = true;
+  gi_lightmap_hybrid = hybrid;
+  gi_lightmap_direct = baked_direct;
+}
+
+/** True when the active baked lightmap already includes direct light contribution. */
+fn lightmap_has_direct() -> bool {
+  return gi_has_lightmap && gi_lightmap_direct;
 }
 
 /** Sets world-space GI shading context for the current pixel; falls back to hemisphere when DDGI is disabled. */
@@ -541,6 +561,9 @@ fn set_volume_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
   gi_normal = normal;
   gi_view = view_dir;
   gi_force_hemisphere = (ddgi.info.x == 0u);
+  gi_has_lightmap = false;
+  gi_lightmap_hybrid = false;
+  gi_lightmap_direct = false;
   gi_near_wanted = false;
   gi_ready = false;
 }
@@ -580,17 +603,27 @@ fn probe_irradiance(dir: vec3f) -> vec3f {
   return mix(inner, outer, gi_blend);
 }
 
-/** Light arriving from direction \`dir\` (in units of E / pi): DDGI cascades when active, hemisphere otherwise. */
-fn irradiance(dir: vec3f) -> vec3f {
+fn dynamic_irradiance(dir: vec3f) -> vec3f {
   if (gi_force_hemisphere) { return mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5)); }
   if (!gi_ready) { prepare_gi(); }
   let far = probe_irradiance(dir);
   return far * (1.0 - gi_near.blocked) / (1.0 - gi_near.albedo);
 }
 
+/** Light arriving from direction \`dir\` (in units of E / pi): baked lightmap/probe when bound, else DDGI or hemisphere. */
+fn irradiance(dir: vec3f) -> vec3f {
+  if (gi_has_lightmap) {
+    if (gi_lightmap_hybrid && !gi_force_hemisphere) {
+      return mix(dynamic_irradiance(dir), gi_lightmap_rgb, 0.5);
+    }
+    return gi_lightmap_rgb;
+  }
+  return dynamic_irradiance(dir);
+}
+
 /** Rough-specular indirect light: exact hemisphere parity when DDGI is disabled, roughness-attenuated when active. */
 fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
-  let base = irradiance(reflect_dir);
+  let base = dynamic_irradiance(reflect_dir);
   if (gi_force_hemisphere) { return base; }
   return base * mix(1.0, 0.85, roughness);
 }

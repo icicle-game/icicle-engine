@@ -71,6 +71,19 @@ export {
   SpotLight,
 } from "./extract/lighting.ts";
 export {
+  BakedLightmap,
+  BakedLightmapFlag,
+  bakeLightmapsFromWorld,
+  extractLightmaps,
+  LightmapGI,
+  LightmapImportanceVolume,
+  type LightmapMode,
+  LightmapPlugin,
+  LightmapRuntime,
+  LightmapRuntimeStore,
+  LightmapStatic,
+} from "./extract/lightmap-plugin.ts";
+export {
   Deformed,
   MaterialOverrides,
   MeshExtract,
@@ -227,6 +240,30 @@ export {
 } from "./gi/global-sdf.ts";
 export { globalSdfWesl } from "./gi/global-sdf.wesl.ts";
 export {
+  type BakedLightmapAtlas,
+  bakeLightmaps,
+  type LightmapAllocation,
+  type LightmapBakeInput,
+  type LightmapBakeInstance,
+  type LightmapBakeResult,
+  type LightmapBakeSettings,
+  type LightmapBakeStats,
+  type LightmapDirectionalLight,
+  type LightmapImportanceRegion,
+  type LightmapPointLight,
+  type LightmapProbeGrid,
+  type LightmapSpotLight,
+  sampleProbeGrid,
+} from "./gi/lightmap-baker.ts";
+export {
+  buildRgbmBakedTexture,
+  decodeRgbmToRgb,
+  encodeLinearAtlasToRgbm,
+  encodeRgbToRgbm,
+  generateBoxChartUv1,
+  LIGHTMAP_RGBM_MAX,
+} from "./gi/lightmap-uv.ts";
+export {
   type Material,
   MaterialError,
   type MaterialIssue,
@@ -379,6 +416,7 @@ export {
 } from "./primitives.ts";
 export type {
   GiStats,
+  LightmapStats,
   ParticleEmitterStats,
   ParticleSystemStats,
   ParticlesStats,

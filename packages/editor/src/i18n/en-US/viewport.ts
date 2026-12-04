@@ -66,6 +66,8 @@ export const viewport = {
   modeGiIrradiance: "GI Irradiance",
   modeGiProbes: "GI Probes",
   modeGlobalSdf: "Global SDF",
+  modeLightmap: "Lightmap",
+  modeLightmapDensity: "Lightmap Density",
   modeMotionVectors: "Motion Vectors",
   modeReactiveMask: "Reactive Mask",
   show: "Show",

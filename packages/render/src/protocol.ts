@@ -254,12 +254,34 @@ export const viewModes = [
   "giIrradiance",
   "giProbes",
   "globalSdf",
+  "lightmap",
+  "lightmapDensity",
   "motionVectors",
   "reactiveMask",
 ] as const;
 
 /** What a View renders instead of its lit image; `lit` is the normal image. */
 export type ViewMode = (typeof viewModes)[number];
+
+/** Summary stats reported by `lightmap.bake` and `lightmap.stats`. */
+export interface LightmapStats {
+  readonly enabled: boolean;
+  readonly mode: "baked" | "hybrid" | "realtime";
+  readonly bakeDirect: boolean;
+  readonly bounces: number;
+  readonly samples: number;
+  readonly texelsPerUnit: number;
+  readonly intensity: number;
+  readonly probeSpacing: number;
+  readonly maxRange: number;
+  readonly atlasCount: number;
+  readonly atlasSize: number;
+  readonly bakedEntities: number;
+  readonly probeCount: number;
+  readonly totalTriangles: number;
+  readonly bakedTexels: number;
+  readonly averageIrradiance: number;
+}
 
 /** A View Override: where the overridden View looks from and how it projects. */
 export interface ViewOverride {
@@ -602,6 +624,36 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.set_hidden": {
       params: { entities: EntityRef[]; only?: Optional<boolean> };
       result: Record<never, never>;
+    };
+    "lightmap.bake": {
+      params: {
+        bounces?: Optional<number>;
+        samples?: Optional<number>;
+        texelsPerUnit?: Optional<number>;
+        atlasSize?: Optional<number>;
+        bakeDirect?: Optional<boolean>;
+        intensity?: Optional<number>;
+        probeSpacing?: Optional<number>;
+        denoise?: Optional<boolean>;
+        includeAllStatic?: Optional<boolean>;
+      };
+      result: LightmapStats;
+    };
+    "lightmap.stats": {
+      params: Record<never, never>;
+      result: LightmapStats;
+    };
+    "lightmap.clear": {
+      params: Record<never, never>;
+      result: { cleared: boolean; clearedEntities: number };
+    };
+    "lightmap.sample_probe": {
+      params: { position: readonly [number, number, number] };
+      result: {
+        hasProbes: boolean;
+        insideBounds: boolean;
+        irradiance: readonly [number, number, number];
+      };
     };
   }
 }

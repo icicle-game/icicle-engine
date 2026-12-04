@@ -50,6 +50,8 @@ const SKIP_VIEW_MODES = new Set<ViewMode>([
   "giIrradiance",
   "giProbes",
   "globalSdf",
+  "lightmap",
+  "lightmapDensity",
   "motionVectors",
 ]);
 

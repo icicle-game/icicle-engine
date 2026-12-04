@@ -17,6 +17,7 @@ function buildMeshData(
   normals: readonly number[],
   uvs: readonly (readonly [number, number])[],
   indices: readonly number[],
+  uv1s?: readonly (readonly [number, number])[],
 ): MeshData {
   const vertCount = positions.length / 3;
   let minX = Number.POSITIVE_INFINITY;
@@ -100,6 +101,23 @@ function buildMeshData(
     clusterBounds.push(cx, cy, cz, r, 0, 0, 0, 0);
   }
 
+  const uv1 = new Float32Array(vertCount * 2);
+  if (uv1s) {
+    for (let i = 0; i < vertCount; i++) {
+      const pair = uv1s[i] as readonly [number, number];
+      uv1[i * 2] = pair[0];
+      uv1[i * 2 + 1] = pair[1];
+    }
+  } else {
+    const pad = 0.02;
+    const span = 1 - 2 * pad;
+    for (let i = 0; i < vertCount; i++) {
+      const pair = uvs[i] as readonly [number, number];
+      uv1[i * 2] = pad + pair[0] * span;
+      uv1[i * 2 + 1] = pad + pair[1] * span;
+    }
+  }
+
   return {
     bounds: new Float32Array([minX, minY, minZ, maxX, maxY, maxZ]),
     sections: [{ firstCluster: 0, clusterCount: clusters.length / 4 }],
@@ -110,6 +128,7 @@ function buildMeshData(
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     attributes: packAttributes(uvs),
+    uv1,
   };
 }
 
@@ -190,6 +209,7 @@ export function createBoxMesh(hx = 0.5, hy = 0.5, hz = 0.5): MeshData {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: [number, number][] = [];
+  const uv1s: [number, number][] = [];
   const indices: number[] = [];
   const faceUvs: readonly [number, number][] = [
     [0, 1],
@@ -197,17 +217,30 @@ export function createBoxMesh(hx = 0.5, hy = 0.5, hz = 0.5): MeshData {
     [1, 0],
     [0, 0],
   ];
-  for (const f of faces) {
+  const cellW = 1 / 3;
+  const cellH = 1 / 2;
+  const padU = 0.03 * cellW;
+  const padV = 0.03 * cellH;
+  for (let fi = 0; fi < faces.length; fi++) {
+    const f = faces[fi] as (typeof faces)[number];
+    const col = fi % 3;
+    const row = Math.floor(fi / 3);
+    const u0 = col * cellW + padU;
+    const v0 = row * cellH + padV;
+    const su = cellW - 2 * padU;
+    const sv = cellH - 2 * padV;
     const base = positions.length / 3;
     for (let i = 0; i < 4; i++) {
       const v = f.verts[i] as readonly [number, number, number];
+      const fu = faceUvs[i] as [number, number];
       positions.push(v[0], v[1], v[2]);
       normals.push(f.n[0], f.n[1], f.n[2], f.t[0], f.t[1], f.t[2], 1);
-      uvs.push(faceUvs[i] as [number, number]);
+      uvs.push(fu);
+      uv1s.push([u0 + fu[0] * su, v0 + fu[1] * sv]);
     }
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
-  return buildMeshData(positions, normals, uvs, indices);
+  return buildMeshData(positions, normals, uvs, indices, uv1s);
 }
 
 /** Creates a UV sphere centered at the origin. */

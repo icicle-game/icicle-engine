@@ -66,6 +66,8 @@ export const viewport = {
   modeGiIrradiance: "GI 辐照度",
   modeGiProbes: "GI 探针",
   modeGlobalSdf: "全局 SDF",
+  modeLightmap: "光照贴图",
+  modeLightmapDensity: "光照贴图密度",
   modeMotionVectors: "运动矢量",
   modeReactiveMask: "反应遮罩",
   show: "显示",

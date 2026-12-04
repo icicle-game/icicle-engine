@@ -128,6 +128,8 @@ export const VIEW_MODES = {
   giIrradiance: (m: Messages): string => m.viewport.modeGiIrradiance,
   giProbes: (m: Messages): string => m.viewport.modeGiProbes,
   globalSdf: (m: Messages): string => m.viewport.modeGlobalSdf,
+  lightmap: (m: Messages): string => m.viewport.modeLightmap,
+  lightmapDensity: (m: Messages): string => m.viewport.modeLightmapDensity,
   motionVectors: (m: Messages): string => m.viewport.modeMotionVectors,
   reactiveMask: (m: Messages): string => m.viewport.modeReactiveMask,
 } as const;

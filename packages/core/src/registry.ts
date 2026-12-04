@@ -302,6 +302,7 @@ export const reservedNamespaces: readonly string[] = [
   "perf",
   "render",
   "gi",
+  "lightmap",
   "particles",
   "physics",
   "nav",

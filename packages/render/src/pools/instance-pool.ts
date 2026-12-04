@@ -28,9 +28,15 @@ export interface InstanceRecord {
   readonly sdfId?: Optional<number>;
   /** First streaming page index in GeometryPool Stream 11; 0xffffffff when non-streamed or deformed. */
   readonly pageBase?: Optional<number>;
+  /** Texture Table handle of this instance's baked RGBM lightmap atlas; 0 when none. */
+  readonly lightmapTexture?: Optional<number>;
+  /** Packed lightmap flags and fixed-point intensity (`(round(intensity * 4095) << 16) | flags`). */
+  readonly lightmapParams?: Optional<number>;
+  /** Normalized `[scaleU, scaleV, offsetU, offsetV]` atlas transform, or `[r, g, b, 1]` dynamic probe irradiance. */
+  readonly lightmapSt?: Optional<ArrayLike<number>>;
 }
 
-const recordWords = 28;
+const recordWords = 32;
 const prevWorldWords = 12;
 
 /**
@@ -58,6 +64,9 @@ struct Instance {
   leaf_cluster_count: u32,
   sdf_id: u32,
   page_base: u32,
+  lightmap_texture: u32,
+  lightmap_params: u32,
+  lightmap_st: vec4f,
 }
 `,
   },
@@ -397,14 +406,70 @@ export class InstancePool {
     u32[at + 23] = record.leafClusterCount ?? record.clusterCount;
     u32[at + 24] = record.sdfId ?? 0;
     u32[at + 25] = record.pageBase ?? 0xffffffff;
-    u32[at + 26] = 0;
-    u32[at + 27] = 0;
+    u32[at + 26] = record.lightmapTexture ?? 0;
+    u32[at + 27] = record.lightmapParams ?? 0;
+    const st = record.lightmapSt;
+    if (st) {
+      f32[at + 28] = st[0] ?? 0;
+      f32[at + 29] = st[1] ?? 0;
+      f32[at + 30] = st[2] ?? 0;
+      f32[at + 31] = st[3] ?? 0;
+    } else {
+      f32[at + 28] = 0;
+      f32[at + 29] = 0;
+      f32[at + 30] = 0;
+      f32[at + 31] = 0;
+    }
     if (this.#freshSlots.has(slot)) {
       this.#prevWorlds.set(record.world, slot * prevWorldWords);
       markDirtyBit(this.#prevDirty, slot);
     }
     this.#writtenSlots.add(slot);
     markDirtyBit(this.#dirty, slot);
+  }
+
+  /** Updates only the lightmap/probe words across `count` contiguous slots; returns true when any word changed. */
+  writeLightmap(
+    first: number,
+    count: number,
+    texture: number,
+    params: number,
+    st0: number,
+    st1: number,
+    st2: number,
+    st3: number,
+  ): boolean {
+    const { u32, f32 } = this.#words;
+    const tex = texture >>> 0;
+    const prm = params >>> 0;
+    const f0 = Math.fround(st0);
+    const f1 = Math.fround(st1);
+    const f2 = Math.fround(st2);
+    const f3 = Math.fround(st3);
+    let changed = false;
+    for (let i = 0; i < count; i++) {
+      const slot = first + i;
+      const at = slot * recordWords;
+      if (
+        u32[at + 26] === tex &&
+        u32[at + 27] === prm &&
+        f32[at + 28] === f0 &&
+        f32[at + 29] === f1 &&
+        f32[at + 30] === f2 &&
+        f32[at + 31] === f3
+      ) {
+        continue;
+      }
+      u32[at + 26] = tex;
+      u32[at + 27] = prm;
+      f32[at + 28] = f0;
+      f32[at + 29] = f1;
+      f32[at + 30] = f2;
+      f32[at + 31] = f3;
+      markDirtyBit(this.#dirty, slot);
+      changed = true;
+    }
+    return changed;
   }
 
   /** Updates only the 3x4 world matrix across `count` contiguous slots starting at `first`. */
