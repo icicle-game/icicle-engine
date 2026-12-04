@@ -305,6 +305,7 @@ export const reservedNamespaces: readonly string[] = [
   "particles",
   "physics",
   "nav",
+  "volume",
   "audio",
   "input",
   "storage",

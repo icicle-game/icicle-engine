@@ -767,6 +767,67 @@ export interface InspectionMethods {
       }[];
     };
   };
+  "volume.list": {
+    params: Record<never, never>;
+    result: {
+      volumes: {
+        entity: number;
+        shape: "box" | "sphere" | "capsule";
+        halfExtents: readonly [number, number, number];
+        radius: number;
+        halfHeight: number;
+        priority: number;
+        blendRadius: number;
+        weight: number;
+        channel: number;
+        enabled: boolean;
+        unbound: boolean;
+        matrix: readonly number[];
+        kinds: readonly string[];
+      }[];
+    };
+  };
+  "volume.query_point": {
+    params: {
+      point: readonly [number, number, number];
+      channelMask?: Optional<number>;
+      includeUnbound?: Optional<boolean>;
+    };
+    result: {
+      volumes: {
+        entity: number;
+        priority: number;
+        channel: number;
+        distance: Nullable<number>;
+        weight: number;
+        unbound: boolean;
+        kinds: readonly string[];
+      }[];
+    };
+  };
+  "volume.overlaps": {
+    params: {
+      volume?: Optional<EntityRef>;
+      target?: Optional<EntityRef>;
+    };
+    result: {
+      overlaps: { volume: number; target: number; channel: number }[];
+    };
+  };
+  "volume.evaluate": {
+    params: {
+      entity: EntityRef;
+      point: readonly [number, number, number];
+    };
+    result: {
+      entity: number;
+      distance: Nullable<number>;
+      inside: boolean;
+      weight: number;
+      enabled: boolean;
+      unbound: boolean;
+    };
+  };
 }
 
 /**

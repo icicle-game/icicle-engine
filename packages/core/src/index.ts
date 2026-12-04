@@ -567,6 +567,33 @@ export {
 } from "./upscale.ts";
 export { SceneError, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {
+  type ActiveVolume,
+  collectActiveVolumes,
+  evaluateVolumeWeight,
+  isVolumeEnabled,
+  isVolumeUnbound,
+  KillVolume,
+  signedDistanceToVolume,
+  TriggerVolume,
+  TriggerVolumeFlag,
+  VOLUME_SHAPES,
+  Volume,
+  VolumeEntered,
+  VolumeExited,
+  VolumeFlag,
+  VolumeHazard,
+  type VolumeInfo,
+  type VolumeOverlapMessage,
+  VolumePlugin,
+  type VolumeQueryOptions,
+  VolumeSet,
+  type VolumeShape,
+  VolumeStayed,
+  VolumeTarget,
+  volumeMatrixOf,
+  volumeWorldAabb,
+} from "./volume.ts";
+export {
   ExpressionPreview,
   Expressions,
   evaluateExpressions,
