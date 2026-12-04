@@ -1,0 +1,403 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Host.Native;
+
+namespace Icicle.Cli.Tests;
+
+public sealed class PreviewAndPublishTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public PreviewAndPublishTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-cli-pub-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempRoot))
+            Directory.Delete(_tempRoot, recursive: true);
+    }
+
+    [Fact]
+    public async Task PreviewServerSetsCoopCoepHeadersMimeTypesPrecompressedAndBlocksTraversal()
+    {
+        var webDir = Path.Combine(_tempRoot, "web");
+        var subDir = Path.Combine(webDir, "sub");
+        Directory.CreateDirectory(subDir);
+        var outsideFile = Path.Combine(_tempRoot, "secret.txt");
+        await File.WriteAllTextAsync(outsideFile, "TOP_SECRET");
+        await File.WriteAllTextAsync(Path.Combine(webDir, "index.html"), "<h1>Icicle</h1>");
+        await File.WriteAllTextAsync(Path.Combine(subDir, "index.html"), "<h2>Sub</h2>");
+        await File.WriteAllTextAsync(Path.Combine(webDir, "mod.mjs"), "export const x = 1;");
+        await File.WriteAllTextAsync(Path.Combine(webDir, "app.js"), "console.log('raw');");
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "app.js.br"), [0x01, 0x02, 0x03]);
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "app.js.gz"), [0x1f, 0x8b, 0x08]);
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "engine.wasm"), [0x00, 0x61, 0x73, 0x6d]);
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "engine.wasm.br"), [0xaa, 0xbb]);
+        await File.WriteAllTextAsync(Path.Combine(webDir, "data.json"), "{\"ok\":true}");
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "blob.bin"), [9, 8, 7]);
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "pic.png"), NativePng.Encode(new RgbaImage(1, 1, [255, 0, 0, 255])));
+
+        var linkPath = Path.Combine(webDir, "escape.txt");
+        try { File.CreateSymbolicLink(linkPath, outsideFile); }
+        catch { /* Skip symlink on restricted filesystems. */ }
+
+        await using var server = await PreviewServer.StartAsync(new PreviewServerOptions(webDir, "127.0.0.1", 0));
+        Assert.True(server.Port > 0);
+
+        using var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AutomaticDecompression = DecompressionMethods.None,
+        };
+        using var client = new HttpClient(handler);
+
+        var htmlRes = await client.GetAsync(server.Url);
+        Assert.Equal(HttpStatusCode.OK, htmlRes.StatusCode);
+        Assert.Equal("same-origin", htmlRes.Headers.GetValues("Cross-Origin-Opener-Policy").Single());
+        Assert.Equal("require-corp", htmlRes.Headers.GetValues("Cross-Origin-Embedder-Policy").Single());
+        Assert.Equal("same-origin", htmlRes.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
+        Assert.Contains("text/html", htmlRes.Content.Headers.ContentType!.ToString());
+        Assert.Equal("<h1>Icicle</h1>", await htmlRes.Content.ReadAsStringAsync());
+
+        var subRes = await client.GetAsync($"{server.Url}sub");
+        Assert.Equal(HttpStatusCode.OK, subRes.StatusCode);
+        Assert.Equal("<h2>Sub</h2>", await subRes.Content.ReadAsStringAsync());
+
+        var mjsRes = await client.GetAsync($"{server.Url}mod.mjs");
+        Assert.Contains("application/javascript", mjsRes.Content.Headers.ContentType!.ToString());
+
+        var wasmRes = await client.GetAsync($"{server.Url}engine.wasm");
+        Assert.Equal("application/wasm", wasmRes.Content.Headers.ContentType!.MediaType);
+
+        var directBrRes = await client.GetAsync($"{server.Url}engine.wasm.br");
+        Assert.Equal(HttpStatusCode.OK, directBrRes.StatusCode);
+        Assert.Equal("application/wasm", directBrRes.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("br", directBrRes.Content.Headers.ContentEncoding.Single());
+
+        using var brReq = new HttpRequestMessage(HttpMethod.Get, $"{server.Url}app.js");
+        brReq.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
+        var negBrRes = await client.SendAsync(brReq);
+        Assert.Equal("br", negBrRes.Content.Headers.ContentEncoding.Single());
+        Assert.Contains("Accept-Encoding", negBrRes.Headers.Vary);
+        Assert.Equal(new byte[] { 0x01, 0x02, 0x03 }, await negBrRes.Content.ReadAsByteArrayAsync());
+
+        using var gzReq = new HttpRequestMessage(HttpMethod.Get, $"{server.Url}app.js");
+        gzReq.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");
+        var negGzRes = await client.SendAsync(gzReq);
+        Assert.Equal("gzip", negGzRes.Content.Headers.ContentEncoding.Single());
+        Assert.Equal(new byte[] { 0x1f, 0x8b, 0x08 }, await negGzRes.Content.ReadAsByteArrayAsync());
+
+        var jsonRes = await client.GetAsync($"{server.Url}data.json");
+        Assert.Equal("application/json", jsonRes.Content.Headers.ContentType!.MediaType);
+        var pngRes = await client.GetAsync($"{server.Url}pic.png");
+        Assert.Equal("image/png", pngRes.Content.Headers.ContentType!.MediaType);
+        var binRes = await client.GetAsync($"{server.Url}blob.bin");
+        Assert.Equal("application/octet-stream", binRes.Content.Headers.ContentType!.MediaType);
+
+        using var headReq = new HttpRequestMessage(HttpMethod.Head, $"{server.Url}index.html");
+        var headRes = await client.SendAsync(headReq);
+        Assert.Equal(HttpStatusCode.OK, headRes.StatusCode);
+        Assert.Empty(await headRes.Content.ReadAsByteArrayAsync());
+
+        using var postRes = await client.PostAsync(server.Url, new StringContent("x"));
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, postRes.StatusCode);
+
+        var missRes = await client.GetAsync($"{server.Url}missing.js");
+        Assert.Equal(HttpStatusCode.NotFound, missRes.StatusCode);
+        Assert.Equal("same-origin", missRes.Headers.GetValues("Cross-Origin-Opener-Policy").Single());
+
+        // Raw HTTP traversal request bypasses HttpClient URI normalization.
+        var rawTraversal = await SendRawGetAsync("127.0.0.1", server.Port, "/../secret.txt");
+        Assert.StartsWith("HTTP/1.1 403", rawTraversal, StringComparison.Ordinal);
+        Assert.DoesNotContain("TOP_SECRET", rawTraversal, StringComparison.Ordinal);
+
+        var encodedTraversal = await SendRawGetAsync("127.0.0.1", server.Port, "/%2e%2e/secret.txt");
+        Assert.StartsWith("HTTP/1.1 403", encodedTraversal, StringComparison.Ordinal);
+
+        if (File.Exists(linkPath))
+        {
+            var symRes = await client.GetAsync($"{server.Url}escape.txt");
+            Assert.Equal(HttpStatusCode.Forbidden, symRes.StatusCode);
+        }
+    }
+
+    [Fact]
+    public void PreviewServerRejectsMissingDirectory()
+    {
+        var ex = Assert.ThrowsAsync<IcicleError>(() =>
+            PreviewServer.StartAsync(new PreviewServerOptions(Path.Combine(_tempRoot, "nope"), "127.0.0.1", 0)));
+        Assert.NotNull(ex);
+    }
+
+    [Fact]
+    public void PublishGeneratorsProduceValidDesktopAndWebProjectFiles()
+    {
+        var repo = "/repo";
+        var codeDir = "/proj/src";
+        string[] sources = ["/proj/src/Game.cs", "/proj/src/sub/Helper.cs"];
+
+        var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: true, includeImporters: false);
+        Assert.Contains("<PublishAot>true</PublishAot>", aotCsproj);
+        Assert.DoesNotContain("Icicle.Importers.csproj", aotCsproj);
+        Assert.Contains("<AssemblyName>MyGame</AssemblyName>", aotCsproj);
+        Assert.Contains("Link=\"game/sub/Helper.cs\"", aotCsproj);
+        Assert.Contains("<StartupObject>Icicle.Published.Program</StartupObject>", aotCsproj);
+
+        var jitCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: false, includeImporters: true);
+        Assert.Contains("<SelfContained>true</SelfContained>", jitCsproj);
+        Assert.DoesNotContain("<PublishAot>true</PublishAot>", jitCsproj);
+        Assert.Contains("Icicle.Importers.csproj", jitCsproj);
+
+        var webCsproj = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false);
+        Assert.Contains("Sdk=\"Microsoft.NET.Sdk.WebAssembly\"", webCsproj);
+        Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", webCsproj);
+        Assert.Contains("<OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>", webCsproj);
+        Assert.Contains("Icicle.Host.Browser.csproj", webCsproj);
+        Assert.DoesNotContain("<RuntimeIdentifier>", webCsproj);
+        Assert.DoesNotContain("Icicle.Importers.csproj", webCsproj);
+
+        var html = Publish.GenerateWebIndexHtml("A <B> & \"C\"");
+        Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
+        Assert.Contains("id=\"icicle-canvas\"", html);
+        Assert.Contains("<script type=\"importmap\"></script>", html);
+
+        var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
+        Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
+        Assert.Contains("OpenBundledProjectAsync", deskProg);
+
+        var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
+        Assert.Contains("[JSExport]", webProg);
+        Assert.Contains("BrowserBakedAssets.LoadAsync", webProg);
+        Assert.Contains("assets/scenes/main.scene", webProg);
+    }
+
+    [Fact]
+    public void DiscoverGameEntryExpressionPrioritizesEntryFileAndCreatePlugin()
+    {
+        var dir = Path.Combine(_tempRoot, "discover");
+        Directory.CreateDirectory(dir);
+        var helper = Path.Combine(dir, "Other.cs");
+        var entry = Path.Combine(dir, "SpaceGame.cs");
+        File.WriteAllText(helper, """
+            namespace MyNs;
+            public sealed class Other : Icicle.Core.IPlugin { public string Name => "other"; }
+            """);
+        File.WriteAllText(entry, """
+            namespace MyNs;
+            public static class SpaceGame
+            {
+                public static Icicle.Core.IPlugin CreatePlugin() => new Icicle.Core.PluginDefinition("space");
+            }
+            """);
+
+        Assert.Equal("global::MyNs.SpaceGame.CreatePlugin()", Publish.DiscoverGameEntryExpression([helper, entry], entry));
+
+        var defOnly = Path.Combine(dir, "DefOnly.cs");
+        File.WriteAllText(defOnly, """
+            public static class DefOnly
+            {
+                public static readonly Icicle.Core.PluginDefinition Default = new("def");
+            }
+            """);
+        Assert.Equal("global::DefOnly.Default", Publish.DiscoverGameEntryExpression([defOnly], defOnly));
+        Assert.Equal("new global::MyNs.Other()", Publish.DiscoverGameEntryExpression([helper], helper));
+
+        var empty = Path.Combine(dir, "Empty.cs");
+        File.WriteAllText(empty, "public static class Empty { }");
+        Assert.Throws<IcicleError>(() => Publish.DiscoverGameEntryExpression([empty], empty));
+    }
+
+    [Fact]
+    public async Task PublishDesktopStagesBakedDataNativeLibsLicensesAndCleansTempDir()
+    {
+        var projDir = CreateMinimalCSharpProject("desk-proj");
+        var fakeNativeDir = Path.Combine(_tempRoot, "fake-native");
+        Directory.CreateDirectory(fakeNativeDir);
+        foreach (var lib in new[] { "wgpu_native", "icicle_webgpu", "icicle_desktop", "icicle_text" })
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+
+        var outDir = Path.Combine(_tempRoot, "release");
+        var seenTempDirs = new List<string>();
+        IReadOnlyList<string>? capturedArgs = null;
+        string? capturedCsproj = null;
+
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Desktop,
+            OutDir = outDir,
+            Name = "demo-app",
+            Bake = true,
+            Aot = true,
+            NativeBuildDir = fakeNativeDir,
+            RunProcess = async (file, args, workDir, ct) =>
+            {
+                Assert.Equal("dotnet", file);
+                capturedArgs = args;
+                seenTempDirs.Add(workDir);
+                capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
+                var oIdx = args.ToList().IndexOf("-o");
+                var pubOut = args[oIdx + 1];
+                Directory.CreateDirectory(pubOut);
+                var exeName = OperatingSystem.IsWindows() ? "demo-app.exe" : "demo-app";
+                await File.WriteAllBytesAsync(Path.Combine(pubOut, exeName), [0x7f, 0x45, 0x4c, 0x46], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.Equal(PublishTarget.Desktop, result.Target);
+        Assert.Equal(Path.Combine(outDir, $"demo-app-{Publish.ResolveCurrentRid()}"), result.OutputDir);
+        Assert.True(File.Exists(result.Entry));
+        Assert.True(result.BakedAssets >= 2);
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
+        foreach (var lib in new[] { "wgpu_native", "icicle_webgpu", "icicle_desktop", "icicle_text" })
+            Assert.True(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName(lib))));
+        Assert.True(Directory.Exists(Path.Combine(result.OutputDir, "LICENSES")));
+        Assert.Contains("-p:PublishAot=true", capturedArgs!);
+        Assert.Contains("Link=\"game/SampleGame.cs\"", capturedCsproj);
+        Assert.Contains("Icicle.Host.Desktop.csproj", capturedCsproj);
+
+        // Temp staging directory must be completely removed.
+        Assert.Single(seenTempDirs);
+        Assert.False(Directory.Exists(seenTempDirs[0]));
+    }
+
+    [Fact]
+    public async Task PublishWebStagesWasmBundleWithBakedDataAndNoRuntimeIdentifierAndCleansTempDir()
+    {
+        var projDir = CreateMinimalCSharpProject("web-proj");
+        var outDir = Path.Combine(_tempRoot, "release-web");
+        string? capturedCsproj = null;
+        string? seenTempDir = null;
+
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = outDir,
+            Name = "web-demo",
+            Bake = true,
+            RunProcess = async (file, args, workDir, ct) =>
+            {
+                Assert.Equal("dotnet", file);
+                seenTempDir = workDir;
+                capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
+                var oIdx = args.ToList().IndexOf("-o");
+                var pubWww = Path.Combine(args[oIdx + 1], "wwwroot", "_framework");
+                Directory.CreateDirectory(pubWww);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.Equal(PublishTarget.Web, result.Target);
+        Assert.Equal(Path.Combine(outDir, "web-demo-web"), result.OutputDir);
+        Assert.Equal(Path.Combine(result.OutputDir, "index.html"), result.Entry);
+        Assert.True(result.BakedAssets >= 2);
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "index.html")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "main.js")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "icicle-browser.js")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
+
+        Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", capturedCsproj);
+        Assert.DoesNotContain("<RuntimeIdentifier>", capturedCsproj);
+        Assert.False(Directory.Exists(seenTempDir));
+    }
+
+    [Fact]
+    public async Task PublishRollsBackPartialOutputOnBrokenAssetRefAndRejectsInvalidTargets()
+    {
+        var projDir = CreateMinimalCSharpProject("broken-proj");
+        await File.WriteAllTextAsync(
+            Path.Combine(projDir, "assets", "scenes", "main.scene"),
+            """
+            id = "sc00000001"
+            format = "icicle.scene@1"
+            [[entities]]
+            id = "e1"
+            [entities."game.Ref"]
+            tex = "icicle.texture:missing999"
+            """);
+
+        var outDir = Path.Combine(_tempRoot, "rollback-out");
+        var err = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = outDir,
+            Name = "broken",
+            RunProcess = (_, _, _, _) => Task.FromResult(new PublishProcessResult(0, string.Empty, string.Empty)),
+        }));
+        Assert.Contains("missing999", err.Message);
+        Assert.False(Directory.Exists(outDir));
+
+        await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = outDir,
+            Name = "../escape",
+        }));
+
+        await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = Path.Combine(_tempRoot, "not-a-project"),
+            Target = PublishTarget.Web,
+            OutDir = outDir,
+        }));
+    }
+
+    private string CreateMinimalCSharpProject(string folderName)
+    {
+        var root = Path.Combine(_tempRoot, folderName);
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        Directory.CreateDirectory(Path.Combine(root, "assets", "scenes"));
+        Directory.CreateDirectory(Path.Combine(root, "assets", "textures"));
+
+        File.WriteAllText(Path.Combine(root, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:gm00000001"
+            startScene = "icicle.scene:sc00000001"
+            assets = "assets"
+            code = "src"
+            """);
+        File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs"), """
+            using Icicle.Core;
+            public static class SampleGame
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.sample");
+            }
+            """);
+        File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs.uid"), "id = \"gm00000001\"\n");
+        File.WriteAllText(Path.Combine(root, "assets", "scenes", "main.scene"), """
+            id = "sc00000001"
+            format = "icicle.scene@1"
+            """);
+        File.WriteAllBytes(
+            Path.Combine(root, "assets", "textures", "dot.png"),
+            NativePng.Encode(new RgbaImage(2, 2, new byte[16])));
+        File.WriteAllText(Path.Combine(root, "assets", "textures", "dot.png.import"), "id = \"tx00000001\"\n");
+        return root;
+    }
+
+    private static async Task<string> SendRawGetAsync(string host, int port, string rawPath)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(host, port);
+        await using var stream = tcp.GetStream();
+        var req = Encoding.ASCII.GetBytes($"GET {rawPath} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(req);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return await reader.ReadToEndAsync();
+    }
+}

@@ -316,11 +316,21 @@ public static class RoslynGameLoader
             }
         }
 
-        if (Directory.Exists(AppContext.BaseDirectory))
+        void AddEngineDirectory(string? dir)
         {
-            foreach (var dll in Directory.EnumerateFiles(AppContext.BaseDirectory, "Icicle.*.dll"))
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                return;
+            foreach (var dll in Directory.EnumerateFiles(dir, "Icicle.*.dll"))
+            {
+                var name = Path.GetFileName(dll);
+                if (name.EndsWith(".Tests.dll", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 AddPath(dll);
+            }
         }
+
+        AddEngineDirectory(AppContext.BaseDirectory);
+        AddEngineDirectory(LoaderDirectory());
 
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string tpa)
         {
@@ -329,6 +339,20 @@ public static class RoslynGameLoader
         }
 
         return refs;
+    }
+
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    private static string? LoaderDirectory()
+    {
+        try
+        {
+            var loc = typeof(RoslynGameLoader).Assembly.Location;
+            return string.IsNullOrEmpty(loc) ? null : Path.GetDirectoryName(loc);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
@@ -427,7 +451,34 @@ public static class RoslynGameLoader
     private sealed class CollectibleGameLoadContext(int revision)
         : AssemblyLoadContext($"icicle-game-rev-{revision}", isCollectible: true)
     {
-        protected override Assembly? Load(AssemblyName assemblyName) => null;
+        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            var simple = assemblyName.Name;
+            if (string.IsNullOrEmpty(simple) ||
+                !simple.StartsWith("Icicle.", StringComparison.Ordinal) ||
+                simple.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            foreach (var loaded in Default.Assemblies)
+            {
+                if (string.Equals(loaded.GetName().Name, simple, StringComparison.OrdinalIgnoreCase))
+                    return loaded;
+            }
+
+            var candidateFile = $"{simple}.dll";
+            foreach (var dir in new[] { AppContext.BaseDirectory, LoaderDirectory() })
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                var full = Path.Combine(dir, candidateFile);
+                if (File.Exists(full))
+                    return Default.LoadFromAssemblyPath(full);
+            }
+
+            return null;
+        }
     }
 }
 #endif

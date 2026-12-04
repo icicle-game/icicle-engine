@@ -53,8 +53,14 @@ public sealed record AppLaunchInputs
     public string? Root { get; init; }
     /// <summary>Default App execution mode.</summary>
     public AppMode Mode { get; init; } = AppMode.Play;
+    /// <summary>Plugin names to omit during resolution.</summary>
+    public IReadOnlyList<string>? Without { get; init; }
+    /// <summary>Per-plugin configuration objects keyed by plugin name (<see cref="Seed"/> overrides <c>icicle.app.seed</c>).</summary>
+    public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
     /// <summary>Executor mode.</summary>
     public ExecutorMode ExecutorMode { get; init; } = ExecutorMode.Single;
+    /// <summary>Optional Task Pool worker count forwarded to <see cref="AppOptions.Workers"/>.</summary>
+    public int? Threads { get; init; }
     /// <summary>Deterministic RNG seed for <c>icicle.app</c>.</summary>
     public uint Seed { get; init; }
     /// <summary>GPU adapter preference for shared device creation.</summary>
@@ -63,6 +69,8 @@ public sealed record AppLaunchInputs
     public IGpu? Gpu { get; init; }
     /// <summary>Optional additional plugins added to each Game App.</summary>
     public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    /// <summary>Optional host wrapper (e.g. adapting <see cref="NativeHost"/> to render host capabilities).</summary>
+    public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
 public sealed record NativeAppHostOptions
@@ -774,15 +782,20 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (!isEditor && launch.Resolved.ExtraPlugins is { Count: > 0 } extras)
                 plugins.AddRange(extras);
 
-            var configure = new Dictionary<string, JsonObject>(StringComparer.Ordinal)
-            {
-                ["icicle.app"] = new JsonObject { ["seed"] = launch.Resolved.Seed },
-            };
+            if (!isEditor && launch.Resolved.Threads is <= 0)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
+
+            var configure = HeadlessRunner.MergeAppConfigure(
+                isEditor ? null : launch.Resolved.Configure,
+                launch.Resolved.Seed);
+            IHost appHostInstance = launch.Resolved.WrapHost?.Invoke(nativeHost) ?? nativeHost;
 
             app = App.Create(new AppOptions(
                 plugins,
-                Host: nativeHost,
+                Host: appHostInstance,
                 ExecutorMode: executorMode,
+                Workers: isEditor ? null : launch.Resolved.Threads,
+                Without: isEditor ? null : launch.Resolved.Without,
                 Configure: configure,
                 Mode: mode));
 

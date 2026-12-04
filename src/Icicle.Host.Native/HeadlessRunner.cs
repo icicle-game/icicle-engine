@@ -55,10 +55,16 @@ public sealed record RunOptions
     public int? HashEvery { get; init; }
     public string? SavePath { get; init; }
     public bool ReadOnly { get; init; }
+    public AppMode Mode { get; init; } = AppMode.Play;
+    public IReadOnlyList<string>? Without { get; init; }
+    public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
     public ExecutorMode ExecutorMode { get; init; } = ExecutorMode.Single;
+    public int? Threads { get; init; }
+    public bool? Baked { get; init; }
     public GpuAdapterPreference GpuAdapter { get; init; } = GpuAdapterPreference.Software;
     public IGpu? Gpu { get; init; }
     public TextWriter? Log { get; init; }
+    public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
 public sealed record RunResult(
@@ -103,6 +109,353 @@ public static class HeadlessRunner
         string.Equals(kind, IcicleErrorCodes.Gpu, StringComparison.Ordinal)
             ? 4
             : (InputErrorKinds.Contains(kind) ? 2 : 3);
+
+    /// <summary>Merges per-plugin configuration dictionaries with <c>icicle.app.seed</c> (<paramref name="seed"/> wins).</summary>
+    public static Dictionary<string, JsonObject> MergeAppConfigure(
+        IReadOnlyDictionary<string, JsonObject>? configure,
+        uint seed)
+    {
+        var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        if (configure is not null)
+        {
+            foreach (var (key, value) in configure)
+                merged[key] = (JsonObject)value.DeepClone();
+        }
+        if (!merged.TryGetValue("icicle.app", out var appCfg))
+        {
+            appCfg = new JsonObject();
+            merged["icicle.app"] = appCfg;
+        }
+        appCfg["seed"] = seed;
+        return merged;
+    }
+
+    public static JsonObject RunErrorToJson(RunError err)
+    {
+        ArgumentNullException.ThrowIfNull(err);
+        var obj = new JsonObject
+        {
+            ["code"] = err.Code,
+            ["kind"] = err.Kind,
+            ["message"] = err.Message,
+        };
+        if (err.Hint is not null) obj["hint"] = err.Hint;
+        if (err.Path is not null) obj["path"] = err.Path;
+        if (err.Candidates is not null) obj["candidates"] = JsonUtil.StringArray(err.Candidates);
+        return obj;
+    }
+
+    /// <summary>Formats any exception into the standard CLI JSON error envelope and exit code.</summary>
+    public static (int ExitCode, string Json) FormatCliError(Exception ex)
+    {
+        var err = ToRunError(ex);
+        var exitCode = ExitCodeOf(err.Kind);
+        var envelope = new JsonObject
+        {
+            ["ok"] = false,
+            ["exitCode"] = exitCode,
+            ["errors"] = new JsonArray((JsonNode?)RunErrorToJson(err)),
+        };
+        return (exitCode, $"{JsonUtil.ToCompactJson(envelope)}\n");
+    }
+
+    public static JsonObject RunResultToJson(RunResult r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        var shotsArr = new JsonArray();
+        foreach (var s in r.Shots)
+        {
+            var so = (JsonObject)s.RawResult.DeepClone();
+            so["name"] = s.Name;
+            so["path"] = s.Path;
+            if (s.Golden is not null)
+                so["golden"] = s.Golden.ToJson();
+            shotsArr.Add((JsonNode?)so);
+        }
+
+        var expectsArr = new JsonArray();
+        foreach (var e in r.Expects)
+        {
+            var eo = new JsonObject
+            {
+                ["index"] = e.Index,
+                ["ok"] = e.Ok,
+            };
+            if (e.Diff is { Count: > 0 })
+            {
+                var diffArr = new JsonArray();
+                foreach (var d in e.Diff)
+                {
+                    var dObj = new JsonObject
+                    {
+                        ["path"] = d.Path,
+                        ["expected"] = d.Expected?.DeepClone(),
+                    };
+                    if (d.HasActual)
+                        dObj["actual"] = d.Actual?.DeepClone();
+                    diffArr.Add((JsonNode?)dObj);
+                }
+                eo["diff"] = diffArr;
+            }
+            expectsArr.Add((JsonNode?)eo);
+        }
+
+        var errorsArr = new JsonArray();
+        foreach (var err in r.Errors)
+            errorsArr.Add((JsonNode?)RunErrorToJson(err));
+
+        var obj = new JsonObject
+        {
+            ["ok"] = r.Ok,
+            ["exitCode"] = r.ExitCode,
+            ["game"] = r.Game,
+            ["seed"] = r.Seed,
+            ["dt"] = r.Dt,
+            ["frames"] = r.Frames,
+            ["worldHash"] = r.WorldHash,
+            ["uncovered"] = JsonUtil.StringArray(r.Uncovered),
+            ["shots"] = shotsArr,
+            ["expects"] = expectsArr,
+            ["errors"] = errorsArr,
+            ["logCounts"] = new JsonObject
+            {
+                ["debug"] = r.LogCounts.Debug,
+                ["info"] = r.LogCounts.Info,
+                ["warn"] = r.LogCounts.Warn,
+                ["error"] = r.LogCounts.Error,
+            },
+            ["perf"] = r.Perf?.DeepClone(),
+        };
+        if (r.Executor is not null) obj["executor"] = r.Executor;
+        if (r.Threads.HasValue) obj["threads"] = r.Threads.Value;
+        if (r.Hashes is not null)
+        {
+            var hashArr = new JsonArray();
+            foreach (var h in r.Hashes)
+                hashArr.Add((JsonNode?)new JsonObject { ["frame"] = h.Frame, ["hash"] = h.Hash });
+            obj["hashes"] = hashArr;
+        }
+        if (r.Inputs is not null)
+            obj["inputs"] = RunInputsToJson(r.Inputs);
+        return obj;
+    }
+
+    public static RunResult RunResultFromJson(
+        JsonObject obj,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        Func<NativeHost, IHost>? wrapHost = null)
+    {
+        ArgumentNullException.ThrowIfNull(obj);
+        var ok = JsonNodeRead.TryGetBool(obj["ok"], out var okVal) && okVal;
+        var exitCode = ReadInt(obj["exitCode"]) ?? (ok ? 0 : 1);
+        var game = JsonNodeRead.TryGetString(obj["game"], out var g) ? g : string.Empty;
+        var seed = (uint)(ReadInt64(obj["seed"]) ?? 0L);
+        var dt = ReadDouble(obj["dt"]) ?? (1.0 / 60.0);
+        var frames = ReadInt(obj["frames"]) ?? 0;
+        var worldHash = JsonNodeRead.TryGetString(obj["worldHash"], out var wh) ? wh : null;
+        var executor = JsonNodeRead.TryGetString(obj["executor"], out var ex) ? ex : null;
+        var threads = ReadInt(obj["threads"]);
+
+        List<FrameHash>? hashes = null;
+        if (obj["hashes"] is JsonArray hashArr)
+        {
+            hashes = new List<FrameHash>(hashArr.Count);
+            foreach (var item in hashArr)
+            {
+                if (item is JsonObject ho &&
+                    ReadInt(ho["frame"]) is { } hf &&
+                    JsonNodeRead.TryGetString(ho["hash"], out var hh))
+                {
+                    hashes.Add(new FrameHash(hf, hh));
+                }
+            }
+        }
+
+        RunOptions? inputs = null;
+        if (obj["inputs"] is JsonObject inObj)
+            inputs = RunInputsFromJson(inObj, seed, dt, extraPlugins, wrapHost);
+
+        return new RunResult(
+            Ok: ok,
+            ExitCode: exitCode,
+            Game: game,
+            Seed: seed,
+            Dt: dt,
+            Frames: frames,
+            WorldHash: worldHash,
+            Uncovered: [],
+            Shots: [],
+            Expects: [],
+            Errors: [],
+            LogCounts: new LogCounts(0, 0, 0, 0),
+            Perf: obj["perf"]?.DeepClone(),
+            Executor: executor,
+            Threads: threads,
+            Hashes: hashes,
+            Inputs: inputs);
+    }
+
+    /// <summary>Loads two JSON Run Results written by <c>--hash-every</c> and compares them.</summary>
+    public static async Task<RunDivergence> DiffRunFilesAsync(
+        string pathA,
+        string pathB,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        Func<NativeHost, IHost>? wrapHost = null,
+        CancellationToken cancellationToken = default)
+    {
+        var a = await ReadRunResultFileAsync(pathA, extraPlugins, wrapHost, cancellationToken).ConfigureAwait(false);
+        var b = await ReadRunResultFileAsync(pathB, extraPlugins, wrapHost, cancellationToken).ConfigureAwait(false);
+        return await DiffRunsAsync(a, b, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<RunResult> ReadRunResultFileAsync(
+        string path,
+        IReadOnlyList<PluginRef>? extraPlugins,
+        Func<NativeHost, IHost>? wrapHost,
+        CancellationToken ct)
+    {
+        string text;
+        try
+        {
+            text = await File.ReadAllTextAsync(path, Encoding.UTF8, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot read the Run Result \"{path}\": {ex.Message}",
+                innerException: ex);
+        }
+
+        JsonObject? parsed;
+        try
+        {
+            parsed = JsonNode.Parse(text) as JsonObject;
+        }
+        catch (Exception ex)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"The Run Result \"{path}\" is not valid JSON: {ex.Message}",
+                innerException: ex);
+        }
+
+        if (parsed is null)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"The Run Result \"{path}\" must be a JSON object.");
+
+        return RunResultFromJson(parsed, extraPlugins, wrapHost);
+    }
+
+    private static JsonObject RunInputsToJson(RunOptions o)
+    {
+        var obj = new JsonObject
+        {
+            ["mode"] = o.Mode == AppMode.Edit ? "edit" : "play",
+            ["seed"] = o.Seed,
+            ["dt"] = o.Dt,
+            ["executor"] = o.ExecutorMode switch
+            {
+                ExecutorMode.Auto => "auto",
+                ExecutorMode.Parallel => "parallel",
+                _ => "single",
+            },
+            ["gpu"] = o.GpuAdapter == GpuAdapterPreference.Hardware ? "hardware" : "software",
+        };
+        if (o.GamePath is not null) obj["game"] = o.GamePath;
+        if (o.ScenePath is not null) obj["scene"] = o.ScenePath;
+        if (o.AssetsDir is not null) obj["assets"] = o.AssetsDir;
+        if (o.Root is not null) obj["root"] = o.Root;
+        if (o.ScriptPath is not null) obj["script"] = o.ScriptPath;
+        if (o.Frames.HasValue) obj["frames"] = o.Frames.Value;
+        if (o.Threads.HasValue) obj["workers"] = o.Threads.Value;
+        if (o.Baked.HasValue) obj["baked"] = o.Baked.Value;
+        if (o.ReadOnly) obj["readOnly"] = true;
+        if (o.Without is { Count: > 0 }) obj["without"] = JsonUtil.StringArray(o.Without);
+        if (o.Configure is { Count: > 0 })
+        {
+            var cfg = new JsonObject();
+            foreach (var (k, v) in o.Configure)
+                cfg[k] = v.DeepClone();
+            obj["configure"] = cfg;
+        }
+        return obj;
+    }
+
+    private static RunOptions RunInputsFromJson(
+        JsonObject o,
+        uint fallbackSeed,
+        double fallbackDt,
+        IReadOnlyList<PluginRef>? extraPlugins,
+        Func<NativeHost, IHost>? wrapHost)
+    {
+        List<string>? without = null;
+        if (o["without"] is JsonArray wArr)
+        {
+            without = new List<string>(wArr.Count);
+            foreach (var item in wArr)
+            {
+                if (JsonNodeRead.TryGetString(item, out var s))
+                    without.Add(s);
+            }
+        }
+
+        Dictionary<string, JsonObject>? configure = null;
+        if (o["configure"] is JsonObject cObj)
+        {
+            configure = new Dictionary<string, JsonObject>(cObj.Count, StringComparer.Ordinal);
+            foreach (var (k, v) in cObj)
+            {
+                if (v is JsonObject vo)
+                    configure[k] = (JsonObject)vo.DeepClone();
+            }
+        }
+
+        var mode = JsonNodeRead.TryGetString(o["mode"], out var ms) && string.Equals(ms, "edit", StringComparison.Ordinal)
+            ? AppMode.Edit
+            : AppMode.Play;
+        var exec = JsonNodeRead.TryGetString(o["executor"], out var es)
+            ? es switch
+            {
+                "auto" => ExecutorMode.Auto,
+                "parallel" => ExecutorMode.Parallel,
+                _ => ExecutorMode.Single,
+            }
+            : ExecutorMode.Single;
+        var gpu = JsonNodeRead.TryGetString(o["gpu"], out var gs) && string.Equals(gs, "hardware", StringComparison.Ordinal)
+            ? GpuAdapterPreference.Hardware
+            : GpuAdapterPreference.Software;
+
+        return new RunOptions
+        {
+            GamePath = JsonNodeRead.TryGetString(o["game"], out var gp) ? gp : null,
+            ScenePath = JsonNodeRead.TryGetString(o["scene"], out var sp) ? sp : null,
+            AssetsDir = JsonNodeRead.TryGetString(o["assets"], out var ap) ? ap : null,
+            Root = JsonNodeRead.TryGetString(o["root"], out var rp) ? rp : null,
+            ScriptPath = JsonNodeRead.TryGetString(o["script"], out var scp) ? scp : null,
+            Frames = ReadInt(o["frames"]),
+            Seed = (uint)(ReadInt64(o["seed"]) ?? fallbackSeed),
+            Dt = ReadDouble(o["dt"]) ?? fallbackDt,
+            Mode = mode,
+            Without = without,
+            Configure = configure,
+            ExecutorMode = exec,
+            Threads = ReadInt(o["workers"]) ?? ReadInt(o["threads"]),
+            Baked = JsonNodeRead.TryGetBool(o["baked"], out var bk) ? bk : null,
+            ReadOnly = JsonNodeRead.TryGetBool(o["readOnly"], out var ro) && ro,
+            GpuAdapter = gpu,
+            ExtraPlugins = extraPlugins,
+            WrapHost = wrapHost,
+        };
+    }
+
+    private static int? ReadInt(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<int>(out var v) ? v : null;
+
+    private static long? ReadInt64(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<long>(out var v) ? v : null;
+
+    private static double? ReadDouble(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<double>(out var v) ? v : null;
 
     public static RunError ToRunError(Exception ex)
     {
@@ -200,7 +553,10 @@ public static class HeadlessRunner
             {
                 var req = shotReqs[i];
                 var name = string.IsNullOrEmpty(req.Name) ? $"frame-{req.Frame}" : req.Name;
-                var relPath = $"{options.OutDir.TrimEnd('/', '\\').Replace('\\', '/')}/{name}.png";
+                var rawShotPath = Path.Combine(options.OutDir, $"{name}.png");
+                var relPath = Path.IsPathRooted(options.OutDir)
+                    ? Path.GetRelativePath(ioRoot, Path.GetFullPath(rawShotPath)).Replace('\\', '/')
+                    : $"{options.OutDir.TrimEnd('/', '\\').Replace('\\', '/')}/{name}.png";
                 combinedSteps.Add(new RunScriptStep(
                     req.Frame,
                     "render.screenshot",
@@ -456,7 +812,11 @@ public static class HeadlessRunner
         o with
         {
             GamePath = o.GamePath is null ? null : Path.GetFullPath(o.GamePath),
-            ScenePath = o.ScenePath is null ? null : Path.GetFullPath(o.ScenePath),
+            ScenePath = o.ScenePath is null
+                ? null
+                : (!string.IsNullOrEmpty(o.GamePath) && Directory.Exists(o.GamePath)
+                    ? Path.GetFullPath(o.ScenePath, Path.GetFullPath(o.GamePath))
+                    : Path.GetFullPath(o.ScenePath)),
             AssetsDir = o.AssetsDir is null ? null : Path.GetFullPath(o.AssetsDir),
             Root = o.Root is null ? null : Path.GetFullPath(o.Root),
             ScriptPath = o.ScriptPath is null ? null : Path.GetFullPath(o.ScriptPath),
@@ -501,9 +861,17 @@ public static class HeadlessRunner
 
             if (!string.IsNullOrEmpty(options.GamePath))
             {
-                var project = await GameLoader.OpenProjectAsync(options.GamePath, baked: options.AssetsDir is null, ct).ConfigureAwait(false);
+                var useBaked = options.Baked ?? (options.AssetsDir is null);
+                var project = await GameLoader.OpenProjectAsync(options.GamePath, baked: useBaked, ct).ConfigureAwait(false);
                 if (project is not null)
                 {
+                    if (options.Baked == true && !project.Baked)
+                    {
+                        throw new IcicleError(
+                            IcicleErrorCodes.InvalidInput,
+                            $"Project \"{project.Root}\" has no baked assets (missing baked/manifest.json).",
+                            hint: "Run `icicle bake` first or omit --baked.");
+                    }
                     root = options.Root ?? project.Root;
                     baked = project.Baked;
                     mounts ??= baked
@@ -528,14 +896,22 @@ public static class HeadlessRunner
                 else
                 {
                     var fullFile = Path.GetFullPath(options.GamePath);
-                    if (!File.Exists(fullFile))
+                    root = options.Root ?? Path.GetDirectoryName(fullFile) ?? root;
+                    if (options.GamePlugin is not null)
                     {
-                        throw new IcicleError(
-                            IcicleErrorCodes.InvalidInput,
-                            $"Cannot load the Game \"{options.GamePath}\": path does not exist.");
+                        plugin = options.GamePlugin;
                     }
-                    rev = GameLoader.LoadFromSource(fullFile, fullFile);
-                    plugin = rev.Plugin;
+                    else
+                    {
+                        if (!File.Exists(fullFile))
+                        {
+                            throw new IcicleError(
+                                IcicleErrorCodes.InvalidInput,
+                                $"Cannot load the Game \"{options.GamePath}\": path does not exist.");
+                        }
+                        rev = GameLoader.LoadFromSource(fullFile, fullFile);
+                        plugin = rev.Plugin;
+                    }
                 }
             }
             else if (options.GamePlugin is not null)
@@ -569,14 +945,18 @@ public static class HeadlessRunner
             if (options.ExtraPlugins is { Count: > 0 } extras)
                 plugins.AddRange(extras);
 
+            if (options.Threads is <= 0)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
+
+            IHost appHostInstance = options.WrapHost?.Invoke(host) ?? host;
             app = App.Create(new AppOptions(
                 plugins,
-                Host: host,
+                Host: appHostInstance,
                 ExecutorMode: options.ExecutorMode,
-                Configure: new Dictionary<string, JsonObject>(StringComparer.Ordinal)
-                {
-                    ["icicle.app"] = new JsonObject { ["seed"] = options.Seed },
-                }));
+                Workers: options.Threads,
+                Without: options.Without,
+                Configure: MergeAppConfigure(options.Configure, options.Seed),
+                Mode: options.Mode));
             await app.StartAsync(ct).ConfigureAwait(false);
 
             if (options.SceneDocument is not null)

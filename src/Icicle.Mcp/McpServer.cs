@@ -27,7 +27,6 @@ public sealed record McpAppInputs
     public IGpu? Gpu { get; init; }
 
     internal AppLaunchInputs ToLaunchInputs(string? gamePath) =>
-        // shortcut: AppLaunchInputs does not yet expose Without, Configure, or Workers; forward once added.
         new()
         {
             GamePath = gamePath,
@@ -35,7 +34,10 @@ public sealed record McpAppInputs
             ScenePath = ScenePath,
             AssetsDir = AssetsDir,
             Mode = Mode ?? AppMode.Play,
+            Without = Without,
+            Configure = Configure,
             ExecutorMode = ExecutorMode ?? (CustomExecutor is null && Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            Threads = Threads,
             Seed = Seed ?? 0,
             GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = Gpu,
@@ -672,7 +674,14 @@ public sealed partial class McpServer
 
         var scene = OptionalString(args["scene"]) ?? app.ScenePath;
 
-        // shortcut: RunOptions does not yet expose Mode, Without, Configure, or Workers; forward once added.
+        var mode = app.Mode ?? AppMode.Play;
+        if (args.TryGetPropertyValue("mode", out var modeNode) && modeNode is not null)
+        {
+            if (!TryGetString(modeNode, out var modeStr) || modeStr is not ("edit" or "play"))
+                throw IcicleError.InvalidParams("mode", "must be \"edit\" or \"play\"");
+            mode = modeStr == "edit" ? AppMode.Edit : AppMode.Play;
+        }
+
         var runOptions = new RunOptions
         {
             GamePath = _options.Project,
@@ -685,7 +694,11 @@ public sealed partial class McpServer
             Seed = seed,
             Dt = dt,
             ReadOnly = _options.ReadOnly,
+            Mode = mode,
+            Without = app.Without,
+            Configure = app.Configure,
             ExecutorMode = app.ExecutorMode ?? (app.CustomExecutor is null && app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
+            Threads = app.Threads,
             GpuAdapter = app.GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = app.Gpu,
         };
@@ -706,88 +719,10 @@ public sealed partial class McpServer
             }
         }
 
-        var json = RunResultToJson(result);
+        var json = HeadlessRunner.RunResultToJson(result);
         var toolResult = TextJsonResult(json);
         toolResult["structuredContent"] = json;
         return toolResult;
-    }
-
-    private static JsonObject RunResultToJson(RunResult r)
-    {
-        var shotsArr = new JsonArray();
-        foreach (var s in r.Shots)
-        {
-            var so = (JsonObject)s.RawResult.DeepClone();
-            so["name"] = s.Name;
-            so["path"] = s.Path;
-            if (s.Golden is not null)
-                so["golden"] = s.Golden.ToJson();
-            shotsArr.Add((JsonNode?)so);
-        }
-
-        var expectsArr = new JsonArray();
-        foreach (var e in r.Expects)
-        {
-            var eo = new JsonObject
-            {
-                ["index"] = e.Index,
-                ["ok"] = e.Ok,
-            };
-            if (e.Diff is { Count: > 0 })
-            {
-                var diffArr = new JsonArray();
-                foreach (var d in e.Diff)
-                {
-                    var dObj = new JsonObject
-                    {
-                        ["path"] = d.Path,
-                        ["expected"] = d.Expected?.DeepClone(),
-                    };
-                    if (d.HasActual)
-                        dObj["actual"] = d.Actual?.DeepClone();
-                    diffArr.Add((JsonNode?)dObj);
-                }
-                eo["diff"] = diffArr;
-            }
-            expectsArr.Add((JsonNode?)eo);
-        }
-
-        var errorsArr = new JsonArray();
-        foreach (var err in r.Errors)
-            errorsArr.Add((JsonNode?)RunErrorToJson(err));
-
-        var obj = new JsonObject
-        {
-            ["ok"] = r.Ok,
-            ["exitCode"] = r.ExitCode,
-            ["game"] = r.Game,
-            ["seed"] = r.Seed,
-            ["dt"] = r.Dt,
-            ["frames"] = r.Frames,
-            ["worldHash"] = r.WorldHash,
-            ["uncovered"] = JsonUtil.StringArray(r.Uncovered),
-            ["shots"] = shotsArr,
-            ["expects"] = expectsArr,
-            ["errors"] = errorsArr,
-            ["logCounts"] = new JsonObject
-            {
-                ["debug"] = r.LogCounts.Debug,
-                ["info"] = r.LogCounts.Info,
-                ["warn"] = r.LogCounts.Warn,
-                ["error"] = r.LogCounts.Error,
-            },
-            ["perf"] = r.Perf?.DeepClone(),
-        };
-        if (r.Executor is not null) obj["executor"] = r.Executor;
-        if (r.Threads.HasValue) obj["threads"] = r.Threads.Value;
-        if (r.Hashes is not null)
-        {
-            var hashArr = new JsonArray();
-            foreach (var h in r.Hashes)
-                hashArr.Add((JsonNode?)new JsonObject { ["frame"] = h.Frame, ["hash"] = h.Hash });
-            obj["hashes"] = hashArr;
-        }
-        return obj;
     }
 
     private async Task<JsonObject> HandleDiscoverAsync(JsonObject args, CancellationToken ct)
@@ -918,7 +853,7 @@ public sealed partial class McpServer
         }
         catch (Exception ex)
         {
-            var errResult = TextJsonResult(RunErrorToJson(HeadlessRunner.ToRunError(ex)));
+            var errResult = TextJsonResult(HeadlessRunner.RunErrorToJson(HeadlessRunner.ToRunError(ex)));
             errResult["isError"] = true;
             return errResult;
         }
@@ -936,20 +871,6 @@ public sealed partial class McpServer
                 },
             },
         };
-
-    private static JsonObject RunErrorToJson(RunError err)
-    {
-        var obj = new JsonObject
-        {
-            ["code"] = err.Code,
-            ["kind"] = err.Kind,
-            ["message"] = err.Message,
-        };
-        if (err.Hint is not null) obj["hint"] = err.Hint;
-        if (err.Path is not null) obj["path"] = err.Path;
-        if (err.Candidates is not null) obj["candidates"] = JsonUtil.StringArray(err.Candidates);
-        return obj;
-    }
 
     private static JsonObject ResultEnvelope(JsonNode? idNode, JsonNode? result) =>
         new()

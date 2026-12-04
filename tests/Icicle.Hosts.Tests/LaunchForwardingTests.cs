@@ -1,0 +1,234 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Host.Native;
+
+namespace Icicle.Hosts.Tests;
+
+public sealed class LaunchForwardingTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public LaunchForwardingTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-launch-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempRoot))
+            Directory.Delete(_tempRoot, recursive: true);
+    }
+
+    [Fact]
+    public async Task NativeAppHostForwardsWithoutConfigureThreadsAndWrapHost()
+    {
+        var optionalBuilt = false;
+        double configuredSpeed = -1;
+        IHost? seenHost = null;
+
+        var optional = new PluginDefinition("game.optional", build: (_, _) => optionalBuilt = true);
+        var main = new PluginDefinition(
+            "game.main",
+            defaults: new JsonObject { ["speed"] = 1.0 },
+            build: (_, cfg) => configuredSpeed = cfg["speed"]!.GetValue<double>(),
+            start: (ctx, _, _) =>
+            {
+                seenHost = ctx.Host;
+                return ValueTask.CompletedTask;
+            });
+        var group = new PluginGroup("game.bundle", [optional, main]);
+        var rootPlugin = new PluginDefinition("game.root", requires: [group]);
+
+        var wrappedCount = 0;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            WatchCode = false,
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = rootPlugin,
+                Without = ["game.optional"],
+                Configure = new Dictionary<string, JsonObject>
+                {
+                    ["game.main"] = new JsonObject { ["speed"] = 4.5 },
+                    ["icicle.app"] = new JsonObject { ["fixedStep"] = 0.02, ["seed"] = 999 },
+                },
+                Seed = 77u,
+                ExecutorMode = ExecutorMode.Parallel,
+                Threads = 3,
+                WrapHost = native =>
+                {
+                    wrappedCount++;
+                    return new TaggedHost(native);
+                },
+            },
+        });
+
+        var app = host.TryGetApp("main")!;
+        Assert.False(optionalBuilt);
+        Assert.Equal(4.5, configuredSpeed);
+        Assert.Equal(3, app.Threads);
+        Assert.Equal("parallel", app.ExecutorKind);
+        Assert.Equal(77u, Convert.ToUInt32(app.World.GetResource(CoreResources.Rng)!["state"]));
+        Assert.Equal(0.02f, Convert.ToSingle(app.World.GetResource(CoreResources.FixedTime)!["step"]), 3);
+        Assert.IsType<TaggedHost>(seenHost);
+        Assert.Equal(1, wrappedCount);
+    }
+
+    [Fact]
+    public async Task HeadlessRunnerForwardsModeWithoutConfigureThreadsAndRejectsBadThreads()
+    {
+        var ticks = 0;
+        var optionalBuilt = false;
+        var speed = 0;
+        var optional = new PluginDefinition("game.opt", build: (_, _) => optionalBuilt = true);
+        var tick = SystemDefinition.Define("game.tick", _ => ticks++);
+        var game = new PluginDefinition(
+            "game.sim",
+            defaults: new JsonObject { ["speed"] = 1 },
+            build: (b, cfg) =>
+            {
+                speed = cfg["speed"]!.GetValue<int>();
+                b.AddSystems(CoreSchedules.Update, [tick]);
+            });
+
+        var editRes = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = game,
+            ExtraPlugins = [optional],
+            Mode = AppMode.Edit,
+            Without = ["game.opt"],
+            Configure = new Dictionary<string, JsonObject>
+            {
+                ["game.sim"] = new JsonObject { ["speed"] = 9 },
+            },
+            ExecutorMode = ExecutorMode.Parallel,
+            Threads = 2,
+            Frames = 4,
+        });
+
+        Assert.True(editRes.Ok);
+        Assert.Equal(0, editRes.ExitCode);
+        Assert.Equal(0, ticks);
+        Assert.False(optionalBuilt);
+        Assert.Equal(9, speed);
+        Assert.Equal(2, editRes.Threads);
+
+        var playRes = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = game,
+            Mode = AppMode.Play,
+            Frames = 3,
+        });
+        Assert.True(playRes.Ok);
+        Assert.Equal(3, ticks);
+
+        var badThreads = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = game,
+            Threads = 0,
+        });
+        Assert.False(badThreads.Ok);
+        Assert.Equal(2, badThreads.ExitCode);
+    }
+
+    [Fact]
+    public async Task RunResultJsonRoundTripsAndDiffsFiles()
+    {
+        var gamePath = Path.Combine(_tempRoot, "CounterGame.cs");
+        await File.WriteAllTextAsync(gamePath, """
+            using System.Collections.Generic;
+            using Icicle.Core;
+
+            public static class CounterGame
+            {
+                public static IPlugin CreatePlugin()
+                {
+                    var score = ResourceDefinition.Define("game.Score", ComponentSchema.Create(("v", FieldSchema.U32)));
+                    var step = SystemDefinition.Define(
+                        "game.step",
+                        ctx =>
+                        {
+                            var rng = (uint)ctx.World.GetResource(CoreResources.Rng)!["state"]!;
+                            var cur = ctx.World.GetResource(score) is { } r ? (uint)r["v"]! : 0u;
+                            ctx.World.InsertResource(score, ("v", cur + rng + 1u));
+                        },
+                        paramsMap: new Dictionary<string, SystemParam> { ["world"] = SystemParam.World() });
+                    return new PluginDefinition(
+                        "game.counter",
+                        register: [score],
+                        build: (app, _) => app.AddSystems(CoreSchedules.Update, [step]));
+                }
+            }
+            """);
+
+        var runA = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePath = gamePath,
+            Seed = 1u,
+            Frames = 4,
+            HashEvery = 2,
+        });
+        var runB = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePath = gamePath,
+            Seed = 2u,
+            Frames = 4,
+            HashEvery = 2,
+        });
+
+        Assert.True(runA.Ok);
+        Assert.True(runB.Ok);
+
+        var fileA = Path.Combine(_tempRoot, "a.json");
+        var fileB = Path.Combine(_tempRoot, "b.json");
+        await File.WriteAllTextAsync(fileA, JsonUtil.ToCompactJson(HeadlessRunner.RunResultToJson(runA)));
+        await File.WriteAllTextAsync(fileB, JsonUtil.ToCompactJson(HeadlessRunner.RunResultToJson(runB)));
+
+        var same = await HeadlessRunner.DiffRunFilesAsync(fileA, fileA);
+        Assert.Null(same.Frame);
+
+        var diff = await HeadlessRunner.DiffRunFilesAsync(fileA, fileB);
+        Assert.Equal(0, diff.Frame);
+        Assert.NotNull(diff.Differences);
+        Assert.NotEmpty(diff.Differences);
+    }
+
+    [Fact]
+    public void RoslynGameLoaderResolvesEngineAssembliesFromOutputDirectory()
+    {
+        var file = Path.Combine(_tempRoot, "MultiRefGame.cs");
+        File.WriteAllText(file, """
+            using Icicle.Audio;
+            using Icicle.Core;
+            using Icicle.Gpu;
+            using Icicle.Render.Extract;
+
+            public static class MultiRefGame
+            {
+                public static IPlugin CreatePlugin()
+                {
+                    _ = typeof(AudioPlugin);
+                    _ = typeof(GpuTextureFormat);
+                    _ = typeof(RenderPlugin);
+                    return new PluginDefinition("game.multiref");
+                }
+            }
+            """);
+
+        using var rev = GameLoader.LoadFromSource(file, file);
+        Assert.Equal("game.multiref", rev.Plugin.Name);
+    }
+
+    private sealed class TaggedHost(NativeHost inner) : IHost
+    {
+        public string? Name => inner.Name;
+        public bool SharedMemory => inner.SharedMemory;
+        public bool Threads => inner.Threads;
+        public bool CanBlock => inner.CanBlock;
+        public int CoreBudget => inner.CoreBudget;
+        public double? Now() => inner.Now();
+        public IHostFiles? Files => inner.Files;
+    }
+}
