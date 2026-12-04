@@ -1,0 +1,640 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Audio.Tests;
+
+public sealed class AudioRuntimeAndProtocolTests
+{
+    private sealed class FakeAudioBackend : IHostAudio
+    {
+        private AudioBackendState _state;
+
+        public FakeAudioBackend(AudioBackendState initialState = AudioBackendState.Running, int sampleRate = 48_000)
+        {
+            _state = initialState;
+            SampleRate = sampleRate;
+        }
+
+        public Dictionary<int, (int ByteLength, AudioFormat Format)> Clips { get; } = [];
+        public List<int> LoadClipCalls { get; } = [];
+        public List<int> UnloadClipCalls { get; } = [];
+        public List<(int VoiceId, AudioVoiceParams Params)> Played { get; } = [];
+        public List<(int VoiceId, AudioVoiceUpdate Update)> Updated { get; } = [];
+        public List<int> Stopped { get; } = [];
+        public List<AudioListenerPose> Listeners { get; } = [];
+        public bool IsDisposed { get; private set; }
+        public int ResumeCalls { get; private set; }
+
+        public string Backend => "fake";
+        public AudioBackendState State => _state;
+        public int SampleRate { get; }
+
+        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
+        {
+            Clips[clipId] = (bytes.Length, format);
+            LoadClipCalls.Add(clipId);
+        }
+
+        public void UnloadClip(int clipId)
+        {
+            Clips.Remove(clipId);
+            UnloadClipCalls.Add(clipId);
+        }
+
+        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) => Played.Add((voiceId, parameters));
+        public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) => Updated.Add((voiceId, update));
+        public void StopVoice(int voiceId) => Stopped.Add(voiceId);
+        public void SetListener(in AudioListenerPose pose) => Listeners.Add(pose);
+
+        public void Resume()
+        {
+            ResumeCalls++;
+            if (_state == AudioBackendState.Suspended)
+                _state = AudioBackendState.Running;
+        }
+
+        public void Dispose() => IsDisposed = true;
+    }
+
+    [Fact]
+    public async Task AudioSourceAdvancesDeterministicallyEmitsFinishedSyncsSpatialAndMatchesHeadlessWorldHash()
+    {
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 24_000); // 0.5 s clip
+
+        async Task<string> RunOnce(IHostAudio? hostAudio)
+        {
+            var finishedEntities = new List<Entity>();
+            var captureSystem = SystemDefinition.Define(
+                "test.captureFinished",
+                on: CoreSchedules.PostUpdate,
+                after: [AudioPlugin.AudioSetId],
+                paramsMap: new() { ["msgs"] = SystemParam.ReadMessages(AudioMessages.AudioFinished) },
+                run: ctx =>
+                {
+                    foreach (var m in ctx.MessagesReader("msgs").Read())
+                        finishedEntities.Add((Entity)m["entity"]!);
+                });
+
+            var filesPlugin = new PluginDefinition(
+                "test.audioFiles",
+                register:
+                [
+                    new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["sfx/ping.wav"] = wav }),
+                    captureSystem,
+                ]);
+
+            await using var app = App.Create(new AppOptions(
+                Plugins: [InspectionPlugin.Instance, filesPlugin, AudioPlugin.Instance],
+                Host: hostAudio is null ? NoHost.Instance : new MultithreadedHost("test", coreBudget: 1, audio: hostAudio)));
+            await app.StartAsync();
+
+            var clip = app.Assets.Load("icicle.audio:sfx/ping.wav");
+
+            var listener = app.World.Spawn(
+                AudioComponents.AudioListener.Init(("gain", 0.8f), ("active", "active"), ("priority", 1)),
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 1f, 2f, 3f }),
+                    ("rotation", new[] { 0f, 0f, 0f, 1f }),
+                    ("scale", new[] { 1f, 1f, 1f })));
+            _ = listener;
+
+            var emitter = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 4f, 2f, 3f }),
+                    ("rotation", new[] { 0f, 0f, 0f, 1f }),
+                    ("scale", new[] { 1f, 1f, 1f })),
+                AudioComponents.AudioSource.Init(
+                    ("clip", clip),
+                    ("bus", "sfx"),
+                    ("state", "stopped"),
+                    ("time", 0f),
+                    ("gain", 0.5f),
+                    ("pitch", 1f),
+                    ("flags", (uint)(AudioSourceFlags.Autoplay | AudioSourceFlags.Spatial)),
+                    ("refDistance", 1f),
+                    ("maxDistance", 20f),
+                    ("rolloff", 1f)));
+
+            await app.Assets.SettledAsync();
+            app.Step(0.25);
+
+            var mid = AudioSourceData.FromRecord(app.World.Get(emitter, AudioComponents.AudioSource)!);
+            Assert.Equal("playing", mid.State);
+            Assert.Equal(0.25f, mid.Time, 4);
+
+            // Step past 0.5 s duration: stops and emits AudioFinished.
+            app.Step(0.3);
+            var end = AudioSourceData.FromRecord(app.World.Get(emitter, AudioComponents.AudioSource)!);
+            Assert.Equal("stopped", end.State);
+            Assert.Equal(0f, end.Time);
+            Assert.Equal([emitter], finishedEntities);
+
+            return WorldHasher.Compute(app.World, h => app.Assets.GetInfo(h)?.Ref ?? string.Empty).Hash;
+        }
+
+        var fake = new FakeAudioBackend();
+        var headlessHash = await RunOnce(null);
+        var liveHash = await RunOnce(fake);
+
+        Assert.Equal(headlessHash, liveHash);
+        Assert.Single(fake.Clips);
+        Assert.Single(fake.Played);
+        Assert.True(fake.Played[0].Params.Spatial);
+        Assert.Equal((4f, 2f, 3f), fake.Played[0].Params.Position);
+        // Voice gain carries source * bus only (listener.gain is applied once by IHostAudio.SetListener).
+        Assert.Equal(0.5f, fake.Played[0].Params.Gain, 5);
+        Assert.Equal((1f, 2f, 3f), fake.Listeners[^1].Position);
+        Assert.Equal(0.8f, fake.Listeners[^1].Gain, 5);
+        Assert.Single(fake.Stopped);
+        Assert.True(fake.IsDisposed);
+    }
+
+    [Fact]
+    public async Task InspectionMethodsInspectStatusAdjustBusesPlayAndStopVoices()
+    {
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 48_000);
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins:
+            [
+                InspectionPlugin.Instance,
+                new PluginDefinition("test.audioFiles", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["bgm/theme.wav"] = wav })]),
+                AudioPlugin.Instance,
+            ],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+
+        var bus = (await client.CallAsync("audio.set_bus", new JsonObject
+        {
+            ["bus"] = "music",
+            ["gain"] = 0.5,
+            ["muted"] = false,
+        }))!.AsObject();
+        Assert.Equal("music", bus["bus"]!.GetValue<string>());
+        Assert.Equal(0.5, bus["gain"]!.GetValue<double>(), 5);
+        Assert.False(bus["muted"]!.GetValue<bool>());
+        Assert.Equal(0.5, bus["effectiveGain"]!.GetValue<double>(), 5);
+        Assert.Equal(0.5f, AudioMixerData.FromRecord(app.World.GetResource(AudioResources.AudioMixer)).Music, 5);
+
+        var play = (await client.CallAsync("audio.play", new JsonObject
+        {
+            ["clip"] = "bgm/theme.wav",
+            ["bus"] = "music",
+            ["loop"] = true,
+        }))!.AsObject();
+        Assert.Equal("playing", play["state"]!.GetValue<string>());
+        Assert.Null(play["entity"]);
+        await app.Assets.SettledAsync();
+        app.Step(0.1);
+
+        var status = (await client.CallAsync("audio.status"))!.AsObject();
+        Assert.Equal("fake", status["backend"]!.GetValue<string>());
+        Assert.Equal("running", status["state"]!.GetValue<string>());
+        Assert.Equal(48_000, status["sampleRate"]!.GetValue<int>());
+        Assert.Equal(1, status["loadedClips"]!.GetValue<int>());
+        var active = status["activeVoices"]!.AsArray();
+        Assert.Single(active);
+        Assert.Equal("music", active[0]!["bus"]!.GetValue<string>());
+        Assert.True(active[0]!["loop"]!.GetValue<bool>());
+
+        var stop = (await client.CallAsync("audio.stop", new JsonObject { ["bus"] = "music" }))!.AsObject();
+        Assert.Equal(1, stop["stopped"]!.GetValue<int>());
+        var afterStatus = (await client.CallAsync("audio.status"))!.AsObject();
+        Assert.Empty(afterStatus["activeVoices"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task DeterministicListenerSelectionAndStopEntityZeroSparesTransientVoices()
+    {
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 48_000);
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins:
+            [
+                InspectionPlugin.Instance,
+                new PluginDefinition("test.audioFiles", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["sfx/hit.wav"] = wav })]),
+                AudioPlugin.Instance,
+            ],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+
+        var clip = app.Assets.Load("icicle.audio:sfx/hit.wav");
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+
+        // Spawn Entity 0 with an AudioSource so entity === 0 is a real Entity.
+        var entityZero = app.World.Spawn(
+            AudioComponents.AudioSource.Init(
+                ("clip", clip),
+                ("bus", "sfx"),
+                ("state", "playing"),
+                ("time", 0f),
+                ("gain", 1f),
+                ("pitch", 1f),
+                ("flags", (uint)AudioSourceFlags.Loop),
+                ("refDistance", 1f),
+                ("maxDistance", 50f),
+                ("rolloff", 1f)));
+        Assert.Equal(0UL, entityZero.Raw);
+
+        // Two equal-priority listeners and an inactive higher-priority listener: lowest Entity id wins ties.
+        var lLow = app.World.Spawn(
+            AudioComponents.AudioListener.Init(("gain", 0.6f), ("active", "active"), ("priority", 5)),
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+        var lTie = app.World.Spawn(
+            AudioComponents.AudioListener.Init(("gain", 0.3f), ("active", "active"), ("priority", 5)),
+            CoreComponents.Transform.Init(("translation", new[] { 20f, 0f, 0f })));
+        var lInactive = app.World.Spawn(
+            AudioComponents.AudioListener.Init(("gain", 0.9f), ("active", "inactive"), ("priority", 99)),
+            CoreComponents.Transform.Init(("translation", new[] { 30f, 0f, 0f })));
+        _ = (lTie, lInactive);
+
+        await app.Assets.SettledAsync();
+        await client.CallAsync("audio.play", new JsonObject
+        {
+            ["clip"] = "sfx/hit.wav",
+            ["bus"] = "sfx",
+            ["gain"] = 0.7,
+            ["loop"] = true,
+        });
+        fake.Listeners.Clear();
+
+        app.Step(0.1);
+        Assert.Single(fake.Listeners);
+        Assert.Equal((10f, 0f, 0f), fake.Listeners[0].Position);
+        Assert.Equal(0.6f, fake.Listeners[0].Gain, 5);
+        var status = (await client.CallAsync("audio.status"))!.AsObject();
+        Assert.Equal(lLow.Raw, status["listener"]!["entity"]!.GetValue<ulong>());
+
+        // Transient voice gain stays consistent across playVoice (Step 1) and updateVoice (Step 2).
+        app.Step(0.1);
+        Assert.Equal(0.7f, fake.Played[^1].Params.Gain, 5);
+        Assert.Equal(0.7f, fake.Updated[^1].Update.Gain, 5);
+
+        // Stopping entity 0 stops ONLY entity 0, leaving the transient voice alive!
+        var stoppedZero = (await client.CallAsync("audio.stop", new JsonObject { ["entity"] = 0 }))!.AsObject();
+        Assert.Equal(1, stoppedZero["stopped"]!.GetValue<int>());
+        var remaining = (await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray();
+        Assert.Single(remaining);
+        Assert.Null(remaining[0]!["entity"]);
+
+        // Removing all active listeners resets backend listener pose once.
+        app.World.Despawn(lLow);
+        app.World.Despawn(lTie);
+        fake.Listeners.Clear();
+        app.Step(0.1);
+        Assert.Single(fake.Listeners);
+        Assert.Equal((0f, 0f, 0f), fake.Listeners[0].Position);
+        Assert.Equal((0f, 0f, -1f), fake.Listeners[0].Forward);
+        Assert.Equal((0f, 1f, 0f), fake.Listeners[0].Up);
+        Assert.Equal(1f, fake.Listeners[0].Gain);
+
+        app.Step(0.1);
+        Assert.Single(fake.Listeners); // not spammed when still absent
+    }
+
+    [Fact]
+    public async Task PauseResumeSceneIdEntityRefAndListenerOrientation()
+    {
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 48_000);
+        var fake = new FakeAudioBackend(initialState: AudioBackendState.Suspended);
+        await using var app = App.Create(new AppOptions(
+            Plugins:
+            [
+                InspectionPlugin.Instance,
+                new PluginDefinition("test.audioFiles", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["sfx/beep.wav"] = wav })]),
+                AudioPlugin.Instance,
+            ],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+
+        var speaker = app.World.Spawn(
+            new ComponentInit(CoreComponents.SceneId, "speaker-1"),
+            AudioComponents.AudioSource.Init(("maxDistance", 20f)));
+        var listener = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
+            AudioComponents.AudioListener.Init(("gain", 0.75f), ("active", "active"), ("priority", 3)));
+
+        // Resume suspended backend via audio.resume (entity key omitted when not passed).
+        var resumed = (await client.CallAsync("audio.resume"))!.AsObject();
+        Assert.Equal("running", resumed["state"]!.GetValue<string>());
+        Assert.False(resumed.ContainsKey("entity"));
+        Assert.Equal(1, fake.ResumeCalls);
+
+        // Play on entity referenced by SceneId string.
+        var played = (await client.CallAsync("audio.play", new JsonObject
+        {
+            ["clip"] = "sfx/beep.wav",
+            ["entity"] = "speaker-1",
+            ["loop"] = true,
+        }))!.AsObject();
+        Assert.Equal(speaker.Raw, played["entity"]!.GetValue<ulong>());
+        await app.Assets.SettledAsync();
+        app.Step(0.2);
+
+        var status = (await client.CallAsync("audio.status"))!.AsObject();
+        var lObj = status["listener"]!.AsObject();
+        Assert.Equal(listener.Raw, lObj["entity"]!.GetValue<ulong>());
+        Assert.Equal([1.0, 2.0, 3.0], lObj["position"]!.AsArray().Select(static n => n!.GetValue<double>()).ToArray());
+        Assert.Equal([0.0, 0.0, -1.0], lObj["forward"]!.AsArray().Select(static n => n!.GetValue<double>()).ToArray());
+        Assert.Equal([0.0, 1.0, 0.0], lObj["up"]!.AsArray().Select(static n => n!.GetValue<double>()).ToArray());
+        Assert.Equal(3, lObj["priority"]!.GetValue<int>());
+        Assert.Equal(0.75, lObj["gain"]!.GetValue<double>(), 5);
+
+        // Rotate listener +90 deg around Y: local -Z maps to world -X.
+        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI * 0.5f);
+        app.World.Insert(listener, CoreComponents.Transform.Init(
+            ("translation", new[] { 1f, 2f, 3f }),
+            ("rotation", new[] { q.X, q.Y, q.Z, q.W })));
+        app.Step(0.01);
+        Assert.Equal(-1f, fake.Listeners[^1].Forward.X, 4);
+        Assert.Equal(0f, fake.Listeners[^1].Forward.Z, 4);
+
+        // Pause preserves playback position; stepping does not advance time.
+        var paused = (await client.CallAsync("audio.pause", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
+        Assert.Equal(speaker.Raw, paused["entity"]!.GetValue<ulong>());
+        Assert.Equal("paused", paused["state"]!.GetValue<string>());
+        var pausedTime = AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time;
+        app.Step(0.2);
+        Assert.Equal(pausedTime, AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time, 5);
+
+        // Resume restores playing state and advances time again.
+        var resumedEntity = (await client.CallAsync("audio.resume", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
+        Assert.Equal("running", resumedEntity["state"]!.GetValue<string>());
+        Assert.Equal(speaker.Raw, resumedEntity["entity"]!.GetValue<ulong>());
+        app.Step(0.2);
+        Assert.True(AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time > pausedTime + 0.1f);
+
+        // Stop by SceneId string.
+        var stopped = (await client.CallAsync("audio.stop", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
+        Assert.Equal(1, stopped["stopped"]!.GetValue<int>());
+        Assert.Equal("stopped", AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).State);
+    }
+
+    [Fact]
+    public async Task HandlesLoopingPitchReloadReleaseClipSwapDespawnMuteAndTransientCompletion()
+    {
+        var wav1 = AudioTestFixtures.MakeWav(48_000, 1, 24_000); // 0.5 s
+        var wav2 = AudioTestFixtures.MakeWav(48_000, 1, 48_000); // 1.0 s
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["a.wav"] = wav1,
+            ["b.wav"] = wav2,
+        });
+        var fake = new FakeAudioBackend();
+
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+
+        var clipA = app.Assets.Load("icicle.audio:a.wav");
+        var clipB = app.Assets.Load("icicle.audio:b.wav");
+        await app.Assets.SettledAsync();
+
+        var src = app.World.Spawn(AudioComponents.AudioSource.Init(
+            ("clip", clipA),
+            ("bus", "sfx"),
+            ("state", "playing"),
+            ("pitch", 2f),
+            ("flags", (uint)AudioSourceFlags.Loop)));
+
+        // Step 0.35s at pitch 2.0 => 0.7s mod 0.5s = 0.2s (loop wraps cleanly, no duplicate clip load).
+        app.Step(0.35);
+        Assert.Equal(0.2f, AudioSourceData.FromRecord(app.World.Get(src, AudioComponents.AudioSource)!).Time, 4);
+        Assert.Single(fake.LoadClipCalls);
+
+        // Muted source flag sends gain 0 while remaining active.
+        var rec = app.World.Get(src, AudioComponents.AudioSource)!;
+        rec["flags"] = (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Muted);
+        app.World.Insert(src, AudioComponents.AudioSource, rec);
+        app.Step(0.05);
+        Assert.Equal(0f, fake.Updated[^1].Update.Gain);
+
+        // Bus mute & master mute.
+        rec["flags"] = (uint)AudioSourceFlags.Loop;
+        app.World.Insert(src, AudioComponents.AudioSource, rec);
+        app.World.InsertResource(AudioResources.AudioMixer, ("master", 0.5f), ("sfx", 0.5f), ("muted", (uint)AudioBusMask.Sfx));
+        app.Step(0.05);
+        Assert.Equal(0f, fake.Updated[^1].Update.Gain);
+
+        app.World.InsertResource(AudioResources.AudioMixer, ("master", 0.5f), ("sfx", 0.5f), ("muted", (uint)AudioBusMask.Master));
+        app.Step(0.05);
+        Assert.Equal(0f, fake.Updated[^1].Update.Gain);
+
+        app.World.InsertResource(AudioResources.AudioMixer, ("master", 0.5f), ("sfx", 0.5f), ("muted", 0u));
+        app.Step(0.05);
+        Assert.Equal(0.25f, fake.Updated[^1].Update.Gain, 5);
+
+        // Hot-reload clipA re-uploads clip on bumped generation.
+        mem.SetBytes("a.wav", AudioTestFixtures.MakeWav(48_000, 1, 36_000));
+        app.Assets.Reload("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.Step(0.01);
+        Assert.Equal(2, fake.LoadClipCalls.Count);
+
+        // Swap clip while playing stops previous voice and replays with new clip.
+        var prevStopCount = fake.Stopped.Count;
+        var prevPlayCount = fake.Played.Count;
+        rec = app.World.Get(src, AudioComponents.AudioSource)!;
+        rec["clip"] = clipB;
+        app.World.Insert(src, AudioComponents.AudioSource, rec);
+        app.Step(0.01);
+        Assert.Equal(prevStopCount + 1, fake.Stopped.Count);
+        Assert.Equal(prevPlayCount + 1, fake.Played.Count);
+        Assert.Equal((int)clipB, fake.Played[^1].Params.ClipId);
+
+        // Release clipA calls UnloadClip.
+        app.Assets.Release("icicle.audio:a.wav");
+        app.Step(0.01);
+        Assert.Contains((int)clipA, fake.UnloadClipCalls);
+
+        // Removing AudioSource stops its voice immediately.
+        prevStopCount = fake.Stopped.Count;
+        app.World.Remove(src, AudioComponents.AudioSource);
+        app.Step(0.01);
+        Assert.Equal(prevStopCount + 1, fake.Stopped.Count);
+
+        // Non-looping transient one-shot completes automatically after clip duration.
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+        var oneShot = (await client.CallAsync("audio.play", new JsonObject { ["clip"] = "b.wav" }))!.AsObject();
+        var oneShotId = oneShot["voiceId"]!.GetValue<int>();
+        app.Step(1.1);
+        Assert.Contains(oneShotId, fake.Stopped);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task NullAudioBackendRecordsBoundedLiveStateAndEditModeSkipsAudioStep()
+    {
+        var nullBackend = new NullAudioBackend();
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 48_000);
+        Assert.Equal("null", nullBackend.Backend);
+        Assert.Equal(AudioBackendState.Headless, nullBackend.State);
+        Assert.Equal(0, nullBackend.SampleRate);
+
+        nullBackend.LoadClip(1, wav, AudioFormat.Wav);
+        Assert.Single(nullBackend.LoadedClips);
+        Assert.Equal(1, nullBackend.LoadClipCount);
+
+        nullBackend.PlayVoice(7, new AudioVoiceParams(1, 0.8f, 1f, true, 0f, true, (1f, 2f, 3f), 1f, 20f, 1f));
+        Assert.True(nullBackend.ActiveVoices.ContainsKey(7));
+        Assert.Equal(1, nullBackend.PlayVoiceCount);
+
+        nullBackend.UpdateVoice(7, new AudioVoiceUpdate(0.4f, 1.5f, false, false));
+        Assert.Equal(0.4f, nullBackend.ActiveVoices[7].Gain, 5);
+        Assert.Equal(1.5f, nullBackend.ActiveVoices[7].Pitch, 5);
+        Assert.Equal(1, nullBackend.UpdateVoiceCount);
+
+        nullBackend.SetListener(new AudioListenerPose((1f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 0.5f));
+        Assert.Equal(0.5f, nullBackend.Listener.Gain, 5);
+        Assert.Equal(1, nullBackend.SetListenerCount);
+
+        nullBackend.Resume();
+        Assert.Equal(1, nullBackend.ResumeCount);
+
+        nullBackend.StopVoice(7);
+        Assert.Empty(nullBackend.ActiveVoices);
+        Assert.Equal(1, nullBackend.StopVoiceCount);
+
+        nullBackend.UnloadClip(1);
+        Assert.Empty(nullBackend.LoadedClips);
+        Assert.Equal(1, nullBackend.UnloadClipCount);
+
+        nullBackend.Dispose();
+        Assert.True(nullBackend.IsDisposed);
+
+        // Edit Mode skips icicle.audio.step.
+        var editBackend = new FakeAudioBackend();
+        await using var editApp = App.Create(new AppOptions(
+            Plugins:
+            [
+                new PluginDefinition("test.files", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = wav })]),
+                AudioPlugin.Instance,
+            ],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: editBackend),
+            Mode: AppMode.Edit));
+        await editApp.StartAsync();
+        var clip = editApp.Assets.Load("icicle.audio:a.wav");
+        await editApp.Assets.SettledAsync();
+        var e = editApp.World.Spawn(AudioComponents.AudioSource.Init(
+            ("clip", clip),
+            ("flags", (uint)AudioSourceFlags.Autoplay)));
+        editApp.Step(0.25);
+        Assert.Equal("stopped", AudioSourceData.FromRecord(editApp.World.Get(e, AudioComponents.AudioSource)!).State);
+        Assert.Empty(editBackend.Played);
+    }
+
+    [Fact]
+    public async Task RpcValidationErrorsReadOnlyEnforcementAndDiscoverParity()
+    {
+        var wav = AudioTestFixtures.MakeWav(48_000, 1, 48_000);
+        await using var app = App.Create(new AppOptions(
+            Plugins:
+            [
+                InspectionPlugin.Instance,
+                new PluginDefinition("test.files", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = wav })]),
+                AudioPlugin.Instance,
+            ]));
+        await app.StartAsync();
+
+        var server = new InspectionServer(app);
+        var client = new ProtocolClient(server.CreateHandler());
+        var roClient = new ProtocolClient(server.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+
+        // All 6 audio.* RPC methods registered with expected effects.
+        var discover = (await client.CallAsync("rpc.discover"))!.AsObject();
+        var names = discover["methods"]!.AsArray()
+            .Select(static m => m!["name"]!.GetValue<string>())
+            .Where(static n => n.StartsWith("audio.", StringComparison.Ordinal))
+            .OrderBy(static n => n, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(["audio.pause", "audio.play", "audio.resume", "audio.set_bus", "audio.status", "audio.stop"], names);
+
+        // Negative gain rejected.
+        var negErr = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("audio.set_bus", new JsonObject { ["bus"] = "sfx", ["gain"] = -0.1 }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, negErr.Code);
+
+        // audio.play with neither entity nor clip rejected.
+        var emptyPlay = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("audio.play", new JsonObject()));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, emptyPlay.Code);
+
+        // audio.play with wrong asset kind rejected.
+        var wrongKind = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("audio.play", new JsonObject { ["clip"] = "icicle.scene:foo.scene" }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, wrongKind.Code);
+
+        // Entity without AudioSource rejected with icicle.unknown_name.
+        var bare = app.World.Spawn();
+        var noSrcPlay = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("audio.play", new JsonObject { ["entity"] = bare.Raw, ["clip"] = "a.wav" }));
+        Assert.Equal(IcicleErrorCodes.UnknownName, noSrcPlay.Code);
+        var noSrcPause = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("audio.pause", new JsonObject { ["entity"] = bare.Raw }));
+        Assert.Equal(IcicleErrorCodes.UnknownName, noSrcPause.Code);
+        var noSrcResume = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("audio.resume", new JsonObject { ["entity"] = bare.Raw }));
+        Assert.Equal(IcicleErrorCodes.UnknownName, noSrcResume.Code);
+
+        // Stop by specific voiceId and stop-all filter.
+        var v1 = (await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav", ["bus"] = "sfx" }))!["voiceId"]!.GetValue<int>();
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav", ["bus"] = "voice" });
+        Assert.Equal(1, (await client.CallAsync("audio.stop", new JsonObject { ["voiceId"] = v1 }))!["stopped"]!.GetValue<int>());
+        Assert.Equal(1, (await client.CallAsync("audio.stop", new JsonObject()))!["stopped"]!.GetValue<int>());
+
+        // Read-only client can read audio.status but cannot call audio.set_bus.
+        var roStatus = (await roClient.CallAsync("audio.status"))!.AsObject();
+        Assert.Equal("null", roStatus["backend"]!.GetValue<string>());
+        Assert.Equal("headless", roStatus["state"]!.GetValue<string>());
+        var forbidden = await Assert.ThrowsAsync<IcicleError>(() =>
+            roClient.CallAsync("audio.set_bus", new JsonObject { ["bus"] = "master", ["gain"] = 0.5 }));
+        Assert.Equal(IcicleErrorCodes.Forbidden, forbidden.Code);
+    }
+
+    [Fact]
+    public void SpatialInverseAttenuationAndSchemaDefaultsMatchContract()
+    {
+        // Within refDistance -> 1.0
+        Assert.Equal(1f, AudioMath.ComputeInverseAttenuation(0.5f, refDistance: 1f, maxDistance: 50f, rolloff: 1f), 6);
+        Assert.Equal(1f, AudioMath.ComputeInverseAttenuation(1f, refDistance: 1f, maxDistance: 50f, rolloff: 1f), 6);
+        // At d=3, ref=1, rolloff=1 -> 1 / (1 + 1 * 2) = 1/3
+        Assert.Equal(1f / 3f, AudioMath.ComputeInverseAttenuation(Vector3.Zero, new Vector3(3f, 0f, 0f), 1f, 50f, 1f), 6);
+        // Beyond maxDistance -> clamped at maxDistance (ref=2, max=10, rolloff=1 -> 2 / 10 = 0.2)
+        Assert.Equal(0.2f, AudioMath.ComputeInverseAttenuation(100f, refDistance: 2f, maxDistance: 10f, rolloff: 1f), 6);
+        // rolloff == 0 -> constant 1.0
+        Assert.Equal(1f, AudioMath.ComputeInverseAttenuation(25f, refDistance: 1f, maxDistance: 50f, rolloff: 0f), 6);
+        // Degenerate refDistance <= 0 clamped to 0.001
+        Assert.Equal(1f, AudioMath.ComputeInverseAttenuation(0f, refDistance: 0f, maxDistance: 10f, rolloff: 1f), 6);
+
+        // Component / Resource / Message versions and metadata.
+        Assert.Equal("icicle.AudioSource", AudioComponents.AudioSource.Id);
+        Assert.Equal(1, AudioComponents.AudioSource.Version);
+        Assert.True(AudioComponents.AudioSource.Track);
+        Assert.Equal("value", AudioComponents.AudioSource.Schema.GetField("gain").Field.AnimateMode);
+        Assert.Equal("value", AudioComponents.AudioSource.Schema.GetField("pitch").Field.AnimateMode);
+
+        Assert.Equal("icicle.AudioListener", AudioComponents.AudioListener.Id);
+        Assert.Equal(1, AudioComponents.AudioListener.Version);
+        Assert.Contains(CoreComponents.Transform, AudioComponents.AudioListener.Requires);
+
+        Assert.Equal("icicle.AudioVolume", AudioComponents.AudioVolume.Id);
+        Assert.Equal(1, AudioComponents.AudioVolume.Version);
+        Assert.Contains(VolumeComponents.Volume, AudioComponents.AudioVolume.Requires);
+
+        Assert.Equal("icicle.AudioMixer", AudioResources.AudioMixer.Id);
+        Assert.Equal(1, AudioResources.AudioMixer.Version);
+        Assert.True(AudioResources.AudioMixer.IsState);
+
+        Assert.Equal("icicle.AudioRuntime", AudioResources.AudioRuntime.Id);
+        Assert.True(AudioResources.AudioRuntime.IsObject);
+        Assert.False(AudioResources.AudioRuntime.IsState);
+
+        Assert.Equal("icicle.AudioFinished", AudioMessages.AudioFinished.Id);
+    }
+}
