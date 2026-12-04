@@ -1,0 +1,147 @@
+using System.Collections.Frozen;
+using System.Text.Json.Nodes;
+using Icicle.Editor.Inspector;
+using Icicle.UI;
+
+namespace Icicle.Editor.Assets;
+
+/// <summary>Decoded thumbnail pixel image and stable upload cache key.</summary>
+public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey)
+{
+    public UiImageSource ToImageSource() => UiImageSource.FromPixels(Pixels, CacheKey);
+}
+
+/// <summary>Lazy per-reference thumbnail cache fed by <c>render.thumbnail</c>.</summary>
+public interface IAssetThumbnails
+{
+    ThumbnailImage? Get(string reference);
+}
+
+/// <summary>
+/// Sequentially requests thumbnails from the hosted App via <c>asset.load</c> + <c>render.thumbnail</c>,
+/// retrying while an asset finishes loading, and evicting entries when source files change or the App resets.
+/// </summary>
+public sealed class AssetThumbnails : IAssetThumbnails
+{
+    public const int DefaultSize = 128;
+    public const int DefaultMaxTries = 40;
+    public const int DefaultRetryDelayMs = 250;
+
+    private static readonly FrozenSet<string> DrawnKinds =
+        new[] { "icicle.material", "icicle.texture", "icicle.mesh", "icicle.scene" }.ToFrozenSet(StringComparer.Ordinal);
+
+    private readonly AppSession _app;
+    private readonly Action _changed;
+    private readonly int _maxTries;
+    private readonly int _retryDelayMs;
+    private readonly Dictionary<string, ThumbnailImage?> _images = new(StringComparer.Ordinal);
+    private readonly Queue<string> _queue = new();
+    private bool _busy;
+
+    public AssetThumbnails(
+        AppSession app,
+        AssetCatalogue assets,
+        Action changed,
+        int maxTries = DefaultMaxTries,
+        int retryDelayMs = DefaultRetryDelayMs)
+    {
+        _app = app ?? throw new ArgumentNullException(nameof(app));
+        ArgumentNullException.ThrowIfNull(assets);
+        _changed = changed ?? throw new ArgumentNullException(nameof(changed));
+        _maxTries = Math.Max(1, maxTries);
+        _retryDelayMs = Math.Max(0, retryDelayMs);
+
+        _app.OnReplaced(() =>
+        {
+            _images.Clear();
+            _queue.Clear();
+        });
+        assets.OnChanged(paths =>
+        {
+            if (paths.Count == 0) return;
+            var files = new HashSet<string>(paths, StringComparer.Ordinal);
+            var stale = _images.Keys.Where(r => files.Contains(Paths.FileOf(Paths.RefPath(r)))).ToList();
+            foreach (var r in stale) _images.Remove(r);
+            if (stale.Count > 0) _changed();
+        });
+    }
+
+    /// <summary>Returns the asset reference whose thumbnail represents a file of <paramref name="kind"/> at <paramref name="path"/>.</summary>
+    public static string? ReferenceFor(string kind, string path)
+    {
+        if (string.Equals(kind, "icicle.gltf", StringComparison.Ordinal))
+            return $"icicle.scene:{path}#scene";
+        return DrawnKinds.Contains(kind) ? $"{kind}:{path}" : null;
+    }
+
+    public ThumbnailImage? Get(string reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        if (!_images.TryGetValue(reference, out var image))
+        {
+            _images[reference] = null;
+            _queue.Enqueue(reference);
+            _ = DrainAsync();
+            return null;
+        }
+        return image;
+    }
+
+    private async Task DrainAsync()
+    {
+        if (_busy || _queue.Count == 0) return;
+        var reference = _queue.Dequeue();
+        _busy = true;
+        try
+        {
+            var image = await DrawAsync(reference);
+            if (!_images.ContainsKey(reference)) return;
+            _images[reference] = image;
+            _changed();
+        }
+        catch
+        {
+            // Keep kind icon when thumbnail rendering fails.
+        }
+        finally
+        {
+            _busy = false;
+            if (_queue.Count > 0) _ = DrainAsync();
+        }
+    }
+
+    private async Task<ThumbnailImage?> DrawAsync(string reference)
+    {
+        await _app.CallAsync("asset.load", new JsonObject { ["ref"] = reference });
+        for (var tries = 1; ; tries++)
+        {
+            try
+            {
+                var answer = await _app.CallAsync("render.thumbnail", new JsonObject
+                {
+                    ["ref"] = reference,
+                    ["size"] = DefaultSize,
+                    ["inline"] = "preview",
+                    ["file"] = false,
+                }) as JsonObject;
+                if (answer?["preview"] is not JsonObject preview ||
+                    !JsonNodeHelpers.TryGetString(preview["base64"], out var base64))
+                {
+                    return null;
+                }
+                var hash = JsonNodeHelpers.TryGetString(answer["pixelHash"], out var ph) ? ph : string.Empty;
+                return new ThumbnailImage(PngDecoder.DecodeRgba(base64), $"thumbnail:{reference}:{hash}");
+            }
+            catch
+            {
+                var info = await _app.CallAsync("asset.info", new JsonObject { ["ref"] = reference }) as JsonObject;
+                var state = info is not null && JsonNodeHelpers.TryGetString(info["state"], out var s) ? s : null;
+                // shortcut: polls on a timer while the asset loads; subscribe to asset.changes if needed later.
+                if (tries >= _maxTries || string.Equals(state, "failed", StringComparison.Ordinal))
+                    throw;
+                if (_retryDelayMs > 0)
+                    await Task.Delay(_retryDelayMs);
+            }
+        }
+    }
+}

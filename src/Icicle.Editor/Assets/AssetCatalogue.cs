@@ -1,0 +1,600 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
+using Icicle.UI.Tokens;
+
+namespace Icicle.Editor.Assets;
+
+/// <summary>Rich display details resolved from an asset reference (<c>&lt;kind&gt;:&lt;id|path&gt;[#sub]</c>).</summary>
+public sealed record DetailedShownAsset(
+    string Name,
+    string Kind,
+    KindLook Look,
+    string? Path = null,
+    string? Id = null,
+    bool Missing = false,
+    Func<MessageCatalog, string>? Folder = null)
+{
+    public ShownAsset ToSummary() => new(Name, Folder, Missing);
+}
+
+/// <summary>
+/// Incremental index of the edited App's Project assets, Asset Ids, registered Asset Kinds, and Importers.
+/// Implements <see cref="IAssetCatalogue"/> for sessions, drag-and-drop, and reference pickers.
+/// </summary>
+public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
+{
+    private sealed record ClaimInfo(
+        string Id,
+        ImmutableArray<string> Extensions,
+        ImmutableArray<string> Produces,
+        AssetLook? Look);
+
+    private readonly AppSession _main;
+    private readonly List<Action<IReadOnlyList<string>>> _listeners = [];
+
+    private ImmutableArray<ClaimInfo> _kinds = [];
+    private ImmutableArray<ClaimInfo> _importers = [];
+    private HashSet<string> _all = new(StringComparer.Ordinal);
+    private ImmutableArray<string> _own = [];
+    private Dictionary<string, string> _ids = new(StringComparer.Ordinal);
+    private Dictionary<string, string> _pathsById = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _stems = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _names = new(StringComparer.Ordinal);
+    private long? _cursor;
+    private Task? _pulling;
+    private int _era;
+
+    public AssetCatalogue(AppSession main)
+    {
+        _main = main ?? throw new ArgumentNullException(nameof(main));
+        _main.OnReplaced(Forget);
+    }
+
+    public IReadOnlyList<string> Paths => _own;
+
+    public string KindOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var authored = LongestClaim(_kinds, path);
+        if (authored is not null) return authored.Id;
+        var importer = LongestClaim(_importers, path);
+        if (importer is null) return string.Empty;
+        return importer.Produces.Length == 1 ? importer.Produces[0] : importer.Id;
+    }
+
+    public KindLook KindLookOf(string kind)
+    {
+        ArgumentNullException.ThrowIfNull(kind);
+        foreach (var k in _kinds)
+        {
+            if (string.Equals(k.Id, kind, StringComparison.Ordinal))
+                return AssetLooks.ForKind(kind, k.Look);
+        }
+        foreach (var imp in _importers)
+        {
+            if (string.Equals(imp.Id, kind, StringComparison.Ordinal))
+                return AssetLooks.ForKind(kind, imp.Look);
+        }
+        return AssetLooks.ForKind(kind, null);
+    }
+
+    public AssetKindLook LookOf(string kind, DesignTokens? tokens = null) =>
+        AssetLooks.ToSummary(KindLookOf(kind), tokens);
+
+    public (string Stem, string Extension) Split(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        string? best = null;
+        void Check(ImmutableArray<ClaimInfo> list)
+        {
+            foreach (var claim in list)
+            {
+                foreach (var ext in claim.Extensions)
+                {
+                    if ((best is null || ext.Length > best.Length) && AssetId.EndsIn(path, ext))
+                        best = ext;
+                }
+            }
+        }
+        Check(_kinds);
+        Check(_importers);
+        if (best is not null)
+            return (path[..^best.Length], path[^best.Length..]);
+
+        var slash = path.LastIndexOf('/');
+        var dot = path.LastIndexOf('.');
+        if (dot > slash + 1)
+            return (path[..dot], path[dot..]);
+        return (path, string.Empty);
+    }
+
+    public string NameOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var file = Editor.Paths.FileOf(path);
+        var alone = _stems.GetValueOrDefault(StemKey(file)) < 2;
+        var name = Editor.Paths.BaseName(alone ? Split(file).Stem : file);
+        return string.Equals(path, file, StringComparison.Ordinal)
+            ? name
+            : $"{name} › {Editor.Paths.BaseName(path[(file.Length + 1)..])}";
+    }
+
+    public string? IdOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return _ids.TryGetValue(Editor.Paths.FileOf(path), out var id) ? id : null;
+    }
+
+    public string WhereOf(MessageCatalog msg, string kind, string path)
+    {
+        ArgumentNullException.ThrowIfNull(msg);
+        return msg.Format("assets", "where",
+            ("type", KindLookOf(kind).Label(msg)),
+            ("folder", FolderName(msg, path)));
+    }
+
+    public DetailedShownAsset ShownDetailed(string reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        var colon = reference.IndexOf(':', StringComparison.Ordinal);
+        var kind = colon >= 0 ? reference[..colon] : string.Empty;
+        var look = KindLookOf(kind);
+        var target = Editor.Paths.RefPath(reference);
+        if (target.StartsWith('#'))
+            return new DetailedShownAsset(Editor.Paths.BaseName(target[1..]), kind, look, Missing: false);
+
+        var file = Editor.Paths.FileOf(target);
+        var path = PathOf(reference);
+        var missing = _all.Count > 0 && (path is null || !_all.Contains(Editor.Paths.FileOf(path)));
+        if (path is null)
+            return new DetailedShownAsset(file, kind, look, Id: file, Missing: missing);
+
+        var twin = !missing && _names.GetValueOrDefault(NameKey(Editor.Paths.FileOf(path))) > 1;
+        return new DetailedShownAsset(
+            Name: NameOf(path),
+            Kind: kind,
+            Look: look,
+            Path: path,
+            Id: IdOf(path),
+            Missing: missing,
+            Folder: twin ? m => FolderName(m, path) : null);
+    }
+
+    public ShownAsset Shown(string reference) => ShownDetailed(reference).ToSummary();
+
+    public bool Matches(string path, string text)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(text);
+        var target = Editor.Paths.RefPath(text.Trim()).ToLowerInvariant();
+        var file = Editor.Paths.FileOf(target);
+        var ownFile = Editor.Paths.FileOf(path);
+        var at = path.ToLowerInvariant();
+        var named = !string.Equals(path, ownFile, StringComparison.Ordinal) &&
+                    !string.Equals(target, file, StringComparison.Ordinal);
+        if (named && !at.EndsWith(target[file.Length..], StringComparison.Ordinal))
+            return false;
+        var id = IdOf(path);
+        if (id is not null && file.Length >= 4 && id.StartsWith(file, StringComparison.Ordinal))
+            return true;
+        return file.Contains('/', StringComparison.Ordinal)
+            ? at.Contains(file, StringComparison.Ordinal)
+            : string.Equals(ownFile, file, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public AssetEntrySummary? AssetOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var hash = path.IndexOf('#', StringComparison.Ordinal);
+        if (hash >= 0)
+        {
+            var sub = path[(hash + 1)..];
+            var slash = sub.IndexOf('/', StringComparison.Ordinal);
+            var seg = slash >= 0 ? sub[..slash] : sub;
+            // shortcut: sub-Asset names start with their kind's last segment, matching the glTF importer.
+            return new AssetEntrySummary(path, $"icicle.{seg}");
+        }
+        var authored = LongestClaim(_kinds, path);
+        if (authored is not null)
+            return new AssetEntrySummary(path, authored.Id);
+        var importer = LongestClaim(_importers, path);
+        if (importer is null) return null;
+        // shortcut: an imported model's Scene is its `#scene` sub-Asset.
+        if (importer.Produces.Contains("icicle.scene", StringComparer.Ordinal))
+            return new AssetEntrySummary($"{path}#scene", "icicle.scene");
+        return importer.Produces.Length > 0 ? new AssetEntrySummary(path, importer.Produces[0]) : null;
+    }
+
+    public string? PathOf(string reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        var target = Editor.Paths.RefPath(reference);
+        var file = Editor.Paths.FileOf(target);
+        var path = AssetId.IsValid(file) ? (_pathsById.TryGetValue(file, out var p) ? p : null) : file;
+        return string.IsNullOrEmpty(path) ? null : path + target[file.Length..];
+    }
+
+    public string RefOf(string kind, string path)
+    {
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(path);
+        var file = Editor.Paths.FileOf(path);
+        var target = _ids.TryGetValue(file, out var id) ? id : file;
+        return $"{kind}:{target}{path[file.Length..]}";
+    }
+
+    public async Task<IReadOnlyList<string>> RefsOfAsync(string kind)
+    {
+        ArgumentNullException.ThrowIfNull(kind);
+        await PullAsync();
+        var tasks = _all.Select(async path =>
+        {
+            if (string.Equals(LongestClaim(_kinds, path)?.Id, kind, StringComparison.Ordinal))
+                return (IReadOnlyList<string>)[RefOf(kind, path)];
+            var imp = LongestClaim(_importers, path);
+            if (imp is null || !imp.Produces.Contains(kind, StringComparer.Ordinal))
+                return [];
+            try
+            {
+                var file = await _main.CallAsync("asset.file", new JsonObject { ["path"] = path }) as JsonObject;
+                if (file?["assets"] is not JsonArray arr) return [];
+                var found = new List<string>();
+                foreach (var item in arr)
+                {
+                    if (item is JsonObject ao &&
+                        JsonNodeHelpers.TryGetString(ao["kind"], out var k) &&
+                        string.Equals(k, kind, StringComparison.Ordinal) &&
+                        JsonNodeHelpers.TryGetString(ao["ref"], out var r))
+                    {
+                        found.Add(r);
+                    }
+                }
+                return found;
+            }
+            catch
+            {
+                return [];
+            }
+        });
+        var results = await Task.WhenAll(tasks);
+        var flat = new List<string>();
+        foreach (var r in results) flat.AddRange(r);
+        return flat;
+    }
+
+    public async Task<string?> RefFromAsync(string kind, string text)
+    {
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(text);
+        await PullAsync();
+        JsonObject? found;
+        try
+        {
+            found = await _main.CallAsync("asset.resolve", new JsonObject { ["ref"] = text.Trim() }) as JsonObject;
+        }
+        catch
+        {
+            return null;
+        }
+        if (found is null) return null;
+        var hasKind = JsonNodeHelpers.TryGetString(found["kind"], out var fk);
+        var hasRef = JsonNodeHelpers.TryGetString(found["ref"], out var fr);
+        if (hasKind && string.Equals(fk, kind, StringComparison.Ordinal) &&
+            hasRef && Editor.Paths.RefPath(fr).StartsWith('#'))
+        {
+            return fr;
+        }
+        if (!JsonNodeHelpers.TryGetString(found["path"], out var path) || !_all.Contains(Editor.Paths.FileOf(path)))
+            return null;
+        if (hasKind)
+            return string.Equals(fk, kind, StringComparison.Ordinal) && hasRef ? fr : null;
+
+        try
+        {
+            var fileObj = await _main.CallAsync("asset.file", new JsonObject { ["path"] = Editor.Paths.FileOf(path) }) as JsonObject;
+            var made = new List<(string Path, string Ref)>();
+            if (fileObj?["assets"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (item is JsonObject ao &&
+                        JsonNodeHelpers.TryGetString(ao["kind"], out var k) &&
+                        string.Equals(k, kind, StringComparison.Ordinal) &&
+                        JsonNodeHelpers.TryGetString(ao["ref"], out var r))
+                    {
+                        var ap = JsonNodeHelpers.TryGetString(ao["path"], out var p) ? p : string.Empty;
+                        made.Add((ap, r));
+                    }
+                }
+            }
+            var named = made.FirstOrDefault(m => string.Equals(m.Path, path, StringComparison.Ordinal));
+            if (named.Ref is not null || !string.Equals(path, Editor.Paths.FileOf(path), StringComparison.Ordinal))
+                return named.Ref;
+            if (made.Count == 1) return made[0].Ref;
+        }
+        catch
+        {
+            // Fall through to whole-file mapping.
+        }
+        var whole = AssetOf(path);
+        return whole is not null && string.Equals(whole.Kind, kind, StringComparison.Ordinal)
+            ? RefOf(kind, whole.Path)
+            : null;
+    }
+
+    public IReadOnlyList<QuickPickItem<JsonObject>> Items(string kind) => BuildPathItems(kind);
+
+    public IReadOnlyList<QuickPickItem<JsonObject>> AllItems() => BuildPathItems(null);
+
+    public IReadOnlyList<QuickPickItem<string>> RefItems(IReadOnlyList<string> refs)
+    {
+        ArgumentNullException.ThrowIfNull(refs);
+        var entries = refs.Select(r =>
+        {
+            var s = ShownDetailed(r);
+            return (Choice: r, Value: r, s.Name, s.Kind, s.Look, s.Path);
+        }).ToList();
+        return BuildChoices(entries, typed: false);
+    }
+
+    public async Task<(bool Picked, string? Value)> PickAsync(
+        CommandContext ctx,
+        string kind,
+        string? current,
+        string anchor)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        IReadOnlyList<string> refs;
+        try { refs = await RefsOfAsync(kind); }
+        catch { refs = []; }
+
+        var items = new List<QuickPickItem<string?>>(refs.Count + 1)
+        {
+            new(string.Empty, null, static m => m.Get("inspector", "none")),
+        };
+        foreach (var item in RefItems(refs))
+        {
+            items.Add(new QuickPickItem<string?>(
+                item.Id, item.Value, item.Label, item.Icon, item.Keys,
+                item.DisabledReason, item.Tooltip, item.Group, item.Separator));
+        }
+
+        return await ctx.QuickPickAsync(new QuickPickSpec<string?>(
+            Placeholder: static m => m.Get("inspector", "searchAssets"),
+            Items: items,
+            ActiveId: current,
+            Anchor: anchor));
+    }
+
+    public void OnChanged(Action listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        _listeners.Add(_ => listener());
+    }
+
+    public void OnChanged(Action<IReadOnlyList<string>> listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        _listeners.Add(listener);
+    }
+
+    public Task PullAsync()
+    {
+        if (_pulling is { IsCompleted: false }) return _pulling;
+        var currentEra = _era;
+        var task = ReadAsync(currentEra);
+        if (task.IsCompleted) return task;
+        var tracked = ClearWhenDoneAsync(task, currentEra);
+        if (!tracked.IsCompleted && _era == currentEra) _pulling = tracked;
+        return tracked;
+    }
+
+    public async Task RelistAsync()
+    {
+        var at = _era;
+        var list = await _main.CallAsync("asset.list") as JsonObject;
+        if (at == _era && list is not null)
+            ApplyList(list, []);
+    }
+
+    public void Reset()
+    {
+        Forget();
+        _all = new HashSet<string>(StringComparer.Ordinal);
+        _own = [];
+        _ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        _pathsById = new Dictionary<string, string>(StringComparer.Ordinal);
+        _stems = new Dictionary<string, int>(StringComparer.Ordinal);
+        _names = new Dictionary<string, int>(StringComparer.Ordinal);
+    }
+
+    private void Forget()
+    {
+        _era++;
+        _cursor = null;
+        _pulling = null;
+    }
+
+    private async Task ClearWhenDoneAsync(Task task, int at)
+    {
+        try { await task; }
+        finally
+        {
+            if (_era == at) _pulling = null;
+        }
+    }
+
+    private async Task ReadAsync(int at)
+    {
+        var kindsTask = _main.OnceAsync("asset.kinds");
+        var importersTask = _main.OnceAsync("asset.importers");
+        var changeParams = new JsonObject();
+        if (_cursor.HasValue) changeParams["since"] = _cursor.Value;
+        var changesTask = _main.CallAsync("asset.file_changes", changeParams);
+        await Task.WhenAll(kindsTask, importersTask, changesTask);
+
+        var changesObj = changesTask.Result as JsonObject;
+        var changedPaths = ReadStrings(changesObj?["paths"]);
+        var due = !_cursor.HasValue || changedPaths.Count > 0;
+        var listObj = due ? await _main.CallAsync("asset.list") as JsonObject : null;
+        if (at != _era) return;
+
+        _kinds = ParseClaims((kindsTask.Result as JsonObject)?["kinds"], isImporter: false);
+        _importers = ParseClaims((importersTask.Result as JsonObject)?["importers"], isImporter: true);
+        if (JsonNodeHelpers.TryGetInt64(changesObj?["cursor"], out var cur))
+            _cursor = cur;
+        if (listObj is not null)
+            ApplyList(listObj, changedPaths);
+    }
+
+    private void ApplyList(JsonObject listObj, IReadOnlyList<string> changed)
+    {
+        var sources = new List<string>();
+        var own = ImmutableArray.CreateBuilder<string>();
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        var pathsById = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (listObj["files"] is JsonArray files)
+        {
+            foreach (var item in files)
+            {
+                if (item is not JsonObject fo || !JsonNodeHelpers.TryGetString(fo["path"], out var path))
+                    continue;
+                if (JsonNodeHelpers.TryGetString(fo["id"], out var id) && id.Length > 0)
+                {
+                    ids[path] = id;
+                    pathsById[id] = path;
+                }
+                if (AssetId.IsSidecar(path)) continue;
+                sources.Add(path);
+                if (!path.StartsWith('@')) own.Add(path);
+            }
+        }
+
+        _all = new HashSet<string>(sources, StringComparer.Ordinal);
+        _own = own.ToImmutable();
+        _ids = ids;
+        _pathsById = pathsById;
+
+        var stems = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in sources)
+        {
+            var key = StemKey(p);
+            stems[key] = stems.GetValueOrDefault(key) + 1;
+        }
+        _stems = stems;
+
+        var names = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in sources)
+        {
+            var key = NameKey(p);
+            names[key] = names.GetValueOrDefault(key) + 1;
+        }
+        _names = names;
+
+        foreach (var fn in _listeners) fn(changed);
+    }
+
+    private IReadOnlyList<QuickPickItem<JsonObject>> BuildPathItems(string? kind)
+    {
+        var entries = new List<(string Choice, JsonObject Value, string Name, string Kind, KindLook Look, string? Path)>();
+        foreach (var path in _own)
+        {
+            var k = KindOf(path);
+            if (kind is not null && !string.Equals(k, kind, StringComparison.Ordinal)) continue;
+            entries.Add((path, new JsonObject { ["path"] = path }, NameOf(path), k, KindLookOf(k), path));
+        }
+        return BuildChoices(entries, typed: kind is null);
+    }
+
+    private IReadOnlyList<QuickPickItem<T>> BuildChoices<T>(
+        IReadOnlyList<(string Choice, T Value, string Name, string Kind, KindLook Look, string? Path)> assets,
+        bool typed)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var a in assets)
+            counts[a.Name] = counts.GetValueOrDefault(a.Name) + 1;
+
+        var result = new QuickPickItem<T>[assets.Count];
+        for (var i = 0; i < assets.Count; i++)
+        {
+            var a = assets[i];
+            var duplicated = counts.GetValueOrDefault(a.Name) > 1;
+            result[i] = new QuickPickItem<T>(
+                Id: a.Choice,
+                Value: a.Value,
+                Label: _ => a.Name,
+                Icon: a.Look.Icon,
+                Keys: m => a.Path is not null && duplicated
+                    ? WhereOf(m, a.Kind, a.Path)
+                    : typed ? a.Look.Label(m) : null);
+        }
+        return result;
+    }
+
+    private string StemKey(string file) => $"{KindOf(file)}\n{Split(file).Stem}";
+    private string NameKey(string file) => $"{KindOf(file)}\n{NameOf(file)}";
+
+    private static string FolderName(MessageCatalog msg, string path)
+    {
+        var folder = Editor.Paths.FolderOf(Editor.Paths.FileOf(path));
+        return folder.Length > 0 ? folder : msg.Get("panels", "assets");
+    }
+
+    private static ClaimInfo? LongestClaim(ImmutableArray<ClaimInfo> claims, string path)
+    {
+        ClaimInfo? best = null;
+        var bestLen = -1;
+        foreach (var c in claims)
+        {
+            foreach (var ext in c.Extensions)
+            {
+                if (ext.Length > bestLen && AssetId.EndsIn(path, ext))
+                {
+                    best = c;
+                    bestLen = ext.Length;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static ImmutableArray<ClaimInfo> ParseClaims(JsonNode? node, bool isImporter)
+    {
+        if (node is not JsonArray arr || arr.Count == 0) return [];
+        var builder = ImmutableArray.CreateBuilder<ClaimInfo>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject obj || !JsonNodeHelpers.TryGetString(obj["id"], out var id))
+                continue;
+            var exts = ReadStrings(obj["extensions"]);
+            var produces = isImporter ? ReadStrings(obj["produces"]) : [];
+            AssetLook? look = null;
+            if (obj["look"] is JsonObject lo)
+            {
+                var lbl = JsonNodeHelpers.TryGetString(lo["label"], out var l) ? l : string.Empty;
+                var ic = JsonNodeHelpers.TryGetString(lo["icon"], out var i) ? i : string.Empty;
+                var hue = JsonNodeHelpers.TryGetString(lo["hue"], out var h) ? h : string.Empty;
+                look = new AssetLook(lbl, ic, hue);
+            }
+            builder.Add(new ClaimInfo(id, [.. exts], [.. produces], look));
+        }
+        return builder.ToImmutable();
+    }
+
+    private static List<string> ReadStrings(JsonNode? node)
+    {
+        var list = new List<string>();
+        if (node is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                if (JsonNodeHelpers.TryGetString(item, out var s)) list.Add(s);
+            }
+        }
+        return list;
+    }
+}

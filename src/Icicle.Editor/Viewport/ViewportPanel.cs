@@ -1,0 +1,2640 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Editor.Commands;
+using Icicle.Editor.Controls;
+using Icicle.Editor.Dnd;
+using Icicle.Editor.Dock;
+using Icicle.Editor.Hierarchy;
+using Icicle.Editor.I18n;
+using Icicle.Editor.Protocol;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Settings;
+using Icicle.Editor.Undo;
+using Icicle.Text;
+using Icicle.UI;
+using Icicle.UI.Icons;
+using Icicle.UI.Tokens;
+
+namespace Icicle.Editor.Viewport;
+
+/// <summary>Snapshot of the Viewport panel's state published in <c>editor.state</c>.</summary>
+public sealed record ViewportState(
+    string Tool,
+    string Space,
+    string Pivot,
+    EditorSnapState Snap,
+    EditorShowState Show,
+    int FocusedCell,
+    ImmutableArray<EditorViewportState> Viewports);
+
+/// <summary>Result of picking a single logical point inside a Viewport cell.</summary>
+public sealed record ViewportPickResult(
+    ulong? Entity,
+    string? SceneId,
+    Vec3D? Point,
+    bool Stale);
+
+/// <summary>Configuration options for <see cref="ViewportPanel"/>.</summary>
+public sealed record ViewportPanelOptions(
+    AppSession Main,
+    AppSession Game,
+    ISelectionStore Selection,
+    Func<UiSurface?> Surface,
+    Action Rebuild,
+    Action RequestFrame,
+    Func<PlayState> Play,
+    IStatusFeedSnapshot Feed,
+    Func<int, UiDrop>? Drop = null,
+    IUserPreferenceStore? Preferences = null,
+    Func<Task>? PullFeed = null);
+
+/// <summary>
+/// The 3D Viewport panel: 1/2/4 split cells, camera navigation (orbit/pan/fly/dolly/WASD/presets/frame),
+/// 18 view modes, floating toolbar chrome with responsive folding, axis compass, picking and marquee box select,
+/// hover/selection/active outlines, transform and volume gizmos via <c>render.debug_draw</c>, drop placement,
+/// frame stats overlay, and upscaling control.
+/// </summary>
+public sealed class ViewportPanel : IEditorPanel
+{
+    /// <summary>Window identifiers for the four split viewport cells.</summary>
+    public static readonly ImmutableArray<string> Windows = ["main", "viewport-2", "viewport-3", "viewport-4"];
+
+    /// <summary>Supported split cell counts.</summary>
+    public static readonly ImmutableArray<int> CellCounts = [1, 2, 4];
+
+    private static readonly ImmutableArray<PresetView> CellPresets =
+        [PresetView.Top, PresetView.Front, PresetView.Right];
+
+    private static readonly ImmutableArray<(string Id, IconName Icon, string TitleKey, string HintKey)> Tools =
+    [
+        ("select", IconName.Select, "toolSelect", "toolSelectHint"),
+        ("move", IconName.Translate, "toolMove", "toolMoveHint"),
+        ("rotate", IconName.Rotate, "toolRotate", "toolRotateHint"),
+        ("scale", IconName.Scale, "toolScale", "toolScaleHint"),
+    ];
+
+    private static readonly ImmutableArray<(string Flag, string TitleKey)> ShowFlags =
+    [
+        ("grid", "showGrid"),
+        ("gizmos", "showGizmos"),
+        ("outline", "showOutline"),
+        ("stats", "showStats"),
+    ];
+
+    private static readonly UiColor CompassInk = new(0.05, 0.06, 0.08, 1.0);
+    private static readonly UiColor GizmoCenterColor = new(0.95, 0.96, 0.98, 1.0);
+
+    private const double TurnRadPerPx = 0.005;
+    private const double WheelDollyFactor = 0.0012;
+    private const double DragDollyFactor = 0.005;
+    private const double DragThresholdPx = 4.0;
+    private const double MinSpeed = 0.25;
+    private const double MaxSpeed = 64.0;
+    private const double HoverPollMs = 40.0;
+    private const double GizmoReadMs = 80.0;
+    private const double NarrowWidth = 640.0;
+    private const double MidWidth = 520.0;
+    private const double ShortHeight = 400.0;
+    private const double CompassShortSize = 48.0;
+    private const int VolumePollStride = 4;
+
+    private sealed class CellState
+    {
+        public string Mode { get; set; } = "lit";
+        public EditorCamera? Camera { get; set; }
+        public EditorCamera? PerspectiveBackup { get; set; }
+        public bool ReadingCamera { get; set; }
+        public bool Stale { get; set; } = true;
+    }
+
+    private sealed class SnapAxis
+    {
+        public bool Enabled { get; set; }
+        public double Step { get; set; }
+        public SnapAxis(bool enabled, double step)
+        {
+            Enabled = enabled;
+            Step = step;
+        }
+        public EditorSnapAxisState Snapshot() => new(Enabled, Step);
+    }
+
+    private sealed class ShowState
+    {
+        public bool Grid { get; set; } = true;
+        public bool Gizmos { get; set; } = true;
+        public bool Outline { get; set; } = true;
+        public bool Stats { get; set; }
+        public EditorShowState Snapshot() => new(Grid, Gizmos, Outline, Stats);
+    }
+
+    private enum GestureKind
+    {
+        Orbit,
+        Pan,
+        Fly,
+        Dolly,
+        Select,
+        Marquee,
+        Gizmo,
+    }
+
+    private sealed class ActiveGesture
+    {
+        public required GestureKind Kind { get; set; }
+        public required int Cell { get; init; }
+        public required int Button { get; init; }
+        public required InputModifier Modifiers { get; init; }
+        public required int ClickCount { get; init; }
+        public required double StartX { get; init; }
+        public required double StartY { get; init; }
+        public double LastX { get; set; }
+        public double LastY { get; set; }
+        public double CurrentX { get; set; }
+        public double CurrentY { get; set; }
+        public Vec3D? Pivot { get; set; }
+    }
+
+    private sealed class ActiveGrab
+    {
+        public required int Cell { get; init; }
+        public required GizmoDrag Drag { get; init; }
+        public required ImmutableArray<ulong> Entities { get; init; }
+        public required ImmutableArray<GizmoTarget> Targets { get; init; }
+        public required ImmutableArray<bool> Nested { get; init; }
+        public required IUndoGesture Undo { get; init; }
+        public bool Pumping { get; set; }
+        public bool Dirty { get; set; }
+        public bool Finished { get; set; }
+        public bool Cancelled { get; set; }
+        public TaskCompletionSource? DrainTcs { get; set; }
+    }
+
+    private readonly ViewportPanelOptions _options;
+    private readonly CellState[] _cells = [new(), new(), new(), new()];
+    private readonly SnapAxis _snap = new(false, 1.0);
+    private readonly SnapAxis _angleSnap = new(false, 15.0);
+    private readonly ShowState _show = new();
+    private readonly FrameStatsOverlay _mainStats;
+    private readonly FrameStatsOverlay _gameStats;
+
+    private AppSession _app;
+    private PlayState _lastPlay;
+    private string _lastFeedSignature = string.Empty;
+    private string _tool = "select";
+    private GizmoSpace _space = GizmoSpace.World;
+    private GizmoPivot _pivot = GizmoPivot.Center;
+    private string _defaultMode = "lit";
+    private double _defaultSpeed = CameraMath.DefaultSpeed;
+    private int _count = 1;
+    private int _focused;
+    private int _version;
+
+    private bool _foldNarrow;
+    private bool _foldMid;
+    private bool _foldShort;
+
+    private ActiveGesture? _gesture;
+    private ActiveGrab? _grab;
+    private GizmoHandle? _hotHandle;
+    private int _hotCell = -1;
+    private ulong? _hoveredEntity;
+    private double _lastHoverPoll = double.NegativeInfinity;
+    private bool _pickingHover;
+
+    private ImmutableArray<ulong> _cachedGizmoEntities = [];
+    private ImmutableArray<GizmoTarget> _cachedGizmoTargets = [];
+    private ImmutableArray<bool> _cachedGizmoNested = [];
+    private Vec3D? _cachedBoxCenter;
+    private string _cachedSelectionKey = string.Empty;
+    private double _lastGizmoRead = double.NegativeInfinity;
+    private bool _readingGizmo;
+
+    private ImmutableArray<VolumeGizmoInfo> _volumes = [];
+    private bool _volumesDisabled;
+    private bool _readingVolumes;
+    private int _volumeFrameCounter;
+
+    private readonly HashSet<string> _extraWindowsOpen = new(StringComparer.Ordinal);
+    private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
+    private bool _hasSavedEditCameras;
+
+    private DesignTokens? _theme;
+    private MessageCatalog? _messages;
+    private EditorCommandRegistry? _registry;
+    private string? _upscalingError;
+    private JsonObject? _requestedUpscaling;
+
+    public int Version => _version;
+    public string? UpscalingError => _upscalingError;
+    public JsonObject? RequestedUpscaling => _requestedUpscaling is null ? null : (JsonObject)_requestedUpscaling.DeepClone();
+    public int CellCount => _count;
+    public int FocusedCell => _focused;
+    public string ActiveTool => _tool;
+
+    public ViewportPanel(ViewportPanelOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _lastPlay = options.Play();
+        _app = _lastPlay == PlayState.Stopped ? options.Main : options.Game;
+        _mainStats = new FrameStatsOverlay(options.Main, "editor.viewport.stats");
+        _gameStats = new FrameStatsOverlay(options.Game, "editor.viewport.stats");
+        _lastFeedSignature = FeedSignature(options.Feed);
+
+        options.Main.OnReplaced(() =>
+        {
+            HandleAppReplaced(options.Main);
+            if (_requestedUpscaling is not null)
+                _ = SwallowAsync(() => options.Main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()));
+        });
+        options.Game.OnReplaced(() => HandleAppReplaced(options.Game));
+    }
+
+    /// <summary>The 1 px inset play outline around a viewport or game picture while Play is running or paused.</summary>
+    public static UiOutline? PlayEdge(DesignTokens tokens, PlayState play)
+    {
+        ArgumentNullException.ThrowIfNull(tokens);
+        if (play == PlayState.Stopped) return null;
+        var width = tokens.Stroke.PlayEdge;
+        return new UiOutline(
+            width,
+            -width,
+            play == PlayState.Running ? tokens.Color.Play.Running : tokens.Color.Play.Paused);
+    }
+
+    /// <summary>Applies persisted <c>[viewport]</c> settings from <c>settings.toml</c>.</summary>
+    public void Configure(JsonObject settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var table = settings["viewport"] as JsonObject;
+        if (table is null) return;
+
+        var changed = false;
+        if (JsonNodeHelpers.TryGetString(table["viewMode"], out var mode) && IsValidViewMode(mode))
+        {
+            _defaultMode = mode;
+            foreach (var cell in _cells) cell.Mode = mode;
+            changed = true;
+        }
+        if (JsonNodeHelpers.TryGetBool(table["grid"], out var grid)) { _show.Grid = grid; changed = true; }
+        if (JsonNodeHelpers.TryGetBool(table["gizmos"], out var gizmos)) { _show.Gizmos = gizmos; changed = true; }
+        if (JsonNodeHelpers.TryGetBool(table["outline"], out var outline)) { _show.Outline = outline; changed = true; }
+        if (JsonNodeHelpers.TryGetBool(table["stats"], out var stats)) { _show.Stats = stats; changed = true; }
+        if (JsonNodeHelpers.TryGetDouble(table["cameraSpeed"], out var speed) && speed > 0.0)
+        {
+            _defaultSpeed = ClampSpeed(speed);
+            for (var i = 0; i < _cells.Length; i++)
+            {
+                if (_cells[i].Camera is { } cam)
+                    _cells[i].Camera = cam with { Speed = _defaultSpeed };
+            }
+            changed = true;
+        }
+        if (changed) Bump();
+    }
+
+    /// <summary>Marks every cell's camera as needing a fresh <c>render.view_info</c> read.</summary>
+    public void MarkStale()
+    {
+        foreach (var cell in _cells)
+        {
+            cell.Camera = null;
+            cell.PerspectiveBackup = null;
+            cell.Stale = true;
+        }
+        _cachedGizmoTargets = [];
+        _cachedGizmoEntities = [];
+        _cachedSelectionKey = string.Empty;
+        _volumes = [];
+        Bump();
+    }
+
+    /// <summary>Resets transient session state when another Project opens.</summary>
+    public void Opened()
+    {
+        _gesture = null;
+        _hoveredEntity = null;
+        _hotHandle = null;
+        _hotCell = -1;
+        _volumesDisabled = false;
+        _extraWindowsOpen.Clear();
+        _hasSavedEditCameras = false;
+        _savedEditCameras = new EditorCamera?[4];
+        MarkStale();
+    }
+
+    /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="IUndoGesture.CancelAsync"/>.</summary>
+    public async Task CancelGrabAsync()
+    {
+        var grab = _grab;
+        if (grab is null) return;
+        grab.Cancelled = true;
+        grab.Finished = true;
+        _grab = null;
+        if (_gesture?.Kind == GestureKind.Gizmo) _gesture = null;
+        if (grab.Pumping && grab.DrainTcs is { } tcs)
+            await tcs.Task;
+        await grab.Undo.CancelAsync();
+        InvalidateGizmoCache();
+        Bump();
+    }
+
+    /// <summary>Returns the current Settings modal viewport snapshot.</summary>
+    public ViewportSettingsSnapshot SettingsSnapshot()
+    {
+        var st = State();
+        return new ViewportSettingsSnapshot(st.Viewports, st.FocusedCell, st.Snap, st.Show);
+    }
+
+    /// <summary>Context keys contributed to Editor When Clauses.</summary>
+    public (bool Flying, string ViewportTool) ContextKeys() =>
+        (_gesture?.Kind == GestureKind.Fly, _tool);
+
+    /// <summary>Returns the full <c>editor.state</c> snapshot for the Viewport panel.</summary>
+    public ViewportState State()
+    {
+        FollowPlayState(bump: false);
+        var viewports = ImmutableArray.CreateBuilder<EditorViewportState>(_count);
+        for (var i = 0; i < _count; i++)
+        {
+            var cell = _cells[i];
+            viewports.Add(new EditorViewportState(
+                App: _app.Id,
+                Window: Windows[i],
+                Mode: cell.Mode,
+                Camera: cell.Camera is { } c ? CameraMath.ToProtocolState(c) : null));
+        }
+        return new ViewportState(
+            Tool: _tool,
+            Space: _space == GizmoSpace.Local ? "local" : "world",
+            Pivot: _pivot == GizmoPivot.Active ? "active" : "center",
+            Snap: new EditorSnapState(_snap.Snapshot(), _angleSnap.Snapshot()),
+            Show: _show.Snapshot(),
+            FocusedCell: _focused,
+            Viewports: viewports.MoveToImmutable());
+    }
+
+    /// <summary>Picks a single logical window coordinate in cell <paramref name="cellIndex"/> (retries once if stale).</summary>
+    public async Task<ViewportPickResult> PickAtAsync(int cellIndex, double x, double y)
+    {
+        var px = PixelOf(cellIndex, x, y);
+        if (!px.HasValue) return new ViewportPickResult(null, null, null, false);
+        var window = Windows[cellIndex];
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            JsonObject? raw;
+            try
+            {
+                raw = await _app.CallAsync("render.pick", new JsonObject
+                {
+                    ["window"] = window,
+                    ["x"] = px.Value.X,
+                    ["y"] = px.Value.Y,
+                }) as JsonObject;
+            }
+            catch
+            {
+                return new ViewportPickResult(null, null, null, false);
+            }
+            if (raw is null) return new ViewportPickResult(null, null, null, false);
+            var stale = JsonNodeHelpers.TryGetBool(raw["stale"], out var st) && st;
+            if (stale && attempt == 0) continue;
+
+            ulong? entity = raw["entity"] is { } en && en is not null ? ReadOptionalEntity(en) : null;
+            string? sceneId = JsonNodeHelpers.TryGetString(raw["sceneId"], out var sid) ? sid : null;
+            Vec3D? point = ReadVec3(raw["point"]);
+            return new ViewportPickResult(entity, sceneId, point, stale);
+        }
+        return new ViewportPickResult(null, null, null, true);
+    }
+
+    /// <summary>Computes the 3D world placement point for a drop at logical <c>(x, y)</c> in <paramref name="cellIndex"/>.</summary>
+    public async Task<(double X, double Y, double Z)> DropPointAsync(int cellIndex, double x, double y)
+    {
+        if (cellIndex >= 0 && cellIndex < _count)
+        {
+            var picked = await PickAtAsync(cellIndex, x, y);
+            if (picked.Point is { } hit)
+                return hit.ToTuple();
+
+            var cell = _cells[cellIndex];
+            if (cell.Camera is { } cam && PictureOf(cellIndex) is { } pic && pic.Width > 0 && pic.Height > 0)
+            {
+                var u = ((x - pic.X) / pic.Width) * 2.0 - 1.0;
+                var v = 1.0 - ((y - pic.Y) / pic.Height) * 2.0;
+                return DropPoint.GroundPoint(CameraMath.RayOf(cam, u, v, pic.Width / pic.Height));
+            }
+            if (cell.Camera is { } camFallback)
+                return DropPoint.GroundPoint(CameraMath.RayOf(camFallback, 0.0, 0.0, 16.0 / 9.0));
+        }
+        return (0.0, 0.0, 0.0);
+    }
+
+    /// <summary>Computes anchor and world spawn point for <c>entity.add-menu</c>.</summary>
+    public async Task<EntityAddPoint> AddPointAsync()
+    {
+        var s = _options.Surface();
+        var pointerX = s?.State.PointerX ?? double.NaN;
+        var pointerY = s?.State.PointerY ?? double.NaN;
+        var pointed = double.IsFinite(pointerX) && double.IsFinite(pointerY);
+        var over = -1;
+        if (pointed)
+        {
+            for (var i = 0; i < _count; i++)
+            {
+                if (PixelOf(i, pointerX, pointerY).HasValue)
+                {
+                    over = i;
+                    break;
+                }
+            }
+        }
+        var pic = PictureOf(_focused);
+        (double X, double Y) anchor;
+        if (over >= 0 || (pic is null && pointed))
+            anchor = (pointerX, pointerY);
+        else if (pic is { } entry)
+            anchor = (entry.X + entry.Width * 0.5, entry.Y + entry.Height * 0.5);
+        else
+            anchor = ((s?.Tree.Width ?? 0.0) * 0.5, (s?.Tree.Height ?? 0.0) * 0.5);
+
+        var targetCell = over >= 0 ? over : _focused;
+        return new EntityAddPoint(anchor, await DropPointAsync(targetCell, anchor.X, anchor.Y));
+    }
+
+    /// <summary>Per-frame update: syncs play switch, extra split windows, window sizes, cameras, WASD fly, highlights, gizmos, volumes, grid, view mode, and frame stats.</summary>
+    public void Frame(double dt, double now)
+    {
+        var changed = FollowPlayState(bump: false);
+
+        var feedSig = FeedSignature(_options.Feed);
+        if (!string.Equals(feedSig, _lastFeedSignature, StringComparison.Ordinal))
+        {
+            _lastFeedSignature = feedSig;
+            changed = true;
+        }
+
+        if (UpdateFold()) changed = true;
+        if (changed) Bump();
+
+        SyncSplitWindows();
+
+        var s = _options.Surface();
+        var dpr = s?.Tree.Scale ?? 1.0;
+
+        for (var i = 0; i < _count; i++)
+        {
+            var win = Windows[i];
+            var cell = _cells[i];
+            if (PictureOf(i) is { } pic)
+            {
+                var snapped = UiPaint.SnapRect(pic.X, pic.Y, pic.Width, pic.Height, dpr);
+                var w = Math.Max(0, (int)Math.Round(snapped.Width));
+                var h = Math.Max(0, (int)Math.Round(snapped.Height));
+                if (w > 0 && h > 0)
+                {
+                    _app.Sync($"size:{win}", "render.set_window_size", new JsonObject
+                    {
+                        ["window"] = win,
+                        ["width"] = w,
+                        ["height"] = h,
+                    });
+                }
+            }
+
+            if (cell.Camera is null && !cell.ReadingCamera)
+            {
+                if (i == 0 || _cells[0].Camera is null)
+                {
+                    cell.ReadingCamera = true;
+                    _ = ReadCameraAsync(i);
+                }
+                else if (_cells[0].Camera is { } mainCam)
+                {
+                    cell.Camera = CameraMath.Preset(mainCam, CellPresets[i - 1]);
+                    cell.Stale = false;
+                }
+            }
+
+            if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == i && cell.Camera is { } flyCam && dt > 0.0 && s is not null)
+            {
+                var stepped = StepFly(flyCam, s.State.PressedKeys, dt);
+                if (stepped != flyCam)
+                {
+                    cell.Camera = stepped;
+                    _options.RequestFrame();
+                }
+            }
+
+            if (cell.Camera is { } activeCam)
+            {
+                _app.Sync($"camera:{win}", "render.set_view_override", new JsonObject
+                {
+                    ["window"] = win,
+                    ["override"] = CameraMath.ViewOverrideJson(activeCam),
+                });
+            }
+
+            _app.Sync($"mode:{win}", "render.set_view_mode", new JsonObject
+            {
+                ["window"] = win,
+                ["mode"] = cell.Mode,
+            });
+
+            _app.Sync($"grid:{win}", "render.set_grid", new JsonObject
+            {
+                ["window"] = win,
+                ["visible"] = _show.Grid,
+            });
+
+            if (_theme is not null)
+            {
+                var bottom = i == _focused ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
+                _app.Sync($"screen:{win}", "render.set_screen_layout",
+                    FrameStatsOverlay.ScreenLayout(_theme, dpr, win, bottom));
+            }
+        }
+
+        SyncHighlights();
+        SyncGizmos(now, dpr);
+        SyncVolumes();
+        SyncStats(now);
+    }
+
+    public UiNode Build(BuildContext ctx)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        FollowPlayState(bump: false);
+        _theme = ctx.Tokens;
+        _messages = ctx.Messages;
+
+        var gap = ctx.Tokens.Size.Island.Gap;
+        var builtCells = new UiNode[_count];
+        for (var i = 0; i < _count; i++) builtCells[i] = BuildCell(ctx, i);
+
+        static UiNode Row(IReadOnlyList<UiNode> children, string key, double g) => new()
+        {
+            Key = key,
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Row,
+                Gap = g,
+                FlexGrow = 1.0,
+                FlexBasis = 0.0,
+                MinHeight = 0.0,
+            },
+            Children = children,
+        };
+
+        return new UiNode
+        {
+            Key = "viewport",
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Column,
+                Gap = gap,
+                FlexGrow = 1.0,
+                MinHeight = 0.0,
+            },
+            Children = _count == 4
+                ? [Row([builtCells[0], builtCells[1]], "row-0", gap), Row([builtCells[2], builtCells[3]], "row-1", gap)]
+                : [Row(builtCells, "row-0", gap)],
+        };
+    }
+
+    public void Register(EditorCommandRegistry commands)
+    {
+        ArgumentNullException.ThrowIfNull(commands);
+        _registry = commands;
+
+        foreach (var (id, icon, titleKey, hintKey) in Tools)
+        {
+            var captured = id;
+            commands.Register(new EditorCommand(
+                $"tool.{captured}",
+                m => m.Get("viewport", titleKey),
+                (_, _) =>
+                {
+                    _tool = captured;
+                    Bump();
+                    return Task.FromResult<JsonNode?>(null);
+                })
+            {
+                Icon = icon,
+                Description = m => m.Get("viewport", hintKey),
+                Checked = _ => string.Equals(_tool, captured, StringComparison.Ordinal),
+            });
+        }
+
+        commands.Register(new EditorCommand(
+            "viewport.toggle-space",
+            m => m.Get("viewport", "useLocalSpace"),
+            (_, args) =>
+            {
+                if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["space"], out var sp))
+                    _space = sp == "local" ? GizmoSpace.Local : GizmoSpace.World;
+                else
+                    _space = _space == GizmoSpace.Local ? GizmoSpace.World : GizmoSpace.Local;
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["space"] = JsonSchemaValidator.EnumSchema("world", "local"),
+            }),
+            Checked = _ => _space == GizmoSpace.Local,
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.toggle-pivot",
+            m => m.Get("viewport", "pivotActive"),
+            (_, args) =>
+            {
+                var nextActive = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["active"], out var a)
+                    ? a
+                    : _pivot != GizmoPivot.Active;
+                _pivot = nextActive ? GizmoPivot.Active : GizmoPivot.Center;
+                _options.RequestFrame();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["active"] = JsonSchemaValidator.BoolSchema(),
+            }),
+            Checked = _ => _pivot == GizmoPivot.Active,
+        });
+
+        RegisterSnapToggle(commands, "viewport.toggle-snap", "snap", _snap);
+        RegisterSnapToggle(commands, "viewport.toggle-angle-snap", "angleSnap", _angleSnap);
+
+        RegisterStepCommand(
+            commands,
+            "viewport.snap-step",
+            "snapStep",
+            _snap,
+            SettingsModal.SnapSteps,
+            static (m, v) => m.Format("viewport", "meters", ("value", FormatNumber(v))));
+
+        RegisterStepCommand(
+            commands,
+            "viewport.angle-snap-step",
+            "angleSnapStep",
+            _angleSnap,
+            SettingsModal.AngleSteps,
+            static (m, v) => m.Format("viewport", "degrees", ("value", FormatNumber(v))));
+
+        var viewNames = new List<string>(1 + CameraMath.Presets.Length) { "perspective" };
+        foreach (var p in CameraMath.Presets) viewNames.Add(p.Id);
+
+        commands.Register(new EditorCommand(
+            "viewport.view",
+            m => m.Get("viewport", "setView"),
+            (_, args) =>
+            {
+                if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["view"], out var v))
+                    SetView(v);
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["view"] = JsonSchemaValidator.EnumSchema([.. viewNames]),
+                },
+                required: ["view"]),
+            Ask = async ctx =>
+            {
+                var items = new List<QuickPickItem<JsonNode>>(viewNames.Count)
+                {
+                    new("perspective", new JsonObject { ["view"] = "perspective" }, m => m.Get("viewport", "perspective")),
+                };
+                foreach (var p in CameraMath.Presets)
+                {
+                    var pid = p.Id;
+                    var tk = p.TitleKey;
+                    items.Add(new(pid, new JsonObject { ["view"] = pid }, m => m.Get("viewport", tk)));
+                }
+                var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                    m => m.Get("viewport", "searchViews"),
+                    items));
+                return (picked, value);
+            },
+        });
+
+        foreach (var preset in CameraMath.Presets)
+        {
+            var pId = preset.Id;
+            var cmdKey = preset.CommandKey;
+            commands.Register(new EditorCommand(
+                $"viewport.view-{pId}",
+                m => m.Get("viewport", cmdKey),
+                (_, _) =>
+                {
+                    SetView(pId);
+                    return Task.FromResult<JsonNode?>(null);
+                }));
+        }
+
+        commands.Register(new EditorCommand(
+            "viewport.toggle-projection",
+            m => m.Get("viewport", "toggleProjection"),
+            (_, _) =>
+            {
+                UpdateFocused(c => c with
+                {
+                    Projection = c.Projection == CameraProjection.Perspective
+                        ? CameraProjection.Orthographic
+                        : CameraProjection.Perspective,
+                });
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Checked = _ => FocusedCamera()?.Projection == CameraProjection.Orthographic,
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.frame-selection",
+            m => m.Get("viewport", "frameSelection"),
+            async (_, _) =>
+            {
+                await FrameBoxAsync(ResolvedEntities(_options.Selection.Current.Ids));
+                return null;
+            }));
+
+        commands.Register(new EditorCommand(
+            "viewport.frame-all",
+            m => m.Get("viewport", "frameAll"),
+            async (_, _) =>
+            {
+                await FrameBoxAsync(_app.Cache.Hierarchy);
+                return null;
+            }));
+
+        commands.Register(new EditorCommand(
+            "viewport.set-camera",
+            m => m.Get("viewport", "setCamera"),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                var trans = ReadDoubleList(obj["translation"]);
+                var rot = obj["rotation"] is not null ? ReadDoubleList(obj["rotation"]) : null;
+                if (trans is null || trans.Length != 3 || (rot is not null && rot.Length != 4))
+                    throw new InvalidOperationException("translation takes 3 numbers and rotation 4.");
+                var idx = JsonNodeHelpers.TryGetInt64(obj["cell"], out var ci) ? (int)ci : _focused;
+                if (idx < 0 || idx >= _count)
+                    throw new InvalidOperationException($"The Viewport has no cell {idx}.");
+                var cam = _cells[idx].Camera;
+                if (cam is null)
+                    throw new InvalidOperationException("The Viewport has not read main's camera yet.");
+
+                var posed = CameraMath.FromPose(
+                    cam,
+                    new Vec3D(trans[0], trans[1], trans[2]),
+                    rot ?? CameraMath.RotationOf(cam).ToArray());
+
+                var proj = posed.Projection;
+                if (JsonNodeHelpers.TryGetString(obj["projection"], out var pStr))
+                    proj = pStr == "orthographic" ? CameraProjection.Orthographic : CameraProjection.Perspective;
+                var fovY = JsonNodeHelpers.TryGetDouble(obj["fovY"], out var fv) ? fv : posed.FovY;
+                var dist = JsonNodeHelpers.TryGetDouble(obj["distance"], out var dv) ? dv : posed.Distance;
+                var speed = JsonNodeHelpers.TryGetDouble(obj["speed"], out var sv) ? ClampSpeed(sv) : posed.Speed;
+
+                SetCamera(idx, posed with { Projection = proj, FovY = fovY, Distance = dist, Speed = speed });
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["cell"] = JsonSchemaValidator.IntegerSchema(),
+                    ["translation"] = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema()),
+                    ["rotation"] = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema()),
+                    ["projection"] = JsonSchemaValidator.EnumSchema("perspective", "orthographic"),
+                    ["fovY"] = JsonSchemaValidator.NumberSchema(),
+                    ["distance"] = JsonSchemaValidator.NumberSchema(),
+                    ["speed"] = JsonSchemaValidator.NumberSchema(),
+                },
+                required: ["translation"]),
+        });
+
+        var modeNames = SettingsModal.ViewModes.Select(static v => v.Mode).ToArray();
+        commands.Register(new EditorCommand(
+            "viewport.view-mode",
+            m => m.Get("viewport", "viewMode"),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                if (JsonNodeHelpers.TryGetString(obj["mode"], out var mode))
+                {
+                    _cells[_focused].Mode = mode;
+                    _defaultMode = mode;
+                    Remember("viewMode", JsonValue.Create(mode));
+                    Bump();
+                }
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["mode"] = JsonSchemaValidator.EnumSchema(modeNames),
+                },
+                required: ["mode"]),
+            Ask = async ctx =>
+            {
+                var items = new List<QuickPickItem<JsonNode>>(SettingsModal.ViewModes.Length);
+                foreach (var (mode, msgKey) in SettingsModal.ViewModes)
+                {
+                    var cm = mode;
+                    var ck = msgKey;
+                    items.Add(new(cm, new JsonObject { ["mode"] = cm }, m => m.Get("viewport", ck)));
+                }
+                var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                    m => m.Get("viewport", "searchViewModes"),
+                    items,
+                    ActiveId: _cells[_focused].Mode));
+                return (picked, value);
+            },
+        });
+
+        foreach (var (flag, titleKey) in ShowFlags)
+        {
+            var cf = flag;
+            var tk = titleKey;
+            commands.Register(new EditorCommand(
+                $"viewport.toggle-{cf}",
+                m => m.Get("viewport", tk),
+                (_, args) =>
+                {
+                    var next = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["visible"], out var vis)
+                        ? vis
+                        : !GetShowFlag(cf);
+                    SetShowFlag(cf, next);
+                    Remember(cf, JsonValue.Create(next));
+                    Bump();
+                    return Task.FromResult<JsonNode?>(null);
+                })
+            {
+                ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["visible"] = JsonSchemaValidator.BoolSchema(),
+                }),
+                Checked = _ => GetShowFlag(cf),
+            });
+        }
+
+        commands.Register(new EditorCommand(
+            "viewport.camera-speed",
+            m => m.Get("viewport", "setCameraSpeed"),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                var speed = JsonNodeHelpers.TryGetDouble(obj["speed"], out var s) ? s : 0.0;
+                if (!(speed > 0.0))
+                    throw new InvalidOperationException($"The speed must be above 0, not {FormatNumber(speed)}.");
+                _defaultSpeed = ClampSpeed(speed);
+                for (var i = 0; i < _cells.Length; i++)
+                {
+                    if (_cells[i].Camera is { } cam)
+                        SetCamera(i, cam with { Speed = _defaultSpeed });
+                }
+                Remember("cameraSpeed", JsonValue.Create(_defaultSpeed));
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Palette = false,
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["speed"] = JsonSchemaValidator.NumberSchema(),
+                },
+                required: ["speed"]),
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.cells",
+            m => m.Get("viewport", "cells"),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                var next = JsonNodeHelpers.TryGetInt64(obj["count"], out var c) ? (int)c : 1;
+                SetCells(next);
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["count"] = new JsonObject { ["enum"] = new JsonArray(1, 2, 4) },
+                },
+                required: ["count"]),
+            Ask = async ctx =>
+            {
+                var items = CellCounts.Select(n => new QuickPickItem<JsonNode>(
+                    n.ToString(CultureInfo.InvariantCulture),
+                    new JsonObject { ["count"] = n },
+                    m => m.Format("viewport", "cellCount", ("count", n)))).ToArray();
+                var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                    m => m.Get("viewport", "searchViews"),
+                    items,
+                    ActiveId: _count.ToString(CultureInfo.InvariantCulture)));
+                return (picked, value);
+            },
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.focus-cell",
+            m => m.Get("viewport", "focusCell"),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                var cell = JsonNodeHelpers.TryGetInt64(obj["cell"], out var c) ? (int)c : -1;
+                if (cell < 0 || cell >= _count)
+                    throw new InvalidOperationException($"The Viewport has no cell {cell}.");
+                _focused = cell;
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Palette = false,
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["cell"] = JsonSchemaValidator.IntegerSchema(min: 0),
+                },
+                required: ["cell"]),
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.upscaling",
+            m => m.Get("commands", "viewportUpscaling"),
+            async (ctx, args) =>
+            {
+                var obj = args as JsonObject ?? new JsonObject();
+                var current = _options.Feed.Upscaling;
+                var asked = new JsonObject
+                {
+                    ["window"] = JsonNodeHelpers.TryGetString(obj["window"], out var w) ? w : "main",
+                    ["enabled"] = JsonNodeHelpers.TryGetBool(obj["enabled"], out var en) ? en : (current?.Enabled ?? true),
+                    ["backend"] = JsonNodeHelpers.TryGetString(obj["backend"], out var bk) ? bk : (current?.Backend ?? "auto"),
+                    ["quality"] = JsonNodeHelpers.TryGetString(obj["quality"], out var ql) ? ql : (current?.Quality ?? "quality"),
+                };
+                if (JsonNodeHelpers.TryGetDouble(obj["renderScale"], out var rs))
+                    asked["renderScale"] = rs;
+                if (JsonNodeHelpers.TryGetDouble(obj["sharpness"], out var sh))
+                    asked["sharpness"] = sh;
+
+                try
+                {
+                    await ctx.CallAsync(_options.Main.Id, "render.set_upscaling", asked);
+                    _requestedUpscaling = (JsonObject)asked.DeepClone();
+                    _upscalingError = null;
+                }
+                catch (Exception ex)
+                {
+                    _upscalingError = ex.Message;
+                    throw;
+                }
+                finally
+                {
+                    if (_options.PullFeed is not null)
+                        await SwallowAsync(_options.PullFeed);
+                    Bump();
+                }
+                return null;
+            })
+        {
+            Palette = false,
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["window"] = JsonSchemaValidator.StringSchema(),
+                ["enabled"] = JsonSchemaValidator.BoolSchema(),
+                ["backend"] = JsonSchemaValidator.EnumSchema([.. SettingsModal.UpscalerChoices]),
+                ["quality"] = JsonSchemaValidator.EnumSchema([.. SettingsModal.UpscaleQualities]),
+                ["renderScale"] = JsonSchemaValidator.NumberSchema(),
+                ["sharpness"] = JsonSchemaValidator.NumberSchema(),
+            }),
+        });
+    }
+
+    private void RegisterSnapToggle(EditorCommandRegistry commands, string id, string titleKey, SnapAxis target)
+    {
+        commands.Register(new EditorCommand(
+            id,
+            m => m.Get("viewport", titleKey),
+            (_, args) =>
+            {
+                target.Enabled = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["enabled"], out var en)
+                    ? en
+                    : !target.Enabled;
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["enabled"] = JsonSchemaValidator.BoolSchema(),
+            }),
+            Checked = _ => target.Enabled,
+        });
+    }
+
+    private void RegisterStepCommand(
+        EditorCommandRegistry commands,
+        string id,
+        string titleKey,
+        SnapAxis target,
+        ImmutableArray<double> steps,
+        Func<MessageCatalog, double, string> formatLabel)
+    {
+        commands.Register(new EditorCommand(
+            id,
+            m => m.Get("viewport", titleKey),
+            (_, args) =>
+            {
+                var obj = (JsonObject)args!;
+                var step = JsonNodeHelpers.TryGetDouble(obj["step"], out var st) ? st : 0.0;
+                if (!(step > 0.0))
+                    throw new InvalidOperationException($"The step must be above 0, not {FormatNumber(step)}.");
+                target.Step = step;
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject>
+                {
+                    ["step"] = JsonSchemaValidator.NumberSchema(),
+                },
+                required: ["step"]),
+            Ask = async ctx =>
+            {
+                var items = steps.Select(step => new QuickPickItem<JsonNode>(
+                    FormatNumber(step),
+                    new JsonObject { ["step"] = step },
+                    m => formatLabel(m, step))).ToArray();
+                var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                    m => m.Get("viewport", "searchSteps"),
+                    items,
+                    ActiveId: FormatNumber(target.Step)));
+                return (picked, value);
+            },
+        });
+    }
+
+    // ---- UI Construction ----
+
+    private UiNode BuildCell(BuildContext ctx, int index)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var win = Windows[index];
+        var cell = _cells[index];
+        var isFocused = index == _focused;
+        var play = _options.Play();
+        var playOutline = PlayEdge(t, play);
+        var cellOutline = _count > 1 && isFocused && playOutline is null
+            ? new UiOutline(t.Stroke.Hairline, -t.Stroke.Hairline, t.Color.Accent.Base)
+            : playOutline;
+
+        var overlays = new List<UiNode>(8)
+        {
+            new()
+            {
+                Key = $"viewport-picture-{index}",
+                Role = UiRole.Image,
+                Name = m.Get("panels", "viewport"),
+                Focusable = true,
+                DefaultFocus = index == 0,
+                Image = new UiImage(UiImageSource.FromWindowTexture(_app.Id, win), UiImageFit.Fill),
+                Drop = _options.Drop?.Invoke(index),
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Top = 0.0,
+                    Right = 0.0,
+                    Bottom = 0.0,
+                    Left = 0.0,
+                },
+                OnPointerDown = e => OnPointerDown(index, e),
+                OnPointerMove = e => OnPointerMove(index, e),
+                OnPointerUp = e => OnPointerUp(index, e),
+                OnPointerCancel = OnPointerCancel,
+                OnPointerLeave = () =>
+                {
+                    if (_hoveredEntity.HasValue) _hoveredEntity = null;
+                    if (_hotCell == index) { _hotHandle = null; _hotCell = -1; }
+                },
+                OnCapturePress = e =>
+                {
+                    if (e.Button == 2 && _grab is not null)
+                    {
+                        e.Stop();
+                        _ = CancelGrabAsync();
+                    }
+                },
+                OnWheel = e => OnWheel(index, e),
+            },
+        };
+
+        if (isFocused)
+        {
+            var topLeft = new List<UiNode>(2) { BuildToolsGroup(ctx, _foldNarrow) };
+            if (!_foldNarrow) topLeft.Add(BuildSnappingGroup(ctx));
+            overlays.Add(new UiNode
+            {
+                Key = "top-left",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = FrameStatsOverlay.ChromeInset,
+                    Top = FrameStatsOverlay.ChromeInset,
+                    FlexDirection = FlexDirection.Row,
+                    Gap = 6.0,
+                },
+                Children = topLeft,
+            });
+
+            var topRight = new List<UiNode>(3);
+            topRight.AddRange(BuildWarningMarkers(ctx));
+            if (!_foldMid) topRight.Add(BuildCameraGroup(ctx));
+            topRight.Add(BuildDisplayGroup(ctx));
+            overlays.Add(new UiNode
+            {
+                Key = "top-right",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Right = FrameStatsOverlay.ChromeInset,
+                    Top = FrameStatsOverlay.ChromeInset,
+                    FlexDirection = FlexDirection.Row,
+                    Gap = 6.0,
+                },
+                Children = topRight,
+            });
+
+            if (BuildCompass(ctx, cell.Camera) is { } compass)
+                overlays.Add(compass);
+
+            if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == index)
+            {
+                overlays.Add(new UiNode
+                {
+                    Key = "fly-hint",
+                    PointerEvents = UiPointerEvents.None,
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = FrameStatsOverlay.ChromeInset,
+                        Bottom = FrameStatsOverlay.ChromeInset,
+                        Padding = Edges.Symmetric(4.0, 8.0),
+                        Radius = t.Radius.Sm,
+                        Background = t.Color.Viewport.Chrome,
+                        Border = new UiBorder(t.Stroke.Hairline, t.Color.Border.Default),
+                        Color = t.Color.Text.Secondary,
+                    },
+                    Text = new UiText(m.Get("viewport", "flyHint"), EditorControls.TextStyleOf(t.Type.Caption)),
+                });
+            }
+        }
+        else
+        {
+            var label = m.Format("viewport", "cellLabel",
+                ("view", ViewTitle(m, cell.Camera)),
+                ("mode", ViewModeTitle(m, cell.Mode)));
+            overlays.Add(new UiNode
+            {
+                Key = "cell-label",
+                PointerEvents = UiPointerEvents.None,
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = FrameStatsOverlay.ChromeInset,
+                    Top = FrameStatsOverlay.ChromeInset,
+                    Padding = Edges.Symmetric(2.0, 6.0),
+                    Radius = t.Radius.Sm,
+                    Background = t.Color.Viewport.Chrome,
+                    Color = t.Color.Text.Secondary,
+                },
+                Text = new UiText(label, EditorControls.TextStyleOf(t.Type.Caption)),
+            });
+        }
+
+        if (_gesture is { Kind: GestureKind.Marquee } mq && mq.Cell == index && PictureOf(index) is { } mPic)
+        {
+            var x0 = Math.Min(mq.StartX, mq.CurrentX) - mPic.X;
+            var y0 = Math.Min(mq.StartY, mq.CurrentY) - mPic.Y;
+            var w = Math.Abs(mq.CurrentX - mq.StartX);
+            var h = Math.Abs(mq.CurrentY - mq.StartY);
+            overlays.Add(new UiNode
+            {
+                Key = "marquee",
+                PointerEvents = UiPointerEvents.None,
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = x0,
+                    Top = y0,
+                    Width = w,
+                    Height = h,
+                    Background = t.Color.Accent.Base with { A = 0.16 },
+                    Border = new UiBorder(t.Stroke.Hairline, t.Color.Accent.Base),
+                },
+            });
+        }
+
+        return new UiNode
+        {
+            Key = $"viewport-cell-{index}",
+            Style = new UiStyle
+            {
+                Position = PositionMode.Relative,
+                FlexGrow = 1.0,
+                FlexBasis = 0.0,
+                MinWidth = 0.0,
+                MinHeight = 0.0,
+                Radius = t.Size.Island.Radius,
+                Overflow = OverflowMode.Clip,
+                Outline = cellOutline,
+            },
+            Children = overlays,
+        };
+    }
+
+    private UiNode BuildToolsGroup(BuildContext ctx, bool includeMore)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var children = new List<UiNode>(Tools.Length + (includeMore ? 1 : 0));
+        foreach (var (id, icon, _, _) in Tools)
+        {
+            var cmdId = $"tool.{id}";
+            children.Add(CommandButton(ctx, cmdId, $"tool-{id}", icon: icon, on: _tool == id));
+        }
+        if (includeMore)
+        {
+            children.Add(EditorControls.ChromeButton(t, new ChromeButtonSpec(
+                Key: "more",
+                Tooltip: new UiTooltip(m.Get("viewport", "more")),
+                Icon: IconName.More,
+                OnClick: () => _ = PickCommandAsync(
+                [
+                    "viewport.toggle-space",
+                    "viewport.toggle-snap",
+                    "viewport.snap-step",
+                    "viewport.toggle-angle-snap",
+                    "viewport.angle-snap-step",
+                ],
+                msg => msg.Get("viewport", "searchCommands")))));
+        }
+        return EditorControls.ChromeGroup(t, "tools", m.Get("viewport", "groupTools"), children);
+    }
+
+    private UiNode BuildSnappingGroup(BuildContext ctx)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var local = _space == GizmoSpace.Local;
+        return EditorControls.ChromeGroup(t, "snapping", m.Get("viewport", "groupSnapping"),
+        [
+            CommandButton(ctx, "viewport.toggle-space", "space",
+                icon: local ? IconName.SpaceLocal : IconName.SpaceWorld,
+                label: m.Get("viewport", local ? "local" : "world")),
+            CommandButton(ctx, "viewport.toggle-snap", "snap",
+                icon: IconName.Snap,
+                on: _snap.Enabled,
+                padding: new Edges(0, 2, 0, 8)),
+            CommandButton(ctx, "viewport.snap-step", "snap-step",
+                label: m.Format("viewport", "meters", ("value", FormatNumber(_snap.Step))),
+                chevron: true,
+                padding: new Edges(0, 6, 0, 2)),
+            CommandButton(ctx, "viewport.toggle-angle-snap", "angle-snap",
+                icon: IconName.SnapAngle,
+                on: _angleSnap.Enabled,
+                padding: new Edges(0, 2, 0, 8)),
+            CommandButton(ctx, "viewport.angle-snap-step", "angle-step",
+                label: m.Format("viewport", "degrees", ("value", FormatNumber(_angleSnap.Step))),
+                chevron: true,
+                padding: new Edges(0, 6, 0, 2)),
+        ]);
+    }
+
+    private UiNode BuildCameraGroup(BuildContext ctx)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        return EditorControls.ChromeGroup(t, "camera", m.Get("viewport", "groupCamera"),
+        [
+            CommandButton(ctx, "viewport.view", "view",
+                label: ViewTitle(m, FocusedCamera()),
+                chevron: true),
+        ]);
+    }
+
+    private UiNode BuildDisplayGroup(BuildContext ctx)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var mode = _cells[_focused].Mode;
+        return EditorControls.ChromeGroup(t, "display", m.Get("viewport", "groupDisplay"),
+        [
+            CommandButton(ctx, "viewport.view-mode", "view-mode",
+                label: ViewModeTitle(m, mode),
+                chevron: true),
+            EditorControls.ChromeButton(t, new ChromeButtonSpec(
+                Key: "show",
+                Icon: IconName.ShowFlags,
+                Chevron: true,
+                Tooltip: new UiTooltip(m.Get("viewport", "show")),
+                OnClick: () => _ = PickCommandAsync(
+                    ShowFlags.Select(static f => $"viewport.toggle-{f.Flag}").ToArray(),
+                    msg => msg.Get("viewport", "searchCommands")))),
+            CommandButton(ctx, "viewport.cells", "cells",
+                icon: IconName.ViewportCells,
+                chevron: true),
+        ]);
+    }
+
+    private List<UiNode> BuildWarningMarkers(BuildContext ctx)
+    {
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var buttons = new List<UiNode>(2);
+        if (_options.Feed.Gpu is { Software: true } gpu)
+        {
+            buttons.Add(EditorControls.ChromeButton(t, new ChromeButtonSpec(
+                Key: "software",
+                Icon: IconName.Warning,
+                Color: t.Color.Status.Warning,
+                Tooltip: new UiTooltip(
+                    m.Get("viewport", "softwareTitle"),
+                    Description: m.Format("viewport", "softwareHint", ("name", gpu.Name))),
+                OnClick: static () => { })));
+        }
+        if (_options.Feed.MissingUpscaler is { } missing)
+        {
+            buttons.Add(EditorControls.ChromeButton(t, new ChromeButtonSpec(
+                Key: "upscaler",
+                Icon: IconName.Warning,
+                Color: t.Color.Status.Warning,
+                Tooltip: new UiTooltip(
+                    m.Get("viewport", "upscalerTitle"),
+                    Description: m.Format("viewport", "upscalerHint", ("name", missing.ToUpperInvariant()))),
+                OnClick: static () => { })));
+        }
+        if (buttons.Count == 0) return [];
+        return [EditorControls.ChromeGroup(t, "warnings", m.Get("viewport", "groupWarnings"), buttons)];
+    }
+
+    private UiNode? BuildCompass(BuildContext ctx, EditorCamera? camera)
+    {
+        if (camera is null) return null;
+        var t = ctx.Tokens;
+        var m = ctx.Messages;
+        var size = _foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize;
+        var c = size * 0.5;
+        var r = c - 10.0;
+        var forward = CameraMath.ForwardOf(camera);
+        var right = CameraMath.RightOf(camera);
+        var up = CameraMath.UpOf(camera);
+
+        (string Letter, Vec3D Dir, UiColor Color, string PosView, string NegView)[] axes =
+        [
+            ("X", Vec3D.UnitX, t.Color.Gizmo.X, "right", "left"),
+            ("Y", Vec3D.UnitY, t.Color.Gizmo.Y, "top", "bottom"),
+            ("Z", Vec3D.UnitZ, t.Color.Gizmo.Z, "front", "back"),
+        ];
+
+        var ends = new List<(string Letter, bool Positive, UiColor Color, double X, double Y, double Depth, string View)>(6);
+        foreach (var (letter, dir, color, posView, negView) in axes)
+        {
+            foreach (var sign in new[] { 1.0, -1.0 })
+            {
+                var pos = sign > 0.0;
+                ends.Add((
+                    letter,
+                    pos,
+                    color,
+                    c + sign * Vec3D.Dot(dir, right) * r,
+                    c - sign * Vec3D.Dot(dir, up) * r,
+                    -sign * Vec3D.Dot(dir, forward),
+                    pos ? posView : negView));
+            }
+        }
+        ends.Sort(static (a, b) => a.Depth.CompareTo(b.Depth));
+
+        void Turn(UiDragEvent e)
+        {
+            if (_cells[_focused].Camera is { } at)
+                SetCamera(_focused, CameraMath.Orbit(at, -e.Dx * TurnRadPerPx, -e.Dy * TurnRadPerPx));
+        }
+
+        var lines = new List<UiVectorStroke>(3);
+        var children = new List<UiNode>(6);
+        foreach (var e in ends)
+        {
+            if (e.Positive)
+            {
+                lines.Add(new UiVectorStroke(
+                    [(c, c), (c + (e.X - c) * 0.7, c + (e.Y - c) * 0.7)],
+                    Width: 2.0,
+                    Color: e.Color));
+            }
+            var radius = e.Positive ? 7.5 : 5.0;
+            var viewId = e.View;
+            var cmdKey = CameraMath.Presets.First(p => p.Id == viewId).CommandKey;
+            children.Add(new UiNode
+            {
+                Key = $"{(e.Positive ? string.Empty : "-")}{e.Letter}",
+                Role = UiRole.Button,
+                Name = m.Get("viewport", cmdKey),
+                OnClick = _ => RunCommand($"viewport.view-{viewId}"),
+                OnDrag = Turn,
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = e.X - radius,
+                    Top = e.Y - radius,
+                    Width = radius * 2.0,
+                    Height = radius * 2.0,
+                    Radius = radius,
+                    AlignItems = AlignItems.Center,
+                    JustifyContent = JustifyContent.Center,
+                    Color = CompassInk,
+                    Background = e.Positive ? e.Color : null,
+                    Border = e.Positive ? null : new UiBorder(1.5, e.Color),
+                },
+                Children = e.Positive
+                    ?
+                    [
+                        new UiNode
+                        {
+                            Key = "letter",
+                            Text = new UiText(e.Letter, new TextStyle("ui", 11.0, 12.0, 600.0), Verbatim: true),
+                        },
+                    ]
+                    : null,
+            });
+        }
+
+        return new UiNode
+        {
+            Key = "compass",
+            Style = new UiStyle
+            {
+                Position = PositionMode.Absolute,
+                Right = FrameStatsOverlay.ChromeInset,
+                Bottom = FrameStatsOverlay.ChromeInset,
+                Width = size,
+                Height = size,
+            },
+            OnDrag = Turn,
+            VectorPaths = lines,
+            Children = children,
+        };
+    }
+
+    private UiNode CommandButton(
+        BuildContext ctx,
+        string id,
+        string key,
+        IconName? icon = null,
+        string? label = null,
+        bool chevron = false,
+        bool? on = null,
+        Edges? padding = null) =>
+        EditorControls.ChromeButton(ctx.Tokens, new ChromeButtonSpec(
+            Key: key,
+            Tooltip: ctx.CommandTooltip(id),
+            OnClick: () => RunCommand(id),
+            Icon: icon,
+            Label: label,
+            Chevron: chevron,
+            On: on,
+            Padding: padding));
+
+    // ---- Pointer / Wheel Interaction ----
+
+    private void OnPointerDown(int cellIndex, UiPointerEvent e)
+    {
+        if (_focused != cellIndex)
+        {
+            _focused = cellIndex;
+            Bump();
+        }
+        var alt = e.Modifiers.HasFlag(InputModifier.Alt);
+        var shift = e.Modifiers.HasFlag(InputModifier.Shift);
+
+        if (e.Button == 2 && !alt)
+        {
+            e.Capture(pointerLock: true);
+            _gesture = StartGesture(GestureKind.Fly, cellIndex, e);
+            Bump();
+            return;
+        }
+        if (e.Button == 1 || (e.Button == 0 && alt && shift))
+        {
+            e.Capture();
+            _gesture = StartGesture(GestureKind.Pan, cellIndex, e);
+            return;
+        }
+        if (e.Button == 2 && alt)
+        {
+            e.Capture();
+            _gesture = StartGesture(GestureKind.Dolly, cellIndex, e);
+            return;
+        }
+        if (e.Button == 0 && alt)
+        {
+            e.Capture();
+            var g = StartGesture(GestureKind.Orbit, cellIndex, e);
+            g.Pivot = _cachedBoxCenter;
+            _gesture = g;
+            return;
+        }
+        if (e.Button == 0)
+        {
+            var handle = HitGizmoAt(cellIndex, e.X, e.Y);
+            if (handle.HasValue && CurrentGizmoPlacement() is { } placement && LensOf(cellIndex) is { } lens &&
+                PixelOf(cellIndex, e.X, e.Y) is { } px)
+            {
+                e.Capture();
+                _gesture = StartGesture(GestureKind.Gizmo, cellIndex, e);
+                _ = BeginGrabAsync(cellIndex, placement, handle.Value, lens, px.X, px.Y, shift);
+                return;
+            }
+            e.Capture();
+            _gesture = StartGesture(GestureKind.Select, cellIndex, e);
+        }
+    }
+
+    private void OnPointerMove(int cellIndex, UiPointerEvent e)
+    {
+        var g = _gesture;
+        if (g is not null && g.Cell == cellIndex)
+        {
+            var dx = e.X - g.LastX;
+            var dy = e.Y - g.LastY;
+            g.LastX = e.X;
+            g.LastY = e.Y;
+            g.CurrentX = e.X;
+            g.CurrentY = e.Y;
+
+            var cam = _cells[cellIndex].Camera;
+            switch (g.Kind)
+            {
+                case GestureKind.Fly when cam is not null:
+                    SetCamera(cellIndex, CameraMath.Look(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx), rebuild: false);
+                    break;
+                case GestureKind.Orbit when cam is not null:
+                    SetCamera(cellIndex, CameraMath.Orbit(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx, g.Pivot), rebuild: false);
+                    break;
+                case GestureKind.Pan when cam is not null && PictureOf(cellIndex) is { } pic && pic.Height > 0:
+                {
+                    var mpp = (2.0 * cam.Distance * Math.Tan(cam.FovY * 0.5)) / pic.Height;
+                    SetCamera(cellIndex, CameraMath.Pan(cam, -dx * mpp, dy * mpp), rebuild: false);
+                    break;
+                }
+                case GestureKind.Dolly when cam is not null:
+                    SetCamera(cellIndex, CameraMath.Dolly(cam, (dx - dy) * cam.Distance * DragDollyFactor), rebuild: false);
+                    break;
+                case GestureKind.Select:
+                    if (double.Hypot(e.X - g.StartX, e.Y - g.StartY) >= DragThresholdPx)
+                    {
+                        g.Kind = GestureKind.Marquee;
+                        Bump();
+                    }
+                    break;
+                case GestureKind.Marquee:
+                    Bump();
+                    break;
+                case GestureKind.Gizmo when _grab is { Cancelled: false } grab:
+                    DragGrab(grab, e.X, e.Y, e.Modifiers.HasFlag(InputModifier.Control));
+                    break;
+            }
+            return;
+        }
+
+        // Hover hit-test against gizmo handles first, otherwise throttled render.pick outline.
+        var hot = HitGizmoAt(cellIndex, e.X, e.Y);
+        if (hot != _hotHandle || (hot.HasValue && _hotCell != cellIndex))
+        {
+            _hotHandle = hot;
+            _hotCell = hot.HasValue ? cellIndex : -1;
+            _options.RequestFrame();
+        }
+        if (hot.HasValue)
+        {
+            _hoveredEntity = null;
+            return;
+        }
+        if (_show.Outline && !_pickingHover)
+        {
+            var now = Environment.TickCount64;
+            if (now - _lastHoverPoll >= HoverPollMs)
+            {
+                _lastHoverPoll = now;
+                _pickingHover = true;
+                _ = PollHoverAsync(cellIndex, e.X, e.Y);
+            }
+        }
+    }
+
+    private void OnPointerUp(int cellIndex, UiPointerEvent e)
+    {
+        var g = _gesture;
+        if (g is null || g.Cell != cellIndex) return;
+        _gesture = null;
+
+        switch (g.Kind)
+        {
+            case GestureKind.Fly:
+                Bump();
+                break;
+            case GestureKind.Select:
+                _ = CompleteClickPickAsync(cellIndex, e.X, e.Y, g.Modifiers, g.ClickCount);
+                break;
+            case GestureKind.Marquee:
+                Bump();
+                _ = CompleteMarqueePickAsync(cellIndex, g.StartX, g.StartY, e.X, e.Y, g.Modifiers);
+                break;
+            case GestureKind.Gizmo:
+                ReleaseGrab();
+                break;
+        }
+    }
+
+    private void OnPointerCancel()
+    {
+        if (_grab is not null)
+        {
+            _ = CancelGrabAsync();
+            return;
+        }
+        if (_gesture is not null)
+        {
+            var needBump = _gesture.Kind is GestureKind.Fly or GestureKind.Marquee;
+            _gesture = null;
+            if (needBump) Bump();
+        }
+    }
+
+    private void OnWheel(int cellIndex, UiWheelEvent e)
+    {
+        e.Stop();
+        var cam = _cells[cellIndex].Camera;
+        if (cam is null) return;
+
+        if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == cellIndex)
+        {
+            var factor = Math.Pow(1.15, -Math.Sign(e.Dy));
+            _defaultSpeed = ClampSpeed(cam.Speed * factor);
+            SetCamera(cellIndex, cam with { Speed = _defaultSpeed }, rebuild: false);
+            return;
+        }
+
+        var meters = -e.Dy * cam.Distance * WheelDollyFactor;
+        if (PictureOf(cellIndex) is { } pic && pic.Width > 0 && pic.Height > 0)
+        {
+            var u = ((e.X - pic.X) / pic.Width) * 2.0 - 1.0;
+            var v = 1.0 - ((e.Y - pic.Y) / pic.Height) * 2.0;
+            SetCamera(cellIndex, CameraMath.DollyToward(cam, u, v, pic.Width / pic.Height, meters), rebuild: false);
+        }
+        else
+        {
+            SetCamera(cellIndex, CameraMath.Dolly(cam, meters), rebuild: false);
+        }
+    }
+
+    private static ActiveGesture StartGesture(GestureKind kind, int cell, UiPointerEvent e) => new()
+    {
+        Kind = kind,
+        Cell = cell,
+        Button = e.Button,
+        Modifiers = e.Modifiers,
+        ClickCount = e.ClickCount,
+        StartX = e.X,
+        StartY = e.Y,
+        LastX = e.X,
+        LastY = e.Y,
+        CurrentX = e.X,
+        CurrentY = e.Y,
+    };
+
+    private async Task PollHoverAsync(int cellIndex, double x, double y)
+    {
+        try
+        {
+            var res = await PickAtAsync(cellIndex, x, y);
+            if (_hoveredEntity != res.Entity)
+            {
+                _hoveredEntity = res.Entity;
+                _options.RequestFrame();
+            }
+        }
+        finally
+        {
+            _pickingHover = false;
+        }
+    }
+
+    private async Task CompleteClickPickAsync(int cellIndex, double x, double y, InputModifier mods, int clickCount)
+    {
+        var pick = await PickAtAsync(cellIndex, x, y);
+        var effectiveMods = mods.HasFlag(InputModifier.Meta) ? mods | InputModifier.Control : mods;
+        var id = pick.Entity.HasValue
+            ? ResolveSelectionId(pick.Entity.Value, pick.SceneId, drillIn: clickCount >= 2)
+            : null;
+        _options.Selection.Set(SelectionOps.Clicked(_options.Selection.Current, id, effectiveMods, StringComparer.Ordinal));
+    }
+
+    private async Task CompleteMarqueePickAsync(int cellIndex, double x0, double y0, double x1, double y1, InputModifier mods)
+    {
+        var p0 = PixelOf(cellIndex, Math.Min(x0, x1), Math.Min(y0, y1));
+        var p1 = PixelOf(cellIndex, Math.Max(x0, x1), Math.Max(y0, y1));
+        if (!p0.HasValue || !p1.HasValue) return;
+        try
+        {
+            var raw = await _app.CallAsync("render.pick_rect", new JsonObject
+            {
+                ["window"] = Windows[cellIndex],
+                ["x"] = p0.Value.X,
+                ["y"] = p0.Value.Y,
+                ["width"] = Math.Max(1.0, p1.Value.X - p0.Value.X),
+                ["height"] = Math.Max(1.0, p1.Value.Y - p0.Value.Y),
+            }) as JsonObject;
+            var picked = new List<string>();
+            if (raw?["entities"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    var en = ReadOptionalEntity(item);
+                    if (en.HasValue) picked.Add(ResolveSelectionId(en.Value, null, drillIn: false));
+                }
+            }
+            var distinct = picked.Distinct(StringComparer.Ordinal).ToList();
+            var effectiveMods = mods.HasFlag(InputModifier.Meta) ? mods | InputModifier.Control : mods;
+            _options.Selection.Set(SelectionOps.Boxed(_options.Selection.Current, distinct, effectiveMods, StringComparer.Ordinal));
+        }
+        catch { /* host may omit pick_rect */ }
+    }
+
+    private string ResolveSelectionId(ulong entity, string? sceneId, bool drillIn)
+    {
+        var index = _app.LastIndex;
+        if (!drillIn && index is not null)
+        {
+            var promoted = index.Promoted(entity);
+            if (promoted != entity) return index.IdOf(promoted);
+        }
+        if (sceneId is { Length: > 0 }) return sceneId;
+        if (index is not null) return index.IdOf(entity);
+        return SelectionIds.ForEntity(entity, null);
+    }
+
+    // ---- Gizmo & Volume Sync ----
+
+    private GizmoTool? ActiveGizmoTool() => _tool switch
+    {
+        "move" => GizmoTool.Move,
+        "rotate" => GizmoTool.Rotate,
+        "scale" => GizmoTool.Scale,
+        _ => null,
+    };
+
+    private GizmoPlacement? CurrentGizmoPlacement()
+    {
+        if (!_show.Gizmos || ActiveGizmoTool() is not { } gtool || _cachedGizmoTargets.Length == 0)
+            return null;
+        return TransformGizmo.Place(gtool, _space, _pivot, _cachedGizmoTargets, _cachedBoxCenter);
+    }
+
+    private GizmoHandle? HitGizmoAt(int cellIndex, double x, double y)
+    {
+        var placement = CurrentGizmoPlacement();
+        var lens = LensOf(cellIndex);
+        var px = PixelOf(cellIndex, x, y);
+        if (placement is null || !lens.HasValue || !px.HasValue) return null;
+        var scale = _options.Surface()?.Tree.Scale ?? 1.0;
+        return TransformGizmo.Hit(placement, lens.Value, px.Value.X, px.Value.Y, scale);
+    }
+
+    private async Task BeginGrabAsync(
+        int cellIndex,
+        GizmoPlacement placement,
+        GizmoHandle handle,
+        GizmoLens lens,
+        double px,
+        double py,
+        bool duplicateFirst)
+    {
+        var scale = _options.Surface()?.Tree.Scale ?? 1.0;
+        var labelKey = placement.Tool switch
+        {
+            GizmoTool.Move => "toolMove",
+            GizmoTool.Rotate => "toolRotate",
+            _ => "toolScale",
+        };
+        var undo = _app.Undo.Begin(
+            m => m.Get("viewport", labelKey),
+            new UndoBeginOptions(Stop: CancelGrabAsync));
+
+        try
+        {
+            if (duplicateFirst && placement.Tool == GizmoTool.Move && _registry is not null)
+            {
+                await _registry.RunAsync("entity.duplicate", null, CommandSource.Button, interactive: false);
+                await ReadSelectedTargetsAsync();
+            }
+
+            if (_cachedGizmoEntities.Length == 0 || _cachedGizmoTargets.Length != _cachedGizmoEntities.Length)
+            {
+                undo.End();
+                return;
+            }
+
+            var drag = TransformGizmo.StartDrag(placement, handle, lens, px, py, scale);
+            if (drag is null)
+            {
+                undo.End();
+                return;
+            }
+
+            var grab = new ActiveGrab
+            {
+                Cell = cellIndex,
+                Drag = drag,
+                Entities = _cachedGizmoEntities,
+                Targets = _cachedGizmoTargets,
+                Nested = _cachedGizmoNested,
+                Undo = undo,
+            };
+            _grab = grab;
+            _hotHandle = handle;
+            _hotCell = cellIndex;
+            _options.RequestFrame();
+        }
+        catch
+        {
+            await undo.CancelAsync();
+        }
+    }
+
+    private void DragGrab(ActiveGrab grab, double x, double y, bool flipSnap)
+    {
+        var lens = LensOf(grab.Cell);
+        var px = PixelOf(grab.Cell, x, y);
+        if (!lens.HasValue || !px.HasValue) return;
+        var scale = _options.Surface()?.Tree.Scale ?? 1.0;
+        var useMoveSnap = _snap.Enabled ^ flipSnap;
+        var useAngleSnap = _angleSnap.Enabled ^ flipSnap;
+        TransformGizmo.DragChange(
+            grab.Drag,
+            lens.Value,
+            px.Value.X,
+            px.Value.Y,
+            moveSnap: useMoveSnap ? _snap.Step : null,
+            angleSnapDeg: useAngleSnap ? _angleSnap.Step : null,
+            scale: scale);
+        grab.Dirty = true;
+        if (!grab.Pumping)
+            _ = PumpGrabAsync(grab);
+        _options.RequestFrame();
+    }
+
+    private void ReleaseGrab()
+    {
+        var grab = _grab;
+        if (grab is null) return;
+        _grab = null;
+        grab.Finished = true;
+        if (!grab.Pumping)
+            grab.Undo.End();
+        else
+            grab.Undo.End(grab.DrainTcs?.Task);
+        InvalidateGizmoCache();
+        _options.RequestFrame();
+    }
+
+    private async Task PumpGrabAsync(ActiveGrab grab)
+    {
+        grab.Pumping = true;
+        grab.DrainTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            while (grab.Dirty && !grab.Cancelled)
+            {
+                grab.Dirty = false;
+                var change = grab.Drag.Change;
+                var ops = new JsonArray();
+                for (var i = 0; i < grab.Entities.Length; i++)
+                {
+                    if (grab.Nested[i]) continue;
+                    var pose = TransformGizmo.ApplyChange(change, grab.Targets[i]);
+                    ops.Add((JsonNode)new JsonObject
+                    {
+                        ["op"] = "mutate",
+                        ["entity"] = grab.Entities[i],
+                        ["components"] = new JsonObject
+                        {
+                            ["icicle.Transform"] = new JsonObject
+                            {
+                                ["translation"] = pose.Translation.ToJson(),
+                                ["rotation"] = pose.Rotation.ToJson(),
+                                ["scale"] = pose.Scale.ToJson(),
+                            },
+                        },
+                    });
+                }
+                var res = await _app.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
+                if (res?["inverse"] is JsonArray inv)
+                    grab.Undo.Record(UndoWrite.FromInverse(inv));
+            }
+        }
+        catch { /* cancelled or entity disappeared */ }
+        finally
+        {
+            grab.Pumping = false;
+            grab.DrainTcs.TrySetResult();
+        }
+    }
+
+    private void SyncGizmos(double now, double dpr)
+    {
+        var sel = _options.Selection.Current;
+        var key = string.Join('|', sel.Ids) + "#" + (sel.Active ?? string.Empty);
+        if (!string.Equals(key, _cachedSelectionKey, StringComparison.Ordinal))
+        {
+            _cachedSelectionKey = key;
+            _lastGizmoRead = double.NegativeInfinity;
+            if (sel.Ids.Length == 0)
+            {
+                _cachedGizmoEntities = [];
+                _cachedGizmoTargets = [];
+                _cachedBoxCenter = null;
+            }
+        }
+
+        if (_grab is null && sel.Ids.Length > 0 && !_readingGizmo && now - _lastGizmoRead >= GizmoReadMs)
+        {
+            _lastGizmoRead = now;
+            _readingGizmo = true;
+            _ = ReadSelectedTargetsAsync();
+        }
+
+        var placement = _grab is not null ? _grab.Drag.Gizmo : CurrentGizmoPlacement();
+        var palette = _theme is { } t
+            ? new GizmoPalette(t.Color.Gizmo.X, t.Color.Gizmo.Y, t.Color.Gizmo.Z, t.Color.Gizmo.Hover, GizmoCenterColor)
+            : null;
+
+        for (var i = 0; i < _count; i++)
+        {
+            var win = Windows[i];
+            var layer = $"editor.gizmo:{win}";
+            JsonArray shapes;
+            if (placement is not null && palette is not null && LensOf(i) is { } lens)
+            {
+                var hot = _hotCell == i ? _hotHandle : null;
+                var drag = _grab is not null && _grab.Cell == i ? _grab.Drag : null;
+                shapes = TransformGizmo.ShapesJson(placement, lens, dpr, palette, hot, drag);
+            }
+            else
+            {
+                shapes = new JsonArray();
+            }
+            _app.Sync($"gizmo:{win}", "render.debug_draw", new JsonObject
+            {
+                ["window"] = win,
+                ["layer"] = layer,
+                ["shapes"] = shapes,
+            });
+        }
+    }
+
+    private async Task ReadSelectedTargetsAsync()
+    {
+        try
+        {
+            var sel = _options.Selection.Current;
+            var ids = ResolvedEntities(sel.Ids);
+            if (ids.Count == 0)
+            {
+                _cachedGizmoEntities = [];
+                _cachedGizmoTargets = [];
+                _cachedBoxCenter = null;
+                return;
+            }
+
+            // Place the active entity last to match TransformGizmo.Place semantics.
+            if (sel.Active is { } activeId)
+            {
+                var activeEnt = ResolveSingleEntity(activeId);
+                if (activeEnt.HasValue)
+                {
+                    var idx = ids.IndexOf(activeEnt.Value);
+                    if (idx >= 0 && idx < ids.Count - 1)
+                    {
+                        ids.RemoveAt(idx);
+                        ids.Add(activeEnt.Value);
+                    }
+                }
+            }
+
+            var idSet = new HashSet<ulong>(ids);
+            var index = _app.LastIndex;
+            var entitiesBuilder = ImmutableArray.CreateBuilder<ulong>(ids.Count);
+            var targetsBuilder = ImmutableArray.CreateBuilder<GizmoTarget>(ids.Count);
+            var nestedBuilder = ImmutableArray.CreateBuilder<bool>(ids.Count);
+            foreach (var ent in ids)
+            {
+                var info = await _app.CallAsync("world.get_components", new JsonObject
+                {
+                    ["entity"] = ent,
+                    ["components"] = JsonUtil.StringArray(["icicle.Transform", "icicle.ChildOf"]),
+                }) as JsonObject;
+                if (info?["components"] is not JsonObject comps || comps["icicle.Transform"] is not JsonObject tr)
+                    continue;
+                var local = new GizmoPose(
+                    ReadVec3(tr["translation"]) ?? Vec3D.Zero,
+                    ReadQuat(tr["rotation"]) ?? QuatD.Identity,
+                    ReadVec3(tr["scale"]) ?? new Vec3D(1.0, 1.0, 1.0));
+                var parentMat = TransformGizmo.IdentityAffine;
+                var isNested = false;
+                if (comps["icicle.ChildOf"] is JsonObject co && ReadOptionalEntity(co["parent"]) is { } parentEnt)
+                {
+                    var pInfo = await _app.CallAsync("world.get_components", new JsonObject
+                    {
+                        ["entity"] = parentEnt,
+                        ["components"] = JsonUtil.StringArray(["icicle.GlobalTransform"]),
+                    }) as JsonObject;
+                    if (pInfo?["components"] is JsonObject pComps && pComps["icicle.GlobalTransform"] is JsonObject gt)
+                        parentMat = ReadAffine(gt["matrix"]) ?? TransformGizmo.IdentityAffine;
+
+                    if (index is not null)
+                    {
+                        for (ulong? anc = parentEnt; anc.HasValue; anc = index.ParentOf(anc.Value))
+                        {
+                            if (idSet.Contains(anc.Value)) { isNested = true; break; }
+                        }
+                    }
+                    else if (idSet.Contains(parentEnt))
+                    {
+                        isNested = true;
+                    }
+                }
+                entitiesBuilder.Add(ent);
+                targetsBuilder.Add(new GizmoTarget(parentMat, local));
+                nestedBuilder.Add(isNested);
+            }
+            _cachedGizmoEntities = entitiesBuilder.ToImmutable();
+            _cachedGizmoTargets = targetsBuilder.ToImmutable();
+            _cachedGizmoNested = nestedBuilder.ToImmutable();
+
+            var boundsArr = new JsonArray();
+            foreach (var e in ids) boundsArr.Add((JsonNode?)JsonValue.Create(e));
+            try
+            {
+                var bObj = await _app.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
+                _cachedBoxCenter = ReadBox(bObj)?.Center;
+            }
+            catch
+            {
+                _cachedBoxCenter = null;
+            }
+        }
+        catch
+        {
+            // Keep last valid cache on transient read failure.
+        }
+        finally
+        {
+            _readingGizmo = false;
+        }
+    }
+
+    private void SyncVolumes()
+    {
+        if (!_show.Gizmos)
+        {
+            for (var i = 0; i < _count; i++)
+            {
+                var win = Windows[i];
+                if (_app.IsSynced($"volumes:{win}"))
+                {
+                    _app.Sync($"volumes:{win}", "render.debug_draw", new JsonObject
+                    {
+                        ["window"] = win,
+                        ["layer"] = $"editor.volumes:{win}",
+                        ["shapes"] = new JsonArray(),
+                    });
+                }
+            }
+            return;
+        }
+
+        if (!_volumesDisabled && !_readingVolumes && (_volumeFrameCounter++ % VolumePollStride) == 0)
+        {
+            _readingVolumes = true;
+            _ = PollVolumesAsync();
+        }
+
+        if (_volumes.IsDefaultOrEmpty && !_app.IsSynced($"volumes:{Windows[0]}"))
+            return;
+
+        var selectedSet = new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids));
+        var shapes = VolumeGizmo.ShapesJson(_volumes, selectedSet);
+        for (var i = 0; i < _count; i++)
+        {
+            var win = Windows[i];
+            _app.Sync($"volumes:{win}", "render.debug_draw", new JsonObject
+            {
+                ["window"] = win,
+                ["layer"] = $"editor.volumes:{win}",
+                ["shapes"] = shapes.DeepClone(),
+            });
+        }
+    }
+
+    private async Task PollVolumesAsync()
+    {
+        try
+        {
+            var res = await _app.CallAsync("volume.list");
+            _volumes = VolumeGizmo.ParseList(res);
+        }
+        catch
+        {
+            _volumesDisabled = true;
+            _volumes = [];
+        }
+        finally
+        {
+            _readingVolumes = false;
+        }
+    }
+
+    private void SyncHighlights()
+    {
+        if (_theme is null) return;
+        var vpColors = _theme.Color.Viewport;
+        var shown = new JsonArray();
+        for (var i = 0; i < _count; i++) shown.Add((JsonNode?)JsonValue.Create(Windows[i]));
+
+        var sel = _options.Selection.Current;
+        var hoverList = _show.Outline && _hoveredEntity.HasValue ? new[] { _hoveredEntity.Value } : Array.Empty<ulong>();
+        var selList = _show.Outline ? ResolvedEntities(sel.Ids) : [];
+        var activeEnt = _show.Outline && sel.Active is { } act ? ResolveSingleEntity(act) : null;
+        var activeList = activeEnt.HasValue ? new[] { activeEnt.Value } : Array.Empty<ulong>();
+
+        SyncHighlightLayer("hover", 0, hoverList, vpColors.Hover, shown);
+        SyncHighlightLayer("selection", 1, selList, vpColors.Selection, shown);
+        SyncHighlightLayer("active", 2, activeList, vpColors.Active, shown);
+    }
+
+    private void SyncHighlightLayer(string layer, int order, IReadOnlyList<ulong> entities, UiColor color, JsonArray windows)
+    {
+        var lin = ColorMath.LinearColor(color);
+        var entArr = new JsonArray();
+        foreach (var e in entities) entArr.Add((JsonNode?)JsonValue.Create(e));
+        _app.Sync($"highlight:{layer}", "render.set_highlight", new JsonObject
+        {
+            ["entities"] = entArr,
+            ["layer"] = layer,
+            ["order"] = order,
+            ["color"] = new JsonArray(lin.R, lin.G, lin.B, lin.A),
+            ["windows"] = windows.DeepClone(),
+        });
+    }
+
+    private void SyncStats(double now)
+    {
+        var overlay = ReferenceEquals(_app, _options.Main) ? _mainStats : _gameStats;
+        var other = ReferenceEquals(_app, _options.Main) ? _gameStats : _mainStats;
+        other.Hide();
+
+        if (_show.Stats && _messages is not null)
+            overlay.Frame(now, new FrameStatsView(Windows[_focused], _foldShort, _messages));
+        else
+            overlay.Hide();
+    }
+
+    private void SyncSplitWindows()
+    {
+        for (var i = 1; i < Windows.Length; i++)
+        {
+            var win = Windows[i];
+            var want = i < _count;
+            if (want && _extraWindowsOpen.Add(win))
+            {
+                _app.Sync($"add:{win}", "render.add_window", new JsonObject
+                {
+                    ["window"] = win,
+                    ["width"] = 1,
+                    ["height"] = 1,
+                });
+            }
+            if (want || _extraWindowsOpen.Contains(win) || _app.IsSynced($"enabled:{win}"))
+            {
+                _app.Sync($"enabled:{win}", "render.set_enabled", new JsonObject
+                {
+                    ["window"] = win,
+                    ["enabled"] = want,
+                });
+            }
+        }
+    }
+
+    // ---- Camera Helpers ----
+
+    private async Task ReadCameraAsync(int index)
+    {
+        var targetApp = _app;
+        try
+        {
+            var win = Windows[index];
+            var res = await targetApp.CallAsync("render.view_info") as JsonObject;
+            if (!ReferenceEquals(targetApp, _app)) return;
+            if (res?["views"] is JsonArray views)
+            {
+                foreach (var item in views)
+                {
+                    if (item is not JsonObject vo) continue;
+                    if (!JsonNodeHelpers.TryGetString(vo["window"], out var wn) || wn != win) continue;
+                    var viewMat = ReadDoubleList(vo["view"]);
+                    var projMat = ReadDoubleList(vo["projection"]);
+                    if (viewMat is { Length: >= 16 } && projMat is { Length: >= 16 })
+                    {
+                        var cam = CameraMath.FromView(viewMat, projMat) with { Speed = _defaultSpeed };
+                        AdoptCamera(index, cam);
+                        Bump();
+                    }
+                    break;
+                }
+            }
+        }
+        catch { /* renderer may not have a view yet */ }
+        finally
+        {
+            _cells[index].ReadingCamera = false;
+        }
+    }
+
+    private void AdoptCamera(int index, EditorCamera camera)
+    {
+        var win = Windows[index];
+        _app.Assume($"camera:{win}", new JsonObject
+        {
+            ["window"] = win,
+            ["override"] = CameraMath.ViewOverrideJson(camera),
+        });
+        _cells[index].Camera = camera;
+        _cells[index].Stale = false;
+    }
+
+    private EditorCamera? FocusedCamera() => _cells[_focused].Camera;
+
+    private void SetCamera(int index, EditorCamera camera, bool rebuild = true)
+    {
+        _cells[index].Camera = camera;
+        _cells[index].Stale = false;
+        if (rebuild) Bump();
+        else _options.RequestFrame();
+    }
+
+    private void UpdateFocused(Func<EditorCamera, EditorCamera> transform)
+    {
+        var cam = _cells[_focused].Camera;
+        if (cam is not null)
+            SetCamera(_focused, transform(cam));
+    }
+
+    private void SetView(string view)
+    {
+        var cell = _cells[_focused];
+        var cam = cell.Camera;
+        if (cam is null) return;
+
+        if (view == "perspective")
+        {
+            if (cam.Projection == CameraProjection.Perspective) return;
+            SetCamera(_focused, cell.PerspectiveBackup ?? cam with { Projection = CameraProjection.Perspective });
+            cell.PerspectiveBackup = null;
+            return;
+        }
+
+        if (!CameraMath.TryParsePreset(view, out var preset)) return;
+        if (cam.Projection == CameraProjection.Perspective)
+            cell.PerspectiveBackup = cam;
+        SetCamera(_focused, CameraMath.Preset(cam, preset));
+    }
+
+    private void SetCells(int next)
+    {
+        var first = _cells[0].Camera;
+        for (var i = 1; i < next; i++)
+        {
+            var cell = _cells[i];
+            if (cell.Camera is null && first is not null)
+            {
+                cell.Camera = CameraMath.Preset(first, CellPresets[i - 1]);
+                cell.Mode = _defaultMode;
+                cell.Stale = false;
+            }
+        }
+        _count = next;
+        if (_focused >= _count) _focused = 0;
+        Bump();
+    }
+
+    private async Task FrameBoxAsync(IReadOnlyList<ulong> entities)
+    {
+        var arr = new JsonArray();
+        foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create(e));
+        var res = await _app.CallAsync("render.bounds", new JsonObject { ["entities"] = arr }) as JsonObject;
+        var box = ReadBox(res) ?? throw new InvalidOperationException("Nothing in it draws a box to frame.");
+        UpdateFocused(c => CameraMath.Frame(c, box));
+    }
+
+    private static EditorCamera StepFly(EditorCamera cam, IReadOnlySet<string> keys, double dt)
+    {
+        var fwd = (keys.Contains("KeyW") ? 1.0 : 0.0) - (keys.Contains("KeyS") ? 1.0 : 0.0);
+        var right = (keys.Contains("KeyD") ? 1.0 : 0.0) - (keys.Contains("KeyA") ? 1.0 : 0.0);
+        var up = (keys.Contains("KeyE") ? 1.0 : 0.0) - (keys.Contains("KeyQ") ? 1.0 : 0.0);
+        if (fwd == 0.0 && right == 0.0 && up == 0.0) return cam;
+
+        var boost = keys.Contains("ShiftLeft") || keys.Contains("ShiftRight")
+            ? 3.0
+            : (keys.Contains("ControlLeft") || keys.Contains("ControlRight") ? 0.25 : 1.0);
+        var dist = cam.Speed * boost * dt;
+        var len = Math.Sqrt(fwd * fwd + right * right + up * up);
+        return CameraMath.Fly(cam, (right / len) * dist, (up / len) * dist, (fwd / len) * dist);
+    }
+
+    // ---- Internal Helpers ----
+
+    private bool FollowPlayState(bool bump)
+    {
+        var play = _options.Play();
+        var wantApp = play == PlayState.Stopped ? _options.Main : _options.Game;
+        var stateChanged = play != _lastPlay || !ReferenceEquals(_app, wantApp);
+        if (!stateChanged) return false;
+
+        var enteringPlay = _lastPlay == PlayState.Stopped && play != PlayState.Stopped;
+        var leavingPlay = _lastPlay != PlayState.Stopped && play == PlayState.Stopped;
+        _lastPlay = play;
+
+        if (!ReferenceEquals(_app, wantApp))
+        {
+            if (enteringPlay)
+            {
+                for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
+                _hasSavedEditCameras = true;
+            }
+            _app = wantApp;
+            _extraWindowsOpen.Clear();
+            _volumes = [];
+            _volumesDisabled = false;
+            _hoveredEntity = null;
+            _hotHandle = null;
+            _hotCell = -1;
+            InvalidateGizmoCache();
+            if (leavingPlay && _hasSavedEditCameras)
+            {
+                for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i];
+                _hasSavedEditCameras = false;
+            }
+            else if (enteringPlay)
+            {
+                for (var i = 0; i < 4; i++) _cells[i].Stale = true;
+            }
+        }
+
+        if (bump) Bump();
+        return true;
+    }
+
+    private void HandleAppReplaced(AppSession session)
+    {
+        if (!ReferenceEquals(session, _app)) return;
+        _extraWindowsOpen.Clear();
+        _volumesDisabled = false;
+        _volumes = [];
+        _hoveredEntity = null;
+        InvalidateGizmoCache();
+        foreach (var cell in _cells)
+        {
+            cell.Camera = null;
+            cell.PerspectiveBackup = null;
+            cell.Stale = true;
+        }
+        Bump();
+    }
+
+    private void InvalidateGizmoCache()
+    {
+        _cachedSelectionKey = string.Empty;
+        _lastGizmoRead = double.NegativeInfinity;
+    }
+
+    private bool UpdateFold()
+    {
+        var pic = PictureOf(_focused);
+        if (pic is null) return false;
+        var narrow = pic.Value.Width < NarrowWidth;
+        var mid = pic.Value.Width < MidWidth;
+        var isShort = pic.Value.Height < ShortHeight;
+        if (narrow == _foldNarrow && mid == _foldMid && isShort == _foldShort) return false;
+        _foldNarrow = narrow;
+        _foldMid = mid;
+        _foldShort = isShort;
+        return true;
+    }
+
+    private LayoutRect? PictureOf(int cellIndex)
+    {
+        var entry = _options.Surface()?.Tree.FindKey($"viewport-picture-{cellIndex}");
+        return entry?.Rect;
+    }
+
+    private (double X, double Y)? PixelOf(int cellIndex, double logicalX, double logicalY)
+    {
+        var s = _options.Surface();
+        var pic = PictureOf(cellIndex);
+        if (s is null || pic is null) return null;
+        var r = pic.Value;
+        if (logicalX < r.X || logicalY < r.Y || logicalX > r.X + r.Width || logicalY > r.Y + r.Height)
+            return null;
+        var k = s.Tree.Scale;
+        return ((logicalX - r.X) * k, (logicalY - r.Y) * k);
+    }
+
+    private GizmoLens? LensOf(int cellIndex)
+    {
+        var s = _options.Surface();
+        var pic = PictureOf(cellIndex);
+        var cam = _cells[cellIndex].Camera;
+        if (s is null || pic is null || cam is null || pic.Value.Width <= 0 || pic.Value.Height <= 0)
+            return null;
+        var k = s.Tree.Scale;
+        return new GizmoLens(cam, pic.Value.Width * k, pic.Value.Height * k);
+    }
+
+    private List<ulong> ResolvedEntities(IReadOnlyList<string> ids)
+    {
+        var list = new List<ulong>(ids.Count);
+        foreach (var id in ids)
+        {
+            if (ResolveSingleEntity(id) is { } e && !list.Contains(e))
+                list.Add(e);
+        }
+        return list;
+    }
+
+    private ulong? ResolveSingleEntity(string id)
+    {
+        if (SelectionIds.TryParseEntityNumber(id, out var parsed)) return parsed;
+        return _app.LastIndex?.EntityOf(id);
+    }
+
+    private void RunCommand(string id)
+    {
+        if (_registry is not null)
+            _ = _registry.RunAsync(id, null, CommandSource.Button, interactive: true);
+    }
+
+    private async Task PickCommandAsync(IReadOnlyList<string> ids, Func<MessageCatalog, string> placeholder)
+    {
+        if (_registry is null) return;
+        var reg = _registry;
+        var ctx = reg.CreateContext(CommandSource.Button, interactive: true);
+        var items = new List<QuickPickItem<string>>(ids.Count);
+        foreach (var id in ids)
+        {
+            if (reg.Get(id) is { } cmd)
+                items.Add(new QuickPickItem<string>(id, id, cmd.Title));
+        }
+        var (picked, chosen) = await ctx.QuickPickAsync(new QuickPickSpec<string>(placeholder, items));
+        if (picked && chosen is not null)
+            await reg.RunAsync(chosen, null, CommandSource.Menu, interactive: true);
+    }
+
+    private void Remember(string key, JsonNode value)
+    {
+        if (_options.Preferences is { } prefs)
+            _ = SwallowAsync(() => prefs.WriteSettingAsync("viewport", key, value));
+    }
+
+    private bool GetShowFlag(string flag) => flag switch
+    {
+        "grid" => _show.Grid,
+        "gizmos" => _show.Gizmos,
+        "outline" => _show.Outline,
+        _ => _show.Stats,
+    };
+
+    private void SetShowFlag(string flag, bool value)
+    {
+        switch (flag)
+        {
+            case "grid": _show.Grid = value; break;
+            case "gizmos": _show.Gizmos = value; break;
+            case "outline": _show.Outline = value; break;
+            default: _show.Stats = value; break;
+        }
+    }
+
+    private void Bump()
+    {
+        _version++;
+        _options.Rebuild();
+    }
+
+    private static string ViewTitle(MessageCatalog m, EditorCamera? cam)
+    {
+        if (cam is { Projection: CameraProjection.Orthographic } && CameraMath.PresetOf(cam) is { } preset)
+        {
+            var titleKey = CameraMath.Presets.First(p => p.View == preset).TitleKey;
+            return m.Get("viewport", titleKey);
+        }
+        return m.Get("viewport", cam?.Projection == CameraProjection.Orthographic ? "orthographic" : "perspective");
+    }
+
+    private static string ViewModeTitle(MessageCatalog m, string mode)
+    {
+        foreach (var (id, key) in SettingsModal.ViewModes)
+        {
+            if (string.Equals(id, mode, StringComparison.Ordinal))
+                return m.Get("viewport", key);
+        }
+        return mode;
+    }
+
+    private static bool IsValidViewMode(string mode) =>
+        SettingsModal.ViewModes.Any(v => string.Equals(v.Mode, mode, StringComparison.Ordinal));
+
+    private static double ClampSpeed(double speed) => Math.Clamp(speed, MinSpeed, MaxSpeed);
+
+    private static string FormatNumber(double value) =>
+        value.ToString("0.####", CultureInfo.InvariantCulture);
+
+    private static string FeedSignature(IStatusFeedSnapshot feed) =>
+        $"{feed.Gpu?.Software}|{feed.Gpu?.Name}|{feed.MissingUpscaler}";
+
+    private static ulong? ReadOptionalEntity(JsonNode? node)
+    {
+        if (node is null) return null;
+        if (JsonNodeHelpers.TryGetInt64(node, out var l) && l >= 0) return (ulong)l;
+        if (JsonNodeHelpers.TryGetDouble(node, out var d) && d >= 0 && double.IsFinite(d)) return (ulong)d;
+        return null;
+    }
+
+    private static double[]? ReadDoubleList(JsonNode? node)
+    {
+        if (node is not JsonArray arr) return null;
+        var result = new double[arr.Count];
+        for (var i = 0; i < arr.Count; i++)
+        {
+            if (!JsonNodeHelpers.TryGetDouble(arr[i], out var v)) return null;
+            result[i] = v;
+        }
+        return result;
+    }
+
+    private static Vec3D? ReadVec3(JsonNode? node)
+    {
+        var a = ReadDoubleList(node);
+        return a is { Length: >= 3 } ? new Vec3D(a[0], a[1], a[2]) : null;
+    }
+
+    private static QuatD? ReadQuat(JsonNode? node)
+    {
+        var a = ReadDoubleList(node);
+        return a is { Length: >= 4 } ? new QuatD(a[0], a[1], a[2], a[3]) : null;
+    }
+
+    private static double[]? ReadAffine(JsonNode? node)
+    {
+        var a = ReadDoubleList(node);
+        return a is { Length: >= 12 } ? a[..12] : null;
+    }
+
+    private static WorldBox? ReadBox(JsonObject? obj)
+    {
+        if (obj is null) return null;
+        var min = ReadVec3(obj["min"]);
+        var max = ReadVec3(obj["max"]);
+        return min.HasValue && max.HasValue ? new WorldBox(min.Value, max.Value) : null;
+    }
+
+    private static async Task SwallowAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch { /* fire-and-forget RPC */ }
+    }
+}
