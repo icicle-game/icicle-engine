@@ -1,0 +1,1011 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Render;
+using Icicle.Render.Extract;
+using Icicle.Text;
+using Icicle.UI.Icons;
+using Icicle.WebGpu.Native;
+using RenderRgbaImage = Icicle.Render.Extract.RgbaImage;
+
+namespace Icicle.UI.Tests;
+
+[CollectionDefinition("UiLlvmpipeGpu", DisableParallelization = true)]
+public sealed class UiLlvmpipeGpuCollection;
+
+[Collection("UiLlvmpipeGpu")]
+public sealed class UiRendererGpuTests
+{
+    private static (byte R, byte G, byte B, byte A) PixelAt(byte[] rgba, int width, int x, int y)
+    {
+        var i = (y * width + x) * 4;
+        return (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+    }
+
+    private static int CountBrightPixels(byte[] rgba, int width, int x0, int y0, int x1, int y1, byte threshold = 170)
+    {
+        var count = 0;
+        for (var y = y0; y < y1; y++)
+        {
+            for (var x = x0; x < x1; x++)
+            {
+                var (r, g, b, _) = PixelAt(rgba, width, x, y);
+                if (r > threshold && g > threshold && b > threshold)
+                {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static CameraView MakeHudView(IGpuTexture target, string id = "camera-1", string? window = "main") =>
+        new()
+        {
+            Id = id,
+            Camera = Entity.None,
+            Window = window,
+            Path = UiRenderer.UiRenderPath,
+            Target = target,
+            Order = 100,
+            Viewport = (0, 0, (int)target.Width, (int)target.Height),
+            ClearColor = [0.08f, 0.09f, 0.12f, 1f],
+            Projection =
+            [
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, 0f, 1f,
+            ],
+            Transform =
+            [
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+            ],
+        };
+
+    [Fact]
+    public async Task AllThreeUiWgslShadersCompileWithZeroErrorsOnNaga()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var errors = new List<string>();
+        session.Device.UncapturedError += err => errors.Add($"{err.Type}: {err.Message}");
+
+        var shaders = new (string Name, ShaderSource Source)[]
+        {
+            ("icicle.ui.render", UiRenderer.UiShader),
+            ("icicle.ui.backdropBlur", UiRenderer.BackdropBlurShader),
+            ("icicle.ui.composite", UiRenderer.CompositeOverlayShader),
+        };
+
+        foreach (var (name, source) in shaders)
+        {
+            session.Device.PushErrorScope(GpuErrorFilter.Validation);
+            using var module = session.Device.CreateShaderModule(new GpuShaderModuleDescriptor
+            {
+                Label = name,
+                Code = source.Code,
+            });
+            var info = await module.GetCompilationInfoAsync();
+            var scopeErr = await session.Device.PopErrorScopeAsync();
+
+            var compileErrors = info.Messages
+                .Where(static m => m.Type == GpuCompilationMessageType.Error)
+                .Select(m => $"{name}:{m.LineNum}:{m.LinePos} {m.Message}")
+                .ToArray();
+            Assert.Empty(compileErrors);
+            Assert.Null(scopeErr);
+        }
+
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task RendersRoundedRectOklabGradientShadowTextCjkAndIconToOffscreenTarget()
+    {
+        const int width = 256;
+        const int height = 160;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var gradient = UiGradient.Linear(
+            90.0,
+            [
+                new UiColorStop(0.0, new UiColor(0.95, 0.15, 0.15, 1.0)),
+                new UiColorStop(1.0, new UiColor(0.15, 0.25, 0.95, 1.0)),
+            ],
+            UiGradientSpace.Oklab);
+
+        var root = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle
+            {
+                Width = DimensionValue.Percent(100),
+                Height = DimensionValue.Percent(100),
+                Background = new UiColor(0.92, 0.92, 0.94, 1.0),
+            },
+            Children =
+            [
+                // Rounded card with Oklab gradient, border, and drop shadow on light background.
+                new UiNode
+                {
+                    Key = "grad-card",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(16),
+                        Top = DimensionValue.Px(14),
+                        Width = DimensionValue.Px(120),
+                        Height = DimensionValue.Px(44),
+                        Radius = Radii.All(12),
+                        Background = gradient,
+                        Border = new UiBorder(Sides.All(2), new UiColor(1.0, 1.0, 1.0, 1.0)),
+                        Shadows = [new UiShadow(0, 8, 12, 0, new UiColor(0.0, 0.0, 0.0, 0.85))],
+                    },
+                },
+                // Dark banner holding English + Chinese text and a bundled vector icon.
+                new UiNode
+                {
+                    Key = "banner",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(12),
+                        Top = DimensionValue.Px(82),
+                        Width = DimensionValue.Px(232),
+                        Height = DimensionValue.Px(60),
+                        Radius = Radii.All(6),
+                        Background = new UiColor(0.06, 0.07, 0.10, 1.0),
+                    },
+                    Children =
+                    [
+                        new UiNode
+                        {
+                            Key = "en-text",
+                            Text = new UiText("Hello", new TextStyle("ui", 20, 26)),
+                            Style = new UiStyle
+                            {
+                                Position = PositionMode.Absolute,
+                                Left = DimensionValue.Px(10),
+                                Top = DimensionValue.Px(16),
+                                Color = UiColor.White,
+                            },
+                        },
+                        new UiNode
+                        {
+                            Key = "zh-text",
+                            Text = new UiText("中文", new TextStyle("ui", 20, 26)),
+                            Style = new UiStyle
+                            {
+                                Position = PositionMode.Absolute,
+                                Left = DimensionValue.Px(86),
+                                Top = DimensionValue.Px(16),
+                                Color = UiColor.White,
+                            },
+                        },
+                        new UiNode
+                        {
+                            Key = "icon",
+                            Icon = UiIcons.Icon(IconName.Check, 32),
+                            Style = new UiStyle
+                            {
+                                Position = PositionMode.Absolute,
+                                Left = DimensionValue.Px(170),
+                                Top = DimensionValue.Px(16),
+                                Color = UiColor.White,
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+
+        var surface = new UiSurface(new UiTree(root, width, height));
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features = [renderer.Feature],
+        });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.hud.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var view = MakeHudView(target);
+            graph.Render([view.ToRenderView()]);
+            await session.Pipelines.ReadyAsync();
+            foreach (var (key, info) in session.Pipelines.Entries())
+            {
+                Assert.True(
+                    info.Status == PipelineStatus.Ready,
+                    $"Pipeline {key} failed: {string.Join("; ", info.Diagnostics.Select(d => d.Message))}");
+            }
+
+            graph.Render([view.ToRenderView()]);
+            var pixels = await session.ReadTextureAsync(target);
+
+            // Outer rounded corner (16, 14) is clipped away to light background (not red gradient).
+            var corner = PixelAt(pixels, width, 16, 14);
+            Assert.True(corner.G > 180 && corner.B > 180, $"Expected light background at corner, got {corner}");
+
+            // Oklab gradient shifts from vivid red on left to vivid blue on right.
+            var gradLeft = PixelAt(pixels, width, 26, 36);
+            var gradMid = PixelAt(pixels, width, 76, 36);
+            var gradRight = PixelAt(pixels, width, 126, 36);
+            Assert.True(gradLeft.R > 190 && gradLeft.R > gradLeft.B + 80, $"Expected red at left, got {gradLeft}");
+            Assert.True(gradRight.B > 190 && gradRight.B > gradRight.R + 80, $"Expected blue at right, got {gradRight}");
+            Assert.True(gradMid.R < gradLeft.R && gradMid.B < gradRight.B, $"Expected intermediate Oklab midpoint, got {gradMid}");
+
+            // Drop shadow darkens light background directly below the card compared to far background.
+            var shadowPx = PixelAt(pixels, width, 76, 63);
+            var bgPx = PixelAt(pixels, width, 220, 20);
+            Assert.True(bgPx.R > 220, $"Expected bright background, got {bgPx}");
+            Assert.True(shadowPx.R < bgPx.R - 35, $"Expected shadow darkening below card: shadow={shadowPx}, bg={bgPx}");
+
+            // English text "Hello" rendered in left region of dark banner (x=22..84, y=94..132).
+            var enInk = CountBrightPixels(pixels, width, 20, 94, 86, 132);
+            Assert.True(enInk > 30, $"Expected English glyph ink > 30 px, got {enInk}");
+
+            // Chinese text "中文" rendered via bundled Noto Sans SC (x=96..156, y=94..132).
+            var zhInk = CountBrightPixels(pixels, width, 96, 94, 158, 132);
+            Assert.True(zhInk > 30, $"Expected CJK glyph ink > 30 px, got {zhInk}");
+
+            // Bundled vector icon (IconName.Check, 32px) rendered at x=178..224, y=94..138.
+            var iconInk = CountBrightPixels(pixels, width, 178, 94, 224, 138);
+            Assert.True(iconInk > 12, $"Expected Icon glyph ink > 12 px, got {iconInk}");
+
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    private sealed class OverlayObserverFeature : IViewFeature
+    {
+        public string Id => "test.ui.overlayObserver";
+        public IReadOnlyList<string>? Before => null;
+        public IReadOnlyList<string> After { get; } = [UiRenderer.FeatureId];
+        public bool SawPublishedOverlay { get; private set; }
+
+        public void Setup(IGraphBuilder graph, ViewContext view)
+        {
+            var published = graph.TryPublished<GraphTexture>(PublishedResources.UiOverlay);
+            SawPublishedOverlay = published.HasValue;
+        }
+    }
+
+    [Fact]
+    public async Task BackdropBlurRunsDualFilterKawasePyramidAndSmoothsHighContrastEdge()
+    {
+        const int width = 128;
+        const int height = 96;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var root = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle
+            {
+                Width = DimensionValue.Percent(100),
+                Height = DimensionValue.Percent(100),
+            },
+            Children =
+            [
+                // Sharp vertical split at x = 64: bright red left, bright green right.
+                new UiNode
+                {
+                    Key = "left-red",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(0),
+                        Top = DimensionValue.Px(0),
+                        Width = DimensionValue.Px(64),
+                        Height = DimensionValue.Px(height),
+                        Background = new UiColor(1.0, 0.0, 0.0, 1.0),
+                    },
+                },
+                new UiNode
+                {
+                    Key = "right-green",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(64),
+                        Top = DimensionValue.Px(0),
+                        Width = DimensionValue.Px(64),
+                        Height = DimensionValue.Px(height),
+                        Background = new UiColor(0.0, 1.0, 0.0, 1.0),
+                    },
+                },
+                // Frosted glass panel straddling the split (radius=16 -> levels=clamp(ceil(log2(8)),1,6)=3).
+                new UiNode
+                {
+                    Key = "frosted",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(24),
+                        Top = DimensionValue.Px(28),
+                        Width = DimensionValue.Px(80),
+                        Height = DimensionValue.Px(44),
+                        Radius = Radii.All(8),
+                        BackdropBlur = 16.0,
+                        Background = new UiColor(0.1, 0.1, 0.12, 0.25),
+                    },
+                },
+            ],
+        };
+
+        var surface = new UiSurface(new UiTree(root, width, height));
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features = [renderer.Feature],
+        });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.backdrop.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var view = MakeHudView(target);
+            graph.Render([view.ToRenderView()]);
+            await session.Pipelines.ReadyAsync();
+            foreach (var (key, info) in session.Pipelines.Entries())
+            {
+                Assert.True(
+                    info.Status == PipelineStatus.Ready,
+                    $"Pipeline {key} failed: {string.Join("; ", info.Diagnostics.Select(d => d.Message))}");
+            }
+
+            graph.Render([view.ToRenderView()]);
+            var snap = graph.Snapshot();
+            var passIds = snap.Passes.Select(static p => p.Id).ToArray();
+            Assert.Contains(passIds, static id => id.Contains("uiBackdropCopy", StringComparison.Ordinal));
+            Assert.Contains(passIds, static id => id.Contains("uiBlurDown1", StringComparison.Ordinal));
+            Assert.Contains(passIds, static id => id.Contains("uiBlurDown3", StringComparison.Ordinal));
+            Assert.Contains(passIds, static id => id.Contains("uiBlurUp0", StringComparison.Ordinal));
+            Assert.Contains(passIds, static id => id.Contains("uiDrawOverBackdrop", StringComparison.Ordinal));
+
+            var pixels = await session.ReadTextureAsync(target);
+
+            // Above the panel (y = 8), the edge at x=62 vs x=65 is razor sharp.
+            var sharpL = PixelAt(pixels, width, 62, 8);
+            var sharpR = PixelAt(pixels, width, 65, 8);
+            var sharpDiff = Math.Abs(sharpL.R - sharpR.R) + Math.Abs(sharpL.G - sharpR.G);
+            Assert.True(sharpDiff > 450, $"Expected sharp unblurred seam above panel, got {sharpL} vs {sharpR}");
+
+            // Inside the frosted panel (y = 50), Kawase blur mixes red and green across the seam.
+            var blurL = PixelAt(pixels, width, 62, 50);
+            var blurR = PixelAt(pixels, width, 65, 50);
+            var blurDiff = Math.Abs(blurL.R - blurR.R) + Math.Abs(blurL.G - blurR.G);
+            Assert.True(blurL.G > 40, $"Expected green bleed onto left side of blurred seam, got {blurL}");
+            Assert.True(blurR.R > 40, $"Expected red bleed onto right side of blurred seam, got {blurR}");
+            Assert.True(blurDiff < sharpDiff / 4, $"Expected smooth transition across seam: blurDiff={blurDiff}, sharpDiff={sharpDiff}");
+
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
+    public async Task SeparateOutputAndPublishOverlayCompositePremultipliedOverTarget()
+    {
+        const int width = 96;
+        const int height = 64;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var separateTex = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.separate.overlay",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc | GpuTextureUsage.TextureBinding,
+        });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.separate.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var root = new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle
+                {
+                    Width = DimensionValue.Percent(100),
+                    Height = DimensionValue.Percent(100),
+                },
+                Children =
+                [
+                    new UiNode
+                    {
+                        Key = "badge",
+                        Style = new UiStyle
+                        {
+                            Position = PositionMode.Absolute,
+                            Left = DimensionValue.Px(8),
+                            Top = DimensionValue.Px(8),
+                            Width = DimensionValue.Px(28),
+                            Height = DimensionValue.Px(20),
+                            Background = new UiColor(0.95, 0.1, 0.1, 1.0),
+                        },
+                    },
+                    new UiNode
+                    {
+                        Key = "translucent",
+                        Style = new UiStyle
+                        {
+                            Position = PositionMode.Absolute,
+                            Left = DimensionValue.Px(44),
+                            Top = DimensionValue.Px(8),
+                            Width = DimensionValue.Px(24),
+                            Height = DimensionValue.Px(20),
+                            Background = new UiColor(1.0, 1.0, 1.0, 0.5),
+                        },
+                    },
+                ],
+            };
+
+            var surface = new UiSurface(
+                new UiTree(root, width, height),
+                new UiSurfaceOptions(SeparateOutput: separateTex, PublishOverlay: true));
+
+            var observer = new OverlayObserverFeature();
+            var path = new RenderPath("icicle.ui.observed", [UiRenderer.FeatureId, observer.Id]);
+            using var renderer = new UiRenderer(new UiRendererOptions
+            {
+                Session = session,
+                Atlas = atlas,
+                SurfaceFor = _ => surface,
+            });
+            using var graph = new RenderGraph(session, new RenderGraphOptions
+            {
+                Features = [renderer.Feature, observer],
+            });
+
+            var view = MakeHudView(target) with { Path = path, ClearColor = null };
+            var bgClear = new GpuColor(0.0, 0.2, 0.8, 1.0);
+
+            graph.Render([view.ToRenderView(bgClear)]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([view.ToRenderView(bgClear)]);
+
+            Assert.True(observer.SawPublishedOverlay);
+
+            var mainPixels = await session.ReadTextureAsync(target);
+            var sepPixels = await session.ReadTextureAsync(separateTex);
+
+            // Badge appears bright red in both separate overlay and composited main target.
+            var mainBadge = PixelAt(mainPixels, width, 20, 16);
+            var sepBadge = PixelAt(sepPixels, width, 20, 16);
+            Assert.True(mainBadge.R > 220 && mainBadge.B < 40, $"mainBadge={mainBadge}");
+            Assert.True(sepBadge.R > 220 && sepBadge.A == 255, $"sepBadge={sepBadge}");
+
+            // Translucent 50% white blends premultiplied over blue background (R ~ 128, B ~ 230).
+            var mainBlend = PixelAt(mainPixels, width, 56, 16);
+            Assert.True(mainBlend.R is > 105 and < 150 && mainBlend.B > 200, $"mainBlend={mainBlend}");
+
+            // Uncovered area is transparent in separate overlay and keeps blue clear color on main target.
+            var sepEmpty = PixelAt(sepPixels, width, 80, 50);
+            var mainEmpty = PixelAt(mainPixels, width, 80, 50);
+            Assert.Equal((byte)0, sepEmpty.A);
+            Assert.True(mainEmpty.B > 180 && mainEmpty.R < 20, $"mainEmpty={mainEmpty}");
+
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            separateTex.Destroy();
+            target.Destroy();
+        }
+    }
+
+    [Fact]
+    public async Task GrowsPerViewInstanceBufferWhenExceedingInitialCapacityAndDrawsLastInstance()
+    {
+        const int width = 128;
+        const int height = 64;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        // 48 children * 128 bytes = 6144 bytes > 4096-byte initial instances buffer -> forces 2x growth to 8192 bytes.
+        var children = new List<UiNode>(48);
+        for (var i = 0; i < 47; i++)
+        {
+            children.Add(new UiNode
+            {
+                Key = $"tile-{i}",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = DimensionValue.Px(i * 2),
+                    Top = DimensionValue.Px(2),
+                    Width = DimensionValue.Px(2),
+                    Height = DimensionValue.Px(10),
+                    Background = new UiColor(0.2, 0.3, 0.4, 1.0),
+                },
+            });
+        }
+        children.Add(new UiNode
+        {
+            Key = "final-green",
+            Style = new UiStyle
+            {
+                Position = PositionMode.Absolute,
+                Left = DimensionValue.Px(80),
+                Top = DimensionValue.Px(30),
+                Width = DimensionValue.Px(24),
+                Height = DimensionValue.Px(20),
+                Background = new UiColor(0.1, 0.95, 0.2, 1.0),
+            },
+        });
+
+        var surface = new UiSurface(new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Children = children,
+        }, width, height));
+
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.grow.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+
+        try
+        {
+            var view = MakeHudView(target);
+            graph.Render([view.ToRenderView()]);
+            await session.Pipelines.ReadyAsync();
+            // Render twice to also exercise unchanged-stream skip path.
+            graph.Render([view.ToRenderView()]);
+            graph.Render([view.ToRenderView()]);
+
+            var pixels = await session.ReadTextureAsync(target);
+            var px = PixelAt(pixels, width, 92, 40);
+            Assert.True(px.G > 220 && px.R < 50, $"Expected green from 48th instance after buffer grow, got {px}");
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    private sealed class TestUiGpuHost(IGpu gpu, HostInputQueue? input = null, Func<double>? clock = null) : IRenderHost
+    {
+        public string Name => "test-ui-gpu";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 2;
+        public IGpu Gpu { get; } = gpu;
+        public string GpuBackend => "vulkan-llvmpipe";
+        public IHostInput? Input { get; } = input;
+        public Dictionary<string, RenderRgbaImage> Screenshots { get; } = new(StringComparer.Ordinal);
+        public double? Now() => clock?.Invoke();
+
+        public Func<string, RenderRgbaImage, Task> WriteImageAsync => (path, image) =>
+        {
+            Screenshots[path] = image;
+            return Task.CompletedTask;
+        };
+    }
+
+    private sealed class RecordingRedrawRequest : IRedrawRequest
+    {
+        public int Count { get; private set; }
+        public void Request() => Count++;
+    }
+
+    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
+    {
+        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
+            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
+        return await entry.Value.InvokeAsync(
+            parameters ?? new JsonObject(),
+            new InspectionContext(app, new InspectionConnection()));
+    }
+
+    [Fact]
+    public async Task UiPluginRendersHudOver3dHandlesScaledInputAndWorldSurfaceRaycastAndRpcs()
+    {
+        const int width = 128;
+        const int height = 96;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var hostInput = new HostInputQueue();
+        var host = new TestUiGpuHost(gpu, hostInput);
+
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+
+            // 3D perspective camera at z = 3 looking down -Z toward the origin.
+            var cam3d = app.World.Spawn([
+                .. CameraComponents.Camera3d(new Dictionary<string, object?>
+                {
+                    ["clear"] = "color",
+                    ["clearColor"] = new float[] { 0.04f, 0.06f, 0.14f, 1f },
+                }),
+                new ComponentInit(CoreComponents.Transform, new Dictionary<string, object?>
+                {
+                    ["translation"] = new float[] { 0f, 0f, 3f },
+                }),
+            ]);
+
+            // 2D HUD camera on main window and offscreen image:0 world UI camera.
+            app.World.Spawn([
+                .. UiPlugin.UiHudCamera(),
+                new ComponentInit(CoreComponents.Transform),
+            ]);
+            app.World.Spawn([
+                .. UiPlugin.UiWorldCamera(0, 128, 128),
+                new ComponentInit(CoreComponents.Transform),
+            ]);
+
+            // World panel entity centered at origin (2m x 2m facing +Z toward cam3d).
+            var panelEntity = app.World.Spawn([
+                new ComponentInit(CoreComponents.Transform, new Dictionary<string, object?>
+                {
+                    ["translation"] = new float[] { 0f, 0f, 0f },
+                }),
+            ]);
+
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource);
+            Assert.NotNull(runtime);
+
+            var hudClicks = 0;
+            var hudTree = new UiTree(new UiNode
+            {
+                Key = "hud-root",
+                Style = new UiStyle
+                {
+                    Width = DimensionValue.Percent(100),
+                    Height = DimensionValue.Percent(100),
+                },
+                Children =
+                [
+                    new UiNode
+                    {
+                        Key = "hud-btn",
+                        Role = UiRole.Button,
+                        Name = "Start",
+                        Text = new UiText("Go", new TextStyle("ui", 12, 16)),
+                        Style = new UiStyle
+                        {
+                            Position = PositionMode.Absolute,
+                            Left = DimensionValue.Px(4),
+                            Top = DimensionValue.Px(4),
+                            Width = DimensionValue.Px(32),
+                            Height = DimensionValue.Px(20),
+                            Background = new UiColor(0.92, 0.15, 0.15, 1.0),
+                            Color = UiColor.White,
+                            Cursor = "pointer",
+                        },
+                        OnClick = _ => hudClicks++,
+                    },
+                ],
+            }, width, height);
+            runtime.SetWindowUi("main", hudTree);
+
+            var worldClicks = 0;
+            var worldTree = new UiTree(new UiNode
+            {
+                Key = "panel-root",
+                Style = new UiStyle
+                {
+                    Width = DimensionValue.Percent(100),
+                    Height = DimensionValue.Percent(100),
+                    Background = new UiColor(0.1, 0.2, 0.4, 1.0),
+                },
+                Children =
+                [
+                    new UiNode
+                    {
+                        Key = "panel-btn",
+                        Role = UiRole.Button,
+                        Name = "World Action",
+                        Style = new UiStyle
+                        {
+                            Position = PositionMode.Absolute,
+                            Left = DimensionValue.Px(24),
+                            Top = DimensionValue.Px(24),
+                            Width = DimensionValue.Px(80),
+                            Height = DimensionValue.Px(80),
+                            Background = new UiColor(0.15, 0.85, 0.25, 1.0),
+                        },
+                        OnClick = _ => worldClicks++,
+                    },
+                ],
+            }, 128, 128);
+            runtime.SetImageUi(0, worldTree);
+            runtime.RegisterWorldSurface("panel-0", new WorldUiSurfaceOptions
+            {
+                Image = 0,
+                Entity = panelEntity,
+                Camera = cam3d,
+                Width = 2.0,
+                Height = 2.0,
+                Window = "main",
+            });
+
+            // Warm up pipelines and propagate transforms & extracted RenderViews.
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            // Click the 2D HUD button at top-left (16, 12).
+            hostInput.Push(
+                new PointerInputEvent("main", PointerPhase.Down, 1, 16, 12, 0, 1),
+                new PointerInputEvent("main", PointerPhase.Up, 1, 16, 12, 0, 0));
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, hudClicks);
+            Assert.Equal(0, worldClicks);
+            var inputFrame = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
+            Assert.True(inputFrame.IsConsumed(0));
+            Assert.True(inputFrame.IsConsumed(1));
+            Assert.Equal("pointer", hostInput.Cursors["main"]);
+
+            // Click window center (64, 48), which unprojects directly onto world panel center (u=0.5, v=0.5 -> pixel 64, 64).
+            hostInput.Push(
+                new PointerInputEvent("main", PointerPhase.Down, 1, 64, 48, 0, 1),
+                new PointerInputEvent("main", PointerPhase.Up, 1, 64, 48, 0, 0));
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, worldClicks);
+            Assert.True(inputFrame.IsConsumed(0));
+            Assert.True(inputFrame.IsConsumed(1));
+
+            // Click far bottom-right corner (124, 92) outside the 2m x 2m panel at z=0 (fovY=45 deg, d=3 -> halfH=1.24m).
+            hostInput.Push(new PointerInputEvent("main", PointerPhase.Down, 1, 124, 92, 0, 1));
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, worldClicks);
+            Assert.False(inputFrame.IsConsumed(0));
+
+            // Screenshot confirms HUD red button painted at native resolution.
+            var shot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "hud.png" }))!.AsObject();
+            Assert.False(shot["likelyBlank"]!.GetValue<bool>());
+            var img = host.Screenshots["hud.png"];
+            var btnPx = PixelAt(img.Pixels, img.Width, 8, 8);
+            Assert.True(btnPx.R > 200 && btnPx.B < 60, $"Expected red HUD button pixel, got {btnPx}");
+
+            // RPC: ui.fonts (read)
+            var fonts = (await CallRpcAsync(app, "ui.fonts"))!.AsObject();
+            var engineInfo = fonts["engine"]!.AsObject();
+            Assert.False(string.IsNullOrEmpty(engineInfo["freetype"]!.GetValue<string>()));
+            Assert.False(string.IsNullOrEmpty(engineInfo["harfbuzz"]!.GetValue<string>()));
+            Assert.Equal(64, engineInfo["wasmSha256"]!.GetValue<string>().Length);
+            var faces = fonts["faces"]!.AsArray();
+            Assert.Contains(faces, f => f!["family"]!.GetValue<string>() == "Inter" && f["source"]!.GetValue<string>() == "bundled");
+            Assert.Contains(faces, f => f!["family"]!.GetValue<string>() == "Noto Sans SC");
+            Assert.Contains(faces, f => f!["family"]!.GetValue<string>() == "Icicle Icons");
+            Assert.True(fonts["atlas"]!["glyphs"]!.GetValue<int>() > 0);
+            Assert.NotNull(fonts["missing"]!.AsArray());
+
+            // RPC: ui.surfaces (read)
+            var surfaces = (await CallRpcAsync(app, "ui.surfaces"))!.AsObject();
+            var winArr = surfaces["windows"]!.AsArray();
+            Assert.Single(winArr);
+            Assert.Equal("main", winArr[0]!["id"]!.GetValue<string>());
+            Assert.Equal(width, winArr[0]!["width"]!.GetValue<double>());
+            var imgArr = surfaces["images"]!.AsArray();
+            Assert.Single(imgArr);
+            Assert.Equal(0, imgArr[0]!["image"]!.GetValue<int>());
+            Assert.Equal("image:0", imgArr[0]!["id"]!.GetValue<string>());
+            var panelsArr = surfaces["worldPanels"]!.AsArray();
+            Assert.Single(panelsArr);
+            Assert.Equal("panel-0", panelsArr[0]!["id"]!.GetValue<string>());
+            Assert.Equal(panelEntity.Raw, panelsArr[0]!["entity"]!.GetValue<ulong>());
+
+            // RPC: ui.tree (read) — default main window, image:0, root filter, depth limit, and unknown errors.
+            var mainTree = (await CallRpcAsync(app, "ui.tree"))!.AsObject();
+            Assert.Equal("main", mainTree["surface"]!.GetValue<string>());
+            Assert.Contains(mainTree["nodes"]!.AsArray(), n => n!["id"]!.GetValue<string>() == "hud-root/hud-btn");
+
+            var panelTreeJson = (await CallRpcAsync(app, "ui.tree", new JsonObject { ["image"] = 0, ["root"] = "panel-root/panel-btn", ["depth"] = 0 }))!.AsObject();
+            Assert.Equal("image:0", panelTreeJson["surface"]!.GetValue<string>());
+            var singleNode = Assert.Single(panelTreeJson["nodes"]!.AsArray())!.AsObject();
+            Assert.Equal("panel-root/panel-btn", singleNode["id"]!.GetValue<string>());
+            Assert.Equal("button", singleNode["role"]!.GetValue<string>());
+            Assert.Equal("World Action", singleNode["name"]!.GetValue<string>());
+
+            var unknownSurfaceErr = await Assert.ThrowsAsync<IcicleError>(() =>
+                CallRpcAsync(app, "ui.tree", new JsonObject { ["window"] = "missing" }));
+            Assert.Equal(IcicleErrorCodes.UnknownName, unknownSurfaceErr.Code);
+
+            var unknownRootErr = await Assert.ThrowsAsync<IcicleError>(() =>
+                CallRpcAsync(app, "ui.tree", new JsonObject { ["window"] = "main", ["root"] = "nope" }));
+            Assert.Equal(IcicleErrorCodes.UnknownName, unknownRootErr.Code);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task TextEngineOnFacesChangedRequestsRedrawAndWorldImeProjectsToWindowCoords()
+    {
+        var backend = new NativeTextBackend();
+        var engine = TextEngine.Create(backend);
+        using var atlas = new GlyphAtlas(engine);
+        var hostInput = new HostInputQueue();
+        var redraw = new RecordingRedrawRequest();
+
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderViewsPlugin.Plugin, HostInputPlugin.Instance],
+            Host: NoHost.Instance));
+        await app.StartAsync();
+        try
+        {
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+
+            using var runtime = new UiRuntime(new UiRuntimeOptions
+            {
+                Atlas = atlas,
+                HostInput = hostInput,
+                World = app.World,
+            });
+
+            // 1. System fallback font load fires TextEngine.OnFacesChanged -> requests RedrawRequest.
+            var before = redraw.Count;
+            var iconCp = UiIcons.IconCodePoint(IconName.Check, 16);
+            engine.UseFallback(cp => cp == (uint)iconCp
+                ? Task.FromResult<HostFontFile?>(new HostFontFile(
+                    BundledFonts.ReadBytes("icicle-icons.ttf"),
+                    0,
+                    "FallbackIcons",
+                    "/virtual/icicle-icons.ttf"))
+                : Task.FromResult<HostFontFile?>(null));
+            _ = engine.Shape(char.ConvertFromUtf32(iconCp), new ShapeStyle("ui", 16));
+            await engine.SettledAsync();
+            Assert.Equal(before + 1, redraw.Count);
+
+            // 2. Focus a textbox on a world-space panel and verify IME rect projects into window pixels.
+            var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+            var proj = CameraComponents.ProjectionMatrix(new ProjectionData { Kind = "perspective", FovY = MathF.PI / 2f, Near = 0.1f, Far = 100f }, 200f, 200f);
+            views.SetDirectViews([
+                new CameraView
+                {
+                    Id = "cam-3d",
+                    Camera = Entity.None,
+                    Window = "main",
+                    Path = new RenderPath("icicle.forwardPlus", []),
+                    Target = new FakeGpuTexture("cam-3d", 200, 200),
+                    Viewport = (0, 0, 200, 200),
+                    Projection = proj,
+                    Transform =
+                    [
+                        1f, 0f, 0f, 0f,
+                        0f, 1f, 0f, 0f,
+                        0f, 0f, 1f, 2f,
+                    ],
+                },
+            ]);
+
+            var panelTree = new UiTree(new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+                Children =
+                [
+                    new UiNode
+                    {
+                        Key = "input",
+                        TextInput = new UiTextInput { Value = "abc", OnChange = _ => { } },
+                        Style = new UiStyle
+                        {
+                            Position = PositionMode.Absolute,
+                            Left = DimensionValue.Px(25),
+                            Top = DimensionValue.Px(25),
+                            Width = DimensionValue.Px(50),
+                            Height = DimensionValue.Px(50),
+                        },
+                    },
+                ],
+            }, 100, 100);
+            runtime.SetImageUi(1, panelTree);
+            runtime.RegisterWorldSurface("ime-panel", new WorldUiSurfaceOptions
+            {
+                Image = 1,
+                Transform =
+                [
+                    1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                ],
+                Width = 2.0,
+                Height = 2.0,
+                Window = "main",
+            });
+
+            // Click center of the 200x200 window (100, 100) -> center of panel (50, 50) -> focuses textbox.
+            hostInput.Push(new PointerInputEvent("main", PointerPhase.Down, 1, 100, 100, 0, 1));
+            runtime.DrainHostInput();
+
+            Assert.True(hostInput.ImeStates.TryGetValue("main", out var ime));
+            Assert.NotNull(ime);
+            // With fovY=90 deg at z=2, the 2x2 quad spans [-0.5, 0.5] in NDC -> window [50, 150].
+            // Textbox [25, 75] projects to window [75, 125], and the IME caret after "abc" sits inside [75, 125]
+            // (shifted by +50 px relative to the panel's [25, 75] coordinates).
+            Assert.InRange(ime.Rect.X, 75f, 125f);
+            Assert.InRange(ime.Rect.Y, 75f, 125f);
+            Assert.InRange(ime.Rect.Width, 0f, 50f);
+            Assert.InRange(ime.Rect.Height, 1f, 50f);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+}
