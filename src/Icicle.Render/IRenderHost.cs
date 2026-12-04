@@ -1,6 +1,7 @@
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Upscale;
 
 namespace Icicle.Render;
 
@@ -15,4 +16,5 @@ public interface IRenderHost : IHost
     /// <summary>Optional custom PNG/image writer; falls back to <see cref="IHost.Files"/> with <see cref="PngEncoder"/>.</summary>
     Func<string, RgbaImage, Task>? WriteImageAsync => null;
     Func<string, Task<HostFontFile?>>? FallbackFontAsync => null;
+    INativeUpscaler? Upscaler => null;
 }

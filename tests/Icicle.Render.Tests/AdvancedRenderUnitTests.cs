@@ -1,0 +1,372 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Gpu;
+using Icicle.Render.Gi;
+using Icicle.Render.Particles;
+using Icicle.Render.Pools;
+using Icicle.Render.Shaders;
+using Icicle.Render.Upscale;
+using Icicle.Render.VisibilityBuffer;
+
+namespace Icicle.Render.Tests;
+
+public sealed class AdvancedRenderUnitTests
+{
+    private sealed class FakePageStore(int maxVertices) : IGeometryPageStore
+    {
+        private readonly HashSet<int> _mounted = [];
+        private int _usedVertices;
+        private int _nextVertex;
+
+        public ulong? Budget { get; } = (ulong)(maxVertices * 64);
+        public IReadOnlySet<int> Mounted => _mounted;
+        public List<int> UnmountedOrder { get; } = [];
+        public List<int> ReleasedVertices { get; } = [];
+
+        public GeometryPoolStats Stats()
+        {
+            var free = Math.Max(0, maxVertices - _usedVertices);
+            return new GeometryPoolStats(
+                new GeometryPoolByteStats((ulong)(_usedVertices * 64), (ulong)(maxVertices * 64), Budget),
+                new Dictionary<string, GeometryStreamStats>(StringComparer.Ordinal)
+                {
+                    ["vertices"] = new(_usedVertices, maxVertices, free),
+                    ["staticVertices"] = new(_usedVertices, maxVertices, free),
+                    ["slots"] = new(0, 1024, 1024),
+                    ["triangleWords"] = new(0, 1024, 1024),
+                },
+                new GeometryRegionStats(0, 0, 0));
+        }
+
+        public bool WouldFitPage(BakedMeshPage page) => _usedVertices + page.Positions.Length / 3 <= maxVertices;
+
+        public GeometryPageAllocation MountPage(GeometryMesh mesh, int localPage, BakedMeshPage page)
+        {
+            var vc = page.Positions.Length / 3;
+            if (!WouldFitPage(page)) throw new ArgumentOutOfRangeException(nameof(page));
+            _mounted.Add(localPage);
+            _usedVertices += vc;
+            var start = _nextVertex;
+            _nextVertex += vc;
+            return new GeometryPageAllocation(start, start, 0, 0, vc, page.ClusterVertices.Length, (page.ClusterTriangles.Length + 3) / 4, vc * 64);
+        }
+
+        public void UnmountPage(GeometryMesh mesh, int localPage)
+        {
+            _mounted.Remove(localPage);
+            UnmountedOrder.Add(localPage);
+        }
+
+        public void ReleasePage(GeometryPageAllocation alloc)
+        {
+            _usedVertices -= alloc.VertexCount;
+            ReleasedVertices.Add(alloc.VertexCount);
+        }
+    }
+
+    private static BakedMeshPage MakePage(int vertexCount) => new()
+    {
+        Positions = new float[vertexCount * 3],
+        Normals = new float[vertexCount * 7],
+        Attributes = new uint[vertexCount * 3],
+        ClusterVertices = [0u, 1u, 2u],
+        ClusterTriangles = [0, 1, 2, 0],
+        ClusterOffsets = [0u, 0u],
+    };
+
+    [Fact]
+    public void BarycentricsLibraryLinksDivisionFreeEdgeFunction()
+    {
+        var libs = new ShaderLibraries();
+        libs.Add(Barycentrics.Library);
+        var linked = libs.Link("icicle_barycentrics", CapabilityTier.T1, new HashSet<string>());
+        Assert.Contains("calc_bary_deriv", linked.Code, StringComparison.Ordinal);
+        Assert.Contains("front_facing", linked.Code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GeometryStreamerKeepsPage0PinnedAndEvictsLeavesBottomUpLru()
+    {
+        // Budget fits Page 1 (10v) + Page 2 (10v) = 20v, NOT Page 3 (10v) simultaneously.
+        // DAG: Page 0 (pinned root) -> Page 1 -> Page 2 (leaf), and Page 0 -> Page 3 (leaf).
+        var store = new FakePageStore(maxVertices: 20);
+        var chunks = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["p1"] = BakedMeshCodec.EncodePage(MakePage(10)),
+            ["p2"] = BakedMeshCodec.EncodePage(MakePage(10)),
+            ["p3"] = BakedMeshCodec.EncodePage(MakePage(10)),
+        };
+        var gpuDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var streamer = new GeometryStreamer(
+            session: null,
+            store,
+            (_, chunkId) => Task.FromResult(chunks[chunkId]),
+            maxConcurrentLoads: 4,
+            maxMountsPerFrame: 4,
+            evictGraceFrames: 1,
+            onWorkReady: null,
+            waitForGpuWork: () => gpuDone.Task);
+
+        var mesh = new GeometryMesh
+        {
+            VertexBase = 0,
+            StaticVertexBase = 0,
+            VertexCount = 3,
+            Bounds = [0, 0, 0, 1],
+            Aabb = [-1, -1, -1, 1, 1, 1],
+            Sections = [new GeometryMeshSection(0, 4, 2)],
+            FirstCluster = 0,
+            PageBase = 0,
+            PageCount = 4,
+            Streaming = new BakedMeshStreaming(
+            [
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = 3, Deps = [], ChunkId = "" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 1, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p1" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 2, ClusterCount = 1, VertexCount = 10, Deps = [1], ChunkId = "p2" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 3, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p3" },
+            ]),
+        };
+
+        streamer.RegisterMesh(1, mesh);
+        var initial = streamer.Stats();
+        Assert.Equal(4, initial.Pages.Total);
+        Assert.Equal(1, initial.Pages.Resident);
+        Assert.Equal(1, initial.Pages.Pinned);
+
+        // Request leaf Page 2: top-down loads ancestor Page 1 first.
+        streamer.ProcessFeedback([0x80000000u, 0u, 100u, 0u], submittedFrame: 1);
+        await Task.Delay(30);
+        streamer.Tick(); // frame 1: mounts Page 1 and kicks off Page 2 load
+        Assert.Contains(1, store.Mounted);
+        Assert.DoesNotContain(2, store.Mounted);
+
+        await Task.Delay(30);
+        streamer.Tick(); // frame 2: mounts Page 2
+        Assert.Contains(1, store.Mounted);
+        Assert.Contains(2, store.Mounted);
+        Assert.Equal(3, streamer.Stats().Pages.Resident);
+
+        // Advance past evictGraceFrames=1 with only Page 0 marked USED; request Page 3.
+        streamer.Tick(); // frame 3
+        streamer.Tick(); // frame 4
+        streamer.ProcessFeedback([0x80000000u, 0u, 0u, 200u], submittedFrame: 4);
+        await Task.Delay(30);
+        streamer.Tick(); // frame 5: evicts leaf Page 2 first (NOT parent Page 1, NOT pinned Page 0)
+
+        Assert.Single(store.UnmountedOrder);
+        Assert.Equal(2, store.UnmountedOrder[0]);
+        Assert.Contains(1, store.Mounted);
+        Assert.Equal(1, streamer.Stats().Pages.Pinned);
+        Assert.Equal(1, streamer.Stats().Counters.Evictions);
+
+        // Complete GPU work so retired Page 2 frees its range, then next tick mounts Page 3.
+        gpuDone.SetResult();
+        await Task.Delay(20);
+        streamer.Tick(); // frame 6
+        Assert.Contains(3, store.Mounted);
+        Assert.Equal(3, streamer.Stats().Pages.Resident);
+        Assert.Equal(1, streamer.Stats().Pages.Pinned);
+    }
+
+    private sealed class StubNativeUpscaler(UpscaleKind kind, bool supported) : INativeUpscaler
+    {
+        public UpscaleKind Kind { get; } = kind;
+        public NativeUpscalerCapabilities Capabilities { get; } = new(true, true, true, true, true);
+        public bool IsSupported(GpuAdapterInfo? adapterInfo = null) => supported;
+        public UpscaleRecommendation QueryOptimalResolution(UpscaleResolutionQuery query) =>
+            UpscaleMath.QueryDefaultResolution(query, Kind);
+        public INativeUpscalerContext CreateContext(IGpuDevice device, NativeUpscalerConfig config) =>
+            throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void UpscaleSelectionDefaultsAutoToTsrAndHonorsSupportedNativeAndJitterPeriod()
+    {
+        Assert.Equal(UpscaleKind.Tsr, UpscaleSelection.ResolveRequestedBackend("auto"));
+        Assert.Equal(UpscaleKind.Tsr, UpscaleSelection.ResolveRequestedBackend(null));
+        Assert.Null(UpscaleSelection.ResolveRequestedBackend("none"));
+        Assert.Equal(UpscaleKind.WgslFsr, UpscaleSelection.ResolveRequestedBackend("wgsl-fsr"));
+        Assert.Equal(UpscaleKind.WgslFsr1, UpscaleSelection.ResolveRequestedBackend("wgsl-fsr1"));
+
+        var unsupportedNative = new StubNativeUpscaler(UpscaleKind.Fsr3, supported: false);
+        Assert.Equal(UpscaleKind.Tsr, UpscaleSelection.ResolveRequestedBackend("auto", unsupportedNative));
+        Assert.Null(UpscaleSelection.ResolveRequestedBackend("fsr3", unsupportedNative));
+
+        var supportedNative = new StubNativeUpscaler(UpscaleKind.Fsr3, supported: true);
+        Assert.Equal(UpscaleKind.Fsr3, UpscaleSelection.ResolveRequestedBackend("auto", supportedNative));
+        Assert.Equal(UpscaleKind.Fsr3, UpscaleSelection.ResolveRequestedBackend("fsr3", supportedNative));
+
+        var resolved = UpscaleSelection.ResolveFor(new UpscalingSettings("auto", UpscaleQuality.Performance, 0.35f), 1920, 1080);
+        Assert.NotNull(resolved);
+        Assert.Equal((960u, 540u), resolved!.Value.RenderSize);
+        Assert.Equal(UpscaleKind.Tsr, resolved.Value.Upscaling.Backend);
+        Assert.Equal("auto", resolved.Value.Upscaling.RequestedBackend);
+        Assert.True(resolved.Value.Upscaling.Temporal);
+        Assert.Equal(32, resolved.Value.Upscaling.JitterPhaseCount); // ceil(8 * 2^2)
+
+        var fsr1Resolved = UpscaleSelection.ResolveFor(new UpscalingSettings("wgsl-fsr1", UpscaleQuality.Quality, 0f, RenderScale: 0.5f), 128, 128);
+        Assert.NotNull(fsr1Resolved);
+        Assert.Equal((64u, 64u), fsr1Resolved!.Value.RenderSize);
+        Assert.False(fsr1Resolved.Value.Upscaling.Temporal);
+
+        var phases = resolved.Value.Upscaling.JitterPhaseCount;
+        var j0 = UpscaleMath.HaltonJitterPx(0, phases);
+        var jWrap = UpscaleMath.HaltonJitterPx(phases, phases);
+        Assert.Equal(j0, jWrap);
+        for (var i = 0; i < phases; i++)
+        {
+            var (x, y) = UpscaleMath.HaltonJitterPx(i, phases);
+            Assert.InRange(x, -0.5, 0.5);
+            Assert.InRange(y, -0.5, 0.5);
+        }
+    }
+
+    [Fact]
+    public void LightmapBakerProducesBitwiseIdenticalRgbmAcrossRepeatedBakesAndInterpolatesProbes()
+    {
+        var (r0, g0, b0, a0) = LightmapUv.EncodeRgbm(0f, 0f, 0f);
+        Assert.Equal((0, 0, 0, 0), (r0, g0, b0, a0));
+
+        var (rh, gh, bh, ah) = LightmapUv.EncodeRgbm(4.0f, 1.5f, 0.25f);
+        var (dr, dg, db) = LightmapUv.DecodeRgbm(rh, gh, bh, ah);
+        Assert.InRange(dr, 3.85f, 4.15f);
+        Assert.InRange(dg, 1.40f, 1.60f);
+        Assert.InRange(db, 0.20f, 0.30f);
+
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        var input = new LightmapBakeInput
+        {
+            Instances =
+            [
+                new LightmapBakeInstance
+                {
+                    Id = 10,
+                    Mesh = box,
+                    World = [1, 0, 0, 0, 0, 1, 0, 0.5f, 0, 0, 1, 0],
+                    Albedo = (0.75f, 0.3f, 0.2f),
+                },
+                new LightmapBakeInstance
+                {
+                    Id = 2,
+                    Mesh = box,
+                    World = [4, 0, 0, 0, 0, 0.2f, 0, -0.1f, 0, 0, 4, 0],
+                    Albedo = (0.7f, 0.7f, 0.7f),
+                },
+            ],
+            DirectionalLights = [new LightmapDirectionalLight((0.3f, 0.9f, 0.2f), (3f, 2.8f, 2.5f), true)],
+            Settings = new LightmapBakeSettings
+            {
+                AtlasSize = 64,
+                TexelsPerUnit = 4f,
+                Samples = 8,
+                Bounces = 2,
+                BakeDirect = true,
+                ProbeSpacing = 1.5f,
+            },
+        };
+
+        var bakeA = LightmapBaker.Bake(input);
+        var bakeB = LightmapBaker.Bake(input);
+        Assert.Single(bakeA.Atlases);
+        Assert.Single(bakeB.Atlases);
+        Assert.Equal(bakeA.Atlases[0].Rgbm, bakeB.Atlases[0].Rgbm);
+        Assert.Equal(256, bakeA.Atlases[0].Texture.Width);
+        Assert.Equal(9, bakeA.Atlases[0].Texture.Levels.Count); // 256..1
+        Assert.NotNull(bakeA.Probes);
+        Assert.Equal(bakeA.Probes!.Irradiance, bakeB.Probes!.Irradiance);
+        Assert.True(bakeA.Stats.BakedTexels > 0);
+        Assert.True(bakeA.Stats.AverageIrradiance > 0);
+
+        // Exact trilinear interpolation check on a 2x2x2 probe grid.
+        var grid = new LightmapProbeGrid(
+            Origin: (0f, 0f, 0f),
+            Spacing: (2f, 2f, 2f),
+            Dims: (2, 2, 2),
+            Irradiance:
+            [
+                0f, 0f, 0f,  2f, 0f, 0f,
+                0f, 4f, 0f,  2f, 4f, 0f,
+                0f, 0f, 8f,  2f, 0f, 8f,
+                0f, 4f, 8f,  2f, 4f, 8f,
+            ]);
+        var mid = LightmapBaker.SampleProbeGrid(grid, (1f, 1f, 1f));
+        Assert.True(mid.InsideBounds);
+        Assert.Equal(1f, mid.Irradiance.R, precision: 5);
+        Assert.Equal(2f, mid.Irradiance.G, precision: 5);
+        Assert.Equal(4f, mid.Irradiance.B, precision: 5);
+
+        var outside = LightmapBaker.SampleProbeGrid(grid, (5f, -3f, 2f));
+        Assert.False(outside.InsideBounds);
+        Assert.Equal(2f, outside.Irradiance.R, precision: 5);
+        Assert.Equal(0f, outside.Irradiance.G, precision: 5);
+        Assert.Equal(8f, outside.Irradiance.B, precision: 5);
+    }
+
+    [Fact]
+    public void VfxAssetParsesAndRoundTripsAllEightExampleFilesAndChecksSpawnDeterminism()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? vfxDir = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "examples", "particles", "assets", "vfx");
+            if (Directory.Exists(candidate))
+            {
+                vfxDir = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(vfxDir);
+
+        var files = Directory.GetFiles(vfxDir!, "*.vfx").OrderBy(static f => f, StringComparer.Ordinal).ToArray();
+        Assert.Equal(8, files.Length);
+
+        foreach (var file in files)
+        {
+            var raw = File.ReadAllText(file);
+            var parsed = VfxAsset.ParseToml(raw);
+            Assert.Equal(VfxAsset.FormatV1, parsed.Format);
+            Assert.NotEmpty(parsed.Emitters);
+            Assert.Equal(parsed.Emitters.Count, parsed.TopoOrder.Count);
+
+            var emitted = VfxAsset.EmitToml(parsed);
+            var reparsed = VfxAsset.ParseToml(emitted);
+            Assert.True(
+                JsonNode.DeepEquals(VfxAsset.Write(parsed), VfxAsset.Write(reparsed)),
+                $"Round-trip mismatch for {Path.GetFileName(file)}");
+
+            // Closed-form spawn additivity: sum of 60 fine steps equals single 1.0 s step.
+            var em = parsed.Emitters[0];
+            var fineSum = 0;
+            for (var s = 0; s < 60; s++)
+            {
+                var r = VfxAsset.CountIntervalSpawns(em, s / 60.0, (s + 1) / 60.0, "asset", 1.0);
+                fineSum += r.Count;
+            }
+            var coarse = VfxAsset.CountIntervalSpawns(em, 0.0, 1.0, "asset", 1.0);
+            Assert.Equal(coarse.Count, fineSum);
+        }
+
+        // Sub-emitter cycle detection (0 -> 1 -> 0).
+        const string cyclic = """
+            format = "icicle.vfx@1"
+            [[emitters]]
+            name = "a"
+            capacity = 16
+            [emitters.spawn.subEmitter]
+            source = 1
+            trigger = "onDeath"
+            count = 1
+            [[emitters]]
+            name = "b"
+            capacity = 16
+            [emitters.spawn.subEmitter]
+            source = 0
+            trigger = "onDeath"
+            count = 1
+            """;
+        var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(cyclic));
+        Assert.Contains(ex.Issues, static i => i.Message.Contains("cycle", StringComparison.OrdinalIgnoreCase));
+    }
+}

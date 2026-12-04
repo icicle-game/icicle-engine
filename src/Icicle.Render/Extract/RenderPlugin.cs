@@ -8,6 +8,7 @@ using Icicle.Gpu;
 using Icicle.Render.Features;
 using Icicle.Render.Materials;
 using Icicle.Render.Textures;
+using Icicle.Render.Upscale;
 
 namespace Icicle.Render.Extract;
 
@@ -331,6 +332,7 @@ public static partial class RenderPlugin
             state.Graph.Render(
                 ImageTargets.WithImageCopies(renderViews, state.Images),
                 new RenderFrameOptions { Advances = advances, Stats = state.FrameStats, Step = step });
+            world.GetObjectResource<AssetResidency>(AssetResidency.Resource)?.Streamer.OnSubmitted();
 
             var overlayTargets = new List<(RenderWindow, IGpuTexture, bool)>();
             foreach (var w in state.Windows.All)
@@ -851,8 +853,16 @@ public static partial class RenderPlugin
             HighlightFeature.SetHighlightMethod,
             ViewModeFeature.Entry,
             GridFeature.Entry,
-            RenderFeatureEntry.Define(new NoOpViewFeature("icicle.motion_vectors")),
-            RenderFeatureEntry.Define(new NoOpViewFeature("icicle.upscale")),
+            RenderFeatureEntry.Define(
+                MotionVectorsFeature.FeatureId,
+                static ctx => MotionVectorsFeature.Create(
+                    ctx.Session,
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+            RenderFeatureEntry.Define(
+                UpscaleFeature.FeatureId,
+                static ctx => UpscaleFeature.Create(
+                    ctx.Session,
+                    (ctx.Host as IRenderHost)?.Upscaler)),
             BoundsMethod.Definition,
             CaptureService.ScreenshotMethod,
             CaptureService.PickMethod,
@@ -1046,7 +1056,12 @@ public static partial class RenderPlugin
             }
 
             runtime.Current = Open(await NewSessionAsync(1).ConfigureAwait(false));
-            var renderViews = new RenderViews { WindowSummariesProvider = windows.Summaries };
+            var renderViews = new RenderViews
+            {
+                WindowSummariesProvider = windows.Summaries,
+                NativeUpscaler = rh.Upscaler,
+                AdapterInfo = runtime.Current.Session.Device.AdapterInfo,
+            };
             world.InsertObjectResource(RenderViews.Resource, renderViews);
             world.InsertObjectResource(Renderer.Resource, runtime.Current.Renderer);
             world.InsertObjectResource<IFramePacing>(

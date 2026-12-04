@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
+using Icicle.Render.Cull;
 using Icicle.Render.Deform;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
@@ -41,19 +42,37 @@ public sealed class AssetResidency : IDisposable
 
     public IReadOnlyList<string> Kinds { get; } = [RenderAssets.Mesh.Id, RenderAssets.Texture.Id, RenderAssets.Material.Id];
     public GeometryPool Geometry { get; }
+    public MeshSdfPool MeshSdf { get; }
+    public GeometryStreamer Streamer { get; }
+    public IPageFeedbackSink FeedbackSink => Streamer;
 
     public AssetResidency(
         GpuSession session,
         AssetStore assets,
         TexturePages pages,
         TextureTable textures,
-        IReadOnlyDictionary<string, ulong>? budgets = null)
+        IReadOnlyDictionary<string, ulong>? budgets = null,
+        Action? onStreamingWorkReady = null)
     {
         _assets = assets;
         _pages = pages;
         _textures = textures;
         ulong? geomBudget = budgets is not null && budgets.TryGetValue("geometry", out var gb) ? gb : null;
         Geometry = new GeometryPool(session, geomBudget);
+        MeshSdf = new MeshSdfPool(session);
+        Streamer = new GeometryStreamer(new GeometryStreamerOptions
+        {
+            Session = session,
+            Geometry = Geometry,
+            ReadChunkAsync = async (meshKey, chunkId) =>
+            {
+                var info = assets.GetInfo(meshKey)
+                    ?? throw new InvalidOperationException($"Streamed mesh handle {meshKey} is no longer registered.");
+                return await assets.ReadChunkAsync(info.Path, chunkId).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"Missing geometry page chunk \"{chunkId}\" for \"{info.Path}\".");
+            },
+            OnWorkReady = onStreamingWorkReady,
+        });
 
         if (budgets is not null)
         {
@@ -253,7 +272,14 @@ public sealed class AssetResidency : IDisposable
         for (var i = 0; i < refs.Length; i++) refs[i] = baked.BakedSections[i].Material;
         var mats = ResolveMaterialRefs(refs);
         var resident = Geometry.Add(uploadData);
-        _meshes[handle] = new ResidentMesh(resident, mats);
+        Streamer.RegisterMesh(handle, resident);
+        var sdfIds = new uint[resident.Sections.Count];
+        for (var i = 0; i < sdfIds.Length; i++)
+        {
+            var secSdf = baked.Sdfs is not null && i < baked.Sdfs.Count ? baked.Sdfs[i] : null;
+            sdfIds[i] = MeshSdf.Add(secSdf, resident.Aabb);
+        }
+        _meshes[handle] = new ResidentMesh(resident, mats, sdfIds);
         if (mats.Contains(0u)) _unresolvedMeshMaterials[handle] = refs;
         _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Mesh.Id, "resident");
     }
@@ -261,6 +287,14 @@ public sealed class AssetResidency : IDisposable
     private void RemoveMesh(uint handle)
     {
         if (!_meshes.Remove(handle, out var old)) return;
+        Streamer.UnregisterMesh(handle);
+        if (old.SdfIds is not null)
+        {
+            foreach (var sid in old.SdfIds)
+            {
+                if (sid != 0u) MeshSdf.Release(sid);
+            }
+        }
         Geometry.Release(old.Mesh);
         _unresolvedMeshMaterials.Remove(handle);
     }
@@ -376,6 +410,8 @@ public sealed class AssetResidency : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Streamer.Dispose();
+        MeshSdf.Dispose();
         Geometry.Dispose();
     }
 }
@@ -403,6 +439,7 @@ public static class AssetResidencyPlugin
                 list.Add(new AssetResidencyEvent((uint)msg["asset"]!, (string)msg["event"]!));
             }
             if (list.Count > 0) residency.BeginFrame(list, ctx.Logger);
+            residency.Streamer.Tick();
         });
 
     public static InspectionMethodDefinition ResidencyMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -509,7 +546,13 @@ public static class AssetResidencyPlugin
             await renderer.OnSession(r =>
             {
                 ctx.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)?.Dispose();
-                var res = new AssetResidency(r.Session, assets, r.Pages, r.Textures, budgets);
+                var res = new AssetResidency(
+                    r.Session,
+                    assets,
+                    r.Pages,
+                    r.Textures,
+                    budgets,
+                    onStreamingWorkReady: () => ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request());
                 ctx.World.InsertObjectResource(AssetResidency.Resource, res);
             }).ConfigureAwait(false);
         });

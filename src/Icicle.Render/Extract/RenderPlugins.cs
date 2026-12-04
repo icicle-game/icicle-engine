@@ -3,8 +3,10 @@ using Icicle.Core;
 namespace Icicle.Render.Extract;
 
 /// <summary>
-/// Default core render <see cref="PluginGroup"/> bundling <see cref="RenderPlugin"/>,
-/// <see cref="ForwardPlusPlugin"/>, <see cref="LightingPlugin"/>, <see cref="Path2dPlugin"/>, and <see cref="ToonPlugin"/>.
+/// Default render <see cref="PluginGroup"/> bundling core and advanced render plugins:
+/// <see cref="RenderPlugin"/>, <see cref="ForwardPlusPlugin"/>, <see cref="VisibilityBufferPlugin"/>,
+/// <see cref="LightingPlugin"/>, <see cref="GiPlugin"/>, <see cref="LightmapPlugin"/>,
+/// <see cref="Path2dPlugin"/>, <see cref="ToonPlugin"/>, and <see cref="ParticlePlugin"/>.
 /// </summary>
 public static class RenderPlugins
 {
@@ -13,8 +15,12 @@ public static class RenderPlugins
         [
             RenderPlugin.Plugin,
             ForwardPlusPlugin.Plugin,
+            VisibilityBufferPlugin.Plugin,
             LightingPlugin.Plugin,
+            GiPlugin.Plugin,
+            LightmapPlugin.Plugin,
             Path2dPlugin.Plugin,
             ToonPlugin.Plugin,
+            ParticlePlugin.Plugin,
         ]);
 }

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Materials;
+using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -103,6 +104,26 @@ public static class RenderAssets
             var schema = model is not null ? MaterialCodec.JsonSchemaOf(model) : null;
             return Encoding.UTF8.GetBytes(TomlCodec.Emit(obj, schema));
         });
+
+    public static AssetKindDefinition Vfx { get; } = AssetKindDefinition.DefineSync<VfxEffect>(
+        "icicle.vfx",
+        decode: static (bytes, ctx) =>
+        {
+            var effect = VfxAsset.ParseToml(Encoding.UTF8.GetString(bytes));
+            foreach (var em in effect.Emitters)
+            {
+                if (em.Render.Texture is { } t && t.StartsWith("icicle.texture:", StringComparison.Ordinal))
+                    ctx.Load(t);
+                if (em.Render.Mesh is { } m && m.StartsWith("icicle.mesh:", StringComparison.Ordinal))
+                    ctx.Load(m);
+            }
+            return effect;
+        },
+        extensions: [VfxAsset.Suffix],
+        look: new AssetLook("VFX Effect", "vfx", "vfx"),
+        inline: static (effect, _) => VfxAsset.Write(effect),
+        describe: static effect => VfxAsset.Write(effect),
+        author: static (json, _) => Encoding.UTF8.GetBytes(VfxAsset.EmitToml(VfxAsset.Read(json))));
 }
 
 public static class RenderAssetsPlugin
@@ -114,6 +135,7 @@ public static class RenderAssetsPlugin
             RenderAssets.Mesh,
             RenderAssets.Texture,
             RenderAssets.Material,
+            RenderAssets.Vfx,
             Thumbnailers.TextureThumbnailer,
             BuiltInShadingModels.Pbr,
             BuiltInShadingModels.Unlit,

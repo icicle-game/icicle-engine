@@ -324,9 +324,6 @@ struct ProbeOut {
     private static float DistanceAt(ReadOnlySpan<float> viewFromClip, float d) =>
         -(viewFromClip[10] * d + viewFromClip[14]) / (viewFromClip[11] * d + viewFromClip[15]);
 
-    private static readonly ResourceDefinition GiRuntimeRef =
-        ResourceDefinition.DefineObject<object>("icicle.GiRuntime", state: false);
-
     public static RenderFeatureEntry Entry { get; } = RenderFeatureEntry.Define(
         FeatureId,
         static ctx => new DelegateViewFeature(
@@ -391,7 +388,7 @@ struct ProbeOut {
             var ddgiProbes = graph.TryPublished<GraphBuffer>(PublishedResources.DdgiProbes);
             var depthTex = graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth);
             if (ddgiUniforms is null || ddgiIrrad is null || ddgiProbes is null || depthTex is null) return;
-            var provider = world.GetObjectResource<object>(GiRuntimeRef) as IGiProbeCountProvider;
+            var provider = world.GetObjectResource<GiRuntime>(GiRuntime.Resource) as IGiProbeCountProvider;
             var totalProbes = provider?.TotalProbes ?? 0;
             if (totalProbes <= 0) return;
             var radius = provider?.DebugProbeRadius ?? 0.15f;

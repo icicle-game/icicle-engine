@@ -4,6 +4,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
+using Icicle.Render.Upscale;
 
 namespace Icicle.Render.Extract;
 
@@ -44,6 +45,8 @@ public sealed class RenderViews
     private int _lastRenderedRevision = -1;
 
     public Func<IReadOnlyDictionary<string, WindowSummary>>? WindowSummariesProvider { get; set; }
+    public INativeUpscaler? NativeUpscaler { get; set; }
+    public GpuAdapterInfo? AdapterInfo { get; set; }
 
     public void SetDirectViews(IReadOnlyList<CameraView> views)
     {
@@ -183,8 +186,9 @@ public sealed class RenderViews
             var prev = _rendered.GetValueOrDefault(v.Id);
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
             var render = v.RenderSize ?? display;
+            var frameIndex = prev?.FrameIndex ?? 0;
             _rendered[v.Id] = new RenderedView(
-                (prev?.FrameIndex ?? 0) + 1,
+                v.Upscaling?.Temporal == true ? frameIndex + 1 : frameIndex,
                 (float[])v.Transform.Clone(),
                 (float[])v.Projection.Clone(),
                 render,
@@ -248,7 +252,15 @@ public sealed class RenderViews
             }
         }
 
-        // Populate modes and temporal history metadata.
+        // Track lowest-order 3D view per window for window-level upscaling defaults.
+        var lowest3dByWindow = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var v in next)
+        {
+            if (v.Window is null || v.Path.Id == "icicle.2d") continue;
+            if (!lowest3dByWindow.ContainsKey(v.Window)) lowest3dByWindow[v.Window] = v.Id;
+        }
+
+        // Populate modes, upscaling, jitter, and temporal history metadata.
         for (var i = 0; i < next.Count; i++)
         {
             var v = next[i];
@@ -259,12 +271,52 @@ public sealed class RenderViews
                 mode = wm;
             if (mode != ViewMode.Lit) _resolvedModes[v.Id] = mode;
 
+            UpscalingSettings? upSetting = null;
+            if (v.Path.Id != "icicle.2d")
+            {
+                if (!v.Camera.IsNone && _cameraUpscaling.TryGetValue(v.Camera, out var cu))
+                    upSetting = cu;
+                else if (v.Window is not null &&
+                         lowest3dByWindow.TryGetValue(v.Window, out var lid) &&
+                         lid == v.Id &&
+                         _windowUpscaling.TryGetValue(v.Window, out var wu))
+                    upSetting = wu;
+            }
+            var resolved = UpscaleSelection.ResolveFor(
+                upSetting,
+                v.Viewport.Width,
+                v.Viewport.Height,
+                NativeUpscaler,
+                AdapterInfo);
+
             var prev = _rendered.GetValueOrDefault(v.Id);
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
-            var reset = prev is null || prev.DisplaySize != display || prev.Camera != v.Camera ||
+            var effRender = resolved?.RenderSize ?? display;
+            var reset = prev is null ||
+                        prev.DisplaySize != display ||
+                        prev.RenderSize != effRender ||
+                        prev.Backend != resolved?.Upscaling.Backend ||
+                        prev.Camera != v.Camera ||
                         prev.Overridden != _overriddenIds.Contains(v.Id);
+
+            (float X, float Y)? jitterPx = null;
+            float[]? jitteredProj = null;
+            if (resolved is { Upscaling.Temporal: true } res)
+            {
+                var (jx, jy) = UpscaleMath.HaltonJitterPx(prev?.FrameIndex ?? 0, res.Upscaling.JitterPhaseCount);
+                jitterPx = ((float)jx, (float)jy);
+                jitteredProj = UpscaleMath.ApplyProjectionJitter(
+                    v.Projection,
+                    (jx, jy),
+                    ((int)res.RenderSize.Width, (int)res.RenderSize.Height));
+            }
+
             next[i] = v with
             {
+                RenderSize = resolved?.RenderSize,
+                Upscaling = resolved?.Upscaling,
+                JitterPx = jitterPx,
+                JitteredProjection = jitteredProj,
                 PrevTransform = prev?.Transform ?? v.Transform,
                 PrevProjection = prev?.Projection ?? v.Projection,
                 ResetHistory = reset,
@@ -560,10 +612,11 @@ public static class RenderViewsPlugin
             {
                 ["window"] = new JsonObject { ["type"] = "string" },
                 ["camera"] = RenderJson.EntityRefSchema(),
+                ["enabled"] = new JsonObject { ["type"] = "boolean" },
                 ["backend"] = new JsonObject { ["type"] = "string" },
                 ["quality"] = new JsonObject { ["type"] = "string" },
                 ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1 },
-                ["renderScale"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.25, ["maximum"] = 1 },
+                ["renderScale"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.1, ["maximum"] = 1 },
             },
             ["additionalProperties"] = false,
         },
@@ -575,11 +628,27 @@ public static class RenderViewsPlugin
             Entity? cam = parameters.TryGetPropertyValue("camera", out var cn) && cn is not null
                 ? RenderJson.ResolveEntity(ctx.App.World, cn, "camera")
                 : null;
-            var backend = RenderJson.OptString(parameters, "backend") ?? "none";
+            var enabledOpt = RenderJson.OptBool(parameters, "enabled");
+            var backendOpt = RenderJson.OptString(parameters, "backend");
+            if (enabledOpt == false)
+            {
+                rv.SetUpscaling(win, null, cam);
+                return new JsonObject();
+            }
+            var backend = backendOpt ?? (enabledOpt == true ? "auto" : "none");
             if (backend == "none")
             {
                 rv.SetUpscaling(win, null, cam);
                 return new JsonObject();
+            }
+            if (UpscaleSelection.ResolveRequestedBackend(backend, rv.NativeUpscaler, rv.AdapterInfo) is null)
+            {
+                var avail = string.Join(", ", UpscaleSelection.AvailableBackends(rv.NativeUpscaler, rv.AdapterInfo));
+                throw new IcicleError(
+                    IcicleErrorCodes.BadState,
+                    $"Upscaler \"{backend}\" is unavailable. Available backends: {avail}.",
+                    path: "backend",
+                    hint: $"Choose one of: {avail}, or \"auto\".");
             }
             var qualityStr = RenderJson.OptString(parameters, "quality") ?? "quality";
             var quality = qualityStr.ToLowerInvariant() switch

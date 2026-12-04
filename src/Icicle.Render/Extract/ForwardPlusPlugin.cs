@@ -162,6 +162,7 @@ public static class ForwardPlusPlugin
                     Pages = r.Pages,
                     Views = views,
                     Frame = SceneLightingResources.FromWorld(ctx.World),
+                    FeedbackSink = residency.FeedbackSink,
                 });
                 var deformer = new Deformer(r.Session, residency.Geometry, instances);
                 var slotOf = residency.AddMaterialTable(fp.Materials);

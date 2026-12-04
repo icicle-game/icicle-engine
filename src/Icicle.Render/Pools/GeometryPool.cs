@@ -58,7 +58,7 @@ public sealed record GeometryPoolStats(
 /// Single <c>array&lt;u32&gt;</c> storage buffer holding Streams 0..11 with a 12-word (48 B) base-offset header.
 /// Streams relocate via <c>CopyBufferToBuffer</c> when growing while vertex and cluster indices stay invariant.
 /// </summary>
-public sealed class GeometryPool : IDisposable
+public sealed class GeometryPool : IGeometryPageStore, IDisposable
 {
     public const uint NoStreamingPageBase = 0xffffffffu;
     public const uint PageFlagResident = 1u;

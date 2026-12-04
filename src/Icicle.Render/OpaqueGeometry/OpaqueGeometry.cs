@@ -56,6 +56,10 @@ public readonly record struct ShadingBinding(
     IReadOnlyList<GraphAccess> Reads,
     Action<IGpuRenderPassEncoder, IPassResources> Bind);
 
+public readonly record struct ComputeShadingBinding(
+    IReadOnlyList<GraphAccess> Reads,
+    Action<IGpuComputePassEncoder, IPassResources> Bind);
+
 /// <summary>
 /// Shared opaque geometry pipeline orchestrating <c>icicle.prepass</c>, <c>icicle.shadow</c>,
 /// <c>icicle.opaque</c>, and <c>icicle.outline</c> Material Passes, dynamic bucket bases (T0/T1/T2),
@@ -531,6 +535,31 @@ public sealed class OpaqueGeometry : IDisposable
         reads.AddRange(giBind.Reads);
 
         return new ShadingBinding(reads, (enc, r) =>
+        {
+            enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
+            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights));
+            enc.SetBindGroup(3, giBind.BindGroup(r));
+        });
+    }
+
+    public ComputeShadingBinding ShadingComputeOf(IGraphBuilder graph, ViewContext context)
+    {
+        var table = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
+        var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
+        var lights = graph.TryPublished<GraphBuffer>(PublishedResources.Lights);
+        var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
+        var reads = new List<GraphAccess> { GraphAccess.Read(table, GraphBufferUsage.Storage) };
+        reads.AddRange(ImageTargets.ImageReads(
+            graph,
+            context.Id,
+            SampledImages(context, OpaquePass),
+            _views.Views,
+            _views.Targets.Images,
+            _textures.HandleOf));
+        reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
+        if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
+        reads.AddRange(giBind.Reads);
+        return new ComputeShadingBinding(reads, (enc, r) =>
         {
             enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
             enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights));
