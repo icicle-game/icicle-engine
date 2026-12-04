@@ -1,4 +1,0 @@
-format = "icicle.project@2"
-game = "icicle.script:bp3a776es8"
-assets = "assets"
-code = "src"

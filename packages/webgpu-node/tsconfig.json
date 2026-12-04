@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "rootDir": "src",
-    "outDir": ".tsbuild",
-    "types": ["bun", "node", "@webgpu/types"]
-  },
-  "include": ["src"]
-}

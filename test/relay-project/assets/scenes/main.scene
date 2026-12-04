@@ -1,9 +1,0 @@
-id = "dcyprm3259"
-format = "icicle.scene@1"
-
-[components]
-
-[[entities]]
-id = "hero"
-
-[entities.components]
